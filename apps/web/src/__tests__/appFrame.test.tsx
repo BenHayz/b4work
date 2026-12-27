@@ -24,7 +24,7 @@ const addItem = async (title: string, spaceId: string | null = null) =>
 const addSpace = async (name: string) =>
   (await api.createSpace({ name, template: "project" })).space.id;
 const sidebar = () => within(screen.getByRole("navigation", { name: "Workspace navigation" }));
-const press = (key: string, more: { ctrlKey?: boolean; shiftKey?: boolean } = {}) =>
+const press = (key: string, more: KeyboardEventInit = {}) =>
   fireEvent.keyDown(document.activeElement ?? document.body, { key, ...more });
 const titles = async () => (await api.listItems()).items.map(({ title }) => title).sort();
 
@@ -103,6 +103,11 @@ describe("the sidebar", () => {
     await openFrame("/today");
     press("\\", { ctrlKey: true });
     fireEvent.click(screen.getByRole("button", { name: "Expand sidebar" }));
+    expect(screen.queryByRole("button", { name: "Expand sidebar" })).toBeNull();
+    // Secondary universal sidebar shortcut (Ctrl+B / ⌘B, including non-Latin KeyB)
+    press("и", { code: "KeyB", ctrlKey: true });
+    screen.getByRole("button", { name: "Expand sidebar" });
+    press("b", { code: "KeyB", ctrlKey: true });
     expect(screen.queryByRole("button", { name: "Expand sidebar" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
     cleanup();

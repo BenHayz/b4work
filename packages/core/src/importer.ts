@@ -9,6 +9,7 @@ import {
   FieldKeySchema,
   type FieldType,
   FieldTypeSchema,
+  type HabitTargetHistoryEntry,
   type ItemCommentKind,
   type ItemLink,
   ItemLinkKindSchema,
@@ -49,6 +50,7 @@ import {
   type WorkspaceImportPreview,
   type WorkspaceImportSpaceDestination,
 } from "@b4work/contracts";
+import { normalizeHabitTargetHistory } from "@b4work/contracts/habits";
 import { extractItemMentions, rewriteItemMentionIds } from "@b4work/contracts/itemMentions";
 import {
   LABEL_COLOR_PALETTE,
@@ -368,6 +370,7 @@ interface PlannedHabit {
   title: string;
   description?: string;
   targetPerWeek: number;
+  targetHistory?: HabitTargetHistoryEntry[];
   color: string;
   entries?: Array<{ dateKey: string; completed: boolean; note: string }>;
 }
@@ -2348,6 +2351,23 @@ function parseB4WorkJson(
         typeof h.targetPerWeek === "number" && h.targetPerWeek >= 1 && h.targetPerWeek <= 7
           ? Math.round(h.targetPerWeek)
           : 7;
+      const parsedTargetHistory: HabitTargetHistoryEntry[] = [];
+      if (Array.isArray(h.targetHistory)) {
+        for (const rawTargetEntry of h.targetHistory) {
+          if (!rawTargetEntry || typeof rawTargetEntry !== "object") continue;
+          const te = rawTargetEntry as Record<string, unknown>;
+          if (typeof te.targetPerWeek !== "number" || !Number.isFinite(te.targetPerWeek)) continue;
+          const rounded = Math.round(te.targetPerWeek);
+          if (rounded < 1 || rounded > 7) continue;
+          if (te.fromWeek === null || te.fromWeek === undefined) {
+            parsedTargetHistory.push({ fromWeek: null, targetPerWeek: rounded });
+          } else if (typeof te.fromWeek === "string") {
+            const dk = extractDateKey(te.fromWeek);
+            if (dk) parsedTargetHistory.push({ fromWeek: dk, targetPerWeek: rounded });
+          }
+        }
+      }
+      const targetHistory = normalizeHabitTargetHistory(parsedTargetHistory, targetPerWeek);
       const entriesByDate = new Map<
         string,
         { dateKey: string; completed: boolean; note: string }
@@ -2379,6 +2399,7 @@ function parseB4WorkJson(
         title,
         ...(description ? { description } : {}),
         targetPerWeek,
+        ...(targetHistory.length > 0 ? { targetHistory } : {}),
         color: typeof h.color === "string" ? sanitizeLabelColor(h.color) : "#10b981",
         ...(parsedEntries.length > 0 ? { entries: parsedEntries } : {}),
       });
@@ -5032,6 +5053,9 @@ export function commitWorkspaceImport(
             title: h.title,
             ...(h.description ? { description: h.description } : {}),
             targetPerWeek: h.targetPerWeek,
+            ...(h.targetHistory && h.targetHistory.length > 0
+              ? { targetHistory: h.targetHistory }
+              : {}),
             color: h.color,
           },
           batchOpts,

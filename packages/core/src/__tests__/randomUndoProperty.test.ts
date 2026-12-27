@@ -293,7 +293,7 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
   const habits: Record<string, Record<string, unknown>> = {};
   for (const r of db
     .prepare(
-      `SELECT h.id, h.space_id, h.title, h.description, h.cadence, h.target_per_week, h.color, h.archived_at
+      `SELECT h.id, h.space_id, h.title, h.description, h.cadence, h.target_per_week, h.target_history_json, h.color, h.archived_at
        FROM habits h
        LEFT JOIN spaces s ON s.id = h.space_id
        WHERE h.deleted_at IS NULL AND (h.space_id IS NULL OR s.deleted_at IS NULL)
@@ -307,6 +307,7 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
       description: r.description,
       cadence: r.cadence,
       targetPerWeek: r.target_per_week,
+      targetHistory: JSON.parse(String(r.target_history_json ?? "[]")),
       color: r.color,
       archivedAt: r.archived_at,
     };

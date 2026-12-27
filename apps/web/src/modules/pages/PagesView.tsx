@@ -10,6 +10,7 @@ import { keepPage, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useOpenPage } from "../../lib/useOpenPage.ts";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../../ui/buttonStyles.ts";
+import { ErrorBoundary } from "../../ui/ErrorBoundary.tsx";
 import type { ModuleRouteProps } from "../types.ts";
 import { ALL_PAGES, PageList, usePageList } from "./PageList.tsx";
 import { PagePane } from "./PagePane.tsx";
@@ -197,17 +198,23 @@ export function PagesScreen(props: {
             className={openId ? "" : "@max-3xl:hidden"}
           >
             {openId ? (
-              <PagePane
-                id={openId}
-                find={find}
-                onFindConsumed={clearFind}
-                modules={modules}
-                spaces={spaces}
-                pins={props.pins}
-                tabSpaceId={spaceId}
-                onOpenItem={props.onOpenItem}
-                onDeleted={showNext}
-              />
+              <ErrorBoundary
+                key={openId}
+                label="this page"
+                message="Something went wrong while showing this page. You can try again or choose another page."
+              >
+                <PagePane
+                  id={openId}
+                  find={find}
+                  onFindConsumed={clearFind}
+                  modules={modules}
+                  spaces={spaces}
+                  pins={props.pins}
+                  tabSpaceId={spaceId}
+                  onOpenItem={props.onOpenItem}
+                  onDeleted={showNext}
+                />
+              </ErrorBoundary>
             ) : (
               <p className="p-6 text-center text-sm text-ink-secondary">
                 {list.isLoaded ? "Choose a page to read it." : "Loading..."}

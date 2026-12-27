@@ -988,4 +988,64 @@ describe("Today", () => {
       expect(pickerStatus.textContent).toContain("~17h 30m, of 6h");
     });
   });
+
+  describe("international keyboard shortcuts (#112)", () => {
+    const heading = () => screen.getByRole("heading", { level: 1 }).textContent;
+
+    it("steps between days with Shift+Arrow, German/French Option/AltGr brackets, and Russian keys", async () => {
+      showToday();
+      await screen.findByRole("heading", { level: 1 });
+      expect(heading()).toBe("Today");
+
+      // Universal secondary shortcuts: Shift+ArrowLeft / Shift+ArrowRight
+      fireEvent.keyDown(document.body, { key: "ArrowRight", shiftKey: true });
+      await waitFor(() => expect(heading()).toBe("Tomorrow"));
+      // Plain ArrowLeft without Shift does nothing
+      fireEvent.keyDown(document.body, { key: "ArrowLeft" });
+      expect(heading()).toBe("Tomorrow");
+      fireEvent.keyDown(document.body, { key: "ArrowLeft", shiftKey: true });
+      await waitFor(() => expect(heading()).toBe("Today"));
+
+      // German Mac Option+5 / Option+6
+      vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)" });
+      fireEvent.keyDown(document.body, { key: "[", code: "Digit5", altKey: true });
+      await waitFor(() => expect(heading()).toBe("Yesterday"));
+      fireEvent.keyDown(document.body, { key: "]", code: "Digit6", altKey: true });
+      await waitFor(() => expect(heading()).toBe("Today"));
+
+      // French Mac Option+Shift+5 / Option+Shift+°
+      fireEvent.keyDown(document.body, { key: "]", code: "Minus", altKey: true, shiftKey: true });
+      await waitFor(() => expect(heading()).toBe("Tomorrow"));
+      fireEvent.keyDown(document.body, { key: "[", code: "Digit5", altKey: true, shiftKey: true });
+      await waitFor(() => expect(heading()).toBe("Today"));
+
+      // German Windows AltGr+8 / AltGr+9 (Ctrl+Alt)
+      vi.stubGlobal("navigator", { platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0)" });
+      fireEvent.keyDown(document.body, { key: "[", code: "Digit8", ctrlKey: true, altKey: true });
+      await waitFor(() => expect(heading()).toBe("Yesterday"));
+      fireEvent.keyDown(document.body, { key: "]", code: "Digit9", ctrlKey: true, altKey: true });
+      await waitFor(() => expect(heading()).toBe("Today"));
+
+      // Russian BracketLeft/BracketRight (х/ъ) and KeyP (з) for Plan the day
+      fireEvent.keyDown(document.body, { key: "ъ", code: "BracketRight" });
+      await waitFor(() => expect(heading()).toBe("Tomorrow"));
+      fireEvent.keyDown(document.body, { key: "х", code: "BracketLeft" });
+      await waitFor(() => expect(heading()).toBe("Today"));
+      fireEvent.keyDown(document.body, { key: "з", code: "KeyP" });
+      await waitFor(() =>
+        expect(button("Plan the day").getAttribute("aria-expanded")).toBe("true"),
+      );
+
+      // Shift+Arrow inside an editable input never hijacks text selection
+      const input = document.createElement("input");
+      document.body.append(input);
+      try {
+        input.focus();
+        fireEvent.keyDown(input, { key: "ArrowRight", shiftKey: true });
+        expect(heading()).toBe("Today");
+      } finally {
+        input.remove();
+      }
+    });
+  });
 });

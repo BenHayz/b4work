@@ -16,6 +16,7 @@ import {
   isGChordActive,
   isModalOrDialogOpen,
 } from "../../lib/shortcutState.ts";
+import { matchesShortcut } from "../../lib/shortcuts.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { RestoreBackupDialog } from "../../settings/RestoreBackupDialog.tsx";
 import { readCorruptDatabaseError } from "../../shell/DamagedDatabaseScreen.tsx";
@@ -102,23 +103,30 @@ export default function TodayView(props: ModuleRouteProps) {
   }, [summary, canceledStatusIds, isToday, dateKey]);
 
   const showDay = (day: string) => onChangeDateKey?.(day === todayKey ? undefined : day);
-  const onKey = (key: string) => {
-    if (key === "[") showDay(shiftDateKey(dateKey, -1));
-    else if (key === "]") showDay(shiftDateKey(dateKey, 1));
+  const onAction = (action: "prev" | "next" | "pick") => {
+    if (action === "prev") showDay(shiftDateKey(dateKey, -1));
+    else if (action === "next") showDay(shiftDateKey(dateKey, 1));
     else if (!isPast) setWantsToPick(!wantsToPick);
   };
-  const onKeyRef = useRef(onKey);
-  onKeyRef.current = onKey;
+  const onActionRef = useRef(onAction);
+  onActionRef.current = onAction;
   useEffect(() => {
     const releaseGuard = acquireShortcutFieldGuard();
     function onKeyDown(e: KeyboardEvent) {
-      const key = e.key.toLowerCase();
-      if (key !== "[" && key !== "]" && (key !== "p" || e.repeat)) return;
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || e.isComposing) return;
+      const action =
+        matchesShortcut(e, "[") || matchesShortcut(e, "shift+ArrowLeft")
+          ? "prev"
+          : matchesShortcut(e, "]") || matchesShortcut(e, "shift+ArrowRight")
+            ? "next"
+            : !e.repeat && matchesShortcut(e, "P")
+              ? "pick"
+              : undefined;
+      if (!action) return;
       if (isGChordActive() || isChordEventConsumed(e) || isFieldGoneSuppressed(e)) return;
       if (isEditableElement(e.target) || isModalOrDialogOpen() || isItemPanelOpen()) return;
       e.preventDefault();
-      onKeyRef.current(key);
+      onActionRef.current(action);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -416,7 +424,7 @@ function ModuleSections(props: TodaySectionProps) {
     .sort((a, b) => a.order - b.order)
     .map(({ id, title, component: Component }) => (
       <Section key={id} title={title}>
-        <ErrorBoundary label={title}>
+        <ErrorBoundary key={dateKey} label={title}>
           <Suspense fallback={<p className="text-sm text-ink-secondary">Loading...</p>}>
             <Component key={dateKey} {...props} />
           </Suspense>
