@@ -21,6 +21,7 @@ export interface ModuleRouteProps {
   onOpenFocusWindow?: () => void;
   selectedDateKey?: string;
   onChangeDateKey?: (dateKey: string | undefined) => void;
+  selectedView?: string;
 }
 
 export interface SpaceViewProps {

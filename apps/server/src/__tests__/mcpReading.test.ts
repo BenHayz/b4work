@@ -546,6 +546,97 @@ describe("What agents read in B4Work", () => {
     });
   });
 
+  it("reports stale Later and 90-day untouched counts in get_briefing while respecting per_space scope", async () => {
+    let clock = new Date("2026-09-20T12:00:00");
+    const timedCore = new B4WorkCore(":memory:", { clock: () => clock });
+    const timedAgent = await connectAgent(await openDataFile(timedCore));
+    try {
+      const allowed = timedCore.createSpace({ name: "Website", template: "project" });
+      const blocked = timedCore.createSpace({ name: "Private", template: "project" });
+      const allowedTodo = allowed.statuses.find((s) => s.group === "todo")?.id;
+      const blockedBacklog = blocked.statuses.find((s) => s.group === "backlog")?.id;
+
+      // 93 days before 2026-12-22
+      timedCore.createItem({
+        title: "Old website later",
+        spaceId: allowed.space.id,
+        waitingOn: "date",
+      });
+      timedCore.createItem({
+        title: "Old website todo",
+        spaceId: allowed.space.id,
+        statusId: allowedTodo,
+      });
+      timedCore.createItem({
+        title: "Old private later",
+        spaceId: blocked.space.id,
+        waitingOn: "date",
+      });
+      timedCore.createItem({
+        title: "Old private backlog",
+        spaceId: blocked.space.id,
+        statusId: blockedBacklog,
+      });
+      timedCore.createItem({ title: "Old personal later", waitingOn: "date" });
+
+      // 10 days before 2026-12-22 (not stale!)
+      clock = new Date("2026-12-12T12:00:00");
+      timedCore.createItem({
+        title: "Fresh website later",
+        spaceId: allowed.space.id,
+        waitingOn: "date",
+      });
+
+      clock = new Date("2026-12-22T12:00:00");
+
+      const fullBriefing = await timedAgent.use("get_briefing", { week: "this" });
+      expect(fullBriefing.counts).toMatchObject({
+        forLater: 4,
+        inLaterOver4Weeks: 3,
+        untouchedOver90Days: 2,
+      });
+      expect(fullBriefing.weeklyReview).toMatchObject({
+        untouchedOver90Days: 2,
+      });
+      expect(titles(fullBriefing.weeklyReview.later).sort()).toEqual([
+        "Old personal later",
+        "Old private later",
+        "Old website later",
+      ]);
+      const fullUntouched = await timedAgent.use("list_items", {
+        view: "Untouched for a long time",
+      });
+      expect(fullUntouched.total).toBe(2);
+      expect(titles(fullUntouched.items).sort()).toEqual([
+        "Old private backlog",
+        "Old website todo",
+      ]);
+
+      // Restrict to Website only in per_space mode
+      timedCore.setModuleConfig("agents", { globalMode: "per_space" });
+      timedCore.setModuleConfig("agents", { spaceId: allowed.space.id, enabled: true });
+
+      const scopedBriefing = await timedAgent.use("get_briefing", { week: "this" });
+      expect(scopedBriefing.counts).toMatchObject({
+        forLater: 2,
+        inLaterOver4Weeks: 1,
+        untouchedOver90Days: 1,
+      });
+      expect(scopedBriefing.weeklyReview).toMatchObject({
+        untouchedOver90Days: 1,
+        later: [expect.objectContaining({ title: "Old website later" })],
+      });
+      const scopedUntouched = await timedAgent.use("list_items", {
+        view: "Untouched for a long time",
+      });
+      expect(scopedUntouched.total).toBe(1);
+      expect(titles(scopedUntouched.items)).toEqual(["Old website todo"]);
+    } finally {
+      await timedAgent.close();
+      timedCore.close();
+    }
+  });
+
   it("gives accurate weekly review numbers on Monday morning matching the app, and excludes closed Spaces (#111)", async () => {
     let now = new Date("2026-12-28T09:00:00"); // Monday
     const clock = () => now;

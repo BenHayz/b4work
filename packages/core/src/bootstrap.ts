@@ -30,11 +30,13 @@ import { applyPreset } from "./modules.ts";
 import { countPages } from "./pages.ts";
 import { listHydratedPins } from "./pins.ts";
 import { countWaitingProposals } from "./proposals.ts";
+import { getReminderSettings } from "./reminders.ts";
 import { GITHUB_SYNC_FAILING_SINCE_KEY } from "./routines.ts";
 import { addSample, getSample } from "./sample.ts";
 import { listSmartViews } from "./smartViews.ts";
 import { createSpace, listSpaces, listSpacesWithMeta } from "./spaces.ts";
 import { getT3Settings, listSpaceIdsWithProject } from "./t3Settings.ts";
+import { countOldLaterItems, countUntouchedBacklogItems } from "./weeklyReview.ts";
 
 const ONBOARDED_KEY = "onboarding_completed";
 export const DAILY_CAPACITY_MINUTES_KEY = "daily_capacity_minutes";
@@ -275,6 +277,7 @@ export function getBootstrap(
     backupCopyProblem,
     githubSyncProblem,
     requireBrowserToken: readAppState<boolean>(ctx, REQUIRE_BROWSER_TOKEN_KEY) === true,
+    reminderSettings: getReminderSettings(ctx),
     dailyCapacityMinutes: readDailyCapacityMinutes(ctx),
     counts: {
       intake: intakeCount,
@@ -284,6 +287,8 @@ export function getBootstrap(
       waitingOnAgents: waitingOnAgentsCount,
       pendingProposals: countWaitingProposals(ctx),
       later: laterCount,
+      laterStale: countOldLaterItems(ctx, todayDateKey),
+      untouchedBacklog: countUntouchedBacklogItems(ctx, todayDateKey),
       openItems,
       pages: pagesCount,
     },

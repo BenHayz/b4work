@@ -127,4 +127,35 @@ describe("GET /api/stream when an agent needs the user", () => {
     expect(text).not.toContain("event: alert");
     await tab.close();
   });
+
+  it("sends the opt-in morning summary alert over SSE once per local day", async () => {
+    const morningCore = new B4WorkCore(":memory:", {
+      clock: () => new Date(2026, 11, 27, 9, 15),
+    });
+    try {
+      morningCore.completeOnboarding({ presetId: "builder_pm" });
+      morningCore.updateReminderSettings({
+        morningReminderEnabled: true,
+        morningReminderTime: "09:00",
+      });
+      morningCore.createItem({ title: "Pay the rent", dueAt: "2026-12-27T23:59:59.000Z" });
+      const morningApp = createApp(morningCore, { authToken: TOKEN, agentToken: AGENT_TOKEN });
+
+      const first = await openStream(morningApp);
+      const firstText = await first.readUntil("Pay the rent");
+      expect(firstText).toContain("event: alert");
+      expect(firstText).toContain('"title":"Due today"');
+      expect(firstText).toContain('"route":"/today"');
+      await first.close();
+
+      // Reconnecting on the same local day does not send it again
+      const second = await openStream(morningApp);
+      morningCore.createItem({ title: "Marker item" });
+      const secondText = await second.readUntil("Marker item");
+      expect(secondText).not.toContain("event: alert");
+      await second.close();
+    } finally {
+      morningCore.close();
+    }
+  });
 });

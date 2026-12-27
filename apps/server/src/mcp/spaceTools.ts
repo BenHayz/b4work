@@ -128,6 +128,15 @@ function describeWeeklyReview(review: WeeklyReview, names: Names) {
       })),
       review.stuck.total,
     ),
+    later: atMost(
+      MAX_IN_BRIEFING,
+      review.later.items.map(({ item, since }) => ({
+        ...describeItem(item, names, review),
+        since: toLocalTime(since),
+      })),
+      review.later.total,
+    ),
+    untouchedOver90Days: review.untouchedBacklogCount || undefined,
     page: review.page && {
       id: shortId(review.page.id),
       title: cleanLine(review.page.title),
@@ -206,6 +215,8 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek) {
       waitingForUser: summary.needsMeItems ? undefined : counts.needsMe || undefined,
       inIntake: counts.intake || undefined,
       forLater: counts.later || undefined,
+      inLaterOver4Weeks: counts.laterStale || undefined,
+      untouchedOver90Days: counts.untouchedBacklog || undefined,
       waitingForApproval: counts.pendingProposals || undefined,
       pages: counts.pages || undefined,
     },

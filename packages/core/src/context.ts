@@ -13,6 +13,7 @@ import type {
   PageSort,
   SortDir,
   Space,
+  StatusGroup,
   UpdateItemInput,
   WaitingOnFilter,
 } from "@b4work/contracts";
@@ -39,6 +40,7 @@ export interface ListItemsFilter {
   /** A filter with several values asks for items with any of them. */
   labelId?: string | readonly string[];
   statusId?: string | readonly string[];
+  statusGroup?: StatusGroup | readonly StatusGroup[];
   titleContains?: string;
   parentId?: string | null;
   topLevelOnly?: boolean;
@@ -49,6 +51,8 @@ export interface ListItemsFilter {
   scheduledTo?: string;
   dueBefore?: string;
   dueAfter?: string;
+  /** Local day (inclusive): matches items whose `updated_at` falls on or before this day. */
+  updatedBefore?: string;
   /** Local days, the last one included. */
   completedFrom?: string;
   completedTo?: string;

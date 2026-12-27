@@ -2,6 +2,7 @@ import type { BootstrapPayload } from "@b4work/contracts";
 import { formatDateRange } from "@b4work/contracts/date";
 import { describeWork } from "@b4work/contracts/metrics";
 import { type ReviewedWeek, daysOfWeek } from "@b4work/contracts/weeklyReview";
+import { countOf } from "@b4work/contracts/words";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { api } from "../../lib/api.ts";
@@ -20,6 +21,7 @@ import { IntakeRow } from "../intake/IntakeRow.tsx";
 import { EachHabit } from "../metrics/Breakdown.tsx";
 import { DoneItems } from "../metrics/DoneItems.tsx";
 import { ItemsToPlan } from "../today/ItemsToPlan.tsx";
+import { LaterReviewSection } from "./LaterReviewSection.tsx";
 import { StuckItems } from "./StuckItems.tsx";
 import { WeekNotes } from "./WeekNotes.tsx";
 
@@ -71,13 +73,24 @@ export function WeeklyReviewPage(props: {
     );
   }
 
-  const { done, needsMe, intake, stuck, dueSoon, activeBlockerCounts, cycles } = review;
+  const {
+    done,
+    needsMe,
+    intake,
+    stuck,
+    later,
+    untouchedBacklogCount,
+    dueSoon,
+    activeBlockerCounts,
+    cycles,
+  } = review;
   // Until the other week has loaded, everything below the head is still about the one before
   const shownWeek = review.from === daysOfWeek("this", todayKey).from ? "this" : "last";
   const isOnEverywhere = (id: "habits" | "pages" | "metrics" | "intake") =>
     isModuleOn(bootstrap, id);
   const needsDecision =
-    needsMe.length + intake.total + stuck.total + bootstrap.counts.pendingProposals > 0;
+    needsMe.length + intake.total + stuck.total + later.total + bootstrap.counts.pendingProposals >
+    0;
   const hasOverdue = dueSoon.some(({ dueAt }) => dueAt && dueAt.slice(0, 10) < todayKey);
   const hasSideColumn = done.habits.length > 0 || cycles.length > 0 || isOnEverywhere("pages");
   return (
@@ -155,7 +168,27 @@ export function WeeklyReviewPage(props: {
               onOpenItem={onOpenItem}
             />
           )}
-          {!needsDecision && (
+          {later.total > 0 && (
+            <LaterReviewSection
+              later={later}
+              blockerCounts={activeBlockerCounts}
+              bootstrap={bootstrap}
+              onOpenItem={onOpenItem}
+            />
+          )}
+          {untouchedBacklogCount > 0 && (
+            <p className="text-sm text-ink-secondary">
+              <Link
+                to="/views"
+                search={{ view: "builtin:untouched" }}
+                className="text-link hover:underline"
+              >
+                {countOf(untouchedBacklogCount, "open item")} that nobody has touched for three
+                months
+              </Link>
+            </p>
+          )}
+          {!needsDecision && untouchedBacklogCount === 0 && (
             <Section title="Open decisions">
               <p className="text-sm text-ink-secondary">
                 None. Nobody waits for you, everything has its place, and nothing is stuck.

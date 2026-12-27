@@ -68,6 +68,7 @@ import {
   resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
 } from "./mirrorPaths.ts";
+import { MORNING_REMINDER_LAST_SENT_KEY } from "./reminders.ts";
 import { T3_MEMORY_KEY, T3_SETTINGS_KEY } from "./t3Settings.ts";
 import { UPDATE_CACHE_KEY, UPDATE_SETTINGS_KEY } from "./updateSettings.ts";
 
@@ -1580,7 +1581,9 @@ export function buildWorkspaceJsonExport(
 ): WorkspaceJsonExport {
   const includeHistory = options.includeHistory === true;
   const appState = core.listAllAppStateForExport();
-  for (const key of [...COMPUTER_SETTING_KEYS, "last_restore"]) delete appState[key];
+  for (const key of [...COMPUTER_SETTING_KEYS, "last_restore", MORNING_REMINDER_LAST_SENT_KEY]) {
+    delete appState[key];
+  }
   const smartViews = core.listSmartViews();
   const pageTemplates = core.listAllUserPageTemplatesForExport();
   const spaces: ExportedSpace[] = core
