@@ -1,5 +1,10 @@
 import type { Proposal, ProposalDiffSummary } from "@b4work/contracts";
 import { formatProposalDoneMessage } from "@b4work/contracts/proposalSummary";
+import {
+  appendSentence,
+  formatBulkEndedRepeatNote,
+  formatSingleEndedRepeatNote,
+} from "@b4work/contracts/recurrence";
 import { countOf } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
@@ -49,7 +54,7 @@ export function useApprovals(spaceId?: string, enabled = true) {
   const approve = useMutation({
     mutationFn: ({ request }: { request: Proposal; diff?: ProposalDiffSummary }) =>
       api.approveProposal(request.id),
-    onSuccess: async ({ proposal, batchId }, { diff }) => {
+    onSuccess: async ({ proposal, result, batchId, endedRepeat, endedRepeatCount }, { diff }) => {
       await reload();
       if (proposal.status === "failed") {
         const message = proposal.error?.includes("in the meantime, so nothing was changed")
@@ -57,7 +62,24 @@ export function useApprovals(spaceId?: string, enabled = true) {
           : `Approved "${proposal.title}", but it failed: ${proposal.error}`;
         offerUndo(message, null, "error");
       } else {
-        offerUndo(formatProposalDoneMessage(diff, proposal.title), batchId, "success");
+        const isBulk = Boolean(diff?.affected) && !diff?.entityId;
+        const resultObj =
+          result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+        const bulkTotal =
+          typeof resultObj?.updatedCount === "number"
+            ? resultObj.updatedCount +
+              (typeof resultObj.affectedSubtasks === "number" ? resultObj.affectedSubtasks : 0)
+            : typeof resultObj?.count === "number"
+              ? resultObj.count
+              : diff?.affected?.total;
+        const repeatNote = isBulk
+          ? formatBulkEndedRepeatNote(endedRepeatCount, bulkTotal)
+          : formatSingleEndedRepeatNote({ endedRepeat, endedRepeatCount });
+        offerUndo(
+          appendSentence(formatProposalDoneMessage(diff, proposal.title), repeatNote),
+          batchId,
+          "success",
+        );
       }
     },
   });

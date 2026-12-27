@@ -26,10 +26,21 @@ export interface RequestOutcome {
   batchId: string | null;
 }
 
+export interface CommandEffects {
+  endedRepeat?: boolean;
+  endedRepeatCount?: number;
+  archivedBecauseNoCanceledStatus?: boolean;
+}
+
+export interface CommandRunOutcome<T> {
+  result: T;
+  effects?: CommandEffects;
+}
+
 /** What agents can do with B4Work, whether it is running or not. */
 export interface AgentApi {
   get<T>(path: string, query?: Query): Promise<T>;
-  run<T>(command: Command, by: ChangeBy): Promise<T>;
+  run<T>(command: Command, by: ChangeBy): Promise<CommandRunOutcome<T>>;
   /** Asks the user first. */
   propose(
     command: Command,
@@ -116,8 +127,17 @@ function createApi(token: string, send: Send): AgentApi {
 
   return {
     get: (path, query = {}) => request(path + toSearch(query)),
-    run: async <T>({ commandId, payload }: Command, by: ChangeBy) =>
-      (await post<{ result: T }>(`/api/commands/${commandId}`, payload, by)).result,
+    run: async <T>({ commandId, payload }: Command, by: ChangeBy) => {
+      const response = await post<{ result: T; effects?: CommandEffects }>(
+        `/api/commands/${commandId}`,
+        payload,
+        by,
+      );
+      return {
+        result: response.result,
+        ...(response.effects ? { effects: response.effects } : {}),
+      };
+    },
     propose: ({ commandId, payload }, { title, fromOutside }, by) =>
       post("/api/proposals", { commandId, payload, title, tainted: fromOutside }, by),
     getFile: async (address) => new Uint8Array(await (await ask(address)).arrayBuffer()),

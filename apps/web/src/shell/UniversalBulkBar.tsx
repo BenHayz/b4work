@@ -8,6 +8,7 @@ import type {
   WaitingOn,
 } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
+import { appendSentence, formatBulkEndedRepeatNote } from "@b4work/contracts/recurrence";
 import { subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { countOf, describeCounts } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -154,6 +155,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
         sourceSpaceName: sharedSpace?.space.name ?? null,
         multipleSpaces: !sharedSpace,
         archivedCanceledCount: res.archivedCanceledCount ?? 0,
+        endedRepeatCount: res.endedRepeatCount ?? 0,
         openSubtaskIds: res.openSubtaskIds ?? [],
       };
     },
@@ -169,6 +171,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
         sourceSpaceName,
         multipleSpaces,
         archivedCanceledCount,
+        endedRepeatCount,
         openSubtaskIds,
       },
       { message },
@@ -183,23 +186,33 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
           [movedPagesCount, "page"],
         ]);
         let fullMessage = `${message} (${counts})`;
-        const detached = formatDetachedFromParents(detachedParents, updatedCount);
-        if (detached) {
-          fullMessage += `. ${detached}`;
-        }
+        fullMessage = appendSentence(
+          fullMessage,
+          formatDetachedFromParents(detachedParents, updatedCount),
+        );
         if (archivedCanceledCount > 0) {
-          fullMessage += `. Archived ${countOf(archivedCanceledCount, "canceled item")} because the destination has no canceled status.`;
+          fullMessage = appendSentence(
+            fullMessage,
+            `Archived ${countOf(archivedCanceledCount, "canceled item")} because the destination has no canceled status.`,
+          );
         }
-        const stayed = formatStayedBehind(droppedLabels, droppedCycles, sourceSpaceName, {
-          multipleSpaces,
-        });
-        if (stayed) {
-          fullMessage += `. ${stayed}`;
-        }
+        fullMessage = appendSentence(
+          fullMessage,
+          formatBulkEndedRepeatNote(endedRepeatCount, updatedCount + affectedSubtasks),
+        );
+        fullMessage = appendSentence(
+          fullMessage,
+          formatStayedBehind(droppedLabels, droppedCycles, sourceSpaceName, {
+            multipleSpaces,
+          }),
+        );
         let next: { label: string; run: () => void } | undefined;
         if (openSubtaskIds.length > 0) {
           const n = openSubtaskIds.length;
-          fullMessage += `. ${countOf(n, "subtask")} ${n === 1 ? "is" : "are"} still open`;
+          fullMessage = appendSentence(
+            fullMessage,
+            `${countOf(n, "subtask")} ${n === 1 ? "is" : "are"} still open`,
+          );
           next = {
             label: "Complete them",
             run: () => completeSubtasks.mutate(openSubtaskIds),

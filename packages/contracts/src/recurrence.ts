@@ -252,3 +252,47 @@ export function formatRepeatRuleLabel(
   }
   return rule.interval === 1 ? "Monthly" : `Every ${rule.interval} months`;
 }
+
+/** Joins a follow-up sentence onto a message without producing double periods. */
+export function appendSentence(base: string, extra: string | null | undefined): string {
+  if (!extra) return base;
+  const trimmed = extra.trim();
+  if (!trimmed) return base;
+  return base.endsWith(".") ? `${base} ${trimmed}` : `${base}. ${trimmed}`;
+}
+
+/**
+ * Plain-language sentence explaining that an item's (or its subtasks') live repeat ended when
+ * archived or canceled. Shared across web toasts, CLI output, and MCP responses.
+ */
+export function formatSingleEndedRepeatNote(params: {
+  endedRepeat?: boolean;
+  endedRepeatCount?: number;
+}): string | null {
+  const count = params.endedRepeatCount ?? (params.endedRepeat ? 1 : 0);
+  if (count <= 0) return null;
+  if (params.endedRepeat) {
+    if (count === 1) return "It won't come back.";
+    return `${count} of them repeat and won't come back.`;
+  }
+  return count === 1
+    ? "1 subtask repeats and won't come back."
+    : `${count} subtasks repeat and won't come back.`;
+}
+
+/**
+ * Plain-language sentence for bulk actions and "Archive all" when one or more items had a live
+ * repeat that ended.
+ */
+export function formatBulkEndedRepeatNote(
+  endedRepeatCount: number | undefined,
+  totalAffectedCount?: number,
+): string | null {
+  if (!endedRepeatCount || endedRepeatCount <= 0) return null;
+  if (totalAffectedCount === 1 && endedRepeatCount === 1) {
+    return "It won't come back.";
+  }
+  return endedRepeatCount === 1
+    ? "1 of them repeats and won't come back."
+    : `${endedRepeatCount} of them repeat and won't come back.`;
+}

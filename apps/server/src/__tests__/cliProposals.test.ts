@@ -304,4 +304,122 @@ describe("b4work proposals list", () => {
       },
     ]);
   });
+
+  it("reports repeat-ended warnings in b4work approvals list and approve (direct SQLite + live daemon, text + --json) (#32)", async () => {
+    const { space, statuses } = core.createSpace({ name: "Home", template: "project" });
+    const done = statuses.find((s) => s.group === "done");
+    const canceled = statuses.find((s) => s.group === "canceled");
+    if (!done || !canceled) throw new Error("Missing statuses");
+    const weekly = { frequency: "weekly" as const, interval: 1, from: "scheduled" as const };
+    const now = "2026-12-26T10:00:00.000Z";
+
+    const plants = core.createItem({
+      spaceId: space.id,
+      title: "Water the plants",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+    const cat = core.createItem({
+      spaceId: space.id,
+      title: "Feed the cat",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+    const alreadyDone = core.createItem({
+      spaceId: space.id,
+      title: "Pay electric bill",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+    core.updateItem(alreadyDone.id, { statusId: done.id });
+
+    const cancelProp = propose("items.update", "Cancel watering", {
+      id: plants.id,
+      statusId: canceled.id,
+    });
+    const archiveProp = propose("items.update", "Archive cat feeding", {
+      id: cat.id,
+      archivedAt: now,
+    });
+    const archiveDoneProp = propose("items.update", "Archive paid bill", {
+      id: alreadyDone.id,
+      archivedAt: now,
+    });
+
+    const { direct, viaDaemon } = await listBothWays();
+    for (const out of [direct, viaDaemon]) {
+      expect(out).toContain('      Cancels the item "Water the plants"');
+      expect(out).toContain("      It won't repeat again\n");
+      expect(out).toContain('      Archives the item "Feed the cat"\n');
+      // Paid bill is already done, so its proposal block MUST NOT claim it won't repeat again
+      const blocks = out.split(/\n {2}- \[/);
+      const paidBlock = blocks.find((b) => b.includes("Archive paid bill"));
+      expect(paidBlock).toBeDefined();
+      expect(paidBlock).not.toContain("won't repeat again");
+    }
+
+    // Approve single cancel directly (SQLite) -> prints "It won't come back."
+    let directOut = "";
+    const appendDirect = (t: string) => {
+      directOut += t;
+    };
+    expect(
+      await runProposalsCommand({
+        dbPath,
+        explicitDbFlag: true,
+        subcommand: "approve",
+        idOrPrefix: cancelProp.id.slice(0, 8),
+        io: { stdout: appendDirect, stderr: appendDirect },
+      }),
+    ).toBe(0);
+    expect(directOut).toContain("It won't come back.");
+
+    // Approve single archive via live daemon HTTP with --json -> includes endedRepeat: true
+    const server = serve({
+      fetch: createApp(core, { authToken: TOKEN }).fetch,
+      hostname: "127.0.0.1",
+      port: 0,
+    });
+    await new Promise<void>((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      let httpJsonOut = "";
+      const appendHttpJson = (t: string) => {
+        httpJsonOut += t;
+      };
+      expect(
+        await runProposalsCommand({
+          dbPath,
+          explicitHttpTarget: true,
+          envUrl: url,
+          envToken: TOKEN,
+          subcommand: "approve",
+          idOrPrefix: archiveProp.id.slice(0, 8),
+          json: true,
+          io: { stdout: appendHttpJson, stderr: appendHttpJson },
+        }),
+      ).toBe(0);
+      expect(JSON.parse(httpJsonOut)).toMatchObject({ endedRepeat: true, endedRepeatCount: 1 });
+
+      // Approving archive of already-done item does NOT print "won't come back"
+      let doneOut = "";
+      const appendDone = (t: string) => {
+        doneOut += t;
+      };
+      expect(
+        await runProposalsCommand({
+          dbPath,
+          explicitHttpTarget: true,
+          envUrl: url,
+          envToken: TOKEN,
+          subcommand: "approve",
+          idOrPrefix: archiveDoneProp.id.slice(0, 8),
+          io: { stdout: appendDone, stderr: appendDone },
+        }),
+      ).toBe(0);
+      expect(doneOut).not.toContain("won't come back");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

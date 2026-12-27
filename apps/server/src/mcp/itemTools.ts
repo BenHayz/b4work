@@ -10,6 +10,8 @@ import {
   type SmartView,
   cleanLine,
   cleanText,
+  formatBulkEndedRepeatNote,
+  formatSingleEndedRepeatNote,
 } from "@b4work/contracts";
 import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import { z } from "zod";
@@ -387,13 +389,41 @@ export const updateItem = defineTool({
     const commands = await toUpdateCommands(input, names, api);
     let batchId: string | undefined;
     let updated = 0;
+    let endedRepeatCount = 0;
     for (const command of commands) {
-      const change = await changes.run<Item | { updatedCount: number }>(command);
+      const change = await changes.run<Item | { updatedCount: number; endedRepeatCount?: number }>(
+        command,
+      );
       batchId = change.batchId;
-      if ("id" in change.result) return { ...describeItem(change.result, names), batchId };
+      if ("id" in change.result) {
+        const effects = change.effects;
+        const singleNote = effects ? formatSingleEndedRepeatNote(effects) : null;
+        return {
+          ...describeItem(change.result, names),
+          ...(effects?.endedRepeat ? { endedRepeat: true } : {}),
+          ...((effects?.endedRepeatCount ?? 0) > 1
+            ? { endedRepeatCount: effects?.endedRepeatCount }
+            : !effects?.endedRepeat && (effects?.endedRepeatCount ?? 0) > 0
+              ? { endedRepeatCount: effects?.endedRepeatCount }
+              : {}),
+          ...(singleNote
+            ? {
+                note: `${singleNote.replace(/\.$/, "")}; no next occurrence was made.`,
+              }
+            : {}),
+          batchId,
+        };
+      }
       updated += change.result.updatedCount;
+      endedRepeatCount += change.result.endedRepeatCount ?? 0;
     }
-    return { updated, batchId };
+    const bulkNote = formatBulkEndedRepeatNote(endedRepeatCount, updated);
+    return {
+      updated,
+      ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
+      ...(bulkNote ? { note: `${bulkNote.replace(/\.$/, "")}; no next occurrence was made.` } : {}),
+      batchId,
+    };
   },
 });
 

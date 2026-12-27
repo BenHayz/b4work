@@ -327,6 +327,13 @@ describe("in a window of the desktop app", () => {
     await screen.findByRole("navigation", { name: "Workspace navigation" });
     expect(app.start).toHaveBeenCalledOnce();
   });
+
+  it("opens the linked item when visiting /?item=<id> (as from a calendar event URL)", async () => {
+    const { item } = await api.createItem({ title: "Renew the web address" });
+    open(`/?item=${item.id}`);
+    const panel = await screen.findByRole("complementary", { name: "Item" });
+    await within(panel).findByDisplayValue("Renew the web address");
+  });
 });
 
 describe("the settings of the desktop app", () => {

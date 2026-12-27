@@ -14,6 +14,7 @@ import { capitalize, countOf } from "@b4work/contracts/words";
 import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
 import type { CoreContext } from "./context.ts";
 import { getCycle, listOpenItemIds } from "./cycles.ts";
+import { hasLiveRepeat } from "./items.ts";
 import { findMatchingLabelForSpace, getLabel } from "./labels.ts";
 import { listRawModuleConfigs } from "./modules.ts";
 import { getTodaySummary } from "./today.ts";
@@ -768,6 +769,94 @@ function describeSingleSubtaskCascade(
   };
 }
 
+function isPatchCompleting(ctx: CoreContext, patch: Record<string, unknown>): boolean {
+  if (patch.completedAt !== undefined && patch.completedAt !== null) return true;
+  if (
+    typeof patch.statusId === "string" &&
+    patch.statusId.length > 0 &&
+    patch.completedAt !== null
+  ) {
+    return getStatusGroupById(ctx, patch.statusId) === "done";
+  }
+  return false;
+}
+
+/**
+ * Counts how many distinct items (direct targets + cascading open subtasks) currently have a live
+ * repeat that would end on archive or cancel. Uses the same `hasLiveRepeat` rule as `items.ts`, so
+ * already-completed, already-canceled, and already-archived items are never counted.
+ */
+function countEndingRepeatsForTargets(
+  ctx: CoreContext,
+  targets: readonly Item[],
+  action: "archive" | "cancel",
+  options: { completing?: boolean; clearsRepeat?: boolean } = {},
+): { directRepeating: number; subtaskRepeating: number } {
+  if (options.completing || options.clearsRepeat) {
+    return { directRepeating: 0, subtaskRepeating: 0 };
+  }
+  const seen = new Set<string>();
+  let directRepeating = 0;
+  const cascadingIds: string[] = [];
+  for (const target of targets) {
+    if (hasLiveRepeat(ctx, target) && !seen.has(target.id)) {
+      seen.add(target.id);
+      directRepeating += 1;
+    }
+    if (action === "archive" && target.archivedAt === null) {
+      cascadingIds.push(target.id);
+    } else if (action === "cancel" && getStatusGroupById(ctx, target.statusId) !== "canceled") {
+      cascadingIds.push(target.id);
+    }
+  }
+  let subtaskRepeating = 0;
+  if (cascadingIds.length > 0) {
+    const rows = findAffectedWithCascade(ctx, cascadingIds, {
+      cascadesExpr:
+        action === "archive"
+          ? "i.archived_at IS NULL"
+          : '(st."group" IS NULL OR st."group" != \'canceled\')',
+      childFilter: OPEN_ITEM_SQL,
+    });
+    for (const row of rows) {
+      if (row.picked !== 0 || seen.has(row.id)) continue;
+      const sub = ctx.getItem(row.id);
+      if (sub && hasLiveRepeat(ctx, sub)) {
+        seen.add(sub.id);
+        subtaskRepeating += 1;
+      }
+    }
+  }
+  return { directRepeating, subtaskRepeating };
+}
+
+function formatSingleRepeatEndingNote(counts: {
+  directRepeating: number;
+  subtaskRepeating: number;
+}): string | null {
+  const total = counts.directRepeating + counts.subtaskRepeating;
+  if (total <= 0) return null;
+  if (counts.directRepeating > 0 && counts.subtaskRepeating === 0) {
+    return "It won't repeat again";
+  }
+  if (counts.directRepeating === 0) {
+    return `${countOf(counts.subtaskRepeating, "repeating subtask")} won't repeat again`;
+  }
+  return `${countOf(total, "repeating item")} won't repeat again`;
+}
+
+function formatBulkRepeatEndingNote(
+  targetCount: number,
+  counts: { directRepeating: number; subtaskRepeating: number },
+): string | null {
+  const total = counts.directRepeating + counts.subtaskRepeating;
+  if (total <= 0) return null;
+  if (targetCount === 1 && counts.directRepeating === 1 && counts.subtaskRepeating === 0) {
+    return "It won't repeat again";
+  }
+  return `${countOf(total, "repeating item")} won't repeat again`;
+}
+
 /**
  * Consequence notes that belong on the approval card besides the field rows and affected list:
  * Space-local labels/cycles left behind on a move, and repeating items stopped by archiving/canceling.
@@ -793,8 +882,14 @@ export function describeProposalNotes(
       });
       notes.push(...drops.notes);
     }
-    if ((action === "archive" || action === "cancel") && existing.repeatRule !== null) {
-      notes.push("It won't repeat again");
+    if (action === "archive" || action === "cancel") {
+      const note = formatSingleRepeatEndingNote(
+        countEndingRepeatsForTargets(ctx, [existing], action, {
+          completing: isPatchCompleting(ctx, payload),
+          clearsRepeat: payload.repeatRule === null,
+        }),
+      );
+      if (note) notes.push(note);
     }
     return notes;
   }
@@ -805,8 +900,11 @@ export function describeProposalNotes(
     typeof payload.id === "string"
   ) {
     const existing = ctx.getItem(payload.id);
-    if (existing && !existing.archivedAt && existing.repeatRule !== null) {
-      notes.push("It won't repeat again");
+    if (existing) {
+      const note = formatSingleRepeatEndingNote(
+        countEndingRepeatsForTargets(ctx, [existing], "archive"),
+      );
+      if (note) notes.push(note);
     }
     return notes;
   }
@@ -828,17 +926,55 @@ export function describeProposalNotes(
       notes.push(...drops.notes);
     }
     if (action === "archive" || action === "cancel") {
-      const repeating = targets.filter((t) => {
-        if (t.repeatRule === null || t.archivedAt !== null) return false;
-        return action === "cancel" ? getStatusGroupById(ctx, t.statusId) !== "canceled" : true;
-      }).length;
-      if (repeating > 0) {
-        notes.push(
-          ids.length === 1
-            ? "It won't repeat again"
-            : `${countOf(repeating, "repeating item")} won't repeat again`,
-        );
-      }
+      const note = formatBulkRepeatEndingNote(
+        ids.length,
+        countEndingRepeatsForTargets(ctx, targets, action, {
+          completing: isPatchCompleting(ctx, patch),
+        }),
+      );
+      if (note) notes.push(note);
+    }
+    return notes;
+  }
+
+  if (commandId === "today.welcome_back_clear" && payload.action === "drop_all") {
+    const todayKey = ctx.todayDateKey();
+    const dateKey = typeof payload.dateKey === "string" ? payload.dateKey : todayKey;
+    const only = payload.itemIds === undefined ? null : new Set(readPayloadIds(payload.itemIds));
+    const targets = (
+      ctx.isModuleEnabled("today") ? getTodaySummary(ctx, dateKey).rolloverItems : []
+    ).filter((item) => only === null || only.has(item.id));
+    const note = formatBulkRepeatEndingNote(
+      targets.length,
+      countEndingRepeatsForTargets(ctx, targets, "archive"),
+    );
+    if (note) notes.push(note);
+    return notes;
+  }
+
+  if (commandId === "board.reorder_items") {
+    const moves = (Array.isArray(payload.moves) ? payload.moves : []) as Array<{
+      id?: unknown;
+      statusId?: unknown;
+    }>;
+    const canceledIds = readPayloadIds(
+      moves
+        .filter(
+          (move) =>
+            typeof move.statusId === "string" &&
+            getStatusGroupById(ctx, move.statusId) === "canceled",
+        )
+        .map((move) => move.id),
+    );
+    if (canceledIds.length > 0) {
+      const targets = canceledIds
+        .map((id) => ctx.getItem(id))
+        .filter((item): item is Item => item !== null);
+      const note = formatBulkRepeatEndingNote(
+        readPayloadIds(moves.map((move) => move.id)).length,
+        countEndingRepeatsForTargets(ctx, targets, "cancel"),
+      );
+      if (note) notes.push(note);
     }
     return notes;
   }

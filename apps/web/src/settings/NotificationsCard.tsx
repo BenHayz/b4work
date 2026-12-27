@@ -1,4 +1,12 @@
-import type { BootstrapPayload } from "@b4work/contracts";
+import type {
+  BootstrapPayload,
+  ReminderSettings,
+  UpdateReminderSettingsInput,
+} from "@b4work/contracts";
+import { DEFAULT_REMINDER_SETTINGS, isValidReminderTime } from "@b4work/contracts/reminders";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useState } from "react";
+import { api } from "../lib/api.ts";
 import { isModuleOn } from "../lib/modules.ts";
 import {
   type NotificationState,
@@ -7,8 +15,10 @@ import {
   turnOnNotifications,
   useNotificationState,
 } from "../lib/notifications.ts";
+import { queryKeys } from "../lib/queryKeys.ts";
 import { Switch } from "../ui/Switch.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { FIELD } from "../ui/fieldStyles.ts";
 import { SettingsCard } from "./SettingsCard.tsx";
 
 function describe(state: NotificationState): string {
@@ -40,9 +50,10 @@ export function NotificationsCard(props: { bootstrap: BootstrapPayload }) {
   const hasAgents = props.bootstrap.modules.some(
     ({ manifest, globalMode }) => manifest.id === "agents" && globalMode !== "disabled",
   );
+  const hasToday = isModuleOn(props.bootstrap, "today");
   const reasons = [
     hasAgents ? "when an agent asks you something, wants your approval or hands in work" : "",
-    isModuleOn(props.bootstrap, "today") ? "when a focus timer ends" : "",
+    hasToday ? "when a focus timer ends" : "",
   ].filter(Boolean);
   if (reasons.length === 0) return null;
 
@@ -73,6 +84,94 @@ export function NotificationsCard(props: { bootstrap: BootstrapPayload }) {
           </button>
         )}
       </div>
+      {hasToday && (
+        <MorningReminderRow
+          notificationsOn={state === "on"}
+          initial={props.bootstrap.reminderSettings ?? DEFAULT_REMINDER_SETTINGS}
+        />
+      )}
     </SettingsCard>
+  );
+}
+
+function MorningReminderRow(props: { notificationsOn: boolean; initial: ReminderSettings }) {
+  const queryClient = useQueryClient();
+  const timeId = useId();
+  const [settings, setSettings] = useState<ReminderSettings>(props.initial);
+  const [timeDraft, setTimeDraft] = useState(props.initial.morningReminderTime);
+
+  useEffect(() => {
+    setSettings({
+      morningReminderEnabled: props.initial.morningReminderEnabled,
+      morningReminderTime: props.initial.morningReminderTime,
+      calendarFeedReminders: props.initial.calendarFeedReminders,
+    });
+    setTimeDraft(props.initial.morningReminderTime);
+  }, [
+    props.initial.morningReminderEnabled,
+    props.initial.morningReminderTime,
+    props.initial.calendarFeedReminders,
+  ]);
+
+  const save = useMutation({
+    mutationFn: (patch: UpdateReminderSettingsInput) => api.updateReminderSettings(patch),
+    onSuccess: (saved) => {
+      setSettings(saved);
+      setTimeDraft(saved.morningReminderTime);
+      queryClient.setQueryData(queryKeys.reminderSettings(), saved);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    },
+    meta: { showsOwnError: true },
+  });
+
+  const canToggle = props.notificationsOn || settings.morningReminderEnabled;
+
+  return (
+    <div className="space-y-2.5 border-t border-border-subtle pt-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="font-medium text-ink-primary">Morning reminder</div>
+          <p className="text-ink-secondary">
+            Once a day when something is due or left from earlier.
+          </p>
+        </div>
+        <Switch
+          checked={settings.morningReminderEnabled}
+          label="Morning reminder"
+          disabled={save.isPending || !canToggle}
+          onChange={(morningReminderEnabled) => save.mutate({ morningReminderEnabled })}
+        />
+      </div>
+      {!props.notificationsOn && (
+        <p className="text-ink-secondary">Turn on notifications above to get a morning reminder.</p>
+      )}
+      {settings.morningReminderEnabled && (
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor={timeId} className="text-ink-secondary">
+            Start time
+          </label>
+          <input
+            id={timeId}
+            type="time"
+            aria-label="Morning reminder time"
+            value={timeDraft}
+            disabled={save.isPending}
+            onChange={(e) => {
+              const next = e.target.value;
+              setTimeDraft(next);
+              if (isValidReminderTime(next) && next !== settings.morningReminderTime) {
+                save.mutate({ morningReminderTime: next });
+              }
+            }}
+            className={`${FIELD} w-auto`}
+          />
+        </div>
+      )}
+      {save.error && (
+        <p role="alert" className="text-danger">
+          {save.error.message}
+        </p>
+      )}
+    </div>
   );
 }

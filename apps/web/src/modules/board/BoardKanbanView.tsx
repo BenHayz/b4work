@@ -1,5 +1,7 @@
 import type { FieldDefinition, Item, Label, Status } from "@b4work/contracts";
 import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
+import { appendSentence, formatSingleEndedRepeatNote } from "@b4work/contracts/recurrence";
+import { countOf } from "@b4work/contracts/words";
 import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -11,6 +13,7 @@ import { createClientBatchId } from "../../lib/batchId.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useToast } from "../../lib/toast.tsx";
+import { useCompleteOpenSubtasks } from "../../lib/useCompleteOpenSubtasks.ts";
 import { useDropGroup, useGroupDrag } from "../../lib/useGroupDrag.ts";
 import { type ItemActions, useItemActions } from "../../lib/useItemActions.ts";
 import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
@@ -48,6 +51,7 @@ export default function BoardKanbanView(props: SpaceViewProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const offerUndo = useOfferUndo();
+  const completeSubtasks = useCompleteOpenSubtasks();
   const actions = useItemActions();
   const todayKey = useTodayDateKey();
   const { space, statuses: allStatuses, fieldDefinitions } = props.space;
@@ -101,8 +105,14 @@ export default function BoardKanbanView(props: SpaceViewProps) {
   const selection = useItemSelection(openColumns.flat());
 
   const reorder = useMutation({
-    mutationFn: ({ moves, batchId }: { moves: Move[]; batchId: string; message?: string }) =>
-      api.reorderItems({ spaceId: space.id, moves }, { batchId }),
+    mutationFn: ({
+      moves,
+      batchId,
+    }: {
+      moves: Move[];
+      batchId: string;
+      moved?: { title: string; statusName: string };
+    }) => api.reorderItems({ spaceId: space.id, moves }, { batchId }),
     meta: { showsOwnError: true },
     onMutate: async ({ moves }) => {
       const pages = { queryKey: queryKeys.spaceItems(space.id) };
@@ -134,8 +144,31 @@ export default function BoardKanbanView(props: SpaceViewProps) {
       for (const [key, page] of context?.before ?? []) queryClient.setQueryData(key, page);
       toast.push({ tone: "error", message: "The card couldn't be moved" });
     },
-    onSuccess: (_res, { batchId, message }) => {
-      if (message) offerUndo(message, batchId);
+    onSuccess: (res, { batchId, moved }) => {
+      if (!moved) return;
+      const subtasks = res.affectedSubtasks
+        ? ` and ${countOf(res.affectedSubtasks, "subtask")}`
+        : "";
+      const base = appendSentence(
+        `Moved "${moved.title}"${subtasks} to ${moved.statusName}`,
+        formatSingleEndedRepeatNote(res),
+      );
+      if (res.openSubtaskIds && res.openSubtaskIds.length > 0) {
+        const n = res.openSubtaskIds.length;
+        const openIds = res.openSubtaskIds;
+        offerUndo(
+          appendSentence(base, `${countOf(n, "subtask")} ${n === 1 ? "is" : "are"} still open`),
+          batchId,
+          {
+            next: {
+              label: "Complete them",
+              run: () => completeSubtasks.mutate(openIds),
+            },
+          },
+        );
+      } else {
+        offerUndo(base, batchId);
+      }
     },
     onSettled: () => invalidateWorkspaceItemQueries(queryClient),
   });
@@ -153,8 +186,8 @@ export default function BoardKanbanView(props: SpaceViewProps) {
       reorder.mutate({
         moves,
         batchId: createClientBatchId(),
-        message: isOtherColumn
-          ? `Moved "${dragged.title}" to ${statusById.get(statusId)?.name}`
+        moved: isOtherColumn
+          ? { title: dragged.title, statusName: statusById.get(statusId)?.name ?? "" }
           : undefined,
       });
     },

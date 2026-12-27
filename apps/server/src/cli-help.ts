@@ -247,6 +247,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
         "--include-completed": "With what is done",
         "--full": "With notes",
         "--no-cycles": "Without cycles",
+        "--reminders": "With morning reminders on deadlines",
       },
     },
     trash: {

@@ -1,4 +1,5 @@
 import type { BootstrapPayload, Item, WelcomeBackAction } from "@b4work/contracts";
+import { appendSentence, formatBulkEndedRepeatNote } from "@b4work/contracts/recurrence";
 import { countOf } from "@b4work/contracts/words";
 import { Archive, CalendarCheck, Clock } from "lucide-react";
 import type { ReactNode } from "react";
@@ -160,11 +161,14 @@ export function ItemsToPlan(props: {
 export function LeftoversMenu(props: { dateKey: string }) {
   const { dateKey } = props;
   const change = useUndoableChange();
-  const clear = (action: WelcomeBackAction, describe: (items: string) => string) =>
+  const clear = (
+    action: WelcomeBackAction,
+    describe: (items: string, res: { count: number; endedRepeatCount?: number }) => string,
+  ) =>
     change.mutate({
       run: async (options) => {
-        const { count } = await api.welcomeBackClear({ action, dateKey }, options);
-        return describe(countOf(count, "item"));
+        const res = await api.welcomeBackClear({ action, dateKey }, options);
+        return describe(countOf(res.count, "item"), res);
       },
     });
   return (
@@ -192,7 +196,13 @@ export function LeftoversMenu(props: { dateKey: string }) {
                 label: "Archive all",
                 icon: Archive,
                 disabled: change.isPending,
-                onSelect: () => clear("drop_all", (items) => `Archived ${items}`),
+                onSelect: () =>
+                  clear("drop_all", (items, res) =>
+                    appendSentence(
+                      `Archived ${items}`,
+                      formatBulkEndedRepeatNote(res.endedRepeatCount, res.count),
+                    ),
+                  ),
               },
             ],
           },

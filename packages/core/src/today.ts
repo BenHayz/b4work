@@ -9,7 +9,7 @@ import type {
 } from "@b4work/contracts";
 import { agentName, formatDuration, getLocalDateKey, shiftDateKey } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
-import type { CoreContext, MutationOptions } from "./context.ts";
+import type { CoreContext, ItemUpdateEffects, MutationOptions } from "./context.ts";
 import { DUE_SOON_DAYS, listDueItems, waitingOnAfterLater } from "./deadlines.ts";
 import { B4WorkError } from "./errors.ts";
 import { getFocusSummaryForDate } from "./focus.ts";
@@ -533,7 +533,7 @@ export function welcomeBackClear(
   ctx: CoreContext,
   input: WelcomeBackClearInput,
   options: MutationOptions = {},
-): { batchId: string; count: number; items: Item[] } {
+): { batchId: string; count: number; items: Item[]; endedRepeatCount?: number } {
   ctx.assertModuleEnabled("today");
   const targetDate = input.dateKey ?? ctx.todayDateKey();
   const batchId = options.batchId ?? randomUUID();
@@ -566,18 +566,32 @@ export function welcomeBackClear(
     const rolloverAction =
       input.action === "keep_today" ? "today" : input.action === "park_later" ? "later" : "drop";
 
+    const endedRepeatIds = new Set<string>();
     const updated: Item[] = [];
     for (const item of targets) {
+      const perItemEffects: ItemUpdateEffects = {
+        affectedSubtasks: 0,
+        archivedBecauseNoCanceledStatus: false,
+        endedRepeatCount: 0,
+        endedRepeatIds,
+        openSubtaskIds: [],
+      };
       updated.push(
         rolloverItem(
           ctx,
           { id: item.id, action: rolloverAction, dateKey: targetDate },
-          { ...options, batchId },
+          { ...options, batchId, itemEffects: perItemEffects },
         ),
       );
     }
 
-    return { batchId, count: updated.length, items: updated };
+    const endedRepeatCount = endedRepeatIds.size;
+    return {
+      batchId,
+      count: updated.length,
+      items: updated,
+      ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
+    };
   });
 }
 

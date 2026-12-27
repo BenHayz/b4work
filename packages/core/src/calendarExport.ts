@@ -1,9 +1,15 @@
-import { DateKeySchema, shiftDateKey } from "@b4work/contracts";
+import {
+  DEFAULT_DAEMON_PORT,
+  DateKeySchema,
+  formatIcsMorningTrigger,
+  shiftDateKey,
+} from "@b4work/contracts";
 import type { CoreContext } from "./context.ts";
 import * as cyclesDomain from "./cycles.ts";
 import { B4WorkError } from "./errors.ts";
 import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
+import { getReminderSettings } from "./reminders.ts";
 import * as spacesDomain from "./spaces.ts";
 
 export interface CalendarIcsExportOptions {
@@ -15,6 +21,15 @@ export interface CalendarIcsExportOptions {
   summaryOnly?: boolean;
   /** Default `false`: skips already-imported `.ics` connector events to prevent sync echo loops. */
   includeImportedIcs?: boolean;
+  /**
+   * Whether to attach morning RFC 5545 `VALARM` reminders to open due-date events.
+   * Defaults to the workspace's saved `calendarFeedReminders` setting (off by default).
+   */
+  includeReminders?: boolean;
+  /** Optional local `HH:MM` morning time for `VALARM` triggers (defaults to saved `morningReminderTime`, `"09:00"` -> `PT9H`). */
+  reminderTime?: string;
+  /** Base origin for item `URL:` properties (defaults to `http://127.0.0.1:${DEFAULT_DAEMON_PORT}`). */
+  baseUrl?: string;
   now?: Date;
 }
 
@@ -68,6 +83,26 @@ export function foldIcsLine(line: string, maxOctets = 75): string {
 function sanitizeUidPart(id: string): string {
   const cleaned = id.replace(/[^a-zA-Z0-9._-]/g, "");
   return cleaned || "item";
+}
+
+function normalizeCalendarBaseUrl(raw?: string): string {
+  const fallback = `http://127.0.0.1:${DEFAULT_DAEMON_PORT}`;
+  if (!raw || !raw.trim()) return fallback;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return fallback;
+    }
+    return parsed.origin;
+  } catch {
+    return fallback;
+  }
+}
+
+function buildItemCalendarUrl(baseOrigin: string, itemId: string): string {
+  const url = new URL("/", baseOrigin);
+  url.searchParams.set("item", itemId);
+  return url.toString();
 }
 
 function formatUtcDtstamp(date: Date): string {
@@ -168,6 +203,12 @@ export function exportCalendarIcs(
   const includeCycles = options.includeCycles !== false;
   const summaryOnly = options.summaryOnly !== false;
   const includeImportedIcs = Boolean(options.includeImportedIcs);
+  const reminderSettings = getReminderSettings(ctx);
+  const includeReminders = options.includeReminders ?? reminderSettings.calendarFeedReminders;
+  const reminderTrigger = formatIcsMorningTrigger(
+    options.reminderTime ?? reminderSettings.morningReminderTime,
+  );
+  const baseOrigin = normalizeCalendarBaseUrl(options.baseUrl);
   const dtstamp = formatUtcDtstamp(options.now ?? new Date(ctx.nowIso()));
 
   const completedSql = includeCompleted
@@ -176,7 +217,7 @@ export function exportCalendarIcs(
 
   const rows = ctx.conn.db
     .prepare(
-      `SELECT ${ITEM_COLUMNS_SQL}
+      `SELECT ${ITEM_COLUMNS_SQL}, st."group" AS status_group
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
@@ -186,7 +227,18 @@ export function exportCalendarIcs(
          AND (i.scheduled_for IS NOT NULL OR i.due_at IS NOT NULL)
          ${completedSql}`,
     )
-    .all() as unknown as ItemRow[];
+    .all() as unknown as Array<ItemRow & { status_group: string | null }>;
+
+  const closedItemIds = new Set<string>();
+  for (const row of rows) {
+    if (
+      row.completed_at !== null ||
+      row.status_group === "done" ||
+      row.status_group === "canceled"
+    ) {
+      closedItemIds.add(row.id);
+    }
+  }
 
   const scopedItems = rows
     .map(mapItemRow)
@@ -227,11 +279,22 @@ export function exportCalendarIcs(
     return parts.join("\n").slice(0, 2000);
   };
 
+  const emitDueAlarm = (title: string) => {
+    lines.push("BEGIN:VALARM");
+    lines.push("ACTION:DISPLAY");
+    lines.push(`TRIGGER:${reminderTrigger}`);
+    lines.push(`DESCRIPTION:${escapeIcsText(`Due today: ${title}`)}`);
+    lines.push("END:VALARM");
+  };
+
   for (const item of scopedItems) {
     const spaceName = item.spaceId ? (spaceById.get(item.spaceId)?.space.name ?? null) : null;
     const donePrefix = item.completedAt ? "[Done] " : "";
     const safeId = sanitizeUidPart(item.id);
     const desc = emitItemDescription(item, spaceName);
+    const itemUrl = buildItemCalendarUrl(baseOrigin, item.id);
+    const dueKey = extractDueDateKey(item.dueAt);
+    const canRemindDue = includeReminders && !closedItemIds.has(item.id);
 
     if (item.scheduledFor) {
       const start = toIcsDate(item.scheduledFor);
@@ -245,13 +308,16 @@ export function exportCalendarIcs(
         lines.push(`SUMMARY:${escapeIcsText(`${donePrefix}${item.title}`)}`);
         lines.push("STATUS:CONFIRMED");
         lines.push("TRANSP:TRANSPARENT");
+        lines.push(`URL:${itemUrl}`);
         if (spaceName) lines.push(`CATEGORIES:${escapeIcsText(spaceName)}`);
         if (desc) lines.push(`DESCRIPTION:${escapeIcsText(desc)}`);
+        if (canRemindDue && dueKey === item.scheduledFor) {
+          emitDueAlarm(item.title);
+        }
         lines.push("END:VEVENT");
       }
     }
 
-    const dueKey = extractDueDateKey(item.dueAt);
     if (dueKey && dueKey !== item.scheduledFor) {
       const start = toIcsDate(dueKey);
       const end = nextDayIcsDate(dueKey);
@@ -264,8 +330,12 @@ export function exportCalendarIcs(
         lines.push(`SUMMARY:${escapeIcsText(`${donePrefix}[Due] ${item.title}`)}`);
         lines.push("STATUS:CONFIRMED");
         lines.push("TRANSP:TRANSPARENT");
+        lines.push(`URL:${itemUrl}`);
         if (spaceName) lines.push(`CATEGORIES:${escapeIcsText(spaceName)}`);
         if (desc) lines.push(`DESCRIPTION:${escapeIcsText(desc)}`);
+        if (canRemindDue) {
+          emitDueAlarm(item.title);
+        }
         lines.push("END:VEVENT");
       }
     }

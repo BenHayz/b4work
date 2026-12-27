@@ -1,4 +1,5 @@
 import type { SpaceExternalLinkedPagesGroup } from "@b4work/contracts";
+import { formatSingleEndedRepeatNote } from "@b4work/contracts/recurrence";
 import { capitalize, countOf } from "@b4work/contracts/words";
 
 const listFormat = new Intl.ListFormat("en");
@@ -64,6 +65,8 @@ export function formatMoveItemToast(params: {
   droppedCycles?: readonly string[];
   detachedFromParentTitle?: string | null;
   archivedBecauseNoCanceledStatus?: boolean;
+  endedRepeat?: boolean;
+  endedRepeatCount?: number;
 }): string {
   const subtasks = params.affectedSubtasks ?? 0;
   const pages = params.movedPagesCount ?? 0;
@@ -93,6 +96,10 @@ export function formatMoveItemToast(params: {
         ? `Archived it because ${params.targetSpaceName} has no canceled status.`
         : "Archived it because items without a Space have no canceled status.",
     );
+  }
+  const repeatNote = formatSingleEndedRepeatNote(params);
+  if (repeatNote) {
+    notes.push(repeatNote);
   }
 
   const cycles =

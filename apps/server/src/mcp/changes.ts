@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AgentApi, ChangeBy, Command, RequestOutcome } from "./api.ts";
+import type { AgentApi, ChangeBy, Command, CommandEffects, RequestOutcome } from "./api.ts";
 import { isId, shortId } from "./ids.ts";
 
 /** Changes further apart than this don't belong together. */
@@ -26,11 +26,14 @@ export class Changes {
   }
 
   /** `apart` keeps a change out of what came before it. */
-  async run<T>(command: Command, { apart = false } = {}): Promise<{ result: T; batchId: string }> {
+  async run<T>(
+    command: Command,
+    { apart = false } = {},
+  ): Promise<{ result: T; batchId: string; effects?: CommandEffects }> {
     const batchId = this.#next(apart);
-    const result = await this.#api.run<T>(command, this.#by(batchId));
+    const { result, effects } = await this.#api.run<T>(command, this.#by(batchId));
     this.#remember(batchId);
-    return { result, batchId: shortId(batchId) };
+    return { result, batchId: shortId(batchId), ...(effects ? { effects } : {}) };
   }
 
   /** Asks the user first. Some changes they allow without being asked: those are made at once. */
@@ -60,7 +63,7 @@ export class Changes {
     // Undoing is a change too, and stays out of the ones that it undoes
     this.end();
     const command = { commandId: "events.undo_batch", payload: { batchId } };
-    const raw = await this.#api.run<
+    const { result: raw } = await this.#api.run<
       | Array<{ summary: string }>
       | {
           events: Array<{ summary: string }>;
