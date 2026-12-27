@@ -452,6 +452,48 @@ describe("an item that repeats", () => {
     expect(document.activeElement).toBe(select("Repeat"));
     expect(choices("Repeat")[0]).toBe("Every 3 weeks");
   });
+
+  it("shows the right next day for moved, month-end, and completion-based monthly items", async () => {
+    // Stale anchor on a moved monthly item shows Mar 15 (never Mar 1) and skips to Mar 15
+    const moved = await addItem("Pay the rent", {
+      scheduledFor: "2027-02-15",
+      repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+      meta: { recurrenceAnchorDay: 1 },
+    });
+    await openPanel(moved.id);
+    await screen.findByText(/^Next: Mon, Mar 15, 2027/);
+    click("Skip this time, until Mon, Mar 15, 2027");
+    await waitFor(() => expect(dayIn("Scheduled")).toBe("Mon, Mar 15, 2027"));
+    await waitFor(async () =>
+      expect((await saved(moved)).meta.recurrenceAnchorDay).toBeUndefined(),
+    );
+    cleanup();
+
+    // Month-end item on Feb 28 with anchor 31 shows Mar 31, and switching to completion updates to Mar 28
+    const monthEnd = await addItem("Month-end review", {
+      scheduledFor: "2027-02-28",
+      repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+      meta: { recurrenceAnchorDay: 31 },
+    });
+    await openPanel(monthEnd.id);
+    await screen.findByText(/^Next: Wed, Mar 31, 2027/);
+    choose("Counted from", "The day it is done");
+    await screen.findByText(/^Next: Sun, Mar 28, 2027/);
+    await expectSaved(monthEnd, {
+      repeatRule: { frequency: "monthly", interval: 1, from: "completion" },
+    });
+    expect((await saved(monthEnd)).meta.recurrenceAnchorDay).toBeUndefined();
+    cleanup();
+
+    // Overdue completion-based monthly item with stale anchor 1 counts from today (Dec 22 -> Jan 22)
+    const overdue = await addItem("Change the water filter", {
+      scheduledFor: "2026-12-01",
+      repeatRule: { frequency: "monthly", interval: 1, from: "completion" },
+      meta: { recurrenceAnchorDay: 1 },
+    });
+    await openPanel(overdue.id);
+    await screen.findByText(/^Next: Fri, Jan 22, 2027/);
+  });
 });
 
 describe("a request that repeats", () => {

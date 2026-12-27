@@ -2,6 +2,7 @@ import { B4WORK_VERSION, type ModuleId, agentIdFromClient, cleanText } from "@b4
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
 import type { AgentApi } from "./api.ts";
 import { createProposeAction, listProposals } from "./approvalTools.ts";
 import { Changes } from "./changes.ts";
@@ -100,8 +101,11 @@ export async function createMcpServer(
     threadId?: string;
     filesDir?: string | null;
     startedIn?: string;
+    timezoneSync?: TimezoneSync;
   } = {},
 ): Promise<McpServer> {
+  const timezoneSync = options.timezoneSync ?? getDefaultTimezoneSync();
+  timezoneSync.syncIfDue();
   const { nonDisabledModules } = await api.get<{ nonDisabledModules: ModuleId[] }>("/api/health");
   const isOn = (moduleId: ModuleId) => nonDisabledModules.includes(moduleId);
 
@@ -126,6 +130,7 @@ export async function createMcpServer(
     const config = { title, description: about, annotations, inputSchema: input };
     server.registerTool(name, config, async (given: unknown) => {
       try {
+        timezoneSync.syncIfDue();
         return toResult(await run(given, context));
       } catch (err) {
         return {
@@ -135,7 +140,7 @@ export async function createMcpServer(
       }
     });
   }
-  registerPrompts(server, isOn);
-  registerResources(server, api, isOn);
+  registerPrompts(server, isOn, timezoneSync);
+  registerResources(server, api, isOn, timezoneSync);
   return server;
 }

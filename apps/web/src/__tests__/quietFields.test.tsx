@@ -68,6 +68,82 @@ describe("a field for a day", () => {
     leave(field());
     expect(onCommit).toHaveBeenCalledTimes(3);
   });
+
+  it("focuses on click without opening the calendar so typed digits save on Enter", () => {
+    const showPicker = vi.fn();
+    field().showPicker = showPicker;
+
+    fireEvent.pointerDown(field(), { pointerType: "mouse" });
+    fireEvent.mouseDown(field());
+    fireEvent.click(field());
+    expect(showPicker).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(field());
+
+    // Pressing Enter without typing changes nothing
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(onCommit).not.toHaveBeenCalled();
+
+    // Typing after a click saves the typed day on Enter
+    fireEvent.pointerDown(field(), { pointerType: "mouse" });
+    fireEvent.mouseDown(field());
+    fireEvent.click(field());
+    fireEvent.keyDown(field(), { key: "1" });
+    fireEvent.change(field(), { target: { value: "2026-12-31" } });
+    fireEvent.keyDown(field(), { key: "Enter" });
+    expect(showPicker).not.toHaveBeenCalled();
+    expect(onCommit.mock.calls).toEqual([["2026-12-31"]]);
+  });
+
+  it("opens the browser calendar from its calendar button and commits a picked day at once", () => {
+    const showPicker = vi.fn();
+    field().showPicker = showPicker;
+    const calendarButton = screen.getByRole("button", { name: "Open calendar" });
+
+    fireEvent.pointerDown(calendarButton, { pointerType: "mouse" });
+    fireEvent.click(calendarButton);
+    expect(showPicker).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(field());
+
+    fireEvent.change(field(), { target: { value: "2026-12-31" } });
+    expect(onCommit.mock.calls).toEqual([["2026-12-31"]]);
+    expect(document.activeElement).not.toBe(field());
+
+    // Clicking the calendar button after starting to type still commits a picked day right away
+    field().focus();
+    fireEvent.keyDown(field(), { key: "0" });
+    fireEvent.pointerDown(calendarButton, { pointerType: "mouse" });
+    leave(field());
+    fireEvent.click(calendarButton);
+    expect(showPicker).toHaveBeenCalledTimes(2);
+    fireEvent.change(field(), { target: { value: "2027-01-15" } });
+    expect(onCommit.mock.calls).toEqual([["2026-12-31"], ["2027-01-15"]]);
+    expect(document.activeElement).not.toBe(field());
+  });
+
+  it("also offers a calendar button without words and ignores Enter when empty", () => {
+    cleanup();
+    onCommit.mockReset();
+    render(<DateField aria-label="From" value="" onCommit={onCommit} />);
+    const from = screen.getByLabelText<HTMLInputElement>("From");
+    const showPicker = vi.fn();
+    from.showPicker = showPicker;
+
+    fireEvent.pointerDown(from, { pointerType: "mouse" });
+    fireEvent.mouseDown(from);
+    fireEvent.click(from);
+    from.focus();
+    expect(showPicker).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(from, { key: "Enter" });
+    expect(onCommit).not.toHaveBeenCalled();
+
+    const calendarButton = screen.getByRole("button", { name: "Open calendar" });
+    fireEvent.pointerDown(calendarButton, { pointerType: "mouse" });
+    fireEvent.click(calendarButton);
+    expect(showPicker).toHaveBeenCalledTimes(1);
+    fireEvent.change(from, { target: { value: "2026-12-31" } });
+    expect(onCommit.mock.calls).toEqual([["2026-12-31"]]);
+  });
 });
 
 describe("a quiet field for a text", () => {

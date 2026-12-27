@@ -3,6 +3,7 @@ import { type Query, type QueryKey, useQueryClient } from "@tanstack/react-query
 import { useEffect, useRef, useState } from "react";
 import { getApiBaseUrl, markDaemonOffline, markDaemonReachable, renewSession } from "./api.ts";
 import { hasUnloadBlocker } from "./beforeUnload.ts";
+import { getBrowserTimeZone } from "./date.ts";
 import { countChange, hasLatestChange } from "./latestChange.ts";
 import { isListening, takeTurns } from "./listeningTab.ts";
 import { takeBackNotification } from "./notifications.ts";
@@ -73,6 +74,15 @@ const MAX_COLLECT_MS = 1_000;
 let knownRestoredAt: string | null | undefined;
 /** Daemon version this tab first connected to, so an upgrade reloads stale frontend assets. */
 let knownServerVersion: string | null | undefined;
+/** Daemon time zone last observed over SSE, so day-computed views refresh if it changes. */
+let knownServerTimeZone: string | undefined;
+
+export function resetLiveSyncStateForTests(): void {
+  knownRestoredAt = undefined;
+  knownServerVersion = undefined;
+  knownServerTimeZone = undefined;
+  lastSseUserMutationSeq = 0;
+}
 
 interface BufferedChange {
   entityType: string;
@@ -145,6 +155,20 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
     const reload = (queryKey: QueryKey, refetchType?: "none") => {
       const predicate = (query: Query) => !hasLatestChange(query);
       void queryClient.invalidateQueries({ queryKey, refetchType, predicate });
+    };
+
+    /** Reloads open views whose day boundaries are computed by the server. */
+    const invalidateDayQueries = () => {
+      countChange();
+      reload(queryKeys.bootstrapPrefix);
+      reload(queryKeys.metricsPrefix);
+      reload(queryKeys.todayPrefix);
+      reload(queryKeys.weeklyReviewPrefix);
+      reload(queryKeys.spaceOverviewPrefix);
+      reload(queryKeys.itemsPrefix);
+      reload(queryKeys.habitsPrefix);
+      reload(queryKeys.cyclesPrefix);
+      reload(queryKeys.focusPrefix);
     };
 
     const flushInvalidations = () => {
@@ -329,9 +353,10 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
     };
 
     const onConnected = (event: MessageEvent<string>) => {
-      const { restoredAt, version } = JSON.parse(event.data) as {
+      const { restoredAt, version, timeZone } = JSON.parse(event.data) as {
         restoredAt: string | null;
         version?: string;
+        timeZone?: string;
       };
       if (knownRestoredAt !== undefined && restoredAt !== knownRestoredAt) {
         // Nothing this page remembers is true any more, and saving it would undo the restore
@@ -351,6 +376,9 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       } else if (version) {
         knownServerVersion = version;
       }
+      const serverTimeZoneChanged =
+        knownServerTimeZone !== undefined && Boolean(timeZone) && timeZone !== knownServerTimeZone;
+      if (timeZone) knownServerTimeZone = timeZone;
       const isReconnect = hadConnectedOnce.current;
       hadConnectedOnce.current = true;
       failedAttempts = 0;
@@ -363,7 +391,19 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
         pendingEvents.push({ entityType: "*", action: "reconnect", entityId: "*" });
         if (flushTimer) clearTimeout(flushTimer);
         flushInvalidations();
+      } else if (serverTimeZoneChanged) {
+        invalidateDayQueries();
       }
+    };
+
+    const onTimezone = (event: MessageEvent<string>) => {
+      try {
+        const parsed = JSON.parse(event.data) as { current?: string };
+        if (parsed.current) knownServerTimeZone = parsed.current;
+      } catch {
+        // Refresh day-computed queries even if the event payload was empty
+      }
+      invalidateDayQueries();
     };
 
     const onChange = (event: MessageEvent<string>) => {
@@ -425,6 +465,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       source?.removeEventListener("connected", onConnected);
       source?.removeEventListener("change", onChange);
       source?.removeEventListener("alert", onAlertMessage);
+      source?.removeEventListener("timezone", onTimezone);
       source?.removeEventListener("error", onError);
       source?.close();
     };
@@ -436,8 +477,22 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       source.addEventListener("connected", onConnected);
       source.addEventListener("change", onChange);
       source.addEventListener("alert", onAlertMessage);
+      source.addEventListener("timezone", onTimezone);
       source.addEventListener("error", onError);
     };
+
+    let knownBrowserTimeZone = getBrowserTimeZone();
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      const nextBrowserTz = getBrowserTimeZone();
+      if (nextBrowserTz && knownBrowserTimeZone && nextBrowserTz !== knownBrowserTimeZone) {
+        knownBrowserTimeZone = nextBrowserTz;
+        invalidateDayQueries();
+      } else if (nextBrowserTz) {
+        knownBrowserTimeZone = nextBrowserTz;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     const reconnectNow = () => {
       if (stopped || !isListening()) return;
@@ -467,6 +522,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
     return () => {
       stopped = true;
       reconnectListeners.delete(reconnectNow);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       stopTurns();
       if (flushTimer) clearTimeout(flushTimer);
       if (retryTimer) clearTimeout(retryTimer);
