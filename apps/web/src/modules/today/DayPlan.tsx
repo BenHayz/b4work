@@ -436,10 +436,13 @@ function PlanRow(props: {
       : // The title of an event starts with its time, unless someone changed it
         startTime && !item.title.includes(startTime) && startTime;
 
+  const isFollowUp = !closed && item.waitingOn === "other" && !/^ask again\b/i.test(item.title);
+
   return (
     <div>
       <ItemRow
         item={item}
+        titlePrefix={isFollowUp ? "Ask again:" : undefined}
         canceled={closed && !item.completedAt}
         focused={row.focusedId === item.id}
         // The boxes only show in select mode, so that all lists on the page start at the same place

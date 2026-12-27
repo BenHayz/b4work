@@ -1,5 +1,6 @@
 import type { CreateItemInput, Item, SpaceWithMeta, Status } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
+import { parseWaitingNote } from "@b4work/contracts/waiting";
 import { PRIORITIES } from "./priority.ts";
 import { waitingOnChoices } from "./waitingOn.ts";
 
@@ -86,6 +87,32 @@ export function byWaitingOn(): SectionRule[] {
     newItem: { waitingOn: value === "none" ? null : value },
     matches: (item) => (item.waitingOn ?? "none") === value,
   }));
+}
+
+export function byPerson(items: readonly Item[]): SectionRule[] {
+  const canonicalByKey = new Map<string, string>();
+  for (const item of items) {
+    const { person } = parseWaitingNote(item.waitingNote);
+    if (!person) continue;
+    const key = person.toLowerCase();
+    if (!canonicalByKey.has(key)) canonicalByKey.set(key, person);
+  }
+  const personKeyOf = (item: Item): string | null => {
+    const { person, detail } = parseWaitingNote(item.waitingNote);
+    if (person) return person.toLowerCase();
+    if (detail && canonicalByKey.has(detail.toLowerCase())) return detail.toLowerCase();
+    return null;
+  };
+  const people = [...canonicalByKey.entries()].sort(([, a], [, b]) => a.localeCompare(b));
+  return [
+    ...people.map(([key, label]) => ({
+      key: `person:${key}`,
+      label,
+      color: "#06b6d4",
+      matches: (item: Item) => personKeyOf(item) === key,
+    })),
+    { key: "person:none", label: "Without a name", color: COLOR.none, matches: () => true },
+  ];
 }
 
 export function bySchedule(todayKey: string): SectionRule[] {

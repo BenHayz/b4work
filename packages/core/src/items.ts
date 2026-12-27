@@ -778,6 +778,7 @@ export function createItem(
     }
 
     const waitingOn = input.waitingOn ?? null;
+    const waitingNote = waitingOn === null ? null : (input.waitingNote ?? null);
     const rawMeta = normalizeItemMeta(input.meta);
     let meta = rawMeta;
     if (waitingOn !== null && rawMeta.waitingSince === undefined) {
@@ -796,7 +797,7 @@ export function createItem(
       statusId,
       priority: input.priority ?? "none",
       waitingOn,
-      waitingNote: input.waitingNote ?? null,
+      waitingNote,
       agentRef: input.agentRef ?? null,
       repeatRule: input.repeatRule ?? null,
       cycleId,
@@ -1210,10 +1211,15 @@ function updateItemInternal(
         : autoClearWaiting
           ? null
           : existing.waitingOn;
+    const clearedWaitingOn =
+      nextWaitingOn === null &&
+      (autoClearWaiting || existing.waitingOn !== null || patch.waitingOn === null);
     const nextWaitingNote =
       patch.waitingNote !== undefined
-        ? patch.waitingNote
-        : nextWaitingOn === null && autoClearWaiting
+        ? nextWaitingOn === null && patch.waitingOn === null
+          ? null
+          : patch.waitingNote
+        : clearedWaitingOn
           ? null
           : existing.waitingNote;
 
@@ -1316,14 +1322,13 @@ function updateItemInternal(
       patch.meta !== undefined &&
       Object.prototype.hasOwnProperty.call(patch.meta, "waitingSince") &&
       patch.meta.waitingSince !== existing.meta.waitingSince;
-    const waitingChanged =
-      nextWaitingOn !== existing.waitingOn || nextWaitingNote !== existing.waitingNote;
+    const waitingOnChanged = nextWaitingOn !== existing.waitingOn;
     if (nextWaitingOn === null) {
       if ("waitingSince" in nextMeta) {
         const { waitingSince: _omitWaitingSince, ...restMeta } = nextMeta;
         nextMeta = restMeta;
       }
-    } else if (waitingChanged && !hasExplicitWaitingSince) {
+    } else if (waitingOnChanged && !hasExplicitWaitingSince) {
       nextMeta = { ...nextMeta, waitingSince: ctx.nowIso() };
     }
 
