@@ -288,6 +288,79 @@ export function formatHumanDateKey(dateKey: string): string {
   });
 }
 
+function formatLocalClockTime(moment: Date): string {
+  return moment.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+function formatShortMonthDay(moment: Date, now: Date): string {
+  return moment.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(moment.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
+}
+
+/**
+ * Formats when a silent agent was last heard of: `"Fri, 10:25 PM"` within a week, or
+ * `"Fri, Dec 25, 10:25 PM"` (with year if different) once older.
+ */
+export function formatSilentSince(iso: string, now: Date = new Date()): string {
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return iso;
+  const days = diffDateKeys(getLocalDateKey(moment), getLocalDateKey(now));
+  const time = formatLocalClockTime(moment);
+  if (days >= 0 && days < 7) {
+    const weekday = moment.toLocaleDateString(undefined, { weekday: "short" });
+    return `${weekday}, ${time}`;
+  }
+  const day = moment.toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(moment.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
+  return `${day}, ${time}`;
+}
+
+/**
+ * Value after `"since "` in an agent row: `"10:25 AM"` today, `"yesterday"`, `"Friday"` within a
+ * week, or `"Dec 25"` (with year when different) once older.
+ */
+export function formatSinceLabel(iso: string, now: Date = new Date()): string {
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return iso;
+  const days = diffDateKeys(getLocalDateKey(moment), getLocalDateKey(now));
+  if (days === 0) return formatLocalClockTime(moment);
+  if (days === 1) return "yesterday";
+  if (days >= 2 && days < 7) {
+    return moment.toLocaleDateString(undefined, { weekday: "long" });
+  }
+  return formatShortMonthDay(moment, now);
+}
+
+/**
+ * Value after `"last sign "` in an agent row: `"just now"`, `"10 minutes ago"`, `"2 hours ago"`,
+ * `"yesterday"`, `"3 days ago"`, or `"Dec 25"` once a week or more old.
+ */
+export function formatLastSignLabel(iso: string, now: Date = new Date()): string {
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return iso;
+  const diffMs = now.getTime() - moment.getTime();
+  if (diffMs < 60_000) return "just now";
+  if (diffMs < 60 * 60_000) {
+    const minutes = Math.floor(diffMs / 60_000);
+    return `${minutes === 1 ? "1 minute" : `${minutes} minutes`} ago`;
+  }
+  if (diffMs < 24 * 60 * 60_000) {
+    const hours = Math.floor(diffMs / (60 * 60_000));
+    return `${hours === 1 ? "1 hour" : `${hours} hours`} ago`;
+  }
+  const days = diffDateKeys(getLocalDateKey(moment), getLocalDateKey(now));
+  if (days <= 1) return "yesterday";
+  if (days < 7) return `${days} days ago`;
+  return formatShortMonthDay(moment, now);
+}
+
 const MAX_IANA_TIMEZONE_LEN = 100;
 const IANA_TIMEZONE_RE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
 

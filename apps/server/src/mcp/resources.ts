@@ -27,6 +27,7 @@ export function registerResources(
   api: AgentApi,
   isOn: (moduleId: ModuleId) => boolean,
   timezoneSync: TimezoneSync = getDefaultTimezoneSync(),
+  getAgentId?: () => string,
 ): void {
   if (!isOn("agents")) return;
   server.registerResource(
@@ -35,7 +36,7 @@ export function registerResources(
     { title: "Briefing", description: "What matters today, and your Spaces", ...JSON_TYPE },
     async (uri) => {
       timezoneSync.syncIfDue();
-      return toContents(uri, await readBriefing(api));
+      return toContents(uri, await readBriefing(api, undefined, getAgentId?.()));
     },
   );
 
@@ -64,7 +65,7 @@ export function registerResources(
     { title: "Space", description: "A Space with its open items and pages", ...JSON_TYPE },
     async (uri, { slug }) => {
       timezoneSync.syncIfDue();
-      return toContents(uri, await readSpace(api, decode(slug)));
+      return toContents(uri, await readSpace(api, decode(slug), getAgentId?.()));
     },
   );
 

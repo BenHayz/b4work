@@ -93,6 +93,8 @@ export interface RealServer {
   makeReleaseTarball: (version: string) => Promise<Uint8Array>;
   /** Does something as if it had been noon of another day. */
   onDay: <Result>(dateKey: string, run: () => Promise<Result>) => Promise<Result>;
+  /** Runs the scheduled silent-agent check against the real core. */
+  returnSilentAgentItems: () => number;
   /** Waits for what is still on its way, and gives the network back. */
   stop: () => Promise<void>;
 }
@@ -242,6 +244,7 @@ export async function startServer(): Promise<RealServer> {
         otherDay = null;
       }
     },
+    returnSilentAgentItems: () => core.returnSilentAgentItems().length,
     stop: async () => {
       do await new Promise((resolve) => setTimeout(resolve, 5));
       while (running > 0);

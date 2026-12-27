@@ -31,6 +31,16 @@ export function startRoutineScheduler(
     running = true;
     try {
       timezoneSync.syncNow();
+      try {
+        const returned = core.returnSilentAgentItems();
+        if (returned.length > 0) {
+          console.log(
+            `[b4work-routine] returned ${returned.length} silent agent item(s) to Needs me`,
+          );
+        }
+      } catch (err) {
+        console.warn("[b4work-routine] silent agent check failed:", err);
+      }
       const now = new Date();
       if (!options.onlyEmitMorningReminderWhenListening || core.hasAlertListeners()) {
         try {

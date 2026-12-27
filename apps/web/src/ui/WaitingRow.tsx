@@ -3,8 +3,14 @@ import {
   agentRefName,
   answerFollowUpMessage,
   chatIdFromT3Link,
+  isSilentAgentReturn,
+  itemAgentLabel,
+  readAgentLastSignAt,
+  readAgentStartedAt,
   readHandedIn,
+  UNSTARTED_HANDOFF_AFTER_MS,
 } from "@b4work/contracts/agents";
+import { formatLastSignLabel, formatSinceLabel } from "@b4work/contracts/date";
 import {
   type ItemLink,
   type ItemLinkKind,
@@ -12,6 +18,7 @@ import {
   readItemLinks,
   validateItemLinkUrl,
 } from "@b4work/contracts/itemLinks";
+import { subtaskStatusName } from "@b4work/contracts/statuses";
 import {
   Bot,
   CalendarCheck,
@@ -23,8 +30,9 @@ import {
   Undo2,
 } from "lucide-react";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
+import { HandOffDialog } from "../item/HandOffDialog.tsx";
 import { shortAddress } from "../lib/addresses.ts";
-import { areAgentsOn, useCopyItem } from "../lib/agents.ts";
+import { areAgentsOn, describeItem, useCopyItem } from "../lib/agents.ts";
 import { formatMoment, useTodayDateKey } from "../lib/date.ts";
 import { useT3 } from "../lib/t3.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
@@ -56,6 +64,7 @@ export function WaitingRow(props: {
   const copyText = useCopyText();
   const t3 = useT3();
   const [isReplying, setIsReplying] = useState(false);
+  const [isHandingOff, setIsHandingOff] = useState(false);
   const labelById = useMemo(
     () => new Map(bootstrap.labels.map((label) => [label.id, label])),
     [bootstrap.labels],
@@ -64,18 +73,37 @@ export function WaitingRow(props: {
   const agentsOn = areAgentsOn(bootstrap, item.spaceId);
   const todayOn = bootstrap.modules.some((m) => m.manifest.id === "today" && m.effectiveEnabled);
   const isWithAgent = item.waitingOn === "agent";
+  const isSilentAgent = isSilentAgentReturn(item);
   const hasChat = t3.hasChat(item);
   const isReplyWaiting = isWithAgent && t3.hasWaitingReply(item);
   const githubUrl = githubSenseUrl(item, hasChat);
   // The way into the chat says it already
   const agentRef =
     hasChat && item.agentRef && chatIdFromT3Link(item.agentRef) ? null : item.agentRef;
-  const isNotStarted = isWithAgent && !hasChat && !agentRef;
+  const agentStartedAt = readAgentStartedAt(item.meta);
+  const agentLastSignAt = readAgentLastSignAt(item.meta);
+  const isNotStarted = isWithAgent && !hasChat && !agentRef && agentStartedAt === null;
   const links = readItemLinks(item.meta).filter(({ url }) => url !== item.agentRef);
   const hasAnswers = hasAnswerButtons(item);
   const isHandedIn = readHandedIn(item) !== null;
   const waitingAt =
     typeof item.meta.waitingSince === "string" ? item.meta.waitingSince : item.updatedAt;
+  const waitingAgeMs = Date.now() - Date.parse(waitingAt);
+  const isUnstartedOverDay =
+    isWithAgent &&
+    !hasChat &&
+    agentStartedAt === null &&
+    Number.isFinite(waitingAgeMs) &&
+    waitingAgeMs >= UNSTARTED_HANDOFF_AFTER_MS;
+  const statusGroup = entry?.statuses.find(({ id }) => id === item.statusId)?.group;
+  const rawStartedStatus =
+    statusGroup === "backlog" || statusGroup === "todo"
+      ? entry?.statuses.find((status) => status.group === "in_progress")
+      : null;
+  const startedStatus =
+    rawStartedStatus && item.parentId !== null
+      ? { ...rawStartedStatus, name: subtaskStatusName("in_progress") }
+      : rawStartedStatus;
   const startLabel = t3.isStarting(item) ? "Starting…" : "Work on it";
   const replyButton = {
     type: "button",
@@ -122,8 +150,23 @@ export function WaitingRow(props: {
                   <RowLink href={link.url}>{linkName(link)}</RowLink> ·{" "}
                 </Fragment>
               ))}
-              {isNotStarted && "No agent has started yet · "}
-              {formatMoment(waitingAt)}
+              {isWithAgent && agentStartedAt ? (
+                <>
+                  since {formatSinceLabel(agentStartedAt)} · last sign{" "}
+                  {formatLastSignLabel(agentLastSignAt ?? agentStartedAt)}
+                </>
+              ) : isSilentAgent && agentStartedAt ? (
+                <>since {formatSinceLabel(agentStartedAt)}</>
+              ) : (
+                <>
+                  {isUnstartedOverDay
+                    ? "Not started yet · "
+                    : isNotStarted
+                      ? "No agent has started yet · "
+                      : null}
+                  {formatMoment(waitingAt)}
+                </>
+              )}
             </p>
             {hasAnswers && (
               <div
@@ -165,7 +208,7 @@ export function WaitingRow(props: {
             statuses={entry?.statuses}
             extra={[
               // An agent with a chat only goes on when it gets a reply there
-              ...(agentsOn && !isWithAgent && !hasChat
+              ...(agentsOn && !isWithAgent && !hasChat && !isSilentAgent
                 ? [
                     {
                       label: "Hand to an agent",
@@ -260,6 +303,51 @@ export function WaitingRow(props: {
               </>
             )}
           </>
+        ) : isSilentAgent ? (
+          <>
+            <button
+              type="button"
+              aria-label={`Take back "${item.title}"`}
+              onClick={() =>
+                actions.change(
+                  item,
+                  { waitingOn: null, waitingNote: null, agentRef: null },
+                  `Took back "${item.title}"`,
+                )
+              }
+              className={QUIET_BUTTON}
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              Take back
+            </button>
+            {agentsOn && (
+              <>
+                <button
+                  type="button"
+                  aria-label={`Hand off "${item.title}"`}
+                  onClick={() => setIsHandingOff(true)}
+                  className={SECONDARY_BUTTON}
+                >
+                  <Bot className="h-3.5 w-3.5" />
+                  Hand off
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Leave it: "${item.title}"`}
+                  onClick={() =>
+                    actions.change(
+                      item,
+                      { waitingOn: "agent", waitingNote: null },
+                      `Left "${item.title}" with ${itemAgentLabel(item)}`,
+                    )
+                  }
+                  className={QUIET_BUTTON}
+                >
+                  Leave it
+                </button>
+              </>
+            )}
+          </>
         ) : (
           <>
             {todayOn && (
@@ -317,10 +405,21 @@ export function WaitingRow(props: {
           </>
         )}
       </ItemRow>
-      {isReplying && !isWithAgent && !githubUrl && (
+      {isReplying && !isWithAgent && !isSilentAgent && !githubUrl && (
         <div className="px-3 pt-1 pb-3 sm:pl-10.5">
           <ReplyForm item={item} agentsOn={agentsOn} onClose={() => setIsReplying(false)} />
         </div>
+      )}
+      {isHandingOff && (
+        <HandOffDialog
+          item={item}
+          startedStatus={startedStatus ?? null}
+          saveText={() => Promise.resolve()}
+          describe={(handedOff, comment) =>
+            describeItem(bootstrap, handedOff, { comments: [comment] })
+          }
+          onClose={() => setIsHandingOff(false)}
+        />
       )}
     </div>
   );

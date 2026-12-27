@@ -5,7 +5,11 @@ import {
   isDateKey,
   type LaterReviewItem,
   type Page,
+  readAgentLastSignAt,
+  readAgentSilentLeftAt,
+  readAgentStartedAt,
   resolveSmartViewFilterToListQuery,
+  SILENT_AGENT_AFTER_MS,
   type StuckItem,
   shiftDateKey,
   type WeeklyReview,
@@ -265,18 +269,58 @@ function listStuckItems(
          AND ${IS_OPEN_SQL}
          AND (i.waiting_on IN ('agent', 'other')
            OR (i.waiting_on IS NULL AND st."group" = 'in_progress'))
-         AND (i.scheduled_for IS NULL OR i.scheduled_for <= ?)`,
+         AND (
+           i.scheduled_for IS NULL
+           OR i.scheduled_for <= ?
+           OR (i.waiting_on = 'agent' AND json_type(i.meta_json, '$.agentStartedAt') = 'text')
+         )`,
     )
     .all(todayKey) as unknown as Array<
     ItemRow & { status_group: string | null; last_work: string }
   >;
   const isStuckSince = (moment: string) =>
     diffDateKeys(getLocalDateKey(new Date(moment)), todayKey) >= STUCK_AFTER_DAYS;
+  const nowMs = Date.parse(ctx.nowIso());
+  const isCustomDate = todayKey !== ctx.todayDateKey();
+  const isAgentSilentAt = (moment: string) => {
+    if (isCustomDate) {
+      return diffDateKeys(getLocalDateKey(new Date(moment)), todayKey) >= 1;
+    }
+    const ms = Date.parse(moment);
+    return Number.isFinite(ms) && nowMs - ms >= SILENT_AGENT_AFTER_MS;
+  };
   const items = rows
     .flatMap((row): StuckItem | [] => {
-      if (row.last_work && !isStuckSince(row.last_work)) return [];
       const item = mapItemRow(row);
       if (!isSpaceVisible(item.spaceId, agentSpaceScope)) return [];
+      const agentStartedAt = item.waitingOn === "agent" ? readAgentStartedAt(item.meta) : null;
+      if (agentStartedAt !== null && ctx.isModuleEnabled("agents", item.spaceId)) {
+        // Respect "Leave as is" in Weekly review for a week
+        const leftAsItIsOn =
+          typeof item.meta.leftAsItIsOn === "string" && item.meta.leftAsItIsOn.trim() !== ""
+            ? item.meta.leftAsItIsOn
+            : null;
+        if (
+          leftAsItIsOn &&
+          diffDateKeys(toLocalDateKeySafe(leftAsItIsOn), todayKey) < STUCK_AFTER_DAYS
+        ) {
+          return [];
+        }
+        const lastSign = readAgentLastSignAt(item.meta) ?? agentStartedAt;
+        const leftWithAgent = readAgentSilentLeftAt(item.meta) !== null;
+        const waitingSince =
+          typeof item.meta.waitingSince === "string" && item.meta.waitingSince.trim() !== ""
+            ? item.meta.waitingSince
+            : null;
+        // When a user answered a question and handed back (not "Leave it"), give the agent 24h to pick it up
+        const effectiveSince =
+          !leftWithAgent && waitingSince && waitingSince > lastSign ? waitingSince : lastSign;
+        if (isAgentSilentAt(effectiveSince)) {
+          return { item, lastChange: lastSign };
+        }
+        return [];
+      }
+      if (row.last_work && !isStuckSince(row.last_work)) return [];
       // Who undoes a decision about a stuck item wants to see it again
       const lastEdit = getLastChangeAt(ctx, item);
       const lastChange = lastEdit > row.last_work ? lastEdit : row.last_work;

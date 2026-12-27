@@ -13,10 +13,14 @@ import {
   type Item,
   type ItemComment,
   inferItemLinkKind,
+  isSameItemAgent,
+  isSilentAgentReturn,
+  itemAgentLabel,
   knownAgentName,
   MAX_ITEM_LINKS,
   normalizeItemLinkKey,
   readAgentRef,
+  readAgentStartedAt,
   readHandedIn,
   readItemLinks,
   readSpaceAgentInstructions,
@@ -24,6 +28,7 @@ import {
   type StartAgentWorkResult,
   validateItemLinkUrl,
 } from "@b4work/contracts";
+import { clearAgentTrackingMeta, clearSilentAgentMarkers, isClosed } from "./agentActivity.ts";
 import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.ts";
 import { createItemComment } from "./comments.ts";
 import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
@@ -32,8 +37,10 @@ import { chatIdOf, getItemChats, type Move } from "./itemChats.ts";
 import { getSetBy, listHandovers } from "./itemEvents.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
 import { type ItemCommentRow, mapItemCommentRow } from "./mappers.ts";
-import { getStatus, listStatuses } from "./statuses.ts";
+import { listStatuses } from "./statuses.ts";
 import { normalizePrUrl } from "./t3Sync.ts";
+
+export { isClosed };
 
 // An item on its way through an agent's hands: handed over, taken on, asked about and handed in
 
@@ -64,12 +71,6 @@ function getExistingItem(ctx: CoreContext, itemId: string): Item {
   const item = ctx.getItem(itemId);
   if (!item) throw new B4WorkError("NOT_FOUND", `Item not found: ${itemId}`);
   return item;
-}
-
-export function isClosed(ctx: Pick<CoreContext, "conn">, item: Item): boolean {
-  if (item.completedAt !== null || item.archivedAt !== null) return true;
-  const group = item.statusId ? getStatus(ctx, item.statusId)?.group : undefined;
-  return group === "done" || group === "canceled";
 }
 
 function assertOpen(ctx: CoreContext, item: Item): void {
@@ -146,9 +147,13 @@ export function handoffItemToAgent(
     const {
       askedAbout: _omitAskedAbout,
       _t3WaitingKind: _omitWaitingKind,
-      ...clearedMeta
+      ...withoutAskMeta
     } = existing.meta;
-    const clearAskMeta = "askedAbout" in existing.meta || "_t3WaitingKind" in existing.meta;
+    const clearedMeta = clearAgentTrackingMeta(withoutAskMeta);
+    const metaChanged =
+      "askedAbout" in existing.meta ||
+      "_t3WaitingKind" in existing.meta ||
+      clearedMeta !== withoutAskMeta;
 
     const item = ctx.updateItem(
       existing.id,
@@ -157,7 +162,7 @@ export function handoffItemToAgent(
         waitingNote: clip(instructions, 240),
         // Otherwise it would still name the last agent
         agentRef: input.agentRef ?? null,
-        ...(clearAskMeta ? { meta: clearedMeta } : {}),
+        ...(metaChanged ? { meta: clearedMeta } : {}),
         ...(nextStatusId ? { statusId: nextStatusId } : {}),
         ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
       },
@@ -230,17 +235,41 @@ export function startAgentWork(
     const {
       askedAbout: _omitAskedAbout,
       _t3WaitingKind: _omitWaitingKind,
-      ...clearedMeta
+      ...withoutAskMeta
     } = existing.meta;
-    const clearAskMeta = "askedAbout" in existing.meta || "_t3WaitingKind" in existing.meta;
+    const now = ctx.nowIso();
+    const nextAgentRef = chooseAgentRef(ctx, existing, agentRef, actor);
+    const nextAgentActorId =
+      actor.type === "agent"
+        ? agentIdFromClient(actor.id)
+        : nextAgentRef && namesAgent(nextAgentRef)
+          ? agentIdFromClient(nextAgentRef)
+          : typeof existing.meta.agentActorId === "string"
+            ? existing.meta.agentActorId
+            : null;
+    const existingStartedAt = readAgentStartedAt(existing.meta);
+    const sameOngoingAgent =
+      existingStartedAt !== null &&
+      !input.takeover &&
+      (actor.type === "agent"
+        ? isSameItemAgent(existing, actor.id)
+        : nextAgentActorId !== null && existing.meta.agentActorId === nextAgentActorId);
+    const baseMeta = clearSilentAgentMarkers(withoutAskMeta);
+    const { agentActorId: _omitActorId, ...cleanBaseMeta } = baseMeta;
+    const nextMeta: Record<string, unknown> = {
+      ...cleanBaseMeta,
+      agentStartedAt: sameOngoingAgent ? existingStartedAt : now,
+      agentLastSignAt: now,
+      ...(nextAgentActorId ? { agentActorId: nextAgentActorId } : {}),
+    };
 
     const item = ctx.updateItem(
       existing.id,
       {
         waitingOn: "agent",
         waitingNote: note ? clip(note, 240) : lastNote,
-        agentRef: chooseAgentRef(ctx, existing, agentRef, actor),
-        ...(clearAskMeta ? { meta: clearedMeta } : {}),
+        agentRef: nextAgentRef,
+        meta: nextMeta,
         ...(nextStatusId ? { statusId: nextStatusId } : {}),
         ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
       },
@@ -296,6 +325,18 @@ export function askHuman(
           { allowTakeoverHint: false },
         );
       }
+      const now = ctx.nowIso();
+      const baseAskMeta = clearSilentAgentMarkers(
+        withAskedAbout(
+          withLinks(withAnswers(existing.meta, input), input.addLinks),
+          askedPrs,
+          "question",
+        ),
+      );
+      const keepAgentSign =
+        actor.type === "agent" &&
+        readAgentStartedAt(existing.meta) !== null &&
+        isSameItemAgent(existing, actor.id);
       item = ctx.updateItem(
         existing.id,
         {
@@ -304,12 +345,9 @@ export function askHuman(
           waitingNote: input.question,
           agentRef: chooseAgentRef(ctx, existing, agentRef, actor),
           meta: {
-            ...withAskedAbout(
-              withLinks(withAnswers(existing.meta, input), input.addLinks),
-              askedPrs,
-              "question",
-            ),
-            waitingSince: ctx.nowIso(),
+            ...baseAskMeta,
+            ...(keepAgentSign ? { agentLastSignAt: now } : {}),
+            waitingSince: now,
           },
         },
         batchOpts,
@@ -374,17 +412,28 @@ export function finishAgentWork(
     }
     const needsReview = input.needsReview !== false;
     const closed = isClosed(ctx, existing);
-    const baseMeta = withLinks(existing.meta, input.addLinks);
+    const now = ctx.nowIso();
+    const baseMeta = clearSilentAgentMarkers(withLinks(existing.meta, input.addLinks));
     const handedInPrs = extractNormalizedPrUrls(input.addLinks);
+    const keepAgentSign =
+      actor.type === "agent" &&
+      readAgentStartedAt(existing.meta) !== null &&
+      isSameItemAgent(existing, actor.id);
     const nextMeta =
       !closed && needsReview
-        ? { ...withAskedAbout(baseMeta, handedInPrs, "handoff"), waitingSince: ctx.nowIso() }
+        ? {
+            ...withAskedAbout(baseMeta, handedInPrs, "handoff"),
+            ...(keepAgentSign ? { agentLastSignAt: now } : {}),
+            waitingSince: now,
+          }
         : withAskedAbout(baseMeta, [], null);
     const metaChanged =
       Boolean(input.addLinks?.length) ||
       (!closed && needsReview) ||
       "askedAbout" in existing.meta ||
-      "_t3WaitingKind" in existing.meta;
+      "_t3WaitingKind" in existing.meta ||
+      "agentSilentSince" in existing.meta ||
+      "agentSilentLeftAt" in existing.meta;
 
     const item = ctx.updateItem(
       existing.id,
@@ -399,7 +448,7 @@ export function finishAgentWork(
                 waitingOn: "me" as const,
                 waitingNote: clip(HANDED_IN + input.summary, MAX_NOTE_LEN),
               }
-            : { waitingOn: null, waitingNote: null, completedAt: ctx.nowIso() }),
+            : { waitingOn: null, waitingNote: null, completedAt: now }),
       },
       batchOpts,
     );
@@ -492,6 +541,13 @@ function assertNotTaken(
   if (session.agentRef !== null && session.agentRef === current && !namesAgent(current)) return;
 
   if (item.waitingOn === "me") {
+    if (isSilentAgentReturn(item)) {
+      if (isSameItemAgent(item, session.actorId)) return;
+      throw new B4WorkError(
+        "CONFLICT",
+        `"${item.title}" waits for the user because ${itemAgentLabel(item)} hasn't been heard of. ${takeoverHint(allowTakeoverHint, "the user wants you to take over")}`,
+      );
+    }
     if (readHandedIn(item) !== null) {
       const handedIn = getLastAgentHandoff(ctx, item.id);
       if (handedIn && isSameSession(handedIn, session)) return;

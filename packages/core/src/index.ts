@@ -163,6 +163,7 @@ export {
 export { restoreSqliteBackup } from "./restore.ts";
 export { isRoutineDue } from "./routines.ts";
 export type { SearchOptions } from "./search.ts";
+export { returnSilentAgentItems } from "./silentAgents.ts";
 export { parseSpaceItemTemplates } from "./spaces.ts";
 export type { ItemInChat, WaitingReply } from "./t3.ts";
 export {
