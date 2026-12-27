@@ -9,6 +9,7 @@ import { type AgentApi, connectToDaemon, openDataFile } from "./mcp/api.ts";
 import { createMcpServer } from "./mcp/server.ts";
 import { usualDbPath } from "./paths.ts";
 import { loadOrCreateAgentToken, loadOrCreateDaemonToken } from "./security.ts";
+import { getDefaultTimezoneSync } from "./timezone.ts";
 
 const ADVICE =
   "Refusing to fall back to direct SQLite. Make sure B4WORK_DB_PATH points at the database that daemon uses (its agent.token sits beside it), or set B4WORK_AGENT_TOKEN / B4WORK_URL explicitly.";
@@ -56,16 +57,19 @@ async function main(): Promise<void> {
   let api: AgentApi;
   let coreToClose: B4WorkCore | null = null;
 
+  const timezoneSync = getDefaultTimezoneSync();
+  timezoneSync.syncIfDue();
+
   const daemonUrl = configuredUrl
     ? await connectToConfiguredUrl(configuredUrl, dbPath, token)
     : ((await findDaemon({ dbPath, token, advice: ADVICE }))?.url ?? null);
   if (daemonUrl) {
-    api = connectToDaemon(daemonUrl, token);
+    api = connectToDaemon(daemonUrl, token, { timezoneSync });
     console.error(`[b4work-mcp] connected to live daemon at ${daemonUrl}`);
   } else {
     const core = new B4WorkCore(dbPath, { allowMigrate: false });
     coreToClose = core;
-    api = await openDataFile(core);
+    api = await openDataFile(core, { timezoneSync });
     console.error(`[b4work-mcp] daemon offline; using direct SQLite at ${dbPath}`);
   }
 
@@ -75,6 +79,7 @@ async function main(): Promise<void> {
     agentId: process.env.B4WORK_AGENT_ID?.trim() || undefined,
     threadId: chatId ? `${T3_THREAD_PREFIX}${chatId}` : undefined,
     filesDir: getFilesDir(dbPath),
+    timezoneSync,
   });
 
   const transport = new StdioServerTransport();
