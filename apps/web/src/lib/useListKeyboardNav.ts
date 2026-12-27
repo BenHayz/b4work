@@ -16,6 +16,7 @@ import {
   isModalOrDialogOpen,
   isTextEditableElement,
 } from "./shortcutState.ts";
+import { plainShortcutKey } from "./shortcuts.ts";
 
 export interface UseListKeyboardNavOptions {
   items: readonly Item[];
@@ -394,15 +395,14 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = plainShortcutKey(e);
+      if (!key) return;
       if (isChordEventConsumed(e) || isGChordActive() || isFieldGoneSuppressed(e)) return;
       if (isTextEditableElement(e.target) || isModalOrDialogOpen() || isFindBarOpen()) return;
 
       const opts = optionsRef.current;
       const list = opts.items;
       if (list.length === 0) return;
-
-      const key = e.key.toLowerCase();
 
       if (isItemPanelOpen()) {
         const currentOpenId =
@@ -453,7 +453,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
       const curId = focusedIdRef.current;
       const curIdx = curId ? list.findIndex((it) => it.id === curId) : -1;
 
-      if (key === "j" || e.key === "ArrowDown") {
+      if (key === "j" || key === "ArrowDown") {
         e.preventDefault();
         let nextIdx: number;
         if (curIdx !== -1) {
@@ -474,7 +474,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
         return;
       }
 
-      if (key === "k" || e.key === "ArrowUp") {
+      if (key === "k" || key === "ArrowUp") {
         e.preventDefault();
         let nextIdx: number;
         if (curIdx !== -1) {
@@ -498,13 +498,13 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
       // Ignore key auto-repeat for ALL mutating/action shortcuts so holding `e`/`x`/`t` can NEVER
       // accidentally archive or bulk-mutate an entire list!
       if (e.repeat) {
-        if (e.key === " " && opts.onToggleSelect && curId !== null && isFocusedRowTrigger(curId)) {
+        if (key === " " && opts.onToggleSelect && curId !== null && isFocusedRowTrigger(curId)) {
           e.preventDefault();
         }
         return;
       }
 
-      if (e.key === "Escape" && curId !== null) {
+      if (key === "Escape" && curId !== null) {
         e.preventDefault();
         focusedIdRef.current = null;
         setFocusedId(null);
@@ -516,7 +516,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
       if (!focused) return;
 
       if (
-        e.key === " " &&
+        key === " " &&
         opts.onToggleSelect &&
         (!isInteractiveControlFocused(e.target) || isFocusedRowTrigger(focused.id))
       ) {
@@ -533,7 +533,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
       }
 
       if (
-        e.key === "Enter" &&
+        key === "Enter" &&
         (!isInteractiveButtonOrLinkFocused() || isFocusedRowTrigger(focused.id))
       ) {
         e.preventDefault();
