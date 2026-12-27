@@ -81,7 +81,7 @@ export const askHuman = defineTool({
       payload: {
         ...input,
         itemId: input.itemId && (await findItemId(api, input.itemId)),
-        spaceId: space && names.findSpace(space).space.id,
+        spaceId: space && (await names.findSpace(space)).space.id,
         addLinks,
       },
     });

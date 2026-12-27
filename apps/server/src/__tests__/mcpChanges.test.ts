@@ -675,8 +675,8 @@ describe("What agents change in B4Work", () => {
       const menu = inWebsite("Fix the menu");
       core.setModuleConfig("agents", { spaceId: website.space.id, enabled: false });
       expect(await agent.fail("start_work", { itemId: menu.id })).toMatch(/^Error: .+/);
-      expect(await agent.fail("get_space_context", { space: "Website" })).toMatch(
-        /There is no Space called "Website"/,
+      expect(await agent.fail("get_space_context", { space: "Website" })).toBe(
+        "Error: Agents are switched off in Website.",
       );
       expect(await agent.fail("update_item", { itemIds: [menu.id], priority: "high" })).toMatch(
         /^Error: .+/i,

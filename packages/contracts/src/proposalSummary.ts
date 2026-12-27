@@ -46,6 +46,8 @@ export interface ProposalDiffSummaryLike {
   entityType: "item" | "page" | "space" | "label" | "cycle" | "habit" | "field" | "workspace";
   entityId: string | null;
   entityTitle: string | null;
+  /** Optional scope qualification for the headline, e.g. "in Band" or "in all Spaces". */
+  entityScope?: string | null;
   action: ProposalDiffAction;
   fields: readonly ProposalFieldChangeLike[];
   affected?: ProposalAffectedLike;
@@ -213,12 +215,14 @@ export function describeProposalSummary(diff: ProposalDiffSummaryLike): Proposal
     const { prefix, suffix } = singleTargetPhrase(diff.action, kind);
     const title = diff.entityTitle ?? "";
     const quoted = `"${title}"`;
+    const scopeSuffix = diff.entityScope ? ` ${diff.entityScope}` : "";
+    const fullSuffix = `${scopeSuffix}${suffix}`;
     headline = {
       prefix,
       target: title,
-      suffix,
-      text: `${prefix}${diff.action === "create" ? quoted : title}${suffix}`,
-      cliText: `${prefix}${quoted}${suffix}`,
+      suffix: fullSuffix,
+      text: `${prefix}${diff.action === "create" ? quoted : title}${fullSuffix}`,
+      cliText: `${prefix}${quoted}${fullSuffix}`,
     };
   }
 

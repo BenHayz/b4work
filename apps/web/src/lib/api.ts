@@ -759,8 +759,28 @@ export const api = {
       hasT3Chat?: boolean;
     }>(`/api/items/${id}`),
 
-  getItemTimeline: (id: string, limit = 50) =>
-    apiFetch<ItemTimelineResponse>(`/api/items/${encodeURIComponent(id)}/timeline?limit=${limit}`),
+  getItemTimeline: (
+    id: string,
+    options?:
+      | number
+      | {
+          limit?: number;
+          eventLimit?: number;
+          commentLimit?: number;
+          commentsBefore?: string;
+          eventsBefore?: number;
+        },
+  ) => {
+    const opts = typeof options === "number" ? { eventLimit: options } : (options ?? {});
+    const params = new URLSearchParams();
+    const eventLimit = opts.eventLimit ?? opts.limit;
+    if (eventLimit !== undefined) params.set("eventLimit", String(eventLimit));
+    if (opts.commentLimit !== undefined) params.set("commentLimit", String(opts.commentLimit));
+    if (opts.commentsBefore) params.set("commentsBefore", opts.commentsBefore);
+    if (opts.eventsBefore !== undefined) params.set("eventsBefore", String(opts.eventsBefore));
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    return apiFetch<ItemTimelineResponse>(`/api/items/${encodeURIComponent(id)}/timeline${suffix}`);
+  },
 
   addItemComment: (
     itemId: string,
@@ -772,6 +792,21 @@ export const api = {
       headers: batchHeaders(options),
       body: JSON.stringify(input),
     }),
+
+  updateItemComment: (
+    itemId: string,
+    commentId: string,
+    input: { body: string; expectedBody?: string; expectedUpdatedAt?: string },
+    options?: { batchId?: string },
+  ) =>
+    apiFetch<{ comment: ItemComment }>(
+      `/api/items/${encodeURIComponent(itemId)}/comments/${encodeURIComponent(commentId)}`,
+      {
+        method: "PATCH",
+        headers: batchHeaders(options),
+        body: JSON.stringify(input),
+      },
+    ),
 
   deleteItemComment: (itemId: string, commentId: string, options?: { batchId?: string }) =>
     apiFetch<{ deleted: boolean }>(

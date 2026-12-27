@@ -3752,6 +3752,11 @@ function applyCommentPatchReverse(
   if (!patchBefore) {
     throw new B4WorkError("VALIDATION", "Missing before patch for comment undo");
   }
+  const isRestoringDeleted =
+    current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
+  if (current.deletedAt !== null && !isRestoringDeleted) {
+    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted comment");
+  }
   if (patchAfter) {
     const parentItemTitle = getItemRaw(ctx, current.itemId)?.title;
     assertNoPatchConflict(
@@ -3761,7 +3766,7 @@ function applyCommentPatchReverse(
     );
   }
   // Restore guard: cannot restore a comment onto a soft-deleted item or soft-deleted Space!
-  if (current.deletedAt !== null && patchBefore.deletedAt === null) {
+  if (isRestoringDeleted) {
     if (!ctx.getItem(current.itemId)) {
       throw new B4WorkError(
         "CONFLICT",
@@ -3862,7 +3867,7 @@ function buildRedactedSummary(
   return `${noun} changed`;
 }
 
-const SNAPSHOT_ENTITY_TYPES = new Set(["item", "page", "space", "habit", "cycle"]);
+const SNAPSHOT_ENTITY_TYPES = new Set(["item", "comment", "page", "space", "habit", "cycle"]);
 
 /**
  * Permanently erases stored text/patches from a single history event while keeping the row,
@@ -3977,7 +3982,7 @@ export function redactEvent(
             );
             updatedAfter[key] = undefined;
             changed = true;
-            if (key === "title" || key === "name") {
+            if (key === "title" || key === "name" || key === "body") {
               extractStoredFileNames(created.summary, candidateFiles);
               nextSummary = buildRedactedSummary(created, null, null);
             }
