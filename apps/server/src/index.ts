@@ -176,6 +176,7 @@ function removeOwnPidFile(): void {
 const routineScheduler = startRoutineScheduler(core, {
   shutdownSignal: shutdownController.signal,
   timezoneSync,
+  onlyEmitMorningReminderWhenListening: true,
 });
 
 let shuttingDown = false;

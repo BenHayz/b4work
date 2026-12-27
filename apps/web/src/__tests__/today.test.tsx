@@ -293,6 +293,14 @@ describe("Today", () => {
       await fromMenu("Archive all");
       await screen.findByText("Archived 7 items");
       expect(clear).toHaveBeenLastCalledWith({ action: "drop_all", dateKey: TODAY }, BATCH);
+
+      clear.mockResolvedValueOnce({ batchId: "b-rep-3", count: 7, items: [], endedRepeatCount: 3 });
+      await fromMenu("Archive all");
+      await screen.findByText("Archived 7 items. 3 of them repeat and won't come back.");
+
+      clear.mockResolvedValueOnce({ batchId: "b-rep-1", count: 7, items: [], endedRepeatCount: 1 });
+      await fromMenu("Archive all");
+      await screen.findByText("Archived 7 items. 1 of them repeats and won't come back.");
     });
   });
 

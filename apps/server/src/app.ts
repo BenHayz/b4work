@@ -47,6 +47,7 @@ import {
   UpdateBrowserAccessSettingsInputSchema,
   UpdateDailyCapacityInputSchema,
   UpdatePageInputSchema,
+  UpdateReminderSettingsInputSchema,
   UpdateRoutineInputSchema,
   UpdateSmartViewInputSchema,
   UpdateT3SettingsInputSchema,
@@ -71,6 +72,7 @@ import {
   buildWorkspaceMarkdownExport,
   checkGithubCliStatus,
   commitWorkspaceImport,
+  createItemUpdateEffects,
   createSqliteBackup,
   deleteOlderLocalBackups,
   deleteSqliteBackup,
@@ -720,6 +722,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json(getBrowserAccessSettings());
   });
 
+  // Human-only opt-in due-date reminder settings (morning summary + calendar feed deadline alarms)
+  app.get("/api/reminders/settings", (c) => {
+    c.header("Cache-Control", "no-store, private");
+    return c.json(core.getReminderSettings());
+  });
+
+  app.put("/api/reminders/settings", async (c) => {
+    const input = UpdateReminderSettingsInputSchema.parse(
+      await readJsonBody(c.req.raw, 4096, "Reminder settings"),
+    );
+    const saved = core.updateReminderSettings(input, resolveMutationOptions(c.req.raw));
+    c.header("Cache-Control", "no-store, private");
+    return c.json(saved);
+  });
+
   // Human-only workspace setting: optional "Hours for a day" capacity target (stored in minutes)
   app.get("/api/settings/daily-capacity", (c) => {
     return c.json({ dailyCapacityMinutes: core.getDailyCapacityMinutes() });
@@ -871,13 +888,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // The CLI and direct-SQLite MCP servers write without telling this process, so check for new
   // events every second while at least one stream is open.
   const EXTERNAL_EVENT_CHECK_MS = 1_000;
+  const MORNING_REMINDER_CHECK_EVERY_TICKS = 30;
   let externalEventCheck: ReturnType<typeof setInterval> | null = null;
+  let externalEventTicks = 0;
 
   function startExternalEventCheck(): void {
     externalEventCheck ??= setInterval(() => {
       try {
         timezoneSync.syncIfDue();
         core.notifyNewEvents();
+        externalEventTicks += 1;
+        if (externalEventTicks % MORNING_REMINDER_CHECK_EVERY_TICKS === 0) {
+          core.checkMorningReminder();
+        }
       } catch (err) {
         console.error("[b4work-daemon] could not check for outside changes:", err);
       }
@@ -888,6 +911,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     if (activeSseCleanups.size > 0 || !externalEventCheck) return;
     clearInterval(externalEventCheck);
     externalEventCheck = null;
+    externalEventTicks = 0;
   }
 
   app.get("/api/stream", (c) => {
@@ -908,6 +932,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       let keepalive: ReturnType<typeof setInterval> | null = null;
       let unsubscribe: (() => void) | null = null;
       let unsubscribeTimezone: (() => void) | null = null;
+      let unsubscribeAlert: (() => void) | null = null;
       let pendingWrites = 0;
       let coalescedBurst: {
         seq: number;
@@ -931,6 +956,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         if (unsubscribeTimezone) {
           unsubscribeTimezone();
           unsubscribeTimezone = null;
+        }
+        if (unsubscribeAlert) {
+          unsubscribeAlert();
+          unsubscribeAlert = null;
         }
         activeSseCleanups.delete(cleanup);
         stopExternalEventCheckWhenIdle();
@@ -1022,6 +1051,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         });
       });
 
+      unsubscribeAlert = core.onAlert((alert) => {
+        if (finished) return;
+        enqueueWrite({
+          event: "alert",
+          data: JSON.stringify(alert),
+        });
+      });
+
       try {
         const latest = core.listEvents({ limit: 1 })[0]?.seq ?? 0;
 
@@ -1061,6 +1098,11 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         }
       }
       bufferedDuringReplay.length = 0;
+      try {
+        core.checkMorningReminder();
+      } catch (err) {
+        console.error("[b4work-daemon] morning reminder check failed:", err);
+      }
 
       keepalive = setInterval(() => {
         if (finished || pendingWrites > 0) return;
@@ -1106,7 +1148,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     if (commandId === "items.add_comment") {
       assertAgentCannotPostAnswer(principal, body);
     }
-    const result = commands.execute(commandId, body, resolveMutationOptions(c.req.raw));
+    const tracksItemEffects =
+      commandId === "items.update" ||
+      commandId === "board.reorder_items" ||
+      commandId === "today.rollover";
+    const itemEffects = tracksItemEffects ? createItemUpdateEffects() : undefined;
+    const result = commands.execute(commandId, body, {
+      ...resolveMutationOptions(c.req.raw),
+      ...(itemEffects ? { itemEffects } : {}),
+    });
     if (
       principal === "agent" &&
       commandId === "events.undo_batch" &&
@@ -1124,7 +1174,22 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         });
       }
     }
-    return c.json({ commandId, result });
+    const effects =
+      itemEffects &&
+      (itemEffects.endedRepeat ||
+        (itemEffects.endedRepeatCount ?? 0) > 0 ||
+        itemEffects.archivedBecauseNoCanceledStatus)
+        ? {
+            ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
+            ...((itemEffects.endedRepeatCount ?? 0) > 0
+              ? { endedRepeatCount: itemEffects.endedRepeatCount }
+              : {}),
+            ...(itemEffects.archivedBecauseNoCanceledStatus
+              ? { archivedBecauseNoCanceledStatus: true }
+              : {}),
+          }
+        : undefined;
+    return c.json({ commandId, result, ...(effects ? { effects } : {}) });
   });
 
   // -------------------------------------------------------------------------
@@ -1904,8 +1969,24 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/items/reorder", async (c) => {
     const body = await readJsonBody(c.req.raw);
-    const items = commands.execute("board.reorder_items", body, resolveMutationOptions(c.req.raw));
-    return c.json({ items });
+    const itemEffects = createItemUpdateEffects();
+    const items = commands.execute("board.reorder_items", body, {
+      ...resolveMutationOptions(c.req.raw),
+      itemEffects,
+    });
+    return c.json({
+      items,
+      ...(itemEffects.affectedSubtasks > 0
+        ? { affectedSubtasks: itemEffects.affectedSubtasks }
+        : {}),
+      ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
+      ...((itemEffects.endedRepeatCount ?? 0) > 0
+        ? { endedRepeatCount: itemEffects.endedRepeatCount }
+        : {}),
+      ...(itemEffects.openSubtaskIds.length > 0
+        ? { openSubtaskIds: itemEffects.openSubtaskIds }
+        : {}),
+    });
   });
 
   app.post("/api/items/bulk", async (c) => {
@@ -1929,16 +2010,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.patch("/api/items/:id", async (c) => {
     const id = c.req.param("id");
     const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
-    const itemEffects = {
-      affectedSubtasks: 0,
-      movedPagesCount: 0,
-      droppedLabels: [] as string[],
-      droppedCycleName: null as string | null,
-      droppedCycles: [] as string[],
-      detachedFromParentTitle: null as string | null,
-      archivedBecauseNoCanceledStatus: false,
-      openSubtaskIds: [] as string[],
-    };
+    const itemEffects = createItemUpdateEffects();
     const item = commands.execute(
       "items.update",
       { ...body, id },
@@ -1949,15 +2021,25 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(itemEffects.affectedSubtasks > 0
         ? { affectedSubtasks: itemEffects.affectedSubtasks }
         : {}),
-      ...(itemEffects.movedPagesCount > 0 ? { movedPagesCount: itemEffects.movedPagesCount } : {}),
-      ...(itemEffects.droppedLabels.length > 0 ? { droppedLabels: itemEffects.droppedLabels } : {}),
+      ...((itemEffects.movedPagesCount ?? 0) > 0
+        ? { movedPagesCount: itemEffects.movedPagesCount }
+        : {}),
+      ...((itemEffects.droppedLabels?.length ?? 0) > 0
+        ? { droppedLabels: itemEffects.droppedLabels }
+        : {}),
       ...(itemEffects.droppedCycleName ? { droppedCycleName: itemEffects.droppedCycleName } : {}),
-      ...(itemEffects.droppedCycles.length > 1 ? { droppedCycles: itemEffects.droppedCycles } : {}),
+      ...((itemEffects.droppedCycles?.length ?? 0) > 1
+        ? { droppedCycles: itemEffects.droppedCycles }
+        : {}),
       ...(itemEffects.detachedFromParentTitle
         ? { detachedFromParentTitle: itemEffects.detachedFromParentTitle }
         : {}),
       ...(itemEffects.archivedBecauseNoCanceledStatus
         ? { archivedBecauseNoCanceledStatus: true }
+        : {}),
+      ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
+      ...((itemEffects.endedRepeatCount ?? 0) > 0
+        ? { endedRepeatCount: itemEffects.endedRepeatCount }
         : {}),
       ...(itemEffects.openSubtaskIds.length > 0
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
@@ -2013,8 +2095,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/today/rollover", async (c) => {
     const body = await readJsonBody(c.req.raw);
-    const item = commands.execute("today.rollover", body, resolveMutationOptions(c.req.raw));
-    return c.json({ item });
+    const itemEffects = createItemUpdateEffects();
+    const item = commands.execute("today.rollover", body, {
+      ...resolveMutationOptions(c.req.raw),
+      itemEffects,
+    });
+    return c.json({
+      item,
+      ...(itemEffects.affectedSubtasks > 0
+        ? { affectedSubtasks: itemEffects.affectedSubtasks }
+        : {}),
+      ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
+      ...((itemEffects.endedRepeatCount ?? 0) > 0
+        ? { endedRepeatCount: itemEffects.endedRepeatCount }
+        : {}),
+    });
   });
 
   app.post("/api/today/welcome-back", async (c) => {
@@ -2873,6 +2968,23 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // Outbound Read-Only Calendar Feed (.ics) & Rotatable Feed Token
   // -------------------------------------------------------------------------
 
+  function resolveCalendarBaseUrl(req: Request, hostHeader?: string): string | undefined {
+    try {
+      const parsed = new URL(req.url);
+      const protocol = parsed.protocol === "https:" ? "https:" : "http:";
+      const trimmedHost = hostHeader?.trim();
+      if (trimmedHost) {
+        return new URL(`${protocol}//${trimmedHost}`).origin;
+      }
+      if (parsed.port) {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall back to default daemon origin inside exportCalendarIcs
+    }
+    return undefined;
+  }
+
   app.get("/api/calendar.ics", (c) => {
     const rawSpaceId = c.req.query("spaceId");
     if (rawSpaceId === "") {
@@ -2883,14 +2995,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       includeCompleted: c.req.query("includeCompleted"),
       includeCycles: c.req.query("includeCycles"),
       summaryOnly: c.req.query("summaryOnly"),
+      reminders: c.req.query("reminders"),
     });
     const spaceId =
       parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+    const includeReminders =
+      parsed.reminders === undefined
+        ? undefined
+        : parsed.reminders === "1" || parsed.reminders === "true";
     const ics = core.exportCalendarIcs({
       spaceId,
       includeCompleted: parsed.includeCompleted === "true",
       includeCycles: parsed.includeCycles !== "false",
       summaryOnly: parsed.summaryOnly !== "false",
+      includeReminders,
+      baseUrl: resolveCalendarBaseUrl(c.req.raw, c.req.header("host")),
     });
     return c.body(ics, 200, {
       "Content-Type": "text/calendar; charset=utf-8",

@@ -40,6 +40,7 @@ import {
   pushCustomFieldChanges,
   subtaskStatusLookup,
 } from "./fieldChanges.ts";
+import { createItemUpdateEffects } from "./items.ts";
 import { type ProposalRow, deepEqual, mapProposalRow } from "./mappers.ts";
 import {
   classifyItemUpdateAction,
@@ -645,7 +646,13 @@ export function approveProposal(
   id: string,
   executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
   options: MutationOptions = {},
-): { proposal: Proposal; result: unknown; batchId: string } {
+): {
+  proposal: Proposal;
+  result: unknown;
+  batchId: string;
+  endedRepeat?: boolean;
+  endedRepeatCount?: number;
+} {
   if (options.actor && options.actor.type !== "user") {
     throw new B4WorkError(
       "FORBIDDEN",
@@ -664,11 +671,13 @@ export function approveProposal(
 
   const batchId = options.batchId ?? randomUUID();
   const resolvedBy = options.actor?.id ?? "local";
+  const itemEffects = createItemUpdateEffects();
   const execOptions: MutationOptions = {
     actor: { type: "agent", id: existing.requestedBy },
     batchId,
     threadId: existing.threadId,
     humanApproved: true,
+    itemEffects,
   };
 
   try {
@@ -700,7 +709,17 @@ export function approveProposal(
 
       const updated = getProposal(ctx, id);
       if (!updated) throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
-      return { proposal: updated, result, batchId };
+      const resultEndedRepeatCount =
+        typeof resultObj.endedRepeatCount === "number" ? resultObj.endedRepeatCount : 0;
+      const endedRepeatCount = Math.max(itemEffects.endedRepeatCount ?? 0, resultEndedRepeatCount);
+      const endedRepeat = Boolean(itemEffects.endedRepeat);
+      return {
+        proposal: updated,
+        result,
+        batchId,
+        ...(endedRepeat ? { endedRepeat: true } : {}),
+        ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
+      };
     });
     return outcome;
   } catch (err) {

@@ -19,6 +19,7 @@ export function CalendarAppDialog(props: {
   const [isOnlyPlace, setIsOnlyPlace] = useState(true);
   const [includeNotes, setIncludeNotes] = useState(false);
   const [includeCompleted, setIncludeCompleted] = useState(false);
+  const [remindOverride, setRemindOverride] = useState<boolean | null>(null);
   const [isReplacing, setIsReplacing] = useState(false);
   /** What came of the last button. Messages of the page are hidden behind the dialog. */
   const [result, setResult] = useState("");
@@ -30,7 +31,25 @@ export function CalendarAppDialog(props: {
     staleTime: 0,
     gcTime: 0,
   });
+  const reminderSettings = useQuery({
+    queryKey: queryKeys.reminderSettings(),
+    queryFn: () => api.getReminderSettings(),
+  });
+  const remindDeadlines = remindOverride ?? reminderSettings.data?.calendarFeedReminders ?? false;
   const showsOwnError = { showsOwnError: true };
+  const saveReminders = useMutation({
+    mutationFn: (calendarFeedReminders: boolean) =>
+      api.updateReminderSettings({ calendarFeedReminders }),
+    onSuccess: (saved) => {
+      setRemindOverride(null);
+      queryClient.setQueryData(queryKeys.reminderSettings(), saved);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    },
+    onError: () => {
+      setRemindOverride(null);
+    },
+    meta: showsOwnError,
+  });
   const replaceLink = useMutation({
     mutationFn: () => api.rotateCalendarFeedToken(),
     onSuccess: (next) => {
@@ -42,7 +61,12 @@ export function CalendarAppDialog(props: {
   });
   const download = useMutation({
     mutationFn: () =>
-      api.downloadCalendarIcs({ spaceId, summaryOnly: !includeNotes, includeCompleted }),
+      api.downloadCalendarIcs({
+        spaceId,
+        summaryOnly: !includeNotes,
+        includeCompleted,
+        reminders: remindDeadlines,
+      }),
     onSuccess: (icsText) => {
       const url = URL.createObjectURL(new Blob([icsText], { type: "text/calendar;charset=utf-8" }));
       const a = document.createElement("a");
@@ -56,7 +80,7 @@ export function CalendarAppDialog(props: {
     },
     meta: showsOwnError,
   });
-  const error = link.error ?? replaceLink.error ?? download.error;
+  const error = link.error ?? replaceLink.error ?? download.error ?? saveReminders.error;
 
   function linkUrl(): string {
     if (!link.data) return "";
@@ -64,6 +88,7 @@ export function CalendarAppDialog(props: {
     if (spaceId !== undefined) params.set("spaceId", spaceId ?? "null");
     if (includeNotes) params.set("summaryOnly", "false");
     if (includeCompleted) params.set("includeCompleted", "true");
+    if (remindDeadlines) params.set("reminders", "1");
     return `${getApiBaseUrl() || window.location.origin}${link.data.feedPath}?${params}`;
   }
 
@@ -95,6 +120,14 @@ export function CalendarAppDialog(props: {
           label="Include completed items"
           checked={includeCompleted}
           onChange={setIncludeCompleted}
+        />
+        <Option
+          label="Remind me of deadlines"
+          checked={remindDeadlines}
+          onChange={(next) => {
+            setRemindOverride(next);
+            saveReminders.mutate(next);
+          }}
         />
       </div>
       <div className="flex items-center gap-2">

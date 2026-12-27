@@ -425,19 +425,27 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
 
 function IndexRedirect() {
   const { bootstrap } = useShell();
+  const search = useSearch({ from: "__root__" });
   // The welcome dialog is open, and goes on to the start page itself
   if (bootstrap.isFirstRun) return null;
+  const keepItem = search.item
+    ? { item: search.item, ...(search.itemFind ? { itemFind: search.itemFind } : {}) }
+    : undefined;
   const todayEnabled = bootstrap.modules.some(
     (m) => m.manifest.id === "today" && m.effectiveEnabled,
   );
   if (todayEnabled) {
-    return <Navigate to="/today" replace />;
+    return <Navigate to="/today" search={keepItem} replace />;
   }
   const firstSpace = bootstrap.spaces[0];
   if (firstSpace) {
-    return <Navigate to="/s/$slug" params={{ slug: firstSpace.space.slug }} replace />;
+    return (
+      <Navigate to="/s/$slug" params={{ slug: firstSpace.space.slug }} search={keepItem} replace />
+    );
   }
-  return <Navigate to="/settings/$section" params={{ section: "modules" }} replace />;
+  return (
+    <Navigate to="/settings/$section" params={{ section: "modules" }} search={keepItem} replace />
+  );
 }
 
 function ModuleRouteHost(props: { moduleId: ModuleId }) {

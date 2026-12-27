@@ -87,6 +87,7 @@ import type {
   PurgeTrashInput,
   PurgeTrashResult,
   RedactEventResult,
+  ReminderSettings,
   RemoveSampleResult,
   ReorderItemsInput,
   ReplyToItemInput,
@@ -128,6 +129,7 @@ import type {
   UpdateItemInput,
   UpdateLabelInput,
   UpdatePageInput,
+  UpdateReminderSettingsInput,
   UpdateRoutineInput,
   UpdateSmartViewInput,
   UpdateSpaceInput,
@@ -145,7 +147,7 @@ import type {
 } from "@b4work/contracts";
 import { getLocalDateKey } from "@b4work/contracts";
 import * as agentWorkDomain from "./agentWork.ts";
-import { describeAlert } from "./alerts.ts";
+import { checkMorningReminder, describeAlert } from "./alerts.ts";
 import { readAppState, writeAppState } from "./appState.ts";
 import {
   REQUIRE_BROWSER_TOKEN_KEY,
@@ -187,6 +189,7 @@ import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pagesDomain from "./pages.ts";
 import * as pinsDomain from "./pins.ts";
 import * as proposalsDomain from "./proposals.ts";
+import { getReminderSettings, updateReminderSettings } from "./reminders.ts";
 import { restoreSqliteBackup } from "./restore.ts";
 import {
   type RoutineOutcome,
@@ -234,6 +237,7 @@ export class B4WorkCore {
   readonly filesDir: string | null;
   private readonly clock: () => Date;
   private readonly listeners = new Set<(notification: SlimEventNotification) => void>();
+  private readonly alertListeners = new Set<(alert: Alert) => void>();
   private lastNotifiedSeq = 0;
   private restoring = false;
   private readonly ctx: CoreContext;
@@ -305,6 +309,27 @@ export class B4WorkCore {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  onAlert(listener: (alert: Alert) => void): () => void {
+    this.alertListeners.add(listener);
+    return () => {
+      this.alertListeners.delete(listener);
+    };
+  }
+
+  hasAlertListeners(): boolean {
+    return this.alertListeners.size > 0;
+  }
+
+  emitAlert(alert: Alert): void {
+    for (const listener of this.alertListeners) {
+      try {
+        listener(alert);
+      } catch (err) {
+        console.error("[b4work-core] alert listener threw:", err);
+      }
+    }
   }
 
   /**
@@ -448,6 +473,27 @@ export class B4WorkCore {
   /** What to tell the user about a change right away, or null when it can wait. */
   describeAlert(event: SlimEventNotification): Alert | null {
     return describeAlert(this.ctx, event);
+  }
+
+  /**
+   * Checks whether the opt-in daily morning reminder should fire now. When an alert is emitted,
+   * persists today's local date key in `app_state` and broadcasts it to all `onAlert` listeners.
+   */
+  checkMorningReminder(now?: Date): Alert | null {
+    const alert = checkMorningReminder(this.ctx, now);
+    if (alert) this.emitAlert(alert);
+    return alert;
+  }
+
+  getReminderSettings(): ReminderSettings {
+    return getReminderSettings(this.ctx);
+  }
+
+  updateReminderSettings(
+    patch: UpdateReminderSettingsInput,
+    options: MutationOptions = {},
+  ): ReminderSettings {
+    return updateReminderSettings(this.ctx, patch, options);
   }
 
   listBatches(
@@ -1296,7 +1342,7 @@ export class B4WorkCore {
   welcomeBackClear(
     input: WelcomeBackClearInput,
     options: MutationOptions = {},
-  ): { batchId: string; count: number; items: Item[] } {
+  ): { batchId: string; count: number; items: Item[]; endedRepeatCount?: number } {
     return todayDomain.welcomeBackClear(this.ctx, input, options);
   }
 
@@ -1476,7 +1522,13 @@ export class B4WorkCore {
     id: string,
     executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
     options: MutationOptions = {},
-  ): { proposal: Proposal; result: unknown; batchId: string } {
+  ): {
+    proposal: Proposal;
+    result: unknown;
+    batchId: string;
+    endedRepeat?: boolean;
+    endedRepeatCount?: number;
+  } {
     return proposalsDomain.approveProposal(this.ctx, id, executor, options);
   }
 

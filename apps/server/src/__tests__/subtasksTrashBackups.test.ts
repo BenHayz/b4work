@@ -321,4 +321,139 @@ describe("HTTP routes for subtasks cascades, Trash restore, and Backup deletion"
       core.close();
     }
   });
+
+  it("surfaces endedRepeat/endedRepeatCount across PATCH, reorder, bulk, welcome-back, and rejects /skip on canceled/archived items (#32)", async () => {
+    const { core, app } = createFixture();
+    try {
+      const work = core.createSpace({ name: "Work", template: "project" });
+      const done = work.statuses.find((s) => s.group === "done");
+      const canceled = work.statuses.find((s) => s.group === "canceled");
+      if (!done || !canceled) throw new Error("Missing statuses");
+      const weekly = { frequency: "weekly" as const, interval: 1, from: "scheduled" as const };
+
+      // 1. PATCH cancel open repeating item -> endedRepeat: true; /skip -> 400
+      const plants = core.createItem({
+        spaceId: work.space.id,
+        title: "Water the plants",
+        scheduledFor: "2026-12-28",
+        repeatRule: weekly,
+      });
+      const cancelRes = await app.request(`/api/items/${plants.id}`, {
+        method: "PATCH",
+        headers: headers(),
+        body: JSON.stringify({ statusId: canceled.id }),
+      });
+      expect(cancelRes.status).toBe(200);
+      expect(await cancelRes.json()).toMatchObject({ endedRepeat: true, endedRepeatCount: 1 });
+
+      const skipCanceledRes = await app.request(`/api/items/${plants.id}/skip`, {
+        method: "POST",
+        headers: headers(),
+        body: "{}",
+      });
+      expect(skipCanceledRes.status).toBe(422);
+      expect((await skipCanceledRes.json()) as { error: string }).toMatchObject({
+        error: expect.stringMatching(/canceled item/i),
+      });
+
+      // 2. PATCH archive open repeating item -> endedRepeat: true; /skip -> 400
+      const cat = core.createItem({
+        spaceId: work.space.id,
+        title: "Feed the cat",
+        scheduledFor: "2026-12-28",
+        repeatRule: weekly,
+      });
+      const archiveRes = await app.request(`/api/items/${cat.id}`, {
+        method: "PATCH",
+        headers: headers(),
+        body: JSON.stringify({ archivedAt: core.nowIso() }),
+      });
+      expect(archiveRes.status).toBe(200);
+      expect(await archiveRes.json()).toMatchObject({ endedRepeat: true, endedRepeatCount: 1 });
+
+      const skipArchivedRes = await app.request(`/api/items/${cat.id}/skip`, {
+        method: "POST",
+        headers: headers(),
+        body: "{}",
+      });
+      expect(skipArchivedRes.status).toBe(422);
+      expect((await skipArchivedRes.json()) as { error: string }).toMatchObject({
+        error: expect.stringMatching(/archived item/i),
+      });
+
+      // 3. PATCH archive already-done repeating item -> NO endedRepeat
+      const finished = core.createItem({
+        spaceId: work.space.id,
+        title: "Finished weekly",
+        scheduledFor: "2026-12-28",
+        repeatRule: weekly,
+      });
+      core.updateItem(finished.id, { statusId: done.id });
+      const archiveDoneRes = await app.request(`/api/items/${finished.id}`, {
+        method: "PATCH",
+        headers: headers(),
+        body: JSON.stringify({ archivedAt: core.nowIso() }),
+      });
+      expect(archiveDoneRes.status).toBe(200);
+      const archiveDoneBody = (await archiveDoneRes.json()) as Record<string, unknown>;
+      expect(archiveDoneBody.endedRepeat).toBeUndefined();
+      expect(archiveDoneBody.endedRepeatCount).toBeUndefined();
+
+      // 4. POST /api/items/reorder to Canceled -> endedRepeat: true
+      const card = core.createItem({
+        spaceId: work.space.id,
+        title: "Weekly status update",
+        scheduledFor: "2026-12-28",
+        repeatRule: weekly,
+      });
+      const reorderRes = await app.request("/api/items/reorder", {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({
+          spaceId: work.space.id,
+          moves: [{ id: card.id, statusId: canceled.id, position: "a0" }],
+        }),
+      });
+      expect(reorderRes.status).toBe(200);
+      expect(await reorderRes.json()).toMatchObject({ endedRepeat: true, endedRepeatCount: 1 });
+
+      // 5. POST /api/items/bulk -> endedRepeatCount
+      const b1 = core.createItem({ spaceId: work.space.id, title: "B1", repeatRule: weekly });
+      const b2 = core.createItem({ spaceId: work.space.id, title: "B2", repeatRule: weekly });
+      const b3 = core.createItem({ spaceId: work.space.id, title: "B3" });
+      const bulkRes = await app.request("/api/items/bulk", {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({
+          action: "update",
+          ids: [b1.id, b2.id, b3.id],
+          patch: { archivedAt: core.nowIso() },
+        }),
+      });
+      expect(bulkRes.status).toBe(200);
+      expect(await bulkRes.json()).toMatchObject({ updatedCount: 3, endedRepeatCount: 2 });
+
+      // 6. POST /api/today/welcome-back (drop_all) -> endedRepeatCount
+      core.createItem({
+        spaceId: work.space.id,
+        title: "Earlier repeating",
+        scheduledFor: "2026-01-01",
+        repeatRule: weekly,
+      });
+      core.createItem({
+        spaceId: work.space.id,
+        title: "Earlier plain",
+        scheduledFor: "2026-01-01",
+      });
+      const wbRes = await app.request("/api/today/welcome-back", {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ action: "drop_all", dateKey: "2026-12-28" }),
+      });
+      expect(wbRes.status).toBe(200);
+      expect(await wbRes.json()).toMatchObject({ count: 2, endedRepeatCount: 1 });
+    } finally {
+      core.close();
+    }
+  });
 });

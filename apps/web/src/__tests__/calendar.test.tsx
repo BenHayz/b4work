@@ -554,6 +554,36 @@ describe("the link for calendar apps", () => {
     const alert = await within(screen.getByRole("dialog")).findByRole("alert");
     expect(alert.textContent).toBe("The disk is full");
   });
+
+  it('toggles "Remind me of deadlines", persists it, updates the link, and includes VALARM in downloads', async () => {
+    const rent = await add("Pay the rent", { dueAt: due("2026-12-28") });
+    await open();
+    await choose("Show in a calendar app...");
+    await waitFor(() => expect(link()).toContain("/api/calendar.ics?token="));
+
+    const remindBox = screen.getByLabelText<HTMLInputElement>("Remind me of deadlines");
+    expect(remindBox.checked).toBe(false);
+    expect(new URL(link()).searchParams.has("reminders")).toBe(false);
+
+    // Turning it on persists calendarFeedReminders and adds reminders=1 to the link
+    fireEvent.click(remindBox);
+    await waitFor(() => expect(new URL(link()).searchParams.get("reminders")).toBe("1"));
+    await waitFor(async () =>
+      expect((await api.getReminderSettings()).calendarFeedReminders).toBe(true),
+    );
+
+    // Downloaded feed carries both VALARM and the item URL
+    const icsText = await api.downloadCalendarIcs({ reminders: true });
+    expect(icsText).toContain("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT9H\r\n");
+    expect(icsText.replace(/\r\n /g, "")).toContain(`/?item=${rent.id}\r\n`);
+
+    // Closing and reopening remembers the saved setting
+    await click("Close");
+    await choose("Show in a calendar app...");
+    await waitFor(() => expect(link()).toContain("/api/calendar.ics?token="));
+    expect(screen.getByLabelText<HTMLInputElement>("Remind me of deadlines").checked).toBe(true);
+    expect(new URL(link()).searchParams.get("reminders")).toBe("1");
+  });
 });
 
 describe("multi-day events, day capacity, cycles, and month jump (#106)", () => {

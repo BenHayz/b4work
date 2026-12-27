@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { CommandRegistry } from "../commands.ts";
 import { B4WorkError } from "../errors.ts";
+import { createItemUpdateEffects } from "../items.ts";
 
 const START = "2026-12-22";
 const END = "2027-07-31";
@@ -950,5 +951,282 @@ describe("Items that repeat", () => {
     expect(core.getItem(receipts.id)?.scheduledFor).toBe("2026-12-28");
     expect(core.getItem(receipts.id)?.dueAt).toBe("2026-12-29T23:59:59.000Z");
     expect(core.getItem(nestedScan.id)?.scheduledFor).toBe("2026-12-27");
+  });
+
+  it("reports endedRepeat accurately when canceling or archiving open repeating items and never for already-closed ones (#32)", () => {
+    const work = core.createSpace({ name: "Work", template: "project" });
+    const blank = core.createSpace({ name: "Blank", template: "blank" });
+    const statusOf = (group: string) => {
+      const found = work.statuses.find((s) => s.group === group);
+      if (!found) throw new Error(`Missing ${group} status`);
+      return found;
+    };
+    const todo = statusOf("todo");
+    const done = statusOf("done");
+    const canceled = statusOf("canceled");
+    const weekly: RepeatRule = { frequency: "weekly", interval: 1, from: "scheduled" };
+    const daily: RepeatRule = { frequency: "daily", interval: 1, from: "scheduled" };
+
+    // 1. Canceling an open repeating item ends the repeat, spawns no successor, and sets endedRepeat
+    const plants = core.createItem({
+      spaceId: work.space.id,
+      title: "Water the plants",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+    const cancelEffects = createItemUpdateEffects();
+    core.updateItem(plants.id, { statusId: canceled.id }, { itemEffects: cancelEffects });
+    expect(cancelEffects.endedRepeat).toBe(true);
+    expect(cancelEffects.endedRepeatCount).toBe(1);
+    expect(
+      core.listItems({ spaceId: work.space.id, includeCompleted: true, includeArchived: true }),
+    ).toHaveLength(1);
+
+    // 2. Archiving an already-canceled repeating item by moving to Blank Space does NOT fire endedRepeat again
+    const moveCanceledEffects = createItemUpdateEffects();
+    core.updateItem(plants.id, { spaceId: blank.space.id }, { itemEffects: moveCanceledEffects });
+    expect(moveCanceledEffects.archivedBecauseNoCanceledStatus).toBe(true);
+    expect(moveCanceledEffects.endedRepeat).toBe(false);
+    expect(moveCanceledEffects.endedRepeatCount).toBe(0);
+
+    // Moving back to Work restores it as canceled (still not endedRepeat), then reopening + completing spawns next
+    const backEffects = createItemUpdateEffects();
+    core.updateItem(plants.id, { spaceId: work.space.id }, { itemEffects: backEffects });
+    expect(backEffects.endedRepeat).toBe(false);
+    core.updateItem(plants.id, { statusId: todo.id });
+    const afterReopen = completeOn(core.getItem(plants.id) as Item, "2026-12-28");
+    expect(afterReopen.scheduledFor).toBe("2027-01-04");
+
+    // 3. Archiving an already-done repeating item does NOT fire endedRepeat (its next occurrence was already made)
+    const archiveDoneEffects = createItemUpdateEffects();
+    core.updateItem(plants.id, { archivedAt: core.nowIso() }, { itemEffects: archiveDoneEffects });
+    expect(archiveDoneEffects.endedRepeat).toBe(false);
+    expect(archiveDoneEffects.endedRepeatCount).toBe(0);
+
+    // Moving an already-done repeating item to Canceled also does NOT fire endedRepeat
+    const doneAgain = core.createItem({
+      spaceId: work.space.id,
+      title: "Pay utilities",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+    core.updateItem(doneAgain.id, { statusId: done.id });
+    const cancelDoneEffects = createItemUpdateEffects();
+    core.updateItem(doneAgain.id, { statusId: canceled.id }, { itemEffects: cancelDoneEffects });
+    expect(cancelDoneEffects.endedRepeat).toBe(false);
+    expect(cancelDoneEffects.endedRepeatCount).toBe(0);
+
+    // 4. Archiving an open repeating item sets endedRepeat, spawns no successor, and Undo restores repeat behavior
+    const cat = core.createItem({
+      spaceId: work.space.id,
+      title: "Feed the cat",
+      scheduledFor: "2026-12-22",
+      repeatRule: daily,
+    });
+    const archiveEffects = createItemUpdateEffects();
+    core.updateItem(
+      cat.id,
+      { archivedAt: core.nowIso(), waitingOn: null },
+      { batchId: "archive-cat", itemEffects: archiveEffects },
+    );
+    expect(archiveEffects.endedRepeat).toBe(true);
+    expect(archiveEffects.endedRepeatCount).toBe(1);
+    expect(
+      core
+        .listItems({ spaceId: work.space.id, includeCompleted: true, includeArchived: true })
+        .filter((i) => i.title === "Feed the cat"),
+    ).toHaveLength(1);
+
+    // Canceling an already-archived repeating item does NOT fire endedRepeat again
+    const cancelArchivedEffects = createItemUpdateEffects();
+    core.updateItem(cat.id, { statusId: canceled.id }, { itemEffects: cancelArchivedEffects });
+    expect(cancelArchivedEffects.endedRepeat).toBe(false);
+    expect(cancelArchivedEffects.endedRepeatCount).toBe(0);
+
+    // Undo restores the archived repeating item cleanly
+    const restoreBatch = core.createItem({
+      spaceId: work.space.id,
+      title: "Walk the dog",
+      scheduledFor: "2026-12-22",
+      repeatRule: daily,
+    });
+    core.updateItem(restoreBatch.id, { archivedAt: core.nowIso() }, { batchId: "undo-dog" });
+    core.undoBatch("undo-dog");
+    expect(core.getItem(restoreBatch.id)?.archivedAt).toBeNull();
+    const nextDog = completeOn(core.getItem(restoreBatch.id) as Item, "2026-12-22");
+    expect(nextDog.scheduledFor).toBe("2026-12-23");
+
+    // 5. Completing + archiving in one patch spawns the next occurrence and does NOT report endedRepeat
+    const combo = core.createItem({
+      spaceId: work.space.id,
+      title: "Take vitamins",
+      scheduledFor: "2026-12-22",
+      repeatRule: daily,
+    });
+    const comboEffects = createItemUpdateEffects();
+    core.updateItem(
+      combo.id,
+      { completedAt: core.nowIso(), archivedAt: core.nowIso() },
+      { itemEffects: comboEffects },
+    );
+    expect(comboEffects.endedRepeat).toBe(false);
+    expect(comboEffects.endedRepeatCount).toBe(0);
+    expect(
+      core
+        .listItems({ spaceId: work.space.id, includeCompleted: false })
+        .filter((i) => i.title === "Take vitamins"),
+    ).toHaveLength(1);
+
+    // 6. Cascading repeating subtasks are counted once without double-counting in bulkUpdateItems
+    const parent = core.createItem({ spaceId: work.space.id, title: "House chores" });
+    const repSub = core.createItem({
+      spaceId: work.space.id,
+      parentId: parent.id,
+      title: "Clean filter",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+    const bulkRes = core.bulkUpdateItems({
+      ids: [parent.id, repSub.id],
+      patch: { archivedAt: core.nowIso() },
+    });
+    expect(bulkRes.endedRepeatCount).toBe(1);
+  });
+
+  it("refuses skipRecurringOccurrence on canceled, archived, and completed items (#32)", () => {
+    const work = core.createSpace({ name: "Work", template: "project" });
+    const todo = work.statuses.find((s) => s.group === "todo");
+    const done = work.statuses.find((s) => s.group === "done");
+    const canceled = work.statuses.find((s) => s.group === "canceled");
+    if (!todo || !done || !canceled) throw new Error("Missing statuses");
+    const commands = new CommandRegistry(core);
+    const weekly: RepeatRule = { frequency: "weekly", interval: 1, from: "scheduled" };
+
+    const item = core.createItem({
+      spaceId: work.space.id,
+      title: "Water the plants",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+
+    // Canceled
+    core.updateItem(item.id, { statusId: canceled.id });
+    expect(() => core.skipRecurringOccurrence(item.id)).toThrow(
+      /Cannot skip an occurrence on a canceled item/,
+    );
+    expect(() =>
+      commands.validateProposalCommand("items.skip_occurrence", { id: item.id }),
+    ).toThrow(/canceled item/);
+    expect(core.getItem(item.id)?.scheduledFor).toBe("2026-12-28");
+
+    // Reopening makes skipping work again
+    core.updateItem(item.id, { statusId: todo.id });
+    expect(core.skipRecurringOccurrence(item.id).scheduledFor).toBe("2027-01-04");
+
+    // Archived
+    core.updateItem(item.id, { archivedAt: core.nowIso() });
+    expect(() => core.skipRecurringOccurrence(item.id)).toThrow(
+      /Cannot skip an occurrence on an archived item/,
+    );
+
+    // Completed
+    const completed = core.createItem({
+      spaceId: work.space.id,
+      title: "Pay rent",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+    core.updateItem(completed.id, { statusId: done.id });
+    expect(() => core.skipRecurringOccurrence(completed.id)).toThrow(
+      /Cannot skip an occurrence on a completed item/,
+    );
+  });
+
+  it("reports endedRepeatCount across bulkUpdateItems, reorderItems, and welcomeBackClear (#32)", () => {
+    const work = core.createSpace({ name: "Work", template: "project" });
+    const done = work.statuses.find((s) => s.group === "done");
+    const canceled = work.statuses.find((s) => s.group === "canceled");
+    if (!done || !canceled) throw new Error("Missing statuses");
+    const weekly: RepeatRule = { frequency: "weekly", interval: 1, from: "scheduled" };
+
+    // Bulk update across 3 open repeating, 1 already-done repeating, 1 already-canceled repeating, 2 non-repeating
+    const r1 = core.createItem({ spaceId: work.space.id, title: "R1", repeatRule: weekly });
+    const r2 = core.createItem({ spaceId: work.space.id, title: "R2", repeatRule: weekly });
+    const r3 = core.createItem({ spaceId: work.space.id, title: "R3", repeatRule: weekly });
+    const rDone = core.createItem({
+      spaceId: work.space.id,
+      title: "R Done",
+      scheduledFor: "2026-12-22",
+      repeatRule: weekly,
+    });
+    core.updateItem(rDone.id, { statusId: done.id });
+    const rCanceled = core.createItem({
+      spaceId: work.space.id,
+      title: "R Canceled",
+      repeatRule: weekly,
+      statusId: canceled.id,
+    });
+    const plain1 = core.createItem({ spaceId: work.space.id, title: "Plain 1" });
+    const plain2 = core.createItem({ spaceId: work.space.id, title: "Plain 2" });
+
+    const bulk = core.bulkUpdateItems({
+      ids: [r1.id, r2.id, r3.id, rDone.id, rCanceled.id, plain1.id, plain2.id],
+      patch: { archivedAt: core.nowIso() },
+    });
+    expect(bulk.endedRepeatCount).toBe(3);
+
+    // Kanban reorder moving open repeating card into Canceled (while also re-keying an existing canceled repeating card)
+    const openCard = core.createItem({
+      spaceId: work.space.id,
+      title: "Water the plants",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+    const alreadyCanceledCard = core.createItem({
+      spaceId: work.space.id,
+      title: "Old weekly",
+      statusId: canceled.id,
+      repeatRule: weekly,
+    });
+    const reorderEffects = createItemUpdateEffects();
+    core.reorderItems(
+      {
+        spaceId: work.space.id,
+        moves: [
+          { id: alreadyCanceledCard.id, statusId: canceled.id, position: "a0" },
+          { id: openCard.id, statusId: canceled.id, position: "a1" },
+        ],
+      },
+      { itemEffects: reorderEffects },
+    );
+    expect(reorderEffects.endedRepeat).toBe(true);
+    expect(reorderEffects.endedRepeatCount).toBe(1);
+
+    // welcomeBackClear drop_all reports endedRepeatCount only for open repeating rollover items
+    core.createItem({
+      spaceId: work.space.id,
+      title: "Late repeating 1",
+      scheduledFor: "2026-12-20",
+      repeatRule: weekly,
+    });
+    core.createItem({
+      spaceId: work.space.id,
+      title: "Late repeating 2",
+      scheduledFor: "2026-12-21",
+      repeatRule: weekly,
+    });
+    core.createItem({
+      spaceId: work.space.id,
+      title: "Late one-off",
+      scheduledFor: "2026-12-21",
+    });
+
+    const parked = core.welcomeBackClear({ action: "park_later", dateKey: "2026-12-22" });
+    expect(parked.endedRepeatCount).toBeUndefined();
+    core.undoBatch(parked.batchId);
+
+    const dropped = core.welcomeBackClear({ action: "drop_all", dateKey: "2026-12-22" });
+    expect(dropped.count).toBe(3);
+    expect(dropped.endedRepeatCount).toBe(2);
   });
 });

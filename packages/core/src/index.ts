@@ -1,4 +1,5 @@
 export { hasAgent } from "./agentWork.ts";
+export { checkMorningReminder, describeAlert, evaluateMorningReminder } from "./alerts.ts";
 export { returnSilentAgentItems } from "./silentAgents.ts";
 export {
   LOCAL_BACKUP_FAILURE_ALERT_MS,
@@ -134,6 +135,8 @@ export {
   previewWorkspaceImport,
 } from "./importer.ts";
 export type { ImportLimits } from "./importer.ts";
+export type { ItemUpdateEffects } from "./context.ts";
+export { createItemUpdateEffects } from "./items.ts";
 export { getItemChats } from "./itemChats.ts";
 export { exportVaultMirror, importVaultMirror, parseMirrorMarkdown } from "./mirror.ts";
 export {
@@ -150,6 +153,14 @@ export {
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
 } from "./recurrence.ts";
+export {
+  MORNING_REMINDER_LAST_SENT_KEY,
+  REMINDER_SETTINGS_KEY,
+  getMorningReminderLastSentDate,
+  getReminderSettings,
+  setMorningReminderLastSentDate,
+  updateReminderSettings,
+} from "./reminders.ts";
 export { restoreSqliteBackup } from "./restore.ts";
 export { isRoutineDue } from "./routines.ts";
 export type { SearchOptions } from "./search.ts";

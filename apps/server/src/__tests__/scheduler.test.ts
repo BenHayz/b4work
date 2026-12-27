@@ -92,4 +92,39 @@ describe("startRoutineScheduler", () => {
       handle.stop();
     }
   });
+
+  it("checks the opt-in morning reminder during scheduler ticks and respects onlyEmitMorningReminderWhenListening", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 27, 9, 5));
+      const core = new B4WorkCore(":memory:", { clock: () => new Date() });
+      cores.push(core);
+      for (const r of core.listRoutines()) {
+        core.updateRoutine(r.id, { enabled: false });
+      }
+      core.updateReminderSettings({ morningReminderEnabled: true, morningReminderTime: "09:00" });
+      core.createItem({ title: "Pay the rent", dueAt: "2026-12-27T23:59:59.000Z" });
+
+      const handle = startRoutineScheduler(core, {
+        intervalMs: 60_000,
+        onlyEmitMorningReminderWhenListening: true,
+      });
+
+      // With zero SSE listeners, the daemon does not burn today's morning reminder
+      await handle.tickNow();
+      expect(core.hasAlertListeners()).toBe(false);
+
+      // Once a listener connects, the next tick emits exactly once for the day
+      const received: string[] = [];
+      const unsubscribe = core.onAlert((alert) => received.push(`${alert.title}: ${alert.text}`));
+      await handle.tickNow();
+      await handle.tickNow();
+      expect(received).toEqual(["Due today: Pay the rent"]);
+
+      unsubscribe();
+      handle.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

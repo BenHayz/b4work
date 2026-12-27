@@ -323,7 +323,7 @@ function TableRow(props: { item: Item; table: Table }) {
 /** The cells after the title, to change something right there. */
 function TableFields(props: { item: Item; table: Table }) {
   const { item } = props;
-  const { view, update, fields, todayKey } = props.table;
+  const { view, list, update, fields, todayKey } = props.table;
   const save = (patch: UpdateItemInput) => update.mutate({ id: item.id, patch });
   const inWords = (dateKey: string | undefined) =>
     dateKey ? capitalize(dayInWords(dateKey, todayKey)) : "—";
@@ -340,7 +340,10 @@ function TableFields(props: { item: Item; table: Table }) {
         <QuietSelect
           aria-label={nameCell("status")}
           value={selectedStatusId}
-          onChange={(e) => save({ statusId: e.target.value })}
+          onChange={(e) => {
+            const status = statusChoices.find((st) => st.id === e.target.value);
+            if (status) list.actions.setStatus(item, status);
+          }}
         >
           {statusChoices.map((st) => (
             <option key={st.id} value={st.id}>

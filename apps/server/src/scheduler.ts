@@ -17,6 +17,8 @@ export function startRoutineScheduler(
     intervalMs?: number;
     shutdownSignal?: AbortSignal;
     timezoneSync?: TimezoneSync;
+    /** When true, only fires the morning reminder when at least one SSE client is listening. */
+    onlyEmitMorningReminderWhenListening?: boolean;
   } = {},
 ): RoutineSchedulerHandle {
   const intervalMs = options.intervalMs ?? 5 * 60 * 1000;
@@ -39,8 +41,15 @@ export function startRoutineScheduler(
       } catch (err) {
         console.warn("[b4work-routine] silent agent check failed:", err);
       }
-      const routines = core.listRoutines();
       const now = new Date();
+      if (!options.onlyEmitMorningReminderWhenListening || core.hasAlertListeners()) {
+        try {
+          core.checkMorningReminder(now);
+        } catch (err) {
+          console.warn("[b4work-routine] morning reminder check failed:", err);
+        }
+      }
+      const routines = core.listRoutines();
       for (const routine of routines) {
         if (stopped || options.shutdownSignal?.aborted) break;
         if (!isRoutineDue(routine, now)) continue;
