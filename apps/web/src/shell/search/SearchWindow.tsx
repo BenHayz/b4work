@@ -1,0 +1,431 @@
+import type { BootstrapPayload } from "@b4work/contracts";
+import { searchWords } from "@b4work/contracts/searchWords";
+import { capitalize, countOf } from "@b4work/contracts/words";
+import { useNavigate } from "@tanstack/react-router";
+import { ChevronDown, Plus, Search, X } from "lucide-react";
+import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { explainError } from "../../lib/api.ts";
+import { isModuleOnAnywhere } from "../../lib/modules.ts";
+import type { Place } from "../../lib/places.ts";
+import { isApplePlatform, shortcutLabel } from "../../lib/platform.ts";
+import { consumeBufferedInput } from "../../lib/shortcutState.ts";
+import { hasMod } from "../../lib/shortcuts.ts";
+import { Key } from "../../ui/Key.tsx";
+import { LengthNotice } from "../../ui/LengthNotice.tsx";
+import { LoadError } from "../../ui/LoadError.tsx";
+import { useModal } from "../../ui/useModal.ts";
+import { AddingHelp } from "./AddingHelp.tsx";
+import { EntryRow } from "./EntryRow.tsx";
+import { SearchFilters } from "./SearchFilters.tsx";
+import { type Entry, type EntryGroup, pickByName, pickByWords, withoutRepeats } from "./entries.ts";
+import { listPlaceEntries } from "./listPlaceEntries.tsx";
+import { type AppCommands, useActionEntries } from "./useActionEntries.tsx";
+import { useAddEntries } from "./useAddEntries.tsx";
+import { NO_FILTERS, hasFilters, useFound, useReadSearch } from "./useFound.ts";
+import { useHere } from "./useHere.ts";
+import { useThingEntries } from "./useThingEntries.tsx";
+
+export type SearchMode = "search" | "add";
+
+/** How a dialog looks that is all there is in its window. */
+export const WHOLE_WINDOW =
+  "m-0 flex h-dvh max-h-none w-screen max-w-none flex-col overflow-hidden bg-surface-elevated text-ink-primary";
+const ON_TOP =
+  "mx-auto mt-4 w-[calc(100vw-2rem)] max-w-xl overflow-hidden rounded-2xl border border-border-strong bg-surface-elevated text-ink-primary shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65)] backdrop:bg-black/65 backdrop:backdrop-blur-[2px] sm:mt-[12vh]";
+
+const FEW = 12;
+/** The most that the server gives at once. */
+const MANY = 50;
+const MAX_SEARCH_LENGTH = 200;
+const MAX_TITLE_LENGTH = 240;
+
+const ENTER_DOES: Record<Entry["kind"], string> = {
+  place: "Go there",
+  action: "Do it",
+  thing: "Open it",
+  add: "Add it",
+  more: "Show them",
+};
+
+/** Finds items and pages, goes to places, does things, and adds what isn't there yet. */
+export function SearchWindow(props: {
+  mode: SearchMode;
+  /** What the text field starts with. */
+  text?: string;
+  /** Token from `markInputOpening` so letters typed while opening land in the field. */
+  openingToken?: number;
+  /** In the small window of the desktop app, where there is no page behind it. */
+  isWholeWindow?: boolean;
+  bootstrap: BootstrapPayload;
+  commands: AppCommands;
+  onOpenItem: (itemId: string, find?: string) => void;
+  onClose: () => void;
+}) {
+  const { bootstrap, commands, onOpenItem, onClose } = props;
+  const { ref, onClose: onDialogClose } = useModal(onClose);
+  const navigate = useNavigate();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const listId = useId();
+  const [isAdding, setIsAdding] = useState(props.mode === "add");
+  const [text, setText] = useState(props.text ?? "");
+  const pendingCursorRef = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (props.openingToken === undefined) return;
+    const typedAhead = consumeBufferedInput(props.openingToken);
+    if (typedAhead) {
+      setText((current) => {
+        const next = current + typedAhead;
+        pendingCursorRef.current = next.length;
+        return next;
+      });
+    }
+    inputRef.current?.focus();
+  }, [props.openingToken]);
+
+  useLayoutEffect(() => {
+    const at = pendingCursorRef.current;
+    if (at === null || text.length < at) return;
+    pendingCursorRef.current = null;
+    const input = inputRef.current;
+    if (input) {
+      input.setSelectionRange(at, at);
+      input.focus();
+    }
+  }, [text]);
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const typed = text.trim();
+  /** Otherwise the window shows what people often want. */
+  const isAsking = typed !== "" || hasFilters(filters);
+  /** Everything below belongs to one question, and is forgotten with the next one. */
+  const question = JSON.stringify([isAdding, typed, filters]);
+  const [pick, setPick] = useState<{ question: string; id: string } | null>(null);
+  const [longList, setLongList] = useState<string | null>(null);
+  const [enterFor, setEnterFor] = useState<string | null>(null);
+
+  const here = useHere(bootstrap);
+  const goTo = ({ path, search }: Pick<Place, "path" | "search">) => {
+    onClose();
+    void navigate({ to: path, search });
+  };
+  const places = listPlaceEntries(bootstrap, goTo);
+  const actions = useActionEntries({
+    bootstrap,
+    commands,
+    space: here.space,
+    onOpenItem,
+    close: onClose,
+    onAddItem: () => {
+      setIsAdding(true);
+      setText("");
+    },
+  });
+  const things = useThingEntries({ bootstrap, here, goTo, onOpenItem, close: onClose });
+  const adding = useAddEntries({ bootstrap, here, typed, onAdded: onClose, onOpenItem });
+
+  const readSearch = useReadSearch(bootstrap);
+  const { chips, textQuery, ...filtersInText } = readSearch(isAdding ? "" : typed);
+  const hasPages = isModuleOnAnywhere(bootstrap, "pages");
+  const type = filters.type === "all" ? filtersInText.entityType : filters.type;
+  const kinds =
+    type === "item" || !hasPages ? ["items"] : type === "page" ? ["pages"] : ["items", "pages"];
+  const found = useFound({
+    bootstrap,
+    typed: isAdding ? adding.title : typed,
+    filters: isAdding ? { ...NO_FILTERS, type: "item", isOpenOnly: true } : filters,
+    spaceId: here.space?.id,
+    limit: isAdding ? 5 : longList === question ? MANY : FEW,
+  });
+  const results = found.results?.map((result) =>
+    things.toEntry(result, isAdding ? undefined : textQuery),
+  );
+  const words = searchWords(isAdding ? adding.title : textQuery);
+  const limitLength = isAdding ? adding.title.length : textQuery.length;
+  const limitMax = isAdding ? MAX_TITLE_LENGTH : MAX_SEARCH_LENGTH;
+  const isInputTooLong = limitLength > limitMax;
+
+  function listGroups(): EntryGroup[] {
+    if (isAdding) {
+      if (!typed) return [];
+      return [
+        {
+          id: "add",
+          heading: { text: "Add", isHidden: true },
+          entries: isInputTooLong ? [] : adding.entries,
+        },
+        { id: "found", heading: { text: "Already there" }, entries: results ?? [] },
+      ];
+    }
+    if (!isAsking) {
+      if (!things.isReady) return [];
+      return [
+        {
+          id: "recent",
+          heading: { text: "Recent" },
+          entries: withoutRepeats(things.recent, things.pinned).slice(0, 5),
+        },
+        { id: "pinned", heading: { text: "Pinned" }, entries: things.pinned.slice(0, 5) },
+        { id: "actions", heading: { text: "Actions" }, entries: actions.main },
+        { id: "places", heading: { text: "Go to" }, entries: places.main },
+      ];
+    }
+
+    const isFiltered = hasFilters(filters) || chips.length > 0;
+    // "#bug" and "p1" can also be meant for something new, but not "is:open"
+    const canAdd = !hasFilters(filters) && !chips.some(({ rawToken }) => rawToken.includes(":"));
+    const elsewhere = [...places.main, ...places.others, ...actions.main, ...actions.others];
+    const names = isFiltered
+      ? []
+      : pickByName(withoutRepeats([...things.pinned, ...things.recent, ...elsewhere]), typed);
+    const byName = {
+      id: "names",
+      heading: { text: "Best matches", isHidden: true },
+      entries: names,
+    };
+    const heading = { text: capitalize(kinds.join(" and ")) };
+    if (!results && !found.error) {
+      const note = <Note isLate>Searching…</Note>;
+      return [byName, { id: "found", heading, entries: [], note }];
+    }
+    const more: Entry = {
+      id: "more",
+      kind: "more",
+      name: "Show more",
+      icon: <ChevronDown className="h-4 w-4 shrink-0" />,
+      run: () => {
+        setLongList(question);
+        // The new ones come right after the last one
+        const last = results?.at(-1);
+        if (last) setPick({ question, id: last.id });
+      },
+    };
+    return [
+      byName,
+      {
+        id: "found",
+        heading,
+        entries: [
+          ...withoutRepeats(results ?? [], names),
+          ...(results?.length === FEW && longList !== question ? [more] : []),
+        ],
+        note: isInputTooLong ? undefined : found.error ? (
+          <LoadError message="The search doesn't work right now." onRetry={found.retry} />
+        ) : results?.length === 0 && names.length === 0 ? (
+          <Note>
+            {textQuery
+              ? `No ${kinds.join(" or ")} with these words.`
+              : `There are no ${kinds.join(" or ")} like that.`}
+          </Note>
+        ) : (
+          results?.length === MANY && (
+            <Note>These are the first {MANY}. Another word would narrow it down.</Note>
+          )
+        ),
+      },
+      {
+        id: "others",
+        heading: { text: "Places and actions" },
+        entries: isFiltered ? [] : withoutRepeats(pickByWords(elsewhere, typed), names),
+      },
+      {
+        id: "add",
+        heading: { text: "Something new" },
+        entries: canAdd && adding.title.length <= MAX_TITLE_LENGTH ? adding.entries : [],
+      },
+    ];
+  }
+
+  const groups = listGroups().filter(({ entries, note }) => entries.length > 0 || note);
+  const entries = groups.flatMap((group) => group.entries);
+  const picked = pick?.question === question && entries.find(({ id }) => id === pick.id);
+  const selected = picked || entries[0];
+  const domId = ({ id }: Entry) => `${listId}-${id}`;
+
+  function change(next: string): void {
+    setText(next);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }
+
+  /** What someone typed can be wrong for what still shows, so Enter opens what comes for it. */
+  const isTooEarly =
+    !isAdding && isAsking && !picked && found.isSearching && groups[0]?.id !== "names";
+  const firstResult = groups.find(({ id }) => id === "found")?.entries[0];
+  useEffect(() => {
+    if (enterFor !== question || isTooEarly) return;
+    setEnterFor(null);
+    firstResult?.run();
+  });
+
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.repeat) return; // From the key that opened this window
+      if (isTooEarly) setEnterFor(question);
+      else if (hasMod(event)) selected?.alternative?.run();
+      else selected?.run();
+      return;
+    }
+    const isEmacsKey = isApplePlatform() && event.ctrlKey && !event.metaKey;
+    const isDown = event.key === "ArrowDown" || (isEmacsKey && event.key === "n");
+    const isUp = event.key === "ArrowUp" || (isEmacsKey && event.key === "p");
+    if (!isDown && !isUp) return;
+    event.preventDefault();
+    const next =
+      selected && entries.at((entries.indexOf(selected) + (isDown ? 1 : -1)) % entries.length);
+    if (!next) return;
+    setPick({ question, id: next.id });
+    document.getElementById(domId(next))?.scrollIntoView({ block: "nearest" });
+  }
+
+  const startedOutside = useRef(false);
+  const label = isAdding ? "Add an item" : "Search";
+  const ModeIcon = isAdding ? Plus : Search;
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: Escape closes it, too
+    <dialog
+      ref={ref}
+      aria-label={label}
+      onClose={onDialogClose}
+      onPointerDown={(event) => {
+        startedOutside.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        // Only a click beside the window hits the dialog itself
+        if (startedOutside.current && event.target === event.currentTarget) onClose();
+      }}
+      className={props.isWholeWindow ? WHOLE_WINDOW : ON_TOP}
+    >
+      <div className="flex items-center gap-2.5 border-b border-border-subtle pr-1.5 pl-3.5">
+        <ModeIcon className="h-4 w-4 shrink-0 text-ink-secondary" />
+        <input
+          ref={inputRef}
+          role="combobox"
+          aria-label={label}
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={selected && domId(selected)}
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint={isAdding ? "done" : "go"}
+          aria-invalid={isInputTooLong || undefined}
+          value={text}
+          onChange={(event) => change(event.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder={isAdding ? "What is there to do?" : "Search or add something…"}
+          className="min-w-0 flex-1 bg-transparent py-3 text-sm outline-hidden placeholder:text-ink-muted pointer-coarse:text-base"
+        />
+        <button
+          type="button"
+          aria-label="Close"
+          onClick={onClose}
+          className="shrink-0 rounded-md p-2 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Always as high, so that nothing jumps while someone types */}
+      <div
+        className={`flex flex-col ${props.isWholeWindow ? "min-h-0 flex-1" : "h-[min(31rem,56dvh)]"}`}
+      >
+        {!isAdding && isAsking && (
+          <SearchFilters
+            filters={filters}
+            onChange={setFilters}
+            chips={chips}
+            onRemoveChip={({ rawToken, rawTokens = [rawToken] }) =>
+              change(
+                typed
+                  .split(/\s+/)
+                  .filter((word) => !rawTokens.includes(word))
+                  .join(" "),
+              )
+            }
+            spaceName={here.space?.name}
+            hasPages={hasPages}
+          />
+        )}
+        <LengthNotice
+          length={limitLength}
+          max={limitMax}
+          label={isAdding ? "A title" : "A search"}
+          className="border-b border-border-subtle px-3.5 py-2"
+        />
+        {adding.error && (
+          <p role="alert" className="border-b border-border-subtle px-3.5 py-2 text-sm text-danger">
+            That didn't work: {explainError(adding.error)}
+          </p>
+        )}
+
+        <div
+          ref={listRef}
+          // The cursor stays in the text
+          onMouseDown={(event) => event.preventDefault()}
+          className="min-h-0 flex-1 overflow-y-auto p-2 text-sm"
+        >
+          {isAdding && !typed && <AddingHelp bootstrap={bootstrap} place={adding.place} />}
+          <div
+            id={listId}
+            // biome-ignore lint/a11y/useSemanticElements: a <select> can only have text
+            role="listbox"
+            aria-label={label}
+            tabIndex={-1}
+            className="outline-hidden"
+          >
+            {groups.map(({ id, heading, entries, note }) => (
+              // biome-ignore lint/a11y/useSemanticElements: a <fieldset> is for a form
+              <div key={id} role="group" aria-label={heading.text} className="mb-2">
+                {!heading.isHidden && (
+                  <p aria-hidden="true" className="px-2.5 pt-1.5 pb-1 text-xs text-ink-muted">
+                    {heading.text}
+                  </p>
+                )}
+                {entries.map((entry) => (
+                  <EntryRow
+                    key={entry.id}
+                    entry={entry}
+                    id={domId(entry)}
+                    isSelected={entry === selected}
+                    words={words}
+                    onPoint={() => setPick({ question, id: entry.id })}
+                  />
+                ))}
+                {note}
+              </div>
+            ))}
+          </div>
+        </div>
+        {selected && (
+          <div className="flex items-center gap-4 border-t border-border-subtle px-3.5 py-2 text-xs text-ink-secondary pointer-coarse:hidden">
+            <span>
+              <Key>↵</Key> {ENTER_DOES[selected.kind]}
+            </span>
+            {selected.alternative && (
+              <span>
+                <Key>{shortcutLabel("↵")}</Key> {selected.alternative.name}
+              </span>
+            )}
+            <span className="ml-auto max-sm:hidden">
+              <Key>↑</Key> <Key>↓</Key> Choose
+            </span>
+          </div>
+        )}
+      </div>
+      <p aria-live="polite" className="sr-only">
+        {typed && !isAdding && results && !found.isSearching && countOf(results.length, "result")}
+      </p>
+    </dialog>
+  );
+}
+
+function Note(props: { isLate?: boolean; children: React.ReactNode }) {
+  return (
+    <p className={`px-2.5 py-1.5 text-ink-secondary ${props.isLate ? "b4-appear-late" : ""}`}>
+      {props.children}
+    </p>
+  );
+}

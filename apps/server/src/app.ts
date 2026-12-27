@@ -1,0 +1,3406 @@
+import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, extname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
+import {
+  type Actor,
+  ActorTypeSchema,
+  ApproveSafeProposalsInputSchema,
+  B4WORK_VERSION,
+  type BackupOffsiteSyncResult,
+  BackupSourceSchema,
+  BootstrapQuerySchema,
+  BrowseBackupsInputSchema,
+  BulkItemsRequestSchema,
+  CalendarIcsQuerySchema,
+  CreateProposalInputSchema,
+  CreateSmartViewInputSchema,
+  DateKeySchema,
+  DeleteOlderBackupsInputSchema,
+  EmailSetupInputSchema,
+  HabitHistoryQuerySchema,
+  ListEventsQuerySchema,
+  ListHabitsQuerySchema,
+  ListHistoryQuerySchema,
+  ListItemsQuerySchema,
+  ListPagesQuerySchema,
+  ListTrashQuerySchema,
+  MAX_FILE_BYTES,
+  ModuleIdSchema,
+  PresetIdSchema,
+  type ProposalDiffSummary,
+  ProposalStatusSchema,
+  PurgeTrashInputSchema,
+  type ReplyToItemResult,
+  RestoreBackupInputSchema,
+  RunSmartViewQuerySchema,
+  SearchQuerySchema,
+  SearchResultsQuerySchema,
+  type SlimEventNotification,
+  TogglePinInputSchema,
+  type UndoBatchResult,
+  UpdateBackupOffsiteConfigInputSchema,
+  UpdateBrowserAccessSettingsInputSchema,
+  UpdatePageInputSchema,
+  UpdateRoutineInputSchema,
+  UpdateSmartViewInputSchema,
+  UpdateT3SettingsInputSchema,
+  WeeklyReviewQuerySchema,
+  WorkOnItemInputSchema,
+  WorkspaceImportInputSchema,
+  WriteWeeklyPageInputSchema,
+  shownType,
+} from "@b4work/contracts";
+import {
+  type B4WorkCore,
+  B4WorkError,
+  CommandRegistry,
+  DEFAULT_ACTOR,
+  type FindBackupOptions,
+  type GitCommandRunner,
+  type GithubQueryRunner,
+  type MutationOptions,
+  addFile,
+  browseBackupsInFolderAsync,
+  buildWorkspaceJsonExport,
+  buildWorkspaceMarkdownExport,
+  checkGithubCliStatus,
+  commitWorkspaceImport,
+  createSqliteBackup,
+  deleteOlderLocalBackups,
+  deleteSqliteBackup,
+  exportVaultMirror,
+  findBackup,
+  findFile,
+  getBackupOffsiteStatusAsync,
+  getBackupsDir,
+  getItemChats,
+  getLatestValidBackup,
+  importVaultMirror,
+  inspectSpaceGitRepo,
+  isB4WorkError,
+  isDatabaseCorruptionError,
+  isSafeComputerSubdirName,
+  isValidBackupFilename,
+  listBackups,
+  previewWorkspaceImport,
+  recordBackupFailure,
+  resolveSafeBackupBrowseDir,
+  resolveSafeBackupCopyDir,
+  syncBackupsToOffsiteDir,
+  syncIcsToCore,
+  tooLarge,
+  verifySqliteBackup,
+} from "@b4work/core";
+import { Hono, type MiddlewareHandler } from "hono";
+import { matchedRoutes } from "hono/route";
+import { streamSSE } from "hono/streaming";
+import { ZodError, ZodRealError, z } from "zod";
+import type { AgentConnector } from "./agentConnections.ts";
+import { AGENT_COMMAND_IDS, AGENT_ROUTES } from "./agentPolicy.ts";
+import {
+  filterBootstrapForAgent,
+  filterItemBacklinksForAgent,
+  filterPageBacklinksForAgent,
+  filterTodaySummaryForAgent,
+} from "./agentScope.ts";
+import type { EmailWatcher } from "./emailWatcher.ts";
+import {
+  assertDistinctTokens,
+  constantTimeTokenEquals,
+  extractHostnameFromHostHeader,
+  isAllowedOrigin,
+  isCrossOriginFetchSite,
+  isLoopbackHost,
+  loadOrCreateCalendarToken,
+  parseCookieValue,
+  rotateCalendarToken,
+} from "./security.ts";
+import type { T3Work } from "./t3Work.ts";
+import { type UpdateChecker, createUpdateChecker } from "./updates.ts";
+
+export interface CreateAppOptions {
+  /** Required per-install local bearer token guarding /api/* (human principal) */
+  authToken: string;
+  /** Path to the private `daemon.token` file shown in Settings (never its contents). */
+  daemonTokenPath?: string | null;
+  /** True when `B4WORK_TOKEN` env var supplies the daemon token instead of `daemon.token`. */
+  daemonTokenPinnedByEnv?: boolean;
+  /** Lifetime of single-use browser handoff codes in ms (defaults to 30 seconds). */
+  handoffTtlMs?: number;
+  /** Optional clock override for deterministic handoff expiry tests. */
+  nowMs?: () => number;
+  /**
+   * Optional dedicated scoped agent bearer token (agent.token / B4WORK_AGENT_TOKEN).
+   * Requests authenticated with agentToken are server-forced to actor.type="agent" even if headers
+   * are spoofed, and may only call what `agentPolicy.ts` lists.
+   */
+  agentToken?: string;
+  /**
+   * Optional dedicated read-only calendar subscription token (calendar.token / B4WORK_CALENDAR_TOKEN)
+   * accepted strictly on `GET /api/calendar.ics?token=...` and never valid on any other route.
+   */
+  calendarToken?: string;
+  /** True when `B4WORK_CALENDAR_TOKEN` env var pins the token (rotation via API returns 409). */
+  calendarTokenPinnedByEnv?: boolean;
+  /** Optional test hook overriding calendar token rotation persistence. */
+  rotateCalendarToken?: () => string;
+  /** Additional allowed Host header hostnames (loopback is always allowed) */
+  allowedHosts?: readonly string[];
+  /** Additional allowed browser Origins (the daemon's own origin is always allowed) */
+  allowedOrigins?: readonly string[];
+  /**
+   * Accept the local Vite dev server origin (`http://localhost:5173`), whose proxy authenticates with a
+   * Bearer token. Defaults to loopback-only daemons (`allowAutoCookie`); never for network binds.
+   */
+  allowDevViteOrigin?: boolean;
+  /** Aborted on daemon shutdown so open SSE connections close cleanly */
+  shutdownSignal?: AbortSignal;
+  /** Reads the user's mailbox, once they connect one */
+  emailWatcher?: EmailWatcher;
+  /** Starts agents in T3 Code, once the user switches that on */
+  t3Work?: T3Work;
+  /** Checks for newer B4Work releases and reads CHANGELOG.md */
+  updateChecker?: UpdateChecker;
+  /** Optional path to built web dist directory for standalone serving */
+  webDistDir?: string;
+  /**
+   * Whether GET / may auto-issue the HttpOnly session cookie for loopback requests.
+   * Must be false when bound to a non-loopback network interface!
+   */
+  allowAutoCookie?: boolean;
+  /** Connects the agents on this computer. Left out in tests, which must not touch real ones. */
+  agentConnector?: AgentConnector;
+  /** Optional injectable GitHub CLI query runner for testing connectors offline */
+  githubRunner?: GithubQueryRunner;
+  /** Optional injectable local Git runner for testing Space repo status offline */
+  gitRunner?: GitCommandRunner;
+  /** Optional injectable native folder picker for testing off-site backup selection */
+  pickBackupFolder?: () => Promise<string | null>;
+  /** Optional home directory override for testing off-site cloud folder detection */
+  backupHomeDir?: string;
+  /** Optional platform override for testing off-site cloud folder detection */
+  backupPlatform?: NodeJS.Platform;
+}
+
+/** How many come with an item. The newest say most. */
+const MAX_COMMENTS = 50;
+
+const execFileAsync = promisify(execFile);
+
+async function defaultMacOsPickBackupFolder(
+  mode: "copy" | "browse" = "copy",
+): Promise<string | null> {
+  if (process.platform !== "darwin") {
+    throw new B4WorkError("VALIDATION", "Native folder picker is only available on macOS");
+  }
+  const prompt =
+    mode === "browse"
+      ? "Choose folder to look for B4Work backups"
+      : "Choose folder for B4Work backup copies";
+  try {
+    const { stdout } = await execFileAsync(
+      "osascript",
+      ["-e", `POSIX path of (choose folder with prompt "${prompt}")`],
+      { timeout: 120_000 },
+    );
+    const trimmed = stdout.trim().replace(/\/+$/, "");
+    return trimmed || null;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // AppleScript error -128 indicates user pressed Cancel
+    if (msg.includes("-128") || msg.toLowerCase().includes("user canceled")) {
+      return null;
+    }
+    throw new B4WorkError("VALIDATION", "Could not open folder picker; enter the path directly");
+  }
+}
+
+const TOKEN_COOKIE_NAME = "b4work_token";
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".woff2": "font/woff2",
+};
+
+const FILES_PATH = "/api/files";
+
+const AGENT_MAX_BULK_UPDATE_ITEMS = 25;
+
+type RequestPrincipal = "human" | "agent" | "calendar_feed";
+
+function agentForbidden(attempt: string): B4WorkError {
+  return new B4WorkError(
+    "FORBIDDEN",
+    `Agents cannot ${attempt}. To ask a human to approve a change, use POST /api/proposals (MCP: b4work_propose_action).`,
+  );
+}
+
+function enforceAgentBulkLimits(
+  principal: RequestPrincipal | undefined,
+  ids: readonly string[],
+): void {
+  if (principal !== "agent") return;
+  const uniqueCount = new Set(ids).size;
+  if (ids.length > AGENT_MAX_BULK_UPDATE_ITEMS || uniqueCount > AGENT_MAX_BULK_UPDATE_ITEMS) {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      `Scoped agent token is limited to ${AGENT_MAX_BULK_UPDATE_ITEMS} items per direct bulk update; submit a proposal for larger batches`,
+    );
+  }
+}
+
+function assertAgentCannotPostAnswer(principal: RequestPrincipal | undefined, body: unknown): void {
+  if (principal !== "agent") return;
+  if (body && typeof body === "object" && (body as { kind?: unknown }).kind === "answer") {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      'Scoped agent token cannot post comments with kind "answer"',
+    );
+  }
+}
+
+function redactPatchRepoPath(
+  patch: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!patch || !Object.prototype.hasOwnProperty.call(patch, "repoPath")) return patch;
+  return { ...patch, repoPath: null };
+}
+
+function redactDeepRepoPath<T>(val: T): T {
+  if (!val || typeof val !== "object") return val;
+  if (Array.isArray(val)) {
+    return val.map((el) => redactDeepRepoPath(el)) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    out[k] = k === "repoPath" ? null : redactDeepRepoPath(v);
+  }
+  return out as T;
+}
+
+function redactProposalForAgent<T extends { payload: Record<string, unknown>; result: unknown }>(
+  proposal: T,
+): T {
+  return {
+    ...proposal,
+    payload: redactDeepRepoPath(proposal.payload),
+    result: redactDeepRepoPath(proposal.result),
+  };
+}
+
+function redactProposalDiffsForAgent(
+  diffs: Record<string, ProposalDiffSummary>,
+): Record<string, ProposalDiffSummary> {
+  const out: Record<string, ProposalDiffSummary> = {};
+  for (const [id, summary] of Object.entries(diffs)) {
+    const { textDiffs: _omitTextDiffs, ...rest } = summary;
+    out[id] = {
+      ...rest,
+      fields: rest.fields.map((f) =>
+        f.field.toLowerCase().includes("repopath") ? { ...f, before: null, after: null } : f,
+      ),
+    };
+  }
+  return redactDeepRepoPath(out);
+}
+
+function redactEventsForAgent<
+  T extends {
+    entityType: string;
+    patchBefore: Record<string, unknown> | null;
+    patchAfter: Record<string, unknown> | null;
+  },
+>(events: readonly T[]): T[] {
+  return events.map((ev) =>
+    ev.entityType === "space"
+      ? {
+          ...ev,
+          patchBefore: redactPatchRepoPath(ev.patchBefore),
+          patchAfter: redactPatchRepoPath(ev.patchAfter),
+        }
+      : ev,
+  );
+}
+
+export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
+  const app = new Hono();
+  const commands = new CommandRegistry(core);
+  const extraHosts = new Set((options.allowedHosts ?? []).map((h) => h.toLowerCase()));
+  const allowAutoCookie = options.allowAutoCookie ?? true;
+  const allowDevViteOrigin = options.allowDevViteOrigin ?? allowAutoCookie;
+  const daemonTokenPinnedByEnv = Boolean(options.daemonTokenPinnedByEnv);
+  const daemonTokenPath =
+    options.daemonTokenPath !== undefined
+      ? options.daemonTokenPath
+      : daemonTokenPinnedByEnv || core.dbPath === ":memory:"
+        ? null
+        : join(dirname(resolve(core.dbPath)), "daemon.token");
+  const handoffTtlMs = options.handoffTtlMs ?? 30_000;
+  const nowMs = options.nowMs ?? (() => Date.now());
+  const MAX_PENDING_HANDOFF_CODES = 32;
+  const handoffCodes = new Map<string, number>();
+
+  function pruneExpiredHandoffCodes(now: number): void {
+    for (const [code, expiresAt] of handoffCodes) {
+      if (expiresAt <= now) handoffCodes.delete(code);
+    }
+  }
+
+  function issueHandoffCode(): { code: string; expiresAt: string } {
+    const now = nowMs();
+    pruneExpiredHandoffCodes(now);
+    while (handoffCodes.size >= MAX_PENDING_HANDOFF_CODES) {
+      const oldest = handoffCodes.keys().next().value;
+      if (oldest === undefined) break;
+      handoffCodes.delete(oldest);
+    }
+    const code = randomBytes(32).toString("base64url");
+    const expiresAtMs = now + handoffTtlMs;
+    handoffCodes.set(code, expiresAtMs);
+    return { code, expiresAt: new Date(expiresAtMs).toISOString() };
+  }
+
+  function consumeHandoffCode(presented: string): boolean {
+    const trimmed = presented.trim();
+    if (!trimmed) return false;
+    const now = nowMs();
+    let matchedKey: string | null = null;
+    for (const [code, expiresAt] of handoffCodes) {
+      if (expiresAt <= now) {
+        handoffCodes.delete(code);
+        continue;
+      }
+      if (constantTimeTokenEquals(code, trimmed)) {
+        matchedKey = code;
+      }
+    }
+    if (!matchedKey) return false;
+    handoffCodes.delete(matchedKey);
+    return true;
+  }
+
+  function readRequireBrowserTokenSafe(): boolean {
+    try {
+      return core.getRequireBrowserToken();
+    } catch {
+      // Fail closed if the database cannot be read (e.g. corruption)
+      return true;
+    }
+  }
+
+  function getBrowserAccessSettings() {
+    return {
+      requireBrowserToken: core.getRequireBrowserToken(),
+      tokenPath: daemonTokenPath,
+      tokenFromEnv: daemonTokenPinnedByEnv,
+      autoCookieAllowed: allowAutoCookie,
+    };
+  }
+  // Browsers only ever receive this opaque per-process session token (human principal), never the
+  // long-lived daemon token: cookies ignore ports, so any other localhost server can read them.
+  // It is valid solely as a cookie and is revoked by restarting the daemon.
+  const sessionToken = randomBytes(32).toString("hex");
+  const sessionCookie = `${TOKEN_COOKIE_NAME}=${sessionToken}; HttpOnly; SameSite=Strict; Path=/`;
+  const requestPrincipal = new WeakMap<Request, RequestPrincipal>();
+  let currentCalendarToken: string | null = options.calendarToken ?? null;
+  if (currentCalendarToken !== null) {
+    assertDistinctTokens({
+      daemonToken: options.authToken,
+      agentToken: options.agentToken,
+      calendarToken: currentCalendarToken,
+    });
+  }
+  const getOrInitCalendarToken = (): string => {
+    if (currentCalendarToken === null) {
+      currentCalendarToken = loadOrCreateCalendarToken(core.dbPath).token;
+      assertDistinctTokens({
+        daemonToken: options.authToken,
+        agentToken: options.agentToken,
+        calendarToken: currentCalendarToken,
+      });
+    }
+    return currentCalendarToken;
+  };
+
+  // -------------------------------------------------------------------------
+  // Global Security Middleware: DNS Rebinding Host Allowlist on ALL routes!
+  // -------------------------------------------------------------------------
+
+  app.use("*", async (c, next) => {
+    const hostHeader = c.req.header("host");
+    if (hostHeader) {
+      const hostname = extractHostnameFromHostHeader(hostHeader);
+      if (!hostname || (!isLoopbackHost(hostname) && !extraHosts.has(hostname))) {
+        return c.json({ error: "Forbidden host", code: "FORBIDDEN" }, 403);
+      }
+    }
+    await next();
+  });
+
+  // -------------------------------------------------------------------------
+  // API Security Middleware: Origin check, Content-Type, Auth Token
+  // -------------------------------------------------------------------------
+
+  const guard: MiddlewareHandler = async (c, next) => {
+    // 1. Origin protection (no wildcard CORS!)
+    const origin = c.req.header("origin");
+    const hostHeader = c.req.header("host");
+    if (origin) {
+      if (
+        !isAllowedOrigin(origin, {
+          hostHeader,
+          allowedOrigins: options.allowedOrigins,
+          allowDevViteOrigin,
+        })
+      ) {
+        return c.json({ error: "Forbidden origin", code: "FORBIDDEN" }, 403);
+      }
+      c.header("Access-Control-Allow-Origin", origin);
+      c.header("Vary", "Origin");
+      c.header("Access-Control-Allow-Credentials", "true");
+      c.header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+      c.header(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type, X-B4Work-Actor-Type, X-B4Work-Actor-Id, X-B4Work-Batch-Id, X-B4Work-Thread-Id, Last-Event-ID",
+      );
+    }
+
+    if (c.req.method === "OPTIONS") {
+      return c.body(null, 204);
+    }
+
+    // 2. Require a type on POST/PATCH/PUT that browsers don't let other sites send (CSRF)
+    if (c.req.method === "POST" || c.req.method === "PATCH" || c.req.method === "PUT") {
+      const required = c.req.path === FILES_PATH ? "application/octet-stream" : "application/json";
+      const contentType = c.req.header("content-type")?.toLowerCase() ?? "";
+      if (!contentType.startsWith(required)) {
+        return c.json(
+          { error: `Content-Type must be ${required}`, code: "UNSUPPORTED_MEDIA_TYPE" },
+          415,
+        );
+      }
+    }
+
+    // Allow explicit token-to-cookie login on /api/auth/session without prior cookie
+    if (c.req.path === "/api/auth/session" && c.req.method === "POST") {
+      await next();
+      return;
+    }
+
+    // 2b. Dedicated isolated query-token auth strictly for GET/HEAD /api/calendar.ics.
+    // Whenever `?token` is present, validate strictly against calendar.token ONLY (never falling
+    // back to ambient browser cookies or Vite dev proxy Bearer headers!).
+    const isCalendarIcsRead =
+      (c.req.method === "GET" || c.req.method === "HEAD") && c.req.path === "/api/calendar.ics";
+    const queryCalTokens = isCalendarIcsRead ? c.req.queries("token") : undefined;
+    if (isCalendarIcsRead && queryCalTokens && queryCalTokens.length > 0) {
+      if (queryCalTokens.length !== 1) {
+        return c.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, 401);
+      }
+      const queryCalToken = queryCalTokens[0] ?? "";
+      const expected = getOrInitCalendarToken();
+      if (!queryCalToken || !constantTimeTokenEquals(expected, queryCalToken)) {
+        return c.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, 401);
+      }
+      requestPrincipal.set(c.req.raw, "calendar_feed");
+      await next();
+      return;
+    }
+
+    // 3. Bearer / HttpOnly cookie / SSE query token authentication
+    const authHeader = c.req.header("authorization");
+    let presented: string | null = null;
+    let viaCookie = false;
+    if (authHeader?.startsWith("Bearer ")) {
+      presented = authHeader.slice("Bearer ".length).trim();
+    } else {
+      presented = parseCookieValue(c.req.header("cookie"), TOKEN_COOKIE_NAME);
+      viaCookie = Boolean(presented);
+      if (!presented && c.req.path === "/api/stream") {
+        presented = c.req.query("token") ?? null;
+      }
+    }
+
+    if (!presented) {
+      return c.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, 401);
+    }
+
+    // Ambient cookie credentials are only honored for requests the daemon's own pages made.
+    if (viaCookie) {
+      const fetchSite = c.req.header("sec-fetch-site");
+      const foreignOriginWithoutFetchMetadata =
+        !fetchSite &&
+        Boolean(origin) &&
+        !isAllowedOrigin(origin as string, { hostHeader, allowedOrigins: options.allowedOrigins });
+      if (isCrossOriginFetchSite(fetchSite) || foreignOriginWithoutFetchMetadata) {
+        return c.json(
+          { error: "Session cookie is not accepted on cross-origin requests", code: "FORBIDDEN" },
+          403,
+        );
+      }
+    }
+
+    const isHumanToken =
+      constantTimeTokenEquals(options.authToken, presented) ||
+      (viaCookie && constantTimeTokenEquals(sessionToken, presented));
+    const isAgentToken =
+      !isHumanToken &&
+      Boolean(options.agentToken) &&
+      constantTimeTokenEquals(options.agentToken as string, presented);
+
+    if (!isHumanToken && !isAgentToken) {
+      return c.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, 401);
+    }
+
+    const principal: "human" | "agent" = isAgentToken ? "agent" : "human";
+    requestPrincipal.set(c.req.raw, principal);
+
+    if (principal === "agent") {
+      // Check the route Hono matched, not the raw path, so the policy and the router always agree.
+      const route = matchedRoutes(c).find((r) => r.method !== "ALL");
+      const routeKey = route ? `${route.method} ${route.path}` : "";
+      if (!route || !AGENT_ROUTES.has(routeKey)) {
+        throw agentForbidden(`call ${c.req.method} ${c.req.path}`);
+      }
+      // Keep /api/health open so MCP clients can see that Agents is switched off.
+      if (routeKey !== "GET /api/health") {
+        core.assertAgentsNotDisabled();
+      }
+    }
+
+    await next();
+  };
+  app.use("/api/*", guard);
+  app.use("/files/*", guard);
+
+  // -------------------------------------------------------------------------
+  // Typed Error Handler (Never leak raw internal errors as 400!)
+  // -------------------------------------------------------------------------
+
+  app.onError((err, c) => {
+    if (err instanceof ZodError) {
+      return c.json({ error: "Validation error", code: "VALIDATION", issues: err.issues }, 400);
+    }
+    if (isB4WorkError(err)) {
+      if (err.httpStatus === 413) {
+        c.header("Connection", "close");
+      }
+      return c.json(
+        { error: err.message, code: err.code, details: err.details },
+        err.httpStatus as 403 | 404 | 409 | 413 | 422 | 500,
+      );
+    }
+    if (isDatabaseCorruptionError(err)) {
+      recordBackupFailure(core.dbPath, {
+        reason: "the database is damaged",
+        message: "Your B4Work database is damaged.",
+        corrupt: true,
+        at: core.nowIso(),
+      });
+      const lastGood = getLatestValidBackup(core.dbPath);
+      console.error("[b4work-daemon] database corruption error:", err);
+      return c.json(
+        {
+          error: "Your B4Work database is damaged.",
+          code: "DATABASE_CORRUPT",
+          details: {
+            corrupt: true,
+            lastGoodBackup: lastGood
+              ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
+              : null,
+          },
+        },
+        500,
+      );
+    }
+    console.error("[b4work-daemon] unhandled error:", err);
+    return c.json({ error: "Internal server error", code: "INTERNAL" }, 500);
+  });
+
+  function resolveActor(req: Request): Actor {
+    const headers = req.headers;
+    const rawId = headers.get("x-b4work-actor-id");
+    // Requests authenticated via scoped agentToken are ALWAYS server-forced to actor.type = "agent"!
+    if (requestPrincipal.get(req) === "agent") {
+      return {
+        type: "agent",
+        id: rawId?.trim().slice(0, 64) || "mcp-agent",
+      };
+    }
+    const rawType = headers.get("x-b4work-actor-type");
+    if (!rawType) return DEFAULT_ACTOR;
+    const parsedType = ActorTypeSchema.safeParse(rawType);
+    if (!parsedType.success) return DEFAULT_ACTOR;
+    return {
+      type: parsedType.data,
+      id: rawId?.trim().slice(0, 64) || "external",
+    };
+  }
+
+  function resolveMutationOptions(req: Request): MutationOptions {
+    const headers = req.headers;
+    const isAgent = requestPrincipal.get(req) === "agent";
+    let batchId = headers.get("x-b4work-batch-id")?.trim().slice(0, 100) || null;
+    const threadId = headers.get("x-b4work-thread-id")?.trim().slice(0, 120) || null;
+    // Joining a human's batch would smuggle agent edits into the human's own 1-click Undo/Redo unit.
+    if (batchId && isAgent && core.hasHumanEventsInBatch(batchId)) {
+      throw new B4WorkError(
+        "FORBIDDEN",
+        "Scoped agent token cannot add changes to a human-authored batch; use a new batchId",
+      );
+    }
+    // The Agents page lists what agents did by batch, so nothing they do may go without one
+    if (isAgent) batchId ??= randomUUID();
+    return { actor: resolveActor(req), batchId, threadId };
+  }
+
+  // Explicit token-to-cookie login (human daemon token or single-use handoff code)
+  app.post("/api/auth/session", async (c) => {
+    const body = z
+      .union([
+        z.object({ token: z.string().min(1) }).strict(),
+        z.object({ code: z.string().min(1) }).strict(),
+      ])
+      .parse(await readJsonBody(c.req.raw, 4096, "Session login body"));
+    const ok =
+      "token" in body
+        ? constantTimeTokenEquals(options.authToken, body.token.trim())
+        : consumeHandoffCode(body.code);
+    if (!ok) {
+      return c.json({ error: "Invalid token", code: "UNAUTHORIZED" }, 401);
+    }
+    c.header("Set-Cookie", sessionCookie);
+    c.header("Cache-Control", "no-store, private");
+    return c.json({ ok: true });
+  });
+
+  // Human-only short-lived single-use browser sign-in handoff code (`b4work open`)
+  app.post("/api/auth/handoff", (c) => {
+    const handoff = issueHandoffCode();
+    c.header("Cache-Control", "no-store, private");
+    return c.json(handoff, 201);
+  });
+
+  // Human-only computer-local browser access settings ("Ask for the key in a new browser")
+  app.get("/api/auth/settings", (c) => {
+    c.header("Cache-Control", "no-store, private");
+    return c.json(getBrowserAccessSettings());
+  });
+
+  app.put("/api/auth/settings", async (c) => {
+    const input = UpdateBrowserAccessSettingsInputSchema.parse(
+      await readJsonBody(c.req.raw, 4096, "Browser access settings"),
+    );
+    core.setRequireBrowserToken(input.requireBrowserToken, resolveMutationOptions(c.req.raw));
+    c.header("Cache-Control", "no-store, private");
+    return c.json(getBrowserAccessSettings());
+  });
+
+  const MAX_JSON_HTTP_BYTES = 2 * 1024 * 1024;
+  // Dedicated higher body cap ONLY on `/api/import/*` so B4Work JSON exports up to 100 MiB
+  // (after JSON-string escaping inside `{ format, content }`) can be previewed and imported.
+  // Third-party formats (CSV, Trello JSON) are still capped at 2 MiB inside the importer.
+  const MAX_IMPORT_HTTP_BYTES = 128 * 1024 * 1024;
+  const MAX_ICS_TEXT_BYTES = 1 * 1024 * 1024;
+
+  function formatByteLimit(maxBytes: number): string {
+    return maxBytes >= 1024 * 1024
+      ? `${Math.round(maxBytes / (1024 * 1024))} MiB`
+      : `${Math.round(maxBytes / 1024)} KiB`;
+  }
+
+  async function readCappedText(req: Request, maxBytes: number, label: string): Promise<string> {
+    const problem = `${label} exceeds ${formatByteLimit(maxBytes)} size limit`;
+    const content = await readCapped(
+      req,
+      maxBytes,
+      () => new B4WorkError("PAYLOAD_TOO_LARGE", problem),
+    );
+    return new TextDecoder("utf-8").decode(content);
+  }
+
+  async function readCapped(
+    req: Request,
+    maxBytes: number,
+    tooLarge: () => B4WorkError,
+  ): Promise<Uint8Array> {
+    const contentLength = req.headers.get("content-length");
+    if (contentLength && /^\d+$/.test(contentLength.trim()) && Number(contentLength) > maxBytes) {
+      throw tooLarge();
+    }
+    if (!req.body) {
+      const content = new Uint8Array(await req.arrayBuffer());
+      if (content.byteLength > maxBytes) throw tooLarge();
+      return content;
+    }
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw tooLarge();
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  }
+
+  async function readJsonBody(
+    req: Request,
+    maxBytes = MAX_JSON_HTTP_BYTES,
+    label = "JSON request body",
+  ): Promise<unknown> {
+    const text = await readCappedText(req, maxBytes, label);
+    if (!text.trim()) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new ZodRealError([
+        {
+          code: "custom",
+          path: [],
+          message: "Invalid JSON request body",
+        },
+      ]);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Health & Bootstrap
+  // -------------------------------------------------------------------------
+
+  app.get("/api/health", (c) => {
+    const modules = core.listEffectiveModules();
+    return c.json({
+      ok: true,
+      service: "b4work-daemon",
+      version: B4WORK_VERSION,
+      enabledModules: modules.filter((m) => m.effectiveEnabled).map((m) => m.manifest.id),
+      nonDisabledModules: modules
+        .filter((m) => m.globalMode !== "disabled")
+        .map((m) => m.manifest.id),
+      activeCommands: commands.listActiveCommands().map((cmd) => cmd.id),
+    });
+  });
+
+  app.get("/api/bootstrap", (c) => {
+    const query = BootstrapQuerySchema.parse({
+      date: c.req.query("date") || undefined,
+    });
+    const payload = core.getBootstrap({
+      dateKey: query.date,
+      activeCommands: commands.listActiveCommands(),
+      backupHomeDir: options.backupHomeDir,
+    });
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      return c.json(filterBootstrapForAgent(core, payload, core.getAgentAccess()));
+    }
+    return c.json(payload);
+  });
+
+  // -------------------------------------------------------------------------
+  // Live Event Stream (SSE with Cap, Error Eviction, Burst Coalescing & Replay)
+  // -------------------------------------------------------------------------
+
+  const MAX_CONCURRENT_SSE_STREAMS = 32;
+  const SSE_BURST_COALESCE_THRESHOLD = 64;
+  const activeSseCleanups = new Set<() => void>();
+
+  // The CLI and direct-SQLite MCP servers write without telling this process, so check for new
+  // events every second while at least one stream is open.
+  const EXTERNAL_EVENT_CHECK_MS = 1_000;
+  let externalEventCheck: ReturnType<typeof setInterval> | null = null;
+
+  function startExternalEventCheck(): void {
+    externalEventCheck ??= setInterval(() => {
+      try {
+        core.notifyNewEvents();
+      } catch (err) {
+        console.error("[b4work-daemon] could not check for outside changes:", err);
+      }
+    }, EXTERNAL_EVENT_CHECK_MS);
+  }
+
+  function stopExternalEventCheckWhenIdle(): void {
+    if (activeSseCleanups.size > 0 || !externalEventCheck) return;
+    clearInterval(externalEventCheck);
+    externalEventCheck = null;
+  }
+
+  app.get("/api/stream", (c) => {
+    if (c.req.method === "HEAD") {
+      return c.body(null, 200, { "content-type": "text/event-stream" });
+    }
+    if (activeSseCleanups.size >= MAX_CONCURRENT_SSE_STREAMS) {
+      c.header("Retry-After", "5");
+      return c.json({ error: "Too many concurrent event streams", code: "TOO_MANY_STREAMS" }, 429);
+    }
+
+    const rawLastId = c.req.header("last-event-id") ?? c.req.query("afterSeq");
+    const lastSeq = rawLastId && /^\d+$/.test(rawLastId) ? Number(rawLastId) : null;
+
+    return streamSSE(c, async (stream) => {
+      let finished = false;
+      let resolveStream: (() => void) | null = null;
+      let keepalive: ReturnType<typeof setInterval> | null = null;
+      let unsubscribe: (() => void) | null = null;
+      let pendingWrites = 0;
+      let coalescedBurst: {
+        seq: number;
+        id: string;
+        actorType: string;
+        createdAt: string;
+      } | null = null;
+      let writeChain: Promise<void> = Promise.resolve();
+
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        if (keepalive) {
+          clearInterval(keepalive);
+          keepalive = null;
+        }
+        if (unsubscribe) {
+          unsubscribe();
+          unsubscribe = null;
+        }
+        activeSseCleanups.delete(cleanup);
+        stopExternalEventCheckWhenIdle();
+        options.shutdownSignal?.removeEventListener("abort", cleanup);
+        resolveStream?.();
+      };
+
+      activeSseCleanups.add(cleanup);
+      startExternalEventCheck();
+      options.t3Work?.wake();
+      stream.onAbort(cleanup);
+
+      const enqueueWrite = (payload: { event: string; id?: string; data: string }) => {
+        if (finished) return;
+        pendingWrites += 1;
+        writeChain = writeChain
+          .then(async () => {
+            if (finished) return;
+            await stream.writeSSE(payload);
+          })
+          .catch(() => {
+            cleanup();
+          })
+          .finally(() => {
+            pendingWrites = Math.max(0, pendingWrites - 1);
+            if (!finished && coalescedBurst && pendingWrites === 0) {
+              const burst = coalescedBurst;
+              coalescedBurst = null;
+              enqueueWrite({
+                event: "change",
+                id: String(burst.seq),
+                data: JSON.stringify({
+                  seq: burst.seq,
+                  id: burst.id,
+                  action: "workspace.burst",
+                  entityType: "*",
+                  entityId: "*",
+                  summary: "Bulk workspace update",
+                  actorType: burst.actorType,
+                  createdAt: burst.createdAt,
+                }),
+              });
+            }
+          });
+      };
+
+      // Subscribe BEFORE async replay so live mutations occurring during replay are buffered cleanly!
+      let replaying = true;
+      let maxReplayedSeq = lastSeq ?? -1;
+      const bufferedDuringReplay: SlimEventNotification[] = [];
+
+      const dispatchLiveNotification = (notification: SlimEventNotification) => {
+        if (finished) return;
+        if (pendingWrites >= SSE_BURST_COALESCE_THRESHOLD) {
+          coalescedBurst = {
+            seq: notification.seq,
+            id: notification.id,
+            actorType: notification.actorType,
+            createdAt: notification.createdAt,
+          };
+        } else {
+          enqueueWrite({
+            event: "change",
+            id: String(notification.seq),
+            data: JSON.stringify(notification),
+          });
+        }
+        // Only right away. A page that comes back later finds what it missed in its lists
+        const alert = core.describeAlert(notification);
+        if (alert) enqueueWrite({ event: "alert", data: JSON.stringify(alert) });
+      };
+
+      unsubscribe = core.onEvent((notification) => {
+        if (finished) return;
+        if (replaying) {
+          if (bufferedDuringReplay.length < 256) {
+            bufferedDuringReplay.push(notification);
+          }
+          return;
+        }
+        dispatchLiveNotification(notification);
+      });
+
+      try {
+        const latest = core.listEvents({ limit: 1 })[0]?.seq ?? 0;
+
+        await stream.writeSSE({
+          event: "connected",
+          data: JSON.stringify({
+            latestSeq: latest,
+            ts: core.nowIso(),
+            version: B4WORK_VERSION,
+            restoredAt: core.getLastRestore()?.at ?? null,
+          }),
+        });
+
+        if (lastSeq !== null && lastSeq >= 0) {
+          const missed = core.listSlimEventsAfter(lastSeq, 200);
+          for (const ev of missed) {
+            if (finished) return;
+            maxReplayedSeq = Math.max(maxReplayedSeq, ev.seq);
+            await stream.writeSSE({
+              event: "change",
+              id: String(ev.seq),
+              data: JSON.stringify(ev),
+            });
+          }
+        }
+      } catch {
+        cleanup();
+        return;
+      }
+
+      if (finished) return;
+      replaying = false;
+      for (const queued of bufferedDuringReplay) {
+        if (queued.seq > maxReplayedSeq) {
+          dispatchLiveNotification(queued);
+        }
+      }
+      bufferedDuringReplay.length = 0;
+
+      keepalive = setInterval(() => {
+        if (finished || pendingWrites > 0) return;
+        enqueueWrite({ event: "ping", data: "" });
+      }, 25_000);
+
+      await new Promise<void>((res) => {
+        resolveStream = res;
+        if (finished || options.shutdownSignal?.aborted) {
+          cleanup();
+        } else {
+          options.shutdownSignal?.addEventListener("abort", cleanup, { once: true });
+        }
+      });
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Unified Command Dispatch Endpoint (Ready for MCP / CLI / Proposals)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/commands", (c) => {
+    const spaceId = c.req.query("spaceId") || null;
+    return c.json({ commands: commands.listActiveCommands(spaceId) });
+  });
+
+  app.post("/api/commands/:commandId", async (c) => {
+    const commandId = c.req.param("commandId");
+    const principal = requestPrincipal.get(c.req.raw);
+    if (principal === "agent" && !AGENT_COMMAND_IDS.has(commandId)) {
+      throw agentForbidden(`run "${commandId}"`);
+    }
+    const body = await readJsonBody(c.req.raw);
+    if (
+      principal === "agent" &&
+      commandId === "items.bulk_update" &&
+      body &&
+      typeof body === "object" &&
+      Array.isArray((body as { ids?: unknown }).ids)
+    ) {
+      enforceAgentBulkLimits("agent", (body as { ids: string[] }).ids);
+    }
+    if (commandId === "items.add_comment") {
+      assertAgentCannotPostAnswer(principal, body);
+    }
+    const result = commands.execute(commandId, body, resolveMutationOptions(c.req.raw));
+    if (
+      principal === "agent" &&
+      commandId === "events.undo_batch" &&
+      result &&
+      typeof result === "object"
+    ) {
+      if (Array.isArray(result)) {
+        return c.json({ commandId, result: redactEventsForAgent(result) });
+      }
+      if ("events" in result && Array.isArray((result as UndoBatchResult).events)) {
+        const undoRes = result as UndoBatchResult;
+        return c.json({
+          commandId,
+          result: { ...undoRes, events: redactEventsForAgent(undoRes.events) },
+        });
+      }
+    }
+    return c.json({ commandId, result });
+  });
+
+  // -------------------------------------------------------------------------
+  // Modules & Onboarding Presets
+  // -------------------------------------------------------------------------
+
+  app.get("/api/modules", (c) => {
+    const spaceId = c.req.query("spaceId") || null;
+    return c.json({
+      modules: core.listEffectiveModules(spaceId),
+      activeCommands: commands.listActiveCommands(spaceId),
+    });
+  });
+
+  app.patch("/api/modules/:moduleId", async (c) => {
+    const moduleId = ModuleIdSchema.parse(c.req.param("moduleId"));
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const updated = commands.execute(
+      "modules.set",
+      { ...body, moduleId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ module: updated });
+  });
+
+  app.post("/api/presets/:presetId", (c) => {
+    const presetId = PresetIdSchema.parse(c.req.param("presetId"));
+    const modules = commands.execute(
+      "presets.apply",
+      { presetId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ presetId, modules });
+  });
+
+  app.post("/api/onboarding/complete", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const bootstrap = commands.execute(
+      "onboarding.complete",
+      body,
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ bootstrap });
+  });
+
+  app.patch("/api/onboarding/first-steps", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const firstSteps = commands.execute(
+      "onboarding.update_first_steps",
+      body,
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ firstSteps });
+  });
+
+  app.post("/api/sample", (c) => {
+    const added = commands.execute("sample.add", {}, resolveMutationOptions(c.req.raw));
+    return c.json(added as Record<string, unknown>, 201);
+  });
+
+  app.delete("/api/sample", (c) => {
+    const removed = commands.execute("sample.remove", {}, resolveMutationOptions(c.req.raw));
+    return c.json(removed as Record<string, unknown>);
+  });
+
+  // -------------------------------------------------------------------------
+  // Spaces
+  // -------------------------------------------------------------------------
+
+  app.get("/api/spaces", (c) => {
+    const spaces = core.listSpacesWithMeta();
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      const access = core.getAgentAccess();
+      return c.json({
+        spaces: spaces
+          .filter((entry) => access.canAccessSpace(entry.space.id))
+          .map((entry) => ({
+            ...entry,
+            hasRepo: Boolean(entry.space.repoPath),
+            space: { ...entry.space, repoPath: null },
+          })),
+      });
+    }
+    return c.json({ spaces });
+  });
+
+  app.get("/api/spaces/:id/repo", async (c) => {
+    const space = core.getSpace(c.req.param("id"));
+    if (!space) {
+      return c.json({ error: `Space not found: ${c.req.param("id")}`, code: "NOT_FOUND" }, 404);
+    }
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      core.assertAgentsAllowedForAgent(space.id);
+    }
+    const repo = await inspectSpaceGitRepo(space.repoPath, {
+      runner: options.gitRunner,
+    });
+    return c.json({ repo });
+  });
+
+  app.get("/api/spaces/:id/overview", (c) => {
+    const id = c.req.param("id");
+    const rawDate = c.req.query("date");
+    const dateKey = rawDate ? DateKeySchema.parse(rawDate) : undefined;
+    const overview = core.getSpaceOverview(id, { dateKey });
+    if (!overview) {
+      return c.json({ error: `Space not found: ${id}`, code: "NOT_FOUND" }, 404);
+    }
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      core.assertAgentsAllowedForAgent(overview.space.id);
+    }
+    return c.json({ overview });
+  });
+
+  app.post("/api/spaces", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const created = commands.execute("spaces.create", body, resolveMutationOptions(c.req.raw));
+    return c.json(created, 201);
+  });
+
+  app.patch("/api/spaces/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const space = commands.execute(
+      "spaces.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ space });
+  });
+
+  app.get("/api/spaces/:id/delete-info", (c) => {
+    return c.json(core.getSpaceDeleteInfo(c.req.param("id")));
+  });
+
+  app.delete("/api/spaces/:id", (c) => {
+    const result = commands.execute(
+      "spaces.delete",
+      { id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Reusable Space Item Templates (Human-Only REST; Agents instantiate via commands)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/spaces/:spaceId/item-templates", (c) => {
+    const spaceId = c.req.param("spaceId");
+    return c.json({ templates: core.listSpaceItemTemplates(spaceId) });
+  });
+
+  app.post("/api/spaces/:spaceId/item-templates", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const res = commands.execute(
+      "spaces.create_item_template",
+      { ...body, spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(res, 201);
+  });
+
+  app.patch("/api/spaces/:spaceId/item-templates/:templateId", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const templateId = c.req.param("templateId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const res = commands.execute(
+      "spaces.update_item_template",
+      { ...body, spaceId, templateId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(res);
+  });
+
+  app.delete("/api/spaces/:spaceId/item-templates/:templateId", (c) => {
+    const spaceId = c.req.param("spaceId");
+    const templateId = c.req.param("templateId");
+    const res = commands.execute(
+      "spaces.delete_item_template",
+      { spaceId, templateId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(res);
+  });
+
+  app.post("/api/spaces/:spaceId/item-templates/:templateId/run", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const templateId = c.req.param("templateId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const res = commands.execute(
+      "items.instantiate_template",
+      { ...body, spaceId, templateId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(res, 201);
+  });
+
+  // -------------------------------------------------------------------------
+  // Space Statuses (Board Module) & Custom Field Definitions
+  // -------------------------------------------------------------------------
+
+  app.post("/api/spaces/:spaceId/statuses", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const status = commands.execute(
+      "statuses.create",
+      { ...body, spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ status }, 201);
+  });
+
+  app.patch("/api/spaces/:spaceId/statuses/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const status = commands.execute(
+      "statuses.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ status });
+  });
+
+  app.delete("/api/spaces/:spaceId/statuses/:id", (c) => {
+    const id = c.req.param("id");
+    const fallbackStatusId = c.req.query("fallbackStatusId") || undefined;
+    const result = commands.execute(
+      "statuses.delete",
+      { id, fallbackStatusId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  app.get("/api/spaces/:spaceId/fields/deleted", (c) => {
+    const spaceId = c.req.param("spaceId");
+    core.assertModuleEnabled("custom_fields", spaceId);
+    const deletedFields = core.listDeletedFieldDefinitionsWithCounts(spaceId);
+    return c.json({ deletedFields });
+  });
+
+  app.post("/api/spaces/:spaceId/fields", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const field = commands.execute(
+      "fields.create_definition",
+      { ...body, spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ field }, 201);
+  });
+
+  app.patch("/api/spaces/:spaceId/fields/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const field = commands.execute(
+      "fields.update_definition",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ field });
+  });
+
+  app.delete("/api/spaces/:spaceId/fields/:id", (c) => {
+    const id = c.req.param("id");
+    const result = commands.execute(
+      "fields.delete_definition",
+      { id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Cycles
+  // -------------------------------------------------------------------------
+
+  app.get("/api/cycles", (c) => {
+    const rawSpaceId = c.req.query("spaceId");
+    if (rawSpaceId === "") {
+      throw new B4WorkError("VALIDATION", "spaceId query parameter must be non-empty");
+    }
+    const spaceId = rawSpaceId || undefined;
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    if (isAgent && spaceId !== undefined) {
+      core.assertAgentsAllowedForAgent(spaceId);
+    }
+    core.assertModuleEnabled("cycles", spaceId ?? null);
+    if (spaceId && !core.getSpace(spaceId)) {
+      throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+    }
+    const includeCompleted = c.req.query("includeCompleted") === "true";
+    const cycles = core.listCycles({ spaceId, includeCompleted });
+    if (isAgent) {
+      const access = core.getAgentAccess();
+      return c.json({ cycles: cycles.filter((cycle) => access.canAccessSpace(cycle.spaceId)) });
+    }
+    return c.json({ cycles });
+  });
+
+  app.get("/api/spaces/:spaceId/cycles", (c) => {
+    const spaceId = c.req.param("spaceId");
+    return c.json({ cycles: core.listCyclesWithProgress(spaceId) });
+  });
+
+  app.post("/api/spaces/:spaceId/cycles", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const cycle = commands.execute(
+      "cycles.create",
+      { ...body, spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ cycle }, 201);
+  });
+
+  app.patch("/api/spaces/:spaceId/cycles/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const cycle = commands.execute(
+      "cycles.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ cycle });
+  });
+
+  app.post("/api/spaces/:spaceId/cycles/:id/finish", async (c) => {
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const result = commands.execute(
+      "cycles.finish",
+      { ...body, id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  app.delete("/api/spaces/:spaceId/cycles/:id", (c) => {
+    const id = c.req.param("id");
+    const result = commands.execute("cycles.delete", { id }, resolveMutationOptions(c.req.raw));
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Colored Labels (Global & Space-Scoped)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/labels", (c) => {
+    const rawSpaceId = c.req.query("spaceId");
+    const spaceId =
+      rawSpaceId === undefined ? undefined : rawSpaceId === "null" ? null : rawSpaceId;
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    if (isAgent && typeof spaceId === "string") {
+      core.assertAgentsAllowedForAgent(spaceId);
+    }
+    const includeGlobal = c.req.query("includeGlobal") === "true";
+    const labels = core.listLabels({ spaceId, includeGlobal });
+    if (isAgent) {
+      const access = core.getAgentAccess();
+      return c.json({
+        labels: labels.filter(
+          (label) => label.spaceId === null || access.canAccessSpace(label.spaceId),
+        ),
+      });
+    }
+    return c.json({ labels });
+  });
+
+  app.post("/api/labels", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const label = commands.execute("labels.create", body, resolveMutationOptions(c.req.raw));
+    return c.json({ label }, 201);
+  });
+
+  app.patch("/api/labels/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const label = commands.execute(
+      "labels.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ label });
+  });
+
+  app.delete("/api/labels/:id", (c) => {
+    const result = commands.execute(
+      "labels.delete",
+      { id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Unified Items
+  // -------------------------------------------------------------------------
+
+  app.get("/api/items", (c) => {
+    const rawIdPrefix = c.req.query("idPrefix");
+    const rawSpaceId = c.req.query("spaceId");
+    const rawCycleId = c.req.query("cycleId");
+    const rawLabelId = c.req.query("labelId");
+    const rawStatusId = c.req.query("statusId");
+    const rawParentId = c.req.query("parentId");
+    if ([rawSpaceId, rawCycleId, rawLabelId, rawStatusId, rawParentId].includes("")) {
+      throw new B4WorkError("VALIDATION", "Filter ID query parameters must be non-empty or 'null'");
+    }
+    const parsed = ListItemsQuerySchema.parse({
+      idPrefix: rawIdPrefix !== undefined ? rawIdPrefix : undefined,
+      spaceId: rawSpaceId,
+      cycleId: rawCycleId,
+      labelId: rawLabelId,
+      statusId: rawStatusId,
+      titleContains: c.req.query("titleContains") || undefined,
+      parentId: rawParentId,
+      topLevelOnly: c.req.query("topLevelOnly") || undefined,
+      type: c.req.query("type") || undefined,
+      priority: c.req.query("priority"),
+      scheduledFor: c.req.query("scheduledFor") || undefined,
+      scheduledFrom: c.req.query("scheduledFrom") || undefined,
+      scheduledTo: c.req.query("scheduledTo") || undefined,
+      dueBefore: c.req.query("dueBefore") || undefined,
+      dueAfter: c.req.query("dueAfter") || undefined,
+      completedFrom: c.req.query("completedFrom") || undefined,
+      completedTo: c.req.query("completedTo") || undefined,
+      waitingOn: c.req.query("waitingOn"),
+      unscheduled: c.req.query("unscheduled") || undefined,
+      repeating: c.req.query("repeating") || undefined,
+      includeArchived: c.req.query("includeArchived") || undefined,
+      archivedOnly: c.req.query("archivedOnly") || undefined,
+      includeCompleted: c.req.query("includeCompleted") || undefined,
+      unblockedOnly: c.req.query("unblockedOnly") || undefined,
+      blockedOnly: c.req.query("blockedOnly") || undefined,
+      hasAgentRef: c.req.query("hasAgentRef") || undefined,
+      openFirst: c.req.query("openFirst") || undefined,
+      urgentFirst: c.req.query("urgentFirst") || undefined,
+      sortBy: c.req.query("sortBy") || undefined,
+      sortDir: c.req.query("sortDir") || undefined,
+      includeCounts: c.req.query("includeCounts") || undefined,
+      date: c.req.query("date") || undefined,
+      limit: c.req.query("limit") || undefined,
+      offset: c.req.query("offset") || undefined,
+    });
+
+    const spaceId =
+      parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+    const cycleId =
+      parsed.cycleId === undefined ? undefined : parsed.cycleId === "null" ? null : parsed.cycleId;
+    const parentId =
+      parsed.parentId === undefined
+        ? undefined
+        : parsed.parentId === "null"
+          ? null
+          : parsed.parentId;
+
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
+    if (isAgent) {
+      if (spaceId !== undefined) {
+        core.assertAgentsAllowedForAgent(spaceId);
+      }
+      if (typeof parentId === "string") {
+        const parent = core.getItem(parentId);
+        if (parent) core.assertAgentsAllowedForAgent(parent.spaceId);
+      }
+      if (typeof cycleId === "string") {
+        const cycle = core.getCycle(cycleId);
+        if (cycle) core.assertAgentsAllowedForAgent(cycle.spaceId);
+      }
+      agentSpaceScope = core.getAgentAccess().scope;
+    }
+
+    const filter = {
+      idPrefix: parsed.idPrefix,
+      spaceId,
+      ...(agentSpaceScope ? { agentSpaceScope } : {}),
+      cycleId,
+      labelId: parsed.labelId,
+      statusId: parsed.statusId,
+      titleContains: parsed.titleContains,
+      parentId,
+      topLevelOnly: parsed.topLevelOnly === "true",
+      type: parsed.type,
+      priority: parsed.priority,
+      scheduledFor: parsed.scheduledFor,
+      scheduledFrom: parsed.scheduledFrom,
+      scheduledTo: parsed.scheduledTo,
+      dueBefore: parsed.dueBefore,
+      dueAfter: parsed.dueAfter,
+      completedFrom: parsed.completedFrom,
+      completedTo: parsed.completedTo,
+      waitingOn: parsed.waitingOn,
+      unscheduled: parsed.unscheduled === undefined ? undefined : parsed.unscheduled === "true",
+      repeating: parsed.repeating === "true",
+      includeArchived: parsed.includeArchived === "true",
+      archivedOnly: parsed.archivedOnly === "true",
+      includeCompleted:
+        parsed.includeCompleted === undefined ? undefined : parsed.includeCompleted === "true",
+      unblockedOnly: parsed.unblockedOnly === "true",
+      blockedOnly: parsed.blockedOnly === "true",
+      hasAgentRef: parsed.hasAgentRef === undefined ? undefined : parsed.hasAgentRef === "true",
+      openFirst: parsed.openFirst === "true",
+      urgentFirst: parsed.urgentFirst === "true",
+      sortBy: parsed.sortBy,
+      sortDir: parsed.sortDir,
+      limit: parsed.limit ?? 200,
+      offset: parsed.offset ?? 0,
+    };
+
+    const items = core.listItems(filter);
+    const counted =
+      parsed.includeCounts === "true"
+        ? core.countItemGroups(filter, { dateKey: parsed.date })
+        : { total: core.countItems(filter), groupCounts: undefined };
+    const total = counted.total;
+    const hasMore = filter.offset + items.length < total;
+    const itemIds = items.map((i) => i.id);
+    const subtaskCounts = core.getSubtaskCounts(itemIds);
+    const activeBlockerCounts = core.getActiveBlockerCounts(itemIds);
+    const activeBlockingCounts = core.getActiveBlockingCounts(itemIds);
+    return c.json({
+      items,
+      total,
+      hasMore,
+      ...(counted.groupCounts ? { groupCounts: counted.groupCounts } : {}),
+      subtaskCounts,
+      activeBlockerCounts,
+      activeBlockingCounts,
+    });
+  });
+
+  app.get("/api/items/:id", (c) => {
+    const item = core.getItem(c.req.param("id"));
+    if (!item) {
+      return c.json({ error: `Item not found: ${c.req.param("id")}`, code: "NOT_FOUND" }, 404);
+    }
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    const access = isAgent ? core.getAgentAccess() : null;
+    if (isAgent) {
+      core.assertAgentsAllowedForAgent(item.spaceId);
+    }
+    const filterItems = <T extends { spaceId: string | null }>(list: T[]) =>
+      access ? list.filter((entry) => access.canAccessSpace(entry.spaceId)) : list;
+    const subtasks = filterItems(core.listSubtasks(item.id));
+    const rawParent = item.parentId ? core.getItem(item.parentId) : null;
+    const parent =
+      rawParent && (!access || access.canAccessSpace(rawParent.spaceId)) ? rawParent : null;
+    const blockedBy = filterItems(core.listBlockedByItems(item));
+    const blocking = filterItems(core.listBlockingItems(item.id));
+    const newest = core.listItemComments(item.id, { limit: MAX_COMMENTS + 1 });
+    const comments = newest.slice(-MAX_COMMENTS);
+    const hasMoreComments = newest.length > comments.length;
+    const linkedPages = filterItems(core.listLinkedPagesForItem(item.id));
+    return c.json({
+      item,
+      subtasks,
+      parent,
+      blockedBy,
+      blocking,
+      comments,
+      hasMoreComments,
+      linkedPages,
+      hasT3Chat: getItemChats(core, [item]).has(item.id),
+    });
+  });
+
+  app.get("/api/items/:id/backlinks", (c) => {
+    const itemId = c.req.param("id");
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    if (isAgent) {
+      const item = core.getItem(itemId);
+      if (item) core.assertAgentsAllowedForAgent(item.spaceId);
+    }
+    const graph = core.getItemBacklinks(itemId);
+    return c.json(isAgent ? filterItemBacklinksForAgent(graph, core.getAgentAccess()) : graph);
+  });
+
+  app.get("/api/items/:id/timeline", (c) => {
+    const itemId = c.req.param("id");
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      const item = core.getItem(itemId);
+      if (item) core.assertAgentsAllowedForAgent(item.spaceId);
+    }
+    const rawLimit = c.req.query("limit");
+    const eventLimit = rawLimit ? z.coerce.number().int().min(1).max(100).parse(rawLimit) : 50;
+    const timeline = core.getItemTimeline(itemId, { eventLimit });
+    return c.json(timeline);
+  });
+
+  app.post("/api/items/:id/comments", async (c) => {
+    const itemId = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const comment = commands.execute(
+      "items.add_comment",
+      { ...body, itemId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ comment }, 201);
+  });
+
+  app.delete("/api/items/:id/comments/:commentId", (c) => {
+    const result = commands.execute(
+      "items.delete_comment",
+      { id: c.req.param("commentId"), itemId: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  app.post("/api/items/:id/reply", async (c) => {
+    const itemId = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const result = commands.execute(
+      "items.reply_and_handback",
+      { ...body, itemId },
+      resolveMutationOptions(c.req.raw),
+    ) as ReplyToItemResult;
+    const letsUndo = body.letsUndo === true;
+    const delivery = await options.t3Work?.deliver(result.comment.id, { letsUndo });
+    return c.json({ ...result, ...(delivery && { delivery }) });
+  });
+
+  // Human-only: an agent starts on the item in T3 Code, or the user has to choose a project first
+  app.post("/api/items/:id/work", async (c) => {
+    const input = WorkOnItemInputSchema.parse(await readJsonBody(c.req.raw));
+    const mutationOptions = resolveMutationOptions(c.req.raw);
+    return c.json(await getT3Work().workOn(c.req.param("id"), input, mutationOptions));
+  });
+
+  app.get("/api/items/:id/work", async (c) => {
+    return c.json(await getT3Work().getProjectChoice(c.req.param("id")));
+  });
+
+  app.post("/api/items/:id/open-chat", async (c) => {
+    await getT3Work().open(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+
+  // Human-only: hand an item to an agent with instructions (1 atomic, undoable batch)
+  app.post("/api/items/:id/handoff", async (c) => {
+    const itemId = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const result = commands.execute(
+      "items.handoff_to_agent",
+      { ...body, itemId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  // Agents claim work here; `409 CONFLICT` on open blockers or an existing claim
+  app.post("/api/items/:id/start-work", async (c) => {
+    const itemId = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const result = commands.execute(
+      "agents.start_work",
+      { ...body, itemId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  app.post("/api/items/:id/duplicate", async (c) => {
+    const id = c.req.param("id");
+    const parsedBody = await readJsonBody(c.req.raw);
+    if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+      return c.json({ error: "Request body must be a JSON object", code: "INVALID_JSON" }, 400);
+    }
+    const body = parsedBody as Record<string, unknown>;
+    const result = commands.execute(
+      "items.duplicate",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result, 201);
+  });
+
+  app.post("/api/items/:id/skip", async (c) => {
+    const id = c.req.param("id");
+    const parsedBody = await readJsonBody(c.req.raw);
+    if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+      return c.json({ error: "Request body must be a JSON object", code: "INVALID_JSON" }, 400);
+    }
+    const body = parsedBody as Record<string, unknown>;
+    const item = commands.execute(
+      "items.skip_occurrence",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ item });
+  });
+
+  app.post("/api/items", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const item = commands.execute("items.create", body, resolveMutationOptions(c.req.raw));
+    return c.json({ item }, 201);
+  });
+
+  app.post("/api/items/reorder", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const items = commands.execute("board.reorder_items", body, resolveMutationOptions(c.req.raw));
+    return c.json({ items });
+  });
+
+  app.post("/api/items/bulk", async (c) => {
+    const parsed = BulkItemsRequestSchema.parse(await readJsonBody(c.req.raw));
+    if (parsed.action === "update") {
+      const result = commands.execute(
+        "items.bulk_update",
+        { ids: parsed.ids, patch: parsed.patch, spaceId: parsed.spaceId },
+        resolveMutationOptions(c.req.raw),
+      );
+      return c.json(result);
+    }
+    const result = commands.execute(
+      "items.bulk_delete",
+      { ids: parsed.ids, spaceId: parsed.spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  app.patch("/api/items/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const itemEffects = {
+      affectedSubtasks: 0,
+      movedPagesCount: 0,
+      droppedLabels: [] as string[],
+      droppedCycleName: null as string | null,
+      droppedCycles: [] as string[],
+      detachedFromParentTitle: null as string | null,
+      archivedBecauseNoCanceledStatus: false,
+      openSubtaskIds: [] as string[],
+    };
+    const item = commands.execute(
+      "items.update",
+      { ...body, id },
+      { ...resolveMutationOptions(c.req.raw), itemEffects },
+    );
+    return c.json({
+      item,
+      ...(itemEffects.affectedSubtasks > 0
+        ? { affectedSubtasks: itemEffects.affectedSubtasks }
+        : {}),
+      ...(itemEffects.movedPagesCount > 0 ? { movedPagesCount: itemEffects.movedPagesCount } : {}),
+      ...(itemEffects.droppedLabels.length > 0 ? { droppedLabels: itemEffects.droppedLabels } : {}),
+      ...(itemEffects.droppedCycleName ? { droppedCycleName: itemEffects.droppedCycleName } : {}),
+      ...(itemEffects.droppedCycles.length > 1 ? { droppedCycles: itemEffects.droppedCycles } : {}),
+      ...(itemEffects.detachedFromParentTitle
+        ? { detachedFromParentTitle: itemEffects.detachedFromParentTitle }
+        : {}),
+      ...(itemEffects.archivedBecauseNoCanceledStatus
+        ? { archivedBecauseNoCanceledStatus: true }
+        : {}),
+      ...(itemEffects.openSubtaskIds.length > 0
+        ? { openSubtaskIds: itemEffects.openSubtaskIds }
+        : {}),
+    });
+  });
+
+  app.delete("/api/items/:id", (c) => {
+    const result = commands.execute(
+      "items.delete",
+      { id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Calm Today Rollover & Habits (Phase 2 Daily Life Loop)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/today", (c) => {
+    const query = BootstrapQuerySchema.parse({ date: c.req.query("date") || undefined });
+    const summary = core.getTodaySummary(query.date);
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      return c.json({ summary: filterTodaySummaryForAgent(core, summary, core.getAgentAccess()) });
+    }
+    return c.json({ summary });
+  });
+
+  app.get("/api/today/evening-draft", (c) => {
+    const query = BootstrapQuerySchema.parse({ date: c.req.query("date") || undefined });
+    const draft = core.getEveningDraft(query.date);
+    return c.json({ draft });
+  });
+
+  app.get("/api/weekly-review", (c) => {
+    const query = WeeklyReviewQuerySchema.parse({
+      date: c.req.query("date") || undefined,
+      week: c.req.query("week") || undefined,
+    });
+    const review = core.getWeeklyReview(query);
+    return c.json({ review });
+  });
+
+  app.post("/api/weekly-review/page", async (c) => {
+    const input = WriteWeeklyPageInputSchema.parse(await readJsonBody(c.req.raw));
+    return c.json(core.writeWeeklyPage(input, resolveMutationOptions(c.req.raw)));
+  });
+
+  app.post("/api/today/rollover", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const item = commands.execute("today.rollover", body, resolveMutationOptions(c.req.raw));
+    return c.json({ item });
+  });
+
+  app.post("/api/today/welcome-back", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const result = commands.execute(
+      "today.welcome_back_clear",
+      body,
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  app.post("/api/today/reorder", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const items = commands.execute("today.reorder_items", body, resolveMutationOptions(c.req.raw));
+    return c.json({ items });
+  });
+
+  // Cross-Space Smart Views (GET read-only; writes strictly human-only!)
+  app.get("/api/smart-views", (c) => {
+    const smartViews = core.listSmartViews();
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      const access = core.getAgentAccess();
+      return c.json({
+        smartViews: smartViews.filter(
+          (view) =>
+            view.filter.spaceId === undefined ||
+            view.filter.spaceId === null ||
+            access.canAccessSpace(view.filter.spaceId),
+        ),
+      });
+    }
+    return c.json({ smartViews });
+  });
+
+  app.get("/api/smart-views/:id/items", (c) => {
+    const parsed = RunSmartViewQuerySchema.parse({
+      date: c.req.query("date") || undefined,
+      limit: c.req.query("limit") || undefined,
+      offset: c.req.query("offset") || undefined,
+    });
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    return c.json(
+      core.runSmartView(c.req.param("id"), {
+        dateKey: parsed.date,
+        limit: parsed.limit,
+        offset: parsed.offset,
+        ...(isAgent ? { agentSpaceScope: core.getAgentAccess().scope } : {}),
+      }),
+    );
+  });
+
+  app.post("/api/smart-views", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = CreateSmartViewInputSchema.parse(body);
+    const smartView = core.createSmartView(parsed, resolveMutationOptions(c.req.raw));
+    return c.json({ smartView }, 201);
+  });
+
+  app.patch("/api/smart-views/:id", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = UpdateSmartViewInputSchema.parse(body);
+    const smartView = core.updateSmartView(
+      c.req.param("id"),
+      parsed,
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ smartView });
+  });
+
+  app.delete("/api/smart-views/:id", (c) => {
+    core.deleteSmartView(c.req.param("id"), resolveMutationOptions(c.req.raw));
+    return c.json({ deleted: true });
+  });
+
+  app.get("/api/habits", (c) => {
+    const parsed = ListHabitsQuerySchema.parse({
+      date: c.req.query("date") || undefined,
+      spaceId: c.req.query("spaceId") || undefined,
+      includeArchived: c.req.query("includeArchived") || undefined,
+      archivedOnly: c.req.query("archivedOnly") || undefined,
+    });
+    const spaceId =
+      parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    if (isAgent && spaceId !== undefined) {
+      core.assertAgentsAllowedForAgent(spaceId);
+    }
+    const habits = core.listHabits({
+      dateKey: parsed.date,
+      spaceId,
+      includeArchived: parsed.includeArchived === "true",
+      archivedOnly: parsed.archivedOnly === "true",
+    });
+    if (isAgent) {
+      const access = core.getAgentAccess();
+      return c.json({ habits: habits.filter((h) => access.canAccessSpace(h.habit.spaceId)) });
+    }
+    return c.json({ habits });
+  });
+
+  app.post("/api/habits", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const habit = commands.execute("habits.create", body, resolveMutationOptions(c.req.raw));
+    return c.json({ habit }, 201);
+  });
+
+  app.patch("/api/habits/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const habit = commands.execute(
+      "habits.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ habit });
+  });
+
+  app.delete("/api/habits/:id", (c) => {
+    const result = commands.execute(
+      "habits.delete",
+      { id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  app.get("/api/habits/:id/history", (c) => {
+    const habitId = c.req.param("id");
+    const parsed = HabitHistoryQuerySchema.parse({
+      days: c.req.query("days") || undefined,
+      date: c.req.query("date") || undefined,
+    });
+    const days = core.getHabitHistory(habitId, {
+      days: parsed.days,
+      dateKey: parsed.date,
+    });
+    return c.json({ days });
+  });
+
+  app.post("/api/habits/:id/log", async (c) => {
+    const habitId = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const entry = commands.execute(
+      "habits.log",
+      { ...body, habitId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ entry });
+  });
+
+  // -------------------------------------------------------------------------
+  // Pages (Docs & Daily Logs — Gated by `pages` Module)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/pages", (c) => {
+    const parsed = ListPagesQuerySchema.parse({
+      idPrefix: c.req.query("idPrefix"),
+      spaceId: c.req.query("spaceId") || undefined,
+      kind: c.req.query("kind") || undefined,
+      dateKey: c.req.query("dateKey") || undefined,
+      linkedItemId: c.req.query("linkedItemId") || undefined,
+      q: c.req.query("q") || undefined,
+      sort: c.req.query("sort") || undefined,
+      limit: c.req.query("limit") || undefined,
+      offset: c.req.query("offset") || undefined,
+    });
+
+    const spaceId =
+      parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
+    if (isAgent) {
+      if (spaceId !== undefined) {
+        core.assertAgentsAllowedForAgent(spaceId);
+      }
+      if (parsed.linkedItemId) {
+        const linked = core.getItem(parsed.linkedItemId);
+        if (linked) core.assertAgentsAllowedForAgent(linked.spaceId);
+      }
+      agentSpaceScope = core.getAgentAccess().scope;
+    }
+
+    core.assertModuleEnabled("pages", spaceId ?? null);
+
+    const includeContent = c.req.query("includeContent") === "true";
+    const filter = {
+      idPrefix: parsed.idPrefix,
+      spaceId,
+      ...(agentSpaceScope ? { agentSpaceScope } : {}),
+      kind: parsed.kind,
+      dateKey: parsed.dateKey,
+      linkedItemId: parsed.linkedItemId,
+      q: parsed.q,
+      sort: parsed.sort,
+      limit: parsed.limit,
+      offset: parsed.offset,
+    };
+    const pages = core.listPages(filter);
+    const total = core.countPages(filter);
+    const offset = parsed.offset ?? 0;
+    const hasMore = offset + pages.length < total;
+
+    return c.json({
+      pages: includeContent ? pages : pages.map((p) => ({ ...p, contentMd: "" })),
+      total,
+      hasMore,
+    });
+  });
+
+  app.post("/api/pages/daily", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const page = commands.execute(
+      "pages.upsert_daily_log",
+      body,
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ page });
+  });
+
+  app.get("/api/pages/graph", (c) => {
+    const rawSpaceId = c.req.query("spaceId");
+    const spaceId =
+      rawSpaceId === undefined
+        ? undefined
+        : rawSpaceId === "null"
+          ? null
+          : z.string().min(1).parse(rawSpaceId);
+    const rawFocus = c.req.query("focusPageId");
+    const focusPageId = rawFocus !== undefined ? z.string().min(1).parse(rawFocus) : undefined;
+    const rawDepth = c.req.query("depth");
+    const depth =
+      rawDepth !== undefined
+        ? z.coerce
+            .number()
+            .int()
+            .refine((n): n is 1 | 2 => n === 1 || n === 2, "depth must be 1 or 2")
+            .parse(rawDepth)
+        : undefined;
+    const graph = core.getPagesGraph({
+      ...(spaceId !== undefined ? { spaceId } : {}),
+      ...(focusPageId !== undefined ? { focusPageId } : {}),
+      ...(depth !== undefined ? { depth } : {}),
+    });
+    return c.json(graph);
+  });
+
+  app.get("/api/pages/:id/revisions", (c) => {
+    const pageId = c.req.param("id");
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit ? z.coerce.number().int().min(1).max(100).parse(rawLimit) : 25;
+    const revisions = core.listPageRevisions(pageId, limit);
+    return c.json({ revisions });
+  });
+
+  app.delete("/api/pages/:id/revisions/:revisionId", (c) => {
+    const result = core.deletePageRevision(
+      c.req.param("id"),
+      c.req.param("revisionId"),
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  app.get("/api/pages/:id/backlinks", (c) => {
+    const pageId = c.req.param("id");
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    if (isAgent) {
+      const page = core.getPage(pageId);
+      if (page) core.assertAgentsAllowedForAgent(page.spaceId);
+    }
+    const graph = core.getPageBacklinks(pageId);
+    return c.json(
+      isAgent ? filterPageBacklinksForAgent(core, graph, core.getAgentAccess()) : graph,
+    );
+  });
+
+  app.get("/api/pages/:id", (c) => {
+    const page = core.getPage(c.req.param("id"));
+    if (!page) {
+      return c.json({ error: `Page not found: ${c.req.param("id")}`, code: "NOT_FOUND" }, 404);
+    }
+    if (page.spaceId !== null) {
+      core.assertModuleEnabled("pages", page.spaceId);
+    } else {
+      const globalMode =
+        core.listEffectiveModules().find((m) => m.manifest.id === "pages")?.globalMode ??
+        "disabled";
+      if (globalMode !== "enabled") {
+        return c.json(
+          {
+            error:
+              globalMode === "per_space"
+                ? 'Module "Pages" is in per-Space mode; global pages are hidden'
+                : 'Module "Pages" is currently disabled',
+            code: "MODULE_DISABLED",
+          },
+          403,
+        );
+      }
+    }
+    return c.json({ page });
+  });
+
+  app.post("/api/pages", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const page = commands.execute("pages.create", body, resolveMutationOptions(c.req.raw));
+    return c.json({ page }, 201);
+  });
+
+  app.patch("/api/pages/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const opts = resolveMutationOptions(c.req.raw);
+    if (body && typeof body === "object" && Boolean(body.refactorWikiLinks)) {
+      const parsed = UpdatePageInputSchema.parse(body);
+      const outcome = core.updatePageWithRefactor(id, parsed, opts);
+      return c.json(outcome);
+    }
+    const page = commands.execute("pages.update", { ...body, id }, opts);
+    return c.json({ page });
+  });
+
+  app.delete("/api/pages/:id", (c) => {
+    const result = commands.execute(
+      "pages.delete",
+      { id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // User-Authored Page Templates (Wave 21A — human-only mutations, Undoable)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/page-templates", (c) => {
+    return c.json({ templates: core.listUserPageTemplates() });
+  });
+
+  app.post("/api/page-templates", async (c) => {
+    const body = await readJsonBody(c.req.raw, 128 * 1024, "Page template body");
+    const template = commands.execute(
+      "page_templates.create",
+      body,
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ template }, 201);
+  });
+
+  app.patch("/api/page-templates/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw, 128 * 1024, "Page template update body")) as Record<
+      string,
+      unknown
+    >;
+    const template = commands.execute(
+      "page_templates.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ template });
+  });
+
+  app.delete("/api/page-templates/:id", (c) => {
+    const result = commands.execute(
+      "page_templates.delete",
+      { id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Search & Event Log / 1-Click Undo + Redo
+  // -------------------------------------------------------------------------
+
+  app.get("/api/search", (c) => {
+    const rawSpaceId = c.req.query("spaceId");
+    const rawLabelId = c.req.query("labelId");
+    if (rawSpaceId === "" || rawLabelId === "") {
+      throw new B4WorkError("VALIDATION", "Filter ID query parameters must be non-empty or 'null'");
+    }
+    const parsed = SearchQuerySchema.parse({
+      q: c.req.query("q") ?? "",
+      limit: c.req.query("limit") || undefined,
+      spaceId: rawSpaceId,
+      entityType: c.req.query("entityType") || undefined,
+      status: c.req.query("status") || undefined,
+      priority: c.req.query("priority") || undefined,
+      waitingOn: c.req.query("waitingOn") || undefined,
+      labelId: rawLabelId,
+      includeArchived: c.req.query("includeArchived") || undefined,
+    });
+    const searchSpaceId = parsed.spaceId === "null" ? null : parsed.spaceId;
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
+    if (isAgent) {
+      if (searchSpaceId !== undefined) {
+        core.assertAgentsAllowedForAgent(searchSpaceId);
+      }
+      agentSpaceScope = core.getAgentAccess().scope;
+    }
+    const results = core.search(parsed.q, {
+      limit: parsed.limit,
+      spaceId: searchSpaceId,
+      ...(agentSpaceScope ? { agentSpaceScope } : {}),
+      entityType: parsed.entityType,
+      status: parsed.status,
+      priority: parsed.priority,
+      waitingOn: parsed.waitingOn,
+      labelId: parsed.labelId,
+      includeArchived: parsed.includeArchived === "true",
+    });
+    return c.json({ query: parsed.q, results });
+  });
+
+  app.get("/api/search/results", (c) => {
+    const { ids } = SearchResultsQuerySchema.parse({ ids: c.req.query("ids") });
+    return c.json({ results: core.listSearchResults(ids) });
+  });
+
+  app.get("/api/events", (c) => {
+    const parsed = ListEventsQuerySchema.parse({
+      limit: c.req.query("limit") || undefined,
+      afterSeq: c.req.query("afterSeq") || undefined,
+      actorType: c.req.query("actorType") || undefined,
+      entityType: c.req.query("entityType") || undefined,
+      q: c.req.query("q") || undefined,
+    });
+    const events = core.listEvents({
+      limit: parsed.limit,
+      afterSeq: parsed.afterSeq,
+      actorType: parsed.actorType,
+      entityType: parsed.entityType,
+      q: parsed.q,
+    });
+    return c.json({ events });
+  });
+
+  app.get("/api/history", (c) => {
+    const query = ListHistoryQuerySchema.parse(c.req.query());
+    return c.json({ entries: core.listHistory(query) });
+  });
+
+  // -------------------------------------------------------------------------
+  // Recently Deleted / Trash (Strictly Human-Only — Blocked for Agent Tokens)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/trash", (c) => {
+    const parsed = ListTrashQuerySchema.parse({
+      entityType: c.req.query("entityType") || undefined,
+      idPrefix: c.req.query("idPrefix") || undefined,
+      q: c.req.query("q") || undefined,
+      limit: c.req.query("limit") || undefined,
+    });
+    const entries = core.listTrash({
+      entityType: parsed.entityType,
+      idPrefix: parsed.idPrefix,
+      q: parsed.q,
+      limit: parsed.limit,
+    });
+    return c.json({ entries });
+  });
+
+  app.post("/api/trash/restore", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const restored = commands.execute("trash.restore", body, resolveMutationOptions(c.req.raw));
+    return c.json({ restored });
+  });
+
+  app.post("/api/trash/purge", async (c) => {
+    const input = PurgeTrashInputSchema.parse(await readJsonBody(c.req.raw));
+    const purged = core.purgeFromTrash(input, resolveMutationOptions(c.req.raw));
+    return c.json({ purged });
+  });
+
+  app.post("/api/events/:id/undo", (c) => {
+    const undone = commands.execute(
+      "events.undo",
+      { eventId: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(undone);
+  });
+
+  app.post("/api/events/:id/redact", (c) => {
+    const redacted = core.redactEvent(c.req.param("id"), resolveMutationOptions(c.req.raw));
+    return c.json(redacted);
+  });
+
+  app.post("/api/undo/latest", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = z
+      .object({
+        skipKeys: z.array(z.string().min(1).max(200)).max(50).optional(),
+        skipEventIds: z.array(z.string().min(1).max(200)).max(50).optional(),
+      })
+      .strict()
+      .parse(body);
+    const result = core.undoLatestUserAction(
+      { skipKeys: parsed.skipKeys, skipEventIds: parsed.skipEventIds },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ result });
+  });
+
+  app.post("/api/redo/latest", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = z
+      .object({
+        skipKeys: z.array(z.string().min(1).max(200)).max(50).optional(),
+      })
+      .strict()
+      .parse(body);
+    const result = core.redoLatestUserAction(
+      { skipKeys: parsed.skipKeys },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ result });
+  });
+
+  app.get("/api/batches", (c) => {
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit ? z.coerce.number().int().min(1).max(50).parse(rawLimit) : 20;
+    const rawActorType = c.req.query("actorType");
+    const actorType = rawActorType ? ActorTypeSchema.parse(rawActorType) : undefined;
+    const rawSpaceId = c.req.query("spaceId");
+    const spaceId =
+      rawSpaceId === undefined ? undefined : rawSpaceId === "null" ? null : rawSpaceId;
+    const batches = core.listBatches({ limit, actorType, spaceId });
+    return c.json({ batches });
+  });
+
+  app.get("/api/batches/:batchId/undo-preview", (c) => {
+    const preview = core.previewUndoBatch(
+      c.req.param("batchId"),
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ preview });
+  });
+
+  app.post("/api/batches/:batchId/undo", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = z
+      .object({
+        dryRun: z.boolean().optional(),
+        forceDeleteIds: z.array(z.string().min(1).max(64)).max(200).optional(),
+      })
+      .strict()
+      .parse(body);
+    const mutOpts = resolveMutationOptions(c.req.raw);
+    if (parsed.dryRun) {
+      const preview = core.previewUndoBatch(c.req.param("batchId"), {
+        ...mutOpts,
+        forceDeleteIds: parsed.forceDeleteIds,
+      });
+      return c.json({ preview, events: [], ...preview });
+    }
+    const result = commands.execute(
+      "events.undo_batch",
+      {
+        batchId: c.req.param("batchId"),
+        ...(parsed.forceDeleteIds && parsed.forceDeleteIds.length > 0
+          ? { forceDeleteIds: parsed.forceDeleteIds }
+          : {}),
+      },
+      mutOpts,
+    ) as UndoBatchResult;
+    return c.json(result);
+  });
+
+  app.post("/api/batches/:batchId/redo", (c) => {
+    const events = commands.execute(
+      "events.redo_batch",
+      { batchId: c.req.param("batchId") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ events });
+  });
+
+  app.post("/api/undo-batches/:undoBatchId/redo", (c) => {
+    const events = core.redoUndoBatch(
+      c.req.param("undoBatchId"),
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ events });
+  });
+
+  // -------------------------------------------------------------------------
+  // Agent Proposals Approval Queue & Local Connectors (Senses)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/proposals", (c) => {
+    const rawStatus = c.req.query("status");
+    const status =
+      !rawStatus || rawStatus === "all" ? "all" : ProposalStatusSchema.parse(rawStatus);
+    const rawSpaceId = c.req.query("spaceId");
+    const spaceId =
+      rawSpaceId === undefined ? undefined : rawSpaceId === "null" ? null : rawSpaceId;
+    const itemId = c.req.query("itemId")?.trim() || undefined;
+    const pageId = c.req.query("pageId")?.trim() || undefined;
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    if (isAgent && spaceId !== undefined) {
+      core.assertAgentsAllowedForAgent(spaceId);
+    }
+    core.assertModuleEnabled("agents", spaceId ?? null);
+    const rawLimit = c.req.query("limit");
+    const limit = rawLimit ? z.coerce.number().int().min(1).max(200).parse(rawLimit) : 50;
+    const rawProposals = core.listProposals({ status, spaceId, itemId, pageId, limit });
+    const access = isAgent ? core.getAgentAccess() : null;
+    const proposals = access
+      ? rawProposals.filter((proposal) => access.canAccessSpace(proposal.spaceId))
+      : rawProposals;
+    const diffs = core.computeProposalDiffs(proposals, { includeTextDiffs: !isAgent });
+    if (isAgent) {
+      return c.json({
+        proposals: proposals.map(redactProposalForAgent),
+        diffs: redactProposalDiffsForAgent(diffs),
+      });
+    }
+    return c.json({ proposals, diffs, harmlessIds: core.findHarmlessProposals(proposals) });
+  });
+
+  app.post("/api/proposals/approve-safe", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = ApproveSafeProposalsInputSchema.parse(body);
+    const outcome = core.approveSafeProposals(
+      parsed,
+      (proposal, execOpts) => commands.execute(proposal.commandId, proposal.payload, execOpts),
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(outcome);
+  });
+
+  app.post("/api/proposals", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = CreateProposalInputSchema.parse(body);
+    const mutationOpts = resolveMutationOptions(c.req.raw);
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    const { parsed: validatedPayload, targetSpaceId } = commands.validateProposalCommand(
+      parsed.commandId,
+      parsed.payload,
+      parsed.spaceId,
+      { checkAgentAccess: isAgent },
+    );
+    // When using scoped agentToken, ALWAYS bind requestedBy to resolveActor().id (X-B4Work-Actor-Id
+    // or "mcp-agent") so an agent can never spoof another actorId in the JSON body!
+    const requestedBy = isAgent ? (mutationOpts.actor?.id ?? "mcp-agent") : parsed.requestedBy;
+
+    const outcome = core.submitProposal(
+      {
+        ...parsed,
+        spaceId: targetSpaceId,
+        payload: validatedPayload,
+        requestedBy,
+      },
+      (proposal, execOpts) => commands.execute(proposal.commandId, proposal.payload, execOpts),
+      mutationOpts,
+    );
+    return c.json(isAgent ? redactDeepRepoPath(outcome) : outcome, 201);
+  });
+
+  app.get("/api/proposals/:id", (c) => {
+    const proposal = core.getProposal(c.req.param("id"));
+    if (!proposal) {
+      throw new B4WorkError("NOT_FOUND", `Proposal not found: ${c.req.param("id")}`);
+    }
+    core.assertModuleEnabled("agents", proposal.spaceId);
+    return c.json({ proposal });
+  });
+
+  app.post("/api/proposals/:id/approve", (c) => {
+    const id = c.req.param("id");
+    const outcome = core.approveProposal(
+      id,
+      (proposal, execOpts) => commands.execute(proposal.commandId, proposal.payload, execOpts),
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(outcome);
+  });
+
+  app.post("/api/proposals/:id/reject", async (c) => {
+    const id = c.req.param("id");
+    const rawBody = await readJsonBody(c.req.raw);
+    const body = z.object({ reason: z.unknown().optional() }).passthrough().parse(rawBody);
+    const reason = typeof body.reason === "string" ? body.reason.slice(0, 400) : undefined;
+    const proposal = core.rejectProposal(id, reason, resolveMutationOptions(c.req.raw));
+    return c.json({ proposal });
+  });
+
+  // Standing Orders (human-only)
+  app.get("/api/standing-orders", (c) => {
+    const rawSpaceId = c.req.query("spaceId");
+    const spaceId =
+      rawSpaceId === undefined ? undefined : rawSpaceId === "null" ? null : rawSpaceId;
+    const includeGlobal = c.req.query("includeGlobal") === "true";
+    const standingOrders = core.listStandingOrders({ spaceId, includeGlobal });
+    const statsByOrderId = core.getStandingOrderStats(standingOrders.map((o) => o.id));
+    return c.json({ standingOrders, statsByOrderId });
+  });
+
+  app.post("/api/standing-orders", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const standingOrder = commands.execute(
+      "standing_orders.create",
+      body,
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ standingOrder }, 201);
+  });
+
+  app.patch("/api/standing-orders/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const standingOrder = commands.execute(
+      "standing_orders.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ standingOrder });
+  });
+
+  app.delete("/api/standing-orders/:id", (c) => {
+    commands.execute(
+      "standing_orders.delete",
+      { id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ deleted: true });
+  });
+
+  app.get("/api/connectors/status", async (c) => {
+    const github = await checkGithubCliStatus();
+    return c.json({
+      github,
+      ics: { available: true, detail: "Paste or upload any standard .ics calendar export" },
+    });
+  });
+
+  app.post("/api/connectors/ics/sync", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = z
+      .object({
+        icsText: z.string().min(1),
+        spaceId: z.string().nullable().optional(),
+        fromDateKey: DateKeySchema.optional(),
+        toDateKey: DateKeySchema.optional(),
+      })
+      .strict()
+      .parse(body);
+    if (Buffer.byteLength(parsed.icsText, "utf8") > MAX_ICS_TEXT_BYTES) {
+      throw new B4WorkError("PAYLOAD_TOO_LARGE", "ICS calendar payload exceeds 1 MiB size limit");
+    }
+    const result = syncIcsToCore(core, parsed, resolveMutationOptions(c.req.raw));
+    return c.json({ result });
+  });
+
+  // -------------------------------------------------------------------------
+  // Email (off until the user connects a mailbox)
+  // -------------------------------------------------------------------------
+
+  function getEmailWatcher(): EmailWatcher {
+    if (!options.emailWatcher) throw new B4WorkError("NOT_FOUND", "Email isn't available here");
+    return options.emailWatcher;
+  }
+
+  app.get("/api/email", (c) => {
+    return c.json({ email: getEmailWatcher().getStatus() });
+  });
+
+  app.put("/api/email", async (c) => {
+    const parsed = EmailSetupInputSchema.safeParse(await readJsonBody(c.req.raw));
+    if (!parsed.success) {
+      const messages = new Set(parsed.error.issues.map((issue) => issue.message));
+      throw new B4WorkError("VALIDATION", [...messages].join(" "));
+    }
+    const email = getEmailWatcher().update(parsed.data, resolveMutationOptions(c.req.raw));
+    return c.json({ email });
+  });
+
+  app.delete("/api/email", (c) => {
+    const email = getEmailWatcher().remove(resolveMutationOptions(c.req.raw));
+    return c.json({ email });
+  });
+
+  app.post("/api/email/check", async (c) => {
+    const result = await getEmailWatcher().checkNow();
+    return c.json({ result, email: getEmailWatcher().getStatus() });
+  });
+
+  // -------------------------------------------------------------------------
+  // Agents in T3 Code (off until the user switches it on)
+  // -------------------------------------------------------------------------
+
+  function getT3Work(): T3Work {
+    if (!options.t3Work) throw new B4WorkError("NOT_FOUND", "T3 Code isn't available here");
+    return options.t3Work;
+  }
+
+  app.get("/api/t3", (c) => {
+    return c.json({ t3: getT3Work().getStatus() });
+  });
+
+  app.put("/api/t3", async (c) => {
+    const input = UpdateT3SettingsInputSchema.parse(await readJsonBody(c.req.raw));
+    const t3 = await getT3Work().update(input, resolveMutationOptions(c.req.raw));
+    return c.json({ t3 });
+  });
+
+  app.get("/api/t3/models", async (c) => {
+    return c.json({ models: await getT3Work().listModels() });
+  });
+
+  app.post("/api/t3/sync", async (c) => {
+    const result = await getT3Work().syncNow(resolveMutationOptions(c.req.raw));
+    return c.json({ result });
+  });
+
+  // -------------------------------------------------------------------------
+  // Outbound Read-Only Calendar Feed (.ics) & Rotatable Feed Token
+  // -------------------------------------------------------------------------
+
+  app.get("/api/calendar.ics", (c) => {
+    const rawSpaceId = c.req.query("spaceId");
+    if (rawSpaceId === "") {
+      throw new B4WorkError("VALIDATION", "spaceId query parameter must not be empty");
+    }
+    const parsed = CalendarIcsQuerySchema.parse({
+      spaceId: rawSpaceId,
+      includeCompleted: c.req.query("includeCompleted"),
+      includeCycles: c.req.query("includeCycles"),
+      summaryOnly: c.req.query("summaryOnly"),
+    });
+    const spaceId =
+      parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+    const ics = core.exportCalendarIcs({
+      spaceId,
+      includeCompleted: parsed.includeCompleted === "true",
+      includeCycles: parsed.includeCycles !== "false",
+      summaryOnly: parsed.summaryOnly !== "false",
+    });
+    return c.body(ics, 200, {
+      "Content-Type": "text/calendar; charset=utf-8",
+      "Content-Disposition": 'inline; filename="b4work.ics"',
+      "Cache-Control": "no-store, private",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    });
+  });
+
+  app.get("/api/calendar/feed-token", (c) => {
+    core.assertModuleEnabled("calendar");
+    c.header("Cache-Control", "no-store, private");
+    return c.json({
+      token: getOrInitCalendarToken(),
+      feedPath: "/api/calendar.ics" as const,
+      summaryOnlyDefault: true as const,
+    });
+  });
+
+  app.post("/api/calendar/feed-token/rotate", (c) => {
+    core.assertModuleEnabled("calendar");
+    if (options.calendarTokenPinnedByEnv) {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Calendar feed token is managed via B4WORK_CALENDAR_TOKEN; unset it to rotate from B4Work",
+      );
+    }
+    const nextToken = options.rotateCalendarToken
+      ? options.rotateCalendarToken()
+      : rotateCalendarToken(core.dbPath).token;
+    assertDistinctTokens({
+      daemonToken: options.authToken,
+      agentToken: options.agentToken,
+      calendarToken: nextToken,
+    });
+    currentCalendarToken = nextToken;
+    c.header("Cache-Control", "no-store, private");
+    return c.json({
+      token: nextToken,
+      feedPath: "/api/calendar.ics" as const,
+      summaryOnlyDefault: true as const,
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Calm Focus Sessions (Gated by `today` Module; Mutating Routes Human-Only)
+  // -------------------------------------------------------------------------
+
+  app.get("/api/focus", (c) => {
+    const rawDate = c.req.query("date");
+    const rawFrom = c.req.query("from");
+    const rawTo = c.req.query("to");
+    const rawLimit = c.req.query("limit");
+    const dateKey = rawDate ? DateKeySchema.parse(rawDate) : core.todayDateKey();
+    const fromDateKey = rawFrom ? DateKeySchema.parse(rawFrom) : undefined;
+    const toDateKey = rawTo ? DateKeySchema.parse(rawTo) : undefined;
+    const limit = rawLimit ? z.coerce.number().int().min(1).max(200).parse(rawLimit) : 50;
+    const active = core.getActiveFocusSession();
+    const sessions =
+      fromDateKey || toDateKey
+        ? core.listFocusSessions({ fromDateKey, toDateKey, limit })
+        : core.listFocusSessions({ dateKey, limit });
+    const summary = core.getFocusSummaryForDate(dateKey);
+    return c.json({
+      dateKey,
+      active,
+      sessions,
+      todayMinutes: summary.totalMinutes,
+      todaySessionsCount: summary.sessionCount,
+    });
+  });
+
+  app.get("/api/focus/item/:itemId", (c) => {
+    const itemId = c.req.param("itemId");
+    const summary = core.getItemFocusSummary(itemId);
+    return c.json({ summary });
+  });
+
+  app.post("/api/pins/toggle", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = TogglePinInputSchema.parse(body);
+    const result = core.togglePin(parsed, resolveMutationOptions(c.req.raw));
+    return c.json(result);
+  });
+
+  app.post("/api/focus/start", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const session = commands.execute("focus.start", body, resolveMutationOptions(c.req.raw));
+    return c.json({ session }, 201);
+  });
+
+  app.post("/api/focus/log", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const session = commands.execute("focus.log_manual", body, resolveMutationOptions(c.req.raw));
+    return c.json({ session }, 201);
+  });
+
+  app.post("/api/focus/:id/complete", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const session = commands.execute(
+      "focus.complete",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ session });
+  });
+
+  app.post("/api/focus/:id/cancel", (c) => {
+    const id = c.req.param("id");
+    const session = commands.execute("focus.cancel", { id }, resolveMutationOptions(c.req.raw));
+    return c.json({ session });
+  });
+
+  app.post("/api/focus/:id/extend", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const session = commands.execute(
+      "focus.extend",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ session });
+  });
+
+  app.delete("/api/focus/:id", (c) => {
+    const id = c.req.param("id");
+    const result = commands.execute("focus.delete", { id }, resolveMutationOptions(c.req.raw));
+    return c.json(result);
+  });
+
+  // -------------------------------------------------------------------------
+  // Local Backups (VACUUM INTO), Workspace Export (JSON/Markdown) & MCP Setup
+  // -------------------------------------------------------------------------
+
+  app.get("/api/backups", (c) => {
+    let lastRestore = null;
+    try {
+      lastRestore = core.getLastRestore();
+    } catch {
+      // Allow listing local backups even when the live database is damaged.
+    }
+    return c.json({
+      backups: listBackups(core.dbPath, undefined, { source: "local" }),
+      lastRestore,
+    });
+  });
+
+  app.post("/api/backups/browse", async (c) => {
+    const input = BrowseBackupsInputSchema.parse(await readJsonBody(c.req.raw));
+    const found = await browseBackupsInFolderAsync(input.dir, {
+      homeDir: options.backupHomeDir,
+    });
+    return c.json(found);
+  });
+
+  app.post("/api/backups", async (c) => {
+    const backup = createSqliteBackup(core);
+    const offsite = core.getBackupOffsiteConfig();
+    let offsiteSync = null;
+    let offsiteError: string | null = null;
+    if (offsite.dir && offsite.autoCopy) {
+      try {
+        offsiteSync = await syncBackupsToOffsiteDir(core, { homeDir: options.backupHomeDir });
+      } catch (err) {
+        offsiteError = err instanceof Error ? err.message : String(err);
+        core.recordBackupOffsiteSync({ error: offsiteError });
+      }
+    }
+    return c.json({ backup, offsiteSync, offsiteError }, 201);
+  });
+
+  app.get("/api/backups/offsite", async (c) => {
+    return c.json({
+      offsite: await getBackupOffsiteStatusAsync(core, {
+        homeDir: options.backupHomeDir,
+        platform: options.backupPlatform,
+      }),
+    });
+  });
+
+  app.put("/api/backups/offsite", async (c) => {
+    const input = UpdateBackupOffsiteConfigInputSchema.parse(await readJsonBody(c.req.raw));
+    core.setBackupOffsiteConfig(input, {
+      ...resolveMutationOptions(c.req.raw),
+      homeDir: options.backupHomeDir,
+    });
+    return c.json({
+      offsite: await getBackupOffsiteStatusAsync(core, {
+        homeDir: options.backupHomeDir,
+        platform: options.backupPlatform,
+      }),
+    });
+  });
+
+  app.post("/api/backups/offsite/sync", async (c) => {
+    const parsed = UpdateBackupOffsiteConfigInputSchema.parse(await readJsonBody(c.req.raw));
+    const mutationOpts = resolveMutationOptions(c.req.raw);
+
+    if (parsed.dir === null) {
+      throw new B4WorkError("VALIDATION", "No off-site backup folder is configured");
+    }
+
+    let result: BackupOffsiteSyncResult;
+    if (parsed.dir !== undefined) {
+      const currentDir = core.getBackupOffsiteConfig().dir;
+      // Test and copy to the new folder before saving so a bad path never replaces a working one.
+      result = await syncBackupsToOffsiteDir(core, {
+        targetDir: parsed.dir,
+        computerName: parsed.computerName,
+        homeDir: options.backupHomeDir,
+        createIfMissing: true,
+      });
+      const isNewDir = currentDir !== result.targetDir;
+      if (isNewDir && result.failed.length > 0) {
+        const firstProblem = result.failed[0]?.error;
+        throw new B4WorkError(
+          "VALIDATION",
+          firstProblem
+            ? `Couldn't copy backups into that folder: ${firstProblem}`
+            : "Couldn't copy backups into that folder. Your current backup folder was kept.",
+        );
+      }
+      core.setBackupOffsiteConfig(
+        { dir: result.targetDir, autoCopy: parsed.autoCopy, computerName: parsed.computerName },
+        { ...mutationOpts, homeDir: options.backupHomeDir },
+      );
+      const hasCopies =
+        result.copied.length > 0 || result.skipped.length > 0 || result.copiedFiles > 0;
+      core.recordBackupOffsiteSync({
+        syncedAt: result.syncedAt,
+        error: result.failed[0]
+          ? `${result.failed.length} not copied. ${result.failed[0].error}`
+          : null,
+        hasCopies,
+      });
+    } else {
+      if (parsed.autoCopy !== undefined || parsed.computerName !== undefined) {
+        core.setBackupOffsiteConfig(
+          { autoCopy: parsed.autoCopy, computerName: parsed.computerName },
+          { ...mutationOpts, homeDir: options.backupHomeDir },
+        );
+      }
+      try {
+        result = await syncBackupsToOffsiteDir(core, { homeDir: options.backupHomeDir });
+      } catch (err) {
+        const problem = err instanceof Error ? err.message : String(err);
+        core.recordBackupOffsiteSync({ error: problem });
+        throw err;
+      }
+    }
+
+    const offsite = await getBackupOffsiteStatusAsync(core, {
+      homeDir: options.backupHomeDir,
+      platform: options.backupPlatform,
+    });
+    return c.json({ result, offsite });
+  });
+
+  app.post("/api/backups/offsite/pick-folder", async (c) => {
+    const rawBody = await readJsonBody(c.req.raw);
+    const mode =
+      rawBody && typeof rawBody === "object" && (rawBody as { mode?: unknown }).mode === "browse"
+        ? "browse"
+        : "copy";
+    const picked = options.pickBackupFolder
+      ? await options.pickBackupFolder()
+      : await defaultMacOsPickBackupFolder(mode);
+    if (!picked) {
+      return c.json({ canceled: true, dir: null });
+    }
+    const safeDir =
+      mode === "browse"
+        ? resolveSafeBackupBrowseDir(picked, options.backupHomeDir)
+        : resolveSafeBackupCopyDir(picked, core.dbPath);
+    return c.json({ canceled: false, dir: safeDir });
+  });
+
+  function requireBackup(filename: string, locator: FindBackupOptions = {}): string {
+    if (!isValidBackupFilename(filename)) {
+      throw new B4WorkError("VALIDATION", "Invalid backup filename");
+    }
+    if (locator.computerName && !isSafeComputerSubdirName(locator.computerName)) {
+      throw new B4WorkError("VALIDATION", "Invalid computer folder name");
+    }
+    if (locator.source === "folder") {
+      if (!locator.dir?.trim()) {
+        throw new B4WorkError("VALIDATION", "Enter a full path to a folder.");
+      }
+    } else if (!getBackupsDir(core.dbPath)) {
+      throw new B4WorkError("VALIDATION", "Backups are not available for an in-memory database");
+    }
+    const path = findBackup(core, filename, { ...locator, homeDir: options.backupHomeDir });
+    if (!path) throw new B4WorkError("NOT_FOUND", `Backup not found: ${filename}`);
+    return path;
+  }
+
+  app.get("/api/backups/:filename/verify", (c) => {
+    const filename = c.req.param("filename");
+    const rawSource = c.req.query("source");
+    const source = rawSource ? BackupSourceSchema.parse(rawSource) : undefined;
+    const rawComputer = c.req.query("computer");
+    const computerName =
+      rawComputer === undefined ? undefined : rawComputer.length > 0 ? rawComputer : null;
+    const dir = c.req.query("dir") || undefined;
+    const targetPath = requireBackup(filename, { source, computerName, dir });
+    const verification = verifySqliteBackup(targetPath);
+    // Never expose absolute host filesystem paths in filePath or error messages
+    const sanitizedErrors = verification.errors.map((e) => {
+      let clean = e.replaceAll(targetPath, filename).replaceAll(dirname(targetPath), "backups");
+      if (dir) clean = clean.replaceAll(dir, "backups");
+      return clean;
+    });
+    return c.json({
+      verification: {
+        ...verification,
+        filePath: filename,
+        errors: sanitizedErrors,
+      },
+    });
+  });
+
+  app.post("/api/backups/:filename/restore", async (c) => {
+    const filename = c.req.param("filename");
+    const body = RestoreBackupInputSchema.parse(await readJsonBody(c.req.raw));
+    const rawSource = body.source ?? c.req.query("source");
+    const source = rawSource ? BackupSourceSchema.parse(rawSource) : undefined;
+    const rawComputer =
+      body.computerName !== undefined ? body.computerName : c.req.query("computer");
+    const computerName =
+      rawComputer === undefined
+        ? undefined
+        : rawComputer && rawComputer.length > 0
+          ? rawComputer
+          : null;
+    const dir = body.dir ?? (c.req.query("dir") || undefined);
+    const targetPath = requireBackup(filename, { source, computerName, dir });
+    const { counts, notBroughtAlong } = await core.restoreBackup(targetPath, {
+      backupComputerName: computerName || null,
+    });
+    // Everything the open tabs know is out of date. They reload once they reconnect.
+    for (const endStream of [...activeSseCleanups]) endStream();
+    return c.json({ restore: core.getLastRestore(), counts, notBroughtAlong });
+  });
+
+  app.post("/api/backups/delete-older", async (c) => {
+    const input = DeleteOlderBackupsInputSchema.parse(await readJsonBody(c.req.raw));
+    const result = deleteOlderLocalBackups(core, input);
+    return c.json(result);
+  });
+
+  app.delete("/api/backups/:filename", (c) => {
+    const result = deleteSqliteBackup(core, c.req.param("filename"));
+    return c.json(result);
+  });
+
+  app.get("/api/export", (c) => {
+    const format = c.req.query("format") === "markdown" ? "markdown" : "json";
+    if (format === "markdown") {
+      const md = buildWorkspaceMarkdownExport(core);
+      return c.body(md, 200, {
+        "Content-Type": "text/markdown; charset=utf-8",
+        "Content-Disposition": `attachment; filename="b4work-export-${core.todayDateKey()}.md"`,
+      });
+    }
+    const payload = buildWorkspaceJsonExport(core);
+    return c.body(JSON.stringify(payload), 200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Disposition": `attachment; filename="b4work-export-${core.todayDateKey()}.json"`,
+    });
+  });
+
+  app.get("/api/metrics", (c) => {
+    const rawDays = c.req.query("days");
+    const days = rawDays ? z.coerce.number().int().min(7).max(90).parse(rawDays) : 14;
+    const rawDate = c.req.query("date");
+    const dateKey = rawDate ? DateKeySchema.parse(rawDate) : undefined;
+    const metrics = core.getMetricsSummary({ days, dateKey });
+    return c.json({ metrics });
+  });
+
+  app.get("/api/mirror/config", (c) => {
+    return c.json({ dir: core.getVaultMirrorDir() });
+  });
+
+  app.post("/api/mirror/export", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = z
+      .object({
+        dir: z.string().trim().min(1).max(500),
+        overwriteDirty: z.boolean().optional(),
+        onlyFiles: z.array(z.string().min(1)).max(5000).optional(),
+        dryRun: z.boolean().optional(),
+      })
+      .parse(body);
+    const result = exportVaultMirror(core, parsed.dir, {
+      overwriteDirty: parsed.overwriteDirty,
+      onlyFiles: parsed.onlyFiles,
+      dryRun: parsed.dryRun,
+    });
+    if (!parsed.dryRun) {
+      core.setVaultMirrorDir(result.targetDir, resolveMutationOptions(c.req.raw));
+    }
+    return c.json({ result });
+  });
+
+  // -------------------------------------------------------------------------
+  // Universal Local Importer (Human-Only, up to 100 MiB B4Work JSON / 2 MiB third-party)
+  // -------------------------------------------------------------------------
+
+  async function readImportJsonBody(req: Request): Promise<unknown> {
+    return readJsonBody(req, MAX_IMPORT_HTTP_BYTES, "Import HTTP request");
+  }
+
+  app.post("/api/import/preview", async (c) => {
+    const input = WorkspaceImportInputSchema.parse(await readImportJsonBody(c.req.raw));
+    const preview = previewWorkspaceImport(core, input);
+    return c.json({ preview });
+  });
+
+  app.post("/api/import/commit", async (c) => {
+    const input = WorkspaceImportInputSchema.parse(await readImportJsonBody(c.req.raw));
+    const result = commitWorkspaceImport(core, input, resolveMutationOptions(c.req.raw));
+    return c.json({ result }, 201);
+  });
+
+  app.post("/api/mirror/import", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const parsed = z
+      .object({
+        dir: z.string().trim().min(1).max(500),
+        force: z.boolean().optional(),
+        onlyFiles: z.array(z.string().min(1)).max(5000).optional(),
+        dryRun: z.boolean().optional(),
+        importNewPages: z.boolean().optional(),
+      })
+      .parse(body);
+    const opts = resolveMutationOptions(c.req.raw);
+    const result = importVaultMirror(core, parsed.dir, {
+      ...opts,
+      force: parsed.force,
+      onlyFiles: parsed.onlyFiles,
+      dryRun: parsed.dryRun,
+      importNewPages: parsed.importNewPages,
+    });
+    if (!parsed.dryRun) {
+      core.setVaultMirrorDir(result.sourceDir, opts);
+    }
+    return c.json({ result });
+  });
+
+  app.get("/api/routines", (c) => {
+    return c.json({
+      routines: core.listRoutines(),
+      runs: core.listRoutineRuns(20),
+    });
+  });
+
+  app.patch("/api/routines/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = await readJsonBody(c.req.raw);
+    const parsed = UpdateRoutineInputSchema.parse(body);
+    const routine = core.updateRoutine(id, parsed, resolveMutationOptions(c.req.raw));
+    return c.json({ routine });
+  });
+
+  app.post("/api/routines/:id/run", async (c) => {
+    const id = c.req.param("id");
+    const outcome = await core.runRoutine(id, {
+      manual: true,
+      mutationOptions: resolveMutationOptions(c.req.raw),
+      githubRunner: options.githubRunner,
+      signal: options.shutdownSignal,
+    });
+    return c.json(outcome);
+  });
+
+  const updates =
+    options.updateChecker ?? createUpdateChecker(core, { shutdownSignal: options.shutdownSignal });
+
+  app.get("/api/about", (c) => {
+    return c.json({
+      version: B4WORK_VERSION,
+      dataDir: core.dbPath === ":memory:" ? null : dirname(resolve(core.dbPath)),
+      changelog: updates.getChangelog(),
+      update: updates.getStatus(),
+    });
+  });
+
+  app.post("/api/about/check-updates", async (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user may check for updates");
+    }
+    return c.json({ update: await updates.checkNow(options.shutdownSignal) });
+  });
+
+  app.post("/api/about/install-update", async (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user may install updates");
+    }
+    return c.json({ update: await updates.installUpdate(options.shutdownSignal) });
+  });
+
+  const UpdateAppSettingsSchema = z
+    .object({
+      autoCheck: z.boolean().optional(),
+      repository: z.string().max(200).nullable().optional(),
+    })
+    .strict();
+
+  app.patch("/api/about/update-settings", async (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user may change update settings");
+    }
+    const body = UpdateAppSettingsSchema.parse(await readJsonBody(c.req.raw));
+    const update = updates.updateSettings(body, resolveMutationOptions(c.req.raw));
+    return c.json({ update });
+  });
+
+  function getAgentConnector(): AgentConnector {
+    if (options.agentConnector) return options.agentConnector;
+    throw new B4WorkError("NOT_FOUND", "This B4Work can't connect agents");
+  }
+
+  app.get("/api/agents/connections", (c) => {
+    const connector = getAgentConnector();
+    return c.json({ agents: connector.list(), server: connector.server });
+  });
+
+  app.put("/api/agents/connections/:id", async (c) => {
+    const replace = c.req.query("replace") === "true";
+    return c.json({ agent: await getAgentConnector().connect(c.req.param("id"), { replace }) });
+  });
+
+  app.delete("/api/agents/connections/:id", async (c) => {
+    const replace = c.req.query("replace") === "true";
+    return c.json({ agent: await getAgentConnector().disconnect(c.req.param("id"), { replace }) });
+  });
+
+  // -------------------------------------------------------------------------
+  // Files that are part of a text
+  // -------------------------------------------------------------------------
+
+  app.post(FILES_PATH, async (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      const access = core.getAgentAccess();
+      if (!access.allowsGlobal && access.allowedSpaceIds.size === 0) {
+        throw new B4WorkError("MODULE_DISABLED", "Agents are not turned on in any Space.", {
+          moduleId: "agents",
+          spaceId: null,
+        });
+      }
+    }
+    const name = z.string().trim().min(1).max(500).parse(c.req.query("name"));
+    const content = await readCapped(c.req.raw, MAX_FILE_BYTES, () => tooLarge(name));
+    return c.json({ file: addFile(core, { name, content }) }, 201);
+  });
+
+  // Texts have this address in them, so it can never change
+  app.get("/files/:id/:name", async (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      const access = core.getAgentAccess();
+      if (!access.allowsGlobal && access.allowedSpaceIds.size === 0) {
+        throw new B4WorkError("MODULE_DISABLED", "Agents are not turned on in any Space.", {
+          moduleId: "agents",
+          spaceId: null,
+        });
+      }
+    }
+    const path = findFile(core.filesDir, c.req.path);
+    if (!path) return c.text("This file isn't on this computer.", 404);
+    const type = shownType(path);
+    return c.body(await readFile(path), 200, {
+      "Content-Type": type ?? "application/octet-stream",
+      ...(type ? {} : { "Content-Disposition": "attachment" }),
+      // Files never change, because another content has another address
+      "Cache-Control": "private, max-age=31536000, immutable",
+      // Whatever is in the file, a browser must not run it. Its viewer for PDF files is safe, and
+      // would not work with these rules.
+      "X-Content-Type-Options": "nosniff",
+      ...(type === "application/pdf"
+        ? {}
+        : {
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+          }),
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "X-Frame-Options": "DENY",
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Optional Standalone Static Web Bundle Serving (for local daemon / desktop)
+  // -------------------------------------------------------------------------
+
+  if (options.webDistDir && existsSync(options.webDistDir)) {
+    const distRoot = resolve(options.webDistDir);
+    const distPrefix = distRoot.endsWith(sep) ? distRoot : `${distRoot}${sep}`;
+    const indexHtmlPath = join(distRoot, "index.html");
+
+    app.get("*", (c) => {
+      if (c.req.path.startsWith("/api/")) {
+        return c.json({ error: "Not found", code: "NOT_FOUND" }, 404);
+      }
+
+      const relPath = c.req.path === "/" ? "index.html" : c.req.path.replace(/^\/+/, "");
+      const candidate = resolve(distRoot, relPath);
+      const isFile =
+        candidate.startsWith(distPrefix) && existsSync(candidate) && statSync(candidate).isFile();
+      // The build puts a hash of the contents in these names, so a missing one is from another version
+      const isHashedAsset = c.req.path.startsWith("/assets/");
+      if (!isFile && isHashedAsset) return c.text("Not found", 404);
+      const safePath = isFile ? candidate : indexHtmlPath;
+
+      if (!existsSync(safePath)) {
+        return c.text("Web build not found", 404);
+      }
+
+      // Single-use handoff code exchange (?handoff=<code>): sets the HttpOnly SameSite=Strict
+      // cookie and redirects to strip the code from the URL so it never stays in history.
+      const handoffValues = safePath === indexHtmlPath ? c.req.queries("handoff") : undefined;
+      if (handoffValues && handoffValues.length > 0) {
+        const handoffValid =
+          c.req.method === "GET" &&
+          handoffValues.length === 1 &&
+          consumeHandoffCode(handoffValues[0] ?? "");
+        if (handoffValid) {
+          const reqUrl = new URL(c.req.url);
+          reqUrl.searchParams.delete("handoff");
+          const rawPath = reqUrl.pathname.replace(/^\/+/, "");
+          const cleanPath = rawPath.startsWith("\\") ? "/" : `/${rawPath}`;
+          const cleanSearch = reqUrl.searchParams.toString();
+          const location = cleanSearch ? `${cleanPath}?${cleanSearch}` : cleanPath;
+          return c.body(null, 302, {
+            Location: location,
+            "Set-Cookie": sessionCookie,
+            "Cache-Control": "no-store, private",
+            "Referrer-Policy": "no-referrer",
+            "X-Frame-Options": "DENY",
+          });
+        }
+        const content = readFileSync(safePath);
+        const mime = MIME_TYPES[extname(safePath)] ?? "application/octet-stream";
+        return c.body(content, 200, {
+          "Content-Type": mime,
+          "Cache-Control": "no-store, private",
+          "Referrer-Policy": "no-referrer",
+          "X-Frame-Options": "DENY",
+        });
+      }
+
+      const content = readFileSync(safePath);
+      const mime = MIME_TYPES[extname(safePath)] ?? "application/octet-stream";
+
+      // Auto-issue HttpOnly SameSite=Strict cookie ONLY on loopback-only daemon binds when
+      // "Ask for the key in a new browser" is off and the Host header is verified loopback.
+      const hostHeader = c.req.header("host");
+      const hostname = hostHeader ? extractHostnameFromHostHeader(hostHeader) : null;
+      if (
+        safePath === indexHtmlPath &&
+        allowAutoCookie &&
+        !readRequireBrowserTokenSafe() &&
+        hostname &&
+        isLoopbackHost(hostname)
+      ) {
+        c.header("Set-Cookie", sessionCookie);
+      }
+
+      return c.body(content, 200, {
+        "Content-Type": mime,
+        "Cache-Control": isHashedAsset ? "public, max-age=31536000, immutable" : "no-cache",
+        // To the browser, a page on another local port is same-site: a frame there would be signed in
+        "X-Frame-Options": "DENY",
+      });
+    });
+  }
+
+  return app;
+}

@@ -1,0 +1,687 @@
+import { type Actor, type SpaceWithMeta, readSuggestedAnswers } from "@b4work/contracts";
+import { B4WorkCore, getItemChats } from "@b4work/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openDataFile } from "../mcp/api.ts";
+import { type Agent, connectAgent } from "./agent.ts";
+
+type Input = Record<string, unknown>;
+
+const TODAY = "2026-12-22";
+const USER: { actor: Actor } = { actor: { type: "user", id: "local" } };
+
+const shortId = ({ id }: { id: string }) => id.slice(0, 8);
+
+describe("What agents change in B4Work", () => {
+  let core: B4WorkCore;
+  let agent: Agent;
+  let website: SpaceWithMeta;
+
+  beforeEach(async () => {
+    core = new B4WorkCore(":memory:");
+    website = core.createSpace({ name: "Website", template: "project" });
+    const spaceId = website.space.id;
+    core.createLabel({ spaceId, name: "bug", color: "#ef4444" });
+    core.createLabel({ spaceId, name: "design", color: "#8b5cf6" });
+    core.createLabel({ spaceId: null, name: "quick", color: "#22c55e" });
+    core.createCycle({ spaceId, name: "Launch", startDate: TODAY, endDate: "2027-01-03" });
+    agent = await connectAgent(await openDataFile(core));
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await agent.close();
+    core.close();
+  });
+
+  const inWebsite = (title: string) => core.createItem({ spaceId: website.space.id, title });
+  const read = ({ id }: { id: string }) => agent.use("get_item", { itemId: id });
+
+  describe("adding an item", () => {
+    it("takes names for everything that has one", async () => {
+      core.createFieldDefinition({ spaceId: website.space.id, label: "Page", type: "text" });
+      const font = inWebsite("Choose a font");
+      const { batchId, ...item } = await agent.use("create_item", {
+        title: "Fix the menu",
+        space: "website",
+        description: "It stays open.",
+        status: "in progress",
+        priority: "urgent",
+        labels: ["BUG", "quick"],
+        cycle: "Launch",
+        scheduledFor: "2026-12-23",
+        daySlot: "morning",
+        dueOn: "2026-12-24",
+        estimatedMinutes: 45,
+        repeatRule: { frequency: "weekly", interval: 2 },
+        blockedBy: shortId(font),
+        fields: { page: "Home" },
+      });
+      expect(item).toEqual({
+        id: expect.stringMatching(/^[0-9a-f]{8}$/),
+        title: "Fix the menu",
+        space: "Website",
+        status: "In Progress",
+        priority: "urgent",
+        labels: ["quick", "bug"],
+        cycle: "Launch",
+        scheduledFor: "2026-12-23",
+        daySlot: "morning",
+        dueOn: "2026-12-24",
+        estimatedMinutes: 45,
+        repeatRule: { frequency: "weekly", interval: 2 },
+        fields: { Page: "Home" },
+        hasDescription: true,
+      });
+      expect(batchId).toMatch(/^[0-9a-f]{8}$/);
+      expect(await read(item)).toMatchObject({ blockedBy: [{ title: "Choose a font" }] });
+    });
+
+    it("leaves it to the user where something without a Space and a day goes", async () => {
+      expect(await agent.use("create_item", { title: "An idea" })).toMatchObject({ intake: true });
+      const milk = await agent.use("create_item", { title: "Buy milk", scheduledFor: TODAY });
+      expect(milk).not.toHaveProperty("intake");
+    });
+
+    it("puts a subtask into the Space of its item", async () => {
+      const page = inWebsite("Build the page");
+      const header = await agent.use("create_item", { title: "Header", parentId: page.id });
+      expect(header).toMatchObject({ space: "Website", parentId: shortId(page) });
+    });
+
+    it("starts from a template, or from another item", async () => {
+      core.createSpaceItemTemplate({
+        spaceId: website.space.id,
+        name: "Release",
+        title: "Release the website",
+        subtasks: ["Back it up", "Tell everyone"],
+      });
+      const release = await agent.use("create_item", {
+        template: "release",
+        space: "Website",
+        title: "Release 2.0",
+        dueOn: "2026-12-24",
+      });
+      expect(release).toMatchObject({
+        title: "Release 2.0",
+        space: "Website",
+        dueOn: "2026-12-24",
+        subtasks: [{ title: "Back it up" }, { title: "Tell everyone" }],
+      });
+      const copy = await agent.use("create_item", { copyOf: release.id, title: "Release 2.1" });
+      expect(copy.title).toBe("Release 2.1");
+      expect(copy.subtasks).toHaveLength(2);
+
+      const fail = (input: Input) => agent.fail("create_item", input);
+      expect(await fail({ template: "Release" })).toBe("Error: Say which Space has this template.");
+      expect(await fail({ template: "Launch", space: "Website" })).toBe(
+        'Error: There is no template called "Launch" in Website. Use Release.',
+      );
+      expect(await fail({ copyOf: release.id, priority: "low", dueOn: TODAY })).toBe(
+        "Error: Change these with b4work_update_item, once there is a copy: priority, dueOn.",
+      );
+    });
+
+    it("says what there is instead, when there is nothing with a name", async () => {
+      const fail = (input: Input) => agent.fail("create_item", { title: "Try", ...input });
+      expect(await fail({ space: "Garden" })).toBe(
+        'Error: There is no Space called "Garden". Use Website.',
+      );
+      expect(await fail({ space: "Website", status: "Doing" })).toBe(
+        'Error: There is no status called "Doing" in Website. Use Backlog, Todo, In Progress, Done, or Canceled.',
+      );
+      expect(await fail({ space: "Website", labels: ["bugs"] })).toBe(
+        'Error: There is no label called "bugs" in Website. Use bug, design, or quick.',
+      );
+      expect(await fail({ labels: ["bug"] })).toBe(
+        'Error: There is no label called "bug" for items without a Space. Use quick.',
+      );
+      expect(await fail({ space: "Website", cycle: "Lunch" })).toBe(
+        'Error: There is no cycle called "Lunch" in Website. Use Launch.',
+      );
+      expect(await fail({ status: "Todo" })).toBe("Error: Items without a Space have no status.");
+      expect(await fail({ space: "Website", fields: { Page: "Home" } })).toBe(
+        'Error: There is no custom field called "Page" in Website. There are none yet.',
+      );
+      expect(await agent.fail("create_item")).toBe("Error: Give the item a title.");
+      expect(core.listItems()).toEqual([]);
+    });
+
+    it("takes only the kind of value that a custom field has", async () => {
+      const fields = [
+        ["Browser", "select", "Safari", ["Safari", "Firefox"]],
+        ["Size", "number", 3],
+        ["Checked", "checkbox", true],
+        ["Seen on", "date", TODAY],
+        ["Stars", "rating", 4],
+        ["Address", "url", "https://example.com"],
+      ] as const;
+      for (const [label, type, , options = []] of fields) {
+        const spaceId = website.space.id;
+        core.createFieldDefinition({ spaceId, label, type, options: [...options] });
+      }
+      const values = Object.fromEntries(fields.map(([label, , value]) => [label, value]));
+      const add = { title: "Try", space: "Website" };
+      expect(await agent.use("create_item", { ...add, fields: values })).toMatchObject({
+        fields: values,
+      });
+      const lower = { browser: "firefox", "seen on": null };
+      expect(await agent.use("create_item", { ...add, fields: lower })).toMatchObject({
+        fields: { Browser: "Firefox" },
+      });
+
+      for (const [given, problem] of [
+        [
+          { Browser: "Opera" },
+          'There is no option called "Opera" for "Browser". Use Safari or Firefox.',
+        ],
+        [{ Size: "3" }, '"Size" is a number.'],
+        [{ Checked: "yes" }, '"Checked" is true or false.'],
+        [{ "Seen on": "today" }, '"Seen on" is a date, such as 2026-12-24.'],
+        [{ Stars: 6 }, '"Stars" is a number from 1 to 5.'],
+        [{ Address: 5 }, '"Address" is a text.'],
+      ] as const) {
+        expect(await agent.fail("create_item", { ...add, fields: given })).toBe(
+          `Error: ${problem}`,
+        );
+      }
+    });
+
+    it("matches custom fields by name across all fields before falling back to key", async () => {
+      const spaceId = website.space.id;
+      const original = core.createFieldDefinition({ spaceId, label: "Cost", type: "number" });
+      core.updateFieldDefinition(original.id, { label: "Fee" });
+      const newer = core.createFieldDefinition({ spaceId, label: "Cost", type: "number" });
+      expect(original.key).toBe("cost");
+      expect(newer.key).toBe("cost_2");
+
+      const first = await agent.use("create_item", {
+        title: "Lowercase name hits new Cost",
+        space: "Website",
+        fields: { cost: 5 },
+      });
+      expect(first.fields).toEqual({ Cost: 5 });
+
+      const second = await agent.use("create_item", {
+        title: "Capitalized name hits new Cost",
+        space: "Website",
+        fields: { Cost: 7 },
+      });
+      expect(second.fields).toEqual({ Cost: 7 });
+
+      const feeItem = await agent.use("create_item", {
+        title: "Fee updates renamed field",
+        space: "Website",
+        fields: { Fee: 9 },
+      });
+      expect(feeItem.fields).toEqual({ Fee: 9 });
+    });
+
+    it("tells apart two Spaces with the same name", async () => {
+      const { space } = core.createSpace({ name: "Website", template: "blank" });
+      expect(await agent.fail("create_item", { title: "Try", space: "Website" })).toBe(
+        `Error: Several Spaces are called "Website". Use website or ${space.slug}.`,
+      );
+      const { items } = await agent.use("list_items", { space: space.slug });
+      expect(items).toBeUndefined();
+      const item = await agent.use("create_item", { title: "Try", space: space.slug });
+      // So that the agent can use what it reads
+      expect(item.space).toBe(space.slug);
+    });
+  });
+
+  describe("changing items", () => {
+    it("changes only what is given, and null empties a field", async () => {
+      const menu = await agent.use("create_item", {
+        title: "Fix the menu",
+        space: "Website",
+        labels: ["bug"],
+        priority: "high",
+        cycle: "Launch",
+        scheduledFor: TODAY,
+        dueOn: "2026-12-24",
+      });
+      const change = (input: Input) => agent.use("update_item", { itemIds: menu.id, ...input });
+      expect(await change({ scheduledFor: null, cycle: null, status: "In Progress" })).toEqual({
+        id: menu.id,
+        title: "Fix the menu",
+        space: "Website",
+        status: "In Progress",
+        labels: ["bug"],
+        priority: "high",
+        dueOn: "2026-12-24",
+        batchId: expect.any(String),
+      });
+      expect((await change({ addLabels: "design", removeLabels: ["bug"] })).labels).toEqual([
+        "design",
+      ]);
+      expect((await change({ labels: ["bug", "quick"] })).labels).toEqual(["quick", "bug"]);
+      expect(await change({ waitingOn: "user", waitingNote: "Which color?" })).toMatchObject({
+        waitingOn: "user",
+        waitingNote: "Which color?",
+      });
+      expect(await change({ completed: true })).toMatchObject({
+        status: "Done",
+        completedAt: "2026-12-22 12:00",
+      });
+      expect(await change({ completed: false })).not.toHaveProperty("completedAt");
+      expect(await change({ archived: true })).toHaveProperty("archivedAt");
+      expect(await change({ space: null })).not.toHaveProperty("space");
+    });
+
+    it("adds, deduplicates, and clears links on an item while preserving other metadata", async () => {
+      const task = await agent.use("create_item", {
+        title: "Ship release",
+        space: "Website",
+        waitingOn: "user",
+        waitingNote: "Check the PR",
+        links: [{ url: "https://github.com/acme/shop/issues/10", title: "Issue 10" }],
+      });
+      // Adds a new link and updates the title of an existing one without clobbering existing links or waitingSince
+      await agent.use("update_item", {
+        itemIds: task.id,
+        links: [
+          { url: "https://github.com/acme/shop/issues/10", title: "Tracking issue 10" },
+          { url: "https://github.com/acme/shop/pull/14", title: "Pull request 14" },
+        ],
+      });
+      const detail = await read(task);
+      expect(detail.links).toEqual([
+        { url: "https://github.com/acme/shop/issues/10", title: "Tracking issue 10" },
+        { url: "https://github.com/acme/shop/pull/14", title: "Pull request 14" },
+      ]);
+      // Preserves waitingSince metadata
+      const stored = core
+        .listItems({ spaceId: website.space.id })
+        .find((i) => i.title === "Ship release");
+      expect(typeof stored?.meta.waitingSince).toBe("string");
+
+      // Rejects unsafe link schemes and multi-item link edits
+      expect(
+        await agent.fail("update_item", {
+          itemIds: task.id,
+          links: [{ url: "javascript:alert(1)" }],
+        }),
+      ).toMatch(/^Error: Only http:\/\/ and https:\/\/ URLs are allowed/);
+      const other = inWebsite("Other task");
+      expect(
+        await agent.fail("update_item", {
+          itemIds: [task.id, other.id],
+          links: [{ url: "https://example.com/a" }],
+        }),
+      ).toBe("Error: These can only be changed for one item at a time: links.");
+
+      // Clears links with null while keeping waitingSince intact
+      await agent.use("update_item", { itemIds: task.id, links: null });
+      expect((await read(task)).links).toBeUndefined();
+      const afterClear = core
+        .listItems({ spaceId: website.space.id })
+        .find((i) => i.title === "Ship release");
+      expect(typeof afterClear?.meta.waitingSince).toBe("string");
+
+      // Preserves distinct URLs differing only in path/query case, while deduplicating scheme/host/default-port
+      const caseTask = await agent.use("create_item", {
+        title: "Check case-sensitive docs",
+        space: "Website",
+        links: [
+          { url: "HTTPS://Example.COM:443/Docs/ab?Q=a", title: "Lower ab" },
+          { url: "https://example.com/Docs/Ab?Q=a", title: "Upper Ab" },
+          { url: "https://example.com/Docs/ab?Q=a", title: "Dup lower" },
+        ],
+      });
+      expect((await read(caseTask)).links).toEqual([
+        { url: "HTTPS://Example.COM:443/Docs/ab?Q=a", title: "Lower ab" },
+        { url: "https://example.com/Docs/Ab?Q=a", title: "Upper Ab" },
+      ]);
+      await agent.use("update_item", {
+        itemIds: caseTask.id,
+        links: [
+          { url: "https://example.com/Docs/ab?Q=a", title: "Updated lower ab" },
+          { url: "https://example.com/Docs/ab?Q=A", title: "Upper query A" },
+        ],
+      });
+      expect((await read(caseTask)).links).toEqual([
+        { url: "HTTPS://Example.COM:443/Docs/ab?Q=a", title: "Updated lower ab" },
+        { url: "https://example.com/Docs/Ab?Q=a", title: "Upper Ab" },
+        { url: "https://example.com/Docs/ab?Q=A", title: "Upper query A" },
+      ]);
+      // finish_work (core agentWork.withLinks) also preserves case-sensitive paths
+      await agent.use("finish_work", {
+        itemId: caseTask.id,
+        summary: "Reviewed docs",
+        links: [
+          { url: "https://example.com/Docs/AB?Q=a", title: "All caps AB" },
+          { url: "HTTPS://EXAMPLE.COM/Docs/Ab?Q=a", title: "Dup host case" },
+        ],
+      });
+      expect((await read(caseTask)).links).toEqual([
+        { url: "HTTPS://Example.COM:443/Docs/ab?Q=a", title: "Updated lower ab" },
+        { url: "https://example.com/Docs/Ab?Q=a", title: "Upper Ab" },
+        { url: "https://example.com/Docs/ab?Q=A", title: "Upper query A" },
+        { url: "https://example.com/Docs/AB?Q=a", title: "All caps AB" },
+      ]);
+    });
+
+    it("moves a repeating item to its next day", async () => {
+      const plants = core.createItem({
+        title: "Water the plants",
+        scheduledFor: TODAY,
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      });
+      const skip = { itemIds: plants.id, skipOccurrence: true };
+      expect(await agent.use("update_item", skip)).toMatchObject({ scheduledFor: "2026-12-23" });
+      expect(await agent.fail("update_item", { ...skip, priority: "low" })).toBe(
+        "Error: Skipping goes on its own, without: priority.",
+      );
+    });
+
+    it("changes several items at once, with the names of each Space", async () => {
+      const garden = core.createSpace({ name: "Garden", template: "project" });
+      const items = [
+        inWebsite("Fix the menu"),
+        inWebsite("Choose a font"),
+        core.createItem({ spaceId: garden.space.id, title: "Plant a tree" }),
+      ];
+      const itemIds = [...items, items[0]].map((item) => (item as { id: string }).id);
+      const done = await agent.use("update_item", { itemIds, status: "Done", addLabels: "quick" });
+      expect(done).toEqual({ updated: 3, batchId: expect.any(String) });
+      for (const item of items) {
+        expect(await read(item)).toMatchObject({ status: "Done", labels: ["quick"] });
+      }
+      expect((await agent.use("undo_batch", { batchId: done.batchId })).undone).toHaveLength(3);
+      expect(core.listItems({ includeCompleted: false })).toHaveLength(3);
+    });
+
+    it("says what only works for one item, and when nothing would change", async () => {
+      const itemIds = [inWebsite("One"), inWebsite("Two")].map(({ id }) => id);
+      const fail = (input: Input) => agent.fail("update_item", input);
+      expect(await fail({ itemIds, title: "Three", priority: "low", description: "" })).toBe(
+        "Error: These can only be changed for one item at a time: title, description.",
+      );
+      expect(await fail({ itemIds })).toBe("Error: Say what to change.");
+      expect(await fail({ itemIds: [], priority: "low" })).toBe(
+        "Error: Say which items to change.",
+      );
+      expect(await fail({ itemIds: ["ffffff"], priority: "low" })).toBe(
+        "Error: There is no item with the ID ffffff.",
+      );
+    });
+
+    it("changes nothing when there is a newer version than the one that was read", async () => {
+      const menu = inWebsite("Fix the menu");
+      const { version } = await read(menu);
+      core.updateItem(menu.id, { description: "Only on phones" }, USER);
+      const change = { itemIds: menu.id, description: "Mine", expectedVersion: version };
+      expect(await agent.fail("update_item", change)).toBe(
+        'Error: "Fix the menu" has changed since you read it. Read it again, then make your change.',
+      );
+      expect((await read(menu)).description).toBe("Only on phones");
+      await agent.use("update_item", { ...change, expectedVersion: version + 1 });
+      expect((await read(menu)).description).toBe("Mine");
+    });
+  });
+
+  describe("undoing", () => {
+    it("undoes what was changed in one go, and then what came before", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      const first = await agent.use("create_item", { title: "One", scheduledFor: TODAY });
+      vi.advanceTimersByTime(3 * 60_000);
+      const second = await agent.use("create_item", { title: "Two", scheduledFor: TODAY });
+      vi.advanceTimersByTime(60_000);
+      const comment = await agent.use("add_comment", { itemId: second.id, text: "On it" });
+      expect(comment).toEqual({ added: true, batchId: second.batchId });
+      expect(second.batchId).not.toBe(first.batchId);
+
+      expect(await agent.use("undo_batch")).toEqual({
+        batchId: second.batchId,
+        undone: ['Commented on "Two": On it', 'Created task "Two"'],
+      });
+      expect(core.listItems().map(({ title }) => title)).toEqual(["One"]);
+      await agent.use("undo_batch");
+      expect(core.listItems()).toEqual([]);
+      expect(await agent.fail("undo_batch")).toBe(
+        "Error: You made no changes in this chat. The user can undo older ones in B4Work, under History.",
+      );
+    });
+
+    it("only undoes the changes of this chat", async () => {
+      const { batchId } = await agent.use("create_item", { title: "Mine" });
+      const another = await connectAgent(await openDataFile(core));
+      expect(await another.fail("undo_batch", { batchId })).toBe(
+        `Error: You made no changes with the ID ${batchId} in this chat. The user can undo older ones in B4Work, under History.`,
+      );
+      await another.close();
+      expect(core.listItems()).toHaveLength(1);
+    });
+  });
+
+  describe("writing pages", () => {
+    it("adds a page, writes below what is there, and replaces it when told to", async () => {
+      const menu = inWebsite("Fix the menu");
+      const page = await agent.use("write_page", {
+        title: "Menu notes",
+        text: "First idea",
+        space: "Website",
+        itemId: shortId(menu),
+      });
+      expect(page).toMatchObject({
+        title: "Menu notes",
+        space: "Website",
+        itemId: shortId(menu),
+        version: 1,
+      });
+      const write = (input: Input) => agent.use("write_page", { pageId: page.id, ...input });
+      const text = async () => (await agent.use("get_page", { pageId: page.id })).text;
+      await write({ text: "Second idea" });
+      expect(await text()).toBe("First idea\n\nSecond idea");
+      expect(
+        await agent.fail("write_page", { pageId: page.id, text: "Only this", replace: true }),
+      ).toBe(
+        "Error: To replace the text, read the page and give its version as expectedVersion. Someone may have written on it.",
+      );
+      await write({ text: "Only this", replace: true, expectedVersion: 2 });
+      expect(await text()).toBe("Only this");
+      expect(await write({ title: "Ideas", space: null, itemId: null })).toEqual({
+        id: page.id,
+        title: "Ideas",
+        updatedAt: expect.any(String),
+        version: 4,
+        batchId: page.batchId,
+      });
+      expect(await text()).toBe("Only this");
+
+      const late = { pageId: page.id, text: "Too late", expectedVersion: 1 };
+      expect(await agent.fail("write_page", late)).toMatch(
+        /^Error: "Ideas" has changed since you read it\./,
+      );
+      expect(await agent.fail("write_page", { text: "Where?" })).toBe(
+        "Error: Give the new page a title, or say which page to write.",
+      );
+    });
+
+    it("keeps what the user has written in the daily log", async () => {
+      core.upsertDailyLog({ dateKey: TODAY, contentMd: "Slept well" }, USER);
+      await agent.use("write_page", { dailyLog: TODAY, text: "Fixed the menu" });
+      const read = async () => (await agent.use("get_page", { dailyLog: TODAY })).text;
+      expect(await read()).toBe("Slept well\n\nFixed the menu");
+      expect((await agent.use("undo_batch")).undone).toHaveLength(1);
+      expect(await read()).toBe("Slept well");
+      expect(await agent.fail("write_page", { dailyLog: TODAY, title: "Log" })).toBe(
+        "Error: A daily log only takes text, replace and expectedVersion.",
+      );
+      const { version } = await agent.use("get_page", { dailyLog: TODAY });
+      core.upsertDailyLog({ dateKey: TODAY, contentMd: "Slept very well" }, USER);
+      const replacement = { dailyLog: TODAY, text: "Slept", replace: true };
+      expect(await agent.fail("write_page", { ...replacement, expectedVersion: version })).toMatch(
+        /has changed since you read it/,
+      );
+      expect(await read()).toBe("Slept very well");
+    });
+  });
+
+  describe("working on items", () => {
+    it("starts with the user's instructions, asks, and hands in", async () => {
+      const { space } = website;
+      const settings = { ...space.settings, agentInstructions: "Work on a branch." };
+      core.updateSpace(space.id, { settings });
+      const menu = inWebsite("Fix the menu");
+      const started = await agent.use("start_work", {
+        itemId: shortId(menu),
+        note: "I'll look at the styles first",
+        agentRef: "fix/menu",
+      });
+      expect(started).toMatchObject({
+        title: "Fix the menu",
+        status: "In Progress",
+        waitingOn: "agent",
+        agentRef: "fix/menu",
+        instructions: "Work on a branch.",
+        comments: [{ from: "Claude Code", text: expect.stringContaining("the styles first") }],
+      });
+
+      const asked = await agent.use("ask_human", {
+        itemId: menu.id,
+        question: "Which color?",
+        details: "Blue or green",
+        answers: ["Blue (Recommended)", "Green"],
+      });
+      expect(asked).toMatchObject({ waitingOn: "user", waitingNote: "Which color?" });
+      expect(core.listItems({ waitingOn: "me" }).map(readSuggestedAnswers)).toEqual([
+        [
+          { text: "Blue", isRecommended: true },
+          { text: "Green", isRecommended: false },
+        ],
+      ]);
+      core.replyToItem({ itemId: menu.id, body: "Blue", handback: "agent" }, USER);
+      expect((await read(menu)).comments.slice(1)).toMatchObject([
+        { from: "Claude Code", kind: "question", text: "Which color?\n\nBlue or green" },
+        { from: "user", kind: "answer", text: "Blue" },
+      ]);
+
+      const finished = await agent.use("finish_work", {
+        itemId: menu.id,
+        summary: "The menu closes now",
+        details: "Tried it on a phone",
+        links: [{ url: "https://example.com/pull/7", title: "PR 7" }],
+      });
+      expect(finished).toMatchObject({ waitingOn: "user", status: "In Progress" });
+      expect(await read(menu)).toMatchObject({
+        links: [{ url: "https://example.com/pull/7", title: "PR 7" }],
+        comments: [{}, {}, {}, { text: "The menu closes now\n\nTried it on a phone" }],
+      });
+      const done = { itemId: menu.id, summary: "Checked", needsReview: false };
+      expect(await agent.use("finish_work", done)).toMatchObject({ status: "Done" });
+    });
+
+    it("closes an item when a pull request takes over", async () => {
+      const menu = inWebsite("Fix the menu");
+      await agent.use("start_work", { itemId: menu.id });
+      const links = [{ url: "https://example.com/pull/7", title: "PR 7" }];
+      const finish = { itemId: menu.id, summary: "It's in PR 7 now", links, needsReview: false };
+      const finished = await agent.use("finish_work", finish);
+      expect(finished).toMatchObject({ status: "Done" });
+      expect(finished).not.toHaveProperty("waitingOn");
+      expect(await read(menu)).toMatchObject({ links });
+      expect(await agent.use("get_briefing")).not.toHaveProperty("waitingForUser");
+    });
+
+    it("leaves the chat that it works in, if that is known", async () => {
+      const inChat = await connectAgent(await openDataFile(core), { threadId: "t3:chat-1" });
+      const menu = inWebsite("Fix the menu");
+      await inChat.use("start_work", { itemId: menu.id });
+      await inChat.use("ask_human", { itemId: menu.id, question: "Which color?" });
+      await inChat.close();
+      const threads = core.listItemComments(menu.id).map(({ threadId }) => threadId);
+      expect(threads).toEqual(["t3:chat-1", "t3:chat-1"]);
+    });
+
+    it("asks about something that isn't an item yet, with priority and links", async () => {
+      const prUrl = "https://git.example.com/alex/site/pulls/7";
+      const ask = {
+        title: "Pick a name",
+        space: "Website",
+        priority: "high" as const,
+        question: "Which one?",
+        links: [{ url: prUrl, title: "PR 7" }],
+      };
+      const created = await agent.use("ask_human", ask);
+      expect(created).toMatchObject({
+        title: "Pick a name",
+        space: "Website",
+        priority: "high",
+        waitingOn: "user",
+        waitingNote: "Which one?",
+      });
+      const detail = await agent.use("get_item", { itemId: created.id as string });
+      expect(detail).toMatchObject({ links: [{ url: prUrl, title: "PR 7" }] });
+      const { waitingForUser } = await agent.use("get_briefing");
+      expect(waitingForUser).toMatchObject([{ title: "Pick a name", priority: "high" }]);
+    });
+
+    it("links the T3 chat when creating a waiting-on-user item with links", async () => {
+      const inChat = await connectAgent(await openDataFile(core), { threadId: "t3:chat-2" });
+      const prUrl = "https://git.example.com/alex/site/pulls/12";
+      await agent.use("ask_human", {
+        title: "Lower priority question",
+        space: "Website",
+        priority: "low",
+        question: "Later?",
+      });
+      const created = await inChat.use("create_item", {
+        title: "Merge PR 12",
+        space: "Website",
+        priority: "urgent",
+        waitingOn: "user",
+        waitingNote: "CI is green",
+        links: [{ url: prUrl }],
+      });
+      await inChat.close();
+      const item = core
+        .listItems({ spaceId: website.space.id })
+        .find(({ title }) => title === "Merge PR 12");
+      expect(item).toBeDefined();
+      expect(item && getItemChats(core, [item]).get(item.id)).toBe("chat-2");
+      expect(created).toMatchObject({
+        title: "Merge PR 12",
+        priority: "urgent",
+        waitingOn: "user",
+      });
+      const detail = await agent.use("get_item", { itemId: created.id as string });
+      expect(detail).toMatchObject({ links: [{ url: prUrl }] });
+      const { waitingForUser } = await agent.use("get_briefing");
+      expect((waitingForUser as Array<{ title: string }>).map(({ title }) => title)).toEqual([
+        "Merge PR 12",
+        "Lower priority question",
+      ]);
+    });
+
+    it("leaves alone what another agent has, or what isn't ready", async () => {
+      const menu = inWebsite("Fix the menu");
+      const publish = inWebsite("Publish it");
+      core.updateItem(publish.id, { blockedByIds: [menu.id] });
+      const codex = await connectAgent(await openDataFile(core), { name: "codex-mcp-client" });
+      expect(await codex.fail("start_work", { itemId: publish.id })).toMatch(
+        /^Error: "Publish it" is blocked by "Fix the menu"/,
+      );
+      await codex.use("start_work", { itemId: menu.id });
+      expect(await agent.fail("start_work", { itemId: menu.id })).toMatch(
+        /^Error: Codex has been working on "Fix the menu" since 2026-12-22 12:00\. Pass takeover: true only if/,
+      );
+      const taken = await agent.use("start_work", { itemId: menu.id, takeover: true });
+      expect(taken.agentRef).toBe("claude-code");
+      await codex.close();
+    });
+
+    it("says so when agents are off in a Space", async () => {
+      const menu = inWebsite("Fix the menu");
+      core.setModuleConfig("agents", { spaceId: website.space.id, enabled: false });
+      expect(await agent.fail("start_work", { itemId: menu.id })).toMatch(/^Error: .+/);
+      expect(await agent.fail("get_space_context", { space: "Website" })).toMatch(
+        /There is no Space called "Website"/,
+      );
+      expect(await agent.fail("update_item", { itemIds: [menu.id], priority: "high" })).toMatch(
+        /^Error: .+/i,
+      );
+      expect(core.getItem(menu.id)?.priority).toBe("none");
+    });
+  });
+});

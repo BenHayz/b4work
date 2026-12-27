@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>B4Work</title>
+    <meta name="description" content="Your projects, days and AI agents in one place, on your own computer." />
+    <meta name="theme-color" content="#111111" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="alternate icon" href="/icon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem("b4work-theme");
+          if (!pref) {
+            // B4Work used to be dark for everyone, so it stays dark in browsers that know it
+            pref = /b4work/.test(Object.keys(localStorage)) ? "dark" : "system";
+            localStorage.setItem("b4work-theme", pref);
+          }
+          var resolved =
+            pref === "system"
+              ? window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark"
+              : pref === "light"
+                ? "light"
+                : "dark";
+          var titleBars = {
+            default: "#111111",
+            classic: "#111114",
+            grove: "#0f1512",
+            ocean: "#0e151d",
+            ember: "#141110",
+            iris: "#121017",
+          };
+          var rawPalette = localStorage.getItem("b4work-palette");
+          var palette =
+            rawPalette && Object.prototype.hasOwnProperty.call(titleBars, rawPalette)
+              ? rawPalette
+              : "default";
+          var root = document.documentElement;
+          root.dataset.theme = resolved;
+          root.dataset.palette = palette;
+          root.classList.toggle("dark", resolved === "dark");
+          root.classList.toggle("light", resolved === "light");
+          document.querySelector('meta[name="theme-color"]').content =
+            resolved === "light" ? "#ffffff" : titleBars[palette];
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-surface-base text-ink-primary antialiased selection:bg-accent/30">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

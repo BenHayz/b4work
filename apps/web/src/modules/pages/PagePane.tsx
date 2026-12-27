@@ -1,0 +1,601 @@
+import type {
+  EffectiveModuleState,
+  Page,
+  PageRevision,
+  PinnedEntry,
+  SpaceWithMeta,
+  UpdatePageInput,
+} from "@b4work/contracts";
+import { actorName } from "@b4work/contracts/agents";
+import { replaceWikiLinkWithItemMention } from "@b4work/contracts/itemMentions";
+import { extractMarkdownHeadings } from "@b4work/contracts/wikiLinks";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import {
+  Copy,
+  Download,
+  Files,
+  History,
+  LayoutTemplate,
+  Link2,
+  ListTree,
+  Trash2,
+} from "lucide-react";
+import { type KeyboardEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { PageEditorHandle } from "../../editor/PageEditor.tsx";
+import { LazyPageEditor } from "../../editor/lazyPageEditor.ts";
+import { areAgentsOn } from "../../lib/agents.ts";
+import { ApiError, api } from "../../lib/api.ts";
+import { createClientBatchId } from "../../lib/batchId.ts";
+import { momentInWords, useTodayDateKey } from "../../lib/date.ts";
+import { UNTITLED, keepPage, lastEditQuery } from "../../lib/pages.ts";
+import { queryKeys } from "../../lib/queryKeys.ts";
+import type { DraftState } from "../../lib/textDraft.ts";
+import { useCopyText } from "../../lib/useCopyText.ts";
+import { useItemActions } from "../../lib/useItemActions.ts";
+import { useOpenPage } from "../../lib/useOpenPage.ts";
+import { useTextDraft } from "../../lib/useTextDraft.ts";
+import { useOfferUndo } from "../../lib/useUndoableChange.ts";
+import { AutoGrowTextarea } from "../../ui/AutoGrowTextarea.tsx";
+import { DraftProblem } from "../../ui/DraftProblem.tsx";
+import { LengthNotice } from "../../ui/LengthNotice.tsx";
+import { LoadError } from "../../ui/LoadError.tsx";
+import { MarkdownPreview } from "../../ui/MarkdownPreview.tsx";
+import { Menu } from "../../ui/Menu.tsx";
+import { PageOrItemDialog } from "../../ui/PageOrItemDialog.tsx";
+import { PickItemDialog } from "../../ui/PickItemDialog.tsx";
+import { PinButton } from "../../ui/PinButton.tsx";
+import { SECONDARY_BUTTON, TOOL_BUTTON } from "../../ui/buttonStyles.ts";
+import { PendingProposalsNotice } from "../agents/PendingProposalsNotice.tsx";
+import { PageMentions } from "./PageMentions.tsx";
+import { SaveTemplateDialog, StartWithTemplate, usePageTemplates } from "./PageTemplates.tsx";
+import { PageVersions } from "./PageVersions.tsx";
+import { pageStore } from "./pageStore.ts";
+
+const MOST_LETTERS_IN_TITLE = 200;
+const JUST_MADE_MS = 10_000;
+
+interface PagePaneProps {
+  id: string;
+  /** Search words to scroll to and highlight when opened from ⌘K */
+  find?: string;
+  /** Called once `find` has been applied so the URL can drop the one-shot query param */
+  onFindConsumed?: () => void;
+  modules: readonly EffectiveModuleState[];
+  spaces: readonly SpaceWithMeta[];
+  pins: readonly PinnedEntry[];
+  /** The Space whose tab this is in */
+  tabSpaceId: string | undefined;
+  onOpenItem: (itemId: string) => void;
+  /** Shows something else, after the user has deleted the page */
+  onDeleted: (pageId: string) => Promise<void>;
+}
+
+const isGone = (error: Error | null) => error instanceof ApiError && error.status === 404;
+
+/** One page, to read and to write. */
+export function PagePane(props: PagePaneProps) {
+  const { id } = props;
+  const { data, error, refetch } = useQuery({
+    queryKey: queryKeys.page(id),
+    queryFn: () => api.getPage(id),
+  });
+  if (isGone(error)) {
+    return (
+      <p className="rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary">
+        This page was deleted. As long as it is in the{" "}
+        <Link to="/activity" search={{ section: "trash" }} className="text-link underline">
+          trash
+        </Link>
+        , you can put it back.
+      </p>
+    );
+  }
+  if (data) return <OpenPage key={id} {...props} page={data.page} />;
+  if (!error) return <p className="text-sm text-ink-secondary">Loading...</p>;
+  return (
+    <LoadError
+      message={error instanceof ApiError ? error.message : "Could not load this page."}
+      onRetry={() => void refetch()}
+    />
+  );
+}
+
+function OpenPage(props: PagePaneProps & { page: Page }) {
+  const { page, modules, spaces, tabSpaceId, onOpenItem } = props;
+  const queryClient = useQueryClient();
+  const offerUndo = useOfferUndo();
+  const copyText = useCopyText();
+  const todayKey = useTodayDateKey();
+  const actions = useItemActions();
+  const templates = usePageTemplates();
+  const draftRef = useRef<ReturnType<typeof useTextDraft>["draft"] | null>(null);
+  const {
+    openPage,
+    openPageByTitle,
+    pageOrItem,
+    isMakingPage,
+    confirmMakePage,
+    confirmLinkItem,
+    closePageOrItem,
+  } = useOpenPage({
+    bootstrap: { modules, spaces },
+    spaceId: page.spaceId,
+    tabSpaceId,
+    onOpenItem,
+    onReplaceWikiLink: (targetTitle, item) => {
+      const currentDraft = draftRef.current;
+      if (!currentDraft) return;
+      const { content, replacements } = replaceWikiLinkWithItemMention(
+        currentDraft.getState().contentMd,
+        targetTitle,
+        item,
+      );
+      if (replacements > 0) {
+        currentDraft.writeText(content);
+        void currentDraft.save().catch(() => {});
+      }
+    },
+  });
+  const { draft, state } = useTextDraft(page.id, page, {
+    store: () => pageStore(page.id, queryClient, offerUndo),
+    reopen: () => openPage(page),
+  });
+  draftRef.current = draft;
+  const { title, contentMd } = state;
+  const lastEdit = useQuery(lastEditQuery(page.id));
+  const isEmpty = contentMd.trim() === "";
+  const save = () => void draft.save().catch(() => {}); // The page says when that didn't work
+
+  const rootRef = useRef<HTMLElement | null>(null);
+  const titleRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<PageEditorHandle | null>(null);
+  const [dialog, setDialog] = useState<"versions" | "template" | "item" | null>(null);
+
+  // What someone types next is the title of a new page, or its text if it has a title already
+  const [start] = useState(() => {
+    if (!isEmpty) return "top";
+    if (title === UNTITLED) return "title";
+    return Date.now() - Date.parse(page.createdAt) < JUST_MADE_MS ? "text" : "top";
+  });
+  const initialFindRef = useRef(props.find);
+  useEffect(() => {
+    if (initialFindRef.current) return;
+    rootRef.current?.closest("main")?.scrollTo({ top: 0 });
+    if (start !== "title") return;
+    titleRef.current?.focus();
+    titleRef.current?.select();
+  }, [start]);
+
+  const { data: links } = useQuery({
+    queryKey: queryKeys.pageBacklinks(page.id),
+    queryFn: () => api.getPageBacklinks(page.id),
+  });
+  const agentsAvailable = areAgentsOn({ modules, spaces }, page.spaceId);
+  const globalAgentsOn = modules.some(
+    (m) => m.manifest.id === "agents" && m.globalMode === "enabled",
+  );
+  const pageSpaceSlug = page.spaceId
+    ? spaces.find(({ space }) => space.id === page.spaceId)?.space.slug
+    : undefined;
+  const { data: pendingProposalsData } = useQuery({
+    enabled: agentsAvailable,
+    queryKey: queryKeys.proposalsForPage(page.id),
+    queryFn: () => api.listProposals({ status: "pending", pageId: page.id, limit: 20 }),
+  });
+  const pendingProposals = pendingProposalsData?.proposals ?? [];
+  const missingPages = useMemo(
+    () => links?.outgoing.filter(({ pageId }) => !pageId).map(({ target }) => target),
+    [links],
+  );
+
+  const change = useMutation({
+    mutationFn: (patch: Pick<UpdatePageInput, "spaceId" | "linkedItemId">) =>
+      api.updatePage(page.id, patch),
+    onSuccess: ({ page }) => keepPage(queryClient, page),
+  });
+
+  const duplicate = useMutation({
+    mutationFn: async () => {
+      const batchId = createClientBatchId();
+      const copy = await api.createPage(
+        {
+          title: `${title.trim().slice(0, MOST_LETTERS_IN_TITLE - 7)} (copy)`,
+          contentMd,
+          spaceId: page.spaceId,
+          linkedItemId: page.linkedItemId,
+        },
+        { batchId },
+      );
+      openPage(keepPage(queryClient, copy.page));
+      offerUndo("Made a copy, and opened it", batchId);
+    },
+  });
+
+  const remove = useMutation({
+    mutationFn: async () => {
+      // First, so that all of it is there again after "Undo"
+      await draft.save().catch(() => {});
+      const batchId = createClientBatchId();
+      await api.deletePage(page.id, { batchId });
+      draft.discard();
+      offerUndo(`Deleted “${title}”`, batchId);
+      await props.onDeleted(page.id);
+    },
+  });
+
+  const makeItem = useMutation({
+    mutationFn: async (line: {
+      text: string;
+      addMention: (id: string, title?: string) => string;
+    }) => {
+      await draft.save(); // First, so that "Undo" leaves alone what someone wrote before
+      const batchId = createClientBatchId();
+      const { item } = await api.createItem(
+        {
+          title: line.text.slice(0, 240),
+          spaceId: page.spaceId,
+          type: "task",
+          description: `From [[${title.trim()}]]`,
+        },
+        { batchId },
+      );
+      draft.writeText(line.addMention(item.id, item.title));
+      await draft.save({ batchId });
+      offerUndo(`Made “${item.title}” an item`, batchId);
+    },
+  });
+
+  async function goBackTo(version: PageRevision) {
+    await draft.save(); // What is there now stays a version too
+    const batchId = createClientBatchId();
+    draft.writeTitle(version.title);
+    draft.writeText(version.contentMd);
+    await draft.save({ batchId });
+    offerUndo("Went back to an earlier version", batchId);
+  }
+
+  async function openVersions() {
+    await draft.save().catch(() => {}); // So that the latest one is what the page shows
+    setDialog("versions");
+  }
+
+  const titleLength = title.trim().length;
+  const isTitleTooLong = titleLength > MOST_LETTERS_IN_TITLE;
+
+  function onTitleKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (!isTitleTooLong) editorRef.current?.focus();
+    } else if (event.key === "Escape") {
+      draft.writeTitle(page.title);
+      event.currentTarget.blur();
+    } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      if (!isTitleTooLong) save();
+    }
+  }
+
+  return (
+    <article ref={rootRef} aria-label={title} className="space-y-3">
+      <header>
+        <div className="flex items-start gap-2">
+          <AutoGrowTextarea
+            ref={titleRef}
+            aria-label="Page title"
+            aria-invalid={isTitleTooLong || undefined}
+            value={title}
+            onChange={(e) => draft.writeTitle(e.target.value.replaceAll(/\s*\n\s*/g, " "))}
+            onKeyDown={onTitleKey}
+            onBlur={(e) => {
+              // Not when someone only goes to another window, and comes back to the title
+              if (document.activeElement === e.currentTarget) return;
+              if (isTitleTooLong) return;
+              void draft.finishTitle().catch(() => {});
+            }}
+            className="-ml-1.5 min-w-0 flex-1 rounded text-xl font-semibold text-ink-primary *:px-1.5 after:px-1.5 focus-within:bg-surface-card"
+          />
+          <div className="flex items-center gap-1">
+            <PinButton entityType="page" id={page.id} pins={props.pins} />
+            <Menu
+              label="More actions"
+              groups={[
+                {
+                  entries: [
+                    { label: "Versions", icon: History, onSelect: () => void openVersions() },
+                    {
+                      label: "Duplicate",
+                      icon: Files,
+                      disabled: duplicate.isPending,
+                      onSelect: () => duplicate.mutate(),
+                    },
+                    {
+                      label: "Save as a template...",
+                      icon: LayoutTemplate,
+                      disabled: isEmpty,
+                      onSelect: () => setDialog("template"),
+                    },
+                    {
+                      label: page.linkedItemId ? "Change the linked item..." : "Link to an item...",
+                      icon: Link2,
+                      onSelect: () => setDialog("item"),
+                    },
+                  ],
+                },
+                {
+                  entries: [
+                    {
+                      label: "Copy as Markdown",
+                      icon: Copy,
+                      onSelect: () => void copyText(contentMd, "the page as Markdown"),
+                    },
+                    {
+                      label: "Download",
+                      icon: Download,
+                      onSelect: () => download(title, contentMd),
+                    },
+                  ],
+                },
+                {
+                  entries: [
+                    {
+                      label: "Delete",
+                      icon: Trash2,
+                      danger: true,
+                      disabled: remove.isPending,
+                      onSelect: () => remove.mutate(),
+                    },
+                  ],
+                },
+              ]}
+            />
+          </div>
+        </div>
+        <LengthNotice
+          length={titleLength}
+          max={MOST_LETTERS_IN_TITLE}
+          label="A title"
+          className="mt-1"
+        />
+        <div className="-ml-1.5 flex flex-wrap items-center gap-x-1 text-xs text-ink-secondary">
+          <SpaceMenu
+            page={page}
+            spaces={spaces}
+            onChange={(spaceId) => change.mutate({ spaceId })}
+          />
+          <EditedBy
+            edit={lastEdit.data}
+            status={state.status}
+            onClick={() => void openVersions()}
+          />
+          <Outline markdown={contentMd} onChoose={(line) => editorRef.current?.goToLine(line)} />
+          {page.linkedItemId && <LinkedItem itemId={page.linkedItemId} onOpen={onOpenItem} />}
+        </div>
+      </header>
+
+      <PendingProposalsNotice
+        proposals={pendingProposals}
+        spaceSlug={pageSpaceSlug}
+        globalAgentsOn={globalAgentsOn}
+      />
+
+      <Suspense fallback={<TextWithoutEditor markdown={contentMd} />}>
+        <LazyPageEditor
+          ref={editorRef}
+          label={title.trim() || "Page"}
+          value={contentMd}
+          onChange={draft.writeText}
+          placeholder="Write something, or type / to insert"
+          autoFocus={start === "text"}
+          todayKey={todayKey}
+          pageId={page.id}
+          spaceId={page.spaceId}
+          spaces={spaces}
+          templates={templates}
+          missingPages={missingPages}
+          find={props.find}
+          onFindConsumed={props.onFindConsumed}
+          onSave={save}
+          onOpenPage={openPageByTitle.mutate}
+          onOpenItem={onOpenItem}
+          onToggleItem={actions.toggleDone}
+          onMakeItem={(text, addMention) => makeItem.mutateAsync({ text, addMention })}
+        />
+      </Suspense>
+
+      <DraftProblem
+        draft={draft}
+        state={state}
+        lastEdit={lastEdit}
+        history="the versions of this page"
+      />
+      {isEmpty && page.kind === "doc" && (
+        <StartWithTemplate
+          todayKey={todayKey}
+          onPick={(template) => {
+            if ([UNTITLED, ""].includes(title.trim())) draft.writeTitle(template.title);
+            draft.writeText(template.contentMd);
+            save();
+          }}
+        />
+      )}
+      {links && links.backlinks.length > 0 && (
+        <PageMentions mentions={links.backlinks} onOpenPage={openPage} onOpenItem={onOpenItem} />
+      )}
+
+      {dialog === "versions" && (
+        <PageVersions pageId={page.id} onGoBack={goBackTo} onClose={() => setDialog(null)} />
+      )}
+      {dialog === "template" && (
+        <SaveTemplateDialog title={title} contentMd={contentMd} onClose={() => setDialog(null)} />
+      )}
+      <PageOrItemDialog
+        choice={pageOrItem}
+        spaces={spaces}
+        isCreatingPage={isMakingPage}
+        onMakePage={confirmMakePage}
+        onLinkItem={confirmLinkItem}
+        onClose={closePageOrItem}
+      />
+      {dialog === "item" && (
+        <PickItemDialog
+          title="Link to an item"
+          spaces={spaces}
+          spaceId={page.spaceId}
+          pickedId={page.linkedItemId}
+          actions={
+            page.linkedItemId && (
+              <button
+                type="button"
+                onClick={() => {
+                  change.mutate({ linkedItemId: null });
+                  setDialog(null);
+                }}
+                className={SECONDARY_BUTTON}
+              >
+                Remove the link
+              </button>
+            )
+          }
+          onPick={(item) => change.mutate({ linkedItemId: item.id })}
+          onClose={() => setDialog(null)}
+        >
+          <p>The page then shows up in the item too.</p>
+        </PickItemDialog>
+      )}
+    </article>
+  );
+}
+
+/** What a page looks like in the moment before its editor is there. */
+function TextWithoutEditor({ markdown }: { markdown: string }) {
+  return (
+    <div className="rounded-lg border border-border-subtle bg-surface-elevated">
+      <div className="h-[41px] border-b border-border-subtle" />
+      <MarkdownPreview
+        markdown={markdown}
+        linkRemoteImages
+        className="min-h-80 p-4 text-[15px] sm:px-6"
+      />
+    </div>
+  );
+}
+
+function SpaceMenu(props: {
+  page: Page;
+  spaces: readonly SpaceWithMeta[];
+  onChange: (spaceId: string | null) => void;
+}) {
+  const { spaceId } = props.page;
+  const choices = props.spaces.filter(
+    ({ space, modules }) =>
+      space.id === spaceId ||
+      modules.some(({ manifest, effectiveEnabled }) => manifest.id === "pages" && effectiveEnabled),
+  );
+  if (choices.length === 0) return null;
+  return (
+    <Menu
+      tool
+      label="Space"
+      value={choices.find(({ space }) => space.id === spaceId)?.space.name ?? "No Space"}
+      groups={[
+        {
+          entries: [
+            {
+              label: "No Space",
+              checked: spaceId === null,
+              onSelect: () => props.onChange(null),
+            },
+            ...choices.map(({ space: { id, name, color } }) => ({
+              label: name,
+              color,
+              checked: spaceId === id,
+              onSelect: () => props.onChange(id),
+            })),
+          ],
+        },
+      ]}
+    />
+  );
+}
+
+/** Whether the page is saved, and who has changed it last. A click shows its versions. */
+function EditedBy(props: {
+  edit: PageRevision | null | undefined;
+  status: DraftState["status"];
+  onClick: () => void;
+}) {
+  const { edit, status } = props;
+  const by = edit && edit.actorType !== "user" ? `by ${actorName(edit)} ` : "";
+  const text =
+    status === "stuck"
+      ? "Not saved"
+      : status !== "saved"
+        ? "Saving..."
+        : edit
+          ? `Edited ${by}${momentInWords(edit.createdAt)}`
+          : "Saved";
+  return (
+    <button type="button" title="Show the versions" onClick={props.onClick} className={TOOL_BUTTON}>
+      {text}
+    </button>
+  );
+}
+
+/** Goes to a heading of the page. */
+function Outline(props: { markdown: string; onChoose: (line: number) => void }) {
+  const headings = useMemo(() => extractMarkdownHeadings(props.markdown), [props.markdown]);
+  if (headings.length < 2) return null;
+  const highest = Math.min(...headings.map(({ level }) => level));
+  return (
+    <Menu
+      tool
+      wide
+      label="Outline"
+      icon={ListTree}
+      groups={[
+        {
+          entries: headings.map(({ level, text, line }) => ({
+            label: `${"\u2003".repeat(level - highest)}${text}`,
+            onSelect: () => props.onChoose(line),
+          })),
+        },
+      ]}
+    />
+  );
+}
+
+function LinkedItem(props: { itemId: string; onOpen: (itemId: string) => void }) {
+  const { itemId } = props;
+  const { data } = useQuery({
+    queryKey: queryKeys.item(itemId),
+    queryFn: () => api.getItem(itemId),
+    retry: false,
+  });
+  if (!data) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => props.onOpen(itemId)}
+      className={`${TOOL_BUTTON} min-w-0 max-w-full shrink`}
+    >
+      <Link2 className="h-3.5 w-3.5 shrink-0" />
+      <span className="truncate">Belongs to {data.item.title}</span>
+    </button>
+  );
+}
+
+function download(title: string, contentMd: string): void {
+  const name = title
+    .toLowerCase()
+    .replaceAll(/[^\p{L}\p{N}]+/gu, "-")
+    .slice(0, 80);
+  const url = URL.createObjectURL(new Blob([contentMd], { type: "text/markdown;charset=utf-8" }));
+  const link = Object.assign(document.createElement("a"), {
+    href: url,
+    download: `${name.replaceAll(/^-+|-+$/g, "") || "page"}.md`,
+  });
+  link.click();
+  URL.revokeObjectURL(url);
+}

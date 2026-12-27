@@ -1,0 +1,137 @@
+import type { BootstrapPayload, CreateItemInput } from "@b4work/contracts";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
+import { useRef } from "react";
+import { api } from "../../lib/api.ts";
+import { createClientBatchId } from "../../lib/batchId.ts";
+import { dayInWords, useTodayDateKey } from "../../lib/date.ts";
+import { isModuleOn } from "../../lib/modules.ts";
+import { capturedFields, useQuickCapture } from "../../lib/quickCapture.ts";
+import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
+import { useOfferUndo } from "../../lib/useUndoableChange.ts";
+import { CaptureDetails } from "../../ui/CaptureDetails.tsx";
+import type { Entry } from "./entries.ts";
+import type { Here } from "./useHere.ts";
+
+/** Where a new item goes. Without a Space and a day, that is Intake. */
+type Target = Pick<Here, "space" | "dateKey">;
+
+/**
+ * Adds what someone typed: to what the page behind the window shows, unless the text itself says a
+ * Space or a day. Otherwise it goes to Intake, where it waits for a decision.
+ */
+export function useAddEntries(props: {
+  bootstrap: BootstrapPayload;
+  here: Here;
+  typed: string;
+  onAdded: () => void;
+  onOpenItem: (itemId: string) => void;
+}) {
+  const { bootstrap, here, typed } = props;
+  const queryClient = useQueryClient();
+  const offerUndo = useOfferUndo();
+  const todayKey = useTodayDateKey();
+  const readCapture = useQuickCapture(bootstrap);
+  const isBusy = useRef(false);
+  const add = useMutation({
+    mutationFn: (vars: { item: CreateItemInput; place: string; batchId: string }) =>
+      api.createItem(vars.item, { batchId: vars.batchId }),
+    // A message would be behind the window
+    meta: { showsOwnError: true },
+    onSuccess: ({ item }, { place, batchId }) => {
+      invalidateWorkspaceItemQueries(queryClient);
+      props.onAdded();
+      offerUndo(`Added "${item.title}" ${place}`, batchId, {
+        next: { label: "Open", run: () => props.onOpenItem(item.id) },
+      });
+    },
+    onError: () => {
+      isBusy.current = false;
+    },
+  });
+
+  const usual: Target[] = [
+    ...(here.space || here.dateKey ? [here] : []),
+    ...(isModuleOn(bootstrap, "intake") ? [{}] : []),
+    ...(isModuleOn(bootstrap, "today") && here.dateKey !== todayKey ? [{ dateKey: todayKey }] : []),
+  ];
+  // Without Intake and Today, only Spaces show new items
+  const targets = usual.length > 0 ? usual : bootstrap.spaces.map(({ space }) => ({ space }));
+
+  const describe = ({ space, dateKey }: Target): string =>
+    [
+      space ? `to ${space.name}` : !dateKey && "to Intake",
+      dateKey && `for ${dayInWords(dateKey, todayKey)}`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+  function toEntry(
+    target: Target,
+    options: { wordForWord?: boolean; showWarnings?: boolean } = {},
+  ): Entry {
+    const parsed = readCapture(typed, target.space?.id);
+    const { scheduledFor = target.dateKey, spaceId } = parsed;
+    const inText = bootstrap.spaces.find(({ space }) => space.id === spaceId)?.space;
+    const finalTarget: Target = options.wordForWord
+      ? target
+      : { space: inText ?? target.space, dateKey: scheduledFor };
+    const place = describe(finalTarget);
+    const fields = options.wordForWord ? { title: typed } : capturedFields(parsed);
+    return {
+      id: `add:${options.wordForWord ? "word for word" : place}`,
+      kind: "add",
+      name: fields.title,
+      detail: options.wordForWord ? `${place}, word for word` : place,
+      icon: <Plus className="h-4 w-4 shrink-0" />,
+      // The name of the entry says the Space and the day
+      details: !options.wordForWord && (
+        <CaptureDetails
+          parsed={{
+            ...parsed,
+            spaceName: undefined,
+            scheduledFor: undefined,
+            warnings: options.showWarnings ? parsed.warnings : [],
+          }}
+        />
+      ),
+      run: () => {
+        if (isBusy.current) return; // A second Enter, before the window closes
+        isBusy.current = true;
+        add.mutate({
+          item: {
+            ...fields,
+            spaceId: finalTarget.space?.id ?? null,
+            scheduledFor: finalTarget.dateKey,
+          },
+          place,
+          batchId: createClientBatchId(),
+        });
+      },
+    };
+  }
+
+  const first = targets[0];
+  const parsed = readCapture(typed, first?.space?.id);
+  const saysWhere = Boolean(parsed.spaceId || parsed.scheduledFor);
+  const entries =
+    typed && first
+      ? [
+          ...(saysWhere ? [first] : targets).map((target, index) =>
+            toEntry(target, { showWarnings: index === 0 }),
+          ),
+          ...((parsed.hasMetadata || parsed.title !== typed) && typed.length <= 240
+            ? [toEntry(first, { wordForWord: true })]
+            : []),
+        ]
+      : [];
+  return {
+    entries,
+    /** What the new item is called, without the details in the text. */
+    title: parsed.title,
+    /** Where it goes when the text doesn't say it. */
+    place: first && describe(first),
+    error: add.error,
+    isAdding: add.isPending,
+  };
+}

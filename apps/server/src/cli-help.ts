@@ -1,0 +1,312 @@
+import { B4WORK_VERSION, DEFAULT_DAEMON_PORT } from "@b4work/contracts";
+import { IS_SOURCE_CHECKOUT } from "./paths.ts";
+
+interface CommandHelp {
+  /** What it does, on one line. */
+  summary: string;
+  /** What comes after its name. One line for each way to use it. */
+  usage?: string[];
+  options?: Record<string, string>;
+  more?: string;
+}
+
+const ID = "<id>";
+const SPACE = { "--space <name>": "Only this Space" };
+const DATE = { "--date YYYY-MM-DD": "Another day than today" };
+const JSON_OUTPUT = { "--json": "Answer as JSON, for scripts" };
+
+const HELP: Record<string, Record<string, CommandHelp>> = {
+  "The app": {
+    install: {
+      summary: "Install or update B4Work. It then starts whenever you log in",
+      options: {
+        "--port <number>": `Its port from now on, instead of ${DEFAULT_DAEMON_PORT}`,
+        "--no-open": "Don't open it in the browser",
+      },
+      more: "It goes into the .b4work folder in your home folder, together with your data. When an\nupdate doesn't start, the version you had comes back.",
+    },
+    uninstall: { summary: "Remove B4Work, and keep your data" },
+    start: {
+      summary: "Start it in the background",
+      options: { "--no-wait": "Don't wait until it's ready" },
+    },
+    stop: { summary: "Stop it" },
+    restart: { summary: "Stop it and start it again" },
+    open: { summary: "Open it in your browser" },
+    status: { summary: "Show whether it runs, and where your data is", options: JSON_OUTPUT },
+    serve: {
+      summary: "Run it in this window, until you press Ctrl-C",
+      options: {
+        "--port <number>": "The port to use this time",
+        "--host <address>": "Let other computers in as well. This needs B4WORK_TOKEN",
+      },
+    },
+  },
+  "Your work": {
+    today: {
+      summary: "What needs you, what is due, and the plan for today",
+      options: { ...DATE, ...JSON_OUTPUT },
+    },
+    add: {
+      summary: 'Add an item, as in: b4work add "Call the bank tomorrow #home"',
+      usage: ['"<text>"'],
+      options: {
+        "--space <name>": "Put it in this Space",
+        "--today": "Plan it for today",
+        "--priority <level>": "urgent, high, medium or low",
+        ...JSON_OUTPUT,
+      },
+      more: `The text can also say:
+  #home            the Space, or a label
+  tomorrow, +3d    the day to do it
+  due:fri          the deadline
+  every week       that it comes back
+  ~30m             how long it takes
+  p1 to p4         the priority
+  @morning         the part of the day
+  @me, @other      who has to do something first
+  "tomorrow"       keep a word as part of the title`,
+    },
+    inbox: {
+      summary: "What waits in Intake for a decision",
+      options: { "--later": "What you put off until later", ...JSON_OUTPUT },
+    },
+    search: {
+      summary: "Find items, comments and pages",
+      usage: ['["<text>"]'],
+      options: {
+        "--space <name|none>": 'Only this Space, or "none" for items in no Space',
+        "--type item|page": "Only items or only pages",
+        "--open, --done": "Only what is open, or only what is done",
+        "--priority <level>": "urgent, high, medium, low or none",
+        "--waiting <who>": "me, agent, other, date, any or none",
+        "--limit <number>": "At most this many",
+        ...JSON_OUTPUT,
+      },
+    },
+    show: {
+      summary: "An item with its notes, subtasks, links and comments",
+      usage: [ID],
+      options: JSON_OUTPUT,
+    },
+    done: {
+      summary: "Complete an item",
+      usage: [ID],
+      options: { "--reopen": "Open it again", ...JSON_OUTPUT },
+    },
+    log: {
+      summary: "Read the log of today, or add to it",
+      usage: ["", '"<text>"'],
+      options: { ...DATE, "--space <name>": "The log of this Space", ...JSON_OUTPUT },
+    },
+    habits: {
+      summary: "Your habits this week, and checking them off",
+      usage: ["", "log <name or ID>"],
+      options: {
+        "--uncheck": "Take a check back",
+        '--note "<text>"': "Say something about it",
+        ...DATE,
+        ...SPACE,
+        "--archived": "Show the archived ones too",
+        ...JSON_OUTPUT,
+      },
+    },
+    focus: {
+      summary: "The focus timer",
+      usage: ["", "start [minutes]", "extend [minutes]", "complete", "cancel"],
+      options: {
+        "--item <id>": "What you work on",
+        '--label "<text>"': "What you work on, in your own words",
+        ...JSON_OUTPUT,
+      },
+    },
+    space: {
+      summary: "How a Space is doing, and what is next in it",
+      usage: ["<name>"],
+      options: JSON_OUTPUT,
+    },
+    cycles: {
+      summary: "Your cycles, and how far each one is",
+      options: { ...SPACE, "--all": "The finished ones too", ...JSON_OUTPUT },
+    },
+    undo: {
+      summary: "Undo what you did last",
+      options: {
+        "--redo": "Do it again",
+        "--batch <id>": "A certain change, such as one an agent made",
+        ...JSON_OUTPUT,
+      },
+    },
+  },
+  Agents: {
+    connect: {
+      summary: "Let an AI agent on this computer work in B4Work",
+      usage: ["", "<agent>"],
+      options: {
+        "--replace": "Switch an agent that currently works with another B4Work",
+        ...JSON_OUTPUT,
+      },
+      more: "Without a name it lists the agents it found, such as claude-code and codex. It adds\nB4Work to the agent's own settings, as one of its MCP servers.",
+    },
+    disconnect: {
+      summary: "Take B4Work out of an agent's settings again",
+      usage: ["<agent>"],
+      options: {
+        "--replace": "Remove an entry that belongs to another B4Work",
+        ...JSON_OUTPUT,
+      },
+    },
+    mcp: { summary: "The MCP server, which agents start by themselves" },
+    prompt: {
+      summary: "Everything about an item as text, to paste to an agent",
+      usage: [ID],
+      options: { "--raw": "Only the text, for scripts", ...JSON_OUTPUT },
+    },
+    handoff: {
+      summary: "Give an item to an agent",
+      usage: [`${ID} "<what to do>"`],
+      options: {
+        '--ref "<name>"': "Which agent, or a link to its work",
+        "--in-progress": "Move the item to In Progress",
+        "--prompt": "Print the text for the agent",
+        ...JSON_OUTPUT,
+      },
+    },
+    reply: {
+      summary: "Answer what an agent asked you",
+      usage: [`${ID} "<answer>"`],
+      options: {
+        "--to-agent": "Hand the item back to the agent",
+        '--note "<text>"': "What the agent has to do now, with --to-agent",
+        "--done": "Complete the item",
+        ...JSON_OUTPUT,
+      },
+    },
+    approvals: {
+      summary: "Approve or reject what agents want to do",
+      usage: ["", `approve ${ID}`, `reject ${ID}`, "approve-safe"],
+      options: {
+        "--status <status>":
+          "executed, rejected, failed, expired or all, instead of those that wait for you",
+        ...SPACE,
+        '--reason "<text>"': "Why you reject it",
+        "--confirm-tainted":
+          "Approve something that is based on text from outside, such as an email",
+        ...JSON_OUTPUT,
+      },
+      more: "approve-safe approves everything that only adds something or makes a small change.",
+    },
+    email: {
+      summary: "Optional: a mailbox whose mail becomes items",
+      usage: ["", "setup", "check", "on", "off", "remove", "agent -- <program>"],
+      options: JSON_OUTPUT,
+      more: "The README explains how to set it up.",
+    },
+  },
+  "Your data": {
+    backup: {
+      summary: "Make, list, check and restore backups",
+      usage: ["", "list", "verify <file>", "restore <file>"],
+      options: { "--force": "Restore although B4Work seems to be running", ...JSON_OUTPUT },
+    },
+    export: {
+      summary: "Save everything as JSON or Markdown",
+      options: {
+        "--format json|markdown": "JSON can be imported again",
+        "--out <file>": "Where to save it",
+      },
+    },
+    import: {
+      summary: "Bring in items from Linear, Todoist, Plane, Trello or a CSV file",
+      usage: ["<file>"],
+      options: {
+        "--dry-run": "Only show what it would do",
+        "--space <name>": "Put them in this Space",
+        "--create-space <name>": "Put them in a new Space",
+        "--format <format>":
+          "If it isn't recognized: linear_csv, todoist_csv, plane_csv, generic_csv, trello_json or b4work_json",
+        ...JSON_OUTPUT,
+      },
+    },
+    mirror: {
+      summary: "Keep a folder of Markdown files, for example for Obsidian",
+      usage: ["export <folder>", "import <folder>"],
+      options: {
+        "--dry-run": "Only show what it would do",
+        "--import-new-pages": "Make pages of new files",
+        "--force": "Import files that changed on both sides too",
+        ...JSON_OUTPUT,
+      },
+    },
+    calendar: {
+      summary: "Save your dates as a calendar file",
+      usage: ["export"],
+      options: {
+        "--out <file>": "Where to save it",
+        ...SPACE,
+        "--include-completed": "With what is done",
+        "--full": "With notes",
+        "--no-cycles": "Without cycles",
+      },
+    },
+    trash: {
+      summary: "What you deleted, and getting it back",
+      usage: ["", `restore <type> ${ID}`],
+      options: {
+        "--type <type>": "item, page, space, habit or cycle",
+        '--q "<text>"': "Search for this",
+        "--limit <number>": "At most this many",
+        ...JSON_OUTPUT,
+      },
+    },
+    doctor: {
+      summary: "Check the database, the tokens and the backups",
+      options: JSON_OUTPUT,
+    },
+  },
+};
+
+/** Lines up two columns. */
+function table(rows: Array<[string, string]>): string {
+  const width = Math.max(...rows.map(([left]) => left.length)) + 3;
+  return rows.map(([left, right]) => `  ${left.padEnd(width)}${right}`).join("\n");
+}
+
+function overview(): string {
+  const groups = Object.entries(HELP).map(([name, commands]) => {
+    const rows = Object.entries(commands).map(([command, { summary }]): [string, string] => [
+      command.padEnd(9),
+      summary,
+    ]);
+    return `${name}\n${table(rows)}`;
+  });
+  const checkoutLine = IS_SOURCE_CHECKOUT ? "\nWith the installed data:    --installed" : "";
+  return `B4Work ${B4WORK_VERSION}, a local-first project manager and daily tracker
+
+${groups.join("\n\n")}
+
+More about a command:       b4work help <command>
+With another data file:     --db <file>${checkoutLine}
+<id> is the start of an item's ID, such as 3f9a1c. The other commands show it.
+`;
+}
+
+/** Help about one command, or a list of all of them. */
+export function helpText(name?: string): string {
+  const command = Object.values(HELP)
+    .flatMap((commands) => Object.entries(commands))
+    .find(([key]) => key === name)?.[1];
+  if (!command) return overview();
+
+  const options = Object.entries(command.options ?? {});
+  const usage = (command.usage ?? [""]).map((rest) => `  b4work ${name} ${rest}`.trimEnd());
+  return [
+    `${command.summary}\n`,
+    usage.join("\n"),
+    options.length > 0 && `\nOptions\n${table(options)}`,
+    command.more && `\n${command.more}`,
+    "",
+  ]
+    .filter((part) => part !== false && part !== undefined)
+    .join("\n");
+}

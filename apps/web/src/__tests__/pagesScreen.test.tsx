@@ -1,0 +1,556 @@
+import type { Page } from "@b4work/contracts";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api.ts";
+import { PagesScreen } from "../modules/pages/PagesView.tsx";
+import { TODAY } from "./fixtures.tsx";
+import { type RealServer, startServer } from "./realServer.ts";
+import { showAt } from "./showAt.tsx";
+
+let server: RealServer;
+let shown: ReturnType<typeof showAt>;
+const openItem = vi.fn();
+
+beforeEach(async () => {
+  server = await startServer();
+  window.localStorage.setItem("b4-edit-markdown", "true"); // A plain text box is easier to fill in
+});
+
+afterEach(async () => {
+  cleanup();
+  await server.stop();
+  vi.restoreAllMocks();
+  openItem.mockReset();
+});
+
+const addPage = async (title: string, contentMd = "", spaceId: string | null = null) => {
+  const { page } = await api.createPage({ title, contentMd, spaceId });
+  await new Promise((resolve) => setTimeout(resolve, 2)); // The latest one comes first in the list
+  return page;
+};
+
+/** Shows all pages, or those of one Space, as after a click in the sidebar or on a tab. */
+async function open(page?: Page, spaceId?: string) {
+  const { modules, spaces, pins } = await api.getBootstrap(TODAY);
+  const space = spaces.find((entry) => entry.space.id === spaceId);
+  const path = space ? `/s/${space.space.slug}` : "/pages";
+  shown = showAt(
+    page ? `${path}?page=${page.id}` : path,
+    <PagesScreen
+      modules={space?.modules ?? modules}
+      spaces={spaces}
+      pins={pins ?? []}
+      spaceId={spaceId}
+      onOpenItem={openItem}
+    />,
+  );
+  await screen.findByRole("button", { name: "New page" });
+  if (page) await waitFor(() => expect([title().value, text().value]).toEqual(contentOf(page)));
+}
+
+const contentOf = ({ title, contentMd }: Page) => [title, contentMd];
+const address = () => shown.history.location.href;
+const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const click = async (name: string | RegExp) =>
+  fireEvent.click(await screen.findByRole("button", { name }));
+const pick = async (menu: string | RegExp, entry: string) => {
+  await click(menu);
+  fireEvent.click(within(screen.getByRole("menu")).getByText(entry));
+};
+const title = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Page title" });
+const text = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: /, as Markdown$/ });
+const write = (value: string) => fireEvent.change(text(), { target: { value } });
+const rename = (value: string) => {
+  title().focus();
+  fireEvent.change(title(), { target: { value } });
+  title().blur();
+};
+const rows = () =>
+  screen
+    .getAllByRole("link")
+    .filter((link) => link.dataset.page)
+    .map((link) => link.querySelector("span span")?.textContent);
+const saved = async (page: Page) => (await api.getPage(page.id)).page;
+/** What the live connection does when someone else changes a page. */
+const refresh = () => act(() => shown.client.invalidateQueries());
+
+describe("the list of pages", () => {
+  it("opens the page that someone picks, and finds it again in the address", async () => {
+    const plan = await addPage("Plan", "Open on Monday");
+    const shop = await addPage("Shopping");
+    await open(plan);
+    fireEvent.click(await screen.findByRole("link", { name: /^Shopping/ }));
+    await waitFor(() => expect(title().value).toBe("Shopping"));
+    expect(address()).toBe(`/pages?page=${shop.id}`);
+    expect(screen.getByRole("link", { current: "page" }).textContent).toContain("Shopping");
+
+    act(() => shown.history.back());
+    await waitFor(() => expect(title().value).toBe("Plan"));
+  });
+
+  it("only opens a page by itself where there is room for both", async () => {
+    await addPage("Plan");
+    const latest = await addPage("Shopping");
+    await open();
+    await waitFor(() => expect(rows()).toEqual(["Shopping", "Plan"]));
+    expect(address()).toBe("/pages");
+    cleanup();
+
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+    await open();
+    await waitFor(() => expect(title().value).toBe("Shopping"));
+    expect(address()).toBe(`/pages?page=${latest.id}`);
+    expect(shown.history.length).toBe(1); // "Back" leads to where someone came from
+  });
+
+  it("goes back to the row of a page that someone closes on a phone", async () => {
+    const plan = await addPage("Plan");
+    await addPage("Shopping");
+    await open(plan);
+    fireEvent.click(screen.getByRole("link", { name: "All pages" }));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("link", { name: /^Plan/ })),
+    );
+    expect(address()).toBe("/pages");
+  });
+
+  it("finds pages by their words, their kind and their Space", async () => {
+    const { space } = await api.createSpace({ name: "Bakery", template: "project" });
+    await addPage("Opening", "Bake 200 rolls", space.id);
+    await addPage("Recipes", "Rolls and bread");
+    await addPage("Shopping");
+    await api.upsertDailyLog({ dateKey: TODAY, spaceId: null, contentMd: "Slept well" });
+    await open();
+    const all = ["Daily log · Tue, Dec 22", "Shopping", "Recipes", "Opening"];
+    await waitFor(() => expect(rows()).toEqual(all));
+
+    await pick("Sort by: Last changed", "Title");
+    await waitFor(() => expect(rows()).toEqual([...all].sort()));
+    await pick("Show: All pages", "Without daily logs");
+    await waitFor(() => expect(rows()).toEqual(["Opening", "Recipes", "Shopping"]));
+
+    const search = screen.getByRole("searchbox", { name: "Search pages" });
+    fireEvent.change(search, { target: { value: "rolls" } });
+    await waitFor(() => expect(rows().sort()).toEqual(["Opening", "Recipes"]));
+    await pick("Show: Without daily logs", "Bakery");
+    await waitFor(() => expect(rows()).toEqual(["Opening"]));
+    expect(button("Show: Bakery, Without daily logs")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "sugar" } });
+    await screen.findByText("No pages match.");
+  });
+
+  it("loads more pages on request", async () => {
+    for (let count = 1; count <= 53; count += 1) await addPage(`Page ${count}`);
+    await open();
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    await click("Show more (3 left)");
+    await waitFor(() => expect(rows()).toHaveLength(53));
+    expect(rows().at(-1)).toBe("Page 1");
+    expect(screen.queryByRole("button", { name: /^Show more/ })).toBeNull();
+  });
+
+  it("says what pages are for until there is one", async () => {
+    await open();
+    await screen.findByText(/^Pages are for what needs more room than an item/);
+    await click("Today's log");
+    await waitFor(() => expect(title().value).toBe("Daily log · Tue, Dec 22"));
+  });
+
+  it("keeps the pages of a Space in its tab", async () => {
+    const { space } = await api.createSpace({ name: "Bakery", template: "project" });
+    await addPage("Shopping");
+    const plan = await addPage("Plan", "", space.id);
+    await open(plan, space.id);
+    expect(rows()).toEqual(["Plan"]);
+    expect(screen.queryByRole("heading", { name: "Pages" })).toBeNull();
+    await click("New page");
+    await waitFor(() => expect(title().value).toBe("Untitled"));
+    await waitFor(() => expect(rows()).toEqual(["Untitled", "Plan"]));
+    expect(address()).toMatch(/^\/s\/bakery\?page=/);
+  });
+});
+
+describe("a new page", () => {
+  const takesInput = () => title().closest("[inert]") === null;
+
+  /** Holds the answer to "New page" until the test wants to go on. */
+  function holdAnswer(other?: Response): () => void {
+    let goOn = () => {};
+    const answer = new Promise<Response | undefined>((resolve) => {
+      goOn = () => resolve(other);
+    });
+    server.answerInstead = (request) => (request === "POST /api/pages" ? answer : undefined);
+    return () => goOn();
+  }
+
+  it("keeps typing out of the page before it, and starts with its title", async () => {
+    await open(await addPage("Plan"));
+    const answer = holdAnswer();
+    await click("New page");
+    await waitFor(() => expect(takesInput()).toBe(false));
+    expect(title().value).toBe("Plan");
+
+    answer();
+    await waitFor(() => expect(title().value).toBe("Untitled"));
+    expect(takesInput()).toBe(true);
+    expect(document.activeElement).toBe(title());
+    expect([title().selectionStart, title().selectionEnd]).toEqual([0, "Untitled".length]);
+
+    fireEvent.change(title(), { target: { value: "Shopping" } });
+    fireEvent.keyDown(title(), { key: "Enter" });
+    expect(document.activeElement).toBe(text());
+    await waitFor(async () =>
+      expect((await api.listPages()).pages.map((page) => page.title)).toEqual(["Shopping", "Plan"]),
+    );
+  });
+
+  it("gives the page before it back when there can't be a new one", async () => {
+    await open(await addPage("Plan"));
+    const answer = holdAnswer(Response.json({ error: "No" }, { status: 500 }));
+    await click("New page");
+    await waitFor(() => expect(takesInput()).toBe(false));
+    answer();
+    await waitFor(() => expect(takesInput()).toBe(true));
+    expect(title().value).toBe("Plan");
+  });
+
+  it("can start with a template, which someone can also make and delete", async () => {
+    await open(await addPage("Plan", "## Goal"));
+    await pick("More actions", "Save as a template...");
+    const dialog = screen.getByRole("dialog", { name: "Save as a template" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "My plan" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await screen.findByText("Saved the template “My plan”");
+
+    await click("New page");
+    await click("My plan");
+    await waitFor(() => expect(title().value).toBe("My plan"));
+    expect(text().value).toBe("## Goal");
+    expect(screen.queryByText("Start with")).toBeNull();
+
+    await click("New page");
+    await click("Your templates...");
+    const templates = within(screen.getByRole("dialog", { name: "Your templates" }));
+    fireEvent.click(templates.getByRole("button", { name: 'Delete the template "My plan"' }));
+    fireEvent.click(await templates.findByRole("button", { name: "Undo" }));
+    await templates.findByRole("button", { name: 'Delete the template "My plan"' });
+    fireEvent.click(templates.getByRole("button", { name: "Done" }));
+    await click("Meeting notes");
+    await waitFor(() => expect(title().value).toBe("Meeting · Tue, Dec 22"));
+  });
+});
+
+describe("a page", () => {
+  it("saves by itself, and its title once someone is done with it", async () => {
+    const plan = await addPage("Plan", "One");
+    await open(plan);
+    write("One, two");
+    await screen.findByRole("button", { name: "Saving..." });
+    await screen.findByRole("button", { name: /^Edited today at/ });
+    expect(await saved(plan)).toMatchObject({ contentMd: "One, two" });
+
+    rename("Better plan");
+    await waitFor(async () => expect((await saved(plan)).title).toBe("Better plan"));
+    rename("  ");
+    await waitFor(() => expect(title().value).toBe("Better plan"));
+    fireEvent.change(title(), { target: { value: "Oops" } });
+    fireEvent.keyDown(title(), { key: "Escape" });
+    await waitFor(() => expect(title().value).toBe("Better plan"));
+  });
+
+  it("takes the links to it along when it gets another title", async () => {
+    const plan = await addPage("Plan");
+    const shop = await addPage("Shopping", "For the [[Plan]]");
+    await api.createItem({ title: "Call", description: "See [[Plan]]" });
+    await open(plan);
+    const mentions = await screen.findByRole("region", { name: "Mentioned in" });
+    expect(within(mentions).getByRole("button", { name: /^Shopping/ }).textContent).toBe(
+      "ShoppingFor the Plan",
+    );
+
+    rename("Better plan");
+    await screen.findByText("Renamed, and updated the links to it in 2 places");
+    expect((await saved(shop)).contentMd).toBe("For the [[Better plan]]");
+    await click("Undo");
+    await waitFor(async () => expect((await saved(shop)).contentMd).toBe("For the [[Plan]]"));
+
+    // No link can have these letters, so it can't follow
+    await refresh();
+    rename("Plan #2");
+    await screen.findByText(/^Links to this page still have its old title/);
+    expect((await saved(shop)).contentMd).toBe("For the [[Plan]]");
+  });
+
+  it("shows what each version changed, and goes back to one", async () => {
+    const plan = await addPage("Plan", "Flour\nSugar\nSalt\nYeast\nMilk");
+    await server.asAgent("codex", "POST", "/api/commands/pages.update", {
+      id: plan.id,
+      contentMd: "Flour\nSugar\nSalt\nYeast\nOat milk",
+    });
+    await open(await saved(plan));
+    await screen.findByRole("button", { name: /^Edited by Codex today at/ });
+    write("Flour");
+    await pick("More actions", "Versions"); // What isn't saved yet becomes a version too
+
+    const dialog = within(await screen.findByRole("dialog", { name: "Versions" }));
+    const changes = await dialog.findByRole("region", { name: "What this version changed" });
+    const lines = (selector: string) =>
+      [...changes.querySelectorAll(selector)].map((line) => line.textContent);
+    await waitFor(() => expect(lines("del")).toEqual(["−Sugar", "−Salt", "−Yeast", "−Oat milk"]));
+    expect(dialog.queryByRole("button", { name: "Go back to this version" })).toBeNull();
+
+    fireEvent.click(dialog.getByRole("button", { name: /Codex$/ }));
+    expect([lines("del"), lines("ins")]).toEqual([["−Milk"], ["+Oat milk"]]);
+    expect(changes.textContent).not.toContain("Flour");
+    fireEvent.click(within(changes).getByRole("button", { name: "2 lines without changes" }));
+    expect(changes.textContent).toContain("Flour");
+
+    fireEvent.click(dialog.getByRole("button", { name: "Go back to this version" }));
+    await screen.findByText("Went back to an earlier version");
+    expect(text().value).toBe("Flour\nSugar\nSalt\nYeast\nOat milk");
+    await click("Undo");
+    await waitFor(async () => expect((await saved(plan)).contentMd).toBe("Flour"));
+    await refresh();
+    await waitFor(() => expect(text().value).toBe("Flour"));
+  });
+
+  it("brings together what you and an agent write at the same time", async () => {
+    const plan = await addPage("Plan", "Flour\n\nSugar");
+    await open(plan);
+    write("Flour\n\nBrown sugar");
+    await server.asAgent("codex", "POST", "/api/commands/pages.update", {
+      id: plan.id,
+      contentMd: "Rye flour\n\nSugar",
+    });
+    await waitFor(() => expect(text().value).toBe("Rye flour\n\nBrown sugar"));
+    await waitFor(async () =>
+      expect((await saved(plan)).contentMd).toBe("Rye flour\n\nBrown sugar"),
+    );
+  });
+
+  it("asks which lines to keep when both have changed the same ones", async () => {
+    const plan = await addPage("Plan", "Sugar");
+    await open(plan);
+    write("Brown sugar");
+    await server.asAgent("codex", "POST", "/api/commands/pages.update", {
+      id: plan.id,
+      contentMd: "Honey",
+    });
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Codex has changed the same lines as you.",
+    );
+    expect(button("Not saved")).toBeTruthy();
+    await click("Choose...");
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByRole("region", { name: "You wrote" }).textContent).toBe(
+      "You wroteBrown sugar",
+    );
+    expect(dialog.getByRole("region", { name: "Codex wrote" }).textContent).toBe(
+      "Codex wroteHoney",
+    );
+    fireEvent.click(dialog.getByRole("button", { name: "Use the ones by Codex" }));
+    await waitFor(() => expect(text().value).toBe("Honey"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    const { revisions } = await api.listPageRevisions(plan.id);
+    expect(revisions.map(({ contentMd }) => contentMd)).toContain("Brown sugar");
+  });
+
+  it("says when something isn't saved, also after someone has left the page", async () => {
+    const plan = await addPage("Plan", "Sugar");
+    await addPage("Shopping");
+    await open(plan);
+    server.answerInstead = (request) =>
+      request.startsWith("PATCH")
+        ? Response.json({ error: "The page is too long." }, { status: 413 })
+        : undefined;
+    write("A lot of sugar");
+    const problem = await screen.findByRole("alert");
+    expect(problem.textContent).toContain("Not saved. The page is too long.");
+    expect(button("Not saved")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("link", { name: /^Shopping/ }));
+    await waitFor(() => expect(title().value).toBe("Shopping"));
+    await screen.findByText("Could not save “Plan”. The page is too long.");
+    server.answerInstead = null;
+    await click("Try again");
+    await waitFor(async () => expect((await saved(plan)).contentMd).toBe("A lot of sugar"));
+  });
+
+  it("comes back after it was deleted, and makes room for the next one", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+    await addPage("Recipes");
+    const plan = await addPage("Plan", "Sugar");
+    await addPage("Shopping");
+    await open(plan);
+    write("Brown sugar");
+    await pick("More actions", "Delete");
+    await waitFor(() => expect(title().value).toBe("Recipes"));
+    expect(rows()).toEqual(["Shopping", "Recipes"]);
+    await click("Undo");
+    await waitFor(async () => expect((await saved(plan)).contentMd).toBe("Brown sugar"));
+    cleanup();
+
+    await api.deletePage(plan.id);
+    await open();
+    act(() => shown.history.push(`/pages?page=${plan.id}`));
+    await screen.findByText(/^This page was deleted\./);
+    expect(screen.getByRole("link", { name: "trash" }).getAttribute("href")).toBe(
+      "/activity?section=trash",
+    );
+  });
+
+  it("can be copied, downloaded and kept in the sidebar", async () => {
+    await open(await addPage("Plan für März!", "Sugar"));
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await pick("More actions", "Copy as Markdown");
+    await screen.findByText("Copied the page as Markdown");
+    expect(writeText).toHaveBeenCalledWith("Sugar");
+
+    let file: { name: string; content: Blob } | undefined;
+    let content = new Blob();
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      content = blob as Blob;
+      return "blob:page";
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      file = { name: this.download, content };
+    });
+    await pick("More actions", "Download");
+    expect(file?.name).toBe("plan-für-märz.md");
+    expect(await file?.content.text()).toBe("Sugar");
+
+    await click("Keep in the sidebar");
+    await screen.findByText("The page is in the sidebar now");
+    expect((await api.getBootstrap(TODAY)).pins).toMatchObject([{ title: "Plan für März!" }]);
+
+    await pick("More actions", "Duplicate");
+    await waitFor(() => expect(title().value).toBe("Plan für März! (copy)"));
+    expect(text().value).toBe("Sugar");
+    await click("Undo");
+    await waitFor(async () => expect((await api.listPages()).pages).toHaveLength(1));
+  });
+
+  it("can belong to an item, and to another Space", async () => {
+    const { space } = await api.createSpace({ name: "Bakery", template: "project" });
+    const { item } = await api.createItem({ title: "Open the shop", spaceId: space.id });
+    const plan = await addPage("Plan");
+    await open(plan);
+    await pick("Space: No Space", "Bakery");
+    await screen.findByRole("button", { name: "Space: Bakery" });
+    expect((await saved(plan)).spaceId).toBe(space.id);
+
+    await pick("More actions", "Link to an item...");
+    const dialog = within(screen.getByRole("dialog", { name: "Link to an item" }));
+    fireEvent.click(await dialog.findByRole("button", { name: "Open the shop" }));
+    await click("Belongs to Open the shop");
+    expect(openItem).toHaveBeenCalledWith(item.id);
+
+    await pick("More actions", "Change the linked item...");
+    await click("Remove the link");
+    await waitFor(async () => expect((await saved(plan)).linkedItemId).toBeNull());
+  });
+
+  it("has an outline as soon as there are two headings", async () => {
+    await open(await addPage("Plan", "# Costs\n\nMuch\n\n## Rent\n\nMore"));
+    await pick("Outline", "Rent");
+    await waitFor(() => expect(document.activeElement).toBe(text()));
+    expect(text().value.slice(0, text().selectionStart ?? 0)).toBe("# Costs\n\nMuch\n\n## Rent");
+    write("# Costs");
+    expect(screen.queryByRole("button", { name: "Outline" })).toBeNull();
+  });
+
+  it("scrolls to and highlights matching text instead of jumping to the top when opened from search", async () => {
+    localStorage.setItem("b4-edit-markdown", "false");
+    const longBody = Array.from({ length: 40 }, (_, i) =>
+      i === 35
+        ? "Step 36: wind the cuckoo clock above the counter."
+        : `Step ${i + 1}: routine note.`,
+    ).join("\n\n");
+    const manual = await addPage("Manual", longBody);
+    const { modules, spaces } = await api.getBootstrap(TODAY);
+    const scrollTo = vi.fn();
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollTo = scrollTo;
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    shown = showAt(
+      `/pages?page=${manual.id}&find=cuckoo`,
+      <main>
+        <PagesScreen modules={modules} spaces={spaces} pins={[]} onOpenItem={openItem} />
+      </main>,
+    );
+
+    await waitFor(() => {
+      const hit = document.querySelector(".b4-search-hit");
+      expect(hit?.textContent).toBe("cuckoo");
+    });
+    // One-shot ?find= is consumed and cleared from the URL without triggering scrollTo({ top: 0 })
+    await waitFor(() => expect(address()).not.toContain("find="));
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+    expect(document.querySelector(".b4-search-hit")?.textContent).toBe("cuckoo");
+
+    // Switching to Markdown and back does not re-jump or yank scroll to the top
+    scrollIntoView.mockClear();
+    fireEvent.click(button("Markdown"));
+    await screen.findByRole("textbox", { name: /, as Markdown$/ });
+    fireEvent.click(button("Markdown"));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Manual" })).toBeTruthy());
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("removes an older page version from history after confirmation", async () => {
+    const plan = await addPage("Plan", "Password plum-tart-4821");
+    await server.asAgent("codex", "POST", "/api/commands/pages.update", {
+      id: plan.id,
+      contentMd: "Password is in the safe.",
+    });
+    await open({ ...plan, contentMd: "Password is in the safe." });
+
+    await pick("More actions", "Versions");
+    const versionsDialog = within(await screen.findByRole("dialog", { name: "Versions" }));
+    const versionButtons = await versionsDialog.findAllByRole("button", { name: /You|Codex/ });
+    expect(versionButtons.length).toBeGreaterThanOrEqual(2);
+    // Select the older version (index 1)
+    fireEvent.click(versionButtons[1] as HTMLElement);
+    expect(versionsDialog.getByText(/plum-tart-4821/)).toBeTruthy();
+
+    fireEvent.click(
+      versionsDialog.getByRole("button", { name: "Remove this version from history" }),
+    );
+    const confirm = within(
+      screen.getByRole("dialog", { name: "Remove this version from history?" }),
+    );
+    fireEvent.click(confirm.getByRole("button", { name: "Remove from history" }));
+
+    await waitFor(() => expect(screen.queryByText(/plum-tart-4821/)).toBeNull());
+    expect(screen.getByRole("status", { name: "Backup notice" }).textContent).toContain(
+      "Removed that version from history.",
+    );
+  });
+
+  it("shows a quiet notice when an agent has a waiting request for the open page (#267)", async () => {
+    const { space } = await api.createSpace({ name: "Workshop", template: "project" });
+    const doc = await addPage("Runbook", "Step 1", space.id);
+    const { proposal } = (await server.asAgent("claude-code", "POST", "/api/proposals", {
+      commandId: "pages.update",
+      title: "Add rollback steps",
+      spaceId: space.id,
+      payload: { id: doc.id, contentMd: "Step 1\n\nStep 2" },
+    })) as { proposal: { id: string } };
+
+    await open(doc, space.id);
+    const notice = await screen.findByRole("note");
+    expect(notice.textContent).toContain('Claude Code asks: "Add rollback steps"');
+    const look = within(notice).getByRole<HTMLAnchorElement>("link", { name: "Look at it" });
+    expect(look.getAttribute("href")).toBe("/agents");
+
+    await api.rejectProposal(proposal.id);
+    await refresh();
+    await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
+  });
+});

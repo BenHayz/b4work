@@ -1,0 +1,540 @@
+import type { BootstrapPayload, SmartView, SmartViewFilter } from "@b4work/contracts";
+import {
+  BUILTIN_SMART_VIEWS,
+  resolveSmartViewFilterToListQuery,
+} from "@b4work/contracts/smartViews";
+import { countOf } from "@b4work/contracts/words";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArchiveRestore, ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../lib/api.ts";
+import { createClientBatchId } from "../lib/batchId.ts";
+import { formatHumanDateKey, useTodayDateKey } from "../lib/date.ts";
+import {
+  type ItemSection,
+  byDueDate,
+  byPriority,
+  bySpace,
+  byWaitingOn,
+  splitIntoSections,
+} from "../lib/itemSections.ts";
+import { queryKeys } from "../lib/queryKeys.ts";
+import { type ItemSort, sortItems } from "../lib/sortItems.ts";
+import { itemActionKeys, useItemActions } from "../lib/useItemActions.ts";
+import { useItemPages } from "../lib/useItemPages.ts";
+import { useItemSelection } from "../lib/useItemSelection.ts";
+import { useListKeyboardNav } from "../lib/useListKeyboardNav.ts";
+import { placesInLongList } from "../lib/useNearScreen.ts";
+import { useStoredState } from "../lib/useStoredState.ts";
+import { useOfferUndo } from "../lib/useUndoableChange.ts";
+import { ItemBadges } from "../ui/ItemBadges.tsx";
+import { ItemMenu } from "../ui/ItemMenu.tsx";
+import { ItemRow } from "../ui/ItemRow.tsx";
+import { Pill } from "../ui/Pill.tsx";
+import { PinButton } from "../ui/PinButton.tsx";
+import { SearchField } from "../ui/SearchField.tsx";
+import { SelectToggle } from "../ui/SelectToggle.tsx";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
+import { SmartViewEditor } from "./SmartViewEditor.tsx";
+import { UniversalBulkBar } from "./UniversalBulkBar.tsx";
+
+const FIRST_VIEW_ID = "builtin:high_priority";
+
+const NO_FILTER: SmartViewFilter = {
+  blockedState: "all",
+  dueWindow: "any",
+  includeCompleted: false,
+};
+
+const GROUPINGS = {
+  none: "None",
+  space: "Space",
+  priority: "Priority",
+  waitingOn: "Waiting on",
+  due: "Due date",
+} as const;
+type Grouping = keyof typeof GROUPINGS;
+
+const SORT_KEYS = {
+  priority: "Priority",
+  dueAt: "Due date",
+  scheduledFor: "Scheduled",
+  title: "Title",
+  updatedAt: "Last change",
+} as const satisfies Partial<Record<ItemSort["key"], string>>;
+type SortKey = keyof typeof SORT_KEYS;
+
+function readGrouping(stored: unknown): Grouping {
+  // Older versions called it "court"
+  const grouping = stored === "court" ? "waitingOn" : String(stored);
+  return grouping in GROUPINGS ? (grouping as Grouping) : "none";
+}
+
+/** Without a sort, the items stay in the order of their Space. */
+function readSort(stored: unknown): (ItemSort & { key: SortKey }) | null {
+  const { key, ascending } = (stored ?? {}) as Partial<ItemSort>;
+  return key && key in SORT_KEYS ? { key: key as SortKey, ascending: ascending !== false } : null;
+}
+
+export function ViewsPage(props: {
+  bootstrap: BootstrapPayload;
+  initialViewId?: string;
+  onSelectViewId?: (viewId: string, options?: { replace: boolean }) => void;
+  onOpenItem: (itemId: string) => void;
+}) {
+  const { bootstrap } = props;
+  const queryClient = useQueryClient();
+  const offerUndo = useOfferUndo();
+  const todayKey = useTodayDateKey();
+  const actions = useItemActions();
+
+  const globalAgentsMode =
+    bootstrap.modules.find((m) => m.manifest.id === "agents")?.globalMode ?? "disabled";
+  const agentsEnabled = globalAgentsMode !== "disabled";
+  const todayEnabled = bootstrap.modules.some(
+    (m) => m.manifest.id === "today" && m.effectiveEnabled,
+  );
+  const canFocus = todayEnabled && !bootstrap.activeFocusSession;
+
+  const builtinViews = useMemo(
+    () => BUILTIN_SMART_VIEWS.filter((view) => !view.requiresAgents || agentsEnabled),
+    [agentsEnabled],
+  );
+  const savedViewsQuery = useQuery({
+    queryKey: queryKeys.smartViews(),
+    queryFn: () => api.listSmartViews(),
+    initialData: { smartViews: bootstrap.smartViews ?? [] },
+  });
+  const savedViews = savedViewsQuery.data.smartViews;
+
+  const isKnownView = useCallback(
+    (id: string | undefined): id is string =>
+      builtinViews.some((view) => view.id === id) || savedViews.some((view) => view.id === id),
+    [builtinViews, savedViews],
+  );
+  const [chosenId, setChosenId] = useState(props.initialViewId ?? FIRST_VIEW_ID);
+  const viewId = isKnownView(chosenId) ? chosenId : FIRST_VIEW_ID;
+
+  // The address decides which view shows. Without one, such as after going back, it is the first.
+  const lastInitialViewId = useRef(props.initialViewId);
+  useEffect(() => {
+    const isBackToFirst = !props.initialViewId && lastInitialViewId.current !== undefined;
+    lastInitialViewId.current = props.initialViewId;
+    if (isBackToFirst) setChosenId(FIRST_VIEW_ID);
+    if (!props.initialViewId) return;
+    if (isKnownView(props.initialViewId)) {
+      setChosenId(props.initialViewId);
+    } else if (!savedViewsQuery.isFetching) {
+      setChosenId(FIRST_VIEW_ID);
+      props.onSelectViewId?.(FIRST_VIEW_ID, { replace: true });
+    }
+  }, [props.initialViewId, isKnownView, savedViewsQuery.isFetching, props.onSelectViewId]);
+
+  function showView(id: string): void {
+    setChosenId(id);
+    props.onSelectViewId?.(id);
+  }
+
+  const savedView = savedViews.find((view) => view.id === viewId);
+  const builtinView = builtinViews.find((view) => view.id === viewId);
+  const title = savedView?.name ?? builtinView?.name ?? "";
+  const filter = savedView?.filter ?? builtinView?.filter ?? NO_FILTER;
+  const isArchive = Boolean(builtinView?.archivedOnly);
+  const isSpaceDeleted = Boolean(savedView?.missingSpace);
+
+  // While the editor is open, its view is null for a new one
+  const [editor, setEditor] = useState<{ view: SmartView | null } | null>(null);
+
+  const removal = useMutation({
+    mutationFn: ({ view, batchId }: { view: SmartView; batchId: string }) =>
+      api.deleteSmartView(view.id, { batchId }),
+    onSuccess: (_, { view, batchId }) => {
+      setEditor((cur) => (cur?.view?.id === view.id ? null : cur));
+      showView(FIRST_VIEW_ID);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.smartViews() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+      offerUndo(`Deleted view "${view.name}"`, batchId);
+    },
+  });
+
+  const [grouping, setGrouping] = useStoredState("b4work-views-groupby", readGrouping);
+  const [sort, setSort] = useStoredState("b4work-views-sort", readSort);
+  const [searchText, setSearchText] = useState("");
+
+  const found = useItemPages({
+    queryKey: queryKeys.smartViewItems(viewId, todayKey),
+    params: resolveSmartViewFilterToListQuery(filter, todayKey, isArchive),
+    enabled: !isSpaceDeleted,
+  });
+  const spaceById = useMemo(
+    () => new Map(bootstrap.spaces.map((entry) => [entry.space.id, entry])),
+    [bootstrap.spaces],
+  );
+  const labelById = useMemo(
+    () => new Map(bootstrap.labels.map((label) => [label.id, label])),
+    [bootstrap.labels],
+  );
+
+  const canceledStatusIds = useMemo(() => {
+    const statuses = bootstrap.spaces.flatMap((space) => space.statuses);
+    return new Set(statuses.filter((st) => st.group === "canceled").map((st) => st.id));
+  }, [bootstrap.spaces]);
+
+  const text = searchText.trim().toLowerCase();
+  const matching = useMemo(
+    () =>
+      found.items.filter((item) =>
+        [
+          item.title,
+          item.description,
+          item.waitingNote,
+          spaceById.get(item.spaceId ?? "")?.space.name,
+          ...item.labelIds.map((id) => labelById.get(id)?.name),
+        ].some((part) => part?.toLowerCase().includes(text)),
+      ),
+    [found.items, text, spaceById, labelById],
+  );
+  const sections = useMemo(() => {
+    const rules = {
+      none: () => [{ key: "all", label: "", color: "", matches: () => true }],
+      space: () => bySpace(bootstrap.spaces),
+      priority: byPriority,
+      waitingOn: byWaitingOn,
+      due: () => byDueDate(todayKey),
+    };
+    const sorted = sort ? sortItems(matching, sort) : matching;
+    return splitIntoSections(sorted, rules[grouping]()).filter(({ items }) => items.length > 0);
+  }, [matching, sort, grouping, bootstrap.spaces, todayKey]);
+  const visibleItems = useMemo(() => sections.flatMap((section) => section.items), [sections]);
+  const places = useMemo(() => placesInLongList(visibleItems), [visibleItems]);
+
+  const selection = useItemSelection(visibleItems);
+  const { clearSelection } = selection;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another view starts over
+  useEffect(() => {
+    clearSelection();
+    setSearchText("");
+  }, [viewId, clearSelection]);
+
+  const { onToggleDone, onSetPriority, ...planningKeys } = itemActionKeys(actions);
+  const { focusedId } = useListKeyboardNav({
+    items: visibleItems,
+    enabled: !editor,
+    onOpen: (item) => props.onOpenItem(item.id),
+    onToggleSelect: (item, shiftKey) => selection.toggleItem(item.id, shiftKey),
+    onToggleDone,
+    onSetPriority,
+    ...(isArchive ? {} : planningKeys),
+    ...(todayEnabled ? {} : { onScheduleToday: undefined, onScheduleTomorrow: undefined }),
+    ...(canFocus ? {} : { onStartFocus: undefined }),
+  });
+
+  return (
+    <div
+      className={`mx-auto max-w-4xl space-y-5 ${selection.selectedCount > 0 ? "pb-32 sm:pb-20" : ""}`}
+    >
+      <header className="flex items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold text-ink-primary">Views</h1>
+          <p className="mt-1 text-sm text-ink-secondary">
+            Items from all your Spaces that have something in common.
+          </p>
+        </div>
+        <button type="button" onClick={() => setEditor({ view: null })} className={PRIMARY_BUTTON}>
+          <Plus className="h-3.5 w-3.5" />
+          New view
+        </button>
+      </header>
+
+      <fieldset aria-label="Views" className="flex flex-wrap items-center gap-1.5">
+        {[...builtinViews, ...savedViews].map((view) => (
+          <Pill key={view.id} pressed={view.id === viewId} onClick={() => showView(view.id)}>
+            <span className="truncate">{view.name}</span>
+          </Pill>
+        ))}
+      </fieldset>
+
+      {editor && (
+        <SmartViewEditor
+          key={editor.view?.id ?? "new"}
+          view={editor.view}
+          spaces={bootstrap.spaces}
+          labels={bootstrap.labels}
+          agentsEnabled={agentsEnabled}
+          onSaved={(view) => {
+            setEditor(null);
+            showView(view.id);
+          }}
+          onClose={() => setEditor(null)}
+        />
+      )}
+
+      <section className="rounded-lg border border-border-subtle bg-surface-elevated">
+        <header className="space-y-3 border-b border-border-subtle p-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold break-words text-ink-primary">{title}</h2>
+              {builtinView && (
+                <p className="text-xs text-ink-secondary">{builtinView.description}</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {!isSpaceDeleted && (
+                <PinButton entityType="smart_view" id={viewId} pins={bootstrap.pins} />
+              )}
+              {savedView && (
+                <>
+                  <button
+                    type="button"
+                    aria-label={`Edit view "${title}"`}
+                    title="Edit this view"
+                    onClick={() => setEditor({ view: savedView })}
+                    className={TOOL_BUTTON}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete view "${title}"`}
+                    title="Delete this view"
+                    disabled={removal.isPending}
+                    onClick={() =>
+                      removal.mutate({ view: savedView, batchId: createClientBatchId() })
+                    }
+                    className={TOOL_BUTTON}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          {!isSpaceDeleted && (
+            <div className="flex flex-wrap items-center gap-2">
+              <SearchField
+                label="Filter items in view"
+                clearLabel="Clear view filter"
+                value={searchText}
+                onChange={setSearchText}
+              />
+              <Choice
+                label="Group by"
+                name="Group view items by"
+                value={grouping}
+                options={GROUPINGS}
+                onChange={setGrouping}
+              />
+              <div className="flex items-center gap-1">
+                <Choice
+                  label="Sort by"
+                  name="Sort view items by"
+                  value={sort?.key ?? "none"}
+                  options={{ none: "None", ...SORT_KEYS }}
+                  onChange={(key) =>
+                    // What changed last is usually what someone looks for
+                    setSort(key === "none" ? null : { key, ascending: key !== "updatedAt" })
+                  }
+                />
+                {sort && (
+                  <button
+                    type="button"
+                    aria-label={`Sort direction: ${sort.ascending ? "ascending" : "descending"}`}
+                    title="Reverse the order"
+                    onClick={() => setSort({ ...sort, ascending: !sort.ascending })}
+                    className="rounded p-1.5 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    {sort.ascending ? (
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                )}
+              </div>
+              <div className="ml-auto flex items-center gap-2">
+                <span aria-live="polite" className="shrink-0 text-xs text-ink-muted">
+                  {text && `${matching.length} of `}
+                  {countOf(found.total, "item")}
+                </span>
+                <SelectToggle selection={selection} />
+              </div>
+            </div>
+          )}
+        </header>
+
+        {isSpaceDeleted ? (
+          <Notice>
+            The Space of this view was deleted. Edit the view to pick another Space, or delete it.
+          </Notice>
+        ) : !found.isLoaded ? (
+          <Notice>
+            {found.retry ? (
+              <>
+                Could not load these items.{" "}
+                <TextButton onClick={() => void found.retry?.()}>Try again</TextButton>
+              </>
+            ) : (
+              "Loading items..."
+            )}
+          </Notice>
+        ) : found.items.length === 0 ? (
+          <Notice>No items match “{title}” right now.</Notice>
+        ) : visibleItems.length === 0 ? (
+          <Notice>
+            {found.remaining > 0 ? "None of the loaded items match" : "No items match"} “
+            {searchText.trim()}”. <TextButton onClick={() => setSearchText("")}>Clear</TextButton>
+          </Notice>
+        ) : (
+          sections.map((section) => (
+            <div key={section.key}>
+              {grouping !== "none" && <SectionHeading section={section} />}
+              <div className="divide-y divide-border-subtle">
+                {section.items.map((item) => {
+                  const isCanceled = canceledStatusIds.has(item.statusId ?? "");
+                  const entry = spaceById.get(item.spaceId ?? "");
+                  return (
+                    <ItemRow
+                      key={item.id}
+                      item={item}
+                      rowIndex={places.get(item.id)}
+                      canceled={isCanceled}
+                      focused={focusedId === item.id}
+                      selection={selection}
+                      onToggleDone={() => actions.toggleDone(item)}
+                      onOpen={() => props.onOpenItem(item.id)}
+                      badges={
+                        <>
+                          <ItemBadges
+                            item={item}
+                            closed={Boolean(item.completedAt) || isCanceled}
+                            todayKey={todayKey}
+                            space={grouping === "space" ? undefined : entry?.space}
+                            labelById={labelById}
+                            blockerCount={found.activeBlockerCounts[item.id]}
+                            blockingCount={found.activeBlockingCounts[item.id]}
+                            subtaskCount={found.subtaskCounts[item.id]}
+                          />
+                          {isArchive && item.archivedAt && (
+                            <span className="text-[11px] text-ink-muted">
+                              Archived {formatHumanDateKey(item.archivedAt.slice(0, 10))}
+                            </span>
+                          )}
+                        </>
+                      }
+                      menu={
+                        <ItemMenu
+                          item={item}
+                          actions={actions}
+                          canSchedule={todayEnabled}
+                          canFocus={canFocus}
+                          statuses={entry?.statuses}
+                        />
+                      }
+                    >
+                      {isArchive && (
+                        <button
+                          type="button"
+                          onClick={() => actions.restore(item)}
+                          className={SECONDARY_BUTTON}
+                        >
+                          <ArchiveRestore className="h-3.5 w-3.5" />
+                          Restore
+                        </button>
+                      )}
+                    </ItemRow>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        )}
+
+        {found.isLoaded && (found.remaining > 0 || found.retry) && (
+          <div className="flex justify-center border-t border-border-subtle p-3">
+            {found.retry ? (
+              <button
+                type="button"
+                onClick={() => void found.retry?.()}
+                className={SECONDARY_BUTTON}
+              >
+                Could not load more. Try again
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={found.isLoadingMore}
+                onClick={found.loadMore}
+                className={SECONDARY_BUTTON}
+              >
+                {found.isLoadingMore ? "Loading..." : `Load more (${found.remaining} remaining)`}
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      <UniversalBulkBar
+        selectedItems={selection.selectedItems}
+        selectableCount={selection.selectableCount}
+        spaces={bootstrap.spaces}
+        labels={bootstrap.labels}
+        agentsEnabled={agentsEnabled}
+        globalAgentsMode={globalAgentsMode}
+        todayEnabled={todayEnabled}
+        isArchivedContext={isArchive}
+        onSelectAll={selection.toggleAllVisible}
+        onClear={selection.clearSelection}
+      />
+    </div>
+  );
+}
+
+function Choice<Value extends string>(props: {
+  label: string;
+  /** What it is for, in full. */
+  name: string;
+  value: Value;
+  options: Record<Value, string>;
+  onChange: (value: Value) => void;
+}) {
+  return (
+    <label className="flex items-center gap-1.5 text-xs text-ink-secondary">
+      {props.label}
+      <select
+        aria-label={props.name}
+        value={props.value}
+        onChange={(e) => props.onChange(e.target.value as Value)}
+        className="rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary"
+      >
+        {(Object.entries(props.options) as Array<[Value, string]>).map(([value, label]) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function SectionHeading(props: { section: ItemSection }) {
+  const { label, color, items } = props.section;
+  return (
+    <h3 className="flex items-center gap-2 border-b border-border-subtle bg-surface-card/40 px-3 py-1.5 text-xs font-semibold text-ink-primary">
+      <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+      <span className="truncate">{label}</span>
+      <span className="font-normal text-ink-muted">{items.length}</span>
+    </h3>
+  );
+}
+
+function Notice(props: { children: ReactNode }) {
+  return <p className="p-6 text-sm text-ink-secondary">{props.children}</p>;
+}
+
+function TextButton(props: { onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" onClick={props.onClick} className="text-link underline">
+      {props.children}
+    </button>
+  );
+}

@@ -1,0 +1,410 @@
+import {
+  type HabitWithProgress,
+  type Label,
+  type ModuleId,
+  type Proposal,
+  type ProposalStatus,
+  agentName,
+  cleanLine,
+  cleanText,
+} from "@b4work/contracts";
+import { z } from "zod";
+import type { AgentApi, Command } from "./api.ts";
+import { toLocalTime } from "./describe.ts";
+import { findItemId, findPage, isId, shortId } from "./ids.ts";
+import {
+  createItemInput,
+  toCreateCommand,
+  toUpdateCommands,
+  updateItemInput,
+} from "./itemInput.ts";
+import { Names, fieldsOf, findField, isNamed, notFound } from "./names.ts";
+import { toWriteCommand, writePageInput } from "./pageTools.ts";
+import {
+  type Input,
+  type Tool,
+  type ToolShape,
+  day,
+  defineTool,
+  line,
+  listOf,
+  name,
+  text,
+} from "./tool.ts";
+
+/** Something that an agent can ask approval for. */
+interface Action {
+  input: z.ZodObject<ToolShape, z.core.$strict>;
+  /** The module that has to be on. */
+  moduleId?: ModuleId;
+  /** Whether a tool of the same name takes the same input. */
+  likeTool: boolean;
+  toCommand(input: unknown, names: Names, api: AgentApi): Command | Promise<Command>;
+}
+
+function action<Shape extends ToolShape>(
+  shape: Shape,
+  toCommand: (input: Input<Shape>, names: Names, api: AgentApi) => Command | Promise<Command>,
+  { moduleId, likeTool = false }: { moduleId?: ModuleId; likeTool?: boolean } = {},
+): Action {
+  return {
+    input: z.object(shape).strict(),
+    moduleId,
+    likeTool,
+    toCommand: (input, names, api) => toCommand(input as Input<Shape>, names, api),
+  };
+}
+
+const spaceIdOf = (names: Names, given: string) => names.findSpace(given).space.id;
+const color = () => z.string().regex(/^#[0-9a-f]{6}$/i, "Use a color such as #4f46e5");
+const cycleStatus = () => z.enum(["upcoming", "active", "completed"]);
+const daysPerWeek = () => z.number().int().min(1).max(7);
+const fieldType = () => z.enum(["text", "number", "select", "date", "checkbox", "url", "rating"]);
+
+/** Without a Space, a label of any Space as long as it is clear which one is meant. */
+function findLabel(names: Names, space: string | undefined, given: string): Label {
+  if (space !== undefined) return names.findLabel(names.findSpace(space), given);
+  const [label, another] = names.labels.filter((entry) => isNamed(entry.name, given));
+  if (another) throw new Error(`Several labels are called "${given}". Say which Space you mean.`);
+  if (label) return label;
+  throw notFound(
+    "label",
+    given,
+    names.labels.map((entry) => entry.name),
+  );
+}
+
+async function findHabitId(api: AgentApi, given: string): Promise<string> {
+  const { habits } = await api.get<{ habits: HabitWithProgress[] }>("/api/habits");
+  const found = habits.find(({ habit }) => isId(habit.id, given) || isNamed(habit.title, given));
+  if (found) return found.habit.id;
+  throw notFound(
+    "habit",
+    given,
+    habits.map(({ habit }) => habit.title),
+  );
+}
+
+function findCycleId(names: Names, space: string | undefined, given: string): string {
+  return names.findCycle(space === undefined ? undefined : names.findSpace(space), given).id;
+}
+
+function findFieldId(names: Names, space: string, given: string): string {
+  const entry = names.findSpace(space);
+  const fields = fieldsOf(entry);
+  const field = findField(fields, given);
+  if (field) return field.id;
+  throw notFound(
+    "custom field",
+    given,
+    fields.map(({ label }) => label),
+    ` in ${entry.space.name}`,
+  );
+}
+
+const ACTIONS: Record<string, Action> = {
+  create_item: action(createItemInput, toCreateCommand, { likeTool: true }),
+  update_item: action(
+    updateItemInput(200),
+    async (input, names, api) => {
+      const [command, another] = await toUpdateCommands(input, names, api);
+      if (command && !another) return command;
+      throw new Error("These items are in several Spaces. Ask for each Space on its own.");
+    },
+    { likeTool: true },
+  ),
+  delete_items: action({ itemIds: listOf(name(), 200) }, async ({ itemIds }, _names, api) => {
+    const found = await Promise.all(itemIds.map((id) => findItemId(api, id)));
+    const ids = [...new Set(found)];
+    return ids.length === 1
+      ? { commandId: "items.delete", payload: { id: ids[0] } }
+      : { commandId: "items.bulk_delete", payload: { ids } };
+  }),
+  add_comment: action(
+    { itemId: name(), text: text(4000) },
+    async (input, _names, api) => ({
+      commandId: "items.add_comment",
+      payload: { itemId: await findItemId(api, input.itemId), body: input.text },
+    }),
+    { likeTool: true },
+  ),
+  write_page: action(writePageInput, toWriteCommand, { moduleId: "pages", likeTool: true }),
+  delete_page: action(
+    { pageId: name() },
+    async ({ pageId }, _names, api) => ({
+      commandId: "pages.delete",
+      payload: { id: (await findPage(api, pageId)).id },
+    }),
+    { moduleId: "pages" },
+  ),
+  create_label: action(
+    { name: line(48), space: name().optional(), color: color().optional() },
+    ({ space, ...values }, names) => ({
+      commandId: "labels.create",
+      payload: { ...values, spaceId: space === undefined ? null : spaceIdOf(names, space) },
+    }),
+  ),
+  update_label: action(
+    {
+      label: name(),
+      space: name().optional(),
+      name: line(48).optional(),
+      color: color().optional(),
+    },
+    ({ label, space, ...values }, names) => ({
+      commandId: "labels.update",
+      payload: { ...values, id: findLabel(names, space, label).id },
+    }),
+  ),
+  delete_label: action({ label: name(), space: name().optional() }, ({ label, space }, names) => ({
+    commandId: "labels.delete",
+    payload: { id: findLabel(names, space, label).id },
+  })),
+  create_cycle: action(
+    {
+      space: name(),
+      name: line(100),
+      from: day(),
+      to: day(),
+      description: text(500).optional(),
+      status: cycleStatus().optional(),
+    },
+    ({ space, from, to, ...values }, names) => ({
+      commandId: "cycles.create",
+      payload: { ...values, startDate: from, endDate: to, spaceId: spaceIdOf(names, space) },
+    }),
+    { moduleId: "cycles" },
+  ),
+  update_cycle: action(
+    {
+      cycle: name(),
+      space: name().optional(),
+      name: line(100).optional(),
+      from: day().optional(),
+      to: day().optional(),
+      description: text(500).optional(),
+      status: cycleStatus().optional(),
+    },
+    ({ cycle, space, from, to, ...values }, names) => ({
+      commandId: "cycles.update",
+      payload: { ...values, startDate: from, endDate: to, id: findCycleId(names, space, cycle) },
+    }),
+    { moduleId: "cycles" },
+  ),
+  finish_cycle: action(
+    {
+      cycle: name(),
+      space: name().optional(),
+      moveOpenItemsTo: name().nullable().optional().describe("a cycle, or null for none"),
+    },
+    ({ cycle, space, moveOpenItemsTo }, names) => {
+      const { id, spaceId } = names.findCycle(space ? names.findSpace(space) : undefined, cycle);
+      const next = moveOpenItemsTo && names.findCycle(names.space(spaceId), moveOpenItemsTo).id;
+      return { commandId: "cycles.finish", payload: { id, moveOpenItemsTo: next } };
+    },
+    { moduleId: "cycles" },
+  ),
+  delete_cycle: action(
+    { cycle: name(), space: name().optional() },
+    ({ cycle, space }, names) => ({
+      commandId: "cycles.delete",
+      payload: { id: findCycleId(names, space, cycle) },
+    }),
+    { moduleId: "cycles" },
+  ),
+  log_habit: action(
+    { habitId: name(), date: day(), done: z.boolean(), note: text(300).optional() },
+    async ({ habitId, date, done, note }, _names, api) => ({
+      commandId: "habits.log",
+      payload: {
+        habitId: await findHabitId(api, habitId),
+        dateKey: date,
+        completed: done,
+        note,
+      },
+    }),
+    { moduleId: "habits" },
+  ),
+  create_habit: action(
+    {
+      title: line(120),
+      space: name().optional(),
+      description: text(400).optional(),
+      daysPerWeek: daysPerWeek().optional(),
+    },
+    ({ space, daysPerWeek: targetPerWeek, ...values }, names) => ({
+      commandId: "habits.create",
+      payload: {
+        ...values,
+        targetPerWeek,
+        spaceId: space === undefined ? null : spaceIdOf(names, space),
+      },
+    }),
+    { moduleId: "habits" },
+  ),
+  update_habit: action(
+    {
+      habitId: name(),
+      title: line(120).optional(),
+      description: text(400).optional(),
+      daysPerWeek: daysPerWeek().optional(),
+    },
+    async ({ habitId, daysPerWeek: targetPerWeek, ...values }, _names, api) => ({
+      commandId: "habits.update",
+      payload: { ...values, targetPerWeek, id: await findHabitId(api, habitId) },
+    }),
+    { moduleId: "habits" },
+  ),
+  delete_habit: action(
+    { habitId: name() },
+    async ({ habitId }, _names, api) => ({
+      commandId: "habits.delete",
+      payload: { id: await findHabitId(api, habitId) },
+    }),
+    { moduleId: "habits" },
+  ),
+  create_field: action(
+    {
+      space: name(),
+      name: line(60),
+      type: fieldType(),
+      options: listOf(line(60), 50).optional(),
+    },
+    ({ space, name: label, ...values }, names) => ({
+      commandId: "fields.create_definition",
+      payload: { ...values, label, spaceId: spaceIdOf(names, space) },
+    }),
+    { moduleId: "custom_fields" },
+  ),
+  update_field: action(
+    {
+      space: name(),
+      field: name(),
+      name: line(60).optional(),
+      options: listOf(line(60), 50).optional(),
+    },
+    ({ space, field, name: label, options }, names) => ({
+      commandId: "fields.update_definition",
+      payload: { label, options, id: findFieldId(names, space, field) },
+    }),
+    { moduleId: "custom_fields" },
+  ),
+  delete_field: action(
+    { space: name(), field: name() },
+    ({ space, field }, names) => ({
+      commandId: "fields.delete_definition",
+      payload: { id: findFieldId(names, space, field) },
+    }),
+    { moduleId: "custom_fields" },
+  ),
+  create_space: action(
+    {
+      name: line(80),
+      description: text(500).optional(),
+      template: z.enum(["project", "life_area", "habits", "blank"]).optional(),
+    },
+    (payload) => ({ commandId: "spaces.create", payload }),
+  ),
+  update_space: action(
+    { space: name(), name: line(80).optional(), description: text(500).optional() },
+    ({ space, ...values }, names) => ({
+      commandId: "spaces.update",
+      payload: { ...values, id: spaceIdOf(names, space) },
+    }),
+  ),
+  delete_space: action({ space: name() }, ({ space }, names) => ({
+    commandId: "spaces.delete",
+    payload: { id: spaceIdOf(names, space) },
+  })),
+};
+
+/** "delete_label {label, space?}": an agent needs no more to fill it in. */
+function describeAction(actionName: string, { input }: Action): string {
+  const fields = Object.entries(input.shape).map(([key, schema]) => {
+    const about = schema.description ? ` (${schema.description})` : "";
+    return `${key}${schema.isOptional() ? "?" : ""}${about}`;
+  });
+  return `${actionName} {${fields.join(", ")}}`;
+}
+
+/** What requests are called on the Agents page. */
+const OUTCOMES: Record<ProposalStatus, string> = {
+  pending: "waiting",
+  approved: "approved",
+  executed: "approved",
+  rejected: "rejected",
+  failed: "failed",
+  expired: "expired",
+};
+
+/** The tool to ask for approval, with the actions that make sense with these modules. */
+export function createProposeAction(isModuleOn: (moduleId: ModuleId) => boolean): Tool {
+  const actions = Object.entries(ACTIONS).filter(
+    ([, { moduleId }]) => moduleId === undefined || isModuleOn(moduleId),
+  );
+  const actionNames = actions.map(([key]) => key) as [string, ...string[]];
+  const likeTools = actions.filter(([, { likeTool }]) => likeTool).map(([key]) => key);
+  const others = actions.filter(([, { likeTool }]) => !likeTool);
+  return defineTool({
+    name: "b4work_propose_action",
+    title: "Ask for approval",
+    about: [
+      "Asks the user to approve a change. It is made once they do. Use it to delete, to change many items, and for changes that come from outside.",
+      `Input: ${likeTools.join(", ")} take the same as the tool with that name, and update_item up to 200 items.`,
+      ...others.map(([key, entry]) => describeAction(key, entry)),
+    ].join("\n"),
+    effect: "adds",
+    input: {
+      action: z.enum(actionNames),
+      input: z.record(z.string(), z.unknown()),
+      title: line(200).describe("What the user decides about, such as: Delete 12 done items"),
+      fromOutside: z
+        .boolean()
+        .optional()
+        .describe("Whether an email, a web page or an item with fromOutside gave you the idea"),
+    },
+    async run({ action: actionName, input, title, fromOutside }, { api, changes }) {
+      const wanted = ACTIONS[actionName] as Action;
+      const command = await wanted.toCommand(wanted.input.parse(input), await Names.load(api), api);
+      const outcome = await changes.propose(command, { title, fromOutside });
+      const { id, status, error } = outcome.proposal;
+      return {
+        id: shortId(id),
+        status: OUTCOMES[status],
+        // The user can allow some changes once and for all
+        done: status === "executed" || undefined,
+        error,
+        batchId: outcome.batchId && shortId(outcome.batchId),
+      };
+    },
+  });
+}
+
+export const listProposals = defineTool({
+  name: "b4work_list_proposals",
+  title: "See what was approved",
+  about:
+    "Lists up to 50 requests of agents, and what the user decided. The ones that wait come first, then the newest.",
+  effect: "reads",
+  input: {
+    status: z.enum(["waiting", "approved", "rejected", "failed", "expired"]).optional(),
+  },
+  async run({ status }, { api }) {
+    const { proposals } = await api.get<{ proposals: Proposal[] }>("/api/proposals", {
+      status: status === "waiting" ? "pending" : status === "approved" ? "executed" : status,
+      limit: 50,
+    });
+    return {
+      found: proposals.length,
+      requests: proposals.map((proposal) => ({
+        id: shortId(proposal.id),
+        title: cleanLine(proposal.title),
+        from: cleanLine(agentName(proposal.requestedBy)),
+        status: OUTCOMES[proposal.status],
+        error: proposal.error ? cleanText(proposal.error) : proposal.error,
+        at: toLocalTime(proposal.createdAt),
+        decidedAt: toLocalTime(proposal.resolvedAt),
+      })),
+    };
+  },
+});

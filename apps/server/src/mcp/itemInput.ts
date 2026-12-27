@@ -1,0 +1,428 @@
+import { randomUUID } from "node:crypto";
+import {
+  type FieldDefinition,
+  type Item,
+  type ItemLink,
+  type ItemLinkInput,
+  type SpaceWithMeta,
+  type WaitingOn,
+  cleanLine,
+  cleanText,
+  inferItemLinkKind,
+  isDateKey,
+  normalizeItemLinkKey,
+  validateItemLinkUrl,
+} from "@b4work/contracts";
+import { parseSpaceItemTemplates } from "@b4work/core";
+import { z } from "zod";
+import type { AgentApi, Command } from "./api.ts";
+import { WAITING_ON } from "./describe.ts";
+import { findItem, findItemId } from "./ids.ts";
+import { type Names, fieldsOf, findField, isNamed, notFound } from "./names.ts";
+import { type Input, day, line, listOf, markdown, name, version } from "./tool.ts";
+
+const PRIORITIES = ["none", "low", "medium", "high", "urgent"] as const;
+const WAITING = Object.values(WAITING_ON) as [AgentWaitingOn, ...AgentWaitingOn[]];
+export type AgentWaitingOn = (typeof WAITING_ON)[WaitingOn];
+
+export function toWaitingOn(given: AgentWaitingOn): WaitingOn {
+  const [found] = Object.entries(WAITING_ON).find(([, value]) => value === given) ?? [];
+  return found as WaitingOn;
+}
+
+export const priority = () => z.enum(PRIORITIES);
+export const waitingOn = () => z.enum(WAITING);
+const daySlot = () => z.enum(["morning", "afternoon", "evening"]);
+const minutes = () => z.number().int().min(1).max(480);
+const repeatRule = () =>
+  z
+    .object({
+      frequency: z.enum(["daily", "weekdays", "weekly", "monthly"]),
+      interval: z.number().int().min(1).max(365).optional(),
+      from: z
+        .enum(["scheduled", "completion"])
+        .optional()
+        .describe("What the next day counts from: the planned day, or the day it was done"),
+    })
+    .strict();
+const itemIds = () => listOf(name(), 20).describe("IDs of the items that have to be done first");
+const customFields = () =>
+  z.record(z.string(), z.unknown()).describe("Custom fields of the Space, by name");
+
+export const createItemInput = {
+  title: line(240).optional(),
+  space: name().optional(),
+  description: markdown()
+    .optional()
+    .describe("Markdown. [Title](b4work://item/<id>) links to an item"),
+  status: name().optional(),
+  priority: priority().optional(),
+  labels: listOf(name(), 20).optional(),
+  cycle: name().optional(),
+  scheduledFor: day().optional().describe("Day to work on it, such as 2026-12-24"),
+  daySlot: daySlot().optional(),
+  dueOn: day().optional().describe("Deadline"),
+  estimatedMinutes: minutes().optional(),
+  repeatRule: repeatRule().optional(),
+  waitingOn: waitingOn().optional(),
+  waitingNote: line(500).optional().describe("What it waits for"),
+  agentRef: line(500).optional().describe("Agent, chat, branch or pull request"),
+  links: z
+    .array(z.object({ url: line(2048), title: line(120).optional() }).strict())
+    .max(10)
+    .optional()
+    .describe("Such as a pull request or page to look at"),
+  parentId: name().optional().describe("Makes it a subtask of this item"),
+  blockedBy: itemIds().optional(),
+  fields: customFields().optional(),
+  template: name().optional().describe("Start from this template of the Space"),
+  copyOf: name().optional().describe("Copy this item, with its subtasks"),
+};
+
+export function updateItemInput(maxItems: number) {
+  return {
+    itemIds: listOf(name(), maxItems),
+    title: line(240).optional(),
+    space: name().nullable().optional(),
+    description: markdown()
+      .optional()
+      .describe("Replaces the old one. Markdown. [Title](b4work://item/<id>) links to an item"),
+    status: name().optional(),
+    priority: priority().optional(),
+    addLabels: listOf(name(), 20).optional(),
+    removeLabels: listOf(name(), 20).optional(),
+    labels: listOf(name(), 20).optional().describe("Replaces all labels"),
+    cycle: name().nullable().optional(),
+    scheduledFor: day().nullable().optional().describe("Day to work on it, such as 2026-12-24"),
+    daySlot: daySlot().nullable().optional(),
+    dueOn: day().nullable().optional().describe("Deadline"),
+    estimatedMinutes: minutes().nullable().optional(),
+    repeatRule: repeatRule().nullable().optional(),
+    waitingOn: waitingOn().nullable().optional(),
+    waitingNote: line(500).nullable().optional().describe("What it waits for"),
+    agentRef: line(500).nullable().optional().describe("Agent, chat, branch or pull request"),
+    links: z
+      .array(z.object({ url: line(2048), title: line(120).optional() }).strict())
+      .max(10)
+      .nullable()
+      .optional()
+      .describe("Adds links such as a pull request or page, or null to clear all links"),
+    removeLinks: listOf(line(2048), 10)
+      .optional()
+      .describe("Removes links by URL without touching other links"),
+    parentId: name().nullable().optional().describe("Makes it a subtask of this item"),
+    blockedBy: itemIds().optional(),
+    fields: customFields().optional(),
+    completed: z.boolean().optional(),
+    archived: z.boolean().optional(),
+    skipOccurrence: z
+      .boolean()
+      .optional()
+      .describe("Moves a repeating item to its next day without doing it"),
+    expectedVersion: version().optional(),
+  };
+}
+
+export type CreateItemInput = Input<typeof createItemInput>;
+export type UpdateItemInput = Input<ReturnType<typeof updateItemInput>>;
+
+/** The change of an item that these words ask for, with IDs in place of names. */
+async function toPayload(
+  input: Omit<
+    UpdateItemInput,
+    "itemIds" | "completed" | "archived" | "skipOccurrence" | "links" | "removeLinks"
+  >,
+  space: SpaceWithMeta | undefined,
+  names: Names,
+  api: AgentApi,
+) {
+  const {
+    space: _,
+    status,
+    labels,
+    addLabels: _add,
+    removeLabels: _remove,
+    cycle,
+    dueOn,
+    waitingOn,
+    parentId,
+    blockedBy,
+    fields,
+    ...rest
+  } = input;
+  return {
+    ...rest,
+    statusId: status && names.findStatus(space, status).id,
+    labelIds: labels?.map((label) => names.findLabel(space, label).id),
+    cycleId: cycle && names.findCycle(space, cycle).id,
+    dueAt: dueOn && `${dueOn}T23:59:59.000Z`,
+    waitingOn: waitingOn && toWaitingOn(waitingOn),
+    parentId: parentId && (await findItemId(api, parentId)),
+    blockedByIds: blockedBy && (await Promise.all(blockedBy.map((id) => findItemId(api, id)))),
+    fields: fields && toFieldValues(space, fields),
+  };
+}
+
+function toFieldValues(space: SpaceWithMeta | undefined, given: Record<string, unknown>) {
+  const fields = fieldsOf(space);
+  const entries = Object.entries(given).map(([wanted, value]) => {
+    const field = findField(fields, wanted);
+    if (!field) {
+      const where = space ? ` in ${space.space.name}` : " for items without a Space";
+      throw notFound(
+        "custom field",
+        wanted,
+        fields.map(({ label }) => label),
+        where,
+      );
+    }
+    return [field.key, value === null ? null : toFieldValue(field, value)];
+  });
+  return Object.fromEntries(entries);
+}
+
+function toFieldValue({ label, type, options }: FieldDefinition, value: unknown): unknown {
+  switch (type) {
+    case "checkbox":
+      if (typeof value === "boolean") return value;
+      throw new Error(`"${label}" is true or false.`);
+    case "number":
+      if (typeof value === "number") return value;
+      throw new Error(`"${label}" is a number.`);
+    case "rating":
+      if ([1, 2, 3, 4, 5].includes(value as number)) return value;
+      throw new Error(`"${label}" is a number from 1 to 5.`);
+    case "date":
+      if (isDateKey(value)) return value;
+      throw new Error(`"${label}" is a date, such as 2026-12-24.`);
+    case "select": {
+      const option = options.find((entry) => isNamed(entry, String(value)));
+      if (option !== undefined) return option;
+      throw notFound("option", String(value), options, ` for "${label}"`);
+    }
+    case "url":
+      if (typeof value === "string") return cleanLine(value);
+      throw new Error(`"${label}" is a text.`);
+    default:
+      if (typeof value === "string") return cleanText(value);
+      throw new Error(`"${label}" is a text.`);
+  }
+}
+
+/** Without what an agent left out. */
+function givenKeys(input: Record<string, unknown>): string[] {
+  return Object.keys(input).filter((key) => input[key] !== undefined);
+}
+
+function assertOnly(input: Record<string, unknown>, allowed: readonly string[], why: string) {
+  const others = givenKeys(input).filter((key) => !allowed.includes(key));
+  if (others.length > 0) throw new Error(`${why}: ${others.join(", ")}.`);
+}
+
+export async function toCreateCommand(
+  input: CreateItemInput,
+  names: Names,
+  api: AgentApi,
+): Promise<Command> {
+  const { template, copyOf, title } = input;
+  if (copyOf !== undefined) {
+    assertOnly(
+      input,
+      ["copyOf", "title", "scheduledFor"],
+      "Change these with b4work_update_item, once there is a copy",
+    );
+    const payload = { id: await findItemId(api, copyOf), title, scheduledFor: input.scheduledFor };
+    return { commandId: "items.duplicate", payload };
+  }
+
+  // A subtask belongs to the Space of its item
+  const parent =
+    input.parentId !== undefined && input.space === undefined
+      ? await findItem(api, input.parentId)
+      : null;
+  const space =
+    input.space === undefined ? names.space(parent?.spaceId ?? null) : names.findSpace(input.space);
+
+  if (template !== undefined) {
+    const fromTemplate = ["template", "title", "space", "status", "cycle", "scheduledFor"];
+    assertOnly(
+      input,
+      [...fromTemplate, "dueOn", "waitingOn", "waitingNote"],
+      "Change these with b4work_update_item, once there is an item",
+    );
+    if (!space) throw new Error("Say which Space has this template.");
+    const templates = parseSpaceItemTemplates(space.space.settings);
+    const found = templates.find((entry) => isNamed(entry.name, template));
+    if (!found) {
+      throw notFound(
+        "template",
+        template,
+        templates.map((entry) => entry.name),
+        ` in ${space.space.name}`,
+      );
+    }
+    const { template: _, links: _links, ...values } = input;
+    const payload = await toPayload(values, space, names, api);
+    return {
+      commandId: "items.instantiate_template",
+      payload: { ...payload, spaceId: space.space.id, templateId: found.id },
+    };
+  }
+
+  if (title === undefined) throw new Error("Give the item a title.");
+  const { links, ...rest } = input;
+  const meta = toMetaLinks(links);
+  const payload = await toPayload(rest, space, names, api);
+  return {
+    commandId: "items.create",
+    payload: { ...payload, spaceId: space?.space.id ?? null, ...(meta ? { meta } : {}) },
+  };
+}
+
+function toMetaLinks(
+  given: ReadonlyArray<{ url: string; title?: string }> | undefined,
+): { links: ItemLink[] } | undefined {
+  if (!given?.length) return undefined;
+  const seen = new Set<string>();
+  const out: ItemLink[] = [];
+  for (const { url, title } of given) {
+    const check = validateItemLinkUrl(url);
+    if (!check.ok) throw new Error(check.error);
+    const key = normalizeItemLinkKey(check.url);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: randomUUID().slice(0, 12),
+      url: check.url,
+      ...(title ? { title } : {}),
+      kind: inferItemLinkKind(check.url),
+    });
+  }
+  return out.length > 0 ? { links: out } : undefined;
+}
+
+function toLinkInputs(given: ReadonlyArray<{ url: string; title?: string }>): ItemLinkInput[] {
+  const byUrl = new Map<string, number>();
+  const out: ItemLinkInput[] = [];
+  for (const { url, title } of given) {
+    const check = validateItemLinkUrl(url);
+    if (!check.ok) throw new Error(check.error);
+    const key = normalizeItemLinkKey(check.url);
+    const existingIndex = byUrl.get(key);
+    if (existingIndex !== undefined) {
+      if (title) {
+        const current = out[existingIndex];
+        if (current) out[existingIndex] = { ...current, title };
+      }
+      continue;
+    }
+    byUrl.set(key, out.length);
+    out.push({ url: check.url, ...(title ? { title } : {}) });
+  }
+  return out;
+}
+
+/** What `items.bulk_update` can't do. */
+const ONLY_FOR_ONE_ITEM = [
+  "title",
+  "description",
+  "labels",
+  "repeatRule",
+  "agentRef",
+  "links",
+  "removeLinks",
+  "parentId",
+  "blockedBy",
+  "fields",
+  "skipOccurrence",
+  "expectedVersion",
+];
+
+/** One change for each Space, because the same name has another ID in each. */
+export async function toUpdateCommands(
+  input: UpdateItemInput,
+  names: Names,
+  api: AgentApi,
+): Promise<Command[]> {
+  const { itemIds, completed, archived, skipOccurrence, links, removeLinks, ...changes } = input;
+  const found = await Promise.all(itemIds.map((id) => findItem(api, id)));
+  const items = [...new Map(found.map((item) => [item.id, item])).values()];
+  const [first] = items;
+  if (!first) throw new Error("Say which items to change.");
+
+  if (skipOccurrence) {
+    assertOnly(
+      input,
+      ["itemIds", "skipOccurrence", "expectedVersion"],
+      "Skipping goes on its own, without",
+    );
+    const payload = { id: first.id, expectedVersion: input.expectedVersion };
+    if (items.length === 1) return [{ commandId: "items.skip_occurrence", payload }];
+  }
+  if (givenKeys(input).every((key) => key === "itemIds" || key === "expectedVersion")) {
+    throw new Error("Say what to change.");
+  }
+
+  const now = new Date().toISOString();
+  const target =
+    changes.space === undefined || changes.space === null
+      ? changes.space
+      : names.findSpace(changes.space);
+  const spaceId = target === null ? null : target?.space.id;
+  const spaceOf = (item: Item) => names.space(spaceId === undefined ? item.spaceId : spaceId);
+  const toChange = async (space: SpaceWithMeta | undefined) => ({
+    ...(await toPayload(changes, space, names, api)),
+    spaceId,
+    completedAt: completed === undefined ? undefined : completed ? now : null,
+    archivedAt: archived === undefined ? undefined : archived ? now : null,
+  });
+  const { addLabels = [], removeLabels = [] } = changes;
+
+  if (items.length === 1) {
+    const space = spaceOf(first);
+    const change: Record<string, unknown> = await toChange(space);
+    if (addLabels.length > 0) {
+      change.addLabelIds = addLabels.map((label) => names.findLabel(space, label).id);
+    }
+    if (removeLabels.length > 0) {
+      change.removeLabelIds = names.labelIds(space, removeLabels);
+    }
+    if (links === null) {
+      change.clearLinks = true;
+    } else if (links !== undefined && links.length > 0) {
+      change.addLinks = toLinkInputs(links);
+    }
+    if (removeLinks && removeLinks.length > 0) {
+      change.removeLinkUrls = removeLinks.map((url) => {
+        const check = validateItemLinkUrl(url);
+        if (!check.ok) throw new Error(check.error);
+        return check.url;
+      });
+    }
+    return [{ commandId: "items.update", payload: { ...change, id: first.id } }];
+  }
+
+  const single = givenKeys(input).filter((key) => ONLY_FOR_ONE_ITEM.includes(key));
+  if (single.length > 0) {
+    throw new Error(`These can only be changed for one item at a time: ${single.join(", ")}.`);
+  }
+  const hasNames = Boolean(changes.status ?? changes.cycle ?? changes.addLabels ?? removeLabels[0]);
+  const groups = new Map<SpaceWithMeta | undefined, string[]>();
+  for (const item of items) {
+    const space = hasNames ? spaceOf(item) : undefined;
+    groups.set(space, [...(groups.get(space) ?? []), item.id]);
+  }
+  return Promise.all(
+    [...groups].map(async ([space, ids]) => ({
+      commandId: "items.bulk_update",
+      payload: {
+        ids,
+        patch: {
+          ...(await toChange(space)),
+          addLabelIds: changes.addLabels?.map((label) => names.findLabel(space, label).id),
+          removeLabelIds: changes.removeLabels && names.labelIds(space, changes.removeLabels),
+        },
+      },
+    })),
+  );
+}

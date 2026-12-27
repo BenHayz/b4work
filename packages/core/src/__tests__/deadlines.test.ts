@@ -1,0 +1,126 @@
+import type { CreateItemInput, Item } from "@b4work/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { B4WorkCore } from "../b4work.ts";
+import type { MutationOptions } from "../context.ts";
+
+const AGENT: MutationOptions = { actor: { type: "agent", id: "claude-code" } };
+
+describe("deadlines on Today", () => {
+  let today: string;
+  let core: B4WorkCore;
+
+  beforeEach(() => {
+    today = "2026-12-22";
+    core = new B4WorkCore(":memory:", { clock: () => new Date(`${today}T10:00:00`) });
+  });
+
+  afterEach(() => core.close());
+
+  function dueItem(title: string, dueKey: string, more: Partial<CreateItemInput> = {}): Item {
+    return core.createItem({ title, dueAt: `${dueKey}T23:59:59.000Z`, type: "task", ...more });
+  }
+
+  const dueTitles = () => (core.getTodaySummary().dueItems ?? []).map((item) => item.title);
+  const badge = () => core.getBootstrap().counts.todayAttention;
+
+  it("counts a deadline in the badge once it is due", () => {
+    const { space, statuses } = core.createSpace({ name: "Requests", template: "project" });
+    const canceled = statuses.find((s) => s.group === "canceled");
+    dueItem("Overdue in a Space", "2026-12-15", { spaceId: space.id });
+    dueItem("Due today", today);
+    expect(badge()).toBe(2);
+
+    dueItem("Due tomorrow", "2026-12-23");
+    dueItem("Canceled", "2026-12-15", { spaceId: space.id, statusId: canceled?.id });
+    core.updateItem(dueItem("Finished", "2026-12-15").id, {
+      completedAt: `${today}T09:00:00.000Z`,
+    });
+    expect(badge()).toBe(2);
+
+    // Already counted for another reason, so not counted twice
+    dueItem("Scheduled and due today", today, { scheduledFor: today });
+    dueItem("Overdue and waiting on me", "2026-12-15", { waitingOn: "me" });
+    expect(badge()).toBe(4);
+  });
+
+  it("takes a snoozed item off Today until the day it was moved to", () => {
+    const { space } = core.createSpace({ name: "Requests", template: "project" });
+    const item = dueItem("Send request", "2026-12-15", { spaceId: space.id });
+    expect(dueTitles()).toEqual(["Send request"]);
+
+    core.updateItem(item.id, { scheduledFor: "2026-12-28" });
+    expect(dueTitles()).toEqual([]);
+    expect(badge()).toBe(0);
+
+    today = "2026-12-28";
+    expect(core.getTodaySummary().scheduledItems.map((i) => i.title)).toEqual(["Send request"]);
+    expect(badge()).toBe(1);
+  });
+
+  it("takes an item sent to Later off Today, and Undo brings it back", () => {
+    const { space } = core.createSpace({ name: "Requests", template: "project" });
+    const personal = dueItem("Pay the plumber", "2026-12-15");
+    const inSpace = dueItem("Send request", "2026-12-16", { spaceId: space.id });
+    const withOther = dueItem("Await reply", "2026-12-17", {
+      spaceId: space.id,
+      waitingOn: "other",
+    });
+    expect(badge()).toBe(3);
+
+    const parked = [personal, inSpace, withOther].map((item) =>
+      core.rolloverItem({ id: item.id, action: "later" }),
+    );
+    expect(parked.map((item) => item.waitingOn)).toEqual(["date", "date", "other"]);
+    expect(dueTitles()).toEqual([]);
+    expect(badge()).toBe(0);
+    expect(core.getTodaySummary().laterCount).toBe(2);
+
+    today = "2026-12-29";
+    expect(dueTitles()).toEqual([]);
+
+    core.undoLatestUserAction();
+    expect(dueTitles()).toEqual(["Await reply"]);
+  });
+
+  it("brings a deadline put off before its due day back on that day", () => {
+    const later = dueItem("File taxes", "2026-12-23");
+    const snoozed = dueItem("Order gifts", "2026-12-23");
+    expect(dueTitles()).toEqual(["File taxes", "Order gifts"]);
+    core.rolloverItem({ id: later.id, action: "later" });
+    core.updateItem(snoozed.id, { scheduledFor: "2026-12-28" });
+    expect(dueTitles()).toEqual([]);
+
+    today = "2026-12-23";
+    expect(dueTitles()).toEqual(["File taxes", "Order gifts"]);
+    core.rolloverItem({ id: later.id, action: "later" });
+    core.updateItem(snoozed.id, { scheduledFor: "2026-12-28" });
+    expect(dueTitles()).toEqual([]);
+
+    today = "2026-12-24";
+    expect(dueTitles()).toEqual([]);
+  });
+
+  it("still shows a deadline the user parked or planned around before it came close", () => {
+    const parked = dueItem("Renew passport", "2027-01-20");
+    const planned = dueItem("Book flights", "2027-01-20");
+    core.rolloverItem({ id: parked.id, action: "later" });
+    core.updateItem(planned.id, { scheduledFor: "2027-01-25" });
+    expect(core.getItem(planned.id)?.meta).toEqual({});
+    // Put off just before it was due, then given more time
+    const moved = dueItem("File taxes", "2026-12-23");
+    core.rolloverItem({ id: moved.id, action: "later" });
+    core.updateItem(moved.id, { dueAt: "2027-01-19T23:59:59.000Z" });
+
+    today = "2027-01-18";
+    expect(dueTitles()).toEqual(["File taxes", "Renew passport", "Book flights"]);
+  });
+
+  it("keeps a deadline on Today when an agent moves the item", () => {
+    const later = dueItem("Send request", "2026-12-15");
+    const snoozed = dueItem("Await reply", "2026-12-16");
+    core.rolloverItem({ id: later.id, action: "later" }, AGENT);
+    core.updateItem(snoozed.id, { scheduledFor: "2026-12-28" }, AGENT);
+    expect(dueTitles()).toEqual(["Send request", "Await reply"]);
+    expect(badge()).toBe(2);
+  });
+});

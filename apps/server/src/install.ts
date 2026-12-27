@@ -1,0 +1,262 @@
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { cp } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
+import { DEFAULT_DAEMON_PORT } from "@b4work/contracts";
+import { getBackupsDir, newBackupPath, verifyPartialBackupFile } from "@b4work/core";
+import { type Background, replaceFile } from "./background.ts";
+import { findOwnDaemon, stopDaemon, whyPortIsTaken } from "./daemonDiscovery.ts";
+import { EMAIL_PASSWORD_FILE } from "./emailWatcher.ts";
+import type { Layout } from "./paths.ts";
+import { readPrivateFile } from "./security.ts";
+
+const portFile = (dataDir: string) => join(dataDir, "port");
+
+/** The port chosen with `b4work install --port`, or else the usual one. */
+export function readPort(dataDir: string): number {
+  return Number(readPrivateFile(portFile(dataDir))) || DEFAULT_DAEMON_PORT;
+}
+
+/** Starts B4Work in the background, and returns its address once it answers. */
+export async function startApp(
+  background: Background,
+  { dbPath, log }: Layout,
+  options: { signal?: AbortSignal; seconds?: number } = {},
+): Promise<string> {
+  const logStart = existsSync(log) ? statSync(log).size : 0;
+  background.start();
+  const deadline = Date.now() + (options.seconds ?? 30) * 1000;
+  while (Date.now() < deadline && !background.hasFailed()) {
+    const daemon = await findOwnDaemon(dbPath);
+    if (daemon) return daemon.url;
+    options.signal?.throwIfAborted();
+    await sleep(100);
+  }
+  const news = existsSync(log) ? readFileSync(log).subarray(logStart).toString().trim() : "";
+  const reason = news.split("\n").slice(0, 10).join("\n"); // After that comes where in the code
+  throw new Error(`B4Work did not start.${reason && ` From its log, ${log}:\n\n${reason}\n`}`);
+}
+
+/** Stops B4Work, however it was started. Returns false when it wasn't running. */
+export async function stopApp(background: Background | null, dbPath: string): Promise<boolean> {
+  const wasRunning = (await findOwnDaemon(dbPath)) !== null;
+  await background?.stop();
+  await stopDaemon(dbPath);
+  return wasRunning;
+}
+
+/**
+ * Puts a release in the user's folder, or replaces the one there, and starts it.
+ *
+ * The version in use keeps running until the new one is ready to take its place. Every step after
+ * that says how to take it back. So when something goes wrong, or the user presses Ctrl-C, the old
+ * version is there again with its data.
+ */
+export async function install(options: {
+  layout: Layout;
+  background: Background;
+  releaseDir: string;
+  /** Leave out to keep the one in use. */
+  port?: number;
+  signal?: AbortSignal;
+  secondsToStart?: number;
+}): Promise<{ url: string; isNew: boolean }> {
+  const { layout, background, releaseDir, signal } = options;
+  const { dataDir, appDir, dbPath } = layout;
+  const newDir = `${appDir}.new`;
+  const oldDir = `${appDir}.old`;
+
+  mkdirSync(dataDir, { recursive: true });
+  chmodSync(dataDir, 0o700);
+  // Left behind by an update that was cut off, for example when the computer lost power
+  if (existsSync(oldDir) && !existsSync(appDir)) await move(oldDir, appDir);
+  for (const dir of [newDir, oldDir]) removeFolder(dir);
+
+  const isNew = !existsSync(appDir);
+  const running = await findOwnDaemon(dbPath);
+  const wasStarted = running !== null && background.isRegistered();
+  const port = options.port ?? readPort(dataDir);
+  if (running?.port !== port) await checkPort(port);
+
+  const undo: Array<() => unknown> = [];
+  try {
+    // The installed app can also do this to itself, for example to use another port
+    const hasNewFiles = releaseDir !== appDir;
+    if (hasNewFiles) {
+      await cp(releaseDir, newDir, { recursive: true });
+      chmodSync(join(newDir, "b4work.mjs"), 0o755); // So that it can be a command in the terminal
+      if (!isNew) keepOldEntryPoints(appDir, newDir);
+    }
+    signal?.throwIfAborted();
+
+    if (wasStarted) undo.push(() => startApp(background, layout));
+    await stopApp(background, dbPath);
+    signal?.throwIfAborted();
+
+    const backup = existsSync(dbPath) ? await keepTrying(() => saveData(dbPath)) : null;
+    if (backup) undo.push(() => putDataBack(dbPath, backup));
+
+    if (hasNewFiles) {
+      if (!isNew) await move(appDir, oldDir);
+      undo.push(async () => {
+        removeFolder(appDir);
+        if (!isNew) await move(oldDir, appDir);
+      });
+      await move(newDir, appDir);
+    }
+    if (port !== readPort(dataDir)) undo.push(replaceFile(portFile(dataDir), `${port}\n`));
+    undo.push(background.register());
+
+    undo.push(() => stopApp(background, dbPath));
+    const url = await startApp(background, layout, {
+      signal,
+      seconds: options.secondsToStart,
+    });
+    tidyUp(oldDir);
+    return { url, isNew };
+  } catch (err) {
+    const problem = err instanceof Error ? err.message : String(err);
+    try {
+      for (const step of undo.reverse()) await step();
+    } catch (undoErr) {
+      const undoProblem = undoErr instanceof Error ? undoErr.message : String(undoErr);
+      throw new Error(`${problem}\nPutting the old version back failed too. ${undoProblem}`);
+    }
+    const outcome = isNew
+      ? "Nothing was installed."
+      : `The version you had is ${wasStarted ? "running again" : "still there"}.`;
+    throw new Error(`${problem}\n${outcome}`);
+  } finally {
+    tidyUp(newDir);
+  }
+}
+
+export interface UninstallResult {
+  dataDir: string;
+  /** Path to the saved mailbox app password, if one is still in the data folder. */
+  emailPasswordPath: string | null;
+}
+
+/** Removes the app. The data stays. */
+export async function uninstall(layout: Layout, background: Background): Promise<UninstallResult> {
+  await stopApp(background, layout.dbPath);
+  background.unregister();
+  removeFolder(layout.appDir);
+  const passwordPath = join(layout.dataDir, EMAIL_PASSWORD_FILE);
+  return {
+    dataDir: layout.dataDir,
+    emailPasswordPath: existsSync(passwordPath) ? passwordPath : null,
+  };
+}
+
+/** Plain-language summary printed by `b4work uninstall`. */
+export function formatUninstallMessage(result: UninstallResult): string {
+  const lines = [`B4Work is removed. Your data is still in ${result.dataDir}`];
+  if (result.emailPasswordPath) {
+    lines.push(
+      `A saved mailbox app password is still in ${result.emailPasswordPath}. Delete it (and revoke it in your mail account) if you no longer need it.`,
+    );
+  }
+  return lines.join("\n");
+}
+
+function removeFolder(path: string): void {
+  rmSync(path, { recursive: true, force: true, maxRetries: 10 });
+}
+
+/** For what is only left over, so not worth failing for. The next installation removes it too. */
+function tidyUp(path: string): void {
+  try {
+    removeFolder(path);
+  } catch {
+    // Some program still uses a file in it
+  }
+}
+
+/**
+ * Windows refuses for as long as a virus scanner is looking at the files, and for a moment after the
+ * program that had them open was ended. So this keeps trying.
+ */
+async function keepTrying<Result>(step: () => Result): Promise<Result> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return step();
+    } catch (err) {
+      if (attempt === 20) throw err;
+      await sleep(250);
+    }
+  }
+}
+
+const move = (from: string, to: string) => keepTrying(() => renameSync(from, to));
+
+/** Fails when another program uses the port. */
+export async function checkPort(port: number): Promise<void> {
+  const err = await whyPortIsTaken(port);
+  if (!err) return;
+  const reason = err.code === "EADDRINUSE" ? "in use by another program" : `(${err.message})`;
+  throw new Error(
+    `Port ${port} is ${reason}. Choose another one, for example: b4work install --port ${port + 1}`,
+  );
+}
+
+/** Unlike the usual backup, this doesn't upgrade the database first. */
+function saveData(dbPath: string): string {
+  const dir = getBackupsDir(dbPath) ?? dirname(dbPath);
+  mkdirSync(dir, { recursive: true });
+  const backup = newBackupPath(dir);
+  const partial = `${backup}.partial`;
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
+  } catch (err) {
+    rmSync(partial, { force: true }); // Half of a copy would look like a whole one
+    throw err;
+  } finally {
+    db.close();
+  }
+  try {
+    verifyPartialBackupFile(partial);
+    renameSync(partial, backup);
+  } catch (err) {
+    rmSync(partial, { force: true });
+    throw err;
+  }
+  return backup;
+}
+
+/** Once a newer version has upgraded the database, an older one refuses to open it. */
+function putDataBack(dbPath: string, backup: string): void {
+  if (countUpgrades(dbPath) === countUpgrades(backup)) return;
+  for (const suffix of ["-wal", "-shm"]) rmSync(`${dbPath}${suffix}`, { force: true });
+  copyFileSync(backup, dbPath);
+}
+
+function countUpgrades(dbPath: string): unknown {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return db.prepare("SELECT count(*) AS count FROM schema_migrations").get()?.count;
+  } finally {
+    db.close();
+  }
+}
+
+/** Agents that were connected before there were releases start these files of the app. */
+function keepOldEntryPoints(appDir: string, newDir: string): void {
+  const folder = "apps/server/src";
+  if (!existsSync(join(appDir, folder))) return;
+  mkdirSync(join(newDir, folder), { recursive: true });
+  writeFileSync(join(newDir, folder, "mcp-entry.ts"), 'import "../../../lib/mcp.js";\n');
+  writeFileSync(join(newDir, folder, "cli.ts"), 'import "../../../b4work.mjs";\n');
+}

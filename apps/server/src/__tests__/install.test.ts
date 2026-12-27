@@ -1,0 +1,310 @@
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type Background, backgroundOf, thisComputer } from "../background.ts";
+import { findOwnDaemon, stopDaemon } from "../daemonDiscovery.ts";
+import { formatUninstallMessage, install, stopApp, uninstall } from "../install.ts";
+import { type Layout, layoutOf } from "../paths.ts";
+
+/** Stands in for B4Work: answers on its port, and can do what a bad release does. */
+const APP = `
+import { rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const version = "VERSION";
+const dataDir = process.env.TEST_DATA_DIR ?? dirname(import.meta.dirname);
+const dbPath = join(dataDir, "state.sqlite");
+if (version.includes("upgrading")) {
+  const db = new DatabaseSync(dbPath);
+  db.exec("INSERT INTO schema_migrations VALUES (2); UPDATE notes SET text = 'upgraded'");
+  db.close();
+}
+if (version.includes("crashing")) throw new Error(version + " has a bug");
+if (version.includes("silent")) setInterval(() => {}, 1000);
+else {
+  const server = createServer((_, res) => res.writeHead(401).end(version));
+  server.listen(Number(process.env.TEST_PORT), "127.0.0.1", () => {
+    const { port } = server.address();
+    writeFileSync(dbPath + ".pid", JSON.stringify({ pid: process.pid, host: "127.0.0.1", port }));
+  });
+}
+`;
+
+describe("installing", () => {
+  let folder: string;
+  let layout: Layout;
+  let background: Background;
+  let isRegistered: boolean;
+  let port: number;
+
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), "b4work-install-"));
+    layout = layoutOf(join(folder, "data", "state.sqlite"));
+    port = await freePort();
+    process.env.TEST_PORT = String(port);
+
+    // Real processes, but nothing of this computer's own list of what starts at login
+    const job = { node: process.execPath, command: layout.command, path: "", log: layout.log };
+    const run = () => ({ ok: false, output: "" });
+    const computer = { ...thisComputer, platform: "linux", run } as const;
+    isRegistered = false;
+    background = {
+      ...backgroundOf(computer, job),
+      isRegistered: () => isRegistered,
+      register() {
+        const before = isRegistered;
+        isRegistered = true;
+        return () => {
+          isRegistered = before;
+        };
+      },
+      unregister() {
+        isRegistered = false;
+      },
+    };
+  });
+
+  afterEach(async () => {
+    await stopDaemon(layout.dbPath);
+    rmSync(folder, { recursive: true, force: true });
+    // biome-ignore lint/performance/noDelete: assigning undefined would make it the text "undefined"
+    delete process.env.TEST_PORT;
+  });
+
+  async function freePort(): Promise<number> {
+    const server = createServer().listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const { port } = server.address() as { port: number };
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
+
+  function release(version: string): string {
+    const dir = join(folder, version);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "b4work.mjs"), APP.replace("VERSION", version));
+    return dir;
+  }
+
+  const installVersion = (version: string, options: Partial<Parameters<typeof install>[0]> = {}) =>
+    install({
+      layout,
+      background,
+      releaseDir: release(version),
+      port,
+      secondsToStart: /crashing|silent/.test(version) ? 1 : 20,
+      ...options,
+    });
+
+  const runningVersion = () =>
+    fetch(`http://127.0.0.1:${port}`).then(
+      (res) => res.text(),
+      () => null,
+    );
+  const inDataDir = () => readdirSync(layout.dataDir).filter((name) => /^(app|port)/.test(name));
+
+  function createData() {
+    const db = new DatabaseSync(layout.dbPath);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE schema_migrations (id INTEGER);
+      INSERT INTO schema_migrations VALUES (1);
+      CREATE TABLE notes (text TEXT);
+      INSERT INTO notes VALUES ('Buy milk');
+    `);
+    db.close();
+  }
+  function note(path = layout.dbPath) {
+    const db = new DatabaseSync(path, { readOnly: true });
+    const row = db.prepare("SELECT text FROM notes").get();
+    db.close();
+    return row?.text;
+  }
+  const backups = () => {
+    const dir = join(layout.dataDir, "backups");
+    return existsSync(dir) ? readdirSync(dir).map((name) => join(dir, name)) : [];
+  };
+
+  it("puts the app in the data folder, starts it, and has it start at login", async () => {
+    const url = `http://127.0.0.1:${port}`;
+    expect(await installVersion("v1")).toEqual({ url, isNew: true });
+    expect(await runningVersion()).toBe("v1");
+    expect(isRegistered).toBe(true);
+    expect(inDataDir()).toEqual(["app", "port"]);
+    if (process.platform !== "win32") expect(statSync(layout.command).mode & 0o111).toBe(0o111);
+  });
+
+  it("updates on the same port, after saving the data", async () => {
+    await installVersion("v1");
+    createData();
+    // Left behind by an update that was cut off
+    mkdirSync(join(layout.dataDir, "app.new", "lib"), { recursive: true });
+    mkdirSync(join(layout.dataDir, "app.old"));
+
+    expect((await installVersion("v2 upgrading", { port: undefined })).isNew).toBe(false);
+    expect(await runningVersion()).toBe("v2 upgrading");
+    expect(inDataDir()).toEqual(["app", "port"]);
+    expect(note()).toBe("upgraded");
+    expect(backups().map(note)).toEqual(["Buy milk"]);
+  });
+
+  it("waits when the data can't be read yet, as on Windows right after the old version ended", async () => {
+    await installVersion("v1");
+    createData();
+    chmodSync(layout.dbPath, 0);
+    setTimeout(() => chmodSync(layout.dbPath, 0o600), 700);
+    await installVersion("v2");
+    expect(await runningVersion()).toBe("v2");
+    expect(backups().map(note)).toEqual(["Buy milk"]);
+  });
+
+  it.each(["v2 crashing", "v2 upgrading and crashing", "v2 silent"])(
+    "puts the old version and its data back after %s",
+    async (version) => {
+      await installVersion("v1");
+      createData();
+      const update = installVersion(version, { port: undefined });
+      await expect(update).rejects.toThrow(/did not start.*The version you had is running again/s);
+      expect(await runningVersion()).toBe("v1");
+      expect(note()).toBe("Buy milk");
+      expect(isRegistered).toBe(true);
+      expect(inDataDir()).toEqual(["app", "port"]);
+    },
+  );
+
+  it("shows why the new version did not start", async () => {
+    await installVersion("v1");
+    await expect(installVersion("v2 crashing")).rejects.toThrow("v2 crashing has a bug");
+  });
+
+  it("goes back to the old version when the user presses Ctrl-C", async () => {
+    await installVersion("v1");
+    const cancel = new AbortController();
+    setTimeout(() => cancel.abort(new Error("Cancelled.")), 300);
+    const update = installVersion("v2 silent", { signal: cancel.signal, secondsToStart: 30 });
+    await expect(update).rejects.toThrow("Cancelled.\nThe version you had is running again.");
+    expect(await runningVersion()).toBe("v1");
+  });
+
+  it("leaves an app alone that the user had stopped, when the update fails", async () => {
+    await installVersion("v1");
+    await stopApp(background, layout.dbPath);
+    await expect(installVersion("v2 crashing")).rejects.toThrow(
+      "The version you had is still there",
+    );
+    expect(await runningVersion()).toBe(null);
+    expect(readFileSync(layout.command, "utf8")).toContain('"v1"');
+  });
+
+  it("leaves nothing behind when the first installation fails", async () => {
+    await expect(installVersion("v1 crashing")).rejects.toThrow("Nothing was installed.");
+    expect(inDataDir()).toEqual([]);
+    expect(isRegistered).toBe(false);
+  });
+
+  it("changes nothing when another program uses the port", async () => {
+    await installVersion("v1");
+    const other = createServer().listen(0, "127.0.0.1");
+    await new Promise((resolve) => other.once("listening", resolve));
+    const taken = (other.address() as { port: number }).port;
+    try {
+      await expect(installVersion("v2", { port: taken })).rejects.toThrow(
+        `Port ${taken} is in use by another program. Choose another one, for example: b4work install --port ${taken + 1}`,
+      );
+      expect(await runningVersion()).toBe("v1");
+    } finally {
+      other.close();
+    }
+  });
+
+  it("goes on with the old version when an update was cut off between the two", async () => {
+    await installVersion("v1");
+    await stopApp(background, layout.dbPath);
+    renameSync(layout.appDir, `${layout.appDir}.old`);
+    await expect(installVersion("v2 crashing")).rejects.toThrow(
+      "The version you had is still there",
+    );
+    expect(readFileSync(layout.command, "utf8")).toContain('"v1"');
+  });
+
+  it("takes over from one that runs in a terminal", async () => {
+    const trial = release("v1");
+    process.env.TEST_DATA_DIR = layout.dataDir;
+    mkdirSync(layout.dataDir, { recursive: true });
+    thisComputer.launch({
+      node: process.execPath,
+      command: join(trial, "b4work.mjs"),
+      path: "",
+      log: layout.log,
+    });
+    // biome-ignore lint/performance/noDelete: assigning undefined would make it the text "undefined"
+    delete process.env.TEST_DATA_DIR;
+    await expect.poll(() => findOwnDaemon(layout.dbPath), { timeout: 5000 }).toBeTruthy();
+
+    await installVersion("v1.1");
+    expect(await runningVersion()).toBe("v1.1");
+  });
+
+  it("can install itself again, to use another port", async () => {
+    await installVersion("v1");
+    port = await freePort();
+    process.env.TEST_PORT = String(port);
+    await installVersion("v1", { releaseDir: layout.appDir });
+    expect(await runningVersion()).toBe("v1");
+    expect(readFileSync(join(layout.dataDir, "port"), "utf8")).toBe(`${port}\n`);
+  });
+
+  it("keeps the files that agents were connected to before there were releases", async () => {
+    mkdirSync(join(layout.appDir, "apps/server/src"), { recursive: true });
+    for (const version of ["v1", "v2"]) {
+      await installVersion(version);
+      const file = (name: string) => readFileSync(join(layout.appDir, "apps/server/src", name));
+      expect(file("mcp-entry.ts").toString()).toContain("lib/mcp.js");
+      expect(file("cli.ts").toString()).toContain("b4work.mjs");
+    }
+  });
+
+  it("removes the app and keeps the data", async () => {
+    await installVersion("v1");
+    createData();
+    const result = await uninstall(layout, background);
+    expect(await runningVersion()).toBe(null);
+    expect(isRegistered).toBe(false);
+    expect(existsSync(layout.appDir)).toBe(false);
+    expect(note()).toBe("Buy milk");
+    expect(result).toEqual({ dataDir: layout.dataDir, emailPasswordPath: null });
+    const message = formatUninstallMessage(result);
+    expect(message).toBe(`B4Work is removed. Your data is still in ${layout.dataDir}`);
+    expect(message).not.toMatch(/password/i);
+  });
+
+  it("mentions a saved mailbox app password when uninstalling", async () => {
+    await installVersion("v1");
+    const passwordPath = join(layout.dataDir, "email.password");
+    writeFileSync(passwordPath, "secret\n", { mode: 0o600 });
+
+    const result = await uninstall(layout, background);
+    expect(existsSync(passwordPath)).toBe(true);
+    expect(result).toEqual({ dataDir: layout.dataDir, emailPasswordPath: passwordPath });
+    const message = formatUninstallMessage(result);
+    expect(message).toContain(`B4Work is removed. Your data is still in ${layout.dataDir}`);
+    expect(message).toContain(passwordPath);
+    expect(message).toMatch(/app password/i);
+  });
+});

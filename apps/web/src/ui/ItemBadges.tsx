@@ -1,0 +1,168 @@
+import type {
+  FieldDefinition,
+  Item,
+  Label,
+  Space,
+  Status,
+  SubtaskCount,
+  WaitingOn,
+} from "@b4work/contracts";
+import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
+import { capitalize } from "@b4work/contracts/words";
+import { Calendar, ListChecks, Lock, type LucideIcon, Repeat } from "lucide-react";
+import type { ReactNode } from "react";
+import { dayInWords, formatHumanDateKey } from "../lib/date.ts";
+import { formatNumberDisplay } from "../lib/numbers.ts";
+import { DueBadge } from "./DueBadge.tsx";
+import { LabelPill } from "./LabelPill.tsx";
+import { PriorityBadge } from "./PriorityBadge.tsx";
+
+const TONE = {
+  plain: "bg-ink-secondary/10 text-ink-secondary",
+  amber: "bg-amber-500/15 text-amber-200",
+  indigo: "bg-indigo-500/15 text-indigo-200",
+  sky: "bg-sky-500/15 text-sky-200",
+  danger: "bg-danger/15 text-danger",
+} as const;
+
+export function Badge(props: {
+  tone?: keyof typeof TONE;
+  icon?: LucideIcon;
+  title?: string;
+  children: ReactNode;
+}) {
+  const Icon = props.icon;
+  return (
+    <span
+      title={props.title}
+      className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-4 ${
+        TONE[props.tone ?? "plain"]
+      }`}
+    >
+      {Icon && <Icon className="h-3 w-3 shrink-0" />}
+      <span className="truncate">{props.children}</span>
+    </span>
+  );
+}
+
+export function WaitingBadge(props: { waitingOn?: WaitingOn | null; note?: string | null }) {
+  const note = props.note ?? undefined;
+  switch (props.waitingOn) {
+    case "me":
+      return (
+        <Badge tone="amber" title={note}>
+          Needs me
+        </Badge>
+      );
+    case "agent":
+      return (
+        <Badge tone="indigo" title={note}>
+          With an agent
+        </Badge>
+      );
+    case "other":
+      return <Badge title={note}>Waiting</Badge>;
+    case "date":
+      return <Badge title={note}>Later</Badge>;
+    default:
+      return null;
+  }
+}
+
+function describeField(field: FieldDefinition, value: unknown): string | null {
+  if (value === undefined || value === null || value === "" || value === false) return null;
+  switch (field.type) {
+    case "checkbox":
+    case "url":
+      return field.label;
+    case "date":
+      return `${field.label}: ${formatHumanDateKey(String(value).slice(0, 10))}`;
+    case "rating":
+      return `${field.label}: ${String(value)}/5`;
+    case "number":
+      return typeof value === "number" ? `${field.label}: ${formatNumberDisplay(value)}` : null;
+    default:
+      return `${field.label}: ${String(value)}`;
+  }
+}
+
+/** What is worth knowing about an item at a glance. Done and canceled items need less of it. */
+export function ItemBadges(props: {
+  item: Item;
+  closed: boolean;
+  todayKey: string;
+  labelById: ReadonlyMap<string, Label>;
+  /** For a list with items of several Spaces. */
+  space?: Pick<Space, "name" | "color">;
+  /** For a list that shows no other sign of it. */
+  status?: Pick<Status, "name" | "color">;
+  /** For a list of one day. */
+  hideDay?: boolean;
+  /** For a list that only has items in Later. */
+  inLater?: boolean;
+  /** For a list of what waits for one person or for agents. */
+  hideWaitingOn?: boolean;
+  /** Items this one waits for, and items that wait for this one. */
+  blockerCount?: number;
+  blockingCount?: number;
+  subtaskCount?: SubtaskCount;
+  fields?: readonly FieldDefinition[];
+}) {
+  const { item, closed, todayKey } = props;
+  const day = !props.hideDay && item.scheduledFor && dayInWords(item.scheduledFor, todayKey);
+  const labels = item.labelIds.flatMap((id) => props.labelById.get(id) ?? []);
+  return (
+    <>
+      {(
+        [
+          ["space", props.space],
+          ["status", props.status],
+        ] as const
+      ).map(
+        ([kind, place]) =>
+          place && (
+            <Badge key={`${kind}:${place.name}`}>
+              <span
+                className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
+                style={{ backgroundColor: place.color }}
+              />
+              {place.name}
+            </Badge>
+          ),
+      )}
+      {item.parentId && <Badge>Subtask</Badge>}
+      <PriorityBadge priority={item.priority} />
+      {!closed && Boolean(props.blockerCount) && (
+        <Badge tone="amber" icon={Lock}>
+          Blocked ({props.blockerCount})
+        </Badge>
+      )}
+      {!closed && Boolean(props.blockingCount) && (
+        <Badge tone="sky">Unblocks {props.blockingCount}</Badge>
+      )}
+      {!closed && !props.hideWaitingOn && !(props.inLater && item.waitingOn === "date") && (
+        <WaitingBadge waitingOn={item.waitingOn} note={item.waitingNote} />
+      )}
+      {labels.slice(0, 3).map((label) => (
+        <LabelPill key={label.id} label={label} compact />
+      ))}
+      {labels.length > 3 && <Badge>+{labels.length - 3}</Badge>}
+      {props.fields?.map((field) => {
+        const text = describeField(field, item.fields[field.key]);
+        return text && <Badge key={field.id}>{text}</Badge>;
+      })}
+      {Boolean(props.subtaskCount?.total) && (
+        <Badge icon={ListChecks} title="Subtasks done">
+          {props.subtaskCount?.completed}/{props.subtaskCount?.total}
+        </Badge>
+      )}
+      {item.repeatRule && <Badge icon={Repeat}>{formatRepeatRuleLabel(item.repeatRule)}</Badge>}
+      {day && !closed && (
+        <Badge icon={Calendar} title="Scheduled">
+          {capitalize(day)}
+        </Badge>
+      )}
+      {!closed && <DueBadge dueAt={item.dueAt} todayKey={todayKey} />}
+    </>
+  );
+}

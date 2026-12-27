@@ -1,0 +1,156 @@
+name: Installer
+
+# Installs B4Work for real on each system, tries the Mac app, and runs the server's tests on Windows
+# too. Runs automatically on PRs touching desktop/install/packaging paths, once a week on Sunday
+# morning UTC when `main` has new commits since the last passing run, on demand
+# (`gh workflow run installer.yml --ref <branch>`), or via Release.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/installer.yml
+      - apps/desktop/**
+      - apps/server/b4work.mjs
+      - apps/server/src/agentConnections.ts
+      - apps/server/src/background.ts
+      - apps/server/src/cli-app.ts
+      - apps/server/src/daemonDiscovery.ts
+      - apps/server/src/install.ts
+      - apps/server/src/paths.ts
+      - apps/server/src/programs.ts
+      - apps/server/src/updates.ts
+      - apps/server/src/updateTarball.ts
+      - packages/contracts/src/desktop.ts
+      - scripts/build-desktop.mjs
+      - scripts/build-package.mjs
+      - scripts/install-app.mjs
+      - tests/desktop/**
+      - tests/package/**
+  schedule:
+    - cron: "17 6 * * 0"
+  workflow_dispatch:
+  workflow_call: # From a release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      should_run: ${{ steps.changed.outputs.should_run }}
+    steps:
+      - id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          last_sha="$(gh api -X GET "repos/$GH_REPO/actions/workflows/installer.yml/runs" \
+            -f branch="$BRANCH" -f status=success -f per_page=1 \
+            --jq '.workflow_runs[0].head_sha // ""')"
+          if [ -n "$last_sha" ] && [ "$last_sha" = "$CURRENT_SHA" ]; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "No new commits on $BRANCH since the last passing Installer run ($last_sha); skipping." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "Running Installer for $BRANCH at $CURRENT_SHA (last passing run: ${last_sha:-none})." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  package:
+    needs: check
+    if: >-
+      always() && !cancelled() &&
+      (github.event_name != 'schedule' ||
+       (needs.check.result == 'success' && needs.check.outputs.should_run == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: b4work
+          path: dist/b4work
+          retention-days: 1
+
+  install:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: b4work
+          path: dist/b4work
+      - run: node --test --test-reporter=spec "tests/package/*.mjs"
+      - name: The same on a small Linux without systemd
+        if: runner.os == 'Linux'
+        run: >
+          docker run --rm --init --env GITHUB_ACTIONS --volume "$PWD:/b4work" --workdir /b4work
+          node:22.18.0-alpine node --test --test-reporter=spec tests/package/install.mjs
+
+  mac-app:
+    needs: package
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: b4work
+          path: dist/b4work
+      - run: node scripts/build-desktop.mjs
+      - run: node --test --test-reporter=spec tests/desktop/starts.mjs tests/desktop/windows.mjs
+      - name: The installation with the Node in the app
+        run: node --test --test-reporter=spec tests/package/install.mjs
+        env:
+          B4WORK_TEST_NODE: ${{ github.workspace }}/dist/desktop/B4Work.app/Contents/Resources/node
+      - name: The installation of the app itself
+        run: rm -rf ~/.b4work && node --test --test-reporter=spec tests/desktop/install.mjs
+
+  windows:
+    needs: check
+    if: >-
+      always() && !cancelled() &&
+      (github.event_name != 'schedule' ||
+       (needs.check.result == 'success' && needs.check.outputs.should_run == 'true'))
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm vitest run --project node

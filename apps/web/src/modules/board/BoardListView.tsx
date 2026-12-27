@@ -1,0 +1,292 @@
+import type { ItemGroupCounts, ItemPriority, WaitingOnFilter } from "@b4work/contracts";
+import { ChevronRight, Plus } from "lucide-react";
+import { useMemo, useState } from "react";
+import type { ListItemsParams } from "../../lib/api.ts";
+import { useTodayDateKey } from "../../lib/date.ts";
+import type { ItemSection } from "../../lib/itemSections.ts";
+import { useStoredState } from "../../lib/useStoredState.ts";
+import { SelectToggle } from "../../ui/SelectToggle.tsx";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import type { SpaceViewProps } from "../types.ts";
+import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
+import { SpaceItemRow } from "./SpaceItemRow.tsx";
+import { ViewOptions } from "./ViewOptions.tsx";
+import { LIST_GROUPINGS, type ListGrouping, groupItems } from "./listGroups.ts";
+import { useAddItem } from "./useAddItem.ts";
+import { type SpaceList, useSpaceList } from "./useSpaceList.ts";
+
+function readGrouping(stored: unknown): ListGrouping {
+  // Older versions called it "court"
+  const grouping = stored === "court" ? "waitingOn" : String(stored);
+  return grouping in LIST_GROUPINGS ? (grouping as ListGrouping) : "status";
+}
+
+function readCollapsed(stored: unknown): Record<string, boolean> {
+  return stored && typeof stored === "object" && !Array.isArray(stored)
+    ? (stored as Record<string, boolean>)
+    : {};
+}
+
+function sectionTotal(
+  section: ItemSection,
+  grouping: ListGrouping,
+  groupCounts?: ItemGroupCounts,
+): number {
+  const loaded = section.items.length;
+  if (!groupCounts) return loaded;
+  let serverCount: number | undefined;
+  if (grouping === "status") {
+    serverCount = groupCounts.status[section.key] ?? 0;
+  } else if (grouping === "priority") {
+    serverCount = groupCounts.priority[section.key.slice("priority:".length)] ?? 0;
+  } else if (grouping === "waitingOn") {
+    serverCount = groupCounts.waitingOn[section.key.slice("waiting:".length)] ?? 0;
+  } else if (grouping === "schedule") {
+    serverCount = groupCounts.schedule[section.key.slice("schedule:".length)] ?? 0;
+  }
+  return serverCount !== undefined ? Math.max(loaded, serverCount) : loaded;
+}
+
+function sectionFilter(
+  section: ItemSection,
+  grouping: ListGrouping,
+): Partial<ListItemsParams> | undefined {
+  if (grouping === "status") {
+    return section.key === "no-status" ? undefined : { statusId: [section.key] };
+  }
+  if (grouping === "priority") {
+    return { priority: [section.key.slice("priority:".length) as ItemPriority] };
+  }
+  if (grouping === "waitingOn") {
+    return { waitingOn: [section.key.slice("waiting:".length) as WaitingOnFilter] };
+  }
+  return undefined;
+}
+
+export default function BoardListView(props: SpaceViewProps) {
+  const { space, statuses } = props.space;
+  const todayKey = useTodayDateKey();
+  const [grouping, setGrouping] = useStoredState(`b4work-list-groupby:${space.id}`, readGrouping);
+  const [collapsed, setCollapsed] = useStoredState(
+    `b4work-list-collapsed:${space.id}`,
+    readCollapsed,
+  );
+  const isFiltering = props.filtering?.isFiltering ?? false;
+  const isCollapsed = (section: ItemSection) =>
+    collapsed[section.key] ?? (Boolean(section.startsCollapsed) && !isFiltering);
+
+  const allSections = useMemo(
+    () => groupItems(props.items, grouping, statuses, todayKey),
+    [props.items, grouping, statuses, todayKey],
+  );
+  const sections = allSections
+    .map((section) => ({ section, total: sectionTotal(section, grouping, props.groupCounts) }))
+    .filter(({ section, total }) => total > 0 || (section.showsEmpty && !isFiltering));
+  const visibleItems = sections.flatMap(({ section }) =>
+    isCollapsed(section) ? [] : section.items,
+  );
+
+  const list = useSpaceList(props, visibleItems);
+  const { selection } = list;
+
+  return (
+    <div className={`space-y-3 ${selection.selectedCount > 0 ? "pb-20" : ""}`}>
+      <ViewOptions slot={props.optionsSlot}>
+        <label className="flex items-center gap-1.5 text-xs text-ink-secondary">
+          Group by
+          <select
+            value={grouping}
+            onChange={(e) => setGrouping(e.target.value as ListGrouping)}
+            className="rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary"
+          >
+            {Object.entries(LIST_GROUPINGS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <SelectToggle selection={selection} />
+      </ViewOptions>
+
+      {isFiltering && props.items.length === 0 && (
+        <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-center text-sm text-ink-secondary">
+          <p>No items match these filters.</p>
+          <button
+            type="button"
+            onClick={props.filtering?.showEverything}
+            className={SECONDARY_BUTTON}
+          >
+            Clear filters
+          </button>
+        </div>
+      )}
+
+      {sections.map(({ section, total }) => {
+        const groupKey = `${grouping}:${section.key}`;
+        const filter = sectionFilter(section, grouping);
+        const missing = Math.max(0, total - section.items.length);
+        const isSectionCollapsed = isCollapsed(section);
+        return (
+          <Section
+            key={section.key}
+            view={props}
+            section={section}
+            total={total}
+            groupKey={groupKey}
+            groupFilter={filter}
+            collapsed={isSectionCollapsed}
+            onToggleCollapsed={() => {
+              const nextCollapsed = !isSectionCollapsed;
+              setCollapsed({ ...collapsed, [section.key]: nextCollapsed });
+              if (!nextCollapsed && section.items.length === 0 && missing > 0 && filter) {
+                props.onLoadGroupMore?.({ key: groupKey, filter });
+              }
+            }}
+            showsStatus={grouping !== "status"}
+            list={list}
+          />
+        );
+      })}
+
+      <BulkSelectionBar view={props} selection={selection} />
+    </div>
+  );
+}
+
+function Section(props: {
+  view: SpaceViewProps;
+  section: ItemSection;
+  total: number;
+  groupKey: string;
+  groupFilter?: Partial<ListItemsParams>;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+  /** Grouped by status, the section says it already. */
+  showsStatus: boolean;
+  list: SpaceList;
+}) {
+  const { view, section, total, groupKey, groupFilter, collapsed } = props;
+  const [isAdding, setIsAdding] = useState(false);
+  const loaded = section.items.length;
+  const missing = Math.max(0, total - loaded);
+  const isLoadingGroup = groupFilter
+    ? (view.loadingGroupKeys?.has(groupKey) ?? false)
+    : (view.isLoadingMore ?? false);
+
+  return (
+    <section
+      aria-label={section.label}
+      className="rounded-lg border border-border-subtle bg-surface-elevated"
+    >
+      <header className="flex items-center gap-1 pr-2">
+        <h2 className="min-w-0 flex-1">
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            onClick={props.onToggleCollapsed}
+            className="flex w-full items-center gap-2 rounded-lg py-2 pl-3 text-left text-xs font-semibold text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+          >
+            <ChevronRight
+              className={`h-4 w-4 shrink-0 text-ink-muted transition-transform ${
+                collapsed ? "" : "rotate-90"
+              }`}
+            />
+            <span
+              className="h-2.5 w-2.5 shrink-0 rounded-full"
+              style={{ backgroundColor: section.color }}
+            />
+            <span className="truncate">{section.label}</span>
+            <span className="font-normal text-ink-muted">
+              {loaded < total ? `${loaded} of ${total}` : total}
+            </span>
+          </button>
+        </h2>
+        {section.newItem && (
+          <button
+            type="button"
+            aria-label={`Add item to ${section.label}`}
+            title={`Add item to ${section.label}`}
+            aria-expanded={isAdding}
+            onClick={() => setIsAdding((v) => !v)}
+            className="rounded p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </header>
+
+      {isAdding && <InlineAdd view={view} section={section} onClose={() => setIsAdding(false)} />}
+
+      {!collapsed && (loaded > 0 || missing > 0) && (
+        <div className="divide-y divide-border-subtle border-t border-border-subtle">
+          {section.items.map((item) => (
+            <SpaceItemRow
+              key={item.id}
+              view={view}
+              list={props.list}
+              item={item}
+              showsStatus={props.showsStatus}
+            />
+          ))}
+          {missing > 0 && view.onLoadGroupMore && (
+            <div className="px-3 py-1.5">
+              <button
+                type="button"
+                disabled={isLoadingGroup}
+                onClick={() => view.onLoadGroupMore?.({ key: groupKey, filter: groupFilter })}
+                className={QUIET_BUTTON}
+              >
+                {isLoadingGroup ? "Loading..." : `Load ${missing} more`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function InlineAdd(props: { view: SpaceViewProps; section: ItemSection; onClose: () => void }) {
+  const { section } = props;
+  const addItem = useAddItem(props.view.space, { filtering: props.view.filtering });
+  const [title, setTitle] = useState("");
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        const typed = title.trim();
+        if (!typed || addItem.isPending) return;
+        setTitle("");
+        addItem.mutate(
+          { title: typed, ...section.newItem },
+          { onError: () => setTitle((now) => now || typed) },
+        );
+      }}
+      className="flex gap-2 border-t border-border-subtle px-3 py-2"
+    >
+      <input
+        // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
+        autoFocus
+        aria-label={`New item in ${section.label}`}
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            props.onClose();
+          }
+        }}
+        placeholder={`New item in ${section.label}...`}
+        className="min-w-0 flex-1 rounded border border-border-subtle bg-surface-card px-2.5 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+      />
+      <button
+        type="submit"
+        disabled={!title.trim() || addItem.isPending}
+        className={SECONDARY_BUTTON}
+      >
+        Add
+      </button>
+    </form>
+  );
+}

@@ -1,0 +1,156 @@
+import type { BootstrapPayload, Item } from "@b4work/contracts";
+import { Plus } from "lucide-react";
+import { useMemo, useState } from "react";
+import type { ListItemsParams } from "../../lib/api.ts";
+import { dayInWords } from "../../lib/date.ts";
+import { isModuleOn } from "../../lib/modules.ts";
+import { TIMES_OF_DAY, type TimeOfDay, timeInWords, toDaySlot } from "../../lib/timeOfDay.ts";
+import type { ItemActions } from "../../lib/useItemActions.ts";
+import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
+import { ItemPicker } from "../../ui/ItemPicker.tsx";
+import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+
+interface SourceGroup {
+  heading?: string;
+  sources: Array<{ id: string; label: string; params: ListItemsParams }>;
+}
+
+const EVERYTHING = "all";
+
+/** Where the items can come from. */
+function listSources(bootstrap: BootstrapPayload): SourceGroup[] {
+  const groups: SourceGroup[] = [
+    {
+      sources: [
+        { id: EVERYTHING, label: "Everything", params: {} },
+        {
+          id: "urgent",
+          label: "Urgent and high priority",
+          params: { priority: ["urgent", "high"] },
+        },
+        ...(isModuleOn(bootstrap, "intake")
+          ? [{ id: "intake", label: "Intake", params: { spaceId: null, type: "intake" } as const }]
+          : []),
+      ],
+    },
+    {
+      heading: "Cycles",
+      sources: (bootstrap.activeCycles ?? []).map(({ id, name, spaceName }) => ({
+        id,
+        label: `${name} (${spaceName})`,
+        params: { cycleId: id },
+      })),
+    },
+    {
+      heading: "Spaces",
+      sources: [
+        ...bootstrap.spaces.map(({ space: { id, name } }) => ({
+          id,
+          label: name,
+          params: { spaceId: id },
+        })),
+        { id: "none", label: "No Space", params: { spaceId: null } },
+      ],
+    },
+  ];
+  return groups.filter(({ sources }) => sources.length > 0);
+}
+
+/** Items without a day, to add them to the plan for a day. */
+export function PlanPicker(props: {
+  bootstrap: BootstrapPayload;
+  dateKey: string;
+  todayKey: string;
+  /** Asks for a time of the day too. */
+  byTime: boolean;
+  actions: ItemActions;
+  onOpenItem: (itemId: string) => void;
+  onClose: () => void;
+}) {
+  const { bootstrap, dateKey, todayKey, actions } = props;
+  const { labelById, spaceById } = useWorkspaceIndex(bootstrap);
+  const groups = useMemo(() => listSources(bootstrap), [bootstrap]);
+  const [from, setFrom] = useState(EVERYTHING);
+  const source = groups.flatMap(({ sources }) => sources).find(({ id }) => id === from);
+
+  function add(item: Item, time?: TimeOfDay): void {
+    actions.change(
+      item,
+      {
+        scheduledFor: dateKey,
+        ...(time ? { daySlot: toDaySlot(time) } : {}),
+        // An item in Later waited for a date, and here it is
+        ...(item.waitingOn === "date" ? { waitingOn: null } : {}),
+      },
+      `Added "${item.title}" to the plan`,
+      "plan",
+    );
+  }
+
+  return (
+    <ItemPicker
+      label={`Items to add for ${dayInWords(dateKey, todayKey)}`}
+      searchLabel="Search items without a day"
+      params={{ ...source?.params, unscheduled: true, topLevelOnly: true }}
+      isFiltered={from !== EVERYTHING}
+      filter={
+        <select
+          aria-label="Show items from"
+          value={from}
+          onChange={(e) => setFrom(e.target.value)}
+          className="max-w-48 rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary"
+        >
+          {groups.map(({ heading, sources }) => {
+            const options = sources.map(({ id, label }) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ));
+            return heading ? (
+              <optgroup key={heading} label={heading}>
+                {options}
+              </optgroup>
+            ) : (
+              options
+            );
+          })}
+        </select>
+      }
+      canAdd={(item) => item.scheduledFor === null}
+      emptyText="All your items have a day already."
+      noMatchText="No items without a day match this."
+      actions={actions}
+      labelById={labelById}
+      spaceOf={(item) => spaceById.get(item.spaceId ?? "")?.space}
+      onOpenItem={props.onOpenItem}
+      onClose={props.onClose}
+      addButtons={(item) =>
+        props.byTime ? (
+          <div className="flex flex-wrap">
+            {TIMES_OF_DAY.map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                aria-label={`Plan "${item.title}" for ${timeInWords(value)}`}
+                onClick={() => add(item, value)}
+                className="rounded px-2 py-1 text-xs text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:py-2"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <button
+            type="button"
+            aria-label={`Add "${item.title}" to the plan`}
+            onClick={() => add(item)}
+            className={SECONDARY_BUTTON}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add
+          </button>
+        )
+      }
+    />
+  );
+}

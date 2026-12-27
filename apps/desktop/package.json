@@ -1,0 +1,16 @@
+{
+  "name": "@b4work/desktop",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@b4work/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2"
+  }
+}

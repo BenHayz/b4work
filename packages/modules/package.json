@@ -1,0 +1,16 @@
+{
+  "name": "@b4work/modules",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@b4work/contracts": "workspace:*"
+  }
+}

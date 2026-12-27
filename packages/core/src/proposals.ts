@@ -1,0 +1,2358 @@
+import { randomUUID } from "node:crypto";
+import {
+  type ApproveSafeProposalsInput,
+  type ApproveSafeProposalsResult,
+  type CreateProposalInput,
+  type FieldChange,
+  HANDED_IN,
+  type Item,
+  type ItemLink,
+  MAX_PROPOSAL_TEXT_DIFF_BYTES,
+  type Proposal,
+  type ProposalDiffSummary,
+  type ProposalStatus,
+  type ProposalTextDiff,
+  STANDING_ORDER_ALLOWED_COMMANDS,
+  computeLineDiff,
+  computeNextOccurrenceDate,
+  extractPureAppend,
+  formatLineDiffSummary,
+  normalizeItemLinkKey,
+  readItemLinks,
+  shiftDateKey,
+} from "@b4work/contracts";
+import { countOf } from "@b4work/contracts/words";
+import { findInProgressTransitionStatusId } from "./agentWork.ts";
+import type { CoreContext, MutationOptions } from "./context.ts";
+import { waitingOnAfterLater } from "./deadlines.ts";
+import { B4WorkError } from "./errors.ts";
+import {
+  FIELD_LABELS,
+  GONE,
+  LONG_TEXT_CLIP,
+  type NameOf,
+  clipText,
+  formatFieldValue,
+  formatItemLinkDisplay,
+  nameLookup,
+  pushChangedField,
+  pushCustomFieldChanges,
+} from "./fieldChanges.ts";
+import { type ProposalRow, deepEqual, mapProposalRow } from "./mappers.ts";
+import {
+  classifyItemUpdateAction,
+  describeAffectedItems,
+  describeProposalNotes,
+  readPayloadIds,
+} from "./proposalAffected.ts";
+import { getFieldDefinition, listSpaces, parseSpaceItemTemplates } from "./spaces.ts";
+import {
+  findMatchingStandingOrder,
+  isProposalPayloadSafeForAutoApprove,
+  isStandingOrderWithinHourlyLimit,
+} from "./standingOrders.ts";
+
+const SAFE_PROPOSAL_COMMAND_SET = new Set<string>(STANDING_ORDER_ALLOWED_COMMANDS);
+
+function proposalSpaceMatchClause(spaceId: string): { clause: string; params: string[] } {
+  return {
+    clause: `(
+      p.space_id = ?
+      OR json_extract(p.payload_json, '$.spaceId') = ?
+      OR json_extract(p.payload_json, '$.patch.spaceId') = ?
+      OR EXISTS (
+        SELECT 1
+        FROM json_each(
+          CASE WHEN json_type(p.payload_json, '$.ids') = 'array'
+               THEN json_extract(p.payload_json, '$.ids')
+               ELSE '[]' END
+        ) j
+        JOIN items i ON i.id = j.value
+        WHERE i.space_id = ?
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM json_each(
+          CASE WHEN json_type(p.payload_json, '$.itemIds') = 'array'
+               THEN json_extract(p.payload_json, '$.itemIds')
+               ELSE '[]' END
+        ) j
+        JOIN items i ON i.id = j.value
+        WHERE i.space_id = ?
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM json_each(
+          CASE WHEN json_type(p.payload_json, '$.moves') = 'array'
+               THEN json_extract(p.payload_json, '$.moves')
+               ELSE '[]' END
+        ) j
+        JOIN items i ON i.id = json_extract(j.value, '$.id')
+        WHERE i.space_id = ?
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM items i
+        WHERE i.id IN (
+          json_extract(p.payload_json, '$.id'),
+          json_extract(p.payload_json, '$.itemId')
+        )
+        AND i.space_id = ?
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM pages pg
+        WHERE pg.id = json_extract(p.payload_json, '$.id')
+        AND pg.space_id = ?
+      )
+    )`,
+    params: [spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId],
+  };
+}
+
+function proposalTouchesSpace(ctx: CoreContext, proposalId: string, spaceId: string): boolean {
+  const { clause, params } = proposalSpaceMatchClause(spaceId);
+  const row = ctx.conn.db
+    .prepare(`SELECT 1 AS hit FROM proposals p WHERE p.id = ? AND ${clause} LIMIT 1`)
+    .get(proposalId, ...params) as { hit: number } | undefined;
+  return Boolean(row);
+}
+
+export function listProposals(
+  ctx: CoreContext,
+  filter: {
+    status?: ProposalStatus | "all";
+    spaceId?: string | null;
+    itemId?: string;
+    pageId?: string;
+    limit?: number;
+  } = {},
+): Proposal[] {
+  const clauses: string[] = ["(p.space_id IS NULL OR sp.deleted_at IS NULL)"];
+  const params: Array<string | number | null> = [];
+
+  // Where agents were switched off, nobody can answer their requests
+  const offIn = listSpaces(ctx).filter(({ id }) => !ctx.isModuleEnabled("agents", id));
+  if (offIn.length > 0) {
+    clauses.push(`(p.space_id IS NULL OR p.space_id NOT IN (${offIn.map(() => "?").join(", ")}))`);
+    params.push(...offIn.map(({ id }) => id));
+  }
+  if (filter.status && filter.status !== "all") {
+    clauses.push("p.status = ?");
+    params.push(filter.status);
+  }
+  if (filter.spaceId !== undefined) {
+    if (filter.spaceId === null) {
+      clauses.push("p.space_id IS NULL");
+    } else {
+      const match = proposalSpaceMatchClause(filter.spaceId);
+      clauses.push(match.clause);
+      params.push(...match.params);
+    }
+  }
+  if (filter.itemId !== undefined) {
+    const id = filter.itemId;
+    clauses.push(
+      `(
+        json_extract(p.payload_json, '$.itemId') = ?
+        OR (
+          (
+            p.command_id LIKE 'items.%'
+            OR p.command_id LIKE 'intake.%'
+            OR p.command_id LIKE 'today.%'
+            OR p.command_id = 'fields.set_values'
+            OR p.command_id LIKE 'agents.%'
+          )
+          AND json_extract(p.payload_json, '$.id') = ?
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM json_each(
+            CASE WHEN json_type(p.payload_json, '$.ids') = 'array'
+                 THEN json_extract(p.payload_json, '$.ids')
+                 ELSE '[]' END
+          ) j
+          WHERE j.value = ?
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM json_each(
+            CASE WHEN json_type(p.payload_json, '$.itemIds') = 'array'
+                 THEN json_extract(p.payload_json, '$.itemIds')
+                 ELSE '[]' END
+          ) j
+          WHERE j.value = ?
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM json_each(
+            CASE WHEN json_type(p.payload_json, '$.moves') = 'array'
+                 THEN json_extract(p.payload_json, '$.moves')
+                 ELSE '[]' END
+          ) j
+          WHERE json_extract(j.value, '$.id') = ?
+        )
+      )`,
+    );
+    params.push(id, id, id, id, id);
+  }
+  if (filter.pageId !== undefined) {
+    const id = filter.pageId;
+    const page = ctx.getPage(id);
+    if (page && page.kind === "daily_log" && page.dateKey) {
+      clauses.push(
+        `(
+          (p.command_id IN ('pages.update', 'pages.delete') AND json_extract(p.payload_json, '$.id') = ?)
+          OR (
+            p.command_id = 'pages.upsert_daily_log'
+            AND json_extract(p.payload_json, '$.dateKey') = ?
+            AND p.space_id IS ?
+          )
+        )`,
+      );
+      params.push(id, page.dateKey, page.spaceId);
+    } else {
+      clauses.push(
+        "(p.command_id IN ('pages.update', 'pages.delete') AND json_extract(p.payload_json, '$.id') = ?)",
+      );
+      params.push(id);
+    }
+  }
+
+  const where = `WHERE ${clauses.join(" AND ")}`;
+  const limit = Math.max(1, Math.min(filter.limit ?? 50, 200));
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT p.*
+       FROM proposals p
+       LEFT JOIN spaces sp ON sp.id = p.space_id
+       ${where}
+       ORDER BY CASE p.status WHEN 'pending' THEN 0 ELSE 1 END ASC, COALESCE(p.resolved_at, p.created_at) DESC, p.created_at DESC
+       LIMIT ?`,
+    )
+    .all(...params, limit) as unknown as ProposalRow[];
+
+  return rows.map(mapProposalRow);
+}
+
+export function countWaitingProposalsForSpace(ctx: CoreContext, spaceId: string): number {
+  if (!ctx.isModuleEnabled("agents", spaceId)) return 0;
+  const clauses: string[] = [
+    "p.status = 'pending'",
+    "(p.space_id IS NULL OR sp.deleted_at IS NULL)",
+  ];
+  const params: Array<string | null> = [];
+  const offIn = listSpaces(ctx).filter(({ id }) => !ctx.isModuleEnabled("agents", id));
+  if (offIn.length > 0) {
+    clauses.push(`(p.space_id IS NULL OR p.space_id NOT IN (${offIn.map(() => "?").join(", ")}))`);
+    params.push(...offIn.map(({ id }) => id));
+  }
+  const match = proposalSpaceMatchClause(spaceId);
+  clauses.push(match.clause);
+  params.push(...match.params);
+  const { waiting } = ctx.conn.db
+    .prepare(
+      `SELECT COUNT(*) AS waiting
+       FROM proposals p
+       LEFT JOIN spaces sp ON sp.id = p.space_id
+       WHERE ${clauses.join(" AND ")}`,
+    )
+    .get(...params) as { waiting: number };
+  return waiting;
+}
+
+/** How many requests a person can answer now. */
+export function countWaitingProposals(ctx: CoreContext): number {
+  if (!ctx.isModuleEnabled("agents")) return 0;
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT p.space_id AS spaceId, COUNT(*) AS count
+       FROM proposals p
+       LEFT JOIN spaces sp ON sp.id = p.space_id
+       WHERE p.status = 'pending' AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
+       GROUP BY p.space_id`,
+    )
+    .all() as Array<{ spaceId: string | null; count: number }>;
+  return rows
+    .filter(({ spaceId }) => ctx.isModuleEnabled("agents", spaceId))
+    .reduce((total, { count }) => total + count, 0);
+}
+
+export function listAllProposalsForExport(ctx: CoreContext): Proposal[] {
+  const rows = ctx.conn.db
+    .prepare("SELECT * FROM proposals ORDER BY created_at DESC")
+    .all() as unknown as ProposalRow[];
+  return rows.map(mapProposalRow);
+}
+
+export function getProposal(ctx: CoreContext, id: string): Proposal | null {
+  const row = ctx.conn.db.prepare("SELECT * FROM proposals WHERE id = ?").get(id) as unknown as
+    | ProposalRow
+    | undefined;
+  return row ? mapProposalRow(row) : null;
+}
+
+function derivesTaintFromPayload(ctx: CoreContext, payload: Record<string, unknown>): boolean {
+  const candidateIds = new Set<string>();
+  const collectId = (val: unknown) => {
+    if (typeof val === "string" && val.trim().length > 0) {
+      candidateIds.add(val.trim());
+    }
+  };
+  collectId(payload.itemId);
+  collectId(payload.id);
+  collectId(payload.parentId);
+  collectId(payload.linkedItemId);
+  if (Array.isArray(payload.ids)) {
+    for (const v of payload.ids) collectId(v);
+  }
+  if (Array.isArray(payload.blockedByIds)) {
+    for (const v of payload.blockedByIds) collectId(v);
+  }
+  if (Array.isArray(payload.moves)) {
+    for (const mv of payload.moves) {
+      if (mv && typeof mv === "object" && "id" in mv) {
+        collectId((mv as { id?: unknown }).id);
+      }
+    }
+  }
+  if (candidateIds.size === 0) return false;
+
+  const ids = Array.from(candidateIds);
+  const placeholders = ids.map(() => "?").join(", ");
+  // Auto-taint whenever a proposal targets a `source = 'sense'` item, ANY descendant at any depth,
+  // or a page linked to a sense item or any of its descendants!
+  const senseHit = ctx.conn.db
+    .prepare(
+      `WITH RECURSIVE seed(id) AS (
+         SELECT id FROM items WHERE id IN (${placeholders})
+         UNION
+         SELECT linked_item_id FROM pages WHERE id IN (${placeholders}) AND linked_item_id IS NOT NULL
+       ),
+       ancestors(id, parent_id, source, depth) AS (
+         SELECT i.id, i.parent_id, i.source, 0
+         FROM items i
+         JOIN seed s ON s.id = i.id
+         UNION ALL
+         SELECT p.id, p.parent_id, p.source, a.depth + 1
+         FROM items p
+         JOIN ancestors a ON a.parent_id = p.id
+         WHERE a.depth < 32
+       )
+       SELECT 1 FROM ancestors WHERE source = 'sense' LIMIT 1`,
+    )
+    .get(...ids, ...ids);
+  return Boolean(senseHit);
+}
+
+export function createProposal(
+  ctx: CoreContext,
+  input: CreateProposalInput,
+  options: MutationOptions = {},
+): Proposal {
+  return ctx.conn.transaction(() => {
+    const spaceId = input.spaceId ?? null;
+    ctx.assertModuleEnabled("agents", spaceId);
+
+    if (input.idempotencyKey) {
+      const dup = ctx.conn.db
+        .prepare("SELECT * FROM proposals WHERE idempotency_key = ?")
+        .get(input.idempotencyKey) as unknown as ProposalRow | undefined;
+      if (dup) {
+        const existing = mapProposalRow(dup);
+        if (
+          existing.commandId !== input.commandId ||
+          !deepEqual(existing.payload, input.payload ?? {}) ||
+          existing.status === "rejected" ||
+          existing.status === "failed"
+        ) {
+          throw new B4WorkError(
+            "CONFLICT",
+            `Idempotency key "${input.idempotencyKey}" already used for a different or closed proposal`,
+          );
+        }
+        return existing;
+      }
+    }
+
+    if (spaceId !== null && !ctx.getSpace(spaceId)) {
+      throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+    }
+
+    const now = ctx.nowIso();
+    const requestedBy = input.requestedBy ?? options.actor?.id ?? "agent";
+    const payload = input.payload ?? {};
+    const derivedTainted = Boolean(input.tainted) || derivesTaintFromPayload(ctx, payload);
+    const proposal: Proposal = {
+      id: randomUUID(),
+      spaceId,
+      threadId: input.threadId ?? options.threadId ?? null,
+      kind: input.kind ?? "command",
+      commandId: input.commandId,
+      title: input.title,
+      payload,
+      status: "pending",
+      requestedBy,
+      resolvedBy: null,
+      idempotencyKey: input.idempotencyKey ?? null,
+      tainted: derivedTainted,
+      result: null,
+      error: null,
+      createdAt: now,
+      resolvedAt: null,
+    };
+
+    ctx.conn.db
+      .prepare(
+        `INSERT INTO proposals
+          (id, space_id, thread_id, kind, command_id, title, payload_json, status,
+           requested_by, resolved_by, idempotency_key, tainted, result_json, error,
+           created_at, resolved_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, ?, ?, NULL, NULL, ?, NULL)`,
+      )
+      .run(
+        proposal.id,
+        proposal.spaceId,
+        proposal.threadId,
+        proposal.kind,
+        proposal.commandId,
+        proposal.title,
+        JSON.stringify(proposal.payload),
+        proposal.requestedBy,
+        proposal.idempotencyKey,
+        proposal.tainted ? 1 : 0,
+        proposal.createdAt,
+      );
+
+    ctx.recordEvent({
+      options: { ...options, actor: options.actor ?? { type: "agent", id: requestedBy } },
+      action: "proposal.created",
+      entityType: "proposal",
+      entityId: proposal.id,
+      summary: `Requested "${proposal.title}"`,
+      patchBefore: null,
+      patchAfter: { commandId: proposal.commandId, status: "pending", tainted: proposal.tainted },
+    });
+
+    return proposal;
+  });
+}
+
+/** The same request again, such as after an agent's restart. One answer is enough for both. */
+function findWaitingRequest(
+  ctx: CoreContext,
+  input: CreateProposalInput,
+  options: MutationOptions,
+): Proposal | null {
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT * FROM proposals
+       WHERE status = 'pending' AND command_id = ? AND requested_by = ? AND space_id IS ?`,
+    )
+    .all(
+      input.commandId,
+      input.requestedBy ?? options.actor?.id ?? "agent",
+      input.spaceId ?? null,
+    ) as unknown as ProposalRow[];
+  const same = rows
+    .map(mapProposalRow)
+    .find(({ payload }) => deepEqual(payload, input.payload ?? {}));
+  // Now it is known to come from outside, which the user has to see
+  return same && (same.tainted || !input.tainted) ? same : null;
+}
+
+export interface SubmitProposalResult {
+  proposal: Proposal;
+  autoApproved: boolean;
+  standingOrderId: string | null;
+  batchId: string | null;
+}
+
+/**
+ * Creates a proposal and, if it is non-tainted and matches an enabled human-authored Standing Order
+ * within its rolling hourly rate cap, immediately executes it under an undoable agent `batchId`.
+ * If rate-limited or unmatched, cleanly leaves the proposal `pending` for human approval.
+ */
+export function submitProposal(
+  ctx: CoreContext,
+  input: CreateProposalInput,
+  executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
+  options: MutationOptions = {},
+): SubmitProposalResult {
+  return ctx.conn.transaction(() => {
+    const spaceId = input.spaceId ?? null;
+    ctx.assertModuleEnabled("agents", spaceId);
+
+    // Handle idempotency replay FIRST so duplicates never double-execute or consume rate budget!
+    if (input.idempotencyKey) {
+      const dup = ctx.conn.db
+        .prepare("SELECT * FROM proposals WHERE idempotency_key = ?")
+        .get(input.idempotencyKey) as unknown as ProposalRow | undefined;
+      if (dup) {
+        const existing = mapProposalRow(dup);
+        if (
+          existing.commandId !== input.commandId ||
+          !deepEqual(existing.payload, input.payload ?? {}) ||
+          existing.status === "rejected" ||
+          existing.status === "failed"
+        ) {
+          throw new B4WorkError(
+            "CONFLICT",
+            `Idempotency key "${input.idempotencyKey}" already used for a different or closed proposal`,
+          );
+        }
+        const standingOrderId = existing.resolvedBy?.startsWith("standing_order:")
+          ? existing.resolvedBy.slice("standing_order:".length)
+          : null;
+        const wasAutoApproved = Boolean(standingOrderId && existing.status === "executed");
+        let existingBatchId: string | null = null;
+        if (wasAutoApproved) {
+          const evRow = ctx.conn.db
+            .prepare(
+              `SELECT batch_id FROM event_log
+               WHERE entity_type = 'proposal' AND entity_id = ? AND action = 'proposal.executed'
+               ORDER BY seq DESC LIMIT 1`,
+            )
+            .get(existing.id) as { batch_id: string | null } | undefined;
+          existingBatchId = evRow?.batch_id ?? null;
+        }
+        return {
+          proposal: existing,
+          autoApproved: wasAutoApproved,
+          standingOrderId,
+          batchId: existingBatchId,
+        };
+      }
+    }
+
+    const waiting = findWaitingRequest(ctx, input, options);
+    if (waiting) {
+      return { proposal: waiting, autoApproved: false, standingOrderId: null, batchId: null };
+    }
+
+    // Create proposal without attaching options.batchId to proposal.created so pending proposals
+    // don't produce empty 0-undoable batches
+    const proposal = createProposal(ctx, input, { ...options, batchId: null });
+
+    const matchedOrder = findMatchingStandingOrder(ctx, proposal);
+    if (!matchedOrder) {
+      return { proposal, autoApproved: false, standingOrderId: null, batchId: null };
+    }
+
+    if (!isStandingOrderWithinHourlyLimit(ctx, matchedOrder, ctx.nowIso())) {
+      // Graceful fallback: stay pending for manual approval without falling through to a looser rule
+      return { proposal, autoApproved: false, standingOrderId: null, batchId: null };
+    }
+
+    // Always allocate a fresh isolated batchId for Standing Order auto-approvals so an agent
+    // can never mix its auto-run into a human batch via X-B4Work-Batch-Id!
+    const batchId = randomUUID();
+    const resolvedBy = `standing_order:${matchedOrder.id}`;
+    const execOptions: MutationOptions = {
+      actor: { type: "agent", id: proposal.requestedBy },
+      batchId,
+      threadId: proposal.threadId,
+    };
+
+    try {
+      const updated = ctx.conn.transaction(() => {
+        const result = executor(proposal, execOptions);
+        const now = ctx.nowIso();
+        const resultObj =
+          result && typeof result === "object"
+            ? (result as Record<string, unknown>)
+            : { value: result ?? null };
+
+        ctx.conn.db
+          .prepare(
+            `UPDATE proposals
+             SET status = 'executed', resolved_by = ?, result_json = ?, error = NULL, resolved_at = ?
+             WHERE id = ? AND status = 'pending'`,
+          )
+          .run(resolvedBy, JSON.stringify(resultObj), now, proposal.id);
+
+        ctx.recordEvent({
+          options: {
+            actor: { type: "system", id: resolvedBy },
+            batchId,
+            threadId: proposal.threadId,
+          },
+          action: "proposal.executed",
+          entityType: "proposal",
+          entityId: proposal.id,
+          summary: `Approved "${proposal.title}" without asking ("${matchedOrder.name}")`,
+          patchBefore: { status: "pending" },
+          patchAfter: {
+            status: "executed",
+            batchId,
+            standingOrderId: matchedOrder.id,
+            standingOrderName: matchedOrder.name,
+          },
+        });
+
+        const reloaded = getProposal(ctx, proposal.id);
+        if (!reloaded) throw new B4WorkError("NOT_FOUND", `Proposal not found: ${proposal.id}`);
+        return reloaded;
+      });
+
+      return {
+        proposal: updated,
+        autoApproved: true,
+        standingOrderId: matchedOrder.id,
+        batchId,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const now = ctx.nowIso();
+      ctx.conn.db
+        .prepare(
+          `UPDATE proposals
+           SET status = 'failed', resolved_by = ?, error = ?, resolved_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(resolvedBy, message, now, proposal.id);
+
+      ctx.recordEvent({
+        options: {
+          actor: { type: "system", id: resolvedBy },
+          batchId: null,
+          threadId: proposal.threadId,
+        },
+        action: "proposal.failed",
+        entityType: "proposal",
+        entityId: proposal.id,
+        summary: `Approved "${proposal.title}" without asking, but it failed: ${message}`,
+        patchBefore: { status: "pending" },
+        patchAfter: { status: "failed", error: message, standingOrderId: matchedOrder.id },
+      });
+
+      const failed = getProposal(ctx, proposal.id);
+      if (!failed) throw err;
+      return {
+        proposal: failed,
+        autoApproved: false,
+        standingOrderId: matchedOrder.id,
+        batchId: null,
+      };
+    }
+  });
+}
+
+export function approveProposal(
+  ctx: CoreContext,
+  id: string,
+  executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
+  options: MutationOptions = {},
+): { proposal: Proposal; result: unknown; batchId: string } {
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      "Only a human user may approve proposals (agents cannot self-approve)",
+    );
+  }
+
+  const existing = getProposal(ctx, id);
+  if (!existing) {
+    throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
+  }
+  ctx.assertModuleEnabled("agents", existing.spaceId);
+  if (existing.status !== "pending") {
+    throw new B4WorkError("CONFLICT", `Proposal "${existing.title}" is already ${existing.status}`);
+  }
+
+  const batchId = options.batchId ?? randomUUID();
+  const resolvedBy = options.actor?.id ?? "local";
+  const execOptions: MutationOptions = {
+    actor: { type: "agent", id: existing.requestedBy },
+    batchId,
+    threadId: existing.threadId,
+    humanApproved: true,
+  };
+
+  try {
+    const outcome = ctx.conn.transaction(() => {
+      const result = executor(existing, execOptions);
+      const now = ctx.nowIso();
+      const resultObj =
+        result && typeof result === "object"
+          ? (result as Record<string, unknown>)
+          : { value: result ?? null };
+
+      ctx.conn.db
+        .prepare(
+          `UPDATE proposals
+           SET status = 'executed', resolved_by = ?, result_json = ?, error = NULL, resolved_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(resolvedBy, JSON.stringify(resultObj), now, id);
+
+      ctx.recordEvent({
+        options: { ...options, batchId },
+        action: "proposal.executed",
+        entityType: "proposal",
+        entityId: id,
+        summary: `Approved "${existing.title}"`,
+        patchBefore: { status: "pending" },
+        patchAfter: { status: "executed", batchId },
+      });
+
+      const updated = getProposal(ctx, id);
+      if (!updated) throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
+      return { proposal: updated, result, batchId };
+    });
+    return outcome;
+  } catch (err) {
+    const message = formatProposalFailureMessage(err);
+    const now = ctx.nowIso();
+    ctx.conn.transaction(() => {
+      ctx.conn.db
+        .prepare(
+          `UPDATE proposals
+           SET status = 'failed', resolved_by = ?, error = ?, resolved_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(resolvedBy, message, now, id);
+
+      ctx.recordEvent({
+        options,
+        action: "proposal.failed",
+        entityType: "proposal",
+        entityId: id,
+        summary: `Approved "${existing.title}", but it failed: ${message}`,
+        patchBefore: { status: "pending" },
+        patchAfter: { status: "failed", error: message },
+      });
+    });
+
+    const failed = getProposal(ctx, id);
+    if (!failed) throw err;
+    return { proposal: failed, result: null, batchId };
+  }
+}
+
+export function rejectProposal(
+  ctx: CoreContext,
+  id: string,
+  reason?: string,
+  options: MutationOptions = {},
+): Proposal {
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may reject proposals");
+  }
+  return ctx.conn.transaction(() => {
+    const existing = getProposal(ctx, id);
+    if (!existing) {
+      throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
+    }
+    ctx.assertModuleEnabled("agents", existing.spaceId);
+    if (existing.status !== "pending") {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Proposal "${existing.title}" is already ${existing.status}`,
+      );
+    }
+
+    const now = ctx.nowIso();
+    const resolvedBy = options.actor?.id ?? "local";
+    ctx.conn.db
+      .prepare(
+        `UPDATE proposals
+         SET status = 'rejected', resolved_by = ?, error = ?, resolved_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(resolvedBy, reason ?? null, now, id);
+
+    ctx.recordEvent({
+      options,
+      action: "proposal.rejected",
+      entityType: "proposal",
+      entityId: id,
+      summary: `Rejected "${existing.title}"`,
+      patchBefore: { status: "pending" },
+      patchAfter: { status: "rejected", reason: reason ?? null },
+    });
+
+    const updated = getProposal(ctx, id);
+    if (!updated) throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
+    return updated;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Proposal Before -> After Diff Previews (read-only, pending proposals only)
+// ---------------------------------------------------------------------------
+
+function getStringProp(obj: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "string" && v.trim().length > 0) return v.trim();
+  }
+  return null;
+}
+
+/** The target's current name, or null once it is gone. Only something new is named by its payload. */
+function targetTitle(
+  id: string | null,
+  current: string | null | undefined,
+  payload: Record<string, unknown>,
+  key: "title" | "name" | "label" = "title",
+): string | null {
+  return id ? (current ?? null) : getStringProp(payload, key);
+}
+
+function formatProposalFailureMessage(err: unknown): string {
+  if (
+    err instanceof B4WorkError &&
+    err.code === "CONFLICT" &&
+    err.details?.reason === "version_conflict" &&
+    typeof err.details.title === "string"
+  ) {
+    return `${err.details.title} has changed in the meantime, so nothing was changed. The agent has to ask again.`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Text that goes below what a page or item notes already have. */
+function pushAppendedText(
+  fields: FieldChange[],
+  added: string,
+  field: "contentMd" | "description" = "contentMd",
+): void {
+  const after = clipText(added, LONG_TEXT_CLIP) || "Nothing";
+  fields.push({ field, label: "Adds", before: null, after });
+}
+
+export interface ComputeProposalDiffsOptions {
+  /** Include full before/after text diffs for human approval cards (omitted for agent responses). */
+  includeTextDiffs?: boolean;
+}
+
+function exceedsTextDiffCap(text: string): boolean {
+  return Buffer.byteLength(text, "utf8") > MAX_PROPOSAL_TEXT_DIFF_BYTES;
+}
+
+function countTextLines(text: string): number {
+  return text ? text.replaceAll("\r\n", "\n").split("\n").length : 0;
+}
+
+function pushTextDiff(
+  textDiffs: ProposalTextDiff[],
+  entry: {
+    field: string;
+    label: string;
+    summary: string;
+    before: string;
+    after: string;
+  },
+): void {
+  const truncated = exceedsTextDiffCap(entry.before) || exceedsTextDiffCap(entry.after);
+  textDiffs.push({
+    field: entry.field,
+    label: entry.label,
+    summary: entry.summary,
+    before: truncated ? "" : entry.before,
+    after: truncated ? "" : entry.after,
+    ...(truncated ? { truncated: true } : {}),
+  });
+}
+
+function recordProposalTextChange(
+  fields: FieldChange[],
+  textDiffs: ProposalTextDiff[],
+  opts: {
+    field: "contentMd" | "description";
+    before: string;
+    after: string;
+    appendMode?: boolean;
+    includeTextDiffs: boolean;
+    nameOf: NameOf;
+  },
+): void {
+  const { field, before, after, appendMode, includeTextDiffs, nameOf } = opts;
+  const label = FIELD_LABELS[field] ?? field;
+
+  if (appendMode) {
+    const added = after.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
+    pushAppendedText(fields, added, field);
+    if (includeTextDiffs && added.replace(/\s+/g, " ").trim().length > LONG_TEXT_CLIP) {
+      pushTextDiff(textDiffs, {
+        field,
+        label: "Adds",
+        summary: `${countOf(countTextLines(added), "line")} added`,
+        before: "",
+        after: added,
+      });
+    }
+    return;
+  }
+
+  if (before === after) return;
+
+  if (before.trim().length > 0) {
+    const pureAppended = extractPureAppend(before, after);
+    if (pureAppended !== null) {
+      pushAppendedText(fields, pureAppended, field);
+      if (includeTextDiffs && pureAppended.replace(/\s+/g, " ").trim().length > LONG_TEXT_CLIP) {
+        pushTextDiff(textDiffs, {
+          field,
+          label: "Adds",
+          summary: `${countOf(countTextLines(pureAppended), "line")} added`,
+          before: "",
+          after: pureAppended,
+        });
+      }
+      return;
+    }
+
+    pushChangedField(fields, field, before, after, nameOf);
+    if (includeTextDiffs) {
+      const lineDiff = computeLineDiff(before, after);
+      const summary = formatLineDiffSummary(lineDiff);
+      if (summary) {
+        pushTextDiff(textDiffs, { field, label, summary, before, after });
+      }
+    }
+    return;
+  }
+
+  pushChangedField(fields, field, before, after, nameOf);
+  if (includeTextDiffs && after.replace(/\s+/g, " ").trim().length > LONG_TEXT_CLIP) {
+    pushTextDiff(textDiffs, {
+      field,
+      label,
+      summary: `${countOf(countTextLines(after), "line")} added`,
+      before: "",
+      after,
+    });
+  }
+}
+
+const DIFF_SKIP_META_KEYS = new Set(["id", "itemId", "habitId", "expectedVersion", "position"]);
+const HIGH_PRIORITY_DIFF_FIELDS = new Set(["deletedAt", "archivedAt", "completedAt"]);
+
+function stripMetaLinks(meta: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  if (!meta) return {};
+  const { links: _omit, ...rest } = meta;
+  return rest;
+}
+
+function pushMetaLinksDiff(
+  fields: FieldChange[],
+  beforeMeta: Record<string, unknown> | null,
+  afterMeta: unknown,
+  nameOf: NameOf,
+): void {
+  const afterRec =
+    afterMeta && typeof afterMeta === "object" && !Array.isArray(afterMeta)
+      ? (afterMeta as Record<string, unknown>)
+      : null;
+  if (beforeMeta === null) {
+    if (!afterRec) return;
+    const links = readItemLinks(afterRec);
+    if (links.length > 0) {
+      fields.push({
+        field: "meta.links",
+        label: links.length === 1 ? "Link" : "Links",
+        before: null,
+        after: links.map(formatItemLinkDisplay).join(", "),
+      });
+    }
+    const rest = stripMetaLinks(afterRec);
+    if (Object.keys(rest).length > 0) {
+      const after = formatFieldValue("meta", rest, nameOf);
+      if (after)
+        fields.push({ field: "meta", label: FIELD_LABELS.meta ?? "Metadata", before: null, after });
+    }
+    return;
+  }
+
+  const beforeLinks = readItemLinks(beforeMeta);
+  const afterLinks = afterRec ? readItemLinks(afterRec) : [];
+  const beforeByKey = new Map(beforeLinks.map((l) => [normalizeItemLinkKey(l.url), l]));
+  const afterByKey = new Map(afterLinks.map((l) => [normalizeItemLinkKey(l.url), l]));
+  const added = afterLinks.filter((l) => !beforeByKey.has(normalizeItemLinkKey(l.url)));
+  const removed = beforeLinks.filter((l) => !afterByKey.has(normalizeItemLinkKey(l.url)));
+  const retitled: Array<{ before: ItemLink; after: ItemLink }> = [];
+  for (const link of afterLinks) {
+    const prev = beforeByKey.get(normalizeItemLinkKey(link.url));
+    if (prev && (prev.title ?? "") !== (link.title ?? "")) {
+      retitled.push({ before: prev, after: link });
+    }
+  }
+  if (added.length > 0) {
+    fields.push({
+      field: "addLinks",
+      label: added.length === 1 ? "Link" : "Links",
+      before: null,
+      after: added.map(formatItemLinkDisplay).join(", "),
+    });
+  }
+  if (removed.length > 0) {
+    fields.push({
+      field: "removeLinkUrls",
+      label: removed.length === 1 ? "Remove link" : "Remove links",
+      before: null,
+      after: removed.map(formatItemLinkDisplay).join(", "),
+    });
+  }
+  if (retitled.length > 0) {
+    fields.push({
+      field: "meta.links",
+      label: retitled.length === 1 ? "Link" : "Links",
+      before: retitled.map((r) => formatItemLinkDisplay(r.before)).join(", "),
+      after: retitled.map((r) => formatItemLinkDisplay(r.after)).join(", "),
+    });
+  }
+  const restBefore = stripMetaLinks(beforeMeta);
+  const restAfter = stripMetaLinks(afterRec);
+  if (!deepEqual(restBefore, restAfter)) {
+    pushChangedField(fields, "meta", restBefore, restAfter, nameOf);
+  }
+}
+
+function pushIncrementalLinksDiff(
+  fields: FieldChange[],
+  existing: Item | null,
+  rawPatch: Record<string, unknown>,
+): void {
+  const existingLinks = existing ? readItemLinks(existing.meta) : [];
+  const existingByKey = new Map(existingLinks.map((l) => [normalizeItemLinkKey(l.url), l]));
+
+  if (rawPatch.clearLinks === true && existingLinks.length > 0) {
+    fields.push({
+      field: "clearLinks",
+      label: existingLinks.length === 1 ? "Link" : "Links",
+      before: existingLinks.map(formatItemLinkDisplay).join(", "),
+      after: null,
+    });
+  }
+
+  const addEntries = Array.isArray(rawPatch.addLinks)
+    ? rawPatch.addLinks.flatMap((entry) => {
+        if (!entry || typeof entry !== "object") return [];
+        const rec = entry as { url?: unknown; title?: unknown };
+        if (typeof rec.url !== "string") return [];
+        const url = rec.url.trim();
+        if (!url) return [];
+        const title =
+          typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : undefined;
+        return [{ url, ...(title ? { title } : {}), key: normalizeItemLinkKey(url) }];
+      })
+    : [];
+  const addKeys = new Set(addEntries.map((e) => e.key));
+  const removeKeys = new Set<string>();
+
+  if (Array.isArray(rawPatch.removeLinkUrls) && rawPatch.removeLinkUrls.length > 0) {
+    const requested = rawPatch.removeLinkUrls.filter((u): u is string => typeof u === "string");
+    const removedDisplay: string[] = [];
+    for (const url of requested) {
+      const key = normalizeItemLinkKey(url);
+      if (removeKeys.has(key)) continue;
+      removeKeys.add(key);
+      // If addLinks re-adds the exact same URL, let the add/retitle logic below describe the net change.
+      if (addKeys.has(key)) continue;
+      const match = existingByKey.get(key);
+      if (match) {
+        removedDisplay.push(formatItemLinkDisplay(match));
+      } else if (!existing) {
+        removedDisplay.push(url.trim());
+      }
+    }
+    if (removedDisplay.length > 0) {
+      fields.push({
+        field: "removeLinkUrls",
+        label: removedDisplay.length === 1 ? "Remove link" : "Remove links",
+        before: null,
+        after: removedDisplay.join(", "),
+      });
+    }
+  }
+
+  if (addEntries.length > 0) {
+    const added: Array<{ url: string; title?: string }> = [];
+    const retitled: Array<{ before: ItemLink; after: { url: string; title?: string } }> = [];
+    const seen = new Set<string>();
+    for (const entry of addEntries) {
+      if (seen.has(entry.key)) continue;
+      seen.add(entry.key);
+      const prev = rawPatch.clearLinks === true ? undefined : existingByKey.get(entry.key);
+      if (!prev) {
+        added.push({ url: entry.url, ...(entry.title ? { title: entry.title } : {}) });
+      } else if (removeKeys.has(entry.key)) {
+        if ((entry.title ?? "") !== (prev.title ?? "")) {
+          retitled.push({
+            before: prev,
+            after: { url: prev.url, ...(entry.title ? { title: entry.title } : {}) },
+          });
+        }
+      } else if (entry.title && entry.title !== (prev.title ?? "")) {
+        retitled.push({ before: prev, after: { url: prev.url, title: entry.title } });
+      }
+    }
+    if (added.length > 0) {
+      fields.push({
+        field: "addLinks",
+        label: added.length === 1 ? "Link" : "Links",
+        before: null,
+        after: added.map(formatItemLinkDisplay).join(", "),
+      });
+    }
+    if (retitled.length > 0) {
+      fields.push({
+        field: "addLinks.title",
+        label: retitled.length === 1 ? "Link" : "Links",
+        before: retitled.map((r) => formatItemLinkDisplay(r.before)).join(", "),
+        after: retitled.map((r) => formatItemLinkDisplay(r.after)).join(", "),
+      });
+    }
+  }
+}
+
+function appendUnhandledPayloadFields(
+  fields: FieldChange[],
+  sourceObj: Record<string, unknown>,
+  handledKeys: ReadonlySet<string>,
+  nameOf: NameOf,
+  existingRec?: Record<string, unknown> | null,
+): void {
+  for (const [k, v] of Object.entries(sourceObj)) {
+    if (v === undefined || handledKeys.has(k) || DIFF_SKIP_META_KEYS.has(k)) continue;
+    if (existingRec) {
+      pushChangedField(fields, k, existingRec[k], v, nameOf);
+    } else if (v !== null && v !== "") {
+      const after = formatFieldValue(k, v, nameOf);
+      if (after) {
+        fields.push({ field: k, label: FIELD_LABELS[k] ?? k, before: null, after });
+      }
+    }
+  }
+}
+
+function prioritizeDestructiveDiffFields(fields: FieldChange[]): FieldChange[] {
+  if (fields.length <= 1) return fields;
+  const high: FieldChange[] = [];
+  const rest: FieldChange[] = [];
+  for (const f of fields) {
+    if (HIGH_PRIORITY_DIFF_FIELDS.has(f.field)) {
+      high.push(f);
+    } else {
+      rest.push(f);
+    }
+  }
+  return high.length > 0 ? [...high, ...rest] : fields;
+}
+
+function computeSingleProposalDiff(
+  ctx: CoreContext,
+  proposal: Proposal,
+  nameOf: NameOf,
+  includeTextDiffs: boolean,
+): ProposalDiffSummary | null {
+  const payload = proposal.payload;
+  const cmd = proposal.commandId;
+  const fields: FieldChange[] = [];
+  const textDiffs: ProposalTextDiff[] = [];
+
+  if (cmd === "items.create" || cmd === "intake.capture") {
+    const title = getStringProp(payload, "title");
+    const knownKeys = [
+      "spaceId",
+      "type",
+      "parentId",
+      "priority",
+      "scheduledFor",
+      "dueAt",
+      "estimatedMinutes",
+      "daySlot",
+      "waitingOn",
+      "waitingNote",
+      "statusId",
+      "cycleId",
+      "labelIds",
+      "blockedByIds",
+      "repeatRule",
+      "completedAt",
+      "description",
+      "agentRef",
+      "externalRef",
+      "meta",
+    ];
+    const handled = new Set<string>(["title", "fields", ...knownKeys]);
+    for (const k of knownKeys) {
+      if (payload[k] !== undefined && payload[k] !== null && payload[k] !== "") {
+        if (k === "meta") {
+          pushMetaLinksDiff(fields, null, payload[k], nameOf);
+          continue;
+        }
+        const after = formatFieldValue(k, payload[k], nameOf);
+        if (
+          after &&
+          !(k === "priority" && after === "none") &&
+          !(k === "type" && after === "task")
+        ) {
+          fields.push({ field: k, label: FIELD_LABELS[k] ?? k, before: null, after });
+        }
+      }
+    }
+    pushCustomFieldChanges(
+      ctx,
+      fields,
+      getStringProp(payload, "spaceId"),
+      {},
+      payload.fields,
+      nameOf,
+    );
+    appendUnhandledPayloadFields(fields, payload, handled, nameOf);
+    return {
+      entityType: "item",
+      entityId: null,
+      entityTitle: title,
+      action: "create",
+      fields: prioritizeDestructiveDiffFields(fields),
+    };
+  }
+
+  if (cmd === "items.instantiate_template") {
+    const spaceId = getStringProp(payload, "spaceId");
+    const space = spaceId ? ctx.getSpace(spaceId) : null;
+    const template = space
+      ? parseSpaceItemTemplates(space.settings).find((t) => t.id === payload.templateId)
+      : undefined;
+    fields.push({
+      field: "templateId",
+      label: "Template",
+      before: null,
+      after: template ? clipText(template.name) : GONE,
+    });
+    if (template && template.subtasks.length > 0) {
+      fields.push({
+        field: "subtasks",
+        label: "Subtasks",
+        before: null,
+        after: `${template.subtasks.length} (${clipText(template.subtasks.join(", "))})`,
+      });
+    }
+    appendUnhandledPayloadFields(fields, payload, new Set(["title", "templateId"]), nameOf);
+    return {
+      entityType: "item",
+      entityId: null,
+      entityTitle: getStringProp(payload, "title") ?? template?.title ?? null,
+      action: "create",
+      fields,
+    };
+  }
+
+  if (cmd === "today.welcome_back_clear") {
+    const dropsAll = payload.action === "drop_all";
+    fields.push(
+      dropsAll
+        ? { field: "archivedAt", label: "State", before: "Active", after: "Archived" }
+        : {
+            field: "scheduledFor",
+            label: "Scheduled",
+            before: "Earlier days",
+            after:
+              payload.action === "keep_today"
+                ? (getStringProp(payload, "dateKey") ?? ctx.todayDateKey())
+                : null,
+          },
+    );
+    return {
+      entityType: "item",
+      entityId: null,
+      entityTitle: "Unfinished items from earlier days",
+      action: dropsAll ? "archive" : "bulk",
+      fields,
+    };
+  }
+
+  if (cmd === "today.rollover") {
+    const id = getStringProp(payload, "id");
+    const existing = id ? ctx.getItem(id) : null;
+    const rolloverAction = typeof payload.action === "string" ? payload.action : null;
+    const baseDate = getStringProp(payload, "dateKey") ?? ctx.todayDateKey();
+    if (rolloverAction === "drop") {
+      fields.push({
+        field: "archivedAt",
+        label: "State",
+        before: existing?.archivedAt ? "Archived" : "Active",
+        after: "Archived",
+      });
+      if (existing?.waitingOn) {
+        fields.push({
+          field: "waitingOn",
+          label: "Waiting on",
+          before: formatFieldValue("waitingOn", existing.waitingOn, nameOf),
+          after: null,
+        });
+      }
+      return {
+        entityType: "item",
+        entityId: id,
+        entityTitle: existing?.title ?? null,
+        action: "archive",
+        fields,
+      };
+    }
+    if (rolloverAction === "today") {
+      pushChangedField(fields, "scheduledFor", existing?.scheduledFor ?? null, baseDate, nameOf);
+    } else if (rolloverAction === "tomorrow") {
+      const d = new Date(`${baseDate}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + 1);
+      const tomorrowKey = d.toISOString().slice(0, 10);
+      pushChangedField(fields, "scheduledFor", existing?.scheduledFor ?? null, tomorrowKey, nameOf);
+    } else if (rolloverAction === "later") {
+      pushChangedField(fields, "scheduledFor", existing?.scheduledFor ?? null, null, nameOf);
+      if (existing) {
+        pushChangedField(
+          fields,
+          "waitingOn",
+          existing.waitingOn,
+          waitingOnAfterLater(existing),
+          nameOf,
+        );
+      }
+    }
+    if (fields.length === 0 && rolloverAction) {
+      fields.push({ field: "action", label: "Rollover", before: null, after: rolloverAction });
+    }
+    const rolloverIsLater =
+      rolloverAction === "later" && Boolean(existing && waitingOnAfterLater(existing) === "date");
+    return {
+      entityType: "item",
+      entityId: id,
+      entityTitle: existing?.title ?? null,
+      action: rolloverIsLater ? "later" : "update",
+      fields,
+    };
+  }
+
+  if (cmd === "items.add_comment") {
+    const itemId = getStringProp(payload, "itemId");
+    const existing = itemId ? ctx.getItem(itemId) : null;
+    const kind = getStringProp(payload, "kind") ?? "note";
+    const body = getStringProp(payload, "body");
+    if (kind !== "note") fields.push({ field: "kind", label: "Kind", before: null, after: kind });
+    if (body) {
+      fields.push({
+        field: "body",
+        label: "Comment",
+        before: null,
+        after: clipText(body, LONG_TEXT_CLIP),
+      });
+    }
+    appendUnhandledPayloadFields(fields, payload, new Set(["kind", "body"]), nameOf);
+    return {
+      entityType: "item",
+      entityId: itemId,
+      entityTitle: existing?.title ?? null,
+      action: "update",
+      fields,
+    };
+  }
+
+  if (cmd === "agents.start_work") {
+    const id = getStringProp(payload, "itemId");
+    const existing = id ? ctx.getItem(id) : null;
+    const nextStatusId =
+      existing && payload.moveToInProgress !== false
+        ? findInProgressTransitionStatusId(ctx, existing.spaceId, existing.statusId)
+        : null;
+    pushChangedField(fields, "waitingOn", existing?.waitingOn, "agent", nameOf);
+    if (nextStatusId)
+      pushChangedField(fields, "statusId", existing?.statusId, nextStatusId, nameOf);
+    if (payload.agentRef !== undefined) {
+      pushChangedField(fields, "agentRef", existing?.agentRef, payload.agentRef, nameOf);
+    }
+    appendUnhandledPayloadFields(
+      fields,
+      payload,
+      new Set(["itemId", "agentRef", "moveToInProgress"]),
+      nameOf,
+    );
+    return {
+      entityType: "item",
+      entityId: id,
+      entityTitle: existing?.title ?? null,
+      action: "update",
+      fields,
+    };
+  }
+
+  if (
+    cmd === "items.update" ||
+    cmd === "fields.set_values" ||
+    cmd === "intake.triage" ||
+    cmd === "today.schedule_item" ||
+    cmd === "agents.ask_human" ||
+    cmd === "agents.finish_work"
+  ) {
+    const id = getStringProp(payload, "id", "itemId");
+    const existing = id ? ctx.getItem(id) : null;
+    if (
+      cmd === "items.update" &&
+      existing &&
+      typeof payload.expectedVersion === "number" &&
+      payload.expectedVersion !== existing.version
+    ) {
+      return {
+        entityType: "item",
+        entityId: id,
+        entityTitle: existing.title,
+        action: "update",
+        fields: [],
+        stale: true,
+      };
+    }
+    const rawPatch: Record<string, unknown> =
+      cmd === "today.schedule_item"
+        ? { scheduledFor: payload.dateKey ?? payload.scheduledFor ?? null }
+        : cmd === "agents.ask_human"
+          ? {
+              // Execution ignores `spaceId` when updating an existing `itemId`!
+              ...(!id && payload.spaceId !== undefined ? { spaceId: payload.spaceId } : {}),
+              ...(payload.priority !== undefined ? { priority: payload.priority } : {}),
+              waitingOn: "me",
+              waitingNote: payload.question ?? null,
+              ...(payload.agentRef !== undefined ? { agentRef: payload.agentRef } : {}),
+              ...(payload.addLinks !== undefined ? { addLinks: payload.addLinks } : {}),
+            }
+          : cmd === "agents.finish_work"
+            ? payload.needsReview === false
+              ? {
+                  completedAt: "done",
+                  waitingOn: null,
+                  waitingNote: null,
+                  ...(payload.agentRef !== undefined ? { agentRef: payload.agentRef } : {}),
+                  ...(payload.addLinks !== undefined ? { addLinks: payload.addLinks } : {}),
+                }
+              : {
+                  waitingOn: "me",
+                  waitingNote:
+                    typeof payload.summary === "string" ? HANDED_IN + payload.summary : null,
+                  ...(payload.agentRef !== undefined ? { agentRef: payload.agentRef } : {}),
+                  ...(payload.addLinks !== undefined ? { addLinks: payload.addLinks } : {}),
+                }
+            : payload;
+
+    const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
+    const existingLabelSet = new Set(existing?.labelIds ?? []);
+    const addLabelSet = new Set(
+      Array.isArray(rawPatch.addLabelIds)
+        ? rawPatch.addLabelIds.filter((lid): lid is string => typeof lid === "string")
+        : [],
+    );
+    for (const [k, v] of Object.entries(rawPatch)) {
+      if (
+        v === undefined ||
+        k === "id" ||
+        k === "itemId" ||
+        k === "expectedVersion" ||
+        k === "position" ||
+        k === "patch" ||
+        k === "addLinks" ||
+        k === "removeLinkUrls" ||
+        k === "clearLinks"
+      ) {
+        continue;
+      }
+      if (k === "fields") {
+        const spaceId = getStringProp(rawPatch, "spaceId") ?? existing?.spaceId ?? null;
+        pushCustomFieldChanges(ctx, fields, spaceId, existing?.fields ?? {}, v, nameOf);
+        continue;
+      }
+      if (k === "addLabelIds" && Array.isArray(v)) {
+        const idsToAdd = Array.from(
+          new Set(
+            v.filter(
+              (lid): lid is string =>
+                typeof lid === "string" && (!existing || !existingLabelSet.has(lid)),
+            ),
+          ),
+        );
+        if (idsToAdd.length > 0) {
+          fields.push({
+            field: "addLabelIds",
+            label: FIELD_LABELS.addLabelIds ?? "Add labels",
+            before: null,
+            after: formatFieldValue("addLabelIds", idsToAdd, nameOf),
+          });
+        }
+        continue;
+      }
+      if (k === "removeLabelIds" && Array.isArray(v)) {
+        const idsToRemove = Array.from(
+          new Set(
+            v.filter(
+              (lid): lid is string =>
+                typeof lid === "string" &&
+                !addLabelSet.has(lid) &&
+                (!existing || existingLabelSet.has(lid)),
+            ),
+          ),
+        );
+        if (idsToRemove.length > 0) {
+          fields.push({
+            field: "removeLabelIds",
+            label: FIELD_LABELS.removeLabelIds ?? "Remove labels",
+            before: null,
+            after: formatFieldValue("removeLabelIds", idsToRemove, nameOf),
+          });
+        }
+        continue;
+      }
+      if (k === "meta") {
+        pushMetaLinksDiff(fields, existing?.meta ?? null, v, nameOf);
+        continue;
+      }
+      if (k === "description" && existing && typeof v === "string") {
+        recordProposalTextChange(fields, textDiffs, {
+          field: "description",
+          before: existing.description,
+          after: v,
+          includeTextDiffs,
+          nameOf,
+        });
+        continue;
+      }
+      const beforeRaw = existingRec ? existingRec[k] : null;
+      if (k === "completedAt") {
+        const beforeState = existing?.completedAt ? "Done" : existing ? "Open" : null;
+        const afterState = v ? "Done" : "Open";
+        if (beforeState !== afterState) {
+          fields.push({
+            field: k,
+            label: "State",
+            before: beforeState,
+            after: afterState,
+          });
+        }
+        continue;
+      }
+      if (k === "archivedAt") {
+        const beforeState = existing?.archivedAt ? "Archived" : existing ? "Active" : null;
+        const afterState = v ? "Archived" : "Active";
+        if (beforeState !== afterState) {
+          fields.push({
+            field: k,
+            label: "State",
+            before: beforeState,
+            after: afterState,
+          });
+        }
+        continue;
+      }
+      pushChangedField(fields, k, beforeRaw, v, nameOf);
+    }
+
+    pushIncrementalLinksDiff(fields, existing, rawPatch);
+
+    if (
+      cmd === "agents.finish_work" &&
+      payload.needsReview === false &&
+      typeof payload.summary === "string"
+    ) {
+      fields.push({
+        field: "summary",
+        label: "Summary",
+        before: null,
+        after: clipText(payload.summary, 64),
+      });
+    }
+
+    const action =
+      cmd === "agents.ask_human" && !id
+        ? "create"
+        : cmd === "agents.finish_work" && payload.needsReview === false
+          ? "complete"
+          : classifyItemUpdateAction(ctx, rawPatch, existing ? [existing] : [], "single");
+    return {
+      entityType: "item",
+      entityId: id,
+      entityTitle: targetTitle(id, existing?.title, payload),
+      action,
+      fields: prioritizeDestructiveDiffFields(fields),
+      ...(textDiffs.length > 0 ? { textDiffs } : {}),
+    };
+  }
+
+  if (cmd === "items.skip_occurrence") {
+    const id = getStringProp(payload, "id");
+    const existing = id ? ctx.getItem(id) : null;
+    if (existing?.repeatRule) {
+      const todayKey = ctx.todayDateKey();
+      const dueDateKey = existing.dueAt ? existing.dueAt.slice(0, 10) : null;
+      const rawBaseDate = existing.scheduledFor ?? dueDateKey ?? todayKey;
+      const baseDate =
+        existing.repeatRule.from === "completion" && rawBaseDate < todayKey
+          ? todayKey
+          : rawBaseDate;
+      const baseDayNum = Number(baseDate.split("-")[2]);
+      const anchorDay =
+        existing.repeatRule.from === "completion" && rawBaseDate < todayKey
+          ? Number.isFinite(baseDayNum)
+            ? baseDayNum
+            : undefined
+          : typeof existing.meta.recurrenceAnchorDay === "number"
+            ? existing.meta.recurrenceAnchorDay
+            : Number.isFinite(baseDayNum)
+              ? baseDayNum
+              : undefined;
+      const floorDate = rawBaseDate > todayKey ? rawBaseDate : todayKey;
+      const nextDateKey = computeNextOccurrenceDate(existing.repeatRule, baseDate, {
+        anchorDay,
+        minDateKey: shiftDateKey(floorDate, 1),
+      });
+      fields.push({
+        field: "scheduledFor",
+        label: "Scheduled",
+        before: existing.scheduledFor ?? "Unscheduled",
+        after: nextDateKey,
+      });
+    } else {
+      fields.push({
+        field: "scheduledFor",
+        label: "Action",
+        before: existing?.scheduledFor ?? null,
+        after: "Skip occurrence",
+      });
+    }
+    appendUnhandledPayloadFields(fields, payload, new Set(["id", "expectedVersion"]), nameOf);
+    return {
+      entityType: "item",
+      entityId: id,
+      entityTitle: existing?.title ?? null,
+      action: "update",
+      fields,
+    };
+  }
+
+  if (cmd === "items.duplicate") {
+    const id = getStringProp(payload, "id");
+    const existing = id ? ctx.getItem(id) : null;
+    const title = existing ? (getStringProp(payload, "title") ?? `${existing.title} (copy)`) : null;
+    if (existing) {
+      fields.push({
+        field: "id",
+        label: "From",
+        before: null,
+        after: clipText(existing.title, 48),
+      });
+    }
+    if (payload.includeSubtasks !== undefined) {
+      fields.push({
+        field: "includeSubtasks",
+        label: "Subtasks",
+        before: null,
+        after: payload.includeSubtasks ? "Copy subtasks" : "Parent only",
+      });
+    }
+    if (payload.scheduledFor !== undefined) {
+      fields.push({
+        field: "scheduledFor",
+        label: "Scheduled",
+        before: null,
+        after: formatFieldValue("scheduledFor", payload.scheduledFor, nameOf),
+      });
+    }
+    appendUnhandledPayloadFields(
+      fields,
+      payload,
+      new Set(["title", "includeSubtasks", "scheduledFor"]),
+      nameOf,
+    );
+    return {
+      entityType: "item",
+      entityId: id,
+      entityTitle: title,
+      action: "create",
+      fields,
+    };
+  }
+
+  if (cmd === "items.complete" || cmd === "items.delete" || cmd === "items.archive") {
+    const id = getStringProp(payload, "id", "itemId");
+    const existing = id ? ctx.getItem(id) : null;
+    if (cmd === "items.complete") {
+      fields.push({
+        field: "completedAt",
+        label: "State",
+        before: existing?.completedAt ? "Done" : "Open",
+        after: "Done",
+      });
+      return {
+        entityType: "item",
+        entityId: id,
+        entityTitle: existing?.title ?? null,
+        action: "complete",
+        fields,
+      };
+    }
+    if (cmd === "items.archive") {
+      fields.push({
+        field: "archivedAt",
+        label: "State",
+        before: existing?.archivedAt ? "Archived" : "Active",
+        after: "Archived",
+      });
+      return {
+        entityType: "item",
+        entityId: id,
+        entityTitle: existing?.title ?? null,
+        action: "archive",
+        fields,
+      };
+    }
+    fields.push({
+      field: "deletedAt",
+      label: "State",
+      before: "Active",
+      after: "Deleted",
+    });
+    return {
+      entityType: "item",
+      entityId: id,
+      entityTitle: existing?.title ?? null,
+      action: "delete",
+      fields,
+    };
+  }
+
+  if (cmd === "items.bulk_update" || cmd === "items.bulk_delete" || cmd === "board.reorder_items") {
+    const moves = Array.isArray(payload.moves) ? (payload.moves as Array<{ id?: unknown }>) : [];
+    const ids = readPayloadIds(
+      cmd === "board.reorder_items" ? moves.map((move) => move.id) : payload.ids,
+    );
+    const total = ids.length;
+    const patch =
+      payload.patch && typeof payload.patch === "object" && !Array.isArray(payload.patch)
+        ? (payload.patch as Record<string, unknown>)
+        : {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) continue;
+      if (k === "archivedAt") {
+        fields.push({
+          field: k,
+          label: "State",
+          before: v ? null : "Archived",
+          after: v ? "Archived" : "Active",
+        });
+        continue;
+      }
+      if (k === "completedAt") {
+        fields.push({
+          field: k,
+          label: "State",
+          before: v ? null : "Done",
+          after: v ? "Done" : "Open",
+        });
+        continue;
+      }
+      const after = formatFieldValue(k, v, nameOf);
+      fields.push({ field: k, label: FIELD_LABELS[k] ?? k, before: null, after });
+    }
+    const targets =
+      cmd === "items.bulk_update"
+        ? ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null)
+        : [];
+    const action =
+      cmd === "items.bulk_delete"
+        ? "delete"
+        : cmd === "items.bulk_update"
+          ? classifyItemUpdateAction(ctx, patch, targets, "bulk")
+          : "bulk";
+    return {
+      entityType: "item",
+      entityId: null,
+      entityTitle: countOf(total, "item"),
+      action,
+      fields: prioritizeDestructiveDiffFields(fields),
+    };
+  }
+
+  if (cmd === "pages.create" || cmd === "pages.upsert_daily_log") {
+    const dateKey = getStringProp(payload, "dateKey");
+    const spaceId = typeof payload.spaceId === "string" ? payload.spaceId : null;
+    const existingLog =
+      cmd === "pages.upsert_daily_log" && dateKey
+        ? (ctx.conn.db
+            .prepare(
+              `SELECT id, title, content_md, version FROM pages
+               WHERE kind = 'daily_log' AND COALESCE(space_id, '') = ? AND date_key = ? AND deleted_at IS NULL
+               LIMIT 1`,
+            )
+            .get(spaceId ?? "", dateKey) as
+            | { id: string; title: string; content_md: string; version: number }
+            | undefined)
+        : undefined;
+
+    if (cmd === "pages.upsert_daily_log" && existingLog) {
+      if (
+        typeof payload.expectedVersion === "number" &&
+        payload.expectedVersion !== existingLog.version
+      ) {
+        return {
+          entityType: "page",
+          entityId: existingLog.id,
+          entityTitle: existingLog.title,
+          action: "update",
+          fields: [],
+          stale: true,
+        };
+      }
+      if (typeof payload.title === "string") {
+        pushChangedField(fields, "title", existingLog.title, payload.title, nameOf);
+      }
+      if (typeof payload.contentMd === "string") {
+        recordProposalTextChange(fields, textDiffs, {
+          field: "contentMd",
+          before: existingLog.content_md,
+          after: payload.contentMd,
+          appendMode: payload.mode === "append",
+          includeTextDiffs,
+          nameOf,
+        });
+      }
+      appendUnhandledPayloadFields(
+        fields,
+        payload,
+        new Set(["dateKey", "spaceId", "mode", "title", "contentMd"]),
+        nameOf,
+      );
+      return {
+        entityType: "page",
+        entityId: existingLog.id,
+        entityTitle: existingLog.title,
+        action: "update",
+        fields: prioritizeDestructiveDiffFields(fields),
+        ...(textDiffs.length > 0 ? { textDiffs } : {}),
+      };
+    }
+
+    const title = getStringProp(payload, "title") ?? dateKey;
+    if (
+      cmd === "pages.upsert_daily_log" &&
+      !existingLog &&
+      typeof payload.expectedVersion === "number" &&
+      payload.expectedVersion !== 0
+    ) {
+      return {
+        entityType: "page",
+        entityId: null,
+        entityTitle: title,
+        action: "update",
+        fields: [],
+        stale: true,
+      };
+    }
+    const knownPageKeys = ["spaceId", "kind", "dateKey", "mode", "linkedItemId", "contentMd"];
+    for (const k of knownPageKeys) {
+      if (payload[k] !== undefined && payload[k] !== null && payload[k] !== "") {
+        const after = formatFieldValue(k, payload[k], nameOf);
+        if (after && !(k === "kind" && after === "doc")) {
+          fields.push({ field: k, label: FIELD_LABELS[k] ?? k, before: null, after });
+        }
+      }
+    }
+    appendUnhandledPayloadFields(fields, payload, new Set(["title", ...knownPageKeys]), nameOf);
+    return {
+      entityType: "page",
+      entityId: null,
+      entityTitle: title,
+      action: "create",
+      fields: prioritizeDestructiveDiffFields(fields),
+    };
+  }
+
+  if (cmd === "pages.update" || cmd === "pages.delete") {
+    const id = getStringProp(payload, "id");
+    const existing = id ? ctx.getPage(id) : null;
+    if (cmd === "pages.delete") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+      return {
+        entityType: "page",
+        entityId: id,
+        entityTitle: existing?.title ?? null,
+        action: "delete",
+        fields,
+      };
+    }
+    if (
+      existing &&
+      typeof payload.expectedVersion === "number" &&
+      payload.expectedVersion !== existing.version
+    ) {
+      return {
+        entityType: "page",
+        entityId: id,
+        entityTitle: existing.title,
+        action: "update",
+        fields: [],
+        stale: true,
+      };
+    }
+    const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
+    const handledKeys = new Set<string>(["id", "expectedVersion", "patch", "mode"]);
+    if (typeof payload.contentMd === "string") {
+      if (existing) {
+        recordProposalTextChange(fields, textDiffs, {
+          field: "contentMd",
+          before: existing.contentMd,
+          after: payload.contentMd,
+          appendMode: payload.mode === "append",
+          includeTextDiffs,
+          nameOf,
+        });
+      } else if (payload.mode === "append") {
+        pushAppendedText(fields, payload.contentMd.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd());
+      } else {
+        pushChangedField(fields, "contentMd", null, payload.contentMd, nameOf);
+      }
+      handledKeys.add("contentMd");
+    }
+    for (const [k, v] of Object.entries(payload)) {
+      if (v === undefined || handledKeys.has(k)) continue;
+      pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
+    }
+    return {
+      entityType: "page",
+      entityId: id,
+      entityTitle: existing?.title ?? null,
+      action: "update",
+      fields: prioritizeDestructiveDiffFields(fields),
+      ...(textDiffs.length > 0 ? { textDiffs } : {}),
+    };
+  }
+
+  if (cmd === "spaces.create" || cmd === "spaces.update" || cmd === "spaces.delete") {
+    const id = getStringProp(payload, "id");
+    const existing = id ? ctx.getSpace(id) : null;
+    if (cmd === "spaces.delete") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+      return {
+        entityType: "space",
+        entityId: id,
+        entityTitle: existing?.name ?? null,
+        action: "delete",
+        fields,
+      };
+    }
+    const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
+    for (const [k, v] of Object.entries(payload)) {
+      if (v === undefined || k === "id" || k === "expectedVersion" || k === "patch") continue;
+      pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
+    }
+    return {
+      entityType: "space",
+      entityId: id,
+      entityTitle: targetTitle(id, existing?.name, payload, "name"),
+      action: cmd === "spaces.create" ? "create" : "update",
+      fields,
+    };
+  }
+
+  if (cmd.startsWith("cycles.")) {
+    const id = getStringProp(payload, "id");
+    const existing = id ? ctx.getCycle(id) : null;
+    const action = cmd.endsWith("delete") ? "delete" : cmd.endsWith("create") ? "create" : "update";
+    const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
+    if (action === "delete") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+    } else if (cmd === "cycles.finish") {
+      fields.push({ field: "status", label: "State", before: "Active", after: "Finished" });
+    } else {
+      for (const [k, v] of Object.entries(payload)) {
+        if (v === undefined || k === "id" || k === "expectedVersion" || k === "patch") continue;
+        pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
+      }
+    }
+    return {
+      entityType: "cycle",
+      entityId: id,
+      entityTitle: targetTitle(id, existing?.name, payload, "name"),
+      action,
+      fields,
+    };
+  }
+
+  if (cmd.startsWith("labels.")) {
+    const id = getStringProp(payload, "id");
+    const existing = id
+      ? (ctx.conn.db
+          .prepare(
+            "SELECT id, name, color, space_id FROM labels WHERE id = ? AND deleted_at IS NULL",
+          )
+          .get(id) as
+          | { id: string; name: string; color: string; space_id: string | null }
+          | undefined)
+      : undefined;
+    const action = cmd.endsWith("delete") ? "delete" : cmd.endsWith("create") ? "create" : "update";
+    if (action === "delete") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+    } else {
+      const existingLabelRec: Record<string, unknown> | null = existing
+        ? { name: existing.name, color: existing.color, spaceId: existing.space_id }
+        : null;
+      const handled = new Set<string>(["name", "color", "spaceId"]);
+      for (const k of ["name", "color", "spaceId"]) {
+        if (payload[k] !== undefined) {
+          pushChangedField(
+            fields,
+            k,
+            existingLabelRec ? existingLabelRec[k] : null,
+            payload[k],
+            nameOf,
+          );
+        }
+      }
+      appendUnhandledPayloadFields(fields, payload, handled, nameOf, existingLabelRec);
+    }
+    return {
+      entityType: "label",
+      entityId: id,
+      entityTitle: targetTitle(id, existing?.name, payload, "name"),
+      action,
+      fields: prioritizeDestructiveDiffFields(fields),
+    };
+  }
+
+  if (cmd.startsWith("habits.")) {
+    const id = getStringProp(payload, "id", "habitId");
+    const existing = id
+      ? (ctx.conn.db
+          .prepare(
+            "SELECT id, title, description, target_per_week, color, space_id, archived_at FROM habits WHERE id = ? AND deleted_at IS NULL",
+          )
+          .get(id) as
+          | {
+              id: string;
+              title: string;
+              description: string;
+              target_per_week: number;
+              color: string;
+              space_id: string | null;
+              archived_at: string | null;
+            }
+          | undefined)
+      : undefined;
+    if (cmd === "habits.delete") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+      return {
+        entityType: "habit",
+        entityId: id,
+        entityTitle: existing?.title ?? null,
+        action: "delete",
+        fields,
+      };
+    }
+    if (cmd === "habits.log") {
+      const dateKey = getStringProp(payload, "dateKey");
+      if (dateKey) fields.push({ field: "dateKey", label: "Date", before: null, after: dateKey });
+      if (typeof payload.completed === "boolean") {
+        fields.push({
+          field: "completed",
+          label: "Completed",
+          before: null,
+          after: payload.completed ? "Yes" : "No",
+        });
+      }
+      if (typeof payload.note === "string" && payload.note.trim().length > 0) {
+        fields.push({
+          field: "note",
+          label: "Note",
+          before: null,
+          after: clipText(payload.note, 64),
+        });
+      }
+      appendUnhandledPayloadFields(
+        fields,
+        payload,
+        new Set(["dateKey", "completed", "note"]),
+        nameOf,
+      );
+      return {
+        entityType: "habit",
+        entityId: id,
+        entityTitle: existing?.title ?? null,
+        action: "update",
+        fields,
+      };
+    }
+    const existingHabitRec: Record<string, unknown> | null = existing
+      ? {
+          title: existing.title,
+          description: existing.description,
+          targetPerWeek: existing.target_per_week,
+          color: existing.color,
+          spaceId: existing.space_id,
+          archivedAt: existing.archived_at,
+        }
+      : null;
+    const isArchive =
+      payload.archivedAt !== undefined && payload.archivedAt !== null && !existing?.archived_at;
+    const isRestore = payload.archivedAt === null && Boolean(existing?.archived_at);
+    const action = cmd.endsWith("create")
+      ? "create"
+      : isArchive
+        ? "archive"
+        : isRestore
+          ? "restore"
+          : "update";
+    const knownHabitKeys = [
+      "archivedAt",
+      "title",
+      "description",
+      "targetPerWeek",
+      "color",
+      "spaceId",
+    ];
+    for (const k of knownHabitKeys) {
+      if (payload[k] !== undefined) {
+        pushChangedField(
+          fields,
+          k,
+          existingHabitRec ? existingHabitRec[k] : null,
+          payload[k],
+          nameOf,
+        );
+      }
+    }
+    appendUnhandledPayloadFields(
+      fields,
+      payload,
+      new Set(knownHabitKeys),
+      nameOf,
+      existingHabitRec,
+    );
+    return {
+      entityType: "habit",
+      entityId: id,
+      entityTitle: targetTitle(id, existing?.title, payload),
+      action,
+      fields: prioritizeDestructiveDiffFields(fields),
+    };
+  }
+
+  if (cmd.startsWith("fields.")) {
+    const id = getStringProp(payload, "id");
+    const existing = id ? getFieldDefinition(ctx, id) : null;
+    const action = cmd.startsWith("fields.delete")
+      ? "delete"
+      : cmd.startsWith("fields.create")
+        ? "create"
+        : "update";
+    if (action === "delete") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+    } else {
+      appendUnhandledPayloadFields(
+        fields,
+        payload,
+        new Set(action === "create" ? ["label"] : []),
+        nameOf,
+        existing as unknown as Record<string, unknown> | null,
+      );
+    }
+    return {
+      entityType: "field",
+      entityId: id,
+      entityTitle: targetTitle(id, existing?.label, payload, "label"),
+      action,
+      fields,
+    };
+  }
+
+  // Return null for commands without a structured diff handler so the UI always displays full payload chips!
+  return null;
+}
+
+/**
+ * Computes human-readable `before -> after` field diffs for pending proposals only.
+ * Never mutates state; gracefully tolerates missing/deleted target entities.
+ */
+export function computeProposalDiffs(
+  ctx: CoreContext,
+  proposals: readonly Proposal[],
+  options: ComputeProposalDiffsOptions = {},
+): Record<string, ProposalDiffSummary> {
+  const pending = proposals.filter((p) => p.status === "pending");
+  if (pending.length === 0) return {};
+
+  const includeTextDiffs = options.includeTextDiffs ?? true;
+  const nameOf = nameLookup(ctx);
+  const out: Record<string, ProposalDiffSummary> = {};
+  for (const proposal of pending) {
+    const summary = computeSingleProposalDiff(ctx, proposal, nameOf, includeTextDiffs);
+    if (summary) {
+      const affected = summary.stale ? undefined : describeAffectedItems(ctx, proposal);
+      const notes = summary.stale ? [] : describeProposalNotes(ctx, proposal, summary.action);
+      out[proposal.id] = {
+        ...summary,
+        ...(affected ? { affected } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
+      };
+    }
+  }
+  return out;
+}
+
+/** The waiting ones that a person can approve in one go, or allow without being asked again. */
+export function findHarmlessProposals(ctx: CoreContext, proposals: readonly Proposal[]): string[] {
+  return proposals
+    .filter(
+      (proposal) =>
+        proposal.status === "pending" &&
+        isProposalPayloadSafeForAutoApprove(ctx, proposal) &&
+        ctx.isModuleEnabled("agents", proposal.spaceId),
+    )
+    .map((proposal) => proposal.id);
+}
+
+/**
+ * Human-only batch approval for an explicit snapshot of non-tainted, non-destructive
+ * (STANDING_ORDER_ALLOWED_COMMANDS) pending proposals.
+ *
+ * Runs inside an outer `BEGIN IMMEDIATE` transaction (preventing TOCTOU races) with a nested
+ * SQLite `SAVEPOINT` per proposal so one failing proposal rolls back cleanly while all earlier
+ * approved proposals stay committed under ONE undoable/redoable `batchId`.
+ */
+export function approveSafeProposals(
+  ctx: CoreContext,
+  input: ApproveSafeProposalsInput,
+  executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
+  options: MutationOptions = {},
+): ApproveSafeProposalsResult {
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      "Only a human user may batch-approve proposals (agents cannot self-approve)",
+    );
+  }
+
+  // Deduplicate IDs while preserving submission order
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of input.proposalIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+  }
+
+  const batchId = options.batchId ?? randomUUID();
+  const resolvedBy = options.actor?.id ?? "local";
+  const executed: Proposal[] = [];
+  const skipped: Array<{ id: string; reason: string }> = [];
+  const failed: Array<{ id: string; error: string }> = [];
+
+  ctx.conn.transaction(() => {
+    for (const id of uniqueIds) {
+      const proposal = getProposal(ctx, id);
+      if (!proposal) {
+        skipped.push({ id, reason: "Proposal not found" });
+        continue;
+      }
+      if (proposal.status !== "pending") {
+        skipped.push({ id, reason: `Proposal is already ${proposal.status}` });
+        continue;
+      }
+      if (proposal.tainted) {
+        skipped.push({
+          id,
+          reason: "It is based on text from outside, so it has to be approved on its own",
+        });
+        continue;
+      }
+      if (
+        !SAFE_PROPOSAL_COMMAND_SET.has(proposal.commandId) ||
+        !isProposalPayloadSafeForAutoApprove(ctx, proposal)
+      ) {
+        skipped.push({
+          id,
+          reason: "It needs a closer look, so it has to be approved on its own",
+        });
+        continue;
+      }
+      if (
+        input.spaceId !== undefined &&
+        (input.spaceId === null
+          ? proposal.spaceId !== null
+          : !proposalTouchesSpace(ctx, proposal.id, input.spaceId))
+      ) {
+        skipped.push({ id, reason: "It belongs to a different Space" });
+        continue;
+      }
+      if (!ctx.isModuleEnabled("agents", proposal.spaceId)) {
+        skipped.push({ id, reason: "Agents are off in this Space" });
+        continue;
+      }
+
+      const execOptions: MutationOptions = {
+        actor: { type: "agent", id: proposal.requestedBy },
+        batchId,
+        threadId: proposal.threadId,
+      };
+
+      try {
+        const updated = ctx.conn.transaction(() => {
+          const result = executor(proposal, execOptions);
+          const now = ctx.nowIso();
+          const resultObj =
+            result && typeof result === "object"
+              ? (result as Record<string, unknown>)
+              : { value: result ?? null };
+
+          ctx.conn.db
+            .prepare(
+              `UPDATE proposals
+               SET status = 'executed', resolved_by = ?, result_json = ?, error = NULL, resolved_at = ?
+               WHERE id = ? AND status = 'pending'`,
+            )
+            .run(resolvedBy, JSON.stringify(resultObj), now, proposal.id);
+
+          ctx.recordEvent({
+            options: { ...options, batchId },
+            action: "proposal.executed",
+            entityType: "proposal",
+            entityId: proposal.id,
+            summary: `Approved "${proposal.title}"`,
+            patchBefore: { status: "pending" },
+            patchAfter: { status: "executed", batchId },
+          });
+
+          const reloaded = getProposal(ctx, proposal.id);
+          if (!reloaded) throw new B4WorkError("NOT_FOUND", `Proposal not found: ${proposal.id}`);
+          return reloaded;
+        });
+        executed.push(updated);
+      } catch (err) {
+        const message = formatProposalFailureMessage(err);
+        const now = ctx.nowIso();
+        ctx.conn.db
+          .prepare(
+            `UPDATE proposals
+             SET status = 'failed', resolved_by = ?, error = ?, resolved_at = ?
+             WHERE id = ? AND status = 'pending'`,
+          )
+          .run(resolvedBy, message, now, proposal.id);
+
+        ctx.recordEvent({
+          options: { ...options, batchId: null },
+          action: "proposal.failed",
+          entityType: "proposal",
+          entityId: proposal.id,
+          summary: `Approved "${proposal.title}", but it failed: ${message}`,
+          patchBefore: { status: "pending" },
+          patchAfter: { status: "failed", error: message },
+        });
+        failed.push({ id: proposal.id, error: message });
+      }
+    }
+  });
+
+  return {
+    batchId: executed.length > 0 ? batchId : null,
+    executed,
+    skipped,
+    failed,
+  };
+}

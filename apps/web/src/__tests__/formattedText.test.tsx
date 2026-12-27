@@ -1,0 +1,288 @@
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api.ts";
+import { markdownToSafePreviewHtml } from "../lib/markdown.ts";
+import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
+import { itemPage, makeItem, show } from "./fixtures.tsx";
+
+/** The formatted text, to look around in. */
+function formatted(markdown: string, options?: Parameters<typeof markdownToSafePreviewHtml>[1]) {
+  const box = document.createElement("div");
+  box.innerHTML = markdownToSafePreviewHtml(markdown, options);
+  return box;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("formatted Markdown", () => {
+  it("shows tables, checklists and links to pages", () => {
+    const text = formatted(
+      [
+        "| Component | Owner |",
+        "| :--- | ---: |",
+        "| Core | [[Core Spec\\|Core]] |",
+        "",
+        "- [x] Shipped",
+        "- [ ] Pending",
+        "",
+        "Code such as `[[IgnoreMe]]` stays code.",
+      ].join("\n"),
+    );
+
+    expect(text.querySelector(".tableWrapper > table")).toBeTruthy();
+    expect(text.querySelector('th[align="right"]')?.textContent).toBe("Owner");
+    const pages = [...text.querySelectorAll("button")];
+    expect(pages.map((page) => [page.dataset.page, page.textContent])).toEqual([
+      ["Core Spec", "Core"],
+    ]);
+    expect(text.querySelector("code")?.textContent).toBe("[[IgnoreMe]]");
+    const boxes = [...text.querySelectorAll("input")];
+    expect(boxes.map((box) => [box.type, box.hasAttribute("checked"), box.disabled])).toEqual([
+      ["checkbox", true, true],
+      ["checkbox", false, true],
+    ]);
+  });
+
+  it("lets nothing through that runs, or that pretends to be part of the app", () => {
+    const markdown = [
+      "![ok](data:image/png;base64,iVBORw0KGgo=)",
+      "![drawing](data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+)",
+      "[bad](java\tscript:alert(1))",
+      '<a href="/\\example.org/x">Another site</a>',
+      '<script>alert("hi")</script>',
+      "<svg onload=alert(1)></svg>",
+      '<math><mtext><img src=x onerror="alert(1)"></mtext></math>',
+      '<a href="https://example.com" onclick="alert(1)">Good link</a>',
+      '<button data-page="Spoof" data-item="1234abcd" data-check-line="1">Spoof</button>',
+      '<div data-callout="caution" class="fixed inset-0">Not a callout</div>',
+      '<p><input type="checkbox"> not a checkbox</p>',
+    ].join("\n\n");
+
+    for (const interactiveChecklists of [false, true]) {
+      const text = formatted(markdown, { interactiveChecklists });
+      expect(text.querySelector('img[src^="data:image/png;base64,"]')).toBeTruthy();
+      const link = text.querySelector('a[href="https://example.com"]');
+      expect(link?.getAttribute("rel")).toContain("noopener");
+      expect(link?.hasAttribute("onclick")).toBe(false);
+      expect(text.querySelector('a[href*="example.org"], img[src*="svg"]')).toBeNull();
+      expect(text.querySelector("script, svg, math, iframe, button, input, div[class]")).toBeNull();
+      expect(text.querySelector("[data-callout], [data-page], [data-check-line]")).toBeNull();
+      expect(text.innerHTML).not.toMatch(/javascript:|onload|onerror|onclick/i);
+    }
+  });
+
+  it("knows the line of each checkbox, also next to things that only look like one", () => {
+    const linesOf = (lines: string[]) =>
+      [...formatted(lines.join("\n"), { interactiveChecklists: true }).querySelectorAll("input")]
+        .filter((box) => !box.disabled)
+        .map((box) => [box.dataset.checkLine, box.getAttribute("aria-label")]);
+
+    expect(
+      linesOf([
+        "Code:",
+        "",
+        "    - [ ] indented code",
+        "",
+        '<p><input type="checkbox"> HTML</p>',
+        "",
+        "- [ ]",
+        "- A line with code in it:",
+        "    ```md",
+        "    - [ ] code",
+        "    ```",
+        "- [ ] A real one",
+      ]),
+    ).toEqual([["12", "A real one"]]);
+    expect(
+      linesOf(["- [ ] ", "", "Text", "    - [ ] still text", "", "- [x] A real one", ""]),
+    ).toEqual([["6", "A real one"]]);
+  });
+
+  it("shows callouts with their title and everything in them", () => {
+    const text = formatted(
+      [
+        "> [!NOTE] The **decision**",
+        "> Look at [[System Spec]] and finish:",
+        "> - [ ] this",
+        "",
+        '> [!WARNING] <img src=x onerror="alert(1)"><script>alert(2)</script>',
+        "> No title is left of that",
+        "",
+        "> `[!TIP]` is code",
+        "",
+        "> \\[!TIP\\] is only text",
+      ].join("\n"),
+      { interactiveChecklists: true },
+    );
+
+    const [note, warning, ...others] = text.querySelectorAll<HTMLElement>("[data-callout]");
+    expect(others).toEqual([]);
+    expect(note?.dataset.callout).toBe("note");
+    expect(note?.querySelector("[data-callout-title]")?.innerHTML).toBe(
+      "The <strong>decision</strong>",
+    );
+    expect(note?.querySelector("button")?.dataset.page).toBe("System Spec");
+    expect(note?.querySelector("input")?.dataset.checkLine).toBe("3");
+    expect(warning?.dataset.callout).toBe("warning");
+    // The styles show the name of the kind there
+    expect(warning?.querySelector("[data-callout-title]")?.innerHTML).toBe("");
+    expect(text.querySelectorAll("blockquote")).toHaveLength(2);
+  });
+});
+
+describe("text that people read", () => {
+  it("ticks its checkboxes, and changes nothing else", () => {
+    const onChange = vi.fn();
+    const markdown = "| A | B |\n| - | - |\n\n* [ ] Write docs\n* [x] Done step";
+    show(<MarkdownPreview markdown={markdown} onChange={onChange} />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Write docs" }));
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(
+      "| A | B |\n| - | - |\n\n* [x] Write docs\n* [x] Done step",
+    );
+  });
+
+  it("shows pictures of this app in a larger view, and says which ones are missing", () => {
+    const id = "0".repeat(32);
+    const onClickText = vi.fn();
+    show(
+      <MarkdownPreview
+        markdown={`![Floor plan](/files/${id}/plan.png) ![Gone](/files/${id}/gone.png)`}
+        onClickText={onClickText}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Floor plan" }));
+    const viewer = screen.getByRole("dialog", { name: "Floor plan" });
+    expect(viewer.querySelector("img")?.getAttribute("src")).toBe(`/files/${id}/plan.png`);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onClickText).not.toHaveBeenCalled();
+
+    fireEvent.error(screen.getByAltText("Gone"));
+    screen.getByText("This picture isn't on this computer: Gone");
+    expect(screen.queryByRole("button", { name: "Gone" })).toBeNull();
+    screen.getByAltText("Floor plan");
+  });
+
+  it("opens files beside the app, or saves those that browsers cannot show", () => {
+    const id = "0".repeat(32);
+    const text = formatted(
+      `[Offer](/files/${id}/offer.pdf), [plan](/files/${id}/plan.dwg) and [today](/today)`,
+    );
+    const links = [...text.querySelectorAll("a")];
+    expect(
+      links.map(({ textContent, target, download }) => [textContent, target, download]),
+    ).toEqual([
+      ["Offer", "_blank", ""],
+      ["plan", "", ""],
+      ["today", "", ""],
+    ]);
+    expect(links.map((link) => link.hasAttribute("download"))).toEqual([false, true, false]);
+  });
+
+  it("opens pages and links without taking that for a click on the text", () => {
+    const onOpenPage = vi.fn();
+    const onClickText = vi.fn();
+    show(
+      <MarkdownPreview
+        markdown="See [[Recipes#Bread]] or [this](https://example.com)."
+        onOpenPage={onOpenPage}
+        onClickText={onClickText}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Recipes#Bread" }));
+    expect(onOpenPage).toHaveBeenCalledExactlyOnceWith("Recipes");
+    fireEvent.click(screen.getByRole("link", { name: "this" }));
+    expect(onClickText).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText(/See/));
+    expect(onClickText).toHaveBeenCalledOnce();
+  });
+
+  it("shows the items it mentions, with their title where the text does not say it", async () => {
+    const id = (start: string) => `${start}-0000-4000-8000-000000000000`;
+    const oven = makeItem("Choose the ovens", { id: id("aaaaaaaa") });
+    const baker = makeItem("Call the baker", {
+      id: id("bbbbbbbb"),
+      completedAt: "2026-12-21T10:00:00.000Z",
+    });
+    const listItems = vi
+      .spyOn(api, "listItems")
+      .mockImplementation(async (filter) =>
+        itemPage([oven, baker].filter((item) => item.id.startsWith(filter?.idPrefix ?? "none"))),
+      );
+    const onOpenItem = vi.fn();
+    show(
+      <MarkdownPreview
+        markdown={[
+          "- [ ] Choose the ovens `task:aaaaaaaa`",
+          "- [ ] After `task:BBBBBBBB`",
+          "- [ ] And `task:cccccccc`, not `tasks:aaaaaaaa`",
+        ].join("\n")}
+        onOpenItem={onOpenItem}
+      />,
+    );
+
+    const done = await screen.findByRole("button", { name: "Call the baker" });
+    expect(done.dataset.done).toBe("");
+    const short = screen.getByRole("button", { name: "Item" });
+    expect(short.title).toBe("Open “Choose the ovens”");
+    expect(short.dataset.done).toBeUndefined();
+    fireEvent.click(short);
+    expect(onOpenItem).toHaveBeenCalledExactlyOnceWith(oven.id);
+    await waitFor(() => {
+      const deleted = screen.getByRole<HTMLButtonElement>("button", { name: "Deleted item" });
+      expect(deleted.disabled).toBe(true);
+    });
+    expect(screen.getByText("tasks:aaaaaaaa").tagName).toBe("CODE");
+    expect(listItems).toHaveBeenCalledTimes(3);
+  });
+
+  it("renders readable b4work://item/<id> mentions with live titles, deleted embedded titles, and synced checkboxes", async () => {
+    const id = (start: string) => `${start}-0000-4000-8000-000000000000`;
+    const quote = makeItem("Ask for a second quote", {
+      id: id("aaaaaaaa"),
+      completedAt: "2026-12-21T10:00:00.000Z",
+    });
+    const renamed = makeItem("Order red tiles", { id: id("bbbbbbbb") });
+    vi.spyOn(api, "listItems").mockImplementation(async (filter) =>
+      itemPage([quote, renamed].filter((item) => item.id.startsWith(filter?.idPrefix ?? "none"))),
+    );
+    const onOpenItem = vi.fn();
+    const onToggleItem = vi.fn();
+    const onChange = vi.fn();
+    show(
+      <MarkdownPreview
+        markdown={[
+          `- [ ] Ask for a second quote [Ask for a second quote](b4work://item/${quote.id})`,
+          "",
+          `First [Order the tiles](b4work://item/${renamed.id}), then [Old task](b4work://item/cccccccc).`,
+        ].join("\n")}
+        onChange={onChange}
+        onOpenItem={onOpenItem}
+        onToggleItem={onToggleItem}
+      />,
+    );
+
+    // Live renamed title is shown in prose (NOT collapsed to "Item"!)
+    const liveRenamed = await screen.findByRole("button", { name: "Order red tiles" });
+    fireEvent.click(liveRenamed);
+    expect(onOpenItem).toHaveBeenCalledWith(renamed.id);
+
+    // Deleted readable mention shows embedded title + (deleted)
+    const deleted = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Old task (deleted)",
+    });
+    expect(deleted.disabled).toBe(true);
+
+    // Checklist box synced to completed item even though Markdown said `- [ ]`
+    const box = screen.getByRole<HTMLInputElement>("checkbox");
+    await waitFor(() => expect(box.checked).toBe(true));
+    fireEvent.click(box);
+    expect(onToggleItem).toHaveBeenCalledExactlyOnceWith(quote);
+  });
+});

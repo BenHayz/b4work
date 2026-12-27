@@ -1,0 +1,272 @@
+import type {
+  BootstrapPayload,
+  CommandDescriptor,
+  CompleteOnboardingInput,
+} from "@b4work/contracts";
+import { B4WORK_VERSION } from "@b4work/contracts";
+import { ONBOARDING_PRESETS, SPACE_TEMPLATE_LIST } from "@b4work/modules";
+import { readAppState, writeAppState } from "./appState.ts";
+import {
+  OFFSITE_FAILURE_ALERT_MS,
+  REQUIRE_BROWSER_TOKEN_KEY,
+  evaluateLocalBackupHealth,
+  evaluateOffsiteBackupHealth,
+  isDamagedBackupFilename,
+  listBackups,
+  parseBackupOffsiteConfig,
+} from "./backup.ts";
+import type { CoreContext, MutationOptions } from "./context.ts";
+import { listCycles } from "./cycles.ts";
+import { listDueItems } from "./deadlines.ts";
+import { B4WorkError } from "./errors.ts";
+import { listEvents } from "./events.ts";
+import { getFirstSteps, startFirstSteps } from "./firstSteps.ts";
+import { getActiveFocusSession } from "./focus.ts";
+import { listChatItemIds, listWaitingReplyItemIds } from "./itemChats.ts";
+import { listLabels } from "./labels.ts";
+import { omitLargeStrings } from "./mappers.ts";
+import { applyPreset } from "./modules.ts";
+import { countPages } from "./pages.ts";
+import { listHydratedPins } from "./pins.ts";
+import { countWaitingProposals } from "./proposals.ts";
+import { GITHUB_SYNC_FAILING_SINCE_KEY } from "./routines.ts";
+import { addSample, getSample } from "./sample.ts";
+import { listSmartViews } from "./smartViews.ts";
+import { createSpace, listSpaces, listSpacesWithMeta } from "./spaces.ts";
+import { getT3Settings, listSpaceIdsWithProject } from "./t3Settings.ts";
+
+const ONBOARDED_KEY = "onboarding_completed";
+
+export function isFirstRun(ctx: CoreContext): boolean {
+  if (readAppState<boolean>(ctx, ONBOARDED_KEY) === true) return false;
+  const spaceCount = (
+    ctx.conn.db.prepare("SELECT COUNT(*) AS cnt FROM spaces WHERE deleted_at IS NULL").get() as {
+      cnt: number;
+    }
+  ).cnt;
+  return spaceCount === 0;
+}
+
+export function markOnboardingCompleted(ctx: CoreContext): void {
+  writeAppState(ctx, ONBOARDED_KEY, true);
+}
+
+export function completeOnboarding(
+  ctx: CoreContext,
+  input: CompleteOnboardingInput,
+  options: MutationOptions = {},
+): BootstrapPayload {
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can set up a workspace");
+  }
+  return ctx.conn.transaction(() => {
+    if (input.presetId) {
+      applyPreset(ctx, input.presetId, options);
+    } else {
+      markOnboardingCompleted(ctx);
+    }
+
+    if (input.seedStarterSpaces && listSpaces(ctx).length === 0) {
+      createSpace(
+        ctx,
+        {
+          name: "Personal",
+          template: "life_area",
+          description: "Everyday goals, life admin, habits, and notes.",
+        },
+        options,
+      );
+      createSpace(
+        ctx,
+        {
+          name: "Work",
+          template: "project",
+          description: "Structured projects, milestones, and active deliverables.",
+        },
+        options,
+      );
+    }
+
+    if (input.addSample && !getSample(ctx)) addSample(ctx, options);
+    startFirstSteps(ctx);
+
+    return getBootstrap(ctx);
+  });
+}
+
+export function getBootstrap(
+  ctx: CoreContext,
+  options: { dateKey?: string; activeCommands?: CommandDescriptor[]; backupHomeDir?: string } = {},
+): BootstrapPayload {
+  const todayDateKey = options.dateKey ?? ctx.todayDateKey();
+  const spacesWithMeta = listSpacesWithMeta(ctx);
+
+  // Single-pass conditional aggregate collapsing 7 item COUNT(*) scans into 1!
+  const itemCounts = ctx.conn.db
+    .prepare(
+      `SELECT
+         COUNT(*) AS open_items,
+         COALESCE(SUM(CASE WHEN i.type = 'intake' AND i.space_id IS NULL THEN 1 ELSE 0 END), 0) AS intake_count,
+         COALESCE(SUM(CASE WHEN i.scheduled_for = ? THEN 1 ELSE 0 END), 0) AS today_count,
+         COALESCE(SUM(CASE WHEN i.scheduled_for = ? OR i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS today_attention_count,
+         COALESCE(SUM(CASE WHEN i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS needs_me_count,
+         COALESCE(SUM(CASE WHEN i.waiting_on = 'agent' THEN 1 ELSE 0 END), 0) AS waiting_on_agents_count,
+         COALESCE(SUM(CASE WHEN (i.space_id IS NULL AND i.type != 'intake' AND i.scheduled_for IS NULL) OR i.waiting_on = 'date' THEN 1 ELSE 0 END), 0) AS later_count
+       FROM items i
+       LEFT JOIN spaces sp ON sp.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       WHERE i.deleted_at IS NULL
+         AND i.archived_at IS NULL
+         AND i.completed_at IS NULL
+         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))`,
+    )
+    .get(todayDateKey, todayDateKey) as {
+    open_items: number;
+    intake_count: number;
+    today_count: number;
+    today_attention_count: number;
+    needs_me_count: number;
+    waiting_on_agents_count: number;
+    later_count: number;
+  };
+
+  const openItems = Number(itemCounts.open_items ?? 0);
+  const intakeCount = Number(itemCounts.intake_count ?? 0);
+  const todayCount = Number(itemCounts.today_count ?? 0);
+  // A deadline needs attention once it is due, unless the first count already has the item
+  const dueCount = listDueItems(ctx, todayDateKey, todayDateKey).filter(
+    (it) => it.scheduledFor !== todayDateKey && it.waitingOn !== "me",
+  ).length;
+  const todayAttentionCount = Number(itemCounts.today_attention_count ?? 0) + dueCount;
+  const needsMeCount = Number(itemCounts.needs_me_count ?? 0);
+  const waitingOnAgentsCount = Number(itemCounts.waiting_on_agents_count ?? 0);
+  const laterCount = Number(itemCounts.later_count ?? 0);
+
+  const pagesCount = countPages(ctx);
+
+  // Slim out large page & template content bodies from bootstrap recentEvents
+  const recentEvents = listEvents(ctx, { limit: 20 }).map((ev) => {
+    const slim = ev.entityType === "page" || ev.entityType === "page_template";
+    return {
+      ...ev,
+      patchBefore: slim ? omitLargeStrings(ev.patchBefore) : ev.patchBefore,
+      patchAfter: slim ? omitLargeStrings(ev.patchAfter) : ev.patchAfter,
+    };
+  });
+
+  const spaceMap = new Map(spacesWithMeta.map((s) => [s.space.id, s.space]));
+
+  const now = new Date(ctx.nowIso());
+
+  let backupProblem: BootstrapPayload["backupProblem"] = null;
+  if (ctx.conn.dbPath !== ":memory:") {
+    const dailyBackupRoutine = ctx.conn.db
+      .prepare("SELECT enabled FROM scheduled_routines WHERE kind = 'daily_backup' LIMIT 1")
+      .get() as { enabled: number } | undefined;
+    const dailyBackupEnabled = dailyBackupRoutine ? Boolean(dailyBackupRoutine.enabled) : true;
+    const localHealth = evaluateLocalBackupHealth(ctx.conn.dbPath, {
+      now,
+      dailyBackupEnabled,
+    });
+    if (localHealth?.alertNow && localHealth.message) {
+      backupProblem = {
+        since: localHealth.since,
+        message: localHealth.message,
+        corrupt: localHealth.corrupt,
+        lastGoodBackup: localHealth.lastGoodBackup,
+      };
+    }
+  }
+
+  let backupCopyProblem: BootstrapPayload["backupCopyProblem"] = null;
+  const offsiteConfig = parseBackupOffsiteConfig(readAppState(ctx, "backup_offsite_config"));
+  if (offsiteConfig.dir && (offsiteConfig.autoCopy || offsiteConfig.lastError !== null)) {
+    const syncedAtMs = offsiteConfig.lastSyncedAt
+      ? Date.parse(offsiteConfig.lastSyncedAt)
+      : Number.NaN;
+    const staleSync =
+      offsiteConfig.lastSyncedAt === null ||
+      Number.isNaN(syncedAtMs) ||
+      now.getTime() - syncedAtMs >= OFFSITE_FAILURE_ALERT_MS;
+    const checkFilesystem =
+      ctx.conn.dbPath !== ":memory:" && (offsiteConfig.lastError !== null || staleSync);
+    const localBackupNames = checkFilesystem
+      ? listBackups(ctx.conn.dbPath)
+          .filter((entry) => !entry.invalidReason && !isDamagedBackupFilename(entry.filename))
+          .map((entry) => entry.filename)
+      : undefined;
+    const health = evaluateOffsiteBackupHealth(offsiteConfig, {
+      now,
+      homeDir: options.backupHomeDir,
+      checkFilesystem,
+      localBackupNames,
+    });
+    if (health?.failingOverDay && health.message) {
+      backupCopyProblem = { since: health.since, message: health.message };
+    }
+  }
+
+  let githubSyncProblem: BootstrapPayload["githubSyncProblem"] = null;
+  const ghRoutine = ctx.conn.db
+    .prepare(
+      "SELECT enabled, last_status, last_summary FROM scheduled_routines WHERE kind = 'github_sync' LIMIT 1",
+    )
+    .get() as
+    | { enabled: number; last_status: string | null; last_summary: string | null }
+    | undefined;
+  if (ghRoutine?.enabled && ghRoutine.last_status === "error") {
+    const failingSince = readAppState<string | null>(ctx, GITHUB_SYNC_FAILING_SINCE_KEY);
+    if (typeof failingSince === "string") {
+      const failingMs = Date.parse(failingSince);
+      const nowMs = Date.parse(ctx.nowIso());
+      if (!Number.isNaN(failingMs) && nowMs - failingMs >= OFFSITE_FAILURE_ALERT_MS) {
+        githubSyncProblem = {
+          since: failingSince,
+          message: ghRoutine.last_summary ?? "GitHub sync hasn't worked.",
+        };
+      }
+    }
+  }
+
+  return {
+    version: B4WORK_VERSION,
+    isFirstRun: isFirstRun(ctx),
+    todayDateKey,
+    modules: ctx.listEffectiveModules(),
+    presets: [...ONBOARDING_PRESETS],
+    spaceTemplates: [...SPACE_TEMPLATE_LIST],
+    activeCommands: options.activeCommands ?? [],
+    spaces: spacesWithMeta,
+    labels: listLabels(ctx),
+    pins: listHydratedPins(ctx, spaceMap),
+    smartViews: listSmartViews(ctx),
+    activeCycles: listCycles(ctx, { dateKey: todayDateKey }),
+    recentEvents,
+    activeFocusSession: getActiveFocusSession(ctx),
+    firstSteps: getFirstSteps(ctx),
+    sample: getSample(ctx),
+    t3: getT3Settings(ctx).enabled
+      ? {
+          chatItemIds: listChatItemIds(ctx),
+          spaceIds: listSpaceIdsWithProject(ctx, [...spaceMap.values()]),
+          waitingReplyItemIds: listWaitingReplyItemIds(ctx),
+        }
+      : null,
+    backupProblem,
+    backupCopyProblem,
+    githubSyncProblem,
+    requireBrowserToken: readAppState<boolean>(ctx, REQUIRE_BROWSER_TOKEN_KEY) === true,
+    counts: {
+      intake: intakeCount,
+      today: todayCount,
+      todayAttention: todayAttentionCount,
+      needsMe: needsMeCount,
+      waitingOnAgents: waitingOnAgentsCount,
+      pendingProposals: countWaitingProposals(ctx),
+      later: laterCount,
+      openItems,
+      pages: pagesCount,
+    },
+  };
+}

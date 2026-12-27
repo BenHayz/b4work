@@ -1,0 +1,516 @@
+import type { BackupInfo, BootstrapPayload } from "@b4work/contracts";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Menu, PanelLeftOpen, Search } from "lucide-react";
+import { type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { formatMoment } from "../lib/date.ts";
+import { useDesktopCommands } from "../lib/desktop.ts";
+import { stopStrayFiles } from "../lib/files.ts";
+import { useRegisterItemPanel } from "../lib/itemPanel.ts";
+import { lazyRetry } from "../lib/lazyRetry.tsx";
+import { isModuleOn } from "../lib/modules.ts";
+import { clearInputOpening, markInputOpening } from "../lib/shortcutState.ts";
+import { keyLabel } from "../lib/shortcuts.ts";
+import { useDocumentTitle } from "../lib/useDocumentTitle.ts";
+import { useIsWide } from "../lib/useIsWide.ts";
+import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
+import { useOpenPage } from "../lib/useOpenPage.ts";
+import { useStoredState } from "../lib/useStoredState.ts";
+import { useUndoLast } from "../lib/useUndoLast.ts";
+import { preloadModuleViews } from "../modules/registry.ts";
+import { RestoreBackupDialog } from "../settings/RestoreBackupDialog.tsx";
+import { AppName } from "../ui/AppName.tsx";
+import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
+import { Key } from "../ui/Key.tsx";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { isModalOpen } from "../ui/useModal.ts";
+import { readCorruptDatabaseError } from "./DamagedDatabaseScreen.tsx";
+import { FindBar, type FindBarHandle } from "./FindBar.tsx";
+import { FocusTimerButton } from "./FocusTimerButton.tsx";
+import { ShortcutsDialog, useWorkspaceShortcuts } from "./KeyboardShortcuts.tsx";
+import { NewSpaceDialog } from "./NewSpaceDialog.tsx";
+import { SidePanel } from "./SidePanel.tsx";
+import { Sidebar } from "./Sidebar.tsx";
+import { SyncStatus } from "./SyncStatus.tsx";
+import { LazyProjectDialog, T3Provider } from "./T3Provider.tsx";
+import type { SearchMode } from "./search/SearchWindow.tsx";
+
+const LazySearchWindow = lazyRetry(() =>
+  import("./search/SearchWindow.tsx").then((m) => ({ default: m.SearchWindow })),
+);
+const LazyItemPanel = lazyRetry(() =>
+  import("../item/ItemPanel.tsx").then((m) => ({ default: m.ItemPanel })),
+);
+const LazyFocusWindow = lazyRetry(() =>
+  import("./FocusWindow.tsx").then((m) => ({ default: m.FocusWindow })),
+);
+const LazyWelcomeDialog = lazyRetry(() =>
+  import("./WelcomeDialog.tsx").then((m) => ({ default: m.WelcomeDialog })),
+);
+
+export function preloadSearchWindow(): Promise<void> {
+  return LazySearchWindow.preload().catch(() => {});
+}
+
+export function preloadItemPanel(): Promise<void> {
+  return LazyItemPanel.preload().catch(() => {});
+}
+
+/** Preloads lightweight shell overlays (search, item panel, focus, project dialog). */
+export function preloadShellChunks(): Promise<void> {
+  return Promise.allSettled([
+    LazySearchWindow.preload(),
+    LazyItemPanel.preload(),
+    LazyFocusWindow.preload(),
+    LazyProjectDialog.preload(),
+  ]).then(() => undefined);
+}
+
+/** Loads all lightweight pages and overlays once the initial screen settles, so nobody waits. */
+function useLoadAhead(extra?: () => void): void {
+  const extraRef = useRef(extra);
+  extraRef.current = extra;
+  useEffect(() => {
+    if (import.meta.env.MODE === "test") return;
+    const run = () => {
+      void preloadShellChunks();
+      void preloadModuleViews();
+      extraRef.current?.();
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(run, { timeout: 200 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = setTimeout(run, 150);
+    return () => clearTimeout(timer);
+  }, []);
+}
+
+interface ShellProps {
+  bootstrap: BootstrapPayload;
+  syncStatus: LiveSyncStatus;
+  refetchError?: Error | null;
+  onRetryBootstrap: () => void;
+  /** Additional lightweight route chunks to preload once the shell is idle. */
+  onLoadAhead?: () => void;
+  /** Text to capture from a link such as `/?capture=Buy%20milk`. Nothing is saved until Enter. */
+  linkedCapture?: string;
+  selectedItemId?: string;
+  selectedItemFind?: string;
+  onClearItemFind?: () => void;
+  onOpenItem: (itemId: string, find?: string) => void;
+  onCloseItem: () => void;
+  focusWindowOpen: boolean;
+  onOpenFocusWindow: () => void;
+  onCloseFocusWindow: () => void;
+  children: ReactNode;
+}
+
+/** What is around every page: the sidebar, the item panel, and the windows that open anywhere. */
+export function AppShell(props: ShellProps) {
+  return (
+    <T3Provider bootstrap={props.bootstrap}>
+      <Frame {...props} />
+    </T3Provider>
+  );
+}
+
+function Frame(props: ShellProps) {
+  const { bootstrap, linkedCapture } = props;
+  const navigate = useNavigate();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const isWide = useIsWide();
+  const [search, setSearch] = useState<{
+    mode: SearchMode;
+    text?: string;
+    openingToken?: number;
+  } | null>(() =>
+    linkedCapture !== undefined && !bootstrap.isFirstRun
+      ? { mode: "add", text: linkedCapture }
+      : null,
+  );
+  const searchOpeningTokenRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (searchOpeningTokenRef.current !== null) {
+        clearInputOpening(searchOpeningTokenRef.current);
+        searchOpeningTokenRef.current = null;
+      }
+    };
+  }, []);
+  const [openDialog, setOpenDialog] = useState<"help" | "newSpace" | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState<{
+    backup: BackupInfo;
+    moment: string;
+  } | null>(null);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useStoredState("b4work-sidebar-collapsed", Boolean);
+  const findBarRef = useRef<FindBarHandle | null>(null);
+  useRegisterItemPanel(
+    props.selectedItemId
+      ? {
+          itemId: props.selectedItemId,
+          onOpenItem: props.onOpenItem,
+          onClose: props.onCloseItem,
+        }
+      : null,
+  );
+
+  const cancelPendingSearch = () => {
+    if (searchOpeningTokenRef.current !== null) {
+      clearInputOpening(searchOpeningTokenRef.current);
+      searchOpeningTokenRef.current = null;
+    }
+  };
+
+  const openSearchWindow = (mode: SearchMode) => {
+    const token = markInputOpening({
+      captureKeys: true,
+      onCancel: () => {
+        if (searchOpeningTokenRef.current === token) {
+          searchOpeningTokenRef.current = null;
+        }
+        setSearch(null);
+      },
+    });
+    searchOpeningTokenRef.current = token;
+    if (LazySearchWindow.isLoaded()) {
+      setSearch({ mode, openingToken: token });
+      return;
+    }
+    // Load before mounting <LazySearchWindow> so React never hits Suspense's 300ms fallback
+    // throttle, while the input-opening guard captures any letters typed meanwhile.
+    void LazySearchWindow.preload().then(
+      () => {
+        if (!isMountedRef.current || searchOpeningTokenRef.current !== token) return;
+        setSearch({ mode, openingToken: token });
+      },
+      () => {
+        if (!isMountedRef.current || searchOpeningTokenRef.current !== token) return;
+        clearInputOpening(token);
+        searchOpeningTokenRef.current = null;
+        setSearch({ mode });
+      },
+    );
+  };
+
+  const { openPage } = useOpenPage({ bootstrap, spaceId: null });
+  const commands = {
+    search: () => {
+      if (search || searchOpeningTokenRef.current !== null) {
+        cancelPendingSearch();
+        setSearch(null);
+        return;
+      }
+      openSearchWindow("search");
+    },
+    add: () => openSearchWindow("add"),
+    ...useUndoLast(bootstrap, {
+      onNavigate: (to) => void navigate({ to }),
+      onOpenItem: props.onOpenItem,
+      onOpenPage: (id, spaceId) => openPage({ id, spaceId: spaceId ?? null }),
+    }),
+    sidebar: () => setIsCollapsed(!isCollapsed),
+    help: () => setOpenDialog((open) => (open ? null : "help")),
+  };
+  const openWindow = search ? "search" : openDialog === "help" ? "help" : undefined;
+  useWorkspaceShortcuts({ bootstrap, commands, openWindow });
+  useDesktopCommands((command) => {
+    if (typeof command === "object") return props.onOpenItem(command.item);
+    // The same as for the keys: nothing happens behind a dialog, or before the first steps
+    if (bootstrap.isFirstRun || (isModalOpen() && command !== openWindow)) return;
+    if (command === "settings") void navigate({ to: "/settings" });
+    else if (command === "find") findBarRef.current?.open();
+    else if (command === "findNext") findBarRef.current?.step(true);
+    else if (command === "findPrevious") findBarRef.current?.step(false);
+    else commands[command]();
+  });
+  useDocumentTitle(pathname, bootstrap);
+  useLoadAhead(props.onLoadAhead);
+  useEffect(stopStrayFiles, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the drawer covers the page it leads to
+  useEffect(() => setIsDrawerOpen(false), [pathname]);
+  useEffect(() => {
+    if (!isDrawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setIsDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isDrawerOpen]);
+
+  /** For what opens on top of the page: the drawer would still be there afterwards. */
+  const leavingDrawer = (run: () => void) => () => {
+    setIsDrawerOpen(false);
+    run();
+  };
+
+  const session = isModuleOn(bootstrap, "today") ? bootstrap.activeFocusSession : null;
+  const isBarShown = !isWide || isCollapsed;
+  const isOffline = props.syncStatus === "offline";
+  const corruptRefetch = readCorruptDatabaseError(props.refetchError);
+  const showBanner = isOffline || Boolean(props.refetchError);
+
+  return (
+    <div className="flex h-dvh flex-col overflow-hidden bg-surface-base text-ink-primary md:flex-row">
+      {isDrawerOpen && (
+        <button
+          type="button"
+          aria-label="Close navigation menu"
+          onClick={() => setIsDrawerOpen(false)}
+          className="fixed inset-0 z-30 bg-black/60 md:hidden"
+        />
+      )}
+      <Sidebar
+        bootstrap={bootstrap}
+        syncStatus={props.syncStatus}
+        isDrawerOpen={isDrawerOpen}
+        onCloseDrawer={() => setIsDrawerOpen(false)}
+        isCollapsed={isCollapsed}
+        onCollapse={commands.sidebar}
+        onSearch={leavingDrawer(commands.search)}
+        onNewSpace={leavingDrawer(() => setOpenDialog("newSpace"))}
+        onShowShortcuts={leavingDrawer(commands.help)}
+        onOpenItem={props.onOpenItem}
+        timer={
+          session &&
+          !isBarShown && <FocusTimerButton session={session} onOpen={props.onOpenFocusWindow} />
+        }
+      />
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {isBarShown && (
+          <header
+            // The open drawer is on top of it, and has a button there
+            className={`b4-title-bar ${isDrawerOpen ? "" : "b4-moves-window"} flex h-13 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-elevated pr-3`}
+          >
+            {isWide ? (
+              <button
+                type="button"
+                aria-label="Expand sidebar"
+                title={`Show the sidebar (${keyLabel("sidebar")})`}
+                onClick={commands.sidebar}
+                className={SECONDARY_BUTTON}
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="Open navigation menu"
+                aria-expanded={isDrawerOpen}
+                onClick={() => setIsDrawerOpen(true)}
+                className={SECONDARY_BUTTON}
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+            )}
+            <div className="mr-auto">
+              <AppName />
+            </div>
+            <SyncStatus status={props.syncStatus} />
+            {session && (
+              <FocusTimerButton session={session} compact onOpen={props.onOpenFocusWindow} />
+            )}
+            <button
+              type="button"
+              aria-label="Search or add an item"
+              onClick={commands.search}
+              className={SECONDARY_BUTTON}
+            >
+              <Search className="h-4 w-4" />
+              {isWide && <Key>{keyLabel("search")}</Key>}
+            </button>
+          </header>
+        )}
+        {showBanner && (
+          <div
+            role="alert"
+            className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-2 text-xs text-ink-primary ${
+              corruptRefetch ? "border-danger/40 bg-danger/10" : "border-warning/30 bg-warning/10"
+            }`}
+          >
+            <span>
+              {corruptRefetch ? (
+                <>
+                  Your B4Work database is damaged.{" "}
+                  {corruptRefetch.lastGoodBackup
+                    ? `Your last good backup is from ${formatMoment(corruptRefetch.lastGoodBackup.createdAt)}.`
+                    : "Open Backups to restore a copy."}
+                </>
+              ) : isOffline ? (
+                <>
+                  B4Work isn't running, so nothing is saved right now.
+                  {!window.b4workDesktop && (
+                    <>
+                      {" "}
+                      Start it with <code>b4work start</code>.
+                    </>
+                  )}
+                </>
+              ) : (
+                "B4Work doesn't answer right now. You see what was there before."
+              )}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {corruptRefetch?.lastGoodBackup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const lastGood = corruptRefetch.lastGoodBackup;
+                    if (!lastGood) return;
+                    setRestoringBackup({
+                      backup: {
+                        filename: lastGood.filename,
+                        createdAt: lastGood.createdAt,
+                        sizeBytes: 0,
+                      },
+                      moment: formatMoment(lastGood.createdAt),
+                    });
+                  }}
+                  className={PRIMARY_BUTTON}
+                >
+                  Restore last good backup
+                </button>
+              )}
+              {corruptRefetch && (
+                <Link
+                  to="/settings/$section"
+                  params={{ section: "backups" }}
+                  className={SECONDARY_BUTTON}
+                >
+                  Open Backups
+                </Link>
+              )}
+              {!corruptRefetch && (
+                <button type="button" onClick={props.onRetryBootstrap} className={SECONDARY_BUTTON}>
+                  {isOffline && window.b4workDesktop ? "Start it" : "Try again"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <main className="min-w-0 flex-1 overflow-y-auto px-(--page-side) py-(--page-space) [--page-side:--spacing(4)] [--page-space:--spacing(5)] sm:[--page-side:--spacing(6)] md:[--page-side:--spacing(8)] md:[--page-space:--spacing(7)]">
+            {!isBarShown && !showBanner && (
+              <div className="b4-moves-window -mx-(--page-side) -mt-(--page-space) h-(--page-space)" />
+            )}
+            <ErrorBoundary label="Workspace view">{props.children}</ErrorBoundary>
+          </main>
+
+          {props.selectedItemId && (
+            <SidePanel hasSidebar={!isBarShown}>
+              {(isOverlay) => (
+                <ErrorBoundary label="The item">
+                  <Suspense
+                    fallback={
+                      <aside
+                        data-item-panel
+                        data-item-panel-id={props.selectedItemId}
+                        className={
+                          isOverlay
+                            ? "fixed inset-y-0 right-0 z-40 w-full max-w-md border-l border-border-subtle bg-surface-elevated p-5 text-xs text-ink-secondary shadow-2xl"
+                            : "w-full border-l border-border-subtle bg-surface-elevated p-5 text-xs text-ink-secondary"
+                        }
+                      >
+                        Loading…
+                      </aside>
+                    }
+                  >
+                    <LazyItemPanel
+                      key={props.selectedItemId}
+                      itemId={props.selectedItemId as string}
+                      find={props.selectedItemFind}
+                      onFindConsumed={props.onClearItemFind}
+                      bootstrap={bootstrap}
+                      overlay={isOverlay}
+                      onOpenItem={props.onOpenItem}
+                      onClose={props.onCloseItem}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              )}
+            </SidePanel>
+          )}
+        </div>
+      </div>
+
+      {window.b4workDesktop && <FindBar ref={findBarRef} />}
+
+      {search && (
+        <Suspense fallback={null}>
+          <LazySearchWindow
+            mode={search.mode}
+            text={search.text}
+            openingToken={search.openingToken}
+            bootstrap={bootstrap}
+            commands={{
+              ...commands,
+              newSpace: () => setOpenDialog("newSpace"),
+              openFocusWindow: props.onOpenFocusWindow,
+            }}
+            onOpenItem={props.onOpenItem}
+            onClose={() => {
+              cancelPendingSearch();
+              setSearch(null);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {props.focusWindowOpen && session && (
+        <Suspense fallback={null}>
+          <LazyFocusWindow
+            key={session.id}
+            session={session}
+            onClose={props.onCloseFocusWindow}
+            onOpenItem={props.onOpenItem}
+          />
+        </Suspense>
+      )}
+
+      {openDialog === "help" && (
+        <ShortcutsDialog bootstrap={bootstrap} onClose={() => setOpenDialog(null)} />
+      )}
+      {openDialog === "newSpace" && (
+        <NewSpaceDialog
+          templates={bootstrap.spaceTemplates}
+          onClose={() => setOpenDialog(null)}
+          onCreated={(slug) => {
+            setOpenDialog(null);
+            void navigate({ to: "/s/$slug", params: { slug } });
+          }}
+        />
+      )}
+
+      {restoringBackup && (
+        <RestoreBackupDialog
+          backup={restoringBackup.backup}
+          moment={restoringBackup.moment}
+          onClose={() => setRestoringBackup(null)}
+        />
+      )}
+
+      {/* The settings are open to someone who wants to restore a backup instead */}
+      {bootstrap.isFirstRun && !pathname.startsWith("/settings") && (
+        <Suspense fallback={null}>
+          <LazyWelcomeDialog
+            bootstrap={bootstrap}
+            onDone={(next) => {
+              const firstSpace = next.spaces[0]?.space;
+              if (isModuleOn(next, "today")) void navigate({ to: "/today" });
+              else if (firstSpace) {
+                void navigate({ to: "/s/$slug", params: { slug: firstSpace.slug } });
+              }
+            }}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+}

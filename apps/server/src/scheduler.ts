@@ -1,0 +1,62 @@
+import { type B4WorkCore, isRoutineDue } from "@b4work/core";
+
+export interface RoutineSchedulerHandle {
+  stop: () => void;
+  tickNow: () => Promise<void>;
+}
+
+/**
+ * Lightweight local daemon scheduler for calm built-in routines
+ * (daily hot SQLite backups, weekly review pages, optional GitHub sync).
+ * Uses an unref'd interval + AbortSignal so daemon shutdown is always instant.
+ */
+export function startRoutineScheduler(
+  core: B4WorkCore,
+  options: {
+    intervalMs?: number;
+    shutdownSignal?: AbortSignal;
+  } = {},
+): RoutineSchedulerHandle {
+  const intervalMs = options.intervalMs ?? 5 * 60 * 1000;
+  let running = false;
+  let stopped = false;
+
+  const tickNow = async (): Promise<void> => {
+    if (running || stopped || options.shutdownSignal?.aborted) return;
+    running = true;
+    try {
+      const routines = core.listRoutines();
+      const now = new Date();
+      for (const routine of routines) {
+        if (stopped || options.shutdownSignal?.aborted) break;
+        if (!isRoutineDue(routine, now)) continue;
+        try {
+          const { run } = await core.runRoutine(routine.id, {
+            manual: false,
+            signal: options.shutdownSignal,
+          });
+          console.log(`[b4work-routine] ${routine.name}: ${run.status} — ${run.summary}`);
+        } catch (err) {
+          console.warn(`[b4work-routine] ${routine.name} failed:`, err);
+        }
+      }
+    } finally {
+      running = false;
+    }
+  };
+
+  const timer = setInterval(() => {
+    void tickNow();
+  }, intervalMs);
+  timer.unref();
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+  };
+
+  options.shutdownSignal?.addEventListener("abort", stop, { once: true });
+
+  return { stop, tickNow };
+}

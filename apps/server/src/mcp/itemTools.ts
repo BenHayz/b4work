@@ -1,0 +1,315 @@
+import {
+  BUILTIN_SMART_VIEWS,
+  type Item,
+  type ItemBacklinksResponse,
+  type ItemTimelineEntry,
+  type SearchResult,
+  type SmartView,
+  cleanLine,
+  cleanText,
+} from "@b4work/contracts";
+import { z } from "zod";
+import { path, type AgentApi, type Query } from "./api.ts";
+import {
+  type ItemCounts,
+  type ItemDetail,
+  describeHistory,
+  describeItem,
+  describeItemDetail,
+  expandItemMentionsForAgent,
+  resolveMentionedItems,
+} from "./describe.ts";
+import { findItemId, shortId } from "./ids.ts";
+import {
+  createItemInput,
+  priority,
+  toCreateCommand,
+  toUpdateCommands,
+  toWaitingOn,
+  updateItemInput,
+  waitingOn,
+} from "./itemInput.ts";
+import { Names, isNamed, notFound } from "./names.ts";
+import { type Input, day, defineTool, itemId, line, listOf, name, text } from "./tool.ts";
+
+type ItemPage = ItemCounts & { items: Item[]; total: number };
+
+const filters = {
+  space: name().nullable().optional().describe("null: items without a Space"),
+  view: name().optional().describe("A saved view, which has its own filters"),
+  status: listOf(name(), 20)
+    .optional()
+    .describe("Names, or a kind: backlog, todo, in_progress, done, canceled"),
+  priority: listOf(priority(), 5).optional(),
+  label: listOf(name(), 20).optional(),
+  cycle: name().nullable().optional(),
+  waitingOn: listOf(z.enum([...waitingOn().options, "nobody"]), 5).optional(),
+  intake: z.boolean().optional().describe("Only what is in Intake"),
+  from: day().optional().describe("Planned or due on this day or later"),
+  to: day().optional().describe("Planned or due on this day or before"),
+  dueFrom: day().optional(),
+  dueTo: day().optional(),
+  completedFrom: day().optional(),
+  completedTo: day().optional(),
+  unscheduled: z.boolean().optional().describe("Only without a day"),
+  blocked: z.boolean().optional().describe("Whether other open items have to be done first"),
+  parentId: name().optional().describe("Only subtasks of this item"),
+  topLevelOnly: z.boolean().optional().describe("Without subtasks"),
+  includeCompleted: z.boolean().optional().describe("Also done and canceled ones"),
+  includeDescriptions: z.boolean().optional(),
+  limit: z.number().int().min(1).max(200).optional().describe("50 unless you say otherwise"),
+  offset: z.number().int().min(0).optional(),
+};
+
+async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi): Promise<Query> {
+  const space = input.space ? names.findSpace(input.space) : undefined;
+  const statusId = input.status && names.statusIds(space, input.status);
+  const wantsClosed = Boolean(
+    input.completedFrom ||
+      input.completedTo ||
+      statusId?.some((id) => ["done", "canceled"].includes(names.status(id)?.group ?? "")),
+  );
+  const { from, to } = input;
+  return {
+    spaceId: input.space === null ? null : space?.space.id,
+    statusId,
+    priority: input.priority,
+    labelId: input.label && names.labelIds(space, input.label),
+    cycleId: input.cycle ? names.findCycle(space, input.cycle).id : input.cycle,
+    waitingOn: input.waitingOn?.map((who) => (who === "nobody" ? "none" : toWaitingOn(who))),
+    type: input.intake ? "intake" : undefined,
+    // Only with both days does B4Work count the due date too
+    scheduledFrom: from ?? (to && "1970-01-01"),
+    scheduledTo: to ?? (from && "2999-12-31"),
+    dueAfter: input.dueFrom,
+    dueBefore: input.dueTo,
+    completedFrom: input.completedFrom,
+    completedTo: input.completedTo,
+    unscheduled: input.unscheduled || undefined,
+    blockedOnly: input.blocked === true || undefined,
+    unblockedOnly: input.blocked === false || undefined,
+    parentId: input.parentId && (await findItemId(api, input.parentId)),
+    topLevelOnly: input.topLevelOnly || undefined,
+    includeCompleted: input.includeCompleted ?? wantsClosed,
+    openFirst: true,
+  };
+}
+
+async function findViewId(api: AgentApi, given: string): Promise<string> {
+  const { smartViews } = await api.get<{ smartViews: SmartView[] }>("/api/smart-views");
+  const views = [...smartViews, ...BUILTIN_SMART_VIEWS];
+  const view = views.find(({ id, name }) => id === given || isNamed(name, given));
+  if (view) return view.id;
+  throw notFound(
+    "view",
+    given,
+    views.map(({ name }) => name),
+  );
+}
+
+export const listItems = defineTool({
+  name: "b4work_list_items",
+  title: "List items",
+  about:
+    "Lists items that match all filters. Of a list of values, one has to match. Leaves out done and canceled items unless you ask for them.",
+  effect: "reads",
+  input: filters,
+  async run({ view, limit = 50, offset = 0, includeDescriptions, ...input }, { api }) {
+    const others = Object.entries(input).filter(([, value]) => value !== undefined);
+    if (view !== undefined && others.length > 0) {
+      throw new Error(`A view has its own filters. Leave out ${others.map(([key]) => key)}.`);
+    }
+    const names = await Names.load(api);
+    const page =
+      view === undefined
+        ? await api.get<ItemPage>("/api/items", {
+            ...(await toQuery(input, names, api)),
+            limit,
+            offset,
+          })
+        : await api.get<ItemPage>(path`/api/smart-views/${await findViewId(api, view)}/items`, {
+            limit,
+            offset,
+          });
+    const next = offset + page.items.length;
+    const mentionedItems = includeDescriptions
+      ? await resolveMentionedItems(
+          api,
+          page.items.map((item) => item.description),
+        )
+      : undefined;
+    return {
+      total: page.total,
+      items: page.items.map((item) => {
+        const { space, hasDescription, ...rest } = describeItem(item, names, page);
+        return {
+          ...rest,
+          space: input.space ? undefined : space,
+          ...(includeDescriptions
+            ? {
+                description: cleanText(
+                  mentionedItems
+                    ? expandItemMentionsForAgent(item.description, mentionedItems)
+                    : item.description,
+                ),
+              }
+            : { hasDescription }),
+        };
+      }),
+      nextOffset: next < page.total ? next : undefined,
+    };
+  },
+});
+
+export const search = defineTool({
+  name: "b4work_search",
+  title: "Search",
+  about: "Finds items, comments and pages by the words in them.",
+  effect: "reads",
+  input: {
+    query: line(200),
+    space: name().nullable().optional().describe("null: only outside of Spaces"),
+    kind: z.enum(["item", "page"]).optional(),
+    onlyOpen: z.boolean().optional().describe("Without done and canceled items"),
+    limit: z.number().int().min(1).max(50).optional().describe("20 unless you say otherwise"),
+  },
+  async run({ query, space, kind, onlyOpen, limit = 20 }, { api }) {
+    const names = await Names.load(api);
+    const { results } = await api.get<{ results: SearchResult[] }>("/api/search", {
+      q: query,
+      spaceId: space ? names.findSpace(space).space.id : space,
+      entityType: kind,
+      status: onlyOpen ? "open" : undefined,
+      limit,
+    });
+    return {
+      found: results.length,
+      results: results.map((result) => {
+        const spaceName = names.spaceName(result.spaceId);
+        return {
+          kind: result.entityType,
+          id: shortId(result.id),
+          title: cleanLine(result.title),
+          space: spaceName ? cleanLine(spaceName) : undefined,
+          done: result.completed || undefined,
+          text: result.snippet ? cleanText(result.snippet) : undefined,
+        };
+      }),
+    };
+  },
+});
+
+const MAX_MENTIONED_IN = 50;
+
+/** Everything about one item, as `b4work_get_item` and `b4work_start_work` answer it. */
+export async function readItem(api: AgentApi, id: string, names: Names) {
+  const [detail, backlinks] = await Promise.all([
+    api.get<ItemDetail>(path`/api/items/${id}`),
+    api.get<ItemBacklinksResponse>(path`/api/items/${id}/backlinks`),
+  ]);
+  const mentionedItems = await resolveMentionedItems(api, [
+    detail.item.description,
+    ...detail.comments.map((comment) => comment.body),
+  ]);
+  return describeItemDetail(detail, names, {
+    mentionedItems,
+    mentionedIn: backlinks.backlinks.slice(0, MAX_MENTIONED_IN),
+  });
+}
+
+export const getItem = defineTool({
+  name: "b4work_get_item",
+  title: "Read an item",
+  about: "Reads an item with its description, comments, subtasks, links and pages.",
+  effect: "reads",
+  input: {
+    itemId: itemId(),
+    history: z.boolean().optional().describe("Also who changed what, and when"),
+  },
+  async run(input, { api }) {
+    const id = await findItemId(api, input.itemId);
+    const [item, timeline] = await Promise.all([
+      Names.load(api).then((names) => readItem(api, id, names)),
+      input.history
+        ? api.get<{ entries: ItemTimelineEntry[] }>(path`/api/items/${id}/timeline`, { limit: 50 })
+        : undefined,
+    ]);
+    return { ...item, history: timeline && describeHistory(timeline.entries) };
+  },
+});
+
+/** What a template or a copy makes. */
+interface WithSubtasks {
+  item: Item;
+  subtasks: Item[];
+  truncatedSubtaskCount?: number;
+}
+
+export const createItem = defineTool({
+  name: "b4work_create_item",
+  title: "Add an item",
+  about:
+    "Adds an item. Without a Space or a day it goes to Intake, where the user decides about it later.",
+  effect: "adds",
+  input: createItemInput,
+  async run(input, { api, changes }) {
+    const names = await Names.load(api);
+    const command = await toCreateCommand(input, names, api);
+    const { result, batchId } = await changes.run<Item | WithSubtasks>(command);
+    if ("id" in result) return { ...describeItem(result, names), batchId };
+    return {
+      ...describeItem(result.item, names),
+      subtasks: result.subtasks.map(({ id, title }) => ({ id: shortId(id), title })),
+      subtasksLeftOut: result.truncatedSubtaskCount || undefined,
+      batchId,
+    };
+  },
+});
+
+export const updateItem = defineTool({
+  name: "b4work_update_item",
+  title: "Change items",
+  about:
+    "Changes one item, or up to 25 in the same way. Leave out what stays as it is; null empties a field. To report progress, add a comment instead of changing the description.",
+  effect: "changes",
+  input: updateItemInput(25),
+  async run(input, { api, changes }) {
+    const names = await Names.load(api);
+    const commands = await toUpdateCommands(input, names, api);
+    let batchId: string | undefined;
+    let updated = 0;
+    for (const command of commands) {
+      const change = await changes.run<Item | { updatedCount: number }>(command);
+      batchId = change.batchId;
+      if ("id" in change.result) return { ...describeItem(change.result, names), batchId };
+      updated += change.result.updatedCount;
+    }
+    return { updated, batchId };
+  },
+});
+
+export const addComment = defineTool({
+  name: "b4work_add_comment",
+  title: "Comment on an item",
+  about: "Adds a comment to an item, such as progress, a finding or a decision.",
+  effect: "adds",
+  input: {
+    itemId: itemId(),
+    text: text(4000).describe("Markdown. [Title](b4work://item/<id>) links to an item"),
+  },
+  async run(input, { api, changes }) {
+    const payload = { itemId: await findItemId(api, input.itemId), body: input.text };
+    const { batchId } = await changes.run({ commandId: "items.add_comment", payload });
+    return { added: true, batchId };
+  },
+});
+
+export const undoBatch = defineTool({
+  name: "b4work_undo_batch",
+  title: "Undo your changes",
+  about:
+    "Undoes your last changes. Changes that you make in one go share a batchId, and are undone together.",
+  effect: "changes",
+  input: { batchId: name().optional().describe("For earlier changes, from the answer to them") },
+  run: ({ batchId }, { changes }) => changes.undo(batchId),
+});

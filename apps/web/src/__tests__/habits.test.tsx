@@ -1,0 +1,330 @@
+import { mondayOf, shiftDateKey } from "@b4work/contracts/date";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api.ts";
+import HabitsView from "../modules/habits/HabitsView.tsx";
+import SpaceHabitsView from "../modules/habits/SpaceHabitsView.tsx";
+import { TODAY } from "./fixtures.tsx";
+import { type RealServer, startServer } from "./realServer.ts";
+import { showAt } from "./showAt.tsx";
+
+const MONDAY = mondayOf(TODAY);
+
+let server: RealServer;
+
+beforeEach(async () => {
+  server = await startServer();
+});
+
+afterEach(async () => {
+  cleanup();
+  await server.stop();
+  vi.restoreAllMocks();
+});
+
+const addHabit = async (title: string, targetPerWeek = 7, spaceId: string | null = null) =>
+  (await api.createHabit({ title, targetPerWeek, spaceId })).habit;
+const checkOff = (habitId: string, dateKey: string, note?: string) =>
+  api.logHabit({ habitId, dateKey, completed: true, note });
+
+/** Shows the habits of all Spaces, or those of one. */
+async function open(spaceId?: string) {
+  const bootstrap = await api.getBootstrap(TODAY);
+  const moduleState = bootstrap.modules.find(({ manifest }) => manifest.id === "habits");
+  const space = bootstrap.spaces.find((entry) => entry.space.id === spaceId);
+  if (!moduleState) throw new Error("There are no habits here");
+  const shown = showAt(
+    "/habits",
+    space ? (
+      <SpaceHabitsView
+        space={space}
+        allSpaces={bootstrap.spaces}
+        items={[]}
+        subtaskCounts={{}}
+        customFieldsEnabled={false}
+        onOpenItem={() => {}}
+      />
+    ) : (
+      <HabitsView bootstrap={bootstrap} moduleState={moduleState} onOpenItem={() => {}} />
+    ),
+  );
+  await screen.findByRole("button", { name: "New habit" });
+  await waitFor(() => expect(screen.queryByText("Loading...")).toBeNull());
+  return shown;
+}
+
+const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const click = async (name: string | RegExp) =>
+  fireEvent.click(await screen.findByRole("button", { name }));
+const pick = async (title: string, entry: string) => {
+  await click(`Actions for "${title}"`);
+  fireEvent.click(within(screen.getByRole("menu")).getByText(entry));
+};
+const isDone = (name: string) => button(name).getAttribute("aria-pressed") === "true";
+const names = () =>
+  screen
+    .getAllByRole("button")
+    .filter((element) => element.hasAttribute("aria-expanded") && !element.ariaLabel)
+    .filter((element) => !element.hasAttribute("aria-haspopup"))
+    .map((element) => element.textContent);
+const dialog = () => within(screen.getByRole("dialog"));
+const field = (label: string) => dialog().getByLabelText<HTMLInputElement>(label);
+const fill = (label: string, value: string) =>
+  fireEvent.change(field(label), { target: { value } });
+const listed = async () =>
+  (await api.listHabits({ dateKey: TODAY, includeArchived: true })).habits.map(
+    ({ habit }) => habit,
+  );
+
+describe("the list of habits", () => {
+  it("says how the week is going", async () => {
+    const walk = await addHabit("Walk", 5);
+    await checkOff(walk.id, MONDAY);
+    await addHabit("Read", 7);
+    await open();
+    screen.getByText("1 of 5 days this week · 2 days to spare");
+    screen.getByText("0 of 7 days this week");
+    expect(names()).toEqual(["Walk", "Read"]);
+  });
+
+  it("checks off any of the last seven days, and takes it back", async () => {
+    await addHabit("Walk", 5);
+    await open();
+    expect(isDone("Walk, today")).toBe(false);
+    fireEvent.click(button("Walk, today"));
+    await waitFor(() => expect(isDone("Walk, today")).toBe(true));
+    await screen.findByText(/^1 of 5 days this week/);
+
+    fireEvent.click(button("Walk, yesterday"));
+    await screen.findByText(/^2 of 5 days this week/);
+    fireEvent.click(button("Walk, Sun, Dec 20")); // Was last week
+    await waitFor(() => expect(isDone("Walk, Sun, Dec 20")).toBe(true));
+    screen.getByText(/^2 of 5 days this week/);
+
+    fireEvent.click(button("Walk, today"));
+    await screen.findByText(/^1 of 5 days this week/);
+    expect(isDone("Walk, today")).toBe(false);
+  });
+
+  it("shows a day as done before the server has answered, and as it is if that failed", async () => {
+    await addHabit("Walk", 5);
+    await open();
+    let answer = (_: Response) => {};
+    server.answerInstead = (request) =>
+      request.startsWith("POST ")
+        ? new Promise<Response>((resolve) => {
+            answer = resolve;
+          })
+        : undefined;
+    fireEvent.click(button("Walk, today"));
+    await waitFor(() => expect(isDone("Walk, today")).toBe(true));
+    screen.getByText(/^0 of 5 days this week/);
+
+    answer(Response.json({ error: "No space left", code: "INTERNAL" }, { status: 500 }));
+    await waitFor(() => expect(isDone("Walk, today")).toBe(false));
+  });
+
+  it("counts what the last click said when someone clicks quickly", async () => {
+    const walk = await addHabit("Walk", 5);
+    await open();
+    for (const expected of [true, false, true]) {
+      fireEvent.click(button("Walk, today"));
+      await waitFor(() => expect(isDone("Walk, today")).toBe(expected));
+    }
+    await screen.findByText(/^1 of 5 days this week/);
+    const { days } = await api.getHabitHistory(walk.id, { dateKey: TODAY, days: 1 });
+    expect(days).toEqual([{ dateKey: TODAY, completed: true }]);
+  });
+
+  it("names the Space of a habit, except on the page of that Space", async () => {
+    const { space } = await api.createSpace({ name: "Garden", template: "habits" });
+    await addHabit("Water the plants", 2, space.id);
+    await addHabit("Walk", 5);
+    await open();
+    screen.getByText("Garden · 0 of 2 days this week · 4 days to spare");
+    expect(names()).toEqual(["Water the plants", "Walk"]);
+    cleanup();
+
+    await open(space.id);
+    screen.getByText("0 of 2 days this week · 4 days to spare");
+    expect(names()).toEqual(["Water the plants"]);
+  });
+
+  it("says so when it could not load, and tries again", async () => {
+    await addHabit("Walk", 5);
+    server.answerInstead = (request) =>
+      request.startsWith("GET /api/habits") ? new Response("", { status: 500 }) : undefined;
+    await open();
+    await screen.findByText("Could not load your habits.");
+    server.answerInstead = null;
+    await click("Try again");
+    await screen.findByText(/^0 of 5 days this week/);
+  });
+});
+
+describe("a new habit", () => {
+  it("can start from an idea", async () => {
+    await open();
+    screen.getByText(/^No habits yet/);
+    fireEvent.click(button("Stretch"));
+    expect(field("Name").value).toBe("Stretch");
+    expect(field("How often?").value).toBe("3");
+    fireEvent.click(dialog().getByRole("button", { name: "Add habit" }));
+    await screen.findByText("0 of 3 days this week · 3 days to spare");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(/^No habits yet/)).toBeNull();
+  });
+
+  it("has a name, how often it is meant, a Space and a color of its own", async () => {
+    const { space } = await api.createSpace({ name: "Garden", template: "habits" });
+    await api.createSpace({ name: "Bakery", template: "project" }); // Has no habits
+    const walk = await addHabit("Walk", 5);
+    await api.updateHabit(walk.id, { color: "#6366f1" });
+    await open();
+    await click("New habit");
+    const add = dialog().getByRole<HTMLButtonElement>("button", { name: "Add habit" });
+    expect(add.disabled).toBe(true); // Not without a name
+    const spaces = [...field("Space").querySelectorAll("option")];
+    expect(spaces.map((option) => option.textContent)).toEqual(["No Space", "Garden"]);
+    expect(field("Green").checked).toBe(true); // Blue is taken
+
+    fill("Name", "  Water the plants ");
+    fill("How often?", "2");
+    fill("Space", space.id);
+    fireEvent.click(field("Red"));
+    fireEvent.click(add);
+    await screen.findByText(/^Garden · 0 of 2 days this week/);
+    expect((await listed()).at(-1)).toMatchObject({
+      title: "Water the plants",
+      targetPerWeek: 2,
+      spaceId: space.id,
+      color: "#ef4444",
+    });
+  });
+
+  it("belongs to the Space whose page someone is on", async () => {
+    const { space } = await api.createSpace({ name: "Garden", template: "habits" });
+    await open(space.id);
+    fireEvent.click(button("Read 10 pages"));
+    expect(field("Space").value).toBe(space.id);
+    fireEvent.click(dialog().getByRole("button", { name: "Add habit" }));
+    await screen.findByText("0 of 7 days this week");
+    expect((await listed()).map(({ spaceId }) => spaceId)).toEqual([space.id]);
+  });
+
+  it("says in the dialog why it could not be added, and keeps what was typed", async () => {
+    await open();
+    await click("New habit");
+    fill("Name", "Walk");
+    server.answerInstead = (request) =>
+      request === "POST /api/habits"
+        ? Response.json({ error: "No space left on this computer", code: "X" }, { status: 500 })
+        : undefined;
+    fireEvent.click(dialog().getByRole("button", { name: "Add habit" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("No space left on this computer");
+    expect(field("Name").value).toBe("Walk");
+
+    server.answerInstead = null;
+    fireEvent.click(dialog().getByRole("button", { name: "Add habit" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByText("0 of 7 days this week");
+  });
+});
+
+describe("a habit", () => {
+  it("can be changed", async () => {
+    const walk = await addHabit("Walk", 5);
+    await checkOff(walk.id, TODAY);
+    await open();
+    await pick("Walk", "Edit...");
+    expect(field("Name").value).toBe("Walk");
+    expect(field("How often?").value).toBe("5");
+    fill("Name", "Walk to work");
+    fill("How often?", "1");
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+    await screen.findByText("1 of 1 day this week");
+    expect(names()).toEqual(["Walk to work"]);
+  });
+
+  it("shows its last half year and what was noted, and changes any of those days", async () => {
+    const walk = await addHabit("Walk", 5);
+    const longAgo = shiftDateKey(MONDAY, -21);
+    await checkOff(walk.id, longAgo, "Around the lake");
+    await checkOff(walk.id, MONDAY);
+    await open();
+    await click("Walk");
+    expect(button("Walk").getAttribute("aria-expanded")).toBe("true");
+    await screen.findByText("Done on 2 days");
+    const days = screen.getByRole("group", { name: "Day" });
+    expect(within(days).getAllByRole("radio")).toHaveLength(25 * 7 + 2); // Until today, a Tuesday
+    screen.getByRole("group", { name: "Today" });
+
+    // By the note, and by the square
+    fireEvent.click(button(/Around the lake$/));
+    const note = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Note" });
+    screen.getByRole("group", { name: "Mon, Nov 30" });
+    expect(note().value).toBe("Around the lake");
+    fireEvent.click(within(days).getByRole("radio", { name: "Tue, Dec 1" }));
+    screen.getByRole("group", { name: "Tue, Dec 1" });
+    expect(note().value).toBe("");
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Done" }));
+    await screen.findByText("Done on 3 days");
+    within(days).getByRole("radio", { name: "Tue, Dec 1, done" });
+    fireEvent.change(note(), { target: { value: " In the rain " } });
+    fireEvent.keyDown(note(), { key: "Enter" });
+    await screen.findByRole("button", { name: /^Tue, Dec 1 ?In the rain$/ });
+    const { days: saved } = await api.getHabitHistory(walk.id, { dateKey: "2026-12-01", days: 2 });
+    expect(saved).toEqual([
+      { dateKey: longAgo, completed: true, note: "Around the lake" },
+      { dateKey: "2026-12-01", completed: true, note: "In the rain" },
+    ]);
+
+    await click("Walk");
+    expect(screen.queryByRole("group", { name: "Day" })).toBeNull();
+  });
+
+  it("keeps the note of a day that is no longer done", async () => {
+    const walk = await addHabit("Walk", 5);
+    await checkOff(walk.id, TODAY, "Too long");
+    await open();
+    fireEvent.click(button("Walk, today. Note: Too long"));
+    await screen.findByText(/^0 of 5 days this week/);
+    expect(isDone("Walk, today. Note: Too long")).toBe(false);
+  });
+
+  it("goes to the archive and comes back", async () => {
+    await addHabit("Walk", 5);
+    await addHabit("Read");
+    await open();
+    await pick("Walk", "Archive");
+    await screen.findByText("Archived “Walk”");
+    screen.getByText("Archived (1)");
+    expect(names()).toEqual(["Read"]);
+
+    await click('Restore "Walk"');
+    await waitFor(() => expect(names()).toEqual(["Walk", "Read"]));
+    expect(screen.queryByText("Archived (1)")).toBeNull();
+  });
+
+  it("can be deleted, and that can be undone", async () => {
+    const walk = await addHabit("Walk", 5);
+    await checkOff(walk.id, TODAY);
+    await open();
+    await pick("Walk", "Delete");
+    await screen.findByText("Deleted “Walk”");
+    await screen.findByText(/^No habits yet/);
+    expect(await listed()).toEqual([]);
+
+    await click("Undo");
+    await screen.findByText(/^1 of 5 days this week/);
+  });
+
+  it("follows what someone else changes", async () => {
+    const walk = await addHabit("Walk", 5);
+    const { client } = await open();
+    await api.logHabit({ habitId: walk.id, dateKey: TODAY, completed: true });
+    await act(() => client.invalidateQueries()); // What the live connection does
+    await waitFor(() => expect(isDone("Walk, today")).toBe(true));
+  });
+});

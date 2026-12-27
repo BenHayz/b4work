@@ -1,0 +1,121 @@
+import {
+  type Item,
+  MAX_ANSWERS,
+  MAX_ANSWER_LEN,
+  type StartAgentWorkResult,
+} from "@b4work/contracts";
+import { z } from "zod";
+import { describeItem } from "./describe.ts";
+import { findItemId } from "./ids.ts";
+import { priority } from "./itemInput.ts";
+import { readItem } from "./itemTools.ts";
+import { Names } from "./names.ts";
+import { defineTool, itemId, line, listOf, name, text } from "./tool.ts";
+
+const agentRef = () =>
+  line(500).optional().describe("Where to find you: the address of your chat, a branch");
+const details = (about: string) => text(3400).optional().describe(about);
+const links = (about: string) =>
+  z
+    .array(z.object({ url: line(2048), title: line(120).optional() }).strict())
+    .max(10)
+    .optional()
+    .describe(about);
+
+export const startWork = defineTool({
+  name: "b4work_start_work",
+  title: "Start work on an item",
+  about:
+    "Tells everyone that you work on this item, and answers with the item and the user's instructions for its Space. Do this before you begin. It fails when another agent has the item or when other items have to be done first: then pick something else.",
+  effect: "adds",
+  input: {
+    itemId: itemId(),
+    note: text(4000).optional().describe("What you are going to do"),
+    agentRef: agentRef(),
+    moveToInProgress: z.boolean().optional().describe("true unless you say otherwise"),
+    takeover: z
+      .boolean()
+      .optional()
+      .describe("Take it from another agent. Only when the user asks for it"),
+    allowBlocked: z
+      .boolean()
+      .optional()
+      .describe("Start although other items come first. Only when the user asks for it"),
+  },
+  async run(input, { api, changes }) {
+    const id = await findItemId(api, input.itemId);
+    const { result, batchId } = await changes.run<StartAgentWorkResult>(
+      { commandId: "agents.start_work", payload: { ...input, itemId: id } },
+      { apart: true },
+    );
+    const item = await readItem(api, id, await Names.load(api));
+    return { ...item, instructions: result.spaceInstructions, batchId };
+  },
+});
+
+export const askHuman = defineTool({
+  name: "b4work_ask_human",
+  title: "Ask the user",
+  about:
+    "Asks the user a question about an item, or about a new one. B4Work shows it to them, and their answer becomes a comment on the item. Stop working on the item until then.",
+  effect: "adds",
+  input: {
+    itemId: name().optional().describe("ID of the item, or leave it out and give a title"),
+    title: line(240).optional(),
+    space: name().optional(),
+    priority: priority().optional(),
+    question: line(500).describe("One short question, clear without the details"),
+    answers: listOf(line(MAX_ANSWER_LEN), MAX_ANSWERS)
+      .optional()
+      .describe(
+        'Short answers that the user can pick with a click, or write another. Put the one you suggest first, with "(Recommended)" at its end',
+      ),
+    details: details("More about it, such as what each answer means. Markdown"),
+    links: links("Such as a pull request or page to look at"),
+    agentRef: agentRef(),
+  },
+  async run({ space, links: addLinks, ...input }, { api, changes }) {
+    const names = await Names.load(api);
+    const { result, batchId } = await changes.run<Item>({
+      commandId: "agents.ask_human",
+      payload: {
+        ...input,
+        itemId: input.itemId && (await findItemId(api, input.itemId)),
+        spaceId: space && names.findSpace(space).space.id,
+        addLinks,
+      },
+    });
+    changes.end();
+    return { ...describeItem(result, names), batchId };
+  },
+});
+
+export const finishWork = defineTool({
+  name: "b4work_finish_work",
+  title: "Finish work on an item",
+  about:
+    "Hands in your work on an item, for the user to check. If you need their OK to go on, such as to send something, use b4work_ask_human instead.",
+  effect: "adds",
+  input: {
+    itemId: itemId(),
+    summary: line(500).describe("What you did, in one line"),
+    details: details("What changed, and how you checked it. Markdown"),
+    links: links("Such as the pull request"),
+    needsReview: z
+      .boolean()
+      .optional()
+      .describe(
+        "true unless there is nothing to check here, such as when the user checks a pull request. false marks the item as done",
+      ),
+    agentRef: agentRef(),
+  },
+  async run({ links: addLinks, ...input }, { api, changes }) {
+    const names = await Names.load(api);
+    const { result, batchId } = await changes.run<Item>({
+      commandId: "agents.finish_work",
+      payload: { ...input, itemId: await findItemId(api, input.itemId), addLinks },
+    });
+    changes.end();
+    return { ...describeItem(result, names), batchId };
+  },
+});

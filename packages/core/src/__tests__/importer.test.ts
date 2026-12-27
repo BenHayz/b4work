@@ -1,0 +1,1190 @@
+import { readSavedViews } from "@b4work/contracts";
+import { describe, expect, it } from "vitest";
+import { B4WorkCore } from "../b4work.ts";
+import { buildWorkspaceJsonExport } from "../backup.ts";
+import { B4WorkError } from "../errors.ts";
+import { commitWorkspaceImport, parseCsv, previewWorkspaceImport } from "../importer.ts";
+
+describe("Wave 12D: Universal Local Importer", () => {
+  it("parses RFC 4180 CSV with BOM, CRLF, quoted commas, newlines, and escaped double quotes", () => {
+    const csv = '\uFEFFTitle,Notes\r\n"Ship ""v0.5"", fast","Line 1\nLine 2"\r\nPlain,Simple\r\n';
+    const rows = parseCsv(csv);
+    expect(rows).toEqual([
+      ["Title", "Notes"],
+      ['Ship "v0.5", fast', "Line 1\nLine 2"],
+      ["Plain", "Simple"],
+    ]);
+  });
+
+  it("imports Linear CSV with labels, priorities, statuses, and parent-child subtasks atomically with Undo/Redo Batch", () => {
+    const core = new B4WorkCore(":memory:");
+    try {
+      const work = core.createSpace({ name: "Eng", template: "project" });
+      const linearCsv = [
+        "Identifier,Title,Description,Status,Priority,Labels,Due Date,Parent issue",
+        'ENG-1,Build v0.5 Importer,"Core parser, safe & fast",In Progress,High,"backend, importer",2026-12-30,',
+        'ENG-2,Add CSV test suite,Cover RFC 4180,Done,Medium,"backend",2026-12-28,ENG-1',
+        'ENG-3,"=HYPERLINK(""http://evil.example"",""Click"")",Safe note @ben -10C,Backlog,Urgent,"security",',
+      ].join("\n");
+
+      const preview = previewWorkspaceImport(core, {
+        format: "auto",
+        content: linearCsv,
+        targetSpaceId: work.space.id,
+      });
+      expect(preview.detectedFormat).toBe("linear_csv");
+      expect(preview.counts.items).toBe(2);
+      expect(preview.counts.subtasks).toBe(1);
+      expect(preview.counts.labelsToCreate).toBe(3);
+      // Preview is strictly read-only
+      expect(core.listItems({ spaceId: work.space.id })).toHaveLength(0);
+
+      const res = commitWorkspaceImport(core, {
+        format: "auto",
+        content: linearCsv,
+        targetSpaceId: work.space.id,
+      });
+      expect(res.detectedFormat).toBe("linear_csv");
+      expect(res.created.items).toBe(2);
+      expect(res.created.subtasks).toBe(1);
+      expect(res.created.labels).toBe(3);
+
+      const allItems = core.listItems({ spaceId: work.space.id, includeCompleted: true });
+      const parent = allItems.find((i) => i.title === "Build v0.5 Importer");
+      const sub = allItems.find((i) => i.title === "Add CSV test suite");
+      const formulaItem = allItems.find((i) => i.title.includes("HYPERLINK"));
+      expect(parent?.priority).toBe("high");
+      expect(parent?.labelIds).toHaveLength(2);
+      expect(sub?.parentId).toBe(parent?.id);
+      expect(sub?.completedAt).toBeTruthy();
+      // Spreadsheet formula leading `=` stripped while benign `@ben -10C` stays intact!
+      expect(formulaItem?.title.startsWith("=")).toBe(false);
+      expect(formulaItem?.description).toBe("Safe note @ben -10C");
+
+      // Full atomic Undo Batch -> Redo Batch -> Undo Batch!
+      core.undoBatch(res.batchId);
+      expect(core.listItems({ spaceId: work.space.id, includeCompleted: true })).toHaveLength(0);
+      expect(core.listLabels({ spaceId: work.space.id })).toHaveLength(0);
+
+      core.redoBatch(res.batchId);
+      expect(core.listItems({ spaceId: work.space.id, includeCompleted: true })).toHaveLength(3);
+      expect(core.listLabels({ spaceId: work.space.id })).toHaveLength(3);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("imports Todoist CSV (inverted priority 1..4, INDENT subtasks, sections, notes, inline @labels) and Trello JSON (cards + checklists -> subtasks)", () => {
+    const core = new B4WorkCore(":memory:");
+    try {
+      const work = core.createSpace({ name: "TodoWork", template: "project" });
+      const todoistCsv = [
+        "TYPE,CONTENT,DESCRIPTION,PRIORITY,INDENT,AUTHOR,RESPONSIBLE,DATE,DATE_LANG,TIMEZONE",
+        "section,Launch Prep,,,,,,,,",
+        "task,Deploy local daemon @ops,Main rollout,1,1,,,2026-12-24,,",
+        "note,Check WAL mode first,,,,,,,,",
+        "task,Verify health endpoint,,2,2,,,,,",
+        "task,Write changelog,,4,1,,,,,",
+      ].join("\n");
+
+      const tdRes = commitWorkspaceImport(core, {
+        format: "auto",
+        content: todoistCsv,
+        targetSpaceId: work.space.id,
+      });
+      expect(tdRes.detectedFormat).toBe("todoist_csv");
+      expect(tdRes.created.items).toBe(2);
+      expect(tdRes.created.subtasks).toBe(1);
+
+      const tdItems = core.listItems({ spaceId: work.space.id });
+      const deploy = tdItems.find((i) => i.title === "Deploy local daemon");
+      const verify = tdItems.find((i) => i.title === "Verify health endpoint");
+      const changelog = tdItems.find((i) => i.title === "Write changelog");
+      expect(deploy?.priority).toBe("urgent");
+      expect(deploy?.scheduledFor).toBe("2026-12-24");
+      expect(deploy?.description).toContain("Section: Launch Prep");
+      expect(deploy?.description).toContain("Check WAL mode first");
+      expect(deploy?.labelIds).toHaveLength(1);
+      expect(verify?.parentId).toBe(deploy?.id);
+      expect(verify?.priority).toBe("high");
+      expect(changelog?.priority).toBe("none");
+
+      // Trello Board JSON (auto-creates Space, labels, open cards, and checklist subtasks; skips closed cards!)
+      const trelloJson = JSON.stringify({
+        name: "Product Board",
+        desc: "Roadmap",
+        lists: [
+          { id: "l1", name: "Doing", closed: false },
+          { id: "l2", name: "Archived List", closed: true },
+        ],
+        labels: [{ id: "tl1", name: "Frontend", color: "purple" }],
+        cards: [
+          {
+            id: "c1",
+            idList: "l1",
+            name: "Polish Calendar",
+            desc: "Keyboard nav",
+            closed: false,
+            idLabels: ["tl1"],
+            due: "2026-12-29T12:00:00.000Z",
+            dueComplete: false,
+          },
+          { id: "c2", idList: "l1", name: "Closed Card", closed: true },
+        ],
+        checklists: [
+          {
+            id: "cl1",
+            idCard: "c1",
+            checkItems: [
+              { name: "Test Enter key", state: "complete" },
+              { name: "Test drag due chip", state: "incomplete" },
+            ],
+          },
+        ],
+      });
+
+      const trRes = commitWorkspaceImport(core, { format: "auto", content: trelloJson });
+      expect(trRes.detectedFormat).toBe("trello_json");
+      expect(trRes.created.spaces).toBe(1);
+      expect(trRes.created.labels).toBe(1);
+      expect(trRes.created.items).toBe(1);
+      expect(trRes.created.subtasks).toBe(2);
+      expect(trRes.skipped).toBe(1);
+
+      const boardSpace = core.listSpaces().find((s) => s.name === "Product Board");
+      expect(boardSpace).toBeTruthy();
+      if (boardSpace) {
+        const boardItems = core.listItems({ spaceId: boardSpace.id, includeCompleted: true });
+        expect(boardItems).toHaveLength(3);
+      }
+
+      // Undo Trello batch removes Space, Labels, Card, and Checklist Subtasks cleanly!
+      core.undoBatch(trRes.batchId);
+      expect(core.listSpaces().find((s) => s.name === "Product Board")).toBeUndefined();
+    } finally {
+      core.close();
+    }
+  });
+
+  it("performs additive B4Work JSON v2 merge with topological sort, stripped externalRef, daily_log dedup, module gating, and agent block", () => {
+    const src = new B4WorkCore(":memory:");
+    const dst = new B4WorkCore(":memory:");
+    try {
+      const sp = src.createSpace({ name: "ExportedSpace", template: "project" });
+      const lbl = src.createLabel({ spaceId: sp.space.id, name: "Core", color: "#6366f1" });
+      const parent = src.createItem({
+        spaceId: sp.space.id,
+        title: "Parent Task",
+        labelIds: [lbl.id],
+        externalRef: "github:owner/repo#42",
+      });
+      src.createItem({
+        spaceId: sp.space.id,
+        parentId: parent.id,
+        title: "Child Subtask",
+      });
+      // Completed no-Space recurring item MUST NOT spawn a duplicate on import!
+      const personalDone = src.createItem({
+        spaceId: null,
+        title: "Done Personal Habitual Task",
+        scheduledFor: "2026-12-20",
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      });
+      src.updateItem(personalDone.id, { completedAt: "2026-12-20T18:00:00.000Z" });
+      src.upsertDailyLog({ dateKey: "2026-12-22", spaceId: null, contentMd: "Imported log" });
+      src.createPage({ spaceId: sp.space.id, kind: "doc", title: "Spec Doc", contentMd: "Hello" });
+      src.createHabit({ spaceId: null, title: "Walk" });
+
+      const jsonStr = JSON.stringify(buildWorkspaceJsonExport(src));
+
+      // Pre-populate a colliding daily log AND disable habits in dst!
+      dst.upsertDailyLog({ dateKey: "2026-12-22", spaceId: null, contentMd: "Existing log" });
+      dst.setModuleConfig("habits", { globalMode: "disabled" });
+
+      // Agents MUST be forbidden from committing bulk imports!
+      expect(() =>
+        commitWorkspaceImport(
+          dst,
+          { format: "auto", content: jsonStr },
+          { actor: { type: "agent", id: "bot" } },
+        ),
+      ).toThrow(B4WorkError);
+
+      const merged = commitWorkspaceImport(dst, { format: "auto", content: jsonStr });
+      expect(merged.detectedFormat).toBe("b4work_json");
+      expect(merged.created.spaces).toBe(1);
+      expect(merged.created.labels).toBe(1);
+      expect(merged.created.pages).toBe(1); // Spec Doc imported; colliding daily_log skipped!
+      expect(merged.created.habits).toBe(0); // habits disabled -> skipped!
+      expect(merged.warnings.some((w) => w.includes("duplicate daily log"))).toBe(true);
+      expect(merged.warnings.some((w) => w.includes("Habits module is disabled"))).toBe(true);
+
+      // externalRef stripped so connectors never collide, and completed personal item did not spawn a second copy!
+      const allDstItems = dst.listItems({ includeCompleted: true });
+      const importedParent = allDstItems.find((i) => i.title === "Parent Task");
+      expect(importedParent?.externalRef).toBeNull();
+      expect(importedParent?.source).toBe("user");
+      // src had 2 items (1 completed + 1 already-spawned next occurrence); importing MUST NOT spawn a 3rd!
+      expect(allDstItems.filter((i) => i.title === "Done Personal Habitual Task")).toHaveLength(2);
+      expect(
+        allDstItems.filter((i) => i.title === "Done Personal Habitual Task" && i.completedAt),
+      ).toHaveLength(1);
+
+      // Atomic Undo + Redo of entire multi-entity B4Work merge!
+      dst.undoBatch(merged.batchId);
+      expect(dst.listSpaces().find((s) => s.name === "ExportedSpace")).toBeUndefined();
+      dst.redoBatch(merged.batchId);
+      expect(dst.listSpaces().find((s) => s.name === "ExportedSpace")).toBeTruthy();
+    } finally {
+      src.close();
+      dst.close();
+    }
+  });
+
+  it("preserves full B4Work JSON v2 state (archivedAt, historical completedAt, repeatRule, fields, exact dueAt, duplicate IDs) without silent corruption (Wave 12.5 MF iii)", () => {
+    const src = new B4WorkCore(":memory:");
+    const dst = new B4WorkCore(":memory:");
+    try {
+      const sp = src.createSpace({ name: "FullFidelity", template: "project" });
+      const archived = src.createItem({
+        spaceId: sp.space.id,
+        title: "Archived Old Task",
+        scheduledFor: "2025-01-10",
+      });
+      src.updateItem(archived.id, { archivedAt: "2025-02-01T10:00:00.000Z" });
+
+      const doneHistorical = src.createItem({
+        spaceId: sp.space.id,
+        title: "Historical Completed Space Item",
+        dueAt: "2026-03-10T09:30:00.000Z",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      });
+      src.updateItem(doneHistorical.id, { completedAt: "2026-03-05T14:15:00.000Z" });
+
+      const customFieldDef = src.createFieldDefinition({
+        spaceId: sp.space.id,
+        key: "estimate",
+        label: "Estimate",
+        type: "number",
+      });
+      const withFields = src.createItem({
+        spaceId: sp.space.id,
+        title: "With Custom Fields & Repeat",
+        fields: { [customFieldDef.key]: 8 },
+        repeatRule: { frequency: "daily", interval: 2, from: "completion" },
+        dueAt: "2026-12-25T09:30:00.000Z",
+      });
+
+      const exported = buildWorkspaceJsonExport(src);
+      // Inject a duplicate ID entry + an item with garbage completedAt to verify resilience
+      const baseExportedItem = exported.items.find((i) => i.id === withFields.id);
+      if (!baseExportedItem) throw new Error("Expected exported item");
+      const dupCopy = {
+        ...baseExportedItem,
+        title: "Duplicate ID Sibling",
+      };
+      const badTsCopy = {
+        ...baseExportedItem,
+        id: "bad-ts-item-id",
+        title: "Bad Timestamp Item",
+        completedAt: "garbage-not-a-date",
+      };
+      exported.items.push(dupCopy, badTsCopy);
+
+      const res = commitWorkspaceImport(dst, {
+        format: "b4work_json",
+        content: JSON.stringify(exported),
+      });
+
+      const importedSpace = dst.listSpaces().find((s) => s.name === "FullFidelity");
+      expect(importedSpace).toBeTruthy();
+      const allItems = dst.listItems({
+        spaceId: importedSpace?.id,
+        includeCompleted: true,
+        includeArchived: true,
+      });
+
+      const impArchived = allItems.find((i) => i.title === "Archived Old Task");
+      expect(impArchived?.archivedAt).toBe("2025-02-01T10:00:00.000Z");
+
+      // Completed historical Space item preserves EXACT completedAt, dueAt, repeatRule, and spawns ZERO extras!
+      const impDone = allItems.find(
+        (i) => i.title === "Historical Completed Space Item" && i.completedAt !== null,
+      );
+      expect(impDone?.completedAt).toBe("2026-03-05T14:15:00.000Z");
+      expect(impDone?.dueAt).toBe("2026-03-10T09:30:00.000Z");
+      expect(impDone?.repeatRule?.frequency).toBe("weekly");
+
+      // Custom fields + repeatRule + exact dueAt preserved!
+      const impFields = allItems.find((i) => i.title === "With Custom Fields & Repeat");
+      expect(impFields?.fields).toEqual({ estimate: 8 });
+      expect(impFields?.repeatRule).toEqual({
+        frequency: "daily",
+        interval: 2,
+        from: "completion",
+      });
+      expect(impFields?.dueAt).toBe("2026-12-25T09:30:00.000Z");
+
+      // Duplicate ID item was NOT silently collapsed!
+      expect(allItems.some((i) => i.title === "Duplicate ID Sibling")).toBe(true);
+
+      // Garbage completedAt was rejected with a warning instead of stored raw!
+      const impBadTs = allItems.find((i) => i.title === "Bad Timestamp Item");
+      expect(impBadTs?.completedAt).toBeNull();
+      expect(res.warnings.some((w) => w.includes("completedAt"))).toBe(true);
+    } finally {
+      src.close();
+      dst.close();
+    }
+  });
+
+  it("handles CSV negated statuses, strict calendar dates, unclosed quotes, >20 labels, and disabled-module preview warnings (Wave 12.5 MF iv)", () => {
+    // 1. Unclosed quote throws B4WorkError VALIDATION with row number
+    expect(() => parseCsv('Title,Notes\n"Unclosed row,still going\nSecond,Row')).toThrow(
+      B4WorkError,
+    );
+    try {
+      parseCsv('Title,Notes\n"Unclosed quote');
+    } catch (err) {
+      expect(err).toBeInstanceOf(B4WorkError);
+      expect((err as B4WorkError).code).toBe("VALIDATION");
+      expect((err as B4WorkError).message).toContain("row 2");
+    }
+
+    const core = new B4WorkCore(":memory:");
+    try {
+      const work = core.createSpace({ name: "CsvGuard", template: "project" });
+      const manyLabels = Array.from({ length: 24 }, (_, idx) => `tag-${idx + 1}`).join(",");
+      const csv = [
+        "Title,Status,Due Date,Labels",
+        'Open Incomplete,Incomplete,12/25/2026,"alpha"',
+        'Open Not Done,Not done,2026-02-31,"alpha"',
+        'Open Unresolved,Unresolved,2026-13-45,"alpha"',
+        'Open Not Started,Not started,tomorrow at 5,"alpha"',
+        'Open Unstarted,Unstarted,jan 15,"alpha"',
+        'Open Inactive,Inactive,every day 9,"alpha"',
+        `Too Many Labels,Todo,2026-12-31,"${manyLabels}"`,
+        'Truly Done,Completed,2026-12-28,"alpha"',
+      ].join("\n");
+
+      const res = commitWorkspaceImport(core, {
+        format: "generic_csv",
+        content: csv,
+        targetSpaceId: work.space.id,
+      });
+
+      const items = core.listItems({ spaceId: work.space.id, includeCompleted: true });
+      const statusById = new Map(work.statuses.map((s) => [s.id, s.group]));
+
+      // Negated statuses MUST stay open (todo or backlog — NEVER Done or In Progress!)
+      for (const title of [
+        "Open Incomplete",
+        "Open Not Done",
+        "Open Unresolved",
+        "Open Not Started",
+        "Open Unstarted",
+        "Open Inactive",
+      ]) {
+        const it = items.find((x) => x.title === title);
+        expect(it?.completedAt).toBeNull();
+        expect(["todo", "backlog"]).toContain(statusById.get(it?.statusId ?? ""));
+      }
+
+      // Truly Done maps to done
+      const doneIt = items.find((x) => x.title === "Truly Done");
+      expect(doneIt?.completedAt).toBeTruthy();
+
+      // TZ-safe MM/DD/YYYY parses to exact 2026-12-25, while invalid/NLP dates stay null with warnings!
+      expect(items.find((x) => x.title === "Open Incomplete")?.dueAt).toBe(
+        "2026-12-25T23:59:59.000Z",
+      );
+      expect(items.find((x) => x.title === "Open Not Done")?.dueAt).toBeNull();
+      expect(items.find((x) => x.title === "Open Unresolved")?.dueAt).toBeNull();
+      expect(items.find((x) => x.title === "Open Not Started")?.dueAt).toBeNull();
+      expect(items.find((x) => x.title === "Open Unstarted")?.dueAt).toBeNull();
+      expect(items.find((x) => x.title === "Open Inactive")?.dueAt).toBeNull();
+      expect(res.warnings.some((w) => w.includes("2026-02-31"))).toBe(true);
+      expect(res.warnings.some((w) => w.includes("tomorrow at 5"))).toBe(true);
+
+      // >20 labels truncated with warning
+      const manyIt = items.find((x) => x.title === "Too Many Labels");
+      expect(manyIt?.labelIds).toHaveLength(20);
+      expect(res.warnings.some((w) => w.includes("to 20 maximum"))).toBe(true);
+
+      // Preview accurately reports skipped Pages/Habits when those modules are disabled!
+      core.setModuleConfig("pages", { globalMode: "disabled" });
+      core.setModuleConfig("habits", { globalMode: "disabled" });
+      const sampleExport = JSON.stringify({
+        version: 2,
+        spaces: [],
+        labels: [],
+        items: [],
+        pages: [{ title: "Doc", contentMd: "Body" }],
+        habits: [{ habit: { title: "Run" }, entries: [] }],
+      });
+      const preview = previewWorkspaceImport(core, {
+        format: "b4work_json",
+        content: sampleExport,
+      });
+      expect(preview.counts.pages).toBe(0);
+      expect(preview.counts.habits).toBe(0);
+      expect(preview.warnings.some((w) => w.includes("Pages module is disabled"))).toBe(true);
+      expect(preview.warnings.some((w) => w.includes("Habits module is disabled"))).toBe(true);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("keeps ambiguous/underscored/hyphenated open statuses open, rejects malformed ISO datetimes, preserves Canceled with completedAt, and remaps blockedByIds (Wave 12.5b + 13A)", () => {
+    const core = new B4WorkCore(":memory:");
+    try {
+      const sp = core.createSpace({ name: "StatusHardening", template: "project" });
+      const csv = [
+        "Title,Status,Due Date",
+        "Under Not Done,not_done,2026-12-25T25:00:00Z",
+        "Hyphen Not Done,Not-done,2026-12-25Tgarbage",
+        "Under Not Started,NOT_STARTED,",
+        "Hyphen Unresolved,Un-resolved,",
+        "Almost Done Item,Almost done,",
+        "Partial Item,Partially complete,",
+        "Zero Percent,0% complete,",
+        "Never Done,Never done,",
+        "Waiting Resolve,Waiting to be resolved,",
+      ].join("\n");
+      const csvRes = commitWorkspaceImport(core, {
+        format: "generic_csv",
+        content: csv,
+        targetSpaceId: sp.space.id,
+      });
+      const statusGroupById = new Map(sp.statuses.map((s) => [s.id, s.group]));
+      const items = core.listItems({ spaceId: sp.space.id, includeCompleted: true });
+      for (const it of items) {
+        expect(it.completedAt).toBeNull();
+        expect(["todo", "backlog"]).toContain(statusGroupById.get(it.statusId ?? ""));
+      }
+      expect(items.find((i) => i.title === "Under Not Done")?.dueAt).toBeNull();
+      expect(items.find((i) => i.title === "Hyphen Not Done")?.dueAt).toBeNull();
+      expect(csvRes.warnings.some((w) => w.includes("2026-12-25T25:00:00Z"))).toBe(true);
+      expect(csvRes.warnings.some((w) => w.includes("2026-12-25Tgarbage"))).toBe(true);
+
+      // Trello "To Be Done" and "Need to be completed" lists MUST stay open!
+      const trello = JSON.stringify({
+        name: "Trello Open Lists",
+        lists: [
+          { id: "l1", name: "To Be Done", closed: false },
+          { id: "l2", name: "Need to be completed", closed: false },
+        ],
+        cards: [
+          { id: "c1", idList: "l1", name: "Card One", closed: false },
+          { id: "c2", idList: "l2", name: "Card Two", closed: false },
+        ],
+      });
+      commitWorkspaceImport(core, { format: "trello_json", content: trello });
+      const trelloSp = core.listSpaces().find((s) => s.name === "Trello Open Lists");
+      expect(trelloSp).toBeTruthy();
+      const trelloItems = core.listItems({ spaceId: trelloSp?.id, includeCompleted: true });
+      expect(trelloItems.every((i) => i.completedAt === null)).toBe(true);
+
+      // B4Work JSON v2: Canceled status with completedAt stays Canceled AND blockedByIds remap + undo/redo!
+      const src = new B4WorkCore(":memory:");
+      const dst = new B4WorkCore(":memory:");
+      try {
+        const s1 = src.createSpace({ name: "DepExport", template: "project" });
+        const canceledSt = s1.statuses.find((st) => st.group === "canceled");
+        if (!canceledSt) throw new Error("Expected canceled status");
+        const cancItem = src.createItem({
+          spaceId: s1.space.id,
+          title: "Canceled With Timestamp",
+          statusId: canceledSt.id,
+        });
+        src.updateItem(cancItem.id, {
+          statusId: canceledSt.id,
+          completedAt: "2026-04-01T10:00:00.000Z",
+        });
+        const prereq = src.createItem({ spaceId: s1.space.id, title: "Prereq Task" });
+        src.createItem({
+          spaceId: s1.space.id,
+          title: "Dependent Task",
+          blockedByIds: [prereq.id],
+        });
+
+        const exported = JSON.stringify(buildWorkspaceJsonExport(src));
+        const imp = commitWorkspaceImport(dst, { format: "b4work_json", content: exported });
+        const dstSp = dst.listSpaces().find((s) => s.name === "DepExport");
+        if (!dstSp) throw new Error("Expected imported space");
+        const dstStatuses = new Map(dst.listStatuses(dstSp.id).map((s) => [s.id, s.group]));
+        const dstItems = dst.listItems({ spaceId: dstSp.id, includeCompleted: true });
+        const impCanc = dstItems.find((i) => i.title === "Canceled With Timestamp");
+        expect(dstStatuses.get(impCanc?.statusId ?? "")).toBe("canceled");
+        expect(impCanc?.completedAt).toBe("2026-04-01T10:00:00.000Z");
+
+        const impPrereq = dstItems.find((i) => i.title === "Prereq Task");
+        const impDep = dstItems.find((i) => i.title === "Dependent Task");
+        expect(impPrereq).toBeTruthy();
+        expect(impDep?.blockedByIds).toEqual([impPrereq?.id]);
+
+        dst.undoBatch(imp.batchId);
+        expect(dst.listSpaces().find((s) => s.name === "DepExport")).toBeUndefined();
+        dst.redoBatch(imp.batchId);
+        const redoneDep = dst
+          .listItems({ includeCompleted: true })
+          .find((i) => i.title === "Dependent Task");
+        const redonePrereq = dst
+          .listItems({ includeCompleted: true })
+          .find((i) => i.title === "Prereq Task");
+        expect(redoneDep?.blockedByIds).toEqual([redonePrereq?.id]);
+      } finally {
+        src.close();
+        dst.close();
+      }
+    } finally {
+      core.close();
+    }
+  });
+
+  it("Wave 13.5 (SF-3, SF-4, SF-5): accepts valid ISO/SQL datetime variants, warns on bad completed_at, anchors canceled/done, and restores Space templates & savedViews with remapped label IDs", () => {
+    const core = new B4WorkCore(":memory:");
+    try {
+      const sp = core.createSpace({ name: "Wave135Import", template: "project" });
+      const csv = [
+        "Title,Status,Due Date,Completed At",
+        "NoTZ,Todo,2026-12-25T10:00:00,",
+        "NoSec,Todo,2026-12-25T10:00,",
+        "NoSecZ,Todo,2026-12-25T10:00Z,",
+        "CompactOff,Todo,2026-12-25T10:00:00+0000,",
+        "NanoFrac,Todo,2026-12-25T10:00:00.1234567Z,",
+        "SqlMs,Todo,2026-12-25 10:00:00.123,",
+        "SqlUtc,Todo,2026-12-25 10:00:00 UTC,",
+        "SqlOff,Todo,2026-12-25 10:00:00+00:00,",
+        "BadComp,Todo,,not-a-date",
+        "CancelList,Cancel subscriptions,,",
+        "DupList,Duplicate keys to fix,,",
+        "DropList,Dropped calls bug,,",
+        "ZeroPct,Complete (0%),,",
+        "AlmostParen,Done (almost),,",
+        "QuestionDone,Done?,,",
+        "EmojiDone,✅ Done,,",
+        "BangDone,Done!,,",
+      ].join("\n");
+
+      const res = commitWorkspaceImport(core, {
+        format: "generic_csv",
+        content: csv,
+        targetSpaceId: sp.space.id,
+      });
+      const items = core.listItems({ spaceId: sp.space.id, includeCompleted: true });
+      const groupById = new Map(sp.statuses.map((s) => [s.id, s.group]));
+
+      for (const t of [
+        "NoTZ",
+        "NoSec",
+        "NoSecZ",
+        "CompactOff",
+        "NanoFrac",
+        "SqlMs",
+        "SqlUtc",
+        "SqlOff",
+      ]) {
+        const it = items.find((x) => x.title === t);
+        expect(it?.dueAt?.startsWith("2026-12-25T10:00:00")).toBe(true);
+      }
+
+      // Unparseable completed_at MUST warn and stay open!
+      expect(res.warnings.some((w) => w.includes("not-a-date"))).toBe(true);
+      expect(items.find((x) => x.title === "BadComp")?.completedAt).toBeNull();
+
+      // Open list names stay open (NOT canceled/done)
+      for (const t of [
+        "CancelList",
+        "DupList",
+        "DropList",
+        "ZeroPct",
+        "AlmostParen",
+        "QuestionDone",
+      ]) {
+        const it = items.find((x) => x.title === t);
+        expect(it?.completedAt).toBeNull();
+        expect(["todo", "backlog"]).toContain(groupById.get(it?.statusId ?? ""));
+      }
+
+      // "✅ Done" and "Done!" map to done
+      expect(items.find((x) => x.title === "EmojiDone")?.completedAt).toBeTruthy();
+      expect(items.find((x) => x.title === "BangDone")?.completedAt).toBeTruthy();
+
+      // SF-5: B4Work JSON export -> import restores Space itemTemplates & savedViews with remapped label IDs!
+      const src = new B4WorkCore(":memory:");
+      const dst = new B4WorkCore(":memory:");
+      try {
+        const s1 = src.createSpace({ name: "TemplateSpace", template: "project" });
+        const lbl = src.createLabel({ spaceId: s1.space.id, name: "Release", color: "#10b981" });
+        src.createSpaceItemTemplate({
+          spaceId: s1.space.id,
+          name: "Launch Checklist",
+          title: "Launch v1",
+          priority: "high",
+          labelIds: [lbl.id],
+          subtasks: ["Verify", "Deploy"],
+        });
+        src.updateSpace(s1.space.id, {
+          settings: {
+            ...src.getSpace(s1.space.id)?.settings,
+            savedViews: [
+              {
+                id: "sv-1",
+                name: "Release View",
+                filterText: "",
+                statusFilter: "all",
+                priorityFilter: "all",
+                waitingFilter: "all",
+                labelFilter: lbl.id,
+                sortKey: "status",
+                sortAsc: true,
+              },
+            ],
+          },
+        });
+
+        const exported = JSON.stringify(buildWorkspaceJsonExport(src));
+        commitWorkspaceImport(dst, { format: "b4work_json", content: exported });
+        const dstSp = dst.listSpaces().find((s) => s.name === "TemplateSpace");
+        if (!dstSp) throw new Error("Expected imported TemplateSpace");
+        const dstLbl = dst.listLabels({ spaceId: dstSp.id }).find((l) => l.name === "Release");
+        if (!dstLbl) throw new Error("Expected imported Release label");
+        expect(dstLbl.id).not.toBe(lbl.id);
+
+        const tpls = dst.listSpaceItemTemplates(dstSp.id);
+        expect(tpls).toHaveLength(1);
+        expect(tpls[0]?.name).toBe("Launch Checklist");
+        expect(tpls[0]?.labelIds).toEqual([dstLbl.id]);
+        expect(tpls[0]?.subtasks).toEqual(["Verify", "Deploy"]);
+
+        const views = readSavedViews(dstSp.settings);
+        expect(views).toHaveLength(1);
+        expect(views[0]?.name).toBe("Release View");
+        expect(views[0]?.labelIds).toEqual([dstLbl.id]);
+      } finally {
+        src.close();
+        dst.close();
+      }
+
+      // Wave 14A + Opus v0.6 polish: single-digit hour SQL dates, leading `!Done`, remapped savedViews.statusFilter,
+      // and B4Work JSON v2 itemComments export/import + Undo/Redo!
+      const polishCsv = [
+        "Title,Status,Due Date",
+        "SingleHour,Todo,2026-12-25 9:00",
+        "DoubleSpace,Todo,2026-12-25  09:00",
+        "LeadingBang,!Done,",
+      ].join("\n");
+      commitWorkspaceImport(core, {
+        format: "generic_csv",
+        content: polishCsv,
+        targetSpaceId: sp.space.id,
+      });
+      const polishItems = core.listItems({ spaceId: sp.space.id, includeCompleted: true });
+      expect(polishItems.find((i) => i.title === "SingleHour")?.dueAt).toBe("2026-12-25T09:00:00Z");
+      expect(polishItems.find((i) => i.title === "DoubleSpace")?.dueAt).toBe(
+        "2026-12-25T09:00:00Z",
+      );
+      expect(polishItems.find((i) => i.title === "LeadingBang")?.completedAt).toBeNull();
+
+      const cSrc = new B4WorkCore(":memory:");
+      const cDst = new B4WorkCore(":memory:");
+      try {
+        const s1 = cSrc.createSpace({ name: "ThreadExport", template: "project" });
+        const inProg = s1.statuses.find((st) => st.group === "in_progress");
+        if (!inProg) throw new Error("Expected in_progress status");
+        cSrc.updateSpace(s1.space.id, {
+          settings: {
+            savedViews: [
+              {
+                id: "sv-st",
+                name: "In Progress Only",
+                filterText: "",
+                statusFilter: inProg.id,
+                priorityFilter: "all",
+                waitingFilter: "all",
+                labelFilter: "all",
+                sortKey: "status",
+                sortAsc: true,
+              },
+            ],
+          },
+        });
+        const it = cSrc.createItem({ spaceId: s1.space.id, title: "Threaded Task" });
+        cSrc.createItemComment({ itemId: it.id, body: "Historical note", kind: "note" });
+
+        const exported = JSON.stringify(buildWorkspaceJsonExport(cSrc));
+        const imp = commitWorkspaceImport(cDst, { format: "b4work_json", content: exported });
+        expect(imp.created.comments).toBe(1);
+        const dstSp = cDst.listSpaces().find((s) => s.name === "ThreadExport");
+        if (!dstSp) throw new Error("Expected ThreadExport");
+        const dstInProg = cDst.listStatuses(dstSp.id).find((s) => s.group === "in_progress");
+        expect(readSavedViews(dstSp.settings)[0]?.statusIds).toEqual([dstInProg?.id]);
+        const dstIt = cDst.listItems({ spaceId: dstSp.id })[0];
+        expect(dstIt && cDst.listItemComments(dstIt.id)[0]?.body).toBe("Historical note");
+
+        // Undo & Redo batch preserve comments cleanly!
+        cDst.undoBatch(imp.batchId);
+        expect(cDst.listSpaces().find((s) => s.name === "ThreadExport")).toBeUndefined();
+        cDst.redoBatch(imp.batchId);
+        const redoneSp = cDst.listSpaces().find((s) => s.name === "ThreadExport");
+        const redoneIt = redoneSp ? cDst.listItems({ spaceId: redoneSp.id })[0] : undefined;
+        expect(redoneIt && cDst.listItemComments(redoneIt.id)[0]?.body).toBe("Historical note");
+      } finally {
+        cSrc.close();
+        cDst.close();
+      }
+    } finally {
+      core.close();
+    }
+  });
+
+  it("Wave 19C: lossless B4Work JSON v2 round-trip imports fieldDefinitions, cycles + cycleId, habit entries, and completed focus sessions with preview parity and 1-batch Undo/Redo", () => {
+    const src = new B4WorkCore(":memory:");
+    const dst = new B4WorkCore(":memory:");
+    const gatedDst = new B4WorkCore(":memory:");
+    try {
+      const sp = src.createSpace({ name: "Lossless Lab", template: "project" });
+      const lifeSp = src.createSpace({ name: "Lossless Life", template: "life_area" });
+      src.createFieldDefinition({
+        spaceId: sp.space.id,
+        key: "effort",
+        label: "Effort",
+        type: "select",
+        options: ["S", "M", "L"],
+      });
+      src.createFieldDefinition({
+        spaceId: sp.space.id,
+        key: "estimate_hrs",
+        label: "Estimate (hrs)",
+        type: "number",
+      });
+      const cyc = src.createCycle({
+        spaceId: sp.space.id,
+        name: "Sprint 12",
+        startDate: "2026-12-01",
+        endDate: "2026-12-14",
+        status: "active",
+      });
+      const item = src.createItem({
+        spaceId: sp.space.id,
+        title: "Ship lossless export",
+        cycleId: cyc.id,
+        fields: { effort: "M", estimate_hrs: 4 },
+      });
+
+      const hab = src.createHabit({
+        spaceId: lifeSp.space.id,
+        title: "Daily Stretch",
+        targetPerWeek: 5,
+      });
+      src.logHabit({
+        habitId: hab.id,
+        dateKey: "2026-12-20",
+        completed: true,
+        note: "15m hips",
+      });
+      src.logHabit({
+        habitId: hab.id,
+        dateKey: "2026-12-21",
+        completed: true,
+        note: "20m back",
+      });
+
+      src.logManualFocusSession({
+        spaceId: sp.space.id,
+        itemId: item.id,
+        dateKey: "2026-12-21",
+        actualMinutes: 45,
+        label: "Importer deep dive",
+        note: "Clean round-trip",
+      });
+      // Active running session must be skipped cleanly with a warning on import!
+      src.startFocusSession({ itemId: item.id, plannedMinutes: 25, label: "Live Timer" });
+
+      const exportedJson = JSON.stringify(buildWorkspaceJsonExport(src));
+
+      // Dry-run preview must match commit counts exactly!
+      const preview = previewWorkspaceImport(dst, {
+        format: "b4work_json",
+        content: exportedJson,
+      });
+      expect(preview.counts.fieldDefinitions).toBe(2);
+      expect(preview.counts.cycles).toBe(1);
+      expect(preview.counts.habitEntries).toBe(2);
+      expect(preview.counts.focusSessions).toBe(1);
+      expect(preview.warnings.some((w) => /running/i.test(w))).toBe(true);
+
+      const res = commitWorkspaceImport(dst, {
+        format: "b4work_json",
+        content: exportedJson,
+      });
+      expect(res.created.fieldDefinitions).toBe(2);
+      expect(res.created.cycles).toBe(1);
+      expect(res.created.habitEntries).toBe(2);
+      expect(res.created.focusSessions).toBe(1);
+
+      const dstSp = dst.listSpaces().find((s) => s.name === "Lossless Lab");
+      expect(dstSp).toBeTruthy();
+      const dstFields = dst.listFieldDefinitions(dstSp?.id ?? "");
+      expect(dstFields.map((f) => f.key)).toEqual(["effort", "estimate_hrs"]);
+      const dstCycles = dst.listCyclesWithProgress(dstSp?.id ?? "");
+      expect(dstCycles).toHaveLength(1);
+      expect(dstCycles[0]?.cycle.name).toBe("Sprint 12");
+      const dstItems = dst.listItems({ spaceId: dstSp?.id });
+      expect(dstItems[0]?.cycleId).toBe(dstCycles[0]?.cycle.id);
+      expect(dstItems[0]?.fields).toEqual({ effort: "M", estimate_hrs: 4 });
+
+      const dstLifeSp = dst.listSpaces().find((s) => s.name === "Lossless Life");
+      const dstHab = dst
+        .listHabits({ dateKey: "2026-12-21", spaceId: dstLifeSp?.id })
+        .find((h) => h.habit.title === "Daily Stretch");
+      expect(dstHab?.totalCompletions).toBe(2);
+      expect(dstHab?.recentDays.find((d) => d.dateKey === "2026-12-21")?.note).toBe("20m back");
+
+      const dstFocus = dst.listFocusSessions({ dateKey: "2026-12-21" });
+      expect(dstFocus).toHaveLength(1);
+      expect(dstFocus[0]?.label).toBe("Importer deep dive");
+      expect(dstFocus[0]?.actualMinutes).toBe(45);
+      expect(dstFocus[0]?.itemId).toBe(dstItems[0]?.id);
+
+      // Atomic 1-batch Undo reverts ALL v2 entities cleanly, and Redo restores them!
+      dst.undoBatch(res.batchId);
+      expect(dst.listSpaces().find((s) => s.name === "Lossless Lab")).toBeUndefined();
+      expect(dst.listFocusSessions({ dateKey: "2026-12-21" })).toHaveLength(0);
+
+      dst.redoBatch(res.batchId);
+      const redoneSp = dst.listSpaces().find((s) => s.name === "Lossless Lab");
+      const redoneLifeSp = dst.listSpaces().find((s) => s.name === "Lossless Life");
+      expect(redoneSp).toBeTruthy();
+      expect(dst.listFieldDefinitions(redoneSp?.id ?? "")).toHaveLength(2);
+      expect(dst.listCyclesWithProgress(redoneSp?.id ?? "")).toHaveLength(1);
+      expect(
+        dst
+          .listHabits({ dateKey: "2026-12-21", spaceId: redoneLifeSp?.id })
+          .find((h) => h.habit.title === "Daily Stretch")?.totalCompletions,
+      ).toBe(2);
+      expect(dst.listFocusSessions({ dateKey: "2026-12-21" })).toHaveLength(1);
+
+      // Disabled-module gating: skips fieldDefinitions, cycles, habits & focus gracefully!
+      gatedDst.setModuleConfig("custom_fields", { globalMode: "disabled" });
+      gatedDst.setModuleConfig("cycles", { globalMode: "disabled" });
+      gatedDst.setModuleConfig("habits", { globalMode: "disabled" });
+      gatedDst.setModuleConfig("today", { globalMode: "disabled" });
+      const gatedRes = commitWorkspaceImport(gatedDst, {
+        format: "b4work_json",
+        content: exportedJson,
+      });
+      expect(gatedRes.created.fieldDefinitions ?? 0).toBe(0);
+      expect(gatedRes.created.cycles ?? 0).toBe(0);
+      expect(gatedRes.created.habits).toBe(0);
+      expect(gatedRes.created.habitEntries ?? 0).toBe(0);
+      expect(gatedRes.created.focusSessions ?? 0).toBe(0);
+      expect(gatedRes.created.items).toBe(1);
+
+      // per_space `habits` & `pages` mode skips global habits/pages cleanly without throwing MODULE_DISABLED!
+      const globalSrc = new B4WorkCore(":memory:");
+      const perSpaceDst = new B4WorkCore(":memory:");
+      try {
+        const gh = globalSrc.createHabit({ spaceId: null, title: "Global Stretch" });
+        globalSrc.logHabit({ habitId: gh.id, dateKey: "2026-12-21", completed: true, note: "ok" });
+        globalSrc.createPage({ spaceId: null, title: "Global Memo", contentMd: "hello" });
+        const globalJson = JSON.stringify(buildWorkspaceJsonExport(globalSrc));
+        perSpaceDst.setModuleConfig("habits", { globalMode: "per_space" });
+        perSpaceDst.setModuleConfig("pages", { globalMode: "per_space" });
+        const psPrev = previewWorkspaceImport(perSpaceDst, {
+          format: "b4work_json",
+          content: globalJson,
+        });
+        expect(psPrev.counts.habits).toBe(0);
+        expect(psPrev.counts.pages).toBe(0);
+        const psCommit = commitWorkspaceImport(perSpaceDst, {
+          format: "b4work_json",
+          content: globalJson,
+        });
+        expect(psCommit.created.habits).toBe(0);
+        expect(psCommit.created.habitEntries ?? 0).toBe(0);
+        expect(psCommit.created.pages).toBe(0);
+      } finally {
+        globalSrc.close();
+        perSpaceDst.close();
+      }
+    } finally {
+      src.close();
+      dst.close();
+      gatedDst.close();
+    }
+  });
+
+  it("Wave 19.5 (v1.2.0 Backend MF-4): JSON v2 preview/commit parity under per_space, template defaults, duplicate cycles/daily logs & FieldKeySchema normalization", () => {
+    const dst = new B4WorkCore(":memory:");
+    const psDst = new B4WorkCore(":memory:");
+    try {
+      // Case A: Template defaults (`project` has cycles + custom_fields enabled, habits disabled;
+      // `life_area` has habits enabled, cycles + custom_fields disabled) + deduped cycles/daily logs + FieldKeySchema normalization
+      dst.setModuleConfig("pages", { globalMode: "enabled" });
+      dst.setModuleConfig("habits", { globalMode: "enabled" });
+      dst.setModuleConfig("cycles", { globalMode: "enabled" });
+      dst.setModuleConfig("custom_fields", { globalMode: "enabled" });
+
+      const payload = JSON.stringify({
+        version: 2,
+        exportedAt: "2026-12-22T00:00:00.000Z",
+        spaces: [
+          {
+            id: "sp-life",
+            name: "Parity Life",
+            slug: "parity-life",
+            template: "life_area",
+            color: "#10b981",
+            statuses: [],
+          },
+          {
+            id: "sp-proj",
+            name: "Parity Project",
+            slug: "parity-project",
+            template: "project",
+            color: "#6366f1",
+            statuses: [],
+            fieldDefinitions: [
+              { key: "Story Points (Q1)!", label: "Story Points", type: "number" },
+              { key: "123-lead", label: "Leading Digits", type: "text" },
+            ],
+          },
+        ],
+        cycles: [
+          {
+            id: "c1",
+            spaceId: "sp-life",
+            name: "Week 1",
+            startDate: "2026-12-21",
+            endDate: "2026-12-27",
+          },
+          {
+            id: "c2",
+            spaceId: "sp-life",
+            name: "Week 1",
+            startDate: "2026-12-21",
+            endDate: "2026-12-27",
+          },
+          {
+            id: "c3",
+            spaceId: "sp-proj",
+            name: "Sprint A",
+            startDate: "2026-12-21",
+            endDate: "2026-12-28",
+          },
+          {
+            id: "c4",
+            spaceId: "sp-proj",
+            name: "Sprint A",
+            startDate: "2026-12-21",
+            endDate: "2026-12-28",
+          },
+        ],
+        items: [
+          {
+            id: "it-1",
+            spaceId: "sp-proj",
+            title: "Task with dirty keys",
+            fields: { "Story Points (Q1)!": 5, "123-lead": "ok" },
+          },
+        ],
+        pages: [
+          {
+            id: "p-d1",
+            spaceId: "sp-proj",
+            kind: "daily_log",
+            dateKey: "2026-12-22",
+            title: "Log 1",
+            contentMd: "A",
+          },
+          {
+            id: "p-d2",
+            spaceId: "sp-proj",
+            kind: "daily_log",
+            dateKey: "2026-12-22",
+            title: "Log 2",
+            contentMd: "B",
+          },
+        ],
+        habits: [
+          {
+            id: "h-p",
+            spaceId: "sp-proj",
+            title: "Project Habit Disabled",
+            entries: [{ dateKey: "2026-12-22", completed: true, note: "Skipped" }],
+          },
+          {
+            id: "h-l",
+            spaceId: "sp-life",
+            title: "Life Habit Enabled",
+            entries: [{ dateKey: "2026-12-22", completed: true, note: "Great" }],
+          },
+        ],
+      });
+
+      const preview = previewWorkspaceImport(dst, { format: "b4work_json", content: payload });
+      const commit = commitWorkspaceImport(dst, { format: "b4work_json", content: payload });
+
+      expect(preview.counts.spacesToCreate).toBe(commit.created.spaces);
+      expect(preview.counts.fieldDefinitions).toBe(commit.created.fieldDefinitions);
+      expect(preview.counts.cycles).toBe(commit.created.cycles);
+      expect(preview.counts.pages).toBe(commit.created.pages);
+      expect(preview.counts.habits).toBe(commit.created.habits);
+      expect(preview.counts.habitEntries).toBe(commit.created.habitEntries);
+      expect(commit.created.cycles).toBe(1);
+      expect(commit.created.pages).toBe(1);
+      expect(commit.created.habits).toBe(1);
+      expect(commit.created.habitEntries).toBe(1);
+      expect(commit.created.fieldDefinitions).toBe(2);
+
+      const projSpace = dst.listSpaces().find((s) => s.name === "Parity Project");
+      const defs = dst.listFieldDefinitions(projSpace?.id ?? "");
+      expect(defs.map((d) => d.key)).toEqual(["story_points_q1", "f_123_lead"]);
+      expect(dst.listItems({ spaceId: projSpace?.id })[0]?.fields).toEqual({
+        story_points_q1: 5,
+        f_123_lead: "ok",
+      });
+
+      // Case B: per_space globalMode on pages, habits, cycles & custom_fields -> exact 0===0 parity for new Spaces
+      psDst.setModuleConfig("pages", { globalMode: "per_space" });
+      psDst.setModuleConfig("habits", { globalMode: "per_space" });
+      psDst.setModuleConfig("cycles", { globalMode: "per_space" });
+      psDst.setModuleConfig("custom_fields", { globalMode: "per_space" });
+      const psPrev = previewWorkspaceImport(psDst, { format: "b4work_json", content: payload });
+      const psCommit = commitWorkspaceImport(psDst, { format: "b4work_json", content: payload });
+      expect(psPrev.counts.cycles ?? 0).toBe(psCommit.created.cycles ?? 0);
+      expect(psPrev.counts.fieldDefinitions ?? 0).toBe(psCommit.created.fieldDefinitions ?? 0);
+      expect(psPrev.counts.pages).toBe(psCommit.created.pages);
+      expect(psPrev.counts.habits).toBe(psCommit.created.habits);
+      expect(psPrev.counts.habitEntries ?? 0).toBe(psCommit.created.habitEntries ?? 0);
+      expect(psCommit.created.cycles ?? 0).toBe(0);
+      expect(psCommit.created.pages).toBe(0);
+      expect(psCommit.created.habits).toBe(0);
+
+      // Case C (NEW-SF-2): Colliding dirty field keys disambiguate (_2) and remap item.fields; re-import into existing Space matches labelsToCreate === 0!
+      const collideDst = new B4WorkCore(":memory:");
+      try {
+        const colSp = collideDst.createSpace({ name: "Collide Space", template: "project" });
+        collideDst.createLabel({ spaceId: colSp.space.id, name: "Bug", color: "#ef4444" });
+        const collidePayload = JSON.stringify({
+          version: 2,
+          exportedAt: "2026-12-22T00:00:00.000Z",
+          spaces: [
+            {
+              id: "sp-c",
+              name: "Collide Space",
+              slug: colSp.space.slug,
+              template: "project",
+              color: "#6366f1",
+              statuses: [],
+              fieldDefinitions: [
+                { key: "Story Points (Q1)!", label: "Points A", type: "number" },
+                { key: "Story Points (Q1)?", label: "Points B", type: "number" },
+              ],
+            },
+          ],
+          labels: [{ id: "l-bug", spaceId: "sp-c", name: "Bug", color: "#ef4444" }],
+          items: [
+            {
+              id: "it-c",
+              spaceId: "sp-c",
+              title: "Colliding item",
+              labelIds: ["l-bug"],
+              fields: { "Story Points (Q1)!": 5, "Story Points (Q1)?": 99 },
+            },
+          ],
+        });
+        const colPrev = previewWorkspaceImport(collideDst, {
+          format: "b4work_json",
+          content: collidePayload,
+        });
+        const colCommit = commitWorkspaceImport(collideDst, {
+          format: "b4work_json",
+          content: collidePayload,
+        });
+        expect(colPrev.counts.labelsToCreate).toBe(0);
+        expect(colCommit.created.labels).toBe(0);
+        expect(collideDst.listFieldDefinitions(colSp.space.id).map((d) => d.key)).toEqual([
+          "story_points_q1",
+          "story_points_q1_2",
+        ]);
+        expect(collideDst.listItems({ spaceId: colSp.space.id })[0]?.fields).toEqual({
+          story_points_q1: 5,
+          story_points_q1_2: 99,
+        });
+      } finally {
+        collideDst.close();
+      }
+    } finally {
+      dst.close();
+      psDst.close();
+    }
+  });
+
+  it("keeps what a saved view filters by, and says what it couldn't find", () => {
+    const src = new B4WorkCore(":memory:");
+    const dst = new B4WorkCore(":memory:");
+    try {
+      const { space, statuses } = src.createSpace({ name: "Garden", template: "project" });
+      const open = statuses.filter((st) => st.group === "todo" || st.group === "in_progress");
+      const spring = src.createLabel({ spaceId: space.id, name: "Spring" });
+      const tools = src.createLabel({ spaceId: null, name: "Tools" });
+      const view = {
+        id: "view-1",
+        name: "Now",
+        filterText: "",
+        statusIds: open.map((st) => st.id),
+        priorities: ["high", "urgent"],
+        waitingOn: ["me", "none"],
+        labelIds: [spring.id, tools.id],
+        dueWindow: "overdue",
+        blockedState: "unblocked",
+        showCompleted: false,
+        sortKey: "dueAt",
+        sortAsc: false,
+      };
+      const lost = { ...view, id: "view-2", name: "Lost", labelIds: ["deleted-label"] };
+      src.updateSpace(space.id, { settings: { savedViews: [view, lost] } });
+
+      const rawPayload = JSON.stringify(buildWorkspaceJsonExport(src)).replace(
+        '"savedViews":[',
+        '"savedViews":[{"name":"No id"},',
+      );
+      const preview = previewWorkspaceImport(dst, {
+        format: "b4work_json",
+        content: rawPayload,
+      });
+      expect(preview.warnings).toEqual([
+        'Skipped invalid saved view in Space "Garden".',
+        'The view "Lost" in Space "Garden" no longer filters by a status or label that wasn\'t found.',
+      ]);
+
+      const { warnings } = commitWorkspaceImport(dst, {
+        format: "b4work_json",
+        content: rawPayload,
+      });
+
+      const imported = dst.listSpaces().find((s) => s.name === "Garden");
+      if (!imported) throw new Error("Expected the Space to be imported");
+      const labelIds = ["Spring", "Tools"].map(
+        (name) => dst.listLabels().find((l) => l.name === name)?.id,
+      );
+      const statusIds = open.map(
+        (st) => dst.listStatuses(imported.id).find((other) => other.name === st.name)?.id,
+      );
+      expect(readSavedViews(imported.settings)).toEqual([
+        { ...view, statusIds, labelIds },
+        { ...lost, statusIds, labelIds: [] },
+      ]);
+      expect(warnings).toEqual([
+        'Skipped invalid saved view in Space "Garden".',
+        'The view "Lost" in Space "Garden" no longer filters by a status or label that wasn\'t found.',
+      ]);
+    } finally {
+      src.close();
+      dst.close();
+    }
+  });
+});

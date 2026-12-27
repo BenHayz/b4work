@@ -1,0 +1,110 @@
+import {
+  dayInWords,
+  formatHumanDateKey,
+  getLocalDateKey,
+  nextMondayDateKey,
+  shiftDateKey,
+} from "@b4work/contracts/date";
+import { useSyncExternalStore } from "react";
+
+export { dayInWords, formatHumanDateKey, getLocalDateKey, nextMondayDateKey };
+
+/** A day as people say it: "Today", or "Tue, Dec 22". */
+export function formatDay(moment: Date): string {
+  const dateKey = getLocalDateKey(moment);
+  const todayKey = getLocalDateKey();
+  if (dateKey === todayKey) return "Today";
+  if (dateKey === shiftDateKey(todayKey, -1)) return "Yesterday";
+  return formatHumanDateKey(dateKey);
+}
+
+/** "Dec 22", where nobody needs the weekday. */
+export function formatMonthDay(dateKey: string): string {
+  return new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+/** "T" for a Tuesday. */
+export function weekdayLetter(dateKey: string): string {
+  return new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, { weekday: "narrow" });
+}
+
+/** "9:12 AM", or "09:12" where people write it that way. */
+export function formatTime(moment: Date, options?: { seconds?: boolean }): string {
+  return moment.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(options?.seconds ? { second: "2-digit" } : {}),
+  });
+}
+
+/** "Today, 9:12 AM", or "Tue, Dec 22, 2:05 PM". */
+export function formatMoment(iso: string, options?: { seconds?: boolean }): string {
+  const moment = new Date(iso);
+  return `${formatDay(moment)}, ${formatTime(moment, options)}`;
+}
+
+/** "9:12 AM" today, and the day otherwise. */
+export function shortMoment(iso: string): string {
+  const moment = new Date(iso);
+  return getLocalDateKey(moment) === getLocalDateKey() ? formatTime(moment) : formatDay(moment);
+}
+
+/** When something happened, in a sentence: "today at 9:12 AM", or "on Tue, Dec 22". */
+export function momentInWords(iso: string): string {
+  const moment = new Date(iso);
+  const dateKey = getLocalDateKey(moment);
+  const todayKey = getLocalDateKey();
+  const day = dayInWords(dateKey, todayKey);
+  return dateKey >= shiftDateKey(todayKey, -1) ? `${day} at ${formatTime(moment)}` : `on ${day}`;
+}
+
+const LOOK_EVERY_MS = 10_000;
+/** Nobody stops for longer than this in the middle of a sentence. */
+const TYPING_PAUSE_MS = 60_000;
+
+/** What the whole page takes for today, so that it changes everywhere at once. */
+let todayKey = getLocalDateKey();
+let typedAt = 0;
+let dayTimer: ReturnType<typeof setInterval> | undefined;
+const dayWatchers = new Set<() => void>();
+
+function rememberTyping(): void {
+  typedAt = Date.now();
+}
+
+/** Goes on to the next day, unless someone is typing: the new day would close their daily log. */
+function lookForNextDay(): void {
+  if (Math.abs(Date.now() - typedAt) < TYPING_PAUSE_MS) return;
+  const dateKey = getLocalDateKey();
+  if (dateKey === todayKey) return;
+  todayKey = dateKey;
+  for (const tell of [...dayWatchers]) tell();
+}
+
+function watchDay(tell: () => void): () => void {
+  if (dayWatchers.size === 0) {
+    todayKey = getLocalDateKey();
+    // One long timer would stand still while the computer sleeps, and be hours late
+    dayTimer = setInterval(lookForNextDay, LOOK_EVERY_MS);
+    document.addEventListener("visibilitychange", lookForNextDay);
+    document.addEventListener("input", rememberTyping, true);
+  }
+  dayWatchers.add(tell);
+  return () => {
+    dayWatchers.delete(tell);
+    if (dayWatchers.size > 0) return;
+    clearInterval(dayTimer);
+    document.removeEventListener("visibilitychange", lookForNextDay);
+    document.removeEventListener("input", rememberTyping, true);
+  };
+}
+
+const watchedDay = () => (dayWatchers.size > 0 ? todayKey : getLocalDateKey());
+
+/** Today, such as "2026-12-22". A page that stays open goes on to the next day by itself. */
+export function useTodayDateKey(): string {
+  return useSyncExternalStore(watchDay, watchedDay);
+}

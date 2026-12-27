@@ -1,0 +1,303 @@
+import type { BootstrapPayload, Label, PinnedEntry, SpaceWithMeta } from "@b4work/contracts";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { Settings2 } from "lucide-react";
+import { Suspense, startTransition, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../lib/api.ts";
+import { useTodayDateKey } from "../lib/date.ts";
+import { readItemTemplates } from "../lib/itemTemplates.ts";
+import { queryKeys } from "../lib/queryKeys.ts";
+import { readStored, writeStored } from "../lib/useStoredState.ts";
+import { AddItemForm } from "../modules/board/AddItemForm.tsx";
+import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
+import { NO_FILTERS } from "../modules/board/spaceFilters.ts";
+import { useSpaceFilters } from "../modules/board/useSpaceFilters.ts";
+import { useSpaceItems } from "../modules/board/useSpaceItems.ts";
+import { SpaceOverviewView, spaceTabs, spaceViews } from "../modules/registry.ts";
+import { spaceSettingsPath } from "../space-settings/sections.ts";
+import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
+import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { SampleButton } from "./SampleButton.tsx";
+import { SpaceRepoBar } from "./SpaceRepoDrawer.tsx";
+
+/** Views of the items this page loads. The others load what they show themselves. */
+const ITEM_VIEWS = ["list", "kanban", "table"];
+const FILTERED_VIEWS = [...ITEM_VIEWS, "calendar"];
+
+const lastViewKey = (spaceId: string) => `b4work-space-view:${spaceId}`;
+
+export function SpaceView(props: {
+  entry: SpaceWithMeta;
+  spaces?: SpaceWithMeta[];
+  labels?: Label[];
+  pins?: PinnedEntry[];
+  sample?: BootstrapPayload["sample"];
+  hasActiveFocus?: boolean;
+  initialView?: string;
+  initialCycleId?: string;
+  onChangeView?: (viewId: string, options?: { replace: boolean }) => void;
+  onSpaceDeleted?: () => void;
+  onOpenItem: (itemId: string) => void;
+}) {
+  const { space, statuses, modules } = props.entry;
+  const itemTemplates = useMemo(() => readItemTemplates(space), [space]);
+  const labels = useMemo(
+    () => (props.labels ?? []).filter((l) => l.spaceId === null || l.spaceId === space.id),
+    [props.labels, space.id],
+  );
+  const { initialView, onChangeView } = props;
+  const [selectedViewId, setSelectedViewId] = useState(
+    () => initialView ?? String(readStored(lastViewKey(space.id)) ?? "list"),
+  );
+  useEffect(() => {
+    if (initialView) setSelectedViewId(initialView);
+  }, [initialView]);
+
+  const isEnabled = (moduleId: string) =>
+    modules.some((m) => m.manifest.id === moduleId && m.effectiveEnabled);
+  const agentsEnabled = isEnabled("agents");
+  const customFieldsEnabled = isEnabled("custom_fields");
+
+  const tabs = spaceTabs(props.entry);
+  const activeViewId =
+    [selectedViewId, "list"].find((id) => tabs.some((tab) => tab.id === id)) ?? "overview";
+  const activeView = spaceViews(props.entry).find((view) => view.id === activeViewId);
+
+  // The address always says which tab is open, so that the way back leads to it
+  useEffect(() => {
+    if (!initialView) onChangeView?.(activeViewId, { replace: true });
+  }, [initialView, onChangeView, activeViewId]);
+
+  // On a phone, there are more tabs than fit next to each other
+  const activeTab = useRef<HTMLButtonElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: follows the tab
+  useEffect(() => {
+    activeTab.current?.scrollIntoView?.({ block: "nearest", inline: "center" });
+  }, [activeViewId]);
+
+  const showsItems = ITEM_VIEWS.includes(activeViewId);
+  const showsFilters = FILTERED_VIEWS.includes(activeViewId);
+  const todayKey = useTodayDateKey();
+  const bootstrapCache = useQuery<BootstrapPayload>({
+    queryKey: queryKeys.bootstrap(todayKey),
+    queryFn: () => api.getBootstrap(todayKey),
+    enabled: false,
+  });
+  const hasActiveFocus = props.hasActiveFocus ?? Boolean(bootstrapCache.data?.activeFocusSession);
+  const closedStatusIds = useMemo(
+    () =>
+      new Set(
+        statuses.filter((st) => st.group === "done" || st.group === "canceled").map((st) => st.id),
+      ),
+    [statuses],
+  );
+
+  const filtering = useSpaceFilters(props.entry, labels);
+  const found = useSpaceItems(
+    space.id,
+    showsFilters ? filtering.filters : NO_FILTERS,
+    showsItems,
+    closedStatusIds,
+    activeViewId === "table" ? filtering.sort : undefined,
+  );
+  const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
+
+  function selectView(viewId: string): void {
+    if (viewId === activeViewId) return;
+    writeStored(lastViewKey(space.id), viewId);
+    onChangeView?.(viewId);
+    startTransition(() => setSelectedViewId(viewId));
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-4">
+      <header className="space-y-3">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="flex items-center gap-2.5 text-xl font-semibold text-ink-primary">
+              <span
+                className="h-3 w-3 shrink-0 rounded-full"
+                style={{ backgroundColor: space.color }}
+              />
+              <span className="min-w-0 break-words">{space.name}</span>
+            </h1>
+            {space.description && (
+              <p className="mt-1 text-xs text-ink-secondary">{space.description}</p>
+            )}
+            {props.sample?.spaceId === space.id && (
+              <div className="mt-2">
+                <SampleButton sample={props.sample} onSpaceRemoved={props.onSpaceDeleted} />
+              </div>
+            )}
+            {space.repoPath && (
+              <SpaceRepoBar
+                spaceId={space.id}
+                repoPath={space.repoPath}
+                agentsEnabled={agentsEnabled}
+                settingsPath={spaceSettingsPath(space.slug, "general")}
+                onOpenItem={props.onOpenItem}
+              />
+            )}
+          </div>
+          <Link
+            to={spaceSettingsPath(space.slug, "general")}
+            // The app has settings too, so someone who can't see where this is needs to know whose
+            aria-label={`Settings of ${space.name}`}
+            className={SECONDARY_BUTTON}
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            Settings
+          </Link>
+        </div>
+
+        {tabs.length > 1 && (
+          <fieldset
+            aria-label="Space views"
+            className="flex min-w-0 overflow-x-auto border-b border-border-subtle text-xs"
+          >
+            {tabs.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                ref={id === activeViewId ? activeTab : undefined}
+                type="button"
+                aria-pressed={id === activeViewId}
+                onClick={() => selectView(id)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-t border-b-2 border-transparent px-3 py-2 font-medium text-ink-secondary outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset aria-pressed:border-accent aria-pressed:text-ink-primary"
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </fieldset>
+        )}
+      </header>
+
+      {(showsItems || activeViewId === "overview") && (
+        <AddItemForm
+          entry={props.entry}
+          labels={labels}
+          templates={itemTemplates}
+          agentsEnabled={agentsEnabled}
+          filtering={showsItems ? filtering : undefined}
+          confirms={!showsItems}
+        />
+      )}
+
+      {showsFilters && (
+        <SpaceFilterBar
+          filtering={filtering}
+          statuses={statuses}
+          labels={labels}
+          showAgent={agentsEnabled}
+          count={showsItems && found.isLoaded ? found.count : undefined}
+          optionsRef={setOptionsSlot}
+        />
+      )}
+
+      {showsItems && found.isLoaded && (found.remaining > 0 || found.retry) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink-secondary">
+          <span>
+            Showing {found.items.length} of {found.count} items
+          </span>
+          {found.retry ? (
+            <button type="button" onClick={() => void found.retry?.()} className={SECONDARY_BUTTON}>
+              Could not load more. Try again
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={found.isLoadingMore}
+              onClick={found.loadMore}
+              className={SECONDARY_BUTTON}
+            >
+              {found.isLoadingMore ? "Loading..." : `Load more (${found.remaining} remaining)`}
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeViewId === "overview" ? (
+        <ErrorBoundary label="Overview">
+          <Suspense fallback={<p className="text-sm text-ink-secondary">Loading...</p>}>
+            <SpaceOverviewView
+              entry={props.entry}
+              onOpenItem={props.onOpenItem}
+              onShowItems={(filters) => {
+                filtering.showOnly(filters);
+                selectView("list");
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      ) : !activeView ? (
+        <Notice>
+          There is nothing to show here, because “Lists and boards” is off in this Space.{" "}
+          <Link to={spaceSettingsPath(space.slug, "modules")} className="text-link underline">
+            Turn it on
+          </Link>
+        </Notice>
+      ) : showsItems && !found.isLoaded && found.retry ? (
+        <Notice>
+          Could not load the items of this Space.{" "}
+          <button
+            type="button"
+            onClick={() => void found.retry?.()}
+            className="text-link underline"
+          >
+            Try again
+          </button>
+        </Notice>
+      ) : showsItems && !found.isLoaded ? (
+        <Notice>Loading items...</Notice>
+      ) : (
+        <ErrorBoundary label={activeView.label}>
+          <Suspense fallback={<Notice>Loading {activeView.label}...</Notice>}>
+            <activeView.component
+              space={props.entry}
+              allSpaces={props.spaces ?? [props.entry]}
+              labels={labels}
+              pins={props.pins}
+              items={found.items}
+              groupCounts={found.groupCounts}
+              onLoadGroupMore={found.loadGroupMore}
+              isLoadingMore={found.isLoadingMore}
+              loadingGroupKeys={found.loadingGroupKeys}
+              subtaskCounts={found.subtaskCounts}
+              activeBlockerCounts={found.activeBlockerCounts}
+              activeBlockingCounts={found.activeBlockingCounts}
+              customFieldsEnabled={customFieldsEnabled}
+              todayEnabled={isEnabled("today")}
+              hasActiveFocus={hasActiveFocus}
+              agentsEnabled={agentsEnabled}
+              filtering={filtering}
+              optionsSlot={optionsSlot}
+              initialCycleId={props.initialCycleId}
+              onOpenItem={props.onOpenItem}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+
+      {activeViewId === "table" && found.isLoaded && found.remaining > 0 && !found.retry && (
+        <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-ink-secondary">
+          <button
+            type="button"
+            disabled={found.isLoadingMore}
+            onClick={found.loadMore}
+            className={SECONDARY_BUTTON}
+          >
+            {found.isLoadingMore ? "Loading..." : `Load next ${Math.min(200, found.remaining)}`}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Notice(props: { children: React.ReactNode }) {
+  return (
+    <p className="rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary">
+      {props.children}
+    </p>
+  );
+}

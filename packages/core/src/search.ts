@@ -1,0 +1,426 @@
+import type {
+  ItemPriority,
+  ModuleId,
+  PageKind,
+  SearchEntityFilter,
+  SearchResult,
+  SearchStatusFilter,
+  SearchWaitingFilter,
+  WaitingOn,
+} from "@b4work/contracts";
+import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
+import type { AgentSpaceScope, CoreContext } from "./context.ts";
+import { excerptAroundWords } from "./excerpts.ts";
+import { createItemTitleResolver } from "./itemBacklinks.ts";
+import { IS_OPEN_SQL } from "./itemSql.ts";
+import { buildSafeFtsQuery, toIdRange } from "./mappers.ts";
+import { listSpaces } from "./spaces.ts";
+
+export interface SearchOptions {
+  limit?: number;
+  /** `null` only finds what is in no Space. */
+  spaceId?: string | null;
+  agentSpaceScope?: AgentSpaceScope;
+  entityType?: SearchEntityFilter;
+  status?: SearchStatusFilter;
+  priority?: ItemPriority;
+  waitingOn?: SearchWaitingFilter;
+  labelId?: string;
+  /** Also finds archived items, after the others that fit as well. */
+  includeArchived?: boolean;
+}
+
+/** Part of a query, with the values for its question marks. */
+interface Condition {
+  sql: string;
+  values: Array<string | number>;
+}
+
+interface ItemRow {
+  id: string;
+  space_id: string | null;
+  title: string;
+  /** Where the words may be, besides the title. */
+  text: string;
+  completed_at: string | null;
+  archived_at: string | null;
+  status_group: string | null;
+  priority: ItemPriority;
+  waiting_on: WaitingOn | null;
+  scheduled_for: string | null;
+  due_at: string | null;
+  updated_at: string;
+}
+
+interface PageRow {
+  id: string;
+  space_id: string | null;
+  title: string;
+  text: string;
+  kind: PageKind;
+  updated_at: string;
+}
+
+const ITEM_COLUMNS = `i.id, i.space_id, i.title, i.completed_at, i.archived_at,
+  st."group" AS status_group, i.priority, i.waiting_on, i.scheduled_for, i.due_at, i.updated_at`;
+const ITEM_JOINS = `LEFT JOIN spaces s ON s.id = i.space_id
+  LEFT JOIN statuses st ON st.id = i.status_id`;
+/** Words in the title count for more, and so does what is still to do. Lower comes first. */
+const ITEM_RANK = `bm25(items_fts, 10, 1) *
+  CASE WHEN i.archived_at IS NOT NULL THEN 0.25 WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0.5 END`;
+
+/**
+ * Finds items and pages by the words in them, and items by the words in their comments. Without
+ * words it lists what the options ask for, the last changed first. An ID finds what it belongs to.
+ */
+export function search(
+  ctx: CoreContext,
+  typed: string,
+  options: SearchOptions = {},
+): SearchResult[] {
+  const query = buildSafeFtsQuery(typed);
+  const isFiltered =
+    options.spaceId !== undefined ||
+    (options.entityType ?? "all") !== "all" ||
+    (options.status ?? "all") !== "all" ||
+    options.priority !== undefined ||
+    options.waitingOn !== undefined ||
+    Boolean(options.labelId);
+  if (!query && !isFiltered) return [];
+
+  const limit = Math.max(1, Math.min(options.limit ?? 20, 100));
+  const itemFilter = options.entityType === "page" ? null : whereItems(ctx, options);
+  const pageFilter = asksForItems(options) ? null : wherePages(ctx, options);
+  const words = searchWords(typed);
+  const toResult = resultReader(ctx, words, options.agentSpaceScope);
+
+  if (!query) {
+    const items = itemFilter ? listItems(ctx, itemFilter, limit) : [];
+    const pages = pageFilter ? listPages(ctx, pageFilter, limit) : [];
+    return [...items.map((row) => toResult.item(row)), ...pages.map((row) => toResult.page(row))]
+      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
+      .slice(0, limit);
+  }
+
+  // The database doesn't know that a title says exactly what was typed, so it gives a few more
+  const most = Math.max(limit, 50);
+  const items = itemFilter ? findItems(ctx, itemFilter, query, most) : [];
+  const comments = itemFilter ? findComments(ctx, itemFilter, query, most) : [];
+  const pages = pageFilter ? findPages(ctx, pageFilter, query, most) : [];
+  const found = [
+    ...items.map((row) => toResult.item(row)),
+    ...comments
+      .filter((row) => !items.some((item) => item.id === row.id))
+      .map((row) => toResult.item(row, "comment")),
+    ...pages.map((row) => toResult.page(row)),
+  ];
+  const byWords = rank(found, typed);
+  const byId = findByIdStart(ctx, typed, itemFilter, pageFilter, toResult);
+  return [...byId, ...byWords.filter(({ id }) => !byId.some((found) => found.id === id))].slice(
+    0,
+    limit,
+  );
+}
+
+/** These items and pages, in this order. Leaves out what can't be opened any more. */
+export function listSearchResults(ctx: CoreContext, ids: readonly string[]): SearchResult[] {
+  const wanted: Condition = {
+    sql: "id IN (SELECT value FROM json_each(?))",
+    values: [JSON.stringify(ids)],
+  };
+  const itemFilter = whereItems(ctx, { includeArchived: true });
+  const pageFilter = wherePages(ctx, {});
+  const toResult = resultReader(ctx, []);
+  const items = itemFilter
+    ? listItems(ctx, all([itemFilter, { ...wanted, sql: `i.${wanted.sql}` }]), ids.length)
+    : [];
+  const pages = pageFilter
+    ? listPages(ctx, all([pageFilter, { ...wanted, sql: `p.${wanted.sql}` }]), ids.length)
+    : [];
+  const byId = new Map(
+    [...items.map((row) => toResult.item(row)), ...pages.map((row) => toResult.page(row))].map(
+      (result) => [result.id, result],
+    ),
+  );
+  return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+/** Pages have no status, priority, label, and nobody they wait for. */
+function asksForItems(options: SearchOptions): boolean {
+  if (options.entityType === "page") return false;
+  return (
+    options.entityType === "item" ||
+    (options.status ?? "all") !== "all" ||
+    options.priority !== undefined ||
+    options.waitingOn !== undefined ||
+    Boolean(options.labelId)
+  );
+}
+
+/** The best first. Items and pages that fit equally well take turns. */
+function rank(results: readonly SearchResult[], typed: string): SearchResult[] {
+  const turns = new Map<string, number>();
+  return results
+    .map((result) => {
+      // What is done comes after what is open, and archived items after that
+      const order =
+        fitOf(result.title, typed) * 3 + (result.archived ? 2 : result.completed ? 1 : 0);
+      const key = `${order} ${result.entityType}`;
+      const turn = turns.get(key) ?? 0;
+      turns.set(key, turn + 1);
+      return { result, order, turn };
+    })
+    .sort((a, b) => a.order - b.order || a.turn - b.turn)
+    .map(({ result }) => result);
+}
+
+function resultReader(
+  ctx: CoreContext,
+  words: readonly string[],
+  agentSpaceScope?: AgentSpaceScope,
+) {
+  const agentScope = scopeOf(ctx, "agents");
+  const resolveItemTitle = createItemTitleResolver(ctx, agentSpaceScope);
+  /** What the title doesn't say already. */
+  const excerpt = (title: string, text: string) =>
+    hasWords(title, words) ? "" : excerptAroundWords(text, words, resolveItemTitle);
+  return {
+    item: (row: ItemRow, matchSource: "item" | "comment" = "item"): SearchResult => ({
+      entityType: "item",
+      id: row.id,
+      title: row.title,
+      snippet: excerpt(row.title, row.text),
+      spaceId: row.space_id,
+      matchSource,
+      completed:
+        row.completed_at !== null || row.status_group === "done" || row.status_group === "canceled",
+      ...(row.archived_at ? { archived: true } : {}),
+      priority: row.priority,
+      waitingOn:
+        row.waiting_on === "agent" && !agentScope.includes(row.space_id) ? null : row.waiting_on,
+      scheduledFor: row.scheduled_for,
+      dueAt: row.due_at,
+      updatedAt: row.updated_at,
+    }),
+    page: (row: PageRow): SearchResult => ({
+      entityType: "page",
+      id: row.id,
+      title: row.title,
+      snippet: excerpt(row.title, row.text),
+      spaceId: row.space_id,
+      pageKind: row.kind,
+      updatedAt: row.updated_at,
+    }),
+  };
+}
+
+// The queries
+
+function listItems(ctx: CoreContext, filter: Condition, limit: number): ItemRow[] {
+  return ctx.conn.db
+    .prepare(
+      `SELECT ${ITEM_COLUMNS}, '' AS text
+       FROM items i
+       ${ITEM_JOINS}
+       WHERE ${filter.sql}
+       ORDER BY i.updated_at DESC
+       LIMIT ?`,
+    )
+    .all(...filter.values, limit) as unknown as ItemRow[];
+}
+
+function findItems(ctx: CoreContext, filter: Condition, query: string, limit: number): ItemRow[] {
+  return ctx.conn.db
+    .prepare(
+      `SELECT ${ITEM_COLUMNS}, i.description AS text
+       FROM items_fts
+       JOIN items i ON i.rowid = items_fts.rowid
+       ${ITEM_JOINS}
+       WHERE items_fts MATCH ? AND ${filter.sql}
+       ORDER BY ${ITEM_RANK}
+       LIMIT ?`,
+    )
+    .all(query, ...filter.values, limit) as unknown as ItemRow[];
+}
+
+/** Items with a comment that has the words, each with the one that fits best. */
+function findComments(
+  ctx: CoreContext,
+  filter: Condition,
+  query: string,
+  limit: number,
+): ItemRow[] {
+  return ctx.conn.db
+    .prepare(
+      `WITH found AS MATERIALIZED (
+         SELECT c.rowid AS row_id, c.item_id, c.created_at, bm25(item_comments_fts) AS rank
+         FROM item_comments_fts
+         JOIN item_comments c ON c.rowid = item_comments_fts.rowid
+         WHERE item_comments_fts MATCH ? AND c.deleted_at IS NULL
+       ),
+       best AS (
+         SELECT *, ROW_NUMBER() OVER (
+           PARTITION BY item_id ORDER BY rank, created_at DESC
+         ) AS place
+         FROM found
+       )
+       SELECT ${ITEM_COLUMNS}, c.body AS text
+       FROM best
+       JOIN item_comments c ON c.rowid = best.row_id
+       JOIN items i ON i.id = best.item_id
+       ${ITEM_JOINS}
+       WHERE best.place = 1 AND ${filter.sql}
+       ORDER BY best.rank, best.created_at DESC
+       LIMIT ?`,
+    )
+    .all(query, ...filter.values, limit) as unknown as ItemRow[];
+}
+
+function listPages(ctx: CoreContext, filter: Condition, limit: number): PageRow[] {
+  return ctx.conn.db
+    .prepare(
+      `SELECT p.id, p.space_id, p.title, '' AS text, p.kind, p.updated_at
+       FROM pages p
+       WHERE ${filter.sql}
+       ORDER BY p.updated_at DESC
+       LIMIT ?`,
+    )
+    .all(...filter.values, limit) as unknown as PageRow[];
+}
+
+function findPages(ctx: CoreContext, filter: Condition, query: string, limit: number): PageRow[] {
+  return ctx.conn.db
+    .prepare(
+      `SELECT p.id, p.space_id, p.title, p.content_md AS text, p.kind, p.updated_at
+       FROM pages_fts
+       JOIN pages p ON p.rowid = pages_fts.rowid
+       WHERE pages_fts MATCH ? AND ${filter.sql}
+       ORDER BY bm25(pages_fts, 10, 1)
+       LIMIT ?`,
+    )
+    .all(query, ...filter.values, limit) as unknown as PageRow[];
+}
+
+/** Agents and the terminal name things by the first letters of their ID. */
+function findByIdStart(
+  ctx: CoreContext,
+  typed: string,
+  itemFilter: Condition | null,
+  pageFilter: Condition | null,
+  toResult: ReturnType<typeof resultReader>,
+): SearchResult[] {
+  const start = typed.trim().toLowerCase();
+  if (!/^[0-9a-f]{6,8}(?:-[0-9a-f-]{0,27})?$/.test(start)) return [];
+  const range = toIdRange(start);
+  const items = itemFilter
+    ? listItems(ctx, all([itemFilter, { sql: "i.id >= ? AND i.id < ?", values: range }]), 10)
+    : [];
+  const pages = pageFilter
+    ? listPages(ctx, all([pageFilter, { sql: "p.id >= ? AND p.id < ?", values: range }]), 10)
+    : [];
+  return [...items.map((row) => toResult.item(row)), ...pages.map((row) => toResult.page(row))].map(
+    (result) => ({ ...result, snippet: "" }),
+  );
+}
+
+// Their conditions
+
+function all(conditions: readonly Condition[]): Condition {
+  return {
+    sql: conditions.map(({ sql }) => `(${sql})`).join("\n  AND "),
+    values: conditions.flatMap(({ values }) => values),
+  };
+}
+
+function agentScopeCondition(column: string, scope: AgentSpaceScope): Condition | null {
+  if (!scope.allowsGlobal && scope.allowedSpaceIds.length === 0) return null;
+  if (scope.allowsGlobal && scope.allowedSpaceIds.length === 0) {
+    return { sql: `${column} IS NULL`, values: [] };
+  }
+  if (!scope.allowsGlobal) {
+    return {
+      sql: `${column} IN (SELECT value FROM json_each(?))`,
+      values: [JSON.stringify(scope.allowedSpaceIds)],
+    };
+  }
+  return {
+    sql: `${column} IS NULL OR ${column} IN (SELECT value FROM json_each(?))`,
+    values: [JSON.stringify(scope.allowedSpaceIds)],
+  };
+}
+
+function whereItems(ctx: CoreContext, options: SearchOptions): Condition | null {
+  const conditions: Condition[] = [
+    { sql: "i.deleted_at IS NULL AND (i.space_id IS NULL OR s.deleted_at IS NULL)", values: [] },
+  ];
+  const add = (sql: string, ...values: string[]) => conditions.push({ sql, values });
+  const { spaceId, agentSpaceScope, status, priority, waitingOn, labelId } = options;
+  if (agentSpaceScope !== undefined) {
+    const scoped = agentScopeCondition("i.space_id", agentSpaceScope);
+    if (!scoped) return null;
+    conditions.push(scoped);
+  }
+  if (!options.includeArchived) add("i.archived_at IS NULL");
+  if (!ctx.isModuleEnabled("intake")) add("i.space_id IS NOT NULL OR i.type != 'intake'");
+  if (spaceId === null) add("i.space_id IS NULL");
+  else if (spaceId !== undefined) add("i.space_id = ?", spaceId);
+  if (status === "open") add(`${IS_OPEN_SQL} AND i.archived_at IS NULL`);
+  if (status === "done") add(`NOT ${IS_OPEN_SQL}`);
+  if (priority !== undefined) add("i.priority = ?", priority);
+  if (labelId) add("EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)", labelId);
+  if (waitingOn !== undefined) {
+    // Where agents are off, nothing shows that something waits for one
+    const { sql: withAgents, values } = scopeOf(ctx, "agents").where("i.space_id");
+    const showsAgents = `(i.waiting_on = 'agent' AND ${withAgents})`;
+    if (waitingOn === "agent") add(showsAgents, ...values);
+    else if (waitingOn === "any") add(`i.waiting_on != 'agent' OR ${showsAgents}`, ...values);
+    else if (waitingOn === "none") {
+      add(`i.waiting_on IS NULL OR (i.waiting_on = 'agent' AND NOT ${showsAgents})`, ...values);
+    } else add("i.waiting_on = ?", waitingOn);
+  }
+  return all(conditions);
+}
+
+/** Null when no page can be shown. */
+function wherePages(
+  ctx: CoreContext,
+  { spaceId, agentSpaceScope }: SearchOptions,
+): Condition | null {
+  const scope = scopeOf(ctx, "pages");
+  if (spaceId === undefined ? scope.isEmpty : !scope.includes(spaceId)) return null;
+  const conditions: Condition[] = [
+    { sql: "p.deleted_at IS NULL", values: [] },
+    scope.where("p.space_id"),
+  ];
+  if (agentSpaceScope !== undefined) {
+    const scoped = agentScopeCondition("p.space_id", agentSpaceScope);
+    if (!scoped) return null;
+    conditions.push(scoped);
+  }
+  if (spaceId === null) conditions.push({ sql: "p.space_id IS NULL", values: [] });
+  else if (spaceId !== undefined) conditions.push({ sql: "p.space_id = ?", values: [spaceId] });
+  return all(conditions);
+}
+
+/** Where a module is on. What is in no Space counts as a place of its own, called `null`. */
+function scopeOf(ctx: CoreContext, moduleId: ModuleId) {
+  const mode = ctx.listEffectiveModules().find((m) => m.manifest.id === moduleId)?.globalMode;
+  const isEverywhere = mode === "enabled";
+  const spaceIds =
+    mode === undefined || mode === "disabled"
+      ? []
+      : listSpaces(ctx)
+          .map(({ id }) => id)
+          .filter((id) => ctx.isModuleEnabled(moduleId, id));
+  return {
+    isEmpty: !isEverywhere && spaceIds.length === 0,
+    includes: (spaceId: string | null) =>
+      spaceId === null ? isEverywhere : spaceIds.includes(spaceId),
+    where: (column: string) => ({
+      sql: `(${column} IN (SELECT value FROM json_each(?))${
+        isEverywhere ? ` OR ${column} IS NULL` : ""
+      })`,
+      values: [JSON.stringify(spaceIds)],
+    }),
+  };
+}

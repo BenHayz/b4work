@@ -1,0 +1,411 @@
+import type { Alert, BootstrapPayload, FocusSession } from "@b4work/contracts";
+import { resolveEffectiveModules } from "@b4work/modules";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as listeningTab from "../lib/listeningTab.ts";
+import { takeBackNotification, tellUser } from "../lib/notifications.ts";
+import { ToastProvider } from "../lib/toast.tsx";
+import { useLiveSync } from "../lib/useLiveSync.ts";
+import { useNotifications } from "../lib/useNotifications.ts";
+import { writeStored } from "../lib/useStoredState.ts";
+import { NotificationsHint } from "../modules/agents/NotificationsHint.tsx";
+import { NotificationsCard } from "../settings/NotificationsCard.tsx";
+import { makeBootstrap, makeSpace, show } from "./fixtures.tsx";
+
+const navigate = vi.fn();
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
+
+/** What a browser has for notifications. It keeps the ones that it has shown. */
+class FakeNotification {
+  static permission: NotificationPermission;
+  /** What the user says when the browser asks. */
+  static answer: NotificationPermission;
+  static asked: number;
+  static shown: FakeNotification[];
+  static async requestPermission() {
+    FakeNotification.asked += 1;
+    FakeNotification.permission = FakeNotification.answer;
+    return FakeNotification.answer;
+  }
+
+  title: string;
+  options: NotificationOptions;
+  onclick: (() => void) | null = null;
+  close = vi.fn();
+  constructor(title: string, options: NotificationOptions) {
+    this.title = title;
+    this.options = options;
+    FakeNotification.shown.push(this);
+  }
+}
+
+/** Locks for all windows of a browser, as far as B4Work uses them. */
+class FakeLocks {
+  #held = new Set<string>();
+  async request(name: string, _options: LockOptions, run: (lock: unknown) => Promise<void>) {
+    if (this.#held.has(name)) return run(null);
+    this.#held.add(name);
+    await run({ name });
+    this.#held.delete(name);
+  }
+}
+
+const QUESTION: Alert = {
+  id: "event-1",
+  topic: "item:gate",
+  title: 'Claude Code asks about "Fix the gate"',
+  text: "Blue or green?",
+  itemId: "gate",
+  spaceId: null,
+};
+
+describe("Notifications", () => {
+  let hasFocus: boolean;
+  const shownTitles = () => FakeNotification.shown.map(({ title }) => title);
+  const theSwitch = () => screen.getByRole("switch", { name: "Show notifications" });
+  const isOn = () => theSwitch().getAttribute("aria-checked") === "true";
+
+  beforeEach(() => {
+    Object.assign(FakeNotification, { permission: "default", answer: "granted" });
+    Object.assign(FakeNotification, { asked: 0, shown: [] });
+    vi.stubGlobal("Notification", FakeNotification);
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("navigator", Object.create(navigator, { locks: { value: new FakeLocks() } }));
+    hasFocus = false;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => hasFocus);
+  });
+
+  afterEach(() => {
+    cleanup();
+    navigate.mockReset();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  function allow() {
+    FakeNotification.permission = "granted";
+    writeStored("b4work-notifications", true);
+  }
+
+  describe("in the settings", () => {
+    const showCard = (bootstrap = makeBootstrap()) =>
+      show(<NotificationsCard bootstrap={bootstrap} />);
+
+    it("are off until the user turns them on, and then show what they look like", async () => {
+      showCard();
+      expect(isOn()).toBe(false);
+      expect(FakeNotification.asked).toBe(0);
+
+      fireEvent.click(theSwitch());
+      await waitFor(() => expect(isOn()).toBe(true));
+      expect(shownTitles()).toEqual(["Notifications are on"]);
+      fireEvent.click(screen.getByRole("button", { name: "Show an example" }));
+      expect(shownTitles()).toHaveLength(2);
+
+      fireEvent.click(theSwitch());
+      expect(isOn()).toBe(false);
+      expect(screen.queryByRole("button", { name: "Show an example" })).toBeNull();
+      // The browser asks once and remembers the answer
+      fireEvent.click(theSwitch());
+      await waitFor(() => expect(isOn()).toBe(true));
+      expect(FakeNotification.asked).toBe(1);
+    });
+
+    it("say what to do when the browser blocks them, and work once it doesn't", async () => {
+      FakeNotification.answer = "denied";
+      showCard();
+      fireEvent.click(theSwitch());
+      await screen.findByText(/^Your browser blocks notifications from B4Work/);
+      expect(isOn()).toBe(false);
+      expect(FakeNotification.shown).toEqual([]);
+
+      FakeNotification.permission = "granted";
+      fireEvent.focus(window);
+      await waitFor(() => expect(isOn()).toBe(true));
+    });
+
+    it("stay off when the browser's question is closed without an answer", async () => {
+      FakeNotification.answer = "default";
+      showCard();
+      fireEvent.click(theSwitch());
+      await waitFor(() => expect(FakeNotification.asked).toBe(1));
+      expect(isOn()).toBe(false);
+      expect(screen.queryByText(/blocks notifications/)).toBeNull();
+    });
+
+    it("say why they aren't there at an address without https", () => {
+      vi.stubGlobal("isSecureContext", false);
+      showCard();
+      expect((theSwitch() as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByText(/only allow notifications on the computer that/)).toBeTruthy();
+    });
+
+    it("say so when the browser has them and doesn't let a page use them, as on phones", async () => {
+      vi.stubGlobal(
+        "Notification",
+        class {
+          static permission = "granted";
+          constructor() {
+            throw new TypeError("Illegal constructor");
+          }
+        },
+      );
+      // It remembers that for as long as the page is open
+      vi.resetModules();
+      const { NotificationsCard: FreshCard } = await import("../settings/NotificationsCard.tsx");
+      show(<FreshCard bootstrap={makeBootstrap()} />);
+      fireEvent.click(theSwitch());
+      await screen.findByText("This browser can't show notifications.");
+      expect((theSwitch() as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("say that a closed window is no problem in the desktop app", () => {
+      vi.stubGlobal("b4workDesktop", {});
+      allow();
+      showCard();
+      screen.getByText(/^Also while the window is closed.* allow them for B4Work in the settings/);
+      expect(screen.queryByText(/browser/)).toBeNull();
+    });
+
+    it("only speak of what this workspace has", () => {
+      const without = (...off: string[]) =>
+        makeBootstrap({
+          modules: resolveEffectiveModules([]).map((entry) =>
+            off.includes(entry.manifest.id)
+              ? { ...entry, globalMode: "disabled" as const, effectiveEnabled: false }
+              : entry,
+          ),
+        });
+      const { unmount } = showCard(without("agents"));
+      expect(screen.getByText("Your computer tells you when a focus timer ends.")).toBeTruthy();
+      unmount();
+      showCard(without("agents", "today"));
+      expect(screen.queryByText("Notifications")).toBeNull();
+    });
+  });
+
+  it("are offered once on the Agents page", async () => {
+    const { unmount } = show(<NotificationsHint />);
+    fireEvent.click(screen.getByRole("button", { name: "Turn on notifications" }));
+    await waitFor(() => expect(screen.queryByText(/Your computer can tell you/)).toBeNull());
+    expect(shownTitles()).toEqual(["Notifications are on"]);
+    unmount();
+
+    window.localStorage.clear();
+    show(<NotificationsHint />);
+    fireEvent.click(screen.getByRole("button", { name: "No, thanks" }));
+    expect(screen.queryByText(/Your computer can tell you/)).toBeNull();
+    cleanup();
+    show(<NotificationsHint />);
+    expect(screen.queryByText(/Your computer can tell you/)).toBeNull();
+  });
+
+  describe("when something needs the user", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      allow();
+    });
+
+    it("come from the computer, and a click opens it in B4Work", async () => {
+      const open = vi.fn();
+      const focus = vi.spyOn(window, "focus").mockImplementation(() => {});
+      tellUser(QUESTION, open);
+      await vi.runAllTimersAsync();
+      const [notification] = FakeNotification.shown;
+      expect(notification?.title).toBe('Claude Code asks about "Fix the gate"');
+      expect(notification?.options).toMatchObject({ body: "Blue or green?", tag: "item:gate" });
+
+      notification?.onclick?.();
+      expect(focus).toHaveBeenCalled();
+      expect(open).toHaveBeenCalled();
+      expect(notification?.close).toHaveBeenCalled();
+    });
+
+    it("bring the window of the desktop app back with a click", async () => {
+      const showWindow = vi.fn(async () => {});
+      vi.stubGlobal("b4workDesktop", { showWindow });
+      vi.spyOn(window, "focus").mockImplementation(() => {});
+      tellUser(QUESTION);
+      await vi.runAllTimersAsync();
+      expect(showWindow).not.toHaveBeenCalled();
+      FakeNotification.shown[0]?.onclick?.();
+      expect(showWindow).toHaveBeenCalledOnce();
+    });
+
+    it("are messages in the app while the user looks at it", () => {
+      hasFocus = true;
+      const open = vi.fn();
+      render(<ToastProvider>{null}</ToastProvider>);
+      act(() => void tellUser({ ...QUESTION, text: "Blue ".repeat(60) }, open));
+      const message = screen.getByRole("status").textContent ?? "";
+      expect(message).toMatch(/^Claude Code asks about "Fix the gate": (Blue )+Blue…Open$/);
+      expect(message.length).toBeLessThan(170);
+      // Long enough to read it
+      act(() => vi.advanceTimersByTime(10_000));
+      fireEvent.click(screen.getByRole("button", { name: "Open" }));
+      expect(open).toHaveBeenCalled();
+      expect(FakeNotification.shown).toEqual([]);
+    });
+
+    it("come once, however many windows are open", async () => {
+      tellUser(QUESTION);
+      tellUser(QUESTION);
+      await vi.runAllTimersAsync();
+      expect(FakeNotification.shown).toHaveLength(1);
+
+      // The window that the user looks at goes first
+      const next = { ...QUESTION, id: "event-2" };
+      render(<ToastProvider>{null}</ToastProvider>);
+      tellUser(next);
+      hasFocus = true;
+      act(() => void tellUser(next));
+      expect(screen.getAllByRole("status")).toHaveLength(1);
+      hasFocus = false;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(FakeNotification.shown).toHaveLength(1);
+    });
+
+    it("don't come when they are off", async () => {
+      writeStored("b4work-notifications", false);
+      tellUser(QUESTION);
+      hasFocus = true;
+      render(<ToastProvider>{null}</ToastProvider>);
+      act(() => void tellUser(QUESTION));
+      await vi.runAllTimersAsync();
+      expect(FakeNotification.shown).toEqual([]);
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+  });
+
+  it("follow the live updates, and go away once the user has answered in the app", async () => {
+    vi.useFakeTimers();
+    allow();
+    const listeners = new Map<string, (event: MessageEvent<string>) => void>();
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        addEventListener(type: string, listener: (event: MessageEvent<string>) => void) {
+          listeners.set(type, listener);
+        }
+        removeEventListener() {}
+        close() {}
+      },
+    );
+    renderHook(() => useLiveSync(tellUser), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+      ),
+    });
+    const send = (type: string, data: object) =>
+      act(async () => {
+        listeners.get(type)?.(new MessageEvent(type, { data: JSON.stringify(data) }));
+        await vi.advanceTimersByTimeAsync(500);
+      });
+
+    await send("alert", QUESTION);
+    const [notification] = FakeNotification.shown;
+    expect(notification?.title).toBe(QUESTION.title);
+    const change = { seq: 2, action: "item.updated", entityType: "item", entityId: "gate" };
+    await send("change", { ...change, actorType: "agent" });
+    expect(notification?.close).not.toHaveBeenCalled();
+    await send("change", { ...change, actorType: "user" });
+    expect(notification?.close).toHaveBeenCalledOnce();
+    takeBackNotification("item:gate");
+    expect(notification?.close).toHaveBeenCalledOnce();
+  });
+
+  describe("in the app", () => {
+    const openItem = vi.fn();
+    const useThem = (bootstrap: BootstrapPayload) =>
+      renderHook((props) => useNotifications(props, openItem), { initialProps: bootstrap });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      allow();
+      openItem.mockReset();
+    });
+
+    it("open the item, or else the page with the request", async () => {
+      const garden = makeSpace("garden", "Garden");
+      const request = { ...QUESTION, itemId: null, spaceId: "garden" };
+      const click = async (bootstrap: BootstrapPayload, alert: Alert) => {
+        useThem(bootstrap).result.current(alert);
+        await vi.runAllTimersAsync();
+        FakeNotification.shown.at(-1)?.onclick?.();
+      };
+      await click(makeBootstrap(), QUESTION);
+      expect(openItem).toHaveBeenCalledWith("gate");
+
+      await click(makeBootstrap({ spaces: [garden] }), { ...request, id: "event-2" });
+      expect(navigate).toHaveBeenLastCalledWith({ to: "/agents" });
+
+      const modules = resolveEffectiveModules([]).map((entry) =>
+        entry.manifest.id === "agents" ? { ...entry, globalMode: "per_space" as const } : entry,
+      );
+      await click(makeBootstrap({ modules, spaces: [garden] }), { ...request, id: "event-3" });
+      expect(navigate).toHaveBeenLastCalledWith({
+        to: "/s/$slug",
+        params: { slug: "garden" },
+        search: { view: "agents" },
+      });
+    });
+
+    it("come when a focus timer ends, also after it was made longer", async () => {
+      const activeFocusSession = {
+        id: "f1",
+        label: "Fix the gate",
+        startedAt: new Date(Date.now() - 20 * 60_000).toISOString(),
+        plannedMinutes: 25,
+      } as FocusSession;
+      const { rerender } = useThem(makeBootstrap({ activeFocusSession }));
+      vi.advanceTimersByTime(4 * 60_000);
+      const longer = { ...activeFocusSession, plannedMinutes: 30 };
+      rerender(makeBootstrap({ activeFocusSession: longer }));
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(FakeNotification.shown).toEqual([]);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(shownTitles()).toEqual(["Focus time is over"]);
+      expect(FakeNotification.shown[0]?.options.body).toBe("Fix the gate");
+      cleanup();
+
+      // It ended while B4Work was closed
+      useThem(makeBootstrap({ activeFocusSession: longer }));
+      await vi.runAllTimersAsync();
+      expect(FakeNotification.shown).toHaveLength(1);
+    });
+
+    it("don't come from a tab that can't know whether the timer still runs", async () => {
+      vi.spyOn(listeningTab, "isListening").mockReturnValue(false);
+      const activeFocusSession = {
+        id: "f1",
+        label: "Fix the gate",
+        startedAt: new Date().toISOString(),
+        plannedMinutes: 25,
+      } as FocusSession;
+      useThem(makeBootstrap({ activeFocusSession }));
+      await vi.advanceTimersByTimeAsync(26 * 60_000);
+      expect(FakeNotification.shown).toEqual([]);
+    });
+
+    it("leave the number of things that wait on the icon of the installed app", () => {
+      const setAppBadge = vi.fn(async () => {});
+      vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { setAppBadge }));
+      const counts = { ...makeBootstrap().counts, needsMe: 2, pendingProposals: 1 };
+      const { rerender } = useThem(makeBootstrap({ counts }));
+      expect(setAppBadge).toHaveBeenLastCalledWith(3);
+      rerender(makeBootstrap());
+      expect(setAppBadge).toHaveBeenLastCalledWith(0);
+    });
+  });
+});

@@ -1,0 +1,39 @@
+{
+  "name": "b4work",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@11.24.0",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "dev": "B4WORK_PORT=${B4WORK_PORT:-4311} turbo run dev --concurrency=12",
+    "b4work": "node scripts/b4work-dev.mjs",
+    "build": "node scripts/build-package.mjs --clean-web && turbo run build",
+    "package": "node scripts/build-package.mjs --clean-web && turbo run build --filter=@b4work/web && node scripts/build-package.mjs",
+    "package:desktop": "pnpm package && node scripts/build-desktop.mjs",
+    "typecheck": "turbo run typecheck",
+    "test": "vitest run",
+    "test:e2e": "pnpm package && node --test \"tests/e2e/*.mjs\"",
+    "test:package": "pnpm package && node --test \"tests/package/*.mjs\"",
+    "test:desktop": "pnpm package:desktop && node --test \"tests/desktop/*.mjs\" && node scripts/report-commit-status.mjs desktop",
+    "install:app": "pnpm package && node scripts/install-app.mjs",
+    "test:watch": "vitest",
+    "check": "biome check .",
+    "check:fix": "biome check --write .",
+    "check:private": "node scripts/check-private-info.mjs",
+    "verify": "pnpm check:private && pnpm check && pnpm build && pnpm test",
+    "verify:all": "pnpm verify && pnpm package && node --test \"tests/e2e/*.mjs\" && node --test \"tests/package/*.mjs\" && node scripts/report-commit-status.mjs verify:all"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@testing-library/react": "^16.2.0",
+    "@types/node": "^26.0.0",
+    "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
+    "playwright": "^1.66.1",
+    "turbo": "^2.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^4.1.12"
+  }
+}

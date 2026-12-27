@@ -1,0 +1,897 @@
+import type {
+  Item,
+  Proposal,
+  ProposalAffected,
+  ProposalAffectedItem,
+  ProposalDiffAction,
+} from "@b4work/contracts";
+import { capitalize, countOf } from "@b4work/contracts/words";
+import type { CoreContext } from "./context.ts";
+import { getCycle, listOpenItemIds } from "./cycles.ts";
+import { getLabel } from "./labels.ts";
+import { getTodaySummary } from "./today.ts";
+
+/** The most IDs one bulk command accepts, so every item a proposal names gets listed. */
+const MAX_LISTED_ITEMS = 200;
+
+/** A query for `affected(id, picked)`: picked is 1 for a direct target, 0 for a subtask it takes along. */
+interface AffectedQuery {
+  sql: string;
+  params: Array<string | null>;
+}
+
+interface AffectedRow {
+  id: string;
+  title: string;
+  type: string;
+  space_name: string | null;
+  status_name: string | null;
+  parent_title: string | null;
+  scheduled_for: string | null;
+  due_at: string | null;
+  completed_at: string | null;
+  archived_at: string | null;
+  picked: 0 | 1;
+  total: number;
+  picked_total: number;
+  picked_open_total: number;
+}
+
+const OPEN_ITEM_SQL =
+  "(i.archived_at IS NULL AND i.completed_at IS NULL AND (st.\"group\" IS NULL OR st.\"group\" NOT IN ('done', 'canceled')))";
+
+export function getStatusGroupById(ctx: CoreContext, statusId: string | null): string | null {
+  if (!statusId) return null;
+  const row = ctx.conn.db.prepare('SELECT "group" FROM statuses WHERE id = ?').get(statusId) as
+    | { group: string }
+    | undefined;
+  return row?.group ?? null;
+}
+
+function isClosedItem(ctx: CoreContext, item: Pick<Item, "completedAt" | "statusId">): boolean {
+  if (item.completedAt !== null) return true;
+  const group = getStatusGroupById(ctx, item.statusId);
+  return group === "done" || group === "canceled";
+}
+
+/**
+ * Single shared action classifier for item updates (both single-item and multi-item).
+ * When a patch changes several things at once, the strongest transition wins the headline and
+ * every other change stays visible as a field row.
+ */
+export function classifyItemUpdateAction(
+  ctx: CoreContext,
+  patch: Record<string, unknown>,
+  targets: readonly Item[],
+  mode: "single" | "bulk",
+): ProposalDiffAction {
+  const statusGroup =
+    typeof patch.statusId === "string" && patch.statusId.length > 0
+      ? getStatusGroupById(ctx, patch.statusId)
+      : null;
+
+  if (mode === "single") {
+    const existing = targets[0] ?? null;
+    const prevStatusGroup = existing ? getStatusGroupById(ctx, existing.statusId) : null;
+
+    if (patch.archivedAt !== undefined && patch.archivedAt !== null && !existing?.archivedAt) {
+      return "archive";
+    }
+    if (patch.archivedAt === null && Boolean(existing?.archivedAt)) {
+      return "restore";
+    }
+    if (statusGroup === "canceled" && prevStatusGroup !== "canceled") {
+      return "cancel";
+    }
+    if (
+      (patch.completedAt !== undefined && patch.completedAt !== null && !existing?.completedAt) ||
+      (statusGroup === "done" &&
+        !existing?.completedAt &&
+        prevStatusGroup !== "done" &&
+        patch.completedAt !== null)
+    ) {
+      return "complete";
+    }
+    if (
+      (patch.completedAt === null && Boolean(existing?.completedAt)) ||
+      (statusGroup !== null &&
+        statusGroup !== "done" &&
+        statusGroup !== "canceled" &&
+        (Boolean(existing?.completedAt) ||
+          prevStatusGroup === "done" ||
+          prevStatusGroup === "canceled"))
+    ) {
+      return "reopen";
+    }
+    if (
+      patch.waitingOn === "date" &&
+      (patch.scheduledFor === null ||
+        (patch.scheduledFor === undefined && !existing?.scheduledFor)) &&
+      !(existing?.waitingOn === "date" && !existing?.scheduledFor)
+    ) {
+      return "later";
+    }
+    return "update";
+  }
+
+  // Bulk update classification
+  if (patch.archivedAt !== undefined && patch.archivedAt !== null) {
+    return "archive";
+  }
+  if (patch.archivedAt === null) {
+    return "restore";
+  }
+  if (statusGroup === "canceled") {
+    return "cancel";
+  }
+  if (
+    (patch.completedAt !== undefined && patch.completedAt !== null) ||
+    (statusGroup === "done" && patch.completedAt !== null)
+  ) {
+    return "complete";
+  }
+  if (
+    patch.completedAt === null ||
+    (statusGroup !== null &&
+      statusGroup !== "done" &&
+      statusGroup !== "canceled" &&
+      targets.length > 0 &&
+      targets.every((t) => isClosedItem(ctx, t)))
+  ) {
+    return "reopen";
+  }
+  if (
+    patch.waitingOn === "date" &&
+    (patch.scheduledFor === null ||
+      (patch.scheduledFor === undefined && targets.every((t) => t.scheduledFor === null)))
+  ) {
+    return "later";
+  }
+  return "bulk";
+}
+
+/** Direct targets, using the same visibility rule as `getItem`. */
+function liveItems(condition: string, ...params: Array<string | null>): AffectedQuery {
+  return {
+    sql: `SELECT i.id, 1
+          FROM items i
+          LEFT JOIN spaces s ON s.id = i.space_id
+          WHERE i.deleted_at IS NULL
+            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+            AND ${condition}`,
+    params,
+  };
+}
+
+function itemsById(ids: readonly string[]): AffectedQuery {
+  return liveItems("i.id IN (SELECT value FROM json_each(?))", JSON.stringify(ids));
+}
+
+/** Deleting an item also deletes every subtask under it, at any depth. */
+function withSubtasks(query: AffectedQuery): AffectedQuery {
+  return {
+    sql: `${query.sql}
+          UNION
+          SELECT child.id, 0
+          FROM items child
+          JOIN affected a ON child.parent_id = a.id
+          WHERE child.deleted_at IS NULL`,
+    params: query.params,
+  };
+}
+
+/**
+ * Finds items and cascading subtasks matching `childFilter` for archive, cancel, or Space move.
+ * Mirrors `updateItemInternal` in `items.ts`: traverses all non-deleted descendants of targets
+ * that actually transition (`cascadesExpr`), then keeps only descendants matching `childFilter`.
+ */
+function findAffectedWithCascade(
+  ctx: CoreContext,
+  ids: readonly string[],
+  opts: {
+    cascadesExpr: string;
+    cascadesParams?: Array<string | null>;
+    childFilter: string;
+    childParams?: Array<string | null>;
+  },
+): AffectedRow[] {
+  const cascadesParams = opts.cascadesParams ?? [];
+  const childParams = opts.childParams ?? [];
+  return ctx.conn.db
+    .prepare(
+      `WITH RECURSIVE tree(id, picked, cascades) AS (
+         SELECT i.id, 1, (${opts.cascadesExpr})
+         FROM items i
+         LEFT JOIN spaces s ON s.id = i.space_id
+         LEFT JOIN statuses st ON st.id = i.status_id
+         WHERE i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND i.id IN (SELECT value FROM json_each(?))
+         UNION
+         SELECT child.id, 0, 1
+         FROM items child
+         LEFT JOIN spaces cs ON cs.id = child.space_id
+         JOIN tree t ON child.parent_id = t.id
+         WHERE t.cascades = 1
+           AND child.deleted_at IS NULL
+           AND (child.space_id IS NULL OR cs.deleted_at IS NULL)
+       ),
+       dedup AS (
+         SELECT id, MAX(picked) AS picked FROM tree GROUP BY id
+       ),
+       kept AS (
+         SELECT d.id, d.picked
+         FROM dedup d
+         JOIN items i ON i.id = d.id
+         LEFT JOIN statuses st ON st.id = i.status_id
+         WHERE d.picked = 1 OR (${opts.childFilter})
+       )
+       SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
+              sp.name AS space_name, st.name AS status_name, parent.title AS parent_title,
+              k.picked,
+              COUNT(*) OVER () AS total,
+              SUM(k.picked) OVER () AS picked_total,
+              SUM(CASE WHEN k.picked = 1 AND ${OPEN_ITEM_SQL} THEN 1 ELSE 0 END) OVER () AS picked_open_total
+       FROM kept k
+       JOIN items i ON i.id = k.id
+       LEFT JOIN spaces sp ON sp.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+       ORDER BY k.picked DESC,
+                (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
+                i.scheduled_for IS NULL,
+                i.scheduled_for,
+                i.title COLLATE NOCASE
+       LIMIT ${MAX_LISTED_ITEMS}`,
+    )
+    .all(...cascadesParams, JSON.stringify(ids), ...childParams) as unknown as AffectedRow[];
+}
+
+/**
+ * Finds archived subtasks that auto-restore with an archived parent (mirrors `unarchiveSubtasks`
+ * in `items.ts`: `archivedWithParentId === parentId || archivedAt === parent.archivedAt`).
+ */
+function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): AffectedRow[] {
+  return ctx.conn.db
+    .prepare(
+      `WITH RECURSIVE tree(id, picked, root_id, root_archived_at) AS (
+         SELECT i.id, 1, i.id, i.archived_at
+         FROM items i
+         LEFT JOIN spaces s ON s.id = i.space_id
+         WHERE i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND i.id IN (SELECT value FROM json_each(?))
+         UNION
+         SELECT child.id, 0, t.root_id, t.root_archived_at
+         FROM items child
+         LEFT JOIN spaces cs ON cs.id = child.space_id
+         JOIN tree t ON child.parent_id = t.id
+         WHERE t.root_archived_at IS NOT NULL
+           AND child.deleted_at IS NULL
+           AND (child.space_id IS NULL OR cs.deleted_at IS NULL)
+       ),
+       matched AS (
+         SELECT t.id, t.picked
+         FROM tree t
+         JOIN items i ON i.id = t.id
+         WHERE t.picked = 1
+            OR (
+              i.archived_at IS NOT NULL
+              AND (
+                json_extract(i.meta_json, '$.archivedWithParentId') = t.root_id
+                OR i.archived_at = t.root_archived_at
+              )
+            )
+       ),
+       kept AS (
+         SELECT id, MAX(picked) AS picked FROM matched GROUP BY id
+       )
+       SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
+              sp.name AS space_name, st.name AS status_name, parent.title AS parent_title,
+              k.picked,
+              COUNT(*) OVER () AS total,
+              SUM(k.picked) OVER () AS picked_total,
+              SUM(CASE WHEN k.picked = 1 AND ${OPEN_ITEM_SQL} THEN 1 ELSE 0 END) OVER () AS picked_open_total
+       FROM kept k
+       JOIN items i ON i.id = k.id
+       LEFT JOIN spaces sp ON sp.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+       ORDER BY k.picked DESC,
+                (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
+                i.scheduled_for IS NULL,
+                i.scheduled_for,
+                i.title COLLATE NOCASE
+       LIMIT ${MAX_LISTED_ITEMS}`,
+    )
+    .all(JSON.stringify(ids)) as unknown as AffectedRow[];
+}
+
+/** Direct targets first, then open before closed, then soonest scheduled. */
+function findAffected(ctx: CoreContext, query: AffectedQuery): AffectedRow[] {
+  return ctx.conn.db
+    .prepare(
+      `WITH RECURSIVE affected(id, picked) AS (${query.sql})
+       SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
+              sp.name AS space_name, st.name AS status_name, parent.title AS parent_title,
+              a.picked,
+              COUNT(*) OVER () AS total,
+              SUM(a.picked) OVER () AS picked_total,
+              SUM(CASE WHEN a.picked = 1 AND ${OPEN_ITEM_SQL} THEN 1 ELSE 0 END) OVER () AS picked_open_total
+       FROM (SELECT id, MAX(picked) AS picked FROM affected GROUP BY id) a
+       JOIN items i ON i.id = a.id
+       LEFT JOIN spaces sp ON sp.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+       ORDER BY a.picked DESC,
+                (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
+                i.scheduled_for IS NULL,
+                i.scheduled_for,
+                i.title COLLATE NOCASE
+       LIMIT ${MAX_LISTED_ITEMS}`,
+    )
+    .all(...query.params) as unknown as AffectedRow[];
+}
+
+function describeContext(
+  row: AffectedRow,
+  todayKey: string,
+  statusName = row.status_name ?? (row.completed_at ? "Done" : null),
+): string {
+  const day = (dateKey: string) => (dateKey === todayKey ? "today" : dateKey);
+  return [
+    row.space_name ?? (row.type === "intake" ? "Intake" : "No Space"),
+    row.archived_at ? "Archived" : statusName,
+    row.scheduled_for && `scheduled ${day(row.scheduled_for)}`,
+    row.due_at && `due ${day(row.due_at.slice(0, 10))}`,
+    row.parent_title && `subtask of ${row.parent_title}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function toItems(ctx: CoreContext, rows: readonly AffectedRow[]): ProposalAffectedItem[] {
+  const todayKey = ctx.todayDateKey();
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    context: describeContext(row, todayKey),
+  }));
+}
+
+/** Requested items that are gone. Listed first, because they make the whole command fail. */
+function missingItems(
+  ids: readonly string[],
+  rows: readonly AffectedRow[],
+): ProposalAffectedItem[] {
+  const found = new Set(rows.map((row) => row.id));
+  return ids.filter((id) => !found.has(id)).map((id) => ({ id, title: null, context: null }));
+}
+
+function joinPhrases(parts: readonly string[]): string {
+  return parts.length > 1
+    ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`
+    : (parts[0] ?? "");
+}
+
+function countRows(ctx: CoreContext, table: "pages" | "habits", spaceId: string): number {
+  const row = ctx.conn.db
+    .prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE space_id = ? AND deleted_at IS NULL`)
+    .get(spaceId) as { cnt: number };
+  return row.cnt;
+}
+
+/** The unique IDs a bulk payload names, in the order given. */
+export function readPayloadIds(value: unknown): string[] {
+  return Array.isArray(value)
+    ? Array.from(new Set(value.filter((id): id is string => typeof id === "string")))
+    : [];
+}
+
+/**
+ * Checks which Space-local labels and cycles would be left behind when moving `targets` (and any
+ * subtasks moving along with them) to `nextSpaceId`. Shared by approval cards AND auto-approve checks.
+ */
+export function findSpaceMoveDrops(
+  ctx: CoreContext,
+  targets: readonly Item[],
+  nextSpaceId: string | null,
+  options: { explicitLabelIds?: boolean; explicitCycleId?: boolean } = {},
+): { hasDrops: boolean; notes: string[] } {
+  const movingRoots = targets.filter((t) => t.spaceId !== nextSpaceId);
+  if (movingRoots.length === 0) return { hasDrops: false, notes: [] };
+
+  const rootIds = new Set(movingRoots.map((t) => t.id));
+  const moveRows = findAffectedWithCascade(
+    ctx,
+    movingRoots.map((t) => t.id),
+    {
+      cascadesExpr: "i.space_id IS NOT ?",
+      cascadesParams: [nextSpaceId],
+      childFilter: "i.space_id IS NOT ?",
+      childParams: [nextSpaceId],
+    },
+  );
+  const itemsToInspect: Item[] = [];
+  for (const row of moveRows) {
+    const item = ctx.getItem(row.id);
+    if (item && item.spaceId !== nextSpaceId) {
+      itemsToInspect.push(item);
+    }
+  }
+
+  const droppedLabelsBySpace = new Map<string, Set<string>>();
+  const droppedCyclesBySpace = new Map<string, Set<string>>();
+  const spaceOrder: string[] = [];
+  const noteSpace = (spaceId: string) => {
+    if (!spaceOrder.includes(spaceId)) spaceOrder.push(spaceId);
+  };
+
+  for (const item of itemsToInspect) {
+    const isDirect = rootIds.has(item.id);
+    if (!(isDirect && options.explicitLabelIds)) {
+      for (const labelId of item.labelIds) {
+        const label = getLabel(ctx, labelId);
+        if (label && label.spaceId !== null && label.spaceId !== nextSpaceId) {
+          noteSpace(label.spaceId);
+          let set = droppedLabelsBySpace.get(label.spaceId);
+          if (!set) {
+            set = new Set();
+            droppedLabelsBySpace.set(label.spaceId, set);
+          }
+          set.add(label.name);
+        }
+      }
+    }
+    if (!(isDirect && options.explicitCycleId) && item.cycleId !== null) {
+      const cycle = getCycle(ctx, item.cycleId);
+      if (cycle && cycle.spaceId !== nextSpaceId) {
+        noteSpace(cycle.spaceId);
+        let set = droppedCyclesBySpace.get(cycle.spaceId);
+        if (!set) {
+          set = new Set();
+          droppedCyclesBySpace.set(cycle.spaceId, set);
+        }
+        set.add(cycle.name);
+      }
+    }
+  }
+
+  const notes: string[] = [];
+  for (const spaceId of spaceOrder) {
+    const spaceName = ctx.getSpace(spaceId)?.name ?? "its old Space";
+    const labels = [...(droppedLabelsBySpace.get(spaceId) ?? [])];
+    const cycles = [...(droppedCyclesBySpace.get(spaceId) ?? [])];
+    const quote = (name: string) => `“${name}”`;
+    const parts: string[] = [];
+    if (labels.length > 0) {
+      parts.push(
+        `the ${labels.length === 1 ? "label" : "labels"} ${joinPhrases(labels.map(quote))}`,
+      );
+    }
+    if (cycles.length > 0) {
+      parts.push(
+        `the ${cycles.length === 1 ? "cycle" : "cycles"} ${joinPhrases(cycles.map(quote))}`,
+      );
+    }
+    if (parts.length > 0) {
+      const total = labels.length + cycles.length;
+      const verb = total === 1 ? "stays" : "stay";
+      notes.push(`${capitalize(joinPhrases(parts))} ${verb} in ${spaceName}`);
+    }
+  }
+
+  return { hasDrops: notes.length > 0, notes };
+}
+
+function describeBulkDelete(ctx: CoreContext, payload: Record<string, unknown>): ProposalAffected {
+  const ids = readPayloadIds(payload.ids);
+  const rows = findAffected(ctx, withSubtasks(itemsById(ids)));
+  const subtasks = (rows[0]?.total ?? 0) - (rows[0]?.picked_total ?? 0);
+  return {
+    label: `Deletes ${joinPhrases([
+      countOf(ids.length, "item"),
+      ...(subtasks > 0 ? [countOf(subtasks, "subtask")] : []),
+    ])}`,
+    total: ids.length + subtasks,
+    items: [...missingItems(ids, rows), ...toItems(ctx, rows)],
+  };
+}
+
+function describeBulkUpdate(ctx: CoreContext, payload: Record<string, unknown>): ProposalAffected {
+  const ids = readPayloadIds(payload.ids);
+  const patch =
+    payload.patch && typeof payload.patch === "object" && !Array.isArray(payload.patch)
+      ? (payload.patch as Record<string, unknown>)
+      : {};
+  const targets = ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null);
+  const action = classifyItemUpdateAction(ctx, patch, targets, "bulk");
+  const hasSpaceMove =
+    patch.spaceId !== undefined &&
+    (typeof patch.spaceId === "string" || patch.spaceId === null) &&
+    targets.some((t) => t.spaceId !== patch.spaceId);
+  const nextSpaceId = hasSpaceMove ? (patch.spaceId as string | null) : null;
+
+  let rows: AffectedRow[];
+  if (action === "archive") {
+    rows = findAffectedWithCascade(ctx, ids, {
+      cascadesExpr: "i.archived_at IS NULL",
+      childFilter: OPEN_ITEM_SQL,
+    });
+  } else if (action === "cancel") {
+    rows = findAffectedWithCascade(ctx, ids, {
+      cascadesExpr: '(st."group" IS NULL OR st."group" != \'canceled\')',
+      childFilter: OPEN_ITEM_SQL,
+    });
+  } else if (action === "restore") {
+    rows = findAffectedForRestore(ctx, ids);
+  } else if (hasSpaceMove) {
+    rows = findAffectedWithCascade(ctx, ids, {
+      cascadesExpr: "i.space_id IS NOT ?",
+      cascadesParams: [nextSpaceId],
+      childFilter: "i.space_id IS NOT ?",
+      childParams: [nextSpaceId],
+    });
+  } else {
+    rows = findAffected(ctx, itemsById(ids));
+  }
+
+  const subtasks = Math.max(0, (rows[0]?.total ?? 0) - (rows[0]?.picked_total ?? 0));
+  const openCount = rows[0]?.picked_open_total ?? 0;
+  const openPhrase = ids.length > 1 && openCount > 0 ? `, ${openCount} of them open` : "";
+  const itemsCount = countOf(ids.length, "item");
+
+  let label: string;
+  switch (action) {
+    case "archive":
+      if (subtasks > 0) {
+        label = openPhrase
+          ? `Archives ${itemsCount}${openPhrase}, and ${countOf(subtasks, "open subtask")}`
+          : `Archives ${itemsCount} and ${countOf(subtasks, "open subtask")}`;
+      } else {
+        label = `Archives ${itemsCount}${openPhrase}`;
+      }
+      break;
+    case "complete":
+      label = `Finishes ${itemsCount}${openPhrase}`;
+      break;
+    case "reopen":
+      label = `Reopens ${itemsCount}`;
+      break;
+    case "restore":
+      label =
+        subtasks > 0
+          ? `Brings ${itemsCount} and ${countOf(subtasks, "subtask")} back from the archive`
+          : `Brings ${itemsCount} back from the archive`;
+      break;
+    case "cancel":
+      label =
+        subtasks > 0
+          ? `Cancels ${itemsCount} and ${countOf(subtasks, "open subtask")}`
+          : `Cancels ${itemsCount}`;
+      break;
+    case "later":
+      label = `Puts ${itemsCount} off to Later`;
+      break;
+    default:
+      label =
+        hasSpaceMove && subtasks > 0
+          ? `Moves ${itemsCount} and ${countOf(subtasks, "subtask")}`
+          : `Changes ${itemsCount}`;
+      break;
+  }
+
+  return {
+    label,
+    total: ids.length + subtasks,
+    items: [...missingItems(ids, rows), ...toItems(ctx, rows)],
+  };
+}
+
+function describeReorder(ctx: CoreContext, payload: Record<string, unknown>): ProposalAffected {
+  const moves = (Array.isArray(payload.moves) ? payload.moves : []) as Array<{
+    id?: unknown;
+    statusId?: unknown;
+  }>;
+  const ids = readPayloadIds(moves.map((move) => move.id));
+  const nextStatusId = new Map(
+    moves.flatMap((move) => (typeof move.statusId === "string" ? [[move.id, move.statusId]] : [])),
+  );
+  const statusNames = new Map(
+    (
+      ctx.conn.db
+        .prepare("SELECT id, name FROM statuses WHERE id IN (SELECT value FROM json_each(?))")
+        .all(JSON.stringify([...nextStatusId.values()])) as Array<{ id: string; name: string }>
+    ).map((status) => [status.id, status.name]),
+  );
+  const todayKey = ctx.todayDateKey();
+  const rows = findAffected(ctx, itemsById(ids));
+  return {
+    label: `Moves ${countOf(ids.length, "item")}`,
+    total: ids.length,
+    items: [
+      ...missingItems(ids, rows),
+      ...rows.map((row) => {
+        const nextStatus = statusNames.get(nextStatusId.get(row.id) ?? "");
+        return {
+          id: row.id,
+          title: row.title,
+          context:
+            nextStatus && nextStatus !== row.status_name
+              ? describeContext(row, todayKey, `${row.status_name ?? "No status"} → ${nextStatus}`)
+              : describeContext(row, todayKey),
+        };
+      }),
+    ],
+  };
+}
+
+function describeWelcomeBackClear(
+  ctx: CoreContext,
+  payload: Record<string, unknown>,
+): ProposalAffected {
+  const todayKey = ctx.todayDateKey();
+  const dateKey = typeof payload.dateKey === "string" ? payload.dateKey : todayKey;
+  const only = payload.itemIds === undefined ? null : new Set(readPayloadIds(payload.itemIds));
+  // The command picks its targets from this same list, so what is shown is what would be cleared.
+  const ids = (ctx.isModuleEnabled("today") ? getTodaySummary(ctx, dateKey).rolloverItems : [])
+    .map((item) => item.id)
+    .filter((id) => only === null || only.has(id));
+  const unfinished = `${countOf(ids.length, "unfinished item")} from earlier days`;
+  return {
+    label:
+      ids.length === 0
+        ? "No unfinished items from earlier days right now"
+        : payload.action === "drop_all"
+          ? `Archives ${unfinished}`
+          : payload.action === "park_later"
+            ? `Unschedules ${unfinished}`
+            : `Moves ${unfinished} to ${dateKey === todayKey ? "today" : dateKey}`,
+    total: ids.length,
+    items: toItems(ctx, findAffected(ctx, itemsById(ids))),
+  };
+}
+
+function describeReach(
+  ctx: CoreContext,
+  query: AffectedQuery,
+  label: (total: number) => string,
+): ProposalAffected {
+  const rows = findAffected(ctx, query);
+  const total = rows[0]?.total ?? 0;
+  return { label: label(total), total, items: toItems(ctx, rows) };
+}
+
+function describeSingleSubtaskCascade(
+  ctx: CoreContext,
+  id: string,
+  kind: "archive" | "cancel" | "restore" | "move",
+  nextSpaceId?: string | null,
+): ProposalAffected | undefined {
+  let rows: AffectedRow[];
+  if (kind === "archive") {
+    rows = findAffectedWithCascade(ctx, [id], {
+      cascadesExpr: "i.archived_at IS NULL",
+      childFilter: OPEN_ITEM_SQL,
+    });
+  } else if (kind === "cancel") {
+    rows = findAffectedWithCascade(ctx, [id], {
+      cascadesExpr: '(st."group" IS NULL OR st."group" != \'canceled\')',
+      childFilter: OPEN_ITEM_SQL,
+    });
+  } else if (kind === "restore") {
+    rows = findAffectedForRestore(ctx, [id]);
+  } else {
+    rows = findAffectedWithCascade(ctx, [id], {
+      cascadesExpr: "i.space_id IS NOT ?",
+      cascadesParams: [nextSpaceId ?? null],
+      childFilter: "i.space_id IS NOT ?",
+      childParams: [nextSpaceId ?? null],
+    });
+  }
+  const subtasks = rows.filter((row) => row.picked === 0);
+  if (subtasks.length === 0) return undefined;
+  const total = Math.max(subtasks.length, (rows[0]?.total ?? 0) - (rows[0]?.picked_total ?? 0));
+  const label =
+    kind === "archive"
+      ? `Also archives ${countOf(total, "open subtask")}`
+      : kind === "cancel"
+        ? `Also cancels ${countOf(total, "open subtask")}`
+        : kind === "restore"
+          ? `Also brings ${countOf(total, "subtask")} back from the archive`
+          : `Moves ${countOf(total, "subtask")} too`;
+  return {
+    label,
+    total,
+    items: toItems(ctx, subtasks),
+  };
+}
+
+/**
+ * Consequence notes that belong on the approval card besides the field rows and affected list:
+ * Space-local labels/cycles left behind on a move, and repeating items stopped by archiving/canceling.
+ */
+export function describeProposalNotes(
+  ctx: CoreContext,
+  { commandId, payload }: Pick<Proposal, "commandId" | "payload">,
+  action: ProposalDiffAction,
+): string[] {
+  const notes: string[] = [];
+  if (commandId === "items.update" || commandId === "intake.triage") {
+    const id = typeof payload.id === "string" ? payload.id : "";
+    const existing = id ? ctx.getItem(id) : null;
+    if (!existing) return notes;
+    if (
+      payload.spaceId !== undefined &&
+      (typeof payload.spaceId === "string" || payload.spaceId === null) &&
+      payload.spaceId !== existing.spaceId
+    ) {
+      const drops = findSpaceMoveDrops(ctx, [existing], payload.spaceId, {
+        explicitLabelIds: payload.labelIds !== undefined,
+        explicitCycleId: payload.cycleId !== undefined,
+      });
+      notes.push(...drops.notes);
+    }
+    if ((action === "archive" || action === "cancel") && existing.repeatRule !== null) {
+      notes.push("It won't repeat again");
+    }
+    return notes;
+  }
+
+  if (
+    (commandId === "items.archive" ||
+      (commandId === "today.rollover" && payload.action === "drop")) &&
+    typeof payload.id === "string"
+  ) {
+    const existing = ctx.getItem(payload.id);
+    if (existing && !existing.archivedAt && existing.repeatRule !== null) {
+      notes.push("It won't repeat again");
+    }
+    return notes;
+  }
+
+  if (commandId === "items.bulk_update") {
+    const ids = readPayloadIds(payload.ids);
+    const patch =
+      payload.patch && typeof payload.patch === "object" && !Array.isArray(payload.patch)
+        ? (payload.patch as Record<string, unknown>)
+        : {};
+    const targets = ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null);
+    if (
+      patch.spaceId !== undefined &&
+      (typeof patch.spaceId === "string" || patch.spaceId === null)
+    ) {
+      const drops = findSpaceMoveDrops(ctx, targets, patch.spaceId, {
+        explicitCycleId: patch.cycleId !== undefined,
+      });
+      notes.push(...drops.notes);
+    }
+    if (action === "archive" || action === "cancel") {
+      const repeating = targets.filter((t) => {
+        if (t.repeatRule === null || t.archivedAt !== null) return false;
+        return action === "cancel" ? getStatusGroupById(ctx, t.statusId) !== "canceled" : true;
+      }).length;
+      if (repeating > 0) {
+        notes.push(
+          ids.length === 1
+            ? "It won't repeat again"
+            : `${countOf(repeating, "repeating item")} won't repeat again`,
+        );
+      }
+    }
+    return notes;
+  }
+
+  return notes;
+}
+
+/**
+ * Lists the items a proposal reaches beyond the single target its card already names: everything a
+ * bulk command touches, and everything a delete, archive, cancel, restore, or move takes along.
+ */
+export function describeAffectedItems(
+  ctx: CoreContext,
+  { commandId, payload }: Pick<Proposal, "commandId" | "payload">,
+): ProposalAffected | undefined {
+  const id = typeof payload.id === "string" ? payload.id : "";
+  switch (commandId) {
+    case "items.delete": {
+      const rows = findAffected(ctx, withSubtasks(itemsById([id])));
+      const subtasks = rows.filter((row) => row.picked === 0);
+      if (subtasks.length === 0) return undefined;
+      const total = (rows[0]?.total ?? 0) - (rows[0]?.picked_total ?? 0);
+      return {
+        label: `Also deletes ${countOf(total, "subtask")}`,
+        total,
+        items: toItems(ctx, subtasks),
+      };
+    }
+    case "items.archive":
+      return id ? describeSingleSubtaskCascade(ctx, id, "archive") : undefined;
+    case "today.rollover":
+      return id && payload.action === "drop"
+        ? describeSingleSubtaskCascade(ctx, id, "archive")
+        : undefined;
+    case "items.update": {
+      if (!id) return undefined;
+      const existing = ctx.getItem(id);
+      if (!existing) return undefined;
+      const action = classifyItemUpdateAction(ctx, payload, [existing], "single");
+      if (action === "archive") return describeSingleSubtaskCascade(ctx, id, "archive");
+      if (action === "cancel") return describeSingleSubtaskCascade(ctx, id, "cancel");
+      if (action === "restore") return describeSingleSubtaskCascade(ctx, id, "restore");
+      if (
+        payload.spaceId !== undefined &&
+        (typeof payload.spaceId === "string" || payload.spaceId === null) &&
+        payload.spaceId !== existing.spaceId
+      ) {
+        return describeSingleSubtaskCascade(ctx, id, "move", payload.spaceId);
+      }
+      return undefined;
+    }
+    case "items.bulk_delete":
+      return describeBulkDelete(ctx, payload);
+    case "items.bulk_update":
+      return describeBulkUpdate(ctx, payload);
+    case "board.reorder_items":
+      return describeReorder(ctx, payload);
+    case "today.welcome_back_clear":
+      return describeWelcomeBackClear(ctx, payload);
+    case "labels.delete":
+      return describeReach(
+        ctx,
+        liveItems("EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)", id),
+        (total) =>
+          total > 0
+            ? `Removes this label from ${countOf(total, "item")}`
+            : "No items use this label",
+      );
+    case "cycles.finish": {
+      const next = payload.moveOpenItemsTo;
+      return describeReach(ctx, itemsById(listOpenItemIds(ctx, id)), (total) => {
+        const items = countOf(total, "open item");
+        if (total === 0) return "Nothing in this cycle is open";
+        if (typeof next === "string") return `Moves ${items} to ${getCycle(ctx, next)?.name}`;
+        return next === null ? `Takes ${items} out of this cycle` : `Leaves ${items} in this cycle`;
+      });
+    }
+    case "cycles.delete":
+      return describeReach(ctx, liveItems("i.cycle_id = ?", id), (total) =>
+        total > 0
+          ? `Takes ${countOf(total, "item")} out of this cycle`
+          : "No items are in this cycle",
+      );
+    case "fields.delete_definition":
+      return describeReach(
+        ctx,
+        liveItems(
+          `EXISTS (SELECT 1
+                   FROM field_definitions fd
+                   JOIN json_each(i.fields_json) stored ON stored.key = fd.key
+                   WHERE fd.id = ? AND fd.space_id = i.space_id)`,
+          id,
+        ),
+        (total) =>
+          total > 0
+            ? `Hides this field's value on ${countOf(total, "item")}`
+            : "No items have a value for this field",
+      );
+    case "spaces.delete":
+      return describeReach(
+        ctx,
+        liveItems("i.space_id = ? AND i.archived_at IS NULL", id),
+        (total) => {
+          const contents = [
+            { total, noun: "item" },
+            { total: countRows(ctx, "pages", id), noun: "page" },
+            { total: countRows(ctx, "habits", id), noun: "habit" },
+          ].filter((entry) => entry.total > 0);
+          return contents.length > 0
+            ? `Hides ${joinPhrases(contents.map((c) => countOf(c.total, c.noun)))} in this Space`
+            : "This Space is empty";
+        },
+      );
+    default:
+      return undefined;
+  }
+}

@@ -1,0 +1,526 @@
+import {
+  type EventLogEntry,
+  type FieldChange,
+  type HistoryEntry,
+  type RepeatRule,
+  agentRefName,
+  formatDuration,
+  readItemLinks,
+} from "@b4work/contracts";
+import { COLORS } from "@b4work/contracts/labels";
+import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
+import { STATUS_KINDS } from "@b4work/contracts/statuses";
+import {
+  computeLineDiff,
+  extractPureAppend,
+  formatLineDiffSummary,
+} from "@b4work/contracts/textDiff";
+import { countOf } from "@b4work/contracts/words";
+import type { CoreContext } from "./context.ts";
+import { deepEqual, isStashedFieldKey, makeStashedFieldKey } from "./mappers.ts";
+import { listAllFieldDefinitions } from "./spaces.ts";
+import { diffText, excerpts, isTextEdit } from "./textEdit.ts";
+
+// Changes in words, for the History page and for the proposals waiting to be approved
+
+export const FIELD_LABELS: Record<string, string> = {
+  title: "Title",
+  description: "Notes",
+  spaceId: "Space",
+  statusId: "Status",
+  priority: "Priority",
+  scheduledFor: "Scheduled",
+  dueAt: "Due date",
+  estimatedMinutes: "Estimate",
+  daySlot: "Time of day",
+  waitingOn: "Waiting on",
+  waitingNote: "What for",
+  agentRef: "Agent",
+  cycleId: "Cycle",
+  parentId: "Part of",
+  labelIds: "Labels",
+  completedAt: "Completed",
+  archivedAt: "Archived",
+  contentMd: "Content",
+  pinned: "Pinned",
+  dateKey: "Date",
+  name: "Name",
+  repoPath: "Project folder",
+  color: "Color",
+  group: "Kind",
+  defaultStatusId: "New items start with",
+  settings: "Settings",
+  agentInstructions: "Instructions for agents",
+  itemTemplates: "Templates",
+  savedViews: "Views",
+  requests: "Dates of requests",
+  startDate: "Start",
+  endDate: "End",
+  status: "Status",
+  blockedByIds: "Blocked by",
+  repeatRule: "Repeat",
+  fields: "Custom fields",
+  question: "Question",
+  summary: "Summary",
+  mode: "Mode",
+  type: "Type",
+  kind: "Kind",
+  body: "Body",
+  cadence: "Cadence",
+  targetPerWeek: "Days per week",
+  externalRef: "External ref",
+  meta: "Metadata",
+  linkedItemId: "Linked item",
+  note: "Note",
+  addLabelIds: "Add labels",
+  removeLabelIds: "Remove labels",
+  addLinks: "Link",
+  removeLinkUrls: "Remove link",
+  clearLinks: "Links",
+  takeover: "Take over from another agent",
+  allowBlocked: "Start while blocked",
+  key: "Key",
+  label: "Name",
+  options: "Options",
+};
+
+export const GONE = "(deleted)";
+
+const LONG_TEXTS = new Set(["description", "contentMd", "agentInstructions"]);
+export const LONG_TEXT_CLIP = 120;
+
+export function clipText(raw: string, maxLen = 72): string {
+  const singleLine = raw.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxLen) return singleLine;
+  return `${singleLine.slice(0, maxLen - 1)}…`;
+}
+
+/** Shows a link with its full address (never clipped), alongside its title if it has one. */
+export function formatItemLinkDisplay(link: { url: string; title?: string }): string {
+  const url = link.url.trim();
+  const title = link.title?.trim();
+  return title ? `${title} (${url})` : url;
+}
+
+const NAME_QUERIES = {
+  space: "SELECT name FROM spaces WHERE id = ? AND deleted_at IS NULL",
+  status: "SELECT name FROM statuses WHERE id = ?",
+  label: "SELECT name FROM labels WHERE id = ? AND deleted_at IS NULL",
+  cycle: "SELECT name FROM cycles WHERE id = ? AND deleted_at IS NULL",
+  item: "SELECT title AS name FROM items WHERE id = ? AND deleted_at IS NULL",
+} as const;
+
+/** Gives the name that belongs to an id. */
+export type NameOf = (kind: keyof typeof NAME_QUERIES, id: string) => string;
+
+export function nameLookup(ctx: CoreContext): NameOf {
+  return (kind, id) => {
+    const row = ctx.conn.db.prepare(NAME_QUERIES[kind]).get(id) as { name: string } | undefined;
+    return row?.name ?? GONE;
+  };
+}
+
+function formatDueAt(raw: string, includeTime: boolean): string {
+  const trimmed = raw.trim();
+  if (!includeTime) return trimmed.slice(0, 10);
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(trimmed);
+  return m ? `${m[1]} ${m[2]}` : clipText(trimmed, 32);
+}
+
+export function formatFieldValue(
+  key: string,
+  val: unknown,
+  nameOf: NameOf,
+  opts: { includeDueTime?: boolean } = {},
+): string | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === "boolean") return val ? "Yes" : "No";
+  if (typeof val === "number") {
+    return key === "estimatedMinutes" ? `~${formatDuration(val)}` : String(val);
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    if (key === "daySlot") {
+      if (trimmed === "morning") return "Morning";
+      if (trimmed === "afternoon") return "Afternoon";
+      if (trimmed === "evening") return "Evening";
+    }
+    if (key === "spaceId") return nameOf("space", trimmed);
+    if (key === "statusId" || key === "defaultStatusId") return nameOf("status", trimmed);
+    if (key === "group") return STATUS_KINDS.find((kind) => kind.group === trimmed)?.name ?? null;
+    if (key === "color") {
+      return COLORS.find(({ value }) => value === trimmed.toLowerCase())?.name ?? "Another color";
+    }
+    if (key === "cycleId") return nameOf("cycle", trimmed);
+    if (key === "parentId" || key === "linkedItemId") return nameOf("item", trimmed);
+    if (key === "completedAt") return "Done";
+    if (key === "archivedAt") return "Archived";
+    if (key === "dueAt") return formatDueAt(trimmed, Boolean(opts.includeDueTime));
+    if (key === "agentRef") return clipText(agentRefName(trimmed));
+    if (key === "waitingOn") {
+      if (trimmed === "me") return "Me";
+      if (trimmed === "agent") return "Agent";
+      if (trimmed === "other") return "Someone else";
+      if (trimmed === "date") return "A later date";
+    }
+    if (LONG_TEXTS.has(key)) return clipText(trimmed, LONG_TEXT_CLIP);
+    return clipText(trimmed);
+  }
+  if (Array.isArray(val)) {
+    if (val.length === 0) return "None";
+    if (key === "options") return clipText(val.join(", "));
+    if (key === "itemTemplates" || key === "savedViews") {
+      return clipText(val.map((each) => String(asRecord(each).name)).join(", "));
+    }
+    if (key === "labelIds" || key === "addLabelIds" || key === "removeLabelIds") {
+      const names = val
+        .filter((v): v is string => typeof v === "string")
+        .map((id) => nameOf("label", id));
+      if (names.length === 0) return "None";
+      const shown = names.slice(0, 4).join(", ");
+      return names.length > 4 ? `${shown} +${names.length - 4}` : shown;
+    }
+    if (key === "blockedByIds") {
+      const names = val
+        .filter((v): v is string => typeof v === "string")
+        .map((id) => clipText(nameOf("item", id), 24));
+      if (names.length === 0) return "None";
+      const shown = names.slice(0, 3).join(", ");
+      return names.length > 3 ? `${shown} +${names.length - 3}` : shown;
+    }
+    return countOf(val.length, "item");
+  }
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    if (key === "repeatRule") {
+      const rule = val as RepeatRule;
+      const label = formatRepeatRuleLabel({ ...rule, interval: rule.interval ?? 1 });
+      return rule.from === "completion" ? `${label}, counted from the day it is done` : label;
+    }
+    if (key === "requests") return "Chosen";
+    if (key === "meta" && Array.isArray(rec.links)) {
+      const parsedLinks = readItemLinks(rec);
+      return parsedLinks.length > 0 ? parsedLinks.map(formatItemLinkDisplay).join(", ") : "None";
+    }
+    const keys = Object.keys(rec);
+    if (keys.length === 0) return null;
+    return `{${keys.slice(0, 3).join(", ")}${keys.length > 3 ? ", …" : ""}}`;
+  }
+  return clipText(String(val));
+}
+
+/** Both sides of a long text, or a plain-language multi-place summary when an excerpt would hide changes. */
+function describeTextChange(
+  was: unknown,
+  is: unknown,
+): { before: string | null; after: string | null; labelOverride?: string } {
+  const beforeText = isTextEdit(was) ? was.text : String(was ?? "");
+  const afterText = isTextEdit(is) ? is.text : String(is ?? "");
+
+  if (beforeText.trim().length > 0) {
+    const appended = extractPureAppend(beforeText, afterText);
+    if (appended !== null) {
+      return {
+        labelOverride: "Adds",
+        before: null,
+        after: clipText(appended, LONG_TEXT_CLIP) || null,
+      };
+    }
+
+    const lineDiff = computeLineDiff(beforeText, afterText);
+    const summary = formatLineDiffSummary(lineDiff);
+    const edit =
+      isTextEdit(was) && isTextEdit(is)
+        ? { before: was, after: is }
+        : diffText(beforeText, afterText);
+    const [rawBefore, rawAfter] = excerpts(edit.before, edit.after);
+    const singleBefore = rawBefore.replace(/\s+/g, " ").trim();
+    const singleAfter = rawAfter.replace(/\s+/g, " ").trim();
+    const excerptClipped =
+      singleBefore.length > LONG_TEXT_CLIP || singleAfter.length > LONG_TEXT_CLIP;
+    const isMultiLine = beforeText.includes("\n") || afterText.includes("\n");
+
+    if (
+      summary !== null &&
+      (lineDiff.places > 1 ||
+        lineDiff.removed > 1 ||
+        lineDiff.added > 1 ||
+        excerptClipped ||
+        (isMultiLine && (lineDiff.removed === 0 || lineDiff.added === 0)))
+    ) {
+      return { before: null, after: summary };
+    }
+    return {
+      before: clipText(rawBefore, LONG_TEXT_CLIP) || null,
+      after: clipText(rawAfter, LONG_TEXT_CLIP) || null,
+    };
+  }
+
+  const edit =
+    isTextEdit(was) && isTextEdit(is)
+      ? { before: was, after: is }
+      : diffText(beforeText, afterText);
+  const [before, after] = excerpts(edit.before, edit.after);
+  return {
+    before: clipText(before, LONG_TEXT_CLIP) || null,
+    after: clipText(after, LONG_TEXT_CLIP) || null,
+  };
+}
+
+export function pushChangedField(
+  fields: FieldChange[],
+  key: string,
+  beforeRaw: unknown,
+  afterRaw: unknown,
+  nameOf: NameOf,
+): void {
+  const normBefore = beforeRaw === undefined ? null : beforeRaw;
+  const normAfter = afterRaw === undefined ? null : afterRaw;
+  if (deepEqual(normBefore, normAfter)) return;
+
+  const sameDayDueAt =
+    key === "dueAt" &&
+    typeof normBefore === "string" &&
+    typeof normAfter === "string" &&
+    normBefore.slice(0, 10) === normAfter.slice(0, 10);
+
+  const describe = (value: unknown) =>
+    formatFieldValue(key, value, nameOf, { includeDueTime: sameDayDueAt });
+  let labelOverride: string | undefined;
+  let before: string | null;
+  let after: string | null;
+  if (LONG_TEXTS.has(key)) {
+    const desc = describeTextChange(normBefore, normAfter);
+    before = desc.before;
+    after = desc.after;
+    labelOverride = desc.labelOverride;
+  } else {
+    before = describe(normBefore);
+    after = describe(normAfter);
+  }
+  if (before === after) {
+    after = after ? `${after} (changed)` : "(changed)";
+  }
+  fields.push({
+    field: key,
+    label: labelOverride ?? FIELD_LABELS[key] ?? key,
+    before,
+    after,
+  });
+}
+
+/** Resolves custom field labels for a Space, including soft-deleted fields as historical fallback. */
+function resolveFieldLabels(
+  ctx: CoreContext,
+  spaceId: string | null,
+  at?: string,
+): Map<string, string> {
+  if (!spaceId) return new Map();
+  const byKey = new Map<
+    string,
+    Array<{ label: string; createdAt: string; deletedAt: string | null }>
+  >();
+  for (const def of listAllFieldDefinitions(ctx, spaceId)) {
+    const list = byKey.get(def.key);
+    const entry = { label: def.label, createdAt: def.createdAt, deletedAt: def.deletedAt };
+    if (list) list.push(entry);
+    else byKey.set(def.key, [entry]);
+  }
+  const labels = new Map<string, string>();
+  for (const [key, defs] of byKey) {
+    if (defs.length === 1) {
+      const only = defs[0];
+      if (only) labels.set(key, only.label);
+      continue;
+    }
+    const aliveAt = at
+      ? defs.find((d) => d.createdAt <= at && (d.deletedAt === null || d.deletedAt > at))
+      : undefined;
+    const active = defs.find((d) => d.deletedAt === null);
+    const chosen = aliveAt ?? active ?? defs[0];
+    if (chosen) labels.set(key, chosen.label);
+  }
+  return labels;
+}
+
+/** Finds the Space an item lived in before and after an event, so History keeps historical field names. */
+function resolveItemSpaceAtEvent(
+  ctx: CoreContext,
+  event: EventLogEntry,
+): { spaceBefore: string | null; spaceAfter: string | null } {
+  if (event.patchAfter && "spaceId" in event.patchAfter) {
+    const spaceAfter = (event.patchAfter.spaceId as string | null) ?? null;
+    const spaceBefore =
+      event.patchBefore && "spaceId" in event.patchBefore
+        ? ((event.patchBefore.spaceId as string | null) ?? null)
+        : spaceAfter;
+    return { spaceBefore, spaceAfter };
+  }
+  if (event.entityType === "item") {
+    const historical = ctx.conn.db
+      .prepare(
+        `SELECT json_extract(patch_after_json, '$.spaceId') AS space_id
+         FROM event_log
+         WHERE entity_type = 'item'
+           AND entity_id = ?
+           AND seq <= ?
+           AND patch_after_json IS NOT NULL
+           AND json_type(patch_after_json, '$.spaceId') IS NOT NULL
+         ORDER BY seq DESC
+         LIMIT 1`,
+      )
+      .get(event.entityId, event.seq) as { space_id: string | null } | undefined;
+    if (historical) {
+      const sid = historical.space_id ?? null;
+      return { spaceBefore: sid, spaceAfter: sid };
+    }
+  }
+  const item = ctx.conn.db.prepare("SELECT space_id FROM items WHERE id = ?").get(event.entityId) as
+    | { space_id: string | null }
+    | undefined;
+  const sid = item?.space_id ?? null;
+  return { spaceBefore: sid, spaceAfter: sid };
+}
+
+/** One line per custom field, named by its label rather than its key. */
+export function pushCustomFieldChanges(
+  ctx: CoreContext,
+  fields: FieldChange[],
+  spaceId: string | null,
+  current: Record<string, unknown>,
+  values: unknown,
+  nameOf: NameOf,
+  opts?: { at?: string; spaceBefore?: string | null },
+): void {
+  if (!values || typeof values !== "object") return;
+  const nextRecord = values as Record<string, unknown>;
+  const spaceBefore = opts?.spaceBefore;
+
+  if (spaceBefore !== undefined && spaceBefore !== spaceId) {
+    // Item moved Spaces: ignore internal stashed/remapped keys and only report real value edits
+    const labelsBefore = resolveFieldLabels(ctx, spaceBefore, opts?.at);
+    const labelsAfter = resolveFieldLabels(ctx, spaceId, opts?.at);
+
+    const beforeByLower = new Map<string, { key: string; label: string; value: unknown }>();
+    for (const [key, prev] of Object.entries(current)) {
+      if (isStashedFieldKey(key) || prev === null || prev === undefined) continue;
+      if (
+        spaceBefore !== null &&
+        deepEqual(nextRecord[makeStashedFieldKey(spaceBefore, key)], prev)
+      ) {
+        continue;
+      }
+      const label = labelsBefore.get(key) ?? key;
+      beforeByLower.set(label.trim().toLowerCase(), { key, label, value: prev });
+    }
+
+    const afterByLower = new Map<string, { key: string; label: string; value: unknown }>();
+    for (const [key, next] of Object.entries(nextRecord)) {
+      if (isStashedFieldKey(key) || next === null || next === undefined) continue;
+      if (spaceId !== null && deepEqual(current[makeStashedFieldKey(spaceId, key)], next)) {
+        continue;
+      }
+      const label = labelsAfter.get(key) ?? key;
+      afterByLower.set(label.trim().toLowerCase(), { key, label, value: next });
+    }
+
+    for (const lower of new Set([...beforeByLower.keys(), ...afterByLower.keys()])) {
+      const b = beforeByLower.get(lower);
+      const a = afterByLower.get(lower);
+      const prev = b?.value ?? null;
+      const next = a?.value ?? null;
+      if (deepEqual(prev, next)) continue;
+      fields.push({
+        field: `fields.${a?.key ?? b?.key ?? lower}`,
+        label: a?.label ?? b?.label ?? lower,
+        before: formatFieldValue("", prev, nameOf),
+        after: formatFieldValue("", next, nameOf),
+      });
+    }
+    return;
+  }
+
+  const labels = resolveFieldLabels(ctx, spaceId, opts?.at);
+  for (const [key, next] of Object.entries(nextRecord)) {
+    if (isStashedFieldKey(key)) continue;
+    const previous = current[key] ?? null;
+    if (deepEqual(previous, next)) continue;
+    fields.push({
+      field: `fields.${key}`,
+      label: labels.get(key) ?? key,
+      before: formatFieldValue("", previous, nameOf),
+      after: formatFieldValue("", next, nameOf),
+    });
+  }
+}
+
+/** Fields with a name that people never see or change themselves. */
+export const NOT_IN_HISTORY = new Set(["key", "kind", "externalRef"]);
+
+/**
+ * What a change did to each field. Only fields with a name count: the rest are for B4Work itself,
+ * such as the position in a list.
+ */
+function describeEventChanges(
+  ctx: CoreContext,
+  event: EventLogEntry,
+  nameOf: NameOf,
+): FieldChange[] {
+  const { patchBefore, patchAfter } = event;
+  if (!patchBefore || !patchAfter) return [];
+  const changes: FieldChange[] = [];
+
+  for (const key of new Set([...Object.keys(patchBefore), ...Object.keys(patchAfter)])) {
+    const label = FIELD_LABELS[key];
+    const was = patchBefore[key] ?? null;
+    const is = patchAfter[key] ?? null;
+    if (!label || NOT_IN_HISTORY.has(key) || deepEqual(was, is)) continue;
+
+    const add = (before: string | null, after: string | null, name = label) => {
+      if (before !== after) changes.push({ field: key, label: name, before, after });
+    };
+    if (key === "fields") {
+      const { spaceBefore, spaceAfter } = resolveItemSpaceAtEvent(ctx, event);
+      const current = asRecord(was);
+      const next = { ...asRecord(is) };
+      for (const field of Object.keys(current)) next[field] ??= null;
+      pushCustomFieldChanges(ctx, changes, spaceAfter, current, next, nameOf, {
+        at: event.createdAt,
+        spaceBefore,
+      });
+    } else if (key === "meta") {
+      // Links are the only part of it that people know
+      const links = (meta: unknown) =>
+        formatFieldValue("meta", { links: asRecord(meta).links ?? [] }, nameOf);
+      add(links(was), links(is), "Links");
+    } else if (key === "settings") {
+      const [before, after] = [asRecord(was), asRecord(is)];
+      for (const part of Object.keys({ ...before, ...after })) {
+        if (part in FIELD_LABELS)
+          pushChangedField(changes, part, before[part], after[part], nameOf);
+      }
+    } else if (key === "completedAt") {
+      // Moving to a finished status says it already
+      if (!("statusId" in patchAfter)) add(was ? "Done" : "Open", is ? "Done" : "Open", "State");
+    } else if (key === "archivedAt") {
+      add(was ? "Archived" : "Active", is ? "Archived" : "Active", "State");
+    } else {
+      pushChangedField(changes, key, was, is, nameOf);
+    }
+  }
+  return changes;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+export function toHistoryEntries(ctx: CoreContext, events: EventLogEntry[]): HistoryEntry[] {
+  const nameOf = nameLookup(ctx);
+  return events.map((event) => {
+    const { patchBefore, patchAfter, ...entry } = event;
+    const hasDetails = !event.redacted && (patchBefore !== null || patchAfter !== null);
+    return { ...entry, changes: describeEventChanges(ctx, event, nameOf), hasDetails };
+  });
+}

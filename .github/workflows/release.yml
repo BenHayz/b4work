@@ -1,0 +1,64 @@
+name: Release
+
+# Checks a version, tries it on every system and prepares its release as a draft. Someone has to
+# read and publish that. See docs/RELEASING.md.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # A trial: everything except the release
+
+permissions:
+  contents: read
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Write the notes, unless the tag isn't the version in the code
+        run: |
+          node scripts/release-notes.mjs "$TAG" > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: notes.md
+          retention-days: 1
+
+  checks:
+    needs: notes
+    uses: ./.github/workflows/ci.yml
+
+  installer:
+    needs: notes
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/installer.yml
+
+  draft:
+    needs: [checks, installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4 # The files that the installer was tried with
+      - run: npm pack ./b4work && mv b4work-*.tgz b4work.tgz && tar -tzf b4work.tgz
+      - name: Prepare the release
+        if: github.ref_type == 'tag'
+        run: >
+          gh release create "$GITHUB_REF_NAME" b4work.tgz --draft --verify-tag
+          --title "B4Work ${GITHUB_REF_NAME#v}" --notes-file notes/notes.md
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}

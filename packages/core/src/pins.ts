@@ -1,0 +1,454 @@
+import {
+  BUILTIN_SMART_VIEW_BY_ID,
+  type PageKind,
+  type PinEntityType,
+  type PinnedEntry,
+  type SmartView,
+  type Space,
+  type TogglePinInput,
+} from "@b4work/contracts";
+import type { CoreContext, MutationOptions } from "./context.ts";
+import { B4WorkError } from "./errors.ts";
+import { getItemRaw } from "./items.ts";
+import { safeJsonParse } from "./mappers.ts";
+import { getPageRaw } from "./pages.ts";
+import { getSmartView, listSmartViews } from "./smartViews.ts";
+import { listSpaces } from "./spaces.ts";
+
+export const MAX_PINNED_ENTRIES = 12;
+const PINNED_STATE_KEY = "pinned_entries";
+
+interface RawPinRef {
+  entityType: PinEntityType;
+  id: string;
+  pinnedAt: string;
+}
+
+function loadRawPinRefs(ctx: CoreContext): RawPinRef[] {
+  const row = ctx.conn.db
+    .prepare("SELECT value_json FROM app_state WHERE key = ?")
+    .get(PINNED_STATE_KEY) as { value_json: string } | undefined;
+  if (!row) return [];
+
+  const parsed = safeJsonParse<unknown>(row.value_json, []);
+  if (!Array.isArray(parsed)) return [];
+
+  const seen = new Set<string>();
+  const clean: RawPinRef[] = [];
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    const entityType = obj.entityType;
+    const id = obj.id;
+    const pinnedAt = obj.pinnedAt;
+    if (
+      (entityType !== "item" && entityType !== "page" && entityType !== "smart_view") ||
+      typeof id !== "string" ||
+      !id.trim()
+    ) {
+      continue;
+    }
+    const key = `${entityType}:${id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push({
+      entityType,
+      id,
+      pinnedAt: typeof pinnedAt === "string" && pinnedAt ? pinnedAt : ctx.nowIso(),
+    });
+  }
+  return clean;
+}
+
+function saveRawPinRefs(ctx: CoreContext, refs: readonly RawPinRef[]): void {
+  const now = ctx.nowIso();
+  const valueJson = JSON.stringify(refs);
+  ctx.conn.db
+    .prepare(
+      `INSERT INTO app_state (key, value_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    )
+    .run(PINNED_STATE_KEY, valueJson, now);
+}
+
+function isGlobalPagesRouteEnabled(ctx: CoreContext): boolean {
+  const mod = ctx.listEffectiveModules().find((m) => m.manifest.id === "pages");
+  return Boolean(mod && mod.globalMode === "enabled" && mod.effectiveEnabled);
+}
+
+function isPageVisibleForPin(ctx: CoreContext, spaceId: string | null): boolean {
+  if (spaceId !== null) {
+    return ctx.isModuleEnabled("pages", spaceId);
+  }
+  // In `per_space` mode, global `/pages` redirects to Settings -> hide personal pinned pages!
+  return isGlobalPagesRouteEnabled(ctx);
+}
+
+function isAgentsVisibleForPins(ctx: CoreContext): boolean {
+  const mod = ctx.listEffectiveModules().find((m) => m.manifest.id === "agents");
+  return Boolean(mod && mod.globalMode !== "disabled");
+}
+
+function isSmartViewVisibleForPin(ctx: CoreContext, sv: SmartView): boolean {
+  if (sv.missingSpace) return false;
+  if (!isAgentsVisibleForPins(ctx)) {
+    if (sv.filter.waitingOn === "agent" || sv.filter.hasAgentRef === true) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function listHydratedPins(
+  ctx: CoreContext,
+  spacesById?: ReadonlyMap<string, Space>,
+): PinnedEntry[] {
+  const refs = loadRawPinRefs(ctx);
+  if (refs.length === 0) return [];
+
+  const spaceMap = spacesById ?? new Map<string, Space>(listSpaces(ctx).map((sp) => [sp.id, sp]));
+  const hasSmartViewRef = refs.some((r) => r.entityType === "smart_view");
+  const smartViewMap = hasSmartViewRef
+    ? new Map<string, SmartView>(listSmartViews(ctx).map((sv) => [sv.id, sv]))
+    : null;
+  const agentsVisible = hasSmartViewRef ? isAgentsVisibleForPins(ctx) : true;
+  const result: PinnedEntry[] = [];
+
+  for (const ref of refs) {
+    if (result.length >= MAX_PINNED_ENTRIES) break;
+
+    if (ref.entityType === "item") {
+      const item = ctx.getItem(ref.id);
+      if (!item || item.archivedAt !== null) continue;
+      const sp = item.spaceId ? (spaceMap.get(item.spaceId) ?? null) : null;
+      result.push({
+        entityType: "item",
+        id: item.id,
+        title: item.title,
+        spaceId: item.spaceId,
+        spaceSlug: sp?.slug ?? null,
+        spaceColor: sp?.color ?? null,
+        completed: Boolean(item.completedAt),
+        pinnedAt: ref.pinnedAt,
+      });
+    } else if (ref.entityType === "page") {
+      const page = ctx.getPage(ref.id);
+      if (!page) continue;
+      if (!isPageVisibleForPin(ctx, page.spaceId)) continue;
+      const sp = page.spaceId ? (spaceMap.get(page.spaceId) ?? null) : null;
+      result.push({
+        entityType: "page",
+        id: page.id,
+        title: page.title,
+        spaceId: page.spaceId,
+        spaceSlug: sp?.slug ?? null,
+        spaceColor: sp?.color ?? null,
+        kind: page.kind as PageKind,
+        pinnedAt: ref.pinnedAt,
+      });
+    } else {
+      const builtin = BUILTIN_SMART_VIEW_BY_ID.get(ref.id);
+      if (builtin) {
+        if (builtin.requiresAgents && !agentsVisible) continue;
+        result.push({
+          entityType: "smart_view",
+          id: builtin.id,
+          title: builtin.name,
+          icon: builtin.icon,
+          color: null,
+          isBuiltin: true,
+          pinnedAt: ref.pinnedAt,
+        });
+        continue;
+      }
+      const sv = smartViewMap?.get(ref.id);
+      if (!sv || !isSmartViewVisibleForPin(ctx, sv)) continue;
+      result.push({
+        entityType: "smart_view",
+        id: sv.id,
+        title: sv.name,
+        icon: sv.icon,
+        color: sv.color,
+        isBuiltin: false,
+        pinnedAt: ref.pinnedAt,
+      });
+    }
+  }
+
+  return result;
+}
+
+export function resolvePinTitle(ctx: CoreContext, entityType: PinEntityType, id: string): string {
+  if (entityType === "item") {
+    return getItemRaw(ctx, id)?.title ?? id;
+  }
+  if (entityType === "page") {
+    return getPageRaw(ctx, id)?.title ?? id;
+  }
+  const builtin = BUILTIN_SMART_VIEW_BY_ID.get(id);
+  if (builtin) return builtin.name;
+  return getSmartView(ctx, id)?.name ?? id;
+}
+
+export function isEntityPinned(ctx: CoreContext, entityType: PinEntityType, id: string): boolean {
+  return loadRawPinRefs(ctx).some((r) => r.entityType === entityType && r.id === id);
+}
+
+function pruneDeadPinRefs(ctx: CoreContext, refs: readonly RawPinRef[]): RawPinRef[] {
+  return refs.filter((r) => {
+    if (r.entityType === "item") {
+      const it = ctx.getItem(r.id);
+      return Boolean(it && it.archivedAt === null);
+    }
+    if (r.entityType === "page") {
+      return Boolean(ctx.getPage(r.id));
+    }
+    if (BUILTIN_SMART_VIEW_BY_ID.has(r.id)) return true;
+    const sv = getSmartView(ctx, r.id);
+    return Boolean(sv && !sv.missingSpace);
+  });
+}
+
+export function togglePin(
+  ctx: CoreContext,
+  input: TogglePinInput,
+  options: MutationOptions = {},
+): { pinned: boolean; pins: PinnedEntry[] } {
+  if (options.actor?.type === "agent") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may modify pinned favorites");
+  }
+
+  return ctx.conn.transaction(() => {
+    const refs = loadRawPinRefs(ctx);
+    const existsIdx = refs.findIndex((r) => r.entityType === input.entityType && r.id === input.id);
+
+    let pinned: boolean;
+    let targetTitle = input.id;
+    let nextRefs: RawPinRef[];
+    let patchBefore: Record<string, unknown>;
+    let patchAfter: Record<string, unknown>;
+
+    if (existsIdx !== -1) {
+      // Unpinning ALWAYS succeeds even if the underlying item/page/view was deleted or module-disabled!
+      const removed = refs[existsIdx] as RawPinRef;
+      targetTitle = resolvePinTitle(ctx, input.entityType, input.id);
+      nextRefs = refs.filter((_, idx) => idx !== existsIdx);
+      pinned = false;
+      patchBefore = {
+        entityType: input.entityType,
+        id: input.id,
+        pinned: true,
+        index: existsIdx,
+        pinnedAt: removed.pinnedAt,
+      };
+      patchAfter = {
+        entityType: input.entityType,
+        id: input.id,
+        pinned: false,
+        index: null,
+        pinnedAt: null,
+      };
+    } else {
+      if (input.entityType === "item") {
+        const item = ctx.getItem(input.id);
+        if (!item) {
+          throw new B4WorkError("NOT_FOUND", `Item not found: ${input.id}`);
+        }
+        if (item.archivedAt !== null) {
+          throw new B4WorkError("VALIDATION", "Cannot pin an archived item");
+        }
+        targetTitle = item.title;
+      } else if (input.entityType === "page") {
+        const page = ctx.getPage(input.id);
+        if (!page) {
+          throw new B4WorkError("NOT_FOUND", `Page not found: ${input.id}`);
+        }
+        if (!isPageVisibleForPin(ctx, page.spaceId)) {
+          throw new B4WorkError("MODULE_DISABLED", 'Module "pages" is not enabled for this scope');
+        }
+        targetTitle = page.title;
+      } else {
+        const builtin = BUILTIN_SMART_VIEW_BY_ID.get(input.id);
+        if (builtin) {
+          if (builtin.requiresAgents && !isAgentsVisibleForPins(ctx)) {
+            throw new B4WorkError("MODULE_DISABLED", 'Module "agents" is disabled');
+          }
+          targetTitle = builtin.name;
+        } else {
+          const sv = getSmartView(ctx, input.id);
+          if (!sv) {
+            throw new B4WorkError("NOT_FOUND", `View not found: ${input.id}`);
+          }
+          if (sv.missingSpace) {
+            throw new B4WorkError(
+              "VALIDATION",
+              "The Space of this view was deleted. Pick another one first.",
+            );
+          }
+          if (!isSmartViewVisibleForPin(ctx, sv)) {
+            throw new B4WorkError("MODULE_DISABLED", 'Module "agents" is disabled');
+          }
+          targetTitle = sv.name;
+        }
+      }
+
+      // Prune permanently deleted/archived refs before enforcing the 12-pin cap,
+      // while preserving non-deleted pages and agent views even when a module is temporarily disabled!
+      const cleaned = pruneDeadPinRefs(ctx, refs);
+
+      if (cleaned.length >= MAX_PINNED_ENTRIES) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `Maximum of ${MAX_PINNED_ENTRIES} pinned entries reached. Unpin one first.`,
+        );
+      }
+
+      const pinnedAt = ctx.nowIso();
+      nextRefs = [
+        ...cleaned,
+        {
+          entityType: input.entityType,
+          id: input.id,
+          pinnedAt,
+        },
+      ];
+      pinned = true;
+      patchBefore = {
+        entityType: input.entityType,
+        id: input.id,
+        pinned: false,
+        index: null,
+        pinnedAt: null,
+      };
+      patchAfter = {
+        entityType: input.entityType,
+        id: input.id,
+        pinned: true,
+        index: nextRefs.length - 1,
+        pinnedAt,
+      };
+    }
+
+    saveRawPinRefs(ctx, nextRefs);
+
+    ctx.recordEvent({
+      options,
+      action: pinned ? "pin.added" : "pin.removed",
+      entityType: "pin",
+      entityId: input.id,
+      summary: pinned ? `Pinned "${targetTitle}"` : `Unpinned "${targetTitle}"`,
+      patchBefore,
+      patchAfter,
+    });
+
+    return {
+      pinned,
+      pins: listHydratedPins(ctx),
+    };
+  });
+}
+
+export function applyPinPatchReverse(
+  ctx: CoreContext,
+  entityId: string,
+  patchBefore: Record<string, unknown> | null,
+  patchAfter: Record<string, unknown> | null,
+): void {
+  if (!patchBefore || typeof patchBefore.pinned !== "boolean") {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this: this sidebar change was saved without the previous state.",
+    );
+  }
+  const rawType = patchBefore.entityType ?? patchAfter?.entityType;
+  if (rawType !== "item" && rawType !== "page" && rawType !== "smart_view") {
+    throw new B4WorkError("VALIDATION", "Can't undo this: unknown pinned entry type.");
+  }
+  const entityType: PinEntityType = rawType;
+  const id = typeof patchBefore.id === "string" && patchBefore.id ? patchBefore.id : entityId;
+  const title = resolvePinTitle(ctx, entityType, id);
+  const targetPinned = patchBefore.pinned;
+  const expectedPinned =
+    patchAfter && typeof patchAfter.pinned === "boolean" ? patchAfter.pinned : !targetPinned;
+
+  const refs = loadRawPinRefs(ctx);
+  const currentlyPinned = refs.some((r) => r.entityType === entityType && r.id === id);
+
+  if (currentlyPinned !== expectedPinned) {
+    throw new B4WorkError(
+      "CONFLICT",
+      `Can't undo this: "${title}" was ${currentlyPinned ? "pinned" : "unpinned"} again later. Undo that first.`,
+      { field: "pinned", entityTitle: title },
+    );
+  }
+
+  if (!targetPinned) {
+    saveRawPinRefs(
+      ctx,
+      refs.filter((r) => !(r.entityType === entityType && r.id === id)),
+    );
+    return;
+  }
+
+  // Re-pinning: verify target still exists and is pinnable
+  if (entityType === "item") {
+    const item = ctx.getItem(id);
+    if (!item) {
+      throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: it is in the Trash.`);
+    }
+    if (item.archivedAt !== null) {
+      throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: it is archived.`);
+    }
+  } else if (entityType === "page") {
+    const page = ctx.getPage(id);
+    if (!page) {
+      throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: it is in the Trash.`);
+    }
+    if (!isPageVisibleForPin(ctx, page.spaceId)) {
+      throw new B4WorkError("MODULE_DISABLED", 'Module "pages" is not enabled for this scope');
+    }
+  } else {
+    const builtin = BUILTIN_SMART_VIEW_BY_ID.get(id);
+    if (builtin) {
+      if (builtin.requiresAgents && !isAgentsVisibleForPins(ctx)) {
+        throw new B4WorkError("MODULE_DISABLED", 'Module "agents" is disabled');
+      }
+    } else {
+      const sv = getSmartView(ctx, id);
+      if (!sv) {
+        throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: the view was deleted.`);
+      }
+      if (sv.missingSpace) {
+        throw new B4WorkError(
+          "CONFLICT",
+          `Can't pin "${title}" back: the Space of this view was deleted.`,
+        );
+      }
+      if (!isSmartViewVisibleForPin(ctx, sv)) {
+        throw new B4WorkError("MODULE_DISABLED", 'Module "agents" is disabled');
+      }
+    }
+  }
+
+  const cleaned = pruneDeadPinRefs(ctx, refs);
+  if (cleaned.length >= MAX_PINNED_ENTRIES) {
+    throw new B4WorkError(
+      "CONFLICT",
+      `Can't pin "${title}" back: there are already ${MAX_PINNED_ENTRIES} pinned items in the sidebar. Unpin one first.`,
+    );
+  }
+
+  const desiredIndex =
+    typeof patchBefore.index === "number" && Number.isInteger(patchBefore.index)
+      ? Math.max(0, Math.min(patchBefore.index, cleaned.length))
+      : cleaned.length;
+  const pinnedAt =
+    typeof patchBefore.pinnedAt === "string" && patchBefore.pinnedAt
+      ? patchBefore.pinnedAt
+      : ctx.nowIso();
+
+  const nextRefs = [...cleaned];
+  nextRefs.splice(desiredIndex, 0, { entityType, id, pinnedAt });
+  saveRawPinRefs(ctx, nextRefs);
+}

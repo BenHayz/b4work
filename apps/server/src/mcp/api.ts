@@ -1,0 +1,169 @@
+import { randomUUID } from "node:crypto";
+import type { AddedFile, Proposal } from "@b4work/contracts";
+import type { B4WorkCore } from "@b4work/core";
+
+type QueryValue = string | number | boolean | null | undefined | readonly string[];
+export type Query = Record<string, QueryValue>;
+
+/** One of the commands in `packages/core/src/commands.ts`, with what it needs. */
+export interface Command {
+  commandId: string;
+  payload: Record<string, unknown>;
+}
+
+/** Who makes a change, and which other changes can be undone with it. */
+export interface ChangeBy {
+  agentId: string;
+  batchId: string;
+  threadId: string;
+}
+
+export interface RequestOutcome {
+  proposal: Proposal;
+  /** Whether the user allows this without being asked. */
+  autoApproved: boolean;
+  batchId: string | null;
+}
+
+/** What agents can do with B4Work, whether it is running or not. */
+export interface AgentApi {
+  get<T>(path: string, query?: Query): Promise<T>;
+  run<T>(command: Command, by: ChangeBy): Promise<T>;
+  /** Asks the user first. */
+  propose(
+    command: Command,
+    request: { title: string; fromOutside?: boolean },
+    by: ChangeBy,
+  ): Promise<RequestOutcome>;
+  /** The content of a file that a text points to. */
+  getFile(address: string): Promise<Uint8Array>;
+  addFile(name: string, content: Uint8Array): Promise<AddedFile>;
+}
+
+export class ApiError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+  }
+}
+
+type Send = (path: string, init: RequestInit) => Response | Promise<Response>;
+
+const TIMEOUT_MS = 30_000;
+
+export function connectToDaemon(baseUrl: string, token: string): AgentApi {
+  const root = baseUrl.replace(/\/+$/, "");
+  return createApi(token, async (path, init) => {
+    try {
+      return await fetch(root + path, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch (err) {
+      throw err instanceof Error && err.name === "TimeoutError"
+        ? new ApiError("B4Work didn't answer in time. Try again.", "TIMEOUT")
+        : new ApiError("B4Work isn't running. The user can start it with `b4work start`.", "OFF");
+    }
+  });
+}
+
+/** Works on the data file itself, for when B4Work isn't running, with the same code and rules. */
+export async function openDataFile(core: B4WorkCore): Promise<AgentApi> {
+  const { createApp } = await import("../app.ts");
+  const agentToken = randomUUID();
+  const app = createApp(core, { authToken: randomUUID(), agentToken });
+  return createApi(agentToken, (path, init) => app.request(path, init));
+}
+
+function createApi(token: string, send: Send): AgentApi {
+  const ask = async (path: string, init: RequestInit = {}): Promise<Response> => {
+    const headers = { ...init.headers, authorization: `Bearer ${token}` };
+    const response = await send(path, { ...init, headers });
+    if (!response.ok) throw await readError(response);
+    return response;
+  };
+  const request = async <T>(path: string, init?: RequestInit): Promise<T> =>
+    (await (await ask(path, init)).json()) as T;
+  const post = <T>(path: string, body: unknown, by: ChangeBy) =>
+    request<T>(path, {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: {
+        "content-type": "application/json",
+        "x-b4work-actor-type": "agent",
+        "x-b4work-actor-id": by.agentId,
+        "x-b4work-batch-id": by.batchId,
+        "x-b4work-thread-id": by.threadId,
+      },
+    });
+
+  return {
+    get: (path, query = {}) => request(path + toSearch(query)),
+    run: async <T>({ commandId, payload }: Command, by: ChangeBy) =>
+      (await post<{ result: T }>(`/api/commands/${commandId}`, payload, by)).result,
+    propose: ({ commandId, payload }, { title, fromOutside }, by) =>
+      post("/api/proposals", { commandId, payload, title, tainted: fromOutside }, by),
+    getFile: async (address) => new Uint8Array(await (await ask(address)).arrayBuffer()),
+    addFile: async (name, content) => {
+      const { file } = await request<{ file: AddedFile }>(path`/api/files?name=${name}`, {
+        method: "POST",
+        // Its types leave out that this can be sent as it is
+        body: content as Uint8Array<ArrayBuffer>,
+        headers: { "content-type": "application/octet-stream" },
+      });
+      return file;
+    },
+  };
+}
+
+function toSearch(query: Query): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    // For the API, null as a text means "none", such as items without a Space
+    if (value !== undefined) search.set(key, String(value));
+  }
+  return search.size > 0 ? `?${search}` : "";
+}
+
+async function readError(response: Response): Promise<ApiError> {
+  if (response.status === 401) {
+    return new ApiError(
+      "B4Work doesn't accept this connection anymore. The user can connect you again in B4Work, under Settings > Connections.",
+      "UNAUTHORIZED",
+    );
+  }
+  // Files answer in words, because people open them in a tab
+  const isWords = response.headers.get("content-type")?.startsWith("text/plain");
+  const body = (
+    isWords ? { error: await response.text() } : await response.json().catch(() => ({}))
+  ) as {
+    error?: string;
+    code?: string;
+    issues?: Array<{ path: Array<string | number>; message: string }>;
+  };
+  const issues = (body.issues ?? [])
+    .slice(0, 5)
+    .map(({ path, message }) => (path.length > 0 ? `${path.join(".")}: ${message}` : message));
+  const message = body.error ?? `B4Work answered with an error (${response.status})`;
+  return new ApiError(
+    issues.length > 0 ? `${message}: ${issues.join("; ")}` : message,
+    body.code ?? "UNKNOWN",
+  );
+}
+
+/** Fills ids into an address. They come from agents, so they must not lead anywhere else. */
+export function path(parts: TemplateStringsArray, ...ids: string[]): string {
+  const encoded = ids.map((id) => {
+    if (/^\.{0,2}$/.test(id)) throw new Error(`"${id}" isn't an ID.`);
+    return encodeURIComponent(id);
+  });
+  return String.raw({ raw: parts }, ...encoded);
+}
+
+/** For what is only there while a module is on. */
+export function orIfOff<T>(fallback: T): (err: unknown) => T {
+  return (err) => {
+    if (err instanceof ApiError && err.code === "MODULE_DISABLED") return fallback;
+    throw err;
+  };
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs the app as Node.js, so that B4Work needs nothing else on this computer. It works like any
+# other Node: node <script> [arguments]
+ELECTRON_RUN_AS_NODE=1 exec "${0%/*}/../MacOS/B4Work" "$@"

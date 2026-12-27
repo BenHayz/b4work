@@ -1,0 +1,116 @@
+import type { Item } from "@b4work/contracts";
+import type { DraggableSyntheticListeners } from "@dnd-kit/core";
+import type { ReactNode } from "react";
+import type { ItemSelection } from "../lib/useItemSelection.ts";
+import { useNearScreen } from "../lib/useNearScreen.ts";
+import { CompleteButton } from "./CompleteButton.tsx";
+import { SelectBox } from "./SelectBox.tsx";
+
+/** For a control inside the badges, so that a click does not open the item. */
+export const ROW_CONTROL = "relative z-10 has-aria-expanded:z-40";
+
+/**
+ * An item in a list. A click anywhere opens it, except on its controls. What does not fit next to the
+ * title goes below it.
+ */
+export function ItemRow(props: {
+  item: Item;
+  /** Its place in a list that is long. */
+  rowIndex?: number;
+  canceled?: boolean;
+  /** The keyboard is at this row. Leave it out where the keyboard can't go through the list. */
+  focused?: boolean;
+  /** For a list where several items can be picked. */
+  selection?: Pick<ItemSelection, "isSelected" | "isSelecting" | "toggleItem">;
+  onToggleDone: () => void;
+  onOpen: () => void;
+  /** For a list that can be put in another order. The controls in the row don't drag it. */
+  dragListeners?: DraggableSyntheticListeners;
+  badges: ReactNode;
+  /** More about the item, below its title. */
+  details?: ReactNode;
+  /** Controls at the end of the row. */
+  children?: ReactNode;
+  /** Shows once the pointer or the keyboard gets to the row. Touch screens open the item instead. */
+  menu?: ReactNode;
+}) {
+  const { item, selection } = props;
+  const isSelected = selection?.isSelected(item.id) ?? false;
+  const isClosed = Boolean(item.completedAt) || props.canceled;
+  const { ref, isNear, style } = useNearScreen(props.rowIndex);
+  // Far from the screen, this is the room of what is before the title, so that the title stays there
+  const start = isNear ? "pl-3" : selection ? "pl-16.5 pointer-coarse:pl-10" : "pl-10";
+  return (
+    <div
+      ref={ref}
+      style={style}
+      data-kb-item-id={props.focused === undefined ? undefined : item.id}
+      data-kb-focused={props.focused ? "true" : undefined}
+      className={`group relative flex flex-wrap items-start gap-x-2.5 gap-y-1 py-1.5 pr-2 pointer-coarse:py-2 ${start} ${
+        props.focused
+          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset"
+          : isSelected
+            ? "bg-accent/10"
+            : "hover:bg-surface-hover/40"
+      }`}
+    >
+      {/* Everything in the first line is as high as this, so that a longer title moves nothing */}
+      {isNear && (
+        <div className="flex h-7.5 items-center gap-2.5">
+          {selection && (
+            <SelectBox
+              title={item.title}
+              checked={isSelected}
+              selecting={selection.isSelecting}
+              onToggle={(shiftKey) => selection.toggleItem(item.id, shiftKey)}
+            />
+          )}
+          <CompleteButton
+            title={item.title}
+            done={Boolean(item.completedAt)}
+            canceled={props.canceled}
+            onToggle={props.onToggleDone}
+          />
+        </div>
+      )}
+      <div className="flex min-w-0 flex-1 basis-56 flex-wrap items-start gap-x-3">
+        <button
+          type="button"
+          data-kb-item-trigger={props.focused === undefined ? undefined : ""}
+          data-kb-row-title
+          onClick={props.onOpen}
+          {...props.dragListeners}
+          className={`touch-manipulation max-w-full min-w-0 flex-auto py-[5px] text-left text-sm outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
+            isClosed ? "text-ink-muted line-through" : "text-ink-primary"
+          }`}
+        >
+          <span className="line-clamp-3 break-words">{item.title}</span>
+        </button>
+        {isNear && (
+          <div className="flex min-h-7.5 max-w-full flex-wrap items-center gap-1.5 py-1 empty:hidden">
+            {props.badges}
+          </div>
+        )}
+        {isNear && props.details && (
+          <div className="basis-full space-y-0.5 pb-1 text-xs text-ink-secondary">
+            {props.details}
+          </div>
+        )}
+      </div>
+      {isNear && props.children && (
+        <div
+          className={`${ROW_CONTROL} ml-auto flex min-h-7.5 flex-wrap items-center justify-end gap-1.5`}
+        >
+          {props.children}
+        </div>
+      )}
+      {isNear && props.menu && (
+        <div
+          className={`${ROW_CONTROL} flex h-7.5 items-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-aria-expanded:opacity-100 pointer-coarse:hidden`}
+        >
+          {props.menu}
+        </div>
+      )}
+    </div>
+  );
+}

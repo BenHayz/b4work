@@ -1,0 +1,433 @@
+/*
+ * Formatted text: pages in the editor, and Markdown everywhere else. All sizes follow the font size
+ * around it, so that a page, the notes of an item and a comment look alike.
+ */
+
+.b4-document {
+  line-height: 1.625;
+  overflow-wrap: anywhere;
+}
+
+.b4-document :where(p, ul, ol, dl, blockquote, pre, details, .tableWrapper, [data-callout]) {
+  margin-block: 0.7em;
+}
+.b4-document :where(h1, h2, h3, h4, h5, h6) {
+  margin: 1.4em 0 0.4em;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.b4-document h1 {
+  font-size: 1.65em;
+}
+.b4-document h2 {
+  font-size: 1.3em;
+}
+.b4-document h3 {
+  font-size: 1.1em;
+}
+.b4-document :where(h5, h6) {
+  color: var(--color-ink-secondary);
+}
+
+/* The box around some text has a padding of its own */
+.b4-document > :first-child,
+.b4-document :where(li, li > div, td, th, blockquote, details, [data-callout]) > :first-child {
+  margin-top: 0;
+}
+.b4-document > :last-child,
+.b4-document :where(li, li > div, td, th, blockquote, details, [data-callout]) > :last-child {
+  margin-bottom: 0;
+}
+
+/* Lists. A checkbox takes the place of the bullet, whether a list came from the editor or not. */
+.b4-document :where(ul, ol) {
+  padding-left: 1.6em;
+}
+.b4-document ul {
+  list-style: disc;
+}
+.b4-document ul ul {
+  list-style: circle;
+}
+.b4-document ol {
+  list-style: decimal;
+}
+.b4-document li {
+  position: relative;
+  margin-block: 0.25em;
+}
+.b4-document li::marker {
+  color: var(--color-ink-muted);
+}
+.b4-document li :where(p, ul, ol) {
+  margin-block: 0.25em;
+}
+.b4-document li:has(> input, > label, > p:first-child > input) {
+  list-style: none;
+}
+.b4-document :where(li > input, li > label, li > p:first-child > input) {
+  position: absolute;
+  top: 0.325em;
+  left: -1.5em;
+}
+.b4-document li > label {
+  /* Easier to hit than the box itself */
+  top: 0.025em;
+  left: -1.8em;
+  padding: 0.3em;
+}
+.b4-document input[type="checkbox"] {
+  display: block;
+  width: 1em;
+  height: 1em;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
+.b4-document input[type="checkbox"]:enabled {
+  cursor: pointer;
+}
+
+.b4-document blockquote {
+  padding-left: 1em;
+  border-left: 3px solid var(--color-border-strong);
+  color: var(--color-ink-secondary);
+}
+.b4-document hr {
+  margin-block: 1.6em;
+  border: 0;
+  border-top: 1px solid var(--color-border-strong);
+}
+.b4-document summary {
+  cursor: pointer;
+}
+
+/* Code, which is easier to tell apart by what is around it than by a color of its own */
+.b4-document :where(code, kbd, pre) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.b4-document :where(code, kbd) {
+  padding: 0.1em 0.35em;
+  border-radius: 0.3em;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: 0.88em;
+}
+.b4-document pre {
+  position: relative;
+  overflow-x: auto;
+  padding: 0.8em 1em;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  font-size: 0.88em;
+  white-space: pre-wrap;
+  tab-size: 2;
+}
+.b4-document pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+.b4-document mark {
+  padding: 0.05em 0.2em;
+  border-radius: 0.2em;
+  background: color-mix(in srgb, var(--color-warning) 28%, transparent);
+  color: inherit;
+}
+
+/* HTML and the addresses of links, which nobody wants to read but which must not get lost */
+.b4-document [data-source] {
+  color: var(--color-ink-muted);
+}
+.b4-document pre[data-source]::before {
+  float: right;
+  margin-left: 1em;
+  content: "HTML";
+  font-family: var(--font-sans);
+}
+.b4-document pre[data-source="links"]::before {
+  content: "Addresses";
+}
+
+/* The part that B4Work writes itself is between two of these */
+.b4-document [data-summary-mark] {
+  border-top: 1px dashed var(--color-border-strong);
+  color: var(--color-ink-muted);
+  font-size: 0.8em;
+}
+.b4-document [data-summary-mark*=":start"]::before {
+  display: block;
+  padding-top: 0.4em;
+  content: "B4Work keeps the part between these lines up to date. Your own words go below it.";
+}
+.b4-document [data-summary-mark*=":end"] {
+  margin-top: 1.2em;
+}
+
+.b4-document .tableWrapper {
+  overflow-x: auto;
+}
+.b4-document table {
+  min-width: min(100%, 24em);
+  border-collapse: collapse;
+}
+.b4-document :where(th, td) {
+  position: relative;
+  min-width: 4em;
+  padding: 0.4em 0.75em;
+  border: 1px solid var(--color-border-strong);
+  /* A table without enough room scrolls, rather than breaking words in two */
+  overflow-wrap: break-word;
+  text-align: left;
+  vertical-align: top;
+}
+.b4-document :where(th, td)[align="center"] {
+  text-align: center;
+}
+.b4-document :where(th, td)[align="right"] {
+  text-align: right;
+}
+.b4-document th {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  font-weight: 600;
+}
+
+/* Pictures. A screenshot of a phone would fill the window, so it opens in a larger view. */
+.b4-document img {
+  display: inline-block;
+  max-width: 100%;
+  max-height: 32em;
+  border-radius: 0.5em;
+}
+.b4-document [data-picture] {
+  max-width: 100%;
+  border-radius: 0.5em;
+  cursor: zoom-in;
+}
+.b4-document [data-picture]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+/* A picture that is not shown, and a file that is on its way */
+.b4-document :is(.picture:has(> span), .arriving) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25em 0.75em;
+  padding: 0.35em 0.75em;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: 0.5em;
+  color: var(--color-ink-secondary);
+}
+.b4-document .picture > button {
+  color: var(--color-link);
+  text-decoration: underline;
+}
+
+/* Links to web sites are underlined, and links to pages look like a label */
+.b4-document :where(a, [data-page]) {
+  color: var(--color-link);
+  cursor: pointer;
+}
+.b4-document a[href] {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 0.2em;
+}
+.b4-document a[href]:hover {
+  text-decoration-color: currentColor;
+}
+.b4-document a[href^="/files/"]::before {
+  --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.4 8.6a2 2 0 0 0 2.8 2.8l8.4-8.6a4 4 0 1 0-5.7-5.6l-8.3 8.5a6 6 0 1 0 8.5 8.5l8.4-8.7"/></svg>');
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  margin-right: 0.25em;
+  vertical-align: -0.12em;
+  background: currentColor;
+  content: "";
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.b4-document :is([data-page], [data-item]) {
+  padding: 0.05em 0.35em;
+  border-radius: 0.3em;
+  background: color-mix(in srgb, var(--color-link) 12%, transparent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.b4-document :is([data-page], [data-item]:enabled):hover {
+  background: color-mix(in srgb, var(--color-link) 22%, transparent);
+}
+.b4-document [data-page].is-missing {
+  outline: 1px dashed var(--color-ink-muted);
+  outline-offset: -1px;
+  background: none;
+  color: var(--color-ink-secondary);
+}
+
+/* Items of this app, with a tick when they are done */
+.b4-document [data-item] {
+  color: inherit;
+  line-height: 1.35;
+  text-align: left;
+}
+.b4-document [data-item]:enabled {
+  cursor: pointer;
+}
+.b4-document [data-item]::before {
+  --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2"><circle cx="12" cy="12" r="10"/></svg>');
+  display: inline-block;
+  width: 0.95em;
+  height: 0.95em;
+  margin-right: 0.3em;
+  vertical-align: -0.12em;
+  background: var(--color-ink-muted);
+  content: "";
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.b4-document [data-item][data-done]::before {
+  --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>');
+}
+
+/* Callouts have one color each. The first line is their title, or the name of the kind without it. */
+.b4-document [data-callout] {
+  --callout: #3b82f6;
+  --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>');
+  position: relative;
+  padding: 0.7em 1em 0.7em 2.75em;
+  border: 1px solid color-mix(in srgb, var(--callout) 22%, transparent);
+  border-radius: 0.625rem;
+  background: color-mix(in srgb, var(--callout) 10%, transparent);
+}
+.b4-document [data-callout="tip"] {
+  --callout: #10b981;
+  --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5M9 18h6M10 22h4"/></svg>');
+}
+.b4-document [data-callout="important"] {
+  --callout: #8b5cf6;
+  --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM12 7v3M12 13h.01"/></svg>');
+}
+.b4-document [data-callout="warning"] {
+  --callout: var(--color-warning);
+  --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3M12 9v4M12 17h.01"/></svg>');
+}
+.b4-document [data-callout="caution"] {
+  --callout: var(--color-danger);
+  --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 2h8.2L22 7.9v8.2L16.1 22H7.9L2 16.1V7.9zM12 8v4M12 16h.01"/></svg>');
+}
+.b4-document [data-callout]::before {
+  position: absolute;
+  top: 0.92em;
+  left: 1em;
+  width: 1.15em;
+  height: 1.15em;
+  background: color-mix(in srgb, var(--callout) 80%, var(--color-ink-primary));
+  content: "";
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.b4-document [data-callout-title] {
+  margin-bottom: 0.2em;
+  color: color-mix(in srgb, var(--callout) 50%, var(--color-ink-primary));
+  font-weight: 600;
+}
+.b4-document [data-callout-title] + * {
+  margin-top: 0;
+}
+.b4-document [data-callout-title]:is(:empty, :has(> br:only-child))::before {
+  content: "Note";
+}
+.b4-document [data-callout="tip"] > [data-callout-title]:is(:empty, :has(> br:only-child))::before {
+  content: "Tip";
+}
+.b4-document
+  [data-callout="important"]
+  > [data-callout-title]:is(:empty, :has(> br:only-child))::before {
+  content: "Important";
+}
+.b4-document
+  [data-callout="warning"]
+  > [data-callout-title]:is(:empty, :has(> br:only-child))::before {
+  content: "Warning";
+}
+.b4-document
+  [data-callout="caution"]
+  > [data-callout-title]:is(:empty, :has(> br:only-child))::before {
+  content: "Caution";
+}
+
+/* What only the editor needs */
+.ProseMirror {
+  position: relative;
+  outline: none;
+  white-space: break-spaces;
+  /* With ligatures, the cursor jumps over two letters at once */
+  font-variant-ligatures: none;
+}
+.ProseMirror [contenteditable="false"] {
+  white-space: normal;
+}
+.ProseMirror .is-editor-empty:first-child::before {
+  float: left;
+  height: 0;
+  color: var(--color-ink-muted);
+  content: attr(data-placeholder);
+  pointer-events: none;
+}
+.ProseMirror .is-editor-empty:has(.arriving)::before {
+  content: none;
+}
+.ProseMirror .arriving {
+  /* Most files are there before anyone could read this */
+  animation: b4-appear-late 0s 0.3s backwards;
+}
+.ProseMirror .ProseMirror-selectednode,
+.ProseMirror hr.ProseMirror-selectednode {
+  border-radius: 0.3em;
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.ProseMirror .selectedCell::after {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--color-accent) 22%, transparent);
+  content: "";
+  pointer-events: none;
+}
+.ProseMirror img.ProseMirror-separator {
+  display: inline;
+  width: 0;
+  height: 0;
+}
+.ProseMirror-hideselection * {
+  caret-color: transparent;
+}
+.ProseMirror-hideselection *::selection {
+  background: transparent;
+}
+
+/* The cursor between two blocks where there is no line to write on, such as two tables */
+.ProseMirror-gapcursor {
+  position: absolute;
+  display: none;
+  margin: 0;
+  pointer-events: none;
+}
+.ProseMirror-focused .ProseMirror-gapcursor {
+  display: block;
+}
+.ProseMirror-gapcursor::after {
+  position: absolute;
+  top: -2px;
+  display: block;
+  width: 1.5em;
+  border-top: 1px solid currentColor;
+  animation: b4-gapcursor 1.1s steps(2, start) infinite;
+  content: "";
+}
+@keyframes b4-gapcursor {
+  to {
+    visibility: hidden;
+  }
+}

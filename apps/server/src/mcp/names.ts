@@ -1,0 +1,217 @@
+import {
+  type BootstrapActiveCycle,
+  type FieldDefinition,
+  type Label,
+  type ModuleId,
+  type SpaceWithMeta,
+  type Status,
+  cleanLine,
+} from "@b4work/contracts";
+import { type AgentApi, orIfOff } from "./api.ts";
+import { isId } from "./ids.ts";
+
+/** "In Progress" and "in_progress" are the same name. */
+function toKey(name: string): string {
+  return cleanLine(name)
+    .toLowerCase()
+    .replace(/[\s_-]+/g, " ");
+}
+
+export function isNamed(name: string, given: string): boolean {
+  return toKey(name) === toKey(given);
+}
+
+const OR = new Intl.ListFormat("en", { type: "disjunction" });
+const MAX_CHOICES = 60;
+
+/** Says what there is instead, so that an agent can go on without asking. */
+export function notFound(what: string, given: string, names: Iterable<string>, where = ""): Error {
+  const all = [...new Set(names)];
+  const choices =
+    all.length > MAX_CHOICES
+      ? [...all.slice(0, MAX_CHOICES), `one of ${all.length - MAX_CHOICES} more`]
+      : all;
+  const advice = choices.length > 0 ? `Use ${OR.format(choices)}.` : "There are none yet.";
+  return new Error(`There is no ${what} called "${given}"${where}. ${advice}`);
+}
+
+export function isOn(space: SpaceWithMeta, moduleId: ModuleId): boolean {
+  return space.modules.some((mod) => mod.manifest.id === moduleId && mod.effectiveEnabled);
+}
+
+/** The custom fields that people see in this Space. */
+export function fieldsOf(space: SpaceWithMeta | undefined): readonly FieldDefinition[] {
+  return space && isOn(space, "custom_fields") ? space.fieldDefinitions : [];
+}
+
+/** Looks for a custom field by name across all fields first, and only then by key. */
+export function findField(
+  fields: readonly FieldDefinition[],
+  given: string,
+): FieldDefinition | undefined {
+  return (
+    fields.find(({ label }) => isNamed(label, given)) ?? fields.find(({ key }) => key === given)
+  );
+}
+
+/**
+ * What Spaces, statuses, labels and cycles are called. B4Work goes by IDs, but agents read and
+ * write names, as people do.
+ */
+export class Names {
+  readonly spaces: readonly SpaceWithMeta[];
+  readonly labels: readonly Label[];
+  readonly cycles: readonly BootstrapActiveCycle[];
+
+  constructor(
+    spaces: readonly SpaceWithMeta[],
+    labels: readonly Label[],
+    cycles: readonly BootstrapActiveCycle[],
+  ) {
+    this.spaces = spaces;
+    this.labels = labels;
+    this.cycles = cycles;
+  }
+
+  static async load(api: AgentApi): Promise<Names> {
+    const [{ spaces }, { labels }, { cycles }] = await Promise.all([
+      api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces"),
+      api.get<{ labels: Label[] }>("/api/labels"),
+      api
+        .get<{ cycles: BootstrapActiveCycle[] }>("/api/cycles", { includeCompleted: true })
+        .catch(orIfOff({ cycles: [] })),
+    ]);
+    return new Names(spaces, labels, cycles);
+  }
+
+  space(id: string | null): SpaceWithMeta | undefined {
+    return this.spaces.find(({ space }) => space.id === id);
+  }
+
+  /** The name that finds this Space again, even when another one has the same. */
+  spaceName(id: string | null): string | undefined {
+    const space = this.space(id)?.space;
+    return space && this.#spacesNamed(space.name).length > 1 ? space.slug : space?.name;
+  }
+
+  status(id: string | null): Status | undefined {
+    return this.spaces.flatMap(({ statuses }) => statuses).find((status) => status.id === id);
+  }
+
+  labelNames(ids: readonly string[]): string[] {
+    return this.labels.filter((label) => ids.includes(label.id)).map((label) => label.name);
+  }
+
+  cycleName(id: string | null): string | undefined {
+    return this.cycles.find((cycle) => cycle.id === id)?.name;
+  }
+
+  findSpace(given: string): SpaceWithMeta {
+    const named = this.#spacesNamed(given);
+    const [only] = named;
+    if (only && named.length === 1) return only;
+    const found = this.spaces.find(({ space }) => space.slug === given || isId(space.id, given));
+    if (found) return found;
+    if (named.length > 1) {
+      const slugs = OR.format(named.map(({ space }) => space.slug));
+      throw new Error(`Several Spaces are called "${given}". Use ${slugs}.`);
+    }
+    throw notFound(
+      "Space",
+      given,
+      this.spaces.map(({ space }) => this.spaceName(space.id) ?? space.slug),
+    );
+  }
+
+  /** A group such as "done" stands for the first status in it. */
+  findStatus(space: SpaceWithMeta | undefined, given: string): Status {
+    if (!space) throw new Error("Items without a Space have no status.");
+    const { statuses } = space;
+    const status =
+      statuses.find(({ name }) => isNamed(name, given)) ??
+      statuses.find(({ group }) => isNamed(group, given));
+    if (status) return status;
+    throw notFound(
+      "status",
+      given,
+      statuses.map(({ name }) => name),
+      ` in ${space.space.name}`,
+    );
+  }
+
+  /** A Space's own label comes before one of the same name for all Spaces. */
+  findLabel(space: SpaceWithMeta | undefined, given: string): Label {
+    const usable = this.labelsFor(space);
+    const label = usable.find(({ name }) => isNamed(name, given));
+    if (label) return label;
+    const where = space ? ` in ${space.space.name}` : " for items without a Space";
+    throw notFound(
+      "label",
+      given,
+      usable.map(({ name }) => name),
+      where,
+    );
+  }
+
+  /** The labels that items in this Space can have, its own ones first. */
+  labelsFor(space: SpaceWithMeta | undefined): Label[] {
+    const own = space ? this.labels.filter(({ spaceId }) => spaceId === space.space.id) : [];
+    return [...own, ...this.labels.filter(({ spaceId }) => spaceId === null)];
+  }
+
+  /** Without a Space, a cycle of any Space as long as it is clear which one is meant. */
+  findCycle(space: SpaceWithMeta | undefined, given: string): BootstrapActiveCycle {
+    const cycles = space
+      ? this.cycles.filter(({ spaceId }) => spaceId === space.space.id)
+      : this.cycles;
+    const named = cycles.filter(({ name }) => isNamed(name, given));
+    if (new Set(named.map(({ spaceId }) => spaceId)).size > 1) {
+      throw new Error(`Several Spaces have a cycle called "${given}". Say which Space you mean.`);
+    }
+    // An old cycle can have the same name
+    const cycle = named.find(({ status }) => status !== "completed") ?? named[0];
+    if (cycle) return cycle;
+    throw notFound(
+      "cycle",
+      given,
+      cycles.filter(({ status }) => status !== "completed").map(({ name }) => name),
+      space ? ` in ${space.space.name}` : "",
+    );
+  }
+
+  /** Every status with one of these names or groups, for a filter. */
+  statusIds(space: SpaceWithMeta | undefined, given: readonly string[]): string[] {
+    const statuses = (space ? [space] : this.spaces).flatMap((entry) => entry.statuses);
+    return given.flatMap((wanted) => {
+      const named = statuses.filter(({ name }) => isNamed(name, wanted));
+      const found =
+        named.length > 0 ? named : statuses.filter(({ group }) => isNamed(group, wanted));
+      if (found.length > 0) return found.map(({ id }) => id);
+      throw notFound(
+        "status",
+        wanted,
+        statuses.map(({ name }) => name),
+        space ? ` in ${space.space.name}` : "",
+      );
+    });
+  }
+
+  /** Every label with one of these names, for a filter. */
+  labelIds(space: SpaceWithMeta | undefined, given: readonly string[]): string[] {
+    const labels = space ? this.labelsFor(space) : this.labels;
+    return given.flatMap((wanted) => {
+      const found = labels.filter(({ name }) => isNamed(name, wanted));
+      if (found.length > 0) return found.map(({ id }) => id);
+      throw notFound(
+        "label",
+        wanted,
+        labels.map(({ name }) => name),
+        space ? ` in ${space.space.name}` : "",
+      );
+    });
+  }
+
+  #spacesNamed(given: string): SpaceWithMeta[] {
+    return this.spaces.filter(({ space }) => isNamed(space.name, given));
+  }
+}

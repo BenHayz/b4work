@@ -1,0 +1,111 @@
+/**
+ * Returns the local calendar date as YYYY-MM-DD (never UTC).
+ */
+export function getLocalDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** "2026-12-24 17:02" on the clock of this computer. */
+export function getLocalTime(date: Date): string {
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${getLocalDateKey(date)} ${hours}:${minutes}`;
+}
+
+/**
+ * Shifts a YYYY-MM-DD calendar date by deltaDays using local noon to avoid DST boundary drift.
+ */
+export function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const parts = dateKey.split("-").map(Number);
+  const year = parts[0];
+  const month = parts[1];
+  const day = parts[2];
+  if (!year || !month || !day) return dateKey;
+  const local = new Date(year, month - 1, day, 12, 0, 0);
+  local.setDate(local.getDate() + deltaDays);
+  return getLocalDateKey(local);
+}
+
+/**
+ * Returns the next local Monday strictly after `todayKey` (Sun -> +1d, Mon -> +7d, ..., Sat -> +2d).
+ */
+export function nextMondayDateKey(todayKey: string): string {
+  const parts = todayKey.split("-").map(Number);
+  const year = parts[0];
+  const month = parts[1];
+  const day = parts[2];
+  if (!year || !month || !day) return todayKey;
+  const local = new Date(year, month - 1, day, 12, 0, 0);
+  const delta = (1 - local.getDay() + 7) % 7 || 7;
+  return shiftDateKey(todayKey, delta);
+}
+
+/** The first day of the week that this day is in. */
+export function mondayOf(dateKey: string): string {
+  return shiftDateKey(nextMondayDateKey(dateKey), -7);
+}
+
+/**
+ * Returns the last `days` calendar date keys ending at `endDateKey` (inclusive), oldest first.
+ */
+export function recentDateKeys(endDateKey: string, days: number): string[] {
+  const out: string[] = [];
+  for (let i = days - 1; i >= 0; i -= 1) {
+    out.push(shiftDateKey(endDateKey, -i));
+  }
+  return out;
+}
+
+/** "45m", "1h" or "1h 15m". */
+export function formatDuration(minutes: number): string {
+  const total = Math.max(0, Math.round(minutes));
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  if (hours === 0) return `${rest}m`;
+  return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
+}
+
+/** "Dec 14 – 27" or "Nov 30 – Dec 13", with the years when they are not obvious. */
+export function formatDateRange(from: string, to: string): string {
+  const first = new Date(`${from}T12:00`);
+  const last = new Date(`${to}T12:00`);
+  const thisYear = new Date().getFullYear();
+  const isNear = first.getFullYear() === thisYear || last.getFullYear() === thisYear;
+  const format = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(isNear ? {} : { year: "numeric" }),
+  });
+  // `formatRange` adds the years when there are two, also for a few weeks over New Year
+  const isOverNewYear = first.getFullYear() !== last.getFullYear() && to < shiftDateKey(from, 365);
+  return isNear && isOverNewYear
+    ? `${format.format(first)} – ${format.format(last)}`
+    : format.formatRange(first, last);
+}
+
+/** A day in a sentence: "today", "tomorrow", or "Fri, Dec 25". */
+export function dayInWords(dateKey: string, todayKey: string): string {
+  if (dateKey === todayKey) return "today";
+  if (dateKey === shiftDateKey(todayKey, 1)) return "tomorrow";
+  if (dateKey === shiftDateKey(todayKey, -1)) return "yesterday";
+  return formatHumanDateKey(dateKey);
+}
+
+/** "Wed, Dec 23", with the year when it is another one than now. */
+export function formatHumanDateKey(dateKey: string): string {
+  const parts = dateKey.split("-").map(Number);
+  const year = parts[0];
+  const month = parts[1];
+  const day = parts[2];
+  if (!year || !month || !day) return dateKey;
+  const local = new Date(year, month - 1, day);
+  return local.toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(year === new Date().getFullYear() ? {} : { year: "numeric" }),
+  });
+}

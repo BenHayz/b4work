@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+.turbo/
+*.tsbuildinfo
+
+# Local runtime state & databases
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.token
+.b4work/
+
+# Environment and keys
+*.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# OS & editor
+.DS_Store
+.vscode/
+.idea/
+coverage/

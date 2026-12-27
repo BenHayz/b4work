@@ -1,0 +1,38 @@
+import type { Item, SubtaskCount } from "@b4work/contracts";
+import { agentRefName } from "@b4work/contracts/agents";
+import { dayInWords } from "@b4work/contracts/date";
+
+interface ItemListFacts {
+  todayKey: string;
+  /** For a list with items of several Spaces. */
+  spaceName?: string;
+  subtaskCounts?: Record<string, SubtaskCount>;
+  activeBlockerCounts?: Record<string, number>;
+  activeBlockingCounts?: Record<string, number>;
+}
+
+/**
+ * An item in the list of a command, such as "  - [a1b2c3] Call the bank (Home): high, due tomorrow",
+ * and on a second line what it waits for.
+ */
+export function describeItemInList(item: Item, facts: ItemListFacts): string[] {
+  const { todayKey, spaceName } = facts;
+  const subtasks = facts.subtaskCounts?.[item.id];
+  const waitsFor = facts.activeBlockerCounts?.[item.id];
+  const unblocks = facts.activeBlockingCounts?.[item.id];
+  const dueKey = item.dueAt?.slice(0, 10);
+  const words = [
+    item.priority !== "none" && item.priority,
+    dueKey && `${dueKey < todayKey ? "was due" : "due"} ${dayInWords(dueKey, todayKey)}`,
+    item.scheduledFor && `planned for ${dayInWords(item.scheduledFor, todayKey)}`,
+    waitsFor && `blocked by ${waitsFor}`,
+    unblocks && `unblocks ${unblocks}`,
+    subtasks?.total && `${subtasks.completed} of ${subtasks.total} subtasks done`,
+  ].filter(Boolean);
+  const question = [item.agentRef && agentRefName(item.agentRef), item.waitingNote].filter(Boolean);
+  const title = `[${item.id.slice(0, 6)}] ${item.title}${spaceName ? ` (${spaceName})` : ""}`;
+  return [
+    `  - ${title}${words.length > 0 ? `: ${words.join(", ")}` : ""}`,
+    ...(item.waitingOn && question.length > 0 ? [`      ↳ ${question.join(": ")}`] : []),
+  ];
+}

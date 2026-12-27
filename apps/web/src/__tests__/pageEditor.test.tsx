@@ -1,0 +1,401 @@
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { Editor } from "@tiptap/core";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PageEditor, type PageEditorProps } from "../editor/PageEditor.tsx";
+import { api } from "../lib/api.ts";
+import { TODAY, makePage, show } from "./fixtures.tsx";
+import { clickAfter, clickBefore, press, select, type } from "./openPages.ts";
+
+const changed = vi.fn();
+
+/** A screen that keeps the text of a page, and that can get another text from outside. */
+function Screen({ start, ...props }: Partial<PageEditorProps> & { start: string }) {
+  const [text, setText] = useState(start);
+  return (
+    <>
+      <button type="button" onClick={() => setText("One\n\nTwo\n\nFrom an agent")}>
+        Changed by an agent
+      </button>
+      <PageEditor
+        label="Page"
+        todayKey={TODAY}
+        value={text}
+        onChange={(markdown) => {
+          changed(markdown);
+          setText(markdown);
+        }}
+        {...props}
+      />
+    </>
+  );
+}
+
+const open = (start = "", props: Partial<PageEditorProps> = {}) =>
+  show(<Screen start={start} {...props} />);
+
+const formatted = () => screen.getByRole("textbox", { name: "Page" });
+const asMarkdown = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: /as Markdown/ });
+const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const click = (name: string | RegExp) => fireEvent.click(button(name));
+const write = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+/** Does something with the text, as the helpers for open pages do. */
+function inText(change: (page: { editor: Editor }) => void): void {
+  act(() => change(formatted() as HTMLElement & { editor: Editor }));
+}
+
+/** Writes at the cursor. The lists for "/" and "[[" only open while the text has the keyboard. */
+async function typeInText(text: string) {
+  inText(({ editor }) => editor.commands.focus());
+  await waitFor(() => expect(document.activeElement).toBe(formatted()));
+  inText((page) => type(page, text));
+}
+
+const pickFrom = (menu: string, entry: string) => {
+  click(menu);
+  fireEvent.click(within(screen.getByRole("menu")).getByText(entry));
+};
+const options = () => screen.getAllByRole("option").map((option) => option.textContent);
+const pickedOption = () => screen.getByRole("option", { selected: true }).textContent;
+
+beforeEach(() => {
+  changed.mockReset();
+  window.localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("the page editor", () => {
+  it("changes nothing by itself, and only what someone changes", () => {
+    open("Title\n=====\n\n* One\n* Two");
+    expect(changed).not.toHaveBeenCalled();
+
+    inText((page) => clickAfter(page, "Two"));
+    inText((page) => type(page, "!"));
+
+    expect(changed).toHaveBeenCalledExactlyOnceWith("Title\n=====\n\n* One\n* Two!");
+  });
+
+  it("shows a text from outside, and goes on from there", () => {
+    open("One\n\nTwo");
+    inText((page) => clickAfter(page, "One"));
+
+    click("Changed by an agent");
+
+    expect(formatted().textContent).toContain("From an agent");
+    expect(changed).not.toHaveBeenCalled();
+    inText((page) => type(page, "!"));
+    expect(changed).toHaveBeenLastCalledWith("One!\n\nTwo\n\nFrom an agent");
+  });
+
+  it("also shows the Markdown, at the same place, and does so again the next time", () => {
+    const onSave = vi.fn();
+    open("# Costs\n\nThe **rent** and the ovens", { onSave });
+    inText((page) => clickBefore(page, "ovens"));
+
+    click("Markdown");
+
+    expect(asMarkdown().value).toBe("# Costs\n\nThe **rent** and the ovens");
+    expect(asMarkdown().value.slice(asMarkdown().selectionStart)).toBe("ovens");
+    fireEvent.change(asMarkdown(), { target: { value: "# Costs\n\nThe **rent** for March" } });
+    expect(changed).toHaveBeenLastCalledWith("# Costs\n\nThe **rent** for March");
+    fireEvent.keyDown(asMarkdown(), { key: "s", ctrlKey: true });
+    expect(onSave).toHaveBeenCalledOnce();
+
+    cleanup();
+    open("# Costs\n\nThe **rent** for March");
+    const place = asMarkdown().value.indexOf("March");
+    asMarkdown().setSelectionRange(place, place);
+    click("Markdown");
+    expect(formatted().querySelector("strong")?.textContent).toBe("rent");
+    inText((page) => type(page, "next "));
+    expect(changed).toHaveBeenLastCalledWith("# Costs\n\nThe **rent** for next March");
+  });
+
+  it("saves with the keyboard", () => {
+    const onSave = vi.fn();
+    open("One", { onSave });
+    inText((page) => press(page, "Ctrl+s"));
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+
+  it("ticks a checkbox with a click", () => {
+    open("- [ ] Ask the landlord\n- [x] Find a place");
+    expect(screen.getByText("1 of 2 done")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Ask the landlord" }));
+    expect(changed).toHaveBeenCalledExactlyOnceWith("- [x] Ask the landlord\n- [x] Find a place");
+    expect(screen.getByText("2 of 2 done")).toBeTruthy();
+  });
+
+  it("marks links to pages that do not exist", () => {
+    open("[[Recipes]] and [[Shops#Bern]]", { missingPages: ["shops"] });
+    const missing = [...formatted().querySelectorAll("a")].filter((link) => link.title);
+    expect(missing.map((link) => [link.textContent, link.title])).toEqual([
+      ["Shops#Bern", "This page does not exist yet"],
+    ]);
+  });
+
+  it("only shows the text when nobody may change it", () => {
+    open("One", { readOnly: true });
+    expect(formatted().contentEditable).toBe("false");
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+});
+
+describe("the toolbar", () => {
+  it("shows what the text at the cursor is, and what is not possible there", () => {
+    open("## Costs\n\nThe **rent**\n\n| What |\n| --- |\n| Ovens |\n\n```\ncode\n```");
+    const isPressed = (name: RegExp) => button(name).getAttribute("aria-pressed") === "true";
+
+    inText((page) => clickAfter(page, "Cos"));
+    expect(button("Text style: Heading 2")).toBeTruthy();
+    expect(isPressed(/^Bold/)).toBe(false);
+
+    inText((page) => clickAfter(page, "ren"));
+    expect(button("Text style: Text")).toBeTruthy();
+    expect(isPressed(/^Bold/)).toBe(true);
+    expect(screen.queryByRole("button", { name: "Table" })).toBeNull();
+
+    inText((page) => clickAfter(page, "Ov"));
+    expect(button("Bullets").disabled).toBe(true);
+    pickFrom("Table", "Add row below");
+    expect(changed).toHaveBeenLastCalledWith(expect.stringContaining("| Ovens |\n|  |"));
+
+    inText((page) => clickAfter(page, "cod"));
+    expect(button(/^Bold/).disabled).toBe(true);
+    expect(button("Insert").disabled).toBe(true);
+  });
+
+  it("formats the text at the cursor", () => {
+    open("The rent");
+    inText((page) => select(page, "rent"));
+    click(/^Bold/);
+    expect(changed).toHaveBeenLastCalledWith("The **rent**");
+    pickFrom("Text style: Text", "Heading 1");
+    expect(changed).toHaveBeenLastCalledWith("# The **rent**");
+    pickFrom("Text style: Heading 1", "Text");
+    click("Checklist");
+    expect(changed).toHaveBeenLastCalledWith("- [ ] The **rent**");
+  });
+
+  it("adds to the end of the page before someone clicked anywhere", () => {
+    open("One\n\nTwo");
+    pickFrom("Insert", "Today's date");
+    expect(changed).toHaveBeenLastCalledWith("One\n\nTwoTue, Dec 22");
+  });
+
+  it("adds a template, with those of someone's own first", () => {
+    open("", { templates: [{ name: "Shift plan", contentMd: "# Shift plan\n\n- [ ] Morning" }] });
+    pickFrom("Insert", "Shift plan");
+    expect(changed).toHaveBeenLastCalledWith("# Shift plan\n\n- [ ] Morning");
+  });
+
+  it("is one stop for the Tab key, and has the arrow keys for the rest", () => {
+    open("One");
+    const toolbar = screen.getByRole("toolbar", { name: "Formatting" });
+    const stops = () =>
+      within(toolbar)
+        .getAllByRole("button")
+        .filter((each) => each.tabIndex === 0);
+    expect(stops()).toEqual([button("Text style: Text")]);
+
+    button("Text style: Text").focus();
+    fireEvent.keyDown(button("Text style: Text"), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(button(/^Bold/));
+    expect(stops()).toEqual([button(/^Bold/)]);
+    fireEvent.keyDown(button(/^Bold/), { key: "End" });
+    expect(document.activeElement).toBe(button("Markdown"));
+  });
+
+  it("makes an item of the line, and puts it there", async () => {
+    let finish = (_id: string) => {};
+    const saved = vi.fn();
+    const onMakeItem: PageEditorProps["onMakeItem"] = async (_text, addMention) => {
+      const id = await new Promise<string>((resolve) => {
+        finish = resolve;
+      });
+      saved(addMention(id));
+    };
+    const makeItem = vi.fn(onMakeItem);
+    open("Costs\n\n- [ ] Order the ovens\n- [ ] Paint", { onMakeItem: makeItem });
+    inText((page) => clickAfter(page, "Costs"));
+    expect(screen.queryByRole("button", { name: "Make an item" })).toBeNull();
+    inText((page) => clickAfter(page, "Order"));
+
+    click("Make an item");
+    expect(makeItem).toHaveBeenCalledExactlyOnceWith("Order the ovens", expect.any(Function));
+    // Someone goes on writing while the item is made
+    inText((page) => type(page, " all"));
+    await act(async () => finish("1234abcd-0000-4000-8000-000000000000"));
+
+    const text =
+      "Costs\n\n- [ ] Order all the ovens [Order the ovens](b4work://item/1234abcd-0000-4000-8000-000000000000)\n- [ ] Paint";
+    expect(saved).toHaveBeenCalledExactlyOnceWith(text);
+    expect(changed).toHaveBeenLastCalledWith(text);
+    expect(screen.queryByRole("button", { name: "Make an item" })).toBeNull();
+  });
+});
+
+describe("the dialogs", () => {
+  it("link the selected words, but not to something that is no address", async () => {
+    open("The new menu");
+    inText((page) => select(page, "new menu"));
+    click("Link");
+    const dialog = screen.getByRole("dialog", { name: "Add a link" });
+    expect(within(dialog).queryByLabelText("Text")).toBeNull();
+
+    write("Address", "javascript:alert(1)");
+    click("Save");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "This is not an address that a link can open.",
+    );
+    write("Address", "example.com/menu");
+    expect(screen.queryByRole("alert")).toBeNull();
+    click("Save");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(changed).toHaveBeenCalledExactlyOnceWith("The [new menu](https://example.com/menu)");
+  });
+
+  it("change a link, or take it away", async () => {
+    open("The [menu](https://example.com/menu)");
+    inText((page) => clickAfter(page, "me"));
+    click("Link");
+    expect(screen.getByLabelText<HTMLInputElement>("Address").value).toBe(
+      "https://example.com/menu",
+    );
+    write("Text", "new menu");
+    click("Save");
+    expect(changed).toHaveBeenLastCalledWith("The [new menu](https://example.com/menu)");
+
+    inText((page) => clickAfter(page, "new"));
+    click("Link");
+    click("Remove link");
+    expect(changed).toHaveBeenLastCalledWith("The new menu");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("add a picture with a web address", () => {
+    open("Plan: ");
+    pickFrom("Insert", "Picture...");
+    write("Or its address on the web", "plan");
+    click("Save");
+    expect(screen.getByRole("alert").textContent).toContain("A picture needs a web address");
+    write("Or its address on the web", "https://example.com/plan.png");
+    write("What it shows, for people who cannot see it", "The kitchen");
+    click("Save");
+    expect(changed).toHaveBeenCalledExactlyOnceWith(
+      "Plan: ![The kitchen](https://example.com/plan.png)",
+    );
+  });
+});
+
+describe("the list for /", () => {
+  it("finds what goes into a page by name or by other words for it", async () => {
+    open();
+    await typeInText("/");
+    expect(screen.getByRole("listbox", { name: "Insert" })).toBeTruthy();
+    expect(options()).toContain("Heading 1");
+    expect(options()).not.toContain("Callout: Tip");
+
+    await typeInText("tip");
+    expect(options()).toEqual(["Callout: Tip"]);
+    inText((page) => press(page, "Enter"));
+
+    expect(changed).toHaveBeenLastCalledWith("> [!TIP]");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("says which option the arrow keys picked", async () => {
+    open();
+    await typeInText("/head");
+    expect(options()).toEqual(["Heading 1", "Heading 2", "Heading 3"]);
+    const active = () =>
+      document.getElementById(formatted().getAttribute("aria-activedescendant") ?? "");
+    expect(active()?.textContent).toBe("Heading 1");
+    inText((page) => press(page, "ArrowUp"));
+    expect(active()?.textContent).toBe("Heading 3");
+    inText((page) => press(page, "ArrowUp"));
+    expect(pickedOption()).toBe("Heading 2");
+    inText((page) => press(page, "Tab"));
+    await typeInText("Costs");
+    expect(changed).toHaveBeenLastCalledWith("## Costs");
+  });
+
+  it("stays closed after Escape, and in the middle of a word", async () => {
+    open();
+    await typeInText("/tab");
+    inText((page) => press(page, "Escape"));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await typeInText("le and/or");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(changed).toHaveBeenLastCalledWith("/table and/or");
+  });
+
+  it("only offers what fits into a table while the cursor is in one", async () => {
+    open("| What |\n| --- |\n| Ovens |");
+    inText((page) => clickAfter(page, "Ovens"));
+    await typeInText(" /");
+    expect(options()).toEqual(["Picture...", "File...", "Today's date"]);
+  });
+});
+
+describe("the list for [[", () => {
+  const pages = ["Our recipes", "Recipe ideas", "Recipe [old]", "Shops", "This page"].map((title) =>
+    makePage(title, { spaceId: title === "Our recipes" ? "bakery" : null }),
+  );
+  const onOpenPage = vi.fn();
+
+  beforeEach(() => {
+    vi.spyOn(api, "listPages").mockImplementation(async (filter) => ({
+      pages: pages.filter((page) => page.title.toLowerCase().includes(filter?.q ?? "")),
+    }));
+  });
+
+  it("offers pages, the best one first, and links the one that someone picks", async () => {
+    open("See ", { onOpenPage, pageId: "This page", spaceId: "bakery" });
+    await typeInText("[[recipe");
+    await screen.findByRole("option", { name: "Recipe ideas" });
+    // A page cannot be linked when its title has signs in it that mean something in a link
+    expect(options()).toEqual(["Recipe ideas", "Our recipes", "Link to a new page “recipe”"]);
+
+    fireEvent.click(screen.getByRole("option", { name: "Our recipes" }));
+
+    expect(changed).toHaveBeenLastCalledWith("See [[Our recipes]]");
+  });
+
+  it("links to a page that does not exist yet", async () => {
+    open("See ", { onOpenPage });
+    await typeInText("[[Bakeries");
+    await screen.findByRole("option", { name: "Link to a new page “Bakeries”" });
+    inText((page) => press(page, "Enter"));
+    inText((page) => type(page, "first"));
+    expect(changed).toHaveBeenLastCalledWith("See [[Bakeries]] first");
+  });
+
+  it("does not offer the page itself", async () => {
+    open("", { onOpenPage, pageId: "This page" });
+    await typeInText("[[");
+    expect(screen.getByText("Type the title of a page")).toBeTruthy();
+    await screen.findByRole("option", { name: "Shops" });
+    expect(options()).not.toContain("This page");
+  });
+
+  it("opens from the menu too, and not where pages cannot open", async () => {
+    open("", { onOpenPage });
+    pickFrom("Insert", "Link to a page");
+    await screen.findByRole("option", { name: "Shops" });
+    cleanup();
+
+    open("");
+    await typeInText("[[");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    click("Insert");
+    expect(screen.queryByRole("menuitem", { name: "Link to a page" })).toBeNull();
+  });
+});

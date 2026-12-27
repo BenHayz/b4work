@@ -1,0 +1,814 @@
+import type { BootstrapPayload, ModuleId } from "@b4work/contracts";
+import { REVIEWED_WEEKS, weekToReview } from "@b4work/contracts/weeklyReview";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  Link,
+  Navigate,
+  Outlet,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  useNavigate,
+  useParams,
+  useRouterState,
+  useSearch,
+} from "@tanstack/react-router";
+import { Lock } from "lucide-react";
+import {
+  Suspense,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { LazyPageEditor } from "./editor/lazyPageEditor.ts";
+import { ApiError, api } from "./lib/api.ts";
+import { useTodayDateKey } from "./lib/date.ts";
+import { lazyRetry } from "./lib/lazyRetry.tsx";
+import { isModuleOn } from "./lib/modules.ts";
+import { queryKeys } from "./lib/queryKeys.ts";
+import { rememberOpened } from "./lib/recentlyOpened.ts";
+import { useFirstStepOpened } from "./lib/useFirstSteps.ts";
+import { reconnectLiveSync, useLiveSync } from "./lib/useLiveSync.ts";
+import { useNotifications } from "./lib/useNotifications.ts";
+import { useOpenPage } from "./lib/useOpenPage.ts";
+import {
+  WEB_MODULES,
+  getWebModule,
+  preloadGlobalModulePath,
+  preloadSpaceView,
+} from "./modules/registry.ts";
+import { SETTINGS_SECTIONS, findSettingsSection } from "./settings/sections.ts";
+import { AppShell, preloadItemPanel, preloadSearchWindow } from "./shell/AppShell.tsx";
+import { DamagedDatabaseScreen, readCorruptDatabaseError } from "./shell/DamagedDatabaseScreen.tsx";
+import { spaceSettingsPath, spaceSettingsSections } from "./space-settings/sections.ts";
+import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
+import { SECONDARY_BUTTON } from "./ui/buttonStyles.ts";
+
+const LazyHistoryView = lazyRetry(() =>
+  import("./history/HistoryView.tsx").then((m) => ({ default: m.HistoryView })),
+);
+const LazySettingsView = lazyRetry(() =>
+  import("./settings/SettingsView.tsx").then((m) => ({ default: m.SettingsView })),
+);
+const LazySpaceView = lazyRetry(() =>
+  import("./shell/SpaceView.tsx").then((m) => ({ default: m.SpaceView })),
+);
+const LazySpaceSettingsPage = lazyRetry(() =>
+  import("./space-settings/SpaceSettingsPage.tsx").then((m) => ({ default: m.SpaceSettingsPage })),
+);
+const LazyWeeklyReviewPage = lazyRetry(() =>
+  import("./modules/review/WeeklyReviewPage.tsx").then((m) => ({ default: m.WeeklyReviewPage })),
+);
+const LazyViewsPage = lazyRetry(() =>
+  import("./shell/ViewsPage.tsx").then((m) => ({ default: m.ViewsPage })),
+);
+const LazyAddWindow = lazyRetry(() =>
+  import("./shell/AddWindow.tsx").then((m) => ({ default: m.AddWindow })),
+);
+
+const INITIAL_PRELOAD_TIMEOUT_MS = 1_000;
+
+/** Preloads all lightweight non-module route pages in the background. */
+export function preloadRouteViews(): void {
+  void Promise.allSettled([
+    LazyHistoryView.preload(),
+    LazySettingsView.preload(),
+    LazySpaceView.preload(),
+    LazySpaceSettingsPage.preload(),
+    LazyWeeklyReviewPage.preload(),
+    LazyViewsPage.preload(),
+  ]);
+}
+
+/**
+ * Preloads the lazy chunk(s) needed for the current initial URL before React's first render so the
+ * screen never stalls on Suspense's 300ms fallback throttle. Never throws.
+ */
+export async function preloadInitialRoute(
+  pathname = window.location.pathname,
+  search = window.location.search,
+): Promise<void> {
+  const params = new URLSearchParams(search);
+  const tasks: Promise<unknown>[] = [];
+
+  if (pathname === ADD_WINDOW) {
+    tasks.push(LazyAddWindow.preload(), preloadSearchWindow());
+  } else {
+    tasks.push(preloadSearchWindow());
+    if (params.get("item")) {
+      tasks.push(preloadItemPanel());
+    }
+    if (pathname === "/" || pathname === "/today") {
+      tasks.push(preloadGlobalModulePath("/today") ?? Promise.resolve());
+    } else if (pathname === "/activity") {
+      tasks.push(LazyHistoryView.preload());
+    } else if (pathname === "/views") {
+      tasks.push(LazyViewsPage.preload());
+    } else if (pathname === "/review") {
+      tasks.push(LazyWeeklyReviewPage.preload());
+    } else if (pathname === "/settings" || pathname.startsWith("/settings/")) {
+      tasks.push(LazySettingsView.preload());
+    } else if (/^\/s\/[^/]+\/settings(?:\/|$)/.test(pathname)) {
+      tasks.push(LazySpaceSettingsPage.preload());
+    } else if (/^\/s\/[^/]+\/?$/.test(pathname)) {
+      const view = params.get("view") ?? undefined;
+      tasks.push(LazySpaceView.preload(), preloadSpaceView(view));
+      if (view === "pages") tasks.push(LazyPageEditor.preload());
+    } else {
+      const mod = preloadGlobalModulePath(pathname);
+      if (mod) tasks.push(mod);
+      if (pathname === "/pages") tasks.push(LazyPageEditor.preload());
+    }
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, INITIAL_PRELOAD_TIMEOUT_MS);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+}
+
+interface ShellContextValue {
+  bootstrap: BootstrapPayload;
+  openItem: (itemId: string, find?: string) => void;
+  openFocusWindow: () => void;
+}
+
+const ShellContext = createContext<ShellContextValue | null>(null);
+
+function useShell(): ShellContextValue {
+  const ctx = useContext(ShellContext);
+  if (!ctx) throw new Error("ShellContext not ready");
+  return ctx;
+}
+
+interface RootSearch {
+  item?: string;
+  itemFind?: string;
+  page?: string;
+  find?: string;
+  view?: string;
+  cycle?: string;
+  date?: string;
+  section?: string;
+  capture?: string;
+}
+
+function isValidCalendarDateKey(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() + 1 === month && dt.getUTCDate() === day;
+}
+
+const ADD_WINDOW = "/add";
+
+function Root() {
+  const isAlone = useRouterState({ select: ({ location }) => location.pathname === ADD_WINDOW });
+  return isAlone ? <Outlet /> : <RootLayout />;
+}
+
+/** Everything that is around the pages, and what they all need. */
+function RootLayout() {
+  const todayKey = useTodayDateKey();
+  const navigate = useNavigate();
+  const search = useSearch({ from: "__root__" });
+  // Read once: the redirect from "/" to the start page drops it from the address
+  const [linkedCapture] = useState(search.capture);
+  const [focusWindowOpen, setFocusWindowOpen] = useState(false);
+
+  const openFocusWindow = useCallback(() => {
+    setFocusWindowOpen(true);
+  }, []);
+
+  const closeFocusWindow = useCallback(() => {
+    setFocusWindowOpen(false);
+  }, []);
+
+  const bootstrap = useQuery({
+    queryKey: queryKeys.bootstrap(todayKey),
+    queryFn: () => api.getBootstrap(todayKey),
+  });
+  // Every day asks anew. Until the answer is there, the one of the day before keeps the page open.
+  const lastData = useRef(bootstrap.data);
+  if (bootstrap.data) lastData.current = bootstrap.data;
+  const data = bootstrap.data ?? lastData.current;
+
+  // The timer can end elsewhere, such as in a terminal. The next one must not open the window again.
+  const hasActiveFocus = Boolean(data?.activeFocusSession);
+  const todayEnabled = Boolean(
+    data?.modules.some((m) => m.manifest.id === "today" && m.effectiveEnabled),
+  );
+  useEffect(() => {
+    if (focusWindowOpen && (!hasActiveFocus || !todayEnabled)) {
+      setFocusWindowOpen(false);
+    }
+  }, [focusWindowOpen, hasActiveFocus, todayEnabled]);
+
+  const openItem = useCallback(
+    (itemId: string, itemFind?: string) => {
+      void navigate({
+        to: ".",
+        search: (prev: Record<string, unknown>) => ({
+          ...prev,
+          item: itemId,
+          itemFind: itemFind?.trim() || undefined,
+        }),
+      });
+    },
+    [navigate],
+  );
+
+  // The search window lists what was open last
+  useEffect(() => {
+    if (search.item) rememberOpened(search.item);
+  }, [search.item]);
+  useEffect(() => {
+    if (search.page) rememberOpened(search.page);
+  }, [search.page]);
+
+  const onAlert = useNotifications(data, openItem);
+  const syncStatus = useLiveSync(onAlert);
+
+  // Reloading the page must not offer the same text again
+  useEffect(() => {
+    if (search.capture === undefined) return;
+    void navigate({
+      to: ".",
+      replace: true,
+      search: (prev: Record<string, unknown>) => ({ ...prev, capture: undefined }),
+    });
+  }, [navigate, search.capture]);
+
+  const closeItem = useCallback(() => {
+    void navigate({
+      to: ".",
+      search: (prev: Record<string, unknown>) => {
+        const { item: _removed, itemFind: _removedItemFind, ...rest } = prev;
+        return rest;
+      },
+    });
+  }, [navigate]);
+
+  const clearItemFind = useCallback(() => {
+    void navigate({
+      to: ".",
+      replace: true,
+      search: (prev: Record<string, unknown>) => ({ ...prev, itemFind: undefined }),
+    });
+  }, [navigate]);
+
+  /** The desktop app can also start it. */
+  const retry = useMutation({
+    mutationFn: async () => {
+      await window.b4workDesktop?.start();
+      reconnectLiveSync();
+      await bootstrap.refetch();
+    },
+  });
+
+  // Shown when the daemon asks for the key (network bind, or "Ask for the key in a new browser")
+  if (bootstrap.error instanceof ApiError && bootstrap.error.status === 401) {
+    return (
+      <RemoteUnlockScreen
+        onUnlocked={() => {
+          reconnectLiveSync();
+          void bootstrap.refetch();
+        }}
+      />
+    );
+  }
+
+  // Never unmount the workspace for transient network errors if cached data already exists!
+  if (!data) {
+    if (bootstrap.isLoading) {
+      return (
+        <div className="b4-moves-window flex h-dvh items-center justify-center bg-surface-base text-sm text-ink-secondary">
+          Opening B4Work…
+        </div>
+      );
+    }
+
+    const corruptDetails = readCorruptDatabaseError(bootstrap.error);
+    if (corruptDetails) {
+      return (
+        <DamagedDatabaseScreen
+          details={corruptDetails}
+          retrying={retry.isPending}
+          onRetry={() => retry.mutate()}
+        />
+      );
+    }
+
+    return (
+      <div className="b4-moves-window flex h-dvh flex-col items-center justify-center gap-3 bg-surface-base p-6 text-center">
+        <p className="text-base font-medium text-ink-primary">B4Work is not running</p>
+        {!window.b4workDesktop && (
+          <p className="max-w-md text-sm text-ink-secondary">
+            Start it by running <code>b4work start</code> in a terminal. <code>b4work status</code>{" "}
+            says more.
+          </p>
+        )}
+        <button
+          type="button"
+          disabled={retry.isPending}
+          onClick={() => retry.mutate()}
+          className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
+        >
+          {window.b4workDesktop ? "Start it" : "Try again"}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <ShellContext.Provider value={{ bootstrap: data, openItem, openFocusWindow }}>
+      <AppShell
+        bootstrap={data}
+        syncStatus={syncStatus}
+        refetchError={bootstrap.isError ? bootstrap.error : null}
+        onRetryBootstrap={() => retry.mutate()}
+        onLoadAhead={preloadRouteViews}
+        linkedCapture={linkedCapture}
+        selectedItemId={search.item}
+        selectedItemFind={search.itemFind}
+        onClearItemFind={clearItemFind}
+        onOpenItem={openItem}
+        onCloseItem={closeItem}
+        focusWindowOpen={focusWindowOpen}
+        onOpenFocusWindow={openFocusWindow}
+        onCloseFocusWindow={closeFocusWindow}
+      >
+        <Outlet />
+      </AppShell>
+    </ShellContext.Provider>
+  );
+}
+
+function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
+  const [token, setToken] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const login = useMutation({
+    mutationFn: (value: string) => api.loginSession(value),
+    onSuccess: () => {
+      setErrorMsg(null);
+      props.onUnlocked();
+    },
+    onError: (err) => {
+      setErrorMsg(err instanceof Error ? err.message : "Invalid token");
+    },
+  });
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = token.trim();
+    if (!trimmed || login.isPending) return;
+    login.mutate(trimmed);
+  }
+
+  return (
+    <div className="flex h-dvh items-center justify-center bg-surface-base p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-sm space-y-4 rounded-xl border border-border-strong bg-surface-elevated p-6 shadow-2xl"
+      >
+        <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-indigo-300">
+          <Lock className="h-3.5 w-3.5" />
+          Protected Daemon
+        </div>
+        <div>
+          <h1 className="text-lg font-semibold text-ink-primary">Unlock B4Work</h1>
+          <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
+            Enter your daemon access token (<code>B4WORK_TOKEN</code> or <code>daemon.token</code>)
+            to start a secure session on this device.
+          </p>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="b4work-auth-token" className="block text-xs text-ink-secondary">
+            Access token
+          </label>
+          <input
+            id="b4work-auth-token"
+            type="password"
+            autoComplete="current-password"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="Paste daemon token..."
+            className="w-full rounded-md border border-border-subtle bg-surface-card px-3 py-2 font-mono text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+          />
+          {errorMsg && <p className="text-xs text-red-300">{errorMsg}</p>}
+        </div>
+
+        <button
+          type="submit"
+          disabled={!token.trim() || login.isPending}
+          className="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
+        >
+          {login.isPending ? "Unlocking..." : "Unlock Workspace"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function IndexRedirect() {
+  const { bootstrap } = useShell();
+  // The welcome dialog is open, and goes on to the start page itself
+  if (bootstrap.isFirstRun) return null;
+  const todayEnabled = bootstrap.modules.some(
+    (m) => m.manifest.id === "today" && m.effectiveEnabled,
+  );
+  if (todayEnabled) {
+    return <Navigate to="/today" replace />;
+  }
+  const firstSpace = bootstrap.spaces[0];
+  if (firstSpace) {
+    return <Navigate to="/s/$slug" params={{ slug: firstSpace.space.slug }} replace />;
+  }
+  return <Navigate to="/settings/$section" params={{ section: "modules" }} replace />;
+}
+
+function ModuleRouteHost(props: { moduleId: ModuleId }) {
+  const { bootstrap, openItem, openFocusWindow } = useShell();
+  const search = useSearch({ from: "__root__" });
+  const navigate = useNavigate();
+  const moduleState = bootstrap.modules.find((m) => m.manifest.id === props.moduleId);
+  const webMod = getWebModule(props.moduleId);
+  const todayEnabled = bootstrap.modules.some(
+    (m) => m.manifest.id === "today" && m.effectiveEnabled,
+  );
+
+  // The welcome dialog is open. Which modules a page may use is only known after it.
+  if (bootstrap.isFirstRun) return null;
+
+  if (!moduleState || !moduleState.effectiveEnabled || !webMod.routeComponent) {
+    return <Navigate to="/settings/$section" params={{ section: "modules" }} replace />;
+  }
+
+  const handleChangeDateKey =
+    props.moduleId === "today"
+      ? (nextDate: string | undefined) => {
+          void navigate({
+            to: ".",
+            replace: true,
+            search: (prev: Record<string, unknown>) => {
+              if (!nextDate) {
+                const { date: _removed, ...rest } = prev;
+                return rest;
+              }
+              return { ...prev, date: nextDate };
+            },
+          });
+        }
+      : undefined;
+
+  const Component = webMod.routeComponent;
+  return (
+    <ErrorBoundary label={moduleState.manifest.name}>
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading module...</p>}>
+        <Component
+          bootstrap={bootstrap}
+          moduleState={moduleState}
+          onOpenItem={openItem}
+          onOpenFocusWindow={todayEnabled ? openFocusWindow : undefined}
+          selectedDateKey={props.moduleId === "today" ? search.date : undefined}
+          onChangeDateKey={handleChangeDateKey}
+        />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function SpaceNotFound() {
+  return (
+    <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
+      <h1 className="text-lg font-semibold text-ink-primary">This Space isn't here</h1>
+      <p className="text-sm text-ink-secondary">
+        It may have been deleted. You can restore it from the trash in the history.
+      </p>
+      <Link to="/activity" search={{ section: "trash" }} className={SECONDARY_BUTTON}>
+        Open the trash
+      </Link>
+    </div>
+  );
+}
+
+/** Goes somewhere else once a Space is gone. */
+function useLeaveSpace(): (spaceId: string) => void {
+  const { bootstrap } = useShell();
+  const navigate = useNavigate();
+  return (spaceId) => {
+    const other = bootstrap.spaces.find(({ space }) => space.id !== spaceId);
+    void navigate({
+      to: isModuleOn(bootstrap, "today")
+        ? "/today"
+        : other
+          ? `/s/${other.space.slug}`
+          : "/settings/modules",
+    });
+  };
+}
+
+function SpaceRoutePage() {
+  const { slug } = useParams({ from: "/s/$slug" });
+  const search = useSearch({ from: "__root__" });
+  const navigate = useNavigate();
+  const { bootstrap, openItem } = useShell();
+  const leaveSpace = useLeaveSpace();
+  const entry = bootstrap.spaces.find((s) => s.space.slug === slug);
+  useFirstStepOpened(bootstrap, "open_space", entry !== undefined);
+
+  if (!entry) return <SpaceNotFound />;
+
+  const handleChangeView = (viewId: string, options?: { replace: boolean }) => {
+    void navigate({
+      to: ".",
+      search: (prev: Record<string, unknown>) => {
+        const { cycle, date: _removedDate, ...rest } = prev;
+        return { ...rest, ...(viewId === "cycles" ? { cycle } : {}), view: viewId };
+      },
+      ...options,
+    });
+  };
+
+  // Keyed by space.id so switching Spaces never leaks local draft state
+  return (
+    <ErrorBoundary label={entry.space.name}>
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading Space...</p>}>
+        <LazySpaceView
+          key={entry.space.id}
+          entry={entry}
+          spaces={bootstrap.spaces}
+          labels={bootstrap.labels}
+          pins={bootstrap.pins}
+          sample={bootstrap.sample}
+          hasActiveFocus={Boolean(bootstrap.activeFocusSession)}
+          initialView={search.view}
+          initialCycleId={search.cycle}
+          onChangeView={handleChangeView}
+          onSpaceDeleted={() => leaveSpace(entry.space.id)}
+          onOpenItem={openItem}
+        />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function SpaceSettingsRoutePage() {
+  const { slug, section } = useParams({ from: "/s/$slug/settings/$section" });
+  const { bootstrap } = useShell();
+  const leaveSpace = useLeaveSpace();
+  const entry = bootstrap.spaces.find(({ space }) => space.slug === slug);
+  if (!entry) return <SpaceNotFound />;
+  // The section of a module is gone while that module is off
+  const found = spaceSettingsSections(entry).find(({ id }) => id === section);
+  if (!found) return <SpaceSettingsRedirect />;
+  return (
+    <ErrorBoundary key={`${slug}:${found.id}`} label={`Space settings: ${found.label}`}>
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading settings...</p>}>
+        <LazySpaceSettingsPage
+          entry={entry}
+          labels={bootstrap.labels}
+          sectionId={found.id}
+          onDeleted={() => leaveSpace(entry.space.id)}
+        />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function SpaceSettingsRedirect() {
+  const { slug = "" } = useParams({ strict: false });
+  return <Navigate to={spaceSettingsPath(slug, "general")} replace />;
+}
+
+function SettingsRoutePage() {
+  const { bootstrap } = useShell();
+  const { section } = useParams({ from: "/settings/$section" });
+  const found = findSettingsSection(section);
+  useFirstStepOpened(bootstrap, "open_settings", found !== undefined);
+  if (!found) return <SettingsRedirect />;
+  return (
+    <ErrorBoundary key={found.id} label={`Settings: ${found.label}`}>
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading settings...</p>}>
+        <LazySettingsView bootstrap={bootstrap} sectionId={found.id} />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function SettingsRedirect() {
+  return <Navigate to="/settings/$section" params={{ section: SETTINGS_SECTIONS[0].id }} replace />;
+}
+
+function HistoryRoutePage() {
+  const { bootstrap, openItem } = useShell();
+  const { openPage } = useOpenPage({ bootstrap, spaceId: null });
+  const search = useSearch({ from: "__root__" });
+  return (
+    <ErrorBoundary label="History">
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading history...</p>}>
+        <LazyHistoryView
+          modules={bootstrap.modules}
+          section={search.section}
+          onOpenItem={openItem}
+          onOpenPage={(id, spaceId) => openPage({ id, spaceId: spaceId ?? null })}
+        />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function ViewsRoutePage() {
+  const { bootstrap, openItem } = useShell();
+  const search = useSearch({ from: "__root__" });
+  const navigate = useNavigate();
+  return (
+    <ErrorBoundary label="Views">
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading views...</p>}>
+        <LazyViewsPage
+          bootstrap={bootstrap}
+          initialViewId={search.view}
+          onSelectViewId={(viewId, options) => {
+            void navigate({
+              to: ".",
+              search: (prev: Record<string, unknown>) => ({ ...prev, view: viewId }),
+              ...options,
+            });
+          }}
+          onOpenItem={openItem}
+        />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function ReviewRoutePage() {
+  const { bootstrap, openItem } = useShell();
+  const search = useSearch({ from: "__root__" });
+  const navigate = useNavigate();
+  const todayKey = useTodayDateKey();
+  if (bootstrap.isFirstRun) return null;
+  if (!isModuleOn(bootstrap, "today")) {
+    return <Navigate to="/settings/$section" params={{ section: "modules" }} replace />;
+  }
+  const picked = REVIEWED_WEEKS.find((week) => search.view === `${week}-week`);
+  return (
+    <ErrorBoundary label="Weekly review">
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading the review...</p>}>
+        <LazyWeeklyReviewPage
+          bootstrap={bootstrap}
+          week={picked ?? weekToReview(todayKey)}
+          onChangeWeek={(week) => {
+            void navigate({
+              to: ".",
+              search: (prev: Record<string, unknown>) => ({ ...prev, view: `${week}-week` }),
+            });
+          }}
+          onOpenItem={openItem}
+        />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function AddRoutePage() {
+  if (!window.b4workDesktop) return <Navigate to="/" replace />;
+  return (
+    <ErrorBoundary label="Adding items">
+      <Suspense fallback={null}>
+        <LazyAddWindow />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+const rootRoute = createRootRoute({
+  validateSearch: (search: Record<string, unknown>): RootSearch => ({
+    item: typeof search.item === "string" && search.item.length > 0 ? search.item : undefined,
+    itemFind:
+      typeof search.itemFind === "string" && search.itemFind.length > 0
+        ? search.itemFind
+        : undefined,
+    page: typeof search.page === "string" && search.page.length > 0 ? search.page : undefined,
+    find: typeof search.find === "string" && search.find.length > 0 ? search.find : undefined,
+    view: typeof search.view === "string" && search.view.length > 0 ? search.view : undefined,
+    cycle: typeof search.cycle === "string" && search.cycle.length > 0 ? search.cycle : undefined,
+    date:
+      typeof search.date === "string" && isValidCalendarDateKey(search.date)
+        ? search.date
+        : undefined,
+    section:
+      typeof search.section === "string" && search.section.length > 0 ? search.section : undefined,
+    // `?capture=42` arrives as a number
+    capture: search.capture === undefined ? undefined : String(search.capture),
+  }),
+  component: Root,
+});
+
+const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: IndexRedirect,
+});
+
+const addRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: ADD_WINDOW,
+  component: AddRoutePage,
+});
+
+const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings",
+  component: SettingsRedirect,
+});
+
+const settingsSectionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/settings/$section",
+  component: SettingsRoutePage,
+});
+
+const historyRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/activity",
+  component: HistoryRoutePage,
+});
+
+const viewsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/views",
+  component: ViewsRoutePage,
+});
+
+const reviewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/review",
+  component: ReviewRoutePage,
+});
+
+const spaceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/s/$slug",
+  component: SpaceRoutePage,
+});
+
+const spaceSettingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/s/$slug/settings",
+  component: SpaceSettingsRedirect,
+});
+
+const spaceSettingsSectionRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/s/$slug/settings/$section",
+  component: SpaceSettingsRoutePage,
+});
+
+// Dynamically derive global module routes from WEB_MODULES
+const moduleRoutes = Object.values(WEB_MODULES).flatMap((mod) => {
+  if (!mod.nav || !mod.routeComponent) return [];
+  return [
+    createRoute({
+      getParentRoute: () => rootRoute,
+      path: mod.nav.path,
+      component: () => <ModuleRouteHost moduleId={mod.id} />,
+    }),
+  ];
+});
+
+const routeTree = rootRoute.addChildren([
+  indexRoute,
+  addRoute,
+  settingsRoute,
+  settingsSectionRoute,
+  historyRoute,
+  viewsRoute,
+  reviewRoute,
+  spaceRoute,
+  spaceSettingsRoute,
+  spaceSettingsSectionRoute,
+  ...moduleRoutes,
+]);
+
+export function createAppRouter() {
+  return createRouter({
+    routeTree,
+    defaultNotFoundComponent: () => <Navigate to="/" replace />,
+  });
+}
+
+export const router = createAppRouter();

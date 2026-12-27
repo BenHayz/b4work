@@ -1,0 +1,98 @@
+import { splitAtWords } from "@b4work/contracts/searchWords";
+import { Key } from "../../ui/Key.tsx";
+import type { Entry } from "./entries.ts";
+
+/** A line of the search window. The keyboard stays in the text field, which says what is picked. */
+export function EntryRow(props: {
+  entry: Entry;
+  /** For the text field, so that a screen reader can tell what is picked. */
+  id: string;
+  isSelected: boolean;
+  /** What someone looks for, to mark it. */
+  words: readonly string[];
+  /** The mouse moved over it. */
+  onPoint: () => void;
+}) {
+  const { entry, isSelected, words } = props;
+  const { name, detail, excerpt, alternative } = entry;
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: Enter in the text field does the same
+    <div
+      id={props.id}
+      // biome-ignore lint/a11y/useSemanticElements: an <option> can only have text
+      role="option"
+      tabIndex={-1}
+      aria-selected={isSelected}
+      onMouseMove={isSelected ? undefined : props.onPoint}
+      onClick={entry.run}
+      className="group flex min-h-9 scroll-mt-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-ink-secondary aria-selected:bg-surface-hover pointer-coarse:min-h-11"
+    >
+      {entry.icon}
+      <span className="min-w-0 flex-1">
+        {entry.kind === "add" ? (
+          <span className="flex gap-x-1 text-ink-primary max-sm:flex-col">
+            <span className="truncate">Add “{name}”</span>{" "}
+            <span className="shrink-0 truncate sm:max-w-1/2">{detail}</span>
+          </span>
+        ) : (
+          <span
+            className={`max-sm:line-clamp-2 sm:block sm:truncate ${
+              entry.isDone ? "text-ink-muted line-through" : "text-ink-primary"
+            }`}
+          >
+            <Marked text={name} words={words} />
+          </span>
+        )}
+        {/* The spaces between these parts are for screen readers */}{" "}
+        {excerpt && (
+          <span className="mt-0.5 block truncate text-xs">
+            {excerpt.from} <Marked text={excerpt.text} words={words} />
+          </span>
+        )}
+        {entry.details && (
+          <span className="mt-1 flex flex-wrap gap-1.5 empty:hidden">{entry.details}</span>
+        )}
+      </span>{" "}
+      <span className="flex shrink-0 items-center gap-1.5 empty:hidden max-sm:hidden">
+        {entry.badges}
+      </span>
+      {detail && entry.kind !== "add" && (
+        <span className="max-w-32 shrink-0 truncate text-xs">{detail}</span>
+      )}
+      {alternative && isSelected && (
+        <button
+          type="button"
+          tabIndex={-1}
+          onClick={(event) => {
+            event.stopPropagation();
+            alternative.run();
+          }}
+          className="shrink-0 rounded border border-border-strong bg-surface-card px-2 py-0.5 text-xs text-ink-primary hover:border-accent pointer-coarse:hidden"
+        >
+          {alternative.name}
+        </button>
+      )}
+      {entry.keys && (
+        <span className="flex shrink-0 gap-1 pointer-coarse:hidden">
+          {entry.keys.map((key) => (
+            <Key key={key}>{key}</Key>
+          ))}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Marked({ text, words }: { text: string; words: readonly string[] }) {
+  if (words.length === 0) return text;
+  let end = 0;
+  return splitAtWords(text, words).map((part) => {
+    end += part.text.length;
+    if (!part.isFound) return part.text;
+    return (
+      <mark key={end} className="rounded-xs bg-accent/25 text-ink-primary">
+        {part.text}
+      </mark>
+    );
+  });
+}

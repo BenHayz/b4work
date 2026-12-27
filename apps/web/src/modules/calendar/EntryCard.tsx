@@ -1,0 +1,130 @@
+import { formatDuration } from "@b4work/contracts/date";
+import { useDraggable } from "@dnd-kit/core";
+import { CalendarClock, Repeat } from "lucide-react";
+import type { CSSProperties } from "react";
+import { dayInWords } from "../../lib/date.ts";
+import { startTimeOf } from "../../lib/timeOfDay.ts";
+import { CompleteButton } from "../../ui/CompleteButton.tsx";
+import { Badge, WaitingBadge } from "../../ui/ItemBadges.tsx";
+import { type CalendarContext, spaceOf } from "./context.ts";
+import type { Entry } from "./entries.ts";
+
+/**
+ * An item on a day of the big calendar: one line of a month, or its whole title in a week. It has the
+ * color of its Space. The mouse or a finger can take it to another day.
+ */
+export function EntryCard(props: { entry: Entry; context: CalendarContext; whole?: boolean }) {
+  const { entry, context, whole } = props;
+  const { item, kind, isClosed } = entry;
+  const { actions, todayKey } = context;
+  const space = spaceOf(item, context);
+  const isComing = kind === "coming";
+  const isLate = entry.isDue && !isClosed && entry.dateKey < todayKey;
+  const needsMe = !isClosed && !isComing && item.waitingOn === "me";
+  const startTime = startTimeOf(item);
+  const { listeners, setNodeRef, isDragging } = useDraggable({
+    id: entry.key,
+    data: { entry },
+    disabled: isComing,
+  });
+
+  return (
+    <li
+      ref={setNodeRef}
+      {...listeners}
+      data-entry={entry.key}
+      style={space && ({ "--tint": space.color } as CSSProperties)}
+      className={`relative flex min-w-0 touch-manipulation gap-1 rounded border px-1 text-xs ${
+        whole ? "items-start py-1" : "h-[22px] items-center pointer-coarse:h-7"
+      } ${
+        isComing
+          ? "border-border-strong border-dashed hover:bg-surface-hover"
+          : kind === "due"
+            ? `${isLate ? "border-amber-500/60" : "border-sky-500/50"} hover:bg-surface-hover`
+            : space
+              ? "border-transparent bg-[color-mix(in_oklab,var(--tint)_18%,var(--color-surface-elevated))] hover:bg-[color-mix(in_oklab,var(--tint)_30%,var(--color-surface-elevated))]"
+              : "border-transparent bg-surface-hover/70 hover:bg-surface-hover"
+      } ${isDragging ? "opacity-40" : ""}`}
+    >
+      {isComing ? (
+        <span className="flex h-4 w-3.5 shrink-0 items-center text-ink-muted">
+          <Repeat aria-hidden="true" className="h-3 w-3" />
+        </span>
+      ) : (
+        <span className="flex h-4 shrink-0 items-center">
+          <CompleteButton
+            small
+            title={item.title}
+            done={item.completedAt !== null}
+            canceled={isClosed}
+            color={space?.color}
+            onToggle={() => actions.toggleDone(item)}
+          />
+        </span>
+      )}
+      <div className="min-w-0 flex-1">
+        <button
+          type="button"
+          data-stop
+          title={describe(entry, space?.name, todayKey)}
+          onClick={() => context.onOpenItem(item.id)}
+          className={`block w-full text-left leading-4 outline-hidden after:absolute after:inset-0 after:rounded focus-visible:after:ring-2 focus-visible:after:ring-accent ${
+            whole ? "break-words" : "truncate"
+          } ${
+            isClosed
+              ? "text-ink-muted line-through"
+              : isComing
+                ? "text-ink-secondary"
+                : "text-ink-primary"
+          }`}
+        >
+          {startTime && <span className="text-ink-secondary">{startTime} </span>}
+          {item.title}
+          {/* The looks say the same */}
+          <span className="sr-only">
+            {isComing && ", comes back"}
+            {entry.isDue && !isClosed && (isLate ? ", overdue" : ", due")}
+            {!whole && needsMe && ", needs me"}
+          </span>
+        </button>
+        {whole && !isClosed && (
+          <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-ink-secondary empty:hidden">
+            {item.estimatedMinutes !== null && (
+              <span>~{formatDuration(item.estimatedMinutes)}</span>
+            )}
+            {entry.isDue && (
+              <Badge tone={isLate ? "amber" : "sky"}>{isLate ? "Overdue" : "Due"}</Badge>
+            )}
+            {!isComing && <WaitingBadge waitingOn={item.waitingOn} note={item.waitingNote} />}
+          </div>
+        )}
+      </div>
+      {!whole && needsMe && (
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" title="Needs me" />
+      )}
+      {!whole && entry.isDue && !isClosed && (
+        <CalendarClock
+          aria-hidden="true"
+          className={`h-3 w-3 shrink-0 ${isLate ? "text-amber-300" : "text-sky-300"}`}
+        />
+      )}
+    </li>
+  );
+}
+
+/** For the pointer: the whole title, and what the colors mean. */
+function describe(
+  { item, kind, isDue, isClosed }: Entry,
+  spaceName: string | undefined,
+  todayKey: string,
+) {
+  const day = item.scheduledFor ?? item.dueAt?.slice(0, 10);
+  return [
+    item.title,
+    spaceName,
+    isDue && !isClosed && "due on this day",
+    kind === "coming" && day && `comes back once the one for ${dayInWords(day, todayKey)} is done`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}

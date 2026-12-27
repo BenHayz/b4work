@@ -1,0 +1,644 @@
+import { shiftDateKey } from "./date.ts";
+import type {
+  DaySlot,
+  ItemPriority,
+  RepeatFrequency,
+  RepeatRule,
+  SpaceWithMeta,
+  WaitingOn,
+} from "./index.ts";
+
+export interface QuickParseSpaceLike {
+  id: string;
+  slug: string;
+  name: string;
+}
+
+export interface QuickParseLabelLike {
+  id: string;
+  name: string;
+  spaceId: string | null;
+}
+
+export interface QuickParseWarning {
+  token: string;
+  reason: string;
+}
+
+export interface ParsedQuickCapture {
+  title: string;
+  scheduledFor?: string;
+  dueAt?: string;
+  dueDateKey?: string;
+  estimatedMinutes?: number;
+  daySlot?: DaySlot;
+  repeatRule?: RepeatRule;
+  priority?: ItemPriority;
+  spaceId?: string;
+  spaceName?: string;
+  labelIds: string[];
+  labelNames: string[];
+  waitingOn?: WaitingOn;
+  warnings: QuickParseWarning[];
+  hasMetadata: boolean;
+}
+
+const WEEKDAY_MAP: Record<string, number> = {
+  sun: 0,
+  sunday: 0,
+  mon: 1,
+  monday: 1,
+  tue: 2,
+  tues: 2,
+  tuesday: 2,
+  wed: 3,
+  wednesday: 3,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  thursday: 4,
+  fri: 5,
+  friday: 5,
+  sat: 6,
+  saturday: 6,
+};
+
+const REPEAT_UNIT_MAP: Record<string, RepeatFrequency> = {
+  day: "daily",
+  days: "daily",
+  weekday: "weekdays",
+  weekdays: "weekdays",
+  week: "weekly",
+  weeks: "weekly",
+  month: "monthly",
+  months: "monthly",
+};
+
+function isValidCalendarDateKey(raw: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [y, m, d] = raw.split("-").map(Number);
+  if (!y || !m || !d) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+function nextWeekdayDateKey(todayKey: string, targetDow: number): string {
+  const [y, m, d] = todayKey.split("-").map(Number);
+  const dt = new Date(y ?? 2026, (m ?? 1) - 1, d ?? 1);
+  const currentDow = dt.getDay();
+  let delta = (targetDow - currentDow + 7) % 7;
+  if (delta === 0) delta = 7;
+  return shiftDateKey(todayKey, delta);
+}
+
+function parseEstimateToken(lower: string): number | undefined {
+  // Strictly require `~` or `est:` prefix so prose like "Fix 2m timeout bug" or "1h outage" is never mangled
+  const compound = /^(?:~|est:)(\d+)h(\d{1,2})m$/.exec(lower);
+  if (compound) {
+    const h = Number(compound[1]);
+    const m = Number(compound[2]);
+    if (m >= 1 && m <= 59) {
+      const mins = h * 60 + m;
+      if (Number.isInteger(mins) && mins >= 1 && mins <= 480) return mins;
+    }
+    return undefined;
+  }
+
+  const hoursOnly = /^(?:~|est:)(\d+(?:\.\d+)?)h$/.exec(lower);
+  if (hoursOnly) {
+    const h = Number(hoursOnly[1]);
+    if (Number.isFinite(h) && h > 0) {
+      const mins = Math.round(h * 60);
+      if (Number.isInteger(mins) && mins >= 1 && mins <= 480) return mins;
+    }
+    return undefined;
+  }
+
+  const minsOnly = /^(?:~|est:)(\d{1,3})m$/.exec(lower);
+  if (minsOnly) {
+    const mins = Number(minsOnly[1]);
+    if (Number.isInteger(mins) && mins >= 1 && mins <= 480) return mins;
+  }
+
+  return undefined;
+}
+
+function parseDueToken(lower: string, todayKey: string): string | undefined {
+  if (!lower.startsWith("due:") || lower.length <= 4) return undefined;
+  const spec = lower.slice(4);
+  if (spec === "today") return todayKey;
+  if (spec === "tomorrow" || spec === "tmrw") return shiftDateKey(todayKey, 1);
+  const dow = WEEKDAY_MAP[spec];
+  if (dow !== undefined) return nextWeekdayDateKey(todayKey, dow);
+
+  const plusDays = /^\+([1-9]\d{0,2})d$/.exec(spec);
+  if (plusDays) {
+    const n = Number(plusDays[1]);
+    if (n >= 1 && n <= 365) return shiftDateKey(todayKey, n);
+    return undefined;
+  }
+
+  const plusWeeks = /^\+([1-9]\d?)w$/.exec(spec);
+  if (plusWeeks) {
+    const n = Number(plusWeeks[1]);
+    if (n >= 1 && n <= 52) return shiftDateKey(todayKey, n * 7);
+    return undefined;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(spec) && isValidCalendarDateKey(spec)) {
+    return spec;
+  }
+
+  return undefined;
+}
+
+function unwrapSpace(entry: SpaceWithMeta | QuickParseSpaceLike): QuickParseSpaceLike {
+  return "space" in entry ? entry.space : entry;
+}
+
+function slugifyLabelNeedle(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+interface RawToken {
+  raw: string;
+  text: string;
+  quoted: boolean;
+}
+
+const QUOTE_BEFORE_RE = /[([{]/;
+const QUOTE_AFTER_RE = /[\s.,!?;:)'’\]}\-/]/;
+
+function tokenizeQuickCapture(trimmed: string): RawToken[] {
+  const tokens: RawToken[] = [];
+  let i = 0;
+  const n = trimmed.length;
+
+  while (i < n) {
+    while (i < n && /\s/.test(trimmed[i] ?? "")) i += 1;
+    if (i >= n) break;
+
+    const start = i;
+    const hasOpenQuote =
+      trimmed[i] === '"' || (QUOTE_BEFORE_RE.test(trimmed[i] ?? "") && trimmed[i + 1] === '"');
+    if (hasOpenQuote) {
+      const quoteOpen = trimmed[i] === '"' ? i : i + 1;
+      const prefix = trimmed.slice(start, quoteOpen);
+      // Empty double quotes `""` stay an unquoted literal token instead of pairing with a later `"`
+      if (trimmed[quoteOpen + 1] !== '"') {
+        let close = -1;
+        for (let j = quoteOpen + 1; j < n; j += 1) {
+          if (trimmed[j] === '"') {
+            if (j + 1 === n || QUOTE_AFTER_RE.test(trimmed[j + 1] ?? "")) {
+              close = j;
+            }
+            break;
+          }
+        }
+        if (close !== -1) {
+          const inner = trimmed.slice(quoteOpen + 1, close);
+          let end = close + 1;
+          while (end < n && !/\s/.test(trimmed[end] ?? "")) end += 1;
+          const suffix = trimmed.slice(close + 1, end);
+          tokens.push({
+            raw: trimmed.slice(start, end),
+            text: `${prefix}${inner}${suffix}`,
+            quoted: true,
+          });
+          i = end;
+          continue;
+        }
+      }
+    }
+
+    while (i < n && !/\s/.test(trimmed[i] ?? "")) i += 1;
+    const raw = trimmed.slice(start, i);
+    tokens.push({ raw, text: raw, quoted: false });
+  }
+
+  return tokens;
+}
+
+function diagnoseEstimateToken(
+  rawTok: string,
+  lower: string,
+): { minutes?: number; warning?: QuickParseWarning } {
+  const valid = parseEstimateToken(lower);
+  if (valid !== undefined) return { minutes: valid };
+
+  const isEstPrefix = lower.startsWith("est:") && lower.length > 4;
+  const isTildeTime =
+    /^~\d+(?:\.\d+)?(?:h(?:\d+(?:m(?:ins?)?)?)?|hrs?|hours?|m(?:ins?|inutes?)?)$/.test(lower);
+  if (!isEstPrefix && !isTildeTime) return {};
+
+  const compound = /^(?:~|est:)(\d+)h(\d{1,2})m$/.exec(lower);
+  if (compound) {
+    const h = Number(compound[1]);
+    const m = Number(compound[2]);
+    if (h === 0 && m === 0) {
+      return { warning: { token: rawTok, reason: `${rawTok} must be at least 1m` } };
+    }
+    if (m >= 1 && m <= 59 && h * 60 + m > 480) {
+      return { warning: { token: rawTok, reason: `${rawTok} is over the 8-hour limit` } };
+    }
+  }
+
+  const hoursOnly = /^(?:~|est:)(\d+(?:\.\d+)?)h$/.exec(lower);
+  if (hoursOnly) {
+    const h = Number(hoursOnly[1]);
+    if (Number.isFinite(h)) {
+      const mins = Math.round(h * 60);
+      if (mins < 1) {
+        return { warning: { token: rawTok, reason: `${rawTok} must be at least 1m` } };
+      }
+      if (mins > 480) {
+        return { warning: { token: rawTok, reason: `${rawTok} is over the 8-hour limit` } };
+      }
+    }
+  }
+
+  const minsOnly = /^(?:~|est:)(\d+)m$/.exec(lower);
+  if (minsOnly) {
+    const m = Number(minsOnly[1]);
+    if (m === 0) {
+      return { warning: { token: rawTok, reason: `${rawTok} must be at least 1m` } };
+    }
+    if (m > 480) {
+      return { warning: { token: rawTok, reason: `${rawTok} is over the 8-hour limit` } };
+    }
+  }
+
+  return {
+    warning: {
+      token: rawTok,
+      reason: `${rawTok} wasn't understood as a time (try ~30m, ~1.5h, or ~2h30m)`,
+    },
+  };
+}
+
+function diagnoseDueToken(
+  rawTok: string,
+  lower: string,
+  todayKey: string,
+): { dueDateKey?: string; warning?: QuickParseWarning } {
+  if (!lower.startsWith("due:") || lower.length <= 4) return {};
+  const valid = parseDueToken(lower, todayKey);
+  if (valid) return { dueDateKey: valid };
+
+  const spec = lower.slice(4);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(spec)) {
+    return {
+      warning: { token: rawTok, reason: `${rawTok} isn't a valid calendar date` },
+    };
+  }
+  if (/^\+\d+d$/.test(spec)) {
+    return {
+      warning: { token: rawTok, reason: `${rawTok} is out of range (use due:+1d to due:+365d)` },
+    };
+  }
+  if (/^\+\d+w$/.test(spec)) {
+    return {
+      warning: { token: rawTok, reason: `${rawTok} is out of range (use due:+1w to due:+52w)` },
+    };
+  }
+  return {
+    warning: {
+      token: rawTok,
+      reason: `${rawTok} wasn't understood as a date (try due:fri, due:+3d, or due:YYYY-MM-DD)`,
+    },
+  };
+}
+
+/**
+ * Lightweight zero-dependency natural-language quick-capture parser shared across Web and CLI.
+ * Supports:
+ * - Schedule: `today`, `tomorrow`, `next mon`..`next sun`, `+Nd`, `+Nw`
+ * - Due date: `due:today`, `due:tomorrow`, `due:fri`, `due:+3d`, `due:+2w`, `due:YYYY-MM-DD`
+ * - Effort estimate: `~30m`, `~1h`, `~1.5h`, `~2h30m`, `est:45m` (1..480m)
+ * - Recurrence: `every day|weekday|week|month`, `every <N> days|weekdays|weeks|months`
+ * - Priority: `p1`/`!urgent`..`p4`/`!low`
+ * - Space & labels: `#space` (slug or lowercase name), `#label` (matching Space or global)
+ * - Waiting on & day slot: `@me`, `@agent` (when `allowAgent`), `@other`, `@morning`, `@afternoon`, `@evening`
+ * - Escaping: wrap literal words or phrases in `"..."` to keep them in the title
+ */
+export interface ParseQuickCaptureOptions {
+  /** When false (Agents module disabled), leave `@agent` as literal text instead of stripping/parsing it. */
+  allowAgent?: boolean;
+  /** Optional current Space context so Space-scoped `#label` beats a global label of the same name. */
+  defaultSpaceId?: string | null;
+}
+
+export function parseQuickCapture(
+  raw: string,
+  todayKey: string,
+  spaces: ReadonlyArray<SpaceWithMeta | QuickParseSpaceLike> = [],
+  labels: ReadonlyArray<QuickParseLabelLike> = [],
+  options: ParseQuickCaptureOptions = {},
+): ParsedQuickCapture {
+  const allowAgent = options.allowAgent !== false;
+  const trimmed = raw.trim();
+  let scheduledFor: string | undefined;
+  let dueDateKey: string | undefined;
+  let dueAt: string | undefined;
+  let estimatedMinutes: number | undefined;
+  let daySlot: DaySlot | undefined;
+  let repeatRule: RepeatRule | undefined;
+  let priority: ItemPriority | undefined;
+  let spaceId: string | undefined;
+  let spaceName: string | undefined;
+  let waitingOn: WaitingOn | undefined;
+  const warnings: QuickParseWarning[] = [];
+  const seenWarnings = new Set<string>();
+  const addWarning = (warning: QuickParseWarning) => {
+    const key = `${warning.token}:${warning.reason}`;
+    if (seenWarnings.has(key)) return;
+    seenWarnings.add(key);
+    warnings.push(warning);
+  };
+
+  const rawTokens = tokenizeQuickCapture(trimmed);
+
+  // 1. Multi-word phrases across whole unquoted tokens only (never matches before `'`, `’`, or `-`)
+  const afterMultiWord: RawToken[] = [];
+  for (let i = 0; i < rawTokens.length; i += 1) {
+    const tok = rawTokens[i];
+    if (!tok) continue;
+    if (!tok.quoted) {
+      const lower = tok.raw.toLowerCase();
+
+      if (lower === "every") {
+        const t1 = rawTokens[i + 1];
+        const t2 = rawTokens[i + 2];
+        if (t1 && t2 && !t1.quoted && !t2.quoted && /^\d+$/.test(t1.raw)) {
+          const frequency = REPEAT_UNIT_MAP[t2.raw.toLowerCase()];
+          if (frequency) {
+            const interval = Number(t1.raw);
+            if (
+              !t1.raw.startsWith("0") &&
+              Number.isInteger(interval) &&
+              interval >= 1 &&
+              interval <= 365
+            ) {
+              if (!repeatRule) {
+                repeatRule = { frequency, interval, from: "scheduled" };
+                i += 2;
+                continue;
+              }
+            } else {
+              const phrase = `${tok.raw} ${t1.raw} ${t2.raw}`;
+              addWarning({
+                token: phrase,
+                reason: `"${phrase}" is out of range (1–365)`,
+              });
+              afterMultiWord.push(tok, t1, t2);
+              i += 2;
+              continue;
+            }
+          }
+        }
+
+        if (t1 && !t1.quoted && /^(?:day|weekday|week|month)$/i.test(t1.raw)) {
+          const frequency = REPEAT_UNIT_MAP[t1.raw.toLowerCase()];
+          if (frequency && !repeatRule) {
+            repeatRule = { frequency, interval: 1, from: "scheduled" };
+            i += 1;
+            continue;
+          }
+        }
+      }
+
+      if (lower === "next") {
+        const t1 = rawTokens[i + 1];
+        if (t1 && !t1.quoted) {
+          const dow = WEEKDAY_MAP[t1.raw.toLowerCase()];
+          if (dow !== undefined && !scheduledFor) {
+            scheduledFor = nextWeekdayDateKey(todayKey, dow);
+            i += 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    afterMultiWord.push(tok);
+  }
+
+  const normalizedSpaces = spaces.map(unwrapSpace);
+
+  // 2. First pass: extract dates, due, effort, priorities, waiting on, day slot, and #space
+  const afterSpacePass: RawToken[] = [];
+
+  for (const tok of afterMultiWord) {
+    if (tok.quoted) {
+      afterSpacePass.push(tok);
+      continue;
+    }
+
+    const lower = tok.raw.toLowerCase();
+
+    const estDiag = diagnoseEstimateToken(tok.raw, lower);
+    if (estDiag.warning) {
+      addWarning(estDiag.warning);
+      afterSpacePass.push(tok);
+      continue;
+    }
+    if (estDiag.minutes !== undefined && estimatedMinutes === undefined) {
+      estimatedMinutes = estDiag.minutes;
+      continue;
+    }
+
+    const dueDiag = diagnoseDueToken(tok.raw, lower, todayKey);
+    if (dueDiag.warning) {
+      addWarning(dueDiag.warning);
+      afterSpacePass.push(tok);
+      continue;
+    }
+    if (dueDiag.dueDateKey && !dueDateKey) {
+      dueDateKey = dueDiag.dueDateKey;
+      dueAt = `${dueDiag.dueDateKey}T23:59:59.000Z`;
+      continue;
+    }
+
+    if (!scheduledFor && (lower === "today" || lower === "@today")) {
+      scheduledFor = todayKey;
+      continue;
+    }
+    if (!scheduledFor && (lower === "tomorrow" || lower === "tmrw" || lower === "@tomorrow")) {
+      scheduledFor = shiftDateKey(todayKey, 1);
+      continue;
+    }
+
+    if (/^\+\d+d$/.test(lower)) {
+      const plusDays = /^\+([1-9]\d{0,2})d$/.exec(lower);
+      const n = plusDays ? Number(plusDays[1]) : 0;
+      if (plusDays && n >= 1 && n <= 365) {
+        if (!scheduledFor) {
+          scheduledFor = shiftDateKey(todayKey, n);
+          continue;
+        }
+      } else {
+        addWarning({
+          token: tok.raw,
+          reason: `${tok.raw} is out of range (use +1d to +365d)`,
+        });
+        afterSpacePass.push(tok);
+        continue;
+      }
+    }
+
+    if (/^\+\d+w$/.test(lower)) {
+      const plusWeeks = /^\+([1-9]\d?)w$/.exec(lower);
+      const n = plusWeeks ? Number(plusWeeks[1]) : 0;
+      if (plusWeeks && n >= 1 && n <= 52) {
+        if (!scheduledFor) {
+          scheduledFor = shiftDateKey(todayKey, n * 7);
+          continue;
+        }
+      } else {
+        addWarning({
+          token: tok.raw,
+          reason: `${tok.raw} is out of range (use +1w to +52w)`,
+        });
+        afterSpacePass.push(tok);
+        continue;
+      }
+    }
+
+    if (!priority && (lower === "p1" || lower === "!urgent")) {
+      priority = "urgent";
+      continue;
+    }
+    if (!priority && (lower === "p2" || lower === "!high")) {
+      priority = "high";
+      continue;
+    }
+    if (!priority && (lower === "p3" || lower === "!med" || lower === "!medium")) {
+      priority = "medium";
+      continue;
+    }
+    if (!priority && (lower === "p4" || lower === "!low")) {
+      priority = "low";
+      continue;
+    }
+
+    if (!waitingOn && lower === "@me") {
+      waitingOn = "me";
+      continue;
+    }
+    if (!waitingOn && allowAgent && lower === "@agent") {
+      waitingOn = "agent";
+      continue;
+    }
+    if (!waitingOn && lower === "@other") {
+      waitingOn = "other";
+      continue;
+    }
+
+    if (!daySlot && (lower === "@morning" || lower === "@afternoon" || lower === "@evening")) {
+      daySlot = lower.slice(1) as DaySlot;
+      continue;
+    }
+
+    if (!spaceId && tok.raw.startsWith("#") && tok.raw.length > 1) {
+      const needle = tok.raw.slice(1).toLowerCase();
+      const matched = normalizedSpaces.find(
+        (s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle,
+      );
+      if (matched) {
+        spaceId = matched.id;
+        spaceName = matched.name;
+        continue;
+      }
+    }
+
+    afterSpacePass.push(tok);
+  }
+
+  // 3. Second pass: match remaining unquoted #tokens against eligible labels (same Space first, then global)
+  const labelIds: string[] = [];
+  const labelNames: string[] = [];
+  const seenLabelIds = new Set<string>();
+  const kept: string[] = [];
+
+  const effectiveLabelSpaceId = spaceId ?? options.defaultSpaceId ?? null;
+  for (const tok of afterSpacePass) {
+    if (
+      !tok.quoted &&
+      labels.length > 0 &&
+      tok.raw.startsWith("#") &&
+      tok.raw.length > 1 &&
+      labelIds.length < 20
+    ) {
+      const needle = tok.raw.slice(1).toLowerCase();
+      const needleSlug = slugifyLabelNeedle(needle);
+      const eligible = labels.filter(
+        (l) => l.spaceId === null || l.spaceId === effectiveLabelSpaceId,
+      );
+      const matched =
+        (effectiveLabelSpaceId !== null
+          ? eligible.find(
+              (l) =>
+                l.spaceId === effectiveLabelSpaceId &&
+                (l.name.toLowerCase() === needle || slugifyLabelNeedle(l.name) === needleSlug),
+            )
+          : undefined) ??
+        eligible.find(
+          (l) => l.name.toLowerCase() === needle || slugifyLabelNeedle(l.name) === needleSlug,
+        );
+      if (matched) {
+        if (!seenLabelIds.has(matched.id)) {
+          seenLabelIds.add(matched.id);
+          labelIds.push(matched.id);
+          labelNames.push(matched.name);
+        }
+        continue;
+      }
+    }
+    kept.push(tok.text);
+  }
+
+  const cleanedTitle = kept.join(" ").trim();
+  const hasMetadata = Boolean(
+    scheduledFor ||
+      dueAt ||
+      estimatedMinutes !== undefined ||
+      daySlot ||
+      repeatRule ||
+      priority ||
+      spaceId ||
+      waitingOn ||
+      labelIds.length > 0,
+  );
+  // If stripping tokens leaves an empty title (e.g. "tomorrow ~30m"), treat the whole input as literal
+  // title text with zero extracted metadata so CLI & Web stay 100% consistent!
+  if (!cleanedTitle) {
+    return {
+      title: trimmed,
+      labelIds: [],
+      labelNames: [],
+      warnings: [],
+      hasMetadata: false,
+    };
+  }
+  return {
+    title: cleanedTitle,
+    scheduledFor,
+    dueAt,
+    dueDateKey,
+    estimatedMinutes,
+    daySlot,
+    repeatRule,
+    priority,
+    spaceId,
+    spaceName,
+    labelIds,
+    labelNames,
+    waitingOn,
+    warnings,
+    hasMetadata,
+  };
+}

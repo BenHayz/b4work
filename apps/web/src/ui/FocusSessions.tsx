@@ -1,0 +1,57 @@
+import type { FocusSession } from "@b4work/contracts";
+import { formatDuration } from "@b4work/contracts/date";
+import { Trash2 } from "lucide-react";
+import { useFocusTimer } from "../lib/useFocusTimer.ts";
+
+/** Focus sessions that are over. Each can be removed, such as one that was about something else. */
+export function FocusSessions(props: {
+  sessions: readonly FocusSession[];
+  /** What tells them apart in this list: the day, or what someone focused on. */
+  nameOf: (session: FocusSession) => string;
+  /** More about them in a few words, such as the day. */
+  detailOf?: (session: FocusSession) => string;
+  /** Opens the item that a session belongs to. */
+  onOpenItem?: (itemId: string) => void;
+}) {
+  const { sessions, nameOf, detailOf, onOpenItem } = props;
+  const timer = useFocusTimer();
+  return (
+    <ul className="divide-y divide-border-subtle text-xs">
+      {sessions.map((session) => {
+        const { itemId, note } = session;
+        const duration = formatDuration(session.actualMinutes);
+        const name = nameOf(session);
+        return (
+          <li key={session.id} className="flex items-start gap-3 px-3 py-1.5">
+            <span className="w-12 shrink-0 py-1 text-ink-secondary tabular-nums">{duration}</span>
+            <div className="min-w-0 flex-1 py-1">
+              {itemId && onOpenItem ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenItem(itemId)}
+                  className="max-w-full rounded text-left break-words text-ink-primary outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  {name}
+                </button>
+              ) : (
+                <span className="break-words text-ink-primary">{name}</span>
+              )}
+              {note && <p className="break-words text-ink-secondary">{note}</p>}
+            </div>
+            {detailOf && <span className="py-1 text-ink-muted">{detailOf(session)}</span>}
+            <button
+              type="button"
+              aria-label={`Remove ${duration} of focus: ${name}`}
+              title="Remove"
+              disabled={timer.isBusy}
+              onClick={() => timer.remove(session)}
+              className="shrink-0 rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

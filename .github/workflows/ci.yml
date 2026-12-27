@@ -1,0 +1,49 @@
+name: CI
+
+# Runs on pull requests, on main (via Main), on releases, and on demand (`gh workflow run ci.yml --ref <branch>`).
+# Standard GitHub-hosted runners are free on public repositories, keeping full E2E and package suites off laptops.
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call: # From main and from a release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    # The repository variable VERIFY_RUNNER can name another computer, such as
+    # blacksmith-4vcpu-ubuntu-2604. Without it, this runs on GitHub's.
+    runs-on: ${{ vars.VERIFY_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the private-info check reads new commit messages
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm verify
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+
+  package:
+    # What people install, on the oldest Node that B4Work supports
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:package

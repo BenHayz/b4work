@@ -1,0 +1,96 @@
+import type { BootstrapPayload, Item } from "@b4work/contracts";
+import { CalendarCheck } from "lucide-react";
+import type { ComponentProps } from "react";
+import { isModuleOn } from "../../lib/modules.ts";
+import type { ItemActions } from "../../lib/useItemActions.ts";
+import type { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
+import { ActionPicker } from "../../ui/ActionPicker.tsx";
+import { ItemBadges } from "../../ui/ItemBadges.tsx";
+import { ItemMenu } from "../../ui/ItemMenu.tsx";
+import { ItemRow } from "../../ui/ItemRow.tsx";
+import { SnoozePopover } from "../../ui/SnoozePopover.tsx";
+import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+
+/** An item without a place, or one in Later: it can get a day or a Space. */
+export function IntakeRow(props: {
+  item: Item;
+  /** Its place in a list that is long. */
+  rowIndex?: number;
+  bootstrap: BootstrapPayload;
+  index: Pick<ReturnType<typeof useWorkspaceIndex>, "labelById" | "spaceById">;
+  actions: ItemActions;
+  /** For the list of what is in Later. */
+  inLater?: boolean;
+  focused?: boolean;
+  selection?: ComponentProps<typeof ItemRow>["selection"];
+  onOpenItem: (itemId: string) => void;
+}) {
+  const { item, bootstrap, actions } = props;
+  const { labelById, spaceById } = props.index;
+  const { todayKey } = actions;
+  const isTodayOn = isModuleOn(bootstrap, "today");
+  const entry = spaceById.get(item.spaceId ?? "");
+  return (
+    <ItemRow
+      item={item}
+      rowIndex={props.rowIndex}
+      focused={props.focused}
+      selection={props.selection}
+      onToggleDone={() => actions.toggleDone(item)}
+      onOpen={() => props.onOpenItem(item.id)}
+      badges={
+        <ItemBadges
+          item={item}
+          closed={Boolean(item.completedAt)}
+          inLater={props.inLater}
+          todayKey={todayKey}
+          space={entry?.space}
+          labelById={labelById}
+        />
+      }
+    >
+      {isTodayOn && (
+        <button
+          type="button"
+          onClick={() => actions.scheduleToday(item)}
+          className={SECONDARY_BUTTON}
+        >
+          <CalendarCheck className="h-3.5 w-3.5" />
+          Today
+        </button>
+      )}
+      <SnoozePopover
+        todayKey={todayKey}
+        itemTitle={item.title}
+        withLabel
+        onSelectDate={(dateKey) => actions.schedule(item, dateKey)}
+        onSelectLater={() => actions.moveToLater(item)}
+      />
+      {!item.spaceId && bootstrap.spaces.length > 0 && (
+        <ActionPicker
+          label={`Move "${item.title}" to Space`}
+          placeholder="Move to…"
+          searchPlaceholder="Filter spaces…"
+          align="right"
+          className="w-28"
+          options={bootstrap.spaces.map(({ space }) => ({
+            value: space.id,
+            label: space.name,
+            color: space.color,
+          }))}
+          onSelect={(spaceId) => {
+            const picked = spaceById.get(spaceId);
+            if (picked) actions.moveToSpace(item, picked.space);
+          }}
+        />
+      )}
+      <ItemMenu
+        item={item}
+        actions={actions}
+        canSchedule={isTodayOn}
+        canFocus={isTodayOn && !bootstrap.activeFocusSession}
+        statuses={entry?.statuses}
+      />
+    </ItemRow>
+  );
+}

@@ -1,0 +1,48 @@
+{
+  "name": "@b4work/contracts",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./agents": "./src/agents.ts",
+    "./cycles": "./src/cycles.ts",
+    "./daemon": "./src/daemon.ts",
+    "./date": "./src/date.ts",
+    "./desktop": "./src/desktop.ts",
+    "./files": "./src/files.ts",
+    "./habits": "./src/habits.ts",
+    "./importPreview": "./src/importPreview.ts",
+    "./itemLinks": "./src/itemLinks.ts",
+    "./itemMentions": "./src/itemMentions.ts",
+    "./labels": "./src/labels.ts",
+    "./metrics": "./src/metrics.ts",
+    "./order": "./src/order.ts",
+    "./pageTemplates": "./src/pageTemplates.ts",
+    "./promptBuilder": "./src/promptBuilder.ts",
+    "./proposalSummary": "./src/proposalSummary.ts",
+    "./quickParse": "./src/quickParse.ts",
+    "./recurrence": "./src/recurrence.ts",
+    "./requests": "./src/requests.ts",
+    "./searchQuery": "./src/searchQuery.ts",
+    "./searchWords": "./src/searchWords.ts",
+    "./smartViews": "./src/smartViews.ts",
+    "./spaceOverview": "./src/spaceOverview.ts",
+    "./standingOrders": "./src/standingOrders.ts",
+    "./statuses": "./src/statuses.ts",
+    "./text": "./src/text.ts",
+    "./textDiff": "./src/textDiff.ts",
+    "./updates": "./src/updates.ts",
+    "./weeklyReview": "./src/weeklyReview.ts",
+    "./wikiLinks": "./src/wikiLinks.ts",
+    "./words": "./src/words.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

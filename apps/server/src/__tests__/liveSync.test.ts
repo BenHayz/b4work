@@ -1,0 +1,130 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { B4WorkCore } from "@b4work/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../app.ts";
+
+const TOKEN = "live-sync-human-token-1234567890";
+const AGENT_TOKEN = "live-sync-agent-token-1234567890";
+
+async function openStream(app: ReturnType<typeof createApp>, headers: Record<string, string> = {}) {
+  const res = await app.request("/api/stream", {
+    headers: { authorization: `Bearer ${TOKEN}`, ...headers },
+  });
+  const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const readUntil = async (needle: string) => {
+    while (!text.includes(needle)) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error(`Stream ended before "${needle}"`);
+      text += decoder.decode(value);
+    }
+    return text;
+  };
+  await readUntil("event: connected");
+  return { readUntil, close: () => reader.cancel() };
+}
+
+describe("GET /api/stream with writes from other processes", () => {
+  let dir: string;
+  let daemonCore: B4WorkCore;
+  let cliCore: B4WorkCore;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "b4work-live-sync-"));
+    daemonCore = new B4WorkCore(join(dir, "state.sqlite"));
+    cliCore = new B4WorkCore(join(dir, "state.sqlite"));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    daemonCore.close();
+    cliCore.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reaches every open tab, and stops checking when the last one closes", async () => {
+    const app = createApp(daemonCore, { authToken: TOKEN });
+    expect(vi.getTimerCount()).toBe(0);
+    const first = await openStream(app);
+    const second = await openStream(app);
+
+    cliCore.createItem({ title: "Added from the terminal" });
+    vi.advanceTimersByTime(1_000);
+    for (const tab of [first, second]) {
+      const text = await tab.readUntil("Added from the terminal");
+      expect(text).toContain('"action":"item.created"');
+    }
+
+    await first.close();
+    cliCore.createItem({ title: "One tab left" });
+    vi.advanceTimersByTime(1_000);
+    await second.readUntil("One tab left");
+
+    await second.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the daemon alive when a check fails", async () => {
+    const app = createApp(daemonCore, { authToken: TOKEN });
+    const tab = await openStream(app);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const check = vi.spyOn(daemonCore, "notifyNewEvents").mockImplementationOnce(() => {
+      throw new Error("disk I/O error");
+    });
+
+    expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
+    expect(logged).toHaveBeenCalledOnce();
+
+    check.mockRestore();
+    logged.mockRestore();
+    cliCore.createItem({ title: "After the failure" });
+    vi.advanceTimersByTime(1_000);
+    await tab.readUntil("After the failure");
+    await tab.close();
+  });
+});
+
+describe("GET /api/stream when an agent needs the user", () => {
+  const ALERT = 'event: alert\ndata: {"id"';
+  const claude = { actor: { type: "agent", id: "claude-code" } } as const;
+  let core: B4WorkCore;
+  let app: ReturnType<typeof createApp>;
+
+  beforeEach(() => {
+    core = new B4WorkCore(":memory:");
+    core.completeOnboarding({ presetId: "builder_pm" });
+    app = createApp(core, { authToken: TOKEN, agentToken: AGENT_TOKEN });
+  });
+
+  afterEach(() => core.close());
+
+  it("tells people, and refuses agents", async () => {
+    const person = await openStream(app);
+    const agentRes = await app.request("/api/stream", {
+      headers: { authorization: `Bearer ${AGENT_TOKEN}` },
+    });
+    expect(agentRes.status).toBe(403);
+    core.askHuman({ question: "Blue or green?" }, claude);
+    core.createItem({ title: "The end" });
+
+    const text = await person.readUntil("The end");
+    expect(text).toContain(ALERT);
+    expect(text).toContain('"title":"Claude Code has a question","text":"Blue or green?"');
+    await person.close();
+  });
+
+  it("doesn't come back to it with a window that was away", async () => {
+    const { seq } = core.listEvents({ limit: 1 })[0] ?? { seq: 0 };
+    core.askHuman({ question: "Blue or green?" }, claude);
+    const tab = await openStream(app, { "last-event-id": String(seq) });
+    core.createItem({ title: "The end" });
+    const text = await tab.readUntil("The end");
+    expect(text).toContain("Blue or green?");
+    expect(text).not.toContain("event: alert");
+    await tab.close();
+  });
+});

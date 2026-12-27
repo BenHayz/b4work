@@ -1,0 +1,545 @@
+import type { Actor, Status } from "@b4work/contracts";
+import { B4WorkCore } from "@b4work/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openDataFile } from "../mcp/api.ts";
+import { type Agent, connectAgent } from "./agent.ts";
+
+const TODAY = "2026-12-22";
+const REPOSITORY = "/Users/alex/secret-client/website";
+const EMAIL: { actor: Actor } = { actor: { type: "system", id: "email" } };
+const CODEX: { actor: Actor } = { actor: { type: "agent", id: "codex" } };
+
+/** The filter of a view that leaves nothing out, apart from done items. */
+const EVERYTHING = { blockedState: "all", dueWindow: "any", includeCompleted: false } as const;
+
+const titles = (list: Array<{ title: string }>) => list.map(({ title }) => title);
+
+describe("What agents read in B4Work", () => {
+  let core: B4WorkCore;
+  let agent: Agent;
+  let website: string;
+  let statuses: Status[];
+
+  beforeEach(async () => {
+    core = new B4WorkCore(":memory:");
+    const created = core.createSpace({
+      name: "Website",
+      template: "project",
+      repoPath: REPOSITORY,
+    });
+    const { space } = created;
+    website = space.id;
+    statuses = created.statuses;
+    core.updateSpace(space.id, {
+      settings: { ...space.settings, agentInstructions: "Work on a branch." },
+    });
+    agent = await connectAgent(await openDataFile(core));
+  });
+
+  afterEach(async () => {
+    await agent.close();
+    core.close();
+  });
+
+  const shortIdOf = ({ id }: { id: string }) => id.slice(0, 8);
+  const comment = (itemId: string, body: string, by?: { actor: Actor }) =>
+    core.createItemComment({ itemId, kind: "note", body }, by);
+  const statusId = (name: string) => statuses.find((status) => status.name === name)?.id;
+
+  /** An item that has a value for most things. */
+  function createFullItem() {
+    const label = core.createLabel({ spaceId: website, name: "bug", color: "#ef4444" });
+    const cycle = core.createCycle({
+      spaceId: website,
+      name: "Launch",
+      startDate: TODAY,
+      endDate: "2027-01-03",
+    });
+    const field = core.createFieldDefinition({
+      spaceId: website,
+      label: "Browser",
+      type: "select",
+      options: ["Safari", "Firefox"],
+    });
+    return core.createItem({
+      spaceId: website,
+      title: "Fix the menu",
+      description: "It stays open.",
+      statusId: statusId("In Progress"),
+      priority: "high",
+      waitingOn: "me",
+      waitingNote: "Which color?",
+      scheduledFor: TODAY,
+      dueAt: "2026-12-24T23:59:59.000Z",
+      estimatedMinutes: 30,
+      labelIds: [label.id],
+      cycleId: cycle.id,
+      fields: { [field.key]: "Safari" },
+    });
+  }
+
+  it("lists items with names instead of IDs, and without what is empty", async () => {
+    const menu = createFullItem();
+    const milk = core.createItem({ title: "Buy milk", scheduledFor: TODAY });
+    const { items, ...rest } = await agent.use("list_items");
+    expect(rest).toEqual({ total: 2 });
+    expect(items).toEqual([
+      { id: shortIdOf(milk), title: "Buy milk", scheduledFor: TODAY },
+      {
+        id: shortIdOf(menu),
+        title: "Fix the menu",
+        space: "Website",
+        status: "In Progress",
+        priority: "high",
+        waitingOn: "user",
+        waitingNote: "Which color?",
+        scheduledFor: TODAY,
+        dueOn: "2026-12-24",
+        estimatedMinutes: 30,
+        labels: ["bug"],
+        cycle: "Launch",
+        fields: { Browser: "Safari" },
+        hasDescription: true,
+      },
+    ]);
+
+    const [, described] = (await agent.use("list_items", { includeDescriptions: true })).items;
+    expect(described).toMatchObject({ description: "It stays open." });
+    expect(described).not.toHaveProperty("hasDescription");
+  });
+
+  it("gives an overview of today and of each Space", async () => {
+    const menu = createFullItem();
+    core.createItem({ title: "Pay the rent", scheduledFor: "2026-12-19" });
+    core.createItem({ title: "An idea" });
+    core.createLabel({ spaceId: null, name: "home", color: "#22c55e" });
+    core.createSpaceItemTemplate({ spaceId: website, name: "Release", title: "Release it" });
+    core.createSmartView({ name: "Everything", filter: EVERYTHING });
+
+    const briefing = await agent.use("get_briefing");
+    expect(briefing).toMatchObject({
+      date: TODAY,
+      waitingForUser: [{ title: "Fix the menu", waitingNote: "Which color?" }],
+      fromEarlier: [{ title: "Pay the rent", scheduledFor: "2026-12-19" }],
+      counts: { openItems: 3, inIntake: 1 },
+      labels: ["home"],
+      views: ["Everything"],
+    });
+    // It is planned for today as well, and described above
+    expect(briefing.today).toEqual([{ id: shortIdOf(menu), title: "Fix the menu" }]);
+    expect(briefing.spaces).toEqual([
+      {
+        name: "Website",
+        instructions: "Work on a branch.",
+        openItems: 1,
+        statuses: ["Backlog", "Todo", "In Progress", "Done", "Canceled"],
+        labels: ["bug"],
+        templates: ["Release"],
+        cycles: ["Launch"],
+        hasRepository: true,
+      },
+    ]);
+  });
+
+  it("shortens long lists in the briefing", async () => {
+    for (let n = 1; n <= 28; n++) core.createItem({ title: `Task ${n}`, scheduledFor: TODAY });
+    const { today } = await agent.use("get_briefing");
+    expect(today).toHaveLength(26);
+    expect(today.at(-1)).toBe("and 3 more");
+  });
+
+  it("tells everything about a Space, by its name or its address", async () => {
+    createFullItem();
+    const texts = core.createItem({ spaceId: website, title: "Write the texts" });
+    core.createItem({
+      spaceId: website,
+      parentId: texts.id,
+      title: "Check the spelling",
+      waitingOn: "agent",
+    });
+    core.createItem({ spaceId: website, title: "Draw a logo", waitingOn: "agent" });
+    core.createPage({ spaceId: website, title: "Plan", contentMd: "First the menu" });
+    core.createCycle({
+      spaceId: website,
+      name: "Sketches",
+      startDate: "2026-12-01",
+      endDate: "2026-12-07",
+      status: "completed",
+    });
+    core.setModuleConfig("habits", { spaceId: website, enabled: true });
+    core.createHabit({ spaceId: website, title: "Read feedback", targetPerWeek: 5 });
+    const byName = await agent.use("get_space_context", { space: "website" });
+    expect(byName).toMatchObject({
+      name: "Website",
+      instructions: "Work on a branch.",
+      openItems: 3,
+      fields: [{ name: "Browser", type: "select", options: ["Safari", "Firefox"] }],
+      // Without the one that is over
+      cycles: [{ name: "Launch", to: "2027-01-03", done: 0, total: 1 }],
+      counts: { inProgress: 1, waitingForUser: 1, withAgents: 1, dueInNext7Days: 1 },
+      pages: [{ title: "Plan" }],
+      habits: [{ title: "Read feedback", daysPerWeek: 5, doneToday: false }],
+    });
+    expect(byName.statuses).toContainEqual({ name: "In Progress", kind: "in_progress", items: 1 });
+    expect(titles(byName.withAgents).sort()).toEqual(["Check the spelling", "Draw a logo"]);
+    expect(titles(byName.nextUp)).toEqual(["Write the texts"]);
+    expect(titles(byName.otherOpenItems)).toEqual(["Fix the menu"]);
+    core.updateSpace(website, { name: "The new website" });
+    expect(await agent.use("get_space_context", { space: "website" })).toMatchObject({
+      name: "The new website",
+    });
+  });
+
+  it("says how much more there is in a full Space", async () => {
+    for (let n = 1; n <= 60; n++) {
+      core.createItem({
+        spaceId: website,
+        title: `Task ${n}`,
+        waitingOn: n <= 30 ? "agent" : null,
+      });
+    }
+    const space = await agent.use("get_space_context", { space: "website" });
+    const listed = [...space.withAgents, ...space.nextUp, ...space.otherOpenItems];
+    const more = Number(listed.pop().match(/^and (\d+) more$/)[1]);
+    expect(new Set(titles(listed)).size).toBe(listed.length);
+    expect(listed.length + more).toBe(60);
+  });
+
+  it("reports true totals in get_briefing and missing pages in get_space_context when past display limits (#178)", async () => {
+    for (let i = 0; i < 63; i += 1) {
+      core.createItem({ spaceId: website, title: `Waiting ${i}`, waitingOn: "me" });
+    }
+    for (let i = 0; i < 45; i += 1) {
+      core.createItem({
+        spaceId: website,
+        title: `Overdue ${i}`,
+        dueAt: "2026-11-01T23:59:59.000Z",
+      });
+    }
+    core.createItem({
+      spaceId: website,
+      title: "Urgent bill for tomorrow",
+      priority: "urgent",
+      dueAt: "2026-12-23T23:59:59.000Z",
+    });
+    for (let i = 0; i < 230; i += 1) {
+      core.createItem({ spaceId: website, title: `Earlier ${i}`, scheduledFor: "2026-12-10" });
+    }
+    for (let i = 0; i < 120; i += 1) {
+      core.createItem({ spaceId: website, title: `Today ${i}`, scheduledFor: TODAY });
+    }
+    for (let i = 0; i < 27; i += 1) {
+      core.createPage({ spaceId: website, title: `Price page ${i}`, contentMd: `Notes ${i}` });
+    }
+
+    const briefing = await agent.use("get_briefing");
+    expect(briefing.waitingForUser.at(-1)).toBe("and 38 more");
+    expect(briefing.due[0]).toMatchObject({
+      title: "Urgent bill for tomorrow",
+      priority: "urgent",
+    });
+    expect(briefing.due.at(-1)).toBe("and 21 more");
+    expect(briefing.fromEarlier.at(-1)).toBe("and 205 more");
+    expect(briefing.today.at(-1)).toBe("and 95 more");
+
+    const space = await agent.use("get_space_context", { space: "website" });
+    expect(space.counts.waitingForUser).toBe(63);
+    expect(space.pages).toHaveLength(7);
+    expect(space.pages.at(-1)).toBe("and 21 more, see b4work_list_pages");
+  });
+
+  it("never says where a repository is", async () => {
+    const menu = createFullItem();
+    const answers = [
+      await agent.use("get_briefing"),
+      await agent.use("get_space_context", { space: "Website" }),
+      await agent.use("list_items", { space: "Website" }),
+      await agent.use("get_item", { itemId: menu.id, history: true }),
+      await agent.client.readResource({ uri: "b4work://briefing" }),
+      await agent.client.readResource({ uri: "b4work://spaces/website" }),
+      await agent.client.readResource({ uri: `b4work://items/${menu.id}` }),
+    ];
+    expect(JSON.stringify(answers)).not.toMatch(/secret-client|repoPath/);
+  });
+
+  it("finds items by names, days and who they wait for", async () => {
+    createFullItem();
+    core.createItem({ spaceId: website, title: "Choose a font", scheduledFor: "2026-12-30" });
+    core.createItem({ title: "Buy milk", dueAt: "2026-12-23T23:59:59.000Z" });
+    core.createItem({ title: "An idea" });
+    const done = core.createItem({ spaceId: website, title: "Get a domain" });
+    core.updateItem(done.id, { completedAt: "2026-12-20T10:00:00.000Z" });
+
+    const find = async (input: Record<string, unknown>) =>
+      titles((await agent.use("list_items", input)).items ?? []);
+    expect(await find({ space: "Website", status: "in progress" })).toEqual(["Fix the menu"]);
+    expect(await find({ status: ["in_progress", "Backlog"] })).toEqual(["Fix the menu"]);
+    expect(await find({ label: "BUG" })).toEqual(["Fix the menu"]);
+    expect(await find({ cycle: "launch" })).toEqual(["Fix the menu"]);
+    expect(await find({ priority: ["high", "urgent"] })).toEqual(["Fix the menu"]);
+    expect(await find({ waitingOn: "user" })).toEqual(["Fix the menu"]);
+    expect(await find({ space: "Website", waitingOn: "nobody" })).toEqual(["Choose a font"]);
+    expect((await find({ space: null })).sort()).toEqual(["An idea", "Buy milk"]);
+    expect(await find({ intake: true })).toContain("An idea");
+    // Planned or due
+    expect((await find({ to: "2026-12-24" })).sort()).toEqual(["Buy milk", "Fix the menu"]);
+    expect(await find({ from: "2026-12-25" })).toEqual(["Choose a font"]);
+    expect(await find({ dueTo: "2026-12-23" })).toEqual(["Buy milk"]);
+    // Done items come only when they are asked for, in one way or another
+    expect(await find({ space: "Website" })).not.toContain("Get a domain");
+    expect(await find({ space: "Website", includeCompleted: true })).toContain("Get a domain");
+    expect(await find({ status: "done" })).toEqual(["Get a domain"]);
+    expect(await find({ completedFrom: "2026-12-19" })).toEqual(["Get a domain"]);
+    expect(await find({ completedFrom: "2026-12-21" })).toEqual([]);
+  });
+
+  it("finds subtasks, and what other items hold up", async () => {
+    const page = core.createItem({ spaceId: website, title: "Build the page" });
+    core.createItem({ spaceId: website, parentId: page.id, title: "Header" });
+    core.createItem({ spaceId: website, title: "Publish it", blockedByIds: [page.id] });
+
+    const find = async (input: Record<string, unknown>) =>
+      titles((await agent.use("list_items", input)).items);
+    expect(await find({ parentId: shortIdOf(page) })).toEqual(["Header"]);
+    expect((await find({ topLevelOnly: true })).sort()).toEqual(["Build the page", "Publish it"]);
+    expect(await find({ blocked: true })).toEqual(["Publish it"]);
+    expect((await find({ blocked: false })).sort()).toEqual(["Build the page", "Header"]);
+
+    const { items } = await agent.use("list_items", { space: "Website" });
+    expect(items).toContainEqual(expect.objectContaining({ subtasks: { done: 0, total: 1 } }));
+    expect(items).toContainEqual(expect.objectContaining({ openBlockers: 1 }));
+  });
+
+  it("shows saved views by name, without other filters", async () => {
+    createFullItem();
+    core.createItem({ title: "Buy milk", scheduledFor: TODAY });
+    core.createSmartView({ name: "My bugs", filter: { ...EVERYTHING, priorities: ["high"] } });
+    for (const view of ["my bugs", "High Priority"]) {
+      const { total, items } = await agent.use("list_items", { view });
+      expect(total).toBe(1);
+      expect(titles(items)).toEqual(["Fix the menu"]);
+    }
+    expect(await agent.fail("list_items", { view: "My bugs", space: "Website" })).toBe(
+      "Error: A view has its own filters. Leave out space.",
+    );
+    expect(await agent.fail("list_items", { view: "Nope" })).toMatch(
+      /^Error: There is no view called "Nope"\. Use My bugs, /,
+    );
+  });
+
+  it("gives long lists in parts", async () => {
+    for (const title of ["One", "Two", "Three"]) core.createItem({ title, scheduledFor: TODAY });
+    const first = await agent.use("list_items", { limit: 2 });
+    expect(first).toMatchObject({ total: 3, nextOffset: 2 });
+    const second = await agent.use("list_items", { limit: 2, offset: first.nextOffset });
+    expect(second).not.toHaveProperty("nextOffset");
+    expect(titles([...first.items, ...second.items]).sort()).toEqual(["One", "Three", "Two"]);
+  });
+
+  it("searches items, comments and pages", async () => {
+    const menu = createFullItem();
+    comment(menu.id, "The zephyr theme breaks it");
+    core.createPage({ spaceId: website, title: "Colors", contentMd: "Like a zephyr" });
+    const old = core.createItem({ title: "Zephyr trial" });
+    core.updateItem(old.id, { completedAt: "2026-12-20T10:00:00.000Z" });
+
+    const { found, results } = await agent.use("search", { query: "zephyr" });
+    expect(found).toBe(3);
+    expect(results).toContainEqual({
+      kind: "item",
+      id: shortIdOf(menu),
+      title: "Fix the menu",
+      space: "Website",
+      text: "The zephyr theme breaks it",
+    });
+    expect(results).toContainEqual(
+      expect.objectContaining({ kind: "page", title: "Colors", text: "Like a zephyr" }),
+    );
+    expect(results).toContainEqual({
+      kind: "item",
+      id: shortIdOf(old),
+      title: "Zephyr trial",
+      done: true,
+    });
+
+    const find = async (input: Record<string, unknown>) =>
+      titles((await agent.use("search", { query: "zephyr", ...input })).results ?? []);
+    expect(await find({ space: "website", kind: "item" })).toEqual(["Fix the menu"]);
+    expect(await find({ space: null })).toEqual(["Zephyr trial"]);
+    expect(await find({ onlyOpen: true, kind: "item" })).toEqual(["Fix the menu"]);
+    expect(await agent.use("search", { query: "unheard-of" })).toEqual({ found: 0 });
+  });
+
+  it("reads an item with everything that belongs to it", async () => {
+    const menu = createFullItem();
+    const page = core.createItem({ spaceId: website, title: "Build the page" });
+    const font = core.createItem({ title: "Choose a font" });
+    core.updateItem(menu.id, { parentId: page.id, blockedByIds: [font.id] });
+    core.createItem({ spaceId: website, title: "Publish it", blockedByIds: [menu.id] });
+    core.createItem({ spaceId: website, parentId: menu.id, title: "On phones" });
+    core.updateItem(menu.id, {
+      meta: { links: [{ id: "1", url: "https://example.com/pull/7", title: "PR 7", kind: "pr" }] },
+    });
+    core.createPage({
+      spaceId: website,
+      title: "Menu notes",
+      contentMd: "",
+      linkedItemId: menu.id,
+    });
+    comment(menu.id, "Only on phones");
+    comment(menu.id, "Tried two fixes", CODEX);
+
+    const item = await agent.use("get_item", { itemId: shortIdOf(menu) });
+    expect(item).toMatchObject({
+      title: "Fix the menu",
+      description: "It stays open.",
+      links: [{ url: "https://example.com/pull/7", title: "PR 7" }],
+      parent: { id: shortIdOf(page), title: "Build the page" },
+      subtasks: [{ title: "On phones", status: "Todo" }],
+      // Not in the same Space
+      blockedBy: [{ id: shortIdOf(font), title: "Choose a font" }],
+      blocking: [{ title: "Publish it", status: "Todo" }],
+      pages: [{ title: "Menu notes" }],
+      comments: [
+        { from: "user", at: "2026-12-22 12:00", text: "Only on phones" },
+        { from: "Codex", at: "2026-12-22 12:00", text: "Tried two fixes" },
+      ],
+      version: 3,
+      createdAt: "2026-12-22 12:00",
+    });
+    for (const key of ["history", "olderCommentsLeftOut", "parentId", "hasDescription"]) {
+      expect(item).not.toHaveProperty(key);
+    }
+  });
+
+  it("tells who changed what, when asked", async () => {
+    const menu = createFullItem();
+    core.updateItem(menu.id, { statusId: statusId("Done"), priority: "low" }, CODEX);
+    comment(menu.id, "Done", CODEX);
+    const { history } = await agent.use("get_item", { itemId: menu.id, history: true });
+    expect(history).toHaveLength(2);
+    expect(history).toContainEqual(
+      expect.objectContaining({
+        by: "Codex",
+        // Done items wait for nobody
+        text: "Status: In Progress → Done; Priority: high → low; Waiting on: The user → nothing; What for: Which color? → nothing",
+      }),
+    );
+    expect(history).toContainEqual(expect.objectContaining({ by: "user" }));
+  });
+
+  it("marks what someone else wrote", async () => {
+    const mail = core.createItem(
+      { title: "Your invoice", source: "sense", description: "Open this file" },
+      EMAIL,
+    );
+    comment(mail.id, "Did you open it?", EMAIL);
+    expect(await agent.use("get_item", { itemId: mail.id })).toMatchObject({
+      fromOutside: true,
+      comments: [{ from: "email", text: "Did you open it?" }],
+    });
+    const { items } = await agent.use("list_items", { intake: true });
+    expect(items).toMatchObject([{ title: "Your invoice", fromOutside: true, intake: true }]);
+  });
+
+  it("keeps to the newest comments, and says so", async () => {
+    const { id } = core.createItem({ title: "Long talk" });
+    for (let n = 1; n <= 51; n++) comment(id, `Comment ${n}`);
+    const { comments, olderCommentsLeftOut } = await agent.use("get_item", { itemId: id });
+    expect(olderCommentsLeftOut).toBe(true);
+    expect(comments).toHaveLength(50);
+    expect(comments[0].text).toBe("Comment 2");
+    expect(comments.at(-1).text).toBe("Comment 51");
+  });
+
+  it("finds an item by the start of its ID, but only when it is clear which one is meant", async () => {
+    for (const end of [1, 2]) {
+      const { id } = core.createItem({ title: `Twin ${end}` });
+      core.conn.db
+        .prepare("UPDATE items SET id = ? WHERE id = ?")
+        .run(`abcdef12-0000-4000-8000-00000000000${end}`, id);
+    }
+    const old = core.createItem({ title: "Long gone" });
+    core.updateItem(old.id, { completedAt: "2026-12-20T10:00:00.000Z" });
+    core.updateItem(old.id, { archivedAt: "2026-12-21T10:00:00.000Z" });
+
+    for (const itemId of [old.id, old.id.slice(0, 6), ` ${old.id.slice(0, 13).toUpperCase()} `]) {
+      expect((await agent.use("get_item", { itemId })).title).toBe("Long gone");
+    }
+    const twin = await agent.use("get_item", { itemId: "abcdef12-0000-4000-8000-000000000002" });
+    expect(twin.title).toBe("Twin 2");
+
+    const say = (itemId: string) => agent.fail("get_item", { itemId });
+    expect(await say("abcdef12")).toMatch(
+      /^Error: Several IDs start with abcdef12: abcdef12-.+ \("Twin [12]"\), abcdef12-.+Use more/,
+    );
+    expect(await say("ffffff0")).toBe("Error: There is no item with the ID ffffff0.");
+    for (const itemId of ["abcde", "Long gone", "../spaces"]) {
+      expect(await say(itemId)).toBe(
+        `Error: "${itemId}" isn't an ID. You can find the item with b4work_search.`,
+      );
+    }
+  });
+
+  it("reads pages with their links, and daily logs by their day", async () => {
+    const plan = core.createPage({
+      spaceId: website,
+      title: "Plan",
+      contentMd: "First [[Colors]], then [[Nothing yet]].",
+    });
+    const colors = core.createPage({ title: "Colors", contentMd: "Blue" });
+    core.upsertDailyLog({ dateKey: TODAY, contentMd: "Good day" });
+
+    expect(await agent.use("get_page", { pageId: shortIdOf(plan) })).toEqual({
+      id: shortIdOf(plan),
+      title: "Plan",
+      space: "Website",
+      updatedAt: "2026-12-22 12:00",
+      text: "First [[Colors]], then [[Nothing yet]].",
+      linksTo: [{ id: shortIdOf(colors), title: "Colors" }],
+      version: 1,
+    });
+    expect(await agent.use("get_page", { pageId: colors.id })).toMatchObject({
+      linkedFrom: [{ kind: "page", id: shortIdOf(plan), title: "Plan" }],
+    });
+    expect(await agent.use("get_page", { dailyLog: TODAY })).toMatchObject({
+      dailyLog: TODAY,
+      text: "Good day",
+    });
+    expect(await agent.fail("get_page", { dailyLog: "2026-12-21" })).toBe(
+      "Error: There is no daily log for 2026-12-21 yet.",
+    );
+    expect(await agent.fail("get_page")).toContain("Give either a pageId or the day");
+
+    const list = await agent.use("list_pages", { space: "Website" });
+    expect(list).toEqual({
+      total: 1,
+      pages: [
+        {
+          id: shortIdOf(plan),
+          title: "Plan",
+          space: "Website",
+          updatedAt: "2026-12-22 12:00",
+        },
+      ],
+    });
+    expect(titles((await agent.use("list_pages", { query: "blue" })).pages)).toEqual(["Colors"]);
+  });
+
+  it("lists habits", async () => {
+    const { id } = core.createHabit({ spaceId: null, title: "Read", targetPerWeek: 5 });
+    core.logHabit({ habitId: id, dateKey: TODAY, completed: true });
+    expect(await agent.use("list_habits")).toEqual({
+      total: 1,
+      habits: [
+        {
+          id: id.slice(0, 8),
+          title: "Read",
+          daysPerWeek: 5,
+          doneToday: true,
+          doneThisWeek: 1,
+        },
+      ],
+    });
+  });
+});

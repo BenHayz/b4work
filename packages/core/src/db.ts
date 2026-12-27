@@ -1,0 +1,1444 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
+import { createPreUpgradeBackup } from "./backup.ts";
+
+export const OLDER_SCHEMA_ERROR_MESSAGE =
+  "This data is from an older B4Work. Start it once to bring it up to date.";
+
+export interface SqliteConnectionOptions {
+  /**
+   * Allows applying pending schema migrations to an existing database.
+   * Defaults to `false` so direct CLI/MCP commands never silently upgrade an older database;
+   * only the server daemon and backup restore pass `true`.
+   * Brand-new empty databases always initialize cleanly regardless of this setting.
+   */
+  allowMigrate?: boolean;
+  /**
+   * When upgrading an existing file-backed database, automatically save and verify a
+   * `b4work-before-upgrade-*` snapshot before executing migrations. Defaults to `true`.
+   */
+  backupBeforeMigrate?: boolean;
+  /** Clock used for timestamps (such as pre-upgrade backup filenames). */
+  clock?: () => Date;
+}
+
+export interface Migration {
+  id: number;
+  namespace: string;
+  name: string;
+  sql?: string;
+  run?: (db: DatabaseSync, nowIso: string) => void;
+}
+
+interface NewerSchemaMigration {
+  namespace: string;
+  highestId: number;
+  maxKnownId: number | null;
+}
+
+function findNewerSchemaMigration(
+  appliedRows: ReadonlyArray<{ namespace: string; id: number }>,
+): NewerSchemaMigration | null {
+  const maxKnownByNamespace = new Map<string, number>();
+  for (const migration of MIGRATIONS) {
+    const prev = maxKnownByNamespace.get(migration.namespace) ?? 0;
+    if (migration.id > prev) {
+      maxKnownByNamespace.set(migration.namespace, migration.id);
+    }
+  }
+
+  const newerByNamespace = new Map<string, NewerSchemaMigration>();
+  for (const row of appliedRows) {
+    const maxKnown = maxKnownByNamespace.get(row.namespace);
+    if (maxKnown !== undefined && row.id <= maxKnown) continue;
+    const existing = newerByNamespace.get(row.namespace);
+    if (!existing || row.id > existing.highestId) {
+      newerByNamespace.set(row.namespace, {
+        namespace: row.namespace,
+        highestId: row.id,
+        maxKnownId: maxKnown ?? null,
+      });
+    }
+  }
+
+  if (newerByNamespace.size === 0) return null;
+  const sorted = Array.from(newerByNamespace.values()).sort((a, b) => {
+    if (a.namespace === "core") return -1;
+    if (b.namespace === "core") return 1;
+    return a.namespace.localeCompare(b.namespace);
+  });
+  return sorted[0] ?? null;
+}
+
+function formatNewerSchemaError(newer: NewerSchemaMigration): string {
+  const supportNote =
+    newer.maxKnownId !== null
+      ? `supports up to ${newer.namespace}:${newer.maxKnownId}`
+      : `unknown module "${newer.namespace}"`;
+  return `Database schema (${newer.namespace}:${newer.highestId}) is newer than this B4Work version (${supportNote}). Please upgrade B4Work before opening this database.`;
+}
+
+function compactLongItemOrderKeys(db: DatabaseSync): void {
+  // Compacts any column containing a key longer than 8 characters (including soft-deleted items
+  // in Trash so restoring them returns them strictly between their original neighbors) while
+  // leaving already-short columns untouched.
+  const buckets = db
+    .prepare(
+      `SELECT DISTINCT space_id, status_id
+       FROM items
+       WHERE LENGTH(position) > 8`,
+    )
+    .all() as Array<{ space_id: string | null; status_id: string | null }>;
+
+  if (buckets.length === 0) return;
+
+  const selectBucket = db.prepare(
+    `SELECT id
+     FROM items
+     WHERE space_id IS ? AND status_id IS ?
+     ORDER BY position ASC, created_at ASC, id ASC`,
+  );
+  const updatePosition = db.prepare("UPDATE items SET position = ? WHERE id = ?");
+
+  for (const bucket of buckets) {
+    const rows = selectBucket.all(bucket.space_id, bucket.status_id) as Array<{ id: string }>;
+    if (rows.length === 0) continue;
+    const keys = generateOrderKeysBetween(null, null, rows.length);
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const key = keys[i];
+      if (row && key) {
+        updatePosition.run(key, row.id);
+      }
+    }
+  }
+}
+
+const MIGRATIONS: readonly Migration[] = [
+  {
+    id: 1,
+    namespace: "core",
+    name: "initial_hardened_schema",
+    sql: `
+      CREATE TABLE app_state (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE spaces (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        icon TEXT NOT NULL DEFAULT 'layers',
+        color TEXT NOT NULL DEFAULT '#6366f1',
+        template TEXT NOT NULL DEFAULT 'blank'
+          CHECK (template IN ('project', 'life_area', 'habits', 'blank')),
+        repo_path TEXT,
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_spaces_active ON spaces(created_at) WHERE deleted_at IS NULL;
+
+      CREATE TABLE statuses (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        "group" TEXT NOT NULL
+          CHECK ("group" IN ('backlog', 'todo', 'in_progress', 'done', 'canceled')),
+        name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#64748b',
+        position INTEGER NOT NULL DEFAULT 0,
+        is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))
+      );
+      CREATE INDEX idx_statuses_space_pos ON statuses(space_id, position);
+      CREATE UNIQUE INDEX idx_statuses_one_default
+        ON statuses(space_id) WHERE is_default = 1;
+
+      CREATE TABLE items (
+        id TEXT PRIMARY KEY,
+        space_id TEXT REFERENCES spaces(id) ON DELETE RESTRICT,
+        type TEXT NOT NULL DEFAULT 'task'
+          CHECK (type IN ('task', 'intake', 'goal', 'habit')),
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status_id TEXT REFERENCES statuses(id) ON DELETE RESTRICT,
+        priority TEXT NOT NULL DEFAULT 'none'
+          CHECK (priority IN ('none', 'low', 'medium', 'high', 'urgent')),
+        scheduled_for TEXT,
+        due_at TEXT,
+        parent_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        position TEXT NOT NULL DEFAULT 'aV',
+        fields_json TEXT NOT NULL DEFAULT '{}',
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL DEFAULT 'user'
+          CHECK (source IN ('user', 'agent', 'sense')),
+        external_ref TEXT,
+        version INTEGER NOT NULL DEFAULT 1,
+        completed_at TEXT,
+        archived_at TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_items_space_status_pos
+        ON items(space_id, status_id, position) WHERE deleted_at IS NULL;
+      CREATE INDEX idx_items_scheduled
+        ON items(scheduled_for) WHERE deleted_at IS NULL AND archived_at IS NULL;
+      CREATE INDEX idx_items_intake
+        ON items(type, space_id) WHERE deleted_at IS NULL AND archived_at IS NULL;
+      CREATE UNIQUE INDEX idx_items_external_ref
+        ON items(source, external_ref) WHERE external_ref IS NOT NULL AND deleted_at IS NULL;
+
+      -- External-content FTS5 on integer rowid with WHEN guard so position/status updates skip FTS
+      CREATE VIRTUAL TABLE items_fts USING fts5(
+        title,
+        description,
+        content='items',
+        content_rowid='rowid'
+      );
+
+      CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+        INSERT INTO items_fts(rowid, title, description)
+        VALUES (new.rowid, new.title, new.description);
+      END;
+
+      CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+        INSERT INTO items_fts(items_fts, rowid, title, description)
+        VALUES ('delete', old.rowid, old.title, old.description);
+      END;
+
+      CREATE TRIGGER items_au AFTER UPDATE OF title, description ON items
+      WHEN old.title IS NOT new.title OR old.description IS NOT new.description BEGIN
+        INSERT INTO items_fts(items_fts, rowid, title, description)
+        VALUES ('delete', old.rowid, old.title, old.description);
+        INSERT INTO items_fts(rowid, title, description)
+        VALUES (new.rowid, new.title, new.description);
+      END;
+
+      CREATE TABLE pages (
+        id TEXT PRIMARY KEY,
+        space_id TEXT REFERENCES spaces(id) ON DELETE RESTRICT,
+        kind TEXT NOT NULL DEFAULT 'doc' CHECK (kind IN ('doc', 'daily_log')),
+        date_key TEXT,
+        title TEXT NOT NULL,
+        content_md TEXT NOT NULL DEFAULT '',
+        linked_item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_pages_space ON pages(space_id) WHERE deleted_at IS NULL;
+      CREATE UNIQUE INDEX idx_pages_daily_unique
+        ON pages(COALESCE(space_id, ''), date_key)
+        WHERE kind = 'daily_log' AND date_key IS NOT NULL AND deleted_at IS NULL;
+
+      CREATE VIRTUAL TABLE pages_fts USING fts5(
+        title,
+        content_md,
+        content='pages',
+        content_rowid='rowid'
+      );
+
+      CREATE TRIGGER pages_ai AFTER INSERT ON pages BEGIN
+        INSERT INTO pages_fts(rowid, title, content_md)
+        VALUES (new.rowid, new.title, new.content_md);
+      END;
+
+      CREATE TRIGGER pages_ad AFTER DELETE ON pages BEGIN
+        INSERT INTO pages_fts(pages_fts, rowid, title, content_md)
+        VALUES ('delete', old.rowid, old.title, old.content_md);
+      END;
+
+      CREATE TRIGGER pages_au AFTER UPDATE OF title, content_md ON pages
+      WHEN old.title IS NOT new.title OR old.content_md IS NOT new.content_md BEGIN
+        INSERT INTO pages_fts(pages_fts, rowid, title, content_md)
+        VALUES ('delete', old.rowid, old.title, old.content_md);
+        INSERT INTO pages_fts(rowid, title, content_md)
+        VALUES (new.rowid, new.title, new.content_md);
+      END;
+
+      CREATE TABLE module_configs (
+        id TEXT PRIMARY KEY,
+        module_id TEXT NOT NULL,
+        space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+        global_mode TEXT CHECK (global_mode IS NULL OR global_mode IN ('enabled', 'per_space', 'disabled')),
+        space_enabled INTEGER CHECK (space_enabled IS NULL OR space_enabled IN (0, 1)),
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX idx_module_configs_global
+        ON module_configs(module_id) WHERE space_id IS NULL;
+      CREATE UNIQUE INDEX idx_module_configs_space
+        ON module_configs(module_id, space_id) WHERE space_id IS NOT NULL;
+
+      -- Strictly append-only event log (undoes are recorded via undoes_seq, never mutated in place)
+      CREATE TABLE event_log (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        batch_id TEXT,
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'agent', 'system')),
+        actor_id TEXT NOT NULL,
+        thread_id TEXT,
+        action TEXT NOT NULL,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        patch_before_json TEXT,
+        patch_after_json TEXT,
+        undoes_seq INTEGER REFERENCES event_log(seq),
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_event_log_entity ON event_log(entity_type, entity_id, seq);
+      CREATE INDEX idx_event_log_undoes ON event_log(undoes_seq) WHERE undoes_seq IS NOT NULL;
+
+      CREATE TABLE proposals (
+        id TEXT PRIMARY KEY,
+        space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+        thread_id TEXT,
+        kind TEXT NOT NULL,
+        command_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending'
+          CHECK (status IN ('pending', 'approved', 'executed', 'rejected', 'failed', 'expired')),
+        requested_by TEXT NOT NULL DEFAULT 'agent',
+        resolved_by TEXT,
+        idempotency_key TEXT,
+        tainted INTEGER NOT NULL DEFAULT 0 CHECK (tainted IN (0, 1)),
+        result_json TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        resolved_at TEXT
+      );
+      CREATE INDEX idx_proposals_status ON proposals(status);
+      CREATE UNIQUE INDEX idx_proposals_idempotency
+        ON proposals(idempotency_key) WHERE idempotency_key IS NOT NULL;
+    `,
+  },
+  {
+    id: 1,
+    namespace: "custom_fields",
+    name: "field_definitions_table",
+    sql: `
+      CREATE TABLE field_definitions (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        label TEXT NOT NULL,
+        type TEXT NOT NULL
+          CHECK (type IN ('text', 'number', 'select', 'date', 'checkbox', 'url', 'rating')),
+        options_json TEXT NOT NULL DEFAULT '[]',
+        position INTEGER NOT NULL DEFAULT 0,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX idx_field_defs_space_key
+        ON field_definitions(space_id, key) WHERE deleted_at IS NULL;
+      CREATE INDEX idx_field_defs_space_pos
+        ON field_definitions(space_id, position) WHERE deleted_at IS NULL;
+    `,
+  },
+  {
+    id: 1,
+    namespace: "habits",
+    name: "habits_and_entries_tables",
+    sql: `
+      CREATE TABLE habits (
+        id TEXT PRIMARY KEY,
+        space_id TEXT REFERENCES spaces(id) ON DELETE RESTRICT,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        cadence TEXT NOT NULL DEFAULT 'daily'
+          CHECK (cadence IN ('daily', 'weekdays', 'weekly')),
+        target_per_week INTEGER NOT NULL DEFAULT 7
+          CHECK (target_per_week BETWEEN 1 AND 7),
+        color TEXT NOT NULL DEFAULT '#10b981',
+        archived_at TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_habits_active
+        ON habits(space_id) WHERE deleted_at IS NULL AND archived_at IS NULL;
+
+      CREATE TABLE habit_entries (
+        id TEXT PRIMARY KEY,
+        habit_id TEXT NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+        date_key TEXT NOT NULL,
+        completed INTEGER NOT NULL DEFAULT 1 CHECK (completed IN (0, 1)),
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX idx_habit_entries_unique
+        ON habit_entries(habit_id, date_key);
+      CREATE INDEX idx_habit_entries_date
+        ON habit_entries(date_key);
+    `,
+  },
+  {
+    id: 1,
+    namespace: "pages",
+    name: "page_revisions_table",
+    sql: `
+      CREATE TABLE page_revisions (
+        id TEXT PRIMARY KEY,
+        page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        content_md TEXT NOT NULL,
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'agent', 'system')),
+        actor_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_page_revisions_page
+        ON page_revisions(page_id, version DESC);
+    `,
+  },
+  {
+    id: 2,
+    namespace: "core",
+    name: "item_waiting_on_and_batch_index",
+    sql: `
+      ALTER TABLE items ADD COLUMN waiting_on TEXT
+        CHECK (waiting_on IS NULL OR waiting_on IN ('me', 'agent', 'other', 'date'));
+      ALTER TABLE items ADD COLUMN waiting_note TEXT;
+      ALTER TABLE items ADD COLUMN agent_ref TEXT;
+
+      CREATE INDEX idx_items_waiting_on
+        ON items(waiting_on) WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL;
+      CREATE INDEX idx_event_log_batch
+        ON event_log(batch_id, seq) WHERE batch_id IS NOT NULL;
+    `,
+  },
+  {
+    id: 3,
+    namespace: "core",
+    name: "item_recurrence_and_subtask_index",
+    sql: `
+      ALTER TABLE items ADD COLUMN repeat_rule_json TEXT;
+      CREATE INDEX idx_items_parent
+        ON items(parent_id) WHERE deleted_at IS NULL AND parent_id IS NOT NULL;
+    `,
+  },
+  {
+    id: 1,
+    namespace: "cycles",
+    name: "cycles_table_and_item_link",
+    sql: `
+      CREATE TABLE cycles (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active'
+          CHECK (status IN ('upcoming', 'active', 'completed')),
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_cycles_space
+        ON cycles(space_id, start_date DESC) WHERE deleted_at IS NULL;
+
+      ALTER TABLE items ADD COLUMN cycle_id TEXT REFERENCES cycles(id) ON DELETE SET NULL;
+      CREATE INDEX idx_items_cycle
+        ON items(cycle_id) WHERE deleted_at IS NULL AND cycle_id IS NOT NULL;
+    `,
+  },
+  {
+    id: 1,
+    namespace: "routines",
+    name: "scheduled_routines_and_runs",
+    sql: `
+      CREATE TABLE scheduled_routines (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL UNIQUE
+          CHECK (kind IN ('daily_backup', 'weekly_review_page', 'github_sync')),
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        cadence TEXT NOT NULL DEFAULT 'daily'
+          CHECK (cadence IN ('hourly', 'daily', 'weekly')),
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        config_json TEXT NOT NULL DEFAULT '{}',
+        last_run_at TEXT,
+        last_status TEXT CHECK (last_status IS NULL OR last_status IN ('ok', 'error')),
+        last_summary TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE routine_runs (
+        id TEXT PRIMARY KEY,
+        routine_id TEXT NOT NULL REFERENCES scheduled_routines(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('ok', 'error')),
+        summary TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_routine_runs_routine ON routine_runs(routine_id, finished_at DESC);
+    `,
+  },
+  {
+    namespace: "agents",
+    id: 1,
+    name: "standing_orders_table",
+    sql: `
+      CREATE TABLE standing_orders (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        command_id TEXT NOT NULL CHECK (command_id IN (
+          'items.create',
+          'items.update',
+          'intake.capture',
+          'intake.triage',
+          'pages.create',
+          'pages.update',
+          'pages.upsert_daily_log',
+          'today.schedule_item',
+          'today.rollover',
+          'agents.ask_human',
+          'agents.finish_work'
+        )),
+        space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+        actor_id TEXT,
+        max_per_hour INTEGER NOT NULL DEFAULT 20 CHECK (max_per_hour BETWEEN 1 AND 200),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX idx_standing_orders_unique_scope
+        ON standing_orders(command_id, COALESCE(space_id, ''), COALESCE(actor_id, ''));
+      CREATE INDEX idx_standing_orders_match
+        ON standing_orders(enabled, command_id, space_id, actor_id);
+      CREATE INDEX idx_proposals_resolved_by_at
+        ON proposals(resolved_by, resolved_at) WHERE resolved_by IS NOT NULL;
+    `,
+  },
+  {
+    namespace: "today",
+    id: 1,
+    name: "focus_sessions_table",
+    sql: `
+      CREATE TABLE focus_sessions (
+        id TEXT PRIMARY KEY,
+        space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+        item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        label TEXT NOT NULL DEFAULT '',
+        planned_minutes INTEGER NOT NULL CHECK (planned_minutes BETWEEN 1 AND 240),
+        actual_minutes INTEGER NOT NULL DEFAULT 0 CHECK (actual_minutes >= 0),
+        status TEXT NOT NULL DEFAULT 'running'
+          CHECK (status IN ('running', 'completed', 'canceled')),
+        date_key TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX idx_focus_one_running
+        ON focus_sessions(status) WHERE status = 'running' AND deleted_at IS NULL;
+      CREATE INDEX idx_focus_date
+        ON focus_sessions(date_key, status) WHERE deleted_at IS NULL;
+      CREATE INDEX idx_focus_item
+        ON focus_sessions(item_id) WHERE item_id IS NOT NULL AND deleted_at IS NULL;
+    `,
+  },
+  {
+    namespace: "core",
+    id: 4,
+    name: "labels_table_and_item_label_ids",
+    sql: `
+      CREATE TABLE labels (
+        id TEXT PRIMARY KEY,
+        space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#6366f1',
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX idx_labels_scope_name
+        ON labels(COALESCE(space_id, ''), LOWER(name)) WHERE deleted_at IS NULL;
+      CREATE INDEX idx_labels_space
+        ON labels(space_id) WHERE deleted_at IS NULL;
+
+      ALTER TABLE items ADD COLUMN label_ids_json TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
+  {
+    id: 5,
+    namespace: "core",
+    name: "item_blocked_by_ids",
+    sql: `
+      ALTER TABLE items ADD COLUMN blocked_by_ids_json TEXT NOT NULL DEFAULT '[]';
+      CREATE INDEX idx_items_has_blockers
+        ON items(id) WHERE deleted_at IS NULL AND blocked_by_ids_json != '[]';
+    `,
+  },
+  {
+    id: 6,
+    namespace: "core",
+    name: "item_comments_table",
+    sql: `
+      CREATE TABLE item_comments (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'agent', 'system')),
+        actor_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'note'
+          CHECK (kind IN ('note', 'question', 'answer', 'handoff')),
+        body TEXT NOT NULL,
+        thread_id TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX idx_item_comments_item
+        ON item_comments(item_id, created_at ASC) WHERE deleted_at IS NULL;
+    `,
+  },
+  {
+    id: 7,
+    namespace: "core",
+    name: "item_comments_fts",
+    sql: `
+      CREATE VIRTUAL TABLE item_comments_fts USING fts5(
+        body,
+        content='item_comments',
+        content_rowid='rowid'
+      );
+
+      CREATE TRIGGER item_comments_ai AFTER INSERT ON item_comments BEGIN
+        INSERT INTO item_comments_fts(rowid, body) VALUES (new.rowid, new.body);
+      END;
+
+      CREATE TRIGGER item_comments_ad AFTER DELETE ON item_comments BEGIN
+        INSERT INTO item_comments_fts(item_comments_fts, rowid, body)
+        VALUES ('delete', old.rowid, old.body);
+      END;
+
+      CREATE TRIGGER item_comments_au AFTER UPDATE OF body ON item_comments
+      WHEN old.body IS NOT new.body BEGIN
+        INSERT INTO item_comments_fts(item_comments_fts, rowid, body)
+        VALUES ('delete', old.rowid, old.body);
+        INSERT INTO item_comments_fts(rowid, body) VALUES (new.rowid, new.body);
+      END;
+
+      INSERT INTO item_comments_fts(item_comments_fts) VALUES('rebuild');
+    `,
+  },
+  {
+    id: 8,
+    namespace: "core",
+    name: "performance_indexes",
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_items_completed_at
+        ON items(completed_at)
+        WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_items_due_at
+        ON items(due_at)
+        WHERE deleted_at IS NULL AND archived_at IS NULL AND due_at IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_items_archived_at
+        ON items(archived_at DESC)
+        WHERE deleted_at IS NULL AND archived_at IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_pages_linked_item
+        ON pages(linked_item_id)
+        WHERE deleted_at IS NULL AND linked_item_id IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_event_log_actor_created
+        ON event_log(actor_type, created_at);
+    `,
+  },
+  {
+    id: 9,
+    namespace: "core",
+    name: "performance_indexes_v2",
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_event_log_undoes_seq
+        ON event_log(seq DESC, undoes_seq, id)
+        WHERE undoes_seq IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_pages_space_updated
+        ON pages(space_id, updated_at DESC)
+        WHERE deleted_at IS NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_habit_entries_habit_completed
+        ON habit_entries(habit_id, date_key)
+        WHERE completed = 1;
+    `,
+  },
+  {
+    id: 10,
+    namespace: "core",
+    name: "item_effort_and_day_slot",
+    sql: `
+      ALTER TABLE items ADD COLUMN estimated_minutes INTEGER
+        CHECK (estimated_minutes IS NULL OR estimated_minutes BETWEEN 1 AND 480);
+      ALTER TABLE items ADD COLUMN day_slot TEXT
+        CHECK (day_slot IS NULL OR day_slot IN ('morning', 'afternoon', 'evening'));
+    `,
+  },
+  {
+    id: 11,
+    namespace: "core",
+    name: "performance_indexes_v3",
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_items_deleted_at
+        ON items(deleted_at DESC)
+        WHERE deleted_at IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_pages_deleted_at
+        ON pages(deleted_at DESC)
+        WHERE deleted_at IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_spaces_deleted_at
+        ON spaces(deleted_at DESC)
+        WHERE deleted_at IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_habits_deleted_at
+        ON habits(deleted_at DESC)
+        WHERE deleted_at IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_cycles_deleted_at
+        ON cycles(deleted_at DESC)
+        WHERE deleted_at IS NOT NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_event_log_actor_seq
+        ON event_log(actor_type, seq DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_event_log_entity_seq
+        ON event_log(entity_type, seq DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_pages_updated_id
+        ON pages(updated_at DESC, id ASC)
+        WHERE deleted_at IS NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_pages_space_updated_id
+        ON pages(space_id, updated_at DESC, id ASC)
+        WHERE deleted_at IS NULL;
+
+      CREATE INDEX IF NOT EXISTS idx_items_open_agent_ref
+        ON items(updated_at DESC)
+        WHERE deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL
+          AND agent_ref IS NOT NULL AND TRIM(agent_ref) != '';
+    `,
+  },
+  {
+    id: 1,
+    namespace: "email",
+    name: "email_messages",
+    // Which emails became which items. Kept apart from the items, so Undo never forgets an email.
+    sql: `
+      CREATE TABLE email_messages (
+        message_key TEXT PRIMARY KEY,
+        thread_key TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        received_at TEXT NOT NULL,
+        added_at TEXT NOT NULL,
+        filed_at TEXT,
+        needs_agent INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX idx_email_messages_thread ON email_messages(thread_key, added_at DESC);
+      CREATE INDEX idx_email_messages_message_id ON email_messages(message_id);
+      CREATE INDEX idx_email_messages_item ON email_messages(item_id);
+
+      CREATE TABLE email_agent_starts (
+        id INTEGER PRIMARY KEY,
+        item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        started_at TEXT NOT NULL,
+        by_user INTEGER NOT NULL
+      );
+      CREATE INDEX idx_email_agent_starts_item ON email_agent_starts(item_id, id);
+    `,
+  },
+  {
+    id: 12,
+    namespace: "core",
+    name: "compact_long_item_order_keys",
+    run: (db) => {
+      compactLongItemOrderKeys(db);
+    },
+  },
+  {
+    id: 13,
+    namespace: "core",
+    name: "align_subtask_spaces_with_parents",
+    run: (db, nowIso) => {
+      // One-time repair for subtasks previously in a different Space from their parent.
+      // - Subtasks whose own move is in History stay in their chosen Space and leave their parent.
+      // - Subtasks left behind when their parent moved follow their parent's Space.
+      // Every change is logged under one system/upgrade History batch so it is visible and undoable.
+      const rows = db
+        .prepare(
+          `SELECT i.id, i.title, i.parent_id, i.space_id, i.type, i.status_id, i.cycle_id,
+                  i.label_ids_json, i.position, i.completed_at, i.archived_at,
+                  i.waiting_on, i.waiting_note, i.meta_json, i.version, i.created_at,
+                  st."group" AS status_group
+           FROM items i
+           LEFT JOIN statuses st ON st.id = i.status_id
+           WHERE i.deleted_at IS NULL`,
+        )
+        .all() as Array<{
+        id: string;
+        title: string;
+        parent_id: string | null;
+        space_id: string | null;
+        type: string;
+        status_id: string | null;
+        cycle_id: string | null;
+        label_ids_json: string;
+        position: string;
+        completed_at: string | null;
+        archived_at: string | null;
+        waiting_on: string | null;
+        waiting_note: string | null;
+        meta_json: string;
+        version: number;
+        created_at: string;
+        status_group: string | null;
+      }>;
+
+      if (rows.length === 0) return;
+
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      const activeSpaces = new Map(
+        (
+          db.prepare("SELECT id, name FROM spaces WHERE deleted_at IS NULL").all() as Array<{
+            id: string;
+            name: string;
+          }>
+        ).map((r) => [r.id, r.name]),
+      );
+      const statusRows = db
+        .prepare(
+          `SELECT id, space_id, "group", is_default, position
+           FROM statuses
+           ORDER BY space_id, is_default DESC, position ASC`,
+        )
+        .all() as Array<{
+        id: string;
+        space_id: string;
+        group: string;
+        is_default: number;
+        position: number;
+      }>;
+      const statusesBySpace = new Map<string, typeof statusRows>();
+      for (const st of statusRows) {
+        const list = statusesBySpace.get(st.space_id) ?? [];
+        list.push(st);
+        statusesBySpace.set(st.space_id, list);
+      }
+      const activeLabels = new Map(
+        (
+          db.prepare("SELECT id, space_id FROM labels WHERE deleted_at IS NULL").all() as Array<{
+            id: string;
+            space_id: string | null;
+          }>
+        ).map((l) => [l.id, l.space_id]),
+      );
+
+      // Walk active (non-undone) event_log entries to tell intentionally moved subtasks apart from
+      // subtasks left behind when their parent moved in 1.7.0.
+      const undoRows = db
+        .prepare(
+          "SELECT seq, undoes_seq FROM event_log WHERE undoes_seq IS NOT NULL ORDER BY seq DESC",
+        )
+        .all() as Array<{ seq: number; undoes_seq: number }>;
+      const undoneSeqs = new Set<number>();
+      for (const u of undoRows) {
+        if (!undoneSeqs.has(u.seq)) {
+          undoneSeqs.add(u.undoes_seq);
+        }
+      }
+
+      const spaceMoveRows = db
+        .prepare(
+          `SELECT seq, entity_id, patch_before_json, patch_after_json
+           FROM event_log
+           WHERE entity_type = 'item'
+             AND action IN ('item.updated', 'event.undone')
+             AND patch_after_json LIKE '%"spaceId"%'
+           ORDER BY seq ASC`,
+        )
+        .all() as Array<{
+        seq: number;
+        entity_id: string;
+        patch_before_json: string | null;
+        patch_after_json: string | null;
+      }>;
+      const latestSpaceMoveByItem = new Map<
+        string,
+        { seq: number; beforeSpaceId: string | null | undefined; afterSpaceId: string | null }
+      >();
+      for (const ev of spaceMoveRows) {
+        if (undoneSeqs.has(ev.seq)) continue;
+        let afterObj: Record<string, unknown> | null = null;
+        let beforeObj: Record<string, unknown> | null = null;
+        try {
+          afterObj = ev.patch_after_json
+            ? (JSON.parse(ev.patch_after_json) as Record<string, unknown>)
+            : null;
+        } catch {
+          afterObj = null;
+        }
+        if (!afterObj || !Object.prototype.hasOwnProperty.call(afterObj, "spaceId")) continue;
+        try {
+          beforeObj = ev.patch_before_json
+            ? (JSON.parse(ev.patch_before_json) as Record<string, unknown>)
+            : null;
+        } catch {
+          beforeObj = null;
+        }
+        const afterSpaceId = (afterObj.spaceId as string | null) ?? null;
+        const beforeSpaceId =
+          beforeObj && Object.prototype.hasOwnProperty.call(beforeObj, "spaceId")
+            ? ((beforeObj.spaceId as string | null) ?? null)
+            : undefined;
+        if (beforeSpaceId !== undefined && beforeSpaceId === afterSpaceId) continue;
+        latestSpaceMoveByItem.set(ev.entity_id, {
+          seq: ev.seq,
+          beforeSpaceId,
+          afterSpaceId,
+        });
+      }
+
+      // Compute depth from topmost active ancestor; items in a parent cycle return -1 and are skipped.
+      const depthOf = (itemId: string): number => {
+        const seen = new Set<string>([itemId]);
+        let depth = 0;
+        let cur = byId.get(itemId);
+        while (cur?.parent_id && byId.has(cur.parent_id)) {
+          if (seen.has(cur.parent_id)) return -1;
+          seen.add(cur.parent_id);
+          depth += 1;
+          cur = byId.get(cur.parent_id);
+        }
+        return depth;
+      };
+
+      const candidates = rows
+        .map((row) => ({ row, depth: depthOf(row.id) }))
+        .filter((entry) => entry.depth >= 1)
+        .sort((a, b) => {
+          if (a.depth !== b.depth) return a.depth - b.depth;
+          if (a.row.created_at !== b.row.created_at) {
+            return a.row.created_at.localeCompare(b.row.created_at);
+          }
+          return a.row.id.localeCompare(b.row.id);
+        });
+
+      if (candidates.length === 0) return;
+
+      const detachStmt = db.prepare(
+        `UPDATE items
+         SET parent_id = NULL, version = version + 1, updated_at = ?
+         WHERE id = ?`,
+      );
+      const moveStmt = db.prepare(
+        `UPDATE items
+         SET space_id = ?, type = ?, status_id = ?, cycle_id = NULL, label_ids_json = ?,
+             position = ?, archived_at = ?, waiting_on = ?, waiting_note = ?, meta_json = ?,
+             version = version + 1, updated_at = ?
+         WHERE id = ?`,
+      );
+      const selectLastPosition = db.prepare(
+        `SELECT position FROM items
+         WHERE space_id IS ? AND status_id IS ? AND deleted_at IS NULL
+         ORDER BY position DESC LIMIT 1`,
+      );
+      const insertEventStmt = db.prepare(
+        `INSERT INTO event_log (
+           id, batch_id, actor_type, actor_id, thread_id, action,
+           entity_type, entity_id, summary, patch_before_json, patch_after_json,
+           undoes_seq, schema_version, created_at
+         ) VALUES (?, ?, 'system', 'upgrade', NULL, 'item.updated', 'item', ?, ?, ?, ?, NULL, 1, ?)`,
+      );
+
+      let batchId: string | null = null;
+      const ensureBatchId = (): string => {
+        if (!batchId) batchId = randomUUID();
+        return batchId;
+      };
+
+      for (const { row } of candidates) {
+        if (!row.parent_id) continue;
+        const parent = byId.get(row.parent_id);
+        if (!parent) continue;
+        const targetSpaceId = parent.space_id;
+        if (targetSpaceId !== null && !activeSpaces.has(targetSpaceId)) continue;
+        if (row.space_id === targetSpaceId) continue;
+
+        // Check whether this subtask was intentionally moved to its current Space by itself.
+        const subMove = latestSpaceMoveByItem.get(row.id);
+        let latestAncestorMove:
+          | { seq: number; beforeSpaceId: string | null | undefined; afterSpaceId: string | null }
+          | undefined;
+        let anc: typeof parent | undefined = parent;
+        const seenAnc = new Set<string>([row.id]);
+        while (anc && !seenAnc.has(anc.id)) {
+          seenAnc.add(anc.id);
+          const m = latestSpaceMoveByItem.get(anc.id);
+          if (m && (!latestAncestorMove || m.seq > latestAncestorMove.seq)) {
+            latestAncestorMove = m;
+          }
+          anc = anc.parent_id ? byId.get(anc.parent_id) : undefined;
+        }
+        const ancestorLeftSubtaskBehind = Boolean(
+          latestAncestorMove &&
+            (latestAncestorMove.beforeSpaceId === undefined ||
+              latestAncestorMove.beforeSpaceId === row.space_id),
+        );
+        const movedIndependently = Boolean(
+          subMove &&
+            subMove.afterSpaceId === row.space_id &&
+            (!latestAncestorMove ||
+              subMove.seq > latestAncestorMove.seq ||
+              !ancestorLeftSubtaskBehind),
+        );
+
+        if (movedIndependently) {
+          const prevParentId = row.parent_id;
+          detachStmt.run(nowIso, row.id);
+          row.parent_id = null;
+          row.version += 1;
+
+          insertEventStmt.run(
+            randomUUID(),
+            ensureBatchId(),
+            row.id,
+            `Detached subtask "${row.title}" from "${parent.title}"`,
+            JSON.stringify({ parentId: prevParentId }),
+            JSON.stringify({ parentId: null }),
+            nowIso,
+          );
+          continue;
+        }
+
+        const effectiveGroup = row.status_group ?? (row.completed_at !== null ? "done" : null);
+        const nextType = targetSpaceId !== null && row.type === "intake" ? "task" : row.type;
+
+        let nextStatusId: string | null = null;
+        let nextStatusGroup: string | null = null;
+        let canceledFallback = false;
+        if (targetSpaceId !== null) {
+          const targetStatuses = statusesBySpace.get(targetSpaceId) ?? [];
+          const matched = effectiveGroup
+            ? targetStatuses.find((s) => s.group === effectiveGroup)
+            : undefined;
+          if (matched) {
+            nextStatusId = matched.id;
+            nextStatusGroup = matched.group;
+          } else {
+            if (effectiveGroup === "canceled" && row.completed_at === null) {
+              canceledFallback = true;
+            }
+            nextStatusId = targetStatuses[0]?.id ?? null;
+            nextStatusGroup = targetStatuses[0]?.group ?? null;
+          }
+        } else if (effectiveGroup === "canceled" && row.completed_at === null) {
+          canceledFallback = true;
+        }
+
+        let prevLabels: string[] = [];
+        try {
+          const parsed = JSON.parse(row.label_ids_json);
+          if (Array.isArray(parsed)) {
+            prevLabels = parsed.filter((v): v is string => typeof v === "string");
+          }
+        } catch {
+          prevLabels = [];
+        }
+        const nextLabels = prevLabels.filter((lid) => {
+          if (!activeLabels.has(lid)) return false;
+          const labelSpace = activeLabels.get(lid);
+          return labelSpace === null || labelSpace === targetSpaceId;
+        });
+
+        let prevMeta: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(row.meta_json);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            prevMeta = parsed as Record<string, unknown>;
+          }
+        } catch {
+          prevMeta = {};
+        }
+
+        let nextArchivedAt = row.archived_at;
+        let nextWaitingOn = row.waiting_on;
+        let nextWaitingNote = row.waiting_note;
+        let nextMeta = prevMeta;
+        if (canceledFallback && nextArchivedAt === null) {
+          nextArchivedAt = nowIso;
+          nextWaitingOn = null;
+          nextWaitingNote = null;
+          nextMeta = { ...prevMeta, canceledStatusFallback: true };
+        }
+
+        const lastPosRow = selectLastPosition.get(targetSpaceId, nextStatusId) as
+          | { position: string }
+          | undefined;
+        const nextPosition = generateOrderKeyBetween(lastPosRow?.position ?? null, null);
+
+        const patchBefore: Record<string, unknown> = { spaceId: row.space_id };
+        const patchAfter: Record<string, unknown> = { spaceId: targetSpaceId };
+        if (nextType !== row.type) {
+          patchBefore.type = row.type;
+          patchAfter.type = nextType;
+        }
+        if (nextStatusId !== row.status_id) {
+          patchBefore.statusId = row.status_id;
+          patchAfter.statusId = nextStatusId;
+        }
+        if (row.cycle_id !== null) {
+          patchBefore.cycleId = row.cycle_id;
+          patchAfter.cycleId = null;
+        }
+        const nextLabelsJson = JSON.stringify(nextLabels);
+        if (JSON.stringify(prevLabels) !== nextLabelsJson) {
+          patchBefore.labelIds = prevLabels;
+          patchAfter.labelIds = nextLabels;
+        }
+        if (nextPosition !== row.position) {
+          patchBefore.position = row.position;
+          patchAfter.position = nextPosition;
+        }
+        if (nextArchivedAt !== row.archived_at) {
+          patchBefore.archivedAt = row.archived_at;
+          patchAfter.archivedAt = nextArchivedAt;
+        }
+        if (nextWaitingOn !== row.waiting_on) {
+          patchBefore.waitingOn = row.waiting_on;
+          patchAfter.waitingOn = nextWaitingOn;
+        }
+        if (nextWaitingNote !== row.waiting_note) {
+          patchBefore.waitingNote = row.waiting_note;
+          patchAfter.waitingNote = nextWaitingNote;
+        }
+        const nextMetaJson = JSON.stringify(nextMeta);
+        if (nextMeta !== prevMeta) {
+          patchBefore.meta = prevMeta;
+          patchAfter.meta = nextMeta;
+        }
+
+        moveStmt.run(
+          targetSpaceId,
+          nextType,
+          nextStatusId,
+          nextLabelsJson,
+          nextPosition,
+          nextArchivedAt,
+          nextWaitingOn,
+          nextWaitingNote,
+          nextMetaJson,
+          nowIso,
+          row.id,
+        );
+
+        row.space_id = targetSpaceId;
+        row.type = nextType;
+        row.status_id = nextStatusId;
+        row.status_group = nextStatusGroup;
+        row.cycle_id = null;
+        row.label_ids_json = nextLabelsJson;
+        row.position = nextPosition;
+        row.archived_at = nextArchivedAt;
+        row.waiting_on = nextWaitingOn;
+        row.waiting_note = nextWaitingNote;
+        row.meta_json = nextMetaJson;
+        row.version += 1;
+
+        const targetSpaceName = targetSpaceId ? activeSpaces.get(targetSpaceId) : null;
+        const summary = targetSpaceName
+          ? `Moved subtask "${row.title}" to ${targetSpaceName}`
+          : `Took subtask "${row.title}" out of its Space`;
+
+        insertEventStmt.run(
+          randomUUID(),
+          ensureBatchId(),
+          row.id,
+          summary,
+          JSON.stringify(patchBefore),
+          JSON.stringify(patchAfter),
+          nowIso,
+        );
+      }
+    },
+  },
+  {
+    id: 14,
+    namespace: "core",
+    name: "mirror_state_table",
+    // What this B4Work last wrote into or read from each Markdown folder, so another B4Work's
+    // files are never mistaken for files deleted here or silently overwritten.
+    sql: `
+      CREATE TABLE mirror_state (
+        folder_path TEXT NOT NULL,
+        entity_type TEXT NOT NULL CHECK (entity_type IN ('page', 'item')),
+        entity_id TEXT NOT NULL,
+        rel_path TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        entity_version INTEGER NOT NULL,
+        owned_by_export INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (folder_path, entity_type, entity_id)
+      );
+      CREATE INDEX idx_mirror_state_folder_rel ON mirror_state(folder_path, rel_path);
+    `,
+  },
+  {
+    id: 15,
+    namespace: "core",
+    name: "compact_deleted_item_order_keys",
+    // Idempotent cleanup for databases that already ran an earlier core:12 (which skipped
+    // soft-deleted items) or restored/undid a long >8-char key in the meantime.
+    run: (db) => {
+      compactLongItemOrderKeys(db);
+    },
+  },
+  {
+    id: 16,
+    namespace: "core",
+    name: "event_log_redacted_at",
+    // Marks history entries whose stored text/details a human permanently erased while keeping the
+    // row and sequence number intact.
+    sql: `
+      ALTER TABLE event_log ADD COLUMN redacted_at TEXT;
+    `,
+  },
+];
+
+export class SqliteConnection {
+  readonly db: DatabaseSync;
+  readonly dbPath: string;
+  /** Verified pre-upgrade backup saved before migrating an existing database, if any. */
+  preUpgradeBackupPath: string | null = null;
+  private readonly allowMigrate: boolean;
+  private readonly backupBeforeMigrate: boolean;
+  private readonly clock: () => Date;
+  private readonly commitFrames: Array<Array<() => void>> = [];
+
+  constructor(dbPath: string, options: SqliteConnectionOptions = {}) {
+    this.dbPath = dbPath;
+    this.allowMigrate = Boolean(options.allowMigrate);
+    this.backupBeforeMigrate = options.backupBeforeMigrate ?? true;
+    this.clock = options.clock ?? (() => new Date());
+    if (dbPath !== ":memory:") {
+      mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+    }
+    this.db = new DatabaseSync(dbPath);
+    try {
+      this.prepare();
+    } catch (err) {
+      this.db.close(); // Windows can't move or delete a file that is still open
+      throw err;
+    }
+  }
+
+  private prepare(): void {
+    // Set busy_timeout FIRST so concurrent cold-start processes wait cleanly instead of failing immediately
+    this.db.exec("PRAGMA busy_timeout = 5000;");
+    this.db.exec("PRAGMA foreign_keys = ON;");
+    // SQLite's own lower() only knows the letters A to Z
+    this.db.function("to_lower_case", { deterministic: true }, (text) =>
+      String(text ?? "").toLowerCase(),
+    );
+
+    // Inspect schema state before touching journal mode or starting a write transaction so
+    // refusing an older or newer database never mutates a single byte of the file.
+    const state = this.inspectSchemaState();
+    if (state.status === "newer") {
+      throw new Error(formatNewerSchemaError(state.newer));
+    }
+    if (state.status === "older" && !this.allowMigrate) {
+      throw new Error(OLDER_SCHEMA_ERROR_MESSAGE);
+    }
+
+    if (state.status === "older" && this.backupBeforeMigrate && this.dbPath !== ":memory:") {
+      this.preUpgradeBackupPath = createPreUpgradeBackup(this.db, this.dbPath, this.clock());
+    }
+
+    this.db.exec("PRAGMA journal_mode = WAL;");
+    if (state.status === "current") return;
+
+    this.migrate();
+  }
+
+  private inspectSchemaState():
+    | { status: "empty" }
+    | { status: "current" }
+    | { status: "older" }
+    | { status: "newer"; newer: NewerSchemaMigration } {
+    const tables = (
+      this.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .all() as Array<{ name: string }>
+    ).map((row) => row.name);
+
+    if (tables.length === 0) {
+      return { status: "empty" };
+    }
+    if (!tables.includes("schema_migrations")) {
+      return { status: "older" };
+    }
+
+    const appliedRows = this.db
+      .prepare("SELECT namespace, id FROM schema_migrations")
+      .all() as Array<{ namespace: string; id: number }>;
+
+    const newer = findNewerSchemaMigration(appliedRows);
+    if (newer) {
+      return { status: "newer", newer };
+    }
+
+    const applied = new Set(appliedRows.map((row) => `${row.namespace}:${row.id}`));
+    const hasPending = MIGRATIONS.some((m) => !applied.has(`${m.namespace}:${m.id}`));
+    return hasPending ? { status: "older" } : { status: "current" };
+  }
+
+  private migrate(): void {
+    // Run migration check + application atomically under BEGIN IMMEDIATE so concurrent opens never race!
+    this.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          namespace TEXT NOT NULL,
+          id INTEGER NOT NULL,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL,
+          PRIMARY KEY (namespace, id)
+        );
+      `);
+
+      const appliedRows = this.db
+        .prepare("SELECT namespace, id FROM schema_migrations")
+        .all() as Array<{ namespace: string; id: number }>;
+
+      const newer = findNewerSchemaMigration(appliedRows);
+      if (newer) {
+        throw new Error(formatNewerSchemaError(newer));
+      }
+
+      const applied = new Set(appliedRows.map((row) => `${row.namespace}:${row.id}`));
+      const pending = MIGRATIONS.filter((m) => !applied.has(`${m.namespace}:${m.id}`));
+      if (pending.length === 0) return;
+      if (appliedRows.length > 0 && !this.allowMigrate) {
+        throw new Error(OLDER_SCHEMA_ERROR_MESSAGE);
+      }
+
+      const nowIso = this.clock().toISOString();
+      for (const migration of pending) {
+        if (migration.sql) {
+          this.db.exec(migration.sql);
+        }
+        if (migration.run) {
+          migration.run(this.db, nowIso);
+        }
+        this.db
+          .prepare(
+            "INSERT INTO schema_migrations (namespace, id, name, applied_at) VALUES (?, ?, ?, ?)",
+          )
+          .run(migration.namespace, migration.id, migration.name, nowIso);
+      }
+    });
+  }
+
+  /**
+   * Registers a callback to execute strictly AFTER the outermost SQLite transaction commits.
+   * Discarded automatically if the enclosing transaction or savepoint rolls back.
+   */
+  afterCommit(callback: () => void): void {
+    const current = this.commitFrames[this.commitFrames.length - 1];
+    if (current) {
+      current.push(callback);
+      return;
+    }
+    safeInvoke(callback);
+  }
+
+  transaction<T>(fn: () => T): T {
+    const depth = this.commitFrames.length;
+    const isOuter = depth === 0;
+    const savepoint = `sp_${depth}`;
+    // Begin transaction BEFORE pushing commit frame so a lock/busy error on BEGIN never corrupts frame depth!
+    this.db.exec(isOuter ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
+    this.commitFrames.push([]);
+
+    try {
+      const result = fn();
+      this.db.exec(isOuter ? "COMMIT;" : `RELEASE SAVEPOINT ${savepoint};`);
+      const frame = this.commitFrames.pop() ?? [];
+
+      if (isOuter) {
+        for (const cb of frame) {
+          safeInvoke(cb);
+        }
+      } else {
+        const parent = this.commitFrames[this.commitFrames.length - 1];
+        if (parent) {
+          parent.push(...frame);
+        }
+      }
+
+      return result;
+    } catch (err) {
+      this.commitFrames.pop();
+      try {
+        this.db.exec(isOuter ? "ROLLBACK;" : `ROLLBACK TO SAVEPOINT ${savepoint};`);
+        if (!isOuter) {
+          this.db.exec(`RELEASE SAVEPOINT ${savepoint};`);
+        }
+      } catch {
+        // Connection may have already reset the transaction
+      }
+      throw err;
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+function safeInvoke(fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    console.error("[b4work-core] post-commit listener error:", err);
+  }
+}
+
+/**
+ * Best-effort freelist & WAL compaction after a permanent purge or history redaction so deleted
+ * bytes do not linger in SQLite free pages or the write-ahead log while preserving WAL mode.
+ */
+export function scrubSqliteStorage(db: DatabaseSync, dbPath: string): void {
+  try {
+    db.exec("VACUUM;");
+    if (dbPath !== ":memory:") {
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+  } catch {
+    // Best-effort compaction; never fail after the purge or redaction has already committed.
+  }
+}

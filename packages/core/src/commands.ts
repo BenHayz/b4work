@@ -1,0 +1,1329 @@
+import {
+  AskHumanInputSchema,
+  BulkDeleteItemsInputSchema,
+  BulkUpdateItemsInputSchema,
+  type CommandDescriptor,
+  type CommandOwner,
+  CompleteFocusSessionInputSchema,
+  CompleteOnboardingInputSchema,
+  CreateCycleInputSchema,
+  CreateFieldDefinitionInputSchema,
+  CreateHabitInputSchema,
+  CreateItemCommentInputSchema,
+  CreateItemInputSchema,
+  CreateLabelInputSchema,
+  CreatePageInputSchema,
+  CreateSpaceInputSchema,
+  CreateSpaceItemTemplateInputSchema,
+  CreateStandingOrderInputSchema,
+  CreateStatusInputSchema,
+  CreateUserPageTemplateInputSchema,
+  DateKeySchema,
+  DeleteItemCommentInputSchema,
+  DeleteSpaceItemTemplateInputSchema,
+  DuplicateItemInputSchema,
+  ExtendFocusSessionInputSchema,
+  FinishAgentWorkInputSchema,
+  FinishCycleInputSchema,
+  HandoffToAgentInputSchema,
+  InstantiateItemTemplateInputSchema,
+  LogHabitInputSchema,
+  LogManualFocusSessionInputSchema,
+  ModuleIdSchema,
+  PresetIdSchema,
+  ReorderItemsInputSchema,
+  ReplyToItemInputSchema,
+  RestoreTrashInputSchema,
+  RolloverItemInputSchema,
+  SetModuleConfigInputSchema,
+  SkipOccurrenceInputSchema,
+  StartAgentWorkInputSchema,
+  StartFocusSessionInputSchema,
+  TodayReorderItemsInputSchema,
+  UpdateCycleInputSchema,
+  UpdateFieldDefinitionInputSchema,
+  UpdateFirstStepsInputSchema,
+  UpdateHabitInputSchema,
+  UpdateItemInputSchema,
+  UpdateLabelInputSchema,
+  UpdatePageInputSchema,
+  UpdateSpaceInputSchema,
+  UpdateSpaceItemTemplateInputSchema,
+  UpdateStandingOrderInputSchema,
+  UpdateStatusInputSchema,
+  UpdateUserPageTemplateInputSchema,
+  UpsertDailyLogInputSchema,
+  WelcomeBackClearInputSchema,
+} from "@b4work/contracts";
+import { z } from "zod";
+import type { B4WorkCore, MutationOptions } from "./b4work.ts";
+import { B4WorkError } from "./errors.ts";
+
+export interface CommandDefinition<TInput = unknown, TOutput = unknown> {
+  id: string;
+  owner: CommandOwner;
+  title: string;
+  description: string;
+  mutation: boolean;
+  undoable: boolean;
+  inputSchema: z.ZodType<TInput>;
+  resolveSpaceId?: (input: TInput, core: B4WorkCore) => string | null;
+  validate?: (input: TInput, core: B4WorkCore) => void;
+  execute: (core: B4WorkCore, input: TInput, options: MutationOptions) => TOutput;
+}
+
+function resolveBulkSpaceId(
+  ids: readonly string[],
+  core: B4WorkCore,
+  explicitSpaceId?: string | null,
+  patchSpaceId?: string | null,
+): string | null {
+  const uniqueIds = Array.from(new Set(ids));
+  if (patchSpaceId !== undefined && patchSpaceId !== null && !core.getSpace(patchSpaceId)) {
+    throw new B4WorkError("NOT_FOUND", `Space not found: ${patchSpaceId}`);
+  }
+  const touchedSpaces = new Set<string | null>();
+  for (const id of uniqueIds) {
+    const item = core.getItem(id);
+    if (!item) {
+      throw new B4WorkError("NOT_FOUND", `Item not found: ${id}`);
+    }
+    if (explicitSpaceId !== undefined && item.spaceId !== explicitSpaceId) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Item "${item.title}" does not belong to Space "${explicitSpaceId ?? "none"}"`,
+      );
+    }
+    touchedSpaces.add(item.spaceId);
+  }
+  if (patchSpaceId !== undefined) {
+    touchedSpaces.add(patchSpaceId);
+  }
+  if (touchedSpaces.size === 1) {
+    return Array.from(touchedSpaces)[0] ?? null;
+  }
+  return null;
+}
+
+function defineCommand<TInput, TOutput>(
+  def: CommandDefinition<TInput, TOutput>,
+): CommandDefinition<unknown, unknown> {
+  return def as CommandDefinition<unknown, unknown>;
+}
+
+const IdInputSchema = z.object({ id: z.string().min(1) });
+
+const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
+  // Core Commands (always available regardless of module toggles)
+  defineCommand({
+    id: "spaces.create",
+    owner: "core",
+    title: "Create Space",
+    description: "Create a new Space, from a template if there is one that fits",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateSpaceInputSchema,
+    execute: (core, input, options) => core.createSpace(input, options),
+  }),
+  defineCommand({
+    id: "spaces.update",
+    owner: "core",
+    title: "Update Space",
+    description: "Update a Space's name, description, repo path, or settings",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateSpaceInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input) => input.id,
+    execute: (core, { id, ...patch }, options) => core.updateSpace(id, patch, options),
+  }),
+  defineCommand({
+    id: "spaces.delete",
+    owner: "core",
+    title: "Archive Space",
+    description: "Soft-delete a Space without dropping its items into Intake",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input) => input.id,
+    execute: (core, { id }, options) => {
+      core.deleteSpace(id, options);
+      return { deleted: true };
+    },
+  }),
+  defineCommand({
+    id: "labels.create",
+    owner: "core",
+    title: "Create Label",
+    description: "Create a global or Space-scoped colored label",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateLabelInputSchema,
+    resolveSpaceId: (input) => input.spaceId ?? null,
+    execute: (core, input, options) => core.createLabel(input, options),
+  }),
+  defineCommand({
+    id: "labels.update",
+    owner: "core",
+    title: "Update Label",
+    description: "Rename or recolor a label",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateLabelInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) => core.getLabel(input.id)?.spaceId ?? null,
+    execute: (core, { id, ...patch }, options) => core.updateLabel(id, patch, options),
+  }),
+  defineCommand({
+    id: "labels.delete",
+    owner: "core",
+    title: "Delete Label",
+    description: "Remove a label from active items and soft-delete it in one undoable batch",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => core.getLabel(input.id)?.spaceId ?? null,
+    execute: (core, { id }, options) => core.deleteLabel(id, options),
+  }),
+  defineCommand({
+    id: "items.create",
+    owner: "core",
+    title: "Create Item",
+    description: "Create a task, intake item, goal, or habit",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateItemInputSchema,
+    resolveSpaceId: (input) => input.spaceId ?? null,
+    execute: (core, input, options) => core.createItem(input, options),
+  }),
+  defineCommand({
+    id: "items.update",
+    owner: "core",
+    title: "Update Item",
+    description: "Update an item's fields, status, schedule, or completion",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateItemInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) =>
+      input.spaceId !== undefined ? input.spaceId : (core.getItem(input.id)?.spaceId ?? null),
+    validate: (input, core) => {
+      if (input.addLabelIds && input.addLabelIds.length > 0) {
+        const existing = core.getItem(input.id);
+        const destSpaceId =
+          input.spaceId !== undefined ? input.spaceId : (existing?.spaceId ?? null);
+        for (const lid of new Set(input.addLabelIds)) {
+          const lbl = core.getLabel(lid);
+          if (!lbl) throw new B4WorkError("NOT_FOUND", `Label not found: ${lid}`);
+          if (lbl.spaceId !== null && lbl.spaceId !== destSpaceId) {
+            throw new B4WorkError(
+              "VALIDATION",
+              `Label "${lbl.name}" does not belong to the target Space`,
+            );
+          }
+        }
+      }
+    },
+    execute: (core, { id, ...patch }, options) => core.updateItem(id, patch, options),
+  }),
+  defineCommand({
+    id: "items.delete",
+    owner: "core",
+    title: "Delete Item",
+    description: "Soft-delete an item and its active subtasks in one undoable batch",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.id)?.spaceId ?? null,
+    execute: (core, { id }, options) => core.deleteItem(id, options),
+  }),
+  defineCommand({
+    id: "items.bulk_update",
+    owner: "core",
+    title: "Bulk Update Items",
+    description: "Update multiple items atomically in one undoable batch",
+    mutation: true,
+    undoable: true,
+    inputSchema: BulkUpdateItemsInputSchema,
+    resolveSpaceId: (input, core) =>
+      resolveBulkSpaceId(input.ids, core, input.spaceId, input.patch.spaceId),
+    validate: (input, core) => {
+      const uniqueIds = Array.from(new Set(input.ids));
+      if (input.patch.cycleId !== undefined && input.patch.cycleId !== null) {
+        for (const id of uniqueIds) {
+          const item = core.getItem(id);
+          if (!item) throw new B4WorkError("NOT_FOUND", `Item not found: ${id}`);
+          const destSpaceId =
+            input.patch.spaceId !== undefined ? input.patch.spaceId : item.spaceId;
+          core.assertModuleEnabled("cycles", destSpaceId);
+        }
+      }
+      if (input.patch.addLabelIds && input.patch.addLabelIds.length > 0) {
+        const labelsToAdd = Array.from(new Set(input.patch.addLabelIds)).map((lid) => {
+          const lbl = core.getLabel(lid);
+          if (!lbl) throw new B4WorkError("NOT_FOUND", `Label not found: ${lid}`);
+          return lbl;
+        });
+        for (const id of uniqueIds) {
+          const item = core.getItem(id);
+          if (!item) throw new B4WorkError("NOT_FOUND", `Item not found: ${id}`);
+          const destSpaceId =
+            input.patch.spaceId !== undefined ? input.patch.spaceId : item.spaceId;
+          for (const lbl of labelsToAdd) {
+            if (lbl.spaceId !== null && lbl.spaceId !== destSpaceId) {
+              throw new B4WorkError(
+                "VALIDATION",
+                `Label "${lbl.name}" belongs to a different Space and cannot be applied here`,
+              );
+            }
+          }
+        }
+      }
+    },
+    execute: (core, input, options) => core.bulkUpdateItems(input, options),
+  }),
+  defineCommand({
+    id: "items.bulk_delete",
+    owner: "core",
+    title: "Bulk Delete Items",
+    description: "Soft-delete multiple items and their active subtasks in one undoable batch",
+    mutation: true,
+    undoable: true,
+    inputSchema: BulkDeleteItemsInputSchema,
+    resolveSpaceId: (input, core) => resolveBulkSpaceId(input.ids, core, input.spaceId),
+    execute: (core, input, options) => core.bulkDeleteItems(input, options),
+  }),
+  defineCommand({
+    id: "spaces.create_item_template",
+    owner: "core",
+    title: "Create Space Item Template",
+    description: "Save a reusable item template with optional subtask checklist on a Space",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateSpaceItemTemplateInputSchema,
+    resolveSpaceId: (input) => input.spaceId,
+    execute: (core, input, options) => core.createSpaceItemTemplate(input, options),
+  }),
+  defineCommand({
+    id: "spaces.update_item_template",
+    owner: "core",
+    title: "Update Space Item Template",
+    description: "Modify an existing reusable item template on a Space",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateSpaceItemTemplateInputSchema,
+    resolveSpaceId: (input) => input.spaceId,
+    execute: (core, input, options) => core.updateSpaceItemTemplate(input, options),
+  }),
+  defineCommand({
+    id: "spaces.delete_item_template",
+    owner: "core",
+    title: "Delete Space Item Template",
+    description: "Remove a reusable item template from a Space",
+    mutation: true,
+    undoable: true,
+    inputSchema: DeleteSpaceItemTemplateInputSchema,
+    resolveSpaceId: (input) => input.spaceId,
+    execute: (core, { spaceId, templateId }, options) =>
+      core.deleteSpaceItemTemplate(spaceId, templateId, options),
+  }),
+  defineCommand({
+    id: "items.instantiate_template",
+    owner: "core",
+    title: "Run Space Item Template",
+    description: "Instantiate a Space item template and its subtask checklist atomically",
+    mutation: true,
+    undoable: true,
+    inputSchema: InstantiateItemTemplateInputSchema,
+    resolveSpaceId: (input) => input.spaceId,
+    validate: (input, core) => {
+      const space = core.getSpace(input.spaceId);
+      if (!space) throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+      const templates = core.listSpaceItemTemplates(space.id);
+      if (!templates.some((t) => t.id === input.templateId)) {
+        throw new B4WorkError("NOT_FOUND", `Item template not found: ${input.templateId}`);
+      }
+      if (input.cycleId) {
+        core.assertModuleEnabled("cycles", space.id);
+      }
+    },
+    execute: (core, input, options) => core.instantiateItemTemplate(input, options),
+  }),
+  defineCommand({
+    id: "items.duplicate",
+    owner: "core",
+    title: "Duplicate Item",
+    description:
+      "Atomically duplicate an item and up to 25 active subtasks under one undoable batch",
+    mutation: true,
+    undoable: true,
+    inputSchema: DuplicateItemInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.id)?.spaceId ?? null,
+    validate: (input, core) => {
+      if (!core.getItem(input.id)) {
+        throw new B4WorkError("NOT_FOUND", `Item not found: ${input.id}`);
+      }
+    },
+    execute: (core, input, options) => core.duplicateItem(input, options),
+  }),
+  defineCommand({
+    id: "items.skip_occurrence",
+    owner: "core",
+    title: "Skip Recurring Occurrence",
+    description:
+      "Advance a repeating item to its next scheduled occurrence without completing it or spawning a duplicate",
+    mutation: true,
+    undoable: true,
+    inputSchema: SkipOccurrenceInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.id)?.spaceId ?? null,
+    validate: (input, core) => core.assertCanSkipOccurrence(input.id),
+    execute: (core, { id, expectedVersion }, options) =>
+      core.skipRecurringOccurrence(id, { expectedVersion }, options),
+  }),
+  defineCommand({
+    id: "modules.set",
+    owner: "core",
+    title: "Configure Module",
+    description: "Set a global module mode or per-Space override",
+    mutation: true,
+    undoable: true,
+    inputSchema: SetModuleConfigInputSchema.extend({ moduleId: ModuleIdSchema }),
+    execute: (core, { moduleId, ...rest }, options) =>
+      core.setModuleConfig(moduleId, rest, options),
+  }),
+  defineCommand({
+    id: "presets.apply",
+    owner: "core",
+    title: "Apply Preset",
+    description: "Apply an onboarding module preset",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({ presetId: PresetIdSchema }),
+    execute: (core, { presetId }, options) => core.applyPreset(presetId, options),
+  }),
+  defineCommand({
+    id: "onboarding.complete",
+    owner: "core",
+    title: "Complete Onboarding",
+    description: "Apply starting preset and optionally add starter Spaces and the sample project",
+    mutation: true,
+    undoable: false,
+    inputSchema: CompleteOnboardingInputSchema,
+    execute: (core, input, options) => core.completeOnboarding(input, options),
+  }),
+  defineCommand({
+    id: "onboarding.update_first_steps",
+    owner: "core",
+    title: "Update First Steps",
+    description: "Show or hide the first steps on Today, or mark one that was opened",
+    mutation: true,
+    undoable: false,
+    inputSchema: UpdateFirstStepsInputSchema,
+    execute: (core, input, options) => core.updateFirstSteps(input, options),
+  }),
+  defineCommand({
+    id: "sample.add",
+    owner: "core",
+    title: "Add Sample Project",
+    description: "Add a project with example items, pages and habits to look around in",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({}),
+    execute: (core, _input, options) => core.addSample(options),
+  }),
+  defineCommand({
+    id: "sample.remove",
+    owner: "core",
+    title: "Remove Sample Project",
+    description: "Remove the sample project and keep what the user added or changed",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({}),
+    execute: (core, _input, options) => core.removeSample(options),
+  }),
+  defineCommand({
+    id: "events.undo",
+    owner: "core",
+    title: "Undo Event",
+    description: "Revert a change and what it brought along, or make it again after an undo",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({ eventId: z.string().min(1) }),
+    execute: (core, { eventId }, options) => core.undoChange(eventId, options),
+  }),
+  defineCommand({
+    id: "events.undo_batch",
+    owner: "core",
+    title: "Undo Agent Batch",
+    description: "Revert undoable changes in a batch in reverse order, leaving newer edits intact",
+    mutation: true,
+    undoable: false,
+    inputSchema: z.object({
+      batchId: z.string().min(1),
+      forceDeleteIds: z.array(z.string().min(1).max(64)).max(200).optional(),
+    }),
+    execute: (core, { batchId, forceDeleteIds }, options) => {
+      if (options.actor?.type === "agent" && forceDeleteIds && forceDeleteIds.length > 0) {
+        throw new B4WorkError("FORBIDDEN", "Agents may not force-delete user-edited items");
+      }
+      return core.undoBatch(batchId, { ...options, forceDeleteIds });
+    },
+  }),
+  defineCommand({
+    id: "events.redo_batch",
+    owner: "core",
+    title: "Redo Reverted Batch",
+    description: "Re-apply every reverted change in a batch atomically in forward order",
+    mutation: true,
+    undoable: false,
+    inputSchema: z.object({ batchId: z.string().min(1) }),
+    execute: (core, { batchId }, options) => core.redoBatch(batchId, options),
+  }),
+
+  // Module-Owned Commands (enforced by server-side module gating!)
+  defineCommand({
+    id: "today.schedule_item",
+    owner: "today",
+    title: "Schedule for Today",
+    description: "Assign an item to a calendar day (local YYYY-MM-DD)",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({ id: z.string().min(1), dateKey: DateKeySchema.nullable() }),
+    resolveSpaceId: (input, core) => core.getItem(input.id)?.spaceId ?? null,
+    execute: (core, { id, dateKey }, options) =>
+      core.updateItem(id, { scheduledFor: dateKey }, options),
+  }),
+  defineCommand({
+    id: "today.rollover",
+    owner: "today",
+    title: "Roll Over Unfinished Item",
+    description: "Calmly move an earlier unfinished item to Today, Tomorrow, Later, or Drop",
+    mutation: true,
+    undoable: true,
+    inputSchema: RolloverItemInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.id)?.spaceId ?? null,
+    execute: (core, input, options) => core.rolloverItem(input, options),
+  }),
+  defineCommand({
+    id: "today.welcome_back_clear",
+    owner: "today",
+    title: "Sort out what is left from earlier",
+    description:
+      "Moves all unfinished items from earlier days to today or to Later, or archives them",
+    mutation: true,
+    undoable: true,
+    inputSchema: WelcomeBackClearInputSchema,
+    execute: (core, input, options) => core.welcomeBackClear(input, options),
+  }),
+  defineCommand({
+    id: "today.reorder_items",
+    owner: "today",
+    title: "Reorder Today Items",
+    description: "Atomically reorder open items scheduled for Today (human-only)",
+    mutation: true,
+    undoable: false,
+    inputSchema: TodayReorderItemsInputSchema,
+    execute: (core, input, options) => core.reorderTodayItems(input, options),
+  }),
+  defineCommand({
+    id: "habits.create",
+    owner: "habits",
+    title: "Create Habit",
+    description: "Create a habit, with the days a week it should be done on",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateHabitInputSchema,
+    resolveSpaceId: (input) => input.spaceId ?? null,
+    execute: (core, input, options) => core.createHabit(input, options),
+  }),
+  defineCommand({
+    id: "habits.update",
+    owner: "habits",
+    title: "Update Habit",
+    description: "Update a habit's title, goal, color, or Space",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateHabitInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) =>
+      input.spaceId !== undefined ? input.spaceId : (core.getHabit(input.id)?.spaceId ?? null),
+    execute: (core, { id, ...patch }, options) => core.updateHabit(id, patch, options),
+  }),
+  defineCommand({
+    id: "habits.delete",
+    owner: "habits",
+    title: "Delete Habit",
+    description: "Soft-delete a habit (reversible via Event Log)",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => core.getHabit(input.id)?.spaceId ?? null,
+    execute: (core, { id }, options) => {
+      core.deleteHabit(id, options);
+      return { deleted: true };
+    },
+  }),
+  defineCommand({
+    id: "habits.log",
+    owner: "habits",
+    title: "Check Off Habit",
+    description: "Check or uncheck a habit for a day, with a note",
+    mutation: true,
+    undoable: true,
+    inputSchema: LogHabitInputSchema,
+    resolveSpaceId: (input, core) => core.getHabit(input.habitId)?.spaceId ?? null,
+    execute: (core, input, options) => core.logHabit(input, options),
+  }),
+  defineCommand({
+    id: "intake.capture",
+    owner: "intake",
+    title: "Capture to Intake",
+    description: "Quickly capture an untriaged item into the Intake inbox",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({
+      title: z.string().trim().min(1).max(240),
+      description: z.string().optional(),
+    }),
+    execute: (core, input, options) =>
+      core.createItem(
+        { title: input.title, description: input.description, type: "intake", spaceId: null },
+        options,
+      ),
+  }),
+  defineCommand({
+    id: "intake.triage",
+    owner: "intake",
+    title: "Triage Intake Item",
+    description: "Move an intake item into a target Space (auto-promotes to task)",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({
+      id: z.string().min(1),
+      spaceId: z.string().min(1),
+      statusId: z.string().nullable().optional(),
+    }),
+    resolveSpaceId: (input) => input.spaceId,
+    execute: (core, { id, spaceId, statusId }, options) =>
+      core.updateItem(id, { spaceId, statusId: statusId ?? undefined }, options),
+  }),
+  defineCommand({
+    id: "board.reorder_items",
+    owner: "board",
+    title: "Reorder Board Items",
+    description: "Batch-reorder items across Kanban columns using fractional positions",
+    mutation: true,
+    undoable: true,
+    inputSchema: ReorderItemsInputSchema,
+    resolveSpaceId: (input, core) =>
+      resolveBulkSpaceId(
+        input.moves.map((move) => move.id),
+        core,
+        input.spaceId,
+      ),
+    execute: (core, input, options) => core.reorderItems(input, options),
+  }),
+  defineCommand({
+    id: "statuses.create",
+    owner: "core",
+    title: "Create Status",
+    description: "Add a status to a Space",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateStatusInputSchema,
+    resolveSpaceId: (input) => input.spaceId,
+    execute: (core, input, options) => core.createStatus(input, options),
+  }),
+  defineCommand({
+    id: "statuses.update",
+    owner: "core",
+    title: "Update Status",
+    description: "Rename, recolor, or regroup a Space status",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateStatusInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) => core.getStatus(input.id)?.spaceId ?? null,
+    execute: (core, { id, ...patch }, options) => core.updateStatus(id, patch, options),
+  }),
+  defineCommand({
+    id: "statuses.delete",
+    owner: "core",
+    title: "Delete Status",
+    description: "Remove a status and safely reassign its items to a fallback status",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({
+      id: z.string().min(1),
+      fallbackStatusId: z.string().nullable().optional(),
+    }),
+    resolveSpaceId: (input, core) => core.getStatus(input.id)?.spaceId ?? null,
+    execute: (core, { id, fallbackStatusId }, options) =>
+      core.deleteStatus(id, fallbackStatusId, options),
+  }),
+  defineCommand({
+    id: "cycles.create",
+    owner: "cycles",
+    title: "Create Cycle",
+    description: "Add a cycle to a Space: a stretch of time to finish something in",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateCycleInputSchema,
+    resolveSpaceId: (input) => input.spaceId,
+    execute: (core, input, options) => core.createCycle(input, options),
+  }),
+  defineCommand({
+    id: "cycles.update",
+    owner: "cycles",
+    title: "Update Cycle",
+    description: "Change the name, the days or the description of a cycle",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateCycleInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) => core.getCycle(input.id)?.spaceId ?? null,
+    execute: (core, { id, ...patch }, options) => core.updateCycle(id, patch, options),
+  }),
+  defineCommand({
+    id: "cycles.finish",
+    owner: "cycles",
+    title: "Finish Cycle",
+    description: "End a cycle, and say what happens to the items in it that are still open",
+    mutation: true,
+    undoable: true,
+    inputSchema: FinishCycleInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) => core.getCycle(input.id)?.spaceId ?? null,
+    execute: (core, { id, ...input }, options) => core.finishCycle(id, input, options),
+  }),
+  defineCommand({
+    id: "cycles.delete",
+    owner: "cycles",
+    title: "Delete Cycle",
+    description: "Delete a cycle. Its items stay in the Space.",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => core.getCycle(input.id)?.spaceId ?? null,
+    execute: (core, { id }, options) => core.deleteCycle(id, options),
+  }),
+  defineCommand({
+    id: "fields.create_definition",
+    owner: "custom_fields",
+    title: "Create Custom Field",
+    description: "Define a typed custom field on a Space",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateFieldDefinitionInputSchema,
+    resolveSpaceId: (input) => input.spaceId,
+    execute: (core, input, options) => core.createFieldDefinition(input, options),
+  }),
+  defineCommand({
+    id: "fields.update_definition",
+    owner: "custom_fields",
+    title: "Update Custom Field",
+    description: "Update a Space custom field's label, options, or order",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateFieldDefinitionInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) => core.getFieldDefinition(input.id)?.spaceId ?? null,
+    execute: (core, { id, ...patch }, options) => core.updateFieldDefinition(id, patch, options),
+  }),
+  defineCommand({
+    id: "fields.delete_definition",
+    owner: "custom_fields",
+    title: "Delete Custom Field",
+    description: "Soft-delete a custom field definition from a Space",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => core.getFieldDefinition(input.id)?.spaceId ?? null,
+    execute: (core, { id }, options) => {
+      core.deleteFieldDefinition(id, options);
+      return { deleted: true };
+    },
+  }),
+  defineCommand({
+    id: "fields.set_values",
+    owner: "custom_fields",
+    title: "Set Custom Fields",
+    description: "Merge custom field values onto an item (null deletes a key)",
+    mutation: true,
+    undoable: true,
+    inputSchema: z.object({
+      id: z.string().min(1),
+      fields: z.record(z.string(), z.unknown()),
+      expectedVersion: z.number().int().positive().optional(),
+    }),
+    resolveSpaceId: (input, core) => core.getItem(input.id)?.spaceId ?? null,
+    execute: (core, { id, fields, expectedVersion }, options) =>
+      core.updateItem(id, { fields, expectedVersion }, options),
+  }),
+  defineCommand({
+    id: "pages.create",
+    owner: "pages",
+    title: "Create Page",
+    description: "Create a page, or the daily log of a day",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreatePageInputSchema,
+    resolveSpaceId: (input) => input.spaceId ?? null,
+    execute: (core, input, options) => core.createPage(input, options),
+  }),
+  defineCommand({
+    id: "pages.update",
+    owner: "pages",
+    title: "Update Page",
+    description: "Edit a Page's title, Markdown content, or links",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdatePageInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) =>
+      input.spaceId !== undefined ? input.spaceId : (core.getPage(input.id)?.spaceId ?? null),
+    execute: (core, { id, ...patch }, options) =>
+      patch.refactorWikiLinks
+        ? core.updatePageWithRefactor(id, patch, options).page
+        : core.updatePage(id, patch, options),
+  }),
+  defineCommand({
+    id: "pages.delete",
+    owner: "pages",
+    title: "Delete Page",
+    description: "Soft-delete a Page",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => core.getPage(input.id)?.spaceId ?? null,
+    execute: (core, { id }, options) => {
+      core.deletePage(id, options);
+      return { deleted: true };
+    },
+  }),
+  defineCommand({
+    id: "pages.upsert_daily_log",
+    owner: "pages",
+    title: "Write the daily log",
+    description: "Write in the daily log of a day, or start it",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpsertDailyLogInputSchema,
+    resolveSpaceId: (input) => input.spaceId ?? null,
+    execute: (core, input, options) => core.upsertDailyLog(input, options),
+  }),
+  defineCommand({
+    id: "items.add_comment",
+    owner: "core",
+    title: "Add Item Comment",
+    description: "Append a chronological note, question, answer, or handoff to an item's thread",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateItemCommentInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.itemId)?.spaceId ?? null,
+    execute: (core, input, options) => core.createItemComment(input, options),
+  }),
+  defineCommand({
+    id: "items.delete_comment",
+    owner: "core",
+    title: "Delete Item Comment",
+    description: "Soft-delete a comment from an item's thread (human-only)",
+    mutation: true,
+    undoable: true,
+    inputSchema: DeleteItemCommentInputSchema,
+    execute: (core, input, options) => {
+      core.deleteItemComment(input.id, input.itemId, options);
+      return { deleted: true };
+    },
+  }),
+  defineCommand({
+    id: "items.reply_and_handback",
+    owner: "core",
+    title: "Reply & Hand Back Item",
+    description:
+      "Post a human answer on an item and hand it back to an agent, clear Needs Me, or complete it atomically",
+    mutation: true,
+    undoable: true,
+    inputSchema: ReplyToItemInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.itemId)?.spaceId ?? null,
+    execute: (core, input, options) => core.replyToItem(input, options),
+  }),
+  defineCommand({
+    id: "items.handoff_to_agent",
+    owner: "agents",
+    title: "Hand Off Item to Agent",
+    description:
+      "Human-only atomic handoff: sets waitingOn=agent, posts a handoff thread note, and optionally moves item to In Progress",
+    mutation: true,
+    undoable: true,
+    inputSchema: HandoffToAgentInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.itemId)?.spaceId ?? null,
+    execute: (core, input, options) => core.handoffItemToAgent(input, options),
+  }),
+  defineCommand({
+    id: "agents.start_work",
+    owner: "agents",
+    title: "Start / Claim Agent Work",
+    description:
+      "Atomically claim an unblocked item, move it to In Progress, log a handoff note, and return Space instructions",
+    mutation: true,
+    undoable: true,
+    inputSchema: StartAgentWorkInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.itemId)?.spaceId ?? null,
+    execute: (core, input, options) => core.startAgentWork(input, options),
+  }),
+  defineCommand({
+    id: "agents.ask_human",
+    owner: "agents",
+    title: "Ask Human (Needs Me)",
+    description:
+      "Flag an existing item or create a new one as waiting on the human with a concise question",
+    mutation: true,
+    undoable: true,
+    inputSchema: AskHumanInputSchema,
+    resolveSpaceId: (input, core) =>
+      input.itemId ? (core.getItem(input.itemId)?.spaceId ?? null) : (input.spaceId ?? null),
+    execute: (core, input, options) => core.askHuman(input, options),
+  }),
+  defineCommand({
+    id: "agents.finish_work",
+    owner: "agents",
+    title: "Hand Off Finished Agent Work",
+    description:
+      "Mark an agent's work ready for human review (Needs Me) or mark it complete directly",
+    mutation: true,
+    undoable: true,
+    inputSchema: FinishAgentWorkInputSchema,
+    resolveSpaceId: (input, core) => core.getItem(input.itemId)?.spaceId ?? null,
+    execute: (core, input, options) => core.finishAgentWork(input, options),
+  }),
+  defineCommand({
+    id: "standing_orders.create",
+    owner: "agents",
+    title: "Create Standing Order",
+    description: "Create a human-authored auto-approval rule for safe non-tainted agent proposals",
+    mutation: true,
+    undoable: false,
+    inputSchema: CreateStandingOrderInputSchema,
+    resolveSpaceId: (input) => input.spaceId ?? null,
+    execute: (core, input, options) => core.createStandingOrder(input, options),
+  }),
+  defineCommand({
+    id: "standing_orders.update",
+    owner: "agents",
+    title: "Update Standing Order",
+    description: "Update or toggle a Standing Order rule",
+    mutation: true,
+    undoable: false,
+    inputSchema: UpdateStandingOrderInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) =>
+      input.spaceId !== undefined
+        ? input.spaceId
+        : (core.getStandingOrder(input.id)?.spaceId ?? null),
+    execute: (core, { id, ...patch }, options) => core.updateStandingOrder(id, patch, options),
+  }),
+  defineCommand({
+    id: "standing_orders.delete",
+    owner: "agents",
+    title: "Delete Standing Order",
+    description: "Remove a Standing Order rule",
+    mutation: true,
+    undoable: false,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => core.getStandingOrder(input.id)?.spaceId ?? null,
+    execute: (core, { id }, options) => {
+      core.deleteStandingOrder(id, options);
+      return { deleted: true };
+    },
+  }),
+  defineCommand({
+    id: "focus.start",
+    owner: "today",
+    title: "Start Focus Session",
+    description: "Start a calm time-boxed focus session optionally linked to an item or Space",
+    mutation: true,
+    undoable: true,
+    inputSchema: StartFocusSessionInputSchema,
+    execute: (core, input, options) => core.startFocusSession(input, options),
+  }),
+  defineCommand({
+    id: "focus.complete",
+    owner: "today",
+    title: "Complete Focus Session",
+    description: "Complete the active focus session and log focused minutes",
+    mutation: true,
+    undoable: true,
+    inputSchema: CompleteFocusSessionInputSchema,
+    execute: (core, input, options) => core.completeFocusSession(input, options),
+  }),
+  defineCommand({
+    id: "focus.cancel",
+    owner: "today",
+    title: "Stop Focus Session",
+    description: "Stop the active focus session without logging time",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    execute: (core, { id }, options) => core.cancelFocusSession(id, options),
+  }),
+  defineCommand({
+    id: "focus.extend",
+    owner: "today",
+    title: "Extend Focus Session",
+    description: "Extend the running focus session duration (up to 240m total)",
+    mutation: true,
+    undoable: true,
+    inputSchema: ExtendFocusSessionInputSchema,
+    execute: (core, input, options) => core.extendFocusSession(input, options),
+  }),
+  defineCommand({
+    id: "trash.restore",
+    owner: "core",
+    title: "Restore From Trash",
+    description: "Restore a soft-deleted Item, Page, Space, Habit, or Cycle from the trash",
+    mutation: true,
+    undoable: true,
+    inputSchema: RestoreTrashInputSchema,
+    execute: (core, input, options) => core.restoreFromTrash(input, options),
+  }),
+  defineCommand({
+    id: "focus.log_manual",
+    owner: "today",
+    title: "Log Manual Focus Session",
+    description: "Record a completed focus block retroactively without running the live timer",
+    mutation: true,
+    undoable: true,
+    inputSchema: LogManualFocusSessionInputSchema,
+    execute: (core, input, options) => core.logManualFocusSession(input, options),
+  }),
+  defineCommand({
+    id: "focus.delete",
+    owner: "today",
+    title: "Delete Focus Session",
+    description: "Soft-delete a logged focus session",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    execute: (core, { id }, options) => {
+      core.deleteFocusSession(id, options);
+      return { deleted: true };
+    },
+  }),
+  defineCommand({
+    id: "page_templates.create",
+    owner: "pages",
+    title: "Save Page Template",
+    description: "Save a reusable user-authored Markdown page template",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateUserPageTemplateInputSchema,
+    execute: (core, input, options) => core.createUserPageTemplate(input, options),
+  }),
+  defineCommand({
+    id: "page_templates.update",
+    owner: "pages",
+    title: "Update Page Template",
+    description: "Update a saved custom page template",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateUserPageTemplateInputSchema.extend({ id: z.string().min(1) }),
+    execute: (core, { id, ...patch }, options) => core.updateUserPageTemplate(id, patch, options),
+  }),
+  defineCommand({
+    id: "page_templates.delete",
+    owner: "pages",
+    title: "Delete Page Template",
+    description: "Delete a saved custom page template",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    execute: (core, { id }, options) => {
+      core.deleteUserPageTemplate(id, options);
+      return { deleted: true };
+    },
+  }),
+];
+
+const COMMAND_MAP = new Map(COMMAND_DEFINITIONS.map((def) => [def.id, def]));
+
+/** Meta/system/undo/standing-order/personal-focus commands that agents may NEVER queue through Proposals. */
+const PROPOSAL_BLOCKED_COMMANDS = new Set([
+  "modules.set",
+  "presets.apply",
+  "onboarding.complete",
+  "onboarding.update_first_steps",
+  "sample.add",
+  "sample.remove",
+  "events.undo",
+  "events.undo_batch",
+  "events.redo_batch",
+  "standing_orders.create",
+  "standing_orders.update",
+  "standing_orders.delete",
+  "focus.start",
+  "focus.extend",
+  "focus.complete",
+  "focus.cancel",
+  "focus.log_manual",
+  "focus.delete",
+  "trash.restore",
+  "spaces.create_item_template",
+  "spaces.update_item_template",
+  "spaces.delete_item_template",
+  "statuses.create",
+  "statuses.update",
+  "statuses.delete",
+  "items.delete_comment",
+  "items.reply_and_handback",
+  "items.handoff_to_agent",
+  "today.welcome_back_clear",
+  "today.reorder_items",
+  "page_templates.create",
+  "page_templates.update",
+  "page_templates.delete",
+]);
+
+export class CommandRegistry {
+  private readonly core: B4WorkCore;
+
+  constructor(core: B4WorkCore) {
+    this.core = core;
+  }
+
+  listActiveCommands(spaceId?: string | null): CommandDescriptor[] {
+    const modules = this.core.listEffectiveModules(spaceId);
+    const activeSet = new Set(
+      modules
+        .filter((m) => (spaceId ? m.effectiveEnabled : m.globalMode !== "disabled"))
+        .map((m) => m.manifest.id),
+    );
+
+    return COMMAND_DEFINITIONS.filter(
+      (def) => def.owner === "core" || activeSet.has(def.owner),
+    ).map(({ id, owner, title, description, mutation, undoable }) => ({
+      id,
+      owner,
+      title,
+      description,
+      mutation,
+      undoable,
+    }));
+  }
+
+  hasCommand(commandId: string): boolean {
+    return COMMAND_MAP.has(commandId);
+  }
+
+  isProposable(commandId: string): boolean {
+    return COMMAND_MAP.has(commandId) && !PROPOSAL_BLOCKED_COMMANDS.has(commandId);
+  }
+
+  validateProposalCommand(
+    commandId: string,
+    rawPayload: unknown,
+    requestedSpaceId?: string | null,
+    options?: { checkAgentAccess?: boolean },
+  ): { parsed: Record<string, unknown>; targetSpaceId: string | null } {
+    if (!this.isProposable(commandId)) {
+      throw new B4WorkError("VALIDATION", `Command "${commandId}" is not allowed in proposals`);
+    }
+    const def = COMMAND_MAP.get(commandId);
+    if (!def) {
+      throw new B4WorkError("NOT_FOUND", `Unknown command: ${commandId}`);
+    }
+    // Block privileged Space fields (`repoPath`, `settings`) in proposals BEFORE Zod strips unknown keys!
+    if (
+      (commandId === "spaces.create" || commandId === "spaces.update") &&
+      rawPayload &&
+      typeof rawPayload === "object" &&
+      (Object.prototype.hasOwnProperty.call(rawPayload, "repoPath") ||
+        Object.prototype.hasOwnProperty.call(rawPayload, "settings"))
+    ) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Command "${commandId}" proposals cannot set or modify Space repoPath or settings`,
+      );
+    }
+    // Internal item metadata (`waitingSince`, sync keys, etc.) is never part of a proposal:
+    // item updates must use incremental link fields (`addLinks`, `removeLinkUrls`, `clearLinks`),
+    // and new-item proposals may only attach `meta.links`.
+    if (
+      commandId === "items.update" &&
+      rawPayload &&
+      typeof rawPayload === "object" &&
+      Object.prototype.hasOwnProperty.call(rawPayload, "meta") &&
+      (rawPayload as { meta?: unknown }).meta !== undefined
+    ) {
+      throw new B4WorkError(
+        "VALIDATION",
+        'Proposals for "items.update" cannot set meta directly; use addLinks, removeLinkUrls, or clearLinks instead',
+      );
+    }
+    if (
+      commandId === "items.create" &&
+      rawPayload &&
+      typeof rawPayload === "object" &&
+      (rawPayload as { meta?: unknown }).meta &&
+      typeof (rawPayload as { meta?: unknown }).meta === "object" &&
+      !Array.isArray((rawPayload as { meta?: unknown }).meta)
+    ) {
+      const extraMetaKeys = Object.keys(
+        (rawPayload as { meta: Record<string, unknown> }).meta,
+      ).filter((k) => k !== "links");
+      if (extraMetaKeys.length > 0) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `Proposals for "items.create" cannot set internal meta keys (${extraMetaKeys.join(", ")})`,
+        );
+      }
+    }
+    const parsed = def.inputSchema.parse(rawPayload) as Record<string, unknown>;
+    if (commandId === "items.add_comment" && parsed.kind === "answer") {
+      throw new B4WorkError(
+        "VALIDATION",
+        'Proposals for "items.add_comment" cannot use kind "answer"',
+      );
+    }
+    if (commandId === "pages.update" && Boolean(parsed.refactorWikiLinks)) {
+      throw new B4WorkError(
+        "VALIDATION",
+        'Proposals for "pages.update" cannot enable workspace-wide wiki-link refactoring',
+      );
+    }
+    if (options?.checkAgentAccess) {
+      this.assertAgentAccessForCommand(commandId, parsed);
+    }
+    def.validate?.(parsed, this.core);
+    const targetSpaceId = def.resolveSpaceId ? def.resolveSpaceId(parsed, this.core) : null;
+    if (
+      requestedSpaceId !== undefined &&
+      requestedSpaceId !== null &&
+      requestedSpaceId !== targetSpaceId
+    ) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Proposal spaceId "${requestedSpaceId}" does not match target entity Space "${targetSpaceId ?? "none"}"`,
+      );
+    }
+    const effectiveSpaceId = targetSpaceId;
+    if (def.owner !== "core") {
+      this.core.assertModuleEnabled(def.owner, effectiveSpaceId);
+    }
+    return { parsed, targetSpaceId: effectiveSpaceId };
+  }
+
+  /**
+   * Enforces the `agents` module gate for every Space touched by `commandId` (source, destination,
+   * parent, linked item, or global scope) when called by an agent actor.
+   */
+  assertAgentAccessForCommand(commandId: string, parsed: Record<string, unknown>): void {
+    this.core.assertAgentsNotDisabled();
+    const def = COMMAND_MAP.get(commandId);
+    if (!def) return;
+    // `events.undo_batch` enforces per-entity Space access inside `undoBatch`, so skip the default
+    // `null` check here (otherwise `per_space` mode would block undoing a Space-scoped batch!).
+    if (commandId === "events.undo_batch") {
+      return;
+    }
+    const touched = new Set<string | null>();
+    // Multi-item bulk commands resolve each target item's Space individually instead of collapsing
+    // cross-Space batches to `null` (which would falsely fail or misreport in `per_space` mode).
+    const isBulkItems =
+      commandId === "items.bulk_update" ||
+      commandId === "items.bulk_delete" ||
+      commandId === "board.reorder_items";
+    if (!isBulkItems) {
+      if (def.resolveSpaceId) {
+        touched.add(def.resolveSpaceId(parsed, this.core));
+      } else {
+        touched.add(null);
+      }
+    }
+    if ("spaceId" in parsed && (typeof parsed.spaceId === "string" || parsed.spaceId === null)) {
+      touched.add(parsed.spaceId);
+    }
+    if (
+      "patch" in parsed &&
+      parsed.patch &&
+      typeof parsed.patch === "object" &&
+      "spaceId" in parsed.patch
+    ) {
+      const patchSpaceId = (parsed.patch as { spaceId?: unknown }).spaceId;
+      if (typeof patchSpaceId === "string" || patchSpaceId === null) {
+        touched.add(patchSpaceId);
+      }
+    }
+    if ("ids" in parsed && Array.isArray(parsed.ids)) {
+      for (const rawId of parsed.ids) {
+        if (typeof rawId === "string") {
+          const item = this.core.getItem(rawId);
+          if (item) touched.add(item.spaceId);
+        }
+      }
+    }
+    if ("moves" in parsed && Array.isArray(parsed.moves)) {
+      for (const move of parsed.moves) {
+        if (!move || typeof move !== "object") continue;
+        const moveId = (move as { id?: unknown }).id;
+        if (typeof moveId === "string") {
+          const item = this.core.getItem(moveId);
+          if (item) touched.add(item.spaceId);
+        }
+        const statusId = (move as { statusId?: unknown }).statusId;
+        if (typeof statusId === "string") {
+          const status = this.core.getStatus(statusId);
+          if (status) touched.add(status.spaceId);
+        }
+      }
+    }
+    if ("blockedByIds" in parsed && Array.isArray(parsed.blockedByIds)) {
+      for (const rawId of parsed.blockedByIds) {
+        if (typeof rawId === "string") {
+          const blocker = this.core.getItem(rawId);
+          if (blocker) touched.add(blocker.spaceId);
+        }
+      }
+    }
+    // Commands whose `resolveSpaceId` prefers `input.spaceId` (the destination) must ALSO check
+    // the existing entity's current `spaceId`, preventing cross-Space theft out of disabled Spaces.
+    if ("id" in parsed && typeof parsed.id === "string") {
+      if (commandId === "items.update" || commandId === "intake.triage") {
+        const existing = this.core.getItem(parsed.id);
+        if (existing) touched.add(existing.spaceId);
+      } else if (commandId === "pages.update") {
+        const existing = this.core.getPage(parsed.id);
+        if (existing) touched.add(existing.spaceId);
+      } else if (commandId === "habits.update") {
+        const existing = this.core.getHabit(parsed.id);
+        if (existing) touched.add(existing.spaceId);
+      } else if (commandId === "standing_orders.update") {
+        const existing = this.core.getStandingOrder(parsed.id);
+        if (existing) touched.add(existing.spaceId);
+      }
+    }
+    if ("parentId" in parsed && typeof parsed.parentId === "string") {
+      const parent = this.core.getItem(parsed.parentId);
+      if (parent) touched.add(parent.spaceId);
+    }
+    if ("linkedItemId" in parsed && typeof parsed.linkedItemId === "string") {
+      const linked = this.core.getItem(parsed.linkedItemId);
+      if (linked) touched.add(linked.spaceId);
+    }
+    for (const spaceId of touched) {
+      this.core.assertAgentsAllowedForAgent(spaceId);
+    }
+  }
+
+  execute(commandId: string, rawInput: unknown, options: MutationOptions = {}): unknown {
+    const def = COMMAND_MAP.get(commandId);
+    if (!def) {
+      throw new B4WorkError("NOT_FOUND", `Unknown command: ${commandId}`);
+    }
+
+    const parsed = def.inputSchema.parse(rawInput);
+
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      this.assertAgentAccessForCommand(commandId, parsed as Record<string, unknown>);
+    }
+
+    def.validate?.(parsed, this.core);
+
+    if (def.owner !== "core") {
+      const targetSpaceId = def.resolveSpaceId ? def.resolveSpaceId(parsed, this.core) : null;
+      this.core.assertModuleEnabled(def.owner, targetSpaceId);
+    }
+
+    return def.execute(this.core, parsed, options);
+  }
+}

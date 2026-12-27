@@ -1,0 +1,974 @@
+import { randomUUID } from "node:crypto";
+import {
+  type CreateFieldDefinitionInput,
+  type CreateSpaceInput,
+  type CreateSpaceItemTemplateInput,
+  type DeletedFieldDefinitionSummary,
+  type FieldDefinition,
+  type FieldType,
+  MAX_SPACE_ITEM_TEMPLATES,
+  type ModuleConfigRecord,
+  RequestFieldsSchema,
+  type Space,
+  type SpaceDeleteInfo,
+  type SpaceItemTemplate,
+  SpaceItemTemplateSchema,
+  SpaceItemTemplatesArraySchema,
+  SpaceSavedViewsArraySchema,
+  SpaceSettingsPatchSchema,
+  type SpaceTemplate,
+  type SpaceWithMeta,
+  type Status,
+  type UpdateFieldDefinitionInput,
+  type UpdateSpaceInput,
+  type UpdateSpaceItemTemplateInput,
+} from "@b4work/contracts";
+import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
+import { ZodError, ZodRealError } from "zod";
+import type { CoreContext, MutationOptions } from "./context.ts";
+import { B4WorkError, assertStillVersion } from "./errors.ts";
+import { resolveEntityId } from "./ids.ts";
+import { IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
+import { validateLabelIdsForSpace } from "./labels.ts";
+import { closeGaps, moveInList, placeInList } from "./listOrder.ts";
+import {
+  type FieldDefinitionRow,
+  type ModuleConfigRow,
+  type SpaceRow,
+  type StatusRow,
+  deepEqual,
+  deriveFieldKey,
+  isStashedFieldKey,
+  mapFieldDefinitionRow,
+  mapModuleConfigRow,
+  mapSpaceRow,
+  mapStatusRow,
+  randomFieldKey,
+} from "./mappers.ts";
+
+// ---------------------------------------------------------------------------
+// Spaces
+// ---------------------------------------------------------------------------
+
+export function listSpaces(ctx: CoreContext): Space[] {
+  const rows = ctx.conn.db
+    .prepare("SELECT * FROM spaces WHERE deleted_at IS NULL ORDER BY created_at ASC")
+    .all() as unknown as SpaceRow[];
+  return rows.map(mapSpaceRow);
+}
+
+export function listSpacesWithMeta(ctx: CoreContext): SpaceWithMeta[] {
+  const spaces = listSpaces(ctx);
+  if (spaces.length === 0) return [];
+
+  const globalConfigRows = ctx.conn.db
+    .prepare("SELECT * FROM module_configs WHERE space_id IS NULL")
+    .all() as unknown as ModuleConfigRow[];
+  const globalConfigs = globalConfigRows.map(mapModuleConfigRow);
+
+  // Batch-load all statuses, space module overrides, field defs, and active item counts (avoiding N+1!)
+  const allStatusRows = ctx.conn.db
+    .prepare("SELECT * FROM statuses ORDER BY space_id ASC, position ASC, rowid ASC")
+    .all() as unknown as StatusRow[];
+  const statusesBySpace = new Map<string, Status[]>();
+  for (const row of allStatusRows) {
+    const list = statusesBySpace.get(row.space_id) ?? [];
+    list.push(mapStatusRow(row));
+    statusesBySpace.set(row.space_id, list);
+  }
+
+  const allSpaceConfigRows = ctx.conn.db
+    .prepare("SELECT * FROM module_configs WHERE space_id IS NOT NULL")
+    .all() as unknown as ModuleConfigRow[];
+  const configsBySpace = new Map<string, ModuleConfigRecord[]>();
+  for (const row of allSpaceConfigRows) {
+    if (!row.space_id) continue;
+    const list = configsBySpace.get(row.space_id) ?? [];
+    list.push(mapModuleConfigRow(row));
+    configsBySpace.set(row.space_id, list);
+  }
+
+  const allFieldDefRows = ctx.conn.db
+    .prepare(
+      `SELECT * FROM field_definitions WHERE deleted_at IS NULL
+       ORDER BY space_id ASC, position ASC, rowid ASC`,
+    )
+    .all() as unknown as FieldDefinitionRow[];
+  const fieldDefsBySpace = new Map<string, FieldDefinition[]>();
+  for (const row of allFieldDefRows) {
+    const list = fieldDefsBySpace.get(row.space_id) ?? [];
+    list.push(mapFieldDefinitionRow(row));
+    fieldDefsBySpace.set(row.space_id, list);
+  }
+
+  const itemCountsRows = ctx.conn.db
+    .prepare(
+      `SELECT i.space_id, COUNT(*) AS cnt
+       FROM items i
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       WHERE i.deleted_at IS NULL
+         AND i.archived_at IS NULL
+         AND i.space_id IS NOT NULL
+         AND ${IS_OPEN_SQL}
+         AND ${IS_TOP_LEVEL_SQL}
+       GROUP BY i.space_id`,
+    )
+    .all() as Array<{ space_id: string; cnt: number }>;
+  const countBySpace = new Map(itemCountsRows.map((r) => [r.space_id, r.cnt]));
+
+  return spaces.map((space) => ({
+    space,
+    statuses: statusesBySpace.get(space.id) ?? [],
+    modules: resolveEffectiveModules(globalConfigs, {
+      spaceTemplate: space.template,
+      spaceConfigs: configsBySpace.get(space.id) ?? [],
+    }),
+    fieldDefinitions: fieldDefsBySpace.get(space.id) ?? [],
+    itemCount: countBySpace.get(space.id) ?? 0,
+  }));
+}
+
+export function getSpaceRaw(ctx: CoreContext, id: string): Space | null {
+  const row = ctx.conn.db.prepare("SELECT * FROM spaces WHERE id = ?").get(id) as unknown as
+    | SpaceRow
+    | undefined;
+  return row ? mapSpaceRow(row) : null;
+}
+
+export function getSpace(ctx: CoreContext, id: string): Space | null {
+  const space = getSpaceRaw(ctx, id);
+  return space && space.deletedAt === null ? space : null;
+}
+
+export function getSpaceBySlug(ctx: CoreContext, slug: string): Space | null {
+  const row = ctx.conn.db
+    .prepare("SELECT * FROM spaces WHERE slug = ? AND deleted_at IS NULL")
+    .get(slug) as unknown as SpaceRow | undefined;
+  return row ? mapSpaceRow(row) : null;
+}
+
+export function createSpace(
+  ctx: CoreContext,
+  input: CreateSpaceInput,
+  options: MutationOptions = {},
+): SpaceWithMeta {
+  if (options.actor?.type === "agent" && input.repoPath !== undefined) {
+    throw new B4WorkError("FORBIDDEN", "Agents can't choose the project folder of a Space");
+  }
+  const templateKey: SpaceTemplate = input.template ?? "project";
+  const templateSpec = SPACE_TEMPLATES[templateKey];
+
+  return ctx.conn.transaction(() => {
+    const id = resolveEntityId(
+      input.id,
+      (candidate) => Boolean(getSpaceRaw(ctx, candidate)),
+      "space",
+    );
+    const now = ctx.nowIso();
+    const slug = generateUniqueSlug(ctx, input.name);
+    const description = input.description ?? "";
+    const icon = input.icon ?? templateSpec.icon;
+    const color = input.color ?? templateSpec.color;
+    const repoPath = input.repoPath ?? null;
+
+    ctx.conn.db
+      .prepare(
+        `INSERT INTO spaces
+          (id, slug, name, description, icon, color, template, repo_path, settings_json, version, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', 1, NULL, ?, ?)`,
+      )
+      .run(id, slug, input.name, description, icon, color, templateKey, repoPath, now, now);
+
+    const statuses: Status[] = templateSpec.statuses.map((spec, idx) => {
+      const statusId = randomUUID();
+      ctx.conn.db
+        .prepare(
+          `INSERT INTO statuses (id, space_id, "group", name, color, position, is_default)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(statusId, id, spec.group, spec.name, spec.color, idx, spec.isDefault ? 1 : 0);
+      return {
+        id: statusId,
+        spaceId: id,
+        group: spec.group,
+        name: spec.name,
+        color: spec.color,
+        position: idx,
+        isDefault: Boolean(spec.isDefault),
+      };
+    });
+
+    ctx.markOnboardingCompleted();
+
+    const space: Space = {
+      id,
+      slug,
+      name: input.name,
+      description,
+      icon,
+      color,
+      template: templateKey,
+      repoPath,
+      settings: {},
+      version: 1,
+      deletedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    ctx.recordEvent({
+      options,
+      action: "space.created",
+      entityType: "space",
+      entityId: id,
+      summary: `Created the Space "${space.name}"`,
+      patchBefore: null,
+      patchAfter: space as unknown as Record<string, unknown>,
+    });
+
+    return {
+      space,
+      statuses,
+      modules: ctx.listEffectiveModules(id),
+      fieldDefinitions: [],
+      itemCount: 0,
+    };
+  });
+}
+
+/** What is kept of a setting, or null when it goes away. */
+function readSetting(key: string, value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (key === "agentInstructions") return String(value).replace(/\r\n?/g, "\n").trim() || null;
+  const parseSetting = <T>(schema: { parse: (input: unknown) => T }): T => {
+    try {
+      return schema.parse(value);
+    } catch (err) {
+      if (err instanceof ZodError) {
+        throw new ZodRealError(
+          err.issues.map((issue) => ({ ...issue, path: ["settings", key, ...issue.path] })),
+        );
+      }
+      throw err;
+    }
+  };
+  if (key === "itemTemplates") return parseSetting(SpaceItemTemplatesArraySchema);
+  if (key === "requests") return parseSetting(RequestFieldsSchema);
+  if (key === "savedViews") return parseSetting(SpaceSavedViewsArraySchema);
+  return value;
+}
+
+/**
+ * The settings that differ, each on its own, so that one of them can be undone after another one
+ * was changed. Null stands for a setting that isn't there.
+ */
+export function changedSettings(
+  was: Record<string, unknown>,
+  is: Record<string, unknown>,
+): { before: Record<string, unknown>; after: Record<string, unknown> } | null {
+  const before: Record<string, unknown> = {};
+  const after: Record<string, unknown> = {};
+  for (const key of Object.keys({ ...was, ...is })) {
+    if (deepEqual(was[key] ?? null, is[key] ?? null)) continue;
+    before[key] = was[key] ?? null;
+    after[key] = is[key] ?? null;
+  }
+  return Object.keys(after).length > 0 ? { before, after } : null;
+}
+
+export function updateSpace(
+  ctx: CoreContext,
+  id: string,
+  patch: UpdateSpaceInput,
+  options: MutationOptions = {},
+): Space {
+  return ctx.conn.transaction(() => {
+    const existing = getSpace(ctx, id);
+    if (!existing) throw new B4WorkError("NOT_FOUND", `Space not found: ${id}`);
+
+    assertStillVersion({ title: existing.name, version: existing.version }, patch.expectedVersion);
+
+    const patchBefore: Record<string, unknown> = {};
+    const patchAfter: Record<string, unknown> = {};
+
+    if (patch.name !== undefined && patch.name !== existing.name) {
+      patchBefore.name = existing.name;
+      patchAfter.name = patch.name;
+    }
+    if (patch.description !== undefined && patch.description !== existing.description) {
+      patchBefore.description = existing.description;
+      patchAfter.description = patch.description;
+    }
+    if (patch.icon !== undefined && patch.icon !== existing.icon) {
+      patchBefore.icon = existing.icon;
+      patchAfter.icon = patch.icon;
+    }
+    if (patch.color !== undefined && patch.color !== existing.color) {
+      patchBefore.color = existing.color;
+      patchAfter.color = patch.color;
+    }
+    if (patch.repoPath !== undefined) {
+      if (options.actor?.type === "agent") {
+        throw new B4WorkError("FORBIDDEN", "Agents can't change the project folder of a Space");
+      }
+      if (patch.repoPath !== existing.repoPath) {
+        patchBefore.repoPath = existing.repoPath;
+        patchAfter.repoPath = patch.repoPath;
+      }
+    }
+    if (patch.settings !== undefined) {
+      if (options.actor?.type === "agent") {
+        throw new B4WorkError("FORBIDDEN", "Agents cannot modify Space settings or item templates");
+      }
+      const next = Object.entries(SpaceSettingsPatchSchema.parse(patch.settings)).map(
+        ([key, value]) => [key, readSetting(key, value)],
+      );
+      const changes = changedSettings(existing.settings, {
+        ...existing.settings,
+        ...Object.fromEntries(next),
+      });
+      if (changes) {
+        patchBefore.settings = changes.before;
+        patchAfter.settings = changes.after;
+      }
+    }
+
+    if (Object.keys(patchAfter).length === 0) {
+      return existing;
+    }
+
+    const updated = applySpaceFieldMap(ctx, existing, patchAfter);
+
+    ctx.recordEvent({
+      options,
+      action: "space.updated",
+      entityType: "space",
+      entityId: id,
+      summary: `Updated the Space "${updated.name}"`,
+      patchBefore,
+      patchAfter,
+    });
+
+    return updated;
+  });
+}
+
+export function getSpaceDeleteInfo(ctx: CoreContext, id: string): SpaceDeleteInfo {
+  const existing = getSpace(ctx, id);
+  if (!existing) throw new B4WorkError("NOT_FOUND", `Space not found: ${id}`);
+
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT
+         i.space_id AS item_space_id,
+         dest.name AS item_space_name,
+         COUNT(p.id) AS page_count,
+         COUNT(DISTINCT i.id) AS item_count
+       FROM pages p
+       JOIN items i ON i.id = p.linked_item_id
+       LEFT JOIN spaces dest ON dest.id = i.space_id
+       WHERE p.space_id = ?
+         AND p.deleted_at IS NULL
+         AND i.deleted_at IS NULL
+         AND i.space_id IS NOT p.space_id
+         AND (i.space_id IS NULL OR dest.deleted_at IS NULL)
+       GROUP BY i.space_id, dest.name
+       ORDER BY page_count DESC, COALESCE(dest.name, '') COLLATE NOCASE ASC`,
+    )
+    .all(id) as Array<{
+    item_space_id: string | null;
+    item_space_name: string | null;
+    page_count: number;
+    item_count: number;
+  }>;
+
+  return {
+    externalLinkedPages: rows.map((row) => ({
+      spaceId: row.item_space_id,
+      spaceName: row.item_space_name,
+      pageCount: Number(row.page_count),
+      itemCount: Number(row.item_count),
+    })),
+  };
+}
+
+export function deleteSpace(ctx: CoreContext, id: string, options: MutationOptions = {}): void {
+  ctx.conn.transaction(() => {
+    const existing = getSpace(ctx, id);
+    if (!existing) throw new B4WorkError("NOT_FOUND", `Space not found: ${id}`);
+
+    // Soft-delete preserves items, statuses, and overrides — never dumps items into Intake!
+    const deletedAt = ctx.nowIso();
+    applySpaceFieldMap(ctx, existing, { deletedAt });
+
+    ctx.recordEvent({
+      options,
+      action: "space.deleted",
+      entityType: "space",
+      entityId: id,
+      summary: `Deleted the Space "${existing.name}"`,
+      patchBefore: { deletedAt: null },
+      patchAfter: { deletedAt },
+    });
+  });
+}
+
+/** Settings are changed one by one: those that aren't mentioned stay, and null removes one. */
+export function applySpaceFieldMap(
+  ctx: CoreContext,
+  existing: Space,
+  fields: Record<string, unknown>,
+): Space {
+  const { settings, ...others } = fields as Partial<Space>;
+  const updated: Space = {
+    ...existing,
+    ...others,
+    settings: Object.fromEntries(
+      Object.entries({ ...existing.settings, ...settings }).filter(([, value]) => value !== null),
+    ),
+    version: existing.version + 1,
+    updatedAt: ctx.nowIso(),
+  };
+
+  ctx.conn.db
+    .prepare(
+      `UPDATE spaces
+       SET name = ?, description = ?, icon = ?, color = ?, repo_path = ?,
+           settings_json = ?, deleted_at = ?, version = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(
+      updated.name,
+      updated.description,
+      updated.icon,
+      updated.color,
+      updated.repoPath,
+      JSON.stringify(updated.settings),
+      updated.deletedAt,
+      updated.version,
+      updated.updatedAt,
+      updated.id,
+    );
+
+  return updated;
+}
+
+// ---------------------------------------------------------------------------
+// Reusable Space Item Templates (Stored in spaces.settings.itemTemplates)
+// ---------------------------------------------------------------------------
+
+export function parseSpaceItemTemplates(settings: Record<string, unknown>): SpaceItemTemplate[] {
+  const raw = settings.itemTemplates;
+  if (!Array.isArray(raw)) return [];
+  const parsed: SpaceItemTemplate[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    const res = SpaceItemTemplateSchema.safeParse(entry);
+    if (!res.success) continue;
+    if (seen.has(res.data.id)) continue;
+    seen.add(res.data.id);
+    parsed.push(res.data);
+    if (parsed.length >= MAX_SPACE_ITEM_TEMPLATES) break;
+  }
+  return parsed;
+}
+
+export function listSpaceItemTemplates(ctx: CoreContext, spaceId: string): SpaceItemTemplate[] {
+  const space = getSpace(ctx, spaceId);
+  if (!space) throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+  return parseSpaceItemTemplates(space.settings);
+}
+
+export function createSpaceItemTemplate(
+  ctx: CoreContext,
+  input: CreateSpaceItemTemplateInput,
+  options: MutationOptions = {},
+): { template: SpaceItemTemplate; space: Space } {
+  if (options.actor?.type === "agent") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may create Space item templates");
+  }
+  return ctx.conn.transaction(() => {
+    const space = getSpace(ctx, input.spaceId);
+    if (!space) throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+    const existing = parseSpaceItemTemplates(space.settings);
+    if (existing.length >= MAX_SPACE_ITEM_TEMPLATES) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `A Space can have at most ${MAX_SPACE_ITEM_TEMPLATES} item templates`,
+      );
+    }
+    const labelIds =
+      input.labelIds && input.labelIds.length > 0
+        ? validateLabelIdsForSpace(ctx, input.labelIds, space.id)
+        : [];
+    const template = SpaceItemTemplateSchema.parse({
+      id: `tpl_${randomUUID().slice(0, 12)}`,
+      name: input.name,
+      title: input.title,
+      description: input.description ?? "",
+      priority: input.priority ?? "none",
+      labelIds,
+      subtasks: input.subtasks ?? [],
+    });
+    const next = [...existing, template];
+    const updatedSpace = updateSpace(ctx, space.id, { settings: { itemTemplates: next } }, options);
+    return { template, space: updatedSpace };
+  });
+}
+
+export function updateSpaceItemTemplate(
+  ctx: CoreContext,
+  input: UpdateSpaceItemTemplateInput,
+  options: MutationOptions = {},
+): { template: SpaceItemTemplate; space: Space } {
+  if (options.actor?.type === "agent") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may update Space item templates");
+  }
+  return ctx.conn.transaction(() => {
+    const space = getSpace(ctx, input.spaceId);
+    if (!space) throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+    const existing = parseSpaceItemTemplates(space.settings);
+    const idx = existing.findIndex((t) => t.id === input.templateId);
+    if (idx === -1) {
+      throw new B4WorkError("NOT_FOUND", `Item template not found: ${input.templateId}`);
+    }
+    const prev = existing[idx] as SpaceItemTemplate;
+    const labelIds =
+      input.labelIds !== undefined
+        ? validateLabelIdsForSpace(ctx, input.labelIds, space.id)
+        : prev.labelIds;
+    const updatedTemplate = SpaceItemTemplateSchema.parse({
+      ...prev,
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      labelIds,
+      ...(input.subtasks !== undefined ? { subtasks: input.subtasks } : {}),
+    });
+    const next = existing.map((t, i) => (i === idx ? updatedTemplate : t));
+    const updatedSpace = updateSpace(ctx, space.id, { settings: { itemTemplates: next } }, options);
+    return { template: updatedTemplate, space: updatedSpace };
+  });
+}
+
+export function deleteSpaceItemTemplate(
+  ctx: CoreContext,
+  spaceId: string,
+  templateId: string,
+  options: MutationOptions = {},
+): { deleted: true; space: Space } {
+  if (options.actor?.type === "agent") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may delete Space item templates");
+  }
+  return ctx.conn.transaction(() => {
+    const space = getSpace(ctx, spaceId);
+    if (!space) throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+    const existing = parseSpaceItemTemplates(space.settings);
+    if (!existing.some((t) => t.id === templateId)) {
+      throw new B4WorkError("NOT_FOUND", `Item template not found: ${templateId}`);
+    }
+    const next = existing.filter((t) => t.id !== templateId);
+    const updatedSpace = updateSpace(ctx, space.id, { settings: { itemTemplates: next } }, options);
+    return { deleted: true, space: updatedSpace };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Typed Custom Field Definitions (Per Space)
+// ---------------------------------------------------------------------------
+
+export function listFieldDefinitions(ctx: CoreContext, spaceId: string): FieldDefinition[] {
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT * FROM field_definitions WHERE space_id = ? AND deleted_at IS NULL
+       ORDER BY position ASC, rowid ASC`,
+    )
+    .all(spaceId) as unknown as FieldDefinitionRow[];
+  return rows.map(mapFieldDefinitionRow);
+}
+
+/** Active and soft-deleted custom fields of a Space (used by History, Space moves, and key checks). */
+export function listAllFieldDefinitions(ctx: CoreContext, spaceId: string): FieldDefinition[] {
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT * FROM field_definitions WHERE space_id = ?
+       ORDER BY (deleted_at IS NULL) DESC, COALESCE(deleted_at, updated_at) DESC, rowid DESC`,
+    )
+    .all(spaceId) as unknown as FieldDefinitionRow[];
+  return rows.map(mapFieldDefinitionRow);
+}
+
+export function getFieldDefinitionRaw(ctx: CoreContext, id: string): FieldDefinition | null {
+  const row = ctx.conn.db
+    .prepare("SELECT * FROM field_definitions WHERE id = ?")
+    .get(id) as unknown as FieldDefinitionRow | undefined;
+  return row ? mapFieldDefinitionRow(row) : null;
+}
+
+export function getFieldDefinition(ctx: CoreContext, id: string): FieldDefinition | null {
+  const def = getFieldDefinitionRaw(ctx, id);
+  return def && def.deletedAt === null ? def : null;
+}
+
+function assertNewFieldName(label: string, others: readonly FieldDefinition[]): void {
+  const same = others.find((other) => other.label.toLowerCase() === label.toLowerCase());
+  if (same) throw new B4WorkError("CONFLICT", `There is already a field "${same.label}"`);
+}
+
+/** Every custom field key ever used in this Space: active, soft-deleted, or still on any item (incl. archived & Trash). */
+export function collectUsedFieldKeys(ctx: CoreContext, spaceId: string): Set<string> {
+  const used = new Set<string>();
+  const defRows = ctx.conn.db
+    .prepare("SELECT key FROM field_definitions WHERE space_id = ?")
+    .all(spaceId) as Array<{ key: string }>;
+  for (const row of defRows) used.add(row.key);
+
+  const itemKeyRows = ctx.conn.db
+    .prepare(
+      `SELECT DISTINCT jf.key AS field_key
+       FROM items i, json_each(i.fields_json) jf
+       WHERE i.space_id = ?
+         AND i.fields_json != '{}'
+         AND json_valid(i.fields_json)
+         AND json_type(i.fields_json) = 'object'
+         AND jf.type != 'null'`,
+    )
+    .all(spaceId) as Array<{ field_key: string }>;
+  for (const row of itemKeyRows) {
+    if (!isStashedFieldKey(row.field_key)) used.add(row.field_key);
+  }
+  return used;
+}
+
+function hasAsciiAlnum(label: string): boolean {
+  const cleaned = label
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+  return cleaned.length > 0;
+}
+
+/** Picks a valid FieldKeySchema key for `label` that does not appear in `usedKeys`. */
+export function allocateFreeFieldKey(label: string, usedKeys: ReadonlySet<string>): string {
+  const ascii = hasAsciiAlnum(label);
+  let candidate = deriveFieldKey(label);
+  if (!usedKeys.has(candidate)) return candidate;
+  if (!ascii) {
+    for (let tries = 0; tries < 64; tries += 1) {
+      candidate = randomFieldKey();
+      if (!usedKeys.has(candidate)) return candidate;
+    }
+  }
+  const base = candidate;
+  for (let n = 2; ; n += 1) {
+    const tail = `_${n}`;
+    const trimmed = base.slice(0, Math.max(1, 40 - tail.length)).replace(/_+$/, "");
+    const next = `${trimmed}${tail}`;
+    if (!usedKeys.has(next)) return next;
+  }
+}
+
+/** A field keeps its key when it gets another name, and deleted keys are never handed to a different field. */
+export function freeFieldKey(ctx: CoreContext, spaceId: string, label: string): string {
+  return allocateFreeFieldKey(label, collectUsedFieldKeys(ctx, spaceId));
+}
+
+function countNonDeletedItemsByFieldKey(ctx: CoreContext, spaceId: string): Map<string, number> {
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT jf.key AS field_key, COUNT(DISTINCT i.id) AS cnt
+       FROM items i, json_each(i.fields_json) jf
+       WHERE i.space_id = ?
+         AND i.deleted_at IS NULL
+         AND i.fields_json != '{}'
+         AND json_valid(i.fields_json)
+         AND json_type(i.fields_json) = 'object'
+         AND jf.type != 'null'
+         AND NOT (jf.type = 'text' AND TRIM(jf.value) = '')
+       GROUP BY jf.key`,
+    )
+    .all(spaceId) as Array<{ field_key: string; cnt: number }>;
+  return new Map(rows.map((r) => [r.field_key, Number(r.cnt)]));
+}
+
+/** Soft-deleted fields whose keys are currently unused by any active field, with their live item counts. */
+export function listDeletedFieldDefinitionsWithCounts(
+  ctx: CoreContext,
+  spaceId: string,
+): DeletedFieldDefinitionSummary[] {
+  if (!getSpace(ctx, spaceId)) {
+    throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+  }
+  const activeKeys = new Set(listFieldDefinitions(ctx, spaceId).map((f) => f.key));
+  const deletedRows = ctx.conn.db
+    .prepare(
+      `SELECT * FROM field_definitions
+       WHERE space_id = ? AND deleted_at IS NOT NULL
+       ORDER BY deleted_at DESC, updated_at DESC, rowid DESC`,
+    )
+    .all(spaceId) as unknown as FieldDefinitionRow[];
+  if (deletedRows.length === 0) return [];
+
+  const countsByKey = countNonDeletedItemsByFieldKey(ctx, spaceId);
+  const seenKeys = new Set<string>();
+  const summaries: DeletedFieldDefinitionSummary[] = [];
+  for (const row of deletedRows) {
+    if (activeKeys.has(row.key) || seenKeys.has(row.key)) continue;
+    seenKeys.add(row.key);
+    summaries.push({
+      id: row.id,
+      key: row.key,
+      label: row.label,
+      type: row.type as FieldType,
+      itemCount: countsByKey.get(row.key) ?? 0,
+    });
+  }
+  return summaries;
+}
+
+/**
+ * Finds the key of a soft-deleted field with the exact same name (case-insensitive) and type
+ * whose key is currently free, so re-adding the same field brings its existing item values back.
+ */
+export function findReusableDeletedFieldKey(
+  ctx: CoreContext,
+  spaceId: string,
+  label: string,
+  type: FieldType,
+  activeKeys: ReadonlySet<string>,
+): string | null {
+  const wanted = label.trim().toLowerCase();
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT key, label, type FROM field_definitions
+       WHERE space_id = ? AND deleted_at IS NOT NULL
+       ORDER BY deleted_at DESC, updated_at DESC, rowid DESC`,
+    )
+    .all(spaceId) as Array<{ key: string; label: string; type: string }>;
+  const candidates = rows.filter(
+    (row) =>
+      row.type === type && row.label.trim().toLowerCase() === wanted && !activeKeys.has(row.key),
+  );
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0]?.key ?? null;
+  const counts = countNonDeletedItemsByFieldKey(ctx, spaceId);
+  const withValues = candidates.find((c) => (counts.get(c.key) ?? 0) > 0);
+  return withValues?.key ?? candidates[0]?.key ?? null;
+}
+
+export function createFieldDefinition(
+  ctx: CoreContext,
+  input: CreateFieldDefinitionInput,
+  options: MutationOptions = {},
+): FieldDefinition {
+  ctx.assertModuleEnabled("custom_fields", input.spaceId);
+
+  return ctx.conn.transaction(() => {
+    if (!getSpace(ctx, input.spaceId)) {
+      throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+    }
+
+    const others = listFieldDefinitions(ctx, input.spaceId);
+    // An import knows the key, and two fields can have had the same name there
+    if (!input.key) assertNewFieldName(input.label, others);
+    const activeKeys = new Set(others.map((other) => other.key));
+    const key =
+      input.key ??
+      findReusableDeletedFieldKey(ctx, input.spaceId, input.label, input.type, activeKeys) ??
+      freeFieldKey(ctx, input.spaceId, input.label);
+    const sameKey = others.find((other) => other.key === key);
+    if (sameKey) {
+      throw new B4WorkError("CONFLICT", `The field "${sameKey.label}" has the key "${key}"`);
+    }
+
+    const maxPos = (
+      ctx.conn.db
+        .prepare(
+          "SELECT COALESCE(MAX(position), -1) AS pos FROM field_definitions WHERE space_id = ? AND deleted_at IS NULL",
+        )
+        .get(input.spaceId) as { pos: number }
+    ).pos;
+
+    const now = ctx.nowIso();
+    const def: FieldDefinition = {
+      id: randomUUID(),
+      spaceId: input.spaceId,
+      key,
+      label: input.label,
+      type: input.type,
+      options: input.type === "select" ? (input.options ?? []) : [],
+      position: maxPos + 1,
+      deletedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    ctx.conn.db
+      .prepare(
+        `INSERT INTO field_definitions
+          (id, space_id, key, label, type, options_json, position, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      )
+      .run(
+        def.id,
+        def.spaceId,
+        def.key,
+        def.label,
+        def.type,
+        JSON.stringify(def.options),
+        def.position,
+        def.createdAt,
+        def.updatedAt,
+      );
+
+    ctx.recordEvent({
+      options,
+      action: "field_def.created",
+      entityType: "field_def",
+      entityId: def.id,
+      summary: `Added the field "${def.label}"`,
+      patchBefore: null,
+      patchAfter: def as unknown as Record<string, unknown>,
+    });
+
+    return def;
+  });
+}
+
+export function updateFieldDefinition(
+  ctx: CoreContext,
+  id: string,
+  patch: UpdateFieldDefinitionInput,
+  options: MutationOptions = {},
+): FieldDefinition {
+  return ctx.conn.transaction(() => {
+    const existing = getFieldDefinition(ctx, id);
+    if (!existing) throw new B4WorkError("NOT_FOUND", `Field definition not found: ${id}`);
+    ctx.assertModuleEnabled("custom_fields", existing.spaceId);
+
+    const patchBefore: Record<string, unknown> = {};
+    const patchAfter: Record<string, unknown> = {};
+
+    const fields = listFieldDefinitions(ctx, existing.spaceId);
+    if (patch.label !== undefined && patch.label !== existing.label) {
+      assertNewFieldName(
+        patch.label,
+        fields.filter((other) => other.id !== id),
+      );
+      patchBefore.label = existing.label;
+      patchAfter.label = patch.label;
+    }
+    if (patch.options !== undefined && !deepEqual(patch.options, existing.options)) {
+      patchBefore.options = existing.options;
+      patchAfter.options = patch.options;
+    }
+    const place = placeInList(ctx, "field_definitions", existing.spaceId, id);
+    const position = Math.min(patch.position ?? place, fields.length - 1);
+    if (position !== place) {
+      patchBefore.position = place;
+      patchAfter.position = position;
+    }
+
+    if (Object.keys(patchAfter).length === 0) {
+      return existing;
+    }
+
+    const updated = applyFieldDefFieldMap(ctx, existing, patchAfter);
+    const onlyMoved = Object.keys(patchAfter).every((key) => key === "position");
+
+    ctx.recordEvent({
+      options,
+      action: "field_def.updated",
+      entityType: "field_def",
+      entityId: id,
+      summary: `${onlyMoved ? "Moved" : "Updated"} the field "${updated.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+
+    return updated;
+  });
+}
+
+export function deleteFieldDefinition(
+  ctx: CoreContext,
+  id: string,
+  options: MutationOptions = {},
+): void {
+  ctx.conn.transaction(() => {
+    const existing = getFieldDefinition(ctx, id);
+    if (!existing) throw new B4WorkError("NOT_FOUND", `Field definition not found: ${id}`);
+    ctx.assertModuleEnabled("custom_fields", existing.spaceId);
+
+    const deletedAt = ctx.nowIso();
+    applyFieldDefFieldMap(ctx, existing, { deletedAt });
+
+    ctx.recordEvent({
+      options,
+      action: "field_def.deleted",
+      entityType: "field_def",
+      entityId: id,
+      summary: `Deleted the field "${existing.label}"`,
+      patchBefore: { deletedAt: null },
+      patchAfter: { deletedAt },
+    });
+  });
+}
+
+export function applyFieldDefFieldMap(
+  ctx: CoreContext,
+  existing: FieldDefinition,
+  fields: Record<string, unknown>,
+): FieldDefinition {
+  const updated: FieldDefinition = {
+    ...existing,
+    ...(fields as Partial<FieldDefinition>),
+    updatedAt: ctx.nowIso(),
+  };
+
+  ctx.conn.db
+    .prepare(
+      `UPDATE field_definitions
+       SET key = ?, label = ?, options_json = ?, position = ?, deleted_at = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(
+      updated.key,
+      updated.label,
+      JSON.stringify(updated.options),
+      updated.position,
+      updated.deletedAt,
+      updated.updatedAt,
+      updated.id,
+    );
+
+  // A field that comes back goes to its old place
+  const isBack = existing.deletedAt !== null && updated.deletedAt === null;
+  if (updated.position !== existing.position || isBack) {
+    moveInList(ctx, "field_definitions", updated.spaceId, updated.id, updated.position);
+  } else if (updated.deletedAt !== null) {
+    closeGaps(ctx, "field_definitions", updated.spaceId);
+  }
+
+  return updated;
+}
+
+function generateUniqueSlug(ctx: CoreContext, name: string): string {
+  const normalized = name
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const base = normalized || "space";
+  let candidate = base;
+  let suffix = 2;
+  while (ctx.conn.db.prepare("SELECT 1 FROM spaces WHERE slug = ?").get(candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}

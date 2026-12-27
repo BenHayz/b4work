@@ -1,0 +1,1629 @@
+#!/usr/bin/env node
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import {
+  B4WORK_VERSION,
+  DEFAULT_DAEMON_PORT,
+  ImportFormatSchema,
+  TrashEntityTypeSchema,
+} from "@b4work/contracts";
+import {
+  describeImportInFileLines,
+  describeImportSpaceRouting,
+} from "@b4work/contracts/importPreview";
+import {
+  B4WorkCore,
+  buildWorkspaceJsonExport,
+  buildWorkspaceMarkdownExport,
+  commitWorkspaceImport,
+  createSqliteBackup,
+  exportVaultMirror,
+  getBackupsDir,
+  getFilesDir,
+  importVaultMirror,
+  isB4WorkError,
+  isValidBackupFilename,
+  listBackups,
+  previewWorkspaceImport,
+  restoreSqliteBackup,
+  verifySqliteBackup,
+} from "@b4work/core";
+import { InstalledTargetBlockedError, assertNotInstalledFromCheckout } from "./checkoutGuard.ts";
+import { appCommands } from "./cli-app.ts";
+import {
+  runAddCommand,
+  runCalendarExportCommand,
+  runDoctorCommand,
+  runDoneCommand,
+  runFocusCommand,
+  runHandoffCommand,
+  runInboxCommand,
+  runLogCommand,
+  runPromptCommand,
+  runProposalsCommand,
+  runReplyCommand,
+  runSearchCommand,
+  runShowCommand,
+  runTodayCommand,
+  runTrashCommand,
+  runUndoCommand,
+} from "./cli-commands.ts";
+import { runCyclesCommand } from "./cli-cycles.ts";
+import { EMAIL_VALUE_FLAGS, runEmailCommand } from "./cli-email.ts";
+import { runHabitsCommand } from "./cli-habits.ts";
+import { helpText } from "./cli-help.ts";
+import { runSpaceCommand } from "./cli-space.ts";
+import { createTerminalIo } from "./cliApi.ts";
+import { findOwnDaemon } from "./daemonDiscovery.ts";
+
+const cliIo = createTerminalIo();
+const print = (text: string) => cliIo.stdout(`${text}\n`);
+const printErr = (text: string) => cliIo.stderr(`${text}\n`);
+import { readPort } from "./install.ts";
+import { RELEASE_DIR, isUsualDbPath, usualDbPath } from "./paths.ts";
+
+let cliInstalledOptIn = false;
+
+class CliExitError extends Error {
+  readonly code: number;
+  constructor(code: number, message?: string) {
+    super(message ?? "");
+    this.code = code;
+  }
+}
+
+/**
+ * Opens a strictly read-isolated `B4WorkCore` for `--dry-run` CLI commands so the real SQLite
+ * database file is NEVER opened, migrated, WAL-checkpointed, or mutated by a single byte!
+ * Fails closed if an explicit `--db` or `B4WORK_DB_PATH` points to a non-existent file.
+ */
+function withDryRunCore<T>(dbPath: string, explicitDb: boolean, fn: (core: B4WorkCore) => T): T {
+  if (explicitDb && !existsSync(dbPath)) {
+    throw new CliExitError(1, `Database file not found: ${dbPath}`);
+  }
+  if (!existsSync(dbPath)) {
+    const core = new B4WorkCore(":memory:");
+    try {
+      return fn(core);
+    } finally {
+      core.close();
+    }
+  }
+  const snapDir = mkdtempSync(join(tmpdir(), "b4work-dryrun-"));
+  const snapDb = join(snapDir, "state.sqlite");
+  try {
+    copyFileSync(dbPath, snapDb);
+    for (const sidecar of ["-wal", "-shm"] as const) {
+      if (existsSync(`${dbPath}${sidecar}`)) {
+        copyFileSync(`${dbPath}${sidecar}`, `${snapDb}${sidecar}`);
+      }
+    }
+    const core = new B4WorkCore(snapDb, { filesDir: getFilesDir(dbPath) });
+    try {
+      return fn(core);
+    } finally {
+      core.close();
+    }
+  } finally {
+    rmSync(snapDir, { recursive: true, force: true });
+  }
+}
+
+function parseFlagsAndPositionals(
+  args: readonly string[],
+  commandName: string,
+  valueFlags: ReadonlySet<string>,
+  boolFlags: ReadonlySet<string>,
+): { flags: Map<string, string>; bools: Set<string>; positionals: string[] } {
+  const flags = new Map<string, string>();
+  const bools = new Set<string>();
+  const positionals: string[] = [];
+  let endOfOptions = false;
+
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (!endOfOptions && arg === "--") {
+      endOfOptions = true;
+      continue;
+    }
+    if (!endOfOptions && arg.startsWith("-")) {
+      const eqIdx = arg.indexOf("=");
+      if (eqIdx > 0) {
+        const flagName = arg.slice(0, eqIdx);
+        if (valueFlags.has(flagName)) {
+          const val = arg.slice(eqIdx + 1);
+          if (!val.trim()) {
+            throw new CliExitError(1, `Flag ${flagName} requires a non-empty value`);
+          }
+          if (flags.has(flagName)) {
+            throw new CliExitError(1, `Duplicate flag for ${commandName}: ${flagName}`);
+          }
+          flags.set(flagName, val);
+          continue;
+        }
+        throw new CliExitError(1, `Unknown flag for ${commandName}: ${flagName}`);
+      }
+      if (valueFlags.has(arg)) {
+        if (i + 1 >= args.length) {
+          throw new CliExitError(1, `Missing value for ${arg}`);
+        }
+        const val = args[i + 1] ?? "";
+        if (!val.trim()) {
+          throw new CliExitError(1, `Flag ${arg} requires a non-empty value`);
+        }
+        if (val.startsWith("-")) {
+          throw new CliExitError(
+            1,
+            `Flag ${arg} requires a value, got "${val}". Use ${arg}=${val} to pass a literal value starting with "-".`,
+          );
+        }
+        if (flags.has(arg)) {
+          throw new CliExitError(1, `Duplicate flag for ${commandName}: ${arg}`);
+        }
+        flags.set(arg, val);
+        i += 1;
+        continue;
+      }
+      if (arg === "--installed") {
+        bools.add("--installed");
+        cliInstalledOptIn = true;
+        continue;
+      }
+      if (boolFlags.has(arg)) {
+        bools.add(arg);
+        continue;
+      }
+      throw new CliExitError(1, `Unknown flag for ${commandName}: ${arg}`);
+    }
+    positionals.push(arg);
+  }
+
+  return { flags, bools, positionals };
+}
+
+function buildCliConnArgs(flags: ReadonlyMap<string, string>) {
+  const cliDb = flags.get("--db")?.trim();
+  const cliPort = flags.get("--port")?.trim();
+  const cliHost = flags.get("--host")?.trim();
+  const envUrl = process.env.B4WORK_URL?.trim() || undefined;
+  const envHost = process.env.B4WORK_HOST?.trim() || undefined;
+  const envPort = process.env.B4WORK_PORT?.trim() || undefined;
+  const envDb = process.env.B4WORK_DB_PATH?.trim() || undefined;
+
+  const dbPath = resolve(cliDb ?? envDb ?? usualDbPath());
+  const hasCliHostOrPort = Boolean(cliHost || cliPort);
+  const host = cliHost ?? envHost;
+  const port = cliPort ?? envPort;
+  const effectiveEnvUrl = hasCliHostOrPort ? undefined : envUrl;
+
+  assertNotInstalledFromCheckout({
+    dbPath,
+    host,
+    port,
+    url: effectiveEnvUrl,
+    installed: cliInstalledOptIn,
+  });
+
+  return {
+    dbPath,
+    explicitDbFlag: Boolean(cliDb || envDb),
+    directSqliteOnly: Boolean(cliDb),
+    host,
+    port,
+    explicitHttpTarget: Boolean(hasCliHostOrPort || envUrl || envPort || envHost),
+    preferHostPortOverEnvUrl: hasCliHostOrPort,
+    envUrl: effectiveEnvUrl,
+    envToken: process.env.B4WORK_TOKEN,
+  };
+}
+
+/** What each command for B4Work itself accepts, after its name. */
+const APP_FLAGS = {
+  install: { values: ["--port"], switches: ["--no-open"] },
+  uninstall: { values: [], switches: [] },
+  start: { values: ["--db"], switches: ["--no-wait"] },
+  stop: { values: ["--db"], switches: [] },
+  restart: { values: ["--db"], switches: [] },
+  open: { values: ["--db"], switches: [] },
+  status: { values: ["--db", "--port", "--host"], switches: ["--json"] },
+} satisfies Record<string, { values: string[]; switches: string[] }>;
+
+function readPortFlag(flags: ReadonlyMap<string, string>): number | undefined {
+  const port = flags.get("--port");
+  if (port === undefined) return undefined;
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new CliExitError(1, `Invalid --port "${port}". Expected a number from 1 to 65535.`);
+  }
+  return Number(port);
+}
+
+async function runAppCommand(name: keyof typeof APP_FLAGS, args: readonly string[]): Promise<void> {
+  const { values, switches } = APP_FLAGS[name];
+  const { flags, bools, positionals } = parseFlagsAndPositionals(
+    args,
+    name,
+    new Set(values),
+    new Set(switches),
+  );
+  if (positionals.length > 0) {
+    throw new CliExitError(1, `Unexpected arguments for ${name}: ${positionals.join(" ")}`);
+  }
+  if (name === "install" && !RELEASE_DIR) {
+    throw new CliExitError(
+      1,
+      "This is the source code. Install a release of it with: pnpm install:app",
+    );
+  }
+  const conn = buildCliConnArgs(flags);
+  const port = readPortFlag(flags);
+  const app = appCommands(conn.dbPath);
+
+  if (name === "install") return app.install({ port, open: !bools.has("--no-open") });
+  if (name === "start") {
+    const startPort = Number(process.env.B4WORK_PORT) || readPort(dirname(conn.dbPath));
+    assertNotInstalledFromCheckout({
+      dbPath: conn.dbPath,
+      port: startPort,
+      host: conn.host,
+      installed: cliInstalledOptIn,
+    });
+    if (cliInstalledOptIn) process.env.B4WORK_ALLOW_INSTALLED = "1";
+    return app.start({ wait: !bools.has("--no-wait") });
+  }
+  if (name !== "status") return app[name]();
+
+  const json = bools.has("--json");
+  if (conn.explicitDbFlag && !existsSync(conn.dbPath)) {
+    const error = `Database file not found: ${conn.dbPath}`;
+    if (!json) throw new CliExitError(1, error);
+    console.log(JSON.stringify({ online: false, dbPath: conn.dbPath, error }, null, 2));
+    process.exit(1);
+  }
+  const address = `http://${conn.host ?? "127.0.0.1"}:${conn.port ?? DEFAULT_DAEMON_PORT}`;
+  const url = conn.explicitHttpTarget ? (conn.envUrl ?? address).replace(/\/+$/, "") : undefined;
+  if (!(await app.status({ json, url }))) process.exit(1);
+}
+
+async function main(): Promise<void> {
+  cliInstalledOptIn = false;
+  let args = process.argv.slice(2);
+  if (args[0] === "--installed") {
+    cliInstalledOptIn = true;
+    args = args.slice(1);
+  }
+  const command = args[0] ?? "help";
+
+  // After --, everything is text or belongs to another program
+  const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+  const wantsHelp = flags.includes("--help") || flags.includes("-h");
+  if (command === "help" || wantsHelp) {
+    console.log(helpText(command === "help" ? args[1] : command));
+    return;
+  }
+
+  if (command === "version" || command === "--version" || command === "-v") {
+    console.log(`b4work ${B4WORK_VERSION}`);
+    return;
+  }
+
+  if (Object.hasOwn(APP_FLAGS, command)) {
+    await runAppCommand(command as keyof typeof APP_FLAGS, args);
+    return;
+  }
+
+  if (command === "serve") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "serve",
+      new Set(["--db", "--port", "--host"]),
+      new Set(),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for serve: ${parsed.positionals.join(" ")}`);
+    }
+    const { dbPath, host, port } = buildCliConnArgs(parsed.flags);
+    const effectivePort =
+      readPortFlag(parsed.flags) ?? (port ? Number(port) : readPort(dirname(dbPath)));
+    assertNotInstalledFromCheckout({
+      dbPath,
+      port: effectivePort,
+      host,
+      installed: cliInstalledOptIn,
+    });
+    const running = await findOwnDaemon(dbPath);
+    if (running) throw new CliExitError(1, `B4Work is already running at ${running.url}`);
+
+    if (cliInstalledOptIn) process.env.B4WORK_ALLOW_INSTALLED = "1";
+    process.env.B4WORK_DB_PATH = dbPath;
+    process.env.B4WORK_PORT = String(effectivePort);
+    if (host) process.env.B4WORK_HOST = host;
+    await import("./index.ts");
+    return;
+  }
+
+  if (command === "connect" || command === "disconnect") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      command,
+      new Set(["--db"]),
+      new Set(["--json", "--replace"]),
+    );
+    const [name, ...rest] = parsed.positionals;
+    if (rest.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for ${command}: ${rest.join(" ")}`);
+    }
+    const { dbPath } = buildCliConnArgs(parsed.flags);
+    const { agentConnections, agentServerFor } = await import("./agentConnections.ts");
+    const { runConnectCommand } = await import("./cli-connect.ts");
+    return runConnectCommand(agentConnections(agentServerFor(dbPath)), {
+      name,
+      disconnect: command === "disconnect",
+      replace: parsed.bools.has("--replace"),
+      json: parsed.bools.has("--json"),
+    });
+  }
+
+  if (command === "mcp") {
+    const parsed = parseFlagsAndPositionals(args, "mcp", new Set(["--db"]), new Set());
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for mcp: ${parsed.positionals.join(" ")}`);
+    }
+    const { dbPath } = buildCliConnArgs(parsed.flags);
+    if (cliInstalledOptIn) process.env.B4WORK_ALLOW_INSTALLED = "1";
+    process.env.B4WORK_DB_PATH = dbPath;
+    await import("./mcp-entry.ts");
+    return;
+  }
+
+  if (command === "today") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "today",
+      new Set(["--db", "--port", "--host", "--date"]),
+      new Set(["--json"]),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for today: ${parsed.positionals.join(" ")}`);
+    }
+    const code = await runTodayCommand({
+      dateKey: parsed.flags.get("--date"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "add") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "add",
+      new Set(["--db", "--port", "--host", "--space", "--priority"]),
+      new Set(["--today", "--json"]),
+    );
+    const code = await runAddCommand({
+      rawText: parsed.positionals.join(" "),
+      spaceFlag: parsed.flags.get("--space"),
+      todayFlag: parsed.bools.has("--today"),
+      priorityFlag: parsed.flags.get("--priority"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "search") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "search",
+      new Set([
+        "--db",
+        "--port",
+        "--host",
+        "--limit",
+        "--space",
+        "--type",
+        "--priority",
+        "--waiting",
+      ]),
+      new Set(["--open", "--done", "--json"]),
+    );
+    if (parsed.bools.has("--open") && parsed.bools.has("--done")) {
+      throw new CliExitError(1, "Cannot combine --open and --done on `b4work search`.");
+    }
+    const rawLimit = parsed.flags.get("--limit");
+    let limit: number | undefined;
+    if (rawLimit !== undefined) {
+      if (!/^\d+$/.test(rawLimit)) {
+        throw new CliExitError(1, `Invalid --limit "${rawLimit}". Expected an integer 1..100.`);
+      }
+      limit = Number(rawLimit);
+    }
+    const rawType = parsed.flags.get("--type");
+    let entityType: "item" | "page" | undefined;
+    if (rawType !== undefined) {
+      const lowerType = rawType.trim().toLowerCase();
+      if (lowerType !== "item" && lowerType !== "page") {
+        throw new CliExitError(1, `Invalid --type "${rawType}". Expected: item or page.`);
+      }
+      entityType = lowerType;
+    }
+    const code = await runSearchCommand({
+      query: parsed.positionals.join(" "),
+      spaceFlag: parsed.flags.get("--space"),
+      entityType,
+      open: parsed.bools.has("--open"),
+      done: parsed.bools.has("--done"),
+      priority: parsed.flags.get("--priority"),
+      waitingOn: parsed.flags.get("--waiting"),
+      limit,
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "space") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "space",
+      new Set(["--db", "--port", "--host"]),
+      new Set(["--json"]),
+    );
+    const [space, another] = parsed.positionals;
+    if (!space || another) {
+      throw new CliExitError(1, "Write one name of a Space, as in: b4work space home");
+    }
+    const code = await runSpaceCommand({
+      space,
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "handoff") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "handoff",
+      new Set(["--db", "--port", "--host", "--ref"]),
+      new Set(["--in-progress", "--prompt", "--json"]),
+    );
+    if (parsed.positionals.length < 2) {
+      throw new CliExitError(
+        1,
+        'Usage: b4work handoff <id-or-prefix> "<instructions>" [--ref "..."] [--in-progress] [--prompt] [--json]',
+      );
+    }
+    const code = await runHandoffCommand({
+      idOrPrefix: parsed.positionals[0] ?? "",
+      instructions: parsed.positionals.slice(1).join(" "),
+      agentRef: parsed.flags.get("--ref"),
+      moveToInProgress: parsed.bools.has("--in-progress"),
+      prompt: parsed.bools.has("--prompt"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "inbox") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "inbox",
+      new Set(["--db", "--port", "--host"]),
+      new Set(["--later", "--json"]),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for inbox: ${parsed.positionals.join(" ")}`);
+    }
+    const code = await runInboxCommand({
+      later: parsed.bools.has("--later"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "done") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "done",
+      new Set(["--db", "--port", "--host"]),
+      new Set(["--reopen", "--json"]),
+    );
+    if (parsed.positionals.length !== 1) {
+      throw new CliExitError(1, "Usage: b4work done <id-or-prefix> [--reopen] [--json]");
+    }
+    const code = await runDoneCommand({
+      idOrPrefix: parsed.positionals[0] ?? "",
+      reopen: parsed.bools.has("--reopen"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "show") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "show",
+      new Set(["--db", "--port", "--host"]),
+      new Set(["--json"]),
+    );
+    if (parsed.positionals.length !== 1) {
+      throw new CliExitError(1, "Usage: b4work show <id-or-prefix> [--json]");
+    }
+    const code = await runShowCommand({
+      idOrPrefix: parsed.positionals[0] ?? "",
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "prompt") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "prompt",
+      new Set(["--db", "--port", "--host"]),
+      new Set(["--raw", "--json"]),
+    );
+    if (parsed.bools.has("--raw") && parsed.bools.has("--json")) {
+      throw new CliExitError(1, "Cannot combine --raw and --json on `b4work prompt`.");
+    }
+    if (parsed.positionals.length !== 1) {
+      throw new CliExitError(1, "Usage: b4work prompt <id-or-prefix> [--raw] [--json]");
+    }
+    const code = await runPromptCommand({
+      idOrPrefix: parsed.positionals[0] ?? "",
+      raw: parsed.bools.has("--raw"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "reply") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "reply",
+      new Set(["--db", "--port", "--host", "--note"]),
+      new Set(["--to-agent", "--done", "--json"]),
+    );
+    if (parsed.bools.has("--to-agent") && parsed.bools.has("--done")) {
+      throw new CliExitError(1, "Cannot combine --to-agent and --done on `b4work reply`.");
+    }
+    if (parsed.flags.has("--note") && !parsed.bools.has("--to-agent")) {
+      throw new CliExitError(1, "--note is only valid with `--to-agent` on `b4work reply`.");
+    }
+    if (parsed.positionals.length < 2) {
+      throw new CliExitError(
+        1,
+        'Usage: b4work reply <id-or-prefix> "<text>" [--to-agent|--done] [--note "..."] [--json]',
+      );
+    }
+    const handback = parsed.bools.has("--to-agent")
+      ? "agent"
+      : parsed.bools.has("--done")
+        ? "complete"
+        : "clear";
+    const code = await runReplyCommand({
+      idOrPrefix: parsed.positionals[0] ?? "",
+      body: parsed.positionals.slice(1).join(" "),
+      handback,
+      waitingNote: parsed.flags.get("--note"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "habits") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "habits",
+      new Set(["--db", "--port", "--host", "--date", "--note", "--space"]),
+      new Set(["--uncheck", "--archived", "--json"]),
+    );
+    const rawSub = parsed.positionals[0] ?? "list";
+    if (rawSub !== "list" && rawSub !== "log") {
+      throw new CliExitError(1, `Unknown habits subcommand "${rawSub}". Expected: list or log.`);
+    }
+    if (rawSub === "list") {
+      if (parsed.positionals.length > 1) {
+        throw new CliExitError(
+          1,
+          `Unexpected arguments for habits list: ${parsed.positionals.slice(1).join(" ")}`,
+        );
+      }
+      if (parsed.bools.has("--uncheck") || parsed.flags.has("--note")) {
+        throw new CliExitError(1, '--uncheck and --note are only valid with "b4work habits log".');
+      }
+    } else {
+      if (parsed.positionals.length !== 2) {
+        throw new CliExitError(
+          1,
+          'Usage: b4work habits log <name or ID> [--uncheck] [--date YYYY-MM-DD] [--note "..."] [--space <name>] [--json]',
+        );
+      }
+      if (parsed.bools.has("--archived")) {
+        throw new CliExitError(1, '--archived is only valid with "b4work habits list".');
+      }
+    }
+    const code = await runHabitsCommand({
+      subcommand: rawSub,
+      habit: parsed.positionals[1],
+      uncheck: parsed.bools.has("--uncheck"),
+      dateKey: parsed.flags.get("--date"),
+      note: parsed.flags.get("--note"),
+      spaceFlag: parsed.flags.get("--space"),
+      archived: parsed.bools.has("--archived"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "focus") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "focus",
+      new Set(["--db", "--port", "--host", "--item", "--label", "--date"]),
+      new Set(["--json"]),
+    );
+    const rawSub = parsed.positionals[0] ?? "status";
+    if (
+      rawSub !== "status" &&
+      rawSub !== "start" &&
+      rawSub !== "extend" &&
+      rawSub !== "complete" &&
+      rawSub !== "cancel"
+    ) {
+      throw new CliExitError(
+        1,
+        `Unknown focus subcommand "${rawSub}". Expected: status, start, extend, complete, or cancel.`,
+      );
+    }
+    let minutes: number | undefined;
+    if (rawSub === "start") {
+      if (parsed.positionals.length > 2) {
+        throw new CliExitError(
+          1,
+          'Usage: b4work focus start [minutes=25] [--item <id-or-prefix>] [--label "..."] [--json]',
+        );
+      }
+      if (parsed.positionals[1] !== undefined) {
+        if (!/^\d+$/.test(parsed.positionals[1])) {
+          throw new CliExitError(
+            1,
+            `Invalid focus minutes "${parsed.positionals[1]}". Expected an integer 1..240.`,
+          );
+        }
+        minutes = Number(parsed.positionals[1]);
+      }
+    } else if (rawSub === "extend") {
+      if (parsed.positionals.length > 2) {
+        throw new CliExitError(1, "Usage: b4work focus extend [minutes=10] [--json]");
+      }
+      if (parsed.flags.has("--item") || parsed.flags.has("--label")) {
+        throw new CliExitError(1, `--item and --label are only valid with "b4work focus start".`);
+      }
+      if (parsed.positionals[1] !== undefined) {
+        if (!/^\d+$/.test(parsed.positionals[1])) {
+          throw new CliExitError(
+            1,
+            `Invalid extend minutes "${parsed.positionals[1]}". Expected an integer 1..120.`,
+          );
+        }
+        minutes = Number(parsed.positionals[1]);
+      }
+    } else {
+      if (parsed.positionals.length > 1) {
+        throw new CliExitError(
+          1,
+          `Unexpected arguments for focus ${rawSub}: ${parsed.positionals.slice(1).join(" ")}`,
+        );
+      }
+      if (parsed.flags.has("--item") || parsed.flags.has("--label")) {
+        throw new CliExitError(1, `--item and --label are only valid with "b4work focus start".`);
+      }
+    }
+    const code = await runFocusCommand({
+      subcommand: rawSub,
+      minutes,
+      itemIdOrPrefix: parsed.flags.get("--item"),
+      label: parsed.flags.get("--label"),
+      dateKey: parsed.flags.get("--date"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "trash") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "trash",
+      new Set(["--db", "--port", "--host", "--type", "--q", "--limit"]),
+      new Set(["--json"]),
+    );
+    const rawSub = parsed.positionals[0] ?? "list";
+    if (rawSub !== "list" && rawSub !== "restore") {
+      throw new CliExitError(1, `Unknown trash subcommand "${rawSub}". Expected: list or restore.`);
+    }
+    if (rawSub === "list") {
+      if (parsed.positionals.length > 1) {
+        throw new CliExitError(
+          1,
+          'Usage: b4work trash [list] [--type item|page|space|habit|cycle] [--q "..."] [--limit N] [--json]',
+        );
+      }
+      const rawType = parsed.flags.get("--type");
+      let entityType: ReturnType<typeof TrashEntityTypeSchema.parse> | undefined;
+      if (rawType !== undefined) {
+        const chk = TrashEntityTypeSchema.safeParse(rawType);
+        if (!chk.success) {
+          throw new CliExitError(
+            1,
+            `Invalid --type "${rawType}". Expected: item, page, space, habit, or cycle.`,
+          );
+        }
+        entityType = chk.data;
+      }
+      const rawLimit = parsed.flags.get("--limit");
+      let limit: number | undefined;
+      if (rawLimit !== undefined) {
+        if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 200) {
+          throw new CliExitError(1, `Invalid --limit "${rawLimit}". Expected integer 1..200.`);
+        }
+        limit = Number(rawLimit);
+      }
+      const code = await runTrashCommand({
+        subcommand: "list",
+        entityType,
+        query: parsed.flags.get("--q"),
+        limit,
+        json: parsed.bools.has("--json"),
+        ...buildCliConnArgs(parsed.flags),
+      });
+      if (code !== 0) process.exit(code);
+      return;
+    }
+
+    // restore <type> <id-or-prefix>
+    if (parsed.flags.has("--type") || parsed.flags.has("--q") || parsed.flags.has("--limit")) {
+      throw new CliExitError(
+        1,
+        '--type, --q, and --limit are only valid with "b4work trash list".',
+      );
+    }
+    if (parsed.positionals.length !== 3) {
+      throw new CliExitError(
+        1,
+        "Usage: b4work trash restore <item|page|space|habit|cycle> <id-or-prefix> [--json]",
+      );
+    }
+    const rawType = parsed.positionals[1] ?? "";
+    const chk = TrashEntityTypeSchema.safeParse(rawType);
+    if (!chk.success) {
+      throw new CliExitError(
+        1,
+        `Invalid entity type "${rawType}". Expected: item, page, space, habit, or cycle.`,
+      );
+    }
+    const code = await runTrashCommand({
+      subcommand: "restore",
+      entityType: chk.data,
+      idOrPrefix: parsed.positionals[2],
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "undo") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "undo",
+      new Set(["--db", "--port", "--host", "--batch"]),
+      new Set(["--redo", "--json"]),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for undo: ${parsed.positionals.join(" ")}`);
+    }
+    const code = await runUndoCommand({
+      batchId: parsed.flags.get("--batch"),
+      redo: parsed.bools.has("--redo"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "log" || command === "note") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      command,
+      new Set(["--db", "--port", "--host", "--date", "--space"]),
+      new Set(["--json"]),
+    );
+    const code = await runLogCommand({
+      text: parsed.positionals.join(" "),
+      dateKey: parsed.flags.get("--date"),
+      spaceFlag: parsed.flags.get("--space"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  // "proposals" is its old name
+  if (command === "approvals" || command === "proposals") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "approvals",
+      new Set(["--db", "--port", "--host", "--status", "--space", "--reason"]),
+      new Set(["--confirm-tainted", "--json"]),
+    );
+    const rawSub = parsed.positionals[0] ?? "list";
+    if (
+      rawSub !== "list" &&
+      rawSub !== "approve" &&
+      rawSub !== "reject" &&
+      rawSub !== "approve-safe"
+    ) {
+      throw new CliExitError(
+        1,
+        `"${rawSub}" is not a part of b4work approvals. There are: list, approve, reject and approve-safe.`,
+      );
+    }
+    if ((rawSub === "list" || rawSub === "approve-safe") && parsed.positionals.length > 1) {
+      throw new CliExitError(
+        1,
+        `Unexpected arguments for approvals ${rawSub}: ${parsed.positionals.slice(1).join(" ")}`,
+      );
+    }
+    if ((rawSub === "approve" || rawSub === "reject") && parsed.positionals.length !== 2) {
+      throw new CliExitError(
+        1,
+        `Usage: b4work approvals ${rawSub} <id-or-prefix>${rawSub === "approve" ? " [--confirm-tainted]" : ' [--reason "..."]'} [--json]`,
+      );
+    }
+    if (rawSub !== "reject" && parsed.flags.has("--reason")) {
+      throw new CliExitError(1, '--reason is only valid with "b4work approvals reject".');
+    }
+    if (rawSub !== "approve" && parsed.bools.has("--confirm-tainted")) {
+      throw new CliExitError(1, '--confirm-tainted is only valid with "b4work approvals approve".');
+    }
+    if (rawSub !== "list" && parsed.flags.has("--status")) {
+      throw new CliExitError(1, '--status is only valid with "b4work approvals list".');
+    }
+    const code = await runProposalsCommand({
+      subcommand: rawSub,
+      idOrPrefix: parsed.positionals[1],
+      status: parsed.flags.get("--status") as Parameters<typeof runProposalsCommand>[0]["status"],
+      spaceFlag: parsed.flags.get("--space"),
+      reason: parsed.flags.get("--reason"),
+      confirmTainted: parsed.bools.has("--confirm-tainted"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "cycles") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "cycles",
+      new Set(["--db", "--port", "--host", "--space"]),
+      new Set(["--all", "--json"]),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for cycles: ${parsed.positionals.join(" ")}`);
+    }
+    const code = await runCyclesCommand({
+      spaceFlag: parsed.flags.get("--space"),
+      all: parsed.bools.has("--all"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "doctor") {
+    const parsed = parseFlagsAndPositionals(args, "doctor", new Set(["--db"]), new Set(["--json"]));
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for doctor: ${parsed.positionals.join(" ")}`);
+    }
+    const connArgs = buildCliConnArgs(parsed.flags);
+    const code = runDoctorCommand({
+      dbPath: connArgs.dbPath,
+      json: parsed.bools.has("--json"),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "backup") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "backup",
+      new Set(["--db", "--port", "--host"]),
+      new Set(["--json", "--force"]),
+    );
+    const connArgs = buildCliConnArgs(parsed.flags);
+    const dbPath = connArgs.dbPath;
+    const jsonOut = parsed.bools.has("--json");
+    const positionals = parsed.positionals;
+
+    const sub = positionals[0] ?? "create";
+    if (sub !== "create" && sub !== "list" && sub !== "verify" && sub !== "restore") {
+      throw new CliExitError(
+        1,
+        "Usage: b4work backup [create|list|verify <file>|restore <file>] [--db <path>]",
+      );
+    }
+    if (sub !== "restore") {
+      if (parsed.bools.has("--force")) {
+        throw new CliExitError(1, "--force is only valid with `b4work backup restore`");
+      }
+      if (parsed.flags.has("--port") || parsed.flags.has("--host")) {
+        throw new CliExitError(1, "--port and --host are only valid with `b4work backup restore`");
+      }
+    }
+    if ((sub === "create" || sub === "list") && positionals.length > 1) {
+      throw new CliExitError(
+        1,
+        `Unexpected arguments for backup ${sub}: ${positionals.slice(1).join(" ")}`,
+      );
+    }
+    if ((sub === "verify" || sub === "restore") && positionals.length !== 2) {
+      throw new CliExitError(
+        1,
+        sub === "verify"
+          ? "Usage: b4work backup verify <file-or-filename> [--json] [--db <path>]"
+          : "Usage: b4work backup restore <file-or-filename> [--force] [--json] [--db <path>]",
+      );
+    }
+
+    const explicitDbFlag = connArgs.explicitDbFlag;
+    if (
+      explicitDbFlag &&
+      (sub === "create" ||
+        sub === "list" ||
+        (sub === "verify" && positionals[1] && !existsSync(positionals[1]))) &&
+      !existsSync(dbPath)
+    ) {
+      if (jsonOut) {
+        console.log(
+          JSON.stringify({ ok: false, dbPath, error: `Database not found: ${dbPath}` }, null, 2),
+        );
+        process.exit(1);
+      }
+      throw new CliExitError(1, `Database not found: ${dbPath}`);
+    }
+
+    const resolveBackupTarget = (raw: string): string => {
+      if (existsSync(raw)) return resolve(raw);
+      const backupsDir = getBackupsDir(dbPath);
+      if (backupsDir && isValidBackupFilename(raw)) {
+        return join(backupsDir, raw);
+      }
+      return resolve(raw);
+    };
+
+    if (sub === "list") {
+      const backups = listBackups(dbPath);
+      if (jsonOut) {
+        cliIo.json({ dbPath, backups });
+      } else if (backups.length === 0) {
+        print("No backups found.");
+      } else {
+        for (const b of backups) {
+          const note =
+            b.invalidReason === "empty"
+              ? "  [empty file, not a backup]"
+              : b.invalidReason === "invalid"
+                ? "  [invalid file, not a backup]"
+                : "";
+          print(`${b.filename}  ${b.sizeBytes} bytes  ${b.createdAt}${note}`);
+        }
+      }
+      return;
+    }
+
+    if (sub === "verify") {
+      const rawTarget = positionals[1] ?? "";
+      const report = verifySqliteBackup(resolveBackupTarget(rawTarget));
+      if (jsonOut) {
+        cliIo.json(report);
+      } else if (report.ok) {
+        print(
+          `[OK] Backup valid: ${report.filePath} (${report.counts.spaces} spaces, ${report.counts.items} items, ${report.counts.pages} pages, ${report.counts.events} events)`,
+        );
+      } else {
+        printErr(`[FAIL] Backup invalid: ${report.errors.join("; ")}`);
+      }
+      if (!report.ok) process.exit(1);
+      return;
+    }
+
+    if (sub === "restore") {
+      const rawTarget = positionals[1] ?? "";
+      const force = parsed.bools.has("--force");
+      if (!force) {
+        // 1. Check live DB PID lockfile written by the daemon beside `<dbPath>.pid` (covers non-default ports & --db!)
+        const pidFilePath = `${dbPath}.pid`;
+        if (existsSync(pidFilePath)) {
+          try {
+            const info = JSON.parse(readFileSync(pidFilePath, "utf8")) as {
+              pid?: number;
+              host?: string;
+              port?: number;
+            };
+            if (typeof info.pid === "number" && info.pid > 0) {
+              let alive = false;
+              try {
+                process.kill(info.pid, 0);
+                alive = true;
+              } catch (err) {
+                const code = (err as NodeJS.ErrnoException).code;
+                if (code === "EPERM") alive = true;
+              }
+              if (alive) {
+                const endpoint =
+                  info.host && info.port ? ` at http://${info.host}:${info.port}` : "";
+                printErr(
+                  `B4Work daemon (PID ${info.pid}) is running against ${dbPath}${endpoint}. Restore the backup in the app, under Settings > Backups. Or stop the daemon first, or pass --force.`,
+                );
+                process.exit(1);
+              }
+            }
+          } catch {
+            // Corrupt/stale PID file — continue to HTTP probe below
+          }
+        }
+
+        // 2. Probe the configured HTTP daemon endpoint (or the default port only for the usual
+        // installed DB); treat ANY HTTP response (including 401/403) as live so we never swap a
+        // running DB, without probing port 4310 for non-default databases.
+        const cliPort = parsed.flags.get("--port");
+        const cliHost = parsed.flags.get("--host");
+        const hasExplicitEndpoint = Boolean(
+          cliHost ||
+            cliPort ||
+            process.env.B4WORK_URL?.trim() ||
+            process.env.B4WORK_HOST?.trim() ||
+            process.env.B4WORK_PORT?.trim(),
+        );
+        const port = cliPort ?? process.env.B4WORK_PORT ?? String(DEFAULT_DAEMON_PORT);
+        const host = cliHost ?? process.env.B4WORK_HOST ?? "127.0.0.1";
+        const probeBase = hasExplicitEndpoint
+          ? (cliHost || cliPort
+              ? `http://${host}:${port}`
+              : process.env.B4WORK_URL?.trim() || `http://${host}:${port}`
+            ).replace(/\/+$/, "")
+          : isUsualDbPath(dbPath)
+            ? `http://127.0.0.1:${readPort(dirname(dbPath))}`
+            : null;
+        let respondedStatus: number | null = null;
+        if (probeBase) {
+          try {
+            const controller = new AbortController();
+            const t = setTimeout(() => controller.abort(), 700);
+            let authHeaders: Record<string, string> = {};
+            try {
+              const tok = process.env.B4WORK_TOKEN?.trim();
+              if (tok) {
+                authHeaders = { authorization: `Bearer ${tok}` };
+              } else {
+                const tokenFile = join(dirname(dbPath), "daemon.token");
+                if (existsSync(tokenFile)) {
+                  authHeaders = {
+                    authorization: `Bearer ${readFileSync(tokenFile, "utf8").trim()}`,
+                  };
+                }
+              }
+            } catch {
+              // Probe even without a token — a 401 response still proves a daemon is listening!
+            }
+            const res = await fetch(`${probeBase}/api/health`, {
+              headers: authHeaders,
+              signal: controller.signal,
+            });
+            clearTimeout(t);
+            respondedStatus = res.status;
+          } catch {
+            // Connection refused / offline — safe to restore!
+          }
+        }
+
+        if (respondedStatus !== null && probeBase) {
+          printErr(
+            `A B4Work daemon is responding at ${probeBase} (HTTP ${respondedStatus}). Restore the backup in the app, under Settings > Backups. Or stop the daemon first, or pass --force if it uses another database.`,
+          );
+          process.exit(1);
+        }
+      }
+
+      const result = await restoreSqliteBackup({
+        backupPath: resolveBackupTarget(rawTarget),
+        targetDbPath: dbPath,
+      });
+      if (jsonOut) {
+        cliIo.json(result);
+      } else {
+        print(`Restored ${result.targetDbPath} from ${result.restoredFrom}`);
+        if (result.preRestoreBackupPath) {
+          print(`Pre-restore safety snapshot saved: ${result.preRestoreBackupPath}`);
+        }
+        print(
+          `Verified: ${result.counts.spaces} spaces, ${result.counts.items} items, ${result.counts.pages} pages, ${result.counts.events} events`,
+        );
+        if (result.copiedFiles > 0) {
+          print(`Files copied from the folder of the backup: ${result.copiedFiles}`);
+        }
+        if (result.failedFiles > 0) {
+          print(`Files that could not be read there: ${result.failedFiles}`);
+        }
+        if (result.notBroughtAlong.length > 0) {
+          const labels: Record<string, string> = {
+            email: "Email",
+            t3: "T3 Code",
+            mirror: "the Markdown folder",
+            backup_copies: "the folder for copies",
+          };
+          const names = result.notBroughtAlong.map((f) => labels[f] ?? f);
+          const list =
+            names.length === 1
+              ? names[0]
+              : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+          print(
+            `Not brought along from the other computer: ${list}. Set them up again in Settings.`,
+          );
+        }
+        print("Connect your agents here too (b4work connect).");
+      }
+      return;
+    }
+
+    if (sub !== "create") {
+      printErr("Usage: b4work backup [create|list|verify <file>|restore <file>] [--db <path>]");
+      process.exit(1);
+    }
+
+    const core = new B4WorkCore(dbPath);
+    try {
+      const backup = createSqliteBackup(core);
+      if (jsonOut) {
+        cliIo.json({ backup });
+      } else {
+        print(`Backup created: ${backup.filename} (${backup.sizeBytes} bytes)`);
+      }
+    } finally {
+      core.close();
+    }
+    return;
+  }
+
+  if (command === "export") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "export",
+      new Set(["--db", "--format", "--out"]),
+      new Set(),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for export: ${parsed.positionals.join(" ")}`);
+    }
+    const connArgs = buildCliConnArgs(parsed.flags);
+    const dbPath = connArgs.dbPath;
+    if (connArgs.explicitDbFlag && !existsSync(dbPath)) {
+      throw new CliExitError(1, `Database file not found: ${dbPath}`);
+    }
+    const rawFormat = parsed.flags.get("--format") ?? "json";
+    if (rawFormat !== "json" && rawFormat !== "markdown") {
+      throw new CliExitError(1, `Invalid --format "${rawFormat}". Expected "json" or "markdown".`);
+    }
+    const format = rawFormat;
+    const outPath = parsed.flags.get("--out");
+    const core = new B4WorkCore(dbPath);
+    try {
+      const content =
+        format === "markdown"
+          ? buildWorkspaceMarkdownExport(core)
+          : JSON.stringify(buildWorkspaceJsonExport(core));
+      if (outPath) {
+        const absOut = resolve(outPath);
+        writeFileSync(absOut, content, "utf8");
+        print(`Exported ${format} workspace to ${absOut}`);
+      } else {
+        cliIo.raw(`${content}\n`);
+      }
+    } finally {
+      core.close();
+    }
+    return;
+  }
+
+  if (command === "import") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "import",
+      new Set(["--db", "--format", "--space", "--create-space"]),
+      new Set(["--dry-run", "--json"]),
+    );
+    const filePath = parsed.positionals[0];
+    if (!filePath || parsed.positionals.length > 1) {
+      printErr(
+        "Usage: b4work import <file> [--format auto|linear_csv|todoist_csv|plane_csv|generic_csv|trello_json|b4work_json] [--space <slug>] [--dry-run] [--json] [--db <path>]",
+      );
+      process.exit(1);
+    }
+    const absFile = resolve(filePath);
+    if (!existsSync(absFile)) {
+      printErr(`Import file not found: ${absFile}`);
+      process.exit(1);
+    }
+    const content = readFileSync(absFile, "utf8");
+    const formatRaw = parsed.flags.get("--format") ?? "auto";
+    const parsedFormat = ImportFormatSchema.safeParse(formatRaw);
+    if (!parsedFormat.success) {
+      printErr(`Invalid --format: ${formatRaw}`);
+      process.exit(1);
+    }
+    const spaceNeedle = parsed.flags.get("--space");
+    const createSpaceName = parsed.flags.get("--create-space");
+    const dryRun = parsed.bools.has("--dry-run");
+    const jsonOut = parsed.bools.has("--json");
+    const runImport = (core: B4WorkCore) => {
+      let targetSpaceId: string | null | undefined;
+      if (spaceNeedle) {
+        const needle = spaceNeedle.trim().toLowerCase();
+        const found = core
+          .listSpaces()
+          .find((s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle);
+        if (!found) {
+          throw new CliExitError(1, `Space not found: ${spaceNeedle}`);
+        }
+        targetSpaceId = found.id;
+      }
+      if (dryRun) {
+        const preview = previewWorkspaceImport(core, {
+          format: parsedFormat.data,
+          content,
+          targetSpaceId,
+          createSpaceName,
+        });
+        if (jsonOut) {
+          cliIo.json(preview);
+        } else {
+          const extras: string[] = [];
+          if (preview.counts.fieldDefinitions) {
+            extras.push(`Fields: +${preview.counts.fieldDefinitions}`);
+          }
+          if (preview.counts.cycles) extras.push(`Cycles: +${preview.counts.cycles}`);
+          if (preview.counts.habitEntries) {
+            extras.push(`Habit days: +${preview.counts.habitEntries}`);
+          }
+          if (preview.counts.focusSessions) {
+            extras.push(`Focus: +${preview.counts.focusSessions}`);
+          }
+          if (preview.counts.comments) {
+            extras.push(`Comments: +${preview.counts.comments}`);
+          }
+          const extraSuffix = extras.length > 0 ? `, ${extras.join(", ")}` : "";
+          print(`Dry run (${preview.detectedFormat}):`);
+          print(
+            `  Spaces: +${preview.counts.spacesToCreate}, Labels: +${preview.counts.labelsToCreate}, Items: +${preview.counts.items}, Subtasks: +${preview.counts.subtasks}, Pages: +${preview.counts.pages}, Habits: +${preview.counts.habits}${extraSuffix}, Skipped: ${preview.counts.skipped}`,
+          );
+          for (const line of describeImportInFileLines(preview)) {
+            print(`  ${line}`);
+          }
+          const routing = describeImportSpaceRouting(preview.spaceDestinations);
+          for (const line of routing.existingLines) {
+            print(`  ${line}`);
+          }
+          if (routing.newSummary) {
+            const maxListed = 5;
+            const listedNames = routing.newSpaces
+              .slice(0, maxListed)
+              .map((sp) => sp.name)
+              .join(", ");
+            const more =
+              routing.newSpaces.length > maxListed
+                ? ` (+${routing.newSpaces.length - maxListed} more)`
+                : "";
+            print(`  ${routing.newSummary}: ${listedNames}${more}`);
+          }
+          if (preview.fieldNames && preview.fieldNames.length > 0) {
+            const maxListed = 8;
+            const listed = preview.fieldNames.slice(0, maxListed).join(", ");
+            const more =
+              preview.fieldNames.length > maxListed
+                ? ` (+${preview.fieldNames.length - maxListed} more)`
+                : "";
+            print(`  Custom fields to add: ${listed}${more}`);
+          }
+          for (const w of preview.warnings) printErr(`  WARN: ${w}`);
+        }
+        if (preview.truncated) {
+          throw new CliExitError(1, "");
+        }
+      } else {
+        const result = commitWorkspaceImport(core, {
+          format: parsedFormat.data,
+          content,
+          targetSpaceId,
+          createSpaceName,
+        });
+        if (jsonOut) {
+          cliIo.json(result);
+        } else {
+          const extras: string[] = [];
+          if (result.created.fieldDefinitions) {
+            extras.push(`+${result.created.fieldDefinitions} field(s)`);
+          }
+          if (result.created.cycles) extras.push(`+${result.created.cycles} cycle(s)`);
+          if (result.created.habitEntries) {
+            extras.push(`+${result.created.habitEntries} habit day(s)`);
+          }
+          if (result.created.focusSessions) {
+            extras.push(`+${result.created.focusSessions} focus session(s)`);
+          }
+          if (result.created.comments) {
+            extras.push(`+${result.created.comments} comment(s)`);
+          }
+          const extraSuffix = extras.length > 0 ? `, ${extras.join(", ")}` : "";
+          print(
+            `Imported (${result.detectedFormat}, batch ${result.batchId}): +${result.created.spaces} space(s), +${result.created.labels} label(s), +${result.created.items} item(s), +${result.created.subtasks} subtask(s), +${result.created.pages} page(s), +${result.created.habits} habit(s)${extraSuffix}`,
+          );
+          for (const w of result.warnings) printErr(`  WARN: ${w}`);
+        }
+        if (result.truncated) {
+          throw new CliExitError(1, "");
+        }
+      }
+    };
+    const connArgs = buildCliConnArgs(parsed.flags);
+    try {
+      if (dryRun) {
+        withDryRunCore(connArgs.dbPath, connArgs.explicitDbFlag, runImport);
+      } else {
+        if (connArgs.explicitDbFlag && !existsSync(connArgs.dbPath)) {
+          throw new CliExitError(1, `Database file not found: ${connArgs.dbPath}`);
+        }
+        const core = new B4WorkCore(connArgs.dbPath);
+        try {
+          runImport(core);
+        } finally {
+          core.close();
+        }
+      }
+    } catch (err) {
+      if (err instanceof CliExitError) {
+        if (err.message) printErr(err.message);
+        process.exit(err.code);
+      }
+      if (isB4WorkError(err)) {
+        printErr(`Import failed (${err.code}): ${err.message}`);
+        process.exit(1);
+      }
+      throw err;
+    }
+    return;
+  }
+
+  if (command === "mirror") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "mirror",
+      new Set(["--db"]),
+      new Set(["--force", "--dry-run", "--json", "--import-new-pages"]),
+    );
+    const sub = parsed.positionals[0];
+    const dir = parsed.positionals[1];
+    if ((sub !== "export" && sub !== "import") || !dir || parsed.positionals.length > 2) {
+      printErr(
+        "Usage: b4work mirror <export|import> <dir> [--import-new-pages] [--force] [--dry-run] [--json] [--db <path>]",
+      );
+      process.exit(1);
+    }
+    const dryRun = parsed.bools.has("--dry-run");
+    const jsonOut = parsed.bools.has("--json");
+    const force = parsed.bools.has("--force");
+    const importNewPages = parsed.bools.has("--import-new-pages");
+    if (sub === "export" && force) {
+      throw new CliExitError(1, "--force is only valid with `b4work mirror import`");
+    }
+    if (sub === "export" && importNewPages) {
+      throw new CliExitError(1, "--import-new-pages is only valid with `b4work mirror import`");
+    }
+    const connArgs = buildCliConnArgs(parsed.flags);
+    const runMirror = (core: B4WorkCore) => {
+      if (sub === "export") {
+        const res = exportVaultMirror(core, dir, { dryRun });
+        if (!dryRun) {
+          core.setVaultMirrorDir(res.targetDir);
+        }
+        const renamedCount = res.renamedFiles?.length ?? 0;
+        const unknownPages = res.unknownPageFiles?.length ?? 0;
+        const unknownItems = res.unknownItemFiles?.length ?? 0;
+        const unknownTotal = unknownPages + unknownItems;
+        if (jsonOut) {
+          cliIo.json(res);
+        } else if (dryRun) {
+          const extras = [
+            `would remove ${res.removedStaleFiles.length} deleted/archived file(s)`,
+            renamedCount > 0 ? `would rename ${renamedCount} file(s)` : "",
+            `would leave ${res.preservedDirtyFiles.length} changed file(s) alone`,
+            unknownTotal > 0
+              ? `would leave ${unknownTotal} file(s) from another B4Work alone (${unknownPages} page(s), ${unknownItems} item(s))`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(", ");
+          print(
+            `Dry run export to ${res.targetDir}: would write ${res.pagesWritten} page(s), ${res.itemsWritten} item(s) and ${res.filesCopied} file(s) of theirs, ${extras}`,
+          );
+        } else {
+          const extras = [
+            `removed ${res.removedStaleFiles.length} deleted/archived file(s)`,
+            renamedCount > 0 ? `renamed ${renamedCount} file(s)` : "",
+            res.preservedDirtyFiles.length > 0
+              ? `left ${res.preservedDirtyFiles.length} changed file(s) alone`
+              : "",
+            unknownTotal > 0
+              ? `left ${unknownTotal} file(s) from another B4Work alone (${unknownPages} page(s), ${unknownItems} item(s))`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(", ");
+          print(
+            `Mirrored ${res.pagesWritten} page(s), ${res.itemsWritten} item(s) and ${res.filesCopied} new file(s) of theirs to ${res.targetDir} (${extras})`,
+          );
+        }
+      } else {
+        const res = importVaultMirror(core, dir, { force, dryRun, importNewPages });
+        if (!dryRun) {
+          core.setVaultMirrorDir(res.sourceDir);
+        }
+        const unknownPages = res.unknownPageFiles?.length ?? 0;
+        const unknownItems = res.unknownItemFiles?.length ?? 0;
+        const unknownTotal = unknownPages + unknownItems;
+        const createdPart = [
+          res.pagesCreated ? `, ${res.pagesCreated} new page(s)` : "",
+          res.filesAdded ? `, ${res.filesAdded} new file(s)` : "",
+        ].join("");
+        const unknownPart =
+          unknownTotal > 0
+            ? `, ${unknownTotal} file(s) from another B4Work (${unknownPages} page(s), ${unknownItems} item(s))`
+            : "";
+        if (jsonOut) {
+          cliIo.json(res);
+        } else if (dryRun) {
+          print(
+            `Dry run import from ${res.sourceDir}: would update ${res.pagesUpdated} page(s) and ${res.itemsUpdated} item(s)${createdPart}, ${res.unchanged} unchanged, ${res.conflicts.length} conflict(s)${unknownPart}`,
+          );
+          for (const conflict of res.conflicts) {
+            printErr(`  CONFLICT ${conflict.file}: ${conflict.reason}`);
+          }
+        } else {
+          print(
+            `Imported from ${res.sourceDir}: ${res.pagesUpdated} page(s) updated, ${res.itemsUpdated} item(s) updated${createdPart}, ${res.unchanged} unchanged, ${res.conflicts.length} conflict(s)${unknownPart}`,
+          );
+          for (const conflict of res.conflicts) {
+            printErr(`  CONFLICT ${conflict.file}: ${conflict.reason}`);
+          }
+        }
+      }
+    };
+    if (dryRun) {
+      withDryRunCore(connArgs.dbPath, connArgs.explicitDbFlag, runMirror);
+    } else {
+      if (connArgs.explicitDbFlag && !existsSync(connArgs.dbPath)) {
+        throw new CliExitError(1, `Database file not found: ${connArgs.dbPath}`);
+      }
+      const core = new B4WorkCore(connArgs.dbPath);
+      try {
+        runMirror(core);
+      } finally {
+        core.close();
+      }
+    }
+    return;
+  }
+
+  if (command === "email") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "email",
+      new Set(["--db", "--port", "--host", ...EMAIL_VALUE_FLAGS]),
+      new Set(["--json"]),
+    );
+    const code = await runEmailCommand({
+      positionals: parsed.positionals,
+      flags: parsed.flags,
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "calendar") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "calendar",
+      new Set(["--db", "--port", "--host", "--space", "--out"]),
+      new Set(["--include-completed", "--full", "--no-cycles"]),
+    );
+    if (parsed.positionals[0] !== "export" || parsed.positionals.length !== 1) {
+      throw new CliExitError(
+        1,
+        "Usage: b4work calendar export [--space <slug>] [--include-completed] [--full] [--no-cycles] [--out <path.ics>] [--db <path>]",
+      );
+    }
+    const connArgs = buildCliConnArgs(parsed.flags);
+    const code = await runCalendarExportCommand({
+      ...connArgs,
+      spaceFlag: parsed.flags.get("--space"),
+      includeCompleted: parsed.bools.has("--include-completed"),
+      full: parsed.bools.has("--full"),
+      noCycles: parsed.bools.has("--no-cycles"),
+      outPath: parsed.flags.get("--out"),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  printErr(`Unknown command: ${command}. For a list, run: b4work help`);
+  process.exit(1);
+}
+
+main().catch((err) => {
+  if (err instanceof CliExitError) {
+    if (err.message) printErr(err.message);
+    process.exit(err.code);
+  }
+  if (err instanceof InstalledTargetBlockedError) {
+    printErr(`Error: ${err.message}`);
+    process.exit(1);
+  }
+  if (isB4WorkError(err)) {
+    printErr(`Error (${err.code}): ${err.message}`);
+    process.exit(1);
+  }
+  if (err instanceof Error) {
+    if (process.env.B4WORK_DEBUG === "1") console.error(err);
+    else printErr(`Error: ${err.message}`);
+    process.exit(1);
+  }
+  printErr(`Error: ${String(err)}`);
+  process.exit(1);
+});

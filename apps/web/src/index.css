@@ -1,0 +1,385 @@
+@import "tailwindcss";
+@import "./ui/document.css" layer(components);
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-surface-base: #0a0a0a;
+  --color-surface-elevated: #111111;
+  --color-surface-card: #171717;
+  --color-surface-hover: #1e1e1e;
+  --color-border-subtle: #1f1f1f;
+  --color-border-strong: #2e2e2e;
+
+  --color-ink-primary: #f5f5f5;
+  --color-ink-secondary: #a3a3a3;
+  --color-ink-muted: #818181;
+
+  --color-accent: #346bf1;
+  --color-accent-hover: #2959d6;
+  /* The accent color, but light enough to read on the dark background */
+  --color-link: #60a5fa;
+  --color-success: #10b981;
+  --color-warning: #fe9a00;
+  --color-danger: #fb414a;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-surface-base: #f5f7f8;
+  --color-surface-elevated: #ffffff;
+  --color-surface-card: #eef2f6;
+  --color-surface-hover: #e4ecf2;
+  --color-border-subtle: #d5dce4;
+  --color-border-strong: #c0c9d4;
+
+  --color-ink-primary: #241523;
+  --color-ink-secondary: #4a444e;
+  --color-ink-muted: #6f6873;
+
+  --color-accent: #2672af;
+  --color-accent-hover: #1e5d91;
+  --color-link: #1e5d91;
+  --color-success: #047857;
+  --color-warning: #b74b00;
+  --color-danger: #c10007;
+}
+
+/* Built-in color presets (Default lives on @theme and :root[data-theme="light"] above). */
+:root:not([data-theme="light"])[data-palette="classic"] {
+  --color-surface-base: #09090b;
+  --color-surface-elevated: #111114;
+  --color-surface-card: #18181b;
+  --color-surface-hover: #222226;
+  --color-border-subtle: #27272a;
+  --color-border-strong: #3f3f46;
+
+  --color-ink-primary: #f4f4f5;
+  --color-ink-secondary: #a1a1aa;
+  --color-ink-muted: #94a3b8;
+
+  --color-accent: #5850ec;
+  --color-accent-hover: #4f46e5;
+  --color-link: #a5b4fc;
+  --color-warning: #f59e0b;
+  --color-danger: #ef4444;
+}
+:root[data-theme="light"][data-palette="classic"] {
+  --color-surface-base: #f4f5f7;
+  --color-surface-elevated: #ffffff;
+  --color-surface-card: #eef0f4;
+  --color-surface-hover: #e2e6ee;
+  --color-border-subtle: #dde2ea;
+  --color-border-strong: #c4ccd8;
+
+  --color-ink-primary: #0f172a;
+  --color-ink-secondary: #334155;
+  --color-ink-muted: #475569;
+
+  --color-accent: #4f46e5;
+  --color-accent-hover: #4338ca;
+  --color-link: #4338ca;
+  --color-warning: #b45309;
+  --color-danger: #dc2626;
+}
+
+:root:not([data-theme="light"])[data-palette="grove"] {
+  --color-surface-base: #090d0b;
+  --color-surface-elevated: #0f1512;
+  --color-surface-card: #151d19;
+  --color-surface-hover: #1c2621;
+  --color-border-subtle: #1d2822;
+  --color-border-strong: #2c3b33;
+
+  --color-ink-primary: #f1f5f2;
+  --color-ink-secondary: #9ead9f;
+  --color-ink-muted: #819486;
+
+  --color-accent: #047857;
+  --color-accent-hover: #065f46;
+  --color-link: #34d399;
+}
+:root[data-theme="light"][data-palette="grove"] {
+  --color-surface-base: #f4f7f5;
+  --color-surface-elevated: #ffffff;
+  --color-surface-card: #ebf2ee;
+  --color-surface-hover: #dfeae3;
+  --color-border-subtle: #d2dfd7;
+  --color-border-strong: #b8cbbd;
+
+  --color-ink-primary: #14221a;
+  --color-ink-secondary: #384d41;
+  --color-ink-muted: #54695d;
+
+  --color-accent: #047857;
+  --color-accent-hover: #065f46;
+  --color-link: #065f46;
+}
+
+:root:not([data-theme="light"])[data-palette="ocean"] {
+  --color-surface-base: #080d12;
+  --color-surface-elevated: #0e151d;
+  --color-surface-card: #141e29;
+  --color-surface-hover: #1b2836;
+  --color-border-subtle: #1c2836;
+  --color-border-strong: #2b3c4f;
+
+  --color-ink-primary: #f0f6fc;
+  --color-ink-secondary: #98abc0;
+  --color-ink-muted: #7f95ab;
+
+  --color-accent: #0369a1;
+  --color-accent-hover: #075985;
+  --color-link: #38bdf8;
+}
+:root[data-theme="light"][data-palette="ocean"] {
+  --color-surface-base: #f2f6fa;
+  --color-surface-elevated: #ffffff;
+  --color-surface-card: #e8f0f7;
+  --color-surface-hover: #dce7f2;
+  --color-border-subtle: #cedbe8;
+  --color-border-strong: #b3c6da;
+
+  --color-ink-primary: #0f1d2b;
+  --color-ink-secondary: #33485c;
+  --color-ink-muted: #4e6478;
+
+  --color-accent: #0369a1;
+  --color-accent-hover: #075985;
+  --color-link: #075985;
+}
+
+:root:not([data-theme="light"])[data-palette="ember"] {
+  --color-surface-base: #0c0a09;
+  --color-surface-elevated: #141110;
+  --color-surface-card: #1c1816;
+  --color-surface-hover: #26201d;
+  --color-border-subtle: #251f1c;
+  --color-border-strong: #382f2b;
+
+  --color-ink-primary: #f7f4f2;
+  --color-ink-secondary: #aea39c;
+  --color-ink-muted: #8e837c;
+
+  --color-accent: #c2410c;
+  --color-accent-hover: #9a3412;
+  --color-link: #fb923c;
+}
+:root[data-theme="light"][data-palette="ember"] {
+  --color-surface-base: #f8f5f2;
+  --color-surface-elevated: #ffffff;
+  --color-surface-card: #f2ebe5;
+  --color-surface-hover: #e8ded6;
+  --color-border-subtle: #dfd4cb;
+  --color-border-strong: #cbbcb0;
+
+  --color-ink-primary: #241914;
+  --color-ink-secondary: #51423a;
+  --color-ink-muted: #695950;
+
+  --color-accent: #c2410c;
+  --color-accent-hover: #9a3412;
+  --color-link: #9a3412;
+}
+
+:root:not([data-theme="light"])[data-palette="iris"] {
+  --color-surface-base: #0b090e;
+  --color-surface-elevated: #121017;
+  --color-surface-card: #191620;
+  --color-surface-hover: #221e2b;
+  --color-border-subtle: #231f2d;
+  --color-border-strong: #352f44;
+
+  --color-ink-primary: #f5f3f9;
+  --color-ink-secondary: #a79fb8;
+  --color-ink-muted: #8b839e;
+
+  --color-accent: #7c3aed;
+  --color-accent-hover: #6d28d9;
+  --color-link: #c4b5fd;
+}
+:root[data-theme="light"][data-palette="iris"] {
+  --color-surface-base: #f6f4f9;
+  --color-surface-elevated: #ffffff;
+  --color-surface-card: #eeeaf5;
+  --color-surface-hover: #e3ddf0;
+  --color-border-subtle: #d8d0e8;
+  --color-border-strong: #c2b6da;
+
+  --color-ink-primary: #1e162b;
+  --color-ink-secondary: #473c59;
+  --color-ink-muted: #625675;
+
+  --color-accent: #6d28d9;
+  --color-accent-hover: #5b21b6;
+  --color-link: #5b21b6;
+}
+
+/* Ensure tinted badge, hover & status accents stay WCAG-AA crisp (>= 4.5:1) in Light Mode */
+:root[data-theme="light"] .text-amber-100,
+:root[data-theme="light"] .text-amber-100\/85,
+:root[data-theme="light"] .text-amber-100\/90,
+:root[data-theme="light"] .text-amber-200,
+:root[data-theme="light"] .text-amber-300,
+:root[data-theme="light"] .text-amber-400 {
+  color: #92400e;
+}
+:root[data-theme="light"] .text-orange-300 {
+  color: #c2410c;
+}
+:root[data-theme="light"] .text-indigo-100,
+:root[data-theme="light"] .text-indigo-200,
+:root[data-theme="light"] .text-indigo-300,
+:root[data-theme="light"] .text-indigo-400,
+:root[data-theme="light"] .hover\:text-indigo-200:hover,
+:root[data-theme="light"] .aria-selected\:text-indigo-200[aria-selected="true"] {
+  color: #3730a3;
+}
+:root[data-theme="light"] .ring-white {
+  --tw-ring-color: var(--color-ink-primary);
+}
+:root[data-theme="light"] .text-emerald-200,
+:root[data-theme="light"] .text-emerald-300,
+:root[data-theme="light"] .text-emerald-400 {
+  color: #065f46;
+}
+:root[data-theme="light"] .text-red-200,
+:root[data-theme="light"] .text-red-300,
+:root[data-theme="light"] .text-red-400 {
+  color: #b91c1c;
+}
+:root[data-theme="light"] .text-rose-200,
+:root[data-theme="light"] .text-rose-300,
+:root[data-theme="light"] .text-rose-400 {
+  color: #be123c;
+}
+:root[data-theme="light"] .text-sky-200,
+:root[data-theme="light"] .text-sky-300,
+:root[data-theme="light"] .text-sky-400 {
+  color: #0369a1;
+}
+:root[data-theme="light"] .text-purple-300 {
+  color: #6b21a8;
+}
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border-strong) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-color: var(--color-border-strong);
+    background-clip: content-box;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--color-ink-muted);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+/* The windows of the desktop app have no bar above the page. The top of the page moves them, and
+   leaves room for the buttons that close them. */
+.b4-title-bar {
+  min-height: env(titlebar-area-height, 0px); /* They keep their size when someone zooms out */
+  padding-left: max(0.875rem, env(titlebar-area-x, 0px));
+}
+.b4-moves-window {
+  app-region: drag;
+  user-select: none;
+}
+/* What is in there or on top of it only moves the window where it says so itself */
+.b4-moves-window :is(a, button, [title]),
+dialog,
+[role="menu"],
+[role="separator"],
+[data-item-panel],
+[data-find-bar] {
+  app-region: no-drag;
+}
+/* Everything inside would inherit that, and a long list slow down the scrolling */
+:where(dialog, [role="menu"], [data-item-panel], [data-find-bar]) > * {
+  app-region: none;
+}
+
+/* The hidden copy of the text is as tall as the text itself, and stretches the text box with it */
+.b4-autogrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.b4-autogrow::after,
+.b4-autogrow > textarea {
+  grid-area: 1 / 1;
+  font: inherit;
+  letter-spacing: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.b4-autogrow::after {
+  content: attr(data-value) " ";
+  visibility: hidden;
+}
+.b4-autogrow > textarea {
+  resize: none;
+  overflow: hidden;
+  outline: none;
+}
+.b4-autogrow > textarea[data-drop] {
+  border-radius: inherit;
+  outline: 2px solid var(--color-accent);
+}
+.b4-autogrow > textarea::placeholder {
+  color: var(--color-ink-muted);
+}
+
+/* Something else says which day it is, until someone gets to the field */
+.b4-day-in-words:not(:focus) {
+  color: transparent;
+}
+.b4-day-in-words:not(:focus)::-webkit-datetime-edit,
+.b4-day-in-words:not(:focus)::-webkit-calendar-picker-indicator {
+  opacity: 0;
+}
+
+/* Stays out of sight when what it tells about is over in a moment */
+.b4-appear-late {
+  animation: b4-appear-late 0s 0.5s backwards;
+}
+@keyframes b4-appear-late {
+  from {
+    visibility: hidden;
+  }
+}
+
+/* Marks the matching text when a search result opens a long page or comment */
+.b4-search-hit {
+  border-radius: 0.2rem;
+  background-color: color-mix(in srgb, var(--color-warning) 35%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-warning) 35%, transparent);
+}

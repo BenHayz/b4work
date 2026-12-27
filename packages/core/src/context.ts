@@ -1,0 +1,161 @@
+import type {
+  Actor,
+  Cycle,
+  EffectiveModuleState,
+  EventLogEntry,
+  Item,
+  ItemPriority,
+  ItemSortBy,
+  ItemType,
+  ModuleId,
+  Page,
+  PageKind,
+  PageSort,
+  SortDir,
+  Space,
+  UpdateItemInput,
+  WaitingOnFilter,
+} from "@b4work/contracts";
+import type { SqliteConnection } from "./db.ts";
+
+export const DEFAULT_ACTOR: Actor = { type: "user", id: "local" };
+
+/** The sample is B4Work's own work, so that none of it counts as something the user did. */
+export const SAMPLE_ACTOR: Actor = { type: "system", id: "sample" };
+
+type WaitingOnQuery = WaitingOnFilter | "any";
+
+/** Where an agent is allowed to read and write when Agents is on or in Per Space mode. */
+export interface AgentSpaceScope {
+  allowsGlobal: boolean;
+  allowedSpaceIds: readonly string[];
+}
+
+export interface ListItemsFilter {
+  idPrefix?: string;
+  spaceId?: string | null;
+  agentSpaceScope?: AgentSpaceScope;
+  cycleId?: string | null;
+  /** A filter with several values asks for items with any of them. */
+  labelId?: string | readonly string[];
+  statusId?: string | readonly string[];
+  titleContains?: string;
+  parentId?: string | null;
+  topLevelOnly?: boolean;
+  type?: ItemType;
+  priority?: ItemPriority | readonly ItemPriority[];
+  scheduledFor?: string;
+  scheduledFrom?: string;
+  scheduledTo?: string;
+  dueBefore?: string;
+  dueAfter?: string;
+  /** Local days, the last one included. */
+  completedFrom?: string;
+  completedTo?: string;
+  waitingOn?: WaitingOnQuery | readonly WaitingOnQuery[];
+  unscheduled?: boolean;
+  /** Only what comes back after it is done. */
+  repeating?: boolean;
+  includeArchived?: boolean;
+  archivedOnly?: boolean;
+  includeCompleted?: boolean;
+  unblockedOnly?: boolean;
+  blockedOnly?: boolean;
+  hasAgentRef?: boolean;
+  /** Puts done and canceled items last, so that the first page has what is still to do. */
+  openFirst?: boolean;
+  /** Puts what has the highest priority first. */
+  urgentFirst?: boolean;
+  /** Explicit column sort order across all matching items. */
+  sortBy?: ItemSortBy;
+  sortDir?: SortDir;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ListPagesFilter {
+  idPrefix?: string;
+  spaceId?: string | null;
+  agentSpaceScope?: AgentSpaceScope;
+  kind?: PageKind;
+  dateKey?: string;
+  linkedItemId?: string;
+  q?: string;
+  sort?: PageSort;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ItemUpdateEffects {
+  affectedSubtasks: number;
+  movedPagesCount?: number;
+  droppedLabels?: string[];
+  droppedCycleName?: string | null;
+  droppedCycles?: string[];
+  detachedFromParentTitle?: string | null;
+  archivedBecauseNoCanceledStatus: boolean;
+  openSubtaskIds: string[];
+  cascadedIds?: Set<string>;
+}
+
+export interface MutationOptions {
+  actor?: Actor;
+  batchId?: string | null;
+  threadId?: string | null;
+  /** Optional human-readable History summary for an update event (e.g. why a sync completed an item). */
+  eventSummary?: string;
+  /** Internal: set only by `approveProposal` after verifying a human user approved the action. */
+  humanApproved?: boolean;
+  /** Internal: collects cascaded subtask counts and warnings for HTTP/UI responses. */
+  itemEffects?: ItemUpdateEffects;
+}
+
+export interface B4WorkCoreOptions {
+  clock?: () => Date;
+  /** Where the files of texts are, unless they are beside the database. */
+  filesDir?: string | null;
+  /**
+   * Allows applying pending schema migrations to an existing older database.
+   * Defaults to `false`; only the server daemon and backup restore enable this.
+   */
+  allowMigrate?: boolean;
+  /**
+   * Whether to save and verify a `b4work-before-upgrade-*` backup before migrating an existing
+   * database when `allowMigrate` is enabled. Defaults to `true`.
+   */
+  backupBeforeMigrate?: boolean;
+}
+
+export interface RecordEventParams {
+  options?: MutationOptions;
+  action: string;
+  entityType: string;
+  entityId: string;
+  summary: string;
+  patchBefore: Record<string, unknown> | null;
+  patchAfter: Record<string, unknown> | null;
+  undoesSeq?: number | null;
+}
+
+/**
+ * Shared internal context passed from the `B4WorkCore` facade into domain modules.
+ * Keeping cross-domain lookups behind this interface enforces a strictly acyclic DAG.
+ */
+export interface CoreContext {
+  readonly conn: SqliteConnection;
+  readonly filesDir: string | null;
+  nowIso(): string;
+  todayDateKey(): string;
+  recordEvent(params: RecordEventParams): EventLogEntry;
+  markOnboardingCompleted(): void;
+  isFirstRun(): boolean;
+  isModuleEnabled(moduleId: ModuleId, spaceId?: string | null): boolean;
+  assertModuleEnabled(moduleId: ModuleId, spaceId?: string | null): void;
+  assertAgentsAllowedForAgent(spaceId: string | null): void;
+  listEffectiveModules(spaceId?: string | null): EffectiveModuleState[];
+  getSpace(id: string): Space | null;
+  getItem(id: string): Item | null;
+  getPage(id: string): Page | null;
+  getCycle(id: string): Cycle | null;
+  updateItem(id: string, patch: UpdateItemInput, options?: MutationOptions): Item;
+}

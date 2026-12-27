@@ -1,0 +1,283 @@
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  B4WorkCore,
+  createPreUpgradeBackup,
+  createSqliteBackup,
+  getBackupsDir,
+  readBackupStatus,
+  recordBackupFailure,
+} from "@b4work/core";
+import { afterEach, describe, expect, it } from "vitest";
+import { createApp } from "../app.ts";
+import { appCommands } from "../cli-app.ts";
+import { inspectWorkspaceHealth } from "../cli-commands.ts";
+
+const HUMAN_TOKEN = "human-backup-token-0123456789abcdef";
+const AGENT_TOKEN = "agent-backup-token-0123456789abcdef";
+
+function headers(token = HUMAN_TOKEN) {
+  return {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  };
+}
+
+function corruptOpenTablePage(core: B4WorkCore, tableName: string): void {
+  core.conn.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  const row = core.conn.db
+    .prepare("SELECT pageno FROM dbstat WHERE name = ? ORDER BY pageno DESC LIMIT 1")
+    .get(tableName) as { pageno: number } | undefined;
+  const pageSize = (core.conn.db.prepare("PRAGMA page_size;").get() as { page_size: number })
+    .page_size;
+  const pageCount = (core.conn.db.prepare("PRAGMA page_count;").get() as { page_count: number })
+    .page_count;
+  const targetPage = row?.pageno ?? pageCount;
+  const fd = openSync(core.dbPath, "r+");
+  try {
+    writeSync(fd, Buffer.alloc(pageSize, 0xaa), 0, pageSize, (targetPage - 1) * pageSize);
+  } finally {
+    closeSync(fd);
+  }
+  core.conn.db.exec("PRAGMA cache_size = 0;");
+}
+
+describe("Server backup integrity, corrupt DB recovery, status counting, and doctor checks (#173)", () => {
+  const tempDirs: string[] = [];
+
+  function makeTempDir(prefix: string): string {
+    const dir = mkdtempSync(join(tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("POST /api/backups returns plain-language errors on corruption, GET /api/today & /api/bootstrap surface DATABASE_CORRUPT, and live restore recovers", async () => {
+    const dir = makeTempDir("b4work-srv-corrupt-");
+    const dbPath = join(dir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    const app = createApp(core, { authToken: HUMAN_TOKEN, agentToken: AGENT_TOKEN });
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        core.createItem({
+          title: `Work item ${i} ${"details ".repeat(25)}`,
+          scheduledFor: core.todayDateKey(),
+        });
+      }
+      const goodBackup = createSqliteBackup(core);
+      const backupsDir = getBackupsDir(dbPath) ?? "";
+
+      // Corrupt items table pages on the live open DB
+      corruptOpenTablePage(core, "items");
+
+      // 1. POST /api/backups returns a plain-language DATABASE_CORRUPT error and leaves no 0-byte file
+      const backupRes = await app.request("/api/backups", {
+        method: "POST",
+        headers: headers(),
+        body: "{}",
+      });
+      expect(backupRes.status).toBe(500);
+      const backupBody = (await backupRes.json()) as {
+        error: string;
+        code: string;
+        details?: { corrupt?: boolean; lastGoodBackup?: { filename: string; createdAt: string } };
+      };
+      expect(backupBody.code).toBe("DATABASE_CORRUPT");
+      expect(backupBody.error).toMatch(/database is damaged/i);
+      expect(backupBody.error).not.toBe("Internal server error");
+      expect(backupBody.details?.lastGoodBackup?.filename).toBe(goodBackup.filename);
+      expect(readdirSync(backupsDir)).toEqual([goodBackup.filename]);
+
+      // 2. GET /api/today and GET /api/bootstrap return structured DATABASE_CORRUPT with lastGoodBackup
+      const todayRes = await app.request(`/api/today?date=${core.todayDateKey()}`, {
+        headers: headers(),
+      });
+      expect(todayRes.status).toBe(500);
+      const todayBody = (await todayRes.json()) as {
+        code: string;
+        error: string;
+        details?: { lastGoodBackup?: { filename: string } };
+      };
+      expect(todayBody.code).toBe("DATABASE_CORRUPT");
+      expect(todayBody.details?.lastGoodBackup?.filename).toBe(goodBackup.filename);
+
+      const bootRes = await app.request("/api/bootstrap", { headers: headers() });
+      expect(bootRes.status).toBe(500);
+      const bootBody = (await bootRes.json()) as {
+        code: string;
+        details?: { lastGoodBackup?: { filename: string } };
+      };
+      expect(bootBody.code).toBe("DATABASE_CORRUPT");
+      expect(bootBody.details?.lastGoodBackup?.filename).toBe(goodBackup.filename);
+
+      // 3. GET /api/backups STILL works even while the DB is damaged
+      const listRes = await app.request("/api/backups", { headers: headers() });
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as { backups: Array<{ filename: string }> };
+      expect(listBody.backups.map((b) => b.filename)).toContain(goodBackup.filename);
+
+      // 4. Live restore from the last good backup recovers the running server and clears backup status
+      const restoreRes = await app.request(
+        `/api/backups/${encodeURIComponent(goodBackup.filename)}/restore`,
+        { method: "POST", headers: headers(), body: "{}" },
+      );
+      expect(restoreRes.status).toBe(200);
+      expect(readBackupStatus(dbPath)).toBeNull();
+
+      const recoveredBoot = await app.request("/api/bootstrap", { headers: headers() });
+      expect(recoveredBoot.status).toBe(200);
+      const recoveredBody = (await recoveredBoot.json()) as { backupProblem?: unknown };
+      expect(recoveredBody.backupProblem).toBeNull();
+    } finally {
+      core.close();
+    }
+  });
+
+  it("hides backupProblem from scoped agent bootstrap while showing it to the human UI", async () => {
+    const dir = makeTempDir("b4work-srv-agent-bk-");
+    const dbPath = join(dir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    const app = createApp(core, { authToken: HUMAN_TOKEN, agentToken: AGENT_TOKEN });
+    try {
+      const snap = createSqliteBackup(core);
+      recordBackupFailure(dbPath, {
+        reason: "the database is damaged",
+        message: "Your B4Work database is damaged.",
+        corrupt: true,
+        at: core.nowIso(),
+      });
+
+      const humanBoot = (await (
+        await app.request("/api/bootstrap", { headers: headers(HUMAN_TOKEN) })
+      ).json()) as { backupProblem?: { corrupt: boolean; lastGoodBackup?: { filename: string } } };
+      expect(humanBoot.backupProblem).toMatchObject({
+        corrupt: true,
+        lastGoodBackup: { filename: snap.filename },
+      });
+
+      const agentBoot = (await (
+        await app.request("/api/bootstrap", { headers: headers(AGENT_TOKEN) })
+      ).json()) as { backupProblem?: unknown };
+      expect(agentBoot.backupProblem).toBeNull();
+    } finally {
+      core.close();
+    }
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "POST /api/backups returns a plain-language error instead of 'Internal server error' when backups folder is read-only",
+    async () => {
+      const dir = makeTempDir("b4work-srv-perm-");
+      const dbPath = join(dir, "state.sqlite");
+      const core = new B4WorkCore(dbPath);
+      const app = createApp(core, { authToken: HUMAN_TOKEN, agentToken: AGENT_TOKEN });
+      const backupsDir = getBackupsDir(dbPath) ?? "";
+      mkdirSync(backupsDir, { recursive: true });
+      chmodSync(backupsDir, 0o555);
+      try {
+        const res = await app.request("/api/backups", {
+          method: "POST",
+          headers: headers(),
+          body: "{}",
+        });
+        expect(res.status).toBe(500);
+        const body = (await res.json()) as { error: string; code: string };
+        expect(body.code).toBe("STORAGE_ERROR");
+        expect(body.error).toMatch(/can't write to the backups folder/i);
+        expect(body.error).not.toBe("Internal server error");
+      } finally {
+        chmodSync(backupsDir, 0o755);
+        core.close();
+      }
+    },
+  );
+
+  it("b4work status counts only valid regular backups (excluding pre-restore, pre-upgrade, and invalid/empty files)", async () => {
+    const dir = makeTempDir("b4work-status-count-");
+    const dbPath = join(dir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    try {
+      const validSnap = createSqliteBackup(core);
+      const backupsDir = getBackupsDir(dbPath) ?? "";
+
+      // Restore once to create a valid pre-restore copy, and also create a valid pre-upgrade copy
+      await core.restoreBackup(join(backupsDir, validSnap.filename));
+      createPreUpgradeBackup(core.conn.db, dbPath, new Date(2026, 11, 31, 23, 59, 57));
+      // Add an empty 0-byte file and a non-SQLite invalid file (both newer timestamps!)
+      writeFileSync(join(backupsDir, "b4work-2026-12-31-235958.sqlite"), "");
+      writeFileSync(join(backupsDir, "b4work-2026-12-31-235959.sqlite"), "not-a-sqlite-file");
+      writeFileSync(join(backupsDir, "b4work-2026-12-31-235959.sqlite.partial"), "partial");
+
+      const lines: string[] = [];
+      const cmds = appCommands(dbPath, (line) => lines.push(line));
+      await cmds.status({ url: "http://127.0.0.1:1" });
+      const backupLine = lines.find((l) => l.startsWith("Backups:"));
+      expect(backupLine).toMatch(/^Backups: 1, the last one from /);
+      // Must show validSnap's timestamp, NOT Dec 31 2026 from the pre-upgrade or invalid file!
+      expect(backupLine).toContain(new Date(validSnap.createdAt).toLocaleString());
+
+      // Remove the single valid regular backup -> status must say "none yet" even with safety + empty files!
+      rmSync(join(backupsDir, validSnap.filename));
+      const lines2: string[] = [];
+      const cmds2 = appCommands(dbPath, (line) => lines2.push(line));
+      await cmds2.status({ url: "http://127.0.0.1:1" });
+      expect(lines2.find((l) => l.startsWith("Backups:"))).toBe("Backups: none yet");
+    } finally {
+      core.close();
+    }
+  });
+
+  it("b4work doctor ignores empty/invalid files for freshness and reports invalid files, .partial leftovers, and backup errors", () => {
+    const dir = makeTempDir("b4work-doctor-invalid-");
+    const dbPath = join(dir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    core.close();
+
+    const backupsDir = getBackupsDir(dbPath) ?? "";
+    mkdirSync(backupsDir, { recursive: true });
+    writeFileSync(join(backupsDir, "b4work-2026-12-22-090000.sqlite"), "");
+    writeFileSync(join(backupsDir, "b4work-2026-12-22-091600.sqlite"), "garbage");
+    writeFileSync(join(backupsDir, "b4work-2026-12-22-092000.sqlite.partial"), "half");
+
+    const report = inspectWorkspaceHealth(dbPath, new Date(2026, 11, 22, 10, 0, 0));
+    const ageCheck = report.checks.find((c) => c.id === "backup_age");
+    expect(ageCheck?.status).toBe("warn");
+    expect(ageCheck?.detail).toMatch(/No valid SQLite backup snapshots found/i);
+
+    const invalidCheck = report.checks.find((c) => c.id === "backup_invalid_files");
+    expect(invalidCheck?.status).toBe("warn");
+    expect(invalidCheck?.detail).toContain("1 empty 0-byte file");
+    expect(invalidCheck?.detail).toContain("1 invalid non-SQLite file");
+    expect(invalidCheck?.detail).toContain("1 unfinished .partial file");
+
+    // Recording a corrupt DB failure adds a failing `backup_last_error` check
+    recordBackupFailure(dbPath, {
+      reason: "the database is damaged",
+      message: "Could not save a backup because the database is damaged.",
+      corrupt: true,
+      at: new Date(2026, 11, 22, 10, 0, 0).toISOString(),
+    });
+    const corruptReport = inspectWorkspaceHealth(dbPath, new Date(2026, 11, 22, 10, 5, 0));
+    expect(corruptReport.ok).toBe(false);
+    expect(corruptReport.checks.find((c) => c.id === "backup_last_error")).toMatchObject({
+      status: "fail",
+      detail: "Could not save a backup because the database is damaged.",
+    });
+  });
+});

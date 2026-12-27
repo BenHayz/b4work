@@ -1,0 +1,134 @@
+/** What people call the agents that B4Work knows, by the name they give themselves. */
+const AGENT_NAMES: ReadonlyMap<string, string> = new Map([
+  ["antigravity", "Antigravity"],
+  ["claude-ai", "Claude"],
+  ["claude-code", "Claude Code"],
+  ["cline", "Cline"],
+  ["codex", "Codex"],
+  ["copilot-cli", "Copilot CLI"],
+  ["cursor", "Cursor"],
+  ["gemini-cli", "Gemini CLI"],
+  ["goose", "Goose"],
+  ["opencode", "OpenCode"],
+  ["visual-studio-code", "VS Code"],
+  ["windsurf", "Windsurf"],
+  ["zed", "Zed"],
+]);
+
+/** "Claude Code" for "claude-code", or null for an agent that B4Work doesn't know. */
+export function knownAgentName(id: string): string | null {
+  if (/^mcp-agent(-\d+)?$/.test(id)) return "Unnamed agent";
+  return AGENT_NAMES.get(id) ?? null;
+}
+
+/** Agents choose their names, so an unknown one says that it is an agent. It could be "You". */
+export function agentName(id: string): string {
+  return knownAgentName(id) ?? `Agent (${id})`;
+}
+
+/** For an item's agent, which can also be a branch, a chat or the address of a pull request. */
+export function agentRefName(ref: string): string {
+  return knownAgentName(ref) ?? (chatIdFromT3Link(ref) ? "T3 Code" : ref);
+}
+
+/** An item's agent. Items from GitHub have their own address there instead, which says nothing. */
+export function readAgentRef(item: {
+  agentRef: string | null;
+  meta: Record<string, unknown>;
+}): string | null {
+  const ref = item.agentRef?.trim() || null;
+  return ref === item.meta.url ? null : ref;
+}
+
+/** What an item says about who it waits for, and with what. */
+interface Waiting {
+  waitingOn: string | null;
+  waitingNote: string | null;
+}
+
+/** Starts the note of an item that an agent has handed in. */
+export const HANDED_IN = "Ready to check: ";
+
+/** What an agent has done, when the item waits for someone to check that. */
+export function readHandedIn({ waitingOn, waitingNote }: Waiting): string | null {
+  // Until version 1.7, the note began with "Review ready"
+  const found = /^(?:Ready to check|Review ready): (.*)$/s.exec(waitingNote ?? "");
+  return waitingOn === "me" ? (found?.[1] ?? null) : null;
+}
+
+export const MAX_ANSWERS = 5;
+export const MAX_ANSWER_LEN = 100;
+/** Agents write this after the answer that they would choose, as they do for their own questions. */
+const RECOMMENDED = /\s*\(recommended\)$/i;
+
+/** An answer to give with one click. */
+export interface SuggestedAnswer {
+  text: string;
+  isRecommended: boolean;
+}
+
+/** The answers that an agent has suggested to the question that the item waits with. */
+export function readSuggestedAnswers(
+  item: Waiting & { meta: Record<string, unknown> },
+): SuggestedAnswer[] {
+  const { to, options } = (item.meta.answers ?? {}) as { to?: unknown; options?: unknown };
+  // They stay on the item once it waits for something else
+  const isOpen = item.waitingOn === "me" && item.waitingNote === to;
+  if (!isOpen || !Array.isArray(options)) return [];
+  const answers = new Map<string, SuggestedAnswer>();
+  for (const option of options) {
+    if (typeof option !== "string") continue;
+    const given = option.replace(/\s+/g, " ").trim();
+    const text = given.replace(RECOMMENDED, "");
+    if (!text || text.length > MAX_ANSWER_LEN || answers.has(text)) continue;
+    answers.set(text, { text, isRecommended: text !== given });
+  }
+  return [...answers.values()].slice(0, MAX_ANSWERS);
+}
+
+/**
+ * T3 Code is an app where people run agents, each in a chat of its own. What an agent does there
+ * has a thread id that starts with this. The id of the chat comes after it.
+ */
+export const T3_THREAD_PREFIX = "t3:";
+
+/** Starts the thread id of a reply that waits to be sent to its chat in T3 Code. */
+export const T3_WAITING_PREFIX = "t3-waits:";
+
+/** Starts the thread id of a 1-click reply paused briefly for Undo before sending to T3 Code. */
+export const T3_SOON_PREFIX = "t3-soon:";
+
+/** Starts the thread id of a reply that did not reach its chat in T3 Code. */
+export const T3_REFUSED_PREFIX = "t3-refused:";
+
+const T3_LINK =
+  /^(?:t3-thread:\/\/v\d+|t3code(?:-[a-z]+)?:\/\/threads|https:\/\/app\.t3\.codes\/threads)\/[^/\s]+\/([^/?#\s]+)\/?$/;
+
+/** The id of the chat that a link opens in T3 Code. Agents leave such links to say where they are. */
+export function chatIdFromT3Link(link: string): string | null {
+  const id = T3_LINK.exec(link.trim())?.[1];
+  if (!id) return null;
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return null;
+  }
+}
+
+/** Who made a change or wrote a comment. */
+export function actorName(actor: { actorType: string; actorId: string }): string {
+  if (actor.actorType === "user") return "You";
+  return actor.actorType === "agent" ? agentName(actor.actorId) : "B4Work";
+}
+
+/** A short name from what an agent's program calls itself, such as "codex" for "codex-mcp-client". */
+export function agentIdFromClient(name: string | undefined): string {
+  const id = (name ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._]+/g, "-")
+    .replace(/-mcp-client.*$/, "")
+    .replace(/-(client|vscode)$/, "")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return id && id !== "mcp" ? id : "mcp-agent";
+}

@@ -1,0 +1,560 @@
+import type { FieldDefinition, Item, Label, Status } from "@b4work/contracts";
+import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
+import { DndContext, DragOverlay } from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
+import { useMemo, useState } from "react";
+import { api } from "../../lib/api.ts";
+import { createClientBatchId } from "../../lib/batchId.ts";
+import { useTodayDateKey } from "../../lib/date.ts";
+import { queryKeys } from "../../lib/queryKeys.ts";
+import { useToast } from "../../lib/toast.tsx";
+import { useDropGroup, useGroupDrag } from "../../lib/useGroupDrag.ts";
+import { type ItemActions, useItemActions } from "../../lib/useItemActions.ts";
+import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
+import { type ItemSelection, useItemSelection } from "../../lib/useItemSelection.ts";
+import { placesInLongList, useNearScreen } from "../../lib/useNearScreen.ts";
+import { useStoredState } from "../../lib/useStoredState.ts";
+import { useOfferUndo } from "../../lib/useUndoableChange.ts";
+import { CompleteButton } from "../../ui/CompleteButton.tsx";
+import { ItemBadges } from "../../ui/ItemBadges.tsx";
+import { SelectBox } from "../../ui/SelectBox.tsx";
+import { SelectToggle } from "../../ui/SelectToggle.tsx";
+import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
+import type { SpaceViewProps } from "../types.ts";
+import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
+import { ViewOptions } from "./ViewOptions.tsx";
+import { useAddItem } from "./useAddItem.ts";
+
+/** More than this at once, and little of it gets done. */
+const MANY_IN_PROGRESS = 5;
+
+const CARD_TITLE = "text-left text-sm leading-snug break-words";
+
+/** What every card needs to know. */
+interface CardContext {
+  view: SpaceViewProps;
+  actions: ItemActions;
+  selection: ItemSelection;
+  labelById: ReadonlyMap<string, Label>;
+  fields: readonly FieldDefinition[];
+  todayKey: string;
+  places: ReadonlyMap<string, number>;
+}
+
+export default function BoardKanbanView(props: SpaceViewProps) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const offerUndo = useOfferUndo();
+  const actions = useItemActions();
+  const todayKey = useTodayDateKey();
+  const { space, statuses: allStatuses, fieldDefinitions } = props.space;
+  const [collapsedIds, setCollapsedIds] = useStoredState(
+    `b4work.kanban.collapsed.${space.id}`,
+    // Canceled work only takes up room, until someone wants to see it
+    (stored): string[] =>
+      Array.isArray(stored)
+        ? stored
+        : allStatuses.filter((st) => st.group === "canceled").map((st) => st.id),
+  );
+
+  // Someone who filters by status only wants to see those columns
+  const wantedStatusIds = props.filtering?.filters.statusIds ?? [];
+  const statuses =
+    wantedStatusIds.length > 0
+      ? allStatuses.filter((st) => wantedStatusIds.includes(st.id))
+      : allStatuses;
+  const statusById = useMemo(() => new Map(allStatuses.map((st) => [st.id, st])), [allStatuses]);
+  const labelById = useMemo(
+    () => new Map<string, Label>((props.labels ?? []).map((label) => [label.id, label])),
+    [props.labels],
+  );
+
+  const columns = useMemo(() => {
+    const byStatus = new Map<string, Item[]>(allStatuses.map((st) => [st.id, []]));
+    for (const item of props.items) byStatus.get(item.statusId ?? "")?.push(item);
+    for (const column of byStatus.values()) {
+      column.sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : 0));
+    }
+    return byStatus;
+  }, [props.items, allStatuses]);
+
+  const isCollapsed = (statusId: string) =>
+    collapsedIds.includes(statusId) && !wantedStatusIds.includes(statusId);
+  const setCollapsed = (statusId: string, collapsed: boolean) =>
+    setCollapsedIds([
+      ...collapsedIds.filter((id) => id !== statusId),
+      ...(collapsed ? [statusId] : []),
+    ]);
+  const columnTotal = (statusId: string) => {
+    const loaded = columns.get(statusId)?.length ?? 0;
+    if (!props.groupCounts) return loaded;
+    return Math.max(loaded, props.groupCounts.status[statusId] ?? 0);
+  };
+  const emptyIds = statuses.filter((st) => columnTotal(st.id) === 0).map((st) => st.id);
+
+  const openColumns = statuses
+    .filter((st) => !isCollapsed(st.id))
+    .map((st) => columns.get(st.id) ?? []);
+  const selection = useItemSelection(openColumns.flat());
+
+  const reorder = useMutation({
+    mutationFn: ({ moves, batchId }: { moves: Move[]; batchId: string; message?: string }) =>
+      api.reorderItems({ spaceId: space.id, moves }, { batchId }),
+    meta: { showsOwnError: true },
+    onMutate: async ({ moves }) => {
+      const pages = { queryKey: queryKeys.spaceItems(space.id) };
+      await queryClient.cancelQueries(pages);
+      const before = queryClient.getQueriesData(pages);
+      const moveById = new Map(moves.map((move) => [move.id, move]));
+      const now = new Date().toISOString();
+      queryClient.setQueriesData(pages, (page: { items: Item[] } | undefined) => {
+        if (!page?.items?.some((item) => moveById.has(item.id))) return page;
+        return {
+          ...page,
+          items: page.items.map((item) => {
+            const move = moveById.get(item.id);
+            if (!move) return item;
+            const wasDone = statusById.get(item.statusId ?? "")?.group === "done";
+            const isDone = statusById.get(move.statusId)?.group === "done";
+            const completedAt = isDone
+              ? (item.completedAt ?? now)
+              : wasDone
+                ? null
+                : item.completedAt;
+            return { ...item, statusId: move.statusId, position: move.position, completedAt };
+          }),
+        };
+      });
+      return { before };
+    },
+    onError: (_err, _vars, context) => {
+      for (const [key, page] of context?.before ?? []) queryClient.setQueryData(key, page);
+      toast.push({ tone: "error", message: "The card couldn't be moved" });
+    },
+    onSuccess: (_res, { batchId, message }) => {
+      if (message) offerUndo(message, batchId);
+    },
+    onSettled: () => invalidateWorkspaceItemQueries(queryClient),
+  });
+
+  const { draggedId, dndProps } = useGroupDrag({
+    groups: columns,
+    collapsed: collapsedIds,
+    onDrop: (itemId, statusId, index) => {
+      const dragged = props.items.find((item) => item.id === itemId);
+      if (!dragged) return;
+      const others = (columns.get(statusId) ?? []).filter((item) => item !== dragged);
+      const moves = placeBetween(dragged, statusId, others, index);
+      if (moves.length === 0) return;
+      const isOtherColumn = dragged.statusId !== statusId;
+      reorder.mutate({
+        moves,
+        batchId: createClientBatchId(),
+        message: isOtherColumn
+          ? `Moved "${dragged.title}" to ${statusById.get(statusId)?.name}`
+          : undefined,
+      });
+    },
+  });
+  const draggedItem = props.items.find((item) => item.id === draggedId);
+  const card: CardContext = {
+    view: props,
+    actions,
+    selection,
+    labelById,
+    fields: props.customFieldsEnabled ? fieldDefinitions.slice(0, 2) : [],
+    todayKey,
+    places: placesInLongList(...openColumns),
+  };
+
+  return (
+    <div className={selection.selectedCount > 0 ? "pb-20" : ""}>
+      <ViewOptions slot={props.optionsSlot}>
+        {emptyIds.some((id) => !isCollapsed(id)) && (
+          <button
+            type="button"
+            onClick={() => setCollapsedIds([...new Set([...collapsedIds, ...emptyIds])])}
+            className={QUIET_BUTTON}
+          >
+            Collapse empty
+          </button>
+        )}
+        {statuses.some((st) => isCollapsed(st.id)) && (
+          <button type="button" onClick={() => setCollapsedIds([])} className={QUIET_BUTTON}>
+            Expand all
+          </button>
+        )}
+        <SelectToggle selection={selection} />
+      </ViewOptions>
+
+      <DndContext {...dndProps}>
+        <div className="flex items-stretch gap-3 overflow-x-auto pb-4">
+          {statuses.map((status) => {
+            const colItems = columns.get(status.id) ?? [];
+            const total = columnTotal(status.id);
+            return isCollapsed(status.id) ? (
+              <CollapsedColumn
+                key={status.id}
+                status={status}
+                items={colItems}
+                total={total}
+                onExpand={() => setCollapsed(status.id, false)}
+              />
+            ) : (
+              <Column
+                key={status.id}
+                status={status}
+                items={colItems}
+                total={total}
+                card={card}
+                onCollapse={() => setCollapsed(status.id, true)}
+              />
+            );
+          })}
+        </div>
+
+        <DragOverlay>
+          {draggedItem && (
+            <div className="rounded-lg border border-accent bg-surface-card p-2.5 shadow-2xl">
+              <CardContent item={draggedItem} card={card} />
+            </div>
+          )}
+        </DragOverlay>
+      </DndContext>
+
+      <BulkSelectionBar view={props} selection={selection} />
+    </div>
+  );
+}
+
+interface Move {
+  id: string;
+  statusId: string;
+  position: string;
+}
+
+/** Puts an item at a place in a column. Mostly that only moves the item itself. */
+function placeBetween(item: Item, statusId: string, others: Item[], index: number): Move[] {
+  const before = others[index - 1]?.position ?? null;
+  const after = others[index]?.position ?? null;
+  if (before !== null && after !== null && before >= after) {
+    // Re-key only the colliding run so large columns stay well under the 200-move server cap
+    let start = index - 1;
+    while (start > 0 && (others[start - 1]?.position ?? "") >= before) start -= 1;
+    let end = index;
+    while (end < others.length - 1 && (others[end + 1]?.position ?? "") <= after) end += 1;
+    const leftKey = start > 0 ? (others[start - 1]?.position ?? null) : null;
+    const rightKey = end < others.length - 1 ? (others[end + 1]?.position ?? null) : null;
+    const run = [...others.slice(start, index), item, ...others.slice(index, end + 1)];
+    const positions = generateOrderKeysBetween(leftKey, rightKey, run.length);
+    return run.map(({ id }, i) => ({ id, statusId, position: positions[i] as string }));
+  }
+  const position = generateOrderKeyBetween(before, after);
+  if (item.statusId === statusId && item.position === position) return [];
+  return [{ id: item.id, statusId, position }];
+}
+
+function ColumnCount(props: {
+  status: Status;
+  loaded: number;
+  total: number;
+  compact?: boolean;
+}) {
+  const { status, loaded, total, compact } = props;
+  const isMany = status.group === "in_progress" && total > MANY_IN_PROGRESS;
+  const partial = loaded < total;
+  const label = !compact && partial ? `${loaded} of ${total}` : String(total);
+  const title = isMany
+    ? "That is a lot to have in progress at once"
+    : partial
+      ? `${loaded} of ${total} loaded`
+      : undefined;
+  return (
+    <span
+      title={title}
+      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] ${
+        isMany ? "bg-amber-500/15 font-medium text-amber-200" : "text-ink-muted"
+      }`}
+    >
+      {label}
+    </span>
+  );
+}
+
+function CollapsedColumn(props: {
+  status: Status;
+  items: Item[];
+  total: number;
+  onExpand: () => void;
+}) {
+  const { status, items, total } = props;
+  const { setNodeRef, isTarget } = useDropGroup(status.id, items);
+  return (
+    <section
+      ref={setNodeRef}
+      data-status-id={status.id}
+      data-collapsed="true"
+      aria-label={`${status.name} column (collapsed)`}
+      className={`w-11 shrink-0 self-stretch rounded-lg border transition-colors ${
+        isTarget ? "border-accent bg-accent/15" : "border-border-subtle bg-surface-elevated"
+      }`}
+    >
+      <button
+        type="button"
+        aria-expanded={false}
+        aria-label={`Expand ${status.name} column`}
+        title={`Expand ${status.name}`}
+        onClick={props.onExpand}
+        className="flex h-full min-h-40 w-full flex-col items-center gap-2 rounded-lg py-3 text-ink-secondary hover:bg-surface-hover/50 hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+        <span
+          className="h-2.5 w-2.5 shrink-0 rounded-full"
+          style={{ backgroundColor: status.color }}
+        />
+        <ColumnCount status={status} loaded={items.length} total={total} compact />
+        <span className="flex-1 text-xs font-semibold [writing-mode:vertical-rl]">
+          {status.name}
+        </span>
+      </button>
+    </section>
+  );
+}
+
+function Column(props: {
+  status: Status;
+  items: Item[];
+  total: number;
+  card: CardContext;
+  onCollapse: () => void;
+}) {
+  const { status, items, total } = props;
+  const { setNodeRef, isTarget } = useDropGroup(status.id, items);
+  const [isAdding, setIsAdding] = useState(false);
+  const missing = Math.max(0, total - items.length);
+  const groupKey = `status:${status.id}`;
+  const isLoadingGroup = props.card.view.loadingGroupKeys?.has(groupKey) ?? false;
+  return (
+    <section
+      ref={setNodeRef}
+      data-status-id={status.id}
+      aria-label={`${status.name} column`}
+      className={`flex min-h-40 max-h-[calc(100dvh-7rem)] max-w-80 min-w-64 flex-1 flex-col rounded-lg border transition-colors ${
+        isTarget ? "border-accent/70 bg-accent/5" : "border-border-subtle bg-surface-elevated"
+      }`}
+    >
+      <header className="flex items-center gap-2 py-2 pr-2 pl-3">
+        <span
+          className="h-2.5 w-2.5 shrink-0 rounded-full"
+          style={{ backgroundColor: status.color }}
+        />
+        <h2 className="truncate text-xs font-semibold text-ink-primary">{status.name}</h2>
+        <ColumnCount status={status} loaded={items.length} total={total} />
+        <div className="ml-auto flex shrink-0 text-ink-secondary">
+          <button
+            type="button"
+            aria-expanded={true}
+            aria-label={`Collapse ${status.name} column`}
+            title={`Collapse ${status.name}`}
+            onClick={props.onCollapse}
+            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label={`Add card to ${status.name}`}
+            title={`Add card to ${status.name}`}
+            aria-expanded={isAdding}
+            onClick={() => setIsAdding((v) => !v)}
+            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </header>
+
+      {isAdding && (
+        <AddCardForm view={props.card.view} status={status} onClose={() => setIsAdding(false)} />
+      )}
+
+      <SortableContext items={items.map((i) => i.id)} strategy={verticalListSortingStrategy}>
+        <div className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-0.5 pb-6">
+          {items.map((item) => (
+            <CardPlace key={item.id} item={item} card={props.card} />
+          ))}
+          {missing > 0 && props.card.view.onLoadGroupMore && (
+            <button
+              type="button"
+              disabled={isLoadingGroup}
+              onClick={() =>
+                props.card.view.onLoadGroupMore?.({
+                  key: groupKey,
+                  filter: { statusId: [status.id] },
+                })
+              }
+              className="rounded-md border border-border-subtle bg-surface-card px-2.5 py-1.5 text-center text-xs text-ink-secondary hover:bg-surface-hover hover:text-ink-primary disabled:opacity-50"
+            >
+              {isLoadingGroup ? "Loading..." : `${missing} more`}
+            </button>
+          )}
+        </div>
+      </SortableContext>
+    </section>
+  );
+}
+
+function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () => void }) {
+  const { status } = props;
+  const addItem = useAddItem(props.view.space, { filtering: props.view.filtering });
+  const [title, setTitle] = useState("");
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        const typed = title.trim();
+        if (!typed || addItem.isPending) return;
+        setTitle("");
+        addItem.mutate(
+          { title: typed, statusId: status.id },
+          { onError: () => setTitle((now) => now || typed) },
+        );
+      }}
+      className="space-y-2 border-y border-border-subtle p-2"
+    >
+      <input
+        // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
+        autoFocus
+        aria-label={`New card in ${status.name}`}
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            props.onClose();
+          }
+        }}
+        placeholder="Card title..."
+        className="w-full rounded border border-border-subtle bg-surface-card px-2.5 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+      />
+      <div className="flex justify-end gap-1.5">
+        <button type="button" onClick={props.onClose} className={QUIET_BUTTON}>
+          Cancel
+        </button>
+        <button type="submit" disabled={!title.trim()} className={PRIMARY_BUTTON}>
+          Add
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function CardPlace(props: { item: Item; card: CardContext }) {
+  const { item, card } = props;
+  const { ref, isNear, style } = useNearScreen(card.places.get(item.id));
+  return (
+    <div ref={ref} style={style} data-card-id={item.id} className="shrink-0">
+      {isNear ? (
+        <SortableCard item={item} card={card} />
+      ) : (
+        <p className={`rounded-lg border border-border-subtle p-2.5 pl-9 ${CARD_TITLE}`}>
+          {item.title}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SortableCard(props: { item: Item; card: CardContext }) {
+  const { item, card } = props;
+  const { selection } = card;
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: item.id });
+  return (
+    // The mouse and a finger can take the card anywhere. The keyboard needs the handle for it.
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+      {...listeners}
+      className={`group relative touch-manipulation rounded-lg border p-2.5 ${
+        selection.isSelected(item.id)
+          ? "border-accent bg-accent/10"
+          : "border-border-subtle bg-surface-card hover:border-border-strong"
+      } ${isDragging ? "opacity-40" : ""}`}
+    >
+      <CardContent item={item} card={card} onOpen={() => card.view.onOpenItem(item.id)} />
+      <div
+        className={`absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded bg-surface-card p-1 ${
+          selection.isSelecting ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+        }`}
+      >
+        <SelectBox
+          title={item.title}
+          checked={selection.isSelected(item.id)}
+          selecting={selection.isSelecting}
+          onToggle={(shiftKey) => selection.toggleItem(item.id, shiftKey)}
+        />
+        <button
+          ref={setActivatorNodeRef}
+          type="button"
+          {...attributes}
+          aria-label={`Drag "${item.title}"`}
+          title="Drag, or press Space and use the arrow keys"
+          className="cursor-grab rounded p-0.5 text-ink-muted outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden"
+        >
+          <GripVertical className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void }) {
+  const { item, card } = props;
+  const { view } = card;
+  const canceled = view.space.statuses.find((st) => st.id === item.statusId)?.group === "canceled";
+  const isClosed = Boolean(item.completedAt) || canceled;
+  return (
+    <>
+      <div className="flex items-start gap-2">
+        <CompleteButton
+          title={item.title}
+          done={Boolean(item.completedAt)}
+          canceled={canceled}
+          onToggle={() => card.actions.toggleDone(item)}
+        />
+        <button
+          type="button"
+          onClick={props.onOpen}
+          className={`min-w-0 flex-1 ${CARD_TITLE} outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
+            isClosed ? "text-ink-muted line-through" : "text-ink-primary"
+          } ${card.selection.isSelecting ? "pr-6" : ""}`}
+        >
+          {item.title}
+        </button>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5 empty:hidden">
+        <ItemBadges
+          item={item}
+          closed={isClosed}
+          todayKey={card.todayKey}
+          labelById={card.labelById}
+          blockerCount={view.activeBlockerCounts?.[item.id]}
+          blockingCount={view.activeBlockingCounts?.[item.id]}
+          subtaskCount={view.subtaskCounts[item.id]}
+          fields={card.fields}
+        />
+      </div>
+    </>
+  );
+}

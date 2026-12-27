@@ -1,0 +1,406 @@
+import { readItemLinks } from "@b4work/contracts";
+import { B4WorkCore, CommandRegistry } from "@b4work/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openDataFile } from "../mcp/api.ts";
+import { type Agent, connectAgent } from "./agent.ts";
+
+const TODAY = "2026-12-22";
+
+describe("What agents ask approval for", () => {
+  let core: B4WorkCore;
+  let agent: Agent;
+  let spaceId: string;
+
+  beforeEach(async () => {
+    core = new B4WorkCore(":memory:");
+    spaceId = core.createSpace({ name: "Website", template: "project" }).space.id;
+    agent = await connectAgent(await openDataFile(core));
+  });
+
+  afterEach(async () => {
+    await agent.close();
+    core.close();
+  });
+
+  /** What the user does on the Agents page. */
+  function approveAll() {
+    const registry = new CommandRegistry(core);
+    for (const { id } of core.listProposals({ status: "pending" })) {
+      core.approveProposal(id, ({ commandId, payload }, options) =>
+        registry.execute(commandId, payload, options),
+      );
+    }
+  }
+
+  const ask = (action: string, input: object, title = "Please") =>
+    agent.use("propose_action", { action, input, title });
+
+  it("makes a change once the user approves it", async () => {
+    const milk = core.createItem({ title: "Buy milk" });
+    const request = await ask("delete_items", { itemIds: [milk.id] }, "Delete what is done");
+    expect(request).toEqual({ id: expect.any(String), status: "waiting" });
+    expect(core.listItems()).toHaveLength(1);
+    expect(await agent.use("list_proposals", { status: "waiting" })).toEqual({
+      found: 1,
+      requests: [
+        {
+          id: request.id,
+          title: "Delete what is done",
+          from: "Claude Code",
+          status: "waiting",
+          at: "2026-12-22 12:00",
+        },
+      ],
+    });
+
+    approveAll();
+    expect(core.listItems()).toEqual([]);
+    expect((await agent.use("list_proposals", { status: "approved" })).requests).toMatchObject([
+      { id: request.id, status: "approved", decidedAt: "2026-12-22 12:00" },
+    ]);
+    expect(await agent.use("list_proposals", { status: "rejected" })).toEqual({ found: 0 });
+  });
+
+  it("can ask for everything that it lists, by name", async () => {
+    core.createLabel({ spaceId, name: "bug", color: "#ef4444" });
+    core.createLabel({ spaceId, name: "old", color: "#ef4444" });
+    core.createCycle({ spaceId, name: "Launch", startDate: TODAY, endDate: "2027-01-03" });
+    const party = { name: "Party", startDate: "2027-01-04", endDate: "2027-01-10" };
+    core.createCycle({ spaceId, ...party });
+    const texts = core.createCycle({
+      spaceId,
+      name: "Texts",
+      startDate: "2026-12-07",
+      endDate: "2026-12-20",
+    });
+    core.createFieldDefinition({ spaceId, label: "Page", type: "text" });
+    core.createFieldDefinition({ spaceId, label: "Size", type: "number" });
+    core.createHabit({ spaceId: null, title: "Read", targetPerWeek: 5 });
+    core.createHabit({ spaceId: null, title: "Run", targetPerWeek: 3 });
+    core.createSpace({ name: "Garden", template: "blank" });
+    const item = core.createItem({ spaceId, title: "Fix the menu" });
+    core.updateItem(item.id, { cycleId: texts.id });
+    const old = [1, 2].map((n) => core.createItem({ spaceId, title: `Old ${n}` }));
+    const plan = core.createPage({ spaceId, title: "Plan", contentMd: "One" });
+    const notes = core.createPage({ spaceId, title: "Notes", contentMd: "Two" });
+
+    const inputs: Record<string, object> = {
+      create_item: { title: "New item", space: "Website", labels: ["bug"], status: "Todo" },
+      update_item: { itemIds: [item.id], status: "Done", dueOn: TODAY },
+      delete_items: { itemIds: [...old, ...old].map(({ id }) => id) },
+      add_comment: { itemId: item.id, text: "Checked" },
+      write_page: { pageId: plan.id, text: "Three" },
+      delete_page: { pageId: notes.id.slice(0, 8) },
+      create_label: { name: "idea", space: "Website", color: "#22c55e" },
+      update_label: { label: "bug", name: "problem" },
+      delete_label: { label: "old", space: "Website" },
+      create_cycle: { space: "Website", name: "Spring", from: "2027-03-01", to: "2027-03-14" },
+      update_cycle: { cycle: "Launch", to: "2027-01-02" },
+      finish_cycle: { cycle: "Texts", moveOpenItemsTo: "Launch" },
+      delete_cycle: { cycle: "Party" },
+      log_habit: { habitId: "Read", date: TODAY, done: true },
+      create_habit: { title: "Stretch", daysPerWeek: 7 },
+      update_habit: { habitId: "Read", daysPerWeek: 4 },
+      delete_habit: { habitId: "Run" },
+      create_field: { space: "Website", name: "Browser", type: "select", options: ["Safari"] },
+      update_field: { space: "Website", field: "Page", name: "Address" },
+      delete_field: { space: "Website", field: "Size" },
+      create_space: { name: "Kitchen", template: "life_area" },
+      update_space: { space: "Website", description: "example.com" },
+      delete_space: { space: "Garden" },
+    };
+    const { tools } = await agent.client.listTools();
+    const tool = tools.find(({ name }) => name === "b4work_propose_action");
+    const { action } = tool?.inputSchema.properties as { action: { enum: string[] } };
+    expect(action.enum.sort()).toEqual(Object.keys(inputs).sort());
+
+    for (const [name, input] of Object.entries(inputs)) await ask(name, input, name);
+    approveAll();
+    for (const { title, status, error } of core.listProposals()) {
+      expect({ title, status, error }).toEqual({ title, status: "executed", error: null });
+    }
+
+    expect(
+      core
+        .listCyclesWithProgress(spaceId)
+        .map(({ cycle, totalItems }) => [cycle.name, cycle.status, cycle.endDate, totalItems]),
+    ).toEqual([
+      ["Launch", "active", "2027-01-02", 1],
+      ["Spring", "upcoming", "2027-03-14", 0],
+      ["Texts", "completed", "2026-12-20", 0],
+    ]);
+    const { space, statuses } = core.listSpacesWithMeta().find((s) => s.space.id === spaceId) ?? {};
+    expect(space?.description).toBe("example.com");
+    expect(core.getItem(item.id)).toMatchObject({
+      dueAt: "2026-12-22T23:59:59.000Z",
+      statusId: statuses?.find(({ name }) => name === "Done")?.id,
+    });
+    expect(
+      core
+        .listItems({ includeCompleted: true })
+        .map(({ title }) => title)
+        .sort(),
+    ).toEqual(["Fix the menu", "New item"]);
+    expect(core.listItemComments(item.id).map(({ body }) => body)).toEqual(["Checked"]);
+    expect(core.listPages().map(({ contentMd }) => contentMd)).toEqual(["One\n\nThree"]);
+    expect(
+      core
+        .listLabels()
+        .map(({ name }) => name)
+        .sort(),
+    ).toEqual(["idea", "problem"]);
+    expect(
+      core
+        .listSpaces()
+        .map(({ name }) => name)
+        .sort(),
+    ).toEqual(["Kitchen", "Website"]);
+    const habits = core.listHabits({ dateKey: TODAY });
+    expect(habits.map(({ habit, completedToday }) => [habit.title, completedToday])).toEqual([
+      ["Read", true],
+      ["Stretch", false],
+    ]);
+  });
+
+  it("says what is wrong with a request before the user sees it", async () => {
+    const fail = (action: string, input: object) =>
+      agent.fail("propose_action", { action, input, title: "Please" });
+    expect(await fail("create_label", { name: "idea", colour: "red" })).toBe(
+      'Error: Unrecognized key: "colour"',
+    );
+    expect(await fail("create_label", { name: "idea", color: "red" })).toBe(
+      "Error: color: Use a color such as #4f46e5",
+    );
+    expect(await fail("delete_cycle", { cycle: "Launch" })).toBe(
+      'Error: There is no cycle called "Launch". There are none yet.',
+    );
+    expect(await fail("delete_field", { space: "Website", field: "Size" })).toBe(
+      'Error: There is no custom field called "Size" in Website. There are none yet.',
+    );
+    expect(await fail("log_habit", { habitId: "Read", date: TODAY, done: true })).toBe(
+      'Error: There is no habit called "Read". There are none yet.',
+    );
+    core.createSpace({ name: "Garden", template: "project" });
+    for (const { space } of core.listSpacesWithMeta()) {
+      core.createLabel({ spaceId: space.id, name: "bug", color: "#ef4444" });
+    }
+    expect(await fail("delete_label", { label: "bug" })).toBe(
+      'Error: Several labels are called "bug". Say which Space you mean.',
+    );
+    const itemIds = core
+      .listSpaces()
+      .map((space) => core.createItem({ spaceId: space.id, title: space.name }).id);
+    expect(await fail("update_item", { itemIds, status: "Done" })).toBe(
+      "Error: These items are in several Spaces. Ask for each Space on its own.",
+    );
+    expect(core.listProposals()).toEqual([]);
+  });
+
+  it("does at once what the user allows without being asked, unless it comes from outside", async () => {
+    core.createStandingOrder({
+      name: "New items in Website",
+      commandId: "items.create",
+      spaceId,
+      maxPerHour: 10,
+      enabled: true,
+    });
+    const input = { title: "Write the texts", space: "Website" };
+    const added = await ask("create_item", input);
+    expect(added).toMatchObject({ status: "approved", done: true });
+    expect(core.listItems()).toHaveLength(1);
+    expect((await agent.use("undo_batch", { batchId: added.batchId })).undone).toContain(
+      'Created task "Write the texts"',
+    );
+    expect(core.listItems()).toEqual([]);
+
+    const request = { action: "create_item", input, title: "From a mail", fromOutside: true };
+    expect(await agent.use("propose_action", request)).toMatchObject({ status: "waiting" });
+    expect(core.listProposals({ status: "pending" })).toMatchObject([{ tainted: true }]);
+  });
+
+  it("keeps labels, links, and internal meta added while a single-item proposal waits (#267)", async () => {
+    const phone = core.createLabel({ spaceId, name: "phone" });
+    core.createLabel({ spaceId, name: "customer" });
+    const todayLbl = core.createLabel({ spaceId, name: "today" });
+    const item = core.createItem({
+      spaceId,
+      title: "Pay the invoice",
+      waitingOn: "me",
+      waitingNote: "Check total",
+      labelIds: [phone.id],
+      meta: {
+        waitingSince: "2026-12-20T09:00:00.000Z",
+        links: [{ id: "lnk-a", url: "https://example.com/a", title: "Link A", kind: "url" }],
+      },
+    });
+
+    await ask("update_item", { itemIds: [item.id], addLabels: ["customer"] }, "Add customer");
+    await ask(
+      "update_item",
+      { itemIds: [item.id], links: [{ url: "https://example.com/b", title: "Link B" }] },
+      "Add link B",
+    );
+
+    const waiting = core.listProposals({ status: "pending" });
+    expect(waiting).toHaveLength(2);
+    for (const prop of waiting) {
+      expect(prop.payload).not.toHaveProperty("labelIds");
+      expect(prop.payload).not.toHaveProperty("meta");
+    }
+
+    // Before approving, the user adds another label and another link
+    core.updateItem(item.id, {
+      addLabelIds: [todayLbl.id],
+      addLinks: [{ url: "https://example.com/c", title: "Link C" }],
+    });
+
+    approveAll();
+
+    const updated = core.getItem(item.id);
+    const labelNames = (updated?.labelIds ?? [])
+      .map((id) => core.getLabel(id)?.name)
+      .filter((n): n is string => Boolean(n))
+      .sort();
+    expect(labelNames).toEqual(["customer", "phone", "today"]);
+    expect(readItemLinks(updated?.meta).map((l) => l.url)).toEqual([
+      "https://example.com/a",
+      "https://example.com/c",
+      "https://example.com/b",
+    ]);
+    expect(updated?.meta.waitingSince).toBe("2026-12-20T09:00:00.000Z");
+
+    // Removing a label or link via proposal also preserves concurrent additions
+    await ask(
+      "update_item",
+      { itemIds: [item.id], removeLabels: ["phone"], removeLinks: ["https://example.com/a"] },
+      "Clean old label and link",
+    );
+    const extra = core.createLabel({ spaceId, name: "follow-up" });
+    core.updateItem(item.id, {
+      addLabelIds: [extra.id],
+      addLinks: [{ url: "https://example.com/d", title: "Link D" }],
+    });
+    approveAll();
+
+    const afterClean = core.getItem(item.id);
+    const remainingLabels = (afterClean?.labelIds ?? [])
+      .map((id) => core.getLabel(id)?.name)
+      .filter((n): n is string => Boolean(n))
+      .sort();
+    expect(remainingLabels).toEqual(["customer", "follow-up", "today"]);
+    expect(readItemLinks(afterClean?.meta).map((l) => l.url)).toEqual([
+      "https://example.com/c",
+      "https://example.com/b",
+      "https://example.com/d",
+    ]);
+    expect(afterClean?.meta.waitingSince).toBe("2026-12-20T09:00:00.000Z");
+  });
+
+  it("includes recently rejected and failed proposals with reasons in b4work_get_briefing (#252)", async () => {
+    let now = new Date("2026-12-22T12:00:00.000Z");
+    const timedCore = new B4WorkCore(":memory:", { clock: () => now });
+    const timedSpace = timedCore.createSpace({ name: "Workshop", template: "project" }).space;
+    const timedAgent = await connectAgent(await openDataFile(timedCore));
+    const registry = new CommandRegistry(timedCore);
+    try {
+      const logA = timedCore.createPage({
+        spaceId: timedSpace.id,
+        title: "Log A",
+        contentMd: "Phone: 0113 496 0099\nDoor code: ask Robin",
+      });
+
+      // An older rejected request (10 days ago) should be excluded from the 7-day window
+      now = new Date("2026-12-10T10:00:00.000Z");
+      const oldProp = timedCore.createProposal({
+        spaceId: timedSpace.id,
+        kind: "command",
+        commandId: "pages.update",
+        title: "Old rejected change",
+        payload: { id: logA.id, contentMd: "Old", expectedVersion: 1 },
+        requestedBy: "claude-code",
+      });
+      timedCore.rejectProposal(oldProp.id, "Too old to matter");
+
+      // Back to today: two conflicting requests for Log A
+      now = new Date("2026-12-22T12:00:00.000Z");
+      await timedAgent.use("propose_action", {
+        action: "write_page",
+        input: {
+          pageId: logA.id,
+          text: "Phone: 0113 496 0055\nDoor code: ask Robin",
+          replace: true,
+          expectedVersion: 1,
+        },
+        title: "Update phone number",
+      });
+      await timedAgent.use("propose_action", {
+        action: "write_page",
+        input: {
+          pageId: logA.id,
+          text: "Phone: 0113 496 0099\nDoor code: ask Noa",
+          replace: true,
+          expectedVersion: 1,
+        },
+        title: "Update door code",
+      });
+      await timedAgent.use("propose_action", {
+        action: "write_page",
+        input: {
+          pageId: logA.id,
+          text: "Phone: 0113 496 0099\nDoor code: ask Sam",
+          replace: true,
+          expectedVersion: 1,
+        },
+        title: "Third stale edit",
+      });
+
+      const pending = timedCore.listProposals({ status: "pending" });
+      const phoneReq = pending.find((p) => p.title === "Update phone number");
+      const doorReq = pending.find((p) => p.title === "Update door code");
+      const thirdReq = pending.find((p) => p.title === "Third stale edit");
+      if (!phoneReq || !doorReq || !thirdReq) {
+        throw new Error("Expected all three pending proposals");
+      }
+
+      // First succeeds -> Log A advances to version 2
+      timedCore.approveProposal(phoneReq.id, ({ commandId, payload }, options) =>
+        registry.execute(commandId, payload, options),
+      );
+      // Second is turned back via "Ask the agent to look again"
+      now = new Date("2026-12-22T12:05:00.000Z");
+      timedCore.rejectProposal(
+        doorReq.id,
+        "Log A has changed since you read it. Read it again, then make your change.",
+      );
+      // Third races and fails on Approve with the human-friendly message
+      now = new Date("2026-12-22T12:10:00.000Z");
+      timedCore.approveProposal(thirdReq.id, ({ commandId, payload }, options) =>
+        registry.execute(commandId, payload, options),
+      );
+
+      const briefing = await timedAgent.use("get_briefing");
+      expect(briefing.rejectedOrFailedRequests).toEqual([
+        {
+          id: thirdReq.id.slice(0, 8),
+          title: "Third stale edit",
+          from: "Claude Code",
+          status: "failed",
+          reason:
+            "Log A has changed in the meantime, so nothing was changed. The agent has to ask again.",
+          decidedAt: expect.any(String),
+        },
+        {
+          id: doorReq.id.slice(0, 8),
+          title: "Update door code",
+          from: "Claude Code",
+          status: "rejected",
+          reason: "Log A has changed since you read it. Read it again, then make your change.",
+          decidedAt: expect.any(String),
+        },
+      ]);
+    } finally {
+      await timedAgent.close();
+      timedCore.close();
+    }
+  });
+});

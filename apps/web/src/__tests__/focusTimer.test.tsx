@@ -1,0 +1,291 @@
+import type { FocusSession } from "@b4work/contracts";
+import { formatDuration } from "@b4work/contracts/date";
+import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
+import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api.ts";
+import { computeFocusCountdown, formatCountdownMmSs } from "../lib/focusFormat.ts";
+import { useNotifications } from "../lib/useNotifications.ts";
+import { FocusTimerButton } from "../shell/FocusTimerButton.tsx";
+import { FocusWindow } from "../shell/FocusWindow.tsx";
+import { AddFocusDialog, StartFocusDialog } from "../ui/FocusDialogs.tsx";
+import { makeBootstrap, makeFocusSession, makeItem, show } from "./fixtures.tsx";
+
+vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
+
+const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+const BATCH = { batchId: expect.any(String) };
+
+describe("The focus timer", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("says how long something took, and how much is left", () => {
+    expect([0, 25, 60, 95].map(formatDuration)).toEqual(["0m", "25m", "1h", "1h 35m"]);
+    expect([0, 65, 7200].map(formatCountdownMmSs)).toEqual(["00:00", "01:05", "120:00"]);
+    const session = makeFocusSession({ startedAt: "2026-12-22T10:00:00.000Z" });
+    const at = (time: string) => computeFocusCountdown(session, Date.parse(time));
+    expect(at("2026-12-22T10:10:00.000Z")).toMatchObject({ remainingSec: 900, isDone: false });
+    // Such as when nobody stopped it overnight
+    expect(at("2026-12-23T08:00:00.000Z")).toMatchObject({ remainingSec: 0, isDone: true });
+  });
+
+  it("is on every page while it runs, and opens its window", () => {
+    vi.useFakeTimers();
+    const onOpen = vi.fn();
+    show(
+      <FocusTimerButton session={makeFocusSession({ label: "Sketch the menu" })} onOpen={onOpen} />,
+    );
+    const timer = button("Focus timer: Sketch the menu, 20 minutes left");
+    expect(timer.textContent).toBe("Sketch the menu20:00");
+    act(() => vi.advanceTimersByTime(61_000));
+    expect(timer.textContent).toBe("Sketch the menu18:59");
+    act(() => vi.advanceTimersByTime(19 * 60_000));
+    expect(button("Focus timer: Sketch the menu, time is up").textContent).toMatch(/Time is up$/);
+    fireEvent.click(timer);
+    expect(onOpen).toHaveBeenCalled();
+  });
+
+  describe("in its window", () => {
+    const item = makeItem("Sketch the menu", {
+      description: "Start with the **soups**",
+      meta: { links: [{ id: "l1", url: "https://example.com/menu", title: "Old menu" }] },
+    });
+    const session = makeFocusSession({ itemId: item.id, label: item.title });
+    const onClose = vi.fn();
+    const onOpenItem = vi.fn();
+    let finish: MockInstance<typeof api.completeFocus>;
+
+    const open = (shown: FocusSession = session) =>
+      show(<FocusWindow session={shown} onClose={onClose} onOpenItem={onOpenItem} />);
+    const noteField = () =>
+      screen.getByLabelText("What did you get done? (optional)") as HTMLInputElement;
+
+    beforeEach(() => {
+      onClose.mockReset();
+      onOpenItem.mockReset();
+      vi.spyOn(api, "getItem").mockResolvedValue({
+        item,
+        subtasks: [makeItem("Ask the cook", { parentId: item.id })],
+        parent: null,
+        blockedBy: [],
+        blocking: [],
+        comments: [],
+      });
+      finish = vi.spyOn(api, "completeFocus").mockResolvedValue({
+        session: { ...session, status: "completed", actualMinutes: 5 },
+      });
+    });
+
+    it("shows the time and what it is about", async () => {
+      open();
+      expect(screen.getByRole("dialog", { name: "Sketch the menu" })).toBeTruthy();
+      expect(screen.getByRole("timer").textContent).toBe("20:00");
+      expect(screen.getByText("25 minutes planned")).toBeTruthy();
+      expect((await screen.findByText("soups")).tagName).toBe("STRONG");
+      expect(button('Mark "Ask the cook" as complete')).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Old menu" }).getAttribute("href")).toBe(
+        "https://example.com/menu",
+      );
+      fireEvent.click(button("Open the item"));
+      expect(onClose).toHaveBeenCalled();
+      expect(onOpenItem).toHaveBeenCalledWith(item.id);
+    });
+
+    it("can last longer, up to four hours", async () => {
+      const extend = vi
+        .spyOn(api, "extendFocus")
+        .mockResolvedValue({ session: { ...session, plannedMinutes: 40 } });
+      const { unmount } = open();
+      fireEvent.click(button("+15 minutes"));
+      await screen.findByText("Added 15 minutes to the timer");
+      expect(extend).toHaveBeenCalledWith(session.id, 15, BATCH);
+      expect(onClose).not.toHaveBeenCalled();
+      unmount();
+
+      open({ ...session, plannedMinutes: 240 });
+      expect(button("+5 minutes").disabled).toBe(true);
+    });
+
+    it("saves the time that has passed, with a note that it keeps until then", async () => {
+      const { unmount } = open();
+      expect(screen.getByLabelText("Minutes").getAttribute("placeholder")).toBe("5");
+      fireEvent.change(noteField(), { target: { value: "Soups are done " } });
+      unmount();
+
+      // Another timer has a note of its own
+      open({ ...session, id: "next" }).unmount();
+      open();
+      expect(noteField().value).toBe("Soups are done ");
+      fireEvent.click(button("Stop and save"));
+      await screen.findByText("Added 5m of focus");
+      expect(finish).toHaveBeenCalledWith(session.id, { note: "Soups are done" }, BATCH);
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it("lets the user correct the minutes, within reason", async () => {
+      open();
+      const minutes = screen.getByLabelText<HTMLInputElement>("Minutes");
+      expect(minutes.type).toBe("text");
+      expect(minutes.inputMode).toBe("numeric");
+      const save = (value: string) => {
+        fireEvent.change(minutes, { target: { value } });
+        fireEvent.click(button("Stop and save"));
+      };
+      save("0");
+      expect(screen.getByRole("alert").textContent).toBe("Enter a whole number from 1 to 240.");
+      save("999");
+      expect(screen.getByRole("alert").textContent).toBe("Enter a whole number from 1 to 240.");
+      save("abc");
+      expect(screen.getByRole("alert").textContent).toBe("Enter a whole number from 1 to 240.");
+      expect(finish).not.toHaveBeenCalled();
+      save("12");
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(finish).toHaveBeenCalledWith(session.id, { actualMinutes: 12 }, BATCH);
+    });
+
+    it("completes the item too, and undoes both at once", async () => {
+      const update = vi.spyOn(api, "updateItem").mockResolvedValue({ item });
+      const undo = vi.spyOn(api, "undoBatch").mockResolvedValue({ events: [] });
+      open();
+      fireEvent.click(await screen.findByRole("button", { name: "Save and complete item" }));
+      await screen.findByText('Added 5m of focus and completed "Sketch the menu"');
+      expect(update).toHaveBeenCalledWith(item.id, { completedAt: expect.any(String) }, BATCH);
+      const batchId = finish.mock.calls[0]?.[2]?.batchId;
+      expect(update.mock.calls[0]?.[2]?.batchId).toBe(batchId);
+      fireEvent.click(button("Undo"));
+      await waitFor(() => expect(undo).toHaveBeenCalledWith(batchId));
+    });
+
+    it("can stop without counting the time", async () => {
+      const cancel = vi
+        .spyOn(api, "cancelFocus")
+        .mockResolvedValue({ session: { ...session, status: "canceled" } });
+      open();
+      fireEvent.click(button("Discard"));
+      await screen.findByText("Stopped the timer. The time doesn't count.");
+      expect(cancel).toHaveBeenCalledWith(session.id, BATCH);
+      expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it("stays open and says why when something goes wrong", async () => {
+      finish.mockRejectedValue(new Error("B4Work is not running"));
+      open();
+      fireEvent.click(button("Stop and save"));
+      expect((await screen.findByRole("alert")).textContent).toBe("B4Work is not running");
+      expect(onClose).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("dialogs validate minutes explicitly", () => {
+    it("refuses out-of-range or non-numeric minutes in StartFocusDialog and AddFocusDialog", async () => {
+      const start = vi.spyOn(api, "startFocus").mockResolvedValue({
+        session: makeFocusSession({ plannedMinutes: 30 }),
+      });
+      const log = vi.spyOn(api, "logManualFocus").mockResolvedValue({
+        session: makeFocusSession({ actualMinutes: 20, status: "completed" }),
+      });
+      const onClose = vi.fn();
+
+      const first = show(<StartFocusDialog onClose={onClose} />);
+      const startMinutes = screen.getByLabelText<HTMLInputElement>("Minutes");
+      expect(startMinutes.type).toBe("text");
+      expect(startMinutes.inputMode).toBe("numeric");
+      fireEvent.change(startMinutes, { target: { value: "0" } });
+      fireEvent.click(button("Start"));
+      expect(screen.getByRole("alert").textContent).toBe("Enter a whole number from 1 to 240.");
+      fireEvent.change(startMinutes, { target: { value: "250" } });
+      fireEvent.click(button("Start"));
+      expect(screen.getByRole("alert").textContent).toBe("Enter a whole number from 1 to 240.");
+      expect(start).not.toHaveBeenCalled();
+      fireEvent.change(startMinutes, { target: { value: "30" } });
+      fireEvent.click(button("Start"));
+      await waitFor(() => expect(start).toHaveBeenCalledWith({ plannedMinutes: 30 }, BATCH));
+      first.unmount();
+
+      show(<AddFocusDialog spaces={[]} dateKey="2026-12-22" onClose={onClose} />);
+      const addMinutes = screen.getByLabelText<HTMLInputElement>("Minutes");
+      expect(addMinutes.type).toBe("text");
+      expect(addMinutes.inputMode).toBe("numeric");
+      fireEvent.change(addMinutes, { target: { value: "12.5" } });
+      fireEvent.click(button("Add"));
+      expect(screen.getByRole("alert").textContent).toBe("Enter a whole number from 1 to 240.");
+      expect(log).not.toHaveBeenCalled();
+      fireEvent.change(addMinutes, { target: { value: "20" } });
+      fireEvent.click(button("Add"));
+      await waitFor(() =>
+        expect(log).toHaveBeenCalledWith(
+          { dateKey: "2026-12-22", actualMinutes: 20, spaceId: null },
+          BATCH,
+        ),
+      );
+    });
+  });
+
+  describe("makes a sound at the end", () => {
+    const play = vi.fn();
+
+    class FakeAudio {
+      currentTime = 0;
+      destination = {};
+      resume = async () => {};
+      suspend = async () => {};
+      createOscillator = () => ({
+        frequency: {},
+        connect: (to: object) => to,
+        start: play,
+        stop() {},
+      });
+      createGain = () => ({
+        gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        connect: (to: object) => to,
+      });
+    }
+
+    beforeEach(() => {
+      play.mockReset();
+      vi.stubGlobal("AudioContext", FakeAudio);
+    });
+
+    const waitUntilTheEnd = async (windows = 1) => {
+      vi.useFakeTimers();
+      const bootstrap = makeBootstrap({ activeFocusSession: makeFocusSession() });
+      for (let i = 0; i < windows; i += 1) renderHook(() => useNotifications(bootstrap, vi.fn()));
+      await act(() => vi.advanceTimersByTimeAsync(20 * 60_000 + 500));
+    };
+
+    it("if the user wants one", async () => {
+      show(<FocusWindow session={makeFocusSession()} onClose={vi.fn()} onOpenItem={vi.fn()} />);
+      const sound = screen.getByRole("switch", { name: "Sound at the end" });
+      expect(sound.getAttribute("aria-checked")).toBe("false");
+      await waitUntilTheEnd();
+      expect(play).not.toHaveBeenCalled();
+
+      // Turning it on is also a chance to hear it
+      fireEvent.click(sound);
+      expect(play).toHaveBeenCalledTimes(2);
+      cleanup();
+      await waitUntilTheEnd();
+      expect(play).toHaveBeenCalledTimes(4);
+    });
+
+    it("only in one of the open windows", async () => {
+      // As an older version has stored it
+      window.localStorage.setItem("b4work-focus-chime", "on");
+      const held = new Set<string>();
+      const request = async (name: string, _options: object, run: (lock: unknown) => unknown) => {
+        if (held.has(name)) return run(null);
+        held.add(name);
+        await run({ name });
+      };
+      const locks = { value: { request } };
+      vi.stubGlobal("navigator", Object.create(navigator, { locks }));
+      await waitUntilTheEnd(3);
+      expect(play).toHaveBeenCalledTimes(2);
+    });
+  });
+});

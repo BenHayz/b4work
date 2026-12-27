@@ -1,0 +1,112 @@
+import type {
+  CompleteFocusSessionInput,
+  FocusSession,
+  Item,
+  LogManualFocusSessionInput,
+} from "@b4work/contracts";
+import { formatDuration } from "@b4work/contracts/date";
+import { countOf } from "@b4work/contracts/words";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { api } from "./api.ts";
+import { prepareChime } from "./chime.ts";
+import { computeFocusCountdown, focusLabel } from "./focusFormat.ts";
+import { queueItemUpdate } from "./useItemMutations.ts";
+import { useStoredState } from "./useStoredState.ts";
+import { useUndoableChange } from "./useUndoableChange.ts";
+
+/** The longest that one focus session can be. */
+export const MAX_FOCUS_MINUTES = 240;
+
+/**
+ * What the user can do with the focus timer. Each of these says what it did, and can be undone. The
+ * answer is whether it worked.
+ */
+export function useFocusTimer() {
+  const queryClient = useQueryClient();
+  const { mutateAsync, isPending, error } = useUndoableChange();
+  const change = (run: (options: { batchId: string }) => Promise<string>) =>
+    mutateAsync({ run, topic: "focus" }).then(
+      () => true,
+      // Every failed change already shows a message
+      () => false,
+    );
+
+  return {
+    isBusy: isPending,
+    /** For a dialog, which covers the message about it. */
+    error,
+
+    start: (input: { plannedMinutes: number; itemId?: string; label?: string }) => {
+      prepareChime();
+      return change(async (options) => {
+        const { session } = await api.startFocus(input, options);
+        const subject = input.itemId || input.label ? ` on "${focusLabel(session)}"` : "";
+        return `Focusing${subject} for ${countOf(session.plannedMinutes, "minute")}`;
+      });
+    },
+
+    extend: (session: FocusSession, minutes: number) =>
+      change(async (options) => {
+        const before = session.plannedMinutes;
+        const { session: longer } = await api.extendFocus(session.id, minutes, options);
+        return `Added ${countOf(longer.plannedMinutes - before, "minute")} to the timer`;
+      }),
+
+    /** Counts the time that has passed, unless `actualMinutes` says otherwise. Can also complete the item. */
+    finish: (
+      session: FocusSession,
+      input: Omit<CompleteFocusSessionInput, "id"> = {},
+      item?: Item,
+    ) =>
+      change(async (options) => {
+        const { session: finished } = await api.completeFocus(session.id, input, options);
+        const added = `Added ${formatDuration(finished.actualMinutes)} of focus`;
+        if (!item) return added;
+        const patch = { completedAt: new Date().toISOString() };
+        return queueItemUpdate(queryClient, item.id, patch, options).then(
+          () => `${added} and completed "${item.title}"`,
+          () => `${added}, but could not complete "${item.title}"`,
+        );
+      }),
+
+    discard: (session: FocusSession) =>
+      change(async (options) => {
+        await api.cancelFocus(session.id, options);
+        return "Stopped the timer. The time doesn't count.";
+      }),
+
+    addByHand: (input: LogManualFocusSessionInput) =>
+      change(async (options) => {
+        const { session } = await api.logManualFocus(input, options);
+        return `Added ${formatDuration(session.actualMinutes)} of focus`;
+      }),
+
+    remove: (session: FocusSession) =>
+      change(async (options) => {
+        await api.deleteFocus(session.id, options);
+        return `Removed ${formatDuration(session.actualMinutes)} of focus`;
+      }),
+  };
+}
+
+/** What someone writes about a session while it still runs. It outlasts the window it is in. */
+export function useFocusNote(sessionId: string): [note: string, setNote: (note: string) => void] {
+  const [draft, setDraft] = useStoredState("b4work-focus-note", readDraft);
+  return [draft.sessionId === sessionId ? draft.note : "", (note) => setDraft({ sessionId, note })];
+}
+
+function readDraft(stored: unknown): { sessionId: string; note: string } {
+  const { sessionId, note } = (stored ?? {}) as Record<string, unknown>;
+  return { sessionId: String(sessionId ?? ""), note: String(note ?? "") };
+}
+
+/** How much of a running timer is left, every second anew. */
+export function useFocusCountdown(session: FocusSession) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return computeFocusCountdown(session, now);
+}

@@ -1,0 +1,45 @@
+import {
+  Archive,
+  Bot,
+  Calendar,
+  CheckCircle2,
+  Circle,
+  Clock,
+  FileText,
+  Filter,
+  Flame,
+  Lock,
+  type LucideIcon,
+} from "lucide-react";
+
+const VIEW_ICONS: Record<string, LucideIcon> = {
+  archive: Archive,
+  bot: Bot,
+  calendar: Calendar,
+  clock: Clock,
+  flame: Flame,
+  lock: Lock,
+};
+
+export const viewIcon = (name?: string): LucideIcon => VIEW_ICONS[name ?? ""] ?? Filter;
+
+/** The sign of an item, a page or a view, for a list that has all of them. */
+export function ThingIcon(props: {
+  type: "item" | "page" | "smart_view";
+  isDone?: boolean;
+  /** Of the Space that an item is in. */
+  color?: string | null;
+  /** Which icon a view has. */
+  icon?: string;
+}) {
+  if (props.type === "item") {
+    return props.isDone ? (
+      <CheckCircle2 aria-label="Done" className="h-4 w-4 shrink-0 text-success" />
+    ) : (
+      <Circle className="h-4 w-4 shrink-0" style={{ color: props.color ?? undefined }} />
+    );
+  }
+  if (props.type === "page") return <FileText aria-label="Page" className="h-4 w-4 shrink-0" />;
+  const Icon = viewIcon(props.icon);
+  return <Icon aria-label="View" className="h-4 w-4 shrink-0" />;
+}

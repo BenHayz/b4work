@@ -1,0 +1,238 @@
+import type { SmartView } from "@b4work/contracts";
+import { resolveSmartViewFilterToListQuery } from "@b4work/contracts/smartViews";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api.ts";
+import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
+import { ViewsPage } from "../shell/ViewsPage.tsx";
+import {
+  itemPage,
+  makeBootstrap,
+  makeItem,
+  makeLabel,
+  makeSpace,
+  show,
+  shownItems,
+} from "./fixtures.tsx";
+
+const SPACES = [makeSpace("app", "App"), makeSpace("home", "Home")];
+const LABELS = [makeLabel("bug", "Bug", "app"), makeLabel("errand", "Errand", "home")];
+
+const REPLIES: SmartView = {
+  id: "replies",
+  name: "Waiting for a reply",
+  icon: "filter",
+  color: "#6366f1",
+  filter: { waitingOn: "other", blockedState: "all", dueWindow: "any", includeCompleted: false },
+  createdAt: "2026-12-20T09:00:00.000Z",
+  updatedAt: "2026-12-20T09:00:00.000Z",
+};
+
+const ITEMS = [
+  makeItem("Ask for a quote", { spaceId: "home", priority: "low", dueAt: "2026-12-30T23:59:59Z" }),
+  makeItem("Renew passport", { priority: "high", dueAt: "2026-12-20T23:59:59Z" }),
+  makeItem("Crash report", { spaceId: "app", priority: "urgent", labelIds: ["bug"] }),
+];
+
+/** The page, with an address that remembers which view shows. */
+function openViews({ saved = [REPLIES], viewId }: { saved?: SmartView[]; viewId?: string } = {}) {
+  const listItems = vi.spyOn(api, "listItems").mockResolvedValue({
+    ...itemPage(ITEMS),
+    activeBlockingCounts: { "Renew passport": 3 },
+  });
+  vi.spyOn(api, "listSmartViews").mockResolvedValue({ smartViews: saved });
+  function Page() {
+    const [shownId, setShownId] = useState(viewId);
+    return (
+      <ViewsPage
+        bootstrap={makeBootstrap({ spaces: SPACES, labels: LABELS, smartViews: saved })}
+        initialViewId={shownId}
+        onSelectViewId={setShownId}
+        onOpenItem={() => {}}
+      />
+    );
+  }
+  show(<Page />);
+  return { listItems };
+}
+
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const choose = (field: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(field), { target: { value } });
+
+describe("Views", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    resetItemMutationStateForTests();
+  });
+
+  it("saves a new view and shows it", async () => {
+    openViews({ saved: [] });
+    let created: SmartView | null = null;
+    const refetch = { finish: () => {} };
+    vi.spyOn(api, "listSmartViews").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          refetch.finish = () => resolve({ smartViews: created ? [created] : [] });
+        }),
+    );
+    const createView = vi.spyOn(api, "createSmartView").mockImplementation(async (input) => {
+      created = { ...REPLIES, ...input, id: "new" };
+      return { smartView: created };
+    });
+    fireEvent.click(button("New view"));
+    const form = within(screen.getByLabelText("View name").closest("form") as HTMLElement);
+    expect((button("Save view") as HTMLButtonElement).disabled).toBe(true);
+    choose("View name", " Bugs to fix ");
+    choose("Space", "app");
+    // Labels of other Spaces would only make the view empty
+    expect(form.queryByRole("option", { name: "Errand" })).toBeNull();
+    choose("Label", "bug");
+    choose("Due", "next_7d");
+    fireEvent.click(form.getByRole("button", { name: "Urgent" }));
+    fireEvent.click(form.getByRole("button", { name: "High" }));
+    fireEvent.click(button("Save view"));
+
+    await screen.findByText('Created view "Bugs to fix"');
+    expect(createView.mock.lastCall?.[0]).toEqual({
+      name: "Bugs to fix",
+      filter: {
+        spaceId: "app",
+        labelId: "bug",
+        dueWindow: "next_7d",
+        priorities: ["urgent", "high"],
+        blockedState: "all",
+        includeCompleted: false,
+      },
+    });
+    expect(screen.queryByLabelText("View name")).toBeNull();
+    // Newly created view is immediately active in the cache before the refetch finishes
+    expect(button("Bugs to fix").getAttribute("aria-pressed")).toBe("true");
+    refetch.finish();
+    await waitFor(() => expect(button("Bugs to fix").getAttribute("aria-pressed")).toBe("true"));
+  });
+
+  it("changes a view that was saved, and leaves with Escape", async () => {
+    openViews({ viewId: "replies" });
+    const updateView = vi
+      .spyOn(api, "updateSmartView")
+      .mockImplementation(async (_id, patch) => ({ smartView: { ...REPLIES, ...patch } }));
+    fireEvent.click(button('Edit view "Waiting for a reply"'));
+    fireEvent.keyDown(screen.getByLabelText("View name"), { key: "Escape" });
+    expect(screen.queryByLabelText("View name")).toBeNull();
+
+    fireEvent.click(button('Edit view "Waiting for a reply"'));
+    choose("View name", "With someone else");
+    fireEvent.click(button("Save changes"));
+    await screen.findByText('Updated view "With someone else"');
+    expect(updateView).toHaveBeenCalledWith(
+      "replies",
+      { name: "With someone else", filter: REPLIES.filter },
+      { batchId: expect.any(String) },
+    );
+  });
+
+  it("deletes a view at once, closes its editor if open, and can bring it back", async () => {
+    openViews({ viewId: "replies" });
+    const deleteView = vi.spyOn(api, "deleteSmartView").mockResolvedValue({ deleted: true });
+    const undoBatch = vi.spyOn(api, "undoBatch").mockResolvedValue({ events: [] });
+    fireEvent.click(button('Edit view "Waiting for a reply"'));
+    expect(screen.getByLabelText("View name")).toBeTruthy();
+    fireEvent.click(button('Delete view "Waiting for a reply"'));
+    await screen.findByText('Deleted view "Waiting for a reply"');
+    expect(screen.queryByLabelText("View name")).toBeNull();
+    expect(button("High priority").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(button("Undo"));
+    await waitFor(() =>
+      expect(undoBatch).toHaveBeenCalledWith(deleteView.mock.lastCall?.[1]?.batchId),
+    );
+  });
+
+  it("says what to do when the Space of a view was deleted", async () => {
+    const { listItems } = openViews({
+      saved: [{ ...REPLIES, missingSpace: true, filter: { ...REPLIES.filter, spaceId: "gone" } }],
+      viewId: "replies",
+    });
+    expect(screen.getByText(/The Space of this view was deleted/)).toBeTruthy();
+    expect(listItems).not.toHaveBeenCalled();
+    const updateView = vi
+      .spyOn(api, "updateSmartView")
+      .mockResolvedValue({ smartView: { ...REPLIES, name: "Old" } });
+    fireEvent.click(button('Edit view "Waiting for a reply"'));
+    expect((screen.getByLabelText("Due") as HTMLSelectElement).disabled).toBe(true);
+    choose("View name", "Old");
+    fireEvent.click(button("Save changes"));
+    // The server would refuse a filter with a Space that is gone
+    await waitFor(() => expect(updateView.mock.lastCall?.[1]).toEqual({ name: "Old" }));
+  });
+
+  it("groups and sorts the items, and remembers it", async () => {
+    openViews();
+    await screen.findByText("Crash report");
+    expect(shownItems()).toEqual(["Ask for a quote", "Renew passport", "Crash report"]);
+    choose("Sort view items by", "priority");
+    expect(shownItems()).toEqual(["Crash report", "Renew passport", "Ask for a quote"]);
+    fireEvent.click(button("Sort direction: ascending"));
+    expect(shownItems()).toEqual(["Ask for a quote", "Renew passport", "Crash report"]);
+    choose("Group view items by", "due");
+    const headings = () =>
+      screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+    expect(headings()).toEqual(["Overdue1", "Due later1", "No due date1"]);
+    cleanup();
+
+    openViews();
+    await screen.findByText("Crash report");
+    expect(headings()).toEqual(["Overdue1", "Due later1", "No due date1"]);
+    choose("Group view items by", "none");
+    expect(shownItems()).toEqual(["Ask for a quote", "Renew passport", "Crash report"]);
+  });
+
+  it("finds items by their title, Space or label", async () => {
+    openViews();
+    await screen.findByText("Crash report");
+    const search = (value: string) => choose("Filter items in view", value);
+    search("PASS");
+    expect(shownItems()).toEqual(["Renew passport"]);
+    search("home");
+    expect(shownItems()).toEqual(["Ask for a quote"]);
+    search("bug");
+    expect(shownItems()).toEqual(["Crash report"]);
+    expect(screen.getByText("1 of 3 items")).toBeTruthy();
+    search("nothing like this");
+    fireEvent.click(button("Clear"));
+    expect(shownItems()).toHaveLength(3);
+  });
+
+  it("says what an item unblocks, and only mentions agents where they are on", async () => {
+    openViews();
+    await screen.findByText("Unblocks 3");
+    expect(button("With agents")).toBeTruthy();
+    cleanup();
+
+    const { modules } = makeBootstrap();
+    const withoutAgents = modules.map((module) =>
+      module.manifest.id === "agents" ? { ...module, globalMode: "disabled" as const } : module,
+    );
+    show(<ViewsPage bootstrap={makeBootstrap({ modules: withoutAgents })} onOpenItem={() => {}} />);
+    await screen.findByText("Unblocks 3");
+    expect(screen.queryByRole("button", { name: "With agents" })).toBeNull();
+  });
+
+  it("lets dueWindow override dueAfter and preserves explicit unscheduled=false", () => {
+    const overdue = resolveSmartViewFilterToListQuery(
+      {
+        blockedState: "all",
+        dueWindow: "overdue",
+        dueAfter: "2026-12-25",
+        unscheduled: false,
+        includeCompleted: false,
+      },
+      "2026-12-23",
+    );
+    expect(overdue.dueBefore).toBe("2026-12-22");
+    expect(overdue.dueAfter).toBeUndefined();
+    expect(overdue.unscheduled).toBe(false);
+  });
+});

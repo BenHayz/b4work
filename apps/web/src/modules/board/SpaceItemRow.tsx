@@ -1,0 +1,94 @@
+import type { Item } from "@b4work/contracts";
+import { useState } from "react";
+import { ItemBadges } from "../../ui/ItemBadges.tsx";
+import { ItemMenu } from "../../ui/ItemMenu.tsx";
+import { ItemRow } from "../../ui/ItemRow.tsx";
+import type { MenuEntry } from "../../ui/Menu.tsx";
+import { SubtaskChecklist } from "../../ui/SubtaskChecklist.tsx";
+import { SubtasksToggle } from "../../ui/SubtasksToggle.tsx";
+import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
+import type { SpaceViewProps } from "../types.ts";
+import type { SpaceList } from "./useSpaceList.ts";
+
+/** How many of the Space's own fields fit in a row. */
+const SHOWN_FIELDS = 2;
+
+/** An item in a list of its Space, with its subtasks. */
+export function SpaceItemRow(props: {
+  view: SpaceViewProps;
+  list: SpaceList;
+  item: Item;
+  /** Leave it out where the place in the list says it already. */
+  showsStatus?: boolean;
+  /** What only this list can do with an item. */
+  extra?: readonly MenuEntry[];
+}) {
+  const { view, list, item } = props;
+  const { statuses, fieldDefinitions } = view.space;
+  const { actions } = list;
+  const [showsSubtasks, setShowsSubtasks] = useState(false);
+  const isCanceled = statuses.find(({ id }) => id === item.statusId)?.group === "canceled";
+  return (
+    <div>
+      <ItemRow
+        item={item}
+        rowIndex={list.places.get(item.id)}
+        canceled={isCanceled}
+        focused={list.focusedId === item.id}
+        selection={list.selection}
+        onToggleDone={() => actions.toggleDone(item)}
+        onOpen={() => view.onOpenItem(item.id)}
+        badges={
+          <>
+            <SubtasksToggle
+              title={item.title}
+              count={view.subtaskCounts[item.id]}
+              open={showsSubtasks}
+              onToggle={() => setShowsSubtasks((v) => !v)}
+            />
+            <ItemBadges
+              item={item}
+              closed={Boolean(item.completedAt) || isCanceled}
+              todayKey={actions.todayKey}
+              labelById={list.labelById}
+              blockerCount={view.activeBlockerCounts?.[item.id]}
+              blockingCount={view.activeBlockingCounts?.[item.id]}
+              fields={view.customFieldsEnabled ? fieldDefinitions.slice(0, SHOWN_FIELDS) : []}
+            />
+          </>
+        }
+        menu={
+          <ItemMenu
+            item={item}
+            actions={actions}
+            canSchedule={list.canSchedule}
+            canFocus={list.canFocus}
+            statuses={statuses}
+            extra={props.extra}
+          />
+        }
+      >
+        {props.showsStatus && (
+          <select
+            aria-label={`Status for "${item.title}"`}
+            value={item.statusId ?? ""}
+            onChange={(e) => {
+              const status = statuses.find((st) => st.id === e.target.value);
+              if (status) actions.setStatus(item, status);
+            }}
+            className={`${QUIET_FIELD} hidden w-28 shrink-0 text-ink-secondary sm:block`}
+          >
+            {statuses.map((st) => (
+              <option key={st.id} value={st.id}>
+                {st.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </ItemRow>
+      {showsSubtasks && (
+        <SubtaskChecklist belowRow parentItem={item} onOpenItem={view.onOpenItem} />
+      )}
+    </div>
+  );
+}
