@@ -1,17 +1,42 @@
 import {
   DateKeySchema,
+  type DaySlot,
   DEFAULT_DAEMON_PORT,
   formatIcsMorningTrigger,
+  formatPlainDuration,
+  getLocalDateKey,
+  type ItemPriority,
+  type SpaceWithMeta,
   shiftDateKey,
+  shiftDateKeyMonths,
 } from "@b4work/contracts";
+import { comingDates } from "@b4work/contracts/recurrence";
+import { readRequestFields } from "@b4work/contracts/requests";
 import type { CoreContext } from "./context.ts";
 import * as cyclesDomain from "./cycles.ts";
 import { B4WorkError } from "./errors.ts";
 import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 import { formatModuleDisabledMessage } from "./modules.ts";
+import { markdownToPlainText, truncateUtf16Safe } from "./plainText.ts";
 import { getReminderSettings } from "./reminders.ts";
 import * as spacesDomain from "./spaces.ts";
+
+/** How many months ahead to project future occurrences of open repeating items. */
+export const CALENDAR_REPEAT_HORIZON_MONTHS = 3;
+
+const DAY_SLOT_LABELS: Record<DaySlot, string> = {
+  morning: "Morning",
+  afternoon: "Afternoon",
+  evening: "Evening",
+};
+
+const PRIORITY_LABELS: Record<Exclude<ItemPriority, "none">, string> = {
+  urgent: "Urgent",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+};
 
 export interface CalendarIcsExportOptions {
   /** Scope to a specific Space ID, `null` for No Space items only, or `undefined` for all allowed scopes. */
@@ -148,10 +173,23 @@ function isImportedIcsItem(item: {
   return false;
 }
 
+function isRepeatingRequestItem(
+  item: { repeatRule: { frequency: string } | null },
+  spaceEntry: SpaceWithMeta | null,
+): boolean {
+  if (item.repeatRule?.frequency !== "monthly" || !spaceEntry) return false;
+  const customFieldsOn = spaceEntry.modules.some(
+    (m) => m.manifest.id === "custom_fields" && m.effectiveEnabled,
+  );
+  if (!customFieldsOn) return false;
+  return readRequestFields(spaceEntry.space.settings, spaceEntry.fieldDefinitions) !== null;
+}
+
 /**
  * Generates an RFC 5545 `text/calendar` feed for B4Work scheduled items, due-date milestones,
- * and active/upcoming Focus Cycles, enforcing `calendar` & `cycles` module gating, echo-loop
- * exclusion, privacy-by-default (`summaryOnly: true`), strict escaping, and 75-octet folding.
+ * projected future occurrences of open repeating items (~3 months ahead), and active/upcoming
+ * Focus Cycles, enforcing `calendar` & `cycles` module gating, echo-loop exclusion,
+ * privacy-by-default (`summaryOnly: true`), plain-text notes, strict escaping, and 75-octet folding.
  */
 export function exportCalendarIcs(
   ctx: CoreContext,
@@ -214,7 +252,10 @@ export function exportCalendarIcs(
     options.reminderTime ?? reminderSettings.morningReminderTime,
   );
   const baseOrigin = normalizeCalendarBaseUrl(options.baseUrl);
-  const dtstamp = formatUtcDtstamp(options.now ?? new Date(ctx.nowIso()));
+  const now = options.now ?? new Date(ctx.nowIso());
+  const dtstamp = formatUtcDtstamp(now);
+  const todayKey = options.now ? getLocalDateKey(options.now) : ctx.todayDateKey();
+  const repeatHorizonEnd = shiftDateKeyMonths(todayKey, CALENDAR_REPEAT_HORIZON_MONTHS);
 
   const completedSql = includeCompleted
     ? ""
@@ -271,17 +312,52 @@ export function exportCalendarIcs(
     "X-PUBLISHED-TTL:PT15M",
   ];
 
+  // Resolve mentioned item titles strictly within this feed's allowed Space scope
+  const titleCache = new Map<string, string | null>();
+  const resolveItemTitle = (idPrefix: string): string | null => {
+    const needle = idPrefix.trim().toLowerCase();
+    if (needle.length < 6) return null;
+    if (titleCache.has(needle)) return titleCache.get(needle) ?? null;
+    const matched = ctx.conn.db
+      .prepare(
+        `SELECT i.title, i.space_id
+         FROM items i
+         LEFT JOIN spaces sp ON sp.id = i.space_id
+         WHERE lower(i.id) LIKE ? ESCAPE '\\'
+           AND i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         ORDER BY i.id ASC
+         LIMIT 2`,
+      )
+      .all(`${needle.replace(/[\\%_]/g, "\\$&")}%`) as Array<{
+      title: string;
+      space_id: string | null;
+    }>;
+    let resolved: string | null = null;
+    if (matched.length === 1 && matched[0]) {
+      const row = matched[0];
+      const inScope = row.space_id === null ? includePersonal : allowedSpaceIds.has(row.space_id);
+      if (inScope) resolved = row.title;
+    }
+    titleCache.set(needle, resolved);
+    return resolved;
+  };
+
   const emitItemDescription = (item: ReturnType<typeof mapItemRow>, spaceName: string | null) => {
     if (summaryOnly) return null;
-    const parts: string[] = [];
-    if (spaceName) parts.push(`Space: ${spaceName}`);
-    if (item.priority !== "none") parts.push(`Priority: ${item.priority}`);
-    if (item.estimatedMinutes !== null) parts.push(`Estimate: ~${item.estimatedMinutes}m`);
-    if (item.daySlot) parts.push(`Time of day: ${item.daySlot}`);
-    const body = item.description.trim();
-    if (body) parts.push(body);
-    if (parts.length === 0) return null;
-    return parts.join("\n").slice(0, 2000);
+    const metaLines: string[] = [];
+    if (spaceName) metaLines.push(`Space: ${spaceName}`);
+    if (item.priority !== "none") metaLines.push(`Priority: ${PRIORITY_LABELS[item.priority]}`);
+    if (item.estimatedMinutes !== null) {
+      metaLines.push(`Estimate: ${formatPlainDuration(item.estimatedMinutes)}`);
+    }
+    if (item.daySlot) metaLines.push(`Time of day: ${DAY_SLOT_LABELS[item.daySlot]}`);
+    const body = markdownToPlainText(item.description, { resolveItemTitle, maxLength: 2000 });
+    const sections: string[] = [];
+    if (metaLines.length > 0) sections.push(metaLines.join("\n"));
+    if (body) sections.push(body);
+    if (sections.length === 0) return null;
+    return truncateUtf16Safe(sections.join("\n\n"), 2000);
   };
 
   const emitDueAlarm = (title: string) => {
@@ -292,56 +368,98 @@ export function exportCalendarIcs(
     lines.push("END:VALARM");
   };
 
+  const emitItemEvent = (params: {
+    uid: string;
+    dateKey: string;
+    summary: string;
+    itemUrl: string;
+    spaceName: string | null;
+    desc: string | null;
+    alarmTitle: string | null;
+  }) => {
+    const start = toIcsDate(params.dateKey);
+    const end = nextDayIcsDate(params.dateKey);
+    if (!start || !end) return;
+    lines.push("BEGIN:VEVENT");
+    lines.push(`UID:${params.uid}`);
+    lines.push(`DTSTAMP:${dtstamp}`);
+    lines.push(`DTSTART;VALUE=DATE:${start}`);
+    lines.push(`DTEND;VALUE=DATE:${end}`);
+    lines.push(`SUMMARY:${escapeIcsText(params.summary)}`);
+    lines.push("STATUS:CONFIRMED");
+    lines.push("TRANSP:TRANSPARENT");
+    lines.push(`URL:${params.itemUrl}`);
+    if (params.spaceName) lines.push(`CATEGORIES:${escapeIcsText(params.spaceName)}`);
+    if (params.desc) lines.push(`DESCRIPTION:${escapeIcsText(params.desc)}`);
+    if (params.alarmTitle) {
+      emitDueAlarm(params.alarmTitle);
+    }
+    lines.push("END:VEVENT");
+  };
+
   for (const item of scopedItems) {
-    const spaceName = item.spaceId ? (spaceById.get(item.spaceId)?.space.name ?? null) : null;
+    const spaceEntry = item.spaceId ? (spaceById.get(item.spaceId) ?? null) : null;
+    const spaceName = spaceEntry?.space.name ?? null;
+    const isClosed = closedItemIds.has(item.id);
     const donePrefix = item.completedAt ? "[Done] " : "";
     const safeId = sanitizeUidPart(item.id);
     const desc = emitItemDescription(item, spaceName);
     const itemUrl = buildItemCalendarUrl(baseOrigin, item.id);
     const dueKey = extractDueDateKey(item.dueAt);
-    const canRemindDue = includeReminders && !closedItemIds.has(item.id);
+    const canRemindDue = includeReminders && !isClosed;
 
     if (item.scheduledFor) {
-      const start = toIcsDate(item.scheduledFor);
-      const end = nextDayIcsDate(item.scheduledFor);
-      if (start && end) {
-        lines.push("BEGIN:VEVENT");
-        lines.push(`UID:b4work-item-${safeId}@local`);
-        lines.push(`DTSTAMP:${dtstamp}`);
-        lines.push(`DTSTART;VALUE=DATE:${start}`);
-        lines.push(`DTEND;VALUE=DATE:${end}`);
-        lines.push(`SUMMARY:${escapeIcsText(`${donePrefix}${item.title}`)}`);
-        lines.push("STATUS:CONFIRMED");
-        lines.push("TRANSP:TRANSPARENT");
-        lines.push(`URL:${itemUrl}`);
-        if (spaceName) lines.push(`CATEGORIES:${escapeIcsText(spaceName)}`);
-        if (desc) lines.push(`DESCRIPTION:${escapeIcsText(desc)}`);
-        if (canRemindDue && dueKey === item.scheduledFor) {
-          emitDueAlarm(item.title);
-        }
-        lines.push("END:VEVENT");
-      }
+      emitItemEvent({
+        uid: `b4work-item-${safeId}@local`,
+        dateKey: item.scheduledFor,
+        summary: `${donePrefix}${item.title}`,
+        itemUrl,
+        spaceName,
+        desc,
+        alarmTitle: canRemindDue && dueKey === item.scheduledFor ? item.title : null,
+      });
     }
 
     if (dueKey && dueKey !== item.scheduledFor) {
-      const start = toIcsDate(dueKey);
-      const end = nextDayIcsDate(dueKey);
-      if (start && end) {
-        lines.push("BEGIN:VEVENT");
-        lines.push(`UID:b4work-due-${safeId}@local`);
-        lines.push(`DTSTAMP:${dtstamp}`);
-        lines.push(`DTSTART;VALUE=DATE:${start}`);
-        lines.push(`DTEND;VALUE=DATE:${end}`);
-        lines.push(`SUMMARY:${escapeIcsText(`${donePrefix}[Due] ${item.title}`)}`);
-        lines.push("STATUS:CONFIRMED");
-        lines.push("TRANSP:TRANSPARENT");
-        lines.push(`URL:${itemUrl}`);
-        if (spaceName) lines.push(`CATEGORIES:${escapeIcsText(spaceName)}`);
-        if (desc) lines.push(`DESCRIPTION:${escapeIcsText(desc)}`);
-        if (canRemindDue) {
-          emitDueAlarm(item.title);
-        }
-        lines.push("END:VEVENT");
+      emitItemEvent({
+        uid: `b4work-due-${safeId}@local`,
+        dateKey: dueKey,
+        summary: `${donePrefix}[Due] ${item.title}`,
+        itemUrl,
+        spaceName,
+        desc,
+        alarmTitle: canRemindDue ? item.title : null,
+      });
+    }
+
+    if (
+      !isClosed &&
+      item.repeatRule?.from === "scheduled" &&
+      (item.scheduledFor !== null || dueKey !== null) &&
+      !isRepeatingRequestItem(item, spaceEntry)
+    ) {
+      const futureDates = comingDates(item, {
+        from: todayKey,
+        to: repeatHorizonEnd,
+        todayKey,
+      });
+      const isDueOnly = !item.scheduledFor && dueKey !== null;
+      const isProjectedDue =
+        isDueOnly || (item.scheduledFor !== null && dueKey === item.scheduledFor);
+      const projectedPrefix = isDueOnly ? "↻ [Due] " : "↻ ";
+      const uidKind = isDueOnly ? "due" : "item";
+
+      for (const dateKey of futureDates) {
+        if (dateKey === item.scheduledFor || dateKey === dueKey) continue;
+        emitItemEvent({
+          uid: `b4work-${uidKind}-${safeId}-repeat-${dateKey}@local`,
+          dateKey,
+          summary: `${projectedPrefix}${item.title}`,
+          itemUrl,
+          spaceName,
+          desc,
+          alarmTitle: canRemindDue && isProjectedDue ? item.title : null,
+        });
       }
     }
   }

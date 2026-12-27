@@ -65,7 +65,12 @@ export {
   verifySqliteBackup,
 } from "./backup.ts";
 export type { CalendarIcsExportOptions } from "./calendarExport.ts";
-export { escapeIcsText, exportCalendarIcs, foldIcsLine } from "./calendarExport.ts";
+export {
+  CALENDAR_REPEAT_HORIZON_MONTHS,
+  escapeIcsText,
+  exportCalendarIcs,
+  foldIcsLine,
+} from "./calendarExport.ts";
 export type { CommandDefinition } from "./commands.ts";
 export { CommandRegistry } from "./commands.ts";
 export type {
@@ -151,6 +156,8 @@ export {
 } from "./mirrorPaths.ts";
 export type { ModuleDisabledMessageOptions } from "./modules.ts";
 export { formatModuleDisabledMessage } from "./modules.ts";
+export type { MarkdownToPlainTextOptions } from "./plainText.ts";
+export { markdownToPlainText, toMarkdown } from "./plainText.ts";
 export {
   computeNextOccurrenceDate,
   diffDateKeys,

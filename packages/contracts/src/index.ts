@@ -24,6 +24,7 @@ export {
   formatLastSignLabel,
   formatLocalMoment,
   formatMultiDayTitle,
+  formatPlainDuration,
   formatSilentSince,
   formatSinceLabel,
   getLocalDateKey,
