@@ -90,6 +90,7 @@ jobs:
 
   install:
     needs: package
+    if: always() && !cancelled() && needs.package.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -114,6 +115,7 @@ jobs:
 
   mac-app:
     needs: package
+    if: always() && !cancelled() && needs.package.result == 'success'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
