@@ -4,8 +4,21 @@ import { parseItemMentionHref } from "@b4work/contracts/itemMentions";
 import { extractMarkdownChecklists, wikiLinkAt } from "@b4work/contracts/wikiLinks";
 import { Marked } from "marked";
 import { ITEM_MENTION_RE } from "../editor/markdown/document.ts";
-import { fileLinkAttributes } from "./files.ts";
+import {
+  externalPictureSite,
+  fileLinkAttributes,
+  missingPicture,
+  scrubUrlControlChars,
+} from "./files.ts";
+import { createGuardedEmStrongTokenizer } from "./markedGuards.ts";
 import { mentionLabel } from "./mentions.ts";
+
+/** Texts longer than this show their beginning first in previews, with a "Show all" button. */
+export const MARKDOWN_PREVIEW_LONG_THRESHOLD = 50_000;
+/** Initial slice rendered before clicking "Show all" on very long texts. */
+export const MARKDOWN_PREVIEW_INITIAL_CHARS = 25_000;
+/** Plain-language notice shown when Markdown formatting fails and raw text is displayed instead. */
+export const MARKDOWN_FORMAT_FALLBACK_NOTICE = "This text can't be shown with its formatting.";
 
 /*
  * Turns Markdown into HTML that is safe to show, whoever wrote it. Only known tags and attributes
@@ -113,16 +126,6 @@ const PREVIEW_ALLOWED_TAGS = new Set([
 const WIKI_LINK_SKIP_ANCESTORS = new Set(["code", "pre", "a", "kbd", "button"]);
 const SAFE_RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 
-function scrubUrlControlChars(raw: string): string {
-  let out = "";
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) continue;
-    out += raw[i] ?? "";
-  }
-  return out.trim();
-}
-
 function isSafePreviewHref(raw: string): { safe: boolean; normalized: string; external: boolean } {
   const normalized = scrubUrlControlChars(raw);
   const slashNormalized = normalized.replace(/\\/g, "/");
@@ -136,23 +139,49 @@ function isSafePreviewHref(raw: string): { safe: boolean; normalized: string; ex
   return { safe: true, normalized, external: false };
 }
 
-function isSafePreviewImgSrc(raw: string): { safe: boolean; normalized: string } {
+type PreviewImgSrc =
+  | { kind: "file" | "remote" | "data"; normalized: string }
+  | { kind: "blocked_internal" | "unsafe"; normalized: "" };
+
+function isSafePreviewImgSrc(raw: string): PreviewImgSrc {
   const normalized = scrubUrlControlChars(raw);
   const slashNormalized = normalized.replace(/\\/g, "/");
   if (!normalized || slashNormalized.startsWith("//")) {
-    return { safe: false, normalized: "" };
-  }
-  if (/^https?:\/\//i.test(normalized)) {
-    return { safe: true, normalized };
+    return { kind: "unsafe", normalized: "" };
   }
   if (SAFE_RASTER_DATA_URI_RE.test(normalized)) {
-    return { safe: true, normalized };
+    return { kind: "data", normalized };
+  }
+  if (readFileAddress(normalized) !== null) {
+    return { kind: "file", normalized };
+  }
+  if (/^https?:\/\//i.test(normalized)) {
+    if (externalPictureSite(normalized) !== null) {
+      return { kind: "remote", normalized };
+    }
+    // Same-origin http(s) URL pointing at this app itself (not a valid `/files/...` path)
+    try {
+      const url = new URL(normalized);
+      if (
+        (url.protocol === "http:" || url.protocol === "https:") &&
+        typeof window !== "undefined" &&
+        window.location?.origin &&
+        url.origin === window.location.origin
+      ) {
+        return { kind: "blocked_internal", normalized: "" };
+      }
+    } catch {
+      // Malformed URL falls through to unsafe
+    }
+    return { kind: "unsafe", normalized: "" };
   }
   // Reject any other scheme (javascript:, data:image/svg+xml, file:, blob:, vbscript:, etc.)
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalized)) {
-    return { safe: false, normalized: "" };
+    return { kind: "unsafe", normalized: "" };
   }
-  return { safe: true, normalized };
+  // Any other relative/internal address outside `/files/...` (e.g. `/api/export?format=json`,
+  // `/files/../api/export`) must not be fetched by the browser.
+  return { kind: "blocked_internal", normalized: "" };
 }
 
 function sanitizePreviewNode(
@@ -199,9 +228,17 @@ function sanitizePreviewNode(
   if (tag === "img") {
     const rawSrc = el.getAttribute("src") ?? "";
     const checkedSrc = isSafePreviewImgSrc(rawSrc);
-    if (!checkedSrc.safe) return null;
+    if (checkedSrc.kind === "unsafe") return null;
     const alt = el.getAttribute("alt");
-    if (linkRemoteImages && /^https?:/i.test(checkedSrc.normalized)) {
+    if (checkedSrc.kind === "blocked_internal") {
+      const note = outDoc.createElement("span");
+      note.textContent = missingPicture("", alt ?? "");
+      const frame = outDoc.createElement("span");
+      frame.setAttribute("class", "picture");
+      frame.appendChild(note);
+      return frame;
+    }
+    if (linkRemoteImages && checkedSrc.kind === "remote") {
       const label = alt || checkedSrc.normalized;
       if (el.closest("a")) return outDoc.createTextNode(label);
       const link = outDoc.createElement("a");
@@ -304,8 +341,10 @@ function hydratePreviewWikiLinks(container: HTMLElement, doc: Document): void {
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
-    const tag = (node as HTMLElement).tagName.toLowerCase();
-    const skip = insideSkipped || WIKI_LINK_SKIP_ANCESTORS.has(tag);
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    const skip =
+      insideSkipped || WIKI_LINK_SKIP_ANCESTORS.has(tag) || el.classList.contains("picture");
     for (const child of Array.from(node.childNodes)) {
       walk(child, skip);
     }
@@ -580,7 +619,10 @@ function hydratePreviewCallouts(
             cur.remove();
             break;
           }
-          if (CALLOUT_ALLOWED_TITLE_INLINE_TAGS.has(tag)) {
+          if (
+            CALLOUT_ALLOWED_TITLE_INLINE_TAGS.has(tag) &&
+            !(tag === "span" && (cur as HTMLElement).classList.contains("picture"))
+          ) {
             titleFragment.appendChild(cur);
             continue;
           }
@@ -633,67 +675,200 @@ function hydratePreviewCallouts(
   }
 }
 
+function closeUnclosedCodeFence(markdown: string): string {
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  let activeFenceChar: "`" | "~" | null = null;
+  let activeFenceLen = 0;
+  let activeBqPrefix = "";
+  let activeBqCount = 0;
+
+  for (const line of lines) {
+    let idx = 0;
+    let bqCount = 0;
+    const len = line.length;
+    while (idx < len) {
+      let sp = 0;
+      while (sp < 3 && idx + sp < len && line.charCodeAt(idx + sp) === 32) sp += 1;
+      if (idx + sp < len && line.charCodeAt(idx + sp) === 62) {
+        bqCount += 1;
+        idx += sp + 1;
+        if (idx < len && line.charCodeAt(idx) === 32) idx += 1;
+      } else {
+        break;
+      }
+    }
+    const rest = idx === 0 ? line : line.slice(idx);
+
+    if (activeFenceChar !== null) {
+      if (bqCount < activeBqCount) {
+        activeFenceChar = null;
+        activeFenceLen = 0;
+        activeBqPrefix = "";
+        activeBqCount = 0;
+      } else {
+        const closeRe = new RegExp(`^[ ]{0,3}${activeFenceChar}{${activeFenceLen},}[ \\t]*$`);
+        if (closeRe.test(rest)) {
+          activeFenceChar = null;
+          activeFenceLen = 0;
+          activeBqPrefix = "";
+          activeBqCount = 0;
+        }
+        continue;
+      }
+    }
+
+    const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(rest);
+    if (openMatch?.[1]) {
+      const marker = openMatch[1];
+      const info = openMatch[2] ?? "";
+      const ch = marker[0] as "`" | "~";
+      if (ch === "~" || !info.includes("`")) {
+        activeFenceChar = ch;
+        activeFenceLen = marker.length;
+        activeBqPrefix = idx === 0 ? "" : line.slice(0, idx);
+        activeBqCount = bqCount;
+      }
+    }
+  }
+
+  if (activeFenceChar === null) return markdown;
+  return `${markdown}\n${activeBqPrefix}${activeFenceChar.repeat(activeFenceLen)}`;
+}
+
+/**
+ * Slices the beginning of a very long Markdown string at a clean paragraph, line, or word boundary
+ * without splitting surrogate pairs or leaving a fenced code block unclosed. Preserves 1-based line
+ * numbers for all lines in the returned prefix so interactive checkboxes still toggle accurately.
+ */
+export function sliceMarkdownPreview(
+  markdown: string,
+  maxChars = MARKDOWN_PREVIEW_INITIAL_CHARS,
+): string {
+  if (markdown.length <= maxChars) return markdown;
+  const windowStart = Math.floor(maxChars * 0.8);
+  const spaceWindowStart = Math.floor(maxChars * 0.9);
+
+  let cut = markdown.lastIndexOf("\n\n", maxChars);
+  if (cut < windowStart) {
+    cut = markdown.lastIndexOf("\n", maxChars);
+  }
+  if (cut < windowStart) {
+    const lastSpace = markdown.lastIndexOf(" ", maxChars);
+    const lastTab = markdown.lastIndexOf("\t", maxChars);
+    const bestWs = Math.max(lastSpace, lastTab);
+    cut = bestWs >= spaceWindowStart ? bestWs : maxChars;
+  }
+  if (cut <= 0) cut = maxChars;
+  // Never split a UTF-16 surrogate pair
+  if (cut < markdown.length) {
+    const prevCode = markdown.charCodeAt(cut - 1);
+    if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+      cut -= 1;
+    }
+  }
+  return closeUnclosedCodeFence(markdown.slice(0, cut).trimEnd());
+}
+
+function buildPlainTextFallbackHtml(markdown: string): string {
+  if (typeof DOMParser === "undefined") return "";
+  const outDoc = new DOMParser().parseFromString("", "text/html");
+  const notice = outDoc.createElement("p");
+  notice.setAttribute("data-format-fallback-notice", "");
+  notice.textContent = MARKDOWN_FORMAT_FALLBACK_NOTICE;
+  const pre = outDoc.createElement("pre");
+  pre.setAttribute("data-format-fallback", "");
+  pre.textContent = markdown;
+  outDoc.body.append(notice, pre);
+  return outDoc.body.innerHTML;
+}
+
+export interface SafePreviewResult {
+  html: string;
+  /** True when Markdown formatting threw and the HTML contains the plain-text fallback. */
+  fallback: boolean;
+}
+
+/**
+ * Renders full GFM Markdown into strictly allowlist-sanitized HTML, falling back cleanly to
+ * escaped plain text with a quiet notice if formatting fails (e.g., deeply nested blockquotes).
+ */
+export function renderSafePreviewHtml(
+  markdown: string,
+  options?: PreviewRenderOptions,
+): SafePreviewResult {
+  if (!markdown.trim()) return { html: "", fallback: false };
+  if (typeof DOMParser === "undefined") {
+    return { html: "", fallback: false };
+  }
+
+  try {
+    const gfmCheckMarker =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `bhchk_${crypto.randomUUID()}`
+        : `bhchk_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
+    const previewParser = new Marked({
+      gfm: true,
+      breaks: true,
+      tokenizer: createGuardedEmStrongTokenizer({
+        maxUnmatchedWork: 250_000,
+        onLimitExceeded: "plain",
+      }),
+      renderer: {
+        checkbox(arg: boolean | { checked?: boolean }) {
+          const checked = typeof arg === "boolean" ? arg : Boolean(arg?.checked);
+          return `<span data-bh-gfm-check="${gfmCheckMarker}" data-checked="${checked ? "1" : "0"}"></span>`;
+        },
+        blockquote(token: { tokens?: MarkedTokenLike[] } | string) {
+          if (typeof token === "string") return `<blockquote>\n${token}</blockquote>\n`;
+          const body = (this as { parser: { parse: (t: unknown[]) => string } }).parser.parse(
+            token.tokens ?? [],
+          );
+          const attr = isCalloutBlockquoteToken(token)
+            ? ` data-bh-callout-ok="${gfmCheckMarker}"`
+            : "";
+          return `<blockquote${attr}>\n${body}</blockquote>\n`;
+        },
+        text(token) {
+          // The sanitizer drops the comment, but it keeps an escaped "\[[Page]]" from becoming a link
+          return token.type === "escape" && token.text === "[" ? "[<!---->" : false;
+        },
+      },
+    });
+    const rawHtml = previewParser.parse(markdown.replace(/\r\n/g, "\n"), { async: false });
+    const parser = new DOMParser();
+    const parsedDoc = parser.parseFromString(rawHtml, "text/html");
+    const outDoc = parser.parseFromString("", "text/html");
+
+    const linkRemoteImages = Boolean(options?.linkRemoteImages);
+    for (const child of Array.from(parsedDoc.body.childNodes)) {
+      const clean = sanitizePreviewNode(child, outDoc, gfmCheckMarker, linkRemoteImages);
+      if (clean) outDoc.body.appendChild(clean);
+    }
+
+    hydratePreviewCallouts(outDoc.body, outDoc, gfmCheckMarker);
+    hydrateOwnPictures(outDoc.body, outDoc);
+    if (options?.wikiLinks !== false) hydratePreviewWikiLinks(outDoc.body, outDoc);
+    if (options?.mentionedItem) {
+      hydrateMentionedItems(outDoc.body, outDoc, gfmCheckMarker, options.mentionedItem);
+    } else {
+      stripUnresolvedMentionMarkers(outDoc.body, outDoc, gfmCheckMarker);
+    }
+    if (options?.interactiveChecklists) hydrateInteractiveChecklists(outDoc.body, markdown);
+    if (options?.mentionedItem) hydrateLinkedChecklistBoxes(outDoc.body, options.mentionedItem);
+    return { html: outDoc.body.innerHTML.trim(), fallback: false };
+  } catch {
+    return { html: buildPlainTextFallbackHtml(markdown), fallback: true };
+  }
+}
+
 /**
  * Renders full GFM Markdown (tables, images, H1–H6, checklists, blockquotes, callouts, fenced code)
  * into strictly allowlist-sanitized HTML with post-sanitization callouts, clickable `[[Wiki-Links]]`,
- * and optional post-sanitization interactive checklists.
+ * and optional post-sanitization interactive checklists. Never throws on pathological input.
  */
 export function markdownToSafePreviewHtml(
   markdown: string,
   options?: PreviewRenderOptions,
 ): string {
-  if (!markdown.trim()) return "";
-  if (typeof DOMParser === "undefined") {
-    return "";
-  }
-  const gfmCheckMarker =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? `bhchk_${crypto.randomUUID()}`
-      : `bhchk_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
-  const previewParser = new Marked({
-    gfm: true,
-    breaks: true,
-    renderer: {
-      checkbox(arg: boolean | { checked?: boolean }) {
-        const checked = typeof arg === "boolean" ? arg : Boolean(arg?.checked);
-        return `<span data-bh-gfm-check="${gfmCheckMarker}" data-checked="${checked ? "1" : "0"}"></span>`;
-      },
-      blockquote(token: { tokens?: MarkedTokenLike[] } | string) {
-        if (typeof token === "string") return `<blockquote>\n${token}</blockquote>\n`;
-        const body = (this as { parser: { parse: (t: unknown[]) => string } }).parser.parse(
-          token.tokens ?? [],
-        );
-        const attr = isCalloutBlockquoteToken(token)
-          ? ` data-bh-callout-ok="${gfmCheckMarker}"`
-          : "";
-        return `<blockquote${attr}>\n${body}</blockquote>\n`;
-      },
-      text(token) {
-        // The sanitizer drops the comment, but it keeps an escaped "\[[Page]]" from becoming a link
-        return token.type === "escape" && token.text === "[" ? "[<!---->" : false;
-      },
-    },
-  });
-  const rawHtml = previewParser.parse(markdown.replace(/\r\n/g, "\n"), { async: false });
-  const parser = new DOMParser();
-  const parsedDoc = parser.parseFromString(rawHtml, "text/html");
-  const outDoc = parser.parseFromString("", "text/html");
-
-  const linkRemoteImages = Boolean(options?.linkRemoteImages);
-  for (const child of Array.from(parsedDoc.body.childNodes)) {
-    const clean = sanitizePreviewNode(child, outDoc, gfmCheckMarker, linkRemoteImages);
-    if (clean) outDoc.body.appendChild(clean);
-  }
-
-  hydratePreviewCallouts(outDoc.body, outDoc, gfmCheckMarker);
-  hydrateOwnPictures(outDoc.body, outDoc);
-  if (options?.wikiLinks !== false) hydratePreviewWikiLinks(outDoc.body, outDoc);
-  if (options?.mentionedItem) {
-    hydrateMentionedItems(outDoc.body, outDoc, gfmCheckMarker, options.mentionedItem);
-  } else {
-    stripUnresolvedMentionMarkers(outDoc.body, outDoc, gfmCheckMarker);
-  }
-  if (options?.interactiveChecklists) hydrateInteractiveChecklists(outDoc.body, markdown);
-  if (options?.mentionedItem) hydrateLinkedChecklistBoxes(outDoc.body, options.mentionedItem);
-  return outDoc.body.innerHTML.trim();
+  return renderSafePreviewHtml(markdown, options).html;
 }

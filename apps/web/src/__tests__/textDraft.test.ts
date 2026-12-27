@@ -247,6 +247,49 @@ describe("TextDraft", () => {
     saveText.mockRestore();
   });
 
+  it("tries again by itself every 5 seconds after a full disk error and saves once room returns (#77)", async () => {
+    const diskFullErr = new ApiError(
+      "The disk of this computer is full, so nothing can be saved. Make some room, then try again.",
+      507,
+      "DISK_FULL",
+      { kind: "disk_full" },
+    );
+    let diskFull = true;
+    const origSaveText = store.saveText;
+    const saveText = vi.spyOn(store, "saveText").mockImplementation(async (contentMd, opts) => {
+      if (diskFull) throw diskFullErr;
+      return origSaveText(contentMd, opts);
+    });
+
+    draft.writeText("Important notes written when disk filled up");
+    await pause();
+    expect(saveText).toHaveBeenCalledTimes(1);
+    expect(state()).toMatchObject({
+      status: "stuck",
+      error: diskFullErr,
+      contentMd: "Important notes written when disk filled up",
+    });
+    expect(draft.canClose).toBe(false);
+
+    // Still full after 5s -> retries once and stays stuck with the same text
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(saveText).toHaveBeenCalledTimes(2);
+    expect(state()).toMatchObject({
+      status: "stuck",
+      error: diskFullErr,
+      contentMd: "Important notes written when disk filled up",
+    });
+
+    // Free disk space -> next 5s retry saves automatically without losing a word
+    diskFull = false;
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(saveText).toHaveBeenCalledTimes(3);
+    expect(server.contentMd).toBe("Important notes written when disk filled up");
+    expect(state()).toMatchObject({ status: "saved", error: null });
+    expect(draft.canClose).toBe(true);
+    saveText.mockRestore();
+  });
+
   it("knows whether the window can close without losing anything", async () => {
     expect(draft.canClose).toBe(true);
     draft.writeText("Short"); // The browser still finishes one request of this size

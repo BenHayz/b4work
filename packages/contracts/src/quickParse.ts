@@ -7,6 +7,7 @@ import type {
   SpaceWithMeta,
   WaitingOn,
 } from "./index.ts";
+import { foldText } from "./searchWords.ts";
 
 export interface QuickParseSpaceLike {
   id: string;
@@ -157,12 +158,57 @@ function unwrapSpace(entry: SpaceWithMeta | QuickParseSpaceLike): QuickParseSpac
   return "space" in entry ? entry.space : entry;
 }
 
+function exactNameKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, " ").normalize("NFC").toLowerCase();
+}
+
 function slugifyLabelNeedle(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
+  return foldText(raw.trim())
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+function matchQuickLabel(
+  rawNeedle: string,
+  eligible: readonly QuickParseLabelLike[],
+  preferredSpaceId: string | null,
+): QuickParseLabelLike | undefined {
+  const exactNeedle = exactNameKey(rawNeedle);
+  if (!exactNeedle) return undefined;
+
+  // 1. Exact case-insensitive name match across all eligible labels (Space beats global)
+  if (preferredSpaceId !== null) {
+    const spaceExact = eligible.find(
+      (l) => l.spaceId === preferredSpaceId && exactNameKey(l.name) === exactNeedle,
+    );
+    if (spaceExact) return spaceExact;
+  }
+  const globalExact = eligible.find(
+    (l) => l.spaceId === null && exactNameKey(l.name) === exactNeedle,
+  );
+  if (globalExact) return globalExact;
+
+  // 2. Normalized Unicode, accent-insensitive look-alike match (never on empty slug, never ambiguous)
+  const needleSlug = slugifyLabelNeedle(rawNeedle);
+  if (!needleSlug) return undefined;
+
+  const slugMatches = eligible.filter((l) => slugifyLabelNeedle(l.name) === needleSlug);
+  if (slugMatches.length === 1) return slugMatches[0];
+
+  // A Space label shadowing a global label of the exact same name is unambiguous
+  if (preferredSpaceId !== null && slugMatches.length === 2) {
+    const spaceMatch = slugMatches.find((l) => l.spaceId === preferredSpaceId);
+    const globalMatch = slugMatches.find((l) => l.spaceId === null);
+    if (
+      spaceMatch &&
+      globalMatch &&
+      exactNameKey(spaceMatch.name) === exactNameKey(globalMatch.name)
+    ) {
+      return spaceMatch;
+    }
+  }
+
+  return undefined;
 }
 
 interface RawToken {
@@ -546,9 +592,9 @@ export function parseQuickCapture(
     }
 
     if (!spaceId && tok.raw.startsWith("#") && tok.raw.length > 1) {
-      const needle = tok.raw.slice(1).toLowerCase();
+      const needle = exactNameKey(tok.raw.slice(1));
       const matched = normalizedSpaces.find(
-        (s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle,
+        (s) => exactNameKey(s.slug) === needle || exactNameKey(s.name) === needle,
       );
       if (matched) {
         spaceId = matched.id;
@@ -567,30 +613,19 @@ export function parseQuickCapture(
   const keptTokens: RawToken[] = [];
 
   const effectiveLabelSpaceId = spaceId ?? options.defaultSpaceId ?? null;
+  const eligibleLabels =
+    labels.length > 0
+      ? labels.filter((l) => l.spaceId === null || l.spaceId === effectiveLabelSpaceId)
+      : [];
   for (const tok of afterSpacePass) {
     if (
       !tok.quoted &&
-      labels.length > 0 &&
+      eligibleLabels.length > 0 &&
       tok.raw.startsWith("#") &&
       tok.raw.length > 1 &&
       labelIds.length < 20
     ) {
-      const needle = tok.raw.slice(1).toLowerCase();
-      const needleSlug = slugifyLabelNeedle(needle);
-      const eligible = labels.filter(
-        (l) => l.spaceId === null || l.spaceId === effectiveLabelSpaceId,
-      );
-      const matched =
-        (effectiveLabelSpaceId !== null
-          ? eligible.find(
-              (l) =>
-                l.spaceId === effectiveLabelSpaceId &&
-                (l.name.toLowerCase() === needle || slugifyLabelNeedle(l.name) === needleSlug),
-            )
-          : undefined) ??
-        eligible.find(
-          (l) => l.name.toLowerCase() === needle || slugifyLabelNeedle(l.name) === needleSlug,
-        );
+      const matched = matchQuickLabel(tok.raw.slice(1), eligibleLabels, effectiveLabelSpaceId);
       if (matched) {
         if (!seenLabelIds.has(matched.id)) {
           seenLabelIds.add(matched.id);

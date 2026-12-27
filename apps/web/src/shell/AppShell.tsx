@@ -1,15 +1,22 @@
 import type { BackupInfo, BootstrapPayload } from "@b4work/contracts";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Menu, PanelLeftOpen, Search } from "lucide-react";
-import { type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PanelHeader } from "../item/PanelHeader.tsx";
+import { ApiError, isNoAnswerError } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
 import { useDesktopCommands } from "../lib/desktop.ts";
 import { stopStrayFiles } from "../lib/files.ts";
 import { useRegisterItemPanel } from "../lib/itemPanel.ts";
 import { lazyRetry } from "../lib/lazyRetry.tsx";
 import { isModuleOn } from "../lib/modules.ts";
-import { clearInputOpening, markInputOpening } from "../lib/shortcutState.ts";
-import { keyLabel } from "../lib/shortcuts.ts";
+import {
+  clearInputOpening,
+  isFindBarOpen,
+  isModalOrDialogOpen,
+  markInputOpening,
+} from "../lib/shortcutState.ts";
+import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
 import { useDocumentTitle } from "../lib/useDocumentTitle.ts";
 import { useIsWide } from "../lib/useIsWide.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
@@ -293,7 +300,7 @@ function Frame(props: ShellProps) {
               <button
                 type="button"
                 aria-label="Expand sidebar"
-                title={`Show the sidebar (${keyLabel("sidebar")})`}
+                title={`Show the sidebar (${keyLabels("sidebar").join(" or ")})`}
                 onClick={commands.sidebar}
                 className={SECONDARY_BUTTON}
               >
@@ -353,6 +360,10 @@ function Frame(props: ShellProps) {
                     </>
                   )}
                 </>
+              ) : props.refetchError &&
+                !isNoAnswerError(props.refetchError) &&
+                props.refetchError instanceof ApiError ? (
+                props.refetchError.message
               ) : (
                 "B4Work doesn't answer right now. You see what was there before."
               )}
@@ -400,13 +411,28 @@ function Frame(props: ShellProps) {
             {!isBarShown && !showBanner && (
               <div className="b4-moves-window -mx-(--page-side) -mt-(--page-space) h-(--page-space)" />
             )}
-            <ErrorBoundary label="Workspace view">{props.children}</ErrorBoundary>
+            <ErrorBoundary resetKey={pathname} label="this screen">
+              {props.children}
+            </ErrorBoundary>
           </main>
 
           {props.selectedItemId && (
             <SidePanel hasSidebar={!isBarShown}>
               {(isOverlay) => (
-                <ErrorBoundary label="The item">
+                <ErrorBoundary
+                  key={props.selectedItemId}
+                  label="this item"
+                  message="Something went wrong while showing this item."
+                  wrapFallback={(content) => (
+                    <BrokenItemPanel
+                      itemId={props.selectedItemId as string}
+                      overlay={isOverlay}
+                      onClose={props.onCloseItem}
+                    >
+                      {content}
+                    </BrokenItemPanel>
+                  )}
+                >
                   <Suspense
                     fallback={
                       <aside
@@ -512,5 +538,66 @@ function Frame(props: ShellProps) {
         </Suspense>
       )}
     </div>
+  );
+}
+
+/** Keeps a broken item panel closable via both the header Close button and Escape. */
+function BrokenItemPanel(props: {
+  itemId: string;
+  overlay: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const { itemId, overlay, onClose, children } = props;
+  const panelRef = useRef<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (isModalOrDialogOpen() || isFindBarOpen()) return;
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) {
+      panel.focus({ preventScroll: true });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isModalOpen() || isFindBarOpen()) {
+        return;
+      }
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
+    <>
+      {overlay && (
+        <button
+          type="button"
+          aria-hidden="true"
+          tabIndex={-1}
+          onClick={onClose}
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs"
+        />
+      )}
+      <aside
+        ref={panelRef}
+        tabIndex={-1}
+        aria-label="Item"
+        data-item-panel
+        data-item-panel-id={itemId}
+        data-overlay={overlay ? "true" : undefined}
+        className={
+          overlay
+            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-hidden"
+            : "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated outline-hidden"
+        }
+      >
+        <PanelHeader onClose={onClose} />
+        <div className="p-5">{children}</div>
+      </aside>
+    </>
   );
 }

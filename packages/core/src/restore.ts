@@ -25,6 +25,7 @@ import {
 import { EMAIL_SETTINGS_KEY } from "./email.ts";
 import { B4WorkError } from "./errors.ts";
 import { type CopiedFiles, copyNewFiles } from "./files.ts";
+import { classifyStorageError } from "./storageErrors.ts";
 import { dropWaitingReplies } from "./t3.ts";
 import { T3_SETTINGS_KEY } from "./t3Settings.ts";
 
@@ -312,6 +313,18 @@ async function overwriteDatabase(source: DatabaseSync, targetPath: string): Prom
     waitForOtherWriters(targetPath);
     await backup(source, targetPath, { rate: EVERY_PAGE });
   } catch (err) {
+    const storage = classifyStorageError(err, { dbPath: targetPath });
+    if (
+      storage &&
+      (storage.kind === "disk_full" ||
+        storage.kind === "permission_denied" ||
+        storage.kind === "read_only_fs")
+    ) {
+      throw new B4WorkError(storage.code, storage.message, {
+        kind: storage.kind,
+        ...(storage.path ? { path: storage.path } : {}),
+      });
+    }
     // The usual cause: another program was writing at that moment.
     const detail = err instanceof Error ? ` (${err.message})` : "";
     throw new B4WorkError(

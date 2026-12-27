@@ -1,6 +1,7 @@
 import {
   type AnsweredByUserItem,
   type AnsweredByUserKind,
+  formatOpenQuestionsNote,
   type Item,
   type LatestUserAnswer,
   readHandedIn,
@@ -292,6 +293,60 @@ export function getUnreadAnswerItemIds(
   return unread;
 }
 
+function collectBundledQuestionRoundAnswers(
+  ctx: Pick<CoreContext, "conn">,
+  itemId: string,
+  comment: CommentSnippetRow,
+  fallbackQuestion: string | null,
+): { answer: string; question: string | null } {
+  if (comment.kind !== "answer") {
+    return { answer: comment.body, question: fallbackQuestion };
+  }
+  const lastBreak = ctx.conn.db
+    .prepare(
+      `SELECT MAX(rowid) AS max_rowid
+       FROM item_comments
+       WHERE item_id = ?
+         AND deleted_at IS NULL
+         AND rowid < ?
+         AND (
+           (actor_type = 'agent' AND kind IN ('question', 'handoff'))
+           OR (actor_type = 'user' AND kind = 'handoff')
+         )`,
+    )
+    .get(itemId, comment.rowid) as { max_rowid: number | null } | undefined;
+  const afterRowid = lastBreak?.max_rowid ?? 0;
+  const earlier = ctx.conn.db
+    .prepare(
+      `SELECT body
+       FROM item_comments
+       WHERE item_id = ?
+         AND deleted_at IS NULL
+         AND actor_type = 'user'
+         AND kind = 'answer'
+         AND rowid > ?
+         AND rowid < ?
+         AND body LIKE '> %'
+       ORDER BY created_at ASC, rowid ASC`,
+    )
+    .all(itemId, afterRowid, comment.rowid) as Array<{ body: string }>;
+  if (earlier.length === 0) {
+    return { answer: comment.body, question: fallbackQuestion };
+  }
+  const allBodies = [...earlier.map(({ body }) => body), comment.body];
+  const quotedQuestions = allBodies
+    .map((body) => {
+      const firstLine = body.split(/\r?\n/, 1)[0] ?? "";
+      return firstLine.startsWith("> ") ? firstLine.slice(2).trim() : "";
+    })
+    .filter(Boolean);
+  const question =
+    quotedQuestions.length > 0
+      ? formatOpenQuestionsNote(quotedQuestions.map((q) => ({ question: q })))
+      : fallbackQuestion;
+  return { answer: allBodies.join("\n\n"), question };
+}
+
 /**
  * Lists unread user answers (`kind: "answer"`), change requests (`kind: "changes"`), and recent
  * Looks good approvals (`kind: "approved"`, for up to 24 hours) for an agent's briefing, strictly
@@ -418,14 +473,20 @@ export function listAnsweredByUser(
   const out: AnsweredByUserItem[] = [];
   for (const row of rows) {
     if (!canSeeSpace(row.space_id)) continue;
-    const { kind, question } = classifyUserAnswerComment(ctx, row.item_id, row);
+    const { kind, question: baseQuestion } = classifyUserAnswerComment(ctx, row.item_id, row);
+    const { answer, question } = collectBundledQuestionRoundAnswers(
+      ctx,
+      row.item_id,
+      row,
+      baseQuestion,
+    );
     out.push({
       itemId: row.item_id,
       title: row.item_title,
       spaceId: row.space_id,
       kind,
       question,
-      answer: row.body,
+      answer,
       answeredAt: row.created_at,
     });
     if (out.length >= limit) break;
@@ -465,12 +526,13 @@ export function getLatestUserAnswerForItem(
     .get(itemId) as unknown as CommentSnippetRow | undefined;
 
   if (!row) return null;
-  const { kind, question } = classifyUserAnswerComment(ctx, itemId, row);
+  const { kind, question: baseQuestion } = classifyUserAnswerComment(ctx, itemId, row);
+  const { answer, question } = collectBundledQuestionRoundAnswers(ctx, itemId, row, baseQuestion);
   return {
     commentId: row.id,
     kind,
     question,
-    answer: row.body,
+    answer,
     answeredAt: row.created_at,
   };
 }

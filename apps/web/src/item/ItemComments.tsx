@@ -8,6 +8,7 @@ import type {
 import {
   actorName,
   canEditComment,
+  readOpenQuestions,
   T3_REFUSED_PREFIX,
   T3_SOON_PREFIX,
   T3_WAITING_PREFIX,
@@ -28,7 +29,7 @@ import { mainHandback } from "../lib/useReply.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { MAX_COMMENT_LENGTH, useWriting } from "../lib/useWriting.ts";
 import { AddFilesButton } from "../ui/AddFilesButton.tsx";
-import { AnswerButtons } from "../ui/AnswerButtons.tsx";
+import { AnswerButtons, QuestionAnswerButtons } from "../ui/AnswerButtons.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
@@ -765,6 +766,7 @@ function EditComment(props: {
                 <div className="max-h-60 overflow-y-auto rounded-md border border-border-subtle bg-surface-base p-3">
                   <MarkdownPreview
                     markdown={clash.mine}
+                    linkRemoteImages
                     className="text-sm leading-relaxed text-ink-primary"
                   />
                 </div>
@@ -774,6 +776,7 @@ function EditComment(props: {
                 <div className="max-h-60 overflow-y-auto rounded-md border border-border-subtle bg-surface-base p-3">
                   <MarkdownPreview
                     markdown={clash.theirs}
+                    linkRemoteImages
                     className="text-sm leading-relaxed text-ink-primary"
                   />
                 </div>
@@ -860,11 +863,31 @@ function WriteComment({
     },
   }[purpose];
 
+  const openQuestions = waitsForMe && !item.archivedAt ? readOpenQuestions(item) : [];
+
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap gap-1.5 empty:hidden">
-        <AnswerButtons item={item} agentsOn={agentsOn} onAccept={onAccept} />
-      </div>
+      {openQuestions.length > 1 ? (
+        <ul
+          aria-label="Open questions"
+          className="space-y-2 rounded-lg border border-border-subtle bg-surface-card p-3"
+        >
+          {openQuestions.map((q) => (
+            <li key={q.id} className="space-y-1.5">
+              <p className="text-sm break-words text-ink-primary">{q.question}</p>
+              {q.answers.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  <QuestionAnswerButtons item={item} question={q} agentsOn={agentsOn} />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="flex flex-wrap gap-1.5 empty:hidden">
+          <AnswerButtons item={item} agentsOn={agentsOn} onAccept={onAccept} />
+        </div>
+      )}
       <WriteForm
         writing={writing}
         name={box.name}
@@ -877,7 +900,11 @@ function WriteComment({
           spaces,
         }}
         className="bg-surface-base"
-        onEscape={(field) => field.blur()}
+        onEscape={(field) => {
+          const panel = field.closest<HTMLElement>("[data-item-panel]");
+          if (panel) panel.focus({ preventScroll: true });
+          else field.blur();
+        }}
         onSend={box.send}
       >
         {purpose !== "note" && (

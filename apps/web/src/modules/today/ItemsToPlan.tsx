@@ -2,11 +2,12 @@ import type { BootstrapPayload, Item, WelcomeBackAction } from "@b4work/contract
 import { appendSentence, formatBulkEndedRepeatNote } from "@b4work/contracts/recurrence";
 import { countOf } from "@b4work/contracts/words";
 import { Archive, CalendarCheck, Clock } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, type RefObject, useMemo } from "react";
 import { api } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { canSkip } from "../../lib/requests.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
+import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { useUndoableChange } from "../../lib/useUndoableChange.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
@@ -35,12 +36,16 @@ export function ItemsToPlan(props: {
   bootstrap: BootstrapPayload;
   /** What can be done with all of them. */
   action?: ReactNode;
+  /** Element to focus if the last item leaves and this section empties. */
+  emptyFallbackRef?: RefObject<HTMLElement | null>;
   onOpenItem: (itemId: string) => void;
 }) {
   const { items, total = items.length, allLink, overdueGroup, bootstrap } = props;
   const todayKey = useTodayDateKey();
   const actions = useItemActions();
   const { labelById, spaceById } = useWorkspaceIndex(bootstrap);
+  const itemIds = useMemo(() => items.map((item) => item.id), [items]);
+  const rowFocus = useListRowFocus({ itemIds, emptyFallbackRef: props.emptyFallbackRef });
   if (items.length === 0) return null;
 
   const effectiveTotal = Math.max(items.length, total);
@@ -81,6 +86,7 @@ export function ItemsToPlan(props: {
         {item.scheduledFor !== todayKey && (
           <button
             type="button"
+            data-row-action="today"
             aria-label={`Schedule "${item.title}" for today`}
             onClick={() => actions.scheduleToday(item)}
             className={SECONDARY_BUTTON}
@@ -124,25 +130,31 @@ export function ItemsToPlan(props: {
       const overdueCut = nonUrgentOverdueTotal > otherOverdue.length;
       return (
         <Section title={props.title} count={headingCount} action={props.action}>
-          {frontItems.length > 0 && <FirstRows entries={frontItems}>{renderRow}</FirstRows>}
-          <details className="rounded-lg border border-border-subtle bg-surface-card">
-            <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary">
-              {overdueCut
-                ? `${nonUrgentOverdueTotal} overdue (showing ${otherOverdue.length})`
-                : `${nonUrgentOverdueTotal} overdue`}
-            </summary>
-            <div className="divide-y divide-border-subtle border-t border-border-subtle">
-              {otherOverdue.map(renderRow)}
-              {overdueCut && allLink && (
-                <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                  <span className="text-ink-muted">
-                    Showing {otherOverdue.length} of {nonUrgentOverdueTotal} overdue
-                  </span>
-                  {allLink}
-                </div>
-              )}
-            </div>
-          </details>
+          <div
+            ref={rowFocus.containerRef}
+            onFocusCapture={rowFocus.onFocusCapture}
+            className="space-y-3"
+          >
+            {frontItems.length > 0 && <FirstRows entries={frontItems}>{renderRow}</FirstRows>}
+            <details className="rounded-lg border border-border-subtle bg-surface-card">
+              <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary">
+                {overdueCut
+                  ? `${nonUrgentOverdueTotal} overdue (showing ${otherOverdue.length})`
+                  : `${nonUrgentOverdueTotal} overdue`}
+              </summary>
+              <div className="divide-y divide-border-subtle border-t border-border-subtle">
+                {otherOverdue.map(renderRow)}
+                {overdueCut && allLink && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <span className="text-ink-muted">
+                      Showing {otherOverdue.length} of {nonUrgentOverdueTotal} overdue
+                    </span>
+                    {allLink}
+                  </div>
+                )}
+              </div>
+            </details>
+          </div>
         </Section>
       );
     }
@@ -150,9 +162,11 @@ export function ItemsToPlan(props: {
 
   return (
     <Section title={props.title} count={headingCount} action={props.action}>
-      <FirstRows entries={items} total={effectiveTotal} allLink={allLink}>
-        {renderRow}
-      </FirstRows>
+      <div ref={rowFocus.containerRef} onFocusCapture={rowFocus.onFocusCapture}>
+        <FirstRows entries={items} total={effectiveTotal} allLink={allLink}>
+          {renderRow}
+        </FirstRows>
+      </div>
     </Section>
   );
 }

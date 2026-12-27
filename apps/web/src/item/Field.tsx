@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, type Ref, useId } from "react";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 
 const NAME = "py-1.25 text-xs text-ink-secondary pointer-coarse:py-2.25";
@@ -30,9 +30,14 @@ export function Field(props: {
 }
 
 /** Takes away the value of a field. With a mouse, it stays out of sight until someone gets there. */
-export function ClearButton(props: { label: string; onClick: () => void }) {
+export function ClearButton(props: {
+  ref?: Ref<HTMLButtonElement>;
+  label: string;
+  onClick: () => void;
+}) {
   return (
     <button
+      ref={props.ref}
       type="button"
       aria-label={props.label}
       title="Clear"

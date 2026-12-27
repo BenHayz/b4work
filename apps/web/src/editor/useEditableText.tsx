@@ -17,6 +17,7 @@ import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
 import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
 import { LazyPageEditor, prepareEditor } from "./lazyPageEditor.ts";
 import type { PageEditorProps } from "./PageEditor.tsx";
+import { RawMarkdownRecovery } from "./RawMarkdownRecovery.tsx";
 
 const FRAME =
   "rounded-lg border border-border-subtle bg-surface-elevated hover:border-border-strong";
@@ -189,7 +190,24 @@ export function useEditableText(options: EditableTextOptions): {
     text: (
       // biome-ignore lint/a11y/noStaticElementInteractions: catches Escape and focus-out bubbling from the editor inside
       <div onKeyDown={onKeyDown} onBlur={onBlur}>
-        <ErrorBoundary label="the editor">
+        <ErrorBoundary
+          key={editor.itemId ?? editor.pageId ?? "text"}
+          label="the editor"
+          fallback={({ retry }) => (
+            <RawMarkdownRecovery
+              label={editor.label}
+              value={value}
+              compact
+              title="This text can't be shown with its formatting"
+              message="Something went wrong while opening the formatted editor. You can edit the Markdown below and save."
+              onSave={async (nextMarkdown) => {
+                onChange(nextMarkdown);
+                editor.onSave?.();
+              }}
+              onRetry={retry}
+            />
+          )}
+        >
           <Suspense fallback={formatted}>
             <LazyPageEditor
               {...editor}

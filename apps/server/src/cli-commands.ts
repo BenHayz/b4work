@@ -59,6 +59,7 @@ import {
   type ReplyToItemResult,
   type RestoreTrashResult,
   readItemLinks,
+  readOpenQuestions,
   readSuggestedAnswers,
   type SearchEntityFilter,
   type SearchResult,
@@ -76,6 +77,7 @@ import { countOf } from "@b4work/contracts/words";
 import {
   B4WorkCore,
   CommandRegistry,
+  classifyStorageError,
   evaluateLocalBackupHealth,
   evaluateOffsiteBackupHealth,
   isBeforeUpgradeBackupFilename,
@@ -101,7 +103,8 @@ function openCoreForCli(dbPath: string, io: CliIo): B4WorkCore | null {
   try {
     return new B4WorkCore(dbPath, { allowMigrate: false });
   } catch (err) {
-    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    const storage = classifyStorageError(err, { dbPath, operation: "open" });
+    io.stderr(`${storage ? storage.message : err instanceof Error ? err.message : String(err)}\n`);
     return null;
   }
 }
@@ -3203,12 +3206,26 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
   if (item.estimatedMinutes !== null) lines.push(`  Estimate:  ~${item.estimatedMinutes}m`);
   if (item.daySlot) lines.push(`  Time:      ${item.daySlot}`);
   if (item.waitingOn) {
-    const note = item.waitingNote ? ` — ${item.waitingNote}` : "";
-    lines.push(`  Waiting:   ${item.waitingOn}${note}`);
-    const answers = readSuggestedAnswers(item).map(
-      ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
-    );
-    if (answers.length > 0) lines.push(`  Answers:   ${answers.join(", ")}`);
+    const openQuestions = readOpenQuestions(item);
+    if (openQuestions.length > 1) {
+      lines.push(`  Waiting:   ${item.waitingOn} (${openQuestions.length} open questions)`);
+      for (const q of openQuestions) {
+        lines.push(`             - ${q.question}`);
+        if (q.answers.length > 0) {
+          const formatted = q.answers.map(
+            ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
+          );
+          lines.push(`               Answers: ${formatted.join(", ")}`);
+        }
+      }
+    } else {
+      const note = item.waitingNote ? ` — ${item.waitingNote}` : "";
+      lines.push(`  Waiting:   ${item.waitingOn}${note}`);
+      const answers = readSuggestedAnswers(item).map(
+        ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
+      );
+      if (answers.length > 0) lines.push(`  Answers:   ${answers.join(", ")}`);
+    }
   }
   if (item.repeatRule) {
     const fromSuffix = item.repeatRule.from === "completion" ? " (from completion)" : "";

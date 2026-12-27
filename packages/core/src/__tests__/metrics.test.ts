@@ -239,5 +239,66 @@ describe("What got done", () => {
       expect(summarize().habits).toEqual([]);
       expect(daysWith(summarize(), "habitsDone")).toEqual({});
     });
+
+    it("counts planned days using the goal active during each past week (#39)", () => {
+      let now = new Date("2026-10-26T12:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const swim = timed.createHabit({ title: "Swim", targetPerWeek: 3 });
+        // 8 prior weeks (Oct 26 .. Dec 20) at 3 days/week + 2 days in week of Dec 21
+        const start = new Date("2026-10-26T12:00:00");
+        for (let w = 0; w < 8; w += 1) {
+          for (const offset of [0, 2, 4]) {
+            const d = new Date(start.getTime() + (w * 7 + offset) * 86_400_000);
+            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+            timed.logHabit({ habitId: swim.id, dateKey: key, completed: true });
+          }
+        }
+        now = new Date("2026-12-24T12:00:00");
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-21", completed: true });
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-23", completed: true });
+
+        // Over 9 full weeks ending Sunday Dec 27 (63 days): 9 * 3 = 27 planned days
+        expect(
+          timed.getMetricsSummary({ days: 84, dateKey: "2026-12-27" }).habits[0],
+        ).toMatchObject({ daysDone: 26, daysPlanned: 27 });
+
+        // Raise goal to 4/wk on Thu Dec 24
+        timed.updateHabit(swim.id, { targetPerWeek: 4 }, { batchId: "raise-goal" });
+
+        // Over 9 full weeks (8 weeks at 3/wk + 1 week at 4/wk): 24 + 4 = 28 planned days (NOT 36!)
+        expect(
+          timed.getMetricsSummary({ days: 84, dateKey: "2026-12-27" }).habits[0],
+        ).toMatchObject({ daysDone: 26, daysPlanned: 28 });
+
+        // Weekly review for last week keeps 3 planned days while this week shows 4
+        expect(timed.getWeeklyReview({ week: "last" }).done.habits[0]).toMatchObject({
+          title: "Swim",
+          daysDone: 3,
+          daysPlanned: 3,
+        });
+        expect(timed.getWeeklyReview({ week: "this" }).done.habits[0]).toMatchObject({
+          title: "Swim",
+          daysDone: 2,
+          daysPlanned: 4,
+        });
+
+        // Writing last week's review page reflects 3 of 3 days
+        const lastWeekPage = timed.writeWeeklyPage({ week: "last" }).page;
+        expect(lastWeekPage.contentMd).toContain("- **Swim:** 3 of 3 days");
+
+        // Undo reverts planned days back to 27; Redo restores 28
+        timed.undoBatch("raise-goal");
+        expect(
+          timed.getMetricsSummary({ days: 84, dateKey: "2026-12-27" }).habits[0]?.daysPlanned,
+        ).toBe(27);
+        timed.redoBatch("raise-goal");
+        expect(
+          timed.getMetricsSummary({ days: 84, dateKey: "2026-12-27" }).habits[0]?.daysPlanned,
+        ).toBe(28);
+      } finally {
+        timed.close();
+      }
+    });
   });
 });

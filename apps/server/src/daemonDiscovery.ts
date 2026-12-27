@@ -18,13 +18,22 @@ export type DaemonProbe =
       status: "unauthorized" | "error" | "timeout" | "unreachable";
       /** What went wrong, as a sentence for the user without its full stop. */
       problem: string;
+      /** Structured error code when the daemon returned a JSON error body. */
+      code?: string;
+      /** Plain-language error message returned by the daemon, if any. */
+      serverError?: string;
     };
 
-export async function probeDaemon(baseUrl: string, token: string): Promise<DaemonProbe> {
+export async function probeDaemon(
+  baseUrl: string,
+  token: string,
+  options: { checkDb?: boolean } = {},
+): Promise<DaemonProbe> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
   try {
-    const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/api/health`, {
+    const path = options.checkDb ? "/api/health?check=db" : "/api/health";
+    const res = await fetch(`${baseUrl.replace(/\/+$/, "")}${path}`, {
       headers: { authorization: `Bearer ${token}` },
       signal: controller.signal,
     });
@@ -35,6 +44,28 @@ export async function probeDaemon(baseUrl: string, token: string): Promise<Daemo
       };
     }
     if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as {
+        error?: unknown;
+        code?: unknown;
+      } | null;
+      const code = typeof body?.code === "string" ? body.code : undefined;
+      const serverError = typeof body?.error === "string" ? body.error.trim() : undefined;
+      if (code === "DATABASE_CORRUPT") {
+        return {
+          status: "error",
+          code,
+          serverError,
+          problem: `B4Work is running at ${baseUrl}, but its database is damaged`,
+        };
+      }
+      if (serverError) {
+        return {
+          status: "error",
+          code,
+          serverError,
+          problem: serverError.replace(/\.$/, ""),
+        };
+      }
       return { status: "error", problem: `${baseUrl} answered with HTTP ${res.status}` };
     }
     const health = (await res.json().catch(() => null)) as Record<string, unknown> | null;

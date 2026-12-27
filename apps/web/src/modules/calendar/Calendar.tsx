@@ -29,6 +29,7 @@ import {
   isModalOrDialogOpen,
   isTextEditableElement,
 } from "../../lib/shortcutState.ts";
+import { matchesShortcut } from "../../lib/shortcuts.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
@@ -207,12 +208,12 @@ export function Calendar(props: {
   const step = (by: -1 | 1) => goTo((day) => stepTo(range, day, by, todayKey));
   const goToToday = () => goTo(() => todayKey);
   const toggleList = () => setIsListOpen(!isListOpen);
-  useCalendarKeys({
-    "[": () => step(-1),
-    "]": () => step(1),
-    t: goToToday,
-    p: isNarrow ? undefined : toggleList,
-  });
+  useCalendarKeys([
+    { keys: ["[", "PageUp"], run: () => step(-1), allowRepeat: true },
+    { keys: ["]", "PageDown"], run: () => step(1), allowRepeat: true },
+    { keys: ["T"], run: goToToday, allowRepeat: true },
+    ...(isNarrow ? [] : [{ keys: ["P"], run: toggleList, allowRepeat: false }]),
+  ]);
 
   const context: CalendarContext = {
     todayKey,
@@ -467,12 +468,16 @@ function PeriodHeading(props: {
       <div ref={rootRef} className="relative -ml-1.5 flex items-center gap-0.5">
         <StepButton
           label={`Previous ${period.range}`}
-          shortcut="["
+          shortcut="[ or PgUp"
           onClick={() => props.onStep(-1)}
         >
           <ChevronLeft className="h-4 w-4" />
         </StepButton>
-        <StepButton label={`Next ${period.range}`} shortcut="]" onClick={() => props.onStep(1)}>
+        <StepButton
+          label={`Next ${period.range}`}
+          shortcut="] or PgDn"
+          onClick={() => props.onStep(1)}
+        >
           <ChevronRight className="h-4 w-4" />
         </StepButton>
         <Name
@@ -623,20 +628,24 @@ function StepButton(props: {
 }
 
 /** The keys of the calendar. They wait while someone writes, and behind a dialog or an open item. */
-function useCalendarKeys(keys: Record<string, (() => void) | undefined>): void {
-  const latest = useRef(keys);
-  latest.current = keys;
+function useCalendarKeys(
+  bindings: readonly { keys: readonly string[]; run: () => void; allowRepeat?: boolean }[],
+): void {
+  const latest = useRef(bindings);
+  latest.current = bindings;
   useEffect(() => {
     const releaseGuard = acquireShortcutFieldGuard();
     function onKeyDown(e: KeyboardEvent) {
-      const run = latest.current[e.key.toLowerCase()];
-      if (!run || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.repeat && e.key.toLowerCase() === "p") return;
+      if (e.defaultPrevented || e.isComposing) return;
+      const hit = latest.current.find((binding) =>
+        binding.keys.some((shortcut) => matchesShortcut(e, shortcut)),
+      );
+      if (!hit || (e.repeat && !hit.allowRepeat)) return;
       if (isGChordActive() || isChordEventConsumed(e) || isFieldGoneSuppressed(e)) return;
       // The choice between a month and a week keeps the focus after a click, and has no use for them
       if (isTextEditableElement(e.target) || isModalOrDialogOpen() || isItemPanelOpen()) return;
       e.preventDefault();
-      run();
+      hit.run();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => {
