@@ -171,6 +171,7 @@ import type {
   WriteWeeklyPageInput,
   WrittenWeeklyPage,
 } from "@b4work/contracts";
+import { getBrowserTimeZone } from "./date.ts";
 import { type ValidationIssue, describeValidationError } from "./validationError.ts";
 
 /** A list asks for items with any of its values. An empty one, like an empty text, filters nothing. */
@@ -454,8 +455,12 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  getBootstrap: (dateKey: string) =>
-    apiFetch<BootstrapPayload>(`/api/bootstrap?date=${encodeURIComponent(dateKey)}`),
+  getBootstrap: (dateKey: string) => {
+    const qs = new URLSearchParams({ date: dateKey });
+    const tz = getBrowserTimeZone();
+    if (tz) qs.set("tz", tz);
+    return apiFetch<BootstrapPayload>(`/api/bootstrap?${qs}`);
+  },
 
   completeOnboarding: (input: CompleteOnboardingInput) =>
     apiFetch<{ bootstrap: BootstrapPayload }>("/api/onboarding/complete", {

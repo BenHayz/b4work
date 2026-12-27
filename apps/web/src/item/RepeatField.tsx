@@ -1,6 +1,5 @@
 import type { Item, RepeatFrequency, RepeatFrom, RepeatRule } from "@b4work/contracts";
-import { shiftDateKey } from "@b4work/contracts/date";
-import { computeNextOccurrenceDate, formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
+import { formatRepeatRuleLabel, nextOccurrenceForItem } from "@b4work/contracts/recurrence";
 import { isDateKey, nextRequestDates } from "@b4work/contracts/requests";
 import { useId, useState } from "react";
 import { formatHumanDateKey } from "../lib/date.ts";
@@ -34,14 +33,7 @@ const keyOf = ({ frequency, interval }: Interval) => `${interval} ${frequency}`;
 
 /** The day that an item goes on to when someone skips it. */
 function nextDayOf(item: Item, rule: RepeatRule, todayKey: string): string {
-  const day = item.scheduledFor ?? item.dueAt?.slice(0, 10) ?? todayKey;
-  const isLate = day < todayKey;
-  const { recurrenceAnchorDay } = item.meta;
-  return computeNextOccurrenceDate(rule, isLate && rule.from === "completion" ? todayKey : day, {
-    // The 31st stays the 31st, also after a month with fewer days
-    anchorDay: typeof recurrenceAnchorDay === "number" ? recurrenceAnchorDay : Number(day.slice(8)),
-    minDateKey: shiftDateKey(isLate ? todayKey : day, 1),
-  });
+  return nextOccurrenceForItem({ ...item, repeatRule: rule }, todayKey, "skip").dateKey;
 }
 
 /** How often an item comes back after it is done, and when the next time is. */

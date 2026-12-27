@@ -20,6 +20,7 @@ import {
   rewriteItemMentions,
 } from "@b4work/contracts";
 import { parseSpaceItemTemplates } from "@b4work/core";
+import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
 import type { AgentApi } from "./api.ts";
 import { shortId } from "./ids.ts";
 import { type Names, fieldsOf, isOn } from "./names.ts";
@@ -131,8 +132,13 @@ export function atMost<T>(
 }
 
 /** In the user's time zone, so that "today" means the same to an agent as to the user. */
-export function toLocalTime(timestamp: string | null): string | undefined {
-  return timestamp ? getLocalTime(new Date(timestamp)) : undefined;
+export function toLocalTime(
+  timestamp: string | null,
+  timezoneSync: TimezoneSync = getDefaultTimezoneSync(),
+): string | undefined {
+  if (!timestamp) return undefined;
+  timezoneSync.syncIfDue();
+  return getLocalTime(new Date(timestamp));
 }
 
 /** Agents call the person that they work for "the user". To B4Work, that is "me". */

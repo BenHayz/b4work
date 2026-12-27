@@ -272,6 +272,58 @@ test("a day can be typed, and only counts once it is complete", async (t) => {
   assert.equal((await readItem()).version, 2);
 });
 
+test("clicking a date field lets you type a date, and its calendar button opens the picker", async (t) => {
+  const { page, panel, readItem } = await openPanel(t, { title: "Plan the trip" });
+  const due = panel.getByLabel("Due date", { exact: true });
+  const scheduled = panel.getByLabel("Scheduled", { exact: true });
+  const scheduledPicker = scheduled.locator("..").getByRole("button", { name: "Open calendar" });
+
+  // Clicking an empty field and pressing Enter changes nothing (no auto-opened calendar picking today)
+  await due.click();
+  await page.keyboard.press("Enter");
+  await due.and(page.locator(":focus")).waitFor({ state: "detached" });
+  assert.equal((await readItem()).dueAt, null);
+  assert.equal((await readItem()).version, 1);
+
+  // Clicking Due date, typing digits, and pressing Enter saves the typed date — not today
+  await due.click();
+  await page.keyboard.type("12312026");
+  await page.keyboard.press("Enter");
+  await waitUntil(readItem, (item) => item.dueAt?.slice(0, 10) === "2026-12-31");
+  await panel.getByText("Thu, Dec 31").waitFor();
+
+  // Clicking over an existing date in words and typing a full date replaces it cleanly
+  await due.click({ position: { x: 35, y: 12 } });
+  await page.keyboard.type("01202027");
+  await page.keyboard.press("Enter");
+  await waitUntil(readItem, (item) => item.dueAt?.slice(0, 10) === "2027-01-20");
+
+  // Incomplete dates without a year change nothing
+  await scheduled.click();
+  await page.keyboard.type("0704");
+  await page.keyboard.press("Enter");
+  await scheduled.and(page.locator(":focus")).waitFor({ state: "detached" });
+  assert.equal((await readItem()).scheduledFor, null);
+
+  // Clicking the calendar button on an empty field opens the browser picker, where Enter picks a day immediately
+  await scheduled.hover();
+  await scheduledPicker.click();
+  await page.waitForTimeout(100);
+  await page.keyboard.press("Enter");
+  await waitUntil(readItem, (item) => /^\d{4}-\d{2}-\d{2}$/.test(item.scheduledFor ?? ""));
+  await scheduled.and(page.locator(":focus")).waitFor({ state: "detached" });
+
+  // Clicking the calendar button on a field with a date opens the picker at that day (ArrowRight -> next day)
+  const duePicker = due.locator("..").getByRole("button", { name: "Open calendar" });
+  await due.hover();
+  await duePicker.click();
+  await page.waitForTimeout(100);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await waitUntil(readItem, (item) => item.dueAt?.slice(0, 10) === "2027-01-21");
+  await due.and(page.locator(":focus")).waitFor({ state: "detached" });
+});
+
 test("the menu with more actions works with the keyboard", async (t) => {
   const { page, panel, readItem } = await openPanel(t, { title: "Plan the trip" });
   const button = panel.getByRole("button", { name: "More actions" });
