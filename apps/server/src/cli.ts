@@ -1500,7 +1500,11 @@ async function main(): Promise<void> {
     const connArgs = buildCliConnArgs(parsed.flags);
     const runMirror = (core: B4WorkCore) => {
       if (sub === "export") {
-        const res = exportVaultMirror(core, dir, { dryRun });
+        const res = exportVaultMirror(core, dir, {
+          dryRun,
+          allowRelative: true,
+          dbPath: connArgs.dbPath,
+        });
         if (!dryRun) {
           core.setVaultMirrorDir(res.targetDir);
         }
@@ -1542,7 +1546,13 @@ async function main(): Promise<void> {
           );
         }
       } else {
-        const res = importVaultMirror(core, dir, { force, dryRun, importNewPages });
+        const res = importVaultMirror(core, dir, {
+          force,
+          dryRun,
+          importNewPages,
+          allowRelative: true,
+          dbPath: connArgs.dbPath,
+        });
         if (!dryRun) {
           core.setVaultMirrorDir(res.sourceDir);
         }

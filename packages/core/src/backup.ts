@@ -1,11 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  accessSync,
   closeSync,
   copyFileSync,
   createReadStream,
   existsSync,
-  constants as fsConstants,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +11,6 @@ import {
   readdirSync,
   readFileSync,
   readSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -65,8 +62,15 @@ import { B4WorkError, isB4WorkError } from "./errors.ts";
 import { copyNewFiles, listFiles, listFilesAsync } from "./files.ts";
 import {
   assertInsideRoot,
+  DIR_READ_WRITE_MODE,
+  describeFolderFsError,
+  ensureCloudMountRootExists,
+  isExistingDirectory,
+  isReadableWritableDirectory,
   resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
+  translateFolderFsError,
+  validateWritableUserFolderDir,
 } from "./mirrorPaths.ts";
 import { MORNING_REMINDER_LAST_SENT_KEY } from "./reminders.ts";
 import {
@@ -1881,28 +1885,11 @@ function withOffsiteTimeout<T>(op: Promise<T>, timeoutMs: number, message: strin
   });
 }
 
-function isReadableDirectory(dirPath: string): boolean {
-  try {
-    return statSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 async function isReadableDirectoryAsync(dirPath: string, timeoutMs: number): Promise<boolean> {
   try {
     return (
       await withOffsiteTimeout(stat(dirPath), timeoutMs, OFFSITE_TIMEOUT_MESSAGE)
     ).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function isReadableWritableDirectory(dirPath: string): boolean {
-  try {
-    accessSync(dirPath, fsConstants.R_OK | fsConstants.W_OK);
-    return true;
   } catch {
     return false;
   }
@@ -1914,7 +1901,7 @@ async function isReadableWritableDirectoryAsync(
 ): Promise<boolean> {
   try {
     await withOffsiteTimeout(
-      access(dirPath, fsConstants.R_OK | fsConstants.W_OK),
+      access(dirPath, DIR_READ_WRITE_MODE),
       timeoutMs,
       OFFSITE_TIMEOUT_MESSAGE,
     );
@@ -2228,87 +2215,21 @@ export async function browseBackupsInFolderAsync(
 }
 
 /**
- * Checks that if `targetDir` lives under `~/Library/CloudStorage/<mount>/...`
- * or `~/Library/Mobile Documents/com~apple~CloudDocs/...`, the cloud mount root
- * actually exists — so we never accidentally create a fake local folder while a
- * cloud drive is unmounted.
- */
-function ensureCloudMountRootExists(targetDir: string, home: string): void {
-  const realHome = existsSync(home) ? realpathSync(home) : resolve(home);
-  const cloudStorageRoot = resolve(join(realHome, "Library", "CloudStorage"));
-  const prefix = `${cloudStorageRoot}${sep}`;
-  if (targetDir.startsWith(prefix)) {
-    const rest = targetDir.slice(prefix.length);
-    const mountName = rest.split(sep)[0];
-    if (!mountName || !isReadableDirectory(join(cloudStorageRoot, mountName))) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "Cloud storage drive is not mounted; open the cloud drive app and retry",
-      );
-    }
-  }
-  const icloudRoot = resolve(join(realHome, "Library", "Mobile Documents", "com~apple~CloudDocs"));
-  if (targetDir === icloudRoot || targetDir.startsWith(`${icloudRoot}${sep}`)) {
-    if (!isReadableDirectory(icloudRoot)) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "iCloud Drive is not available on this Mac; enable iCloud Drive and retry",
-      );
-    }
-  }
-}
-
-/**
  * Validates a folder path for initial off-site backup configuration without creating anything.
  * Rejects relative paths, files, symlinks, B4Work's own data folder, unmounted cloud roots,
- * and paths whose immediate parent folder does not exist.
+ * and paths whose immediate parent folder does not exist or cannot be written to.
  */
 export function validateBackupOffsiteSetupDir(
   rawDir: string,
   dbPath?: string,
   options: { homeDir?: string } = {},
 ): string {
-  const safeDir = resolveSafeBackupCopyDir(rawDir, dbPath);
-  const home = resolve(options.homeDir ?? homedir());
-  ensureCloudMountRootExists(safeDir, home);
-
-  try {
-    const targetLst = lstatSync(safeDir);
-    if (targetLst.isSymbolicLink()) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "That folder is a link to another folder. Choose the real folder instead.",
-      );
-    }
-    if (!targetLst.isDirectory()) {
-      throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
-    }
-    if (!isReadableWritableDirectory(safeDir)) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "B4Work can't write to that folder. Check its permissions, or choose another folder.",
-      );
-    }
-  } catch (err) {
-    if (err instanceof B4WorkError) throw err;
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-
-    const parentDir = dirname(safeDir);
-    if (!isReadableDirectory(parentDir)) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "The folder above this one doesn't exist. Check the path, or make sure the disk or cloud drive is connected.",
-      );
-    }
-    if (!isReadableWritableDirectory(parentDir)) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "B4Work can't create a folder there. Check its permissions, or choose another folder.",
-      );
-    }
-  }
-
-  return safeDir;
+  return validateWritableUserFolderDir(rawDir, {
+    dbPath,
+    homeDir: options.homeDir,
+    allowRelative: false,
+    purpose: "backup-copy",
+  }).dir;
 }
 
 type OffsiteFolderAccess = { ok: true } | { ok: false; reason: string };
@@ -2359,7 +2280,7 @@ function checkOffsiteBackupFolderAccess(
       if (config.lastSyncedAt !== null) {
         return { ok: false, reason: "The folder for backup copies is gone." };
       }
-      if (!isReadableDirectory(dirname(config.dir))) {
+      if (!isExistingDirectory(dirname(config.dir))) {
         return { ok: false, reason: "The folder above this one doesn't exist." };
       }
       return { ok: true };
@@ -2505,7 +2426,7 @@ export function detectCloudBackupDestinations(
 
   if (platform === "darwin") {
     const cloudStorage = join(home, "Library", "CloudStorage");
-    if (isReadableDirectory(cloudStorage)) {
+    if (isExistingDirectory(cloudStorage)) {
       let entries: string[] = [];
       try {
         entries = readdirSync(cloudStorage).sort();
@@ -2518,15 +2439,15 @@ export function detectCloudBackupDestinations(
 
       for (const name of entries) {
         const full = join(cloudStorage, name);
-        if (!isReadableDirectory(full)) continue;
+        if (!isExistingDirectory(full)) continue;
         const lower = name.toLowerCase();
 
         if (lower.startsWith("googledrive")) {
           const myDrive = join(full, "My Drive");
-          if (!isReadableDirectory(myDrive)) continue;
+          if (!isExistingDirectory(myDrive)) continue;
           gdriveCount += 1;
           const existingProjectsDir = join(myDrive, "Projects", "b4work-backups");
-          const suggested = isReadableDirectory(existingProjectsDir)
+          const suggested = isExistingDirectory(existingProjectsDir)
             ? existingProjectsDir
             : join(myDrive, "B4Work Backups");
           pushUnique({
@@ -2559,7 +2480,7 @@ export function detectCloudBackupDestinations(
     }
 
     const icloudRoot = join(home, "Library", "Mobile Documents", "com~apple~CloudDocs");
-    if (isReadableDirectory(icloudRoot)) {
+    if (isExistingDirectory(icloudRoot)) {
       pushUnique({
         id: "icloud_1",
         kind: "icloud",
@@ -2587,7 +2508,7 @@ export function detectCloudBackupDestinations(
     { id: "dropbox_home", kind: "dropbox", label: "Dropbox", dir: join(home, "Dropbox") },
   ];
   for (const candidate of genericRoots) {
-    if (!isReadableDirectory(candidate.dir)) continue;
+    if (!isExistingDirectory(candidate.dir)) continue;
     if (destinations.some((d) => d.kind === candidate.kind)) continue;
     pushUnique({
       id: candidate.id,
@@ -2714,9 +2635,10 @@ export async function syncBackupsToOffsiteDir(
       : (config.computerName ?? defaultComputerName());
 
   const timeoutMs = options.timeoutMs ?? OFFSITE_IO_TIMEOUT_MS;
-  const safeTarget = resolveSafeBackupCopyDir(rawTarget, core.dbPath);
+  const safeTarget = resolveSafeBackupCopyDir(rawTarget, core.dbPath, {
+    homeDir: options.homeDir,
+  });
   const home = resolve(options.homeDir ?? homedir());
-  await ensureCloudMountRootExistsAsync(safeTarget, home, timeoutMs);
 
   const localBackups = listBackups(core.dbPath, backupsDir, { includeSubfolders: false }).filter(
     isEligibleOffsiteBackup,
@@ -2748,7 +2670,22 @@ export async function syncBackupsToOffsiteDir(
     }
   } catch (err) {
     if (err instanceof B4WorkError) throw err;
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOTDIR") {
+      throw new B4WorkError(
+        "VALIDATION",
+        "The folder above this one doesn't exist. Check the path, or make sure the disk or cloud drive is connected.",
+      );
+    }
+    if (code === "EACCES" || code === "EPERM") {
+      throw new B4WorkError(
+        "VALIDATION",
+        "B4Work can't write to that folder. Check its permissions, or choose another folder.",
+      );
+    }
+    if (code !== "ENOENT") {
+      throw translateFolderFsError(err, safeTarget, "write");
+    }
   }
 
   if (!targetExists) {
@@ -2759,16 +2696,80 @@ export async function syncBackupsToOffsiteDir(
       );
     }
     const parentDir = dirname(safeTarget);
-    if (!(await isReadableDirectoryAsync(parentDir, timeoutMs))) {
+    let parentIsDir = false;
+    try {
+      const parentStat = await withOffsiteTimeout(
+        stat(parentDir),
+        timeoutMs,
+        OFFSITE_TIMEOUT_MESSAGE,
+      );
+      parentIsDir = parentStat.isDirectory();
+    } catch (err) {
+      if (err instanceof B4WorkError) throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EACCES" || code === "EPERM") {
+        throw new B4WorkError(
+          "VALIDATION",
+          "B4Work can't create a folder there. Check its permissions, or choose another folder.",
+        );
+      }
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw translateFolderFsError(err, safeTarget, "create");
+      }
+    }
+    if (!parentIsDir) {
       throw new B4WorkError(
         "VALIDATION",
         "The folder above this one doesn't exist. Check the path, or make sure the disk or cloud drive is connected.",
       );
     }
+    await ensureCloudMountRootExistsAsync(safeTarget, home, timeoutMs);
+    if (!(await isReadableWritableDirectoryAsync(parentDir, timeoutMs))) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "B4Work can't create a folder there. Check its permissions, or choose another folder.",
+      );
+    }
     // Create only the final folder segment — never silently rebuild missing parent disks or mounts.
-    await withOffsiteTimeout(mkdir(safeTarget), timeoutMs, OFFSITE_TIMEOUT_MESSAGE);
-    createdFolder = true;
+    try {
+      await withOffsiteTimeout(mkdir(safeTarget), timeoutMs, OFFSITE_TIMEOUT_MESSAGE);
+      createdFolder = true;
+    } catch (err) {
+      if (err instanceof B4WorkError) throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EACCES" || code === "EPERM") {
+        throw new B4WorkError(
+          "VALIDATION",
+          "B4Work can't create a folder there. Check its permissions, or choose another folder.",
+        );
+      }
+      if (code === "EEXIST") {
+        const existingLst = await withOffsiteTimeout(
+          lstat(safeTarget),
+          timeoutMs,
+          OFFSITE_TIMEOUT_MESSAGE,
+        );
+        if (existingLst.isSymbolicLink()) {
+          throw new B4WorkError(
+            "VALIDATION",
+            "That folder is a link to another folder. Choose the real folder instead.",
+          );
+        }
+        if (!existingLst.isDirectory()) {
+          throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
+        }
+        if (!(await isReadableWritableDirectoryAsync(safeTarget, timeoutMs))) {
+          throw new B4WorkError(
+            "VALIDATION",
+            "B4Work can't write to that folder. Check its permissions, or choose another folder.",
+          );
+        }
+      } else {
+        throw translateFolderFsError(err, safeTarget, "create");
+      }
+    }
   } else {
+    await ensureCloudMountRootExistsAsync(safeTarget, home, timeoutMs);
     if (!(await isReadableWritableDirectoryAsync(safeTarget, timeoutMs))) {
       throw new B4WorkError(
         "VALIDATION",
@@ -2815,10 +2816,19 @@ export async function syncBackupsToOffsiteDir(
     }
   } catch (err) {
     if (err instanceof B4WorkError) throw err;
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw translateFolderFsError(err, safeTarget, "write");
+    }
   }
   if (!computerDirExists) {
-    await withOffsiteTimeout(mkdir(computerDir), timeoutMs, OFFSITE_TIMEOUT_MESSAGE);
+    try {
+      await withOffsiteTimeout(mkdir(computerDir), timeoutMs, OFFSITE_TIMEOUT_MESSAGE);
+    } catch (err) {
+      if (err instanceof B4WorkError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw translateFolderFsError(err, safeTarget, "write");
+      }
+    }
   }
 
   const copied: string[] = [];
@@ -2915,9 +2925,10 @@ export async function syncBackupsToOffsiteDir(
       await copyFileAtomicAsync(srcPath, resolvedAction.dstPath, timeoutMs);
       copied.push(resolvedAction.dstFilename);
     } catch (err) {
+      const fsMessage = describeFolderFsError(err, safeTarget, "write");
       failed.push({
         filename: entry.filename,
-        error: err instanceof Error ? err.message : String(err),
+        error: fsMessage ?? (err instanceof Error ? err.message : String(err)),
       });
     }
   }
