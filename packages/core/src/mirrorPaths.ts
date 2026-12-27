@@ -11,24 +11,37 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  type Stats,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { B4WorkError } from "./errors.ts";
+import { B4WorkError, isB4WorkError } from "./errors.ts";
 
 /*
- * Safe ways to read and write in a folder that other programs use too, such as the Markdown folder:
- * never outside of it, and never through a symbolic link.
+ * Safe ways to validate, read and write in a folder that other programs use too, such as the
+ * Markdown folder and the folder for backup copies: never outside of it, never through a symbolic
+ * link, never silently creating missing parent disks or cloud drives, and always translating OS
+ * filesystem failures into plain-language messages.
  */
 
 export const MAX_MIRROR_FILE_BYTES = 2 * 1024 * 1024;
+
+export const DIR_READ_MODE =
+  process.platform === "win32" ? fsConstants.R_OK : fsConstants.R_OK | fsConstants.X_OK;
+
+export const DIR_READ_WRITE_MODE =
+  process.platform === "win32"
+    ? fsConstants.R_OK | fsConstants.W_OK
+    : fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK;
 
 const BLOCKED_ROOTS_LOWER = [
   "/",
   "/users",
   "/home",
+  "/volumes",
   "/etc",
   "/private/etc",
   "/usr",
@@ -47,6 +60,24 @@ const BLOCKED_ROOTS_LOWER = [
   "/sys",
 ];
 
+const EXACT_ONLY_BLOCKED_ROOTS_LOWER = new Set(["/", "/users", "/home", "/volumes"]);
+
+export type UserFolderPurpose = "mirror" | "backup-copy";
+
+export interface ResolveSafeFolderOptions {
+  /** B4Work's database path (`core.dbPath`); refuses B4Work's own data folder when set. */
+  dbPath?: string;
+  /** Override home directory (defaults to `os.homedir()`). */
+  homeDir?: string;
+  /** Allow relative paths resolved against `process.cwd()` (CLI only). Defaults to `false`. */
+  allowRelative?: boolean;
+}
+
+export interface ValidatedFolderResult {
+  dir: string;
+  exists: boolean;
+}
+
 /**
  * Resolve nearest existing ancestor via `realpathSync` so symlinked roots (e.g. `/tmp/link -> /etc`)
  * and macOS case-insensitive paths (`/ETC/foo`, `/System/...`) can NEVER bypass the blocklist.
@@ -57,67 +88,25 @@ function resolveRealPathWithUncreatedSuffix(absPath: string): string {
   while (!existsSync(cursor)) {
     const parent = dirname(cursor);
     if (parent === cursor) break;
-    missingSegments.unshift(cursor.slice(parent.length).replace(/^\/+/, ""));
+    missingSegments.unshift(cursor.slice(parent.length).replace(/^[/\\]+/, ""));
     cursor = parent;
   }
-  const realBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
-  return missingSegments.length > 0 ? join(realBase, ...missingSegments) : realBase;
-}
-
-export function resolveSafeMirrorDir(rawDir: string): string {
-  const trimmed = rawDir.trim();
-  if (!trimmed || trimmed.includes("\0")) {
-    throw new B4WorkError("VALIDATION", "Mirror directory path is required");
-  }
-
-  const expanded =
-    trimmed === "~"
-      ? homedir()
-      : trimmed.startsWith("~/") || trimmed.startsWith(`~${sep}`)
-        ? join(homedir(), trimmed.slice(2))
-        : trimmed;
-
-  const abs = resolve(expanded);
-
-  // Refuse if the target directory itself is a symlink
-  if (existsSync(abs) && lstatSync(abs).isSymbolicLink()) {
-    throw new B4WorkError("VALIDATION", "Refusing to mirror through a symbolic link root");
-  }
-
-  const realAbs = resolveRealPathWithUncreatedSuffix(abs);
-  const realAbsLower = realAbs.toLowerCase();
-  const realHomeLower = resolveRealPathWithUncreatedSuffix(resolve(homedir())).toLowerCase();
-
-  if (realAbsLower === realHomeLower) {
-    throw new B4WorkError(
-      "VALIDATION",
-      "Choose a dedicated subfolder (e.g. ~/Documents/B4Work-Vault) instead of your home root",
-    );
-  }
-
-  for (const blocked of BLOCKED_ROOTS_LOWER) {
-    if (
-      realAbsLower === blocked ||
-      (blocked !== "/" &&
-        blocked !== "/users" &&
-        blocked !== "/home" &&
-        realAbsLower.startsWith(`${blocked}${sep}`))
-    ) {
-      throw new B4WorkError("VALIDATION", `Refusing to mirror into system directory: ${realAbs}`);
+  let realBase = cursor;
+  if (existsSync(cursor)) {
+    try {
+      realBase = realpathSync(cursor);
+    } catch {
+      realBase = cursor;
     }
   }
-
-  return realAbs;
+  return missingSegments.length > 0 ? join(realBase, ...missingSegments) : realBase;
 }
 
 function isBlockedSystemDir(realAbsLower: string): boolean {
   for (const blocked of BLOCKED_ROOTS_LOWER) {
     if (
       realAbsLower === blocked ||
-      (blocked !== "/" &&
-        blocked !== "/users" &&
-        blocked !== "/home" &&
-        realAbsLower.startsWith(`${blocked}${sep}`))
+      (!EXACT_ONLY_BLOCKED_ROOTS_LOWER.has(blocked) && realAbsLower.startsWith(`${blocked}${sep}`))
     ) {
       return true;
     }
@@ -125,71 +114,411 @@ function isBlockedSystemDir(realAbsLower: string): boolean {
   return false;
 }
 
-export function resolveSafeBackupCopyDir(rawDir: string, dbPath?: string): string {
+function expandHomePrefix(trimmed: string, baseHome: string): string {
+  if (trimmed === "~") return baseHome;
+  if (trimmed.startsWith("~/") || trimmed.startsWith(`~${sep}`)) {
+    return join(baseHome, trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function inspectLstat(
+  targetPath: string,
+):
+  | { kind: "ok"; stat: Stats }
+  | { kind: "missing" }
+  | { kind: "denied" }
+  | { kind: "error"; err: unknown } {
+  try {
+    return { kind: "ok", stat: lstatSync(targetPath) };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
+    if (code === "EACCES" || code === "EPERM") return { kind: "denied" };
+    return { kind: "error", err };
+  }
+}
+
+export function isExistingDirectory(dirPath: string): boolean {
+  try {
+    return statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function isReadableDirectoryAccess(dirPath: string): boolean {
+  try {
+    accessSync(dirPath, DIR_READ_MODE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isReadableWritableDirectory(dirPath: string): boolean {
+  try {
+    accessSync(dirPath, DIR_READ_WRITE_MODE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks that if `targetDir` lives under `~/Library/CloudStorage/<mount>/...`
+ * or `~/Library/Mobile Documents/com~apple~CloudDocs/...`, the cloud mount root
+ * actually exists — so B4Work never creates a fake local folder while a cloud drive
+ * is unmounted.
+ */
+export function ensureCloudMountRootExists(targetDir: string, home: string): void {
+  const realHome = resolveRealPathWithUncreatedSuffix(resolve(home));
+  const cloudStorageRoot = resolve(join(realHome, "Library", "CloudStorage"));
+  const prefix = `${cloudStorageRoot}${sep}`;
+  if (targetDir.startsWith(prefix)) {
+    const rest = targetDir.slice(prefix.length);
+    const mountName = rest.split(sep)[0];
+    if (!mountName || !isExistingDirectory(join(cloudStorageRoot, mountName))) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Cloud storage drive is not mounted; open the cloud drive app and retry",
+      );
+    }
+  }
+  const icloudRoot = resolve(join(realHome, "Library", "Mobile Documents", "com~apple~CloudDocs"));
+  if (targetDir === icloudRoot || targetDir.startsWith(`${icloudRoot}${sep}`)) {
+    if (!isExistingDirectory(icloudRoot)) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "iCloud Drive is not available on this Mac; enable iCloud Drive and retry",
+      );
+    }
+  }
+}
+
+/**
+ * Translates an OS filesystem error (`EACCES`, `EPERM`, `EROFS`, `ENOSPC`, `ENOENT`, etc.)
+ * into a plain-language sentence naming the folder, or returns `null` if `err` is not a
+ * recognized OS filesystem error.
+ */
+export function describeFolderFsError(
+  err: unknown,
+  folderPath: string,
+  action: "read" | "write" | "create",
+): string | null {
+  if (!err || typeof err !== "object") return null;
+  const code =
+    typeof (err as NodeJS.ErrnoException).code === "string"
+      ? ((err as NodeJS.ErrnoException).code as string)
+      : "";
+  if (!code) return null;
+
+  const verb =
+    action === "read"
+      ? `Couldn't read ${folderPath}`
+      : action === "create"
+        ? `Couldn't create ${folderPath}`
+        : `Couldn't write to ${folderPath}`;
+
+  switch (code) {
+    case "EACCES":
+    case "EPERM":
+      return `${verb} (permission denied). Check its permissions, or choose another folder.`;
+    case "EROFS":
+      return `${verb} (the disk or folder is read-only). Choose another folder.`;
+    case "ENOSPC":
+    case "EDQUOT":
+      return `${verb} (no space left on the disk). Free up space, or choose another folder.`;
+    case "ENOENT":
+    case "ENOTDIR":
+      return `${verb} (the folder is missing or the disk was disconnected). Check that the disk or cloud drive is connected.`;
+    case "EIO":
+      return `${verb} (disk error). Check that the disk or cloud drive is connected.`;
+    case "EBUSY":
+      return `${verb} (another program is using a file there). Try again in a moment.`;
+    case "EMFILE":
+    case "ENFILE":
+      return `${verb} (too many files are open). Try again in a moment.`;
+    case "ENAMETOOLONG":
+      return `${verb} (a file path is too long). Choose a shorter folder path.`;
+    case "ELOOP":
+      return `${verb} (too many folder links). Choose the real folder instead.`;
+    default:
+      return null;
+  }
+}
+
+/** Converts an OS filesystem error into a plain-language `B4WorkError` (preserving existing `B4WorkError`s). */
+export function translateFolderFsError(
+  err: unknown,
+  folderPath: string,
+  action: "read" | "write" | "create",
+): B4WorkError {
+  if (isB4WorkError(err)) return err;
+  const message = describeFolderFsError(err, folderPath, action);
+  if (message) {
+    return new B4WorkError("STORAGE_ERROR", message);
+  }
+  const verb =
+    action === "read"
+      ? `Couldn't read ${folderPath}`
+      : action === "create"
+        ? `Couldn't create ${folderPath}`
+        : `Couldn't write to ${folderPath}`;
+  return new B4WorkError("STORAGE_ERROR", `${verb}. Check the folder and try again.`);
+}
+
+export function wrapFolderFsError<T>(
+  folderPath: string,
+  action: "read" | "write" | "create",
+  fn: () => T,
+): T {
+  try {
+    return fn();
+  } catch (err) {
+    throw translateFolderFsError(err, folderPath, action);
+  }
+}
+
+function resolveSafeUserFolderDir(
+  rawDir: string,
+  options: ResolveSafeFolderOptions & { purpose: UserFolderPurpose },
+): string {
   const trimmed = rawDir.trim();
   if (!trimmed || trimmed.includes("\0")) {
     throw new B4WorkError("VALIDATION", "Enter a full path to a folder.");
   }
 
-  const expanded =
-    trimmed === "~"
-      ? homedir()
-      : trimmed.startsWith("~/") || trimmed.startsWith(`~${sep}`)
-        ? join(homedir(), trimmed.slice(2))
-        : trimmed;
+  const baseHome = resolve(options.homeDir ?? homedir());
+  const expanded = expandHomePrefix(trimmed, baseHome);
 
-  if (!isAbsolute(expanded)) {
+  if (!options.allowRelative && !isAbsolute(expanded)) {
     throw new B4WorkError("VALIDATION", "Use a full path to the folder, starting with / or ~.");
   }
 
   const abs = resolve(expanded);
 
-  if (existsSync(abs)) {
-    const lst = lstatSync(abs);
-    if (lst.isSymbolicLink()) {
+  const absCheck = inspectLstat(abs);
+  if (absCheck.kind === "ok") {
+    if (absCheck.stat.isSymbolicLink()) {
       throw new B4WorkError(
         "VALIDATION",
         "That folder is a link to another folder. Choose the real folder instead.",
       );
     }
-    if (!lst.isDirectory()) {
+    if (!absCheck.stat.isDirectory()) {
       throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
     }
   }
 
   const realAbs = resolveRealPathWithUncreatedSuffix(abs);
-  if (existsSync(realAbs)) {
-    const lst = lstatSync(realAbs);
-    if (lst.isSymbolicLink()) {
+  const realCheck = realAbs === abs ? absCheck : inspectLstat(realAbs);
+  if (realCheck.kind === "ok") {
+    if (realCheck.stat.isSymbolicLink()) {
       throw new B4WorkError(
         "VALIDATION",
         "That folder is a link to another folder. Choose the real folder instead.",
       );
     }
-    if (!lst.isDirectory()) {
+    if (!realCheck.stat.isDirectory()) {
       throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
     }
   }
 
   const realAbsLower = realAbs.toLowerCase();
-  const realHomeLower = resolveRealPathWithUncreatedSuffix(resolve(homedir())).toLowerCase();
+  const realHomeLower = resolveRealPathWithUncreatedSuffix(baseHome).toLowerCase();
 
   if (realAbsLower === realHomeLower) {
     throw new B4WorkError("VALIDATION", "Choose a subfolder instead of your whole home folder.");
   }
 
   if (isBlockedSystemDir(realAbsLower)) {
-    throw new B4WorkError("VALIDATION", "B4Work can't copy backups into that system folder.");
+    throw new B4WorkError(
+      "VALIDATION",
+      options.purpose === "backup-copy"
+        ? "B4Work can't copy backups into that system folder."
+        : "B4Work can't use that system folder.",
+    );
   }
 
-  if (dbPath && dbPath !== ":memory:") {
-    const dbDir = resolveRealPathWithUncreatedSuffix(dirname(resolve(dbPath)));
+  if (options.dbPath && options.dbPath !== ":memory:") {
+    const dbDir = resolveRealPathWithUncreatedSuffix(dirname(resolve(options.dbPath)));
     const dbDirLower = dbDir.toLowerCase();
     if (realAbsLower === dbDirLower || realAbsLower.startsWith(`${dbDirLower}${sep}`)) {
       throw new B4WorkError("VALIDATION", "Choose a folder outside B4Work's own data folder.");
     }
   }
+
   return realAbs;
+}
+
+export function resolveSafeMirrorDir(
+  rawDir: string,
+  options: ResolveSafeFolderOptions = {},
+): string {
+  return resolveSafeUserFolderDir(rawDir, { ...options, purpose: "mirror" });
+}
+
+export function resolveSafeBackupCopyDir(
+  rawDir: string,
+  dbPath?: string,
+  options: { homeDir?: string } = {},
+): string {
+  return resolveSafeUserFolderDir(rawDir, {
+    dbPath,
+    homeDir: options.homeDir,
+    allowRelative: false,
+    purpose: "backup-copy",
+  });
+}
+
+/**
+ * Validates a writable user folder (Markdown folder export/preview or off-site backup setup)
+ * without creating anything: refuses relative paths (unless allowed for CLI), symlinks, files,
+ * home root, system folders, B4Work's own data folder, missing parent directories, unmounted
+ * cloud roots, unwritable existing folders, and unwritable parent directories for new folders.
+ */
+export function validateWritableUserFolderDir(
+  rawDir: string,
+  options: ResolveSafeFolderOptions & { purpose: UserFolderPurpose },
+): ValidatedFolderResult {
+  const safeDir = resolveSafeUserFolderDir(rawDir, options);
+  const home = resolve(options.homeDir ?? homedir());
+
+  const target = inspectLstat(safeDir);
+  if (target.kind === "ok") {
+    if (target.stat.isSymbolicLink()) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "That folder is a link to another folder. Choose the real folder instead.",
+      );
+    }
+    if (!target.stat.isDirectory()) {
+      throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
+    }
+    ensureCloudMountRootExists(safeDir, home);
+    if (!isReadableWritableDirectory(safeDir)) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "B4Work can't write to that folder. Check its permissions, or choose another folder.",
+      );
+    }
+    return { dir: safeDir, exists: true };
+  }
+
+  if (target.kind === "denied") {
+    throw new B4WorkError(
+      "VALIDATION",
+      "B4Work can't write to that folder. Check its permissions, or choose another folder.",
+    );
+  }
+
+  if (target.kind === "error") {
+    throw translateFolderFsError(target.err, safeDir, "write");
+  }
+
+  // Target folder does not exist yet: check immediate parent (only the final leaf folder may be created).
+  const parentDir = dirname(safeDir);
+  let parentStat: ReturnType<typeof statSync>;
+  try {
+    parentStat = statSync(parentDir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM") {
+      throw new B4WorkError(
+        "VALIDATION",
+        "B4Work can't create a folder there. Check its permissions, or choose another folder.",
+      );
+    }
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      throw new B4WorkError(
+        "VALIDATION",
+        "The folder above this one doesn't exist. Check the path, or make sure the disk or cloud drive is connected.",
+      );
+    }
+    throw translateFolderFsError(err, safeDir, "create");
+  }
+
+  if (!parentStat.isDirectory()) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "The folder above this one doesn't exist. Check the path, or make sure the disk or cloud drive is connected.",
+    );
+  }
+
+  // Refuse creating an ordinary local folder where a macOS cloud mount root belongs (e.g. ~/Library/CloudStorage/NoDrive).
+  ensureCloudMountRootExists(safeDir, home);
+
+  if (!isReadableWritableDirectory(parentDir)) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "B4Work can't create a folder there. Check its permissions, or choose another folder.",
+    );
+  }
+
+  return { dir: safeDir, exists: false };
+}
+
+export function validateMirrorExportDir(
+  rawDir: string,
+  options: ResolveSafeFolderOptions = {},
+): ValidatedFolderResult {
+  return validateWritableUserFolderDir(rawDir, { ...options, purpose: "mirror" });
+}
+
+/**
+ * Validates a Markdown folder for importing changes (and its preview).
+ * The folder must already exist, pass all path-safety rules, and be readable & writable
+ * (so importing can stamp updated frontmatter versions and `.b4work-mirror.json` cleanly).
+ */
+export function validateMirrorImportDir(
+  rawDir: string,
+  options: ResolveSafeFolderOptions = {},
+): string {
+  const safeDir = resolveSafeMirrorDir(rawDir, options);
+  const target = inspectLstat(safeDir);
+
+  if (target.kind === "missing") {
+    throw new B4WorkError(
+      "VALIDATION",
+      "That folder doesn't exist. Check the path, or make sure the disk or cloud drive is connected.",
+    );
+  }
+  if (target.kind === "denied") {
+    throw new B4WorkError(
+      "VALIDATION",
+      "B4Work can't read that folder. Check its permissions, or choose another folder.",
+    );
+  }
+  if (target.kind === "error") {
+    throw translateFolderFsError(target.err, safeDir, "read");
+  }
+
+  if (target.stat.isSymbolicLink()) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "That folder is a link to another folder. Choose the real folder instead.",
+    );
+  }
+  if (!target.stat.isDirectory()) {
+    throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
+  }
+
+  if (!isReadableDirectoryAccess(safeDir)) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "B4Work can't read that folder. Check its permissions, or choose another folder.",
+    );
+  }
+
+  if (!isReadableWritableDirectory(safeDir)) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "B4Work can't write to that folder. Check its permissions, or choose another folder.",
+    );
+  }
+
+  return safeDir;
 }
 
 /**
@@ -202,51 +531,45 @@ export function resolveSafeBackupBrowseDir(rawDir: string, homeDir?: string): st
     throw new B4WorkError("VALIDATION", "Enter a full path to a folder.");
   }
 
-  const baseHome = homeDir ?? homedir();
-  const expanded =
-    trimmed === "~"
-      ? baseHome
-      : trimmed.startsWith("~/") || trimmed.startsWith(`~${sep}`)
-        ? join(baseHome, trimmed.slice(2))
-        : trimmed;
+  const baseHome = resolve(homeDir ?? homedir());
+  const expanded = expandHomePrefix(trimmed, baseHome);
 
   if (!isAbsolute(expanded)) {
     throw new B4WorkError("VALIDATION", "Use a full path to the folder, starting with / or ~.");
   }
 
   const abs = resolve(expanded);
-  let lst: ReturnType<typeof lstatSync>;
-  try {
-    lst = lstatSync(abs);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new B4WorkError(
-        "VALIDATION",
-        "That folder doesn't exist. Check the path, or make sure the disk or cloud drive is connected.",
-      );
-    }
-    throw err;
+  const check = inspectLstat(abs);
+  if (check.kind === "missing") {
+    throw new B4WorkError(
+      "VALIDATION",
+      "That folder doesn't exist. Check the path, or make sure the disk or cloud drive is connected.",
+    );
+  }
+  if (check.kind === "denied") {
+    throw new B4WorkError("VALIDATION", "B4Work can't read that folder. Check its permissions.");
+  }
+  if (check.kind === "error") {
+    throw translateFolderFsError(check.err, abs, "read");
   }
 
-  if (lst.isSymbolicLink()) {
+  if (check.stat.isSymbolicLink()) {
     throw new B4WorkError(
       "VALIDATION",
       "That folder is a link to another folder. Choose the real folder instead.",
     );
   }
-  if (!lst.isDirectory()) {
+  if (!check.stat.isDirectory()) {
     throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
   }
 
-  const realAbs = realpathSync(abs);
+  const realAbs = wrapFolderFsError(abs, "read", () => realpathSync(abs));
   const realAbsLower = realAbs.toLowerCase();
   if (isBlockedSystemDir(realAbsLower)) {
     throw new B4WorkError("VALIDATION", "B4Work can't read backups from that system folder.");
   }
 
-  try {
-    accessSync(realAbs, fsConstants.R_OK);
-  } catch {
+  if (!isReadableDirectoryAccess(realAbs)) {
     throw new B4WorkError("VALIDATION", "B4Work can't read that folder. Check its permissions.");
   }
 
@@ -292,7 +615,9 @@ export function writeMirrorFileAtomic(root: string, relPath: string, content: st
   assertNoSymlinkSegments(root, fullPath);
 
   const parentDir = dirname(fullPath);
-  mkdirSync(parentDir, { recursive: true });
+  wrapFolderFsError(root, "write", () => {
+    mkdirSync(parentDir, { recursive: true });
+  });
   assertNoSymlinkSegments(root, fullPath);
 
   const tmpName = `.b4work-tmp-${randomUUID()}`;
@@ -300,11 +625,38 @@ export function writeMirrorFileAtomic(root: string, relPath: string, content: st
   const flags =
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
 
-  const fd = openSync(tmpPath, flags, 0o600);
+  let fd: number;
+  try {
+    fd = openSync(tmpPath, flags, 0o600);
+  } catch (err) {
+    throw translateFolderFsError(err, root, "write");
+  }
+
   try {
     writeFileSync(fd, content, "utf8");
-  } finally {
+  } catch (err) {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore
+    }
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw translateFolderFsError(err, root, "write");
+  }
+
+  try {
     closeSync(fd);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw translateFolderFsError(err, root, "write");
   }
 
   try {
@@ -319,7 +671,8 @@ export function writeMirrorFileAtomic(root: string, relPath: string, content: st
     } catch {
       // ignore
     }
-    throw err;
+    if (isB4WorkError(err)) throw err;
+    throw translateFolderFsError(err, root, "write");
   }
 }
 
@@ -336,7 +689,18 @@ export function readMirrorFileSafe(
   assertNoSymlinkSegments(root, checked);
   const flags =
     fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
-  const fd = openSync(checked, flags);
+  let fd: number;
+  try {
+    fd = openSync(checked, flags);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Refusing to follow symbolic link inside vault: ${relative(root, checked)}`,
+      );
+    }
+    throw translateFolderFsError(err, root, "read");
+  }
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) {
@@ -359,7 +723,14 @@ export function readMirrorFileSafe(
       );
     }
     return buf.toString("utf8");
+  } catch (err) {
+    if (isB4WorkError(err)) throw err;
+    throw translateFolderFsError(err, root, "read");
   } finally {
-    closeSync(fd);
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore
+    }
   }
 }

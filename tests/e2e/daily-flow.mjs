@@ -60,7 +60,7 @@ function getYesterdayKey() {
 
 async function run() {
   const tempDir = mkdtempSync(join(tmpdir(), "b4work-e2e-"));
-  const dbPath = join(tempDir, "e2e.sqlite");
+  const dbPath = join(tempDir, "data", "e2e.sqlite");
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const token = "e2e-test-secret-token-0123456789abcdef";

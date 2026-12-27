@@ -2556,7 +2556,8 @@ describe("B4WorkCore (hardened)", () => {
     // 4. Backup verify + safe atomic restore (with automatic pre-restore safety snapshot!) + Vault Mirror [[Wiki-Links]] round-trip
     const dir = mkdtempSync(join(tmpdir(), "b4work-w11-backup-"));
     try {
-      const dbPath = join(dir, "state.sqlite");
+      const dbDir = join(dir, "data");
+      const dbPath = join(dbDir, "state.sqlite");
       const fileCore = new B4WorkCore(dbPath);
       const sp = fileCore.createSpace({ name: "VaultSpace", template: "project" });
       const pg = fileCore.createPage({
@@ -2577,7 +2578,7 @@ describe("B4WorkCore (hardened)", () => {
 
       // Create snapshot before adding extra item
       const snap = createSqliteBackup(fileCore);
-      const snapPath = join(dir, "backups", snap.filename);
+      const snapPath = join(dbDir, "backups", snap.filename);
       fileCore.createItem({ spaceId: sp.space.id, title: "Added After Backup" });
       fileCore.close();
 
@@ -2626,7 +2627,7 @@ describe("B4WorkCore (hardened)", () => {
       // Regression (Wave 11.5): dangling symlink in backups/ MUST NOT crash listBackups!
       symlinkSync(
         join(dir, "does-not-exist.sqlite"),
-        join(dir, "backups", "b4work-2026-12-22-999999.sqlite"),
+        join(dbDir, "backups", "b4work-2026-12-22-999999.sqlite"),
       );
       expect(listBackups(dbPath).some((b) => b.filename === snap.filename)).toBe(true);
     } finally {
