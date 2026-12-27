@@ -148,4 +148,24 @@ describe("moveToast formatting", () => {
       }),
     ).toBe("1 page belongs to an item with no Space.");
   });
+
+  it("includes repeat-ended notice on move toasts when endedRepeat is reported (#32)", () => {
+    expect(
+      formatMoveItemToast({
+        title: "Water the plants",
+        targetSpaceName: "Blank",
+        endedRepeat: true,
+        endedRepeatCount: 1,
+      }),
+    ).toBe('Moved "Water the plants" to Blank. It won\'t come back.');
+
+    // Moving an already-canceled item (archivedBecauseNoCanceledStatus without endedRepeat) does NOT claim it ended again
+    expect(
+      formatMoveItemToast({
+        title: "Water the plants",
+        targetSpaceName: "Blank",
+        archivedBecauseNoCanceledStatus: true,
+      }),
+    ).toBe('Moved "Water the plants" to Blank. Archived it because Blank has no canceled status.');
+  });
 });

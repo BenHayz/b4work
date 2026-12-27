@@ -707,6 +707,32 @@ describe("the Agents page", () => {
       expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     });
 
+    it("says when approving an agent request ends a repeating item (#32)", async () => {
+      requests = [makeRequest("Archive watering", { commandId: "items.update" })];
+      diffs = {
+        "Archive watering": {
+          entityType: "item",
+          entityId: "plants-1",
+          entityTitle: "Water the plants",
+          action: "archive",
+          fields: [{ field: "archivedAt", label: "State", before: "Active", after: "Archived" }],
+          notes: ["It won't repeat again"],
+        },
+      };
+      vi.mocked(api.approveProposal).mockResolvedValue({
+        proposal: makeRequest("Archive watering", { status: "executed" }),
+        result: { id: "plants-1" },
+        batchId: "b-plants",
+        endedRepeat: true,
+        endedRepeatCount: 1,
+      });
+      showPage();
+      const request = await card("Archive watering");
+      expect(request.getByText("It won't repeat again")).toBeTruthy();
+      click("Approve: Archive watering");
+      await screen.findByText('Archived "Water the plants". It won\'t come back.');
+    });
+
     it("shows the human-oriented message directly when approving races with a page edit (#252)", async () => {
       requests = [makeRequest("New phone number", { commandId: "pages.update" })];
       vi.mocked(api.approveProposal).mockResolvedValue({

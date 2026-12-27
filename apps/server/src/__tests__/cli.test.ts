@@ -2220,4 +2220,76 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     expect(commitTrunc.code).toBe(1);
     expect(commitTrunc.stderr).toContain("50 items were left out (limit is 500 per import).");
   });
+
+  it("b4work show reports canceled/archived repeating items honestly and omits the warning for already-done archived items (#32)", async () => {
+    const dbPath = join(makeTempDir(), "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    const { space, statuses } = core.createSpace({ name: "Home", template: "project" });
+    const done = statuses.find((s) => s.group === "done");
+    const canceled = statuses.find((s) => s.group === "canceled");
+    if (!done || !canceled) throw new Error("Missing statuses");
+    const weekly = { frequency: "weekly" as const, interval: 1, from: "scheduled" as const };
+
+    const canceledItem = core.createItem({
+      spaceId: space.id,
+      title: "Water the plants",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+      statusId: canceled.id,
+    });
+    const archivedItem = core.createItem({
+      spaceId: space.id,
+      title: "Feed the cat",
+      scheduledFor: "2026-12-28",
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+    });
+    core.updateItem(archivedItem.id, { archivedAt: core.nowIso() });
+
+    const doneThenArchived = core.createItem({
+      spaceId: space.id,
+      title: "Pay water bill",
+      scheduledFor: "2026-12-28",
+      repeatRule: weekly,
+    });
+    core.updateItem(doneThenArchived.id, { statusId: done.id });
+    core.updateItem(doneThenArchived.id, { archivedAt: core.nowIso() });
+    core.close();
+
+    const showCanceled = makeCaptureIo();
+    expect(
+      await runShowCommand({
+        dbPath,
+        explicitDbFlag: true,
+        idOrPrefix: canceledItem.id.slice(0, 8),
+        io: showCanceled.io,
+      }),
+    ).toBe(0);
+    expect(showCanceled.getOut()).toContain("Water the plants  (canceled)");
+    expect(showCanceled.getOut()).toContain("Repeat:    Weekly — won't come back while canceled");
+
+    const showArchived = makeCaptureIo();
+    expect(
+      await runShowCommand({
+        dbPath,
+        explicitDbFlag: true,
+        idOrPrefix: archivedItem.id.slice(0, 8),
+        io: showArchived.io,
+      }),
+    ).toBe(0);
+    expect(showArchived.getOut()).toContain("Feed the cat  (archived)");
+    expect(showArchived.getOut()).toContain("Repeat:    Daily — won't come back while archived");
+
+    const showDoneArchived = makeCaptureIo();
+    expect(
+      await runShowCommand({
+        dbPath,
+        explicitDbFlag: true,
+        idOrPrefix: doneThenArchived.id.slice(0, 8),
+        io: showDoneArchived.io,
+      }),
+    ).toBe(0);
+    expect(showDoneArchived.getOut()).toContain("Pay water bill  (archived)");
+    expect(showDoneArchived.getOut()).toContain("Repeat:    Weekly");
+    expect(showDoneArchived.getOut()).not.toContain("won't come back");
+  });
 });

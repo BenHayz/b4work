@@ -190,4 +190,59 @@ describe("changing several items at once", () => {
       'Moved to shop (1 item). It is no longer a subtask of "Paint the fence".',
     );
   });
+
+  it("says when bulk archiving or canceling ends repeating items, in singular, plural, and single-item forms (#32)", async () => {
+    const [shop] = SPACES;
+    const canceledStatus = shop?.statuses.find((s) => s.group === "canceled");
+    if (!shop || !canceledStatus) throw new Error("Missing fixture space/status");
+    const items = ["A", "B", "C", "D", "E"].map((title) =>
+      makeItem(title, { spaceId: shop.space.id }),
+    );
+
+    const bulkSpy = vi
+      .spyOn(api, "bulkUpdateItems")
+      .mockResolvedValueOnce({ batchId: "b-rep-3", updatedCount: 5, endedRepeatCount: 3 })
+      .mockResolvedValueOnce({ batchId: "b-rep-1", updatedCount: 4, endedRepeatCount: 1 })
+      .mockResolvedValueOnce({ batchId: "b-rep-single", updatedCount: 1, endedRepeatCount: 1 });
+
+    // Plural: 3 of 5 repeat
+    show(
+      <UniversalBulkBar
+        selectedItems={items}
+        spaces={SPACES}
+        contextSpace={shop}
+        onClear={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Bulk archive selected items" }));
+    await screen.findByText("Archived (5 items). 3 of them repeat and won't come back.");
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+
+    // Singular: 1 of 4 repeats
+    cleanup();
+    show(
+      <UniversalBulkBar
+        selectedItems={items.slice(0, 4)}
+        spaces={SPACES}
+        contextSpace={shop}
+        onClear={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Bulk archive selected items" }));
+    await screen.findByText("Archived (4 items). 1 of them repeats and won't come back.");
+
+    // Single selected item moved to Canceled
+    cleanup();
+    show(
+      <UniversalBulkBar
+        selectedItems={[items[0] as Item]}
+        spaces={SPACES}
+        contextSpace={shop}
+        onClear={() => {}}
+      />,
+    );
+    pickFromActionPicker("Bulk set status", canceledStatus.name);
+    await screen.findByText("Set status to Canceled (1 item). It won't come back.");
+    expect(bulkSpy).toHaveBeenCalledTimes(3);
+  });
 });

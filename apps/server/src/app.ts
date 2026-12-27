@@ -72,6 +72,7 @@ import {
   buildWorkspaceMarkdownExport,
   checkGithubCliStatus,
   commitWorkspaceImport,
+  createItemUpdateEffects,
   createSqliteBackup,
   deleteOlderLocalBackups,
   deleteSqliteBackup,
@@ -1183,7 +1184,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     if (commandId === "items.add_comment") {
       assertAgentCannotPostHumanCommentKind(principal, body);
     }
-    const result = commands.execute(commandId, body, resolveMutationOptions(c.req.raw));
+    const tracksItemEffects =
+      commandId === "items.update" ||
+      commandId === "board.reorder_items" ||
+      commandId === "today.rollover";
+    const itemEffects = tracksItemEffects ? createItemUpdateEffects() : undefined;
+    const result = commands.execute(commandId, body, {
+      ...resolveMutationOptions(c.req.raw),
+      ...(itemEffects ? { itemEffects } : {}),
+    });
     if (
       principal === "agent" &&
       commandId === "events.undo_batch" &&
@@ -1201,7 +1210,22 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         });
       }
     }
-    return c.json({ commandId, result });
+    const effects =
+      itemEffects &&
+      (itemEffects.endedRepeat ||
+        (itemEffects.endedRepeatCount ?? 0) > 0 ||
+        itemEffects.archivedBecauseNoCanceledStatus)
+        ? {
+            ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
+            ...((itemEffects.endedRepeatCount ?? 0) > 0
+              ? { endedRepeatCount: itemEffects.endedRepeatCount }
+              : {}),
+            ...(itemEffects.archivedBecauseNoCanceledStatus
+              ? { archivedBecauseNoCanceledStatus: true }
+              : {}),
+          }
+        : undefined;
+    return c.json({ commandId, result, ...(effects ? { effects } : {}) });
   });
 
   // -------------------------------------------------------------------------
@@ -1993,8 +2017,24 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/items/reorder", async (c) => {
     const body = await readJsonBody(c.req.raw);
-    const items = commands.execute("board.reorder_items", body, resolveMutationOptions(c.req.raw));
-    return c.json({ items });
+    const itemEffects = createItemUpdateEffects();
+    const items = commands.execute("board.reorder_items", body, {
+      ...resolveMutationOptions(c.req.raw),
+      itemEffects,
+    });
+    return c.json({
+      items,
+      ...(itemEffects.affectedSubtasks > 0
+        ? { affectedSubtasks: itemEffects.affectedSubtasks }
+        : {}),
+      ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
+      ...((itemEffects.endedRepeatCount ?? 0) > 0
+        ? { endedRepeatCount: itemEffects.endedRepeatCount }
+        : {}),
+      ...(itemEffects.openSubtaskIds.length > 0
+        ? { openSubtaskIds: itemEffects.openSubtaskIds }
+        : {}),
+    });
   });
 
   app.post("/api/items/bulk", async (c) => {
@@ -2018,16 +2058,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.patch("/api/items/:id", async (c) => {
     const id = c.req.param("id");
     const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
-    const itemEffects = {
-      affectedSubtasks: 0,
-      movedPagesCount: 0,
-      droppedLabels: [] as string[],
-      droppedCycleName: null as string | null,
-      droppedCycles: [] as string[],
-      detachedFromParentTitle: null as string | null,
-      archivedBecauseNoCanceledStatus: false,
-      openSubtaskIds: [] as string[],
-    };
+    const itemEffects = createItemUpdateEffects();
     const item = commands.execute(
       "items.update",
       { ...body, id },
@@ -2038,15 +2069,25 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(itemEffects.affectedSubtasks > 0
         ? { affectedSubtasks: itemEffects.affectedSubtasks }
         : {}),
-      ...(itemEffects.movedPagesCount > 0 ? { movedPagesCount: itemEffects.movedPagesCount } : {}),
-      ...(itemEffects.droppedLabels.length > 0 ? { droppedLabels: itemEffects.droppedLabels } : {}),
+      ...((itemEffects.movedPagesCount ?? 0) > 0
+        ? { movedPagesCount: itemEffects.movedPagesCount }
+        : {}),
+      ...((itemEffects.droppedLabels?.length ?? 0) > 0
+        ? { droppedLabels: itemEffects.droppedLabels }
+        : {}),
       ...(itemEffects.droppedCycleName ? { droppedCycleName: itemEffects.droppedCycleName } : {}),
-      ...(itemEffects.droppedCycles.length > 1 ? { droppedCycles: itemEffects.droppedCycles } : {}),
+      ...((itemEffects.droppedCycles?.length ?? 0) > 1
+        ? { droppedCycles: itemEffects.droppedCycles }
+        : {}),
       ...(itemEffects.detachedFromParentTitle
         ? { detachedFromParentTitle: itemEffects.detachedFromParentTitle }
         : {}),
       ...(itemEffects.archivedBecauseNoCanceledStatus
         ? { archivedBecauseNoCanceledStatus: true }
+        : {}),
+      ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
+      ...((itemEffects.endedRepeatCount ?? 0) > 0
+        ? { endedRepeatCount: itemEffects.endedRepeatCount }
         : {}),
       ...(itemEffects.openSubtaskIds.length > 0
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
@@ -2109,8 +2150,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/today/rollover", async (c) => {
     const body = await readJsonBody(c.req.raw);
-    const item = commands.execute("today.rollover", body, resolveMutationOptions(c.req.raw));
-    return c.json({ item });
+    const itemEffects = createItemUpdateEffects();
+    const item = commands.execute("today.rollover", body, {
+      ...resolveMutationOptions(c.req.raw),
+      itemEffects,
+    });
+    return c.json({
+      item,
+      ...(itemEffects.affectedSubtasks > 0
+        ? { affectedSubtasks: itemEffects.affectedSubtasks }
+        : {}),
+      ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
+      ...((itemEffects.endedRepeatCount ?? 0) > 0
+        ? { endedRepeatCount: itemEffects.endedRepeatCount }
+        : {}),
+    });
   });
 
   app.post("/api/today/welcome-back", async (c) => {
