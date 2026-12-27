@@ -46,6 +46,7 @@ export function capturedFields(
     daySlot: parsed.daySlot,
     repeatRule: parsed.repeatRule,
     waitingOn: parsed.waitingOn,
+    waitingNote: parsed.waitingNote,
     labelIds: parsed.labelIds.length > 0 ? parsed.labelIds : undefined,
   };
 }

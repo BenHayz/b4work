@@ -622,7 +622,7 @@ describe("B4WorkCore (hardened)", () => {
       spaceId: space.space.id,
       title: "Pay credit card",
       scheduledFor: "2026-12-21",
-      dueAt: "2026-12-21T17:00:00.000Z",
+      dueAt: "2026-12-21T23:59:59.000Z",
       repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
     });
 
@@ -631,7 +631,7 @@ describe("B4WorkCore (hardened)", () => {
     const nextMonthItems = core.listItems({ spaceId: space.space.id, scheduledFor: "2027-01-21" });
     expect(nextMonthItems).toHaveLength(1);
     expect(nextMonthItems[0]?.title).toBe("Pay credit card");
-    expect(nextMonthItems[0]?.dueAt).toBe("2027-01-21T17:00:00.000Z");
+    expect(nextMonthItems[0]?.dueAt).toBe("2027-01-21T23:59:59.000Z");
     expect(nextMonthItems[0]?.repeatRule?.frequency).toBe("monthly");
 
     // Undoing the batch reverts BOTH the spawned occurrence AND the completion!
@@ -3310,14 +3310,14 @@ describe("B4WorkCore (hardened)", () => {
         title: "Unlock API",
         priority: "urgent",
         scheduledFor: todayKey,
-        dueAt: "2026-12-24T17:00:00.000Z",
+        dueAt: "2026-12-24T23:59:59.000Z",
       });
       const childA = core.createItem({
         spaceId: work.space.id,
         title: "Child A",
         priority: "high",
         blockedByIds: [prereq.id],
-        dueAt: "2026-12-28T17:00:00.000Z",
+        dueAt: "2026-12-28T23:59:59.000Z",
       });
       const childB = core.createItem({
         spaceId: personal.space.id,
@@ -3621,7 +3621,7 @@ describe("B4WorkCore (hardened)", () => {
         spaceId: spA.space.id,
         title: "Pay the mortgage",
         description: baseDesc,
-        dueAt: "2026-12-25T09:00:00.000Z",
+        dueAt: "2026-12-25T23:59:59.000Z",
         blockedByIds: [b1.id],
         waitingOn: "me",
         waitingNote: "Waiting note",
@@ -3652,7 +3652,7 @@ describe("B4WorkCore (hardened)", () => {
           id: item.id,
           blockedByIds: [b2.id],
           description: `${"A".repeat(48)} two`,
-          dueAt: "2026-12-25T23:00:00.000Z",
+          dueAt: "2026-12-26T23:59:59.000Z",
         },
       });
       const pAskExisting = core.createProposal({
@@ -3710,8 +3710,8 @@ describe("B4WorkCore (hardened)", () => {
         after: expect.stringMatching(/^…A+ two$/),
       });
       expect(diffs[pSubtle.id]?.fields.find((f) => f.field === "dueAt")).toMatchObject({
-        before: "2026-12-25 09:00",
-        after: "2026-12-25 23:00",
+        before: "2026-12-25",
+        after: "2026-12-26",
       });
       expect(diffs[pAskExisting.id]?.fields.find((f) => f.field === "spaceId")).toBeUndefined();
       expect(diffs[pFinishDirect.id]?.action).toBe("complete");
@@ -5375,7 +5375,7 @@ describe("B4WorkCore (hardened)", () => {
       spaceId: spA.space.id,
       title: "Weekly Release Checklist",
       scheduledFor: today,
-      dueAt: `${today}T18:00:00.000Z`,
+      dueAt: `${today}T23:59:59.000Z`,
       repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
     });
     const sub1Created = core.createItem({
@@ -5452,7 +5452,7 @@ describe("B4WorkCore (hardened)", () => {
       const item = core.createItem({
         spaceId: sp.space.id,
         title: "Roundtrip Task",
-        dueAt: "2026-12-28T17:00:00.000Z",
+        dueAt: "2026-12-28T23:59:59.000Z",
         waitingOn: "other",
         waitingNote: "Waiting on #42 review",
       });
@@ -5501,7 +5501,7 @@ describe("B4WorkCore (hardened)", () => {
 
       // Legacy v1.1 manifest compatibility: omitting due_at/waiting_note without fmVersion: 2 must NOT clear DB values!
       core.updateItem(item.id, {
-        dueAt: "2026-12-31T12:00:00.000Z",
+        dueAt: "2026-12-31T23:59:59.000Z",
         waitingNote: "Keep me safe",
       });
       exportVaultMirror(core, vaultDir);
@@ -5521,7 +5521,7 @@ describe("B4WorkCore (hardened)", () => {
       writeFileSync(itemFile, strippedMd, "utf8");
       const impLegacy = importVaultMirror(core, vaultDir);
       expect(impLegacy.itemsUpdated).toBe(1);
-      expect(core.getItem(item.id)?.dueAt).toBe("2026-12-31T12:00:00.000Z");
+      expect(core.getItem(item.id)?.dueAt).toBe("2026-12-31T23:59:59.000Z");
       expect(core.getItem(item.id)?.waitingNote).toBe("Keep me safe");
 
       // Opt-in importNewPages: drop new Markdown files in Pages/, Spaces/<slug>/Pages/, and Daily/

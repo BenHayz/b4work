@@ -549,6 +549,7 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
           closed={isClosed}
           todayKey={card.todayKey}
           labelById={card.labelById}
+          compactWaiting
           blockerCount={view.activeBlockerCounts?.[item.id]}
           blockingCount={view.activeBlockingCounts?.[item.id]}
           subtaskCount={view.subtaskCounts[item.id]}

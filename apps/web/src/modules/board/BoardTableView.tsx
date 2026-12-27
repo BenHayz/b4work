@@ -370,7 +370,11 @@ function TableFields(props: { item: Item; table: Table }) {
           value={item.waitingOn ?? "none"}
           onChange={(e) => {
             const who = e.target.value;
-            save({ waitingOn: who === "none" ? null : (who as WaitingOn) });
+            save(
+              who === "none"
+                ? { waitingOn: null, waitingNote: null }
+                : { waitingOn: who as WaitingOn },
+            );
           }}
         >
           {waitingOnChoices(view.agentsEnabled !== false || item.waitingOn === "agent").map(
@@ -381,6 +385,14 @@ function TableFields(props: { item: Item; table: Table }) {
             ),
           )}
         </QuietSelect>
+        {item.waitingOn === "other" && item.waitingNote?.trim() && (
+          <p
+            title={item.waitingNote.trim()}
+            className="max-w-44 truncate px-1.5 text-[11px] leading-4 text-ink-muted"
+          >
+            {item.waitingNote.trim()}
+          </p>
+        )}
       </td>
       <td className="px-2">
         <DateField

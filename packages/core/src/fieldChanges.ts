@@ -132,19 +132,11 @@ export function subtaskStatusLookup(ctx: CoreContext, base: NameOf): NameOf {
   };
 }
 
-function formatDueAt(raw: string, includeTime: boolean): string {
-  const trimmed = raw.trim();
-  if (!includeTime) return trimmed.slice(0, 10);
-  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(trimmed);
-  return m ? `${m[1]} ${m[2]}` : clipText(trimmed, 32);
+function formatDueAt(raw: string): string {
+  return raw.trim().slice(0, 10);
 }
 
-export function formatFieldValue(
-  key: string,
-  val: unknown,
-  nameOf: NameOf,
-  opts: { includeDueTime?: boolean } = {},
-): string | null {
+export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): string | null {
   if (val === null || val === undefined) return null;
   if (typeof val === "boolean") return val ? "Yes" : "No";
   if (typeof val === "number") {
@@ -168,7 +160,7 @@ export function formatFieldValue(
     if (key === "parentId" || key === "linkedItemId") return nameOf("item", trimmed);
     if (key === "completedAt") return "Done";
     if (key === "archivedAt") return "Archived";
-    if (key === "dueAt") return formatDueAt(trimmed, Boolean(opts.includeDueTime));
+    if (key === "dueAt") return formatDueAt(trimmed);
     if (key === "agentRef") return clipText(agentRefName(trimmed));
     if (key === "waitingOn") {
       if (trimmed === "me") return "Me";
@@ -314,14 +306,6 @@ export function pushChangedField(
   const normAfter = afterRaw === undefined ? null : afterRaw;
   if (deepEqual(normBefore, normAfter)) return;
 
-  const sameDayDueAt =
-    key === "dueAt" &&
-    typeof normBefore === "string" &&
-    typeof normAfter === "string" &&
-    normBefore.slice(0, 10) === normAfter.slice(0, 10);
-
-  const describe = (value: unknown) =>
-    formatFieldValue(key, value, nameOf, { includeDueTime: sameDayDueAt });
   let labelOverride: string | undefined;
   let before: string | null;
   let after: string | null;
@@ -335,9 +319,10 @@ export function pushChangedField(
     after = desc.after;
     labelOverride = desc.labelOverride;
   } else {
-    before = describe(normBefore);
-    after = describe(normAfter);
+    before = formatFieldValue(key, normBefore, nameOf);
+    after = formatFieldValue(key, normAfter, nameOf);
   }
+  if (key === "dueAt" && before === after) return;
   if (before === after) {
     after = after ? `${after} (changed)` : "(changed)";
   }
