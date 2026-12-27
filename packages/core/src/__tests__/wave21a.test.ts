@@ -180,12 +180,12 @@ describe("Wave 21A (v1.4.0) Pages Craft v2 & v1.3.0 Review Regressions", () => {
       expect(psIds.has(betaPage.id)).toBe(false);
       expect(psIds.has(p1.id)).toBe(true);
       // Direct probe for global or Beta space fails closed with MODULE_DISABLED
-      expect(() => core.getPagesGraph({ spaceId: null })).toThrow(/per-Space/i);
-      expect(() => core.getPagesGraph({ spaceId: spB.space.id })).toThrow(/disabled/i);
+      expect(() => core.getPagesGraph({ spaceId: null })).toThrow(/chosen Spaces/i);
+      expect(() => core.getPagesGraph({ spaceId: spB.space.id })).toThrow(/Pages is off/i);
 
       // Disabled globally -> throws MODULE_DISABLED
       core.setModuleConfig("pages", { globalMode: "disabled", spaceId: null });
-      expect(() => core.getPagesGraph()).toThrow(/disabled/i);
+      expect(() => core.getPagesGraph()).toThrow(/Pages is off/i);
 
       // 150-node cap check
       core.setModuleConfig("pages", { globalMode: "enabled", spaceId: null });

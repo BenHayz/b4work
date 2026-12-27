@@ -4,7 +4,7 @@ import type {
   DetectedBackupDestination,
   LastRestore,
 } from "@b4work/contracts";
-import { countOf } from "@b4work/contracts/words";
+import { countOf, formatByteSize } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderSearch } from "lucide-react";
 import { useState } from "react";
@@ -213,7 +213,7 @@ function BackupListCard(props: {
       return [
         fromOther,
         "Damaged data from before a restore",
-        formatSize(backup.sizeBytes),
+        formatByteSize(backup.sizeBytes),
         props.onlyInOtherFolder.includes(backup)
           ? "Only in your other folder"
           : props.copied.includes(backup.filename) && "Copied to your other folder",
@@ -226,7 +226,7 @@ function BackupListCard(props: {
       return [fromOther, "Empty file, not a backup"].filter(Boolean).join(" · ");
     }
     if (invalid === "invalid") {
-      return [fromOther, "Invalid file, not a backup", formatSize(backup.sizeBytes)]
+      return [fromOther, "Invalid file, not a backup", formatByteSize(backup.sizeBytes)]
         .filter(Boolean)
         .join(" · ");
     }
@@ -235,7 +235,7 @@ function BackupListCard(props: {
       isFromBeforeRestore(backup)
         ? "Before a restore"
         : isFromBeforeUpgrade(backup) && "Before an upgrade",
-      formatSize(backup.sizeBytes),
+      formatByteSize(backup.sizeBytes),
       props.onlyInOtherFolder.includes(backup)
         ? "Only in your other folder"
         : props.copied.includes(backup.filename) && "Copied to your other folder",
@@ -388,9 +388,4 @@ function BackupListCard(props: {
       )}
     </SettingsCard>
   );
-}
-
-function formatSize(bytes: number): string {
-  const megabytes = bytes / (1024 * 1024);
-  return megabytes < 1 ? `${Math.ceil(bytes / 1024)} KB` : `${megabytes.toFixed(1)} MB`;
 }

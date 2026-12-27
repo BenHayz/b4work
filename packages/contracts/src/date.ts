@@ -288,6 +288,26 @@ export function formatHumanDateKey(dateKey: string): string {
   });
 }
 
+/** "Today, 9:12 AM", "Yesterday, 2:05 PM", or "Thu, Dec 24, 2:04 PM" in local time. */
+export function formatLocalMoment(iso: string, options?: { seconds?: boolean }): string {
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return iso;
+  const dateKey = getLocalDateKey(moment);
+  const todayKey = getLocalDateKey();
+  const day =
+    dateKey === todayKey
+      ? "Today"
+      : dateKey === shiftDateKey(todayKey, -1)
+        ? "Yesterday"
+        : formatHumanDateKey(dateKey);
+  const time = moment.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(options?.seconds ? { second: "2-digit" } : {}),
+  });
+  return `${day}, ${time}`;
+}
+
 function formatLocalClockTime(moment: Date): string {
   return moment.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }

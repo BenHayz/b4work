@@ -27,6 +27,7 @@ B4Work then runs at `http://127.0.0.1:4310` and starts whenever you log in. On a
 - **Deleting vs. deleting for good:** Deleting an item, page, habit, cycle, or Space moves it to *History → Trash* so you can restore it, and edited text stays in *History* (and page *Versions*) for Undo. To permanently erase sensitive data (like an accidentally pasted password or uploaded file), use **Delete for good** in *History → Trash* or **Remove details from history** in *History* / *Show history* (and **Remove from history** on older page versions). That removes the data, history, search index entries, and any files nothing else uses, and offers to delete earlier local backups on this computer — copies in another backup folder stay there until you delete them yourself
 - **A copy elsewhere:** choose a folder under *Settings → Backups → Copies in another folder*. Copies there go into a subfolder named after this computer and are kept until you delete them. Never sync `~/.b4work` itself: it holds passwords and the live database
 - **Shared computers:** anyone who uses this computer can open B4Work, from other accounts too. If you share a computer with other accounts, turn on *Ask for the key in a new browser* under *Settings → Connections* — new browsers will ask for your key once, while the Mac app and `b4work open` still sign you in
+- **From another computer:** run `b4work serve --host <address>` to reach B4Work from another computer on your network. A browser there shows the **Open B4Work** page and asks for the token from `~/.b4work/daemon.token` (or `B4WORK_TOKEN`). Terminal commands from another computer use `--host <address>` (or `B4WORK_URL`) with `B4WORK_TOKEN`
 - **Another port:** `b4work install --port 4400`
 - **Trouble starting:** `b4work status` says whether it runs, and `~/.b4work/daemon.log` says what went wrong
 - **Remove it:** `b4work uninstall`, and on a Mac also move the app to the Trash. Your data stays until you delete `~/.b4work`
@@ -78,6 +79,8 @@ Give B4Work a mailbox of its own, and mail from people you approve becomes items
    ```bash
    b4work email setup --address tasks@example.com --from alex@example.com --password-file ~/app-password.txt
    ```
+
+   For another mail provider, add `--imap-host <host>` (and `--imap-port <port>` or `--auth-server <name>` if needed).
 
 3. Send it a task, with its address in To or Cc. B4Work checks every 5 minutes. *Check now* looks right away.
 
