@@ -505,6 +505,11 @@ function describeEventChanges(
       if (!("statusId" in patchAfter)) add(was ? "Done" : "Open", is ? "Done" : "Open", "State");
     } else if (key === "archivedAt") {
       add(was ? "Archived" : "Active", is ? "Archived" : "Active", "State");
+    } else if (key === "spaceId" && event.entityType === "label") {
+      add(
+        typeof was === "string" ? formatFieldValue("spaceId", was, nameOf) : "All Spaces",
+        typeof is === "string" ? formatFieldValue("spaceId", is, nameOf) : "All Spaces",
+      );
     } else {
       pushChangedField(changes, key, was, is, nameOf);
     }

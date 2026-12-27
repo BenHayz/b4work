@@ -78,6 +78,8 @@ import type {
   ListHistoryQuery,
   LogHabitInput,
   LogManualFocusSessionInput,
+  MergeLabelsInput,
+  MergeLabelsResult,
   MetricsSummary,
   ModuleId,
   NotBroughtAlongFeature,
@@ -90,6 +92,7 @@ import type {
   PagesGraphResponse,
   PinnedEntry,
   PresetId,
+  PromoteLabelInput,
   Proposal,
   ProposalDiffSummary,
   ProposalStatus,
@@ -666,12 +669,17 @@ export const api = {
       headers: batchHeaders(options),
     }),
 
-  listLabels: (params?: { spaceId?: string | null; includeGlobal?: boolean }) => {
+  listLabels: (params?: {
+    spaceId?: string | null;
+    includeGlobal?: boolean;
+    includeCounts?: boolean;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.spaceId !== undefined) {
       qs.set("spaceId", params.spaceId === null ? "null" : params.spaceId);
     }
     if (params?.includeGlobal) qs.set("includeGlobal", "true");
+    if (params?.includeCounts) qs.set("includeCounts", "true");
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return apiFetch<{ labels: Label[] }>(`/api/labels${suffix}`);
   },
@@ -691,9 +699,26 @@ export const api = {
     }),
 
   deleteLabel: (id: string, options?: { batchId?: string }) =>
-    apiFetch<{ deleted: boolean; batchId?: string }>(`/api/labels/${encodeURIComponent(id)}`, {
-      method: "DELETE",
+    apiFetch<{ deleted: boolean; batchId?: string; affectedItemCount?: number }>(
+      `/api/labels/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+        headers: batchHeaders(options),
+      },
+    ),
+
+  mergeLabels: (input: MergeLabelsInput, options?: { batchId?: string }) =>
+    apiFetch<MergeLabelsResult>("/api/labels/merge", {
+      method: "POST",
       headers: batchHeaders(options),
+      body: JSON.stringify(input),
+    }),
+
+  promoteLabel: (id: string, input: PromoteLabelInput = {}, options?: { batchId?: string }) =>
+    apiFetch<MergeLabelsResult>(`/api/labels/${encodeURIComponent(id)}/promote`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
     }),
 
   listItems: (params: ListItemsParams = {}) => {
@@ -864,6 +889,7 @@ export const api = {
       priority?: ItemPriority;
       waitingOn?: SearchWaitingFilter;
       labelId?: string;
+      labelIds?: readonly string[];
       includeArchived?: boolean;
     } = {},
   ) => {
@@ -877,7 +903,14 @@ export const api = {
     if (opts.status && opts.status !== "all") qs.set("status", opts.status);
     if (opts.priority) qs.set("priority", opts.priority);
     if (opts.waitingOn) qs.set("waitingOn", opts.waitingOn);
-    if (opts.labelId) qs.set("labelId", opts.labelId);
+    const effectiveLabelIds = Array.from(
+      new Set([...(opts.labelIds ?? []), ...(opts.labelId ? [opts.labelId] : [])]),
+    );
+    if (effectiveLabelIds.length === 1) {
+      qs.set("labelId", effectiveLabelIds[0] as string);
+    } else if (effectiveLabelIds.length > 1) {
+      qs.set("labelIds", effectiveLabelIds.join(","));
+    }
     if (opts.includeArchived) qs.set("includeArchived", "true");
     return apiFetch<{ query: string; results: SearchResult[] }>(`/api/search?${qs.toString()}`);
   },
