@@ -58,7 +58,7 @@ jobs:
             echo "Running Installer for $BRANCH at $CURRENT_SHA (last passing run: ${last_sha:-none})." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  package:
+  build-package:
     needs: check
     if: >-
       always() && !cancelled() &&
@@ -82,8 +82,8 @@ jobs:
           retention-days: 1
 
   install:
-    needs: package
-    if: always() && !cancelled() && needs.package.result == 'success'
+    needs: build-package
+    if: always() && !cancelled() && needs.build-package.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -107,8 +107,8 @@ jobs:
           node:22.18.0-alpine node --test --test-reporter=spec tests/package/install.mjs
 
   mac-app:
-    needs: package
-    if: always() && !cancelled() && needs.package.result == 'success'
+    needs: build-package
+    if: always() && !cancelled() && needs.build-package.result == 'success'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -140,6 +140,10 @@ jobs:
        (needs.check.result == 'success' && needs.check.outputs.should_run == 'true'))
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -148,4 +152,4 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm vitest run --project node
+      - run: pnpm exec vitest run --project node --shard=${{ matrix.shard }}
