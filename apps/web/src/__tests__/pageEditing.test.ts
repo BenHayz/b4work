@@ -70,6 +70,54 @@ describe("lists", () => {
     const page = openPage("One");
     expect(press(page, "Tab")).toBe(false);
   });
+
+  it("let Escape then Tab or Shift+Tab leave a list without changing its text (WCAG 2.1.2)", () => {
+    const dispatchKey = (
+      page: LivePage,
+      key: string,
+      init: KeyboardEventInit = {},
+    ): KeyboardEvent => {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      page.editor.view.dom.dispatchEvent(event);
+      return event;
+    };
+
+    const page = openPage("- one\n- two");
+    clickAfter(page, "two");
+
+    // Plain Tab indents the list item (defaultPrevented = true)
+    expect(dispatchKey(page, "Tab").defaultPrevented).toBe(true);
+    expect(page.markdown).toBe("- one\n  - two");
+
+    // Escape followed by Tab lets the browser move focus out without changing the list
+    expect(dispatchKey(page, "Escape").defaultPrevented).toBe(true);
+    expect(dispatchKey(page, "Tab").defaultPrevented).toBe(false);
+    expect(page.markdown).toBe("- one\n  - two");
+
+    // Escape, holding Shift, then Shift+Tab also leaves without outdenting the list
+    dispatchKey(page, "Escape");
+    dispatchKey(page, "Shift", { shiftKey: true });
+    expect(dispatchKey(page, "Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    expect(page.markdown).toBe("- one\n  - two");
+
+    // Typing any non-modifier key after Escape disarms it so Tab works in the list again
+    dispatchKey(page, "Escape");
+    dispatchKey(page, "ArrowLeft");
+    expect(dispatchKey(page, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(page.markdown).toBe("- one\n- two");
+
+    // Works in checklists and code blocks too
+    const checklist = openPage("- [ ] one\n- [ ] two");
+    clickAfter(checklist, "two");
+    dispatchKey(checklist, "Escape");
+    expect(dispatchKey(checklist, "Tab").defaultPrevented).toBe(false);
+    expect(checklist.markdown).toBe("- [ ] one\n- [ ] two");
+  });
 });
 
 describe("checklists", () => {

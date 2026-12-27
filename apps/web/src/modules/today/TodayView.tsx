@@ -293,6 +293,7 @@ export default function TodayView(props: ModuleRouteProps) {
                 }
                 blockerCounts={summary.activeBlockerCounts}
                 bootstrap={bootstrap}
+                emptyFallbackRef={addRef}
                 onOpenItem={onOpenItem}
               />
               <ItemsToPlan
@@ -301,6 +302,7 @@ export default function TodayView(props: ModuleRouteProps) {
                 total={summary.rolloverTotal}
                 blockerCounts={summary.activeBlockerCounts}
                 bootstrap={bootstrap}
+                emptyFallbackRef={addRef}
                 action={
                   (summary.rolloverTotal ?? summary.rolloverItems.length) > 1 && (
                     <LeftoversMenu dateKey={dateKey} />

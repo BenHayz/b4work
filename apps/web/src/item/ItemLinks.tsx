@@ -19,7 +19,8 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { completeAddress, shortAddress } from "../lib/addresses.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
@@ -50,8 +51,28 @@ export function ItemLinks(
   const [isAdding, setIsAdding] = useState(props.startsAdding);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [limitNotice, setLimitNotice] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
   const links = readItemLinks(item.meta);
   const atLimit = links.length >= MAX_ITEM_LINKS;
+
+  function closeAddForm(): void {
+    flushSync(() => setIsAdding(false));
+    addButtonRef.current?.focus();
+  }
+
+  function closeEditForm(linkId: string): void {
+    flushSync(() => setEditingId(null));
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(linkId)
+        : linkId.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+    const target =
+      listRef.current?.querySelector<HTMLElement>(`[data-link-id="${escaped}"] a`) ??
+      listRef.current?.querySelector<HTMLElement>(`[data-link-id="${escaped}"] button`) ??
+      addButtonRef.current;
+    target?.focus();
+  }
 
   if (limitNotice && !atLimit) {
     setLimitNotice(false);
@@ -90,6 +111,7 @@ export function ItemLinks(
       action={
         !isAdding && (
           <button
+            ref={addButtonRef}
             type="button"
             aria-label="Add a link"
             title={atLimit ? `At most ${MAX_ITEM_LINKS} links per item` : undefined}
@@ -111,28 +133,32 @@ export function ItemLinks(
       }
     >
       {links.length > 0 && (
-        <ul aria-label="Links" className={LIST_CARD}>
+        <ul ref={listRef} aria-label="Links" className={LIST_CARD}>
           {links.map((link) => {
             const Icon = ICONS[link.kind];
             const name = link.title ?? link.url;
             if (editingId === link.id) {
               return (
-                <li key={link.id} className="p-2">
+                <li key={link.id} data-link-id={link.id} className="p-2">
                   <LinkForm
                     mode="edit"
                     initial={link}
                     onSubmit={(updated) => {
                       const updatedName = updated.title ?? updated.url;
                       actions.change(item, replace(updated), `Changed the link "${updatedName}"`);
-                      setEditingId(null);
+                      closeEditForm(link.id);
                     }}
-                    onCancel={() => setEditingId(null)}
+                    onCancel={() => closeEditForm(link.id)}
                   />
                 </li>
               );
             }
             return (
-              <li key={link.id} className="flex items-center gap-2 py-1 pr-1.5 pl-3 text-xs">
+              <li
+                key={link.id}
+                data-link-id={link.id}
+                className="flex items-center gap-2 py-1 pr-1.5 pl-3 text-xs"
+              >
                 <Icon className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
                 <a
                   href={link.url}
@@ -193,9 +219,9 @@ export function ItemLinks(
           mode="add"
           onSubmit={(link) => {
             void save(without(link.id, link));
-            setIsAdding(false);
+            closeAddForm();
           }}
-          onCancel={() => setIsAdding(false)}
+          onCancel={closeAddForm}
         />
       )}
     </Section>
