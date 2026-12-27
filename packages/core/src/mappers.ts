@@ -399,7 +399,7 @@ export const NON_UNDOABLE_USER_ACTIONS: Readonly<Record<string, NonUndoableActio
 export function toIdRange(idPrefix: string): [from: string, before: string] {
   const from = idPrefix.trim().toLowerCase();
   if (!/^[0-9a-f-]{6,36}$/.test(from)) {
-    throw new B4WorkError("VALIDATION", "idPrefix must be 6-36 lowercase hex or hyphen characters");
+    throw new B4WorkError("VALIDATION", "Give at least the first 6 characters of the ID.");
   }
   return [from, from.slice(0, -1) + String.fromCharCode(from.charCodeAt(from.length - 1) + 1)];
 }

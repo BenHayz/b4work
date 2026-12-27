@@ -444,7 +444,10 @@ function safeJsonParse(raw: string): unknown {
       return value;
     });
   } catch {
-    throw new B4WorkError("VALIDATION", "Invalid JSON import payload");
+    throw new B4WorkError(
+      "VALIDATION",
+      "This file isn't valid JSON. Export it again and try once more.",
+    );
   }
 }
 
@@ -904,7 +907,7 @@ function detectFormat(
 ): { format: DetectedImportFormat; jsonObj?: unknown; csvRows?: string[][] } {
   const trimmed = rawContent.trim();
   if (!trimmed) {
-    throw new B4WorkError("VALIDATION", "Import content is empty");
+    throw new B4WorkError("VALIDATION", "This file is empty. Choose a file with items to import.");
   }
 
   const wantsJson =
@@ -915,7 +918,10 @@ function detectFormat(
   if (wantsJson) {
     const parsed = safeJsonParse(trimmed);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new B4WorkError("VALIDATION", "JSON import must be a JSON object");
+      throw new B4WorkError(
+        "VALIDATION",
+        "This JSON file doesn't have the right structure for a B4Work or Trello import.",
+      );
     }
     const obj = parsed as Record<string, unknown>;
     if (requested === "b4work_json") return { format: "b4work_json", jsonObj: obj };
@@ -937,7 +943,10 @@ function detectFormat(
 
   const csvRows = parseCsv(rawContent);
   if (csvRows.length < 2) {
-    throw new B4WorkError("VALIDATION", "CSV import needs a header row and at least one data row");
+    throw new B4WorkError(
+      "VALIDATION",
+      "This CSV file needs a header row and at least one row of items.",
+    );
   }
   const headers = new Set((csvRows[0] ?? []).map(normalizeHeaderKey));
 
@@ -2767,7 +2776,7 @@ function buildPlan(
   if (byteLen > MAX_B4WORK_JSON_IMPORT_BYTES) {
     throw new B4WorkError(
       "VALIDATION",
-      `Import payload exceeds ${Math.round(MAX_B4WORK_JSON_IMPORT_BYTES / (1024 * 1024))} MiB limit`,
+      `That file is too large to import (the limit is ${Math.round(MAX_B4WORK_JSON_IMPORT_BYTES / (1024 * 1024))} MB).`,
     );
   }
   const canBeB4WorkJson =
@@ -2776,7 +2785,7 @@ function buildPlan(
   if (!canBeB4WorkJson && byteLen > MAX_IMPORT_BYTES) {
     throw new B4WorkError(
       "VALIDATION",
-      `Import payload exceeds ${Math.round(MAX_IMPORT_BYTES / (1024 * 1024))} MiB limit`,
+      `That file is too large to import (the limit is ${Math.round(MAX_IMPORT_BYTES / (1024 * 1024))} MB).`,
     );
   }
   if (input.targetSpaceId && !core.getSpace(input.targetSpaceId)) {
@@ -2787,7 +2796,7 @@ function buildPlan(
   if (detected.format !== "b4work_json" && byteLen > MAX_IMPORT_BYTES) {
     throw new B4WorkError(
       "VALIDATION",
-      `Import payload exceeds ${Math.round(MAX_IMPORT_BYTES / (1024 * 1024))} MiB limit`,
+      `That file is too large to import (the limit is ${Math.round(MAX_IMPORT_BYTES / (1024 * 1024))} MB).`,
     );
   }
   const limits = resolveImportLimits(detected.format, limitsOverride);
@@ -3780,9 +3789,10 @@ export function previewWorkspaceImport(
   pushGroupedSkipWarning(
     previewWarnings,
     skippedDisabledPageTitles,
-    (title) => `Will skip page "${title}" (Pages module is disabled for target scope).`,
+    (title) =>
+      `Will skip page "${title}" — Pages is off there. Turn it on in the app, under Settings → Modules.`,
     (count) =>
-      `Will skip ${fmtCountOf(count, "page")} (Pages module is disabled for target scope).`,
+      `Will skip ${fmtCountOf(count, "page")} — Pages is off there. Turn it on in the app, under Settings → Modules.`,
   );
   pushGroupedSkipWarning(
     previewWarnings,
@@ -3854,9 +3864,10 @@ export function previewWorkspaceImport(
   pushGroupedSkipWarning(
     previewWarnings,
     skippedDisabledHabitTitles,
-    (title) => `Will skip habit "${title}" (Habits module is disabled for target scope).`,
+    (title) =>
+      `Will skip habit "${title}" — Habits is off there. Turn it on in the app, under Settings → Modules.`,
     (count) =>
-      `Will skip ${fmtCountOf(count, "habit")} (Habits module is disabled for target scope).`,
+      `Will skip ${fmtCountOf(count, "habit")} — Habits is off there. Turn it on in the app, under Settings → Modules.`,
   );
 
   // Field Definitions (matched by name + kind, including when importing into another Space)
@@ -4001,9 +4012,10 @@ export function previewWorkspaceImport(
     pushGroupedSkipWarning(
       previewWarnings,
       skippedDisabledCycleNames,
-      (name) => `Will skip cycle "${name}" (Cycles module is disabled for target Space).`,
+      (name) =>
+        `Will skip cycle "${name}" — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
       (count) =>
-        `Will skip ${fmtCountOf(count, "cycle")} (Cycles module is disabled for target Space).`,
+        `Will skip ${fmtCountOf(count, "cycle")} — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
     );
   }
 
@@ -4033,7 +4045,7 @@ export function previewWorkspaceImport(
     if (eligibleSessions.length > 0) {
       if (!core.isModuleEnabled("today")) {
         previewWarnings.push(
-          `Will skip ${eligibleSessions.length} focus session(s) (Today module is disabled).`,
+          `Will skip ${fmtCountOf(eligibleSessions.length, "focus session")} — Today is off. Turn it on in the app, under Settings → Modules.`,
         );
         previewSkipped += eligibleSessions.length;
       } else {
@@ -4048,7 +4060,7 @@ export function previewWorkspaceImport(
     const pagesMod = core.listEffectiveModules().find((m) => m.manifest.id === "pages");
     if (!pagesMod || pagesMod.globalMode === "disabled") {
       previewWarnings.push(
-        `Will skip ${plan.pageTemplates.length} page template(s) (Pages module is disabled).`,
+        `Will skip ${fmtCountOf(plan.pageTemplates.length, "page template")} — Pages is off. Turn it on in the app, under Settings → Modules.`,
       );
       previewSkipped += plan.pageTemplates.length;
     } else {
@@ -4693,9 +4705,10 @@ export function commitWorkspaceImport(
       pushGroupedSkipWarning(
         warnings,
         skippedDisabledCycleNames,
-        (name) => `Skipped cycle "${name}" (Cycles module is disabled for target Space).`,
+        (name) =>
+          `Skipped cycle "${name}" — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
         (count) =>
-          `Skipped ${fmtCountOf(count, "cycle")} (Cycles module is disabled for target Space).`,
+          `Skipped ${fmtCountOf(count, "cycle")} — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
       );
     }
 
@@ -4965,9 +4978,10 @@ export function commitWorkspaceImport(
       pushGroupedSkipWarning(
         warnings,
         skippedDisabledPageTitles,
-        (title) => `Skipped page "${title}" (Pages module is disabled for target scope).`,
+        (title) =>
+          `Skipped page "${title}" — Pages is off there. Turn it on in the app, under Settings → Modules.`,
         (count) =>
-          `Skipped ${fmtCountOf(count, "page")} (Pages module is disabled for target scope).`,
+          `Skipped ${fmtCountOf(count, "page")} — Pages is off there. Turn it on in the app, under Settings → Modules.`,
       );
       pushGroupedSkipWarning(
         warnings,
@@ -5049,9 +5063,10 @@ export function commitWorkspaceImport(
       pushGroupedSkipWarning(
         warnings,
         skippedDisabledHabitTitles,
-        (title) => `Skipped habit "${title}" (Habits module is disabled for target scope).`,
+        (title) =>
+          `Skipped habit "${title}" — Habits is off there. Turn it on in the app, under Settings → Modules.`,
         (count) =>
-          `Skipped ${fmtCountOf(count, "habit")} (Habits module is disabled for target scope).`,
+          `Skipped ${fmtCountOf(count, "habit")} — Habits is off there. Turn it on in the app, under Settings → Modules.`,
       );
     }
 
@@ -5078,7 +5093,7 @@ export function commitWorkspaceImport(
       if (eligibleSessions.length > 0) {
         if (!core.isModuleEnabled("today")) {
           warnings.push(
-            `Skipped ${eligibleSessions.length} focus session(s) (Today module is disabled).`,
+            `Skipped ${fmtCountOf(eligibleSessions.length, "focus session")} — Today is off. Turn it on in the app, under Settings → Modules.`,
           );
           skipped += eligibleSessions.length;
         } else {
@@ -5165,7 +5180,7 @@ export function commitWorkspaceImport(
       const pagesMod = core.listEffectiveModules().find((m) => m.manifest.id === "pages");
       if (!pagesMod || pagesMod.globalMode === "disabled") {
         warnings.push(
-          `Skipped ${plan.pageTemplates.length} page template(s) (Pages module is disabled).`,
+          `Skipped ${fmtCountOf(plan.pageTemplates.length, "page template")} — Pages is off. Turn it on in the app, under Settings → Modules.`,
         );
         skipped += plan.pageTemplates.length;
       } else {

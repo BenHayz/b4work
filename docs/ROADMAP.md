@@ -25,7 +25,7 @@ What B4Work needs before people who have never seen it can pick it up. What is t
 - [x] **Files and screenshots:** paste, drop or pick them in pages, notes and comments. They are part of the backups and of the Markdown folder, and agents can look at them and add their own
 - [x] **Mac app:** opens with a double-click and brings everything it needs. With an icon in the menu bar, a shortcut that adds an item from anywhere, and notifications while its window is closed
 - [ ] **Download of the Mac app** *(next)*: so that nobody has to install Node or use a terminal, also not to remove B4Work again. It has to be signed and checked by Apple, which needs a paid membership, and should update itself. Windows and Linux come after the Mac
-- [ ] **One language:** the same plain words and the same look on every page. Habits, Metrics, Cycles, the overview of a Space, Views, the weekly review, the search, the shortcuts, the sidebar, the item panel, the settings of a Space and the calendar are done. Next is the command line
+- [x] **One language:** the same plain words and the same look on every page, in the command line, and in error messages
 - [ ] **Docs:** a README and a guide written for newcomers, and a security policy
 - [x] **Speed:** with 10,000 items, every page still opens and answers in a moment, and a test makes sure that it stays that way
 - [ ] **Accessibility:** a full keyboard and screen reader pass

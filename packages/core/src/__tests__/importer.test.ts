@@ -217,7 +217,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       expect(merged.created.pages).toBe(1); // Spec Doc imported; colliding daily_log skipped!
       expect(merged.created.habits).toBe(0); // habits disabled -> skipped!
       expect(merged.warnings.some((w) => w.includes("duplicate daily log"))).toBe(true);
-      expect(merged.warnings.some((w) => w.includes("Habits module is disabled"))).toBe(true);
+      expect(merged.warnings.some((w) => w.includes("Habits is off"))).toBe(true);
 
       // externalRef stripped so connectors never collide, and completed personal item did not spawn a second copy!
       const allDstItems = dst.listItems({ includeCompleted: true });
@@ -428,8 +428,8 @@ describe("Wave 12D: Universal Local Importer", () => {
       });
       expect(preview.counts.pages).toBe(0);
       expect(preview.counts.habits).toBe(0);
-      expect(preview.warnings.some((w) => w.includes("Pages module is disabled"))).toBe(true);
-      expect(preview.warnings.some((w) => w.includes("Habits module is disabled"))).toBe(true);
+      expect(preview.warnings.some((w) => w.includes("Pages is off"))).toBe(true);
+      expect(preview.warnings.some((w) => w.includes("Habits is off"))).toBe(true);
     } finally {
       core.close();
     }

@@ -449,7 +449,10 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Space not found: ${input.id}`);
           }
           if (space.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Space "${space.name}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${space.name}" is already active, not in the Trash.`,
+            );
           }
           const slugCollision = ctx.conn.db
             .prepare(
@@ -459,7 +462,7 @@ export function restoreFromTrash(
           if (slugCollision) {
             throw new B4WorkError(
               "CONFLICT",
-              `Cannot restore Space "${space.name}": another active Space already uses slug "${space.slug}"`,
+              `Can't restore "${space.name}": another Space already uses that address ("${space.slug}"). Rename or delete the other Space first.`,
             );
           }
           const patchBefore = { deletedAt: space.deletedAt };
@@ -483,7 +486,10 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Item not found: ${input.id}`);
           }
           if (requestedItem.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Item "${requestedItem.title}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${requestedItem.title}" is already active, not in the Trash.`,
+            );
           }
 
           // When restoring a subtask with `includeParent`, walk up soft-deleted ancestors to restore the root first
@@ -569,12 +575,15 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Page not found: ${input.id}`);
           }
           if (page.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Page "${page.title}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${page.title}" is already active, not in the Trash.`,
+            );
           }
           if (page.spaceId !== null && !ctx.getSpace(page.spaceId)) {
             throw new B4WorkError(
               "CONFLICT",
-              `Cannot restore page "${page.title}": restore its Space first`,
+              `Can't restore "${page.title}" while its Space is in the Trash. Restore its Space first.`,
             );
           }
           assertPagesEnabledForScope(ctx, page.spaceId);
@@ -594,7 +603,7 @@ export function restoreFromTrash(
             if (existingLog) {
               throw new B4WorkError(
                 "CONFLICT",
-                `Cannot restore daily log: another active daily log already exists for ${page.dateKey}`,
+                `Can't restore this daily log because there is already a daily log for ${page.dateKey}.`,
               );
             }
           }
@@ -638,12 +647,15 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Habit not found: ${input.id}`);
           }
           if (habit.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Habit "${habit.title}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${habit.title}" is already active, not in the Trash.`,
+            );
           }
           if (habit.spaceId !== null && !ctx.getSpace(habit.spaceId)) {
             throw new B4WorkError(
               "CONFLICT",
-              `Cannot restore habit "${habit.title}": restore its Space first`,
+              `Can't restore "${habit.title}" while its Space is in the Trash. Restore its Space first.`,
             );
           }
           assertHabitsEnabledForScope(ctx, habit.spaceId);
@@ -669,12 +681,15 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Cycle not found: ${input.id}`);
           }
           if (cycle.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Cycle "${cycle.name}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${cycle.name}" is already active, not in the Trash.`,
+            );
           }
           if (!ctx.getSpace(cycle.spaceId)) {
             throw new B4WorkError(
               "CONFLICT",
-              `Cannot restore cycle "${cycle.name}": restore its Space first`,
+              `Can't restore "${cycle.name}" while its Space is in the Trash. Restore its Space first.`,
             );
           }
           ctx.assertModuleEnabled("cycles", cycle.spaceId);
@@ -727,7 +742,7 @@ export function restoreFromTrash(
       if (msg.includes("UNIQUE constraint failed")) {
         throw new B4WorkError(
           "CONFLICT",
-          `Cannot restore ${input.entityType}: another active record already uses the same unique key`,
+          "Can't put this back: something else with the same name or date is already there.",
         );
       }
       throw err;
@@ -838,7 +853,10 @@ function restoreSingleItemRecord(
     ctx.assertModuleEnabled("intake");
   }
   if (item.spaceId !== null && !ctx.getSpace(item.spaceId)) {
-    throw new B4WorkError("CONFLICT", `Cannot restore "${item.title}": restore its Space first`);
+    throw new B4WorkError(
+      "CONFLICT",
+      `Can't restore "${item.title}" while its Space is in the Trash. Restore its Space first.`,
+    );
   }
   if (item.externalRef !== null) {
     const extCollision = ctx.conn.db
@@ -849,7 +867,7 @@ function restoreSingleItemRecord(
     if (extCollision) {
       throw new B4WorkError(
         "CONFLICT",
-        `Cannot restore "${item.title}": another active item already uses external reference "${item.externalRef}"`,
+        `Can't put "${item.title}" back because another active item already came from the same source (${item.externalRef}).`,
       );
     }
   }

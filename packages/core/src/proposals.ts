@@ -666,7 +666,7 @@ export function approveProposal(
   }
   ctx.assertModuleEnabled("agents", existing.spaceId);
   if (existing.status !== "pending") {
-    throw new B4WorkError("CONFLICT", `Proposal "${existing.title}" is already ${existing.status}`);
+    throw new B4WorkError("CONFLICT", `"${existing.title}" is no longer waiting for approval.`);
   }
 
   const batchId = options.batchId ?? randomUUID();

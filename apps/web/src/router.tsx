@@ -13,7 +13,6 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { Lock } from "lucide-react";
 import {
   createContext,
   Suspense,
@@ -383,7 +382,7 @@ function RootLayout() {
   );
 }
 
-function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
+export function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
   const [token, setToken] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -394,7 +393,11 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
       props.onUnlocked();
     },
     onError: (err) => {
-      setErrorMsg(err instanceof Error ? err.message : "Invalid token");
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "That isn't the right token. Check ~/.b4work/daemon.token (or B4WORK_TOKEN) and try again.",
+      );
     },
   });
 
@@ -411,21 +414,17 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
         onSubmit={handleSubmit}
         className="w-full max-w-sm space-y-4 rounded-xl border border-border-strong bg-surface-elevated p-6 shadow-2xl"
       >
-        <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-indigo-300">
-          <Lock className="h-3.5 w-3.5" />
-          Protected Daemon
-        </div>
         <div>
-          <h1 className="text-lg font-semibold text-ink-primary">Unlock B4Work</h1>
+          <h1 className="text-lg font-semibold text-ink-primary">Open B4Work</h1>
           <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-            Enter your daemon access token (<code>B4WORK_TOKEN</code> or <code>daemon.token</code>)
-            to start a secure session on this device.
+            Enter the token to open B4Work in this browser. On the computer running B4Work, it is in{" "}
+            <code>~/.b4work/daemon.token</code> (or set with <code>B4WORK_TOKEN</code>).
           </p>
         </div>
 
         <div className="space-y-1.5">
           <label htmlFor="b4work-auth-token" className="block text-xs text-ink-secondary">
-            Access token
+            Token
           </label>
           <input
             id="b4work-auth-token"
@@ -433,7 +432,7 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
             autoComplete="current-password"
             value={token}
             onChange={(e) => setToken(e.target.value)}
-            placeholder="Paste daemon token..."
+            placeholder="Paste token"
             className="w-full rounded-md border border-border-subtle bg-surface-card px-3 py-2 font-mono text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
           />
           {errorMsg && <p className="text-xs text-red-300">{errorMsg}</p>}
@@ -444,7 +443,7 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
           disabled={!token.trim() || login.isPending}
           className="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
         >
-          {login.isPending ? "Unlocking..." : "Unlock Workspace"}
+          {login.isPending ? "Opening…" : "Open"}
         </button>
       </form>
     </div>

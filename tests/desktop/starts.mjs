@@ -108,5 +108,5 @@ test("the app opens signed in even when new browsers have to enter the key", asy
   const second = await startDesktop({ ...folder, port });
   const secondMain = await second.pageAt("/");
   await secondMain.getByRole("dialog", { name: "Welcome to B4Work" }).waitFor();
-  assert.equal(await secondMain.getByRole("heading", { name: "Unlock B4Work" }).count(), 0);
+  assert.equal(await secondMain.getByRole("heading", { name: "Open B4Work" }).count(), 0);
 });

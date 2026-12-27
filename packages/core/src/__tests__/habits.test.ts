@@ -220,6 +220,6 @@ describe("Habits", () => {
       /"from" must be on or before "to"/,
     );
     expect(() => core.listHabits({ from: "2025-01-01", to: "2026-12-27" })).toThrow(/371 days/);
-    expect(() => core.listHabits({ from: "not-a-date" })).toThrow(/Invalid calendar date/);
+    expect(() => core.listHabits({ from: "not-a-date" })).toThrow(/not a valid calendar date/);
   });
 });

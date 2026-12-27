@@ -22,11 +22,15 @@ import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import { deepEqual, type HabitEntryRow, type HabitRow, mapHabitRow } from "./mappers.ts";
+import { formatModuleDisabledMessage } from "./modules.ts";
 
 function assertValidDateKey(dateKey: string): void {
   const parsed = DateKeySchema.safeParse(dateKey);
   if (!parsed.success) {
-    throw new B4WorkError("VALIDATION", `Invalid calendar date: ${dateKey}`);
+    throw new B4WorkError(
+      "VALIDATION",
+      `"${dateKey}" is not a valid calendar date. Use YYYY-MM-DD, such as 2026-12-30.`,
+    );
   }
 }
 
@@ -40,9 +44,7 @@ export function assertHabitsEnabledForScope(ctx: CoreContext, spaceId: string | 
   if (globalMode !== "enabled") {
     throw new B4WorkError(
       "MODULE_DISABLED",
-      globalMode === "per_space"
-        ? 'Module "Habits" is in per-Space mode; select a Space with Habits enabled'
-        : 'Module "Habits" is currently disabled',
+      formatModuleDisabledMessage("habits", { perSpace: globalMode === "per_space" }),
       { moduleId: "habits", spaceId: null },
     );
   }
@@ -495,7 +497,10 @@ export function logHabit(
   options: MutationOptions = {},
 ): HabitEntry {
   if (!DateKeySchema.safeParse(input.dateKey).success) {
-    throw new B4WorkError("VALIDATION", `Invalid habit dateKey: ${input.dateKey}`);
+    throw new B4WorkError(
+      "VALIDATION",
+      `"${input.dateKey}" is not a valid calendar date. Use YYYY-MM-DD, such as 2026-12-30.`,
+    );
   }
   return ctx.conn.transaction(() => {
     const habit = getHabit(ctx, input.habitId);
@@ -608,7 +613,11 @@ export function insertImportedHabitEntries(
         ctx.listEffectiveModules().find((m) => m.manifest.id === "habits")?.globalMode ??
         "disabled";
       if (gMode !== "enabled") {
-        throw new B4WorkError("MODULE_DISABLED", 'Module "Habits" is not enabled globally');
+        throw new B4WorkError(
+          "MODULE_DISABLED",
+          formatModuleDisabledMessage("habits", { perSpace: gMode === "per_space" }),
+          { moduleId: "habits", spaceId: null },
+        );
       }
     } else {
       ctx.assertModuleEnabled("habits", habit.spaceId);
