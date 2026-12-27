@@ -220,3 +220,95 @@ test("an agent shows what it did, and looks at what people show", async (t) => {
   assert.equal(shown.mimeType, "image/png");
   assert.deepEqual(Buffer.from(shown.data, "base64"), readFileSync(path));
 });
+
+test("pictures pointing at internal app routes are blocked without fetching them", async (t) => {
+  const app = await startApp(t, { preset: "builder_pm" });
+  const { api, baseUrl, page } = app;
+  const exportRequests = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/api/export")) exportRequests.push(req.url());
+  });
+
+  const hostileText = [
+    '<img src="/api/export?format=json">',
+    "![Traversal](/files/../api/export?format=json)",
+    `![Loopback](${baseUrl}/api/export?format=json)`,
+  ].join("\n\n");
+  const { item } = await api("POST", "/api/items", {
+    title: "Check hostile text",
+    description: hostileText,
+  });
+  await api("POST", `/api/items/${item.id}/comments`, {
+    body: '<img src="/api/export?format=json" alt="In comment">',
+  });
+
+  await page.goto(`${baseUrl}/intake?item=${item.id}`, { waitUntil: "networkidle" });
+  const panel = page.getByRole("complementary", { name: "Item", exact: true });
+  await panel.getByText("Could not load this picture", { exact: true }).waitFor();
+  await panel.getByText("Could not load this picture: Traversal").waitFor();
+  await panel.getByText("Could not load this picture: Loopback").waitFor();
+  await panel.getByText("Could not load this picture: In comment").waitFor();
+  assert.equal(await panel.locator("img").count(), 0);
+
+  const { page: docPage } = await api("POST", "/api/pages", {
+    title: "Hostile page",
+    contentMd: [
+      "![Export](/api/export?format=json)",
+      "![Up](/files/../api/export?format=json)",
+      `![Same origin](${baseUrl}/api/export?format=json)`,
+    ].join("\n\n"),
+  });
+  await page.goto(`${baseUrl}/pages?page=${docPage.id}`, { waitUntil: "networkidle" });
+  const editor = page.locator(".ProseMirror");
+  await editor.getByText("Could not load this picture: Export").waitFor();
+  await editor.getByText("Could not load this picture: Up").waitFor();
+  await editor.getByText("Could not load this picture: Same origin").waitFor();
+  assert.equal(await editor.locator("img[src]").count(), 0);
+  assert.equal(await editor.locator(".picture img").count(), 0);
+
+  assert.deepEqual(exportRequests, [], "Browser must never fetch /api/export from embedded images");
+});
+
+test("app HTML serves a strict Content-Security-Policy that blocks injected scripts", async (t) => {
+  const { baseUrl, cspViolations, page } = await startApp(t, { preset: "builder_pm" });
+  const response = await page.goto(`${baseUrl}/today`, { waitUntil: "networkidle" });
+  const csp = response.headers()["content-security-policy"] ?? "";
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /script-src 'self' 'sha256-[A-Za-z0-9+/=]+'/);
+  assert.match(csp, /style-src 'self'/);
+  assert.match(csp, /object-src 'none'/);
+  assert.match(csp, /base-uri 'none'/);
+  assert.match(csp, /form-action 'self'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+
+  // The inline theme script in index.html ran without any violation, and print layout stays clean
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.palette), "default");
+  await page.emulateMedia({ media: "print" });
+  await page.emulateMedia({ media: "screen" });
+  assert.deepEqual(cspViolations, []);
+
+  // Even if raw HTML slipped past sanitization straight into the DOM, CSP blocks script execution
+  await page.evaluate(() => {
+    window.__cspProbeRan = false;
+    const holder = document.createElement("div");
+    holder.innerHTML = '<img src="x" onerror="window.__cspProbeRan = true">';
+    document.body.append(holder);
+    const script = document.createElement("script");
+    script.textContent = "window.__cspProbeRan = true;";
+    document.body.append(script);
+  });
+
+  await waitUntil(
+    () => cspViolations.length,
+    (count) => count >= 2,
+  );
+  assert.equal(await page.evaluate(() => window.__cspProbeRan), false);
+  const directives = cspViolations.map((v) => v.effectiveDirective || v.violatedDirective);
+  assert.ok(
+    directives.some((d) => d.startsWith("script-src")),
+    `Expected script-src CSP violation, got: ${JSON.stringify(cspViolations)}`,
+  );
+
+  // Clear the intentionally triggered probe violations so teardown verifies no others occurred
+  cspViolations.length = 0;
+});

@@ -27,7 +27,7 @@ import { CALLOUT_NAMES, currentCallout, removeCallout, setCallout } from "./call
 import { linkAtCursor } from "./links.ts";
 import { type CurrentLine, countTicked, currentChecklistLine } from "./lists.ts";
 import { CALLOUT_KINDS } from "./markdown/document.ts";
-import { selectedPicture } from "./pictures.ts";
+import { canOpenPicture, selectedPicture } from "./pictures.ts";
 import { alignColumns, type ColumnAlign, columnAlign, deleteFromTable } from "./tables.ts";
 
 const HEADING_LEVELS = [1, 2, 3, 4, 5, 6] as const;
@@ -37,6 +37,7 @@ function lookAt(editor: Editor, linkedItems?: ReadonlyMap<string, Item | null | 
   const { state } = editor;
   const { type } = state.selection.$from.parent;
   const line = currentChecklistLine(state);
+  const picture = selectedPicture(state);
   return {
     level: HEADING_LEVELS.find((level) => editor.isActive("heading", { level })) ?? null,
     isBold: editor.isActive("bold"),
@@ -52,7 +53,8 @@ function lookAt(editor: Editor, linkedItems?: ReadonlyMap<string, Item | null | 
     isInTable: editor.isActive("table"),
     align: columnAlign(editor),
     callout: currentCallout(state),
-    hasPicture: selectedPicture(state) !== null,
+    hasPicture: picture !== null,
+    canOpenPicture: picture !== null && canOpenPicture(picture.address),
     canMakeItem: Boolean(line?.text && !line.hasItem),
     ...countTicked(state.doc, linkedItems),
   };
@@ -198,7 +200,9 @@ export function Toolbar(props: {
       )}
       {at.hasPicture && (
         <>
-          <Tool label="Open picture" icon={Maximize2} showLabel onClick={props.onOpenPicture} />
+          {at.canOpenPicture && (
+            <Tool label="Open picture" icon={Maximize2} showLabel onClick={props.onOpenPicture} />
+          )}
           <Tool label="Edit picture..." icon={Image} showLabel onClick={props.onEditPicture} />
         </>
       )}
