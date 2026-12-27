@@ -26,14 +26,17 @@ import {
   WaitingOnSchema,
 } from "@b4work/contracts";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
-import { B4WorkError } from "./errors.ts";
+import { B4WorkError, isB4WorkError } from "./errors.ts";
 import { COPIES, FolderFiles, FolderFilesSchema, type KnownFolderFiles } from "./mirrorFiles.ts";
 import {
   assertInsideRoot,
   assertNoSymlinkSegments,
   MAX_MIRROR_FILE_BYTES,
   readMirrorFileSafe,
-  resolveSafeMirrorDir,
+  translateFolderFsError,
+  validateMirrorExportDir,
+  validateMirrorImportDir,
+  wrapFolderFsError,
   writeMirrorFileAtomic,
 } from "./mirrorPaths.ts";
 
@@ -466,7 +469,7 @@ function slugifyFileSegment(raw: string, fallback: string): string {
 function readManifest(root: string): MirrorManifest {
   const full = assertInsideRoot(root, join(root, MANIFEST_FILENAME));
   if (!existsSync(full)) return emptyManifest();
-  const st = lstatSync(full);
+  const st = wrapFolderFsError(root, "read", () => lstatSync(full));
   if (st.isSymbolicLink()) {
     throw new B4WorkError("VALIDATION", "Mirror manifest cannot be a symbolic link");
   }
@@ -921,15 +924,46 @@ export function parseMirrorMarkdown(raw: string): ParsedMirrorDoc | null {
 export function exportVaultMirror(
   core: B4WorkCore,
   rawTargetDir: string,
-  options: { overwriteDirty?: boolean; onlyFiles?: readonly string[]; dryRun?: boolean } = {},
+  options: {
+    overwriteDirty?: boolean;
+    onlyFiles?: readonly string[];
+    dryRun?: boolean;
+    allowRelative?: boolean;
+    homeDir?: string;
+    dbPath?: string;
+  } = {},
 ): VaultMirrorExportResult {
   const dryRun = Boolean(options.dryRun);
-  const root = resolveSafeMirrorDir(rawTargetDir);
-  if (existsSync(root) && !lstatSync(root).isDirectory()) {
-    throw new B4WorkError("VALIDATION", `Mirror target exists and is not a directory: ${root}`);
-  }
-  if (!dryRun) {
-    mkdirSync(root, { recursive: true });
+  const { dir: root, exists: rootExists } = validateMirrorExportDir(rawTargetDir, {
+    dbPath: options.dbPath ?? core.dbPath,
+    allowRelative: options.allowRelative,
+    homeDir: options.homeDir,
+  });
+  if (!dryRun && !rootExists) {
+    try {
+      mkdirSync(root);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "EEXIST") {
+        const st = wrapFolderFsError(root, "write", () => lstatSync(root));
+        if (st.isSymbolicLink()) {
+          throw new B4WorkError(
+            "VALIDATION",
+            "That folder is a link to another folder. Choose the real folder instead.",
+          );
+        }
+        if (!st.isDirectory()) {
+          throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
+        }
+      } else if (code === "EACCES" || code === "EPERM") {
+        throw new B4WorkError(
+          "VALIDATION",
+          "B4Work can't create a folder there. Check its permissions, or choose another folder.",
+        );
+      } else {
+        throw translateFolderFsError(err, root, "create");
+      }
+    }
   }
 
   const manifest = existsSync(root) ? readManifest(root) : emptyManifest();
@@ -967,7 +1001,8 @@ export function exportVaultMirror(
       let raw: string;
       try {
         raw = readMirrorFileSafe(root, full);
-      } catch {
+      } catch (err) {
+        if (isB4WorkError(err) && err.code === "STORAGE_ERROR") throw err;
         continue;
       }
       const parsed = parseMirrorMarkdown(raw);
@@ -1180,7 +1215,7 @@ export function exportVaultMirror(
         }
       }
       if (!dryRun) {
-        unlinkSync(oldFile.fullPath);
+        wrapFolderFsError(root, "write", () => unlinkSync(oldFile.fullPath));
         deleteManifestKey(nextFiles, oldFile.rel);
       }
       recordRenamed(oldFile.rel);
@@ -1304,7 +1339,7 @@ export function exportVaultMirror(
       const diskHash = sha256Hex(readMirrorFileSafe(root, fullPath));
       if (diskHash === known.contentHash) {
         if (!dryRun) {
-          unlinkSync(fullPath);
+          wrapFolderFsError(root, "write", () => unlinkSync(fullPath));
           deleteManifestKey(nextFiles, relPath);
           stateDeletes.push({ entityType: known.entityType, entityId: known.entityId });
         }
@@ -1325,10 +1360,12 @@ export function exportVaultMirror(
   ) {
     const legacyInboxDir = assertInsideRoot(root, join(root, LEGACY_INBOX_DIR));
     if (existsSync(legacyInboxDir)) {
-      const st = lstatSync(legacyInboxDir);
-      if (!st.isSymbolicLink() && st.isDirectory() && readdirSync(legacyInboxDir).length === 0) {
-        rmdirSync(legacyInboxDir);
-      }
+      wrapFolderFsError(root, "write", () => {
+        const st = lstatSync(legacyInboxDir);
+        if (!st.isSymbolicLink() && st.isDirectory() && readdirSync(legacyInboxDir).length === 0) {
+          rmdirSync(legacyInboxDir);
+        }
+      });
     }
   }
 
@@ -1380,12 +1417,12 @@ export function exportVaultMirror(
 
 function collectMarkdownFiles(root: string, dir: string, out: string[], depth = 0): void {
   if (depth > MAX_MIRROR_DEPTH || out.length >= MAX_MIRROR_FILES) return;
-  const entries = readdirSync(dir);
+  const entries = wrapFolderFsError(root, "read", () => readdirSync(dir));
   for (const name of entries) {
     if (out.length >= MAX_MIRROR_FILES) break;
     if (name.startsWith(".")) continue;
     const full = assertInsideRoot(root, join(dir, name));
-    const stat = lstatSync(full);
+    const stat = wrapFolderFsError(root, "read", () => lstatSync(full));
     if (stat.isSymbolicLink()) continue;
     if (stat.isDirectory()) {
       collectMarkdownFiles(root, full, out, depth + 1);
@@ -1485,14 +1522,18 @@ export function importVaultMirror(
     onlyFiles?: readonly string[];
     dryRun?: boolean;
     importNewPages?: boolean;
+    allowRelative?: boolean;
+    homeDir?: string;
+    dbPath?: string;
   } = {},
 ): VaultMirrorImportResult {
   const dryRun = Boolean(options.dryRun);
   const importNewPages = Boolean(options.importNewPages);
-  const root = resolveSafeMirrorDir(rawSourceDir);
-  if (!existsSync(root) || lstatSync(root).isSymbolicLink() || !lstatSync(root).isDirectory()) {
-    throw new B4WorkError("NOT_FOUND", `Mirror directory not found: ${root}`);
-  }
+  const root = validateMirrorImportDir(rawSourceDir, {
+    dbPath: options.dbPath ?? core.dbPath,
+    allowRelative: options.allowRelative,
+    homeDir: options.homeDir,
+  });
 
   const allFiles: string[] = [];
   collectMarkdownFiles(root, root, allFiles);
@@ -1551,6 +1592,14 @@ export function importVaultMirror(
     try {
       raw = readMirrorFileSafe(root, file);
     } catch (err) {
+      if (isB4WorkError(err) && err.code === "STORAGE_ERROR") {
+        if (!existsSync(file) && existsSync(root)) {
+          warnings.push(`${rel}: ${err.message}`);
+          skipped += 1;
+          continue;
+        }
+        throw err;
+      }
       warnings.push(`${rel}: ${err instanceof Error ? err.message : "could not read file"}`);
       skipped += 1;
       continue;
