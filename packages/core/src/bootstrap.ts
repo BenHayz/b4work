@@ -29,6 +29,7 @@ import { applyPreset } from "./modules.ts";
 import { countPages } from "./pages.ts";
 import { listHydratedPins } from "./pins.ts";
 import { countWaitingProposals } from "./proposals.ts";
+import { getReminderSettings } from "./reminders.ts";
 import { GITHUB_SYNC_FAILING_SINCE_KEY } from "./routines.ts";
 import { addSample, getSample } from "./sample.ts";
 import { listSmartViews } from "./smartViews.ts";
@@ -257,6 +258,7 @@ export function getBootstrap(
     backupCopyProblem,
     githubSyncProblem,
     requireBrowserToken: readAppState<boolean>(ctx, REQUIRE_BROWSER_TOKEN_KEY) === true,
+    reminderSettings: getReminderSettings(ctx),
     counts: {
       intake: intakeCount,
       today: todayCount,

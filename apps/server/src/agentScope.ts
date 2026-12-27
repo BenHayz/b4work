@@ -141,7 +141,11 @@ export function filterBootstrapForAgent(
         pages: core.countPages({ agentSpaceScope: access.scope }),
       };
 
-  const { requireBrowserToken: _requireBrowserToken, ...publicPayload } = payload;
+  const {
+    requireBrowserToken: _requireBrowserToken,
+    reminderSettings: _reminderSettings,
+    ...publicPayload
+  } = payload;
 
   return {
     ...publicPayload,

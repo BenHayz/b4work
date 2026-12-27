@@ -1,4 +1,5 @@
 export { hasAgent } from "./agentWork.ts";
+export { checkMorningReminder, describeAlert, evaluateMorningReminder } from "./alerts.ts";
 export {
   LOCAL_BACKUP_FAILURE_ALERT_MS,
   OFFSITE_FAILURE_ALERT_MS,
@@ -149,6 +150,14 @@ export {
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
 } from "./recurrence.ts";
+export {
+  MORNING_REMINDER_LAST_SENT_KEY,
+  REMINDER_SETTINGS_KEY,
+  getMorningReminderLastSentDate,
+  getReminderSettings,
+  setMorningReminderLastSentDate,
+  updateReminderSettings,
+} from "./reminders.ts";
 export { restoreSqliteBackup } from "./restore.ts";
 export { isRoutineDue } from "./routines.ts";
 export type { SearchOptions } from "./search.ts";

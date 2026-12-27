@@ -1581,12 +1581,12 @@ async function main(): Promise<void> {
       args,
       "calendar",
       new Set(["--db", "--port", "--host", "--space", "--out"]),
-      new Set(["--include-completed", "--full", "--no-cycles"]),
+      new Set(["--include-completed", "--full", "--no-cycles", "--reminders"]),
     );
     if (parsed.positionals[0] !== "export" || parsed.positionals.length !== 1) {
       throw new CliExitError(
         1,
-        "Usage: b4work calendar export [--space <slug>] [--include-completed] [--full] [--no-cycles] [--out <path.ics>] [--db <path>]",
+        "Usage: b4work calendar export [--space <slug>] [--include-completed] [--full] [--no-cycles] [--reminders] [--out <path.ics>] [--db <path>]",
       );
     }
     const connArgs = buildCliConnArgs(parsed.flags);
@@ -1596,6 +1596,7 @@ async function main(): Promise<void> {
       includeCompleted: parsed.bools.has("--include-completed"),
       full: parsed.bools.has("--full"),
       noCycles: parsed.bools.has("--no-cycles"),
+      reminders: parsed.bools.has("--reminders"),
       outPath: parsed.flags.get("--out"),
     });
     if (code !== 0) process.exit(code);

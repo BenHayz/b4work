@@ -24,6 +24,7 @@
     "./proposalSummary": "./src/proposalSummary.ts",
     "./quickParse": "./src/quickParse.ts",
     "./recurrence": "./src/recurrence.ts",
+    "./reminders": "./src/reminders.ts",
     "./requests": "./src/requests.ts",
     "./searchQuery": "./src/searchQuery.ts",
     "./searchWords": "./src/searchWords.ts",
