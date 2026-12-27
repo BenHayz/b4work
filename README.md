@@ -6,7 +6,7 @@ A modular, local-first, agent-native **project manager, daily life tracker, and 
 
 - [Architecture & Design SSOT](docs/ARCHITECTURE.md) — Core primitives, 10-module slot system, SQLite + FTS5 storage, scoped-token security model, MCP control plane & Standing Orders, Vault Mirror, and daemon scheduler.
 - [Changelog](CHANGELOG.md) — What each version brings.
-- [Roadmap](docs/ROADMAP.md) — What is done, and what comes next.
+- [Roadmap](docs/ROADMAP.md) — What comes next.
 
 ## Install
 
