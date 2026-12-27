@@ -27,6 +27,7 @@ import {
 } from "@b4work/contracts";
 import { resolveEffectiveModules } from "@b4work/modules";
 import { readBackupAwareness } from "./backup.ts";
+import { compareNames } from "./collation.ts";
 import { applyCommentFieldMap, getItemCommentRaw } from "./comments.ts";
 import {
   type CoreContext,
@@ -268,17 +269,44 @@ export function listPages(ctx: CoreContext, filter: ListPagesFilter = {}): Page[
   const built = buildPageFilterClauses(ctx, filter);
   if (built.empty) return [];
 
+  const limit = Math.max(1, Math.min(filter.limit ?? 100, 200));
+  const offset = Math.max(0, Math.floor(filter.offset ?? 0));
+
+  if (filter.sort === "title") {
+    const matching = ctx.conn.db
+      .prepare(
+        `SELECT p.id, p.title
+         FROM pages p
+         ${built.ftsJoin}
+         LEFT JOIN spaces s ON s.id = p.space_id
+         ${built.where}`,
+      )
+      .all(...built.params) as Array<{ id: string; title: string }>;
+
+    matching.sort(
+      (a, b) => compareNames(a.title, b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    const pageIds = matching.slice(offset, offset + limit).map((row) => row.id);
+    if (pageIds.length === 0) return [];
+
+    const placeholders = pageIds.map(() => "?").join(", ");
+    const rows = ctx.conn.db
+      .prepare(`SELECT * FROM pages WHERE id IN (${placeholders})`)
+      .all(...pageIds) as unknown as PageRow[];
+    const byId = new Map(rows.map((row) => [row.id, mapPageRow(row)]));
+    return pageIds.flatMap((id) => {
+      const page = byId.get(id);
+      return page ? [page] : [];
+    });
+  }
+
   const orderBy =
     filter.sort === "created"
       ? "p.created_at DESC"
-      : filter.sort === "title"
-        ? "p.title COLLATE NOCASE ASC"
-        : built.ftsQuery
-          ? "bm25(pages_fts), p.updated_at DESC"
-          : "p.updated_at DESC";
+      : built.ftsQuery
+        ? "bm25(pages_fts), p.updated_at DESC"
+        : "p.updated_at DESC";
 
-  const limit = Math.max(1, Math.min(filter.limit ?? 100, 200));
-  const offset = Math.max(0, Math.floor(filter.offset ?? 0));
   const rows = ctx.conn.db
     .prepare(
       `SELECT p.*
