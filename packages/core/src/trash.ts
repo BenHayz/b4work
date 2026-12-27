@@ -1382,6 +1382,9 @@ export function purgeFromTrash(
         }
 
         ctx.conn.db
+          .prepare("DELETE FROM agent_item_reads WHERE item_id IN (SELECT value FROM json_each(?))")
+          .run(itemIdsJson);
+        ctx.conn.db
           .prepare(
             "DELETE FROM mirror_state WHERE entity_type = 'item' AND entity_id IN (SELECT value FROM json_each(?))",
           )
@@ -1731,6 +1734,11 @@ export function purgeFromTrash(
             .run(pageIdsJson);
         }
         if (itemIds.length > 0) {
+          ctx.conn.db
+            .prepare(
+              "DELETE FROM agent_item_reads WHERE item_id IN (SELECT value FROM json_each(?))",
+            )
+            .run(itemIdsJson);
           ctx.conn.db
             .prepare(
               "DELETE FROM mirror_state WHERE entity_type = 'item' AND entity_id IN (SELECT value FROM json_each(?))",

@@ -2613,8 +2613,8 @@ function assertAgentCanUndoBatchTargets(
         ctx.assertAgentsAllowedForAgent(spaceId);
       }
     }
-    // Protect answered threads: once a human has posted an `answer` AFTER an agent's question/handoff,
-    // an agent cannot erase that question/handoff via undo_batch!
+    // Protect answered/approved threads: once a human has posted an `answer` or `approved` AFTER an
+    // agent's question/handoff, an agent cannot erase that question/handoff via undo_batch!
     for (const t of targets) {
       if (t.entity_type === "comment" && t.action === "comment.created") {
         const comment = getItemCommentRaw(ctx, t.entity_id);
@@ -2622,7 +2622,7 @@ function assertAgentCanUndoBatchTargets(
           const laterHumanAnswer = ctx.conn.db
             .prepare(
               `SELECT 1 FROM item_comments
-               WHERE item_id = ? AND deleted_at IS NULL AND actor_type = 'user' AND kind = 'answer'
+               WHERE item_id = ? AND deleted_at IS NULL AND actor_type = 'user' AND kind IN ('answer', 'approved')
                  AND rowid > (SELECT rowid FROM item_comments WHERE id = ?)
                LIMIT 1`,
             )

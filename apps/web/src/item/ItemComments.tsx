@@ -47,11 +47,12 @@ const MAX_FIND_AUTO_PAGES = 50;
 
 /** Ordinary comments need no name. */
 const KINDS: Partial<
-  Record<ItemCommentKind, { name: string; tone: "amber" | "indigo" | "plain" }>
+  Record<ItemCommentKind, { name: string; tone: "amber" | "emerald" | "indigo" | "plain" }>
 > = {
   question: { name: "Question", tone: "amber" },
   answer: { name: "Reply", tone: "plain" },
   handoff: { name: "Hand-off", tone: "indigo" },
+  approved: { name: "Approved", tone: "emerald" },
 };
 
 type TimelineEventEntry = Extract<ItemTimelineEntry, { entryType: "event" }>;

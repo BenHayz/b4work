@@ -665,7 +665,7 @@ export function OpenItem(props: {
           agentsOn={hasAgents}
           hasChat={hasChat}
           boxRef={replyRef}
-          onAccept={() => actions.toggleDone(shown)}
+          onAccept={() => actions.acceptWork(shown)}
           onOpenItem={onOpenItem}
           onOpenPage={hasPages ? openPageByTitle.mutate : undefined}
         />

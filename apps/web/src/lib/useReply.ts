@@ -1,8 +1,12 @@
 import type { Item, ReplyHandbackMode, T3Delivery } from "@b4work/contracts";
+import { agentLabelForNotice, answerFollowUpMessage, readHandedIn } from "@b4work/contracts/agents";
+import { countOf } from "@b4work/contracts/words";
 import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api.ts";
 import { queryKeys } from "./queryKeys.ts";
 import { type ToastItem, useToast } from "./toast.tsx";
+import { useCompleteOpenSubtasks } from "./useCompleteOpenSubtasks.ts";
+import { useCopyText } from "./useCopyText.ts";
 import { invalidateWorkspaceItemQueries, useSafeUndo } from "./useItemMutations.ts";
 
 /** What becomes of an item with a reply, unless someone says otherwise. */
@@ -10,11 +14,18 @@ export function mainHandback(agentsOn: boolean): ReplyHandbackMode {
   return agentsOn ? "agent" : "clear";
 }
 
-const SAVED: Record<ReplyHandbackMode, (title: string) => string> = {
-  agent: (title) => `Replied, and "${title}" is with the agent again`,
-  complete: (title) => `Replied, and completed "${title}"`,
-  clear: (title) => `Replied to "${title}"`,
-};
+function describeLocalSaved(item: Item, handback: ReplyHandbackMode, wasHandedIn: boolean): string {
+  if (handback === "agent") {
+    const who = agentLabelForNotice(item);
+    return wasHandedIn
+      ? `Asked ${who} for changes. Tell ${who} to go on`
+      : `Answered. Tell ${who} to go on`;
+  }
+  if (handback === "complete") {
+    return `Replied, and completed "${item.title}"`;
+  }
+  return `Replied to "${item.title}"`;
+}
 
 function describeDelivery(
   delivery: T3Delivery,
@@ -61,27 +72,69 @@ export function useReply(
   const queryClient = useQueryClient();
   const toast = useToast();
   const safeUndo = useSafeUndo();
+  const copyText = useCopyText();
+  const completeSubtasks = useCompleteOpenSubtasks();
   const { mutationKey, isWritingNow } = useIsWriting(item);
   const { mutate } = useMutation({
     mutationKey,
-    mutationFn: (reply: { body: string; handback: ReplyHandbackMode }) =>
-      api.replyToItem(item.id, { ...reply, letsUndo, expectedVersion: item.version }),
-    onSuccess: ({ batchId, delivery }, { body, handback }) => {
+    mutationFn: (reply: { body: string; handback: ReplyHandbackMode; wasHandedIn: boolean }) =>
+      api.replyToItem(item.id, {
+        body: reply.body,
+        handback: reply.handback,
+        letsUndo,
+        expectedVersion: item.version,
+      }),
+    onSuccess: ({ batchId, delivery, openSubtaskIds }, { body, handback, wasHandedIn }) => {
       onSent?.(body);
       invalidateWorkspaceItemQueries(queryClient);
       void queryClient.invalidateQueries({ queryKey: queryKeys.batchesPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.itemTimelinePrefix });
       const undo = { actionLabel: "Undo", onAction: () => safeUndo.undoBatch(batchId) };
+      if (delivery) {
+        toast.push({
+          ...describeDelivery(delivery, body, item.title),
+          // What an agent has read can't be taken back
+          ...(delivery.status !== "sent" && delivery.status !== "refused" && undo),
+        });
+        return;
+      }
+
+      const baseMessage = describeLocalSaved(item, handback, wasHandedIn);
+      if (handback === "agent") {
+        toast.push({
+          tone: "success",
+          message: baseMessage,
+          ...undo,
+          secondaryActionLabel: "Copy",
+          onSecondaryAction: () =>
+            void copyText(
+              answerFollowUpMessage(item.title),
+              "the message for the agent",
+              "Your browser doesn't allow it at this address.",
+            ),
+        });
+        return;
+      }
+
+      const openIds = openSubtaskIds && openSubtaskIds.length > 0 ? openSubtaskIds : null;
+      const message = openIds
+        ? `${baseMessage}. ${countOf(openIds.length, "subtask")} ${openIds.length === 1 ? "is" : "are"} still open`
+        : baseMessage;
       toast.push({
-        ...(delivery
-          ? describeDelivery(delivery, body, item.title)
-          : { tone: "success", message: SAVED[handback](item.title) }),
-        // What an agent has read can't be taken back
-        ...(delivery?.status !== "sent" && delivery?.status !== "refused" && undo),
+        tone: "success",
+        message,
+        ...undo,
+        ...(openIds && {
+          secondaryActionLabel: "Complete them",
+          onSecondaryAction: () => completeSubtasks.mutate(openIds),
+        }),
       });
     },
   });
   /** `handback` says what happens to the item then. */
   return (body: string, handback: ReplyHandbackMode) => {
-    if (!isWritingNow()) mutate({ body, handback });
+    if (!isWritingNow()) {
+      mutate({ body, handback, wasHandedIn: readHandedIn(item) !== null });
+    }
   };
 }

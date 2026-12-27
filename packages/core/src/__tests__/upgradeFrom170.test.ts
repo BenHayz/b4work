@@ -97,7 +97,18 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(28);
+      expect(liveMigs).toBe(29);
+
+      // Verify core:21 rebuilt item_comments cleanly (preserving foreign keys, rows, edited_at,
+      // and allowing the new 'approved' kind) and created agent_item_reads.
+      expect(core.conn.db.prepare("PRAGMA foreign_key_check;").all()).toEqual([]);
+      expect(
+        core.conn.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agent_item_reads'",
+          )
+          .get(),
+      ).toBeTruthy();
 
       // Core reads and full workspace JSON export succeed with all realistic v1.7.0 data intact
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-26" });

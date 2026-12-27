@@ -52,7 +52,7 @@ function corruptOpenTablePage(core: B4WorkCore, tableName: string): void {
   } finally {
     closeSync(fd);
   }
-  core.conn.db.exec("PRAGMA cache_size = 0;");
+  core.conn.db.exec("PRAGMA cache_size = 0; PRAGMA shrink_memory;");
 }
 
 describe("Backup integrity, atomic creation, and failure surfacing (#173)", () => {

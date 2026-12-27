@@ -44,6 +44,7 @@ import {
 } from "@b4work/contracts";
 import { subtaskStatusGroup } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
+import { recordAgentItemRead } from "./agentReads.ts";
 import type {
   CoreContext,
   ItemUpdateEffects,
@@ -936,6 +937,10 @@ export function createItem(
       patchAfter: item as unknown as Record<string, unknown>,
     });
 
+    if (options.actor?.type === "agent") {
+      recordAgentItemRead(ctx, id, options.actor.id);
+    }
+
     return { ...item, parentTitle: parentForSpace?.title ?? null };
   });
 }
@@ -1595,6 +1600,9 @@ function updateItemInternal(
 
     // Empty/no-op PATCH writes no event!
     if (Object.keys(patchAfter).length === 0) {
+      if (options.actor?.type === "agent") {
+        recordAgentItemRead(ctx, id, options.actor.id);
+      }
       return existing;
     }
 
@@ -1852,6 +1860,10 @@ function updateItemInternal(
     } else if (arrivalCorrected) {
       const next = getNextOccurrence(ctx, id);
       if (next) followArrival(ctx, updated, next, requests, effectiveOptions);
+    }
+
+    if (options.actor?.type === "agent") {
+      recordAgentItemRead(ctx, id, options.actor.id);
     }
 
     return updated;

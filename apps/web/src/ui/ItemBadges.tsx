@@ -21,6 +21,7 @@ import { PriorityBadge } from "./PriorityBadge.tsx";
 const TONE = {
   plain: "bg-ink-secondary/10 text-ink-secondary",
   amber: "bg-amber-500/15 text-amber-200",
+  emerald: "bg-emerald-500/15 text-emerald-200",
   indigo: "bg-indigo-500/15 text-indigo-200",
   sky: "bg-sky-500/15 text-sky-200",
   danger: "bg-danger/15 text-danger",

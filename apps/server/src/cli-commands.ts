@@ -34,6 +34,7 @@ import {
   type ItemPriority,
   ItemPrioritySchema,
   type Label,
+  type LatestUserAnswer,
   type LinkedPageSummary,
   type Page,
   type Proposal,
@@ -4211,5 +4212,471 @@ export async function runTrashCommand(args: TrashCommandArgs): Promise<number> {
     return 1;
   } finally {
     core.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// `b4work wait <id-or-prefix> [--timeout <seconds|duration>] [--json]`
+// ---------------------------------------------------------------------------
+
+const DEFAULT_WAIT_TIMEOUT_MS = 3600 * 1000;
+const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_WAIT_POLL_MS = 1000;
+
+export function parseWaitTimeoutMs(raw: string | undefined): number | null {
+  if (raw === undefined) return DEFAULT_WAIT_TIMEOUT_MS;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec(trimmed);
+  if (!match) return null;
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  const unit = match[2] ?? "s";
+  const mult = unit === "ms" ? 1 : unit === "s" ? 1000 : unit === "m" ? 60_000 : 3_600_000;
+  const ms = Math.round(amount * mult);
+  if (!Number.isFinite(ms) || ms < 0 || ms > MAX_WAIT_TIMEOUT_MS) return null;
+  return ms;
+}
+
+type WaitStopReason =
+  | "taken_back"
+  | "archived"
+  | "canceled"
+  | "deleted"
+  | "completed"
+  | "deferred"
+  | "waiting_on_other"
+  | "not_waiting";
+
+type WaitEvaluation =
+  | { done: false }
+  | {
+      done: true;
+      code: 0;
+      answer: LatestUserAnswer;
+      title: string;
+      waitingOn: Item["waitingOn"];
+      completed: boolean;
+      takenOver: boolean;
+    }
+  | {
+      done: true;
+      code: 3;
+      reason: WaitStopReason;
+      title: string;
+      message: string;
+    };
+
+function evaluateWaitState(
+  itemId: string,
+  lastKnownTitle: string,
+  item: Item | null,
+  statusGroup: StatusGroup | null,
+  latestUserAnswer: LatestUserAnswer | null,
+): WaitEvaluation {
+  const short = itemId.slice(0, 6);
+  if (!item) {
+    return {
+      done: true,
+      code: 3,
+      reason: "deleted",
+      title: lastKnownTitle,
+      message: `No longer waiting: [${short}] "${lastKnownTitle}" was deleted.`,
+    };
+  }
+  if (item.archivedAt !== null) {
+    return {
+      done: true,
+      code: 3,
+      reason: "archived",
+      title: item.title,
+      message: `No longer waiting: [${short}] "${item.title}" was archived.`,
+    };
+  }
+  if (statusGroup === "canceled") {
+    return {
+      done: true,
+      code: 3,
+      reason: "canceled",
+      title: item.title,
+      message: `No longer waiting: [${short}] "${item.title}" was canceled.`,
+    };
+  }
+  if (item.completedAt !== null || statusGroup === "done") {
+    if (latestUserAnswer) {
+      return {
+        done: true,
+        code: 0,
+        answer: latestUserAnswer,
+        title: item.title,
+        waitingOn: item.waitingOn,
+        completed: true,
+        takenOver: false,
+      };
+    }
+    return {
+      done: true,
+      code: 3,
+      reason: "completed",
+      title: item.title,
+      message: `No longer waiting: [${short}] "${item.title}" was completed without an approval or answer.`,
+    };
+  }
+  if (item.waitingOn === "me") {
+    if (item.waitingNote === "You took this back.") {
+      return {
+        done: true,
+        code: 3,
+        reason: "taken_back",
+        title: item.title,
+        message: `No longer waiting: [${short}] "${item.title}" was taken back by the user.`,
+      };
+    }
+    return { done: false };
+  }
+  if (item.waitingOn === "agent") {
+    if (latestUserAnswer) {
+      return {
+        done: true,
+        code: 0,
+        answer: latestUserAnswer,
+        title: item.title,
+        waitingOn: item.waitingOn,
+        completed: false,
+        takenOver: false,
+      };
+    }
+    return {
+      done: true,
+      code: 3,
+      reason: "not_waiting",
+      title: item.title,
+      message: `No longer waiting: [${short}] "${item.title}" is with an agent and not waiting for an answer.`,
+    };
+  }
+  if (latestUserAnswer) {
+    return {
+      done: true,
+      code: 0,
+      answer: latestUserAnswer,
+      title: item.title,
+      waitingOn: item.waitingOn,
+      completed: false,
+      takenOver: true,
+    };
+  }
+  if (item.waitingOn === "date") {
+    return {
+      done: true,
+      code: 3,
+      reason: "deferred",
+      title: item.title,
+      message: `No longer waiting: [${short}] "${item.title}" was put off to Later.`,
+    };
+  }
+  if (item.waitingOn === "other") {
+    return {
+      done: true,
+      code: 3,
+      reason: "waiting_on_other",
+      title: item.title,
+      message: `No longer waiting: [${short}] "${item.title}" is now waiting on someone else.`,
+    };
+  }
+  return {
+    done: true,
+    code: 3,
+    reason: "taken_back",
+    title: item.title,
+    message: `No longer waiting: [${short}] "${item.title}" was taken back by the user.`,
+  };
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolvePromise) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolvePromise(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolvePromise(false);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function formatTimeoutLabel(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  const secs = Math.round(ms / 1000);
+  if (secs < 60) return `${secs}s`;
+  if (secs % 3600 === 0) return `${secs / 3600}h`;
+  if (secs % 60 === 0) return `${secs / 60}m`;
+  return `${secs}s`;
+}
+
+export interface WaitCommandArgs extends CliConnectionArgs {
+  idOrPrefix: string;
+  timeout?: string;
+  json?: boolean;
+  /** Internal polling interval override for tests (default 1000ms). */
+  pollIntervalMs?: number;
+  signal?: AbortSignal;
+}
+
+export async function runWaitCommand(args: WaitCommandArgs): Promise<number> {
+  const io = createTerminalIo(args.io);
+  if (!args.idOrPrefix.trim()) {
+    io.stderr("Usage: b4work wait <id-or-prefix> [--timeout <seconds|duration>] [--json]\n");
+    return 1;
+  }
+
+  const timeoutMs = parseWaitTimeoutMs(args.timeout);
+  if (timeoutMs === null) {
+    io.stderr(
+      `Invalid --timeout "${args.timeout}". Expected seconds (e.g. 3600) or a duration (e.g. 30s, 15m, 2h).\n`,
+    );
+    return 1;
+  }
+  const pollIntervalMs = Math.max(10, args.pollIntervalMs ?? DEFAULT_WAIT_POLL_MS);
+
+  let conn: CliConnectionInfo;
+  try {
+    conn = await resolveCliConnection({
+      dbPath: args.dbPath,
+      explicitDbFlag: Boolean(args.explicitDbFlag),
+      directSqliteOnly: args.directSqliteOnly,
+      host: args.host,
+      port: args.port,
+      explicitHttpTarget: Boolean(args.explicitHttpTarget),
+      preferHostPortOverEnvUrl: Boolean(args.preferHostPortOverEnvUrl),
+      envUrl: args.envUrl,
+      envToken: args.envToken,
+    });
+  } catch (err) {
+    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  }
+
+  if (conn.mode === "sqlite" && args.explicitDbFlag && !existsSync(conn.dbPath)) {
+    io.stderr(`Database file not found: ${conn.dbPath}\n`);
+    return 1;
+  }
+
+  const abortController = new AbortController();
+  const forwardAbort = () => abortController.abort();
+  args.signal?.addEventListener("abort", forwardAbort, { once: true });
+  const onSigInt = () => abortController.abort();
+  const onSigTerm = () => abortController.abort();
+  process.on("SIGINT", onSigInt);
+  process.on("SIGTERM", onSigTerm);
+
+  const core = conn.mode === "sqlite" ? openCoreForCli(conn.dbPath, io) : null;
+  if (conn.mode === "sqlite" && !core) {
+    args.signal?.removeEventListener("abort", forwardAbort);
+    process.off("SIGINT", onSigInt);
+    process.off("SIGTERM", onSigTerm);
+    return 1;
+  }
+
+  try {
+    const initial = await resolveItemByIdOrPrefix(conn, args.idOrPrefix, io, core ?? undefined, {
+      includeArchived: true,
+    });
+    if (!initial) return 1;
+
+    const itemId = initial.id;
+    let lastKnownTitle = initial.title;
+
+    const statusGroupById = new Map<string, StatusGroup>();
+    const loadHttpStatusGroups = async (): Promise<void> => {
+      if (conn.mode !== "http") return;
+      try {
+        const res = await httpJson<{ spaces: SpaceWithMeta[] }>(conn, "/api/spaces");
+        statusGroupById.clear();
+        for (const entry of res.spaces) {
+          for (const st of entry.statuses) {
+            statusGroupById.set(st.id, st.group);
+          }
+        }
+      } catch {
+        // Non-fatal: status group lookup is only needed to distinguish canceled statuses
+      }
+    };
+    if (conn.mode === "http") {
+      await loadHttpStatusGroups();
+    }
+
+    const fetchState = async (): Promise<{
+      item: Item | null;
+      statusGroup: StatusGroup | null;
+      latestUserAnswer: LatestUserAnswer | null;
+    }> => {
+      if (conn.mode === "http") {
+        try {
+          const detail = await httpJson<{
+            item: Item;
+            comments: ItemComment[];
+            latestUserAnswer?: LatestUserAnswer;
+          }>(conn, `/api/items/${encodeURIComponent(itemId)}`);
+          let statusGroup: StatusGroup | null = null;
+          if (detail.item.statusId) {
+            statusGroup = statusGroupById.get(detail.item.statusId) ?? null;
+            if (statusGroup === null) {
+              await loadHttpStatusGroups();
+              statusGroup = statusGroupById.get(detail.item.statusId) ?? null;
+            }
+          }
+          return {
+            item: detail.item,
+            statusGroup,
+            latestUserAnswer: detail.latestUserAnswer ?? null,
+          };
+        } catch (err) {
+          const status = (err as { status?: number }).status;
+          if (status === 404) {
+            return { item: null, statusGroup: null, latestUserAnswer: null };
+          }
+          throw err;
+        }
+      }
+      const liveCore = core as B4WorkCore;
+      const item = liveCore.getItem(itemId);
+      if (!item) {
+        return { item: null, statusGroup: null, latestUserAnswer: null };
+      }
+      const statusGroup = item.statusId ? (liveCore.getStatus(item.statusId)?.group ?? null) : null;
+      const latestUserAnswer = liveCore.getLatestUserAnswerForItem(itemId);
+      return { item, statusGroup, latestUserAnswer };
+    };
+
+    const deadline = Date.now() + timeoutMs;
+    let consecutiveNetworkErrors = 0;
+
+    while (true) {
+      let state: {
+        item: Item | null;
+        statusGroup: StatusGroup | null;
+        latestUserAnswer: LatestUserAnswer | null;
+      };
+      try {
+        state = await fetchState();
+        consecutiveNetworkErrors = 0;
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 401 || status === 403 || status === 400) {
+          io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+          return 1;
+        }
+        consecutiveNetworkErrors += 1;
+        if (consecutiveNetworkErrors >= 3) {
+          io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+          return 1;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const ok = await sleepAbortable(
+          Math.min(pollIntervalMs, remaining),
+          abortController.signal,
+        );
+        if (!ok) return 130;
+        continue;
+      }
+
+      if (state.item) lastKnownTitle = state.item.title;
+      const evaluated = evaluateWaitState(
+        itemId,
+        lastKnownTitle,
+        state.item,
+        state.statusGroup,
+        state.latestUserAnswer,
+      );
+      if (evaluated.done) {
+        if (evaluated.code === 0) {
+          const { answer, title, waitingOn, completed, takenOver } = evaluated;
+          if (args.json) {
+            io.json({
+              source: conn.mode,
+              status: "answered",
+              itemId,
+              title,
+              kind: answer.kind,
+              question: answer.question,
+              answer: answer.answer,
+              answeredAt: answer.answeredAt,
+              waitingOn,
+              completed,
+              ...(takenOver ? { takenOver: true } : {}),
+            });
+            return 0;
+          }
+          const short = itemId.slice(0, 6);
+          const heading =
+            answer.kind === "approved"
+              ? `Approved: [${short}] ${title}`
+              : answer.kind === "changes"
+                ? `Changes requested: [${short}] ${title}`
+                : completed
+                  ? `Answered (completed): [${short}] ${title}`
+                  : takenOver
+                    ? `Answered (taken over by user): [${short}] ${title}`
+                    : `Answered: [${short}] ${title}`;
+          const lines = [heading];
+          if (answer.question) {
+            lines.push(
+              `${answer.kind === "answer" ? "Question" : "Handed in"}: ${answer.question}`,
+            );
+          }
+          lines.push(`${answer.kind === "changes" ? "Changes" : "Answer"}: ${answer.answer}`);
+          io.stdout(`${lines.join("\n")}\n`);
+          return 0;
+        }
+
+        if (args.json) {
+          io.json({
+            source: conn.mode,
+            status: "stopped",
+            reason: evaluated.reason,
+            itemId,
+            title: evaluated.title,
+            message: evaluated.message,
+          });
+          return 3;
+        }
+        io.stdout(`${evaluated.message}\n`);
+        return 3;
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const ok = await sleepAbortable(Math.min(pollIntervalMs, remaining), abortController.signal);
+      if (!ok) return 130;
+    }
+
+    const short = itemId.slice(0, 6);
+    const timeoutLabel = formatTimeoutLabel(timeoutMs);
+    const timeoutMessage = `Timed out waiting for an answer on [${short}] "${lastKnownTitle}" after ${timeoutLabel}.`;
+    if (args.json) {
+      io.json({
+        source: conn.mode,
+        status: "timeout",
+        itemId,
+        title: lastKnownTitle,
+        timeoutSeconds: Math.round(timeoutMs / 1000),
+        message: timeoutMessage,
+      });
+      return 2;
+    }
+    io.stderr(`${timeoutMessage}\n`);
+    return 2;
+  } catch (err) {
+    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    return 1;
+  } finally {
+    args.signal?.removeEventListener("abort", forwardAbort);
+    process.off("SIGINT", onSigInt);
+    process.off("SIGTERM", onSigTerm);
+    core?.close();
   }
 }

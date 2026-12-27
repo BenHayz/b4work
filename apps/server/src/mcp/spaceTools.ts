@@ -183,6 +183,25 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek) {
       decidedAt: toLocalTime(proposal.resolvedAt ?? proposal.createdAt),
     }));
 
+  const answeredEntries = (bootstrap.answeredByUser ?? []).map((entry) => {
+    const spaceName = names.spaceName(entry.spaceId);
+    return {
+      itemId: shortId(entry.itemId),
+      title: cleanLine(entry.title),
+      space: spaceName ? cleanLine(spaceName) : undefined,
+      kind: entry.kind,
+      question: entry.question ? cleanLine(entry.question) : undefined,
+      answer: cleanText(entry.answer),
+      answeredAt: toLocalTime(entry.answeredAt),
+    };
+  });
+  const unreadAnswerIds = new Set<string>([
+    ...(bootstrap.answeredByUser ?? [])
+      .filter((entry) => entry.kind !== "approved")
+      .map((entry) => entry.itemId),
+    ...(summary.unreadAnswerItemIds ?? []),
+  ]);
+
   // An item can be in several of the lists. Once is enough to describe it
   const described = new Set<string>();
   const list = (items: readonly Item[] = [], total?: number) =>
@@ -198,13 +217,18 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek) {
           };
         }
         described.add(item.id);
-        return describeItem(item, names, summary);
+        const describedItem = describeItem(item, names, summary);
+        if (unreadAnswerIds.has(item.id)) {
+          return { ...describedItem, waitingNote: undefined, unreadAnswer: true };
+        }
+        return describedItem;
       }),
       total,
     );
   const { counts, activeFocusSession: focus } = bootstrap;
   return {
     date: formatBriefingDate(bootstrap.todayDateKey),
+    answeredByUser: atMost(MAX_IN_BRIEFING, answeredEntries),
     waitingForUser: list(summary.needsMeItems, summary.needsMeTotal),
     due: list(summary.dueItems, summary.dueTotal),
     today: list(summary.scheduledItems, summary.scheduledTotal),
@@ -244,7 +268,7 @@ export const getBriefing = defineTool({
   name: "b4work_get_briefing",
   title: "See what is going on",
   about:
-    "What matters today, any requests that were rejected or failed recently, every Space with its instructions, statuses, labels, templates and cycles, and optionally a Monday–Sunday weekly review (done items, focus time by Space, and habits).",
+    "What matters today, unread user answers/change requests/approvals (answeredByUser), any requests that were rejected or failed recently, every Space with its instructions, statuses, labels, templates and cycles, and optionally a Monday–Sunday weekly review (done items, focus time by Space, and habits).",
   effect: "reads",
   input: {
     week: z
@@ -260,11 +284,14 @@ export async function readSpace(api: AgentApi, given: string) {
   const entry = await names.findSpace(given);
   const { id } = entry.space;
   const listOpen = (query: Record<string, string | number | boolean>) =>
-    api.get<ItemCounts & { items: Item[]; total: number }>("/api/items", {
-      spaceId: id,
-      includeCompleted: false,
-      ...query,
-    });
+    api.get<ItemCounts & { items: Item[]; total: number; unreadAnswerItemIds?: string[] }>(
+      "/api/items",
+      {
+        spaceId: id,
+        includeCompleted: false,
+        ...query,
+      },
+    );
   const [{ overview }, open, withAgents, repository] = await Promise.all([
     api.get<{ overview: SpaceOverview }>(path`/api/spaces/${id}/overview`),
     listOpen({ topLevelOnly: true, limit: 50 }),
@@ -272,8 +299,17 @@ export async function readSpace(api: AgentApi, given: string) {
     entry.hasRepo ? readRepository(api, id) : undefined,
   ]);
 
+  const unreadAnswerIds = new Set<string>([
+    ...(open.unreadAnswerItemIds ?? []),
+    ...(withAgents.unreadAnswerItemIds ?? []),
+  ]);
   const list = (items: readonly Item[], counts: ItemCounts) =>
-    items.map((item) => ({ ...describeItem(item, names, counts), space: undefined }));
+    items.map((item) => {
+      const described = { ...describeItem(item, names, counts), space: undefined };
+      return unreadAnswerIds.has(item.id)
+        ? { ...described, waitingNote: undefined, unreadAnswer: true }
+        : described;
+    });
   const first = [...withAgents.items, ...overview.upNext];
   const listedFirst = new Set(first.map((item) => item.id));
   const others = open.items.filter((item) => !listedFirst.has(item.id));

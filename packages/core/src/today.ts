@@ -9,6 +9,7 @@ import type {
 } from "@b4work/contracts";
 import { agentName, formatDuration, getLocalDateKey, shiftDateKey } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
+import { getUnreadAnswerItemIds } from "./agentReads.ts";
 import type { CoreContext, ItemUpdateEffects, MutationOptions } from "./context.ts";
 import { DUE_SOON_DAYS, listDueItems, waitingOnAfterLater } from "./deadlines.ts";
 import { B4WorkError } from "./errors.ts";
@@ -327,6 +328,10 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
   const activeBlockerCounts = getActiveBlockerCounts(ctx, allVisibleIds);
   const activeBlockingCounts = getActiveBlockingCounts(ctx, allVisibleIds);
   const subtaskCounts = getSubtaskCounts(ctx, allVisibleIds);
+  const unreadAnswerItemIds = getUnreadAnswerItemIds(
+    ctx,
+    waitingOnAgentItems.map((i) => i.id),
+  );
 
   return {
     dateKey: targetDate,
@@ -343,6 +348,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
     scheduledDoneTotal: scheduledCounts.doneTotal,
     waitingOnAgentItems,
     waitingOnAgentTotal,
+    ...(unreadAnswerItemIds.length > 0 ? { unreadAnswerItemIds } : {}),
     laterCount,
     activeBlockerCounts,
     activeBlockingCounts,
