@@ -46,7 +46,7 @@ export function SpaceSettingsPage(props: {
         <header className="space-y-1">
           <Link
             to={`/s/${space.slug}`}
-            className="-ml-1.5 inline-flex max-w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+            className="-ml-1.5 inline-flex max-w-full items-center gap-1.5 rounded px-1.5 py-1 text-xs text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
           >
             <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
             <PlaceIcon color={space.color} />

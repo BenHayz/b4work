@@ -380,7 +380,7 @@ function CycleWeekRow(props: { lanes: readonly CycleWeekSegment[][]; hidesSpaces
                         "--cycle-tint": cycle.spaceColor,
                       } as CSSProperties
                     }
-                    className={`flex h-5 min-w-0 items-center gap-1.5 px-1.5 text-[11px] leading-none outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`flex h-5 min-w-0 items-center gap-1.5 px-1.5 text-[11px] leading-none focus-visible:outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
                       seg.startsThisWeek
                         ? "rounded-l border-l-2 border-l-(--cycle-tint)"
                         : "border-l border-dashed border-l-(--cycle-tint)/60"
@@ -491,7 +491,7 @@ function Day(props: {
           // The field would lose the keyboard, and close by itself before the click arrives
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => (isAdding ? adding.setDraft(null) : add())}
-          className="rounded p-1 text-ink-secondary opacity-0 outline-hidden group-hover/day:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent aria-expanded:opacity-100 pointer-coarse:opacity-100"
+          className="rounded p-1 text-ink-secondary opacity-0 focus-visible:outline-hidden group-hover/day:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent aria-expanded:opacity-100 pointer-coarse:opacity-100"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -544,7 +544,7 @@ function Day(props: {
               : `Show ${entries.length - shownCount} more for ${day}`
           }
           onClick={() => props.onShowAll(!props.canShowLess)}
-          className="mt-0.5 h-[22px] w-full truncate rounded px-1 text-left text-[11px] text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:h-7"
+          className="mt-0.5 h-[22px] w-full truncate rounded px-1 text-left text-[11px] text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:h-7"
         >
           {props.canShowLess ? "Show less" : `+${entries.length - shownCount} more`}
         </button>

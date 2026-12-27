@@ -81,7 +81,7 @@ export function SnoozePopover(props: {
         className={
           props.withLabel
             ? QUIET_BUTTON
-            : "rounded p-1 text-ink-secondary hover:bg-surface-hover hover:text-indigo-200 outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-35"
+            : "rounded p-1 text-ink-secondary hover:bg-surface-hover hover:text-indigo-200 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-35"
         }
       >
         <CalendarClock className="h-3.5 w-3.5" />

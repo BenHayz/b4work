@@ -176,7 +176,7 @@ export default function BoardTableView(props: SpaceViewProps) {
                       onClick={() =>
                         setSort({ key: column.key, ascending: !isSorted || !sort.ascending })
                       }
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-1.5 whitespace-nowrap outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-1.5 whitespace-nowrap focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
                     >
                       {column.label}
                       {isSorted && <Arrow className="h-3 w-3 text-accent" />}
@@ -259,7 +259,7 @@ function TableRow(props: { item: Item; table: Table }) {
       data-kb-focused={isFocused ? "true" : undefined}
       className={`group ${
         isFocused
-          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset"
+          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
           : isSelected
             ? "bg-accent/10"
             : "hover:bg-surface-hover/30"
@@ -302,7 +302,7 @@ function TableRow(props: { item: Item; table: Table }) {
                 item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined
               }
               onClick={() => view.onOpenItem(item.id)}
-              className={`block max-w-full rounded text-left text-sm outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`block max-w-full rounded text-left text-sm focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
                 isNear ? "truncate" : ""
               } ${isClosed ? "text-ink-muted line-through" : "text-ink-primary"}`}
             >

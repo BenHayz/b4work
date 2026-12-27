@@ -29,7 +29,7 @@ export function FocusSessions(props: {
                 <button
                   type="button"
                   onClick={() => onOpenItem(itemId)}
-                  className="max-w-full rounded text-left break-words text-ink-primary outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                  className="max-w-full rounded text-left break-words text-ink-primary focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {name}
                 </button>
@@ -45,7 +45,7 @@ export function FocusSessions(props: {
               title="Remove"
               disabled={timer.isBusy}
               onClick={() => timer.remove(session)}
-              className="shrink-0 rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+              className="shrink-0 rounded p-1 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>

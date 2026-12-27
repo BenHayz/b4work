@@ -24,7 +24,7 @@ export function CompleteButton(props: {
         e.stopPropagation();
         props.onToggle();
       }}
-      className={`group/complete relative z-10 shrink-0 rounded-full outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`group/complete relative z-10 shrink-0 rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
         props.small ? "-m-1 p-1" : "-m-1.5 p-1.5 pointer-coarse:-m-2.5 pointer-coarse:p-2.5"
       }`}
     >
@@ -34,18 +34,23 @@ export function CompleteButton(props: {
           props.small ? "h-3.5 w-3.5" : "h-4.5 w-4.5"
         } ${
           done
-            ? "border-success bg-success text-surface-base"
+            ? "border-success bg-success text-surface-base forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
             : canceled
-              ? "border-border-strong bg-border-strong text-ink-primary"
-              : `text-transparent group-hover/complete:border-success group-hover/complete:text-success ${
+              ? "border-border-strong bg-border-strong text-ink-primary forced-colors:border-[ButtonText]"
+              : `group-hover/complete:border-success group-hover/complete:text-success forced-colors:border-[ButtonText] ${
                   props.color ? "border-(color:--ring)" : "border-ink-muted/60"
                 }`
         }`}
       >
         {canceled ? (
           <X className="h-2/3 w-2/3" strokeWidth={3} />
-        ) : (
+        ) : done ? (
           <Check className="h-2/3 w-2/3" strokeWidth={3} />
+        ) : (
+          <Check
+            className="hidden h-2/3 w-2/3 not-forced-colors:group-hover/complete:block"
+            strokeWidth={3}
+          />
         )}
       </span>
     </button>

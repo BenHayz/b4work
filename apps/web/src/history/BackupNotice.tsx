@@ -54,7 +54,7 @@ export function BackupNotice(props: { notice: BackupNoticeInfo; onDismiss: () =>
           type="button"
           aria-label="Dismiss notice"
           onClick={onDismiss}
-          className="shrink-0 rounded p-0.5 text-ink-muted outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+          className="shrink-0 rounded p-0.5 text-ink-muted focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
         >
           <X className="h-3.5 w-3.5" />
         </button>

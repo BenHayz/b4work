@@ -150,7 +150,7 @@ export function DateField(props: {
           const isMouse = pointerType !== "" ? pointerType === "mouse" : event.detail > 0;
           openPicker(isMouse);
         }}
-        className={`absolute top-1/2 right-1 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-ink-muted transition-colors outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent ${
+        className={`absolute top-1/2 right-1 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-ink-muted transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent ${
           hasWords
             ? "opacity-0 group-hover/date:opacity-100 group-focus-within/date:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             : ""

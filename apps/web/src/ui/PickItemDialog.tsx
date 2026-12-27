@@ -66,7 +66,7 @@ export function PickItemDialog(props: {
                     props.onPick(item);
                     props.onClose();
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink-primary -outline-offset-2 hover:bg-surface-hover aria-[current=true]:font-semibold"
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-ink-primary -outline-offset-2 hover:bg-surface-hover aria-[current=true]:font-semibold forced-colors:aria-[current=true]:bg-[Highlight] forced-colors:aria-[current=true]:text-[HighlightText] forced-colors:aria-[current=true]:[&_span]:text-[HighlightText]"
                 >
                   <span
                     className={`min-w-0 flex-1 truncate ${

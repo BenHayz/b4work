@@ -37,7 +37,7 @@ export function DoneItems(props: {
                   item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined
                 }
                 onClick={() => props.onOpenItem(item.id)}
-                className="min-w-0 flex-1 basis-48 rounded text-left text-sm break-words text-ink-primary outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                className="min-w-0 flex-1 basis-48 rounded text-left text-sm break-words text-ink-primary focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {item.title}
                 {item.parentTitle && (

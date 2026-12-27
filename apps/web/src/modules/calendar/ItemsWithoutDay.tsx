@@ -87,7 +87,7 @@ export function ItemsWithoutDay(props: {
           aria-label="Close the list"
           title="Close (P)"
           onClick={props.onClose}
-          className="rounded p-1.5 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+          className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -175,7 +175,7 @@ function ItemToPlan(props: {
           type="button"
           aria-label={item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined}
           onClick={() => context.onOpenItem(item.id)}
-          className="min-w-0 flex-1 text-left text-xs leading-4 break-words text-ink-primary outline-hidden after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-accent"
+          className="min-w-0 flex-1 text-left text-xs leading-4 break-words text-ink-primary focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-accent"
         >
           {item.title}
         </button>

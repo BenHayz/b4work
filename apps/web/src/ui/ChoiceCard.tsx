@@ -10,13 +10,13 @@ export function ChoiceCard(props: {
   onSelect: () => void;
 }) {
   return (
-    <label className="flex cursor-pointer gap-3 rounded-[10px] border border-border-subtle bg-surface-card p-3.5 transition-colors hover:border-border-strong has-checked:border-accent has-checked:bg-accent/10 has-focus-visible:ring-2 has-focus-visible:ring-accent">
+    <label className="flex cursor-pointer gap-3 rounded-[10px] border border-border-subtle bg-surface-card p-3.5 transition-colors hover:border-border-strong has-checked:border-accent has-checked:bg-accent/10 forced-colors:has-checked:border-2 forced-colors:has-checked:border-[Highlight] has-focus-visible:ring-2 has-focus-visible:ring-accent">
       <input
         type="radio"
         name={props.name}
         checked={props.checked}
         onChange={props.onSelect}
-        className="mt-0.5 h-4 w-4 shrink-0 accent-accent outline-hidden"
+        className="mt-0.5 h-4 w-4 shrink-0 accent-accent focus-visible:outline-hidden"
       />
       <span>
         <span className="block text-sm font-medium text-ink-primary">{props.title}</span>

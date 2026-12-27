@@ -24,7 +24,7 @@ export function SearchField(props: {
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
         placeholder={props.placeholder ?? "Search items…"}
-        className="w-full rounded-lg border border-border-subtle bg-surface-card py-1.5 pr-7 pl-8 text-xs text-ink-primary placeholder:text-ink-muted transition-colors outline-hidden hover:border-border-strong focus-visible:border-accent [&::-webkit-search-cancel-button]:hidden"
+        className="w-full rounded-lg border border-border-subtle bg-surface-card py-1.5 pr-7 pl-8 text-xs text-ink-primary placeholder:text-ink-muted transition-colors focus-visible:outline-hidden hover:border-border-strong focus-visible:border-accent [&::-webkit-search-cancel-button]:hidden"
       />
       {props.value && (
         <button

@@ -408,7 +408,7 @@ export function ViewsPage(props: {
                     aria-label={`Sort direction: ${sort.ascending ? "ascending" : "descending"}`}
                     title="Reverse the order"
                     onClick={() => setSort({ ...sort, ascending: !sort.ascending })}
-                    className="rounded p-1.5 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                    className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     {sort.ascending ? (
                       <ArrowUp className="h-3.5 w-3.5" />

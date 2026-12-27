@@ -168,7 +168,7 @@ export function PlanPicker(props: {
                 data-row-action={`add-${value}`}
                 aria-label={`Plan "${item.title}" for ${timeInWords(value)}`}
                 onClick={() => add(item, value)}
-                className="rounded px-2 py-1 text-xs text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:py-2"
+                className="rounded px-2 py-1 text-xs text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:py-2"
               >
                 {label}
               </button>

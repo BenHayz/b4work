@@ -49,7 +49,7 @@ export function KindSelect(props: {
       aria-label={props.label}
       value={props.value}
       onChange={(e) => props.onChange(e.target.value)}
-      className="rounded-md border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-xs text-ink-primary outline-hidden focus-visible:border-accent"
+      className="rounded-md border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-xs text-ink-primary focus-visible:outline-hidden focus-visible:border-accent"
     >
       <option value="">Everything</option>
       {props.options.map(({ value, label }) => (
@@ -80,7 +80,7 @@ export function SearchBox(props: { label: string; onSearch: (text: string) => vo
         placeholder="Search"
         value={text}
         onChange={(e) => setText(e.target.value)}
-        className="w-full rounded-md border border-border-subtle bg-surface-elevated py-1.5 pr-2.5 pl-8 text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent"
+        className="w-full rounded-md border border-border-subtle bg-surface-elevated py-1.5 pr-2.5 pl-8 text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
       />
     </div>
   );

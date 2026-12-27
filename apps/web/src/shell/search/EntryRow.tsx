@@ -34,7 +34,7 @@ export function EntryRow(props: {
       aria-label={accessibleLabel}
       onMouseMove={isSelected ? undefined : props.onPoint}
       onClick={entry.run}
-      className="group flex min-h-9 scroll-mt-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-ink-secondary aria-selected:bg-surface-hover pointer-coarse:min-h-11"
+      className="group flex min-h-9 scroll-mt-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-ink-secondary aria-selected:bg-surface-hover forced-colors:aria-selected:bg-[Highlight] forced-colors:aria-selected:text-[HighlightText] forced-colors:aria-selected:[&_*]:text-[HighlightText] pointer-coarse:min-h-11"
     >
       {entry.icon}
       <span className="min-w-0 flex-1">
@@ -115,7 +115,10 @@ function Marked({ text, words }: { text: string; words: readonly string[] }) {
     end += part.text.length;
     if (!part.isFound) return part.text;
     return (
-      <mark key={end} className="rounded-xs bg-accent/25 text-ink-primary">
+      <mark
+        key={end}
+        className="rounded-xs bg-accent/25 text-ink-primary forced-colors:bg-[Mark] forced-colors:text-[MarkText]"
+      >
         {part.text}
       </mark>
     );

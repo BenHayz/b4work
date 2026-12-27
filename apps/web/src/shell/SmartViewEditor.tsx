@@ -19,7 +19,7 @@ import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Pill } from "../ui/Pill.tsx";
 
 const FIELD =
-  "w-full rounded-md border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent disabled:opacity-45";
+  "w-full rounded-md border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent disabled:opacity-45";
 
 const ALL_SPACES = "all";
 const NO_SPACE = "none";
