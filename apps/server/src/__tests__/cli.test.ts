@@ -645,7 +645,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     }
 
     // 5. Wave 14C/14.5 CLI `b4work mirror export <dir> --dry-run --json` creates ZERO files, leaves DB bytes untouched (SF-1), and refuses missing --db / B4WORK_DB_PATH
-    const dryVaultDir = join(dir, "cli-dry-vault");
+    const dryVaultDir = join(makeTempDir(), "cli-dry-vault");
     const dbHashBefore = createHash("sha256").update(readFileSync(dbPath)).digest("hex");
     const { stdout: mirrorDryOut } = await execFileAsync(
       process.execPath,
@@ -1814,7 +1814,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
   it("Wave 19C (v1.2.0): CLI show, reply & mirror --import-new-pages over SQLite + live HTTP/SSE", async () => {
     const dir = mkdtempSync(join(tmpdir(), "b4work-cli-w19c-"));
     tempDirs.push(dir);
-    const dbPath = join(dir, "state.sqlite");
+    const dbPath = join(dir, "data", "state.sqlite");
     const vaultDir = join(dir, "vault");
 
     const seed = new B4WorkCore(dbPath);
@@ -2136,8 +2136,8 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
 
   it("`b4work mirror export` reports removed, renamed, changed, and another-B4Work file counts in dry-run and real output", async () => {
     const dir = makeTempDir();
-    const db1Path = join(dir, "m1.sqlite");
-    const db2Path = join(dir, "m2.sqlite");
+    const db1Path = join(dir, "data1", "m1.sqlite");
+    const db2Path = join(dir, "data2", "m2.sqlite");
     const vaultDir = join(dir, "shared-vault");
     const cliEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../cli.ts");
 
