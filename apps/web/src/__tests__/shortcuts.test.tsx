@@ -9,9 +9,9 @@ import {
   isInputOpening,
   markInputOpening,
 } from "../lib/shortcutState.ts";
-import { SHORTCUTS, type ShortcutId, keyLabels, shortcutOf } from "../lib/shortcuts.ts";
+import { keyLabels, SHORTCUTS, type ShortcutId, shortcutOf } from "../lib/shortcuts.ts";
 import { ShortcutsDialog, useWorkspaceShortcuts } from "../shell/KeyboardShortcuts.tsx";
-import { TODAY, makeBootstrap, makeSpace, show } from "./fixtures.tsx";
+import { makeBootstrap, makeSpace, show, TODAY } from "./fixtures.tsx";
 import { showAt } from "./showAt.tsx";
 
 const MAC = { platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)" };
@@ -32,7 +32,14 @@ async function openPage(options: Partial<Options> = {}) {
       <>
         <input aria-label="Title" />
         <input type="checkbox" aria-label="Done" />
-        <div aria-label="Text" contentEditable suppressContentEditableWarning />
+        {/* biome-ignore lint/a11y/useSemanticElements: intentionally testing a contentEditable element */}
+        <div
+          role="textbox"
+          tabIndex={0}
+          aria-label="Text"
+          contentEditable
+          suppressContentEditableWarning
+        />
       </>
     );
   }

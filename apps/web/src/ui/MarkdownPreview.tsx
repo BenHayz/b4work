@@ -122,6 +122,7 @@ export function MarkdownPreview(props: {
   return (
     <>
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: the buttons and links inside work with the keyboard, and callers of onClickText add a button of their own */}
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks inside rendered markdown; interactive elements inside are keyboard-accessible */}
       <div
         ref={boxRef}
         onClick={handleClick}

@@ -2,7 +2,7 @@ import type { MetricsSummary } from "@b4work/contracts";
 import { Link } from "@tanstack/react-router";
 import { EachHabit, SideBySide, WeekdayAverages } from "./Breakdown.tsx";
 import { DayChart } from "./DayChart.tsx";
-import { type Series, type Wording, isByWeek } from "./figures.ts";
+import { isByWeek, type Series, type Wording } from "./figures.ts";
 
 const SERIES: Series[] = [
   { name: "Habits done", color: "bg-accent", of: ({ habitsDone }) => habitsDone },

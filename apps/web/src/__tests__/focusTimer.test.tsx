@@ -1,7 +1,7 @@
 import type { FocusSession } from "@b4work/contracts";
 import { formatDuration } from "@b4work/contracts/date";
 import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
-import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { computeFocusCountdown, formatCountdownMmSs } from "../lib/focusFormat.ts";
 import { useNotifications } from "../lib/useNotifications.ts";

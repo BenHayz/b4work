@@ -15,8 +15,8 @@ import { PRIORITIES } from "../lib/priority.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useOfferUndo } from "../lib/useUndoableChange.ts";
 import { waitingOnChoices } from "../lib/waitingOn.ts";
-import { Pill } from "../ui/Pill.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { Pill } from "../ui/Pill.tsx";
 
 const FIELD =
   "w-full rounded-md border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent disabled:opacity-45";

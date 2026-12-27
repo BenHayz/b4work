@@ -28,7 +28,6 @@ export function EntryRow(props: {
     // biome-ignore lint/a11y/useKeyWithClickEvents: Enter in the text field does the same
     <div
       id={props.id}
-      // biome-ignore lint/a11y/useSemanticElements: an <option> can only have text
       role="option"
       tabIndex={-1}
       aria-selected={isSelected}

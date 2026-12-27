@@ -400,10 +400,10 @@
   width: 0;
   height: 0;
 }
-.ProseMirror-hideselection * {
+.ProseMirror.ProseMirror-hideselection * {
   caret-color: transparent;
 }
-.ProseMirror-hideselection *::selection {
+.ProseMirror.ProseMirror-hideselection *::selection {
   background: transparent;
 }
 

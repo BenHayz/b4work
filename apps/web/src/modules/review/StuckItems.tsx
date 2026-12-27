@@ -4,13 +4,13 @@ import { CalendarCheck } from "lucide-react";
 import { formatMonthDay, getLocalDateKey } from "../../lib/date.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { FirstRows } from "../../ui/FirstRows.tsx";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
 import { ItemRow } from "../../ui/ItemRow.tsx";
 import { Section } from "../../ui/Section.tsx";
 import { SnoozePopover } from "../../ui/SnoozePopover.tsx";
-import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 
 /** What someone started or handed over, and where nothing has happened for a week. */
 export function StuckItems(props: {

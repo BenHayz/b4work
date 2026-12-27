@@ -27,7 +27,7 @@
     "verify:all": "pnpm verify && pnpm package && node --test \"tests/e2e/*.mjs\" && node --test \"tests/package/*.mjs\" && node scripts/report-commit-status.mjs verify:all"
   },
   "devDependencies": {
-    "@biomejs/biome": "^1.9.4",
+    "@biomejs/biome": "^2.6.12",
     "@testing-library/react": "^16.2.0",
     "@types/node": "^26.0.0",
     "esbuild": "^0.28.2",

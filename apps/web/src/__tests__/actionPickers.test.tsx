@@ -14,13 +14,13 @@ import { useWorkspaceShortcuts } from "../shell/KeyboardShortcuts.tsx";
 import { UniversalBulkBar } from "../shell/UniversalBulkBar.tsx";
 import { useModal } from "../ui/useModal.ts";
 import {
-  TODAY,
   itemPage,
   makeBootstrap,
   makeItem,
   makeSpace,
   show,
   shownItems,
+  TODAY,
 } from "./fixtures.tsx";
 import { showAt } from "./showAt.tsx";
 

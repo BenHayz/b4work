@@ -163,7 +163,6 @@ function TextareaSuggestionsList(props: {
   return (
     <div
       id={props.id}
-      // biome-ignore lint/a11y/useSemanticElements: listbox opens under the textarea cursor
       role="listbox"
       aria-label={props.label}
       tabIndex={-1}
@@ -197,7 +196,6 @@ function TextareaSuggestionsList(props: {
           <div
             key={suggestion.key}
             id={`${props.id}-${each}`}
-            // biome-ignore lint/a11y/useSemanticElements: see above
             role="option"
             aria-selected={each === props.index}
             tabIndex={-1}

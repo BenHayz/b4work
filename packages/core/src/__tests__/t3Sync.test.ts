@@ -1,4 +1,4 @@
-import { type T3Model, readItemLinks } from "@b4work/contracts";
+import { readItemLinks, type T3Model } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { syncGithubToCore } from "../connectors.ts";
@@ -7,11 +7,11 @@ import { T3_ACTOR } from "../itemEvents.ts";
 import { recordT3Start } from "../t3.ts";
 import { updateT3Settings } from "../t3Settings.ts";
 import {
-  type T3SnapshotProject,
-  type T3SnapshotThread,
   hasOpenT3SyncCandidates,
   normalizePrUrl,
   syncT3SnapshotToCore,
+  type T3SnapshotProject,
+  type T3SnapshotThread,
 } from "../t3Sync.ts";
 
 const MODEL: T3Model = { provider: "claudeAgent", model: "claude-opus-5-5", options: [] };

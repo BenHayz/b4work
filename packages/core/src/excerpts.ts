@@ -1,14 +1,14 @@
 import {
-  ITEM_MENTION_ID_RE,
   extractItemMentions,
+  ITEM_MENTION_ID_RE,
   itemMentionMatchesId,
 } from "@b4work/contracts/itemMentions";
 import { findWords } from "@b4work/contracts/searchWords";
 import {
-  WIKI_LINK_RE,
   inPlainWords,
   normalizeWikiTarget,
   stripCodeRegions,
+  WIKI_LINK_RE,
 } from "@b4work/contracts/wikiLinks";
 
 export type ItemTitleResolver = (idPrefix: string) => string | null | undefined;

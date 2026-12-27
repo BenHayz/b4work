@@ -6,11 +6,11 @@ import type { ItemActions } from "../lib/useItemActions.ts";
 import { useItemPages } from "../lib/useItemPages.ts";
 import { placesInLongList } from "../lib/useNearScreen.ts";
 import { useSettled } from "../lib/useSettled.ts";
+import { QUIET_BUTTON } from "./buttonStyles.ts";
 import { ItemBadges } from "./ItemBadges.tsx";
 import { ItemRow } from "./ItemRow.tsx";
 import { LoadError } from "./LoadError.tsx";
 import { SearchField } from "./SearchField.tsx";
-import { QUIET_BUTTON } from "./buttonStyles.ts";
 
 /** Open items to add somewhere, several of them after each other. The most urgent ones come first. */
 export function ItemPicker(props: {

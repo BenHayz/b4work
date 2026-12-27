@@ -5,8 +5,8 @@ import { B4WorkCore, getReplyState, getT3Memory, rememberT3, updateT3Settings } 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
 import { type T3Chat, T3Error } from "../t3Code.ts";
-import { type T3Work, createT3Work } from "../t3Work.ts";
-import { AWAY, type FakeApp, MODEL, createFakeT3 } from "./t3InMemory.ts";
+import { createT3Work, type T3Work } from "../t3Work.ts";
+import { AWAY, createFakeT3, type FakeApp, MODEL } from "./t3InMemory.ts";
 
 describe("working on items in T3 Code", () => {
   let now: string;

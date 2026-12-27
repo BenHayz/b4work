@@ -1,8 +1,8 @@
 import {
+  formatHumanDateKey,
   type Item,
   type SpaceOverview,
   type SpaceWithMeta,
-  formatHumanDateKey,
 } from "@b4work/contracts";
 import { describeCycle } from "@b4work/contracts/cycles";
 import { describeWork } from "@b4work/contracts/metrics";

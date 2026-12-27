@@ -1,9 +1,9 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
-import { MAX_FILE_BYTES, cleanText, fileMarkdown, readFileAddress } from "@b4work/contracts";
+import { cleanText, fileMarkdown, MAX_FILE_BYTES, readFileAddress } from "@b4work/contracts";
 import { findFile, tooLarge } from "@b4work/core";
 import { readPicture } from "./pictures.ts";
-import { PictureAnswer, defineTool, name } from "./tool.ts";
+import { defineTool, name, PictureAnswer } from "./tool.ts";
 import { isInside } from "./workFolders.ts";
 
 /** More would fill an agent's memory with what it rarely needs as a whole. */

@@ -9,6 +9,7 @@ import { canSkip } from "../../lib/requests.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
 import { useUndoableChange } from "../../lib/useUndoableChange.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { FirstRows } from "../../ui/FirstRows.tsx";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
@@ -16,7 +17,6 @@ import { ItemRow } from "../../ui/ItemRow.tsx";
 import { Menu } from "../../ui/Menu.tsx";
 import { Section } from "../../ui/Section.tsx";
 import { SnoozePopover } from "../../ui/SnoozePopover.tsx";
-import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 
 /** Overdue items fold into their own closed group once there are more than this many. */
 const OVERDUE_FOLD_THRESHOLD = 5;

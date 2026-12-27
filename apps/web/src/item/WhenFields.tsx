@@ -3,14 +3,14 @@ import { capitalize } from "@b4work/contracts/words";
 import { dayInWords } from "../lib/date.ts";
 import { canSkip } from "../lib/requests.ts";
 import { type TimeOfDay, timeChoices, toDaySlot } from "../lib/timeOfDay.ts";
+import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { DateField } from "../ui/DateField.tsx";
+import { QUIET_FIELD } from "../ui/fieldStyles.ts";
 import { QuietSelect } from "../ui/QuietSelect.tsx";
 import { SnoozePopover } from "../ui/SnoozePopover.tsx";
-import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
-import { QUIET_FIELD } from "../ui/fieldStyles.ts";
 import { ClearButton, Field } from "./Field.tsx";
-import { RepeatField } from "./RepeatField.tsx";
 import type { PartProps } from "./partProps.ts";
+import { RepeatField } from "./RepeatField.tsx";
 import type { Parts } from "./useParts.ts";
 
 /** In minutes. */

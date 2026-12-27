@@ -1,6 +1,6 @@
 import { type ReactNode, useId } from "react";
-import { Dialog } from "./Dialog.tsx";
 import { PRIMARY_BUTTON } from "./buttonStyles.ts";
+import { Dialog } from "./Dialog.tsx";
 
 /** A dialog with a form. It says itself what goes wrong, because it covers messages. */
 export function FormDialog(props: {

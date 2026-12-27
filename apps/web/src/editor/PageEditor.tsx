@@ -23,19 +23,19 @@ import { useUpdateItem } from "../lib/useItemMutations.ts";
 import { useStoredState } from "../lib/useStoredState.ts";
 import { AddFilesButton } from "../ui/AddFilesButton.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
+import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { PickItemDialog } from "../ui/PickItemDialog.tsx";
 import { PictureViewer } from "../ui/PictureViewer.tsx";
 import { useTextareaLinkSuggestions } from "../ui/TextareaLinkSuggestions.tsx";
-import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
+import { CALLOUTS, insertableBlocks, STYLES, templateBlocks } from "./blocks.ts";
 import { LinkDialog } from "./LinkDialog.tsx";
-import { PictureDialog } from "./PictureDialog.tsx";
-import { Suggestions } from "./Suggestions.tsx";
-import { Toolbar, ToolbarFrame } from "./Toolbar.tsx";
-import { CALLOUTS, STYLES, insertableBlocks, templateBlocks } from "./blocks.ts";
 import { type CurrentLine, linkedChecklistItemIds, linkedItemIdOfChecklistNode } from "./lists.ts";
 import { LivePage } from "./livePage.ts";
 import { markMissingPages } from "./missingPages.ts";
+import { PictureDialog } from "./PictureDialog.tsx";
 import { selectedPicture } from "./pictures.ts";
+import { Suggestions } from "./Suggestions.tsx";
+import { Toolbar, ToolbarFrame } from "./Toolbar.tsx";
 
 export interface PageEditorHandle {
   /** Puts the cursor at the start */

@@ -14,19 +14,19 @@ import { isModuleOn } from "../lib/modules.ts";
 import { formatNumberDisplay, parseNumber } from "../lib/numbers.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import {
-  THEME_PALETTES,
   setPalette,
   setTheme,
+  THEME_PALETTES,
   useResolvedTheme,
   useThemePalette,
   useThemePreference,
 } from "../lib/theme.ts";
 import { useUpdateFirstSteps } from "../lib/useFirstSteps.ts";
 import { SampleButton } from "../shell/SampleButton.tsx";
-import { SegmentedControl } from "../ui/SegmentedControl.tsx";
-import { Switch } from "../ui/Switch.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { SegmentedControl } from "../ui/SegmentedControl.tsx";
+import { Switch } from "../ui/Switch.tsx";
 import { DesktopCards } from "./DesktopCards.tsx";
 import { NotificationsCard } from "./NotificationsCard.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";

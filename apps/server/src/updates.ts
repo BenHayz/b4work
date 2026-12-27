@@ -4,8 +4,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -16,33 +16,33 @@ import { promisify } from "node:util";
 import {
   B4WORK_VERSION,
   type ChangelogEntry,
-  type UpdateInstallPhase,
-  type UpdateInstallState,
-  type UpdateSettingsPatch,
-  type UpdateStatus,
   isNewerVersion,
   normalizeGithubRepo,
   parseChangelog,
   parseSemver,
+  type UpdateInstallPhase,
+  type UpdateInstallState,
+  type UpdateSettingsPatch,
+  type UpdateStatus,
 } from "@b4work/contracts";
 import {
   type B4WorkCore,
   B4WorkError,
-  type MutationOptions,
-  type UpdateCheckCache,
   getUpdateCache,
   getUpdateSettings,
+  type MutationOptions,
   saveUpdateCache,
+  type UpdateCheckCache,
   updateUpdateSettings,
 } from "@b4work/core";
 import {
   CHANGELOG_PATH,
-  RELEASE_DIR,
-  RELEASE_MANIFEST_PATH,
   isUsualDbPath,
   lastingNodePath,
+  RELEASE_DIR,
+  RELEASE_MANIFEST_PATH,
 } from "./paths.ts";
-import { MAX_TARBALL_COMPRESSED_BYTES, extractReleaseTarball } from "./updateTarball.ts";
+import { extractReleaseTarball, MAX_TARBALL_COMPRESSED_BYTES } from "./updateTarball.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -1126,7 +1126,7 @@ export function createUpdateChecker(
           tag,
           signal,
           onProgress: (percent) => {
-            if (!activeInstall || activeInstall.phase !== "downloading") return;
+            if (activeInstall?.phase !== "downloading") return;
             activeInstall = {
               ...activeInstall,
               progressPercent: percent,

@@ -7,7 +7,7 @@ import { agentConnections, agentServerFor } from "./agentConnections.ts";
 import { createApp } from "./app.ts";
 import { assertNotInstalledFromCheckout } from "./checkoutGuard.ts";
 import { createEmailWatcher } from "./emailWatcher.ts";
-import { WEB_DIR, usualDbPath } from "./paths.ts";
+import { usualDbPath, WEB_DIR } from "./paths.ts";
 import { startRoutineScheduler } from "./scheduler.ts";
 import {
   assertDistinctTokens,

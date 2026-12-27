@@ -15,10 +15,10 @@ import { useItemActions } from "../../lib/useItemActions.ts";
 import { useOpenPage } from "../../lib/useOpenPage.ts";
 import { useTextDraft } from "../../lib/useTextDraft.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { DraftProblem } from "../../ui/DraftProblem.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
 import { PageOrItemDialog } from "../../ui/PageOrItemDialog.tsx";
-import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import type { TodaySectionProps } from "../types.ts";
 
 const loadLog = (dateKey: string) =>

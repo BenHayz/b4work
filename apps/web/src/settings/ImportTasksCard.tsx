@@ -18,8 +18,8 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api.ts";
 import { useToast } from "../lib/toast.tsx";
 import { useSafeUndo } from "../lib/useItemMutations.ts";
-import { PriorityBadge } from "../ui/PriorityBadge.tsx";
 import { PRIMARY_BUTTON } from "../ui/buttonStyles.ts";
+import { PriorityBadge } from "../ui/PriorityBadge.tsx";
 import { FileOrText } from "./FileOrText.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
 import { LabeledSelect, SpaceSelect } from "./selects.tsx";
@@ -199,7 +199,10 @@ function ImportPreview(props: { preview: WorkspaceImportPreview }) {
         )}
       </div>
       {(routing.existingLines.length > 0 || routing.newSummary) && (
-        <div aria-label="Where Spaces go" className="space-y-1 border-t border-border-subtle pt-2">
+        <section
+          aria-label="Where Spaces go"
+          className="space-y-1 border-t border-border-subtle pt-2"
+        >
           {routing.existingLines.length > 0 && (
             <ul className="space-y-0.5 text-ink-primary">
               {routing.existingLines.map((line) => (
@@ -220,6 +223,7 @@ function ImportPreview(props: { preview: WorkspaceImportPreview }) {
                     [sp.habitCount, "habit"],
                   ]);
                   return (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: preview spaces have no ids and never reorder
                     <li key={`${index}:${sp.name}`}>
                       {sp.name}
                       {detail ? ` (${detail})` : ""}
@@ -229,11 +233,12 @@ function ImportPreview(props: { preview: WorkspaceImportPreview }) {
               </ul>
             </details>
           )}
-        </div>
+        </section>
       )}
       {warnings.length > 0 && (
         <div className="space-y-1">
           {warnings.map((warning, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: preview warnings have no ids and never reorder
             <p key={`${index}:${warning}`} className="flex items-start gap-1.5 text-warning">
               <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
               <span>{warning}</span>

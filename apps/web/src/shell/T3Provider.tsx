@@ -5,7 +5,7 @@ import { type ReactNode, Suspense, useMemo, useState } from "react";
 import { areAgentsOn } from "../lib/agents.ts";
 import { api } from "../lib/api.ts";
 import { lazyRetry } from "../lib/lazyRetry.tsx";
-import { type T3, T3Context, T3_OFF } from "../lib/t3.ts";
+import { type T3, T3_OFF, T3Context } from "../lib/t3.ts";
 import { type ToastItem, useToast } from "../lib/toast.tsx";
 import { createTurns } from "../lib/turns.ts";
 import { invalidateWorkspaceItemQueries } from "../lib/useItemMutations.ts";
@@ -29,7 +29,10 @@ const startOf = ({ state }: { state: { variables?: unknown } }) => state.variabl
 export function T3Provider({
   bootstrap,
   children,
-}: { bootstrap: BootstrapPayload; children: ReactNode }) {
+}: {
+  bootstrap: BootstrapPayload;
+  children: ReactNode;
+}) {
   const queryClient = useQueryClient();
   const toast = useToast();
   /** What someone has to choose a project for. */

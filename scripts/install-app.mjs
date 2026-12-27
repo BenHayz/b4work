@@ -4,7 +4,7 @@
 //
 // `pnpm install:app` builds the release first.
 import { spawnSync } from "node:child_process";
-import { constants, accessSync, cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { accessSync, constants, cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 

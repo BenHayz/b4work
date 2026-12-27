@@ -17,12 +17,12 @@ import {
   useTodayDateKey,
 } from "../lib/date.ts";
 import {
-  type ItemSection,
   byDueDate,
   byPerson,
   byPriority,
   bySpace,
   byWaitingOn,
+  type ItemSection,
   splitIntoSections,
 } from "../lib/itemSections.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
@@ -34,6 +34,7 @@ import { useListKeyboardNav } from "../lib/useListKeyboardNav.ts";
 import { placesInLongList } from "../lib/useNearScreen.ts";
 import { useStoredState } from "../lib/useStoredState.ts";
 import { useOfferUndo } from "../lib/useUndoableChange.ts";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { ItemBadges } from "../ui/ItemBadges.tsx";
 import { ItemMenu } from "../ui/ItemMenu.tsx";
 import { ItemRow } from "../ui/ItemRow.tsx";
@@ -41,7 +42,6 @@ import { Pill } from "../ui/Pill.tsx";
 import { PinButton } from "../ui/PinButton.tsx";
 import { SearchField } from "../ui/SearchField.tsx";
 import { SelectToggle } from "../ui/SelectToggle.tsx";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { SmartViewEditor } from "./SmartViewEditor.tsx";
 import { UniversalBulkBar } from "./UniversalBulkBar.tsx";
 

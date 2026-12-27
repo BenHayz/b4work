@@ -363,7 +363,7 @@ describe("Notifications", () => {
 
   describe("in the app", () => {
     const openItem = vi.fn();
-    const useThem = (bootstrap: BootstrapPayload) =>
+    const mountNotifications = (bootstrap: BootstrapPayload) =>
       renderHook((props) => useNotifications(props, openItem), { initialProps: bootstrap });
 
     beforeEach(() => {
@@ -376,7 +376,7 @@ describe("Notifications", () => {
       const garden = makeSpace("garden", "Garden");
       const request = { ...QUESTION, itemId: null, spaceId: "garden" };
       const click = async (bootstrap: BootstrapPayload, alert: Alert) => {
-        useThem(bootstrap).result.current(alert);
+        mountNotifications(bootstrap).result.current(alert);
         await vi.runAllTimersAsync();
         FakeNotification.shown.at(-1)?.onclick?.();
       };
@@ -416,7 +416,7 @@ describe("Notifications", () => {
         startedAt: new Date(Date.now() - 20 * 60_000).toISOString(),
         plannedMinutes: 25,
       } as FocusSession;
-      const { rerender } = useThem(makeBootstrap({ activeFocusSession }));
+      const { rerender } = mountNotifications(makeBootstrap({ activeFocusSession }));
       vi.advanceTimersByTime(4 * 60_000);
       const longer = { ...activeFocusSession, plannedMinutes: 30 };
       rerender(makeBootstrap({ activeFocusSession: longer }));
@@ -428,7 +428,7 @@ describe("Notifications", () => {
       cleanup();
 
       // It ended while B4Work was closed
-      useThem(makeBootstrap({ activeFocusSession: longer }));
+      mountNotifications(makeBootstrap({ activeFocusSession: longer }));
       await vi.runAllTimersAsync();
       expect(FakeNotification.shown).toHaveLength(1);
     });
@@ -441,7 +441,7 @@ describe("Notifications", () => {
         startedAt: new Date().toISOString(),
         plannedMinutes: 25,
       } as FocusSession;
-      useThem(makeBootstrap({ activeFocusSession }));
+      mountNotifications(makeBootstrap({ activeFocusSession }));
       await vi.advanceTimersByTimeAsync(26 * 60_000);
       expect(FakeNotification.shown).toEqual([]);
     });
@@ -450,7 +450,7 @@ describe("Notifications", () => {
       const setAppBadge = vi.fn(async () => {});
       vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { setAppBadge }));
       const counts = { ...makeBootstrap().counts, needsMe: 2, pendingProposals: 1 };
-      const { rerender } = useThem(makeBootstrap({ counts }));
+      const { rerender } = mountNotifications(makeBootstrap({ counts }));
       expect(setAppBadge).toHaveBeenLastCalledWith(3);
       rerender(makeBootstrap());
       expect(setAppBadge).toHaveBeenLastCalledWith(0);

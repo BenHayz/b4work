@@ -1,9 +1,9 @@
 import {
   type ItemLink,
   type ItemLinkKind,
-  MAX_ITEM_LINKS,
-  MAX_ITEM_LINK_TITLE_LEN,
   inferItemLinkKind,
+  MAX_ITEM_LINK_TITLE_LEN,
+  MAX_ITEM_LINKS,
   readItemLinks,
   validateItemLinkUrl,
 } from "@b4work/contracts/itemLinks";
@@ -23,11 +23,11 @@ import { useState } from "react";
 import { completeAddress, shortAddress } from "../lib/addresses.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
-import { Menu } from "../ui/Menu.tsx";
-import { Section } from "../ui/Section.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
 import { LIST_CARD } from "../ui/listStyles.ts";
+import { Menu } from "../ui/Menu.tsx";
+import { Section } from "../ui/Section.tsx";
 import type { PartProps } from "./partProps.ts";
 
 const ICONS: Record<ItemLinkKind, LucideIcon> = {

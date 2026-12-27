@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  type NumberParseErrorReason,
   formatNumberDisplay,
   formatNumberError,
+  type NumberParseErrorReason,
   parseNumber,
 } from "../lib/numbers.ts";
 import { QUIET_FIELD } from "./fieldStyles.ts";

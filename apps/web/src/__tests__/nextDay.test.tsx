@@ -6,7 +6,7 @@ const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 
 function Day(props: { name: string }) {
-  return <p aria-label={props.name}>{useTodayDateKey()}</p>;
+  return <output aria-label={props.name}>{useTodayDateKey()}</output>;
 }
 
 const shownDays = () => ["Header", "List"].map((name) => screen.getByLabelText(name).textContent);

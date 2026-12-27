@@ -15,7 +15,7 @@ import {
   isTextEditableElement,
   markChordEventConsumed,
 } from "../lib/shortcutState.ts";
-import { SHORTCUTS, type ShortcutId, keyLabels, shortcutOf } from "../lib/shortcuts.ts";
+import { keyLabels, SHORTCUTS, type ShortcutId, shortcutOf } from "../lib/shortcuts.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Key } from "../ui/Key.tsx";
 import { isModalOpen } from "../ui/useModal.ts";

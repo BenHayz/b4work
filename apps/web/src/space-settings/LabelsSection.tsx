@@ -7,9 +7,9 @@ import { api } from "../lib/api.ts";
 import { pickLabelColor } from "../lib/labels.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
+import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ColorChoice } from "../ui/ColorChoice.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
-import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
 import { SettingsList } from "./SettingsList.tsx";
 import type { SectionProps } from "./sections.ts";
@@ -146,7 +146,7 @@ function LabelDialog(props: {
       ? otherLabels.find((other) => other.spaceId === label.spaceId)
       : undefined;
 
-  function useOneForAllSpaces() {
+  function promoteForAllSpaces() {
     const first = newOtherSpaceMatches[0];
     if (!first) return;
     change.mutate({
@@ -315,7 +315,7 @@ function LabelDialog(props: {
             <button
               type="button"
               disabled={change.isPending}
-              onClick={useOneForAllSpaces}
+              onClick={promoteForAllSpaces}
               className={SECONDARY_BUTTON}
             >
               Use one for all Spaces

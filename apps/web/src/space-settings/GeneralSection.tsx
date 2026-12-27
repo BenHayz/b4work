@@ -7,10 +7,10 @@ import { queryKeys } from "../lib/queryKeys.ts";
 import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
+import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ColorChoice } from "../ui/ColorChoice.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
 import { SavedInput } from "../ui/SavedInput.tsx";
-import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ProjectFolder } from "./ProjectFolder.tsx";
 import type { SectionProps } from "./sections.ts";
 

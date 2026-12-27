@@ -1,12 +1,12 @@
 import {
+  agentName,
+  cleanLine,
+  cleanText,
   type HabitWithProgress,
   type Label,
   type ModuleId,
   type Proposal,
   type ProposalStatus,
-  agentName,
-  cleanLine,
-  cleanText,
 } from "@b4work/contracts";
 import { z } from "zod";
 import type { AgentApi, Command } from "./api.ts";
@@ -18,17 +18,17 @@ import {
   toUpdateCommands,
   updateItemInput,
 } from "./itemInput.ts";
-import { Names, fieldsOf, findField, isNamed, notFound } from "./names.ts";
+import { fieldsOf, findField, isNamed, Names, notFound } from "./names.ts";
 import { toWriteCommand, writePageInput } from "./pageTools.ts";
 import {
-  type Input,
-  type Tool,
-  type ToolShape,
   day,
   defineTool,
+  type Input,
   line,
   listOf,
   name,
+  type Tool,
+  type ToolShape,
   text,
 } from "./tool.ts";
 

@@ -111,7 +111,8 @@ describe("What agents ask approval for", () => {
     };
     const { tools } = await agent.client.listTools();
     const tool = tools.find(({ name }) => name === "b4work_propose_action");
-    const { action } = tool?.inputSchema.properties as { action: { enum: string[] } };
+    if (!tool) throw new Error("expected b4work_propose_action tool");
+    const { action } = tool.inputSchema.properties as { action: { enum: string[] } };
     expect(action.enum.sort()).toEqual(Object.keys(inputs).sort());
 
     for (const [name, input] of Object.entries(inputs)) await ask(name, input, name);

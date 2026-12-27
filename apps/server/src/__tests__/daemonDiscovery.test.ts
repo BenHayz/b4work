@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { type RequestListener, createServer } from "node:http";
+import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,13 +53,11 @@ describe("finding the daemon that serves a database", () => {
     vi.useRealTimers();
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
     if (prevHome === undefined) {
-      // biome-ignore lint/performance/noDelete: restoring unset env var cleanly
       delete process.env.HOME;
     } else {
       process.env.HOME = prevHome;
     }
     if (prevUserProfile === undefined) {
-      // biome-ignore lint/performance/noDelete: restoring unset env var cleanly
       delete process.env.USERPROFILE;
     } else {
       process.env.USERPROFILE = prevUserProfile;

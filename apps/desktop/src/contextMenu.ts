@@ -1,4 +1,4 @@
-import { type BrowserWindow, Menu, type MenuItemConstructorOptions, clipboard } from "electron";
+import { type BrowserWindow, clipboard, Menu, type MenuItemConstructorOptions } from "electron";
 
 /** What a right-click offers in a browser, as far as it makes sense here. */
 export function addContextMenu(win: BrowserWindow): void {

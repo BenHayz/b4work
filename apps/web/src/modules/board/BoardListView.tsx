@@ -5,15 +5,15 @@ import type { ListItemsParams } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import type { ItemSection } from "../../lib/itemSections.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
-import { SelectToggle } from "../../ui/SelectToggle.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { SelectToggle } from "../../ui/SelectToggle.tsx";
 import type { SpaceViewProps } from "../types.ts";
 import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
+import { groupItems, LIST_GROUPINGS, type ListGrouping } from "./listGroups.ts";
 import { SpaceItemRow } from "./SpaceItemRow.tsx";
-import { ViewOptions } from "./ViewOptions.tsx";
-import { LIST_GROUPINGS, type ListGrouping, groupItems } from "./listGroups.ts";
 import { useAddItem } from "./useAddItem.ts";
 import { type SpaceList, useSpaceList } from "./useSpaceList.ts";
+import { ViewOptions } from "./ViewOptions.tsx";
 
 function readGrouping(stored: unknown): ListGrouping {
   // Older versions called it "court"

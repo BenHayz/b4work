@@ -1,9 +1,9 @@
 import {
   DEFAULT_UPDATE_SETTINGS,
+  normalizeGithubRepo,
   type UpdateCheckState,
   type UpdateSettings,
   type UpdateSettingsPatch,
-  normalizeGithubRepo,
 } from "@b4work/contracts";
 import { readAppState } from "./appState.ts";
 import type { B4WorkCore } from "./b4work.ts";

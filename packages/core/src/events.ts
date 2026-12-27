@@ -3,16 +3,16 @@ import {
   type Actor,
   type ActorType,
   type AgentBatchSummary,
-  BUILTIN_SMART_VIEW_BY_ID,
   type BatchUndoSkippedItem,
+  BUILTIN_SMART_VIEW_BY_ID,
   type EventLogEntry,
   type ModuleId,
   type PinEntityType,
   type RedactEventResult,
+  readSavedViews,
   type SlimEventNotification,
   type UndoBatchPreview,
   type UndoBatchResult,
-  readSavedViews,
 } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
 import { readBackupAwareness } from "./backup.ts";
@@ -30,7 +30,7 @@ import { FIELD_LABELS, NOT_IN_HISTORY } from "./fieldChanges.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
 import { applyFocusSessionFieldMap, getFocusSessionRaw } from "./focus.ts";
 import { applyHabitFieldMap, getHabitRaw } from "./habits.ts";
-import { WAITING_PREFIX, chatIdOf } from "./itemChats.ts";
+import { chatIdOf, WAITING_PREFIX } from "./itemChats.ts";
 import {
   applyItemFieldMap,
   assertNoDependencyCycle,
@@ -42,18 +42,18 @@ import {
 import { applyLabelFieldMap, filterValidLabelsForSpaceMove, getLabelRaw } from "./labels.ts";
 import { placeInList } from "./listOrder.ts";
 import {
-  type EventRow,
-  NON_UNDOABLE_USER_ACTIONS,
-  type NonUndoableActionMeta,
   deepEqual,
+  type EventRow,
   isReversibleEvent,
   mapEventRow,
+  NON_UNDOABLE_USER_ACTIONS,
+  type NonUndoableActionMeta,
   omitLargeStrings,
   safeJsonParse,
 } from "./mappers.ts";
 import { applyModulePatchReverse, applyPresetPatchReverse } from "./modules.ts";
-import { applyPageTemplatePatchReverse } from "./pageTemplates.ts";
 import { applyPageFieldMap, getPageRaw } from "./pages.ts";
+import { applyPageTemplatePatchReverse } from "./pageTemplates.ts";
 import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts";
 import { applySmartViewPatchReverse, getSmartView } from "./smartViews.ts";
 import {
@@ -70,8 +70,8 @@ import { hashText, isTextEdit, revertText } from "./textEdit.ts";
 import { applyTodayPatchReverse, getTodayOrderBucket } from "./today.ts";
 import {
   assertNoPatchConflict,
-  getActiveUndoState,
   getActiveUndoneSeqs,
+  getActiveUndoState,
   isUndone,
   matchesAfterValue,
   matchesBeforeValue,
@@ -990,10 +990,7 @@ interface LatestUndoRow extends SlimUndoRow {
   patch_before_json: string | null;
 }
 
-function resolveNonUndoableMeta(row: {
-  action: string;
-  entity_id: string;
-}): NonUndoableActionMeta {
+function resolveNonUndoableMeta(row: { action: string; entity_id: string }): NonUndoableActionMeta {
   if (row.action === "routine.updated" || row.action === "routine.ran") {
     if (row.entity_id === "routine-daily-backup") {
       return {
@@ -3750,7 +3747,7 @@ function assertUnsent(ctx: CoreContext, row: EventRow): void {
     }
     if (actor_type === "user" && chatIdOf(thread_id) && !summary.startsWith("Imported ")) {
       const comment = getItemCommentRaw(ctx, entity_id);
-      if (!comment || comment.kind !== "handoff" || !chatIdOf(comment.threadId)) return;
+      if (comment?.kind !== "handoff" || !chatIdOf(comment.threadId)) return;
       const title = getItemRaw(ctx, comment.itemId)?.title;
       throw new B4WorkError(
         "CONFLICT",

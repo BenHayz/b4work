@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ItemTimelineEntry } from "@b4work/contracts";
-import { B4WorkCore, addFile, createSqliteBackup } from "@b4work/core";
+import { addFile, B4WorkCore, createSqliteBackup } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
 import { describeHistory } from "../mcp/describe.ts";

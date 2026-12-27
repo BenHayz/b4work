@@ -12,7 +12,7 @@ import {
   type MailboxLogin,
   MailboxLoginError,
 } from "../emailMailbox.ts";
-import { type EmailWatcher, createEmailWatcher } from "../emailWatcher.ts";
+import { createEmailWatcher, type EmailWatcher } from "../emailWatcher.ts";
 import { expectPrivate } from "./private.ts";
 
 const START = "2026-12-22T10:00:00.000Z";

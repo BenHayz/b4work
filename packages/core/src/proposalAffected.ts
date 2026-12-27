@@ -4,14 +4,14 @@ import {
   type ProposalAffected,
   type ProposalAffectedItem,
   type ProposalDiffAction,
+  reconcileScheduleAndWaiting,
   type SpaceTemplate,
   type StatusGroup,
   type WaitingOn,
-  reconcileScheduleAndWaiting,
 } from "@b4work/contracts";
 import { subtaskStatusName } from "@b4work/contracts/statuses";
 import { capitalize, countOf } from "@b4work/contracts/words";
-import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
+import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import type { CoreContext } from "./context.ts";
 import { getCycle, listOpenItemIds } from "./cycles.ts";
 import { hasLiveRepeat } from "./items.ts";
@@ -107,7 +107,7 @@ export function classifyItemUpdateAction(
     if (patch.archivedAt !== undefined && patch.archivedAt !== null && !existing?.archivedAt) {
       return "archive";
     }
-    if (patch.archivedAt === null && Boolean(existing?.archivedAt)) {
+    if (patch.archivedAt === null && existing?.archivedAt) {
       return "restore";
     }
     if (statusGroup === "canceled" && prevStatusGroup !== "canceled") {

@@ -10,9 +10,9 @@ import type {
 } from "@b4work/contracts";
 import {
   DateKeySchema,
-  MAX_HABIT_HISTORY_DAYS,
   diffDateKeys,
   formatHumanDateKey,
+  MAX_HABIT_HISTORY_DAYS,
   mondayOf,
   recentDateKeys,
   shiftDateKey,
@@ -21,7 +21,7 @@ import { countOf } from "@b4work/contracts/words";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
-import { type HabitEntryRow, type HabitRow, deepEqual, mapHabitRow } from "./mappers.ts";
+import { deepEqual, type HabitEntryRow, type HabitRow, mapHabitRow } from "./mappers.ts";
 
 function assertValidDateKey(dateKey: string): void {
   const parsed = DateKeySchema.safeParse(dateKey);

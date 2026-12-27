@@ -174,13 +174,13 @@ export function FindBar({ ref }: { ref?: Ref<FindBarHandle> }) {
         className="w-48 bg-transparent py-1 text-xs text-ink-primary outline-hidden placeholder:text-ink-muted [&::-webkit-search-cancel-button]:hidden"
       />
       {hasQuery && result !== null && (
-        <span
+        <output
           aria-live="polite"
           aria-label={countLabel}
           className={`shrink-0 px-1.5 text-xs tabular-nums ${noMatches ? "text-danger" : "text-ink-muted"}`}
         >
           {result.activeMatch}/{result.matches}
-        </span>
+        </output>
       )}
       <button
         type="button"

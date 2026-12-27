@@ -5,7 +5,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { type LinkSuggestionConfig, useLinkSuggestions } from "../lib/useLinkSuggestions.ts";
 import type { Block } from "./blocks.ts";
 import { findBlocks } from "./blocks.ts";
-import { type Typed, closeSuggestions, typedText } from "./suggest.ts";
+import { closeSuggestions, type Typed, typedText } from "./suggest.ts";
 
 interface Option {
   key: string;
@@ -62,11 +62,7 @@ function BlockSuggestions(props: {
   return <OptionList editor={editor} typed={typed} label="Insert" options={options} />;
 }
 
-function LinkSuggestions(props: {
-  editor: Editor;
-  typed: Typed;
-  config: LinkSuggestionConfig;
-}) {
+function LinkSuggestions(props: { editor: Editor; typed: Typed; config: LinkSuggestionConfig }) {
   const { editor, typed, config } = props;
   const { suggestions, empty } = useLinkSuggestions(typed.query, config);
   const showKinds = config.canLinkPages && config.canLinkItems;
@@ -207,7 +203,6 @@ function OptionList(props: {
     <div
       ref={listRef}
       id={id}
-      // biome-ignore lint/a11y/useSemanticElements: a <select> cannot open under the cursor
       role="listbox"
       aria-label={props.label}
       tabIndex={-1}
@@ -221,7 +216,6 @@ function OptionList(props: {
         <div
           key={option.key}
           id={`${id}-${each}`}
-          // biome-ignore lint/a11y/useSemanticElements: see above
           role="option"
           aria-selected={each === index}
           tabIndex={-1}

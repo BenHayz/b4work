@@ -1,9 +1,9 @@
 import {
   type BootstrapActiveCycle,
   type CycleStatus,
-  type SpaceWithMeta,
   formatHumanDateKey,
   getLocalDateKey,
+  type SpaceWithMeta,
 } from "@b4work/contracts";
 import { describeCycle } from "@b4work/contracts/cycles";
 import { type CliConnectionArgs, findSpaceId, runWithCliApi, toJson } from "./cliApi.ts";

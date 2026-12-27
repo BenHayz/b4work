@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_HEADERS_LEN, checkSender } from "../emailSender.ts";
+import { checkSender, MAX_HEADERS_LEN } from "../emailSender.ts";
 
 const PASS =
   "mx.google.com; dkim=pass header.i=@example.com header.s=s1 header.b=abc; spf=pass (google.com: domain of alex@example.com designates 192.0.2.1 as permitted sender) smtp.mailfrom=alex@example.com; dmarc=pass (p=NONE sp=QUARANTINE dis=NONE) header.from=example.com";

@@ -4,9 +4,9 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect } from "react";
 import type { DraftState, TextDraft } from "../lib/textDraft.ts";
 import { explainFailedSave } from "../lib/useTextDraft.ts";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
 import { Dialog } from "./Dialog.tsx";
 import { MarkdownPreview } from "./MarkdownPreview.tsx";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
 
 interface ProblemProps {
   draft: TextDraft;
@@ -90,6 +90,7 @@ function Clash(props: ProblemProps) {
     >
       <p>The others stay in {props.history}, so you can still get them back.</p>
       {state.clashes.map((clash, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: clashes have no ids and never reorder
         <div key={`${index}-${clash.mine}`} className="grid gap-3 sm:grid-cols-2">
           <Lines by="You wrote" text={clash.mine} />
           <Lines by={`${other} wrote`} text={clash.theirs} />

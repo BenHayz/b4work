@@ -326,6 +326,7 @@ export function SpaceRepoBar(props: {
                             >
                               {it.waitingOn === "me" && (
                                 <span
+                                  role="img"
                                   aria-label="Needs me"
                                   title="Needs me"
                                   className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
@@ -333,6 +334,7 @@ export function SpaceRepoBar(props: {
                               )}
                               {it.waitingOn === "agent" && props.agentsEnabled !== false && (
                                 <span
+                                  role="img"
                                   aria-label="With an agent"
                                   title="With an agent"
                                   className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400"

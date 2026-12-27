@@ -2,7 +2,7 @@ import type { BootstrapPayload } from "@b4work/contracts";
 import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
 import { RefreshCw } from "lucide-react";
 import { isModuleOnAnywhere } from "../../lib/modules.ts";
-import { type Place, listPlaces } from "../../lib/places.ts";
+import { listPlaces, type Place } from "../../lib/places.ts";
 import { spaceTabs } from "../../modules/registry.ts";
 import { PlaceIcon } from "../../ui/PlaceIcon.tsx";
 import { viewIcon } from "../../ui/ThingIcon.tsx";

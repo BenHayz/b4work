@@ -7,8 +7,8 @@ import {
   useRef,
 } from "react";
 import { AutoGrowTextarea } from "./AutoGrowTextarea.tsx";
-import { LengthNotice } from "./LengthNotice.tsx";
 import { FIELD, QUIET_FIELD } from "./fieldStyles.ts";
+import { LengthNotice } from "./LengthNotice.tsx";
 import { useSavedText } from "./useSavedText.ts";
 
 type Box = HTMLInputElement | HTMLTextAreaElement;

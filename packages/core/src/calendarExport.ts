@@ -1,6 +1,6 @@
 import {
-  DEFAULT_DAEMON_PORT,
   DateKeySchema,
+  DEFAULT_DAEMON_PORT,
   formatIcsMorningTrigger,
   shiftDateKey,
 } from "@b4work/contracts";
@@ -87,7 +87,7 @@ function sanitizeUidPart(id: string): string {
 
 function normalizeCalendarBaseUrl(raw?: string): string {
   const fallback = `http://127.0.0.1:${DEFAULT_DAEMON_PORT}`;
-  if (!raw || !raw.trim()) return fallback;
+  if (!raw?.trim()) return fallback;
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {

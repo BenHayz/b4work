@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { daysOfWeek, weekToReview, weeklyPageTitle } from "../weeklyReview.ts";
+import { daysOfWeek, weeklyPageTitle, weekToReview } from "../weeklyReview.ts";
 
 describe("the week of a review", () => {
   it("is from Monday to Sunday, also over New Year", () => {

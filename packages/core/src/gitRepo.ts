@@ -650,7 +650,7 @@ export async function inspectSpaceGitRepo(
   } = {},
 ): Promise<SpaceGitStatus> {
   const checkedAt = options.nowIso ?? new Date().toISOString();
-  if (!repoPath || !repoPath.trim()) {
+  if (!repoPath?.trim()) {
     return emptyRepoStatus(false, null, checkedAt);
   }
 

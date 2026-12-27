@@ -11,7 +11,7 @@ import TodayView from "../modules/today/TodayView.tsx";
 import { SpaceView } from "../shell/SpaceView.tsx";
 import { ViewsPage } from "../shell/ViewsPage.tsx";
 import { WaitingBadge } from "../ui/ItemBadges.tsx";
-import { TODAY, itemPage, makeBootstrap, makeItem, makeSpace, show } from "./fixtures.tsx";
+import { itemPage, makeBootstrap, makeItem, makeSpace, show, TODAY } from "./fixtures.tsx";
 import { choose, openPanel, textbox } from "./openPanel.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 import { showAt } from "./showAt.tsx";

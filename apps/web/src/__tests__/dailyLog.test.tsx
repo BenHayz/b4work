@@ -1,11 +1,11 @@
 import type { EveningDraft, Page } from "@b4work/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { type MockInstance, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { ToastProvider } from "../lib/toast.tsx";
 import TodayDailyLogSection from "../modules/pages/TodayDailyLogSection.tsx";
-import { TODAY, makeBootstrap, makePage } from "./fixtures.tsx";
+import { makeBootstrap, makePage, TODAY } from "./fixtures.tsx";
 
 const navigate = vi.fn();
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));

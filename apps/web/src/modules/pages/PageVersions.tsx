@@ -7,9 +7,9 @@ import { api } from "../../lib/api.ts";
 import { formatMoment } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { TextChanges } from "./TextChanges.tsx";
 
 const MOST_SHOWN = 50;

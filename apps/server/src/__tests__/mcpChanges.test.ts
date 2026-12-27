@@ -1,4 +1,4 @@
-import { type Actor, type SpaceWithMeta, readSuggestedAnswers } from "@b4work/contracts";
+import { type Actor, readSuggestedAnswers, type SpaceWithMeta } from "@b4work/contracts";
 import { B4WorkCore, getItemChats } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDataFile } from "../mcp/api.ts";

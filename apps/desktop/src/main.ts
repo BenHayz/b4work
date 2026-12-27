@@ -2,9 +2,9 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DesktopApp, DesktopSettings } from "@b4work/contracts/desktop";
 import {
-  type IpcMainInvokeEvent,
   app,
   globalShortcut,
+  type IpcMainInvokeEvent,
   ipcMain,
   nativeTheme,
   session,

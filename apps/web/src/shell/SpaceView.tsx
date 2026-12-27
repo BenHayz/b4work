@@ -15,8 +15,8 @@ import { useSpaceFilters } from "../modules/board/useSpaceFilters.ts";
 import { useSpaceItems } from "../modules/board/useSpaceItems.ts";
 import { SpaceOverviewView, spaceTabs, spaceViews } from "../modules/registry.ts";
 import { spaceSettingsPath } from "../space-settings/sections.ts";
-import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
 import { SampleButton } from "./SampleButton.tsx";
 import { SpaceRepoBar } from "./SpaceRepoDrawer.tsx";
 

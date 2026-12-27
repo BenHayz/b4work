@@ -1,11 +1,11 @@
 import {
+  dueDatesOf,
   type Item,
   type LinkedPageSummary,
   type ModuleId,
+  readSpaceAgentInstructions,
   type SpaceOverview,
   type Status,
-  dueDatesOf,
-  readSpaceAgentInstructions,
   shiftDateKey,
 } from "@b4work/contracts";
 import type { CoreContext, ListItemsFilter } from "./context.ts";

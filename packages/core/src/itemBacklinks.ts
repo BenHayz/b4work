@@ -1,12 +1,12 @@
 import type { ItemBacklink, ItemBacklinksResponse, PageKind } from "@b4work/contracts";
 import {
-  ITEM_MENTION_ID_RE,
   extractItemMentions,
+  ITEM_MENTION_ID_RE,
   itemMentionMatchesId,
 } from "@b4work/contracts/itemMentions";
 import type { AgentSpaceScope, CoreContext } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
-import { type ItemTitleResolver, excerptAroundItemMention } from "./excerpts.ts";
+import { excerptAroundItemMention, type ItemTitleResolver } from "./excerpts.ts";
 import { toIdRange } from "./mappers.ts";
 import { isPagesEnabledForScope } from "./pages.ts";
 

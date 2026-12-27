@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AddedFile, Proposal } from "@b4work/contracts";
 import type { B4WorkCore } from "@b4work/core";
-import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
+import { getDefaultTimezoneSync, type TimezoneSync } from "../timezone.ts";
 
 type QueryValue = string | number | boolean | null | undefined | readonly string[];
 export type Query = Record<string, QueryValue>;

@@ -14,7 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
-import { InstalledTargetBlockedError, assertNotInstalledFromCheckout } from "../checkoutGuard.ts";
+import { assertNotInstalledFromCheckout, InstalledTargetBlockedError } from "../checkoutGuard.ts";
 import { stopDaemon } from "../daemonDiscovery.ts";
 
 const execFileAsync = promisify(execFile);

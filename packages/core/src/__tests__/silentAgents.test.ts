@@ -1,14 +1,14 @@
 import {
   type Actor,
   type Alert,
-  SILENT_AGENT_AFTER_MS,
-  type SlimEventNotification,
   formatSilentSince,
   isSilentAgentReturn,
   readAgentLastSignAt,
   readAgentSilentLeftAt,
   readAgentSilentSince,
   readAgentStartedAt,
+  SILENT_AGENT_AFTER_MS,
+  type SlimEventNotification,
 } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";

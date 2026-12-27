@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
-  type Item,
-  SILENT_AGENT_AFTER_MS,
   formatSilentAgentNote,
+  type Item,
   readAgentLastSignAt,
   readAgentSilentLeftAt,
   readAgentStartedAt,
+  SILENT_AGENT_AFTER_MS,
 } from "@b4work/contracts";
 import { clearSilentAgentMarkers } from "./agentActivity.ts";
 import type { B4WorkCore } from "./b4work.ts";

@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
-import { UNSENT_TEXTS_STORAGE_KEY, resetUnsentTextsCacheForTests } from "../lib/unsentTexts.ts";
+import { resetUnsentTextsCacheForTests, UNSENT_TEXTS_STORAGE_KEY } from "../lib/unsentTexts.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
 import { CycleDialog } from "../modules/cycles/CycleDialog.tsx";
 import { HabitDialog } from "../modules/habits/HabitDialog.tsx";

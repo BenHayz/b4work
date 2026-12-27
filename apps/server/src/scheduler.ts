@@ -1,5 +1,5 @@
 import { type B4WorkCore, isRoutineDue } from "@b4work/core";
-import { type TimezoneSync, getDefaultTimezoneSync } from "./timezone.ts";
+import { getDefaultTimezoneSync, type TimezoneSync } from "./timezone.ts";
 
 export interface RoutineSchedulerHandle {
   stop: () => void;

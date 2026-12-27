@@ -4,17 +4,16 @@ import {
   type Label,
   type MergeLabelsInput,
   type MergeLabelsResult,
-  type PromoteLabelInput,
-  SpaceItemTemplatesArraySchema,
-  type UpdateLabelInput,
   normalizeLabelName,
+  type PromoteLabelInput,
   readSavedViews,
+  SpaceItemTemplatesArraySchema,
   sanitizeLabelColor,
+  type UpdateLabelInput,
 } from "@b4work/contracts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
-import { IS_OPEN_SQL } from "./itemSql.ts";
-import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
+import { IS_OPEN_SQL, ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, type LabelRow, mapItemRow, mapLabelRow } from "./mappers.ts";
 import { remapSmartViewsLabelIds } from "./smartViews.ts";
 import { listSpaces, updateSpace } from "./spaces.ts";

@@ -30,14 +30,14 @@ import { api } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { readItemTemplates } from "../../lib/itemTemplates.ts";
 import { isModuleOn } from "../../lib/modules.ts";
-import { UNTITLED, keepPage } from "../../lib/pages.ts";
+import { keepPage, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
-import { SHORTCUTS, keyLabels } from "../../lib/shortcuts.ts";
+import { keyLabels, SHORTCUTS } from "../../lib/shortcuts.ts";
 import {
-  THEME_PALETTES,
-  type ThemePreference,
   setPalette,
   setTheme,
+  THEME_PALETTES,
+  type ThemePreference,
   useThemePalette,
   useThemePreference,
 } from "../../lib/theme.ts";

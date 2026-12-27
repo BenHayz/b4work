@@ -1,10 +1,10 @@
-import { type Page, type PageBacklinksResponse, cleanLine, cleanText } from "@b4work/contracts";
+import { cleanLine, cleanText, type Page, type PageBacklinksResponse } from "@b4work/contracts";
 import { z } from "zod";
-import { path, type AgentApi } from "./api.ts";
+import { type AgentApi, path } from "./api.ts";
 import { expandItemMentionsForAgent, resolveMentionedItems, toLocalTime } from "./describe.ts";
 import { findItemId, findPage, shortId } from "./ids.ts";
 import { Names } from "./names.ts";
-import { type Input, day, defineTool, line, markdown, name, version } from "./tool.ts";
+import { day, defineTool, type Input, line, markdown, name, version } from "./tool.ts";
 
 const MAX_LINKS = 50;
 

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { MAX_FILE_BYTES } from "@b4work/contracts";
-import { B4WorkCore, addFile, findFile } from "@b4work/core";
+import { addFile, B4WorkCore, findFile } from "@b4work/core";
 import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";

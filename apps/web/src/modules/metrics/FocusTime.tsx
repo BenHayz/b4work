@@ -8,16 +8,16 @@ import { api } from "../../lib/api.ts";
 import { dayInWords } from "../../lib/date.ts";
 import { focusLabel } from "../../lib/focusFormat.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { AddFocusDialog } from "../../ui/FocusDialogs.tsx";
 import { FocusSessions } from "../../ui/FocusSessions.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
-import { Section } from "../../ui/Section.tsx";
-import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { LIST_CARD } from "../../ui/listStyles.ts";
+import { Section } from "../../ui/Section.tsx";
 import { BySpace, SideBySide, WeekdayAverages } from "./Breakdown.tsx";
 import { DayChart } from "./DayChart.tsx";
-import { ShortList } from "./ShortList.tsx";
 import type { Series, Wording } from "./figures.ts";
+import { ShortList } from "./ShortList.tsx";
 
 const SERIES: Series<MetricsTotals>[] = [
   { name: "Focus time", color: "bg-accent", of: ({ focusMinutes }) => focusMinutes },

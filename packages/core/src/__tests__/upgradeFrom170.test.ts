@@ -7,9 +7,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   B4WorkCore,
-  OLDER_SCHEMA_ERROR_MESSAGE,
   buildWorkspaceJsonExport,
   listBackups,
+  OLDER_SCHEMA_ERROR_MESSAGE,
   verifySqliteBackup,
 } from "../index.ts";
 

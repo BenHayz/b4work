@@ -1,5 +1,9 @@
 import {
   BUILTIN_SMART_VIEWS,
+  cleanLine,
+  cleanText,
+  formatBulkEndedRepeatNote,
+  formatSingleEndedRepeatNote,
   type HabitWithProgress,
   type Item,
   type ItemBacklinksResponse,
@@ -8,21 +12,17 @@ import {
   type ModuleId,
   type SearchResult,
   type SmartView,
-  cleanLine,
-  cleanText,
-  formatBulkEndedRepeatNote,
-  formatSingleEndedRepeatNote,
 } from "@b4work/contracts";
 import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import { z } from "zod";
-import { path, type AgentApi, type Query, orIfOff } from "./api.ts";
+import { type AgentApi, orIfOff, path, type Query } from "./api.ts";
 import {
-  type ItemCounts,
-  type ItemDetail,
   describeHistory,
   describeItem,
   describeItemDetail,
   expandItemMentionsForAgent,
+  type ItemCounts,
+  type ItemDetail,
   resolveMentionedItems,
 } from "./describe.ts";
 import { findItemId, isId, shortId } from "./ids.ts";
@@ -35,16 +35,16 @@ import {
   updateItemInput,
   waitingOn,
 } from "./itemInput.ts";
-import { Names, isNamed, isOn, notFound } from "./names.ts";
+import { isNamed, isOn, Names, notFound } from "./names.ts";
 import {
-  type Input,
-  type Tool,
   day,
   defineTool,
+  type Input,
   itemId,
   line,
   listOf,
   name,
+  type Tool,
   text,
 } from "./tool.ts";
 

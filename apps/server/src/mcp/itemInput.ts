@@ -1,25 +1,25 @@
 import { randomUUID } from "node:crypto";
 import {
+  cleanLine,
+  cleanText,
   type FieldDefinition,
   type Item,
   type ItemLink,
   type ItemLinkInput,
-  type SpaceWithMeta,
-  type WaitingOn,
-  cleanLine,
-  cleanText,
   inferItemLinkKind,
   isDateKey,
   normalizeItemLinkKey,
+  type SpaceWithMeta,
   validateItemLinkUrl,
+  type WaitingOn,
 } from "@b4work/contracts";
 import { parseSpaceItemTemplates } from "@b4work/core";
 import { z } from "zod";
 import type { AgentApi, Command } from "./api.ts";
 import { WAITING_ON } from "./describe.ts";
 import { findItem, findItemId } from "./ids.ts";
-import { type Names, fieldsOf, findField, isNamed, notFound } from "./names.ts";
-import { type Input, day, line, listOf, markdown, name, version } from "./tool.ts";
+import { fieldsOf, findField, isNamed, type Names, notFound } from "./names.ts";
+import { day, type Input, line, listOf, markdown, name, version } from "./tool.ts";
 
 const PRIORITIES = ["none", "low", "medium", "high", "urgent"] as const;
 const WAITING = Object.values(WAITING_ON) as [AgentWaitingOn, ...AgentWaitingOn[]];

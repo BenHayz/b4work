@@ -181,7 +181,7 @@ function asElement(node: EventTarget | null): HTMLElement | null {
 
 function getEditableNode(node: EventTarget | null, allowNonTextInput = false): HTMLElement | null {
   const el = asElement(node);
-  if (!el || !el.isConnected) return null;
+  if (!el?.isConnected) return null;
   const tag = el.tagName.toLowerCase();
   if (tag === "textarea" || tag === "select") {
     return (el as HTMLTextAreaElement | HTMLSelectElement).disabled ? null : el;

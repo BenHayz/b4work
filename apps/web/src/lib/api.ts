@@ -1,8 +1,8 @@
 import type {
   AboutPayload,
   ActorType,
-  AddSampleResult,
   AddedFile,
+  AddSampleResult,
   AgentBatchSummary,
   AgentConnection,
   AgentConnections,
@@ -39,10 +39,10 @@ import type {
   Cycle,
   CycleWithProgress,
   DailyCapacitySettings,
+  DeletedFieldDefinitionSummary,
   DeleteOlderBackupsInput,
   DeleteOlderBackupsResult,
   DeletePageRevisionResult,
-  DeletedFieldDefinitionSummary,
   DuplicateItemInput,
   DuplicateItemResult,
   EffectiveModuleState,
@@ -177,7 +177,7 @@ import type {
   WrittenWeeklyPage,
 } from "@b4work/contracts";
 import { getBrowserTimeZone } from "./date.ts";
-import { type ValidationIssue, describeValidationError } from "./validationError.ts";
+import { describeValidationError, type ValidationIssue } from "./validationError.ts";
 
 /** A list asks for items with any of its values. An empty one, like an empty text, filters nothing. */
 export interface ListItemsParams {
@@ -1397,11 +1397,7 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  syncBackupOffsite: (input?: {
-    dir?: string | null;
-    autoCopy?: boolean;
-    computerName?: string;
-  }) =>
+  syncBackupOffsite: (input?: { dir?: string | null; autoCopy?: boolean; computerName?: string }) =>
     apiFetch<{ result: BackupOffsiteSyncResult; offsite: BackupOffsiteStatus }>(
       "/api/backups/offsite/sync",
       {

@@ -9,7 +9,6 @@ import { NO_FILTERS } from "../modules/board/spaceFilters.ts";
 import { SpaceView } from "../shell/SpaceView.tsx";
 import { PriorityBadge } from "../ui/PriorityBadge.tsx";
 import {
-  TODAY,
   itemPage,
   makeItem,
   makeLabel,
@@ -17,6 +16,7 @@ import {
   pickFromActionPicker,
   show,
   shownItems,
+  TODAY,
 } from "./fixtures.tsx";
 
 vi.mock("@tanstack/react-router", () => ({ Link: "a" }));

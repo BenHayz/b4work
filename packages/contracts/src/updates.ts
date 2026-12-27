@@ -29,12 +29,7 @@ export interface UpdateSettingsPatch {
 export type UpdateCheckState = "idle" | "up_to_date" | "update_available" | "unavailable" | "error";
 
 export type UpdateInstallPhase =
-  | "idle"
-  | "downloading"
-  | "extracting"
-  | "installing"
-  | "restarting"
-  | "failed";
+  "idle" | "downloading" | "extracting" | "installing" | "restarting" | "failed";
 
 export interface UpdateInstallState {
   /** Whether 1-click in-app install is available on this computer for the active release source. */

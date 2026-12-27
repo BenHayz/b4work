@@ -14,13 +14,13 @@ import {
   useFocusNote,
   useFocusTimer,
 } from "../lib/useFocusTimer.ts";
+import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
+import { FIELD } from "../ui/fieldStyles.ts";
 import { LengthNotice } from "../ui/LengthNotice.tsx";
 import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
 import { SubtaskChecklist } from "../ui/SubtaskChecklist.tsx";
 import { Switch } from "../ui/Switch.tsx";
-import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
-import { FIELD } from "../ui/fieldStyles.ts";
 
 const MAX_NOTE_LENGTH = 500;
 const MINUTES_RANGE = { min: 1, max: MAX_FOCUS_MINUTES };

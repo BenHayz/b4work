@@ -23,7 +23,7 @@ import { TemplateDialog } from "../space-settings/TemplateDialog.tsx";
 import { AddFocusDialog } from "../ui/FocusDialogs.tsx";
 import { SubtaskChecklist } from "../ui/SubtaskChecklist.tsx";
 import { WriteForm } from "../ui/WriteForm.tsx";
-import { TODAY, makeBootstrap, makeFocusSession, makeItem, makeSpace, show } from "./fixtures.tsx";
+import { makeBootstrap, makeFocusSession, makeItem, makeSpace, show, TODAY } from "./fixtures.tsx";
 import { openFrame } from "./openFrame.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 

@@ -6,7 +6,6 @@ import type { MutationOptions } from "../context.ts";
 import { addEmail, returnSilentEmailItems, takeEmailAgentStarts } from "../email.ts";
 import { getItemChats } from "../itemChats.ts";
 import {
-  type WaitingReply,
   countRecentAgentStarts,
   dropWaitingReplies,
   getReplyState,
@@ -21,6 +20,7 @@ import {
   resumeInChat,
   returnFromChat,
   takeReply,
+  type WaitingReply,
 } from "../t3.ts";
 import { getT3Memory, getT3Settings, rememberT3, updateT3Settings } from "../t3Settings.ts";
 
