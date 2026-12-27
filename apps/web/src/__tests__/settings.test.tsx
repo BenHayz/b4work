@@ -1184,4 +1184,38 @@ describe("Settings", () => {
     // All 6 warnings are shown (not silently cut off at 5!)
     expect(found.getByText("Warning six — must still be shown")).toBeTruthy();
   });
+
+  it("shows a quiet informational note when imported due dates had a time of day (#31)", async () => {
+    const preview: WorkspaceImportPreview = {
+      detectedFormat: "trello_json",
+      counts: {
+        items: 3,
+        subtasks: 0,
+        spacesToCreate: 1,
+        labelsToCreate: 0,
+        pages: 0,
+        habits: 0,
+        skipped: 0,
+      },
+      dueTimesNormalized: 3,
+      spaceNames: ["Board"],
+      labelNames: [],
+      sampleItems: [],
+      warnings: [],
+    };
+    vi.spyOn(api, "previewImport").mockResolvedValue({ preview });
+    vi.spyOn(api, "getVaultMirrorConfig").mockResolvedValue({ dir: null });
+    openSettings("data");
+
+    const card = within(screen.getByRole("region", { name: "Import tasks" }));
+    fireEvent.click(card.getByRole("button", { name: "Paste text" }));
+    fireEvent.change(card.getByLabelText("Text to import"), {
+      target: { value: '{"name":"Board","lists":[],"cards":[]}' },
+    });
+
+    const found = within(await card.findByRole("region", { name: "What would be added" }));
+    const note = found.getByText("3 due dates had a time of day; B4Work keeps the day.");
+    expect(note.className).toContain("text-ink-secondary");
+    expect(note.className).not.toContain("text-warning");
+  });
 });

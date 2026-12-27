@@ -1,4 +1,4 @@
-import { shiftDateKey } from "./date.ts";
+import { normalizeDueAtToDayIso, shiftDateKey } from "./date.ts";
 
 export interface RepeatRuleLike {
   frequency: "daily" | "weekdays" | "weekly" | "monthly";
@@ -235,6 +235,10 @@ export function comingDates(
 }
 
 export function shiftIsoByDays(iso: string, deltaDays: number): string {
+  const normalized = normalizeDueAtToDayIso(iso);
+  if (normalized) {
+    return `${shiftDateKey(normalized.dueAt.slice(0, 10), deltaDays)}T23:59:59.000Z`;
+  }
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return iso;
   dt.setUTCDate(dt.getUTCDate() + deltaDays);
