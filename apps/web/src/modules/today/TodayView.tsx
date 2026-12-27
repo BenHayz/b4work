@@ -416,7 +416,7 @@ function ModuleSections(props: TodaySectionProps) {
     .sort((a, b) => a.order - b.order)
     .map(({ id, title, component: Component }) => (
       <Section key={id} title={title}>
-        <ErrorBoundary label={title}>
+        <ErrorBoundary key={dateKey} label={title}>
           <Suspense fallback={<p className="text-sm text-ink-secondary">Loading...</p>}>
             <Component key={dateKey} {...props} />
           </Suspense>

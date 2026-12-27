@@ -95,6 +95,8 @@ export interface RealServer {
   onDay: <Result>(dateKey: string, run: () => Promise<Result>) => Promise<Result>;
   /** Runs the scheduled silent-agent check against the real core. */
   returnSilentAgentItems: () => number;
+  /** Inserts an incoming email comment directly in core (which can exceed the 4,000-char UI limit). */
+  addEmailComment: (itemId: string, body: string) => void;
   /** Waits for what is still on its way, and gives the network back. */
   stop: () => Promise<void>;
 }
@@ -245,6 +247,12 @@ export async function startServer(): Promise<RealServer> {
       }
     },
     returnSilentAgentItems: () => core.returnSilentAgentItems().length,
+    addEmailComment: (itemId, body) => {
+      core.createItemComment(
+        { itemId, body, kind: "note" },
+        { actor: { type: "system", id: "email" } },
+      );
+    },
     stop: async () => {
       do await new Promise((resolve) => setTimeout(resolve, 5));
       while (running > 0);
