@@ -64,19 +64,14 @@ export default defineConfig({
     emptyOutDir: true,
     // The page editor is one large file, which only loads when someone opens a text
     chunkSizeWarningLimit: 600,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes("node_modules/react/") || id.includes("node_modules/react-dom/")) {
-            return "vendor-react";
-          }
-          if (id.includes("node_modules/@tanstack/")) {
-            return "vendor-tanstack";
-          }
-          if (id.includes("node_modules/lucide-react/")) {
-            return "vendor-icons";
-          }
-          return undefined;
+        codeSplitting: {
+          groups: [
+            { name: "vendor-react", test: /node_modules[\\/]react(?:-dom)?[\\/]/ },
+            { name: "vendor-tanstack", test: /node_modules[\\/]@tanstack[\\/]/ },
+            { name: "vendor-icons", test: /node_modules[\\/]lucide-react[\\/]/ },
+          ],
         },
       },
     },
