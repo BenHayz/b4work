@@ -40,6 +40,9 @@ export function getLastChangeAt(
 /** What B4Work does by itself with an item that an agent in T3 Code has. */
 export const T3_ACTOR = { type: "system", id: "t3" } as const;
 
+/** What B4Work does when an interactive/MCP agent has gone silent for a day. */
+export const AGENT_WATCH_ACTOR = { type: "system", id: "agent-watch" } as const;
+
 /** Someone gave the item to an agent, or an agent took it on. */
 export interface Handover extends Move {
   seq: number;

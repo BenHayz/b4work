@@ -45,10 +45,28 @@ export function isUndone(ctx: CoreContext, seq: number): boolean {
 
 const TIMESTAMP_STATE_KEYS = new Set(["archivedAt", "completedAt", "deletedAt"]);
 
+function normalizeMetaForUndoCompare(val: unknown): unknown {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return val;
+  const rec = val as Record<string, unknown>;
+  if (!("agentLastSignAt" in rec)) return val;
+  const { agentLastSignAt: _omitLastSign, ...rest } = rec;
+  return rest;
+}
+
 /** Whether a current field value still matches the post-change value recorded by an event. */
-export function matchesAfterValue(actualVal: unknown, expectedAfter: unknown): boolean {
+export function matchesAfterValue(
+  actualVal: unknown,
+  expectedAfter: unknown,
+  key?: string,
+): boolean {
   if (isTextEdit(expectedAfter) && typeof actualVal === "string") {
     return hashText(actualVal) === expectedAfter.sha256;
+  }
+  if (key === "meta") {
+    return deepEqual(
+      normalizeMetaForUndoCompare(actualVal),
+      normalizeMetaForUndoCompare(expectedAfter),
+    );
   }
   return deepEqual(actualVal, expectedAfter);
 }
@@ -69,6 +87,12 @@ export function matchesBeforeValue(
     const actualPresent = actualVal !== null && actualVal !== undefined;
     const beforePresent = targetBefore !== null && targetBefore !== undefined;
     return actualPresent === beforePresent;
+  }
+  if (key === "meta") {
+    return deepEqual(
+      normalizeMetaForUndoCompare(actualVal),
+      normalizeMetaForUndoCompare(targetBefore),
+    );
   }
   return deepEqual(actualVal, targetBefore);
 }
@@ -92,7 +116,7 @@ export function assertNoPatchConflict(
       continue;
     }
     const actualVal = current[key] ?? null;
-    if (!matchesAfterValue(actualVal, expectedVal)) {
+    if (!matchesAfterValue(actualVal, expectedVal, key)) {
       const fieldName = FIELD_LABELS[key] ?? key;
       const message = title
         ? `Can't undo this: "${fieldName}" on "${title}" was changed again later. Undo that first.`

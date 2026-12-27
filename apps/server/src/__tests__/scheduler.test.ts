@@ -52,4 +52,44 @@ describe("startRoutineScheduler", () => {
     handle.stop();
     handle.stop();
   });
+
+  it("returns 24-hour silent MCP agent items on tickNow() while leaving fresh items and unstarted handoffs alone", async () => {
+    let now = new Date(2026, 11, 25, 22, 25, 0);
+    const core = new B4WorkCore(":memory:", { clock: () => now });
+    cores.push(core);
+    core.completeOnboarding({ presetId: "builder_pm" });
+    const { space } = core.createSpace({ name: "Workshop", template: "project" });
+
+    // Disable scheduled routines so tickNow() exercises the silent-agent check directly
+    for (const r of core.listRoutines()) {
+      core.updateRoutine(r.id, { enabled: false });
+    }
+
+    const claude = { actor: { type: "agent", id: "claude-code" } as const, threadId: "win-1" };
+    const silent = core.createItem({ spaceId: space.id, title: "Sharpen the saw blades" });
+    core.startAgentWork({ itemId: silent.id }, claude);
+
+    const handoff = core.createItem({ spaceId: space.id, title: "Copied prompt task" });
+    core.handoffItemToAgent({ itemId: handoff.id, instructions: "Do this later" });
+
+    const handle = startRoutineScheduler(core, { intervalMs: 60_000 });
+    try {
+      // 12 hours later: neither item is returned
+      now = new Date(now.getTime() + 12 * 60 * 60 * 1000);
+      await handle.tickNow();
+      expect(core.getItem(silent.id)?.waitingOn).toBe("agent");
+      expect(core.getItem(handoff.id)?.waitingOn).toBe("agent");
+
+      // 25 hours after start: started agent item returns to Needs me; unstarted handoff stays with agent
+      now = new Date(now.getTime() + 13 * 60 * 60 * 1000);
+      await handle.tickNow();
+      const after = core.getItem(silent.id);
+      expect(after?.waitingOn).toBe("me");
+      expect(after?.agentRef).toBe("claude-code");
+      expect(after?.waitingNote).toMatch(/^Claude Code hasn't been heard of since /);
+      expect(core.getItem(handoff.id)?.waitingOn).toBe("agent");
+    } finally {
+      handle.stop();
+    }
+  });
 });

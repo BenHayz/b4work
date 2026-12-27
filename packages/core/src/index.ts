@@ -1,4 +1,5 @@
 export { hasAgent } from "./agentWork.ts";
+export { returnSilentAgentItems } from "./silentAgents.ts";
 export {
   LOCAL_BACKUP_FAILURE_ALERT_MS,
   OFFSITE_FAILURE_ALERT_MS,

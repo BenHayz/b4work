@@ -798,6 +798,100 @@ describe("What agents read in B4Work", () => {
     expect(whenTodayOff).not.toHaveProperty("focusMinutes");
   });
 
+  it("tells an agent about its own in-progress items in b4work_get_briefing (yours, since, lastSign) and instructions (#91)", async () => {
+    let now = new Date(2026, 11, 25, 22, 25, 0);
+    const timedCore = new B4WorkCore(":memory:", { clock: () => now });
+    timedCore.completeOnboarding({ presetId: "builder_pm" });
+    const workshop = timedCore.createSpace({ name: "Workshop", template: "project" }).space;
+    const blades = timedCore.createItem({
+      spaceId: workshop.id,
+      title: "Sharpen the saw blades",
+      scheduledFor: "2026-12-25",
+    });
+    const bench = timedCore.createItem({ spaceId: workshop.id, title: "Sand the workbench" });
+
+    // Window 1 of Claude Code starts blades (with a branch agentRef); Codex starts bench
+    const claude1 = await connectAgent(await openDataFile(timedCore), {
+      name: "claude-code",
+      clock: () => now,
+    });
+    const codex = await connectAgent(await openDataFile(timedCore), {
+      name: "codex-mcp-client",
+      clock: () => now,
+    });
+    const claude2 = await connectAgent(await openDataFile(timedCore), {
+      name: "Claude Code",
+      clock: () => now,
+    });
+
+    try {
+      // Trusted MCP instructions include the required guidance line
+      expect(claude2.client.getInstructions()).toContain(
+        "Finish these first, or give them back with b4work_finish_work",
+      );
+
+      await claude1.use("start_work", { itemId: blades.id, agentRef: "feat/blades" });
+      await codex.use("start_work", { itemId: bench.id });
+
+      // 30 minutes later, Claude Code writes a comment -> updates lastSign while keeping since
+      now = new Date(now.getTime() + 30 * 60 * 1000);
+      await claude1.use("add_comment", { itemId: blades.id, text: "Blade 1 done" });
+
+      // A SECOND window of Claude Code calls get_briefing -> sees yours: true, since, and lastSign
+      const claudeBriefing = await claude2.use("get_briefing");
+      const claudeBlades = claudeBriefing.withAgents.find(
+        (entry: { title: string }) => entry.title === "Sharpen the saw blades",
+      );
+      const claudeBench = claudeBriefing.withAgents.find(
+        (entry: { title: string }) => entry.title === "Sand the workbench",
+      );
+      expect(claudeBlades).toMatchObject({
+        title: "Sharpen the saw blades",
+        yours: true,
+        since: "2026-12-25 22:25",
+        lastSign: "2026-12-25 22:55",
+      });
+      expect(claudeBench).toMatchObject({
+        title: "Sand the workbench",
+        since: "2026-12-25 22:25",
+        lastSign: "2026-12-25 22:25",
+      });
+      expect(claudeBench).not.toHaveProperty("yours");
+
+      // Codex sees bench as yours: true, and blades without yours
+      const codexBriefing = await codex.use("get_briefing");
+      expect(
+        codexBriefing.withAgents.find(
+          (entry: { title: string }) => entry.title === "Sand the workbench",
+        ),
+      ).toMatchObject({ yours: true, since: "2026-12-25 22:25" });
+      expect(
+        codexBriefing.withAgents.find(
+          (entry: { title: string }) => entry.title === "Sharpen the saw blades",
+        ),
+      ).not.toHaveProperty("yours");
+
+      // After 24h silence return, Claude Code still sees its own silent item marked yours: true
+      now = new Date(now.getTime() + 25 * 60 * 60 * 1000);
+      timedCore.returnSilentAgentItems();
+      const afterSilent = await claude2.use("get_briefing");
+      expect(
+        afterSilent.waitingForUser.find(
+          (entry: { title: string }) => entry.title === "Sharpen the saw blades",
+        ),
+      ).toMatchObject({
+        yours: true,
+        since: "2026-12-25 22:25",
+        lastSign: "2026-12-25 22:55",
+      });
+    } finally {
+      await claude1.close();
+      await claude2.close();
+      await codex.close();
+      timedCore.close();
+    }
+  });
+
   it("supports list_habits date ranges and validation across both direct and HTTP daemon MCP backends (#111)", async () => {
     const read = core.createHabit({ spaceId: null, title: "Read", targetPerWeek: 5 });
     core.logHabit({

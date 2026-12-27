@@ -1,4 +1,5 @@
 import type { BootstrapPayload, WeeklyReview } from "@b4work/contracts";
+import { formatSilentAgentNote, readAgentStartedAt } from "@b4work/contracts/agents";
 import { CalendarCheck } from "lucide-react";
 import { formatMonthDay, getLocalDateKey } from "../../lib/date.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
@@ -53,7 +54,9 @@ export function StuckItems(props: {
                     <p className="text-sm break-words text-ink-secondary">{item.waitingNote}</p>
                   )}
                   <p className="text-ink-muted">
-                    Nothing new since {formatMonthDay(getLocalDateKey(new Date(lastChange)))}
+                    {item.waitingOn === "agent" && readAgentStartedAt(item.meta) !== null
+                      ? formatSilentAgentNote(item, lastChange)
+                      : `Nothing new since ${formatMonthDay(getLocalDateKey(new Date(lastChange)))}`}
                   </p>
                 </>
               }

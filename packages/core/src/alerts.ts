@@ -2,11 +2,11 @@ import { type Alert, type SlimEventNotification, agentName, readHandedIn } from 
 import { isClosed } from "./agentWork.ts";
 import type { CoreContext } from "./context.ts";
 import { EMAIL_ACTOR } from "./email.ts";
-import { T3_ACTOR } from "./itemEvents.ts";
+import { AGENT_WATCH_ACTOR, T3_ACTOR } from "./itemEvents.ts";
 import { getProposal } from "./proposals.ts";
 
 /** GitHub tells people itself, and the sample project is only there to look at. */
-const HEARD_OF: ReadonlySet<string> = new Set([EMAIL_ACTOR.id, T3_ACTOR.id]);
+const HEARD_OF: ReadonlySet<string> = new Set([EMAIL_ACTOR.id, T3_ACTOR.id, AGENT_WATCH_ACTOR.id]);
 
 /**
  * What to tell the user about a change, or null when it can wait. Agents that need them can't, and

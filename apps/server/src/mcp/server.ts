@@ -36,6 +36,7 @@ function writeInstructions(isOn: (moduleId: ModuleId) => boolean): string {
     "- Start with b4work_get_briefing, or with b4work_get_space_context for one Space.",
     "- Follow the `instructions` of a Space. The user wrote them for you.",
     "- Before you work on an item, call b4work_start_work. When you need a decision, call b4work_ask_human and stop working on the item. When you are done, or when a pull request takes over, call b4work_finish_work.",
+    "- Items in `withAgents` with `yours: true` are still assigned to you. Finish these first, or give them back with b4work_finish_work.",
     "- Use b4work_propose_action to delete something, or to change a lot at once.",
     "- Keep each piece of work in one place. What an issue or a pull request has stays there: don't copy it into B4Work. The one exception is a step that is left for the user, as an item of one line with its link in `links`.",
     `- Report progress with b4work_add_comment${isOn("pages") ? ", and write long texts on a page with b4work_write_page," : ""} rather than changing an item's description.`,
@@ -123,6 +124,7 @@ export async function createMcpServer(
   const context: Context = {
     api,
     changes: new Changes(api, getAgentId, options.threadId),
+    getAgentId,
     filesDir: options.filesDir ?? null,
     findWorkFolders: () => findWorkFolders(server, options.startedIn ?? process.cwd()),
   };
@@ -142,6 +144,6 @@ export async function createMcpServer(
     });
   }
   registerPrompts(server, isOn, timezoneSync, options.clock);
-  registerResources(server, api, isOn, timezoneSync);
+  registerResources(server, api, isOn, timezoneSync, getAgentId);
   return server;
 }

@@ -142,6 +142,15 @@ function withChange(item: Item, change: ItemChange): Item {
     rest.waitingNote === undefined &&
     scheduleWaiting.waitingOn === null &&
     (item.waitingOn !== null || rest.waitingOn === null);
+  if (
+    rest.meta === undefined &&
+    "agentSilentSince" in nextMeta &&
+    (scheduleWaiting.waitingOn === null ||
+      (item.waitingOn === "me" && scheduleWaiting.waitingOn === "agent"))
+  ) {
+    const { agentSilentSince: _omitSilentSince, ...restMeta } = nextMeta;
+    nextMeta = restMeta;
+  }
   return {
     ...item,
     ...(isMoving ? { statusId: null } : {}), // Every Space has its own
