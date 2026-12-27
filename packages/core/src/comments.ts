@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   type ActorType,
   type CreateItemCommentInput,
+  formatOpenQuestionsNote,
   getCommentEditBlockReason,
   type ItemComment,
   type ItemCommentKind,
@@ -9,6 +10,7 @@ import {
   type ItemTimelineResponse,
   type ReplyToItemInput,
   type ReplyToItemResult,
+  readStoredOpenQuestions,
   T3_THREAD_PREFIX,
   type UpdateItemCommentInput,
 } from "@b4work/contracts";
@@ -20,10 +22,11 @@ import {
   type ItemUpdateEffects,
   type MutationOptions,
 } from "./context.ts";
-import { B4WorkError } from "./errors.ts";
+import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { toHistoryEntries } from "./fieldChanges.ts";
 import { resolveEntityId } from "./ids.ts";
 import { getItemChats, WAITING_PREFIX, waitingChatIdOf } from "./itemChats.ts";
+import { isTakenByAnother } from "./itemOwnership.ts";
 import {
   type EventRow,
   type ItemCommentRow,
@@ -336,8 +339,18 @@ export function createItemComment(
     }
 
     // When an agent resumes by posting a comment on an item still showing the user's answer
-    // text (e.g. "June") in waitingNote, clear that stale human text in the same batch.
-    if (actor.type === "agent" && isWaitingNoteFromUserAnswer(ctx, item)) {
+    // text (e.g. "June") in waitingNote, clear that stale human text in the same batch —
+    // unless another chat owns the item (comments from another chat are still allowed without
+    // wiping the owning chat's waitingNote).
+    if (
+      actor.type === "agent" &&
+      isWaitingNoteFromUserAnswer(ctx, item) &&
+      !isTakenByAnother(ctx, item, {
+        agentRef: null,
+        actorId: actor.id,
+        threadId: options.threadId ?? null,
+      })
+    ) {
       ctx.updateItem(item.id, { waitingNote: null }, options);
     }
 
@@ -596,11 +609,50 @@ export function deleteItemComment(
   });
 }
 
+function formatQuotedAnswer(question: string, answer: string): string {
+  const singleLineQuestion = question.replace(/\r?\n/g, " ").trim();
+  return `> ${singleLineQuestion}\n\n${answer}`;
+}
+
+/** Whether the user already answered at least one question from the current agent question round. */
+function hasPriorPartialAnswerInRound(ctx: CoreContext, itemId: string): boolean {
+  const lastBreak = ctx.conn.db
+    .prepare(
+      `SELECT MAX(rowid) AS max_rowid
+       FROM item_comments
+       WHERE item_id = ?
+         AND deleted_at IS NULL
+         AND (
+           (actor_type = 'agent' AND kind IN ('question', 'handoff'))
+           OR (actor_type = 'user' AND kind = 'handoff')
+         )`,
+    )
+    .get(itemId) as { max_rowid: number | null } | undefined;
+  const afterRowid = lastBreak?.max_rowid ?? 0;
+  const prior = ctx.conn.db
+    .prepare(
+      `SELECT 1
+       FROM item_comments
+       WHERE item_id = ?
+         AND deleted_at IS NULL
+         AND actor_type = 'user'
+         AND kind = 'answer'
+         AND thread_id IS NULL
+         AND rowid > ?
+         AND body LIKE '> %'
+       LIMIT 1`,
+    )
+    .get(itemId, afterRowid);
+  return Boolean(prior);
+}
+
 /**
  * Human-only 1-step reply & handback loop:
  * Atomically updates who the item waits on FIRST, then logs an `answer` comment SECOND,
  * both sharing ONE `batchId` so 1-click Undo/Redo reverses/replays both cleanly.
- * When the item has a chat in T3 Code, the comment waits to be sent there.
+ * When `questionId` answers one of several open agent questions, the item stays in Needs me
+ * (`waitingOn: "me"`) with the remaining question(s) until all are answered.
+ * When the item has a chat in T3 Code, the comment waits to be sent there once handed back.
  */
 export function replyToItem(
   ctx: CoreContext,
@@ -630,9 +682,6 @@ export function replyToItem(
         'Comment kind "approved" can only be used when completing an item',
       );
     }
-    if (handback === "agent") {
-      ctx.assertModuleEnabled("agents", existing.spaceId);
-    }
 
     const batchId = options.batchId ?? randomUUID();
     const itemEffects: ItemUpdateEffects | undefined =
@@ -645,6 +694,72 @@ export function replyToItem(
       batchId,
     };
     const updateOpts: MutationOptions = itemEffects ? { ...batchOpts, itemEffects } : batchOpts;
+
+    const storedOpenQuestions = readStoredOpenQuestions(existing);
+
+    // Answering one of several open agent questions keeps the remaining question(s) in Needs me.
+    if (input.questionId !== undefined && handback !== "complete") {
+      assertStillVersion(existing, input.expectedVersion);
+      const target = storedOpenQuestions.find((q) => q.id === input.questionId);
+      if (!target) {
+        throw new B4WorkError("CONFLICT", "That question is no longer open.");
+      }
+      const remaining = storedOpenQuestions.filter((q) => q.id !== input.questionId);
+      if (remaining.length > 0) {
+        const {
+          answers: _omitAnswers,
+          openQuestions: _omitOpenQuestions,
+          ...baseMeta
+        } = existing.meta;
+        let nextWaitingNote: string;
+        let nextMeta: Record<string, unknown>;
+        const [only] = remaining;
+        if (remaining.length === 1 && only) {
+          nextWaitingNote = only.question;
+          nextMeta = only.answers?.length
+            ? { ...baseMeta, answers: { to: nextWaitingNote, options: only.answers } }
+            : baseMeta;
+        } else {
+          nextWaitingNote = formatOpenQuestionsNote(remaining);
+          nextMeta = {
+            ...baseMeta,
+            openQuestions: { to: nextWaitingNote, items: remaining },
+          };
+        }
+        const updatedItem = ctx.updateItem(
+          existing.id,
+          {
+            waitingOn: "me",
+            waitingNote: nextWaitingNote,
+            meta: nextMeta,
+            expectedVersion: input.expectedVersion,
+          },
+          updateOpts,
+        );
+        // Do not queue for T3 yet: the remaining question(s) still wait for the user, and
+        // `t3.ts` bundles all partial answers together when the final question is answered.
+        const comment = createItemComment(
+          ctx,
+          {
+            itemId: existing.id,
+            body: formatQuotedAnswer(target.question, body),
+            kind: commentKind,
+          },
+          batchOpts,
+        );
+        return {
+          item: updatedItem,
+          comment,
+          batchId,
+          remainingQuestions: remaining.length,
+        };
+      }
+    }
+
+    if (handback === "agent") {
+      ctx.assertModuleEnabled("agents", existing.spaceId);
+    }
+
     const chatId =
       handback === "agent" &&
       getT3Settings(ctx).enabled &&
@@ -663,9 +778,25 @@ export function replyToItem(
     const {
       askedAbout: _omitAskedAbout,
       _t3WaitingKind: _omitWaitingKind,
+      openQuestions: _omitOpenQuestions,
       ...clearedMeta
     } = existing.meta;
-    const clearAskMeta = "askedAbout" in existing.meta || "_t3WaitingKind" in existing.meta;
+    const clearAskMeta =
+      "askedAbout" in existing.meta ||
+      "_t3WaitingKind" in existing.meta ||
+      "openQuestions" in existing.meta;
+
+    const quoteFinalQuestion =
+      commentKind === "answer" &&
+      storedOpenQuestions.length === 0 &&
+      existing.waitingOn === "me" &&
+      Boolean(existing.waitingNote?.trim()) &&
+      existing.meta._t3WaitingKind === "question" &&
+      hasPriorPartialAnswerInRound(ctx, existing.id);
+    const commentBody =
+      quoteFinalQuestion && existing.waitingNote
+        ? formatQuotedAnswer(existing.waitingNote, body)
+        : body;
 
     const updatedItem = ctx.updateItem(
       existing.id,
@@ -698,7 +829,7 @@ export function replyToItem(
       ctx,
       {
         itemId: existing.id,
-        body,
+        body: commentBody,
         kind: commentKind,
       },
       chatId ? { ...batchOpts, threadId: `${WAITING_PREFIX}${chatId}` } : batchOpts,

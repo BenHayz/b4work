@@ -66,6 +66,7 @@ import type {
 import { putsDeadlineOff } from "./deadlines.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
+import { assertNotTaken } from "./itemOwnership.ts";
 import {
   IS_BLOCKED_SQL,
   IS_OPEN_SQL,
@@ -101,6 +102,27 @@ import {
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const AGENT_OWNERSHIP_META_KEYS = [
+  "answers",
+  "openQuestions",
+  "waitingSince",
+  "askedAbout",
+  "_t3WaitingKind",
+  "agentStartedAt",
+  "agentLastSignAt",
+  "agentActorId",
+  "agentSilentSince",
+  "agentSilentLeftAt",
+] as const;
+
+function metaTouchesAgentWork(
+  existingMeta: Record<string, unknown>,
+  patchMeta: Record<string, unknown> | undefined,
+): boolean {
+  if (patchMeta === undefined) return false;
+  return AGENT_OWNERSHIP_META_KEYS.some((key) => !deepEqual(existingMeta[key], patchMeta[key]));
+}
 
 function normalizeItemDueAt(raw: string | null | undefined): string | null {
   if (raw === undefined || raw === null) return null;
@@ -1349,6 +1371,35 @@ function updateItemInternal(
     const transitionedToCanceled =
       nextStatusGroup === "canceled" && prevStatusGroup !== "canceled" && !autoRestoreCanceled;
     const autoClearWaiting = transitionedToDone || transitionedToArchived || transitionedToCanceled;
+
+    const touchesAgentWork =
+      patch.waitingOn !== undefined ||
+      patch.waitingNote !== undefined ||
+      patch.agentRef !== undefined ||
+      patch.completedAt !== undefined ||
+      transitionedToDone ||
+      transitionedToArchived ||
+      transitionedToCanceled ||
+      metaTouchesAgentWork(existing.meta, patch.meta);
+    if (
+      touchesAgentWork &&
+      options.actor?.type === "agent" &&
+      !options.humanApproved &&
+      !options.skipAgentOwnershipCheck
+    ) {
+      const patchAgentRef =
+        typeof patch.agentRef === "string" ? patch.agentRef.trim() || null : null;
+      assertNotTaken(
+        ctx,
+        existing,
+        {
+          agentRef: patchAgentRef,
+          actorId: options.actor.id,
+          threadId: options.threadId ?? null,
+        },
+        { allowTakeoverHint: false },
+      );
+    }
     const { scheduledFor: nextScheduledFor, waitingOn: nextWaitingOn } =
       reconcileScheduleAndWaiting(
         { scheduledFor: existing.scheduledFor, waitingOn: existing.waitingOn },
