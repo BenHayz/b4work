@@ -636,6 +636,7 @@ function undoEventRow(
           allowLegacyCrossSpace,
           pendingDeletedSpaceIds,
           row.seq,
+          options.batchId,
         );
         if (itemRev.deletedAt) {
           reverseBefore = { deletedAt: null };
@@ -3259,6 +3260,7 @@ function applyItemPatchReverse(
   allowLegacyCrossSpace = false,
   pendingDeletedSpaceIds?: ReadonlySet<string>,
   eventSeq = Number.MAX_SAFE_INTEGER,
+  undoBatchId?: string | null,
 ): {
   deletedAt: string | null;
   effectiveBefore?: Record<string, unknown>;
@@ -3304,7 +3306,10 @@ function applyItemPatchReverse(
     );
   }
   if (isRestoringDeleted) {
-    assertNoRecurringOccurrenceConflict(ctx, current);
+    assertNoRecurringOccurrenceConflict(ctx, current, {
+      deletedSeq: eventSeq < Number.MAX_SAFE_INTEGER ? eventSeq : null,
+      ignoreBatchId: undoBatchId ?? null,
+    });
   }
 
   let positionChangedSince = false;
