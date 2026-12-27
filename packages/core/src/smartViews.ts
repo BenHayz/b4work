@@ -13,6 +13,7 @@ import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts
 import { B4WorkError } from "./errors.ts";
 import { countItems, getActiveBlockerCounts, getSubtaskCounts, listItems } from "./items.ts";
 import { deepEqual, safeJsonParse } from "./mappers.ts";
+import { formatModuleDisabledMessage } from "./modules.ts";
 
 export const MAX_SMART_VIEWS = 24;
 const SMART_VIEWS_STATE_KEY = "smart_views";
@@ -138,14 +139,17 @@ export function runSmartView(
 
   if (isAboutAgents) {
     if (agentsMode === "disabled") {
-      throw new B4WorkError("MODULE_DISABLED", 'Module "Agents" is currently disabled');
+      throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage("agents"), {
+        moduleId: "agents",
+      });
     }
     if (filter.spaceId !== undefined && filter.spaceId !== null && !missingSpace) {
       ctx.assertModuleEnabled("agents", filter.spaceId);
     } else if (filter.spaceId === null && agentsMode !== "enabled") {
       throw new B4WorkError(
         "MODULE_DISABLED",
-        'Module "Agents" is in per-Space mode; global agent views are hidden',
+        formatModuleDisabledMessage("agents", { perSpace: true, forNoSpace: true }),
+        { moduleId: "agents", spaceId: null },
       );
     }
   }

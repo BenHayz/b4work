@@ -219,7 +219,9 @@ function PageRow(props: {
       data-page={page.id}
       aria-current={isOpen ? "page" : undefined}
       className={`flex items-start gap-2.5 px-3 py-2.5 -outline-offset-2 ${
-        isOpen ? "bg-surface-hover" : "hover:bg-surface-hover/50"
+        isOpen
+          ? "bg-surface-hover forced-colors:bg-[Highlight] forced-colors:text-[HighlightText] forced-colors:[&_span]:text-[HighlightText] forced-colors:[&_svg]:text-[HighlightText]"
+          : "hover:bg-surface-hover/50"
       }`}
     >
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-ink-secondary" />

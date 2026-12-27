@@ -26,7 +26,7 @@ export function SettingsLayout(props: {
       <div className="grid gap-5 @2xl:grid-cols-[10rem_minmax(0,1fr)] @2xl:gap-8">
         <nav
           aria-label="Settings sections"
-          className="-mx-(--page-side) flex gap-1 overflow-x-auto px-(--page-side) py-0.5 @2xl:sticky @2xl:top-0 @2xl:mx-0 @2xl:flex-col @2xl:self-start @2xl:overflow-visible @2xl:p-0"
+          className="-mx-(--page-side) flex gap-1 overflow-x-auto px-(--page-side) py-1 @2xl:sticky @2xl:top-0 @2xl:mx-0 @2xl:flex-col @2xl:self-start @2xl:overflow-visible @2xl:p-0"
         >
           {props.sections.map(({ id, label, icon: Icon }) => {
             const active = id === activeId;
@@ -36,9 +36,9 @@ export function SettingsLayout(props: {
                 ref={active ? activeLink : undefined}
                 to={`${props.path}/${id}`}
                 aria-current={active ? "page" : undefined}
-                className={`flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+                className={`flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
                   active
-                    ? "bg-surface-hover text-ink-primary"
+                    ? "bg-surface-hover text-ink-primary forced-colors:bg-[Highlight] forced-colors:font-medium forced-colors:text-[HighlightText]"
                     : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
                 }`}
               >

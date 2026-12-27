@@ -114,7 +114,12 @@ export function updateItemInput(maxItems: number) {
     blockedBy: itemIds().optional(),
     fields: customFields().optional(),
     completed: z.boolean().optional(),
-    archived: z.boolean().optional(),
+    archived: z
+      .boolean()
+      .optional()
+      .describe(
+        "Put out of active lists (still found by search and completed-date lists, and can be brought back)",
+      ),
     skipOccurrence: z
       .boolean()
       .optional()

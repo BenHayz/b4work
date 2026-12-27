@@ -50,6 +50,7 @@ import {
   type PageRow,
   toIdRange,
 } from "./mappers.ts";
+import { formatModuleDisabledMessage } from "./modules.ts";
 import { diffText } from "./textEdit.ts";
 
 export function isPagesEnabledForScope(ctx: CoreContext, spaceId: string | null): boolean {
@@ -113,9 +114,7 @@ export function assertPagesEnabledForScope(ctx: CoreContext, spaceId: string | n
   if (globalMode !== "enabled") {
     throw new B4WorkError(
       "MODULE_DISABLED",
-      globalMode === "per_space"
-        ? 'Module "Pages" is in per-Space mode; select a Space with Pages enabled'
-        : 'Module "Pages" is currently disabled',
+      formatModuleDisabledMessage("pages", { perSpace: globalMode === "per_space" }),
       { moduleId: "pages", spaceId: null },
     );
   }
@@ -692,7 +691,10 @@ export function createPage(
     const kind: PageKind = input.kind ?? "doc";
     const dateKey = input.dateKey ?? (kind === "daily_log" ? ctx.todayDateKey() : null);
     if (dateKey !== null && !DateKeySchema.safeParse(dateKey).success) {
-      throw new B4WorkError("VALIDATION", `Invalid page dateKey: ${dateKey}`);
+      throw new B4WorkError(
+        "VALIDATION",
+        `"${dateKey}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+      );
     }
 
     if (kind === "daily_log" && dateKey) {
@@ -1205,7 +1207,10 @@ export function upsertDailyLog(
   }
   assertPagesEnabledForScope(ctx, spaceId);
   if (!DateKeySchema.safeParse(input.dateKey).success) {
-    throw new B4WorkError("VALIDATION", `Invalid daily log dateKey: ${input.dateKey}`);
+    throw new B4WorkError(
+      "VALIDATION",
+      `"${input.dateKey}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+    );
   }
 
   return ctx.conn.transaction(() => {
@@ -1332,7 +1337,7 @@ export function getPagesGraph(ctx: CoreContext, query: PagesGraphQuery = {}): Pa
   const globalPagesMode =
     ctx.listEffectiveModules().find((m) => m.manifest.id === "pages")?.globalMode ?? "disabled";
   if (globalPagesMode === "disabled") {
-    throw new B4WorkError("MODULE_DISABLED", 'Module "Pages" is currently disabled', {
+    throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage("pages"), {
       moduleId: "pages",
     });
   }

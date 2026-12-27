@@ -22,7 +22,9 @@ export {
   formatDuration,
   formatHumanDateKey,
   formatLastSignLabel,
+  formatLocalMoment,
   formatMultiDayTitle,
+  formatPlainDuration,
   formatSilentSince,
   formatSinceLabel,
   getLocalDateKey,
@@ -180,6 +182,11 @@ export {
   sharedParts,
 } from "./textDiff.ts";
 export {
+  describeValidationError,
+  formatValidationIssue,
+  type ValidationIssue,
+} from "./validationError.ts";
+export {
   extractWaitingPeople,
   formatWaitingDuration,
   formatWaitingNote,
@@ -202,6 +209,7 @@ export {
   toggleMarkdownChecklistLine,
   uncheckChecklistBoxes,
 } from "./wikiLinks.ts";
+export { capitalize, countOf, describeCounts, formatByteSize } from "./words.ts";
 
 export const B4WORK_VERSION = "1.7.0";
 
@@ -2140,6 +2148,7 @@ export const SearchQuerySchema = z.object({
   labelId: commaList(z.string(), 100).optional(),
   labelIds: commaList(z.string(), 100).optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
+  includeTrashCount: z.enum(["true", "false"]).optional(),
 });
 
 /** Asks for what a search would say about certain items and pages. */

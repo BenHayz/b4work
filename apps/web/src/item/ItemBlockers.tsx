@@ -44,7 +44,7 @@ export function ItemBlockers(
                 other.parentTitle ? `${other.title}, part of ${other.parentTitle}` : undefined
               }
               onClick={() => props.onOpenItem(other.id)}
-              className="group flex min-w-0 flex-1 items-center gap-2 rounded py-1 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+              className="group flex min-w-0 flex-1 items-center gap-2 rounded py-1 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
             >
               <ThingIcon type="item" isDone={isDone} color={entry?.space.color} />
               <span

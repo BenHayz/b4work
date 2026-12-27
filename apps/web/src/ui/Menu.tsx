@@ -53,7 +53,7 @@ export function Menu(props: {
             ? TOOL_BUTTON
             : text
               ? SECONDARY_BUTTON
-              : "rounded-md p-1.5 text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+              : "rounded-md p-1.5 text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
         }
       >
         {text ? (

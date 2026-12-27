@@ -53,7 +53,7 @@ export function AddItemForm(props: {
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder={`Add item to ${place}… (try !high, #label or due:fri)`}
-        className="min-w-44 flex-1 rounded-md border border-border-subtle bg-surface-card px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+        className="min-w-44 flex-1 rounded-md border border-border-subtle bg-surface-card px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
       />
       {templates.length > 0 && (
         <ActionPicker
@@ -85,7 +85,7 @@ export function AddItemForm(props: {
       <button
         type="submit"
         disabled={!typed || addItem.isPending}
-        className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+        className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 forced-colors:border forced-colors:border-[ButtonBorder]"
       >
         Add item
       </button>

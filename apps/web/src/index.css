@@ -393,3 +393,15 @@ dialog,
   background-color: color-mix(in srgb, var(--color-warning) 35%, transparent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-warning) 35%, transparent);
 }
+
+@media (forced-colors: active) {
+  .b4-autogrow > textarea:focus-visible {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+  }
+
+  .b4-search-hit {
+    background-color: Mark;
+    color: MarkText;
+  }
+}

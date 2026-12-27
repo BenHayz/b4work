@@ -294,7 +294,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   }
 
   return (
-    <article ref={rootRef} tabIndex={-1} aria-label={title} className="space-y-3 outline-hidden">
+    <article ref={rootRef} tabIndex={-1} aria-label={title} className="space-y-3 outline-none">
       <header>
         <div className="flex items-start gap-2">
           <AutoGrowTextarea

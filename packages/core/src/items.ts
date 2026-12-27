@@ -142,7 +142,7 @@ function normalizeItemMeta(
   const next: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) {
     if (FORBIDDEN_META_KEYS.has(k)) {
-      throw new B4WorkError("VALIDATION", `Forbidden item meta key: ${k}`);
+      throw new B4WorkError("VALIDATION", "That internal detail can't be changed directly.");
     }
     next[k] = v;
   }
@@ -817,7 +817,10 @@ export function createItem(
     if (input.scheduledFor !== undefined && input.scheduledFor !== null) {
       const dkCheck = DateKeySchema.safeParse(input.scheduledFor);
       if (!dkCheck.success) {
-        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${input.scheduledFor}`);
+        throw new B4WorkError(
+          "VALIDATION",
+          `"${input.scheduledFor}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+        );
       }
     }
 
@@ -831,7 +834,7 @@ export function createItem(
     const wantedType: ItemType = input.type ?? (isDecided ? "task" : "intake");
 
     if (wantedType === "intake" && spaceId !== null) {
-      throw new B4WorkError("VALIDATION", "Items inside a Space cannot have type 'intake'");
+      throw new B4WorkError("VALIDATION", "Items inside a Space can't be kept as Intake items.");
     }
     const type: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
 
@@ -855,7 +858,7 @@ export function createItem(
       const cyc = ctx.getCycle(cycleId);
       if (!cyc) throw new B4WorkError("NOT_FOUND", `Cycle not found: ${cycleId}`);
       if (spaceId === null || cyc.spaceId !== spaceId) {
-        throw new B4WorkError("VALIDATION", "Cycle must belong to the item's Space");
+        throw new B4WorkError("VALIDATION", "Choose a cycle from the same Space as this item.");
       }
     }
 
@@ -1354,7 +1357,10 @@ function updateItemInternal(
     if (patch.scheduledFor !== undefined && patch.scheduledFor !== null) {
       const dkCheck = DateKeySchema.safeParse(patch.scheduledFor);
       if (!dkCheck.success) {
-        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${patch.scheduledFor}`);
+        throw new B4WorkError(
+          "VALIDATION",
+          `"${patch.scheduledFor}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+        );
       }
     }
 
@@ -1466,7 +1472,7 @@ function updateItemInternal(
       const cyc = ctx.getCycle(nextCycleId);
       if (!cyc) throw new B4WorkError("NOT_FOUND", `Cycle not found: ${nextCycleId}`);
       if (nextSpaceId === null || cyc.spaceId !== nextSpaceId) {
-        throw new B4WorkError("VALIDATION", "Cycle must belong to the item's Space");
+        throw new B4WorkError("VALIDATION", "Choose a cycle from the same Space as this item.");
       }
     }
 
@@ -2002,10 +2008,17 @@ function updateItemInternal(
     }
 
     if (willSpawnNext && nextRepeatRule) {
-      spawnNextRecurringOccurrence(ctx, updated, effectiveOptions, {
+      const nextOccurrence = spawnNextRecurringOccurrence(ctx, updated, effectiveOptions, {
         previousPosition: existing.position,
         previousScheduledFor: existing.scheduledFor,
       });
+      if (nextOccurrence && options.itemEffects) {
+        options.itemEffects.nextOccurrence = {
+          id: nextOccurrence.id,
+          scheduledFor: nextOccurrence.scheduledFor,
+          dueAt: nextOccurrence.dueAt,
+        };
+      }
     } else if (arrivalCorrected) {
       const next = getNextOccurrence(ctx, id);
       if (next) followArrival(ctx, updated, next, requests, effectiveOptions);
@@ -2521,7 +2534,7 @@ export function getSkippableItem(
   }
   const rule = existing.repeatRule;
   if (!rule) {
-    throw new B4WorkError("VALIDATION", "Only recurring items can skip an occurrence");
+    throw new B4WorkError("VALIDATION", "Only repeating items can skip a time.");
   }
   const statusGroup = existing.statusId ? getStatusGroup(ctx, existing.statusId) : null;
   if (
@@ -3573,13 +3586,16 @@ export function cancelExternalItem(
 
 export function assertValidParent(ctx: CoreContext, itemId: string, parentId: string): void {
   if (itemId === parentId) {
-    throw new B4WorkError("VALIDATION", "An item cannot be its own parent");
+    throw new B4WorkError("VALIDATION", "An item can't be a subtask of itself.");
   }
   const visited = new Set<string>([itemId]);
   let cursor: string | null = parentId;
   while (cursor !== null) {
     if (visited.has(cursor)) {
-      throw new B4WorkError("VALIDATION", "Parent reference would create a cycle");
+      throw new B4WorkError(
+        "VALIDATION",
+        "That would put these items in a loop, so it can't be a subtask of that item.",
+      );
     }
     visited.add(cursor);
     const row = ctx.conn.db
@@ -3613,7 +3629,10 @@ export function assertNoDependencyCycle(
     const curr = stack.pop();
     if (!curr) continue;
     if (curr === itemId) {
-      throw new B4WorkError("VALIDATION", "Dependency would create a blocking cycle");
+      throw new B4WorkError(
+        "VALIDATION",
+        "That would make these items block each other in a loop.",
+      );
     }
     if (visited.has(curr)) continue;
     visited.add(curr);
@@ -3660,7 +3679,7 @@ function validateBlockedByIds(
   const valid: string[] = [];
   for (const bid of deduped) {
     if (bid === itemId) {
-      throw new B4WorkError("VALIDATION", "An item cannot be blocked by itself");
+      throw new B4WorkError("VALIDATION", "An item can't block itself.");
     }
     const blocker = getItem(ctx, bid);
     if (!blocker) {
@@ -3674,7 +3693,10 @@ function validateBlockedByIds(
       if (existingSet.has(bid)) {
         continue;
       }
-      throw new B4WorkError("VALIDATION", "Cannot block on an archived item");
+      throw new B4WorkError(
+        "VALIDATION",
+        "An archived item can't be a blocker. Restore it from the archive first.",
+      );
     }
     valid.push(bid);
   }
@@ -3826,7 +3848,10 @@ function resolveStatusForSpace(
 ): ResolvedStatusMove {
   if (spaceId === null) {
     if (requestedStatusId !== null) {
-      throw new B4WorkError("VALIDATION", "Items without a Space cannot have a Space status");
+      throw new B4WorkError(
+        "VALIDATION",
+        "Items without a Space don't have a status. Move the item into a Space first.",
+      );
     }
     const prevGroup = previousStatusId ? getStatusGroup(ctx, previousStatusId) : null;
     return {
@@ -3843,7 +3868,7 @@ function resolveStatusForSpace(
     if (!row) {
       throw new B4WorkError(
         "VALIDATION",
-        `Status "${requestedStatusId}" does not belong to Space "${spaceId}"`,
+        "That status belongs to another Space. Choose a status from this Space.",
       );
     }
     const canonical = isSubtask

@@ -35,7 +35,7 @@ const STEPS: Record<FirstStepId, { title: string; hint: string }> = {
 };
 
 const STEP = "flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left";
-const STEP_LINK = `${STEP} outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent`;
+const STEP_LINK = `${STEP} focus-visible:outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent`;
 
 /** On Today in a new workspace: what to try first, ticked off as it happens. */
 export function FirstStepsCard(props: { bootstrap: BootstrapPayload; onAddItem: () => void }) {

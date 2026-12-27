@@ -591,8 +591,8 @@ function BrokenItemPanel(props: {
         data-overlay={overlay ? "true" : undefined}
         className={
           overlay
-            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-hidden"
-            : "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated outline-hidden"
+            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-none"
+            : "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated outline-none"
         }
       >
         <PanelHeader onClose={onClose} />

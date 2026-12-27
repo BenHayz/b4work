@@ -228,7 +228,7 @@ export function RuleDialog(props: {
             aria-describedby={limitError ? limitErrorId : undefined}
             value={limit}
             onChange={(e) => setLimit(e.target.value)}
-            className="w-18 rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-ink-primary tabular-nums outline-hidden focus-visible:border-accent aria-invalid:border-danger"
+            className="w-18 rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-ink-primary tabular-nums focus-visible:outline-hidden focus-visible:border-accent aria-invalid:border-danger"
           />
           times an hour
         </label>

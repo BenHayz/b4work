@@ -165,7 +165,7 @@ export async function trackCspViolations(context) {
  *
  * `phone` makes the screen small, and has it touched instead of clicked.
  */
-export async function startApp(t, { phone = false, ...options } = {}) {
+export async function startApp(t, { phone = false, forcedColors, ...options } = {}) {
   const { cleanups, ...server } = await startServer(t, options);
   const pageErrors = [];
   let cspViolations = [];
@@ -176,11 +176,12 @@ export async function startApp(t, { phone = false, ...options } = {}) {
 
   const browser = await chromium.launch();
   cleanups.push(() => browser.close());
-  const context = await browser.newContext(
-    phone
+  const context = await browser.newContext({
+    ...(phone
       ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
-      : { viewport: { width: 1280, height: 860 } },
-  );
+      : { viewport: { width: 1280, height: 860 } }),
+    ...(forcedColors ? { forcedColors } : {}),
+  });
   await context.addInitScript(shiftClock, clockOffset);
   cspViolations = await trackCspViolations(context);
   const page = await context.newPage();

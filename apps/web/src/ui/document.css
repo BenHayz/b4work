@@ -452,3 +452,24 @@
     visibility: hidden;
   }
 }
+
+@media (forced-colors: active) {
+  .b4-document mark {
+    background-color: Mark;
+    color: MarkText;
+  }
+
+  .b4-document a[href^="/files/"]::before {
+    background-color: LinkText;
+  }
+
+  .b4-document [data-item]::before,
+  .b4-document [data-callout]::before {
+    background-color: CanvasText;
+  }
+
+  .ProseMirror .selectedCell::after {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

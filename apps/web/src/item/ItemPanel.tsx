@@ -94,10 +94,10 @@ export function ItemPanel(props: {
         data-overlay={overlay ? "true" : undefined}
         className={
           overlay === true
-            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-hidden"
+            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-none"
             : overlay === false
-              ? "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated outline-hidden"
-              : "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-hidden md:static md:z-auto md:max-w-none md:shadow-none"
+              ? "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated outline-none"
+              : "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-none md:static md:z-auto md:max-w-none md:shadow-none"
         }
       >
         {data && !isGone ? (

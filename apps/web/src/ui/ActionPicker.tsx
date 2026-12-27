@@ -35,10 +35,10 @@ export type ActionPickerVariant = "default" | "compact" | "form" | "quiet";
 
 const VARIANT_CLASSES: Record<Exclude<ActionPickerVariant, "quiet">, string> = {
   default:
-    "inline-flex items-center justify-between gap-1.5 rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary transition-colors outline-hidden hover:border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
+    "inline-flex items-center justify-between gap-1.5 rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary transition-colors focus-visible:outline-hidden hover:border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
   compact:
-    "inline-flex max-w-36 shrink-0 items-center justify-between gap-1.5 rounded border border-border-subtle bg-surface-card px-2 py-1 text-xs text-ink-primary transition-colors outline-hidden hover:border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
-  form: "inline-flex max-w-48 shrink-0 items-center justify-between gap-1.5 rounded-md border border-border-subtle bg-surface-card px-2.5 py-2 text-xs font-medium text-ink-primary transition-colors outline-hidden hover:border-border-strong hover:bg-surface-hover focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50",
+    "inline-flex max-w-36 shrink-0 items-center justify-between gap-1.5 rounded border border-border-subtle bg-surface-card px-2 py-1 text-xs text-ink-primary transition-colors focus-visible:outline-hidden hover:border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50",
+  form: "inline-flex max-w-48 shrink-0 items-center justify-between gap-1.5 rounded-md border border-border-subtle bg-surface-card px-2.5 py-2 text-xs font-medium text-ink-primary transition-colors focus-visible:outline-hidden hover:border-border-strong hover:bg-surface-hover focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50",
 };
 
 function filterOptions(
@@ -407,7 +407,7 @@ export function ActionPicker(props: {
               aria-label={label}
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
-              className="mt-1 min-h-0 flex-1 overflow-y-auto outline-hidden"
+              className="mt-1 min-h-0 flex-1 overflow-y-auto outline-none"
             >
               {matches.length === 0 ? (
                 <p className="px-2 py-2 text-center text-xs text-ink-muted">No matches</p>
@@ -429,7 +429,9 @@ export function ActionPicker(props: {
                       }}
                       onClick={() => pick(option)}
                       className={`flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
-                        isActive ? "bg-surface-hover text-ink-primary" : "text-ink-primary"
+                        isActive
+                          ? "bg-surface-hover text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText] forced-colors:[&_span]:text-[HighlightText] forced-colors:[&_svg]:text-[HighlightText]"
+                          : "text-ink-primary"
                       } ${option.disabled ? "cursor-not-allowed opacity-40" : ""}`}
                     >
                       {option.color && (

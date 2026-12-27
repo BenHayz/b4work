@@ -136,7 +136,7 @@ export function SidePanel({
           onPointerMove={onPointerMove}
           onDoubleClick={() => setWidth(null)}
           onKeyDown={onKeyDown}
-          className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none outline-hidden select-none after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:transition-colors hover:after:bg-accent focus-visible:after:bg-accent active:after:bg-accent"
+          className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none focus-visible:outline-hidden select-none after:absolute after:inset-y-0 after:left-[3px] after:w-0.5 after:transition-colors hover:after:bg-accent focus-visible:after:bg-accent active:after:bg-accent"
         />
       )}
     </div>

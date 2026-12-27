@@ -22,7 +22,7 @@ export function FocusTimerButton(props: {
       aria-label={`Focus timer: ${label}, ${isDone ? "time is up" : minutesLeft}`}
       title={label}
       onClick={props.onOpen}
-      className={`flex items-center border border-accent/40 bg-accent/10 text-xs font-medium text-ink-primary outline-hidden hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`flex items-center border border-accent/40 bg-accent/10 text-xs font-medium text-ink-primary focus-visible:outline-hidden hover:bg-accent/20 focus-visible:ring-2 focus-visible:ring-accent ${
         props.compact ? "gap-1.5 rounded-full px-2.5 py-1" : "gap-2 rounded-lg px-3 py-2.5"
       }`}
     >

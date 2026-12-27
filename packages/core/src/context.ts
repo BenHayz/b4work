@@ -106,6 +106,12 @@ export interface ItemUpdateEffects {
   endedRepeatIds?: Set<string>;
   openSubtaskIds: string[];
   cascadedIds?: Set<string>;
+  /** Populated when completing a repeating item creates its next occurrence. */
+  nextOccurrence?: {
+    id: string;
+    scheduledFor: string | null;
+    dueAt: string | null;
+  };
 }
 
 export interface MutationOptions {

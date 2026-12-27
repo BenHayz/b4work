@@ -54,9 +54,9 @@ export function ItemRow(props: {
       data-kb-focused={props.focused ? "true" : undefined}
       className={`group relative flex flex-wrap items-start gap-x-2.5 gap-y-1 py-1.5 pr-2 pointer-coarse:py-2 ${start} ${
         props.focused
-          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset"
+          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
           : isSelected
-            ? "bg-accent/10"
+            ? "bg-accent/10 forced-colors:border-l-4 forced-colors:border-l-[Highlight]"
             : "hover:bg-surface-hover/40"
       }`}
     >
@@ -93,7 +93,7 @@ export function ItemRow(props: {
           }
           onClick={props.onOpen}
           {...props.dragListeners}
-          className={`touch-manipulation max-w-full min-w-[min(100%,9rem)] flex-auto py-[5px] text-left text-sm outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
+          className={`touch-manipulation max-w-full min-w-[min(100%,9rem)] flex-auto py-[5px] text-left text-sm focus-visible:outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
           }`}
         >

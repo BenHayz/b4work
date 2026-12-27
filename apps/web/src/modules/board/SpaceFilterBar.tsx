@@ -329,12 +329,12 @@ function SavedViewPill(props: {
     );
   }
   return (
-    <span className="inline-flex shrink-0 items-center rounded-full border border-accent bg-accent/15 pr-1 text-xs font-medium text-ink-primary">
+    <span className="inline-flex shrink-0 items-center rounded-full border border-accent bg-accent/15 pr-1 text-xs font-medium text-ink-primary forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]">
       <button
         type="button"
         aria-pressed={true}
         onClick={props.onShow}
-        className="b4-bidi rounded-full py-1 pr-1 pl-2.5 outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+        className="b4-bidi rounded-full py-1 pr-1 pl-2.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent forced-colors:text-[HighlightText]"
       >
         {name}
       </button>
@@ -344,7 +344,7 @@ function SavedViewPill(props: {
         aria-label={`Delete saved view "${name}"`}
         title="Delete this view"
         onClick={props.onDelete}
-        className="rounded-full p-0.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary disabled:opacity-40"
+        className="rounded-full p-0.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary disabled:opacity-40 forced-colors:text-[HighlightText]"
       >
         <X className="h-3 w-3" />
       </button>
@@ -378,7 +378,7 @@ function NameForm(props: {
           if (e.key === "Escape") props.onCancel();
         }}
         placeholder="Name of the view"
-        className="w-36 rounded-md border border-border-strong bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent"
+        className="w-36 rounded-md border border-border-strong bg-surface-card px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
       />
       <button type="submit" disabled={!name.trim() || props.disabled} className={SECONDARY_BUTTON}>
         Save

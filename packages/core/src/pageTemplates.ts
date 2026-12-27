@@ -9,6 +9,7 @@ import {
 } from "@b4work/contracts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
+import { FIELD_LABELS } from "./fieldChanges.ts";
 import { deepEqual, safeJsonParse } from "./mappers.ts";
 
 const PAGE_TEMPLATES_STATE_KEY = "page_templates";
@@ -236,9 +237,10 @@ function assertPageTemplateMatchesExpected(
 ): void {
   for (const key of ["name", "description", "icon", "contentMd"] as const) {
     if (key in expected && !deepEqual(current[key], expected[key])) {
+      const fieldName = FIELD_LABELS[key] ?? key;
       throw new B4WorkError(
         "CONFLICT",
-        `Can't undo this: "${key}" on page template "${current.name}" was changed again later. Undo that first.`,
+        `Can't undo this: "${fieldName}" on page template "${current.name}" was changed again later. Undo that first.`,
         { field: key, entityTitle: current.name },
       );
     }
@@ -257,7 +259,10 @@ export function applyPageTemplatePatchReverse(
 
   if (action === "page_template.created" || (action === "event.undone" && patchBefore === null)) {
     if (!current) {
-      throw new B4WorkError("CONFLICT", "Cannot undo: Page template was already deleted");
+      throw new B4WorkError(
+        "CONFLICT",
+        "That page template was already deleted, so there is nothing to undo.",
+      );
     }
     if (patchAfter) {
       assertPageTemplateMatchesExpected(current, patchAfter);
@@ -272,7 +277,10 @@ export function applyPageTemplatePatchReverse(
   if (patchBefore) {
     const parsed = UserPageTemplateSchema.safeParse(patchBefore);
     if (!parsed.success) {
-      throw new B4WorkError("VALIDATION", "Invalid Page template snapshot for undo");
+      throw new B4WorkError(
+        "VALIDATION",
+        "Can't undo this because the previous page template couldn't be read.",
+      );
     }
     const restored = parsed.data;
     const normRestoredName = restored.name.trim().toLowerCase();
@@ -281,14 +289,14 @@ export function applyPageTemplatePatchReverse(
       if (!current) {
         throw new B4WorkError(
           "CONFLICT",
-          "Cannot undo page template edit: template was deleted by a later action",
+          "Can't undo this change because the page template was deleted later. Undo its deletion first.",
         );
       }
       assertPageTemplateMatchesExpected(current, patchAfter);
       if (existing.some((t) => t.id !== id && t.name.trim().toLowerCase() === normRestoredName)) {
         throw new B4WorkError(
           "CONFLICT",
-          `Cannot undo: another page template named "${restored.name}" already exists`,
+          `Can't undo this: there is already a page template named "${restored.name}". Rename or delete it first.`,
         );
       }
       saveRawUserPageTemplates(
@@ -299,18 +307,21 @@ export function applyPageTemplatePatchReverse(
     }
 
     if (current) {
-      throw new B4WorkError("CONFLICT", "Cannot restore page template: it already exists");
+      throw new B4WorkError(
+        "CONFLICT",
+        "That page template is already there, so there is nothing to undo.",
+      );
     }
     if (existing.length >= MAX_USER_PAGE_TEMPLATES) {
       throw new B4WorkError(
         "CONFLICT",
-        `Cannot restore page template: maximum of ${MAX_USER_PAGE_TEMPLATES} reached`,
+        `Can't put this page template back: you already have ${MAX_USER_PAGE_TEMPLATES} templates. Delete one first.`,
       );
     }
     if (existing.some((t) => t.name.trim().toLowerCase() === normRestoredName)) {
       throw new B4WorkError(
         "CONFLICT",
-        `Cannot restore page template: another template named "${restored.name}" already exists`,
+        `Can't put this page template back: there is already a template named "${restored.name}". Rename or delete it first.`,
       );
     }
     saveRawUserPageTemplates(ctx, [...existing, restored]);
@@ -319,7 +330,10 @@ export function applyPageTemplatePatchReverse(
 
   if (patchAfter === null) {
     if (!current) {
-      throw new B4WorkError("CONFLICT", "Cannot undo: Page template was already deleted");
+      throw new B4WorkError(
+        "CONFLICT",
+        "That page template was already deleted, so there is nothing to undo.",
+      );
     }
     saveRawUserPageTemplates(
       ctx,

@@ -477,7 +477,7 @@ function Comment(
               title="Edit"
               disabled={change.isPending}
               onClick={onStartEdit}
-              className="shrink-0 rounded p-1 opacity-0 outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2 pointer-coarse:opacity-100"
+              className="shrink-0 rounded p-1 opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2 pointer-coarse:opacity-100"
             >
               <Pencil className="h-3.5 w-3.5" />
             </button>
@@ -495,7 +495,7 @@ function Comment(
                 },
               })
             }
-            className="shrink-0 rounded p-1 opacity-0 outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2 pointer-coarse:opacity-100"
+            className="shrink-0 rounded p-1 opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2 pointer-coarse:opacity-100"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -807,7 +807,7 @@ function Change({
             type="button"
             aria-label={`Remove details from history: ${entry.summary}`}
             onClick={() => onRequestRedact(entry)}
-            className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] text-ink-muted opacity-0 outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-danger focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:opacity-100"
+            className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-danger focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:opacity-100"
           >
             Remove details from history
           </button>

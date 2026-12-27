@@ -80,7 +80,7 @@ function resolveCommentAnchor(
 ): { created_at: string; rowid: number } {
   const trimmed = beforeId.trim();
   if (!trimmed) {
-    throw new B4WorkError("VALIDATION", "commentsBefore cannot be empty");
+    throw new B4WorkError("VALIDATION", "Give a comment ID to load earlier comments.");
   }
   // Do not require deleted_at IS NULL so paging past a comment deleted in another tab still works.
   const exact = ctx.conn.db
@@ -362,7 +362,7 @@ export function createItemComment(
     const now = ctx.nowIso();
     const body = input.body.trim();
     if (!body) {
-      throw new B4WorkError("VALIDATION", "Comment body cannot be empty");
+      throw new B4WorkError("VALIDATION", "Write a comment first.");
     }
     const threadId = options.threadId ?? null;
 
@@ -465,7 +465,7 @@ export function updateItemComment(
 
     const body = input.body.trim();
     if (!body) {
-      throw new B4WorkError("VALIDATION", "Comment body cannot be empty");
+      throw new B4WorkError("VALIDATION", "Write a comment first.");
     }
     if (body === existing.body) {
       return existing;
@@ -671,7 +671,7 @@ export function replyToItem(
 
     const body = input.body.trim();
     if (!body) {
-      throw new B4WorkError("VALIDATION", "Reply body cannot be empty");
+      throw new B4WorkError("VALIDATION", "Write a reply first.");
     }
 
     const handback = input.handback ?? "agent";

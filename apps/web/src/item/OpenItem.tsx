@@ -419,7 +419,7 @@ export function OpenItem(props: {
                 // On a phone the item would cover the Space
                 search={isWide ? { item: item.id } : {}}
                 title={`Go to ${entry.space.name}`}
-                className="-ml-1 inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                className="-ml-1 inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 focus-visible:outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <PlaceIcon color={entry.space.color} />
                 <span className="b4-bidi truncate">{entry.space.name}</span>
@@ -556,7 +556,7 @@ export function OpenItem(props: {
             <button
               type="button"
               onClick={() => onOpenItem(parent.id)}
-              className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded text-xs text-ink-secondary outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+              className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded text-xs text-ink-secondary focus-visible:outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
             >
               <CornerLeftUp className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">
