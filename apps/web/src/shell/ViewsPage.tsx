@@ -10,7 +10,7 @@ import { ArchiveRestore, ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from "lucide
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
-import { formatHumanDateKey, useTodayDateKey } from "../lib/date.ts";
+import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/date.ts";
 import {
   type ItemSection,
   byDueDate,
@@ -447,7 +447,8 @@ export function ViewsPage(props: {
                           />
                           {isArchive && item.archivedAt && (
                             <span className="text-[11px] text-ink-muted">
-                              Archived {formatHumanDateKey(item.archivedAt.slice(0, 10))}
+                              Archived{" "}
+                              {formatHumanDateKey(getLocalDateKey(new Date(item.archivedAt)))}
                             </span>
                           )}
                         </>

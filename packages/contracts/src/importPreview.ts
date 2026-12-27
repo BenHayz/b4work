@@ -205,3 +205,11 @@ export function describeImportSpaceRouting(
 
   return { existingLines, newSummary, newSpaces };
 }
+
+/**
+ * Quiet informational note shown when imported due dates included a time of day.
+ */
+export function describeImportDueTimeNote(dueTimesNormalized: number | undefined): string | null {
+  if (!dueTimesNormalized || dueTimesNormalized <= 0) return null;
+  return `${formattedCountOf(dueTimesNormalized, "due date")} had a time of day; B4Work keeps the day.`;
+}
