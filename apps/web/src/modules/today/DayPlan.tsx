@@ -461,10 +461,13 @@ function PlanRow(props: {
       : // The title of an event starts with its time, unless someone changed it
         startTime && !item.title.includes(startTime) && startTime;
 
+  const isFollowUp = !closed && item.waitingOn === "other" && !/^ask again\b/i.test(item.title);
+
   return (
     <div>
       <ItemRow
         item={item}
+        titlePrefix={isFollowUp ? "Ask again:" : undefined}
         displayTitle={displayTitle}
         canceled={closed && !item.completedAt}
         focused={row.focusedId === item.id}

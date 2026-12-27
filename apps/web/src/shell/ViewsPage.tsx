@@ -1,8 +1,9 @@
-import type { BootstrapPayload, SmartView, SmartViewFilter } from "@b4work/contracts";
+import type { BootstrapPayload, Item, SmartView, SmartViewFilter } from "@b4work/contracts";
 import {
   BUILTIN_SMART_VIEWS,
   resolveSmartViewFilterToListQuery,
 } from "@b4work/contracts/smartViews";
+import { formatWaitingDuration } from "@b4work/contracts/waiting";
 import { countOf } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArchiveRestore, ArrowDown, ArrowUp, Pencil, Plus, Trash2 } from "lucide-react";
@@ -13,6 +14,7 @@ import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/dat
 import {
   type ItemSection,
   byDueDate,
+  byPerson,
   byPriority,
   bySpace,
   byWaitingOn,
@@ -53,7 +55,15 @@ const GROUPINGS = {
   waitingOn: "Waiting on",
   due: "Due date",
 } as const;
-type Grouping = keyof typeof GROUPINGS;
+const WAITING_OTHER_GROUPINGS = {
+  none: "None",
+  person: "Person",
+  space: "Space",
+  priority: "Priority",
+  waitingOn: "Waiting on",
+  due: "Due date",
+} as const;
+type Grouping = keyof typeof WAITING_OTHER_GROUPINGS;
 
 const SORT_KEYS = {
   priority: "Priority",
@@ -67,7 +77,18 @@ type SortKey = keyof typeof SORT_KEYS;
 function readGrouping(stored: unknown): Grouping {
   // Older versions called it "court"
   const grouping = stored === "court" ? "waitingOn" : String(stored);
-  return grouping in GROUPINGS ? (grouping as Grouping) : "none";
+  return grouping in WAITING_OTHER_GROUPINGS ? (grouping as Grouping) : "none";
+}
+
+function formatWaitingDetails(item: Item, todayKey: string): string | null {
+  const note = item.waitingNote?.trim() || null;
+  const sinceIso =
+    typeof item.meta.waitingSince === "string" ? item.meta.waitingSince : item.updatedAt;
+  const duration = formatWaitingDuration(sinceIso, todayKey);
+  if (note && duration) return `${note} · ${duration}`;
+  if (note) return note;
+  if (duration) return `Waiting ${duration}`;
+  return null;
 }
 
 /** Without a sort, the items stay in the order of their Space. */
@@ -140,6 +161,7 @@ export function ViewsPage(props: {
   const title = savedView?.name ?? builtinView?.name ?? "";
   const filter = savedView?.filter ?? builtinView?.filter ?? NO_FILTER;
   const isArchive = Boolean(builtinView?.archivedOnly);
+  const isWaitingOtherView = !isArchive && filter.waitingOn === "other";
   const isSpaceDeleted = Boolean(savedView?.missingSpace);
 
   // While the editor is open, its view is null for a new one
@@ -194,17 +216,22 @@ export function ViewsPage(props: {
       ),
     [found.items, text, spaceById, labelById],
   );
+  const effectiveGrouping: Grouping =
+    grouping === "person" && !isWaitingOtherView ? "none" : grouping;
   const sections = useMemo(() => {
     const rules = {
       none: () => [{ key: "all", label: "", color: "", matches: () => true }],
+      person: () => byPerson(matching),
       space: () => bySpace(bootstrap.spaces),
       priority: byPriority,
       waitingOn: byWaitingOn,
       due: () => byDueDate(todayKey),
     };
     const sorted = sort ? sortItems(matching, sort) : matching;
-    return splitIntoSections(sorted, rules[grouping]()).filter(({ items }) => items.length > 0);
-  }, [matching, sort, grouping, bootstrap.spaces, todayKey]);
+    return splitIntoSections(sorted, rules[effectiveGrouping]()).filter(
+      ({ items }) => items.length > 0,
+    );
+  }, [matching, sort, effectiveGrouping, bootstrap.spaces, todayKey]);
   const visibleItems = useMemo(() => sections.flatMap((section) => section.items), [sections]);
   const places = useMemo(() => placesInLongList(visibleItems), [visibleItems]);
 
@@ -320,8 +347,8 @@ export function ViewsPage(props: {
               <Choice
                 label="Group by"
                 name="Group view items by"
-                value={grouping}
-                options={GROUPINGS}
+                value={effectiveGrouping}
+                options={isWaitingOtherView ? WAITING_OTHER_GROUPINGS : GROUPINGS}
                 onChange={setGrouping}
               />
               <div className="flex items-center gap-1">
@@ -387,11 +414,14 @@ export function ViewsPage(props: {
         ) : (
           sections.map((section) => (
             <div key={section.key}>
-              {grouping !== "none" && <SectionHeading section={section} />}
+              {effectiveGrouping !== "none" && <SectionHeading section={section} />}
               <div className="divide-y divide-border-subtle">
                 {section.items.map((item) => {
                   const isCanceled = canceledStatusIds.has(item.statusId ?? "");
                   const entry = spaceById.get(item.spaceId ?? "");
+                  const waitingDetails = isWaitingOtherView
+                    ? formatWaitingDetails(item, todayKey)
+                    : null;
                   return (
                     <ItemRow
                       key={item.id}
@@ -408,8 +438,9 @@ export function ViewsPage(props: {
                             item={item}
                             closed={Boolean(item.completedAt) || isCanceled}
                             todayKey={todayKey}
-                            space={grouping === "space" ? undefined : entry?.space}
+                            space={effectiveGrouping === "space" ? undefined : entry?.space}
                             labelById={labelById}
+                            hideWaitingNote={isWaitingOtherView}
                             blockerCount={found.activeBlockerCounts[item.id]}
                             blockingCount={found.activeBlockingCounts[item.id]}
                             subtaskCount={found.subtaskCounts[item.id]}
@@ -421,6 +452,11 @@ export function ViewsPage(props: {
                             </span>
                           )}
                         </>
+                      }
+                      details={
+                        waitingDetails ? (
+                          <p className="break-words text-ink-secondary">{waitingDetails}</p>
+                        ) : undefined
                       }
                       menu={
                         <ItemMenu
@@ -495,7 +531,7 @@ function Choice<Value extends string>(props: {
   /** What it is for, in full. */
   name: string;
   value: Value;
-  options: Record<Value, string>;
+  options: Partial<Record<Value, string>>;
   onChange: (value: Value) => void;
 }) {
   return (
