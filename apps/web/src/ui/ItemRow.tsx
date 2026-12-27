@@ -31,6 +31,8 @@ export function ItemRow(props: {
   badges: ReactNode;
   /** More about the item, below its title. */
   details?: ReactNode;
+  /** Quiet prefix before the title, such as "Ask again:" for a scheduled follow-up. */
+  titlePrefix?: string;
   /** Controls at the end of the row. */
   children?: ReactNode;
   /** Shows once the pointer or the keyboard gets to the row. Touch screens open the item instead. */
@@ -86,7 +88,10 @@ export function ItemRow(props: {
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
           }`}
         >
-          <span className="line-clamp-3 break-words">{props.displayTitle ?? item.title}</span>
+          <span className="line-clamp-3 break-words">
+            {props.titlePrefix && <span className="text-ink-secondary">{props.titlePrefix} </span>}
+            {props.displayTitle ?? item.title}
+          </span>
         </button>
         {isNear && (
           <div className="flex min-h-7.5 max-w-full flex-wrap items-center gap-1.5 py-1 empty:hidden">

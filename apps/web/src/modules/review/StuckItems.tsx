@@ -44,6 +44,7 @@ export function StuckItems(props: {
                     ({ id, group }) => id === item.statusId && group === "in_progress",
                   )}
                   blockerCount={props.blockerCounts[item.id]}
+                  hideWaitingNote
                 />
               }
               details={
@@ -71,7 +72,9 @@ export function StuckItems(props: {
                 onClick={() =>
                   actions.change(
                     item,
-                    { scheduledFor: todayKey, waitingOn: null },
+                    item.waitingOn === "other"
+                      ? { scheduledFor: todayKey }
+                      : { scheduledFor: todayKey, waitingOn: null },
                     `Moved "${item.title}" to today`,
                   )
                 }

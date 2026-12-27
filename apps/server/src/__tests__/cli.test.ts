@@ -239,6 +239,23 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
         true,
       );
 
+      // Direct SQLite `add` parses trailing "waiting for <person>" into waitingOn + waitingNote (#118)
+      const capWait = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: "Get the key back waiting for Mr. Kim",
+          dbPath,
+          explicitDbFlag: true,
+          io: capWait.io,
+        }),
+      ).toBe(0);
+      expect(capWait.getOut()).toContain("waiting for Mr. Kim");
+      expect(
+        core
+          .listItems({ waitingOn: "other" })
+          .some((i) => i.title === "Get the key back" && i.waitingNote === "Mr. Kim"),
+      ).toBe(true);
+
       // Direct SQLite `add` enforces 240-char title limit cleanly
       const capTooLong = makeCaptureIo();
       const tooLongCode = await runAddCommand({

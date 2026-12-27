@@ -8,6 +8,107 @@ export function getLocalDateKey(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
+export interface NormalizedDueAt {
+  dueAt: string;
+  hadTimeOfDay: boolean;
+}
+
+export const INVALID_DUE_DATE_MESSAGE = "Invalid due date. Use YYYY-MM-DD, such as 2026-12-30.";
+
+function formatValidCalendarDateKey(year: number, month: number, day: number): string | null {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    year < 1000 ||
+    year > 9999 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null;
+  }
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/**
+ * Normalizes any accepted due-date input into B4Work's canonical day-only format
+ * (`YYYY-MM-DDT23:59:59.000Z`), returning `null` when malformed or an impossible calendar date.
+ *
+ * - Plain date (`2026-12-30`): kept as written (`hadTimeOfDay: false`).
+ * - Canonical B4Work due date (`2026-12-30T23:59:59.000Z` / `2026-12-30T23:59:59Z`): kept as-is (`hadTimeOfDay: false`).
+ * - Explicit UTC timestamp (`Z` / `UTC`, other than canonical): converted to this computer's local calendar day (`hadTimeOfDay: true`).
+ * - Timestamp with an explicit numeric offset (`-08:00`, `+05:30`, `+00:00`, `+0000`): keeps the written calendar day (`hadTimeOfDay: true`).
+ * - Timestamp without a time zone (`2026-12-30 17:00`, `2026-12-30T17:00:00`): keeps the written calendar day (`hadTimeOfDay: true`).
+ */
+export function normalizeDueAtToDayIso(raw: string): NormalizedDueAt | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const plainDate = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (plainDate) {
+    const dk = formatValidCalendarDateKey(
+      Number(plainDate[1]),
+      Number(plainDate[2]),
+      Number(plainDate[3]),
+    );
+    return dk ? { dueAt: `${dk}T23:59:59.000Z`, hadTimeOfDay: false } : null;
+  }
+
+  const canonicalDue = /^(\d{4})-(\d{2})-(\d{2})[Tt]23:59:59(?:\.000)?[Zz]$/.exec(trimmed);
+  if (canonicalDue) {
+    const dk = formatValidCalendarDateKey(
+      Number(canonicalDue[1]),
+      Number(canonicalDue[2]),
+      Number(canonicalDue[3]),
+    );
+    return dk ? { dueAt: `${dk}T23:59:59.000Z`, hadTimeOfDay: false } : null;
+  }
+
+  const dtMatch =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2})|\s+(\d{1,2})):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:\s*(Z|UTC|([+-])(\d{2}):?(\d{2})))?$/i.exec(
+      trimmed,
+    );
+  if (!dtMatch) return null;
+
+  const dk = formatValidCalendarDateKey(Number(dtMatch[1]), Number(dtMatch[2]), Number(dtMatch[3]));
+  if (!dk) return null;
+
+  const hour = Number(dtMatch[4] ?? dtMatch[5]);
+  const minute = Number(dtMatch[6]);
+  const second = dtMatch[7] !== undefined ? Number(dtMatch[7]) : 0;
+  if (hour > 23 || minute > 59 || second > 59) return null;
+
+  const hh = String(hour).padStart(2, "0");
+  const mm = String(minute).padStart(2, "0");
+  const ss = String(second).padStart(2, "0");
+  const frac = dtMatch[8] ? `.${dtMatch[8].slice(0, 3).padEnd(3, "0")}` : "";
+  const rawTz = dtMatch[9]?.toUpperCase();
+
+  if (rawTz === "Z" || rawTz === "UTC") {
+    const dt = new Date(`${dk}T${hh}:${mm}:${ss}${frac}Z`);
+    if (Number.isNaN(dt.getTime())) return null;
+    return { dueAt: `${getLocalDateKey(dt)}T23:59:59.000Z`, hadTimeOfDay: true };
+  }
+
+  if (rawTz) {
+    const sign = dtMatch[10];
+    const offH = Number(dtMatch[11]);
+    const offM = Number(dtMatch[12]);
+    if (offH > 14 || offM > 59 || (offH === 14 && offM > 0)) return null;
+    const ms = Date.parse(`${dk}T${hh}:${mm}:${ss}${frac}${sign}${dtMatch[11]}:${dtMatch[12]}`);
+    if (!Number.isFinite(ms)) return null;
+    return { dueAt: `${dk}T23:59:59.000Z`, hadTimeOfDay: true };
+  }
+
+  return { dueAt: `${dk}T23:59:59.000Z`, hadTimeOfDay: true };
+}
+
 /** "2026-12-24 17:02" on the clock of this computer. */
 export function getLocalTime(date: Date): string {
   const hours = String(date.getHours()).padStart(2, "0");

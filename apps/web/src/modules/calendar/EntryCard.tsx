@@ -90,6 +90,11 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
             {isComing && ", comes back"}
             {entry.isDue && !isClosed && (isLate ? ", overdue" : ", due")}
             {!whole && needsMe && ", needs me"}
+            {!whole &&
+              !isClosed &&
+              !isComing &&
+              item.waitingOn === "other" &&
+              (item.waitingNote?.trim() ? `, waiting: ${item.waitingNote.trim()}` : ", waiting")}
           </span>
         </button>
         {whole && !isClosed && (
@@ -129,6 +134,10 @@ function describe(
   return [
     formatMultiDayTitle(item.title, span),
     spaceName,
+    !isClosed &&
+      kind !== "coming" &&
+      item.waitingOn === "other" &&
+      (item.waitingNote?.trim() ? `waiting: ${item.waitingNote.trim()}` : "waiting"),
     span && endDate && `ends ${formatHumanDateKey(endDate)}${endTime ? ` at ${endTime}` : ""}`,
     isDue && !isClosed && "due on this day",
     kind === "coming" && day && `comes back once the one for ${dayInWords(day, todayKey)} is done`,

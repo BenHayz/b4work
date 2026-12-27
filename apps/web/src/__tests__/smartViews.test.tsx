@@ -271,4 +271,61 @@ describe("Views", () => {
       },
     });
   });
+
+  it("shows the local calendar day in the Archived view across time zones (#31)", async () => {
+    const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefined> } })
+      .process?.env;
+    const originalTz = nodeEnv?.TZ;
+
+    try {
+      // Sat Dec 26 at 9:20 PM in New York is Sun Dec 27 02:20 UTC
+      if (nodeEnv) nodeEnv.TZ = "America/New_York";
+      vi.spyOn(api, "listItems").mockResolvedValue(
+        itemPage([
+          makeItem("Evening archive", {
+            archivedAt: "2026-12-27T02:20:00.000Z",
+          }),
+        ]),
+      );
+      vi.spyOn(api, "listSmartViews").mockResolvedValue({ smartViews: [] });
+      show(
+        <ViewsPage
+          bootstrap={makeBootstrap({ spaces: SPACES, labels: LABELS })}
+          initialViewId="builtin:archived"
+          onOpenItem={() => {}}
+        />,
+      );
+      await screen.findByText("Evening archive");
+      expect(screen.getByText(/Archived .*Dec 26/)).toBeTruthy();
+      expect(screen.queryByText(/Archived .*Dec 27/)).toBeNull();
+      cleanup();
+      vi.restoreAllMocks();
+
+      // Sun Dec 27 at 1:30 AM in Sydney is Sat Dec 26 14:30 UTC
+      if (nodeEnv) nodeEnv.TZ = "Australia/Sydney";
+      vi.spyOn(api, "listItems").mockResolvedValue(
+        itemPage([
+          makeItem("Sydney morning archive", {
+            archivedAt: "2026-12-26T14:30:00.000Z",
+          }),
+        ]),
+      );
+      vi.spyOn(api, "listSmartViews").mockResolvedValue({ smartViews: [] });
+      show(
+        <ViewsPage
+          bootstrap={makeBootstrap({ spaces: SPACES, labels: LABELS })}
+          initialViewId="builtin:archived"
+          onOpenItem={() => {}}
+        />,
+      );
+      await screen.findByText("Sydney morning archive");
+      expect(screen.getByText(/Archived .*Dec 27/)).toBeTruthy();
+      expect(screen.queryByText(/Archived .*Dec 26/)).toBeNull();
+    } finally {
+      if (nodeEnv) {
+        if (originalTz === undefined) Reflect.deleteProperty(nodeEnv, "TZ");
+        else nodeEnv.TZ = originalTz;
+      }
+    }
+  });
 });

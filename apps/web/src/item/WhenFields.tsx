@@ -26,9 +26,11 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
   const isOverdue = isOpen && dueOn !== "" && dueOn < todayKey;
   const estimates = [...new Set([...ESTIMATES, estimatedMinutes ?? 5])].sort((a, b) => a - b);
 
+  const isWaitingOther = item.waitingOn === "other";
+
   return (
     <>
-      <Field label="Scheduled">
+      <Field label={isWaitingOther ? "Ask again on" : "Scheduled"}>
         {(id) => (
           <div className="flex items-center">
             <div className="min-w-0 flex-1">
@@ -54,7 +56,7 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
             {isOpen && scheduledFor !== todayKey && (
               <button
                 type="button"
-                title="Schedule for today"
+                title={isWaitingOther ? "Ask again today" : "Schedule for today"}
                 onClick={() => actions.scheduleToday(item)}
                 className={TOOL_BUTTON}
               >

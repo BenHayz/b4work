@@ -9,6 +9,7 @@ import {
   type DuplicateItemInput,
   type DuplicateItemResult,
   type FieldDefinition,
+  INVALID_DUE_DATE_MESSAGE,
   type InstantiateItemTemplateInput,
   type InstantiateItemTemplateResult,
   type Item,
@@ -32,6 +33,7 @@ import {
   inferItemLinkKind,
   isDateKey,
   nextRequestDates,
+  normalizeDueAtToDayIso,
   normalizeItemLinkKey,
   readItemLinks,
   readRequestFields,
@@ -83,6 +85,15 @@ import {
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function normalizeItemDueAt(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const normalized = normalizeDueAtToDayIso(raw);
+  if (!normalized) {
+    throw new B4WorkError("VALIDATION", INVALID_DUE_DATE_MESSAGE);
+  }
+  return normalized.dueAt;
+}
 
 function normalizeItemMeta(
   raw: Record<string, unknown> | undefined,
@@ -813,6 +824,7 @@ export function createItem(
     }
 
     const waitingOn = input.waitingOn ?? null;
+    const waitingNote = waitingOn === null ? null : (input.waitingNote ?? null);
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
@@ -832,14 +844,14 @@ export function createItem(
       statusId,
       priority: input.priority ?? "none",
       waitingOn,
-      waitingNote: input.waitingNote ?? null,
+      waitingNote,
       agentRef: input.agentRef ?? null,
       repeatRule: input.repeatRule ?? null,
       cycleId,
       labelIds,
       blockedByIds,
       scheduledFor: input.scheduledFor ?? null,
-      dueAt: input.dueAt ?? null,
+      dueAt: normalizeItemDueAt(input.dueAt),
       estimatedMinutes: input.estimatedMinutes ?? null,
       daySlot: input.daySlot ?? null,
       parentId: input.parentId ?? null,
@@ -1246,10 +1258,15 @@ function updateItemInternal(
         : autoClearWaiting
           ? null
           : existing.waitingOn;
+    const clearedWaitingOn =
+      nextWaitingOn === null &&
+      (autoClearWaiting || existing.waitingOn !== null || patch.waitingOn === null);
     const nextWaitingNote =
       patch.waitingNote !== undefined
-        ? patch.waitingNote
-        : nextWaitingOn === null && autoClearWaiting
+        ? nextWaitingOn === null && patch.waitingOn === null
+          ? null
+          : patch.waitingNote
+        : clearedWaitingOn
           ? null
           : existing.waitingNote;
 
@@ -1339,7 +1356,7 @@ function updateItemInternal(
       }
     }
 
-    const nextDueAt = patch.dueAt !== undefined ? patch.dueAt : existing.dueAt;
+    const nextDueAt = patch.dueAt !== undefined ? normalizeItemDueAt(patch.dueAt) : existing.dueAt;
     const todayKey = ctx.todayDateKey();
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     let nextMeta = applyIncrementalLinkOps(
@@ -1356,14 +1373,13 @@ function updateItemInternal(
       patch.meta !== undefined &&
       Object.prototype.hasOwnProperty.call(patch.meta, "waitingSince") &&
       patch.meta.waitingSince !== existing.meta.waitingSince;
-    const waitingChanged =
-      nextWaitingOn !== existing.waitingOn || nextWaitingNote !== existing.waitingNote;
+    const waitingOnChanged = nextWaitingOn !== existing.waitingOn;
     if (nextWaitingOn === null) {
       if ("waitingSince" in nextMeta) {
         const { waitingSince: _omitWaitingSince, ...restMeta } = nextMeta;
         nextMeta = restMeta;
       }
-    } else if (waitingChanged && !hasExplicitWaitingSince) {
+    } else if (waitingOnChanged && !hasExplicitWaitingSince) {
       nextMeta = { ...nextMeta, waitingSince: ctx.nowIso() };
     }
     const hasExplicitLaterReviewedOn =

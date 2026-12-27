@@ -29,24 +29,32 @@ export function Badge(props: {
   tone?: keyof typeof TONE;
   icon?: LucideIcon;
   title?: string;
+  maxWidth?: string;
   children: ReactNode;
 }) {
   const Icon = props.icon;
   return (
     <span
       title={props.title}
-      className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-4 ${
+      className={`inline-flex ${props.maxWidth ?? "max-w-full"} shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-4 ${
         TONE[props.tone ?? "plain"]
       }`}
     >
       {Icon && <Icon className="h-3 w-3 shrink-0" />}
-      <span className="truncate">{props.children}</span>
+      <span className="min-w-0 truncate">{props.children}</span>
     </span>
   );
 }
 
-export function WaitingBadge(props: { waitingOn?: WaitingOn | null; note?: string | null }) {
-  const note = props.note ?? undefined;
+export function WaitingBadge(props: {
+  waitingOn?: WaitingOn | null;
+  note?: string | null;
+  /** Keep the badge compact (e.g. on Kanban cards), with the note for screen readers only. */
+  compact?: boolean;
+  /** Keep the badge plain when the note already has a line of its own in the row. */
+  hideNote?: boolean;
+}) {
+  const note = props.note?.trim() || undefined;
   switch (props.waitingOn) {
     case "me":
       return (
@@ -61,7 +69,20 @@ export function WaitingBadge(props: { waitingOn?: WaitingOn | null; note?: strin
         </Badge>
       );
     case "other":
-      return <Badge title={note}>Waiting</Badge>;
+      if (!note || props.hideNote) return <Badge title={note}>Waiting</Badge>;
+      if (props.compact) {
+        return (
+          <Badge title={note}>
+            Waiting
+            <span className="sr-only">: {note}</span>
+          </Badge>
+        );
+      }
+      return (
+        <Badge title={note} maxWidth="max-w-[min(13rem,100%)]">
+          Waiting: {note}
+        </Badge>
+      );
     case "date":
       return <Badge title={note}>Later</Badge>;
     default:
@@ -102,6 +123,10 @@ export function ItemBadges(props: {
   inLater?: boolean;
   /** For a list of what waits for one person or for agents. */
   hideWaitingOn?: boolean;
+  /** Compact waiting badge for narrow cards (keeps note in title and for screen readers). */
+  compactWaiting?: boolean;
+  /** Plain waiting badge where the waiting note already appears on its own line in the row. */
+  hideWaitingNote?: boolean;
   /** Items this one waits for, and items that wait for this one. */
   blockerCount?: number;
   blockingCount?: number;
@@ -141,7 +166,12 @@ export function ItemBadges(props: {
         <Badge tone="sky">Unblocks {props.blockingCount}</Badge>
       )}
       {!closed && !props.hideWaitingOn && !(props.inLater && item.waitingOn === "date") && (
-        <WaitingBadge waitingOn={item.waitingOn} note={item.waitingNote} />
+        <WaitingBadge
+          waitingOn={item.waitingOn}
+          note={item.waitingNote}
+          compact={props.compactWaiting}
+          hideNote={props.hideWaitingNote}
+        />
       )}
       {labels.slice(0, 3).map((label) => (
         <LabelPill key={label.id} label={label} compact />
@@ -158,7 +188,7 @@ export function ItemBadges(props: {
       )}
       {item.repeatRule && <Badge icon={Repeat}>{formatRepeatRuleLabel(item.repeatRule)}</Badge>}
       {day && !closed && (
-        <Badge icon={Calendar} title="Scheduled">
+        <Badge icon={Calendar} title={item.waitingOn === "other" ? "Ask again on" : "Scheduled"}>
           {capitalize(day)}
         </Badge>
       )}

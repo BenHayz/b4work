@@ -1279,6 +1279,20 @@ const MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    id: 19,
+    namespace: "core",
+    name: "normalize_due_at_to_day_only",
+    // Keep the calendar day already shown on any existing due_at that carries a time of day,
+    // normalizing it to B4Work's canonical day-only format (YYYY-MM-DDT23:59:59.000Z).
+    sql: `
+      UPDATE items
+      SET due_at = substr(due_at, 1, 10) || 'T23:59:59.000Z'
+      WHERE due_at IS NOT NULL
+        AND due_at NOT LIKE '____-__-__T23:59:59.000Z'
+        AND due_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*';
+    `,
+  },
 ];
 
 export class SqliteConnection {

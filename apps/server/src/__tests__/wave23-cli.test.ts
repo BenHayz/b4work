@@ -474,12 +474,12 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
       spaceId: space.id,
       title: "Renew SSL cert",
       priority: "urgent",
-      dueAt: "2026-12-20T12:00:00.000Z",
+      dueAt: "2026-12-20T23:59:59.000Z",
     });
     const dueSoonItem = core.createItem({
       spaceId: space.id,
       title: "Send release blog draft",
-      dueAt: "2026-12-24T12:00:00.000Z",
+      dueAt: "2026-12-24T23:59:59.000Z",
     });
     const parentItem = core.createItem({
       spaceId: space.id,
