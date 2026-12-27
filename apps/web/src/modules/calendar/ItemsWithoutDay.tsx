@@ -190,7 +190,7 @@ function ItemToPlan(props: {
         />
       </div>
       {/* For everyone who can't drag it */}
-      <div className="absolute right-1 bottom-1 z-10 w-22 rounded bg-surface-card opacity-0 focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:relative pointer-coarse:right-0 pointer-coarse:bottom-0 pointer-coarse:mt-1 pointer-coarse:opacity-100">
+      <div className="absolute right-1 bottom-1 z-10 w-28 rounded bg-surface-card opacity-0 focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:relative pointer-coarse:right-0 pointer-coarse:bottom-0 pointer-coarse:mt-1 pointer-coarse:opacity-100">
         <DateField
           aria-label={`Day for "${item.title}"`}
           value=""

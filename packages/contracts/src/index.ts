@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MAX_ANSWERS, MAX_ANSWER_LEN } from "./agents.ts";
+import { isValidIanaTimeZone } from "./date.ts";
 import {
   ITEM_LINK_KINDS,
   MAX_ITEM_LINKS,
@@ -16,12 +17,15 @@ import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 export { DEFAULT_DAEMON_PORT } from "./daemon.ts";
 export {
   type MultiDaySpan,
+  canonicalizeIanaTimeZone,
   diffDateKeys,
   formatDuration,
   formatHumanDateKey,
   formatMultiDayTitle,
   getLocalDateKey,
   getLocalTime,
+  isGenericUtcTimeZone,
+  isValidIanaTimeZone,
   mondayOf,
   multiDayPositionOn,
   multiDaySpanOf,
@@ -2022,8 +2026,17 @@ export const SearchResultsQuerySchema = z.object({
     .pipe(z.array(z.string().min(1).max(64)).max(50)),
 });
 
+export const TimeZoneSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .refine((value) => value === value.trim() && isValidIanaTimeZone(value), {
+    message: "Must be a valid IANA time zone",
+  });
+
 export const BootstrapQuerySchema = z.object({
   date: DateKeySchema.optional(),
+  tz: TimeZoneSchema.optional(),
 });
 
 export const SearchResultSchema = z.object({

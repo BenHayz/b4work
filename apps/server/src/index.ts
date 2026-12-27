@@ -18,6 +18,7 @@ import {
   loadOrCreateDaemonToken,
 } from "./security.ts";
 import { createT3Work } from "./t3Work.ts";
+import { getDefaultTimezoneSync } from "./timezone.ts";
 import { createUpdateChecker } from "./updates.ts";
 
 // Everything this writes is personal, so nobody else who uses this computer can read it
@@ -96,6 +97,7 @@ const emailWatcher = createEmailWatcher(core, {
   shutdownSignal: shutdownController.signal,
 });
 
+const timezoneSync = getDefaultTimezoneSync();
 const t3Work = createT3Work(core, { shutdownSignal: shutdownController.signal });
 const updateChecker = createUpdateChecker(core, { shutdownSignal: shutdownController.signal });
 
@@ -112,6 +114,7 @@ const app = createApp(core, {
   emailWatcher,
   t3Work,
   updateChecker,
+  timezoneSync,
   webDistDir,
   allowAutoCookie: isLoopbackHost(host),
   agentConnector: agentConnections(agentServerFor(dbPath)),
@@ -172,6 +175,7 @@ function removeOwnPidFile(): void {
 
 const routineScheduler = startRoutineScheduler(core, {
   shutdownSignal: shutdownController.signal,
+  timezoneSync,
 });
 
 let shuttingDown = false;

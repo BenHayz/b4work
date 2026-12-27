@@ -358,12 +358,16 @@ dialog,
   color: var(--color-ink-muted);
 }
 
+/* Our own calendar button opens the picker, so clicking the digits only puts the cursor there */
+.b4-date-input::-webkit-calendar-picker-indicator {
+  display: none;
+}
+
 /* Something else says which day it is, until someone gets to the field */
 .b4-day-in-words:not(:focus) {
   color: transparent;
 }
-.b4-day-in-words:not(:focus)::-webkit-datetime-edit,
-.b4-day-in-words:not(:focus)::-webkit-calendar-picker-indicator {
+.b4-day-in-words:not(:focus)::-webkit-datetime-edit {
   opacity: 0;
 }
 
