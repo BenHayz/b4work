@@ -5,7 +5,9 @@ import type {
   ProposalAffectedItem,
   ProposalDiffAction,
   SpaceTemplate,
+  StatusGroup,
 } from "@b4work/contracts";
+import { subtaskStatusName } from "@b4work/contracts/statuses";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
 import type { CoreContext } from "./context.ts";
@@ -29,6 +31,8 @@ interface AffectedRow {
   type: string;
   space_name: string | null;
   status_name: string | null;
+  status_group: StatusGroup | null;
+  parent_id: string | null;
   parent_title: string | null;
   scheduled_for: string | null;
   due_at: string | null;
@@ -230,7 +234,8 @@ function findAffectedWithCascade(
          WHERE d.picked = 1 OR (${opts.childFilter})
        )
        SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
-              sp.name AS space_name, st.name AS status_name, parent.title AS parent_title,
+              sp.name AS space_name, st.name AS status_name, st."group" AS status_group,
+              i.parent_id, parent.title AS parent_title,
               k.picked,
               COUNT(*) OVER () AS total,
               SUM(k.picked) OVER () AS picked_total,
@@ -290,7 +295,8 @@ function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): Affec
          SELECT id, MAX(picked) AS picked FROM matched GROUP BY id
        )
        SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
-              sp.name AS space_name, st.name AS status_name, parent.title AS parent_title,
+              sp.name AS space_name, st.name AS status_name, st."group" AS status_group,
+              i.parent_id, parent.title AS parent_title,
               k.picked,
               COUNT(*) OVER () AS total,
               SUM(k.picked) OVER () AS picked_total,
@@ -316,7 +322,8 @@ function findAffected(ctx: CoreContext, query: AffectedQuery): AffectedRow[] {
     .prepare(
       `WITH RECURSIVE affected(id, picked) AS (${query.sql})
        SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
-              sp.name AS space_name, st.name AS status_name, parent.title AS parent_title,
+              sp.name AS space_name, st.name AS status_name, st."group" AS status_group,
+              i.parent_id, parent.title AS parent_title,
               a.picked,
               COUNT(*) OVER () AS total,
               SUM(a.picked) OVER () AS picked_total,
@@ -336,10 +343,15 @@ function findAffected(ctx: CoreContext, query: AffectedQuery): AffectedRow[] {
     .all(...query.params) as unknown as AffectedRow[];
 }
 
+function rowStatusName(row: AffectedRow): string | null {
+  if (row.parent_id && row.status_group) return subtaskStatusName(row.status_group);
+  return row.status_name ?? (row.completed_at ? "Done" : null);
+}
+
 function describeContext(
   row: AffectedRow,
   todayKey: string,
-  statusName = row.status_name ?? (row.completed_at ? "Done" : null),
+  statusName = rowStatusName(row),
 ): string {
   const day = (dateKey: string) => (dateKey === todayKey ? "today" : dateKey);
   return [
@@ -601,12 +613,18 @@ function describeReorder(ctx: CoreContext, payload: Record<string, unknown>): Pr
   const nextStatusId = new Map(
     moves.flatMap((move) => (typeof move.statusId === "string" ? [[move.id, move.statusId]] : [])),
   );
-  const statusNames = new Map(
+  const statusesById = new Map(
     (
       ctx.conn.db
-        .prepare("SELECT id, name FROM statuses WHERE id IN (SELECT value FROM json_each(?))")
-        .all(JSON.stringify([...nextStatusId.values()])) as Array<{ id: string; name: string }>
-    ).map((status) => [status.id, status.name]),
+        .prepare(
+          'SELECT id, name, "group" FROM statuses WHERE id IN (SELECT value FROM json_each(?))',
+        )
+        .all(JSON.stringify([...nextStatusId.values()])) as Array<{
+        id: string;
+        name: string;
+        group: StatusGroup;
+      }>
+    ).map((status) => [status.id, status]),
   );
   const todayKey = ctx.todayDateKey();
   const rows = findAffected(ctx, itemsById(ids));
@@ -616,13 +634,19 @@ function describeReorder(ctx: CoreContext, payload: Record<string, unknown>): Pr
     items: [
       ...missingItems(ids, rows),
       ...rows.map((row) => {
-        const nextStatus = statusNames.get(nextStatusId.get(row.id) ?? "");
+        const nextRow = statusesById.get(nextStatusId.get(row.id) ?? "");
+        const nextStatus = nextRow
+          ? row.parent_id
+            ? subtaskStatusName(nextRow.group)
+            : nextRow.name
+          : undefined;
+        const currentStatus = rowStatusName(row);
         return {
           id: row.id,
           title: row.title,
           context:
-            nextStatus && nextStatus !== row.status_name
-              ? describeContext(row, todayKey, `${row.status_name ?? "No status"} → ${nextStatus}`)
+            nextStatus && nextStatus !== currentStatus
+              ? describeContext(row, todayKey, `${currentStatus ?? "No status"} → ${nextStatus}`)
               : describeContext(row, todayKey),
         };
       }),

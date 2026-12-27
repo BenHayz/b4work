@@ -8,6 +8,7 @@ import type {
   WaitingOn,
 } from "@b4work/contracts";
 import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
+import { statusKind, subtaskStatusGroup, subtaskStatusName } from "@b4work/contracts/statuses";
 import { capitalize } from "@b4work/contracts/words";
 import { Calendar, ListChecks, Lock, type LucideIcon, Repeat } from "lucide-react";
 import type { ReactNode } from "react";
@@ -116,7 +117,7 @@ export function ItemBadges(props: {
   /** For a list with items of several Spaces. */
   space?: Pick<Space, "name" | "color">;
   /** For a list that shows no other sign of it. */
-  status?: Pick<Status, "name" | "color">;
+  status?: Pick<Status, "name" | "color"> & { group?: Status["group"] };
   /** For a list of one day. */
   hideDay?: boolean;
   /** For a list that only has items in Later. */
@@ -134,6 +135,13 @@ export function ItemBadges(props: {
   fields?: readonly FieldDefinition[];
 }) {
   const { item, closed, todayKey } = props;
+  const shownStatus =
+    props.status && item.parentId !== null && props.status.group
+      ? {
+          name: subtaskStatusName(props.status.group),
+          color: statusKind(subtaskStatusGroup(props.status.group)).color,
+        }
+      : props.status;
   const day = !props.hideDay && item.scheduledFor && dayInWords(item.scheduledFor, todayKey);
   const labels = item.labelIds.flatMap((id) => props.labelById.get(id) ?? []);
   return (
@@ -141,7 +149,7 @@ export function ItemBadges(props: {
       {(
         [
           ["space", props.space],
-          ["status", props.status],
+          ["status", shownStatus],
         ] as const
       ).map(
         ([kind, place]) =>

@@ -436,7 +436,7 @@ describe("handing an item to an agent", () => {
     expect(form().getByLabelText<HTMLInputElement>("Which agent? (optional)").value).toBe("codex");
     expect(send().disabled).toBe(true);
     say("Find two that fit");
-    fireEvent.click(form().getByRole("checkbox", { name: "Move it to In Progress" }));
+    fireEvent.click(form().getByRole("checkbox", { name: "Move it to In progress" }));
     fireEvent.click(send());
     await screen.findByText('Handed "Buy ovens" to an agent, and copied the prompt');
     expect(screen.queryByRole("dialog")).toBeNull();

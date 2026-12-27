@@ -41,6 +41,7 @@ import {
   uncheckChecklistBoxes,
   validateItemLinkUrl,
 } from "@b4work/contracts";
+import { subtaskStatusGroup } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import type {
   CoreContext,
@@ -775,7 +776,16 @@ export function createItem(
     }
     const type: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
 
-    const { statusId } = resolveStatusForSpace(ctx, spaceId, input.statusId ?? null, null);
+    const isSubtask = Boolean(input.parentId);
+    const { statusId } = resolveStatusForSpace(
+      ctx,
+      spaceId,
+      input.statusId ?? null,
+      null,
+      false,
+      false,
+      isSubtask,
+    );
     const completedAt = statusId && getStatusGroup(ctx, statusId) === "done" ? now : null;
 
     const position = input.position ?? nextPositionInBucket(ctx, spaceId, statusId);
@@ -1139,6 +1149,8 @@ function updateItemInternal(
     let canceledFallback = false;
     let restoredCanceledFromFallback = false;
 
+    const nextParentIdForStatus = patch.parentId !== undefined ? patch.parentId : existing.parentId;
+    const isSubtaskForStatus = nextParentIdForStatus !== null;
     if (patch.statusId !== undefined) {
       const resolved = resolveStatusForSpace(ctx, nextSpaceId, patch.statusId, existing.statusId);
       nextStatusId = resolved.statusId;
@@ -1150,6 +1162,7 @@ function updateItemInternal(
         existing.statusId,
         wasCanceledFallback,
         willBeCompleted,
+        isSubtaskForStatus,
       );
       nextStatusId = resolved.statusId;
       canceledFallback = resolved.canceledFallback;
@@ -1176,7 +1189,9 @@ function updateItemInternal(
         (targetGroup === "done" && currentGroup !== "done") ||
         (targetGroup === "todo" && currentGroup === "done")
       ) {
-        const mapped = findStatusInSpaceByGroup(ctx, nextSpaceId, targetGroup);
+        const mapped =
+          findStatusInSpaceByGroup(ctx, nextSpaceId, targetGroup) ??
+          (targetGroup === "todo" ? findDefaultSubtaskStatus(ctx, nextSpaceId) : null);
         if (mapped) {
           nextStatusId = mapped.id;
         }
@@ -2031,18 +2046,10 @@ function spawnNextRecurringOccurrence(
   // in one atomic undoable batch, preserving order, daySlot, relative dates, and internal dependencies.
   const subtasksToSpawn = collectRecurringSubtasksToSpawn(ctx, completedItem.id);
   if (subtasksToSpawn.length > 0) {
-    let defaultOpenStatusId: string | null = null;
-    if (completedItem.spaceId !== null) {
-      const stRow = ctx.conn.db
-        .prepare(
-          `SELECT id FROM statuses
-           WHERE space_id = ? AND "group" NOT IN ('done', 'canceled')
-           ORDER BY is_default DESC, position ASC
-           LIMIT 1`,
-        )
-        .get(completedItem.spaceId) as { id: string } | undefined;
-      defaultOpenStatusId = stRow?.id ?? null;
-    }
+    const defaultSubtaskStatusId =
+      completedItem.spaceId !== null
+        ? (findDefaultSubtaskStatus(ctx, completedItem.spaceId)?.id ?? null)
+        : null;
 
     const lastPosRow = ctx.conn.db
       .prepare(
@@ -2050,7 +2057,7 @@ function spawnNextRecurringOccurrence(
          WHERE space_id IS ? AND status_id IS ? AND deleted_at IS NULL
          ORDER BY position DESC LIMIT 1`,
       )
-      .get(completedItem.spaceId, defaultOpenStatusId) as { position: string } | undefined;
+      .get(completedItem.spaceId, defaultSubtaskStatusId) as { position: string } | undefined;
     const subtaskPositions = generateOrderKeysBetween(
       lastPosRow?.position ?? null,
       null,
@@ -2103,7 +2110,7 @@ function spawnNextRecurringOccurrence(
           title: sub.title,
           description: uncheckChecklistBoxes(sub.description),
           priority: sub.priority,
-          statusId: defaultOpenStatusId,
+          statusId: defaultSubtaskStatusId,
           cycleId: nextSubCycleId,
           labelIds: filterValidLabelsForSpaceMove(ctx, sub.labelIds, completedItem.spaceId),
           blockedByIds: inlineBlockedByIds,
@@ -2688,7 +2695,8 @@ export function instantiateItemTemplate(
       batchOpts,
     );
 
-    const subtaskStatusId = defaultOpenStatus?.id ?? null;
+    const subtaskStatusId =
+      findDefaultSubtaskStatus(ctx, space.id)?.id ?? defaultOpenStatus?.id ?? null;
     const subtasks: Item[] = [];
     for (const subTitle of template.subtasks) {
       const sub = createItem(
@@ -2879,6 +2887,11 @@ export function duplicateItem(
       const cappedRows = subRows.slice(0, MAX_DUPLICATE_SUBTASKS);
       truncatedSubtaskCount = Math.max(0, subRows.length - MAX_DUPLICATE_SUBTASKS);
 
+      const defaultSubtaskOpenId =
+        source.spaceId !== null
+          ? (findDefaultSubtaskStatus(ctx, source.spaceId)?.id ?? defaultOpenStatusId)
+          : null;
+
       for (const row of cappedRows) {
         const subSrc = mapItemRow(row);
         const subStatus = subSrc.statusId ? (statusById.get(subSrc.statusId) ?? null) : null;
@@ -2886,7 +2899,7 @@ export function duplicateItem(
           source.spaceId !== null
             ? subStatus && subStatus.group !== "done" && subStatus.group !== "canceled"
               ? subStatus.id
-              : defaultOpenStatusId
+              : defaultSubtaskOpenId
             : null;
         const subLabels = filterValidLabelsForSpaceMove(ctx, subSrc.labelIds, source.spaceId);
         const subSource =
@@ -3315,10 +3328,45 @@ function findStatusInSpaceByGroup(
 ): Status | null {
   const row = ctx.conn.db
     .prepare(
-      'SELECT * FROM statuses WHERE space_id = ? AND "group" = ? ORDER BY position ASC LIMIT 1',
+      'SELECT * FROM statuses WHERE space_id = ? AND "group" = ? ORDER BY position ASC, rowid ASC LIMIT 1',
     )
     .get(spaceId, group) as unknown as StatusRow | undefined;
   return row ? mapStatusRow(row) : null;
+}
+
+/** First `todo` status for a subtask, falling back cleanly if the Space has no `todo` status. */
+function findDefaultSubtaskStatus(ctx: CoreContext, spaceId: string): Status | null {
+  const todo = findStatusInSpaceByGroup(ctx, spaceId, "todo");
+  if (todo) return todo;
+  const backlog = findStatusInSpaceByGroup(ctx, spaceId, "backlog");
+  if (backlog) return backlog;
+  const openRow = ctx.conn.db
+    .prepare(
+      `SELECT * FROM statuses
+       WHERE space_id = ? AND "group" NOT IN ('done', 'canceled')
+       ORDER BY is_default DESC, position ASC, rowid ASC
+       LIMIT 1`,
+    )
+    .get(spaceId) as unknown as StatusRow | undefined;
+  if (openRow) return mapStatusRow(openRow);
+  const anyRow = ctx.conn.db
+    .prepare(
+      "SELECT * FROM statuses WHERE space_id = ? ORDER BY is_default DESC, position ASC, rowid ASC LIMIT 1",
+    )
+    .get(spaceId) as unknown as StatusRow | undefined;
+  return anyRow ? mapStatusRow(anyRow) : null;
+}
+
+/** First status of a subtask's plain kind (`backlog` folds into `todo`). */
+function findSubtaskStatusForGroup(
+  ctx: CoreContext,
+  spaceId: string,
+  group: StatusGroup,
+): Status | null {
+  const target = subtaskStatusGroup(group);
+  const matched = findStatusInSpaceByGroup(ctx, spaceId, target);
+  if (matched) return matched;
+  return target === "todo" ? findDefaultSubtaskStatus(ctx, spaceId) : null;
 }
 
 interface ResolvedStatusMove {
@@ -3334,6 +3382,7 @@ function resolveStatusForSpace(
   previousStatusId: string | null,
   wasCanceledFallback = false,
   isCompleted = false,
+  isSubtask = false,
 ): ResolvedStatusMove {
   if (spaceId === null) {
     if (requestedStatusId !== null) {
@@ -3349,16 +3398,19 @@ function resolveStatusForSpace(
 
   if (requestedStatusId !== null) {
     const row = ctx.conn.db
-      .prepare("SELECT id FROM statuses WHERE id = ? AND space_id = ?")
-      .get(requestedStatusId, spaceId) as { id: string } | undefined;
+      .prepare('SELECT id, "group" FROM statuses WHERE id = ? AND space_id = ?')
+      .get(requestedStatusId, spaceId) as { id: string; group: StatusGroup } | undefined;
     if (!row) {
       throw new B4WorkError(
         "VALIDATION",
         `Status "${requestedStatusId}" does not belong to Space "${spaceId}"`,
       );
     }
+    const canonical = isSubtask
+      ? (findSubtaskStatusForGroup(ctx, spaceId, row.group)?.id ?? row.id)
+      : row.id;
     return {
-      statusId: row.id,
+      statusId: canonical,
       canceledFallback: false,
       restoredCanceledFromFallback: false,
     };
@@ -3380,7 +3432,9 @@ function resolveStatusForSpace(
     }
   }
   if (prevGroup) {
-    const matched = findStatusInSpaceByGroup(ctx, spaceId, prevGroup);
+    const matched = isSubtask
+      ? findSubtaskStatusForGroup(ctx, spaceId, prevGroup)
+      : findStatusInSpaceByGroup(ctx, spaceId, prevGroup);
     if (matched) {
       return {
         statusId: matched.id,
@@ -3390,9 +3444,18 @@ function resolveStatusForSpace(
     }
   }
 
+  if (isSubtask) {
+    const subtaskDefault = findDefaultSubtaskStatus(ctx, spaceId);
+    return {
+      statusId: subtaskDefault?.id ?? null,
+      canceledFallback: !isCompleted && (prevGroup === "canceled" || wasCanceledFallback),
+      restoredCanceledFromFallback: false,
+    };
+  }
+
   const defaultRow = ctx.conn.db
     .prepare(
-      "SELECT id FROM statuses WHERE space_id = ? ORDER BY is_default DESC, position ASC LIMIT 1",
+      "SELECT id FROM statuses WHERE space_id = ? ORDER BY is_default DESC, position ASC, rowid ASC LIMIT 1",
     )
     .get(spaceId) as { id: string } | undefined;
   return {

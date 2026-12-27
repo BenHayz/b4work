@@ -135,6 +135,7 @@ async function toPayload(
   space: SpaceWithMeta | undefined,
   names: Names,
   api: AgentApi,
+  forSubtask = false,
 ) {
   const {
     space: _,
@@ -152,7 +153,7 @@ async function toPayload(
   } = input;
   return {
     ...rest,
-    statusId: status && names.findStatus(space, status).id,
+    statusId: status && names.findStatus(space, status, forSubtask).id,
     labelIds: labels?.map((label) => names.findLabel(space, label).id),
     cycleId: cycle && names.findCycle(space, cycle).id,
     dueAt: dueOn && `${dueOn}T23:59:59.000Z`,
@@ -274,7 +275,7 @@ export async function toCreateCommand(
   if (title === undefined) throw new Error("Give the item a title.");
   const { links, ...rest } = input;
   const meta = toMetaLinks(links);
-  const payload = await toPayload(rest, space, names, api);
+  const payload = await toPayload(rest, space, names, api, rest.parentId !== undefined);
   return {
     commandId: "items.create",
     payload: { ...payload, spaceId: space?.space.id ?? null, ...(meta ? { meta } : {}) },
@@ -372,8 +373,8 @@ export async function toUpdateCommands(
       : await names.findSpace(changes.space);
   const spaceId = target === null ? null : target?.space.id;
   const spaceOf = (item: Item) => names.space(spaceId === undefined ? item.spaceId : spaceId);
-  const toChange = async (space: SpaceWithMeta | undefined) => ({
-    ...(await toPayload(changes, space, names, api)),
+  const toChange = async (space: SpaceWithMeta | undefined, forSubtask = false) => ({
+    ...(await toPayload(changes, space, names, api, forSubtask)),
     spaceId,
     completedAt: completed === undefined ? undefined : completed ? now : null,
     archivedAt: archived === undefined ? undefined : archived ? now : null,
@@ -382,7 +383,9 @@ export async function toUpdateCommands(
 
   if (items.length === 1) {
     const space = spaceOf(first);
-    const change: Record<string, unknown> = await toChange(space);
+    const forSubtask =
+      (changes.parentId !== undefined ? changes.parentId : first.parentId) !== null;
+    const change: Record<string, unknown> = await toChange(space, forSubtask);
     if (addLabels.length > 0) {
       change.addLabelIds = addLabels.map((label) => names.findLabel(space, label).id);
     }
@@ -409,18 +412,25 @@ export async function toUpdateCommands(
     throw new Error(`These can only be changed for one item at a time: ${single.join(", ")}.`);
   }
   const hasNames = Boolean(changes.status ?? changes.cycle ?? changes.addLabels ?? removeLabels[0]);
-  const groups = new Map<SpaceWithMeta | undefined, string[]>();
+  const groups = new Map<
+    string,
+    { space: SpaceWithMeta | undefined; forSubtask: boolean; ids: string[] }
+  >();
   for (const item of items) {
     const space = hasNames ? spaceOf(item) : undefined;
-    groups.set(space, [...(groups.get(space) ?? []), item.id]);
+    const forSubtask = Boolean(changes.status) && item.parentId !== null;
+    const key = `${space?.space.id ?? ""}:${forSubtask ? "sub" : "top"}`;
+    const entry = groups.get(key);
+    if (entry) entry.ids.push(item.id);
+    else groups.set(key, { space, forSubtask, ids: [item.id] });
   }
   return Promise.all(
-    [...groups].map(async ([space, ids]) => ({
+    [...groups.values()].map(async ({ space, forSubtask, ids }) => ({
       commandId: "items.bulk_update",
       payload: {
         ids,
         patch: {
-          ...(await toChange(space)),
+          ...(await toChange(space, forSubtask)),
           addLabelIds: changes.addLabels?.map((label) => names.findLabel(space, label).id),
           removeLabelIds: changes.removeLabels && names.labelIds(space, changes.removeLabels),
         },
