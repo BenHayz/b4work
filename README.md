@@ -6,7 +6,7 @@ A modular, local-first, agent-native **project manager, daily life tracker, and 
 
 - [Architecture & Design SSOT](docs/ARCHITECTURE.md) — Core primitives, 10-module slot system, SQLite + FTS5 storage, scoped-token security model, MCP control plane & Standing Orders, Vault Mirror, and daemon scheduler.
 - [Changelog](CHANGELOG.md) — What each version brings.
-- [Roadmap](docs/ROADMAP.md) — What is done, and what comes next.
+- [Roadmap](docs/ROADMAP.md) — What comes next.
 
 ## Install
 
@@ -96,7 +96,7 @@ B4Work only trusts an address when the mailbox's own mail server confirms it. Ma
 pnpm install
 pnpm dev           # Web app at http://localhost:5173, with data of its own in .b4work/dev.sqlite
 pnpm b4work help   # The b4work command from source (uses .b4work/dev.sqlite, never ~/.b4work unless --installed)
-pnpm verify        # Before every push: private-info check, lint, build and tests
+pnpm verify        # Full local check: private-info, lint, build and tests (GitHub Actions runs this on PRs)
 pnpm test:e2e      # Builds the release in dist/b4work and tests it in a browser
 pnpm test:package  # Installs the release with npm and tries it out
 pnpm test:desktop  # Builds the Mac app in dist/desktop and tests it, without showing it

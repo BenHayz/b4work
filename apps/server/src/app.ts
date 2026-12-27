@@ -66,6 +66,7 @@ import {
   buildWorkspaceMarkdownExport,
   CommandRegistry,
   checkGithubCliStatus,
+  classifyStorageError,
   commitWorkspaceImport,
   createItemUpdateEffects,
   createSqliteBackup,
@@ -85,12 +86,12 @@ import {
   importVaultMirror,
   inspectSpaceGitRepo,
   isB4WorkError,
-  isDatabaseCorruptionError,
   isSafeComputerSubdirName,
   isValidBackupFilename,
   listBackups,
   type MutationOptions,
   previewWorkspaceImport,
+  readBackupStatus,
   recordBackupFailure,
   resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
@@ -618,30 +619,51 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
       return c.json(
         { error: err.message, code: err.code, details: err.details },
-        err.httpStatus as 403 | 404 | 409 | 413 | 422 | 500,
+        err.httpStatus as 403 | 404 | 409 | 413 | 422 | 500 | 507,
       );
     }
-    if (isDatabaseCorruptionError(err)) {
-      recordBackupFailure(core.dbPath, {
-        reason: "the database is damaged",
-        message: "Your B4Work database is damaged.",
-        corrupt: true,
-        at: core.nowIso(),
-      });
-      const lastGood = getLatestValidBackup(core.dbPath);
-      console.error("[b4work-daemon] database corruption error:", err);
+    const principal = requestPrincipal.get(c.req.raw);
+    const storage = classifyStorageError(err, {
+      dbPath: core.dbPath,
+      targetPath: c.req.path === FILES_PATH ? (core.filesDir ?? undefined) : undefined,
+      redactPaths: principal === "agent",
+    });
+    if (storage) {
+      if (storage.corrupt) {
+        recordBackupFailure(core.dbPath, {
+          reason: "the database is damaged",
+          message: "Your B4Work database is damaged.",
+          corrupt: true,
+          at: core.nowIso(),
+        });
+        const lastGood = getLatestValidBackup(core.dbPath);
+        console.error("[b4work-daemon] database corruption error:", err);
+        return c.json(
+          {
+            error: "Your B4Work database is damaged.",
+            code: "DATABASE_CORRUPT",
+            details: {
+              corrupt: true,
+              lastGoodBackup: lastGood
+                ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
+                : null,
+            },
+          },
+          500,
+        );
+      }
+      console.error(`[b4work-daemon] storage error (${storage.kind}):`, err);
       return c.json(
         {
-          error: "Your B4Work database is damaged.",
-          code: "DATABASE_CORRUPT",
+          error: storage.message,
+          code: storage.code,
           details: {
-            corrupt: true,
-            lastGoodBackup: lastGood
-              ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
-              : null,
+            kind: storage.kind,
+            ...(storage.path ? { path: storage.path } : {}),
+            ...(storage.ownedByOtherAccount ? { ownedByOtherAccount: true } : {}),
           },
         },
-        500,
+        storage.httpStatus,
       );
     }
     console.error("[b4work-daemon] unhandled error:", err);
@@ -847,6 +869,38 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // -------------------------------------------------------------------------
 
   app.get("/api/health", (c) => {
+    const backupStatus = readBackupStatus(core.dbPath);
+    if (backupStatus?.corrupt) {
+      const lastGood = getLatestValidBackup(core.dbPath);
+      throw new B4WorkError("DATABASE_CORRUPT", "Your B4Work database is damaged.", {
+        corrupt: true,
+        lastGoodBackup: lastGood
+          ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
+          : null,
+      });
+    }
+    const principal = requestPrincipal.get(c.req.raw);
+    if (principal === "human" && c.req.query("check") === "db") {
+      core.conn.db.exec("PRAGMA shrink_memory;");
+      const rows = core.conn.db.prepare("PRAGMA quick_check(1);").all() as Array<{
+        quick_check: string;
+      }>;
+      if (rows.length !== 1 || rows[0]?.quick_check !== "ok") {
+        recordBackupFailure(core.dbPath, {
+          reason: "the database is damaged",
+          message: "Your B4Work database is damaged.",
+          corrupt: true,
+          at: core.nowIso(),
+        });
+        const lastGood = getLatestValidBackup(core.dbPath);
+        throw new B4WorkError("DATABASE_CORRUPT", "Your B4Work database is damaged.", {
+          corrupt: true,
+          lastGoodBackup: lastGood
+            ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
+            : null,
+        });
+      }
+    }
     const modules = core.listEffectiveModules();
     return c.json({
       ok: true,

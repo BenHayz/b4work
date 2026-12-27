@@ -1,3 +1,4 @@
+import { shiftDateKey } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 
@@ -221,5 +222,219 @@ describe("Habits", () => {
     );
     expect(() => core.listHabits({ from: "2025-01-01", to: "2026-12-27" })).toThrow(/371 days/);
     expect(() => core.listHabits({ from: "not-a-date" })).toThrow(/Invalid calendar date/);
+  });
+
+  describe("remembering past weekly goals when days per week changes (#39)", () => {
+    it("keeps 8 weeks in a row when raising from 3/wk to 4/wk, and restores cleanly on Undo and Redo", () => {
+      let now = new Date("2026-10-26T12:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const swim = timed.createHabit({ title: "Swim", targetPerWeek: 3 });
+        // 8 weeks of Monday, Wednesday, Friday before week of 2026-12-21
+        for (let w = 8; w >= 1; w -= 1) {
+          const mon = shiftDateKey("2026-12-21", -7 * w);
+          for (const offset of [0, 2, 4]) {
+            timed.logHabit({
+              habitId: swim.id,
+              dateKey: shiftDateKey(mon, offset),
+              completed: true,
+            });
+          }
+        }
+        // Twice this week (Mon Dec 21 & Wed Dec 23), viewing on Thu Dec 24
+        now = new Date("2026-12-24T12:00:00");
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-21", completed: true });
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-23", completed: true });
+
+        expect(timed.listHabits({ dateKey: "2026-12-24" })[0]).toMatchObject({
+          completedThisWeek: 2,
+          daysToSpare: 3,
+          weeksInARow: 8,
+          mostWeeksInARow: 8,
+          habit: { targetPerWeek: 3, targetHistory: [] },
+        });
+
+        // Raise to 4 days a week
+        const updated = timed.updateHabit(swim.id, { targetPerWeek: 4 }, { batchId: "raise-swim" });
+        expect(updated.targetPerWeek).toBe(4);
+        expect(updated.targetHistory).toEqual([
+          { fromWeek: null, targetPerWeek: 3 },
+          { fromWeek: "2026-12-21", targetPerWeek: 4 },
+        ]);
+
+        // Keeps "8 weeks in a row" intact while counting this week against 4/wk
+        expect(timed.listHabits({ dateKey: "2026-12-24" })[0]).toMatchObject({
+          completedThisWeek: 2,
+          daysToSpare: 2,
+          weeksInARow: 8,
+          mostWeeksInARow: 8,
+          habit: { targetPerWeek: 4 },
+        });
+
+        // History shows only "Days per week: 3 -> 4" (no raw targetHistory noise)
+        const historyEntry = timed.listHistory({ limit: 1 })[0];
+        expect(historyEntry?.changes).toEqual([
+          { field: "targetPerWeek", label: "Days per week", before: "3", after: "4" },
+        ]);
+
+        // Completing two more days this week reaches 9 weeks in a row
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-25", completed: true });
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-26", completed: true });
+        expect(timed.listHabits({ dateKey: "2026-12-26" })[0]).toMatchObject({
+          completedThisWeek: 4,
+          weeksInARow: 9,
+          mostWeeksInARow: 9,
+        });
+
+        // Remove the two extra days, then Undo & Redo the goal change cleanly
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-25", completed: false });
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-26", completed: false });
+        timed.undoBatch("raise-swim");
+        expect(timed.listHabits({ dateKey: "2026-12-24" })[0]).toMatchObject({
+          completedThisWeek: 2,
+          daysToSpare: 3,
+          weeksInARow: 8,
+          mostWeeksInARow: 8,
+          habit: { targetPerWeek: 3, targetHistory: [] },
+        });
+
+        timed.redoBatch("raise-swim");
+        expect(timed.listHabits({ dateKey: "2026-12-24" })[0]).toMatchObject({
+          completedThisWeek: 2,
+          daysToSpare: 2,
+          weeksInARow: 8,
+          mostWeeksInARow: 8,
+          habit: {
+            targetPerWeek: 4,
+            targetHistory: [
+              { fromWeek: null, targetPerWeek: 3 },
+              { fromWeek: "2026-12-21", targetPerWeek: 4 },
+            ],
+          },
+        });
+      } finally {
+        timed.close();
+      }
+    });
+
+    it("does not retroactively turn missed past weeks into met weeks when lowering the goal", () => {
+      let now = new Date("2026-11-30T12:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const swim = timed.createHabit({ title: "Swim", targetPerWeek: 3 });
+        // Week of Nov 30: 3 days (met)
+        for (const d of ["2026-11-30", "2026-12-02", "2026-12-04"]) {
+          timed.logHabit({ habitId: swim.id, dateKey: d, completed: true });
+        }
+        // Week of Dec 7: only 2 days (MISSED 3/wk!)
+        for (const d of ["2026-12-07", "2026-12-09"]) {
+          timed.logHabit({ habitId: swim.id, dateKey: d, completed: true });
+        }
+        // Week of Dec 14: 3 days (met -> streak is 1)
+        for (const d of ["2026-12-14", "2026-12-16", "2026-12-18"]) {
+          timed.logHabit({ habitId: swim.id, dateKey: d, completed: true });
+        }
+        // This week (Dec 21): 2 days done
+        now = new Date("2026-12-24T12:00:00");
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-21", completed: true });
+        timed.logHabit({ habitId: swim.id, dateKey: "2026-12-23", completed: true });
+
+        expect(timed.listHabits({ dateKey: "2026-12-24" })[0]).toMatchObject({
+          weeksInARow: 1,
+          mostWeeksInARow: 1,
+        });
+
+        // Lower goal from 3/wk to 2/wk in week of Dec 21
+        timed.updateHabit(swim.id, { targetPerWeek: 2 });
+        // Dec 7 stays MISSED (had goal 3/wk); Dec 14 (met 3/wk) + Dec 21 (met 2/wk) = 2 weeks in a row, NOT 4!
+        expect(timed.listHabits({ dateKey: "2026-12-24" })[0]).toMatchObject({
+          completedThisWeek: 2,
+          weeksInARow: 2,
+          mostWeeksInARow: 2,
+        });
+      } finally {
+        timed.close();
+      }
+    });
+
+    it("updates cleanly across same-week edits, coalescing back, multi-week changes, and partial batch undo", () => {
+      let now = new Date("2026-12-01T12:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const habit = timed.createHabit({ title: "Swim", targetPerWeek: 3 });
+
+        // Week of Dec 21: change 3 -> 4, then 4 -> 5 on same week, then 5 -> 3 on same week
+        now = new Date("2026-12-22T12:00:00");
+        timed.updateHabit(habit.id, { targetPerWeek: 4 });
+        expect(timed.getHabit(habit.id)?.targetHistory).toEqual([
+          { fromWeek: null, targetPerWeek: 3 },
+          { fromWeek: "2026-12-21", targetPerWeek: 4 },
+        ]);
+
+        now = new Date("2026-12-24T12:00:00");
+        timed.updateHabit(habit.id, { targetPerWeek: 5 });
+        expect(timed.getHabit(habit.id)?.targetHistory).toEqual([
+          { fromWeek: null, targetPerWeek: 3 },
+          { fromWeek: "2026-12-21", targetPerWeek: 5 },
+        ]);
+
+        now = new Date("2026-12-26T12:00:00");
+        timed.updateHabit(habit.id, { targetPerWeek: 3 });
+        expect(timed.getHabit(habit.id)?.targetHistory).toEqual([]);
+
+        // Cmd+Z twice steps back cleanly through 5 -> 4 -> 3
+        expect(timed.undoLatestUserAction()?.status).toBe("undone");
+        expect(timed.getHabit(habit.id)).toMatchObject({
+          targetPerWeek: 5,
+          targetHistory: [
+            { fromWeek: null, targetPerWeek: 3 },
+            { fromWeek: "2026-12-21", targetPerWeek: 5 },
+          ],
+        });
+        expect(timed.undoLatestUserAction()?.status).toBe("undone");
+        expect(timed.getHabit(habit.id)).toMatchObject({
+          targetPerWeek: 4,
+          targetHistory: [
+            { fromWeek: null, targetPerWeek: 3 },
+            { fromWeek: "2026-12-21", targetPerWeek: 4 },
+          ],
+        });
+
+        // Next week (Dec 28): change title + goal in one batch, then change goal again later
+        now = new Date("2026-12-29T12:00:00");
+        timed.updateHabit(
+          habit.id,
+          { title: "Lap swim", targetPerWeek: 5 },
+          { batchId: "week2-edit" },
+        );
+        expect(timed.getHabit(habit.id)?.targetHistory).toEqual([
+          { fromWeek: null, targetPerWeek: 3 },
+          { fromWeek: "2026-12-21", targetPerWeek: 4 },
+          { fromWeek: "2026-12-28", targetPerWeek: 5 },
+        ]);
+
+        // Later change in a third week changes goal to 6
+        now = new Date("2027-01-05T12:00:00");
+        timed.updateHabit(habit.id, { targetPerWeek: 6 });
+
+        // Partial batch undo of week2-edit reverts title ("Swim") while keeping targetPerWeek & targetHistory coupled at 6!
+        const partial = timed.undoBatch("week2-edit");
+        expect(partial.undoneCount).toBe(1);
+        expect(partial.skipped).toHaveLength(1);
+        expect(partial.skipped[0]?.reason).toContain("Days per week");
+        expect(timed.getHabit(habit.id)).toMatchObject({
+          title: "Swim",
+          targetPerWeek: 6,
+          targetHistory: [
+            { fromWeek: null, targetPerWeek: 3 },
+            { fromWeek: "2026-12-21", targetPerWeek: 4 },
+            { fromWeek: "2026-12-28", targetPerWeek: 5 },
+            { fromWeek: "2027-01-04", targetPerWeek: 6 },
+          ],
+        });
+      } finally {
+        timed.close();
+      }
+    });
   });
 });

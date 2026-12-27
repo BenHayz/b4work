@@ -24,6 +24,7 @@ import {
 import { type KeyboardEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { LazyPageEditor } from "../../editor/lazyPageEditor.ts";
 import type { PageEditorHandle } from "../../editor/PageEditor.tsx";
+import { RawMarkdownRecovery } from "../../editor/RawMarkdownRecovery.tsx";
 import { areAgentsOn } from "../../lib/agents.ts";
 import { ApiError, api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
@@ -40,6 +41,7 @@ import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { AutoGrowTextarea } from "../../ui/AutoGrowTextarea.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../../ui/buttonStyles.ts";
 import { DraftProblem } from "../../ui/DraftProblem.tsx";
+import { ErrorBoundary } from "../../ui/ErrorBoundary.tsx";
 import { LengthNotice } from "../../ui/LengthNotice.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
 import { MarkdownPreview } from "../../ui/MarkdownPreview.tsx";
@@ -153,6 +155,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const editorRef = useRef<PageEditorHandle | null>(null);
   const [dialog, setDialog] = useState<"versions" | "template" | "item" | null>(null);
+  const [editorResetCount, setEditorResetCount] = useState(0);
 
   // What someone types next is the title of a new page, or its text if it has a title already
   const [start] = useState(() => {
@@ -254,6 +257,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     draft.writeTitle(version.title);
     draft.writeText(version.contentMd);
     await draft.save({ batchId });
+    setEditorResetCount((count) => count + 1);
     offerUndo("Went back to an earlier version", batchId);
   }
 
@@ -391,29 +395,48 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
         globalAgentsOn={globalAgentsOn}
       />
 
-      <Suspense fallback={<TextWithoutEditor markdown={contentMd} />}>
-        <LazyPageEditor
-          ref={editorRef}
-          label={title.trim() || "Page"}
-          value={contentMd}
-          onChange={draft.writeText}
-          placeholder="Write something, or type / to insert"
-          autoFocus={start === "text"}
-          todayKey={todayKey}
-          pageId={page.id}
-          spaceId={page.spaceId}
-          spaces={spaces}
-          templates={templates}
-          missingPages={missingPages}
-          find={props.find}
-          onFindConsumed={props.onFindConsumed}
-          onSave={save}
-          onOpenPage={openPageByTitle.mutate}
-          onOpenItem={onOpenItem}
-          onToggleItem={actions.toggleDone}
-          onMakeItem={(text, addMention) => makeItem.mutateAsync({ text, addMention })}
-        />
-      </Suspense>
+      <ErrorBoundary
+        key={page.id}
+        resetKey={editorResetCount}
+        label="this page"
+        fallback={({ retry }) => (
+          <RawMarkdownRecovery
+            label={title.trim() || "Page"}
+            value={contentMd}
+            title="This page can't be shown with its formatting"
+            message="Something went wrong while showing the formatted page. You can repair or clear the Markdown below and save, or choose another page."
+            onSave={async (nextMarkdown) => {
+              draft.writeText(nextMarkdown);
+              await draft.save();
+            }}
+            onRetry={retry}
+          />
+        )}
+      >
+        <Suspense fallback={<TextWithoutEditor markdown={contentMd} />}>
+          <LazyPageEditor
+            ref={editorRef}
+            label={title.trim() || "Page"}
+            value={contentMd}
+            onChange={draft.writeText}
+            placeholder="Write something, or type / to insert"
+            autoFocus={start === "text"}
+            todayKey={todayKey}
+            pageId={page.id}
+            spaceId={page.spaceId}
+            spaces={spaces}
+            templates={templates}
+            missingPages={missingPages}
+            find={props.find}
+            onFindConsumed={props.onFindConsumed}
+            onSave={save}
+            onOpenPage={openPageByTitle.mutate}
+            onOpenItem={onOpenItem}
+            onToggleItem={actions.toggleDone}
+            onMakeItem={(text, addMention) => makeItem.mutateAsync({ text, addMention })}
+          />
+        </Suspense>
+      </ErrorBoundary>
 
       <DraftProblem
         draft={draft}
