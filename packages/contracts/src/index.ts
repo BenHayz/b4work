@@ -22,6 +22,7 @@ export {
   formatDuration,
   formatHumanDateKey,
   formatLastSignLabel,
+  formatLocalMoment,
   formatMultiDayTitle,
   formatSilentSince,
   formatSinceLabel,
@@ -180,6 +181,11 @@ export {
   sharedParts,
 } from "./textDiff.ts";
 export {
+  describeValidationError,
+  formatValidationIssue,
+  type ValidationIssue,
+} from "./validationError.ts";
+export {
   extractWaitingPeople,
   formatWaitingDuration,
   formatWaitingNote,
@@ -202,6 +208,7 @@ export {
   toggleMarkdownChecklistLine,
   uncheckChecklistBoxes,
 } from "./wikiLinks.ts";
+export { capitalize, countOf, describeCounts, formatByteSize } from "./words.ts";
 
 export const B4WORK_VERSION = "1.7.0";
 

@@ -149,6 +149,8 @@ export {
   validateMirrorExportDir,
   validateMirrorImportDir,
 } from "./mirrorPaths.ts";
+export type { ModuleDisabledMessageOptions } from "./modules.ts";
+export { formatModuleDisabledMessage } from "./modules.ts";
 export {
   computeNextOccurrenceDate,
   diffDateKeys,
