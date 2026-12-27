@@ -119,6 +119,7 @@ import {
   rotateCalendarToken,
 } from "./security.ts";
 import type { T3Work } from "./t3Work.ts";
+import { type TimezoneSync, getDefaultTimezoneSync } from "./timezone.ts";
 import { type UpdateChecker, createUpdateChecker } from "./updates.ts";
 
 export interface CreateAppOptions {
@@ -164,6 +165,8 @@ export interface CreateAppOptions {
   t3Work?: T3Work;
   /** Checks for newer B4Work releases and reads CHANGELOG.md */
   updateChecker?: UpdateChecker;
+  /** Runtime host/browser time zone synchronizer (defaults to process-wide singleton) */
+  timezoneSync?: TimezoneSync;
   /** Optional path to built web dist directory for standalone serving */
   webDistDir?: string;
   /**
@@ -335,6 +338,7 @@ function redactEventsForAgent<
 export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   const app = new Hono();
   const commands = new CommandRegistry(core);
+  const timezoneSync = options.timezoneSync ?? getDefaultTimezoneSync();
   const extraHosts = new Set((options.allowedHosts ?? []).map((h) => h.toLowerCase()));
   const allowAutoCookie = options.allowAutoCookie ?? true;
   const allowDevViteOrigin = options.allowDevViteOrigin ?? allowAutoCookie;
@@ -513,6 +517,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         return c.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, 401);
       }
       requestPrincipal.set(c.req.raw, "calendar_feed");
+      timezoneSync.syncIfDue();
+      c.header("X-B4Work-Time-Zone", timezoneSync.getCurrentTimeZone());
       await next();
       return;
     }
@@ -577,6 +583,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         core.assertAgentsNotDisabled();
       }
     }
+
+    timezoneSync.syncIfDue();
+    c.header("X-B4Work-Time-Zone", timezoneSync.getCurrentTimeZone());
 
     await next();
   };
@@ -811,13 +820,20 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.get("/api/bootstrap", (c) => {
     const query = BootstrapQuerySchema.parse({
       date: c.req.query("date") || undefined,
+      tz: c.req.query("tz"),
     });
+    const principal = requestPrincipal.get(c.req.raw);
+    if (query.tz && principal === "human" && allowAutoCookie) {
+      if (timezoneSync.applyBrowserHint(query.tz)) {
+        c.header("X-B4Work-Time-Zone", timezoneSync.getCurrentTimeZone());
+      }
+    }
     const payload = core.getBootstrap({
       dateKey: query.date,
       activeCommands: commands.listActiveCommands(),
       backupHomeDir: options.backupHomeDir,
     });
-    if (requestPrincipal.get(c.req.raw) === "agent") {
+    if (principal === "agent") {
       return c.json(filterBootstrapForAgent(core, payload, core.getAgentAccess()));
     }
     return c.json(payload);
@@ -839,6 +855,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   function startExternalEventCheck(): void {
     externalEventCheck ??= setInterval(() => {
       try {
+        timezoneSync.syncIfDue();
         core.notifyNewEvents();
       } catch (err) {
         console.error("[b4work-daemon] could not check for outside changes:", err);
@@ -869,6 +886,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       let resolveStream: (() => void) | null = null;
       let keepalive: ReturnType<typeof setInterval> | null = null;
       let unsubscribe: (() => void) | null = null;
+      let unsubscribeTimezone: (() => void) | null = null;
       let pendingWrites = 0;
       let coalescedBurst: {
         seq: number;
@@ -888,6 +906,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         if (unsubscribe) {
           unsubscribe();
           unsubscribe = null;
+        }
+        if (unsubscribeTimezone) {
+          unsubscribeTimezone();
+          unsubscribeTimezone = null;
         }
         activeSseCleanups.delete(cleanup);
         stopExternalEventCheckWhenIdle();
@@ -971,6 +993,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         dispatchLiveNotification(notification);
       });
 
+      unsubscribeTimezone = timezoneSync.onChange(({ previous, current }) => {
+        if (finished) return;
+        enqueueWrite({
+          event: "timezone",
+          data: JSON.stringify({ previous, current }),
+        });
+      });
+
       try {
         const latest = core.listEvents({ limit: 1 })[0]?.seq ?? 0;
 
@@ -981,6 +1011,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             ts: core.nowIso(),
             version: B4WORK_VERSION,
             restoredAt: core.getLastRestore()?.at ?? null,
+            timeZone: timezoneSync.getCurrentTimeZone(),
           }),
         });
 

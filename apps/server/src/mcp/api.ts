@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AddedFile, Proposal } from "@b4work/contracts";
 import type { B4WorkCore } from "@b4work/core";
+import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
 
 type QueryValue = string | number | boolean | null | undefined | readonly string[];
 export type Query = Record<string, QueryValue>;
@@ -54,11 +55,18 @@ type Send = (path: string, init: RequestInit) => Response | Promise<Response>;
 
 const TIMEOUT_MS = 30_000;
 
-export function connectToDaemon(baseUrl: string, token: string): AgentApi {
+export function connectToDaemon(
+  baseUrl: string,
+  token: string,
+  options: { timezoneSync?: TimezoneSync } = {},
+): AgentApi {
   const root = baseUrl.replace(/\/+$/, "");
+  const timezoneSync = options.timezoneSync ?? getDefaultTimezoneSync();
   return createApi(token, async (path, init) => {
     try {
-      return await fetch(root + path, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      const res = await fetch(root + path, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      timezoneSync.applyDaemonHint(res.headers.get("x-b4work-time-zone"));
+      return res;
     } catch (err) {
       throw err instanceof Error && err.name === "TimeoutError"
         ? new ApiError("B4Work didn't answer in time. Try again.", "TIMEOUT")
@@ -68,10 +76,17 @@ export function connectToDaemon(baseUrl: string, token: string): AgentApi {
 }
 
 /** Works on the data file itself, for when B4Work isn't running, with the same code and rules. */
-export async function openDataFile(core: B4WorkCore): Promise<AgentApi> {
+export async function openDataFile(
+  core: B4WorkCore,
+  options: { timezoneSync?: TimezoneSync } = {},
+): Promise<AgentApi> {
   const { createApp } = await import("../app.ts");
   const agentToken = randomUUID();
-  const app = createApp(core, { authToken: randomUUID(), agentToken });
+  const app = createApp(core, {
+    authToken: randomUUID(),
+    agentToken,
+    timezoneSync: options.timezoneSync,
+  });
   return createApi(agentToken, (path, init) => app.request(path, init));
 }
 

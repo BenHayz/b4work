@@ -1,4 +1,5 @@
 import { type B4WorkCore, isRoutineDue } from "@b4work/core";
+import { type TimezoneSync, getDefaultTimezoneSync } from "./timezone.ts";
 
 export interface RoutineSchedulerHandle {
   stop: () => void;
@@ -15,9 +16,11 @@ export function startRoutineScheduler(
   options: {
     intervalMs?: number;
     shutdownSignal?: AbortSignal;
+    timezoneSync?: TimezoneSync;
   } = {},
 ): RoutineSchedulerHandle {
   const intervalMs = options.intervalMs ?? 5 * 60 * 1000;
+  const timezoneSync = options.timezoneSync ?? getDefaultTimezoneSync();
   let running = false;
   let stopped = false;
 
@@ -25,6 +28,7 @@ export function startRoutineScheduler(
     if (running || stopped || options.shutdownSignal?.aborted) return;
     running = true;
     try {
+      timezoneSync.syncNow();
       const routines = core.listRoutines();
       const now = new Date();
       for (const routine of routines) {
