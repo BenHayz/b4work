@@ -14,6 +14,7 @@ import type {
   BackupSource,
   BackupVerifyResult,
   BatchUndoSkippedItem,
+  BootstrapActiveCycle,
   BootstrapPayload,
   BrowserAccessSettings,
   BulkDeleteItemsInput,
@@ -37,6 +38,7 @@ import type {
   CreateUserPageTemplateInput,
   Cycle,
   CycleWithProgress,
+  DailyCapacitySettings,
   DeleteOlderBackupsInput,
   DeleteOlderBackupsResult,
   DeletePageRevisionResult,
@@ -455,6 +457,12 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
+  updateDailyCapacity: (dailyCapacityMinutes: number | null) =>
+    apiFetch<DailyCapacitySettings>("/api/settings/daily-capacity", {
+      method: "PUT",
+      body: JSON.stringify({ dailyCapacityMinutes }),
+    }),
+
   getBootstrap: (dateKey: string) => {
     const qs = new URLSearchParams({ date: dateKey });
     const tz = getBrowserTimeZone();
@@ -635,6 +643,14 @@ export const api = {
 
   listCycles: (spaceId: string) =>
     apiFetch<{ cycles: CycleWithProgress[] }>(`/api/spaces/${spaceId}/cycles`),
+
+  listAllCycles: (params?: { spaceId?: string; includeCompleted?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.spaceId) qs.set("spaceId", params.spaceId);
+    if (params?.includeCompleted) qs.set("includeCompleted", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{ cycles: BootstrapActiveCycle[] }>(`/api/cycles${suffix}`);
+  },
 
   createCycle: (input: CreateCycleInput, options?: { batchId?: string }) =>
     apiFetch<{ cycle: Cycle }>(`/api/spaces/${input.spaceId}/cycles`, {

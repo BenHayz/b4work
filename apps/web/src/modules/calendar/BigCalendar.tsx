@@ -1,5 +1,5 @@
-import type { Item } from "@b4work/contracts";
-import { formatDuration, shiftDateKey } from "@b4work/contracts/date";
+import type { BootstrapActiveCycle, Item } from "@b4work/contracts";
+import { formatDateRange, shiftDateKey } from "@b4work/contracts/date";
 import {
   type CollisionDetection,
   DndContext,
@@ -12,9 +12,11 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { Plus } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { AlertTriangle, Plus } from "lucide-react";
 import {
   type CSSProperties,
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   useLayoutEffect,
@@ -24,6 +26,7 @@ import {
 } from "react";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { dayInWords } from "../../lib/date.ts";
+import { formatDaySumCompact } from "../../lib/dayEffort.ts";
 import { isEditableElement, isFieldGoneSuppressed } from "../../lib/shortcutState.ts";
 import { TIMES_OF_DAY, timeOfDay } from "../../lib/timeOfDay.ts";
 import { AddOnDay } from "./AddOnDay.tsx";
@@ -31,7 +34,13 @@ import { DayLink } from "./DayLink.tsx";
 import { EntryCard } from "./EntryCard.tsx";
 import type { CalendarContext } from "./context.ts";
 import type { Period } from "./days.ts";
-import { type Entry, minutesToDo } from "./entries.ts";
+import {
+  type CycleWeekSegment,
+  type Entry,
+  effortOfEntries,
+  packCyclesForWeek,
+  previewDayEffort,
+} from "./entries.ts";
 
 /** Where an item loses its day. */
 export const NO_DAY = "no-day";
@@ -62,6 +71,7 @@ const SHOWS = 300;
 export function BigCalendar(props: {
   period: Period;
   days: ReadonlyMap<string, Entry[]>;
+  cycles?: readonly BootstrapActiveCycle[];
   context: CalendarContext;
   /** How much room the page needs above and below the table, in pixels. */
   around: number;
@@ -72,7 +82,7 @@ export function BigCalendar(props: {
   /** Items without a day, next to the table. */
   list: ReactNode;
 }) {
-  const { period, days, context, onMove } = props;
+  const { period, days, cycles = [], context, onMove } = props;
   const [dragged, setDragged] = useState<Dragged | null>(null);
   const followed = useRef<Followed | null>(null);
   const sensors = useSensors(
@@ -126,9 +136,10 @@ export function BigCalendar(props: {
               key={`${period.range}:${period.from}`}
               period={period}
               days={days}
+              cycles={cycles}
               context={context}
               around={props.around}
-              draggedFrom={dragged && "entry" in dragged ? dragged.entry.dateKey : undefined}
+              dragged={dragged}
               followed={followed}
               onMoveBy={moveBy}
             />
@@ -188,14 +199,16 @@ function onResize(onChange: () => void): () => void {
 function DaysTable(props: {
   period: Period;
   days: ReadonlyMap<string, Entry[]>;
+  cycles: readonly BootstrapActiveCycle[];
   context: CalendarContext;
   around: number;
-  /** The day of the entry that is being dragged. */
-  draggedFrom: string | undefined;
+  /** What is currently being dragged, for live effort preview on hovered days. */
+  dragged: Dragged | null;
   followed: { current: Followed | null };
   onMoveBy: (entry: Entry, by: number) => void;
 }) {
-  const { period, days, context, followed } = props;
+  const { period, days, cycles, context, dragged, followed } = props;
+  const draggedFrom = dragged && "entry" in dragged ? dragged.entry.dateKey : undefined;
   const tableRef = useRef<HTMLTableElement | null>(null);
   /** The days that show everything, although it is a lot. */
   const [openDays, setOpenDays] = useState<readonly string[]>([]);
@@ -203,12 +216,13 @@ function DaysTable(props: {
   // All weeks are as high as they have to be to fill the window together
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
   const line = window.matchMedia("(pointer: coarse)").matches ? LINE_FOR_FINGERS : LINE;
+  const isWeek = period.range === "week";
+  const dayHead = !isWeek && context.dailyCapacityMinutes ? DAY_HEAD + 8 : DAY_HEAD;
   const height = Math.max(
-    DAY_HEAD + 3 * line,
+    dayHead + 3 * line,
     Math.floor((windowHeight - props.around) / period.weeks.length),
   );
-  const isWeek = period.range === "week";
-  const lines = isWeek ? Number.POSITIVE_INFINITY : Math.floor((height - DAY_HEAD) / line);
+  const lines = isWeek ? Number.POSITIVE_INFINITY : Math.floor((height - dayHead) / line);
 
   // An entry that moves to another day is a new element there, which the keyboard has to find again
   useLayoutEffect(() => {
@@ -289,33 +303,42 @@ function DaysTable(props: {
         </tr>
       </thead>
       <tbody>
-        {period.weeks.map((week) => (
-          <tr key={week[0]}>
-            {week.map((dateKey) => {
-              const entries = days.get(dateKey) ?? [];
-              const isOpen = openDays.includes(dateKey);
-              const showsAll = isOpen || entries.length <= lines;
-              return (
-                <Day
-                  key={dateKey}
-                  dateKey={dateKey}
-                  entries={entries}
-                  shownCount={showsAll ? entries.length : Math.max(1, lines - 1)}
-                  isOutside={!period.has(dateKey)}
-                  isWeek={isWeek}
-                  draggedFrom={props.draggedFrom}
-                  context={context}
-                  onShowAll={(all) =>
-                    setOpenDays((open) =>
-                      all ? [...open, dateKey] : open.filter((day) => day !== dateKey),
-                    )
-                  }
-                  canShowLess={isOpen && entries.length > lines}
-                />
-              );
-            })}
-          </tr>
-        ))}
+        {period.weeks.map((week) => {
+          const cycleLanes = packCyclesForWeek(cycles, week);
+          return (
+            <Fragment key={week[0]}>
+              {cycleLanes.length > 0 && (
+                <CycleWeekRow lanes={cycleLanes} hidesSpaces={context.hidesSpaces} />
+              )}
+              <tr>
+                {week.map((dateKey) => {
+                  const entries = days.get(dateKey) ?? [];
+                  const isOpen = openDays.includes(dateKey);
+                  const showsAll = isOpen || entries.length <= lines;
+                  return (
+                    <Day
+                      key={dateKey}
+                      dateKey={dateKey}
+                      entries={entries}
+                      shownCount={showsAll ? entries.length : Math.max(1, lines - 1)}
+                      isOutside={!period.has(dateKey)}
+                      isWeek={isWeek}
+                      dragged={dragged}
+                      draggedFrom={draggedFrom}
+                      context={context}
+                      onShowAll={(all) =>
+                        setOpenDays((open) =>
+                          all ? [...open, dateKey] : open.filter((day) => day !== dateKey),
+                        )
+                      }
+                      canShowLess={isOpen && entries.length > lines}
+                    />
+                  );
+                })}
+              </tr>
+            </Fragment>
+          );
+        })}
       </tbody>
     </table>
   );
@@ -323,6 +346,75 @@ function DaysTable(props: {
 
 /** What the arrow keys stop at in a day. */
 const stopsOf = (day: HTMLElement) => [...day.querySelectorAll<HTMLElement>("[data-stop]")];
+
+function CycleWeekRow(props: { lanes: readonly CycleWeekSegment[][]; hidesSpaces: boolean }) {
+  return (
+    <tr data-cycle-lane="">
+      <td colSpan={7} className="border-t border-border-subtle bg-surface-base/40 px-1 py-1">
+        <div className="space-y-1">
+          {props.lanes.map((lane, laneIndex) => (
+            <div key={`${lane[0]?.cycle.id ?? laneIndex}`} className="grid grid-cols-7 gap-x-1">
+              {lane.map((seg) => {
+                const { cycle } = seg;
+                const dates = formatDateRange(cycle.startDate, cycle.endDate);
+                const label = props.hidesSpaces ? cycle.name : `${cycle.name} · ${cycle.spaceName}`;
+                const progress =
+                  cycle.totalItems > 0 ? `${cycle.completedItems} of ${cycle.totalItems} done` : "";
+                const fullDescription = [label, dates, progress].filter(Boolean).join(" · ");
+                const isDone = cycle.status === "completed";
+                const isOverdue = cycle.status === "overdue";
+                return (
+                  <Link
+                    key={cycle.id}
+                    to="/s/$slug"
+                    params={{ slug: cycle.spaceSlug }}
+                    search={{ view: "cycles", cycle: cycle.id }}
+                    data-cycle-id={cycle.id}
+                    data-cycle-start={seg.startsThisWeek ? "true" : undefined}
+                    data-cycle-end={seg.endsThisWeek ? "true" : undefined}
+                    aria-label={fullDescription}
+                    title={fullDescription}
+                    style={
+                      {
+                        gridColumn: `${seg.startCol} / ${seg.endCol + 1}`,
+                        "--cycle-tint": cycle.spaceColor,
+                      } as CSSProperties
+                    }
+                    className={`flex h-5 min-w-0 items-center gap-1.5 px-1.5 text-[11px] leading-none outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
+                      seg.startsThisWeek
+                        ? "rounded-l border-l-2 border-l-(--cycle-tint)"
+                        : "border-l border-dashed border-l-(--cycle-tint)/60"
+                    } ${
+                      seg.endsThisWeek
+                        ? "rounded-r border-r-2 border-r-(--cycle-tint)"
+                        : "border-r border-dashed border-r-(--cycle-tint)/60"
+                    } ${
+                      isOverdue
+                        ? "bg-warning/15 text-warning hover:bg-warning/25"
+                        : isDone
+                          ? "bg-surface-hover/50 text-ink-muted hover:bg-surface-hover"
+                          : "bg-[color-mix(in_oklab,var(--cycle-tint)_14%,var(--color-surface-elevated))] text-ink-primary hover:bg-[color-mix(in_oklab,var(--cycle-tint)_24%,var(--color-surface-elevated))]"
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
+                    {seg.endsThisWeek && (
+                      <span
+                        aria-hidden="true"
+                        className="shrink-0 text-[10px] font-normal text-ink-muted"
+                      >
+                        ends
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </td>
+    </tr>
+  );
+}
 
 function Day(props: {
   dateKey: string;
@@ -334,15 +426,27 @@ function Day(props: {
   /** Part of the month before or after. */
   isOutside: boolean;
   isWeek: boolean;
+  dragged: Dragged | null;
   draggedFrom: string | undefined;
   context: CalendarContext;
 }) {
-  const { dateKey, entries, shownCount, isWeek, context } = props;
-  const { todayKey, adding } = context;
+  const { dateKey, entries, shownCount, isWeek, dragged, context } = props;
+  const { todayKey, adding, dailyCapacityMinutes } = context;
   const { setNodeRef, isOver } = useDroppable({ id: `day:${dateKey}`, data: { dateKey } });
   const day = dayInWords(dateKey, todayKey);
   const isAdding = adding.draft?.dateKey === dateKey;
-  const minutes = isWeek ? minutesToDo(entries) : 0;
+  const isPreviewing = isOver && dragged !== null && props.draggedFrom !== dateKey;
+  const effort = isPreviewing
+    ? previewDayEffort(entries, dateKey, dragged)
+    : effortOfEntries(entries);
+  const sum = formatDaySumCompact(effort, dailyCapacityMinutes);
+  const showsSumText = effort.minutes > 0 && (isWeek || sum.overCapacity || isPreviewing);
+  const showsCapacityBar =
+    !isWeek && dailyCapacityMinutes !== null && dailyCapacityMinutes > 0 && effort.minutes > 0;
+  const fillPercent =
+    showsCapacityBar && dailyCapacityMinutes
+      ? Math.min(100, Math.round((effort.minutes / dailyCapacityMinutes) * 100))
+      : 0;
   // Text that someone has started comes along to the day they click next
   const add = () => adding.setDraft((now) => ({ dateKey, text: now?.text ?? "" }));
 
@@ -360,12 +464,22 @@ function Day(props: {
     >
       <div className="mb-0.5 flex h-6 items-center justify-between gap-1">
         <DayLink dateKey={dateKey} context={context} isQuiet={props.isOutside} />
-        {minutes > 0 && (
+        {showsSumText && (
           <span
-            title="Work that is planned for this day"
-            className="mr-auto truncate text-[11px] text-ink-muted"
+            title={sum.title}
+            data-day-sum=""
+            data-over-capacity={sum.overCapacity ? "true" : undefined}
+            data-drag-preview={isPreviewing ? "true" : undefined}
+            className={`mr-auto inline-flex min-w-0 items-center gap-0.5 truncate text-[11px] ${
+              sum.overCapacity
+                ? "font-medium text-warning"
+                : isPreviewing
+                  ? "font-medium text-accent"
+                  : "text-ink-muted"
+            }`}
           >
-            ~{formatDuration(minutes)}
+            {sum.overCapacity && <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0" />}
+            <span className="truncate">{sum.text}</span>
           </span>
         )}
         <button
@@ -382,6 +496,28 @@ function Day(props: {
           <Plus className="h-3.5 w-3.5" />
         </button>
       </div>
+      {showsCapacityBar && dailyCapacityMinutes && (
+        <div
+          title={sum.title}
+          data-capacity-bar="true"
+          data-capacity-fill={fillPercent}
+          data-over-capacity={sum.overCapacity ? "true" : undefined}
+          className="mb-1 h-1 w-full overflow-hidden rounded-full bg-border-subtle/80"
+        >
+          <span className="sr-only">{sum.title}</span>
+          <div
+            style={{ width: `${fillPercent}%` }}
+            className={`h-full rounded-full transition-[width] ${
+              sum.overCapacity ? "bg-warning" : isPreviewing ? "bg-accent" : "bg-accent/65"
+            }`}
+          />
+        </div>
+      )}
+      {isWeek && effort.minutes > 0 && effort.unestimatedCount > 0 && (
+        <p className="mb-1 px-1 text-[11px] text-ink-muted">
+          and {effort.unestimatedCount} without an estimate
+        </p>
+      )}
       {isAdding && (
         <div className="mb-1">
           <AddOnDay dateKey={dateKey} context={context} small />

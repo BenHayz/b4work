@@ -317,7 +317,7 @@ describe("the menu of an item", () => {
     const { label } = await api.createLabel({ spaceId: space.id, name: "big", color: "#10b981" });
     const item = await addItem("Buy ovens", {
       spaceId: space.id,
-      description: "Two of them",
+      description: "Two of them\n- [x] Measure door\n- [ ] Check power",
       priority: "high",
       labelIds: [label.id],
     });
@@ -335,7 +335,7 @@ describe("the menu of an item", () => {
       {
         name: "Something big",
         title: "Buy ovens",
-        description: "Two of them",
+        description: "Two of them\n- [ ] Measure door\n- [ ] Check power",
         priority: "high",
         labelIds: [label.id],
         subtasks: ["Measure the kitchen"],

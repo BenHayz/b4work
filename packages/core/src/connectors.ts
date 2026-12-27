@@ -24,7 +24,12 @@ export interface ParsedIcsEvent {
   description: string;
   location: string;
   dateKey: string;
+  /** Inclusive end date (YYYY-MM-DD). Equals `dateKey` for single-day events. */
+  endDateKey?: string;
   startTimeLabel: string | null;
+  endTimeLabel?: string | null;
+  /** Elapsed minutes for timed events when `DTEND` or `DURATION` is present. */
+  durationMinutes?: number | null;
   allDay: boolean;
 }
 
@@ -97,10 +102,16 @@ function zonedWallClockToDate(
   }
 }
 
-function parseIcsDate(
-  rawVal: string,
-  tzid?: string,
-): { dateKey: string; startTimeLabel: string | null; allDay: boolean } | null {
+interface ParsedIcsDatePoint {
+  dateKey: string;
+  startTimeLabel: string | null;
+  allDay: boolean;
+  localDate: Date | null;
+  timestampMs: number | null;
+  isMidnight: boolean;
+}
+
+function parseIcsDatePoint(rawVal: string, tzid?: string): ParsedIcsDatePoint | null {
   const val = rawVal.trim();
   // All-day: YYYYMMDD
   const dateOnly = val.match(/^(\d{4})(\d{2})(\d{2})$/);
@@ -109,6 +120,9 @@ function parseIcsDate(
       dateKey: `${dateOnly[1]}-${dateOnly[2]}-${dateOnly[3]}`,
       startTimeLabel: null,
       allDay: true,
+      localDate: null,
+      timestampMs: null,
+      isMidnight: true,
     };
   }
   // Timestamp: YYYYMMDDTHHMMSS or YYYYMMDDTHHMMSSZ
@@ -141,6 +155,165 @@ function parseIcsDate(
     dateKey,
     startTimeLabel: `${hh}:${mm}`,
     allDay: false,
+    localDate: dt,
+    timestampMs: dt.getTime(),
+    isMidnight: dt.getHours() === 0 && dt.getMinutes() === 0 && dt.getSeconds() === 0,
+  };
+}
+
+function parseIcsDate(
+  rawVal: string,
+  tzid?: string,
+): { dateKey: string; startTimeLabel: string | null; allDay: boolean } | null {
+  const pt = parseIcsDatePoint(rawVal, tzid);
+  if (!pt) return null;
+  return { dateKey: pt.dateKey, startTimeLabel: pt.startTimeLabel, allDay: pt.allDay };
+}
+
+/**
+ * Parses an RFC 5545 positive `DURATION` (`P5D`, `P1W`, `PT2H30M`, `P1DT2H`, etc.).
+ * Negative or zero durations return `null`.
+ */
+function parseIcsDuration(rawVal: string): { days: number; seconds: number } | null {
+  const val = rawVal.trim();
+  const match = val.match(
+    /^([+-])?P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/i,
+  );
+  if (!match) return null;
+  if (match[1] === "-") return null;
+  const hasAny = match.slice(2).some((part) => part !== undefined);
+  if (!hasAny) return null;
+
+  const weeks = match[2] ? Number(match[2]) : 0;
+  const rawDays = match[3] ? Number(match[3]) : 0;
+  const hours = match[4] ? Number(match[4]) : 0;
+  const minutes = match[5] ? Number(match[5]) : 0;
+  const secs = match[6] ? Number(match[6]) : 0;
+
+  const days = weeks * 7 + rawDays;
+  const seconds = hours * 3600 + minutes * 60 + secs;
+  if (days === 0 && seconds === 0) return null;
+  if (days > 3660 || seconds > 3660 * 86_400) return null;
+  return { days, seconds };
+}
+
+function resolveIcsEndAndDuration(
+  start: ParsedIcsDatePoint,
+  dtendRaw: string,
+  dtendTzid: string | undefined,
+  durationRaw: string,
+): { endDateKey: string; endTimeLabel: string | null; durationMinutes: number | null } {
+  let endDateKey = start.dateKey;
+  let endTimeLabel: string | null = null;
+  let durationMinutes: number | null = null;
+
+  if (dtendRaw) {
+    const end = parseIcsDatePoint(dtendRaw, dtendTzid);
+    if (end) {
+      if (start.allDay) {
+        if (end.allDay || end.isMidnight) {
+          const inclusive = shiftDateKey(end.dateKey, -1);
+          endDateKey = inclusive >= start.dateKey ? inclusive : start.dateKey;
+        } else {
+          endDateKey = end.dateKey >= start.dateKey ? end.dateKey : start.dateKey;
+        }
+      } else if (!end.allDay && start.timestampMs !== null && end.timestampMs !== null) {
+        const diffMs = end.timestampMs - start.timestampMs;
+        if (diffMs > 0) {
+          durationMinutes = Math.round(diffMs / 60_000);
+          if (end.isMidnight && end.dateKey > start.dateKey) {
+            const inclusive = shiftDateKey(end.dateKey, -1);
+            endDateKey = inclusive >= start.dateKey ? inclusive : start.dateKey;
+            endTimeLabel = endDateKey === start.dateKey ? "00:00" : null;
+          } else {
+            endDateKey = end.dateKey >= start.dateKey ? end.dateKey : start.dateKey;
+            endTimeLabel = end.startTimeLabel;
+          }
+        }
+      } else if (end.allDay) {
+        const inclusive = shiftDateKey(end.dateKey, -1);
+        endDateKey = inclusive >= start.dateKey ? inclusive : start.dateKey;
+      }
+    }
+  } else if (durationRaw) {
+    const dur = parseIcsDuration(durationRaw);
+    if (dur) {
+      if (start.allDay) {
+        const totalDays = dur.days + Math.floor(dur.seconds / 86_400);
+        if (totalDays >= 2) {
+          endDateKey = shiftDateKey(start.dateKey, totalDays - 1);
+        }
+      } else if (start.localDate) {
+        const endDt = new Date(start.localDate.getTime());
+        if (dur.days > 0) endDt.setDate(endDt.getDate() + dur.days);
+        if (dur.seconds > 0) endDt.setTime(endDt.getTime() + dur.seconds * 1000);
+        const diffMs = endDt.getTime() - start.localDate.getTime();
+        if (diffMs > 0) {
+          durationMinutes = Math.round(diffMs / 60_000);
+          const rawEndKey = getLocalDateKey(endDt);
+          const isMidnight =
+            endDt.getHours() === 0 && endDt.getMinutes() === 0 && endDt.getSeconds() === 0;
+          if (isMidnight && rawEndKey > start.dateKey) {
+            const inclusive = shiftDateKey(rawEndKey, -1);
+            endDateKey = inclusive >= start.dateKey ? inclusive : start.dateKey;
+            endTimeLabel = endDateKey === start.dateKey ? "00:00" : null;
+          } else {
+            endDateKey = rawEndKey >= start.dateKey ? rawEndKey : start.dateKey;
+            const hh = String(endDt.getHours()).padStart(2, "0");
+            const mm = String(endDt.getMinutes()).padStart(2, "0");
+            endTimeLabel = `${hh}:${mm}`;
+          }
+        }
+      }
+    }
+  }
+
+  // Cap unreasonable spans so malformed calendars cannot expand thousands of days.
+  if (diffDaysSimple(start.dateKey, endDateKey) > 365) {
+    endDateKey = shiftDateKey(start.dateKey, 365);
+  }
+
+  return { endDateKey, endTimeLabel, durationMinutes };
+}
+
+function icsEstimatedMinutes(ev: ParsedIcsEvent): number | null {
+  if (ev.allDay) return null;
+  if (ev.endDateKey && ev.endDateKey > ev.dateKey) return null;
+  if (ev.durationMinutes === null || ev.durationMinutes === undefined) return null;
+  if (ev.durationMinutes < 1 || ev.durationMinutes >= 1440) return null;
+  return Math.min(480, ev.durationMinutes);
+}
+
+function buildIcsEventPayload(ev: ParsedIcsEvent): {
+  title: string;
+  description: string;
+  estimatedMinutes: number | null;
+  meta: Record<string, unknown>;
+} {
+  const isMultiDay = Boolean(ev.endDateKey && ev.endDateKey > ev.dateKey);
+  const title = ev.startTimeLabel ? `${ev.startTimeLabel} ${ev.summary}` : ev.summary;
+  const descParts: string[] = [];
+  if (isMultiDay && ev.endDateKey) {
+    descParts.push(
+      ev.endTimeLabel ? `Ends: ${ev.endDateKey} ${ev.endTimeLabel}` : `Ends: ${ev.endDateKey}`,
+    );
+  }
+  if (ev.location) descParts.push(`Location: ${ev.location}`);
+  if (ev.description) descParts.push(ev.description);
+  const meta: Record<string, unknown> = {
+    connector: "ics",
+    uid: ev.uid,
+    startTime: ev.startTimeLabel,
+    location: ev.location || null,
+    allDay: ev.allDay,
+    endDate: isMultiDay ? (ev.endDateKey ?? null) : null,
+    endTime: ev.endTimeLabel ?? null,
+  };
+  return {
+    title: title.slice(0, 240),
+    description: descParts.join("\n\n"),
+    estimatedMinutes: icsEstimatedMinutes(ev),
+    meta,
   };
 }
 
@@ -166,6 +339,9 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
   let location = "";
   let dtstartRaw = "";
   let dtstartTzid: string | undefined;
+  let dtendRaw = "";
+  let dtendTzid: string | undefined;
+  let durationRaw = "";
   let status = "";
 
   for (const line of lines) {
@@ -184,6 +360,9 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
         location = "";
         dtstartRaw = "";
         dtstartTzid = undefined;
+        dtendRaw = "";
+        dtendTzid = undefined;
+        durationRaw = "";
         status = "";
       }
       continue;
@@ -201,8 +380,14 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
             cancelledOverridesByUid.set(uid, set);
           }
         } else {
-          const parsedDate = parseIcsDate(dtstartRaw, dtstartTzid);
+          const parsedDate = parseIcsDatePoint(dtstartRaw, dtstartTzid);
           if (parsedDate && summary) {
+            const resolvedEnd = resolveIcsEndAndDuration(
+              parsedDate,
+              dtendRaw,
+              dtendTzid,
+              durationRaw,
+            );
             events.push({
               uid: uid || `${parsedDate.dateKey}-${summary.slice(0, 32)}`,
               ...(recurrenceId ? { recurrenceId } : {}),
@@ -213,7 +398,10 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
               description,
               location,
               dateKey: parsedDate.dateKey,
+              endDateKey: resolvedEnd.endDateKey,
               startTimeLabel: parsedDate.startTimeLabel,
+              endTimeLabel: resolvedEnd.endTimeLabel,
+              durationMinutes: resolvedEnd.durationMinutes,
               allDay: parsedDate.allDay,
             });
           }
@@ -272,6 +460,15 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
         dtstartTzid = tzParam ? tzParam.slice(5).replace(/^"|"$/g, "").trim() : undefined;
         break;
       }
+      case "DTEND": {
+        dtendRaw = value.trim();
+        const tzParam = paramParts.slice(1).find((p) => p.toUpperCase().startsWith("TZID="));
+        dtendTzid = tzParam ? tzParam.slice(5).replace(/^"|"$/g, "").trim() : undefined;
+        break;
+      }
+      case "DURATION":
+        durationRaw = value.trim();
+        break;
       case "STATUS":
         status = value.trim();
         break;
@@ -390,10 +587,19 @@ export function expandIcsEventOccurrences(
   toKey: string,
   suppressedDateKeys?: ReadonlySet<string>,
 ): ExpandedIcsOccurrence[] {
+  const spanDaysOffset =
+    ev.endDateKey && ev.endDateKey > ev.dateKey
+      ? Math.max(0, diffDaysSimple(ev.dateKey, ev.endDateKey))
+      : 0;
+  const occEndFor = (startKey: string): string =>
+    spanDaysOffset > 0 ? shiftDateKey(startKey, spanDaysOffset) : startKey;
+  const effectiveFromKey = spanDaysOffset > 0 ? shiftDateKey(fromKey, -spanDaysOffset) : fromKey;
+
   const fallbackDtstart = (): ExpandedIcsOccurrence[] => {
     const excluded = new Set<string>([...(ev.exdates ?? []), ...(suppressedDateKeys ?? [])]);
-    if (ev.dateKey >= fromKey && ev.dateKey <= toKey && !excluded.has(ev.dateKey)) {
-      return [{ ...ev, fromRrule: false }];
+    const endKey = occEndFor(ev.dateKey);
+    if (ev.dateKey <= toKey && endKey >= fromKey && !excluded.has(ev.dateKey)) {
+      return [{ ...ev, endDateKey: endKey, fromRrule: false }];
     }
     return [];
   };
@@ -468,8 +674,8 @@ export function expandIcsEventOccurrences(
 
     let cursor = ev.dateKey;
     // Fast-forward old unbounded DAILY series straight to the sync window so >5yr series never hit MAX_STEPS!
-    if (!hasCount && cursor < fromKey) {
-      const gapDays = diffDaysSimple(cursor, fromKey);
+    if (!hasCount && cursor < effectiveFromKey) {
+      const gapDays = diffDaysSimple(cursor, effectiveFromKey);
       const jumpSteps = Math.floor(gapDays / interval);
       if (jumpSteps > 0) {
         cursor = shiftDateKey(cursor, jumpSteps * interval);
@@ -480,8 +686,8 @@ export function expandIcsEventOccurrences(
       if (!allowedDows || allowedDows.has(dateKeyDayOfWeek(cursor))) {
         totalGenerated += 1;
         if (totalGenerated > maxCount) break;
-        if (cursor >= fromKey && !excluded.has(cursor)) {
-          results.push({ ...ev, dateKey: cursor, fromRrule: true });
+        if (cursor >= effectiveFromKey && !excluded.has(cursor)) {
+          results.push({ ...ev, dateKey: cursor, endDateKey: occEndFor(cursor), fromRrule: true });
           if (results.length >= MAX_WINDOW_RESULTS) break;
         }
       }
@@ -506,9 +712,9 @@ export function expandIcsEventOccurrences(
 
     const startDow = dateKeyDayOfWeek(ev.dateKey);
     let weekStart = shiftDateKey(ev.dateKey, -offsetFromWkst(startDow));
-    // Fast-forward old unbounded WEEKLY series to just before `fromKey`
-    if (!hasCount && shiftDateKey(weekStart, 6) < fromKey) {
-      const gapDays = diffDaysSimple(weekStart, fromKey);
+    // Fast-forward old unbounded WEEKLY series to just before `effectiveFromKey`
+    if (!hasCount && shiftDateKey(weekStart, 6) < effectiveFromKey) {
+      const gapDays = diffDaysSimple(weekStart, effectiveFromKey);
       const jumpWeeks = Math.floor(gapDays / (7 * interval));
       if (jumpWeeks > 0) {
         weekStart = shiftDateKey(weekStart, jumpWeeks * 7 * interval);
@@ -522,8 +728,8 @@ export function expandIcsEventOccurrences(
         if (occ > upperBound) break;
         totalGenerated += 1;
         if (totalGenerated > maxCount) break;
-        if (occ >= fromKey && !excluded.has(occ)) {
-          results.push({ ...ev, dateKey: occ, fromRrule: true });
+        if (occ >= effectiveFromKey && !excluded.has(occ)) {
+          results.push({ ...ev, dateKey: occ, endDateKey: occEndFor(occ), fromRrule: true });
           if (results.length >= MAX_WINDOW_RESULTS) break;
         }
       }
@@ -541,8 +747,8 @@ export function expandIcsEventOccurrences(
     const origDay = startD ?? 1;
 
     let step = 0;
-    if (!hasCount && ev.dateKey < fromKey) {
-      const [fromY, fromM] = fromKey.split("-").map(Number);
+    if (!hasCount && ev.dateKey < effectiveFromKey) {
+      const [fromY, fromM] = effectiveFromKey.split("-").map(Number);
       const monthGap = ((fromY ?? startYear) - startYear) * 12 + ((fromM ?? 1) - 1 - startMonth0);
       const jump = Math.floor(monthGap / interval);
       if (jump > 0) step = jump;
@@ -572,8 +778,8 @@ export function expandIcsEventOccurrences(
         if (occ > upperBound) break;
         totalGenerated += 1;
         if (totalGenerated > maxCount) break;
-        if (occ >= fromKey && !excluded.has(occ)) {
-          results.push({ ...ev, dateKey: occ, fromRrule: true });
+        if (occ >= effectiveFromKey && !excluded.has(occ)) {
+          results.push({ ...ev, dateKey: occ, endDateKey: occEndFor(occ), fromRrule: true });
           if (results.length >= MAX_WINDOW_RESULTS) break;
         }
       }
@@ -687,7 +893,8 @@ export function syncIcsToCore(
     //    aged behind `fromKey` (which would wipe user notes, reschedules, and subtasks!).
     for (const ev of rawEvents) {
       if (!ev.recurrenceId) continue;
-      if (ev.dateKey >= fromKey && ev.dateKey <= toKey) continue;
+      const evEndKey = ev.endDateKey && ev.endDateKey > ev.dateKey ? ev.endDateKey : ev.dateKey;
+      if (ev.dateKey <= toKey && evEndKey >= fromKey) continue;
       const extRef = `ics:${ev.uid}:${ev.recurrenceDateKey ?? ev.recurrenceId}`.slice(0, 250);
       const existing = core.getActiveExternalItem("sense", extRef);
       if (!existing) continue;
@@ -696,26 +903,18 @@ export function syncIcsToCore(
       )?.scheduledFor;
       if (prevSyncedDate === ev.dateKey) continue;
 
-      const title = ev.startTimeLabel ? `${ev.startTimeLabel} ${ev.summary}` : ev.summary;
-      const descParts: string[] = [];
-      if (ev.location) descParts.push(`Location: ${ev.location}`);
-      if (ev.description) descParts.push(ev.description);
+      const payload = buildIcsEventPayload(ev);
       const outcome = core.upsertExternalItem(
         {
           source: "sense",
           externalRef: extRef,
           spaceId: input.spaceId ?? null,
           type: "task",
-          title: title.slice(0, 240),
-          description: descParts.join("\n\n"),
+          title: payload.title,
+          description: payload.description,
           scheduledFor: ev.dateKey,
-          meta: {
-            connector: "ics",
-            uid: ev.uid,
-            startTime: ev.startTimeLabel,
-            location: ev.location || null,
-            allDay: ev.allDay,
-          },
+          estimatedMinutes: payload.estimatedMinutes,
+          meta: payload.meta,
         },
         senseOptions,
       );
@@ -734,11 +933,7 @@ export function syncIcsToCore(
             ? `ics:${ev.uid}:${ev.dateKey}`
             : `ics:${ev.uid}`
       ).slice(0, 250);
-      const title = ev.startTimeLabel ? `${ev.startTimeLabel} ${ev.summary}` : ev.summary;
-      const descParts: string[] = [];
-      if (ev.location) descParts.push(`Location: ${ev.location}`);
-      if (ev.description) descParts.push(ev.description);
-      const description = descParts.join("\n\n");
+      const payload = buildIcsEventPayload(ev);
 
       const outcome = core.upsertExternalItem(
         {
@@ -746,16 +941,11 @@ export function syncIcsToCore(
           externalRef: extRef,
           spaceId: input.spaceId ?? null,
           type: "task",
-          title: title.slice(0, 240),
-          description,
+          title: payload.title,
+          description: payload.description,
           scheduledFor: ev.dateKey,
-          meta: {
-            connector: "ics",
-            uid: ev.uid,
-            startTime: ev.startTimeLabel,
-            location: ev.location || null,
-            allDay: ev.allDay,
-          },
+          estimatedMinutes: payload.estimatedMinutes,
+          meta: payload.meta,
         },
         senseOptions,
       );

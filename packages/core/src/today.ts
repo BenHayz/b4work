@@ -13,6 +13,7 @@ import type { CoreContext, MutationOptions } from "./context.ts";
 import { DUE_SOON_DAYS, listDueItems, waitingOnAfterLater } from "./deadlines.ts";
 import { B4WorkError } from "./errors.ts";
 import { getFocusSummaryForDate } from "./focus.ts";
+import { ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
 import { getActiveBlockerCounts, getActiveBlockingCounts, getSubtaskCounts } from "./items.ts";
 import { type ItemRow, mapItemRow, safeJsonParse } from "./mappers.ts";
 import { listSpaces } from "./spaces.ts";
@@ -140,7 +141,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
          AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
          AND i.scheduled_for IS NOT NULL
-         AND i.scheduled_for < ?
+         AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?
          -- Those are in Needs me already
          AND i.waiting_on IS NOT 'me'
        ORDER BY i.scheduled_for ASC, i.position ASC
@@ -161,7 +162,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
            AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
            AND i.scheduled_for IS NOT NULL
-           AND i.scheduled_for < ?
+           AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?
            AND i.waiting_on IS NOT 'me'`,
       )
       .get(targetDate) as { cnt: number }
@@ -175,11 +176,13 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
-         AND i.scheduled_for = ?
+         AND i.scheduled_for IS NOT NULL
+         AND i.scheduled_for <= ?
+         AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?
        ORDER BY (i.completed_at IS NOT NULL) ASC, i.position ASC, i.created_at DESC
        LIMIT 200`,
     )
-    .all(targetDate) as unknown as ItemRow[];
+    .all(targetDate, targetDate) as unknown as ItemRow[];
 
   const scheduledCounts = ctx.conn.db
     .prepare(
@@ -193,9 +196,11 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
-         AND i.scheduled_for = ?`,
+         AND i.scheduled_for IS NOT NULL
+         AND i.scheduled_for <= ?
+         AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?`,
     )
-    .get(targetDate) as { total: number; openTotal: number; doneTotal: number };
+    .get(targetDate, targetDate) as { total: number; openTotal: number; doneTotal: number };
 
   const agentsMode =
     ctx.listEffectiveModules().find((m) => m.manifest.id === "agents")?.globalMode ?? "disabled";
@@ -378,7 +383,20 @@ export function reorderTodayItems(
       if (existing.archivedAt !== null) {
         throw new B4WorkError("VALIDATION", `Cannot reorder archived item: ${mv.id}`);
       }
-      if (existing.scheduledFor !== targetDate) {
+      const rawEnd = existing.meta.endDate;
+      const effectiveEnd =
+        typeof rawEnd === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) &&
+        existing.scheduledFor !== null &&
+        rawEnd >= existing.scheduledFor
+          ? rawEnd
+          : existing.scheduledFor;
+      const isOnTargetDate =
+        existing.scheduledFor !== null &&
+        effectiveEnd !== null &&
+        existing.scheduledFor <= targetDate &&
+        effectiveEnd >= targetDate;
+      if (!isOnTargetDate) {
         throw new B4WorkError(
           "VALIDATION",
           `Item "${existing.title}" is not scheduled for ${targetDate}`,
@@ -534,7 +552,7 @@ export function welcomeBackClear(
            AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
            AND i.scheduled_for IS NOT NULL
-           AND i.scheduled_for < ?
+           AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?
            AND i.waiting_on IS NOT 'me'
          ORDER BY i.scheduled_for ASC, i.position ASC`,
       )
