@@ -65,6 +65,7 @@ function MarkdownFolder(props: { savedDir: string }) {
 
   const write = useMutation({
     mutationFn: (options: WriteOptions) => api.exportVaultMirror(dir, options),
+    onError: () => setPreview(""),
     onSuccess: ({ result }, { dryRun, onlyFiles }) => {
       if (dryRun) {
         setPreview(describeWrite(result));
@@ -98,6 +99,7 @@ function MarkdownFolder(props: { savedDir: string }) {
         ...options,
         importNewPages: options.importNewPages ?? (addNewFiles && !options.onlyFiles),
       }),
+    onError: () => setPreview(""),
     onSuccess: ({ result }, { dryRun, onlyFiles, importNewPages }) => {
       setWarnings(result.warnings ?? []);
       if (dryRun) {

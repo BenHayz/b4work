@@ -3290,7 +3290,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         throw new B4WorkError(
           "VALIDATION",
           firstProblem
-            ? `Couldn't copy backups into that folder: ${firstProblem}`
+            ? firstProblem.startsWith("Couldn't ")
+              ? firstProblem
+              : `Couldn't copy backups into that folder: ${firstProblem}`
             : "Couldn't copy backups into that folder. Your current backup folder was kept.",
         );
       }
@@ -3345,7 +3347,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const safeDir =
       mode === "browse"
         ? resolveSafeBackupBrowseDir(picked, options.backupHomeDir)
-        : resolveSafeBackupCopyDir(picked, core.dbPath);
+        : resolveSafeBackupCopyDir(picked, core.dbPath, { homeDir: options.backupHomeDir });
     return c.json({ canceled: false, dir: safeDir });
   });
 
@@ -3470,9 +3472,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       overwriteDirty: parsed.overwriteDirty,
       onlyFiles: parsed.onlyFiles,
       dryRun: parsed.dryRun,
+      homeDir: options.backupHomeDir,
     });
     if (!parsed.dryRun) {
-      core.setVaultMirrorDir(result.targetDir, resolveMutationOptions(c.req.raw));
+      core.setVaultMirrorDir(result.targetDir, {
+        ...resolveMutationOptions(c.req.raw),
+        homeDir: options.backupHomeDir,
+      });
     }
     return c.json({ result });
   });
@@ -3515,9 +3521,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       onlyFiles: parsed.onlyFiles,
       dryRun: parsed.dryRun,
       importNewPages: parsed.importNewPages,
+      homeDir: options.backupHomeDir,
     });
     if (!parsed.dryRun) {
-      core.setVaultMirrorDir(result.sourceDir, opts);
+      core.setVaultMirrorDir(result.sourceDir, {
+        ...opts,
+        homeDir: options.backupHomeDir,
+      });
     }
     return c.json({ result });
   });

@@ -14,7 +14,7 @@ import { fileEnding, fileMarkdown, MAX_FILE_BYTES, readFileAddress } from "@b4wo
 import { z } from "zod";
 import type { B4WorkCore } from "./b4work.ts";
 import { addFile, addressFor, findFile, idOf } from "./files.ts";
-import { assertInsideRoot, assertNoSymlinkSegments } from "./mirrorPaths.ts";
+import { assertInsideRoot, assertNoSymlinkSegments, wrapFolderFsError } from "./mirrorPaths.ts";
 
 /*
  * Pictures and other files in the Markdown folder. Where a text in B4Work says
@@ -140,7 +140,10 @@ export class FolderFiles {
       if (!findFile(this.#core.filesDir, address)) {
         this.added.add(address);
         if (this.#dryRun) continue;
-        addFile(this.#core, { name, content: readFileSync(join(this.#root, path)) });
+        const content = wrapFolderFsError(this.#root, "read", () =>
+          readFileSync(join(this.#root, path)),
+        );
+        addFile(this.#core, { name, content });
       }
       const last = this.#known.get(path);
       if (last && this.#pathById.get(last.id) === path) this.#pathById.delete(last.id);
@@ -228,7 +231,10 @@ export class FolderFiles {
       const folders = ["."];
       let seen = 0;
       for (const folder of folders) {
-        for (const entry of readdirSync(join(this.#root, folder), { withFileTypes: true })) {
+        const entries = wrapFolderFsError(this.#root, "read", () =>
+          readdirSync(join(this.#root, folder), { withFileTypes: true }),
+        );
+        for (const entry of entries) {
           if (entry.name.startsWith(".")) continue;
           seen += 1;
           if (seen > MAX_FILES_LOOKED_AT) break;
@@ -273,7 +279,13 @@ export class FolderFiles {
       const known = this.#known.get(path);
       if (!found || found.size === 0 || found.size > MAX_FILE_BYTES) current = null;
       else if (known?.size === found.size && known.mtimeMs === found.mtimeMs) current = known;
-      else current = { id: idOf(readFileSync(join(this.#root, path))), ...found };
+      else
+        current = {
+          id: idOf(
+            wrapFolderFsError(this.#root, "read", () => readFileSync(join(this.#root, path))),
+          ),
+          ...found,
+        };
       this.#current.set(path, current);
     }
     return current;
@@ -283,14 +295,20 @@ export class FolderFiles {
   #copy(source: string, path: string, id: string): void {
     const full = assertInsideRoot(this.#root, join(this.#root, path));
     assertNoSymlinkSegments(this.#root, full);
-    mkdirSync(dirname(full), { recursive: true });
-    const part = join(dirname(full), `.b4work-tmp-${randomUUID()}`);
-    try {
-      copyFileSync(source, part, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
-      renameSync(part, full);
-    } finally {
-      rmSync(part, { force: true });
-    }
+    wrapFolderFsError(this.#root, "write", () => {
+      mkdirSync(dirname(full), { recursive: true });
+      const part = join(dirname(full), `.b4work-tmp-${randomUUID()}`);
+      try {
+        copyFileSync(source, part, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+        renameSync(part, full);
+      } finally {
+        try {
+          rmSync(part, { force: true });
+        } catch {
+          // Ignore cleanup errors on read-only/disconnected folders
+        }
+      }
+    });
     const written = this.#find(path);
     if (written) this.#known.set(path, { id, ...written });
     this.#current.delete(path);

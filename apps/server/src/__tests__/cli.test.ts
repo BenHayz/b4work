@@ -240,6 +240,64 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
         true,
       );
 
+      // Direct SQLite `add` resolves non-ASCII, emoji, symbol, and accent-insensitive #labels accurately (#81)
+      const lblHome = core.createLabel({ spaceId: null, name: "дом", color: "#10b981" });
+      const lblUrgent = core.createLabel({ spaceId: null, name: "срочно", color: "#ef4444" });
+      const lblNaive = core.createLabel({ spaceId: null, name: "naïve", color: "#f59e0b" });
+      const lblC = core.createLabel({ spaceId: null, name: "C", color: "#3b82f6" });
+      const lblCSharp = core.createLabel({ spaceId: null, name: "C#", color: "#06b6d4" });
+      const lblCpp = core.createLabel({ spaceId: null, name: "C++", color: "#8b5cf6" });
+      const lblFire = core.createLabel({ spaceId: null, name: "🔥", color: "#ec4899" });
+
+      const capRu = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: "Позвонить в банк #срочно",
+          dbPath,
+          explicitDbFlag: true,
+          json: true,
+          io: capRu.io,
+        }),
+      ).toBe(0);
+      const ruItem = (JSON.parse(capRu.getOut()) as { item: { title: string; labelIds: string[] } })
+        .item;
+      expect(ruItem.title).toBe("Позвонить в банк");
+      expect(ruItem.labelIds).toEqual([lblUrgent.id]);
+      expect(ruItem.labelIds).not.toContain(lblHome.id);
+
+      const capSymbols = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: "Port parser #C++ #C# #🔥 #naive",
+          dbPath,
+          explicitDbFlag: true,
+          json: true,
+          io: capSymbols.io,
+        }),
+      ).toBe(0);
+      const symItem = (
+        JSON.parse(capSymbols.getOut()) as { item: { title: string; labelIds: string[] } }
+      ).item;
+      expect(symItem.title).toBe("Port parser");
+      expect(symItem.labelIds).toEqual([lblCpp.id, lblCSharp.id, lblFire.id, lblNaive.id]);
+      expect(symItem.labelIds).not.toContain(lblC.id);
+
+      const capUnmatched = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: "Check #紧急 #!! #— #C--",
+          dbPath,
+          explicitDbFlag: true,
+          json: true,
+          io: capUnmatched.io,
+        }),
+      ).toBe(0);
+      const unmatchedItem = (
+        JSON.parse(capUnmatched.getOut()) as { item: { title: string; labelIds: string[] } }
+      ).item;
+      expect(unmatchedItem.title).toBe("Check #紧急 #!! #— #C--");
+      expect(unmatchedItem.labelIds).toEqual([]);
+
       // Direct SQLite `add` parses trailing "waiting for <person>" into waitingOn + waitingNote (#118)
       const capWait = makeCaptureIo();
       expect(
@@ -587,7 +645,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     }
 
     // 5. Wave 14C/14.5 CLI `b4work mirror export <dir> --dry-run --json` creates ZERO files, leaves DB bytes untouched (SF-1), and refuses missing --db / B4WORK_DB_PATH
-    const dryVaultDir = join(dir, "cli-dry-vault");
+    const dryVaultDir = join(makeTempDir(), "cli-dry-vault");
     const dbHashBefore = createHash("sha256").update(readFileSync(dbPath)).digest("hex");
     const { stdout: mirrorDryOut } = await execFileAsync(
       process.execPath,
@@ -1756,7 +1814,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
   it("Wave 19C (v1.2.0): CLI show, reply & mirror --import-new-pages over SQLite + live HTTP/SSE", async () => {
     const dir = mkdtempSync(join(tmpdir(), "b4work-cli-w19c-"));
     tempDirs.push(dir);
-    const dbPath = join(dir, "state.sqlite");
+    const dbPath = join(dir, "data", "state.sqlite");
     const vaultDir = join(dir, "vault");
 
     const seed = new B4WorkCore(dbPath);
@@ -2078,8 +2136,8 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
 
   it("`b4work mirror export` reports removed, renamed, changed, and another-B4Work file counts in dry-run and real output", async () => {
     const dir = makeTempDir();
-    const db1Path = join(dir, "m1.sqlite");
-    const db2Path = join(dir, "m2.sqlite");
+    const db1Path = join(dir, "data1", "m1.sqlite");
+    const db2Path = join(dir, "data2", "m2.sqlite");
     const vaultDir = join(dir, "shared-vault");
     const cliEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../cli.ts");
 
