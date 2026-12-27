@@ -1724,7 +1724,10 @@ export class B4WorkCore {
     }
   }
 
-  setVaultMirrorDir(dir: string | null, options: MutationOptions = {}): string | null {
+  setVaultMirrorDir(
+    dir: string | null,
+    options: MutationOptions & { homeDir?: string } = {},
+  ): string | null {
     if (options.actor && options.actor.type !== "user") {
       throw new B4WorkError("FORBIDDEN", "Only a human user may configure the Vault Mirror path");
     }
@@ -1732,7 +1735,10 @@ export class B4WorkCore {
       this.conn.db.prepare("DELETE FROM app_state WHERE key = 'vault_mirror_dir'").run();
       return null;
     }
-    const safeDir = resolveSafeMirrorDir(dir);
+    const safeDir = resolveSafeMirrorDir(dir, {
+      dbPath: this.dbPath,
+      homeDir: options.homeDir,
+    });
     this.conn.db
       .prepare(
         `INSERT INTO app_state (key, value_json, updated_at)
