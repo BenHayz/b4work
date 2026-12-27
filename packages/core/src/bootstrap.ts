@@ -23,6 +23,7 @@ import { listEvents } from "./events.ts";
 import { getFirstSteps, startFirstSteps } from "./firstSteps.ts";
 import { getActiveFocusSession } from "./focus.ts";
 import { listChatItemIds, listWaitingReplyItemIds } from "./itemChats.ts";
+import { ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
 import { listLabels } from "./labels.ts";
 import { omitLargeStrings } from "./mappers.ts";
 import { applyPreset } from "./modules.ts";
@@ -36,6 +37,12 @@ import { createSpace, listSpaces, listSpacesWithMeta } from "./spaces.ts";
 import { getT3Settings, listSpaceIdsWithProject } from "./t3Settings.ts";
 
 const ONBOARDED_KEY = "onboarding_completed";
+export const DAILY_CAPACITY_MINUTES_KEY = "daily_capacity_minutes";
+
+export function readDailyCapacityMinutes(ctx: Pick<CoreContext, "conn">): number | null {
+  const raw = readAppState<unknown>(ctx, DAILY_CAPACITY_MINUTES_KEY);
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 1440 ? raw : null;
+}
 
 export function isFirstRun(ctx: CoreContext): boolean {
   if (readAppState<boolean>(ctx, ONBOARDED_KEY) === true) return false;
@@ -107,8 +114,8 @@ export function getBootstrap(
       `SELECT
          COUNT(*) AS open_items,
          COALESCE(SUM(CASE WHEN i.type = 'intake' AND i.space_id IS NULL THEN 1 ELSE 0 END), 0) AS intake_count,
-         COALESCE(SUM(CASE WHEN i.scheduled_for = ? THEN 1 ELSE 0 END), 0) AS today_count,
-         COALESCE(SUM(CASE WHEN i.scheduled_for = ? OR i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS today_attention_count,
+         COALESCE(SUM(CASE WHEN i.scheduled_for IS NOT NULL AND i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ? THEN 1 ELSE 0 END), 0) AS today_count,
+         COALESCE(SUM(CASE WHEN (i.scheduled_for IS NOT NULL AND i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?) OR i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS today_attention_count,
          COALESCE(SUM(CASE WHEN i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS needs_me_count,
          COALESCE(SUM(CASE WHEN i.waiting_on = 'agent' THEN 1 ELSE 0 END), 0) AS waiting_on_agents_count,
          COALESCE(SUM(CASE WHEN (i.space_id IS NULL AND i.type != 'intake' AND i.scheduled_for IS NULL) OR i.waiting_on = 'date' THEN 1 ELSE 0 END), 0) AS later_count
@@ -121,7 +128,7 @@ export function getBootstrap(
          AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))`,
     )
-    .get(todayDateKey, todayDateKey) as {
+    .get(todayDateKey, todayDateKey, todayDateKey, todayDateKey) as {
     open_items: number;
     intake_count: number;
     today_count: number;
@@ -135,9 +142,20 @@ export function getBootstrap(
   const intakeCount = Number(itemCounts.intake_count ?? 0);
   const todayCount = Number(itemCounts.today_count ?? 0);
   // A deadline needs attention once it is due, unless the first count already has the item
-  const dueCount = listDueItems(ctx, todayDateKey, todayDateKey).filter(
-    (it) => it.scheduledFor !== todayDateKey && it.waitingOn !== "me",
-  ).length;
+  const dueCount = listDueItems(ctx, todayDateKey, todayDateKey).filter((it) => {
+    if (it.waitingOn === "me") return false;
+    if (it.scheduledFor === todayDateKey) return false;
+    const endDate = typeof it.meta.endDate === "string" ? it.meta.endDate : null;
+    if (
+      it.scheduledFor !== null &&
+      endDate !== null &&
+      it.scheduledFor <= todayDateKey &&
+      endDate >= todayDateKey
+    ) {
+      return false;
+    }
+    return true;
+  }).length;
   const todayAttentionCount = Number(itemCounts.today_attention_count ?? 0) + dueCount;
   const needsMeCount = Number(itemCounts.needs_me_count ?? 0);
   const waitingOnAgentsCount = Number(itemCounts.waiting_on_agents_count ?? 0);
@@ -257,6 +275,7 @@ export function getBootstrap(
     backupCopyProblem,
     githubSyncProblem,
     requireBrowserToken: readAppState<boolean>(ctx, REQUIRE_BROWSER_TOKEN_KEY) === true,
+    dailyCapacityMinutes: readDailyCapacityMinutes(ctx),
     counts: {
       intake: intakeCount,
       today: todayCount,

@@ -1,4 +1,5 @@
-import { shiftDateKey } from "./date.ts";
+import { diffDateKeys, shiftDateKey } from "./date.ts";
+export { diffDateKeys };
 
 export interface RepeatRuleLike {
   frequency: "daily" | "weekdays" | "weekly" | "monthly";
@@ -72,14 +73,6 @@ export function rememberedMonthlyAnchorDay(
   }
   const [, , day] = parseDateKeyParts(dateKey);
   return anchorDay > day ? anchorDay : undefined;
-}
-
-export function diffDateKeys(fromKey: string, toKey: string): number {
-  const [y1, m1, d1] = parseDateKeyParts(fromKey);
-  const [y2, m2, d2] = parseDateKeyParts(toKey);
-  const utcA = Date.UTC(y1, m1 - 1, d1);
-  const utcB = Date.UTC(y2, m2 - 1, d2);
-  return Math.round((utcB - utcA) / 86_400_000);
 }
 
 /**
