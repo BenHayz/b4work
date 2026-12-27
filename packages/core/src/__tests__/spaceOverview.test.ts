@@ -52,7 +52,7 @@ describe("The overview of a Space", () => {
 
     expect(overview().open).toEqual({
       total: 6,
-      overdue: 1,
+      overdue: 2,
       dueNext7Days: 2,
       blocked: 1,
       withAgents: 1,

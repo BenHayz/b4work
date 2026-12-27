@@ -15,6 +15,15 @@ export function EntryRow(props: {
 }) {
   const { entry, isSelected, words } = props;
   const { name, detail, excerpt, alternative } = entry;
+  const accessibleLabel = entry.parentName
+    ? [
+        `${name}, part of ${entry.parentName}`,
+        excerpt ? [excerpt.from, excerpt.text].filter(Boolean).join(" ") : undefined,
+        detail && entry.kind !== "add" ? detail : undefined,
+      ]
+        .filter(Boolean)
+        .join(", ")
+    : undefined;
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Enter in the text field does the same
     <div
@@ -23,6 +32,7 @@ export function EntryRow(props: {
       role="option"
       tabIndex={-1}
       aria-selected={isSelected}
+      aria-label={accessibleLabel}
       onMouseMove={isSelected ? undefined : props.onPoint}
       onClick={entry.run}
       className="group flex min-h-9 scroll-mt-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-ink-secondary aria-selected:bg-surface-hover pointer-coarse:min-h-11"
@@ -33,6 +43,22 @@ export function EntryRow(props: {
           <span className="flex gap-x-1 text-ink-primary max-sm:flex-col">
             <span className="truncate">Add “{name}”</span>{" "}
             <span className="shrink-0 truncate sm:max-w-1/2">{detail}</span>
+          </span>
+        ) : entry.parentName ? (
+          <span
+            className={`max-sm:line-clamp-2 sm:flex sm:items-baseline sm:gap-1.5 ${
+              entry.isDone ? "text-ink-muted" : "text-ink-primary"
+            }`}
+          >
+            <span className={`min-w-0 sm:truncate ${entry.isDone ? "line-through" : ""}`}>
+              <Marked text={name} words={words} />
+            </span>{" "}
+            <span
+              title={entry.parentName}
+              className="shrink-0 text-xs text-ink-secondary sm:max-w-[45%] sm:truncate"
+            >
+              · {entry.parentName}
+            </span>
           </span>
         ) : (
           <span

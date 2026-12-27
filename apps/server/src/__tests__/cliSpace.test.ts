@@ -74,7 +74,7 @@ describe.each(["is running", "is not running"])("b4work space, while B4Work %s",
         "Website, Tue, Dec 22",
         "Everything about the new site",
         "",
-        "6 open items: 1 overdue, 1 due in the next 7 days, 1 blocked, 1 waiting on someone else, 1 for later",
+        "6 open items (with their subtasks): 1 overdue, 1 due in the next 7 days, 1 blocked, 1 waiting on someone else, 1 for later",
         "Todo 6 · Done 1",
         "",
         "Needs me",
@@ -126,7 +126,7 @@ describe.each(["is running", "is not running"])("b4work space, while B4Work %s",
       asAgent,
     );
     expect(await print()).toContain("Needs me\n  - 1 approval to look at with: b4work approvals\n");
-    expect(await print()).toContain("1 open item: 1 with agents\n");
+    expect(await print()).toContain("1 open item (with its subtasks): 1 with agents\n");
     core.setModuleConfig("agents", { globalMode: "disabled" });
     const withoutAgents = await print();
     expect(withoutAgents).toContain("1 open item\n");

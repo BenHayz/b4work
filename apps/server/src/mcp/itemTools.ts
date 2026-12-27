@@ -197,6 +197,8 @@ interface SearchHit {
   kind: "item" | "page" | "habit";
   id: string;
   title: string;
+  parentId?: string;
+  partOf?: string;
   space?: string;
   done?: boolean;
   text?: string;
@@ -252,6 +254,8 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
           kind: result.entityType,
           id: shortId(result.id),
           title: cleanLine(result.title),
+          parentId: result.parentId ? shortId(result.parentId) : undefined,
+          partOf: result.parentTitle ? cleanLine(result.parentTitle) : undefined,
           space: spaceName ? cleanLine(spaceName) : undefined,
           done: result.completed || undefined,
           text: result.snippet ? cleanText(result.snippet) : undefined,

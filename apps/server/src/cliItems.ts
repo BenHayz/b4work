@@ -30,7 +30,8 @@ export function describeItemInList(item: Item, facts: ItemListFacts): string[] {
     subtasks?.total && `${subtasks.completed} of ${subtasks.total} subtasks done`,
   ].filter(Boolean);
   const question = [item.agentRef && agentRefName(item.agentRef), item.waitingNote].filter(Boolean);
-  const title = `[${item.id.slice(0, 6)}] ${item.title}${spaceName ? ` (${spaceName})` : ""}`;
+  const itemTitle = item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title;
+  const title = `[${item.id.slice(0, 6)}] ${itemTitle}${spaceName ? ` (${spaceName})` : ""}`;
   return [
     `  - ${title}${words.length > 0 ? `: ${words.join(", ")}` : ""}`,
     ...(item.waitingOn && question.length > 0 ? [`      ↳ ${question.join(": ")}`] : []),

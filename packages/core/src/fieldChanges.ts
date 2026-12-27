@@ -603,15 +603,109 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
+/** Batch-loads parent titles for item and comment history entries without N+1 queries. */
+function loadHistoryParentTitles(
+  ctx: CoreContext,
+  events: readonly EventLogEntry[],
+): Map<string, string> {
+  const itemIds = new Set<string>();
+  const commentIds = new Set<string>();
+  const explicitParentIds = new Set<string>();
+
+  for (const event of events) {
+    if (event.redacted) continue;
+    if (event.entityType === "item") {
+      if (event.patchAfter && "parentId" in event.patchAfter) {
+        if (typeof event.patchAfter.parentId === "string" && event.patchAfter.parentId) {
+          explicitParentIds.add(event.patchAfter.parentId);
+        }
+      } else {
+        itemIds.add(event.entityId);
+      }
+    } else if (event.entityType === "comment") {
+      commentIds.add(event.entityId);
+    }
+  }
+
+  const currentParentByItemId = new Map<string, string>();
+  if (itemIds.size > 0) {
+    const ids = Array.from(itemIds);
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = ctx.conn.db
+      .prepare(
+        `SELECT i.id, p.title AS parent_title
+         FROM items i
+         JOIN items p ON p.id = i.parent_id
+         WHERE i.id IN (${placeholders})`,
+      )
+      .all(...ids) as Array<{ id: string; parent_title: string }>;
+    for (const row of rows) {
+      currentParentByItemId.set(row.id, row.parent_title);
+    }
+  }
+
+  const parentByCommentId = new Map<string, string>();
+  if (commentIds.size > 0) {
+    const ids = Array.from(commentIds);
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = ctx.conn.db
+      .prepare(
+        `SELECT c.id, p.title AS parent_title
+         FROM item_comments c
+         JOIN items i ON i.id = c.item_id
+         JOIN items p ON p.id = i.parent_id
+         WHERE c.id IN (${placeholders})`,
+      )
+      .all(...ids) as Array<{ id: string; parent_title: string }>;
+    for (const row of rows) {
+      parentByCommentId.set(row.id, row.parent_title);
+    }
+  }
+
+  const titleByParentId = new Map<string, string>();
+  if (explicitParentIds.size > 0) {
+    const ids = Array.from(explicitParentIds);
+    const placeholders = ids.map(() => "?").join(", ");
+    const rows = ctx.conn.db
+      .prepare(`SELECT id, title FROM items WHERE id IN (${placeholders})`)
+      .all(...ids) as Array<{ id: string; title: string }>;
+    for (const row of rows) {
+      titleByParentId.set(row.id, row.title);
+    }
+  }
+
+  const parentTitleByEventId = new Map<string, string>();
+  for (const event of events) {
+    if (event.redacted) continue;
+    let title: string | undefined;
+    if (event.entityType === "item") {
+      if (event.patchAfter && "parentId" in event.patchAfter) {
+        if (typeof event.patchAfter.parentId === "string" && event.patchAfter.parentId) {
+          title = titleByParentId.get(event.patchAfter.parentId);
+        }
+      } else {
+        title = currentParentByItemId.get(event.entityId);
+      }
+    } else if (event.entityType === "comment") {
+      title = parentByCommentId.get(event.entityId);
+    }
+    if (title) parentTitleByEventId.set(event.id, title);
+  }
+  return parentTitleByEventId;
+}
+
 export function toHistoryEntries(ctx: CoreContext, events: EventLogEntry[]): HistoryEntry[] {
   const nameOf = nameLookup(ctx);
   const subtaskNameOf = subtaskStatusLookup(ctx, nameOf);
+  const parentTitles = loadHistoryParentTitles(ctx, events);
   return events.map((event) => {
     const { patchBefore, patchAfter, ...entry } = event;
     const hasDetails = !event.redacted && (patchBefore !== null || patchAfter !== null);
+    const parentTitle = parentTitles.get(event.id);
     return {
       ...entry,
       changes: describeEventChanges(ctx, event, nameOf, subtaskNameOf),
+      ...(parentTitle ? { parentTitle } : {}),
       hasDetails,
     };
   });

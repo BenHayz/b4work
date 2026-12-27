@@ -491,6 +491,7 @@ function PlanRow(props: {
               labelById={index.labelById}
               space={entry?.space}
               hideDay
+              onOpenParent={row.onOpenItem}
               blockerCount={summary.activeBlockerCounts?.[item.id]}
               blockingCount={summary.activeBlockingCounts?.[item.id]}
             />

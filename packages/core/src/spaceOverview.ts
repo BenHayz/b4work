@@ -12,7 +12,7 @@ import type { CoreContext, ListItemsFilter } from "./context.ts";
 import { listCyclesWithProgress } from "./cycles.ts";
 import { DUE_SOON_DAYS } from "./deadlines.ts";
 import { listHabits } from "./habits.ts";
-import { IS_BLOCKED_SQL, IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
+import { IS_BLOCKED_SQL, IS_OPEN_SQL, IS_TOP_LEVEL_SQL, ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import {
   countItems,
   getActiveBlockerCounts,
@@ -43,9 +43,11 @@ export function getSpaceOverview(
   const isOn = (id: ModuleId) => ctx.isModuleEnabled(id, spaceId);
   const agentsOn = isOn("agents");
 
-  // Counted like the items in the list of the Space, because each number leads there
-  const countOpen = (filter: ListItemsFilter = {}) =>
-    countItems(ctx, { spaceId, topLevelOnly: true, includeCompleted: false, ...filter });
+  // Top-level open items count matches the unfiltered Space list ("Show all N open items").
+  // Attribute filters in a Space include matching subtasks, so each attribute count includes subtasks too.
+  const totalOpen = countItems(ctx, { spaceId, topLevelOnly: true, includeCompleted: false });
+  const countOpenWithSubtasks = (filter: ListItemsFilter) =>
+    countItems(ctx, { spaceId, includeCompleted: false, ...filter });
 
   const needsMe = listItems(ctx, {
     spaceId,
@@ -65,13 +67,13 @@ export function getSpaceOverview(
     hasRepo: Boolean(space.repoPath),
     statuses: countByStatus(ctx, spaceId, listStatuses(ctx, spaceId)),
     open: {
-      total: countOpen(),
-      overdue: countOpen(dueDatesOf("overdue", dateKey)),
-      dueNext7Days: countOpen(dueDatesOf("next_7d", dateKey)),
-      blocked: countOpen({ blockedOnly: true }),
-      withAgents: agentsOn ? countOpen({ waitingOn: "agent" }) : 0,
-      withOthers: countOpen({ waitingOn: "other" }),
-      later: countOpen({ waitingOn: "date" }),
+      total: totalOpen,
+      overdue: countOpenWithSubtasks(dueDatesOf("overdue", dateKey)),
+      dueNext7Days: countOpenWithSubtasks(dueDatesOf("next_7d", dateKey)),
+      blocked: countOpenWithSubtasks({ blockedOnly: true }),
+      withAgents: agentsOn ? countOpenWithSubtasks({ waitingOn: "agent" }) : 0,
+      withOthers: countOpenWithSubtasks({ waitingOn: "other" }),
+      later: countOpenWithSubtasks({ waitingOn: "date" }),
     },
     needsMe,
     needsMeTotal,
@@ -129,7 +131,7 @@ function listUpNext(
 ): Item[] {
   const rows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN items parent ON parent.id = i.parent_id
        LEFT JOIN statuses st ON st.id = i.status_id

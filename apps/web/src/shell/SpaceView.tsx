@@ -104,6 +104,7 @@ export function SpaceView(props: {
     showsItems,
     closedStatusIds,
     activeViewId === "table" ? filtering.sort : undefined,
+    { allowSubtasks: activeViewId === "list" || activeViewId === "table" },
   );
   const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
 

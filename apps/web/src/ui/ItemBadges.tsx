@@ -108,6 +108,37 @@ function describeField(field: FieldDefinition, value: unknown): string | null {
   }
 }
 
+export function ParentBadge(props: {
+  item: Pick<Item, "parentId" | "parentTitle">;
+  /** Opens the parent item. Leave out where the surrounding card or row is a single button. */
+  onOpenParent?: (parentId: string) => void;
+}) {
+  const { parentId, parentTitle } = props.item;
+  if (!parentId) return null;
+  const text = parentTitle ? `↳ ${parentTitle}` : "Subtask";
+  const maxWidth = "max-w-[min(12rem,100%)]";
+  if (props.onOpenParent && parentTitle) {
+    return (
+      <button
+        type="button"
+        title={parentTitle}
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onOpenParent?.(parentId);
+        }}
+        className={`relative z-10 inline-flex ${maxWidth} shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-4 ${TONE.plain} outline-hidden hover:bg-ink-secondary/20 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent`}
+      >
+        <span className="min-w-0 truncate">{text}</span>
+      </button>
+    );
+  }
+  return (
+    <Badge title={parentTitle ?? undefined} maxWidth={maxWidth}>
+      {text}
+    </Badge>
+  );
+}
+
 /** What is worth knowing about an item at a glance. Done and canceled items need less of it. */
 export function ItemBadges(props: {
   item: Item;
@@ -128,6 +159,8 @@ export function ItemBadges(props: {
   compactWaiting?: boolean;
   /** Plain waiting badge where the waiting note already appears on its own line in the row. */
   hideWaitingNote?: boolean;
+  /** Opens a subtask's parent item when its badge is clicked. Omit inside single-button cards. */
+  onOpenParent?: (parentId: string) => void;
   /** Items this one waits for, and items that wait for this one. */
   blockerCount?: number;
   blockingCount?: number;
@@ -163,7 +196,7 @@ export function ItemBadges(props: {
             </Badge>
           ),
       )}
-      {item.parentId && <Badge>Subtask</Badge>}
+      <ParentBadge item={item} onOpenParent={props.onOpenParent} />
       <PriorityBadge priority={item.priority} />
       {!closed && Boolean(props.blockerCount) && (
         <Badge tone="amber" icon={Lock}>

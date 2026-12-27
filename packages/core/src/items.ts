@@ -57,6 +57,7 @@ import {
   IS_BLOCKED_SQL,
   IS_OPEN_SQL,
   IS_TOP_LEVEL_SQL,
+  ITEM_COLUMNS_SQL,
   ITEM_EFFECTIVE_END_DATE_SQL,
 } from "./itemSql.ts";
 import {
@@ -511,7 +512,7 @@ export function listItems(ctx: CoreContext, filter: ListItemsFilter = {}): Item[
   const orderBy = itemOrderBy(filter);
   const rows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
@@ -533,7 +534,7 @@ export function listAllItemsForExport(
   });
   const rows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
@@ -686,7 +687,7 @@ export function listBlockedByItems(ctx: CoreContext, item: Item): Item[] {
     const placeholders = chunk.map(() => "?").join(", ");
     const rows = ctx.conn.db
       .prepare(
-        `SELECT i.*
+        `SELECT ${ITEM_COLUMNS_SQL}
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.id IN (${placeholders})
@@ -710,7 +711,7 @@ export function listBlockedByItems(ctx: CoreContext, item: Item): Item[] {
 export function listBlockingItems(ctx: CoreContext, itemId: string): Item[] {
   const rows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        WHERE i.deleted_at IS NULL
@@ -726,9 +727,9 @@ export function listBlockingItems(ctx: CoreContext, itemId: string): Item[] {
 }
 
 export function getItemRaw(ctx: CoreContext, id: string): Item | null {
-  const row = ctx.conn.db.prepare("SELECT * FROM items WHERE id = ?").get(id) as unknown as
-    | ItemRow
-    | undefined;
+  const row = ctx.conn.db
+    .prepare(`SELECT ${ITEM_COLUMNS_SQL} FROM items i WHERE i.id = ?`)
+    .get(id) as unknown as ItemRow | undefined;
   return row ? mapItemRow(row) : null;
 }
 
@@ -935,7 +936,7 @@ export function createItem(
       patchAfter: item as unknown as Record<string, unknown>,
     });
 
-    return item;
+    return { ...item, parentTitle: parentForSpace?.title ?? null };
   });
 }
 
@@ -953,7 +954,7 @@ function collectDescendantSubtasks(ctx: CoreContext, parentId: string): Item[] {
     if (!curId) break;
     const childRows = ctx.conn.db
       .prepare(
-        `SELECT i.*
+        `SELECT ${ITEM_COLUMNS_SQL}
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.parent_id = ?
@@ -1904,9 +1905,10 @@ function followArrival(
 function getNextOccurrence(ctx: CoreContext, itemId: string): Item | null {
   const row = ctx.conn.db
     .prepare(
-      `SELECT * FROM items
-       WHERE deleted_at IS NULL
-         AND json_extract(meta_json, '$.spawnedFromItemId') = ?
+      `SELECT ${ITEM_COLUMNS_SQL}
+       FROM items i
+       WHERE i.deleted_at IS NULL
+         AND json_extract(i.meta_json, '$.spawnedFromItemId') = ?
        LIMIT 1`,
     )
     .get(itemId) as unknown as ItemRow | undefined;
@@ -1960,7 +1962,7 @@ function collectRecurringSubtasksToSpawn(ctx: CoreContext, rootParentId: string)
   const queue: string[] = [rootParentId];
   const visited = new Set<string>([rootParentId]);
   const selectChildren = ctx.conn.db.prepare(
-    `SELECT i.*
+    `SELECT ${ITEM_COLUMNS_SQL}
      FROM items i
      LEFT JOIN spaces s ON s.id = i.space_id
      WHERE i.parent_id = ?
@@ -2467,7 +2469,9 @@ export function deleteItem(
       const curId = queue.shift();
       if (!curId) break;
       const childRows = ctx.conn.db
-        .prepare("SELECT * FROM items WHERE parent_id = ? AND deleted_at IS NULL")
+        .prepare(
+          `SELECT ${ITEM_COLUMNS_SQL} FROM items i WHERE i.parent_id = ? AND i.deleted_at IS NULL`,
+        )
         .all(curId) as unknown as ItemRow[];
       for (const r of childRows) {
         if (visited.has(r.id)) continue;
@@ -2738,7 +2742,9 @@ export function bulkDeleteItems(
       const current = queue.shift();
       if (!current) break;
       const children = ctx.conn.db
-        .prepare("SELECT * FROM items WHERE parent_id = ? AND deleted_at IS NULL")
+        .prepare(
+          `SELECT ${ITEM_COLUMNS_SQL} FROM items i WHERE i.parent_id = ? AND i.deleted_at IS NULL`,
+        )
         .all(current.item.id) as unknown as ItemRow[];
       for (const row of children) {
         const child = mapItemRow(row);
@@ -3049,7 +3055,7 @@ export function duplicateItem(
     if (input.includeSubtasks !== false) {
       const subRows = ctx.conn.db
         .prepare(
-          `SELECT i.*
+          `SELECT ${ITEM_COLUMNS_SQL}
            FROM items i
            LEFT JOIN spaces s ON s.id = i.space_id
            WHERE i.parent_id = ?
@@ -3161,9 +3167,10 @@ export function upsertExternalItem(
     // An item whose creation was simply undone (e.g. Undo on a GitHub sync) is NOT an explicit user delete.
     const existingRows = ctx.conn.db
       .prepare(
-        `SELECT * FROM items
-         WHERE source = ? AND external_ref = ?
-         ORDER BY (deleted_at IS NULL) DESC, updated_at DESC, rowid DESC`,
+        `SELECT ${ITEM_COLUMNS_SQL}
+         FROM items i
+         WHERE i.source = ? AND i.external_ref = ?
+         ORDER BY (i.deleted_at IS NULL) DESC, i.updated_at DESC, i.rowid DESC`,
       )
       .all(input.source, input.externalRef) as unknown as ItemRow[];
 
@@ -3298,9 +3305,10 @@ export function getActiveExternalItem(
 ): Item | null {
   const row = ctx.conn.db
     .prepare(
-      `SELECT * FROM items
-       WHERE source = ? AND external_ref = ? AND deleted_at IS NULL
-       ORDER BY updated_at DESC
+      `SELECT ${ITEM_COLUMNS_SQL}
+       FROM items i
+       WHERE i.source = ? AND i.external_ref = ? AND i.deleted_at IS NULL
+       ORDER BY i.updated_at DESC
        LIMIT 1`,
     )
     .get(source, externalRef) as unknown as ItemRow | undefined;
@@ -3443,9 +3451,23 @@ export function applyItemFieldMap(
   existing: Item,
   fields: Record<string, unknown>,
 ): Item {
+  let parentTitle = existing.parentTitle ?? null;
+  if ("parentId" in fields) {
+    const nextParentId = (fields.parentId as string | null | undefined) ?? null;
+    if (nextParentId === null) {
+      parentTitle = null;
+    } else if (nextParentId !== existing.parentId) {
+      const parentRow = ctx.conn.db
+        .prepare("SELECT title FROM items WHERE id = ? AND deleted_at IS NULL")
+        .get(nextParentId) as { title: string } | undefined;
+      parentTitle = parentRow?.title ?? null;
+    }
+  }
+
   const updated: Item = {
     ...existing,
     ...(fields as Partial<Item>),
+    parentTitle,
     version: existing.version + 1,
     updatedAt: ctx.nowIso(),
   };

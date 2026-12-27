@@ -159,6 +159,9 @@ export function ChangeLog(props: { isModuleOn: IsModuleOn }) {
                         className={`text-sm break-words ${entry.redacted ? "text-ink-secondary" : "text-ink-primary"}`}
                       >
                         {entry.summary}
+                        {entry.parentTitle && (
+                          <span className="text-ink-secondary"> · {entry.parentTitle}</span>
+                        )}
                         {entry.isUndone && <UndoneTag />}
                         {entry.redacted && <RedactedTag />}
                       </p>

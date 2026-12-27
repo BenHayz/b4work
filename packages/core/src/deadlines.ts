@@ -1,6 +1,7 @@
 import type { Item, UpdateItemInput, WaitingOn } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts";
 import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
+import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 
 /** A deadline starts to show on Today this many days before it is due. */
@@ -50,7 +51,7 @@ function isPutOff(item: Item, todayKey: string): boolean {
 export function listDueItems(ctx: CoreContext, todayKey: string, throughKey: string): Item[] {
   const rows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id

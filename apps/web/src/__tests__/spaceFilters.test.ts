@@ -1,6 +1,11 @@
 import type { Item } from "@b4work/contracts";
 import { describe, expect, it } from "vitest";
-import { NO_FILTERS, matchesFilters, toListParams } from "../modules/board/spaceFilters.ts";
+import {
+  NO_FILTERS,
+  includesSubtasks,
+  matchesFilters,
+  toListParams,
+} from "../modules/board/spaceFilters.ts";
 
 function makeItem(overrides: Partial<Item> = {}): Item {
   return {
@@ -58,5 +63,23 @@ describe("Space status filters (#148)", () => {
 
     // Without a status filter, subtasks still match when evaluated directly
     expect(matchesFilters(step, NO_FILTERS, { todayKey: "2026-12-22" })).toBe(true);
+  });
+
+  it("includes subtasks only on non-status Space filters or search (#146)", () => {
+    expect(includesSubtasks(NO_FILTERS)).toBe(false);
+    expect(includesSubtasks({ ...NO_FILTERS, showCompleted: false })).toBe(false);
+    expect(includesSubtasks({ ...NO_FILTERS, statusIds: ["status-booked"] })).toBe(false);
+    expect(
+      includesSubtasks({ ...NO_FILTERS, statusIds: ["status-booked"], labelIds: ["calls"] }),
+    ).toBe(false);
+
+    expect(includesSubtasks({ ...NO_FILTERS, filterText: "helpers" })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, labelIds: ["calls"] })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, priorities: ["urgent"] })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, waitingOn: ["other"] })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, blockedState: "blocked" })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, blockedState: "unblocked" })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, dueWindow: "overdue" })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, dueWindow: "next_7d" })).toBe(true);
   });
 });

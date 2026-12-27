@@ -1,6 +1,6 @@
 import type { Item } from "@b4work/contracts";
 import { Plus, X } from "lucide-react";
-import { Badge } from "../ui/ItemBadges.tsx";
+import { Badge, ParentBadge } from "../ui/ItemBadges.tsx";
 import { Section } from "../ui/Section.tsx";
 import { ThingIcon } from "../ui/ThingIcon.tsx";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
@@ -39,6 +39,9 @@ export function ItemBlockers(
           <li key={other.id} className="flex items-center gap-2 py-1 pr-1.5 pl-3 text-xs">
             <button
               type="button"
+              aria-label={
+                other.parentTitle ? `${other.title}, part of ${other.parentTitle}` : undefined
+              }
               onClick={() => props.onOpenItem(other.id)}
               className="group flex min-w-0 flex-1 items-center gap-2 rounded py-1 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
             >
@@ -50,6 +53,7 @@ export function ItemBlockers(
               >
                 {other.title}
               </span>
+              <ParentBadge item={other} />
               {entry && other.spaceId !== item.spaceId && <Badge>{entry.space.name}</Badge>}
             </button>
             <button

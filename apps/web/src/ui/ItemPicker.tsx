@@ -122,6 +122,7 @@ export function ItemPicker(props: {
                   todayKey={actions.todayKey}
                   labelById={props.labelById}
                   space={props.spaceOf?.(item)}
+                  onOpenParent={props.onOpenItem}
                   blockerCount={activeBlockerCounts[item.id]}
                 />
               }
