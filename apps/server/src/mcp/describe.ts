@@ -19,6 +19,7 @@ import {
   readSpaceAgentInstructions,
   rewriteItemMentions,
 } from "@b4work/contracts";
+import { itemStatusName } from "@b4work/contracts/statuses";
 import { parseSpaceItemTemplates } from "@b4work/core";
 import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
 import type { AgentApi } from "./api.ts";
@@ -199,7 +200,7 @@ export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) 
     // From an email or another service. Someone else wrote it
     fromOutside: item.source === "sense" || undefined,
     space: cleanOptionalLine(names.spaceName(item.spaceId)),
-    status: cleanOptionalLine(names.status(item.statusId)?.name),
+    status: cleanOptionalLine(itemStatusName(item, names.status(item.statusId))),
     priority: item.priority === "none" ? undefined : item.priority,
     waitingOn: item.waitingOn && WAITING_ON[item.waitingOn],
     waitingNote: cleanOptionalLine(item.waitingNote),

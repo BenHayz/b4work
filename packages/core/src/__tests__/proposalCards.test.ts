@@ -796,7 +796,7 @@ describe("what an approval card tells the reviewer", () => {
       expect(describeProposalSummary(bulkCancelCard).headline.text).toBe("Cancels 5 items");
       expect(formatProposalDoneMessage(bulkCancelCard, "Cancel five")).toBe("Canceled 5 items");
 
-      // 7. Off to Later: waitingOn "date" without a day (single and bulk); WITH a day stays ordinary update
+      // 7. Off to Later: waitingOn "date" clears any scheduled day (single and bulk); WITH a day, the day counts
       const singleLaterCard = cardFor(
         propose("items.update", { id: firstOpen.id, waitingOn: "date", scheduledFor: null }),
       );
@@ -805,6 +805,37 @@ describe("what an approval card tells the reviewer", () => {
       );
       expect(describeProposalSummary(singleLaterCard).rows).toEqual([]);
       expect(formatProposalDoneMessage(singleLaterCard, "Later")).toBe('Put "Task 1" off to Later');
+
+      // Setting waitingOn "date" alone on a scheduled item also puts it off to Later (clearing its day)
+      const scheduledItem = core.createItem({
+        spaceId: firstOpen.spaceId,
+        title: "Planned work",
+        scheduledFor: "2027-01-08",
+      });
+      const implicitLaterCard = cardFor(
+        propose("items.update", { id: scheduledItem.id, waitingOn: "date" }),
+      );
+      expect(describeProposalSummary(implicitLaterCard).headline.text).toBe(
+        "Puts the item Planned work off to Later",
+      );
+      expect(describeProposalSummary(implicitLaterCard).rows).toEqual([]);
+
+      // Scheduling an item that is currently in Later also reflects leaving Later
+      const laterItem = core.createItem({
+        spaceId: firstOpen.spaceId,
+        title: "Parked work",
+        waitingOn: "date",
+      });
+      const scheduleLaterCard = cardFor(
+        propose("items.update", { id: laterItem.id, scheduledFor: "2027-01-10" }),
+      );
+      expect(describeProposalSummary(scheduleLaterCard).headline.text).toBe(
+        "Changes the item Parked work",
+      );
+      expect(describeProposalSummary(scheduleLaterCard).rows).toEqual([
+        { field: "scheduledFor", label: "Scheduled", before: null, after: "2027-01-10" },
+        { field: "waitingOn", label: "Waiting on", before: "A later date", after: null },
+      ]);
 
       const bulkLaterCard = cardFor(
         propose("items.bulk_update", {
@@ -817,6 +848,29 @@ describe("what an approval card tells the reviewer", () => {
       );
       expect(describeProposalSummary(bulkLaterCard).rows).toEqual([]);
 
+      const bulkImplicitLaterCard = cardFor(
+        propose("items.bulk_update", {
+          ids: [scheduledItem.id, firstOpen.id],
+          patch: { waitingOn: "date" },
+        }),
+      );
+      expect(describeProposalSummary(bulkImplicitLaterCard).headline.text).toBe(
+        "Puts 2 items off to Later",
+      );
+      expect(describeProposalSummary(bulkImplicitLaterCard).rows).toEqual([]);
+
+      const bulkScheduleLaterCard = cardFor(
+        propose("items.bulk_update", {
+          ids: [laterItem.id, firstOpen.id],
+          patch: { scheduledFor: "2027-01-10" },
+        }),
+      );
+      expect(describeProposalSummary(bulkScheduleLaterCard).headline.text).toBe("Changes 2 items");
+      expect(describeProposalSummary(bulkScheduleLaterCard).rows).toEqual([
+        { field: "scheduledFor", label: "Scheduled", before: null, after: "2027-01-10" },
+        { field: "waitingOn", label: "Waiting on", before: "A later date", after: null },
+      ]);
+
       const waitingWithDayCard = cardFor(
         propose("items.update", {
           id: firstOpen.id,
@@ -828,7 +882,6 @@ describe("what an approval card tells the reviewer", () => {
         "Changes the item Task 1",
       );
       expect(describeProposalSummary(waitingWithDayCard).rows.map((r) => r.field)).toEqual([
-        "waitingOn",
         "scheduledFor",
       ]);
     });

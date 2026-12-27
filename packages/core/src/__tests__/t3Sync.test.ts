@@ -955,7 +955,7 @@ describe("data-driven T3 Code sync", () => {
       if (!qItem) throw new Error("Expected qItem");
 
       // User puts it off (same ongoing question -> clears stale T3 waitingNote, stays put off)
-      core.updateItem(qItem.id, { waitingOn: "date", scheduledFor: "2027-01-11" });
+      core.updateItem(qItem.id, { waitingOn: "date" });
       tick();
       syncT3SnapshotToCore(core, {
         projects: [SHOP_PROJECT],
@@ -964,7 +964,7 @@ describe("data-driven T3 Code sync", () => {
       });
       expect(core.getItem(qItem.id)).toMatchObject({
         waitingOn: "date",
-        scheduledFor: "2027-01-11",
+        scheduledFor: null,
         waitingNote: null,
       });
 

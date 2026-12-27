@@ -37,10 +37,12 @@ import {
   normalizeItemLinkKey,
   readItemLinks,
   readRequestFields,
+  reconcileScheduleAndWaiting,
   shiftDateKey,
   uncheckChecklistBoxes,
   validateItemLinkUrl,
 } from "@b4work/contracts";
+import { subtaskStatusGroup } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import type {
   CoreContext,
@@ -766,8 +768,20 @@ export function createItem(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
 
+    if (input.scheduledFor !== undefined && input.scheduledFor !== null) {
+      const dkCheck = DateKeySchema.safeParse(input.scheduledFor);
+      if (!dkCheck.success) {
+        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${input.scheduledFor}`);
+      }
+    }
+
+    const { scheduledFor, waitingOn } = reconcileScheduleAndWaiting(
+      { scheduledFor: null, waitingOn: null },
+      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+    );
+
     // Clean rule: Intake means an un-triaged inbox item (no Space, no scheduled day, not put off to Later).
-    const isDecided = spaceId !== null || Boolean(input.scheduledFor) || input.waitingOn === "date";
+    const isDecided = spaceId !== null || scheduledFor !== null || waitingOn === "date";
     const wantedType: ItemType = input.type ?? (isDecided ? "task" : "intake");
 
     if (wantedType === "intake" && spaceId !== null) {
@@ -775,7 +789,16 @@ export function createItem(
     }
     const type: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
 
-    const { statusId } = resolveStatusForSpace(ctx, spaceId, input.statusId ?? null, null);
+    const isSubtask = Boolean(input.parentId);
+    const { statusId } = resolveStatusForSpace(
+      ctx,
+      spaceId,
+      input.statusId ?? null,
+      null,
+      false,
+      false,
+      isSubtask,
+    );
     const completedAt = statusId && getStatusGroup(ctx, statusId) === "done" ? now : null;
 
     const position = input.position ?? nextPositionInBucket(ctx, spaceId, statusId);
@@ -796,13 +819,6 @@ export function createItem(
     const blockedByIds =
       input.blockedByIds !== undefined ? validateBlockedByIds(ctx, id, input.blockedByIds) : [];
 
-    if (input.scheduledFor !== undefined && input.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(input.scheduledFor);
-      if (!dkCheck.success) {
-        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${input.scheduledFor}`);
-      }
-    }
-
     const source = input.source ?? (options.actor?.type === "agent" ? "agent" : "user");
     const externalRef = input.externalRef ?? null;
     const holder = externalRef !== null ? getActiveExternalItem(ctx, source, externalRef) : null;
@@ -814,7 +830,6 @@ export function createItem(
       );
     }
 
-    const waitingOn = input.waitingOn ?? null;
     const waitingNote = waitingOn === null ? null : (input.waitingNote ?? null);
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
@@ -841,7 +856,7 @@ export function createItem(
       cycleId,
       labelIds,
       blockedByIds,
-      scheduledFor: input.scheduledFor ?? null,
+      scheduledFor,
       dueAt: normalizeItemDueAt(input.dueAt),
       estimatedMinutes: input.estimatedMinutes ?? null,
       daySlot: input.daySlot ?? null,
@@ -1188,6 +1203,8 @@ function updateItemInternal(
     let canceledFallback = false;
     let restoredCanceledFromFallback = false;
 
+    const nextParentIdForStatus = patch.parentId !== undefined ? patch.parentId : existing.parentId;
+    const isSubtaskForStatus = nextParentIdForStatus !== null;
     if (patch.statusId !== undefined) {
       const resolved = resolveStatusForSpace(ctx, nextSpaceId, patch.statusId, existing.statusId);
       nextStatusId = resolved.statusId;
@@ -1199,6 +1216,7 @@ function updateItemInternal(
         existing.statusId,
         wasCanceledFallback,
         willBeCompleted,
+        isSubtaskForStatus,
       );
       nextStatusId = resolved.statusId;
       canceledFallback = resolved.canceledFallback;
@@ -1225,7 +1243,9 @@ function updateItemInternal(
         (targetGroup === "done" && currentGroup !== "done") ||
         (targetGroup === "todo" && currentGroup === "done")
       ) {
-        const mapped = findStatusInSpaceByGroup(ctx, nextSpaceId, targetGroup);
+        const mapped =
+          findStatusInSpaceByGroup(ctx, nextSpaceId, targetGroup) ??
+          (targetGroup === "todo" ? findDefaultSubtaskStatus(ctx, nextSpaceId) : null);
         if (mapped) {
           nextStatusId = mapped.id;
         }
@@ -1283,6 +1303,13 @@ function updateItemInternal(
             ? null
             : existing.archivedAt;
 
+    if (patch.scheduledFor !== undefined && patch.scheduledFor !== null) {
+      const dkCheck = DateKeySchema.safeParse(patch.scheduledFor);
+      if (!dkCheck.success) {
+        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${patch.scheduledFor}`);
+      }
+    }
+
     // Clear waitingOn & waitingNote automatically when completing, archiving, or canceling an item
     // (unless explicitly set in the patch), so closed/archived items never keep stale Needs Me state!
     const nextStatusGroup = nextStatusId ? getStatusGroup(ctx, nextStatusId) : null;
@@ -1292,26 +1319,29 @@ function updateItemInternal(
     const transitionedToCanceled =
       nextStatusGroup === "canceled" && prevStatusGroup !== "canceled" && !autoRestoreCanceled;
     const autoClearWaiting = transitionedToDone || transitionedToArchived || transitionedToCanceled;
-    const nextWaitingOn =
-      patch.waitingOn !== undefined
-        ? patch.waitingOn
-        : autoClearWaiting
-          ? null
-          : existing.waitingOn;
+    const { scheduledFor: nextScheduledFor, waitingOn: nextWaitingOn } =
+      reconcileScheduleAndWaiting(
+        { scheduledFor: existing.scheduledFor, waitingOn: existing.waitingOn },
+        {
+          ...(patch.scheduledFor !== undefined ? { scheduledFor: patch.scheduledFor } : {}),
+          ...(patch.waitingOn !== undefined
+            ? { waitingOn: patch.waitingOn }
+            : autoClearWaiting
+              ? { waitingOn: null }
+              : {}),
+        },
+      );
     const clearedWaitingOn =
       nextWaitingOn === null &&
       (autoClearWaiting || existing.waitingOn !== null || patch.waitingOn === null);
     const nextWaitingNote =
       patch.waitingNote !== undefined
-        ? nextWaitingOn === null && patch.waitingOn === null
+        ? nextWaitingOn === null && (patch.waitingOn === null || patch.waitingOn === "date")
           ? null
           : patch.waitingNote
         : clearedWaitingOn
           ? null
           : existing.waitingNote;
-
-    const nextScheduledFor =
-      patch.scheduledFor !== undefined ? patch.scheduledFor : existing.scheduledFor;
 
     // An item in Intake waits for a decision. With a Space, a day, or "later", it is a task.
     const isDecided = nextSpaceId !== null || nextScheduledFor !== null || nextWaitingOn === "date";
@@ -1403,13 +1433,6 @@ function updateItemInternal(
       patch.blockedByIds !== undefined
         ? validateBlockedByIds(ctx, id, patch.blockedByIds, existing.blockedByIds)
         : existing.blockedByIds;
-
-    if (patch.scheduledFor !== undefined && patch.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(patch.scheduledFor);
-      if (!dkCheck.success) {
-        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${patch.scheduledFor}`);
-      }
-    }
 
     const nextDueAt = patch.dueAt !== undefined ? normalizeItemDueAt(patch.dueAt) : existing.dueAt;
     const todayKey = ctx.todayDateKey();
@@ -2138,18 +2161,10 @@ function spawnNextRecurringOccurrence(
   // in one atomic undoable batch, preserving order, daySlot, relative dates, and internal dependencies.
   const subtasksToSpawn = collectRecurringSubtasksToSpawn(ctx, completedItem.id);
   if (subtasksToSpawn.length > 0) {
-    let defaultOpenStatusId: string | null = null;
-    if (completedItem.spaceId !== null) {
-      const stRow = ctx.conn.db
-        .prepare(
-          `SELECT id FROM statuses
-           WHERE space_id = ? AND "group" NOT IN ('done', 'canceled')
-           ORDER BY is_default DESC, position ASC
-           LIMIT 1`,
-        )
-        .get(completedItem.spaceId) as { id: string } | undefined;
-      defaultOpenStatusId = stRow?.id ?? null;
-    }
+    const defaultSubtaskStatusId =
+      completedItem.spaceId !== null
+        ? (findDefaultSubtaskStatus(ctx, completedItem.spaceId)?.id ?? null)
+        : null;
 
     const lastPosRow = ctx.conn.db
       .prepare(
@@ -2157,7 +2172,7 @@ function spawnNextRecurringOccurrence(
          WHERE space_id IS ? AND status_id IS ? AND deleted_at IS NULL
          ORDER BY position DESC LIMIT 1`,
       )
-      .get(completedItem.spaceId, defaultOpenStatusId) as { position: string } | undefined;
+      .get(completedItem.spaceId, defaultSubtaskStatusId) as { position: string } | undefined;
     const subtaskPositions = generateOrderKeysBetween(
       lastPosRow?.position ?? null,
       null,
@@ -2210,7 +2225,7 @@ function spawnNextRecurringOccurrence(
           title: sub.title,
           description: uncheckChecklistBoxes(sub.description),
           priority: sub.priority,
-          statusId: defaultOpenStatusId,
+          statusId: defaultSubtaskStatusId,
           cycleId: nextSubCycleId,
           labelIds: filterValidLabelsForSpaceMove(ctx, sub.labelIds, completedItem.spaceId),
           blockedByIds: inlineBlockedByIds,
@@ -2836,7 +2851,8 @@ export function instantiateItemTemplate(
       batchOpts,
     );
 
-    const subtaskStatusId = defaultOpenStatus?.id ?? null;
+    const subtaskStatusId =
+      findDefaultSubtaskStatus(ctx, space.id)?.id ?? defaultOpenStatus?.id ?? null;
     const subtasks: Item[] = [];
     for (const subTitle of template.subtasks) {
       const sub = createItem(
@@ -3027,6 +3043,11 @@ export function duplicateItem(
       const cappedRows = subRows.slice(0, MAX_DUPLICATE_SUBTASKS);
       truncatedSubtaskCount = Math.max(0, subRows.length - MAX_DUPLICATE_SUBTASKS);
 
+      const defaultSubtaskOpenId =
+        source.spaceId !== null
+          ? (findDefaultSubtaskStatus(ctx, source.spaceId)?.id ?? defaultOpenStatusId)
+          : null;
+
       for (const row of cappedRows) {
         const subSrc = mapItemRow(row);
         const subStatus = subSrc.statusId ? (statusById.get(subSrc.statusId) ?? null) : null;
@@ -3034,7 +3055,7 @@ export function duplicateItem(
           source.spaceId !== null
             ? subStatus && subStatus.group !== "done" && subStatus.group !== "canceled"
               ? subStatus.id
-              : defaultOpenStatusId
+              : defaultSubtaskOpenId
             : null;
         const subLabels = filterValidLabelsForSpaceMove(ctx, subSrc.labelIds, source.spaceId);
         const subSource =
@@ -3129,11 +3150,15 @@ export function upsertExternalItem(
     const hasEstimatedMinutes =
       Object.prototype.hasOwnProperty.call(input, "estimatedMinutes") &&
       input.estimatedMinutes !== undefined;
+    const reconciledIncoming = reconcileScheduleAndWaiting(
+      { scheduledFor: null, waitingOn: null },
+      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+    );
     const incomingSnapshot: Record<string, unknown> = {
       title: input.title,
       description: input.description ?? "",
-      scheduledFor: input.scheduledFor ?? null,
-      waitingOn: input.waitingOn ?? null,
+      scheduledFor: reconciledIncoming.scheduledFor,
+      waitingOn: reconciledIncoming.waitingOn,
       waitingNote: input.waitingNote ?? null,
       agentRef: input.agentRef ?? null,
       ...(hasEstimatedMinutes ? { estimatedMinutes: input.estimatedMinutes } : {}),
@@ -3463,10 +3488,45 @@ function findStatusInSpaceByGroup(
 ): Status | null {
   const row = ctx.conn.db
     .prepare(
-      'SELECT * FROM statuses WHERE space_id = ? AND "group" = ? ORDER BY position ASC LIMIT 1',
+      'SELECT * FROM statuses WHERE space_id = ? AND "group" = ? ORDER BY position ASC, rowid ASC LIMIT 1',
     )
     .get(spaceId, group) as unknown as StatusRow | undefined;
   return row ? mapStatusRow(row) : null;
+}
+
+/** First `todo` status for a subtask, falling back cleanly if the Space has no `todo` status. */
+function findDefaultSubtaskStatus(ctx: CoreContext, spaceId: string): Status | null {
+  const todo = findStatusInSpaceByGroup(ctx, spaceId, "todo");
+  if (todo) return todo;
+  const backlog = findStatusInSpaceByGroup(ctx, spaceId, "backlog");
+  if (backlog) return backlog;
+  const openRow = ctx.conn.db
+    .prepare(
+      `SELECT * FROM statuses
+       WHERE space_id = ? AND "group" NOT IN ('done', 'canceled')
+       ORDER BY is_default DESC, position ASC, rowid ASC
+       LIMIT 1`,
+    )
+    .get(spaceId) as unknown as StatusRow | undefined;
+  if (openRow) return mapStatusRow(openRow);
+  const anyRow = ctx.conn.db
+    .prepare(
+      "SELECT * FROM statuses WHERE space_id = ? ORDER BY is_default DESC, position ASC, rowid ASC LIMIT 1",
+    )
+    .get(spaceId) as unknown as StatusRow | undefined;
+  return anyRow ? mapStatusRow(anyRow) : null;
+}
+
+/** First status of a subtask's plain kind (`backlog` folds into `todo`). */
+function findSubtaskStatusForGroup(
+  ctx: CoreContext,
+  spaceId: string,
+  group: StatusGroup,
+): Status | null {
+  const target = subtaskStatusGroup(group);
+  const matched = findStatusInSpaceByGroup(ctx, spaceId, target);
+  if (matched) return matched;
+  return target === "todo" ? findDefaultSubtaskStatus(ctx, spaceId) : null;
 }
 
 interface ResolvedStatusMove {
@@ -3482,6 +3542,7 @@ function resolveStatusForSpace(
   previousStatusId: string | null,
   wasCanceledFallback = false,
   isCompleted = false,
+  isSubtask = false,
 ): ResolvedStatusMove {
   if (spaceId === null) {
     if (requestedStatusId !== null) {
@@ -3497,16 +3558,19 @@ function resolveStatusForSpace(
 
   if (requestedStatusId !== null) {
     const row = ctx.conn.db
-      .prepare("SELECT id FROM statuses WHERE id = ? AND space_id = ?")
-      .get(requestedStatusId, spaceId) as { id: string } | undefined;
+      .prepare('SELECT id, "group" FROM statuses WHERE id = ? AND space_id = ?')
+      .get(requestedStatusId, spaceId) as { id: string; group: StatusGroup } | undefined;
     if (!row) {
       throw new B4WorkError(
         "VALIDATION",
         `Status "${requestedStatusId}" does not belong to Space "${spaceId}"`,
       );
     }
+    const canonical = isSubtask
+      ? (findSubtaskStatusForGroup(ctx, spaceId, row.group)?.id ?? row.id)
+      : row.id;
     return {
-      statusId: row.id,
+      statusId: canonical,
       canceledFallback: false,
       restoredCanceledFromFallback: false,
     };
@@ -3528,7 +3592,9 @@ function resolveStatusForSpace(
     }
   }
   if (prevGroup) {
-    const matched = findStatusInSpaceByGroup(ctx, spaceId, prevGroup);
+    const matched = isSubtask
+      ? findSubtaskStatusForGroup(ctx, spaceId, prevGroup)
+      : findStatusInSpaceByGroup(ctx, spaceId, prevGroup);
     if (matched) {
       return {
         statusId: matched.id,
@@ -3538,9 +3604,18 @@ function resolveStatusForSpace(
     }
   }
 
+  if (isSubtask) {
+    const subtaskDefault = findDefaultSubtaskStatus(ctx, spaceId);
+    return {
+      statusId: subtaskDefault?.id ?? null,
+      canceledFallback: !isCompleted && (prevGroup === "canceled" || wasCanceledFallback),
+      restoredCanceledFromFallback: false,
+    };
+  }
+
   const defaultRow = ctx.conn.db
     .prepare(
-      "SELECT id FROM statuses WHERE space_id = ? ORDER BY is_default DESC, position ASC LIMIT 1",
+      "SELECT id FROM statuses WHERE space_id = ? ORDER BY is_default DESC, position ASC, rowid ASC LIMIT 1",
     )
     .get(spaceId) as { id: string } | undefined;
   return {

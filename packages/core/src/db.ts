@@ -1293,6 +1293,26 @@ const MIGRATIONS: readonly Migration[] = [
         AND due_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*';
     `,
   },
+  {
+    id: 20,
+    namespace: "core",
+    name: "clear_later_on_scheduled_items",
+    // An item cannot be planned for a day and put off to Later ("date") at the same time.
+    // For any existing item with both, the planned day counts and it leaves Later (keeping
+    // items waiting on a person, agent, or "me" untouched).
+    sql: `
+      UPDATE items
+      SET waiting_on = NULL,
+          waiting_note = NULL,
+          meta_json = CASE
+            WHEN json_valid(meta_json) AND json_type(meta_json, '$.waitingSince') IS NOT NULL
+              THEN json_remove(meta_json, '$.waitingSince')
+            ELSE meta_json
+          END
+      WHERE scheduled_for IS NOT NULL
+        AND waiting_on = 'date';
+    `,
+  },
 ];
 
 export class SqliteConnection {

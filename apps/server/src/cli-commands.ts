@@ -70,6 +70,7 @@ import {
   readItemLinks,
   readSuggestedAnswers,
 } from "@b4work/contracts";
+import { itemStatusName, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import {
   B4WorkCore,
@@ -1272,9 +1273,15 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
           const curStatus = sp?.statuses.find((st) => st.id === target.statusId);
           if (curStatus?.group === "canceled") {
             const openFallback =
+              (target.parentId !== null
+                ? subtaskStatusChoices(sp?.statuses ?? []).find(
+                    (st) => st.group !== "done" && st.group !== "canceled",
+                  )
+                : undefined) ??
               sp?.statuses.find(
                 (st) => st.isDefault && st.group !== "done" && st.group !== "canceled",
-              ) ?? sp?.statuses.find((st) => st.group !== "done" && st.group !== "canceled");
+              ) ??
+              sp?.statuses.find((st) => st.group !== "done" && st.group !== "canceled");
             if (openFallback) reopenStatusId = openFallback.id;
           }
         } catch {
@@ -1322,6 +1329,11 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         const curStatus = statuses.find((st) => st.id === target.statusId);
         if (curStatus?.group === "canceled") {
           const openFallback =
+            (target.parentId !== null
+              ? subtaskStatusChoices(statuses).find(
+                  (st) => st.group !== "done" && st.group !== "canceled",
+                )
+              : undefined) ??
             statuses.find((st) => st.isDefault && st.group !== "done" && st.group !== "canceled") ??
             statuses.find((st) => st.group !== "done" && st.group !== "canceled");
           if (openFallback) reopenStatusId = openFallback.id;
@@ -3073,7 +3085,7 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
           spaceName = sp?.space.name ?? null;
           if (item.statusId) {
             const st = sp?.statuses.find((s) => s.id === item.statusId);
-            statusName = st?.name ?? null;
+            statusName = itemStatusName(item, st);
             statusGroup = st?.group ?? null;
           }
           if (
@@ -3120,7 +3132,7 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
         spaceName = core.getSpace(item.spaceId)?.name ?? null;
         if (item.statusId) {
           const st = core.listStatuses(item.spaceId).find((s) => s.id === item.statusId);
-          statusName = st?.name ?? null;
+          statusName = itemStatusName(item, st);
           statusGroup = st?.group ?? null;
         }
         if (item.cycleId && core.isModuleEnabled("cycles", item.spaceId)) {
@@ -3415,7 +3427,10 @@ function buildEnrichedItemPromptFromCore(
     if (sp) {
       space = { name: sp.name, slug: sp.slug, settings: sp.settings };
       if (item.statusId) {
-        statusName = core.listStatuses(sp.id).find((st) => st.id === item.statusId)?.name ?? null;
+        statusName = itemStatusName(
+          item,
+          core.listStatuses(sp.id).find((st) => st.id === item.statusId),
+        );
       }
       if (item.cycleId && core.isModuleEnabled("cycles", sp.id)) {
         cycle = core.getCycle(item.cycleId);
@@ -3515,7 +3530,10 @@ async function buildEnrichedItemPromptFromHttp(
         settings: sp.space.settings,
       };
       if (item.statusId) {
-        statusName = sp.statuses.find((st) => st.id === item.statusId)?.name ?? null;
+        statusName = itemStatusName(
+          item,
+          sp.statuses.find((st) => st.id === item.statusId),
+        );
       }
       includeAgentContext = sp.modules.some(
         (m) => m.manifest.id === "agents" && m.effectiveEnabled,

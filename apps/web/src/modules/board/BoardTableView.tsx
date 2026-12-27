@@ -6,6 +6,7 @@ import type {
   UpdateItemInput,
   WaitingOn,
 } from "@b4work/contracts";
+import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { capitalize } from "@b4work/contracts/words";
 import { ArrowDown, ArrowUp, Columns3 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -327,18 +328,24 @@ function TableFields(props: { item: Item; table: Table }) {
   const inWords = (dateKey: string | undefined) =>
     dateKey ? capitalize(dayInWords(dateKey, todayKey)) : "—";
   const nameCell = (what: string) => `Table ${what} for "${item.title}"`;
+  const statusChoices =
+    item.parentId !== null ? subtaskStatusChoices(view.space.statuses) : view.space.statuses;
+  const selectedStatusId =
+    item.parentId !== null
+      ? (currentSubtaskStatusChoice(view.space.statuses, item.statusId)?.id ?? "")
+      : (item.statusId ?? "");
   return (
     <>
       <td className="px-2">
         <QuietSelect
           aria-label={nameCell("status")}
-          value={item.statusId ?? ""}
+          value={selectedStatusId}
           onChange={(e) => {
-            const status = view.space.statuses.find((st) => st.id === e.target.value);
+            const status = statusChoices.find((st) => st.id === e.target.value);
             if (status) list.actions.setStatus(item, status);
           }}
         >
-          {view.space.statuses.map((st) => (
+          {statusChoices.map((st) => (
             <option key={st.id} value={st.id}>
               {st.name}
             </option>

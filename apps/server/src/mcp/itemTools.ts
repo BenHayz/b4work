@@ -48,14 +48,16 @@ import {
   text,
 } from "./tool.ts";
 
-type ItemPage = ItemCounts & { items: Item[]; total: number };
+type ItemPage = ItemCounts & { items: Item[]; total: number; subtaskTotal?: number };
 
 const filters = {
   space: name().nullable().optional().describe("null: items without a Space"),
   view: name().optional().describe("A saved view, which has its own filters"),
   status: listOf(name(), 20)
     .optional()
-    .describe("Names, or a kind: backlog, todo, in_progress, done, canceled"),
+    .describe(
+      "Stage names (top-level items only, unless parentId or includeSubtasks is set), or kinds: backlog, todo, in_progress, done, canceled",
+    ),
   priority: listOf(priority(), 5).optional(),
   label: listOf(name(), 20).optional(),
   cycle: name().nullable().optional(),
@@ -71,6 +73,10 @@ const filters = {
   blocked: z.boolean().optional().describe("Whether other open items have to be done first"),
   parentId: name().optional().describe("Only subtasks of this item"),
   topLevelOnly: z.boolean().optional().describe("Without subtasks"),
+  includeSubtasks: z
+    .boolean()
+    .optional()
+    .describe("Include subtasks even when filtering by a Space stage name"),
   includeCompleted: z.boolean().optional().describe("Also done and canceled ones"),
   includeDescriptions: z.boolean().optional(),
   limit: z.number().int().min(1).max(200).optional().describe("50 unless you say otherwise"),
@@ -78,8 +84,15 @@ const filters = {
 };
 
 async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi): Promise<Query> {
+  if (input.topLevelOnly && input.includeSubtasks) {
+    throw new Error("Choose either topLevelOnly or includeSubtasks, not both.");
+  }
   const space = input.space ? await names.findSpace(input.space) : undefined;
   const statusId = input.status && names.statusIds(space, input.status);
+  const hasStageStatusFilter = Boolean(input.status?.some((wanted) => !names.isStatusKind(wanted)));
+  const excludeSubtasks =
+    input.topLevelOnly ||
+    (hasStageStatusFilter && input.parentId === undefined && input.includeSubtasks !== true);
   const wantsClosed = Boolean(
     input.completedFrom ||
       input.completedTo ||
@@ -105,7 +118,7 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
     blockedOnly: input.blocked === true || undefined,
     unblockedOnly: input.blocked === false || undefined,
     parentId: input.parentId && (await findItemId(api, input.parentId)),
-    topLevelOnly: input.topLevelOnly || undefined,
+    topLevelOnly: excludeSubtasks || undefined,
     includeCompleted: input.includeCompleted ?? wantsClosed,
     openFirst: true,
   };
@@ -154,8 +167,11 @@ export const listItems = defineTool({
           page.items.map((item) => item.description),
         )
       : undefined;
+    const subtaskCount =
+      page.subtaskTotal ?? page.items.filter((item) => item.parentId !== null).length;
     return {
       total: page.total,
+      subtasks: subtaskCount || undefined,
       items: page.items.map((item) => {
         const { space, hasDescription, ...rest } = describeItem(item, names, page);
         return {

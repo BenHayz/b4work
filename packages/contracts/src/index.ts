@@ -150,6 +150,11 @@ export {
   formatProposalDoneMessage,
 } from "./proposalSummary.ts";
 export {
+  type ScheduleWaitingPatch,
+  type ScheduleWaitingState,
+  reconcileScheduleAndWaiting,
+} from "./schedule.ts";
+export {
   STANDING_ORDER_ALLOWED_COMMANDS,
   type StandingOrderCommandId,
 } from "./standingOrders.ts";

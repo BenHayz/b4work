@@ -108,8 +108,7 @@ export function useItemActions() {
     if (item.scheduledFor === dateKey && item.waitingOn !== "date") return;
     change(
       item,
-      // An item in Later waited for a date, and here it is
-      { scheduledFor: dateKey, ...(item.waitingOn === "date" ? { waitingOn: null } : {}) },
+      { scheduledFor: dateKey },
       `Scheduled "${item.title}" for ${dayInWords(dateKey, todayKey)}`,
       options.topic,
       options.batchId,
@@ -123,7 +122,7 @@ export function useItemActions() {
 
   function moveToLater(item: Item): void {
     if (item.scheduledFor === null && item.waitingOn === "date" && item.type !== "intake") return;
-    change(item, { scheduledFor: null, waitingOn: "date" }, `Moved "${item.title}" to Later`);
+    change(item, { waitingOn: "date" }, `Moved "${item.title}" to Later`);
   }
 
   function findSpaceName(spaceId: string | null): string | null {
