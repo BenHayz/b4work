@@ -105,10 +105,33 @@ export function assertNoPatchConflict(
 ): void {
   const title = entityTitle?.trim() || undefined;
   for (const [key, expectedVal] of Object.entries(expectedAfter)) {
-    if (key === "deletedAt" && expectedVal === "NON_NULL") {
-      if (current.deletedAt === null) {
-        const subject = title ? `"${title}"` : "it";
-        throw new B4WorkError("CONFLICT", `Can't undo this: ${subject} was already restored`, {
+    if (key === "deletedAt") {
+      const actualDeleted = current.deletedAt !== null && current.deletedAt !== undefined;
+      const expectedDeleted = expectedVal !== null && expectedVal !== undefined;
+      if (expectedDeleted && !actualDeleted) {
+        const message = title
+          ? `"${title}" was already restored, so there is nothing to undo.`
+          : "This was already restored, so there is nothing to undo.";
+        throw new B4WorkError("CONFLICT", message, {
+          field: key,
+          ...(title ? { entityTitle: title } : {}),
+        });
+      }
+      if (!expectedDeleted && actualDeleted) {
+        const message = title
+          ? `"${title}" was already deleted again, so there is nothing to undo.`
+          : "This was already deleted again, so there is nothing to undo.";
+        throw new B4WorkError("CONFLICT", message, {
+          field: key,
+          ...(title ? { entityTitle: title } : {}),
+        });
+      }
+      if (expectedVal === "NON_NULL") continue;
+      if (!matchesAfterValue(current.deletedAt ?? null, expectedVal, key)) {
+        const message = title
+          ? `Can't undo this: "${title}" was deleted again later. Undo that first.`
+          : "Can't undo this: it was deleted again later. Undo that first.";
+        throw new B4WorkError("CONFLICT", message, {
           field: key,
           ...(title ? { entityTitle: title } : {}),
         });

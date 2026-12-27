@@ -19,6 +19,7 @@ import {
   CreateSmartViewInputSchema,
   DateKeySchema,
   DeleteOlderBackupsInputSchema,
+  describeValidationError,
   EmailSetupInputSchema,
   HabitHistoryQuerySchema,
   ListEventsQuerySchema,
@@ -77,6 +78,7 @@ import {
   type FindBackupOptions,
   findBackup,
   findFile,
+  formatModuleDisabledMessage,
   type GitCommandRunner,
   type GithubQueryRunner,
   getBackupOffsiteStatusAsync,
@@ -611,7 +613,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.onError((err, c) => {
     if (err instanceof ZodError) {
-      return c.json({ error: "Validation error", code: "VALIDATION", issues: err.issues }, 400);
+      return c.json(
+        {
+          error: describeValidationError("Some details aren't valid.", err.issues),
+          code: "VALIDATION",
+          issues: err.issues,
+        },
+        400,
+      );
     }
     if (isB4WorkError(err)) {
       if (err.httpStatus === 413) {
@@ -720,7 +729,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? constantTimeTokenEquals(options.authToken, body.token.trim())
         : consumeHandoffCode(body.code);
     if (!ok) {
-      return c.json({ error: "Invalid token", code: "UNAUTHORIZED" }, 401);
+      return c.json(
+        {
+          error:
+            "That isn't the right token. Check ~/.b4work/daemon.token (or B4WORK_TOKEN) and try again.",
+          code: "UNAUTHORIZED",
+        },
+        401,
+      );
     }
     c.header("Set-Cookie", sessionCookie);
     c.header("Cache-Control", "no-store, private");
@@ -858,7 +874,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         {
           code: "custom",
           path: [],
-          message: "Invalid JSON request body",
+          message: "The request data wasn't valid JSON.",
         },
       ]);
     }
@@ -2038,7 +2054,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const id = c.req.param("id");
     const parsedBody = await readJsonBody(c.req.raw);
     if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-      return c.json({ error: "Request body must be a JSON object", code: "INVALID_JSON" }, 400);
+      return c.json(
+        { error: "The request data wasn't in the right format.", code: "INVALID_JSON" },
+        400,
+      );
     }
     const body = parsedBody as Record<string, unknown>;
     const result = commands.execute(
@@ -2053,7 +2072,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const id = c.req.param("id");
     const parsedBody = await readJsonBody(c.req.raw);
     if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-      return c.json({ error: "Request body must be a JSON object", code: "INVALID_JSON" }, 400);
+      return c.json(
+        { error: "The request data wasn't in the right format.", code: "INVALID_JSON" },
+        400,
+      );
     }
     const body = parsedBody as Record<string, unknown>;
     const item = commands.execute(
@@ -2089,6 +2111,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(itemEffects.openSubtaskIds.length > 0
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
+      ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
     });
   });
 
@@ -2147,6 +2170,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(itemEffects.openSubtaskIds.length > 0
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
+      ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
     });
   });
 
@@ -2539,10 +2563,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       if (globalMode !== "enabled") {
         return c.json(
           {
-            error:
-              globalMode === "per_space"
-                ? 'Module "Pages" is in per-Space mode; global pages are hidden'
-                : 'Module "Pages" is currently disabled',
+            error: formatModuleDisabledMessage("pages", { perSpace: globalMode === "per_space" }),
             code: "MODULE_DISABLED",
           },
           403,
@@ -3007,7 +3028,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       .strict()
       .parse(body);
     if (Buffer.byteLength(parsed.icsText, "utf8") > MAX_ICS_TEXT_BYTES) {
-      throw new B4WorkError("PAYLOAD_TOO_LARGE", "ICS calendar payload exceeds 1 MiB size limit");
+      throw new B4WorkError(
+        "PAYLOAD_TOO_LARGE",
+        "That calendar file is too large (the limit is 1 MB).",
+      );
     }
     const result = syncIcsToCore(core, parsed, resolveMutationOptions(c.req.raw));
     return c.json({ result });

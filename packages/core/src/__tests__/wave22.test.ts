@@ -35,13 +35,13 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       const capped = core.extendFocusSession({ id: session.id, addMinutes: 120 }); // clamped to 240m
       expect(capped.plannedMinutes).toBe(240);
       expect(() => core.extendFocusSession({ id: session.id, addMinutes: 5 })).toThrow(
-        /240-minute maximum/i,
+        /at most 4 hours/i,
       );
 
       // Extending completed session rejected (409)
       core.completeFocusSession({ id: session.id, actualMinutes: 30 });
       expect(() => core.extendFocusSession({ id: session.id, addMinutes: 5 })).toThrow(
-        /already completed/i,
+        /already finished/i,
       );
     } finally {
       core.close();
@@ -168,14 +168,14 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       core.deletePage(log1.id);
       core.upsertDailyLog({ dateKey: "2026-12-22", spaceId: null, contentMd: "v2" });
       expect(() => core.restoreFromTrash({ entityType: "page", id: log1.id })).toThrow(
-        /daily log already exists/i,
+        /already a daily log/i,
       );
 
       // Module gating: disabling Habits hides deleted habits from Trash and blocks restore
       core.setModuleConfig("habits", { globalMode: "disabled" });
       expect(core.listTrash({ entityType: "habit" })).toEqual([]);
       expect(() => core.restoreFromTrash({ entityType: "habit", id: habit.id })).toThrow(
-        /disabled/i,
+        /Habits is off/i,
       );
       core.setModuleConfig("habits", { globalMode: "enabled" });
       expect(core.restoreFromTrash({ entityType: "habit", id: habit.id }).id).toBe(habit.id);
@@ -197,7 +197,7 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       core.deleteItem(b.id);
       core.updateItem(a.id, { blockedByIds: [c.id] });
       // Now restoring B from Trash would close A -> C -> B -> A! Must reject!
-      expect(() => core.restoreFromTrash({ entityType: "item", id: b.id })).toThrow(/cycle/i);
+      expect(() => core.restoreFromTrash({ entityType: "item", id: b.id })).toThrow(/in a loop/i);
     } finally {
       core.close();
     }
@@ -234,14 +234,16 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
     try {
       // NF-1: non-integer addMinutes rejected
       const sess = core.startFocusSession({ plannedMinutes: 25, label: "Guard Test" });
-      expect(() => core.extendFocusSession({ id: sess.id, addMinutes: 0.6 })).toThrow(/integer/i);
+      expect(() => core.extendFocusSession({ id: sess.id, addMinutes: 0.6 })).toThrow(
+        /between 1 and 120 minutes/i,
+      );
       core.extendFocusSession({ id: sess.id, addMinutes: 10 });
       const extEv = core.listEvents({ limit: 5 }).find((e) => e.action === "focus.extended");
       expect(extEv).toBeTruthy();
 
       // MF-3: cannot undo focus.extended after session completes!
       core.completeFocusSession({ id: sess.id, actualMinutes: 25 });
-      expect(() => core.undoEvent(extEv?.id ?? "")).toThrow(/after the session has ended/i);
+      expect(() => core.undoEvent(extEv?.id ?? "")).toThrow(/already ended/i);
 
       // MF-1: restoreFromTrash throws clean CONFLICT (not raw SQLite UNIQUE 500) on (source, externalRef) collision
       const ext1 = core.createItem({
@@ -256,7 +258,7 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
         externalRef: "gh:org/repo#100",
       });
       expect(() => core.restoreFromTrash({ entityType: "item", id: ext1.id })).toThrow(
-        /external reference/i,
+        /same source/i,
       );
 
       // NF-2: restoring a done-status item clears stale waitingOn / waitingNote
@@ -423,9 +425,9 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
 
       expect(() => core.undoEvent(updSpEv?.id ?? "")).toThrow(/deleted Space/i);
       expect(() => core.undoEvent(updLblEv?.id ?? "")).toThrow(/deleted label/i);
-      expect(() => core.undoEvent(updFdEv?.id ?? "")).toThrow(/deleted field definition/i);
-      expect(() => core.undoEvent(delLblEv?.id ?? "")).toThrow(/deleted Space/i);
-      expect(() => core.undoEvent(delFdEv?.id ?? "")).toThrow(/deleted Space/i);
+      expect(() => core.undoEvent(updFdEv?.id ?? "")).toThrow(/deleted custom field/i);
+      expect(() => core.undoEvent(delLblEv?.id ?? "")).toThrow(/Space is in the Trash/i);
+      expect(() => core.undoEvent(delFdEv?.id ?? "")).toThrow(/Space is in the Trash/i);
 
       // NF-4: Item fields rejects prototype-pollution keys
       const badCreate = CreateItemInputSchema.safeParse({
