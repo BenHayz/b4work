@@ -27,14 +27,21 @@ import {
   type StatusGroup,
   type SubtaskCount,
   type UpdateItemInput,
+  agentIdFromClient,
   formatHumanDateKey,
   generateOrderKeyBetween,
   generateOrderKeysBetween,
   inferItemLinkKind,
   isDateKey,
+  isSameItemAgent,
+  isSilentAgentReturn,
+  itemAgentId,
+  knownAgentName,
   nextRequestDates,
   normalizeDueAtToDayIso,
   normalizeItemLinkKey,
+  readAgentSilentSince,
+  readAgentStartedAt,
   readItemLinks,
   readRequestFields,
   reconcileScheduleAndWaiting,
@@ -44,6 +51,11 @@ import {
 } from "@b4work/contracts";
 import { subtaskStatusGroup } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
+import {
+  clearAgentTrackingMeta,
+  clearSilentAgentMarkers,
+  recordAgentSign,
+} from "./agentActivity.ts";
 import { recordAgentItemRead } from "./agentReads.ts";
 import type {
   CoreContext,
@@ -939,6 +951,9 @@ export function createItem(
 
     if (options.actor?.type === "agent") {
       recordAgentItemRead(ctx, id, options.actor.id);
+      if (item.parentId !== null) {
+        recordAgentSign(ctx, item.parentId, options);
+      }
     }
 
     return { ...item, parentTitle: parentForSpace?.title ?? null };
@@ -1450,8 +1465,10 @@ function updateItemInternal(
         : existing.blockedByIds;
 
     const nextDueAt = patch.dueAt !== undefined ? normalizeItemDueAt(patch.dueAt) : existing.dueAt;
+    const nextAgentRef = patch.agentRef !== undefined ? patch.agentRef : existing.agentRef;
     const todayKey = ctx.todayDateKey();
-    const allowAppSchemes = (options.actor?.type ?? "user") === "user";
+    const actorType = options.actor?.type ?? "user";
+    const allowAppSchemes = actorType === "user";
     let nextMeta = applyIncrementalLinkOps(
       patch.meta !== undefined
         ? normalizeItemMeta(patch.meta, {
@@ -1485,6 +1502,43 @@ function updateItemInternal(
     ) {
       const { laterReviewedOn: _omitLaterReviewedOn, ...restMeta } = nextMeta;
       nextMeta = restMeta;
+    }
+
+    const isOpenAfter =
+      nextCompletedAt === null && nextArchivedAt === null && nextStatusGroup !== "canceled";
+    const agentRefCleared = nextAgentRef === null && existing.agentRef !== null;
+    const userReassignedDifferentAgent =
+      actorType === "user" &&
+      patch.agentRef !== undefined &&
+      patch.agentRef !== existing.agentRef &&
+      nextAgentRef !== null &&
+      knownAgentName(agentIdFromClient(nextAgentRef)) !== null &&
+      itemAgentId(existing) !== agentIdFromClient(nextAgentRef);
+    const userTookBackFromAgent =
+      actorType === "user" && existing.waitingOn === "agent" && nextWaitingOn === "me";
+    const leftAgentScope =
+      !isOpenAfter ||
+      nextWaitingOn === null ||
+      nextWaitingOn === "other" ||
+      nextWaitingOn === "date" ||
+      agentRefCleared ||
+      userReassignedDifferentAgent ||
+      userTookBackFromAgent;
+    if (leftAgentScope) {
+      nextMeta = clearAgentTrackingMeta(nextMeta);
+    } else if (
+      actorType === "user" &&
+      existing.waitingOn === "me" &&
+      nextWaitingOn === "agent" &&
+      readAgentSilentSince(nextMeta) !== null &&
+      readAgentStartedAt(nextMeta) !== null
+    ) {
+      // User clicked "Leave it" on a silent-returned item: keep agentStartedAt & agentLastSignAt,
+      // clear agentSilentSince, and record agentSilentLeftAt so the 24h check won't bounce back.
+      nextMeta = {
+        ...clearSilentAgentMarkers(nextMeta),
+        agentSilentLeftAt: ctx.nowIso(),
+      };
     }
 
     const clearCanceledFallback =
@@ -1568,7 +1622,7 @@ function updateItemInternal(
       priority: patch.priority ?? existing.priority,
       waitingOn: nextWaitingOn,
       waitingNote: nextWaitingNote,
-      agentRef: patch.agentRef !== undefined ? patch.agentRef : existing.agentRef,
+      agentRef: nextAgentRef,
       repeatRule: nextRepeatRule,
       cycleId: nextCycleId,
       labelIds: nextLabelIds,
@@ -1604,6 +1658,41 @@ function updateItemInternal(
         recordAgentItemRead(ctx, id, options.actor.id);
       }
       return existing;
+    }
+
+    // When the assigned agent writes a real change to its own open item, update agentLastSignAt
+    // (and automatically reclaim the item if it had been silently returned to the user).
+    if (actorType === "agent" && options.actor && isOpenAfter) {
+      const curMeta = candidate.meta as Record<string, unknown>;
+      if (
+        readAgentStartedAt(curMeta) !== null &&
+        isSameItemAgent({ agentRef: nextAgentRef, meta: curMeta }, options.actor.id)
+      ) {
+        const now = ctx.nowIso();
+        const syncField = (key: "waitingOn" | "waitingNote" | "meta", val: unknown) => {
+          candidate[key] = val;
+          const prevVal = (existing as unknown as Record<string, unknown>)[key];
+          if (!deepEqual(prevVal, val)) {
+            patchBefore[key] = prevVal;
+            patchAfter[key] = val;
+          } else {
+            delete patchBefore[key];
+            delete patchAfter[key];
+          }
+        };
+        if (isSilentAgentReturn(existing) && patch.waitingOn === undefined && !autoClearWaiting) {
+          syncField("waitingOn", "agent");
+          syncField("waitingNote", patch.waitingNote !== undefined ? patch.waitingNote : null);
+          syncField("meta", {
+            ...clearSilentAgentMarkers(curMeta),
+            waitingSince: now,
+            agentLastSignAt: now,
+          });
+        } else if (candidate.waitingOn === "agent" || candidate.waitingOn === "me") {
+          const { agentSilentLeftAt: _omitLeftAt, ...restCurMeta } = curMeta;
+          syncField("meta", { ...restCurMeta, agentLastSignAt: now });
+        }
+      }
     }
 
     // Identify subtask cascades BEFORE recording parent event so parent + subtasks share one undoable batchId
@@ -1864,6 +1953,13 @@ function updateItemInternal(
 
     if (options.actor?.type === "agent") {
       recordAgentItemRead(ctx, id, options.actor.id);
+    }
+
+    if (actorType === "agent" && !cascade.fromParent) {
+      const parentForSign = updated.parentId ?? existing.parentId;
+      if (parentForSign !== null) {
+        recordAgentSign(ctx, parentForSign, effectiveOptions);
+      }
     }
 
     return updated;
@@ -2526,6 +2622,10 @@ export function deleteItem(
       patchAfter: { deletedAt },
     });
 
+    if (options.actor?.type === "agent" && existing.parentId !== null) {
+      recordAgentSign(ctx, existing.parentId, effectiveOpts);
+    }
+
     return {
       deleted: true,
       deletedCount: 1 + descendants.length,
@@ -2787,6 +2887,16 @@ export function bulkDeleteItems(
         patchBefore: { deletedAt: null },
         patchAfter: { deletedAt },
       });
+    }
+
+    if (options.actor?.type === "agent") {
+      const parentIds = new Set<string>();
+      for (const root of roots) {
+        if (root.parentId !== null) parentIds.add(root.parentId);
+      }
+      for (const parentId of parentIds) {
+        recordAgentSign(ctx, parentId, { ...options, batchId });
+      }
     }
 
     return {

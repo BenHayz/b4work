@@ -204,6 +204,7 @@ import {
 } from "./routines.ts";
 import * as sampleDomain from "./sample.ts";
 import { type SearchOptions, listSearchResults, search } from "./search.ts";
+import { returnSilentAgentItems } from "./silentAgents.ts";
 import * as smartViewsDomain from "./smartViews.ts";
 import { getSpaceOverview } from "./spaceOverview.ts";
 import * as spacesDomain from "./spaces.ts";
@@ -1273,6 +1274,11 @@ export class B4WorkCore {
 
   finishAgentWork(input: FinishAgentWorkInput, options: MutationOptions = {}): Item {
     return agentWorkDomain.finishAgentWork(this.ctx, input, options);
+  }
+
+  /** Hands back interactive/MCP agent items that have had no sign of life for 24 hours. */
+  returnSilentAgentItems(): Item[] {
+    return returnSilentAgentItems(this);
   }
 
   recordAgentItemRead(itemId: string, agentKey: string): boolean {

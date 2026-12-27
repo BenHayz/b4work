@@ -10,6 +10,10 @@ import {
   agentName,
   cleanLine,
   cleanText,
+  isSameItemAgent,
+  isSilentAgentReturn,
+  readAgentLastSignAt,
+  readAgentStartedAt,
   shiftDateKey,
 } from "@b4work/contracts";
 import type { ReviewedWeek } from "@b4work/contracts/weeklyReview";
@@ -145,7 +149,20 @@ function describeWeeklyReview(review: WeeklyReview, names: Names) {
   };
 }
 
-export async function readBriefing(api: AgentApi, week?: ReviewedWeek) {
+function agentWorkMetadata(item: Item, agentId?: string) {
+  const sinceIso =
+    readAgentStartedAt(item.meta) ??
+    (typeof item.meta.waitingSince === "string" ? item.meta.waitingSince : item.updatedAt);
+  const lastSignIso = readAgentLastSignAt(item.meta);
+  const yours = agentId ? isSameItemAgent(item, agentId) : false;
+  return {
+    yours: yours || undefined,
+    since: toLocalTime(sinceIso),
+    lastSign: toLocalTime(lastSignIso),
+  };
+}
+
+export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?: string) {
   const [names, bootstrap, { summary }, rejected, failed, weekly] = await Promise.all([
     Names.load(api),
     api.get<BootstrapPayload>("/api/bootstrap"),
@@ -204,36 +221,51 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek) {
 
   // An item can be in several of the lists. Once is enough to describe it
   const described = new Set<string>();
+  const describeOnce = (item: Item) => {
+    if (described.has(item.id)) {
+      return {
+        id: shortId(item.id),
+        title: cleanLine(item.title),
+        parentId: item.parentId ? shortId(item.parentId) : undefined,
+        partOf: item.parentTitle ? cleanLine(item.parentTitle) : undefined,
+      };
+    }
+    described.add(item.id);
+    const describedItem = describeItem(item, names, summary);
+    if (unreadAnswerIds.has(item.id)) {
+      return { ...describedItem, waitingNote: undefined, unreadAnswer: true };
+    }
+    return describedItem;
+  };
   const list = (items: readonly Item[] = [], total?: number) =>
+    atMost(MAX_IN_BRIEFING, items.map(describeOnce), total);
+  const listWaitingForUser = (items: readonly Item[] = [], total?: number) =>
     atMost(
       MAX_IN_BRIEFING,
       items.map((item) => {
-        if (described.has(item.id)) {
-          return {
-            id: shortId(item.id),
-            title: cleanLine(item.title),
-            parentId: item.parentId ? shortId(item.parentId) : undefined,
-            partOf: item.parentTitle ? cleanLine(item.parentTitle) : undefined,
-          };
+        const base = describeOnce(item);
+        if (agentId && isSilentAgentReturn(item) && isSameItemAgent(item, agentId)) {
+          return { ...base, ...agentWorkMetadata(item, agentId) };
         }
-        described.add(item.id);
-        const describedItem = describeItem(item, names, summary);
-        if (unreadAnswerIds.has(item.id)) {
-          return { ...describedItem, waitingNote: undefined, unreadAnswer: true };
-        }
-        return describedItem;
+        return base;
       }),
+      total,
+    );
+  const listWithAgents = (items: readonly Item[] = [], total?: number) =>
+    atMost(
+      MAX_IN_BRIEFING,
+      items.map((item) => ({ ...describeOnce(item), ...agentWorkMetadata(item, agentId) })),
       total,
     );
   const { counts, activeFocusSession: focus } = bootstrap;
   return {
     date: formatBriefingDate(bootstrap.todayDateKey),
     answeredByUser: atMost(MAX_IN_BRIEFING, answeredEntries),
-    waitingForUser: list(summary.needsMeItems, summary.needsMeTotal),
+    waitingForUser: listWaitingForUser(summary.needsMeItems, summary.needsMeTotal),
     due: list(summary.dueItems, summary.dueTotal),
     today: list(summary.scheduledItems, summary.scheduledTotal),
     fromEarlier: list(summary.rolloverItems, summary.rolloverTotal),
-    withAgents: list(summary.waitingOnAgentItems, summary.waitingOnAgentTotal),
+    withAgents: listWithAgents(summary.waitingOnAgentItems, summary.waitingOnAgentTotal),
     weeklyReview: weekly && describeWeeklyReview(weekly.review, names),
     rejectedOrFailedRequests: atMost(MAX_RECENT_DECLINED_REQUESTS, recentDeclined),
     focus: focus && {
@@ -276,10 +308,10 @@ export const getBriefing = defineTool({
       .optional()
       .describe("Include a Monday–Sunday weekly review for this week or last week"),
   },
-  run: ({ week }, { api }) => readBriefing(api, week),
+  run: ({ week }, { api, getAgentId }) => readBriefing(api, week, getAgentId()),
 });
 
-export async function readSpace(api: AgentApi, given: string) {
+export async function readSpace(api: AgentApi, given: string, agentId?: string) {
   const names = await Names.load(api);
   const entry = await names.findSpace(given);
   const { id } = entry.space;
@@ -353,7 +385,11 @@ export async function readSpace(api: AgentApi, given: string) {
     },
     hasRepository: undefined,
     repository,
-    withAgents: list(withAgents.items, withAgents),
+    withAgents: withAgents.items.map((item) => ({
+      ...describeItem(item, names, withAgents),
+      space: undefined,
+      ...agentWorkMetadata(item, agentId),
+    })),
     nextUp: list(overview.upNext, overview),
     otherOpenItems: [...list(others, open), ...(more > 0 ? [`and ${more} more`] : [])],
     pages: atMost(
@@ -388,7 +424,7 @@ export const getSpaceContext = defineTool({
     "Everything to know before you work in a Space: the user's instructions, its statuses, labels, fields, templates and cycles, its open items, pages and repository.",
   effect: "reads",
   input: { space: name() },
-  run: ({ space }, { api }) => readSpace(api, space),
+  run: ({ space }, { api, getAgentId }) => readSpace(api, space, getAgentId()),
 });
 
 function describeHabit(entry: HabitWithProgress, names: Names, includeRange = false) {
