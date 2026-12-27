@@ -7,6 +7,7 @@ import {
   BUILTIN_SMART_VIEW_BY_ID,
   type EventLogEntry,
   type ModuleId,
+  normalizeLabelName,
   type PinEntityType,
   type RedactEventResult,
   readSavedViews,
@@ -14,6 +15,7 @@ import {
   type UndoBatchPreview,
   type UndoBatchResult,
 } from "@b4work/contracts";
+import { foldText } from "@b4work/contracts/searchWords";
 import { countOf } from "@b4work/contracts/words";
 import { readBackupAwareness } from "./backup.ts";
 import { applyCommentFieldMap, getItemCommentRaw } from "./comments.ts";
@@ -175,9 +177,13 @@ export function listEvents(
     clauses.push("entity_type = ?");
     params.push(options.entityType.trim());
   }
-  if (options.q?.trim()) {
-    const pat = `%${escapeEventLike(options.q.trim().toLowerCase())}%`;
-    clauses.push("(LOWER(summary) LIKE ? ESCAPE '\\' OR LOWER(action) LIKE ? ESCAPE '\\')");
+  const rawQ = options.q?.trim() ?? "";
+  if (rawQ) {
+    const foldedQ = foldText(rawQ) || rawQ.toLowerCase();
+    const pat = `%${escapeEventLike(foldedQ)}%`;
+    clauses.push(
+      "(fold_search(summary) LIKE ? ESCAPE '\\' OR fold_search(action) LIKE ? ESCAPE '\\')",
+    );
     params.push(pat, pat);
   }
 
@@ -2441,6 +2447,16 @@ function planBatchEvent(
       }
     }
 
+    // Preserve targetPerWeek <-> targetHistory invariant on habits
+    if (row.entity_type === "habit") {
+      if (conflictedKeys.has("targetPerWeek") && revertableKeys.delete("targetHistory")) {
+        conflictedKeys.add("targetHistory");
+      }
+      if (conflictedKeys.has("targetHistory") && revertableKeys.delete("targetPerWeek")) {
+        conflictedKeys.add("targetPerWeek");
+      }
+    }
+
     if (itemPositionTolerated) {
       const hasNonPositionAfterFields = Object.keys(patchAfter).some((k) => k !== "position");
       if (!hasNonPositionAfterFields || revertableKeys.size > 0) {
@@ -3709,9 +3725,8 @@ function applyLabelPatchReverse(
            AND id != ?`,
       )
       .all(nextSpaceId, id) as Array<{ id: string; name: string }>;
-    const sameName = activeLabels.find(
-      (other) => other.name.toLowerCase() === nextName.toLowerCase(),
-    );
+    const wanted = normalizeLabelName(nextName);
+    const sameName = activeLabels.find((other) => normalizeLabelName(other.name) === wanted);
     if (sameName) {
       throw new B4WorkError(
         "CONFLICT",

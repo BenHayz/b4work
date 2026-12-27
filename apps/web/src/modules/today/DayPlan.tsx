@@ -11,7 +11,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { GripVertical } from "lucide-react";
-import { type ReactNode, type Ref, useMemo, useState } from "react";
+import { type ReactNode, type RefObject, useMemo, useState } from "react";
 import { useCopyItem } from "../../lib/agents.ts";
 import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
@@ -35,6 +35,7 @@ import { type ItemActions, itemActionKeys, useItemActions } from "../../lib/useI
 import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
 import { type ItemSelection, useItemSelection } from "../../lib/useItemSelection.ts";
 import { useListKeyboardNav } from "../../lib/useListKeyboardNav.ts";
+import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
@@ -89,7 +90,7 @@ export function DayPlan(props: {
   closed: readonly Item[];
   isPicking: boolean;
   onPick: (isPicking: boolean) => void;
-  addRef: Ref<HTMLInputElement>;
+  addRef: RefObject<HTMLInputElement | null>;
   onOpenItem: (itemId: string) => void;
 }) {
   const {
@@ -187,8 +188,17 @@ export function DayPlan(props: {
     onSettled: () => invalidateWorkspaceItemQueries(queryClient),
   });
 
+  const groupNames = useMemo(
+    () =>
+      layout === "list"
+        ? new Map([[WHOLE_DAY, `Plan for ${day}`]])
+        : new Map<string, string>(TIMES_OF_DAY.map(({ value, label }) => [value, label])),
+    [layout, day],
+  );
+
   const { draggedId, dndProps } = useGroupDrag({
     groups,
+    groupNames,
     onDrop: (itemId, group, toIndex) => {
       const item = open.find(({ id }) => id === itemId);
       if (!item) return;
@@ -230,6 +240,12 @@ export function DayPlan(props: {
     onSetTime: setTime,
     onOpenItem,
   };
+  const closedIds = useMemo(() => closed.map((item) => item.id), [closed]);
+  const closedRowFocus = useListRowFocus({
+    itemIds: closedIds,
+    emptyFallbackRef: props.addRef,
+    resetKey: `${dateKey}:${layout}`,
+  });
   const closedRows = closed.map((item) => <PlanRow key={item.id} item={item} row={row} closed />);
 
   const openTotal = Math.max(open.length, summary.scheduledOpenTotal ?? open.length);
@@ -297,7 +313,13 @@ export function DayPlan(props: {
           <div className={LIST_CARD}>
             {open.length > 0 &&
               (layout === "list" ? (
-                <DropGroup id={WHOLE_DAY} items={open} row={row} />
+                <DropGroup
+                  id={WHOLE_DAY}
+                  items={open}
+                  row={row}
+                  emptyFallbackRef={props.addRef}
+                  resetKey={`${dateKey}:${layout}`}
+                />
               ) : (
                 TIMES_OF_DAY.map(({ value, label }) => (
                   <section key={value} aria-label={label}>
@@ -305,16 +327,32 @@ export function DayPlan(props: {
                       id={value}
                       items={groups.get(value) ?? []}
                       row={row}
+                      emptyFallbackRef={props.addRef}
+                      resetKey={`${dateKey}:${layout}:${value}`}
                       heading={<TimeHeading label={label} items={groups.get(value) ?? []} />}
                     />
                   </section>
                 ))
               ))}
-            {closed.length > 0 && layout === "list" && closedRows}
+            {closed.length > 0 && layout === "list" && (
+              <div
+                ref={closedRowFocus.containerRef}
+                onFocusCapture={closedRowFocus.onFocusCapture}
+                className="divide-y divide-border-subtle"
+              >
+                {closedRows}
+              </div>
+            )}
             {closed.length > 0 && layout === "time" && (
               <section aria-label="Done">
                 <TimeHeading label="Done" />
-                <div className="divide-y divide-border-subtle">{closedRows}</div>
+                <div
+                  ref={closedRowFocus.containerRef}
+                  onFocusCapture={closedRowFocus.onFocusCapture}
+                  className="divide-y divide-border-subtle"
+                >
+                  {closedRows}
+                </div>
               </section>
             )}
             {scheduledTotal > summary.scheduledItems.length && (
@@ -376,15 +414,27 @@ function DropGroup(props: {
   id: string;
   items: readonly Item[];
   row: RowContext;
+  emptyFallbackRef?: RefObject<HTMLElement | null>;
+  resetKey?: string;
   heading?: ReactNode;
 }) {
   const { items } = props;
   const { setNodeRef, isTarget } = useDropGroup(props.id, items);
+  const itemIds = useMemo(() => items.map(({ id }) => id), [items]);
+  const rowFocus = useListRowFocus({
+    itemIds,
+    emptyFallbackRef: props.emptyFallbackRef,
+    resetKey: props.resetKey,
+  });
   return (
     <div ref={setNodeRef} className={isTarget ? "bg-accent/15" : ""}>
       {props.heading}
-      <SortableContext items={items.map(({ id }) => id)} strategy={verticalListSortingStrategy}>
-        <div className="divide-y divide-border-subtle">
+      <SortableContext items={itemIds} strategy={verticalListSortingStrategy}>
+        <div
+          ref={rowFocus.containerRef}
+          onFocusCapture={rowFocus.onFocusCapture}
+          className="divide-y divide-border-subtle"
+        >
           {items.map((item) => (
             <SortableRow key={item.id} item={item} row={props.row} />
           ))}
@@ -432,6 +482,7 @@ function SortableRow(props: { item: Item; row: RowContext }) {
         type="button"
         {...attributes}
         {...listeners}
+        aria-roledescription={undefined}
         aria-label={`Drag "${item.title}"`}
         title="Drag, or press Space and use the arrow keys"
         className="absolute top-1.5 left-0 z-10 flex h-7.5 w-3 cursor-grab items-center justify-center rounded text-ink-muted opacity-0 outline-hidden group-hover/drag:opacity-100 hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden"

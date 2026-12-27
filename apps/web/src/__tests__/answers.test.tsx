@@ -92,15 +92,133 @@ describe("the answers that an agent suggests", () => {
     const { item, chatId } = await addAsked();
     const { refresh } = await openWork();
     await screen.findByText(QUESTION);
-    // Nobody has told this window yet that the agent asks something else by now
+    // Nobody has told this window yet that the agent resumed and asked something else
+    await bakery.takeOn(item, chatId);
     await bakery.ask(item, chatId, "Shall I cancel them all?");
     click(TWO);
     await screen.findByRole("alert");
     expect(bakery.sent()).toEqual([]);
     await refresh();
     await screen.findByText("Shall I cancel them all?");
-    expect(screen.queryByRole("button", { name: TWO })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Two/ })).toBeNull();
     button(REPLY);
+  });
+
+  it("keep two consecutive questions in Needs me, answer them one by one, and undo cleanly (#61)", async () => {
+    const { item, chatId } = await bakery.addStarted("Prune the roses");
+    await bakery.ask(item, chatId, "Cut them back to knee height?", ["Yes (Recommended)", "No"]);
+    await bakery.ask(item, chatId, "And the climbing rose on the shed?");
+
+    await openWork();
+    await screen.findByText("Cut them back to knee height?");
+    expect(screen.getByText("And the climbing rose on the shed?")).toBeTruthy();
+
+    const yesBtnName = 'Yes, recommended: "Cut them back to knee height?" — "Prune the roses"';
+    const noBtnName = 'No: "Cut them back to knee height?" — "Prune the roses"';
+    expect(button(yesBtnName).textContent).toBe("YesRecommended");
+    expect(button(noBtnName)).toBeTruthy();
+
+    // Clicking Yes answers Q1, leaves Q2 visible in Needs me, and sends nothing to T3 yet
+    click(yesBtnName);
+    await message('Answered "Yes" on "Prune the roses". 1 question left');
+    expect(server.t3.sent).toEqual([]);
+    await waitFor(() => expect(screen.queryByText("Cut them back to knee height?")).toBeNull());
+    expect(screen.getByText("And the climbing rose on the shed?")).toBeTruthy();
+
+    // Undo restores both questions and Q1's suggested answer buttons
+    await undo('Answered "Yes" on "Prune the roses". 1 question left');
+    await screen.findByText("Cut them back to knee height?");
+    expect(screen.getByText("And the climbing rose on the shed?")).toBeTruthy();
+    expect(button(yesBtnName)).toBeTruthy();
+
+    // Re-answer Q1, then reply to Q2 -> sends both answers to T3 and hands back to the agent
+    click(yesBtnName);
+    await message('Answered "Yes" on "Prune the roses". 1 question left');
+    await waitFor(() => expect(screen.queryByText("Cut them back to knee height?")).toBeNull());
+
+    click('Reply to "Prune the roses"');
+    fireEvent.change(textbox('Reply to "Prune the roses"'), {
+      target: { value: "Leave it alone" },
+    });
+    click("Reply to the agent");
+    await message('Sent to the agent that works on "Prune the roses"');
+    await waitFor(() => expect(server.t3.sent).toHaveLength(1));
+    expect(server.t3.sent[0]?.chatId).toBe("chat-1");
+    expect(server.t3.sent[0]?.message).toContain(
+      "> Cut them back to knee height?\n\nYes\n\n> And the climbing rose on the shed?\n\nLeave it alone",
+    );
+    await screen.findByRole("button", { name: 'Take back "Prune the roses"' });
+  });
+
+  it("shows multiple consecutive questions with per-question buttons in the open item panel too (#61)", async () => {
+    const { item, chatId } = await bakery.addStarted("Prune the roses");
+    await bakery.ask(item, chatId, "Cut them back to knee height?", ["Yes (Recommended)", "No"]);
+    await bakery.ask(item, chatId, "And the climbing rose on the shed?", ["Trim it", "Leave it"]);
+
+    await openWork(await bakery.saved(item));
+    const openList = await within(panel().getByRole("list", { name: "Open questions" })).findByText(
+      "Cut them back to knee height?",
+    );
+    expect(openList).toBeTruthy();
+    expect(
+      panel().getByRole("button", { name: 'Yes, recommended: "Cut them back to knee height?"' }),
+    ).toBeTruthy();
+    expect(
+      panel().getByRole("button", { name: 'Leave it: "And the climbing rose on the shed?"' }),
+    ).toBeTruthy();
+
+    // Answer Q2 first from the panel -> Q1 stays with its buttons
+    fireEvent.click(
+      panel().getByRole("button", { name: 'Leave it: "And the climbing rose on the shed?"' }),
+    );
+    await message('Answered "Leave it" on "Prune the roses". 1 question left');
+    await waitFor(() => expect(panel().queryByRole("list", { name: "Open questions" })).toBeNull());
+    // Now single-question buttons for Q1 show directly in the panel
+    fireEvent.click(await inPanel("Yes, recommended"));
+    await message('Answered "Yes" on "Prune the roses"');
+    await waitFor(() => expect(server.t3.sent).toHaveLength(1));
+    expect(server.t3.sent[0]?.chatId).toBe("chat-1");
+    expect(server.t3.sent[0]?.message).toContain(
+      "> And the climbing rose on the shed?\n\nLeave it\n\n> Cut them back to knee height?\n\nYes",
+    );
+  });
+
+  it("lets a free-form reply answer all open questions at once and keeps non-T3 toasts honest (#61)", async () => {
+    const item = await bakery.addItem("Prune the roses", { waitingOn: "agent" });
+    await server.asAgent("codex", "POST", "/api/commands/agents.ask_human", {
+      itemId: item.id,
+      question: "Cut them back to knee height?",
+      answers: ["Yes (Recommended)", "No"],
+    });
+    await server.asAgent("codex", "POST", "/api/commands/agents.ask_human", {
+      itemId: item.id,
+      question: "And the climbing rose on the shed?",
+    });
+
+    await openWork();
+    await screen.findByText("Cut them back to knee height?");
+    expect(screen.getByText("And the climbing rose on the shed?")).toBeTruthy();
+
+    // Typing a free-form Reply answers both at once and hands back to Codex
+    click('Reply to "Prune the roses"');
+    fireEvent.change(textbox('Reply to "Prune the roses"'), {
+      target: { value: "Yes to knee height, leave the climbing rose" },
+    });
+    click("Reply to the agent");
+    await undo("Answered. Tell Codex to go on");
+    await screen.findByText("Cut them back to knee height?");
+    expect(screen.getByText("And the climbing rose on the shed?")).toBeTruthy();
+
+    // Answering Q1 first does NOT tell the user to ping Codex yet; answering Q2 does
+    click('Yes, recommended: "Cut them back to knee height?" — "Prune the roses"');
+    await message('Answered "Yes" on "Prune the roses". 1 question left');
+    expect(screen.queryByText(/Tell Codex to go on/)).toBeNull();
+    click('Reply to "Prune the roses"');
+    fireEvent.change(textbox('Reply to "Prune the roses"'), {
+      target: { value: "Leave the climbing rose" },
+    });
+    click("Reply to the agent");
+    await message("Answered. Tell Codex to go on");
   });
 
   it("can be taken back for a moment", async () => {

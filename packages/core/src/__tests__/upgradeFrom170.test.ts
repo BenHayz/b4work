@@ -97,7 +97,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(29);
+      expect(liveMigs).toBe(30);
 
       // Verify core:21 rebuilt item_comments cleanly (preserving foreign keys, rows, edited_at,
       // and allowing the new 'approved' kind) and created agent_item_reads.
@@ -109,6 +109,12 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           )
           .get(),
       ).toBeTruthy();
+      // Verify core:22 added target_history_json cleanly to existing habits
+      expect(
+        core
+          .listHabits({ dateKey: "2026-12-26" })
+          .every((h) => Array.isArray(h.habit.targetHistory) && h.habit.targetHistory.length === 0),
+      ).toBe(true);
 
       // Core reads and full workspace JSON export succeed with all realistic v1.7.0 data intact
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-26" });

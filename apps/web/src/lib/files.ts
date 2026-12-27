@@ -101,6 +101,49 @@ export function openFile(address: string): void {
   link.click();
 }
 
+/** Strips ASCII control characters and trims surrounding whitespace from a URL string. */
+export function scrubUrlControlChars(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) continue;
+    out += raw[i] ?? "";
+  }
+  return out.trim();
+}
+
+/**
+ * The host of an external `http(s)://` picture URL, or null for own `/files/...`, same-origin,
+ * relative, malformed, or non-http(s) addresses.
+ */
+export function externalPictureSite(raw: string): string | null {
+  const normalized = scrubUrlControlChars(raw);
+  const slashNormalized = normalized.replace(/\\/g, "/");
+  if (!normalized || slashNormalized.startsWith("//") || !/^https?:\/\//i.test(normalized)) {
+    return null;
+  }
+  try {
+    const url = new URL(normalized);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.host) return null;
+    if (
+      typeof window !== "undefined" &&
+      window.location?.origin &&
+      url.origin === window.location.origin
+    ) {
+      return null;
+    }
+    return url.host;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether an address may be loaded as a picture (own `/files/...` or an external `http(s)://` site). */
+export function isAllowedPictureAddress(raw: string): boolean {
+  const normalized = scrubUrlControlChars(raw);
+  return readFileAddress(normalized) !== null || externalPictureSite(normalized) !== null;
+}
+
 /** What a text says in place of a picture that is not there. */
 export function missingPicture(address: string, description: string): string {
   const problem = readFileAddress(address)

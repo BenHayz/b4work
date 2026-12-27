@@ -10,7 +10,7 @@ import { Files } from "./files.ts";
 import { FindHighlight } from "./findHighlight.ts";
 import { HostExtension } from "./host.ts";
 import { ItemMention } from "./items.tsx";
-import { LastKeys } from "./keys.ts";
+import { LastKeys, TabEscape } from "./keys.ts";
 import { PageLink, WebLink } from "./links.ts";
 import { Bullets, Checklist, ChecklistLine, Numbers } from "./lists.ts";
 import { MissingPages } from "./missingPages.ts";
@@ -89,6 +89,7 @@ export function pageExtensions(): AnyExtension[] {
     Files,
     Clipboard,
     Suggest,
+    TabEscape,
     LastKeys,
     HostExtension,
     Placeholder.configure({

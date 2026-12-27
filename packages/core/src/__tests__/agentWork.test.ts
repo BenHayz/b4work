@@ -1,7 +1,14 @@
-import { type Actor, readHandedIn, readSuggestedAnswers } from "@b4work/contracts";
+import {
+  type Actor,
+  readHandedIn,
+  readOpenQuestions,
+  readSuggestedAnswers,
+} from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import type { MutationOptions } from "../context.ts";
+import { listWaitingReplies, takeReply } from "../t3.ts";
+import { updateT3Settings } from "../t3Settings.ts";
 
 const TAKEN = /has been working on/;
 
@@ -244,6 +251,8 @@ describe("work of agents", () => {
       core.undoBatch(batchId);
       expect(answers()).toEqual(colors);
 
+      // Once answered, a new question replaces the old suggested answers
+      core.replyToItem({ itemId, body: "Green", handback: "agent" });
       core.askHuman({ itemId, question: "When?", answers: ["Today"] }, claude);
       expect(answers()).toEqual(["Today"]);
       core.updateItem(itemId, { waitingOn: "agent" });
@@ -262,6 +271,163 @@ describe("work of agents", () => {
 
       const asked = core.askHuman({ title: "Paint", question: "Now?", answers: ["Yes"] }, claude);
       expect(readSuggestedAnswers(asked)).toEqual([{ text: "Yes", isRecommended: false }]);
+    });
+
+    it("keeps multiple consecutive open questions and their choices until each is answered (#61)", () => {
+      const { id: itemId } = addItem("Prune the roses");
+      start(itemId, claude);
+
+      const first = core.askHuman(
+        {
+          itemId,
+          question: "Cut them back to knee height?",
+          answers: ["Yes (Recommended)", "No"],
+        },
+        claude,
+      );
+      expect(readOpenQuestions(first)).toEqual([]);
+      expect(readSuggestedAnswers(first)).toEqual([
+        { text: "Yes", isRecommended: true },
+        { text: "No", isRecommended: false },
+      ]);
+
+      // Second consecutive question keeps both questions and Q1's suggested answers
+      const second = core.askHuman(
+        {
+          itemId,
+          question: "And the climbing rose on the shed?",
+          answers: ["Trim it", "Leave it"],
+        },
+        claude,
+      );
+      expect(second.waitingOn).toBe("me");
+      expect(second.waitingNote).toBe(
+        "Cut them back to knee height? · And the climbing rose on the shed?",
+      );
+      const open = readOpenQuestions(second);
+      expect(open).toHaveLength(2);
+      expect(open[0]).toMatchObject({
+        question: "Cut them back to knee height?",
+        answers: [
+          { text: "Yes", isRecommended: true },
+          { text: "No", isRecommended: false },
+        ],
+      });
+      expect(open[1]).toMatchObject({
+        question: "And the climbing rose on the shed?",
+        answers: [
+          { text: "Trim it", isRecommended: false },
+          { text: "Leave it", isRecommended: false },
+        ],
+      });
+      // Single-question helper stays empty while multiple questions are open
+      expect(readSuggestedAnswers(second)).toEqual([]);
+
+      // Answering Q1 records Q1's quoted answer and leaves Q2 open in Needs me
+      const q1Id = open[0]?.id;
+      if (!q1Id) throw new Error("Expected first open question");
+      const ans1 = core.replyToItem({
+        itemId,
+        body: "Yes",
+        questionId: q1Id,
+        handback: "agent",
+      });
+      expect(ans1.remainingQuestions).toBe(1);
+      expect(ans1.item.waitingOn).toBe("me");
+      expect(ans1.item.waitingNote).toBe("And the climbing rose on the shed?");
+      expect(readOpenQuestions(ans1.item)).toEqual([]);
+      expect(readSuggestedAnswers(ans1.item)).toEqual([
+        { text: "Trim it", isRecommended: false },
+        { text: "Leave it", isRecommended: false },
+      ]);
+      expect(ans1.comment.body).toBe("> Cut them back to knee height?\n\nYes");
+
+      // While Q2 is still open, another chat still cannot take or clear the item
+      expect(() => core.updateItem(itemId, { waitingOn: null }, otherClaude)).toThrow(
+        /question from Claude Code/,
+      );
+      expect(() => start(itemId, codex)).toThrow(/question from Claude Code/);
+
+      // Undo on Q1 restores both questions and their answers cleanly
+      core.undoBatch(ans1.batchId);
+      const restored = core.getItem(itemId);
+      if (!restored) throw new Error("Expected restored item");
+      const restoredOpen = readOpenQuestions(restored);
+      expect(restoredOpen).toHaveLength(2);
+      expect(restored.waitingNote).toBe(
+        "Cut them back to knee height? · And the climbing rose on the shed?",
+      );
+
+      // Re-answer Q1, then answer Q2 -> hands back to agent with both answers visible in briefing/wait
+      const reAns1 = core.replyToItem({
+        itemId,
+        body: "Yes",
+        questionId: restoredOpen[0]?.id,
+        handback: "agent",
+      });
+      expect(reAns1.remainingQuestions).toBe(1);
+      const ans2 = core.replyToItem({
+        itemId,
+        body: "Leave it",
+        handback: "agent",
+      });
+      expect(ans2.remainingQuestions).toBeUndefined();
+      expect(ans2.item.waitingOn).toBe("agent");
+      expect(ans2.comment.body).toBe("> And the climbing rose on the shed?\n\nLeave it");
+
+      const latest = core.getLatestUserAnswerForItem(itemId);
+      expect(latest).toMatchObject({
+        kind: "answer",
+        question: "Cut them back to knee height? · And the climbing rose on the shed?",
+        answer:
+          "> Cut them back to knee height?\n\nYes\n\n> And the climbing rose on the shed?\n\nLeave it",
+      });
+      const answeredList = core.listAnsweredByUser({ agentKey: "codex" });
+      expect(answeredList).toContainEqual(
+        expect.objectContaining({
+          itemId,
+          answer:
+            "> Cut them back to knee height?\n\nYes\n\n> And the climbing rose on the shed?\n\nLeave it",
+        }),
+      );
+    });
+
+    it("bundles partial answers into one T3 delivery only after all open questions are answered (#61)", () => {
+      updateT3Settings(core, {
+        enabled: true,
+        model: { provider: "codex", model: "gpt-5", options: [] },
+      });
+      const t3Chat: MutationOptions = {
+        actor: { type: "agent", id: "claude-code" },
+        threadId: "t3:chat-roses",
+      };
+      const { id: itemId } = addItem("Prune the roses");
+      start(itemId, t3Chat);
+      core.askHuman(
+        { itemId, question: "Cut them back to knee height?", answers: ["Yes", "No"] },
+        t3Chat,
+      );
+      const two = core.askHuman({ itemId, question: "And the climbing rose on the shed?" }, t3Chat);
+      const [q1] = readOpenQuestions(two);
+      if (!q1) throw new Error("Expected first open question");
+
+      // Answering Q1 leaves Q2 open and queues nothing to T3 yet
+      core.replyToItem({ itemId, body: "Yes", questionId: q1.id, handback: "agent" });
+      expect(listWaitingReplies(core)).toEqual([]);
+
+      // Answering Q2 hands back and bundles both answers into one T3 message
+      core.replyToItem({ itemId, body: "Leave it alone", handback: "agent" });
+      const queued = listWaitingReplies(core);
+      expect(queued).toHaveLength(1);
+      expect(queued[0]?.body).toBe(
+        "> Cut them back to knee height?\n\nYes\n\n> And the climbing rose on the shed?\n\nLeave it alone",
+      );
+      const sent = takeReply(core);
+      expect(sent?.chatId).toBe("chat-roses");
+      expect(sent?.body).toBe(
+        "> Cut them back to knee height?\n\nYes\n\n> And the climbing rose on the shed?\n\nLeave it alone",
+      );
+      expect(listWaitingReplies(core)).toEqual([]);
     });
 
     it("has only answers that people can read and tell apart", () => {
@@ -463,6 +629,95 @@ describe("work of agents", () => {
       });
       expect(finished.waitingOn).not.toBe("me");
       expect(core.listItemComments(item.id).at(-1)?.body).toBe("Fixed");
+    });
+  });
+
+  describe("enforcing ownership on updateItem and bulkUpdateItems (#61)", () => {
+    it("refuses another chat from changing waitingOn, waitingNote, agentRef, completed, or closing status", () => {
+      const statuses = core.listStatuses(spaceId);
+      const doneStatus = statuses.find((s) => s.group === "done");
+      const canceledStatus = statuses.find((s) => s.group === "canceled");
+      if (!doneStatus || !canceledStatus) throw new Error("Expected done and canceled statuses");
+
+      // Rows 1-3: Chat A works on an item
+      const tomatoes = addItem("Water the tomatoes");
+      start(tomatoes.id, claude);
+      expect(() =>
+        core.updateItem(tomatoes.id, { waitingOn: "agent", agentRef: "chat-b" }, otherClaude),
+      ).toThrow(
+        /Claude Code has been working on "Water the tomatoes".*Start work with takeover: true first only if that was you, or if the user wants you to take over\./,
+      );
+      expect(() =>
+        core.updateItem(tomatoes.id, { waitingOn: "me", waitingNote: "Look at this" }, otherClaude),
+      ).toThrow(/Claude Code has been working on "Water the tomatoes".*Start work with takeover/);
+      expect(() =>
+        core.updateItem(tomatoes.id, { completedAt: core.nowIso() }, otherClaude),
+      ).toThrow(/Claude Code has been working on "Water the tomatoes".*Start work with takeover/);
+      expect(() => core.updateItem(tomatoes.id, { statusId: doneStatus.id }, otherClaude)).toThrow(
+        /Claude Code has been working on "Water the tomatoes"/,
+      );
+      expect(() =>
+        core.updateItem(tomatoes.id, { statusId: canceledStatus.id }, otherClaude),
+      ).toThrow(/Claude Code has been working on "Water the tomatoes"/);
+      expect(() =>
+        core.updateItem(tomatoes.id, { archivedAt: core.nowIso() }, otherClaude),
+      ).toThrow(/Claude Code has been working on "Water the tomatoes"/);
+
+      // Row 4: Chat A handed in an item (waits for user check)
+      const lawn = addItem("Mow the lawn");
+      start(lawn.id, claude);
+      core.finishAgentWork({ itemId: lawn.id, summary: "Mowed front and back" }, claude);
+      expect(() => core.updateItem(lawn.id, { waitingOn: "agent" }, otherClaude)).toThrow(
+        /"Mow the lawn" waits for the user to check work from Claude Code\. Start work with takeover: true first only if the user wants you to go on\./,
+      );
+
+      // Rows 5-6: Chat A asked a question with answers
+      const hose = addItem("Buy a garden hose");
+      start(hose.id, claude);
+      core.askHuman(
+        { itemId: hose.id, question: "20 or 30 metres?", answers: ["20m", "30m"] },
+        claude,
+      );
+      expect(() => core.updateItem(hose.id, { waitingNote: "Never mind..." }, otherClaude)).toThrow(
+        /"Buy a garden hose" waits for the user to answer a question from Claude Code\. Start work with takeover: true first only if the user answered it or wants you to go on\./,
+      );
+      expect(() => core.updateItem(hose.id, { waitingOn: null }, otherClaude)).toThrow(
+        /"Buy a garden hose" waits for the user to answer a question from Claude Code\./,
+      );
+
+      // Bulk update rolls back atomically when any target item is owned by another chat
+      const freeItem = addItem("Weed the path");
+      expect(() =>
+        core.bulkUpdateItems(
+          { ids: [freeItem.id, tomatoes.id], patch: { completedAt: core.nowIso() } },
+          otherClaude,
+        ),
+      ).toThrow(/Claude Code has been working on "Water the tomatoes"/);
+      expect(core.getItem(freeItem.id)?.completedAt).toBeNull();
+      expect(core.getItem(tomatoes.id)?.completedAt).toBeNull();
+
+      // Same chat, non-ownership edits, comments, free items, humans, and humanApproved all stay allowed
+      expect(core.updateItem(tomatoes.id, { priority: "high" }, otherClaude).priority).toBe("high");
+      expect(
+        core.createItemComment(
+          { itemId: tomatoes.id, body: "Side note", kind: "note" },
+          otherClaude,
+        ).body,
+      ).toBe("Side note");
+      expect(
+        core.updateItem(tomatoes.id, { waitingNote: "Halfway done" }, claude).waitingNote,
+      ).toBe("Halfway done");
+      expect(
+        core.updateItem(
+          tomatoes.id,
+          { waitingOn: "agent", agentRef: "codex" },
+          { ...codex, humanApproved: true },
+        ).agentRef,
+      ).toBe("codex");
+      expect(core.updateItem(hose.id, { waitingOn: null }).waitingOn).toBeNull();
+      expect(
+        core.updateItem(freeItem.id, { completedAt: core.nowIso() }, otherClaude).completedAt,
+      ).not.toBeNull();
     });
   });
 });

@@ -74,6 +74,64 @@ describe("formatted Markdown", () => {
     }
   });
 
+  it("blocks internal app picture addresses outside /files/... and renders them like broken pictures", () => {
+    const id = "a".repeat(32);
+    const sameOrigin = `${window.location.origin}/api/export?format=json`;
+    const blockedSources = [
+      '<img src="/api/export?format=json">',
+      '<img src="/api/export?format=json" alt="Full export">',
+      "![Traversal](/files/../api/export?format=json)",
+      `![DotDot](/files/${id}/..)`,
+      `![Encoded](/files/${id}/..%2f..%2fapi%2fexport)`,
+      "![NoFile](/files)",
+      "![SlashOnly](/files/)",
+      "![BadId](/files/not-a-real-id/plan.png)",
+      `![Query](/files/${id}/plan.png?format=json)`,
+      `![Hash](/files/${id}/plan.png#part)`,
+      "![Relative](api/export?format=json)",
+      "![Parent](../api/export?format=json)",
+      `![SameOrigin](${sameOrigin})`,
+      '<img src="/api/export?format=json" alt="[[Not a page]]">',
+    ];
+    const droppedSources = [
+      '<img src="//evil.test/track.png">',
+      '<img src="/\\evil.test/track.png">',
+      '<img src="javascript:alert(1)">',
+      '<img src="file:///etc/passwd">',
+      '<img src="blob:http://127.0.0.1:4310/abc">',
+    ];
+    const markdown = [...blockedSources, ...droppedSources, `![Good](/files/${id}/plan.png)`].join(
+      "\n\n",
+    );
+
+    const text = formatted(markdown, { linkRemoteImages: true });
+
+    // Only the genuine /files/<32hex>/<name> picture stays an <img>
+    const imgs = [...text.querySelectorAll("img")];
+    expect(imgs.map((img) => img.getAttribute("src"))).toEqual([`/files/${id}/plan.png`]);
+
+    // Every blocked internal address renders the same placeholder as a broken picture, never a fetch
+    const notices = [...text.querySelectorAll(".picture > span")].map((el) => el.textContent);
+    expect(notices).toEqual([
+      "Could not load this picture",
+      "Could not load this picture: Full export",
+      "Could not load this picture: Traversal",
+      "Could not load this picture: DotDot",
+      "Could not load this picture: Encoded",
+      "Could not load this picture: NoFile",
+      "Could not load this picture: SlashOnly",
+      "Could not load this picture: BadId",
+      "Could not load this picture: Query",
+      "Could not load this picture: Hash",
+      "Could not load this picture: Relative",
+      "Could not load this picture: Parent",
+      "Could not load this picture: SameOrigin",
+      "Could not load this picture: [[Not a page]]",
+    ]);
+    // Wiki-link syntax inside a blocked picture's alt text must stay plain text
+    expect(text.querySelector("button[data-page]")).toBeNull();
+  });
+
   it("knows the line of each checkbox, also next to things that only look like one", () => {
     const linesOf = (lines: string[]) =>
       [...formatted(lines.join("\n"), { interactiveChecklists: true }).querySelectorAll("input")]
@@ -130,6 +188,23 @@ describe("formatted Markdown", () => {
     // The styles show the name of the kind there
     expect(warning?.querySelector("[data-callout-title]")?.innerHTML).toBe("");
     expect(text.querySelectorAll("blockquote")).toHaveLength(2);
+  });
+
+  it("falls back safely to escaped plain text with a quiet notice on 9,000 nested blockquotes", () => {
+    const deep = `${"> ".repeat(9000)}<script>alert(1)</script>Tail`;
+    const box = formatted(deep);
+
+    expect(box.textContent).toContain("This text can't be shown with its formatting.");
+    expect(box.querySelector("pre")?.textContent).toBe(deep);
+    expect(box.querySelector("script")).toBeNull();
+  });
+
+  it("renders pathological repeated emphasis quickly without hanging", () => {
+    const adversarial = "_a*".repeat(40_000);
+    const started = performance.now();
+    const html = markdownToSafePreviewHtml(adversarial);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(html).toContain("_a*");
   });
 });
 
@@ -284,5 +359,53 @@ describe("text that people read", () => {
     await waitFor(() => expect(box.checked).toBe(true));
     fireEvent.click(box);
     expect(onToggleItem).toHaveBeenCalledExactlyOnceWith(quote);
+  });
+
+  it("shows the beginning first with a Show all button for texts over 50,000 characters", () => {
+    const onClickText = vi.fn();
+    const onChange = vi.fn();
+    const longMarkdown = [
+      "- [ ] First task at top",
+      "",
+      `${"Long paragraph line with normal words. ".repeat(1_500)}`,
+      "",
+      "FINAL_TAIL_MARKER",
+    ].join("\n");
+    expect(longMarkdown.length).toBeGreaterThan(50_000);
+
+    show(<MarkdownPreview markdown={longMarkdown} onClickText={onClickText} onChange={onChange} />);
+
+    expect(screen.getByText("First task at top")).toBeTruthy();
+    expect(screen.queryByText("FINAL_TAIL_MARKER")).toBeNull();
+
+    // Ticking a checkbox in the truncated beginning updates the exact line in the full Markdown
+    fireEvent.click(screen.getByRole("checkbox", { name: "First task at top" }));
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(
+      longMarkdown.replace("- [ ] First task at top", "- [x] First task at top"),
+    );
+
+    const showAllButton = screen.getByRole("button", {
+      name: `Show all (${longMarkdown.length.toLocaleString("en-US")} characters)`,
+    });
+    fireEvent.click(showAllButton);
+    expect(onClickText).not.toHaveBeenCalled();
+    expect(screen.getByText("FINAL_TAIL_MARKER")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
+  });
+
+  it("opens 40,000 repetitions of _a* quickly with Show all and expands without hanging", () => {
+    const adversarial = `${"_a*".repeat(40_000)}\n\nTAIL_OK`;
+    const started = performance.now();
+    show(<MarkdownPreview markdown={adversarial} />);
+    expect(performance.now() - started).toBeLessThan(1_000);
+
+    expect(screen.queryByText("TAIL_OK")).toBeNull();
+    const showAll = screen.getByRole("button", {
+      name: `Show all (${adversarial.length.toLocaleString("en-US")} characters)`,
+    });
+    const expandStart = performance.now();
+    fireEvent.click(showAll);
+    expect(performance.now() - expandStart).toBeLessThan(1_000);
+    expect(screen.getByText(/TAIL_OK/)).toBeTruthy();
   });
 });

@@ -1,9 +1,10 @@
 import type { ItemGroupCounts, ItemPriority, WaitingOnFilter } from "@b4work/contracts";
 import { ChevronRight, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import type { ItemSection } from "../../lib/itemSections.ts";
+import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { SelectToggle } from "../../ui/SelectToggle.tsx";
@@ -168,6 +169,13 @@ function Section(props: {
 }) {
   const { view, section, total, groupKey, groupFilter, collapsed } = props;
   const [isAdding, setIsAdding] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const itemIds = useMemo(() => section.items.map((item) => item.id), [section.items]);
+  const rowFocus = useListRowFocus({
+    itemIds,
+    emptyFallbackRef: toggleRef,
+    resetKey: `${groupKey}:${collapsed}`,
+  });
   const loaded = section.items.length;
   const missing = Math.max(0, total - loaded);
   const isLoadingGroup = groupFilter
@@ -182,6 +190,7 @@ function Section(props: {
       <header className="flex items-center gap-1 pr-2">
         <h2 className="min-w-0 flex-1">
           <button
+            ref={toggleRef}
             type="button"
             aria-expanded={!collapsed}
             onClick={props.onToggleCollapsed}
@@ -219,7 +228,11 @@ function Section(props: {
       {isAdding && <InlineAdd view={view} section={section} onClose={() => setIsAdding(false)} />}
 
       {!collapsed && (loaded > 0 || missing > 0) && (
-        <div className="divide-y divide-border-subtle border-t border-border-subtle">
+        <div
+          ref={rowFocus.containerRef}
+          onFocusCapture={rowFocus.onFocusCapture}
+          className="divide-y divide-border-subtle border-t border-border-subtle"
+        >
           {section.items.map((item) => (
             <SpaceItemRow
               key={item.id}
