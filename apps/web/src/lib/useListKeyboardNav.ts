@@ -390,6 +390,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
   useEffect(() => {
     if (!enabled) return;
     const releaseGuard = acquireShortcutFieldGuard();
+    let suppressSpaceKeyUp = false;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
@@ -496,7 +497,12 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
 
       // Ignore key auto-repeat for ALL mutating/action shortcuts so holding `e`/`x`/`t` can NEVER
       // accidentally archive or bulk-mutate an entire list!
-      if (e.repeat) return;
+      if (e.repeat) {
+        if (e.key === " " && opts.onToggleSelect && curId !== null && isFocusedRowTrigger(curId)) {
+          e.preventDefault();
+        }
+        return;
+      }
 
       if (e.key === "Escape" && curId !== null) {
         e.preventDefault();
@@ -515,6 +521,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
         (!isInteractiveControlFocused(e.target) || isFocusedRowTrigger(focused.id))
       ) {
         e.preventDefault();
+        suppressSpaceKeyUp = true;
         opts.onToggleSelect(focused, e.shiftKey);
         return;
       }
@@ -537,9 +544,18 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
       runItemActionKey(key, e, focused, opts);
     };
 
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === " " && suppressSpaceKeyUp) {
+        suppressSpaceKeyUp = false;
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
       releaseGuard();
     };
   }, [enabled]);

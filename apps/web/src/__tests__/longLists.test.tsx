@@ -105,7 +105,7 @@ describe.each(["list", "kanban", "table"] as const)("A long list, shown as %s", 
     expect(isComplete("Item 2")).toBe(false);
   });
 
-  it.skipIf(view === "kanban")("can be gone through with the Tab key", async () => {
+  it("can be gone through with the Tab key", async () => {
     await open();
     const title = screen.getByRole("button", { name: "Item 90" });
     title.focus();

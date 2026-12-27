@@ -389,7 +389,9 @@ export function OpenItem(props: {
     if (event.key !== "Escape" && event.key !== "Enter") return;
     event.preventDefault();
     if (event.key === "Enter" && isTitleTooLong) return;
-    event.currentTarget.blur();
+    const panel = event.currentTarget.closest<HTMLElement>("[data-item-panel]");
+    if (panel) panel.focus({ preventScroll: true });
+    else event.currentTarget.blur();
   }
 
   const group = entry?.statuses.find(({ id }) => id === item.statusId)?.group;

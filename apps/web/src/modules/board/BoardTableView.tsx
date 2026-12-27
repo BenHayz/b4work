@@ -14,6 +14,7 @@ import { dayInWords, useTodayDateKey } from "../../lib/date.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { sortItems } from "../../lib/sortItems.ts";
 import { useUpdateItem } from "../../lib/useItemMutations.ts";
+import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { useNearScreen } from "../../lib/useNearScreen.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
@@ -93,6 +94,11 @@ export default function BoardTableView(props: SpaceViewProps) {
 
   const list = useSpaceList(props, items);
   const { selection } = list;
+  const itemIds = useMemo(() => items.map((item) => item.id), [items]);
+  const rowFocus = useListRowFocus<HTMLTableSectionElement>({
+    itemIds,
+    resetKey: `${space.id}:${sort.key}:${sort.ascending}`,
+  });
   const selectAllRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (selectAllRef.current) selectAllRef.current.indeterminate = selection.someVisibleSelected;
@@ -192,7 +198,11 @@ export default function BoardTableView(props: SpaceViewProps) {
             </tr>
           </thead>
 
-          <tbody className="*:*:border-t *:*:border-border-subtle">
+          <tbody
+            ref={rowFocus.containerRef}
+            onFocusCapture={rowFocus.onFocusCapture}
+            className="*:*:border-t *:*:border-border-subtle"
+          >
             {items.length === 0 && (
               <tr>
                 <td
@@ -244,6 +254,7 @@ function TableRow(props: { item: Item; table: Table }) {
     <tr
       ref={ref}
       style={style}
+      data-row-id={item.id}
       data-kb-item-id={item.id}
       data-kb-focused={isFocused ? "true" : undefined}
       className={`group ${
@@ -285,6 +296,8 @@ function TableRow(props: { item: Item; table: Table }) {
             <button
               type="button"
               data-kb-item-trigger=""
+              data-row-action="open"
+              data-item-trigger={item.id}
               aria-label={
                 item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined
               }

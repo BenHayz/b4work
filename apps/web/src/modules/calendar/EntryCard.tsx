@@ -71,6 +71,7 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
         <button
           type="button"
           data-stop
+          data-item-trigger={item.id}
           title={describe(entry, space?.name, todayKey)}
           aria-label={
             item.parentTitle
