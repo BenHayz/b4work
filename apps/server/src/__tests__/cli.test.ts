@@ -145,6 +145,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     });
     expect(badSpaceCode).toBe(1);
     expect(capBadSpace.getErr()).toContain("not found");
+    expect(capBadSpace.getErr()).toContain('(or "none")');
 
     // 4. `today` prints what needs you, today's plan and the approvals that wait (text + JSON)
     const capToday = makeCaptureIo();
@@ -208,6 +209,34 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
       expect(code).toBe(0);
       expect(capHttp.getOut()).toContain("live daemon");
       expect(seenEvents).toContain("item.created");
+
+      const capHttpSpaceNone = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: 'Read "Dune" by Friday',
+          spaceFlag: "none",
+          dbPath,
+          explicitDbFlag: false,
+          explicitHttpTarget: true,
+          host: "127.0.0.1",
+          port: String(port),
+          json: true,
+          io: capHttpSpaceNone.io,
+        }),
+      ).toBe(0);
+      expect(
+        JSON.parse(capHttpSpaceNone.getOut()) as {
+          item: { title: string; spaceId: string | null; type: string };
+          source: string;
+        },
+      ).toMatchObject({
+        source: "http",
+        item: {
+          title: 'Read "Dune" by Friday',
+          spaceId: null,
+          type: "intake",
+        },
+      });
 
       // Regression (Wave 9.5 Must-Fix ii): explicit HTTP target with bad token MUST exit 1 and NEVER write SQLite!
       const isolatedDb = join(dir, "must-not-create.sqlite");
@@ -361,6 +390,121 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
       };
       expect(quotedJson.item.title).toBe("Ask about the P1 incident");
       expect(quotedJson.item.priority).toBe("none");
+
+      // Non-keyword quotation marks stay in the title, while surrounding keywords still parse (#63)
+      const capKeepQuotes = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: 'Fix the "Save" button',
+          dbPath,
+          explicitDbFlag: true,
+          json: true,
+          io: capKeepQuotes.io,
+        }),
+      ).toBe(0);
+      expect((JSON.parse(capKeepQuotes.getOut()) as { item: { title: string } }).item.title).toBe(
+        'Fix the "Save" button',
+      );
+
+      const capKeepQuotesWithKeyword = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: 'Reply "yes" to Sam tomorrow',
+          dbPath,
+          explicitDbFlag: true,
+          todayKeyOverride: "2026-12-22",
+          json: true,
+          io: capKeepQuotesWithKeyword.io,
+        }),
+      ).toBe(0);
+      expect(
+        (
+          JSON.parse(capKeepQuotesWithKeyword.getOut()) as {
+            item: { title: string; scheduledFor: string | null };
+          }
+        ).item,
+      ).toMatchObject({
+        title: 'Reply "yes" to Sam',
+        scheduledFor: "2026-12-23",
+      });
+
+      // `--space none` (case-insensitive) places the item in No Space / Intake and overrides `#space` (#63)
+      const spaceForNoneTest = core.createSpace({ name: "Home", template: "life_area" });
+      const capSpaceNone = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: "Buy milk",
+          spaceFlag: "none",
+          dbPath,
+          explicitDbFlag: true,
+          json: true,
+          io: capSpaceNone.io,
+        }),
+      ).toBe(0);
+      expect(
+        (
+          JSON.parse(capSpaceNone.getOut()) as {
+            item: { title: string; spaceId: string | null; type: string };
+          }
+        ).item,
+      ).toMatchObject({
+        title: "Buy milk",
+        spaceId: null,
+        type: "intake",
+      });
+
+      const capSpaceNoneOverride = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: "Buy milk #home tomorrow",
+          spaceFlag: "NONE",
+          dbPath,
+          explicitDbFlag: true,
+          todayKeyOverride: "2026-12-22",
+          json: true,
+          io: capSpaceNoneOverride.io,
+        }),
+      ).toBe(0);
+      expect(
+        (
+          JSON.parse(capSpaceNoneOverride.getOut()) as {
+            item: { title: string; spaceId: string | null; scheduledFor: string | null };
+          }
+        ).item,
+      ).toMatchObject({
+        title: "Buy milk",
+        spaceId: null,
+        scheduledFor: "2026-12-23",
+      });
+      expect(spaceForNoneTest.space.id).toBeTruthy();
+
+      // An actual Space named "None" takes precedence over the `--space none` alias
+      const literalNoneDir = makeTempDir();
+      const literalNoneDb = join(literalNoneDir, "literal-none.sqlite");
+      const literalNoneCore = new B4WorkCore(literalNoneDb);
+      const noneSpace = literalNoneCore.createSpace({ name: "None", template: "project" });
+      literalNoneCore.close();
+      const capLiteralNone = makeCaptureIo();
+      expect(
+        await runAddCommand({
+          rawText: "Task in Space named None",
+          spaceFlag: "none",
+          dbPath: literalNoneDb,
+          explicitDbFlag: true,
+          json: true,
+          io: capLiteralNone.io,
+        }),
+      ).toBe(0);
+      expect(
+        (
+          JSON.parse(capLiteralNone.getOut()) as {
+            item: { title: string; spaceId: string | null };
+          }
+        ).item,
+      ).toMatchObject({
+        title: "Task in Space named None",
+        spaceId: noneSpace.space.id,
+      });
 
       const capWarn = makeCaptureIo();
       expect(

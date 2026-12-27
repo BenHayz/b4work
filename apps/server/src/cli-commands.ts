@@ -372,7 +372,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
   const rawText = args.rawText.trim();
   if (!rawText) {
     io.stderr(
-      'Usage: b4work add "<text>" [--space <slug>] [--today] [--priority <p>] [--json] [--db <path>]\n',
+      'Usage: b4work add "<text>" [--space <name|none>] [--today] [--priority <p>] [--json] [--db <path>]\n',
     );
     return 1;
   }
@@ -428,30 +428,45 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     }) => Promise<Item>,
   ): Promise<number> => {
     let explicitSpace: { id: string; slug: string; name: string } | null = null;
+    let explicitNoSpace = false;
     if (args.spaceFlag !== undefined) {
-      const needle = args.spaceFlag.trim().toLowerCase();
+      const trimmedFlag = args.spaceFlag.trim();
+      const needle = trimmedFlag.toLowerCase();
       const matched = spaces.find(
-        (s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle,
+        (s) =>
+          s.slug.toLowerCase() === needle ||
+          s.name.toLowerCase() === needle ||
+          s.id === trimmedFlag,
       );
-      if (!matched) {
+      if (matched) {
+        explicitSpace = matched;
+      } else if (needle === "none") {
+        explicitNoSpace = true;
+      } else {
         const available = spaces.map((s) => s.slug).join(", ") || "(no Spaces yet)";
-        io.stderr(`Space "${args.spaceFlag}" not found. Available Spaces: ${available}\n`);
+        io.stderr(
+          `Space "${args.spaceFlag}" not found. Available Spaces: ${available} (or "none").\n`,
+        );
         return 1;
       }
-      explicitSpace = matched;
     }
 
-    const parsed = parseQuickCapture(
-      rawText,
-      todayKey,
-      spaces,
-      explicitSpace
+    const scopedLabels = explicitNoSpace
+      ? labels.filter((l) => l.spaceId === null)
+      : explicitSpace
         ? labels.filter((l) => l.spaceId === null || l.spaceId === explicitSpace.id)
-        : labels,
-      { allowAgent, defaultSpaceId: explicitSpace?.id ?? null },
-    );
-    const spaceId: string | null = explicitSpace?.id ?? parsed.spaceId ?? null;
-    const spaceName: string | null = explicitSpace?.name ?? parsed.spaceName ?? null;
+        : labels;
+
+    const parsed = parseQuickCapture(rawText, todayKey, spaces, scopedLabels, {
+      allowAgent,
+      defaultSpaceId: explicitSpace?.id ?? null,
+    });
+    const spaceId: string | null = explicitNoSpace
+      ? null
+      : (explicitSpace?.id ?? parsed.spaceId ?? null);
+    const spaceName: string | null = explicitNoSpace
+      ? null
+      : (explicitSpace?.name ?? parsed.spaceName ?? null);
 
     // Filter out any parsed Space-scoped labels that don't belong to the final resolved spaceId
     const labelById = new Map(labels.map((l) => [l.id, l]));

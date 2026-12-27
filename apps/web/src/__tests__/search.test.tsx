@@ -431,9 +431,14 @@ describe("adding an item", () => {
     screen.getByText(/due:feb-3 wasn't understood as a date/i);
     type('Read "Dune"');
     expect(names(await group("Add"))).toEqual([
-      "Add “Read Dune” for today",
-      "Add “Read Dune” to Intake",
-      'Add “Read "Dune"” for today, word for word',
+      'Add “Read "Dune"” for today',
+      'Add “Read "Dune"” to Intake',
+    ]);
+    type('Ask about the "P1" incident');
+    expect(names(await group("Add"))).toEqual([
+      "Add “Ask about the P1 incident” for today",
+      "Add “Ask about the P1 incident” to Intake",
+      'Add “Ask about the "P1" incident” for today, word for word',
     ]);
     type("Read “Tomorrow never dies” tomorrow");
     press("ArrowDown");
