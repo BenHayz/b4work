@@ -23,6 +23,7 @@ export {
   formatHumanDateKey,
   formatLastSignLabel,
   formatMultiDayTitle,
+  formatPlainDuration,
   formatSilentSince,
   formatSinceLabel,
   getLocalDateKey,

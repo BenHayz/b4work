@@ -246,6 +246,15 @@ export function formatDuration(minutes: number): string {
   return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
 }
 
+/** Plain-word duration: "45 min", "1 hr", "1 hr 30 min", "2 hr". */
+export function formatPlainDuration(minutes: number): string {
+  const total = Math.max(0, Math.round(minutes));
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  if (hours === 0) return `${rest} min`;
+  return rest === 0 ? `${hours} hr` : `${hours} hr ${rest} min`;
+}
+
 /** "Dec 14 – 27" or "Nov 30 – Dec 13", with the years when they are not obvious. */
 export function formatDateRange(from: string, to: string): string {
   const first = new Date(`${from}T12:00`);
