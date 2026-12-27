@@ -60,6 +60,7 @@ import {
 import { z } from "zod";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
 import { B4WorkError } from "./errors.ts";
+import { crossSpaceSubtaskError } from "./items.ts";
 
 export interface CommandDefinition<TInput = unknown, TOutput = unknown> {
   id: string;
@@ -193,7 +194,20 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: CreateItemInputSchema,
-    resolveSpaceId: (input) => input.spaceId ?? null,
+    resolveSpaceId: (input, core) =>
+      input.spaceId !== undefined
+        ? input.spaceId
+        : input.parentId
+          ? (core.getItem(input.parentId)?.spaceId ?? null)
+          : null,
+    validate: (input, core) => {
+      if (input.parentId && input.spaceId !== undefined) {
+        const parent = core.getItem(input.parentId);
+        if (parent && input.spaceId !== parent.spaceId) {
+          throw crossSpaceSubtaskError(core, parent.spaceId);
+        }
+      }
+    },
     execute: (core, input, options) => core.createItem(input, options),
   }),
   defineCommand({
@@ -207,10 +221,15 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     resolveSpaceId: (input, core) =>
       input.spaceId !== undefined ? input.spaceId : (core.getItem(input.id)?.spaceId ?? null),
     validate: (input, core) => {
+      const existing = core.getItem(input.id);
+      const destSpaceId = input.spaceId !== undefined ? input.spaceId : (existing?.spaceId ?? null);
+      if (input.parentId !== undefined && input.parentId !== null) {
+        const parent = core.getItem(input.parentId);
+        if (parent && destSpaceId !== parent.spaceId) {
+          throw crossSpaceSubtaskError(core, parent.spaceId);
+        }
+      }
       if (input.addLabelIds && input.addLabelIds.length > 0) {
-        const existing = core.getItem(input.id);
-        const destSpaceId =
-          input.spaceId !== undefined ? input.spaceId : (existing?.spaceId ?? null);
         for (const lid of new Set(input.addLabelIds)) {
           const lbl = core.getLabel(lid);
           if (!lbl) throw new B4WorkError("NOT_FOUND", `Label not found: ${lid}`);

@@ -910,6 +910,16 @@ describe("Items that repeat", () => {
     const restoredCompleted = core.restoreFromTrash({ entityType: "item", id: replacement.id });
     expect(restoredCompleted.id).toBe(replacement.id);
     expect(core.getItem(replacement.id)?.completedAt).not.toBeNull();
+
+    // 3) Reopening an earlier occurrence while its successor is already open, deleting it, and
+    // immediately pressing Undo (or restoring from Trash) still succeeds because no replacement
+    // occurrence was created after the deletion
+    core.updateItem(replacement.id, { completedAt: null });
+    core.deleteItem(replacement.id);
+    const undone = core.undoLatestUserAction();
+    expect(undone?.status).toBe("undone");
+    expect(core.getItem(replacement.id)?.completedAt).toBeNull();
+    expect(core.getItem(jan11.id)?.completedAt).toBeNull();
   });
 
   it("shifts nested open subtasks on Skip this time and supports History undoChange on the skip event", () => {
