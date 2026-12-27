@@ -559,6 +559,31 @@ describe("what an item waits for", () => {
     await waitFor(() => expect(textbox("What for").value).toBe(""));
   });
 
+  it("clears the planned day when changed to A later date, but keeps it for someone else or an agent", async () => {
+    const item = await addItem("Ask about delivery", { scheduledFor: TODAY });
+    await openPanel(item.id);
+    expect(dayIn("Scheduled")).toBe("Today");
+
+    // Waiting on someone else or an agent keeps the planned day
+    choose("Waiting on", "Someone else");
+    await expectSaved(item, { scheduledFor: TODAY, waitingOn: "other" });
+    expect(dayIn("Scheduled")).toBe("Today");
+
+    choose("Waiting on", "Agent");
+    await expectSaved(item, { scheduledFor: TODAY, waitingOn: "agent" });
+    expect(dayIn("Scheduled")).toBe("Today");
+
+    // Switching to A later date clears the planned day immediately and on the server
+    choose("Waiting on", "A later date");
+    await waitFor(() => expect(dayIn("Scheduled")).toBe("Later"));
+    await expectSaved(item, { scheduledFor: null, waitingOn: "date" });
+
+    // Typing a scheduled day ends A later date immediately and on the server
+    typeDay("Scheduled", TOMORROW);
+    await waitFor(() => expect(chosen("Waiting on")).toBe("Nobody"));
+    await expectSaved(item, { scheduledFor: TOMORROW, waitingOn: null });
+  });
+
   it("can be an agent, with the branch that it works on", async () => {
     vi.spyOn(api, "getSpaceRepo").mockResolvedValue({
       repo: { available: true, branch: "feat/ovens" },

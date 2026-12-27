@@ -80,7 +80,7 @@ describe("Intake", () => {
     expect(shownItems()).toEqual(["Sort photos", "Paint the fence"]);
   });
 
-  it("changes several items at once. A new day ends the wait for one, but not for a person", async () => {
+  it("changes several items at once in one atomic request, and Undo takes it back", async () => {
     openIntake({
       nowhereElse: [makeItem("Ask Sam", { waitingOn: "other" })],
       putOff: [makeItem("Paint the fence", { waitingOn: "date" })],
@@ -97,33 +97,30 @@ describe("Intake", () => {
     fireEvent.click(button("Select all 2"));
     pickFromActionPicker("Bulk set schedule", "Today");
     await screen.findByText("Scheduled for today (2 items)");
-    expect(bulkUpdate.mock.calls.map(([input]) => input)).toEqual([
-      { ids: ["Paint the fence"], patch: { scheduledFor: TODAY, waitingOn: null } },
-      { ids: ["Ask Sam"], patch: { scheduledFor: TODAY } },
-    ]);
-    const batchIds = bulkUpdate.mock.calls.map(([, options]) => options?.batchId);
-    expect(batchIds[0]).toBe(batchIds[1]);
+    expect(bulkUpdate).toHaveBeenCalledTimes(1);
+    expect(bulkUpdate.mock.calls[0]?.[0]).toEqual({
+      ids: ["Ask Sam", "Paint the fence"],
+      patch: { scheduledFor: TODAY },
+    });
+    const batchId = bulkUpdate.mock.calls[0]?.[1]?.batchId;
+    expect(batchId).toBeTruthy();
     fireEvent.click(button("Undo"));
-    await waitFor(() => expect(undoBatch).toHaveBeenCalledWith(batchIds[0]));
+    await waitFor(() => expect(undoBatch).toHaveBeenCalledWith(batchId));
   });
 
-  it("takes back the first part of a change when the second one fails", async () => {
+  it("keeps the selection when a bulk change fails", async () => {
     openIntake({
       nowhereElse: [makeItem("Ask Sam", { waitingOn: "other" })],
       putOff: [makeItem("Paint the fence", { waitingOn: "date" })],
     });
     const bulkUpdate = vi
       .spyOn(api, "bulkUpdateItems")
-      .mockResolvedValueOnce({ batchId: "batch", updatedCount: 1 })
       .mockRejectedValueOnce(new Error("The server is not reachable"));
-    const undoBatch = vi.spyOn(api, "undoBatch").mockResolvedValue({ events: [] });
     fireEvent.click(await screen.findByRole("button", { name: "Later (2)" }));
     fireEvent.click(screen.getByLabelText('Select "Ask Sam"'));
     fireEvent.click(button("Select all 2"));
     pickFromActionPicker("Bulk set schedule", "Today");
-    await waitFor(() =>
-      expect(undoBatch).toHaveBeenCalledWith(bulkUpdate.mock.calls[0]?.[1]?.batchId),
-    );
+    await waitFor(() => expect(bulkUpdate).toHaveBeenCalledTimes(1));
     // Still selected, for another try
     expect(screen.getByText("2 selected")).toBeTruthy();
   });

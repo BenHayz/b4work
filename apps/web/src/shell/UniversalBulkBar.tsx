@@ -140,61 +140,20 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
   const update = useMutation({
     mutationFn: async (vars: { patch: BulkUpdateItemPatch; message: string }) => {
       const batchId = createClientBatchId();
-      // Items in Later wait for a date. Once they have one, they wait for nothing.
-      const later = vars.patch.scheduledFor
-        ? selectedItems.filter((i) => i.waitingOn === "date")
-        : [];
-      const others = selectedItems.filter((i) => !later.includes(i));
-      const parts = [
-        { items: later, patch: { ...vars.patch, waitingOn: null } },
-        { items: others, patch: vars.patch },
-      ].filter(({ items }) => items.length > 0);
-      let updatedCount = 0;
-      let affectedSubtasks = 0;
-      let movedPagesCount = 0;
-      let archivedCanceledCount = 0;
-      const droppedLabels: string[] = [];
-      const droppedCycles: string[] = [];
-      const detachedParents: string[] = [];
-      const openSubtaskIds = new Set<string>();
-      const sourceSpaceName = sharedSpace?.space.name ?? null;
-      const multipleSpaces = !sharedSpace;
-      for (const { items, patch } of parts) {
-        try {
-          const ids = items.map((i) => i.id);
-          const res = await api.bulkUpdateItems({ ids, patch, ...scope }, { batchId });
-          updatedCount += res.updatedCount;
-          affectedSubtasks += res.affectedSubtasks ?? 0;
-          movedPagesCount += res.movedPagesCount ?? 0;
-          archivedCanceledCount += res.archivedCanceledCount ?? 0;
-          for (const label of res.droppedLabels ?? []) {
-            if (!droppedLabels.includes(label)) droppedLabels.push(label);
-          }
-          for (const cycle of res.droppedCycles ?? []) {
-            if (!droppedCycles.includes(cycle)) droppedCycles.push(cycle);
-          }
-          for (const parentTitle of res.detachedParents ?? []) {
-            if (!detachedParents.includes(parentTitle)) detachedParents.push(parentTitle);
-          }
-          for (const sid of res.openSubtaskIds ?? []) openSubtaskIds.add(sid);
-        } catch (err) {
-          // Either all of the items change, or none of them
-          if (updatedCount > 0) await api.undoBatch(batchId).catch(() => {});
-          throw err;
-        }
-      }
+      const ids = selectedItems.map((i) => i.id);
+      const res = await api.bulkUpdateItems({ ids, patch: vars.patch, ...scope }, { batchId });
       return {
         batchId,
-        updatedCount,
-        affectedSubtasks,
-        movedPagesCount,
-        droppedLabels,
-        droppedCycles,
-        detachedParents,
-        sourceSpaceName,
-        multipleSpaces,
-        archivedCanceledCount,
-        openSubtaskIds: Array.from(openSubtaskIds),
+        updatedCount: res.updatedCount,
+        affectedSubtasks: res.affectedSubtasks ?? 0,
+        movedPagesCount: res.movedPagesCount ?? 0,
+        droppedLabels: res.droppedLabels ?? [],
+        droppedCycles: res.droppedCycles ?? [],
+        detachedParents: res.detachedParents ?? [],
+        sourceSpaceName: sharedSpace?.space.name ?? null,
+        multipleSpaces: !sharedSpace,
+        archivedCanceledCount: res.archivedCanceledCount ?? 0,
+        openSubtaskIds: res.openSubtaskIds ?? [],
       };
     },
     onSuccess: (
