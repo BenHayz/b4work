@@ -151,17 +151,34 @@ function isSharedSystemDir(absPath: string): boolean {
   );
 }
 
+const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
+
+function isAbsoluteAnyPlatform(rawPath: string): boolean {
+  return rawPath.startsWith("/") || WINDOWS_ABS_RE.test(rawPath) || rawPath.startsWith("\\\\");
+}
+
+function toPosixLike(rawPath: string): string {
+  const normalized = rawPath.replaceAll("\\", "/").replace(/\/+$/, "");
+  return normalized || (rawPath.startsWith("/") || rawPath.startsWith("\\") ? "/" : rawPath);
+}
+
 /** Replaces the user's home directory prefix with `~` for concise, readable error messages. */
 export function formatDisplayPath(rawPath: string, homeDir?: string): string {
-  const abs = resolve(rawPath);
-  const home = resolve(homeDir ?? homedir());
-  if (home && home !== sep) {
-    if (abs === home) return "~";
-    if (abs.startsWith(`${home}${sep}`)) {
-      return `~${sep}${abs.slice(home.length + 1)}`;
+  const effectivePath = isAbsoluteAnyPlatform(rawPath) ? rawPath : resolve(rawPath);
+  const rawHome = homeDir ?? homedir();
+  const effectiveHome = isAbsoluteAnyPlatform(rawHome) ? rawHome : resolve(rawHome);
+  const normPath = toPosixLike(effectivePath);
+  const normHome = toPosixLike(effectiveHome);
+  if (normHome && normHome !== "/") {
+    const fold = WINDOWS_ABS_RE.test(normHome)
+      ? (value: string) => value.toLowerCase()
+      : (value: string) => value;
+    if (fold(normPath) === fold(normHome)) return "~";
+    if (fold(normPath).startsWith(`${fold(normHome)}/`)) {
+      return `~/${normPath.slice(normHome.length + 1)}`;
     }
   }
-  return abs;
+  return effectivePath;
 }
 
 function normalizeErrorPath(rawPath: string): string {

@@ -301,6 +301,12 @@ describe("storageErrors classification (#77)", () => {
     expect(formatDisplayPath("/Users/alex/.b4work/backups", "/Users/alex")).toBe(
       "~/.b4work/backups",
     );
+    expect(formatDisplayPath("C:\\Users\\alex\\.b4work\\backups", "C:\\Users\\alex")).toBe(
+      "~/.b4work/backups",
+    );
+    expect(formatDisplayPath("c:\\users\\alex\\.b4work\\backups", "C:\\Users\\alex")).toBe(
+      "~/.b4work/backups",
+    );
     expect(formatDisplayPath("/Users/alex", "/Users/alex")).toBe("~");
     expect(formatDisplayPath("/var/data/b4work", "/Users/alex")).toBe("/var/data/b4work");
   });
