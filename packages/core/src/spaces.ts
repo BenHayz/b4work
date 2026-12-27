@@ -22,6 +22,7 @@ import {
   type UpdateFieldDefinitionInput,
   type UpdateSpaceInput,
   type UpdateSpaceItemTemplateInput,
+  uncheckChecklistBoxes,
 } from "@b4work/contracts";
 import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
 import { ZodError, ZodRealError } from "zod";
@@ -506,7 +507,7 @@ export function createSpaceItemTemplate(
       id: `tpl_${randomUUID().slice(0, 12)}`,
       name: input.name,
       title: input.title,
-      description: input.description ?? "",
+      description: uncheckChecklistBoxes(input.description ?? ""),
       priority: input.priority ?? "none",
       labelIds,
       subtasks: input.subtasks ?? [],
@@ -542,7 +543,9 @@ export function updateSpaceItemTemplate(
       ...prev,
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.description !== undefined
+        ? { description: uncheckChecklistBoxes(input.description) }
+        : {}),
       ...(input.priority !== undefined ? { priority: input.priority } : {}),
       labelIds,
       ...(input.subtasks !== undefined ? { subtasks: input.subtasks } : {}),

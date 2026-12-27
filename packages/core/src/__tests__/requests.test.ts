@@ -150,8 +150,9 @@ describe("repeating requests", () => {
       waitingOn: null,
     });
     expect(next.fields).not.toHaveProperty("arrived");
+    // Links stay with the round they were added in (like comments) rather than bleeding into the next round.
+    expect(done.meta.links).toEqual(links);
     expect(next.meta).toEqual({
-      links,
       recurrenceSeriesId: request.id,
       spawnedFromItemId: request.id,
       requestOn: "2027-01-20",

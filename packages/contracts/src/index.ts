@@ -169,6 +169,7 @@ export {
   normalizeWikiTarget,
   rewriteWikiLinks,
   toggleMarkdownChecklistLine,
+  uncheckChecklistBoxes,
 } from "./wikiLinks.ts";
 
 export const B4WORK_VERSION = "1.7.0";

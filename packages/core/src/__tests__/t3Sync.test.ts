@@ -481,8 +481,8 @@ describe("data-driven T3 Code sync", () => {
         waitingOn: null,
       });
 
-      // Completing the repeating item spawns the next round WITHOUT askedAbout or _t3* sync markers,
-      // while preserving the user's own checklist link (#168).
+      // Completing the repeating item spawns the next round WITHOUT askedAbout, _t3* sync markers,
+      // or round-specific links (links stay with the completed round, like comments).
       core.updateItem(repeating.id, { completedAt: now });
       const nextRound = core
         .listItems({ spaceId, includeCompleted: false })
@@ -490,7 +490,8 @@ describe("data-driven T3 Code sync", () => {
       expect(nextRound).toBeDefined();
       expect(nextRound?.meta.askedAbout).toBeUndefined();
       expect(nextRound?.meta._t3WaitingKind).toBeUndefined();
-      expect(readItemLinks(nextRound?.meta).map((l) => l.url)).toContain(
+      expect(readItemLinks(nextRound?.meta)).toEqual([]);
+      expect(readItemLinks(core.getItem(repeating.id)?.meta).map((l) => l.url)).toContain(
         "https://example.com/checklist",
       );
     });
