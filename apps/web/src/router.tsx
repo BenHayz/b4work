@@ -582,6 +582,7 @@ function SpaceSettingsRoutePage() {
         <LazySpaceSettingsPage
           entry={entry}
           labels={bootstrap.labels}
+          spaces={bootstrap.spaces}
           sectionId={found.id}
           onDeleted={() => leaveSpace(entry.space.id)}
         />

@@ -54,7 +54,7 @@ import {
 } from "./itemSql.ts";
 import {
   filterValidLabelsForSpaceMove,
-  getLabel,
+  remapLabelsForSpaceMove,
   validateLabelIdsForSpace,
   validateLabelIdsForUpdate,
 } from "./labels.ts";
@@ -1252,17 +1252,24 @@ function updateItemInternal(
 
     // Validate labelIds ONLY when explicitly set (silently dropping any pre-existing stale IDs so
     // restored items with deleted labels are never locked out); when moving across Spaces without
-    // explicit labelIds, automatically strip old-Space labels (preserving global labels).
+    // explicit labelIds, preserve global labels and remap Space-local labels whose name matches an
+    // active label in the destination Space (or globally), dropping only unmatched Space-local ones.
     // Incremental addLabelIds/removeLabelIds are evaluated against the live item's current labels.
     const hasIncrementalLabelOps =
       (patch.addLabelIds && patch.addLabelIds.length > 0) ||
       (patch.removeLabelIds && patch.removeLabelIds.length > 0);
+    const spaceMoveRemap =
+      patch.labelIds === undefined && spaceChanged
+        ? remapLabelsForSpaceMove(ctx, existing.labelIds, nextSpaceId)
+        : null;
     let nextLabelIds =
       patch.labelIds !== undefined
         ? validateLabelIdsForUpdate(ctx, patch.labelIds, existing.labelIds, nextSpaceId)
-        : spaceChanged || hasIncrementalLabelOps
-          ? filterValidLabelsForSpaceMove(ctx, existing.labelIds, nextSpaceId)
-          : existing.labelIds;
+        : spaceMoveRemap !== null
+          ? spaceMoveRemap.labelIds
+          : hasIncrementalLabelOps
+            ? filterValidLabelsForSpaceMove(ctx, existing.labelIds, nextSpaceId)
+            : existing.labelIds;
     if (hasIncrementalLabelOps) {
       const removeSet = new Set(patch.removeLabelIds ?? []);
       const validAdded =
@@ -1285,17 +1292,7 @@ function updateItemInternal(
         ? (ctx.getCycle(existing.cycleId)?.name ?? null)
         : null;
 
-    const droppedLabelNames: string[] = [];
-    if (spaceChanged && patch.labelIds === undefined && existing.labelIds.length > 0) {
-      const keptSet = new Set(nextLabelIds);
-      for (const labelId of existing.labelIds) {
-        if (keptSet.has(labelId)) continue;
-        const label = getLabel(ctx, labelId);
-        if (label && label.spaceId !== null && label.spaceId !== nextSpaceId) {
-          droppedLabelNames.push(label.name);
-        }
-      }
-    }
+    const droppedLabelNames = spaceMoveRemap ? spaceMoveRemap.droppedLabelNames : [];
 
     // Validate blockedByIds ONLY when explicitly set (silently pruning stale deleted/archived IDs
     // already attached to the item so deleting/archiving a blocker never bricks unrelated edits!).
@@ -2127,10 +2124,19 @@ export function bulkUpdateItems(
       if (!current) continue;
       const destSpaceId = basePatch.spaceId !== undefined ? basePatch.spaceId : current.spaceId;
       let itemPatch: UpdateItemInput = basePatch;
+      let bulkRemapDropped: string[] = [];
       if (hasLabelOps) {
         // Always prune any pre-existing stale/out-of-scope label IDs before applying bulk add/remove
         // so one stale ID never aborts bulk labeling across the entire selection!
-        const baseLabels = filterValidLabelsForSpaceMove(ctx, current.labelIds, destSpaceId);
+        const bulkSpaceChanged =
+          basePatch.spaceId !== undefined && basePatch.spaceId !== current.spaceId;
+        const remapped = bulkSpaceChanged
+          ? remapLabelsForSpaceMove(ctx, current.labelIds, destSpaceId)
+          : null;
+        if (remapped) bulkRemapDropped = remapped.droppedLabelNames;
+        const baseLabels = remapped
+          ? remapped.labelIds
+          : filterValidLabelsForSpaceMove(ctx, current.labelIds, destSpaceId);
         const validAdded =
           addLabelIds && addLabelIds.length > 0
             ? validateLabelIdsForSpace(ctx, addLabelIds, destSpaceId)
@@ -2146,7 +2152,7 @@ export function bulkUpdateItems(
       const perItemEffects: ItemUpdateEffects = {
         affectedSubtasks: 0,
         movedPagesCount: 0,
-        droppedLabels: [],
+        droppedLabels: [...bulkRemapDropped],
         droppedCycleName: null,
         droppedCycles: [],
         detachedFromParentTitle: null,

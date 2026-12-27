@@ -6,6 +6,7 @@ import {
   type Status,
   T3_THREAD_PREFIX,
   type UpdateEmailSettingsInput,
+  cleanLine,
   defaultAuthServer,
   getLocalDateKey,
 } from "@b4work/contracts";
@@ -156,7 +157,7 @@ export function isMessageIdAdded(core: B4WorkCore, messageId: string): boolean {
 export function addEmail(
   core: B4WorkCore,
   email: ApprovedEmail,
-  input: { spaceId: string | null },
+  input: { spaceId: string | null; agentSince?: string | null },
 ): { action: "created" | "updated" | "skipped"; item: Item | null } {
   return core.runInTransaction(() => {
     if (isEmailAdded(core, email.messageKey)) return { action: "skipped", item: null };
@@ -164,8 +165,8 @@ export function addEmail(
     const options: MutationOptions = { actor: EMAIL_ACTOR, batchId: randomUUID() };
     const existing = getThreadItem(core, email.threadKey);
     const item = existing
-      ? addToItem(core, existing, email, options)
-      : createItemFromEmail(core, email, input.spaceId, options);
+      ? addToItem(core, existing, email, options, input.agentSince)
+      : createItemFromEmail(core, email, input.spaceId, options, input.agentSince);
 
     // An agent that already has the item reads it again before it finishes
     const needsAgent = item.waitingOn !== "agent";
@@ -205,6 +206,7 @@ function createItemFromEmail(
   email: ApprovedEmail,
   wantedSpaceId: string | null,
   options: MutationOptions,
+  agentSince?: string | null,
 ): Item {
   // A Space deleted since it was chosen must not hold up the mail
   const spaceId = wantedSpaceId !== null && core.getSpace(wantedSpaceId) ? wantedSpaceId : null;
@@ -220,6 +222,9 @@ function createItemFromEmail(
   const title = isLongSubject
     ? `${sliceCodePoints(subject, MAX_TITLE_LEN - 1)}…`
     : sliceCodePoints(subject || `Email from ${email.from}`, MAX_TITLE_LEN);
+  // Intake already has a sidebar count; items placed directly in a Space need Needs me so they don't hide there
+  const surfaceToUser =
+    spaceId !== null && !willAutoStartAgent(core, email, { spaceId }, agentSince);
   return core.createItem(
     {
       source: "sense",
@@ -228,6 +233,12 @@ function createItemFromEmail(
       type: spaceId ? "task" : "intake",
       title,
       description: describeEmail(email, body, MAX_DESCRIPTION_LEN),
+      ...(surfaceToUser
+        ? {
+            waitingOn: "me" as const,
+            waitingNote: clipLine(buildEmailNote(email, email.text, "new"), MAX_WAITING_NOTE_LEN),
+          }
+        : {}),
       meta: {
         connector: "email",
         threadId: email.threadKey,
@@ -245,9 +256,17 @@ function addToItem(
   item: Item,
   email: ApprovedEmail,
   options: MutationOptions,
+  agentSince?: string | null,
 ): Item {
   let current = item;
-  if (getClosedAt(core, item) !== null) {
+  const wasClosed = getClosedAt(core, item) !== null;
+  const autoAgent = willAutoStartAgent(
+    core,
+    email,
+    { spaceId: item.spaceId, item, wasClosed },
+    agentSince,
+  );
+  if (wasClosed) {
     // Clearing `completedAt` moves an item out of Done, but not out of Canceled
     const openStatusId =
       getItemStatus(core, item)?.group === "canceled" ? getOpenStatusId(core, item) : undefined;
@@ -256,13 +275,22 @@ function addToItem(
       {
         completedAt: null,
         archivedAt: null,
-        waitingOn: null,
-        waitingNote: null,
         agentRef: null,
         ...(openStatusId ? { statusId: openStatusId } : {}),
+        ...(autoAgent
+          ? { waitingOn: null, waitingNote: null }
+          : {
+              waitingOn: "me",
+              waitingNote: clipLine(
+                buildEmailNote(email, email.replyText, "reopened"),
+                MAX_WAITING_NOTE_LEN,
+              ),
+            }),
       },
       options,
     );
+  } else if (item.waitingOn !== "agent" && !autoAgent) {
+    current = handToUser(core, item, buildEmailNote(email, email.replyText, "new"), options);
   }
   core.createItemComment(
     {
@@ -273,6 +301,43 @@ function addToItem(
     options,
   );
   return current;
+}
+
+function buildEmailNote(email: ApprovedEmail, text: string, kind: "new" | "reopened"): string {
+  const summary =
+    firstEmailLine(text) ||
+    firstEmailLine(email.text) ||
+    describeAttachmentSummary(email.attachments);
+  const prefix = kind === "reopened" ? "Reopened by email" : "New email";
+  return summary ? `${prefix}: ${summary}` : `${prefix}.`;
+}
+
+function firstEmailLine(text: string): string {
+  for (const rawLine of text.split(/\r?\n/)) {
+    const cleaned = cleanLine(rawLine);
+    if (cleaned) return cleaned;
+  }
+  return "";
+}
+
+function describeAttachmentSummary(
+  attachments: ReadonlyArray<{ name: string; sizeBytes: number }>,
+): string {
+  if (attachments.length === 0) return "";
+  const names = attachments
+    .slice(0, 3)
+    .map((file) => cleanLine(file.name.slice(0, 100)) || "unnamed file");
+  if (attachments.length === 1) return `Attachment: ${names[0]}`;
+  if (attachments.length > names.length) {
+    names.push(`${attachments.length - names.length} more`);
+  }
+  return `Attachments: ${names.join(", ")}`;
+}
+
+function clipLine(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  if (maxUnits <= 1) return sliceCodePoints(text, maxUnits);
+  return `${sliceCodePoints(text, maxUnits - 1).trimEnd()}…`;
 }
 
 function describeEmail(email: ApprovedEmail, text: string, maxLength: number): string {
@@ -568,11 +633,27 @@ function isRewrittenByAgent(core: B4WorkCore, itemId: string): boolean {
   );
 }
 
-function isOpenToAgents(core: B4WorkCore, item: Item): boolean {
-  if (getClosedAt(core, item) !== null) return false;
-  if (item.spaceId !== null) return core.isModuleEnabled("agents", item.spaceId);
+function isOpenToAgentsInSpace(core: B4WorkCore, spaceId: string | null): boolean {
+  if (spaceId !== null) return core.isModuleEnabled("agents", spaceId);
   const agents = core.listEffectiveModules().find((module) => module.manifest.id === "agents");
   return agents?.globalMode === "enabled";
+}
+
+function isOpenToAgents(core: B4WorkCore, item: Item): boolean {
+  if (getClosedAt(core, item) !== null) return false;
+  return isOpenToAgentsInSpace(core, item.spaceId);
+}
+
+/** Whether a configured `b4work email agent` is eligible to start on this email right away. */
+function willAutoStartAgent(
+  core: B4WorkCore,
+  email: ApprovedEmail,
+  target: { spaceId: string | null; item?: Item; wasClosed?: boolean },
+  agentSince: string | null | undefined,
+): boolean {
+  if (!agentSince || email.receivedAt < agentSince) return false;
+  if (target.item && !target.wasClosed && isAgentChosenByUser(core, target.item)) return false;
+  return isOpenToAgentsInSpace(core, target.spaceId);
 }
 
 /**
@@ -657,25 +738,40 @@ function getUserNote(core: B4WorkCore, item: Item): string | null {
   const lastChange = rows.find(({ seq }) => !undone.has(seq));
   if (lastChange?.actor_type !== "user" || !lastChange.note) return null;
   if (item.waitingNote === lastChange.note) return lastChange.note;
-  const labelAt = item.waitingNote.indexOf(USER_NOTE_LABEL);
-  if (labelAt === -1) return null;
-  const kept = item.waitingNote.slice(labelAt + USER_NOTE_LABEL.length);
-  return kept.length > 0 && lastChange.note.startsWith(kept) ? lastChange.note : null;
+  for (
+    let labelAt = item.waitingNote.indexOf(USER_NOTE_LABEL);
+    labelAt !== -1;
+    labelAt = item.waitingNote.indexOf(USER_NOTE_LABEL, labelAt + USER_NOTE_LABEL.length)
+  ) {
+    const kept = item.waitingNote.slice(labelAt + USER_NOTE_LABEL.length);
+    if (kept.length > 0 && lastChange.note.startsWith(kept)) return lastChange.note;
+  }
+  return null;
+}
+
+function withUserNote(core: B4WorkCore, item: Item, reason: string): string {
+  const userNote = getUserNote(core, item);
+  if (userNote === null) return clipLine(reason, MAX_WAITING_NOTE_LEN);
+  const reserved = USER_NOTE_LABEL.length + Math.min(userNote.length, 200);
+  const maxReason = Math.max(0, MAX_WAITING_NOTE_LEN - reserved);
+  const clippedReason = clipLine(reason, maxReason);
+  const needsPeriod =
+    clippedReason.length > 0 && !/[.!?…]$/.test(clippedReason) && clippedReason.length < maxReason;
+  const lead = needsPeriod ? `${clippedReason}.` : clippedReason;
+  return sliceCodePoints(`${lead}${USER_NOTE_LABEL}${userNote}`, MAX_WAITING_NOTE_LEN);
 }
 
 /** Keeps what the user wrote in the note, because it may be nowhere else. */
-function handToUser(core: B4WorkCore, item: Item, reason: string): void {
-  const userNote = getUserNote(core, item);
-  let note = reason;
-  if (userNote !== null) {
-    const reserved = USER_NOTE_LABEL.length + Math.min(userNote.length, 200);
-    const maxReason = Math.max(0, MAX_WAITING_NOTE_LEN - reserved);
-    note = `${sliceCodePoints(reason, maxReason)}${USER_NOTE_LABEL}${userNote}`;
-  }
-  core.updateItem(
+function handToUser(
+  core: B4WorkCore,
+  item: Item,
+  reason: string,
+  options: MutationOptions = { actor: EMAIL_ACTOR, batchId: randomUUID() },
+): Item {
+  return core.updateItem(
     item.id,
-    { waitingOn: "me", waitingNote: sliceCodePoints(note, MAX_WAITING_NOTE_LEN) },
-    { actor: EMAIL_ACTOR, batchId: randomUUID() },
+    { waitingOn: "me", waitingNote: withUserNote(core, item, reason) },
+    options,
   );
 }
 

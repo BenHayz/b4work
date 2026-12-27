@@ -10,6 +10,7 @@ import { type ReactNode, useState } from "react";
 import { api } from "../lib/api.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
 import { BLOCKED_STATES, DUE_WINDOWS } from "../lib/filterChoices.ts";
+import { isDuplicateGlobalLabel } from "../lib/labels.ts";
 import { PRIORITIES } from "../lib/priority.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useOfferUndo } from "../lib/useUndoableChange.ts";
@@ -207,7 +208,9 @@ export function SmartViewEditor(props: {
                 {label.name}
                 {label.spaceId && spaceChoice === ALL_SPACES
                   ? ` (${spaceNames.get(label.spaceId)})`
-                  : ""}
+                  : isDuplicateGlobalLabel(label, labels)
+                    ? " (In all Spaces)"
+                    : ""}
               </option>
             ))}
           </select>
