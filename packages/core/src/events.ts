@@ -798,7 +798,8 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       const nextStatusId = typeof parsedAfter.statusId === "string" ? parsedAfter.statusId : null;
       const canceled = Boolean(nextStatusId && getStatus(ctx, nextStatusId)?.group === "canceled");
       const shiftedDates = "scheduledFor" in parsedAfter || "dueAt" in parsedAfter;
-      if (!movedSpace && !changedArchive && !canceled && !shiftedDates) return [];
+      const completed = "completedAt" in parsedAfter && parsedAfter.completedAt !== null;
+      if (!movedSpace && !changedArchive && !canceled && !shiftedDates && !completed) return [];
       const subtasks = ctx.conn.db
         .prepare(
           `WITH RECURSIVE below(id) AS (
@@ -822,7 +823,54 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
             ).map((p) => p.id),
           )
         : null;
+      let spawnedRootId: string | null = null;
+      const spawnedItemIds = new Set<string>();
+      if (completed) {
+        for (const row of others) {
+          if (row.action !== "item.created" || !row.patch_after_json) continue;
+          const created = safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null);
+          const meta =
+            created?.meta && typeof created.meta === "object"
+              ? (created.meta as Record<string, unknown>)
+              : null;
+          if (meta?.spawnedFromItemId === id) {
+            spawnedRootId = row.entity_id;
+            break;
+          }
+        }
+        if (spawnedRootId) {
+          spawnedItemIds.add(spawnedRootId);
+          const spawnedSubs = ctx.conn.db
+            .prepare(
+              `WITH RECURSIVE below(id) AS (
+                 SELECT id FROM items WHERE parent_id = ?
+                 UNION SELECT i.id FROM items i JOIN below ON i.parent_id = below.id
+               )
+               SELECT id FROM below`,
+            )
+            .all(spawnedRootId) as Array<{ id: string }>;
+          for (const sub of spawnedSubs) spawnedItemIds.add(sub.id);
+        }
+      }
       return others.filter((row) => {
+        if (
+          spawnedRootId &&
+          (row.action === "item.created" || row.action === "item.updated") &&
+          spawnedItemIds.has(row.entity_id)
+        ) {
+          return true;
+        }
+        if (spawnedRootId && row.action === "today.reordered" && row.patch_after_json) {
+          const reordered = safeJsonParse<Record<string, unknown> | null>(
+            row.patch_after_json,
+            null,
+          );
+          const positions =
+            reordered?.positions && typeof reordered.positions === "object"
+              ? (reordered.positions as Record<string, unknown>)
+              : null;
+          if (positions && Object.hasOwn(positions, spawnedRootId)) return true;
+        }
         if (
           movedSpace &&
           row.action === "page.updated" &&
@@ -1416,7 +1464,6 @@ export function redoLatestUserAction(
 
 const GLOBAL_ONLY_ENTITY_TYPES = new Set([
   "preset",
-  "today",
   "page_template",
   "routine",
   "backup",
@@ -1564,6 +1611,13 @@ export function resolveEntitySpaceIds(
       const patchSpaces = [
         ...readPatchSpaceIds("module", patches?.patchBefore),
         ...readPatchSpaceIds("module", patches?.patchAfter),
+      ];
+      return patchSpaces.length > 0 ? Array.from(new Set(patchSpaces)) : [null];
+    }
+    case "today": {
+      const patchSpaces = [
+        ...readPatchSpaceIds("today", patches?.patchBefore),
+        ...readPatchSpaceIds("today", patches?.patchAfter),
       ];
       return patchSpaces.length > 0 ? Array.from(new Set(patchSpaces)) : [null];
     }
