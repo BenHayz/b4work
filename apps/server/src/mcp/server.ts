@@ -11,9 +11,9 @@ import { addFile, getFile } from "./fileTools.ts";
 import {
   addComment,
   createItem,
+  createSearch,
   getItem,
   listItems,
-  search,
   undoBatch,
   updateItem,
 } from "./itemTools.ts";
@@ -54,7 +54,7 @@ function chooseTools(isOn: (moduleId: ModuleId) => boolean): Tool[] {
     getBriefing,
     getSpaceContext,
     listItems,
-    search,
+    createSearch(isOn),
     getItem,
     createItem,
     updateItem,
@@ -102,6 +102,7 @@ export async function createMcpServer(
     filesDir?: string | null;
     startedIn?: string;
     timezoneSync?: TimezoneSync;
+    clock?: () => Date;
   } = {},
 ): Promise<McpServer> {
   const timezoneSync = options.timezoneSync ?? getDefaultTimezoneSync();
@@ -140,7 +141,7 @@ export async function createMcpServer(
       }
     });
   }
-  registerPrompts(server, isOn, timezoneSync);
+  registerPrompts(server, isOn, timezoneSync, options.clock);
   registerResources(server, api, isOn, timezoneSync);
   return server;
 }

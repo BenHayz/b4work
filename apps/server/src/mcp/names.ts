@@ -62,15 +62,18 @@ export class Names {
   readonly spaces: readonly SpaceWithMeta[];
   readonly labels: readonly Label[];
   readonly cycles: readonly BootstrapActiveCycle[];
+  readonly #api?: AgentApi;
 
   constructor(
     spaces: readonly SpaceWithMeta[],
     labels: readonly Label[],
     cycles: readonly BootstrapActiveCycle[],
+    api?: AgentApi,
   ) {
     this.spaces = spaces;
     this.labels = labels;
     this.cycles = cycles;
+    this.#api = api;
   }
 
   static async load(api: AgentApi): Promise<Names> {
@@ -79,9 +82,9 @@ export class Names {
       api.get<{ labels: Label[] }>("/api/labels"),
       api
         .get<{ cycles: BootstrapActiveCycle[] }>("/api/cycles", { includeCompleted: true })
-        .catch(orIfOff({ cycles: [] })),
+        .catch(orIfOff({ cycles: [] }, "cycles")),
     ]);
-    return new Names(spaces, labels, cycles);
+    return new Names(spaces, labels, cycles, api);
   }
 
   space(id: string | null): SpaceWithMeta | undefined {
@@ -106,7 +109,7 @@ export class Names {
     return this.cycles.find((cycle) => cycle.id === id)?.name;
   }
 
-  findSpace(given: string): SpaceWithMeta {
+  async findSpace(given: string): Promise<SpaceWithMeta> {
     const named = this.#spacesNamed(given);
     const [only] = named;
     if (only && named.length === 1) return only;
@@ -115,6 +118,9 @@ export class Names {
     if (named.length > 1) {
       const slugs = OR.format(named.map(({ space }) => space.slug));
       throw new Error(`Several Spaces are called "${given}". Use ${slugs}.`);
+    }
+    if (this.#api) {
+      await this.#api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces", { name: given });
     }
     throw notFound(
       "Space",
