@@ -26,7 +26,7 @@ export const LABEL_COLOR_PALETTE = [
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 export function normalizeLabelName(raw: string): string {
-  return raw.trim().replace(/\s+/g, " ").toLowerCase();
+  return raw.trim().replace(/\s+/g, " ").normalize("NFC").toLowerCase();
 }
 
 export function isValidHexColor(color: string): boolean {
