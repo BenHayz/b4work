@@ -138,7 +138,7 @@ export default function SpaceOverviewView(props: {
               }
             >
               {agentInstructions ? (
-                <p className="line-clamp-6 text-sm break-words whitespace-pre-wrap text-ink-secondary">
+                <p className="b4-bidi line-clamp-6 text-sm break-words whitespace-pre-wrap text-ink-secondary">
                   {agentInstructions}
                 </p>
               ) : (

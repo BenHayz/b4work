@@ -99,7 +99,12 @@ describe("starting and stopping B4Work with a command", () => {
     writeFileSync(dbPath, "This is not a database, and SQLite notices that right away.".repeat(20));
     const broken = await b4work("start");
     expect(broken.code).toBe(1);
-    expect(broken.stderr).toMatch(/B4Work did not start\. From its log, .*file is not a database/s);
+    expect(broken.stderr).toMatch(
+      /B4Work did not start\. From its log, .*Your B4Work database is damaged/s,
+    );
+    expect(broken.stderr).toContain("b4work doctor");
+    expect(broken.stderr).toContain("b4work backup restore");
+    expect(broken.stderr).not.toMatch(/^\s+at\s+/m);
   });
 
   it.skipIf(process.platform === "win32")("keeps the data private", async () => {

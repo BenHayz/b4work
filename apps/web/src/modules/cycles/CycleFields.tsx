@@ -29,6 +29,7 @@ export function CycleFields(props: { draft: CycleDraft; onChange: (draft: CycleD
         Name
         <input
           required
+          dir="auto"
           maxLength={100}
           placeholder="Such as Sprint 1"
           value={draft.name}

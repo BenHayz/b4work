@@ -1,4 +1,4 @@
-import { ApiError, savesWhenClosed } from "./api.ts";
+import { ApiError, isDiskFullApiError, savesWhenClosed } from "./api.ts";
 import { type Clash, mergeTexts } from "./mergeTexts.ts";
 
 /** Someone who stops typing for this long has finished a thought. */
@@ -220,8 +220,9 @@ export class TextDraft {
       } catch (error) {
         this.#isSaving = false;
         this.#set(this.#theirs ? {} : { error });
-        // Without an answer from the server, the same thing can work a moment later
-        if (!this.#theirs && !(error instanceof ApiError)) {
+        // Without an answer from the server, or while the disk is full, the same save can work
+        // once the connection returns or disk space is freed.
+        if (!this.#theirs && (!(error instanceof ApiError) || isDiskFullApiError(error))) {
           clearTimeout(this.#timer);
           this.#timer = setTimeout(() => this.save({ autosave: true }).catch(() => {}), RETRY_MS);
         }

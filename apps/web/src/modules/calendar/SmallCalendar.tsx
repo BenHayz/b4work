@@ -8,6 +8,7 @@ import type { ListItemsParams } from "../../lib/api.ts";
 import { dayInWords, formatHumanDateKey } from "../../lib/date.ts";
 import { formatEffortToDo, isOverCapacity } from "../../lib/dayEffort.ts";
 import { startTimeOf, timeInWords, timeOfDay } from "../../lib/timeOfDay.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { Badge, ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
@@ -117,14 +118,16 @@ function SmallMonth(props: {
                         entries.length > 0 ? `${day}, ${countOf(entries.length, "item")}` : day
                       }
                       onClick={() => props.onShowDay(dateKey)}
-                      className={`flex h-11 w-full flex-col items-center gap-0.5 rounded-md pt-1 text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
-                        isShown ? "bg-accent/20" : "hover:bg-surface-hover"
+                      className={`flex h-11 w-full flex-col items-center gap-0.5 rounded-md pt-1 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+                        isShown
+                          ? "bg-accent/20 forced-colors:border forced-colors:border-[Highlight]"
+                          : "hover:bg-surface-hover"
                       }`}
                     >
                       <span
                         className={`flex h-6 min-w-6 items-center justify-center rounded-full ${
                           isToday
-                            ? "bg-accent font-medium text-white"
+                            ? "bg-accent font-medium text-white forced-colors:border-2 forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:font-bold forced-colors:text-[HighlightText]"
                             : period.has(dateKey)
                               ? "text-ink-primary"
                               : "text-ink-muted"
@@ -196,7 +199,7 @@ function DayList(props: DayProps & { dateKey: string }) {
               to="/today"
               search={dateKey === todayKey ? {} : { date: dateKey }}
               title="Open this day"
-              className="inline-flex items-center gap-0.5 rounded outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+              className="inline-flex items-center gap-0.5 rounded focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
             >
               {name}
               <ChevronRight className="h-3.5 w-3.5 text-ink-muted" />
@@ -267,7 +270,7 @@ function DayList(props: DayProps & { dateKey: string }) {
                 className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: cycle.spaceColor }}
               />
-              <span className="font-medium text-ink-primary">{cycle.name}</span>
+              <span className="b4-bidi font-medium text-ink-primary">{cycle.name}</span>
               <span className="text-ink-muted">
                 {formatDateRange(cycle.startDate, cycle.endDate)}
               </span>
@@ -340,12 +343,17 @@ function EntryRow(props: {
           item.parentTitle ? `${item.title}, part of ${item.parentTitle}, comes back` : undefined
         }
         onClick={() => context.onOpenItem(item.id)}
-        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left text-sm text-ink-secondary outline-hidden hover:bg-surface-hover/40 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+        className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left text-sm text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover/40 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
       >
         <Repeat aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" />
         <span className="min-w-0 break-words">
-          {item.title}
-          {item.parentTitle && <span className="text-ink-muted"> · {item.parentTitle}</span>}
+          <Bidi className="b4-bidi">{item.title}</Bidi>
+          {item.parentTitle && (
+            <span className="text-ink-muted">
+              {" "}
+              · <Bidi className="b4-bidi">{item.parentTitle}</Bidi>
+            </span>
+          )}
         </span>
         <span className="mt-0.5 ml-auto shrink-0 text-xs text-ink-muted">Comes back</span>
       </button>

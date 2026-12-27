@@ -77,6 +77,7 @@ export function CycleDialog(props: {
         <label className="block space-y-1 text-xs">
           What is it for? (optional)
           <textarea
+            dir="auto"
             rows={2}
             aria-invalid={isDescriptionTooLong || undefined}
             value={draft.description}

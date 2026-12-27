@@ -34,10 +34,10 @@ export function HistoryView(props: {
             to="/activity"
             search={(prev: Record<string, unknown>) => ({ ...prev, section })}
             aria-current={label === tab.label ? "page" : undefined}
-            className={`-mb-px border-b-2 pb-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+            className={`-mb-px text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
               label === tab.label
-                ? "border-accent text-ink-primary"
-                : "border-transparent text-ink-secondary hover:text-ink-primary"
+                ? "border-b-2 border-accent pb-2 text-ink-primary forced-colors:border-b-[3px] forced-colors:border-[Highlight] forced-colors:pb-[7px] forced-colors:font-semibold"
+                : "border-b-0 pb-[10px] text-ink-secondary hover:text-ink-primary"
             }`}
           >
             {label}

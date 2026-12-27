@@ -29,7 +29,7 @@ export function FirstRows<Entry>(props: {
               type="button"
               aria-expanded={showsAll}
               onClick={() => setShowsAll((v) => !v)}
-              className="rounded text-left text-ink-secondary outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+              className="rounded text-left text-ink-secondary focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
             >
               {showsAll ? `Show the first ${FIRST}` : `Show ${all}`}
             </button>

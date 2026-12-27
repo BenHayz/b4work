@@ -1,3 +1,5 @@
+import { isPlainShortcutEvent } from "./shortcuts.ts";
+
 /** How long plain shortcuts wait after a focused field disappears, resetting while keys arrive. */
 export const FIELD_GONE_QUIET_MS = 1000;
 
@@ -326,7 +328,7 @@ function onGuardKeyDownCapture(e: KeyboardEvent): void {
     fieldGoneUntilMs = 0;
   }
   if (fieldGoneUntilMs > 0 && now <= fieldGoneUntilMs) {
-    const isPlain = !e.metaKey && !e.ctrlKey && !e.altKey;
+    const isPlain = isPlainShortcutEvent(e);
     if (!isPlain || MODIFIER_KEYS.has(e.key) || e.key === "Escape" || e.key === "Tab") return;
     fieldGoneUntilMs = now + FIELD_GONE_QUIET_MS;
     suppressedFieldGoneEvents.add(e);

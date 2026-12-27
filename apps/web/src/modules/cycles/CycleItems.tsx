@@ -3,6 +3,7 @@ import { CircleMinus, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useItemPages } from "../../lib/useItemPages.ts";
+import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { ItemPicker } from "../../ui/ItemPicker.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
@@ -30,6 +31,8 @@ export function CycleItems(props: { view: SpaceViewProps; cycle: Cycle }) {
   );
   const view = { ...props.view, ...found, items };
   const list = useSpaceList(view, items);
+  const itemIds = useMemo(() => items.map((item) => item.id), [items]);
+  const rowFocus = useListRowFocus({ itemIds, resetKey: cycle.id });
   const isOver = cycle.status === "completed" || cycle.status === "overdue";
 
   return (
@@ -75,6 +78,7 @@ export function CycleItems(props: { view: SpaceViewProps; cycle: Cycle }) {
           addButtons={(item) => (
             <button
               type="button"
+              data-row-action="add"
               aria-label={`Add "${item.title}" to ${cycle.name}`}
               onClick={() =>
                 list.actions.change(
@@ -94,7 +98,11 @@ export function CycleItems(props: { view: SpaceViewProps; cycle: Cycle }) {
       )}
 
       {items.length > 0 ? (
-        <div className={LIST_CARD}>
+        <div
+          ref={rowFocus.containerRef}
+          onFocusCapture={rowFocus.onFocusCapture}
+          className={LIST_CARD}
+        >
           {items.map((item) => (
             <SpaceItemRow
               key={item.id}

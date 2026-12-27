@@ -77,19 +77,36 @@ export function useReply(
   const { mutationKey, isWritingNow } = useIsWriting(item);
   const { mutate } = useMutation({
     mutationKey,
-    mutationFn: (reply: { body: string; handback: ReplyHandbackMode; wasHandedIn: boolean }) =>
+    mutationFn: (reply: {
+      body: string;
+      handback: ReplyHandbackMode;
+      wasHandedIn: boolean;
+      questionId?: string;
+    }) =>
       api.replyToItem(item.id, {
         body: reply.body,
         handback: reply.handback,
+        ...(reply.questionId ? { questionId: reply.questionId } : {}),
         letsUndo,
         expectedVersion: item.version,
       }),
-    onSuccess: ({ batchId, delivery, openSubtaskIds }, { body, handback, wasHandedIn }) => {
+    onSuccess: (
+      { batchId, delivery, openSubtaskIds, remainingQuestions },
+      { body, handback, wasHandedIn },
+    ) => {
       onSent?.(body);
       invalidateWorkspaceItemQueries(queryClient);
       void queryClient.invalidateQueries({ queryKey: queryKeys.batchesPrefix });
       void queryClient.invalidateQueries({ queryKey: queryKeys.itemTimelinePrefix });
       const undo = { actionLabel: "Undo", onAction: () => safeUndo.undoBatch(batchId) };
+      if (remainingQuestions && remainingQuestions > 0) {
+        toast.push({
+          tone: "success",
+          message: `Answered "${body}" on "${item.title}". ${countOf(remainingQuestions, "question")} left`,
+          ...undo,
+        });
+        return;
+      }
       if (delivery) {
         toast.push({
           ...describeDelivery(delivery, body, item.title),
@@ -132,9 +149,9 @@ export function useReply(
     },
   });
   /** `handback` says what happens to the item then. */
-  return (body: string, handback: ReplyHandbackMode) => {
+  return (body: string, handback: ReplyHandbackMode, questionId?: string) => {
     if (!isWritingNow()) {
-      mutate({ body, handback, wasHandedIn: readHandedIn(item) !== null });
+      mutate({ body, handback, wasHandedIn: readHandedIn(item) !== null, questionId });
     }
   };
 }

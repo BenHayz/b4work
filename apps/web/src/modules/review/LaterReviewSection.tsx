@@ -64,7 +64,9 @@ export function LaterReviewSection(props: {
               details={
                 <>
                   {item.waitingNote && (
-                    <p className="text-sm break-words text-ink-secondary">{item.waitingNote}</p>
+                    <p className="b4-bidi text-sm break-words text-ink-secondary">
+                      {item.waitingNote}
+                    </p>
                   )}
                   <p className="text-ink-muted">
                     In Later since {formatSinceDate(getLocalDateKey(new Date(since)), todayKey)}

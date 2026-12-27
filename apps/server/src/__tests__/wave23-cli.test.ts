@@ -146,7 +146,7 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
     expect(filterOnlyBuf.stdout()).toContain(`[ ] [${openBug.id.slice(0, 6)}]`);
     expect(filterOnlyBuf.stdout()).toContain("[high]");
     expect(filterOnlyBuf.stdout()).toContain("(Work)");
-    expect(filterOnlyBuf.stdout()).toContain("[waiting: agent]");
+    expect(filterOnlyBuf.stdout()).toContain("[With an agent]");
     expect(filterOnlyBuf.stdout()).not.toContain(doneBug.title);
     expect(filterOnlyBuf.stdout()).not.toContain(homeItem.title);
 
@@ -374,7 +374,7 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
         io: archBuf.io,
       }),
     ).toBe(1);
-    expect(archBuf.stderr()).toMatch(/No active item found/i);
+    expect(archBuf.stderr()).toMatch(/No active item starts with/i);
 
     // 2. Handoff with --ref, --in-progress, --prompt -> pure enriched Markdown on stdout!
     const promptBuf = makeCaptureIo();
@@ -455,7 +455,7 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
         io: disBuf.io,
       }),
     ).toBe(1);
-    expect(disBuf.stderr()).toMatch(/disabled/i);
+    expect(disBuf.stderr()).toContain("Agents is off.");
   });
 
   it("enriches runTodayCommand (due soon, with agents), runShowCommand, and runPromptCommand (parent, cycle, blocking, linkedPages, links)", async () => {
@@ -736,7 +736,8 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
       expect(handoffBuf.stdout()).toContain("## Pages");
       expect(handoffBuf.stdout()).toContain(linked.title);
       expect(handoffBuf.stdout()).toContain("**Part of:** Cloud Migration");
-      expect(handoffBuf.stderr()).toContain("live daemon");
+      expect(handoffBuf.stderr()).toContain("Handed off");
+      expect(handoffBuf.stderr()).not.toContain("live daemon");
 
       expect(recordedUrls.some((u) => u.includes("/api/search?"))).toBe(true);
       expect(recordedUrls.some((u) => u.includes(`/api/items/${item.id}/handoff`))).toBe(true);

@@ -17,7 +17,7 @@ export function SegmentedControl<Value extends string>(props: {
       {props.options.map(({ value, label, icon: Icon }) => (
         <label
           key={value}
-          className="relative flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-ink-secondary transition-colors hover:text-ink-primary has-checked:bg-surface-elevated has-checked:text-ink-primary has-checked:shadow-xs has-checked:ring-1 has-checked:ring-border-subtle dark:has-checked:bg-surface-hover dark:has-checked:ring-border-strong/70 has-focus-visible:ring-2 has-focus-visible:ring-accent has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-surface-base"
+          className="relative flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-ink-secondary transition-colors hover:text-ink-primary has-checked:bg-surface-elevated has-checked:text-ink-primary has-checked:shadow-xs has-checked:ring-1 has-checked:ring-border-subtle dark:has-checked:bg-surface-hover dark:has-checked:ring-border-strong/70 forced-colors:has-checked:bg-[Highlight] forced-colors:has-checked:text-[HighlightText] has-focus-visible:ring-2 has-focus-visible:ring-accent has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-surface-base"
         >
           {/* Covers its label, so it is what gets clicked */}
           <input
@@ -26,7 +26,7 @@ export function SegmentedControl<Value extends string>(props: {
             value={value}
             checked={props.value === value}
             onChange={() => props.onChange(value)}
-            className="absolute inset-0 cursor-pointer appearance-none"
+            className="absolute inset-0 cursor-pointer appearance-none focus-visible:outline-hidden"
           />
           {Icon && <Icon className="h-3.5 w-3.5" />}
           {label}

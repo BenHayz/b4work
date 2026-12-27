@@ -831,10 +831,10 @@ export function syncIcsToCore(
     rawText = readFileSync(input.filePath, "utf8");
   }
   if (rawText && rawText.length > 5 * 1024 * 1024) {
-    throw new B4WorkError("VALIDATION", "ICS payload exceeds 5 MB limit");
+    throw new B4WorkError("VALIDATION", "That calendar file is too large (the limit is 5 MB).");
   }
   if (!rawText?.trim()) {
-    throw new B4WorkError("VALIDATION", "Provide either icsText or a valid filePath");
+    throw new B4WorkError("VALIDATION", "Choose a calendar file (.ics) first.");
   }
 
   const today = core.todayDateKey();

@@ -82,12 +82,12 @@ export function HabitDetails(props: { entry: HabitWithProgress; todayKey: string
                   <button
                     type="button"
                     onClick={() => setPicked(dateKey)}
-                    className="flex w-full gap-2 rounded px-1 py-0.5 text-left text-ink-secondary outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+                    className="flex w-full gap-2 rounded px-1 py-0.5 text-left text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     <span className="shrink-0 text-ink-muted tabular-nums">
                       {formatHumanDateKey(dateKey)}
                     </span>
-                    <span className="min-w-0 break-words text-ink-primary">{note}</span>
+                    <span className="b4-bidi min-w-0 break-words text-ink-primary">{note}</span>
                   </button>
                 </li>
               ))}
@@ -150,7 +150,11 @@ function HabitCalendar(props: {
                 checked={dateKey === props.value}
                 onChange={() => props.onPick(dateKey)}
                 style={completed ? { backgroundColor: props.color } : undefined}
-                className="h-[13px] w-full cursor-pointer appearance-none rounded-[3px] bg-surface-hover outline-hidden checked:ring-2 checked:ring-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:h-[18px]"
+                className={`h-[13px] w-full cursor-pointer appearance-none rounded-[3px] bg-surface-hover focus-visible:outline-hidden checked:ring-2 checked:ring-ink-primary focus-visible:ring-2 focus-visible:ring-accent forced-colors:border pointer-coarse:h-[18px] ${
+                  completed
+                    ? "forced-colors:border-[CanvasText] forced-colors:bg-[CanvasText]"
+                    : "forced-colors:border-[ButtonBorder]"
+                } forced-colors:checked:border-2 forced-colors:checked:border-[Highlight]`}
               />
             );
           })}
@@ -199,6 +203,7 @@ function DayForm(props: {
       <label className="block space-y-1 text-ink-secondary">
         Note
         <input
+          dir="auto"
           aria-invalid={isTooLong || undefined}
           value={value}
           onChange={(e) => setDraft(e.target.value)}

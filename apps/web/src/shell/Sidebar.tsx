@@ -18,7 +18,7 @@ import type { ReactNode } from "react";
 import { api } from "../lib/api.ts";
 import { isAt, listPlaces, type Place } from "../lib/places.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
-import { keyLabel } from "../lib/shortcuts.ts";
+import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
 import { useAppUpdate, usePostUpdateToast } from "../lib/useAppUpdate.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
 import { useOpenPage } from "../lib/useOpenPage.ts";
@@ -30,7 +30,7 @@ import { ThingIcon } from "../ui/ThingIcon.tsx";
 import { SyncStatus } from "./SyncStatus.tsx";
 
 const ICON_BUTTON =
-  "rounded-md p-1 text-ink-secondary transition-colors outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent";
+  "rounded-md p-1 text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent";
 
 /** The way to every page. On a phone, it slides in over the page. */
 export function Sidebar(props: {
@@ -97,7 +97,7 @@ export function Sidebar(props: {
         <button
           type="button"
           aria-label="Collapse sidebar"
-          title={`Hide the sidebar (${keyLabel("sidebar")})`}
+          title={`Hide the sidebar (${keyLabels("sidebar").join(" or ")})`}
           onClick={props.onCollapse}
           className={`${ICON_BUTTON} max-md:hidden`}
         >
@@ -117,7 +117,7 @@ export function Sidebar(props: {
         <button
           type="button"
           onClick={props.onSearch}
-          className="flex w-full items-center gap-2 rounded-lg border border-border-subtle bg-surface-base px-2.5 py-1.5 text-xs text-ink-muted transition-colors outline-hidden hover:border-border-strong hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex w-full items-center gap-2 rounded-lg border border-border-subtle bg-surface-base px-2.5 py-1.5 text-xs text-ink-muted transition-colors focus-visible:outline-hidden hover:border-border-strong hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
         >
           <Search className="h-3.5 w-3.5 shrink-0" />
           <span className="mr-auto">Search or add an item</span>
@@ -191,7 +191,7 @@ export function Sidebar(props: {
         <button
           type="button"
           onClick={props.onShowShortcuts}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] text-ink-secondary transition-colors outline-hidden hover:bg-surface-hover/60 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent max-md:hidden"
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover/60 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent max-md:hidden"
         >
           <Keyboard className="h-4 w-4 shrink-0" />
           <span className="mr-auto">Shortcuts</span>
@@ -235,7 +235,7 @@ function SidebarUpdateCard(props: {
           <button
             type="button"
             onClick={props.onReload}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white transition-colors outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white transition-colors focus-visible:outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
           >
             <RefreshCw className="h-3 w-3" />
             Reload now
@@ -297,7 +297,7 @@ function SidebarUpdateCard(props: {
               <button
                 type="button"
                 onClick={props.onInstall}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2 py-1 text-[11px] font-medium text-white transition-colors outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent"
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2 py-1 text-[11px] font-medium text-white transition-colors focus-visible:outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
               >
                 Retry
               </button>
@@ -306,7 +306,7 @@ function SidebarUpdateCard(props: {
               to="/settings/$section"
               params={{ section: "about" }}
               onClick={props.onNavigate}
-              className="inline-flex flex-1 items-center justify-center rounded-md border border-border-subtle bg-surface-base/70 px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+              className="inline-flex flex-1 items-center justify-center rounded-md border border-border-subtle bg-surface-base/70 px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
             >
               Details
             </Link>
@@ -325,7 +325,7 @@ function SidebarUpdateCard(props: {
               to="/settings/$section"
               params={{ section: "about" }}
               onClick={props.onNavigate}
-              className="flex min-w-0 flex-1 items-center gap-1.5 font-medium outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex min-w-0 flex-1 items-center gap-1.5 font-medium focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
             >
               <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-link" />
               <span className="truncate">Update available · v{props.availableVersion}</span>
@@ -344,7 +344,7 @@ function SidebarUpdateCard(props: {
             <button
               type="button"
               onClick={props.onInstall}
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent"
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors focus-visible:outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
             >
               Update now
             </button>
@@ -352,7 +352,7 @@ function SidebarUpdateCard(props: {
               to="/settings/$section"
               params={{ section: "about" }}
               onClick={props.onNavigate}
-              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
             >
               Notes
             </Link>
@@ -369,7 +369,7 @@ function SidebarUpdateCard(props: {
           to="/settings/$section"
           params={{ section: "about" }}
           onClick={props.onNavigate}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium transition-colors outline-hidden hover:bg-accent/10 focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium transition-colors focus-visible:outline-hidden hover:bg-accent/10 focus-visible:ring-2 focus-visible:ring-accent"
         >
           <ArrowUpCircle className="h-3.5 w-3.5 shrink-0 text-link" />
           <span className="truncate">Update available · v{props.availableVersion}</span>
@@ -416,7 +416,7 @@ function PinnedThing(props: {
     <div
       className={`group flex items-center rounded-lg pr-1 text-[13px] transition-colors ${
         isOpen
-          ? "bg-surface-hover font-medium text-ink-primary"
+          ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
           : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
       }`}
     >
@@ -429,7 +429,9 @@ function PinnedThing(props: {
           else void navigate({ to: "/views", search: { view: id } });
           props.onOpened();
         }}
-        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md py-1.5 pl-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+        className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-md py-1.5 pl-2.5 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+          isOpen ? "forced-colors:text-[HighlightText]" : ""
+        }`}
       >
         <ThingIcon
           type={entityType}
@@ -437,7 +439,15 @@ function PinnedThing(props: {
           color={entityType === "smart_view" ? null : pin.spaceColor}
           icon={entityType === "smart_view" ? pin.icon : undefined}
         />
-        <span className={`truncate ${isDone ? "text-ink-muted line-through" : ""}`}>{title}</span>
+        <span
+          className={`b4-bidi truncate ${
+            isDone
+              ? `text-ink-muted line-through ${isOpen ? "forced-colors:text-[HighlightText]" : ""}`
+              : ""
+          }`}
+        >
+          {title}
+        </span>
       </button>
       <button
         type="button"
@@ -445,7 +455,9 @@ function PinnedThing(props: {
         title="Unpin"
         disabled={unpin.isPending}
         onClick={() => unpin.mutate()}
-        className={`${ICON_BUTTON} shrink-0 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100`}
+        className={`${ICON_BUTTON} shrink-0 focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100 ${
+          isOpen ? "forced-colors:text-[HighlightText]" : ""
+        }`}
       >
         <X className="h-3.5 w-3.5" />
       </button>

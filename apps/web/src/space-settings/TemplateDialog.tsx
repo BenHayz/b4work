@@ -5,6 +5,7 @@ import { api } from "../lib/api.ts";
 import { isDuplicateGlobalLabel } from "../lib/labels.ts";
 import { PRIORITIES } from "../lib/priority.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
 import { LengthNotice } from "../ui/LengthNotice.tsx";
@@ -90,6 +91,7 @@ export function TemplateDialog(props: {
         Name of the template
         <input
           required
+          dir="auto"
           maxLength={80}
           value={draft.name}
           onChange={(event) => edit({ name: event.target.value })}
@@ -101,6 +103,7 @@ export function TemplateDialog(props: {
           Title of its items
           <input
             required
+            dir="auto"
             maxLength={240}
             value={draft.title}
             onChange={(event) => edit({ title: event.target.value })}
@@ -125,6 +128,7 @@ export function TemplateDialog(props: {
       <label className="block space-y-1 text-xs">
         Notes
         <textarea
+          dir="auto"
           rows={4}
           aria-invalid={isDescriptionTooLong || undefined}
           value={draft.description}
@@ -136,6 +140,7 @@ export function TemplateDialog(props: {
       <label className="block space-y-1 text-xs">
         Subtasks, one per line
         <textarea
+          dir="auto"
           rows={4}
           value={draft.subtasks}
           onChange={(event) => edit({ subtasks: event.target.value })}
@@ -166,7 +171,7 @@ export function TemplateDialog(props: {
                   style={{ backgroundColor: sanitizeLabelColor(label.color) }}
                 />
                 <span className="min-w-0 break-words text-ink-primary">
-                  {label.name}
+                  <Bidi className="b4-bidi">{label.name}</Bidi>
                   {isDuplicateGlobalLabel(label, labels) && (
                     <span className="ml-1 text-ink-secondary">(In all Spaces)</span>
                   )}

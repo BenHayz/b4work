@@ -147,7 +147,7 @@ function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChan
             disabled={busy}
             onChange={(e) => setComputerName(e.target.value)}
             placeholder="e.g. Alex's laptop"
-            className="min-w-0 flex-1 basis-48 rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent"
+            className="min-w-0 flex-1 basis-48 rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
           />
           {nameChanged && (
             <button type="submit" disabled={busy} className={SECONDARY_BUTTON}>
@@ -226,7 +226,7 @@ function ChooseFolder(props: { offsite: BackupOffsiteStatus; onDone: () => void 
               type="button"
               aria-pressed={dir.trim() === drive.path}
               onClick={() => setDir(drive.path)}
-              className={`${SECONDARY_BUTTON} aria-pressed:border-accent aria-pressed:bg-accent/15`}
+              className={`${SECONDARY_BUTTON} aria-pressed:border-accent aria-pressed:bg-accent/15 forced-colors:aria-pressed:border-[Highlight] forced-colors:aria-pressed:bg-[Highlight] forced-colors:aria-pressed:text-[HighlightText]`}
             >
               {drive.label}
             </button>
@@ -240,7 +240,7 @@ function ChooseFolder(props: { offsite: BackupOffsiteStatus; onDone: () => void 
           value={dir}
           onChange={(e) => setDir(e.target.value)}
           placeholder="Path to a folder"
-          className="min-w-0 flex-1 basis-56 rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:font-sans placeholder:text-ink-muted outline-hidden focus-visible:border-accent"
+          className="min-w-0 flex-1 basis-56 rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:font-sans placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
         />
         {canPickFolder && (
           <button
@@ -264,7 +264,7 @@ function ChooseFolder(props: { offsite: BackupOffsiteStatus; onDone: () => void 
             maxLength={64}
             onChange={(e) => setComputerName(e.target.value)}
             placeholder="e.g. Alex's laptop"
-            className="mt-1 block w-full rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent"
+            className="mt-1 block w-full rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
           />
         </label>
         <p className="text-xs text-ink-secondary">

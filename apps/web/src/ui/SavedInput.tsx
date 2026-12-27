@@ -27,6 +27,7 @@ export function SavedInput({
   limit,
   limitLabel,
   type = "text",
+  dir,
   opensItself = false,
   className = "",
   maxLength,
@@ -35,6 +36,7 @@ export function SavedInput({
   ComponentProps<"input">,
   | "id"
   | "list"
+  | "dir"
   | "aria-label"
   | "aria-describedby"
   | "aria-invalid"
@@ -74,8 +76,10 @@ export function SavedInput({
     [input["aria-describedby"], showsNotice ? noticeId : undefined].filter(Boolean).join(" ") ||
     undefined;
 
+  const resolvedDir = dir ?? (type === "url" ? "ltr" : "auto");
   const box = {
     ...input,
+    dir: resolvedDir,
     ...(limit === undefined && maxLength !== undefined ? { maxLength } : {}),
     "aria-describedby": describedBy,
     "aria-invalid": isInvalid || input["aria-invalid"],

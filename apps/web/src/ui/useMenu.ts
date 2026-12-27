@@ -12,8 +12,13 @@ const itemsOf = (menu: HTMLElement | null) =>
  * there is no room below the button, the menu gets the attribute `data-above`, and if there is none
  * on its side, `data-flipped`.
  */
-export function useMenu() {
-  const { open, setOpen, rootRef, triggerRef } = usePopover();
+export function useMenu(options?: {
+  /** Pauses menu arrow/Tab handling and auto-focusing the first entry (e.g. for an inline field). */
+  paused?: boolean;
+  onClose?: () => void;
+}) {
+  const paused = options?.paused ?? false;
+  const { open, setOpen, rootRef, triggerRef } = usePopover({ onClose: options?.onClose });
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
@@ -33,16 +38,17 @@ export function useMenu() {
     if (menu.offsetHeight > 0 && available > 0 && menu.offsetHeight > available) {
       menu.style.maxHeight = `${Math.max(120, Math.floor(available))}px`;
     }
+    if (paused) return;
     const items = itemsOf(menu);
     // A menu that starts with a choice opens at the current one
     const isChoice = items[0]?.hasAttribute("aria-checked");
     const current = items.find((item) => item.getAttribute("aria-checked") === "true");
     // Right away, because a later moment would take the focus from an entry that someone is on
     ((isChoice && current) || items[0])?.focus();
-  }, [open, triggerRef]);
+  }, [open, paused, triggerRef]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || paused) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Tab") {
         e.preventDefault();
@@ -67,7 +73,7 @@ export function useMenu() {
     };
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [open, setOpen, triggerRef]);
+  }, [open, paused, setOpen, triggerRef]);
 
   return { open, setOpen, rootRef, triggerRef, menuRef };
 }

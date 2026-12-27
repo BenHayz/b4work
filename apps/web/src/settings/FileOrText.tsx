@@ -85,7 +85,7 @@ export function FileOrText(props: {
           value={props.text}
           onChange={(e) => props.onChange(e.target.value)}
           placeholder={props.placeholder}
-          className="w-full resize-y rounded-md border border-border-subtle bg-surface-base p-2.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent"
+          className="w-full resize-y rounded-md border border-border-subtle bg-surface-base p-2.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
         />
       )}
     </div>

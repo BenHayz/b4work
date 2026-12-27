@@ -23,7 +23,8 @@ export function createQueryClient(): QueryClient {
           failures < 1 &&
           error instanceof ApiError &&
           error.status >= 500 &&
-          error.code !== "DATABASE_CORRUPT",
+          error.code !== "DATABASE_CORRUPT" &&
+          error.code !== "DISK_FULL",
       },
     },
   });

@@ -18,6 +18,7 @@ import { continueListOnEnter } from "../lib/markdownEditing.ts";
 import { mentionedItemQuery } from "../lib/mentions.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { consumeBufferedInput } from "../lib/shortcutState.ts";
+import { resolveShortcutKey } from "../lib/shortcuts.ts";
 import { useAddFiles } from "../lib/useAddFiles.ts";
 import { useUpdateItem } from "../lib/useItemMutations.ts";
 import { useStoredState } from "../lib/useStoredState.ts";
@@ -524,7 +525,12 @@ function MarkdownText(props: ModeProps) {
         onBlur={linkSuggestions.onBlur}
         onKeyDown={(event) => {
           if (linkSuggestions.onKeyDown(event)) return;
-          if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+          if (
+            (event.metaKey || event.ctrlKey) &&
+            !event.altKey &&
+            !event.shiftKey &&
+            resolveShortcutKey(event) === "s"
+          ) {
             event.preventDefault();
             props.onSave?.();
           }

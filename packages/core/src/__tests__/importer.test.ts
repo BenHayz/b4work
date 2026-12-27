@@ -217,7 +217,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       expect(merged.created.pages).toBe(1); // Spec Doc imported; colliding daily_log skipped!
       expect(merged.created.habits).toBe(0); // habits disabled -> skipped!
       expect(merged.warnings.some((w) => w.includes("duplicate daily log"))).toBe(true);
-      expect(merged.warnings.some((w) => w.includes("Habits module is disabled"))).toBe(true);
+      expect(merged.warnings.some((w) => w.includes("Habits is off"))).toBe(true);
 
       // externalRef stripped so connectors never collide, and completed personal item did not spawn a second copy!
       const allDstItems = dst.listItems({ includeCompleted: true });
@@ -428,8 +428,8 @@ describe("Wave 12D: Universal Local Importer", () => {
       });
       expect(preview.counts.pages).toBe(0);
       expect(preview.counts.habits).toBe(0);
-      expect(preview.warnings.some((w) => w.includes("Pages module is disabled"))).toBe(true);
-      expect(preview.warnings.some((w) => w.includes("Habits module is disabled"))).toBe(true);
+      expect(preview.warnings.some((w) => w.includes("Pages is off"))).toBe(true);
+      expect(preview.warnings.some((w) => w.includes("Habits is off"))).toBe(true);
     } finally {
       core.close();
     }
@@ -778,8 +778,19 @@ describe("Wave 12D: Universal Local Importer", () => {
       const hab = src.createHabit({
         spaceId: lifeSp.space.id,
         title: "Daily Stretch",
-        targetPerWeek: 5,
+        targetPerWeek: 3,
       });
+      for (const dateKey of [
+        "2026-12-07",
+        "2026-12-09",
+        "2026-12-11",
+        "2026-12-14",
+        "2026-12-16",
+        "2026-12-18",
+      ]) {
+        src.logHabit({ habitId: hab.id, dateKey, completed: true });
+      }
+      src.updateHabit(hab.id, { targetPerWeek: 5 });
       src.logHabit({
         habitId: hab.id,
         dateKey: "2026-12-20",
@@ -813,7 +824,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       });
       expect(preview.counts.fieldDefinitions).toBe(2);
       expect(preview.counts.cycles).toBe(1);
-      expect(preview.counts.habitEntries).toBe(2);
+      expect(preview.counts.habitEntries).toBe(8);
       expect(preview.counts.focusSessions).toBe(1);
       expect(preview.warnings.some((w) => /running/i.test(w))).toBe(true);
 
@@ -823,7 +834,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       });
       expect(res.created.fieldDefinitions).toBe(2);
       expect(res.created.cycles).toBe(1);
-      expect(res.created.habitEntries).toBe(2);
+      expect(res.created.habitEntries).toBe(8);
       expect(res.created.focusSessions).toBe(1);
 
       const dstSp = dst.listSpaces().find((s) => s.name === "Lossless Lab");
@@ -841,7 +852,13 @@ describe("Wave 12D: Universal Local Importer", () => {
       const dstHab = dst
         .listHabits({ dateKey: "2026-12-21", spaceId: dstLifeSp?.id })
         .find((h) => h.habit.title === "Daily Stretch");
-      expect(dstHab?.totalCompletions).toBe(2);
+      expect(dstHab?.totalCompletions).toBe(8);
+      expect(dstHab?.weeksInARow).toBe(2);
+      expect(dstHab?.habit.targetPerWeek).toBe(5);
+      expect(dstHab?.habit.targetHistory).toEqual([
+        { fromWeek: null, targetPerWeek: 3 },
+        { fromWeek: "2026-12-21", targetPerWeek: 5 },
+      ]);
       expect(dstHab?.recentDays.find((d) => d.dateKey === "2026-12-21")?.note).toBe("20m back");
 
       const dstFocus = dst.listFocusSessions({ dateKey: "2026-12-21" });
@@ -864,8 +881,18 @@ describe("Wave 12D: Universal Local Importer", () => {
       expect(
         dst
           .listHabits({ dateKey: "2026-12-21", spaceId: redoneLifeSp?.id })
-          .find((h) => h.habit.title === "Daily Stretch")?.totalCompletions,
-      ).toBe(2);
+          .find((h) => h.habit.title === "Daily Stretch"),
+      ).toMatchObject({
+        totalCompletions: 8,
+        weeksInARow: 2,
+        habit: {
+          targetPerWeek: 5,
+          targetHistory: [
+            { fromWeek: null, targetPerWeek: 3 },
+            { fromWeek: "2026-12-21", targetPerWeek: 5 },
+          ],
+        },
+      });
       expect(dst.listFocusSessions({ dateKey: "2026-12-21" })).toHaveLength(1);
 
       // Disabled-module gating: skips fieldDefinitions, cycles, habits & focus gracefully!

@@ -28,7 +28,7 @@ export function AddParts(props: { additions: readonly Addition[] }) {
           aria-label={addAriaLabel(label)}
           disabled={disabled}
           onClick={add}
-          className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-1 text-xs text-ink-muted outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 pointer-coarse:py-2"
+          className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-1 text-xs text-ink-muted focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 pointer-coarse:py-2"
         >
           <Icon className="h-3 w-3 shrink-0" />
           <span className="truncate">{label}</span>

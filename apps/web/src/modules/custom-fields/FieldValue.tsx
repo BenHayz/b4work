@@ -99,7 +99,7 @@ export function FieldValue(props: {
               aria-label={stars === 1 ? "1 star" : `${stars} stars`}
               aria-pressed={rating === stars}
               onClick={() => save(rating === stars ? null : stars)}
-              className="rounded p-1 outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2"
+              className="rounded p-1 focus-visible:outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2"
             >
               <Star
                 className={`h-3.5 w-3.5 ${

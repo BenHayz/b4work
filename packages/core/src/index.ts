@@ -42,6 +42,7 @@ export {
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
   isDatabaseCorruptionError,
+  isDatabaseFileHeaderInvalid,
   isPreRestoreBackupFilename,
   isSafeComputerSubdirName,
   isValidBackupFilename,
@@ -64,7 +65,12 @@ export {
   verifySqliteBackup,
 } from "./backup.ts";
 export type { CalendarIcsExportOptions } from "./calendarExport.ts";
-export { escapeIcsText, exportCalendarIcs, foldIcsLine } from "./calendarExport.ts";
+export {
+  CALENDAR_REPEAT_HORIZON_MONTHS,
+  escapeIcsText,
+  exportCalendarIcs,
+  foldIcsLine,
+} from "./calendarExport.ts";
 export type { CommandDefinition } from "./commands.ts";
 export { CommandRegistry } from "./commands.ts";
 export type {
@@ -148,6 +154,10 @@ export {
   validateMirrorExportDir,
   validateMirrorImportDir,
 } from "./mirrorPaths.ts";
+export type { ModuleDisabledMessageOptions } from "./modules.ts";
+export { formatModuleDisabledMessage } from "./modules.ts";
+export type { MarkdownToPlainTextOptions } from "./plainText.ts";
+export { markdownToPlainText, toMarkdown } from "./plainText.ts";
 export {
   computeNextOccurrenceDate,
   diffDateKeys,
@@ -167,9 +177,26 @@ export {
 } from "./reminders.ts";
 export { restoreSqliteBackup } from "./restore.ts";
 export { isRoutineDue } from "./routines.ts";
-export type { SearchOptions } from "./search.ts";
+export type { SearchOptions, TrashSearchCountOptions } from "./search.ts";
 export { returnSilentAgentItems } from "./silentAgents.ts";
 export { parseSpaceItemTemplates } from "./spaces.ts";
+export type {
+  ClassifiedStorageError,
+  StorageErrorContext,
+  StorageErrorKind,
+  StorageFsProbe,
+  StorageOperation,
+} from "./storageErrors.ts";
+export {
+  classifyStorageError,
+  DISK_FULL_OPEN_MESSAGE,
+  DISK_FULL_START_MESSAGE,
+  DISK_FULL_WRITE_MESSAGE,
+  diagnoseStartupStorageProblem,
+  formatDisplayPath,
+  isDiskFullError,
+  isPathOwnedByOtherAccount,
+} from "./storageErrors.ts";
 export type { ItemInChat, WaitingReply } from "./t3.ts";
 export {
   countRecentAgentStarts,

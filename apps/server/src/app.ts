@@ -19,6 +19,7 @@ import {
   CreateSmartViewInputSchema,
   DateKeySchema,
   DeleteOlderBackupsInputSchema,
+  describeValidationError,
   EmailSetupInputSchema,
   HabitHistoryQuerySchema,
   ListEventsQuerySchema,
@@ -66,6 +67,7 @@ import {
   buildWorkspaceMarkdownExport,
   CommandRegistry,
   checkGithubCliStatus,
+  classifyStorageError,
   commitWorkspaceImport,
   createItemUpdateEffects,
   createSqliteBackup,
@@ -76,6 +78,7 @@ import {
   type FindBackupOptions,
   findBackup,
   findFile,
+  formatModuleDisabledMessage,
   type GitCommandRunner,
   type GithubQueryRunner,
   getBackupOffsiteStatusAsync,
@@ -85,12 +88,12 @@ import {
   importVaultMirror,
   inspectSpaceGitRepo,
   isB4WorkError,
-  isDatabaseCorruptionError,
   isSafeComputerSubdirName,
   isValidBackupFilename,
   listBackups,
   type MutationOptions,
   previewWorkspaceImport,
+  readBackupStatus,
   recordBackupFailure,
   resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
@@ -610,7 +613,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.onError((err, c) => {
     if (err instanceof ZodError) {
-      return c.json({ error: "Validation error", code: "VALIDATION", issues: err.issues }, 400);
+      return c.json(
+        {
+          error: describeValidationError("Some details aren't valid.", err.issues),
+          code: "VALIDATION",
+          issues: err.issues,
+        },
+        400,
+      );
     }
     if (isB4WorkError(err)) {
       if (err.httpStatus === 413) {
@@ -618,30 +628,51 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
       return c.json(
         { error: err.message, code: err.code, details: err.details },
-        err.httpStatus as 403 | 404 | 409 | 413 | 422 | 500,
+        err.httpStatus as 403 | 404 | 409 | 413 | 422 | 500 | 507,
       );
     }
-    if (isDatabaseCorruptionError(err)) {
-      recordBackupFailure(core.dbPath, {
-        reason: "the database is damaged",
-        message: "Your B4Work database is damaged.",
-        corrupt: true,
-        at: core.nowIso(),
-      });
-      const lastGood = getLatestValidBackup(core.dbPath);
-      console.error("[b4work-daemon] database corruption error:", err);
+    const principal = requestPrincipal.get(c.req.raw);
+    const storage = classifyStorageError(err, {
+      dbPath: core.dbPath,
+      targetPath: c.req.path === FILES_PATH ? (core.filesDir ?? undefined) : undefined,
+      redactPaths: principal === "agent",
+    });
+    if (storage) {
+      if (storage.corrupt) {
+        recordBackupFailure(core.dbPath, {
+          reason: "the database is damaged",
+          message: "Your B4Work database is damaged.",
+          corrupt: true,
+          at: core.nowIso(),
+        });
+        const lastGood = getLatestValidBackup(core.dbPath);
+        console.error("[b4work-daemon] database corruption error:", err);
+        return c.json(
+          {
+            error: "Your B4Work database is damaged.",
+            code: "DATABASE_CORRUPT",
+            details: {
+              corrupt: true,
+              lastGoodBackup: lastGood
+                ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
+                : null,
+            },
+          },
+          500,
+        );
+      }
+      console.error(`[b4work-daemon] storage error (${storage.kind}):`, err);
       return c.json(
         {
-          error: "Your B4Work database is damaged.",
-          code: "DATABASE_CORRUPT",
+          error: storage.message,
+          code: storage.code,
           details: {
-            corrupt: true,
-            lastGoodBackup: lastGood
-              ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
-              : null,
+            kind: storage.kind,
+            ...(storage.path ? { path: storage.path } : {}),
+            ...(storage.ownedByOtherAccount ? { ownedByOtherAccount: true } : {}),
           },
         },
-        500,
+        storage.httpStatus,
       );
     }
     console.error("[b4work-daemon] unhandled error:", err);
@@ -698,7 +729,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? constantTimeTokenEquals(options.authToken, body.token.trim())
         : consumeHandoffCode(body.code);
     if (!ok) {
-      return c.json({ error: "Invalid token", code: "UNAUTHORIZED" }, 401);
+      return c.json(
+        {
+          error:
+            "That isn't the right token. Check ~/.b4work/daemon.token (or B4WORK_TOKEN) and try again.",
+          code: "UNAUTHORIZED",
+        },
+        401,
+      );
     }
     c.header("Set-Cookie", sessionCookie);
     c.header("Cache-Control", "no-store, private");
@@ -836,7 +874,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         {
           code: "custom",
           path: [],
-          message: "Invalid JSON request body",
+          message: "The request data wasn't valid JSON.",
         },
       ]);
     }
@@ -847,6 +885,38 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // -------------------------------------------------------------------------
 
   app.get("/api/health", (c) => {
+    const backupStatus = readBackupStatus(core.dbPath);
+    if (backupStatus?.corrupt) {
+      const lastGood = getLatestValidBackup(core.dbPath);
+      throw new B4WorkError("DATABASE_CORRUPT", "Your B4Work database is damaged.", {
+        corrupt: true,
+        lastGoodBackup: lastGood
+          ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
+          : null,
+      });
+    }
+    const principal = requestPrincipal.get(c.req.raw);
+    if (principal === "human" && c.req.query("check") === "db") {
+      core.conn.db.exec("PRAGMA shrink_memory;");
+      const rows = core.conn.db.prepare("PRAGMA quick_check(1);").all() as Array<{
+        quick_check: string;
+      }>;
+      if (rows.length !== 1 || rows[0]?.quick_check !== "ok") {
+        recordBackupFailure(core.dbPath, {
+          reason: "the database is damaged",
+          message: "Your B4Work database is damaged.",
+          corrupt: true,
+          at: core.nowIso(),
+        });
+        const lastGood = getLatestValidBackup(core.dbPath);
+        throw new B4WorkError("DATABASE_CORRUPT", "Your B4Work database is damaged.", {
+          corrupt: true,
+          lastGoodBackup: lastGood
+            ? { filename: lastGood.filename, createdAt: lastGood.createdAt }
+            : null,
+        });
+      }
+    }
     const modules = core.listEffectiveModules();
     return c.json({
       ok: true,
@@ -1984,7 +2054,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const id = c.req.param("id");
     const parsedBody = await readJsonBody(c.req.raw);
     if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-      return c.json({ error: "Request body must be a JSON object", code: "INVALID_JSON" }, 400);
+      return c.json(
+        { error: "The request data wasn't in the right format.", code: "INVALID_JSON" },
+        400,
+      );
     }
     const body = parsedBody as Record<string, unknown>;
     const result = commands.execute(
@@ -1999,7 +2072,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const id = c.req.param("id");
     const parsedBody = await readJsonBody(c.req.raw);
     if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-      return c.json({ error: "Request body must be a JSON object", code: "INVALID_JSON" }, 400);
+      return c.json(
+        { error: "The request data wasn't in the right format.", code: "INVALID_JSON" },
+        400,
+      );
     }
     const body = parsedBody as Record<string, unknown>;
     const item = commands.execute(
@@ -2035,6 +2111,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(itemEffects.openSubtaskIds.length > 0
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
+      ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
     });
   });
 
@@ -2093,6 +2170,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(itemEffects.openSubtaskIds.length > 0
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
+      ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
     });
   });
 
@@ -2485,10 +2563,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       if (globalMode !== "enabled") {
         return c.json(
           {
-            error:
-              globalMode === "per_space"
-                ? 'Module "Pages" is in per-Space mode; global pages are hidden'
-                : 'Module "Pages" is currently disabled',
+            error: formatModuleDisabledMessage("pages", { perSpace: globalMode === "per_space" }),
             code: "MODULE_DISABLED",
           },
           403,
@@ -2591,6 +2666,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       labelId: rawLabelId,
       labelIds: joinedLabelIds,
       includeArchived: c.req.query("includeArchived") || undefined,
+      includeTrashCount: c.req.query("includeTrashCount") || undefined,
     });
     const searchSpaceId = parsed.spaceId === "null" ? null : parsed.spaceId;
     const searchLabelIds = Array.from(
@@ -2604,7 +2680,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
       agentSpaceScope = core.getAgentAccess().scope;
     }
-    const results = core.search(parsed.q, {
+    const searchOptions = {
       limit: parsed.limit,
       spaceId: searchSpaceId,
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
@@ -2614,8 +2690,20 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       waitingOn: parsed.waitingOn,
       ...(searchLabelIds.length > 0 ? { labelIds: searchLabelIds } : {}),
       includeArchived: parsed.includeArchived === "true",
+    };
+    const results = core.search(parsed.q, searchOptions);
+    const inTrash =
+      results.length === 0 && parsed.includeTrashCount === "true"
+        ? core.countTrashSearchMatches(parsed.q, {
+            ...searchOptions,
+            includeHabits: parsed.entityType === undefined || parsed.entityType === "all",
+          })
+        : 0;
+    return c.json({
+      query: parsed.q,
+      results,
+      ...(inTrash > 0 ? { inTrash } : {}),
     });
-    return c.json({ query: parsed.q, results });
   });
 
   app.get("/api/search/results", (c) => {
@@ -2953,7 +3041,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       .strict()
       .parse(body);
     if (Buffer.byteLength(parsed.icsText, "utf8") > MAX_ICS_TEXT_BYTES) {
-      throw new B4WorkError("PAYLOAD_TOO_LARGE", "ICS calendar payload exceeds 1 MiB size limit");
+      throw new B4WorkError(
+        "PAYLOAD_TOO_LARGE",
+        "That calendar file is too large (the limit is 1 MB).",
+      );
     }
     const result = syncIcsToCore(core, parsed, resolveMutationOptions(c.req.raw));
     return c.json({ result });

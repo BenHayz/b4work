@@ -16,6 +16,7 @@ import type { CalendarContext, Draft as CalendarDraft } from "../modules/calenda
 import { CycleDialog } from "../modules/cycles/CycleDialog.tsx";
 import { HabitDetails } from "../modules/habits/HabitDetails.tsx";
 import { WeekNotes } from "../modules/review/WeekNotes.tsx";
+import { RemoteUnlockScreen } from "../router.tsx";
 import { FocusWindow } from "../shell/FocusWindow.tsx";
 import { AgentsSection } from "../space-settings/AgentsSection.tsx";
 import { GeneralSection } from "../space-settings/GeneralSection.tsx";
@@ -125,6 +126,59 @@ describe("readable server validation messages (#116)", () => {
       code: "VALIDATION",
       message: "A title can have up to 240 characters.",
     } satisfies Partial<ApiError>);
+  });
+
+  it("turns invalid enum, invalid type, and unrecognized key issues into plain words (#12)", () => {
+    expect(
+      describeValidationError("Validation error", [
+        {
+          code: "invalid_value",
+          values: ["none", "low", "medium", "high", "urgent"],
+          path: ["priority"],
+          message: 'Invalid option: expected one of "none"|"low"|"medium"|"high"|"urgent"',
+        },
+      ]),
+    ).toBe("Priority must be none, low, medium, high, or urgent.");
+
+    expect(
+      describeValidationError("Validation error", [
+        {
+          code: "invalid_type",
+          expected: "string",
+          received: "number",
+          path: ["title"],
+          message: "Invalid input: expected string, received number",
+        },
+      ]),
+    ).toBe("A title must be text.");
+
+    expect(
+      describeValidationError("Validation error", [
+        {
+          code: "unrecognized_keys",
+          keys: ["bogusField"],
+          path: [],
+          message: 'Unrecognized key: "bogusField"',
+        },
+      ]),
+    ).toBe("Unknown field: bogusField.");
+  });
+
+  it("renders the token screen in plain words (Open B4Work, Token, Open, ~/.b4work/daemon.token)", () => {
+    const client = createQueryClient();
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <RemoteUnlockScreen onUnlocked={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole("heading", { name: "Open B4Work" })).toBeTruthy();
+    expect(screen.getByLabelText("Token")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(container.textContent).toContain("~/.b4work/daemon.token");
+    expect(container.textContent).toContain("B4WORK_TOKEN");
+    expect(container.textContent).not.toMatch(/Protected Daemon|Unlock B4Work|Unlock Workspace/i);
+    expect(container.textContent).not.toMatch(/\bworkspace\b/i);
+    cleanup();
   });
 });
 

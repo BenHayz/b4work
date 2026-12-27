@@ -122,7 +122,7 @@ describe("Wave 21A Server & v1.3.0 Review Security Regressions", () => {
       const doctor = inspectWorkspaceHealth(dbPath);
       const calCheck = doctor.checks.find((c) => c.id === "token_calendar");
       expect(calCheck?.status).toBe("warn");
-      expect(calCheck?.detail).toMatch(/symlink/i);
+      expect(calCheck?.detail).toMatch(/symbolic link/i);
 
       const outLink = join(dir, "out.ics");
       symlinkSync(join(dir, "nonexistent-ics"), outLink);

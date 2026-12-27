@@ -7,6 +7,7 @@ import { queryKeys } from "../lib/queryKeys.ts";
 import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
+import { BidiSentence } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ColorChoice } from "../ui/ColorChoice.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
@@ -121,7 +122,9 @@ function DeleteSpaceDialog(props: { space: Space; onDeleted: () => void; onClose
           className="space-y-1 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-ink-primary"
         >
           {externalLinkedPages.map((group) => (
-            <p key={group.spaceId ?? "__no_space__"}>{formatExternalLinkedPagesWarning(group)}</p>
+            <p key={group.spaceId ?? "__no_space__"}>
+              <BidiSentence text={formatExternalLinkedPagesWarning(group)} />
+            </p>
           ))}
         </div>
       )}

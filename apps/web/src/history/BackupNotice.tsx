@@ -5,6 +5,7 @@ import { X } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { BidiSentence } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 
@@ -49,12 +50,14 @@ export function BackupNotice(props: { notice: BackupNoticeInfo; onDismiss: () =>
       className="block space-y-2 rounded-lg border border-border-subtle bg-surface-card p-3.5 text-xs leading-relaxed text-ink-secondary"
     >
       <div className="flex items-start justify-between gap-3">
-        <p className="font-medium text-ink-primary">{notice.lead}</p>
+        <p className="font-medium text-ink-primary">
+          <BidiSentence text={notice.lead} />
+        </p>
         <button
           type="button"
           aria-label="Dismiss notice"
           onClick={onDismiss}
-          className="shrink-0 rounded p-0.5 text-ink-muted outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+          className="shrink-0 rounded p-0.5 text-ink-muted focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
         >
           <X className="h-3.5 w-3.5" />
         </button>

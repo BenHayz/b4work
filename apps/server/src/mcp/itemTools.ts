@@ -78,6 +78,12 @@ const filters = {
     .optional()
     .describe("Include subtasks even when filtering by a Space stage name"),
   includeCompleted: z.boolean().optional().describe("Also done and canceled ones"),
+  archived: z
+    .union([z.boolean(), z.enum(["also"])])
+    .optional()
+    .describe(
+      'false (default): not archived; true: only archived; "also": both (includes done/canceled unless includeCompleted is false). With completedFrom or completedTo, archived items are included unless you pass false',
+    ),
   includeDescriptions: z.boolean().optional(),
   limit: z.number().int().min(1).max(200).optional().describe("50 unless you say otherwise"),
   offset: z.number().int().min(0).optional(),
@@ -93,9 +99,16 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
   const excludeSubtasks =
     input.topLevelOnly ||
     (hasStageStatusFilter && input.parentId === undefined && input.includeSubtasks !== true);
+  const hasCompletedRange = Boolean(input.completedFrom || input.completedTo);
+  const archivedMode: "exclude" | "only" | "include" =
+    input.archived === true
+      ? "only"
+      : input.archived === "also" || (input.archived === undefined && hasCompletedRange)
+        ? "include"
+        : "exclude";
   const wantsClosed = Boolean(
-    input.completedFrom ||
-      input.completedTo ||
+    hasCompletedRange ||
+      archivedMode !== "exclude" ||
       statusId?.some((id) => ["done", "canceled"].includes(names.status(id)?.group ?? "")),
   );
   const { from, to } = input;
@@ -119,6 +132,8 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
     unblockedOnly: input.blocked === false || undefined,
     parentId: input.parentId && (await findItemId(api, input.parentId)),
     topLevelOnly: excludeSubtasks || undefined,
+    includeArchived: archivedMode === "include" || undefined,
+    archivedOnly: archivedMode === "only" || undefined,
     includeCompleted: input.includeCompleted ?? wantsClosed,
     openFirst: true,
   };
@@ -140,7 +155,7 @@ export const listItems = defineTool({
   name: "b4work_list_items",
   title: "List items",
   about:
-    "Lists items that match all filters. Of a list of values, one has to match. Leaves out done and canceled items unless you ask for them.",
+    "Lists items that match all filters. Of a list of values, one has to match. Leaves out done, canceled and archived items unless you ask for them (completedFrom and completedTo include archived items too).",
   effect: "reads",
   input: filters,
   async run({ view, limit = 50, offset = 0, includeDescriptions, ...input }, { api }) {
@@ -149,17 +164,30 @@ export const listItems = defineTool({
       throw new Error(`A view has its own filters. Leave out ${others.map(([key]) => key)}.`);
     }
     const names = await Names.load(api);
-    const page =
-      view === undefined
-        ? await api.get<ItemPage>("/api/items", {
-            ...(await toQuery(input, names, api)),
-            limit,
-            offset,
-          })
-        : await api.get<ItemPage>(path`/api/smart-views/${await findViewId(api, view)}/items`, {
-            limit,
-            offset,
-          });
+    let page: ItemPage;
+    let archivedCheck: ItemPage | undefined;
+    if (view === undefined) {
+      const query = await toQuery(input, names, api);
+      const shouldCheckAlsoArchived =
+        Boolean(input.completedFrom || input.completedTo) && input.archived === false;
+      [page, archivedCheck] = await Promise.all([
+        api.get<ItemPage>("/api/items", { ...query, limit, offset }),
+        shouldCheckAlsoArchived
+          ? api.get<ItemPage>("/api/items", {
+              ...query,
+              includeArchived: undefined,
+              archivedOnly: true,
+              limit: 1,
+              offset: 0,
+            })
+          : Promise.resolve(undefined),
+      ]);
+    } else {
+      page = await api.get<ItemPage>(path`/api/smart-views/${await findViewId(api, view)}/items`, {
+        limit,
+        offset,
+      });
+    }
     const next = offset + page.items.length;
     const mentionedItems = includeDescriptions
       ? await resolveMentionedItems(
@@ -171,6 +199,7 @@ export const listItems = defineTool({
       page.subtaskTotal ?? page.items.filter((item) => item.parentId !== null).length;
     return {
       total: page.total,
+      alsoArchived: archivedCheck && archivedCheck.total > 0 ? archivedCheck.total : undefined,
       subtasks: subtaskCount || undefined,
       items: page.items.map((item) => {
         const { space, hasDescription, ...rest } = describeItem(item, names, page);
@@ -201,6 +230,7 @@ interface SearchHit {
   partOf?: string;
   space?: string;
   done?: boolean;
+  archived?: boolean;
   text?: string;
 }
 
@@ -211,14 +241,14 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
     name: "b4work_search",
     title: "Search",
     about: withHabits
-      ? "Finds items, comments, pages and habits by the words in them."
-      : "Finds items, comments and pages by the words in them.",
+      ? "Finds items (including archived ones, listed last), comments, pages and habits by the words in them."
+      : "Finds items (including archived ones, listed last), comments and pages by the words in them.",
     effect: "reads",
     input: {
       query: line(200),
       space: name().nullable().optional().describe("null: only outside of Spaces"),
       kind: z.enum(kinds).optional(),
-      onlyOpen: z.boolean().optional().describe("Without done and canceled items"),
+      onlyOpen: z.boolean().optional().describe("Without done, canceled and archived items"),
       limit: z.number().int().min(1).max(50).optional().describe("20 unless you say otherwise"),
     },
     async run({ query, space, kind, onlyOpen, limit = 20 }, { api }) {
@@ -230,17 +260,20 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
         withHabits &&
         (kind === "habit" || (kind === undefined && !onlyOpen)) &&
         !(spaceEntry && !isOn(spaceEntry, "habits") && kind !== "habit");
+      const searchLimit = onlyOpen ? limit : Math.min(100, Math.max(limit, 50));
 
       const [searchRes, habitsRes] = await Promise.all([
         wantsSearch
-          ? api.get<{ results: SearchResult[] }>("/api/search", {
+          ? api.get<{ results: SearchResult[]; inTrash?: number }>("/api/search", {
               q: query,
               spaceId,
               entityType: kind === "item" || kind === "page" ? kind : undefined,
               status: onlyOpen ? "open" : undefined,
-              limit,
+              includeArchived: true,
+              includeTrashCount: true,
+              limit: searchLimit,
             })
-          : Promise.resolve({ results: [] as SearchResult[] }),
+          : Promise.resolve({ results: [] as SearchResult[], inTrash: undefined }),
         wantsHabits
           ? api
               .get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId })
@@ -248,9 +281,9 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
           : Promise.resolve({ habits: [] as HabitWithProgress[] }),
       ]);
 
-      const itemAndPageHits: SearchHit[] = searchRes.results.map((result) => {
+      const itemAndPageEntries = searchRes.results.map((result) => {
         const spaceName = names.spaceName(result.spaceId);
-        return {
+        const hit: SearchHit = {
           kind: result.entityType,
           id: shortId(result.id),
           title: cleanLine(result.title),
@@ -258,12 +291,14 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
           partOf: result.parentTitle ? cleanLine(result.parentTitle) : undefined,
           space: spaceName ? cleanLine(spaceName) : undefined,
           done: result.completed || undefined,
+          archived: result.archived || undefined,
           text: result.snippet ? cleanText(result.snippet) : undefined,
         };
+        return { hit, exactId: isId(result.id, query) };
       });
 
       const words = searchWords(query);
-      const habitHits: SearchHit[] = habitsRes.habits
+      const habitEntries = habitsRes.habits
         .filter(({ habit }) => {
           if (isId(habit.id, query)) return true;
           if (words.length === 0) return false;
@@ -271,8 +306,8 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
         })
         .map(({ habit }) => {
           const spaceName = names.spaceName(habit.spaceId);
-          return {
-            kind: "habit" as const,
+          const hit: SearchHit = {
+            kind: "habit",
             id: shortId(habit.id),
             title: cleanLine(habit.title),
             space: spaceName ? cleanLine(spaceName) : undefined,
@@ -281,22 +316,48 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
                 ? cleanText(habit.description)
                 : undefined,
           };
+          return { hit, exactId: isId(habit.id, query) };
         });
 
       const combined =
-        habitHits.length === 0
-          ? itemAndPageHits
-          : [...itemAndPageHits, ...habitHits]
-              .map((hit, index) => ({
-                hit,
+        habitEntries.length === 0
+          ? itemAndPageEntries
+              .map((entry, index) => ({
+                ...entry,
                 index,
-                rank: isId(hit.id, query) ? -1 : fitOf(hit.title, query),
+                archived: entry.hit.archived ? 1 : 0,
               }))
-              .sort((a, b) => a.rank - b.rank || a.index - b.index)
+              .sort(
+                (a, b) =>
+                  Number(b.exactId) - Number(a.exactId) ||
+                  a.archived - b.archived ||
+                  a.index - b.index,
+              )
+              .map(({ hit }) => hit)
+              .slice(0, limit)
+          : [...itemAndPageEntries, ...habitEntries]
+              .map((entry, index) => ({
+                ...entry,
+                index,
+                archived: entry.hit.archived ? 1 : 0,
+                rank: entry.exactId ? -1 : fitOf(entry.hit.title, query),
+              }))
+              .sort(
+                (a, b) =>
+                  Number(b.exactId) - Number(a.exactId) ||
+                  a.archived - b.archived ||
+                  a.rank - b.rank ||
+                  a.index - b.index,
+              )
               .map(({ hit }) => hit)
               .slice(0, limit);
 
-      return { found: combined.length, results: combined };
+      const inTrash = searchRes.inTrash ?? 0;
+      return {
+        found: combined.length,
+        results: combined,
+        ...(combined.length === 0 && inTrash > 0 ? { inTrash } : {}),
+      };
     },
   });
 }

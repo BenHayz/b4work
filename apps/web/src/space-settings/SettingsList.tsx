@@ -30,7 +30,7 @@ export function SettingsList({ rows }: { rows: readonly SettingsRow[] }) {
             type="button"
             aria-haspopup="dialog"
             onClick={onEdit}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md py-2.5 pl-3.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md py-2.5 pl-3.5 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
           >
             {color && (
               <span
@@ -39,9 +39,11 @@ export function SettingsList({ rows }: { rows: readonly SettingsRow[] }) {
               />
             )}
             <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
-              <span className="min-w-0 break-words text-sm text-ink-primary">{name}</span>
+              <span className="b4-bidi min-w-0 break-words text-sm text-ink-primary">{name}</span>
               {detail && (
-                <span className="min-w-0 truncate text-xs text-ink-secondary">{detail}</span>
+                <span className="b4-bidi min-w-0 truncate text-xs text-ink-secondary">
+                  {detail}
+                </span>
               )}
             </span>
           </button>

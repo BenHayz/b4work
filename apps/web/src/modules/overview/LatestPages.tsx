@@ -61,7 +61,7 @@ export function LatestPages(props: {
                   className="flex items-center gap-2.5 px-4 py-2 -outline-offset-2 hover:bg-surface-hover/40"
                 >
                   <Icon className="h-4 w-4 shrink-0 text-ink-secondary" />
-                  <span className="min-w-0 flex-1 truncate text-sm text-ink-primary">
+                  <span className="b4-bidi min-w-0 flex-1 truncate text-sm text-ink-primary">
                     {page.title}
                   </span>
                   <span className="shrink-0 text-xs text-ink-muted">

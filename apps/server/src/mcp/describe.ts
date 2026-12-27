@@ -13,6 +13,7 @@ import {
   type LinkedPageSummary,
   type RepeatRule,
   readItemLinks,
+  readOpenQuestions,
   readSpaceAgentInstructions,
   rewriteItemMentions,
   type SpaceWithMeta,
@@ -193,6 +194,7 @@ export interface ItemCounts {
 /** An item in a list. */
 export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) {
   const subtasks = counts.subtaskCounts?.[item.id];
+  const openQuestions = readOpenQuestions(item);
   return {
     id: shortId(item.id),
     title: cleanLine(item.title),
@@ -204,6 +206,19 @@ export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) 
     priority: item.priority === "none" ? undefined : item.priority,
     waitingOn: item.waitingOn && WAITING_ON[item.waitingOn],
     waitingNote: cleanOptionalLine(item.waitingNote),
+    openQuestions:
+      openQuestions.length > 1
+        ? openQuestions.map(({ question, answers }) => ({
+            question: cleanLine(question),
+            ...(answers.length > 0
+              ? {
+                  answers: answers.map(({ text, isRecommended }) =>
+                    isRecommended ? `${cleanLine(text)} (Recommended)` : cleanLine(text),
+                  ),
+                }
+              : {}),
+          }))
+        : undefined,
     agentRef: cleanOptionalLine(item.agentRef),
     scheduledFor: item.scheduledFor,
     daySlot: item.daySlot,
@@ -220,6 +235,7 @@ export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) 
     openBlockers: counts.activeBlockerCounts?.[item.id] || undefined,
     hasDescription: cleanText(item.description).trim() !== "" || undefined,
     completedAt: toLocalTime(item.completedAt),
+    archived: item.archivedAt !== null || undefined,
     archivedAt: toLocalTime(item.archivedAt),
   };
 }

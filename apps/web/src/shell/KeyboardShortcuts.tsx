@@ -15,7 +15,15 @@ import {
   isTextEditableElement,
   markChordEventConsumed,
 } from "../lib/shortcutState.ts";
-import { keyLabels, SHORTCUTS, type ShortcutId, shortcutOf } from "../lib/shortcuts.ts";
+import {
+  isPlainShortcutEvent,
+  keyLabels,
+  plainShortcutKey,
+  SHORTCUTS,
+  type ShortcutId,
+  shortcutOf,
+  yieldsToTextEditor,
+} from "../lib/shortcuts.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Key } from "../ui/Key.tsx";
 import { isModalOpen } from "../ui/useModal.ts";
@@ -37,16 +45,17 @@ export function useWorkspaceShortcuts(options: {
     const onKeyDown = (event: KeyboardEvent) => {
       const { bootstrap, commands, openWindow } = latest.current;
       // Before the first steps, there is nowhere to go
-      if (bootstrap.isFirstRun || event.defaultPrevented) return;
+      if (bootstrap.isFirstRun || event.defaultPrevented || event.isComposing) return;
 
-      const isPlain = !event.metaKey && !event.ctrlKey && !event.altKey;
+      const isPlain = isPlainShortcutEvent(event);
       if (isPlain && (isEditableElement(event.target) || isFieldGoneSuppressed(event))) return;
 
+      const plainKey = plainShortcutKey(event);
       // The second key after G. Lists have the same letters for other things.
-      if (isPlain && isGChordActive() && /^[a-z0-9]$/i.test(event.key) && !isModalOrDialogOpen()) {
+      if (plainKey && isGChordActive() && /^[a-z0-9]$/.test(plainKey) && !isModalOrDialogOpen()) {
         clearGChord();
         markChordEventConsumed(event);
-        const key = event.key.toUpperCase();
+        const key = plainKey.toUpperCase();
         const place = listPlaces(bootstrap).find((each) => each.key === key);
         if (!place) return;
         event.preventDefault();
@@ -56,12 +65,11 @@ export function useWorkspaceShortcuts(options: {
 
       const pressed = shortcutOf(event);
       if (!pressed) {
-        if (isPlain && event.key.toLowerCase() === "g" && !isModalOrDialogOpen()) armGChord();
+        if (plainKey === "g" && !isModalOrDialogOpen()) armGChord();
         return;
       }
-      // A text has an undo of its own
-      const isUndo = pressed === "undo" || pressed === "redo";
-      if (isUndo && isTextEditableElement(event.target)) return;
+      // Text inputs keep their own undo/bold/AltGr-\ keys
+      if (yieldsToTextEditor(pressed, event) && isTextEditableElement(event.target)) return;
       // Nothing happens behind a dialog. The search opens from anywhere else, also from a menu.
       const opensAnywhere = pressed === "search" && !isPlain;
       if (opensAnywhere) event.preventDefault(); // Some browsers search the web with these keys
@@ -84,6 +92,10 @@ export function useWorkspaceShortcuts(options: {
 interface Shortcut {
   /** Each of these does it, or its part of it: "[" goes back and "]" goes forward. */
   keys: string[];
+  /** A second pair of keys that works without Option/AltGr on any keyboard. */
+  altKeys?: string[];
+  /** Pressed before `keys`, such as `Esc` then `Tab`. */
+  first?: string;
   does: string;
   /** Only works while this module is on. */
   module?: ModuleId;
@@ -134,7 +146,12 @@ function shortcutGroups(bootstrap: BootstrapPayload): ShortcutGroup[] {
     {
       title: "On Today",
       shortcuts: [
-        { keys: ["[", "]"], does: "Previous or next day", module: "today" },
+        {
+          keys: ["[", "]"],
+          altKeys: ["⇧←", "⇧→"],
+          does: "Previous or next day",
+          module: "today",
+        },
         { keys: ["P"], does: "Pick items for the day", module: "today" },
         { keys: ["D"], does: "Morning, afternoon, evening or any time", module: "today" },
         { keys: ["Y"], does: "Copy the item as a prompt for an agent", module: "today" },
@@ -143,7 +160,12 @@ function shortcutGroups(bootstrap: BootstrapPayload): ShortcutGroup[] {
     {
       title: "In the calendar",
       shortcuts: [
-        { keys: ["[", "]"], does: "Previous or next month or week", module: "calendar" },
+        {
+          keys: ["[", "]"],
+          altKeys: ["PgUp", "PgDn"],
+          does: "Previous or next month or week",
+          module: "calendar",
+        },
         { keys: ["T"], does: "Back to today", module: "calendar" },
         { keys: ["P"], does: "Show items without a day", module: "calendar" },
         { keys: ["←", "→", "↑", "↓"], does: "Go from item to item", module: "calendar" },
@@ -153,7 +175,10 @@ function shortcutGroups(bootstrap: BootstrapPayload): ShortcutGroup[] {
     },
     {
       title: "On a page",
-      shortcuts: [{ keys: [shortcutLabel("S")], does: "Save this version", module: "pages" }],
+      shortcuts: [
+        { keys: [shortcutLabel("S")], does: "Save this version", module: "pages" },
+        { first: "Esc", keys: ["Tab"], does: "Leave the text editor", module: "pages" },
+      ],
     },
   ];
   return groups
@@ -172,21 +197,32 @@ export function ShortcutsDialog(props: { bootstrap: BootstrapPayload; onClose: (
           <section key={title} className="mb-5 break-inside-avoid">
             <h3 className="mb-1 font-medium text-ink-primary">{title}</h3>
             <dl className="divide-y divide-border-subtle">
-              {shortcuts.map(({ keys, does }) => (
-                <div key={does} className="flex items-center justify-between gap-3 py-1">
-                  <dt className="leading-snug">{does}</dt>
-                  <dd className="flex shrink-0 items-center gap-1 text-xs">
-                    {first && (
-                      <>
-                        <Key>{first}</Key> then
-                      </>
-                    )}
-                    {keys.map((key) => (
-                      <Key key={key}>{key}</Key>
-                    ))}
-                  </dd>
-                </div>
-              ))}
+              {shortcuts.map(({ keys, altKeys, first: shortcutFirst, does }) => {
+                const prefix = shortcutFirst ?? first;
+                return (
+                  <div key={does} className="flex items-center justify-between gap-3 py-1">
+                    <dt className="leading-snug">{does}</dt>
+                    <dd className="flex shrink-0 flex-wrap items-center justify-end gap-1 text-xs">
+                      {prefix && (
+                        <>
+                          <Key>{prefix}</Key> then
+                        </>
+                      )}
+                      {keys.map((key) => (
+                        <Key key={key}>{key}</Key>
+                      ))}
+                      {altKeys && (
+                        <>
+                          <span className="text-ink-muted">or</span>
+                          {altKeys.map((key) => (
+                            <Key key={key}>{key}</Key>
+                          ))}
+                        </>
+                      )}
+                    </dd>
+                  </div>
+                );
+              })}
             </dl>
           </section>
         ))}

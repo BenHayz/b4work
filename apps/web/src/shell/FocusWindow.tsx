@@ -172,7 +172,7 @@ export function FocusWindow(props: {
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className="block truncate text-xs text-link hover:underline"
+              className="b4-bidi block truncate text-xs text-link hover:underline"
             >
               {title ?? url}
             </a>
@@ -199,6 +199,7 @@ export function FocusWindow(props: {
           <label className="grid min-w-0 flex-1 gap-1">
             <span>What did you get done? (optional)</span>
             <input
+              dir="auto"
               aria-invalid={isNoteTooLong || undefined}
               value={note}
               onChange={(e) => setNote(e.target.value)}
