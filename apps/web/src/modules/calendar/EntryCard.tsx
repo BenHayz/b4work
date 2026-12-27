@@ -1,8 +1,8 @@
-import { formatDuration } from "@b4work/contracts/date";
+import { formatDuration, formatMultiDayTitle } from "@b4work/contracts/date";
 import { useDraggable } from "@dnd-kit/core";
 import { CalendarClock, Repeat } from "lucide-react";
 import type { CSSProperties } from "react";
-import { dayInWords } from "../../lib/date.ts";
+import { dayInWords, formatHumanDateKey } from "../../lib/date.ts";
 import { startTimeOf } from "../../lib/timeOfDay.ts";
 import { CompleteButton } from "../../ui/CompleteButton.tsx";
 import { Badge, WaitingBadge } from "../../ui/ItemBadges.tsx";
@@ -21,7 +21,12 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
   const isComing = kind === "coming";
   const isLate = entry.isDue && !isClosed && entry.dateKey < todayKey;
   const needsMe = !isClosed && !isComing && item.waitingOn === "me";
-  const startTime = startTimeOf(item);
+  const rawStartTime = startTimeOf(item);
+  const startTime =
+    (!entry.span || entry.span.day === 1) && rawStartTime && !item.title.includes(rawStartTime)
+      ? rawStartTime
+      : null;
+  const displayTitle = formatMultiDayTitle(item.title, entry.span);
   const { listeners, setNodeRef, isDragging } = useDraggable({
     id: entry.key,
     data: { entry },
@@ -79,7 +84,7 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
           }`}
         >
           {startTime && <span className="text-ink-secondary">{startTime} </span>}
-          {item.title}
+          {displayTitle}
           {/* The looks say the same */}
           <span className="sr-only">
             {isComing && ", comes back"}
@@ -114,14 +119,17 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
 
 /** For the pointer: the whole title, and what the colors mean. */
 function describe(
-  { item, kind, isDue, isClosed }: Entry,
+  { item, kind, isDue, isClosed, span }: Entry,
   spaceName: string | undefined,
   todayKey: string,
 ) {
   const day = item.scheduledFor ?? item.dueAt?.slice(0, 10);
+  const endDate = typeof item.meta.endDate === "string" ? item.meta.endDate : null;
+  const endTime = typeof item.meta.endTime === "string" ? item.meta.endTime : null;
   return [
-    item.title,
+    formatMultiDayTitle(item.title, span),
     spaceName,
+    span && endDate && `ends ${formatHumanDateKey(endDate)}${endTime ? ` at ${endTime}` : ""}`,
     isDue && !isClosed && "due on this day",
     kind === "coming" && day && `comes back once the one for ${dayInWords(day, todayKey)} is done`,
   ]
