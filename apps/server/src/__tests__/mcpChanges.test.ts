@@ -683,5 +683,97 @@ describe("What agents change in B4Work", () => {
       );
       expect(core.getItem(menu.id)?.priority).toBe("none");
     });
+
+    it("tells the agent when canceling or archiving a repeating item ends its repeat, and refuses skipOccurrence on closed items (#32)", async () => {
+      const weekly = { frequency: "weekly" as const, interval: 1, from: "scheduled" as const };
+      const plants = core.createItem({
+        spaceId: website.space.id,
+        title: "Water the plants",
+        scheduledFor: TODAY,
+        repeatRule: weekly,
+      });
+
+      // Single cancel reports endedRepeat and a clear note, and spawns no next occurrence
+      const canceled = await agent.use("update_item", {
+        itemIds: plants.id,
+        status: "Canceled",
+      });
+      expect(canceled).toMatchObject({
+        status: "Canceled",
+        endedRepeat: true,
+        note: "It won't come back; no next occurrence was made.",
+      });
+      expect(
+        core
+          .listItems({ spaceId: website.space.id, includeCompleted: true, includeArchived: true })
+          .filter((i) => i.title === "Water the plants"),
+      ).toHaveLength(1);
+
+      // Refuses skipOccurrence on the canceled item
+      expect(await agent.fail("update_item", { itemIds: plants.id, skipOccurrence: true })).toMatch(
+        /canceled item/i,
+      );
+
+      // Archiving the already-canceled item does NOT report endedRepeat again
+      const archiveCanceled = await agent.use("update_item", {
+        itemIds: plants.id,
+        archived: true,
+      });
+      expect(archiveCanceled).not.toHaveProperty("endedRepeat");
+      expect(archiveCanceled).not.toHaveProperty("note");
+
+      // Single archive on an open repeating item reports endedRepeat + note, and refuses skipOccurrence
+      const cat = core.createItem({
+        spaceId: website.space.id,
+        title: "Feed the cat",
+        scheduledFor: TODAY,
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      });
+      const archived = await agent.use("update_item", { itemIds: cat.id, archived: true });
+      expect(archived).toMatchObject({
+        endedRepeat: true,
+        note: "It won't come back; no next occurrence was made.",
+      });
+      expect(await agent.fail("update_item", { itemIds: cat.id, skipOccurrence: true })).toMatch(
+        /archived item/i,
+      );
+
+      // Archiving an already-done repeating item does NOT report endedRepeat
+      const doneRep = core.createItem({
+        spaceId: website.space.id,
+        title: "Check backups",
+        scheduledFor: TODAY,
+        repeatRule: weekly,
+      });
+      await agent.use("update_item", { itemIds: doneRep.id, completed: true });
+      const archivedDone = await agent.use("update_item", {
+        itemIds: doneRep.id,
+        archived: true,
+      });
+      expect(archivedDone).not.toHaveProperty("endedRepeat");
+      expect(archivedDone).not.toHaveProperty("note");
+
+      // Bulk archive reports endedRepeatCount and note accurately
+      const b1 = core.createItem({
+        spaceId: website.space.id,
+        title: "Weekly A",
+        repeatRule: weekly,
+      });
+      const b2 = core.createItem({
+        spaceId: website.space.id,
+        title: "Weekly B",
+        repeatRule: weekly,
+      });
+      const b3 = core.createItem({ spaceId: website.space.id, title: "One-off C" });
+      const bulkRes = await agent.use("update_item", {
+        itemIds: [b1.id, b2.id, b3.id],
+        archived: true,
+      });
+      expect(bulkRes).toMatchObject({
+        updated: 3,
+        endedRepeatCount: 2,
+        note: "2 of them repeat and won't come back; no next occurrence was made.",
+      });
+    });
   });
 });

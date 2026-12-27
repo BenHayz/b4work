@@ -879,6 +879,8 @@ export const api = {
       droppedCycles?: string[];
       detachedFromParentTitle?: string;
       archivedBecauseNoCanceledStatus?: boolean;
+      endedRepeat?: boolean;
+      endedRepeatCount?: number;
       openSubtaskIds?: string[];
     }>(
       `/api/items/${id}`,
@@ -892,7 +894,13 @@ export const api = {
     ),
 
   reorderItems: (input: ReorderItemsInput, options?: { batchId?: string }) =>
-    apiFetch<{ items: Item[] }>("/api/items/reorder", {
+    apiFetch<{
+      items: Item[];
+      affectedSubtasks?: number;
+      endedRepeat?: boolean;
+      endedRepeatCount?: number;
+      openSubtaskIds?: string[];
+    }>("/api/items/reorder", {
       method: "POST",
       headers: batchHeaders(options),
       body: JSON.stringify(input),
@@ -994,13 +1002,23 @@ export const api = {
     ),
 
   rolloverItem: (input: RolloverItemInput) =>
-    apiFetch<{ item: Item }>("/api/today/rollover", {
+    apiFetch<{
+      item: Item;
+      affectedSubtasks?: number;
+      endedRepeat?: boolean;
+      endedRepeatCount?: number;
+    }>("/api/today/rollover", {
       method: "POST",
       body: JSON.stringify(input),
     }),
 
   welcomeBackClear: (input: WelcomeBackClearInput, options?: { batchId?: string }) =>
-    apiFetch<{ batchId: string; count: number; items: Item[] }>("/api/today/welcome-back", {
+    apiFetch<{
+      batchId: string;
+      count: number;
+      items: Item[];
+      endedRepeatCount?: number;
+    }>("/api/today/welcome-back", {
       method: "POST",
       headers: batchHeaders(options),
       body: JSON.stringify(input),
@@ -1552,10 +1570,16 @@ export const api = {
     }),
 
   approveProposal: (id: string) =>
-    apiFetch<{ proposal: Proposal; result: unknown; batchId: string }>(
-      `/api/proposals/${encodeURIComponent(id)}/approve`,
-      { method: "POST", body: "{}" },
-    ),
+    apiFetch<{
+      proposal: Proposal;
+      result: unknown;
+      batchId: string;
+      endedRepeat?: boolean;
+      endedRepeatCount?: number;
+    }>(`/api/proposals/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      body: "{}",
+    }),
 
   rejectProposal: (id: string, reason?: string) =>
     apiFetch<{ proposal: Proposal }>(`/api/proposals/${encodeURIComponent(id)}/reject`, {

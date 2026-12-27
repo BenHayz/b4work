@@ -8,6 +8,7 @@ import type {
   WaitingOn,
 } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
+import { appendSentence, formatBulkEndedRepeatNote } from "@b4work/contracts/recurrence";
 import { countOf, describeCounts } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, Trash2, X } from "lucide-react";
@@ -153,6 +154,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
       let affectedSubtasks = 0;
       let movedPagesCount = 0;
       let archivedCanceledCount = 0;
+      let endedRepeatCount = 0;
       const droppedLabels: string[] = [];
       const droppedCycles: string[] = [];
       const detachedParents: string[] = [];
@@ -167,6 +169,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
           affectedSubtasks += res.affectedSubtasks ?? 0;
           movedPagesCount += res.movedPagesCount ?? 0;
           archivedCanceledCount += res.archivedCanceledCount ?? 0;
+          endedRepeatCount += res.endedRepeatCount ?? 0;
           for (const label of res.droppedLabels ?? []) {
             if (!droppedLabels.includes(label)) droppedLabels.push(label);
           }
@@ -194,6 +197,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
         sourceSpaceName,
         multipleSpaces,
         archivedCanceledCount,
+        endedRepeatCount,
         openSubtaskIds: Array.from(openSubtaskIds),
       };
     },
@@ -209,6 +213,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
         sourceSpaceName,
         multipleSpaces,
         archivedCanceledCount,
+        endedRepeatCount,
         openSubtaskIds,
       },
       { message },
@@ -223,23 +228,33 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
           [movedPagesCount, "page"],
         ]);
         let fullMessage = `${message} (${counts})`;
-        const detached = formatDetachedFromParents(detachedParents, updatedCount);
-        if (detached) {
-          fullMessage += `. ${detached}`;
-        }
+        fullMessage = appendSentence(
+          fullMessage,
+          formatDetachedFromParents(detachedParents, updatedCount),
+        );
         if (archivedCanceledCount > 0) {
-          fullMessage += `. Archived ${countOf(archivedCanceledCount, "canceled item")} because the destination has no canceled status.`;
+          fullMessage = appendSentence(
+            fullMessage,
+            `Archived ${countOf(archivedCanceledCount, "canceled item")} because the destination has no canceled status.`,
+          );
         }
-        const stayed = formatStayedBehind(droppedLabels, droppedCycles, sourceSpaceName, {
-          multipleSpaces,
-        });
-        if (stayed) {
-          fullMessage += `. ${stayed}`;
-        }
+        fullMessage = appendSentence(
+          fullMessage,
+          formatBulkEndedRepeatNote(endedRepeatCount, updatedCount + affectedSubtasks),
+        );
+        fullMessage = appendSentence(
+          fullMessage,
+          formatStayedBehind(droppedLabels, droppedCycles, sourceSpaceName, {
+            multipleSpaces,
+          }),
+        );
         let next: { label: string; run: () => void } | undefined;
         if (openSubtaskIds.length > 0) {
           const n = openSubtaskIds.length;
-          fullMessage += `. ${countOf(n, "subtask")} ${n === 1 ? "is" : "are"} still open`;
+          fullMessage = appendSentence(
+            fullMessage,
+            `${countOf(n, "subtask")} ${n === 1 ? "is" : "are"} still open`,
+          );
           next = {
             label: "Complete them",
             run: () => completeSubtasks.mutate(openSubtaskIds),

@@ -494,6 +494,69 @@ describe("an item that repeats", () => {
     await openPanel(overdue.id);
     await screen.findByText(/^Next: Fri, Jan 22, 2027/);
   });
+
+  it("hides Next and Skip this time and explains it won't come back when canceled or archived, but never for already-done items (#32)", async () => {
+    const work = await api.createSpace({ name: "Work", template: "project" });
+    const plants = await addItem("Water the plants", {
+      spaceId: work.space.id,
+      scheduledFor: "2026-12-28",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+    });
+
+    await openPanel(plants.id);
+    await screen.findByText(/^Next: Mon, Jan 4, 2027/);
+    expect(button(/^Skip this time/)).toBeTruthy();
+
+    // Choosing Canceled shows "It won't come back." with Undo, hides Next + Skip this time (also in Snooze), and notes it won't come back
+    choose("Status", "Canceled");
+    await screen.findByText('Moved "Water the plants" to Canceled. It won\'t come back.');
+    await screen.findByText("Won't come back while canceled.");
+    expect(screen.queryByText(/^Next:/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Skip this time/ })).toBeNull();
+    click(/^Snooze/);
+    expect(screen.queryByRole("menuitem", { name: "Skip this time" })).toBeNull();
+    click(/^Snooze/);
+
+    // Undo restores the open status and brings back Next + Skip this time
+    click("Undo");
+    await screen.findByText(/^Next: Mon, Jan 4, 2027/);
+    expect(button(/^Skip this time/)).toBeTruthy();
+    expect(screen.queryByText(/Won't come back/)).toBeNull();
+
+    // Reopening manually after canceling also restores Next + Skip this time
+    choose("Status", "Canceled");
+    await screen.findByText("Won't come back while canceled.");
+    choose("Status", "Todo");
+    await screen.findByText(/^Next: Mon, Jan 4, 2027/);
+    expect(button(/^Skip this time/)).toBeTruthy();
+
+    // Pressing E on an open repeating item archives it with "It won't come back." and hides Next + Skip this time
+    fireEvent.keyDown(window, { key: "e" });
+    await screen.findByText('Archived "Water the plants". It won\'t come back.');
+    await screen.findByText("Won't come back while archived.");
+    expect(screen.queryByText(/^Next:/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Skip this time/ })).toBeNull();
+
+    // Restoring brings Next + Skip this time back cleanly
+    click("Restore");
+    await screen.findByText(/^Next: Mon, Jan 4, 2027/);
+    expect(button(/^Skip this time/)).toBeTruthy();
+    cleanup();
+
+    // Archiving an ALREADY-DONE repeating item MUST NOT say "It won't come back."
+    const doneItem = await addItem("Feed the cat", {
+      spaceId: work.space.id,
+      scheduledFor: TODAY,
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+    });
+    await api.updateItem(doneItem.id, { completedAt: new Date().toISOString() });
+    await openPanel(doneItem.id);
+    fireEvent.keyDown(window, { key: "e" });
+    await screen.findByText('Archived "Feed the cat"');
+    expect(screen.queryByText(/It won't come back/)).toBeNull();
+    expect(screen.queryByText(/Won't come back while archived/)).toBeNull();
+    expect(screen.queryByText(/^Next:/)).toBeNull();
+  });
 });
 
 describe("a request that repeats", () => {

@@ -1634,5 +1634,106 @@ describe("what an approval card tells the reviewer", () => {
         "      Agents will be switched off in this Space, so they won't be able to see it",
       );
     });
+
+    it("warns on approval cards only when archiving/canceling ends a live repeat, never for already-done or already-canceled items (#32)", () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" });
+      const statusOf = (group: string) => {
+        const found = workshop.statuses.find((s) => s.group === group);
+        if (!found) throw new Error(`Missing ${group} status`);
+        return found;
+      };
+      const done = statusOf("done");
+      const canceled = statusOf("canceled");
+      const weekly = { frequency: "weekly" as const, interval: 1, from: "scheduled" as const };
+      const NOW = "2026-12-22T12:00:00.000Z";
+
+      // Already-done repeating item archived or canceled -> NO repeat-ended warning
+      const doneRep = core.createItem({
+        spaceId: workshop.space.id,
+        title: "Feed the cat",
+        scheduledFor: TODAY,
+        repeatRule: weekly,
+      });
+      core.updateItem(doneRep.id, { statusId: done.id });
+      const archiveDoneProp = propose("items.update", { id: doneRep.id, archivedAt: NOW });
+      expect(describeProposalSummary(cardFor(archiveDoneProp)).consequence).toBeNull();
+      const cancelDoneProp = propose("items.update", { id: doneRep.id, statusId: canceled.id });
+      expect(describeProposalSummary(cardFor(cancelDoneProp)).consequence).toBeNull();
+
+      // Already-canceled repeating item archived -> NO repeat-ended warning
+      const canceledRep = core.createItem({
+        spaceId: workshop.space.id,
+        title: "Water the plants",
+        scheduledFor: TODAY,
+        repeatRule: weekly,
+        statusId: canceled.id,
+      });
+      const archiveCanceledProp = propose("items.update", {
+        id: canceledRep.id,
+        archivedAt: NOW,
+      });
+      expect(describeProposalSummary(cardFor(archiveCanceledProp)).consequence).toBeNull();
+
+      // Bulk archive mixing 1 open repeating + 1 already-done repeating -> only counts the open one
+      const openRep = core.createItem({
+        spaceId: workshop.space.id,
+        title: "Check pressure",
+        scheduledFor: TODAY,
+        repeatRule: weekly,
+      });
+      const bulkMixed = propose("items.bulk_update", {
+        ids: [openRep.id, doneRep.id, canceledRep.id],
+        patch: { archivedAt: NOW },
+      });
+      expect(describeProposalSummary(cardFor(bulkMixed)).consequence).toBe(
+        "1 repeating item won't repeat again",
+      );
+
+      // board.reorder_items moving an open repeating card to Canceled warns on the card
+      const reorderCancel = propose("board.reorder_items", {
+        spaceId: workshop.space.id,
+        moves: [{ id: openRep.id, statusId: canceled.id, position: "a0" }],
+      });
+      expect(describeProposalSummary(cardFor(reorderCancel)).consequence).toBe(
+        "It won't repeat again",
+      );
+
+      // today.welcome_back_clear (drop_all) warns when earlier unfinished items include repeating ones
+      core.createItem({
+        spaceId: workshop.space.id,
+        title: "Late repeating check",
+        scheduledFor: "2026-12-20",
+        repeatRule: weekly,
+      });
+      core.createItem({
+        spaceId: workshop.space.id,
+        title: "Late one-off",
+        scheduledFor: "2026-12-20",
+      });
+      const dropAll = core.createProposal({
+        kind: "command",
+        commandId: "today.welcome_back_clear",
+        title: "Archive earlier items",
+        payload: { action: "drop_all", dateKey: TODAY },
+        requestedBy: "claude-code",
+      });
+      expect(describeProposalSummary(cardFor(dropAll)).consequence).toBe(
+        "1 repeating item won't repeat again",
+      );
+
+      // Approving proposals surfaces endedRepeat / endedRepeatCount accurately from core
+      const openCancelProp = propose("items.update", { id: openRep.id, statusId: canceled.id });
+      const approvedCancel = core.approveProposal(openCancelProp.id, (prop, opts) =>
+        commands.execute(prop.commandId, prop.payload, opts),
+      );
+      expect(approvedCancel.endedRepeat).toBe(true);
+      expect(approvedCancel.endedRepeatCount).toBe(1);
+
+      const approvedDoneArchive = core.approveProposal(archiveDoneProp.id, (prop, opts) =>
+        commands.execute(prop.commandId, prop.payload, opts),
+      );
+      expect(approvedDoneArchive.endedRepeat).toBeUndefined();
+      expect(approvedDoneArchive.endedRepeatCount).toBeUndefined();
+    });
   });
 });
