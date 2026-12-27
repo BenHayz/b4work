@@ -24,7 +24,7 @@ import {
   useState,
 } from "react";
 import { LazyPageEditor } from "./editor/lazyPageEditor.ts";
-import { ApiError, api } from "./lib/api.ts";
+import { ApiError, api, isNoAnswerError } from "./lib/api.ts";
 import { useTodayDateKey } from "./lib/date.ts";
 import { lazyRetry } from "./lib/lazyRetry.tsx";
 import { isModuleOn } from "./lib/modules.ts";
@@ -268,10 +268,12 @@ function RootLayout() {
     });
   }, [navigate]);
 
-  /** The desktop app can also start it. */
+  /** The desktop app can also start it when no daemon answered. */
   const retry = useMutation({
     mutationFn: async () => {
-      await window.b4workDesktop?.start();
+      if (!bootstrap.error || isNoAnswerError(bootstrap.error)) {
+        await window.b4workDesktop?.start();
+      }
       reconnectLiveSync();
       await bootstrap.refetch();
     },
@@ -307,6 +309,32 @@ function RootLayout() {
           retrying={retry.isPending}
           onRetry={() => retry.mutate()}
         />
+      );
+    }
+
+    if (!isNoAnswerError(bootstrap.error)) {
+      const errorMessage =
+        bootstrap.error instanceof ApiError && bootstrap.error.message
+          ? bootstrap.error.message
+          : "Something went wrong while opening B4Work.";
+      return (
+        <div className="b4-moves-window flex h-dvh flex-col items-center justify-center bg-surface-base p-6">
+          <div
+            role="alert"
+            className="w-full max-w-md space-y-3 rounded-xl border border-warning/40 bg-surface-elevated p-6 text-left shadow-xl"
+          >
+            <h1 className="text-base font-semibold text-ink-primary">B4Work couldn't open</h1>
+            <p className="text-sm leading-relaxed text-ink-secondary">{errorMessage}</p>
+            <button
+              type="button"
+              disabled={retry.isPending}
+              onClick={() => retry.mutate()}
+              className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
       );
     }
 

@@ -3,6 +3,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Menu, PanelLeftOpen, Search } from "lucide-react";
 import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PanelHeader } from "../item/PanelHeader.tsx";
+import { ApiError, isNoAnswerError } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
 import { useDesktopCommands } from "../lib/desktop.ts";
 import { stopStrayFiles } from "../lib/files.ts";
@@ -359,6 +360,10 @@ function Frame(props: ShellProps) {
                     </>
                   )}
                 </>
+              ) : props.refetchError &&
+                !isNoAnswerError(props.refetchError) &&
+                props.refetchError instanceof ApiError ? (
+                props.refetchError.message
               ) : (
                 "B4Work doesn't answer right now. You see what was there before."
               )}

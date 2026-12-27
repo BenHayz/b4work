@@ -2387,6 +2387,16 @@ function planBatchEvent(
       }
     }
 
+    // Preserve targetPerWeek <-> targetHistory invariant on habits
+    if (row.entity_type === "habit") {
+      if (conflictedKeys.has("targetPerWeek") && revertableKeys.delete("targetHistory")) {
+        conflictedKeys.add("targetHistory");
+      }
+      if (conflictedKeys.has("targetHistory") && revertableKeys.delete("targetPerWeek")) {
+        conflictedKeys.add("targetPerWeek");
+      }
+    }
+
     if (itemPositionTolerated) {
       const hasNonPositionAfterFields = Object.keys(patchAfter).some((k) => k !== "position");
       if (!hasNonPositionAfterFields || revertableKeys.size > 0) {

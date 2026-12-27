@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { shiftDateKey } from "@b4work/contracts";
 import { B4WorkCore } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type HabitsCommandArgs, runHabitsCommand } from "../cli-habits.ts";
@@ -103,6 +104,22 @@ describe.each(["is running", "is not running"])("b4work habits, while B4Work %s"
     expect((await run()).out).not.toContain("Morning walk");
     expect((await run({ archived: true })).out).toContain("Morning walk (Health) [archived]: ");
     expect((await log("Morning walk")).code).toBe(1);
+  });
+
+  it("keeps weeks in a row after raising days per week (#39)", async () => {
+    const swim = core.createHabit({ title: "Swim", targetPerWeek: 3 });
+    for (let w = 8; w >= 1; w -= 1) {
+      const mon = shiftDateKey("2026-12-21", -7 * w);
+      for (const offset of [0, 2, 4]) {
+        core.logHabit({ habitId: swim.id, dateKey: shiftDateKey(mon, offset), completed: true });
+      }
+    }
+    core.logHabit({ habitId: swim.id, dateKey: "2026-12-21", completed: true });
+    core.logHabit({ habitId: swim.id, dateKey: "2026-12-22", completed: true });
+
+    core.updateHabit(swim.id, { targetPerWeek: 4 });
+    const out = (await run({ dateKey: "2026-12-22" })).out;
+    expect(out).toContain("Swim: 2 of 4 days this week, 3 days to spare, 8 weeks in a row");
   });
 });
 
