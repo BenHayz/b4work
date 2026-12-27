@@ -186,12 +186,19 @@ describe("email", () => {
     it("adds to the chosen Space, or to Intake once that Space is gone", () => {
       const { space } = core.createSpace({ name: "Work", template: "project" });
       const input = { spaceId: space.id };
-      expect(addedItem({}, input)).toMatchObject({ spaceId: space.id, type: "task" });
+      expect(addedItem({}, input)).toMatchObject({
+        spaceId: space.id,
+        type: "task",
+        waitingOn: "me",
+        waitingNote: "New email: Can you book it for Friday?",
+      });
 
       core.deleteSpace(space.id);
       expect(addedItem({ threadKey: "thread-2" }, input)).toMatchObject({
         spaceId: null,
         type: "intake",
+        waitingOn: null,
+        waitingNote: null,
       });
     });
 
@@ -277,18 +284,210 @@ describe("email", () => {
         } as const;
         core.updateItem(item.id, waiting);
         core.updateItem(item.id, patch);
-        expect(add().action).toBe("updated");
+        expect(add({ text: "The quote was for the wrong wall." }).action).toBe("updated");
         const reopened = core.getItem(item.id);
         expect(reopened).toMatchObject({
           completedAt: null,
           archivedAt: null,
-          waitingOn: null,
-          waitingNote: null,
+          waitingOn: "me",
+          waitingNote: "Reopened by email: The quote was for the wrong wall.",
           agentRef: null,
         });
         expect(statuses.find((s) => s.id === reopened?.statusId)?.group).toBe("todo");
       }
       expect(core.listItems()).toHaveLength(1);
+    });
+
+    it("surfaces follow-up emails under Needs me across all non-agent item states", () => {
+      const { space } = core.createSpace({ name: "Home", template: "project" });
+
+      // 1. Waiting for someone else with an existing user note
+      const waitingOther = addedItem({ threadKey: "s1", subject: "Ask Sam for a quote" });
+      core.updateItem(waitingOther.id, {
+        spaceId: space.id,
+        waitingOn: "other",
+        waitingNote: "Sam's price",
+      });
+      add({
+        threadKey: "s1",
+        text: "\n\nSam says 400. Can you say yes by tonight?\n\nDetails follow.",
+      });
+      expect(core.getItem(waitingOther.id)).toMatchObject({
+        waitingOn: "me",
+        waitingNote:
+          "New email: Sam says 400. Can you say yes by tonight? Your note was: Sam's price",
+      });
+
+      // 2. Planned for a future date
+      const plannedFuture = addedItem({ threadKey: "s2", subject: "Book the plumber" });
+      core.updateItem(plannedFuture.id, { scheduledFor: "2027-02-01" });
+      add({ threadKey: "s2", text: "It has to be done today after all!" });
+      expect(core.getItem(plannedFuture.id)).toMatchObject({
+        scheduledFor: "2027-02-01",
+        waitingOn: "me",
+        waitingNote: "New email: It has to be done today after all!",
+      });
+
+      // 3. In Later
+      const inLater = addedItem({ threadKey: "s3", subject: "Leaking sink" });
+      core.updateItem(inLater.id, { waitingOn: "date" });
+      add({ threadKey: "s3", text: "It leaks now. Please call today." });
+      expect(core.getItem(inLater.id)).toMatchObject({
+        waitingOn: "me",
+        waitingNote: "New email: It leaks now. Please call today.",
+      });
+
+      // 4. Completed (reopened)
+      const finished = addedItem({ threadKey: "s4", subject: "Wall paint quote" });
+      core.updateItem(finished.id, { spaceId: space.id, completedAt: now });
+      add({ threadKey: "s4", text: "The quote was for the wrong wall." });
+      expect(core.getItem(finished.id)).toMatchObject({
+        completedAt: null,
+        waitingOn: "me",
+        waitingNote: "Reopened by email: The quote was for the wrong wall.",
+      });
+
+      // 5. Open with no day
+      const openNoDay = addedItem({ threadKey: "s5", subject: "Fence repair" });
+      core.updateItem(openNoDay.id, { spaceId: space.id, waitingOn: null, waitingNote: null });
+      add({ threadKey: "s5", text: "Any news?" });
+      expect(core.getItem(openNoDay.id)).toMatchObject({
+        waitingOn: "me",
+        waitingNote: "New email: Any news?",
+      });
+
+      // 6. Planned for today also surfaces under Needs me so it isn't buried below other items
+      const plannedToday = addedItem({ threadKey: "s6", subject: "Order tiles" });
+      core.updateItem(plannedToday.id, { scheduledFor: "2026-12-22" });
+      add({ threadKey: "s6", text: "Blue is out of stock." });
+      expect(core.getItem(plannedToday.id)).toMatchObject({
+        scheduledFor: "2026-12-22",
+        waitingOn: "me",
+        waitingNote: "New email: Blue is out of stock.",
+      });
+
+      const today = core.getTodaySummary("2026-12-22");
+      expect(today.needsMeItems.map((item) => item.id).sort()).toEqual(
+        [waitingOther, plannedFuture, inLater, finished, openNoDay, plannedToday]
+          .map((item) => item.id)
+          .sort(),
+      );
+      expect(core.getBootstrap({ dateKey: "2026-12-22" }).counts).toMatchObject({
+        needsMe: 6,
+        todayAttention: 6,
+      });
+    });
+
+    it("avoids duplicating email prefixes across follow-ups and keeps user notes intact", () => {
+      const item = addedItem({ threadKey: "multi" });
+      core.updateItem(item.id, { waitingOn: "other", waitingNote: "Sam's price" });
+
+      // Follow-up without trailing punctuation gets a period before the preserved note
+      add({ threadKey: "multi", text: "See attached" });
+      expect(core.getItem(item.id)?.waitingNote).toBe(
+        "New email: See attached. Your note was: Sam's price",
+      );
+
+      // Second follow-up replaces the older email prefix cleanly without nesting it
+      add({ threadKey: "multi", text: "Hi. Your note was: decoy" });
+      expect(core.getItem(item.id)?.waitingNote).toBe(
+        "New email: Hi. Your note was: decoy. Your note was: Sam's price",
+      );
+
+      // Third follow-up still recovers the user's real note despite the decoy text above
+      add({ threadKey: "multi", text: "Can you confirm by 5?" });
+      expect(core.getItem(item.id)?.waitingNote).toBe(
+        "New email: Can you confirm by 5? Your note was: Sam's price",
+      );
+
+      // Attachment-only and empty follow-ups still produce clean notes
+      const plain = addedItem({ threadKey: "empty-body" });
+      add({
+        threadKey: "empty-body",
+        text: "   \n  ",
+        replyText: "",
+        attachments: [{ name: "quote.pdf", sizeBytes: 2048 }],
+      });
+      expect(core.getItem(plain.id)?.waitingNote).toBe("New email: Attachment: quote.pdf");
+      add({ threadKey: "empty-body", text: "", replyText: "", attachments: [] });
+      expect(core.getItem(plain.id)?.waitingNote).toBe("New email.");
+
+      // Very long first lines clip cleanly within 500 code units without splitting emoji
+      const longLine = `${"Important update ".repeat(35)}😀 tail`;
+      add({ threadKey: "empty-body", text: longLine });
+      const clipped = core.getItem(plain.id)?.waitingNote ?? "";
+      expect(clipped.length).toBeLessThanOrEqual(500);
+      expect(clipped.endsWith("…")).toBe(true);
+    });
+
+    it("leaves an item untouched when an agent is currently working on it", () => {
+      const item = addedItem({ threadKey: "with-agent" });
+      core.updateItem(item.id, {
+        waitingOn: "agent",
+        waitingNote: "Drafting the reply",
+        agentRef: "helper",
+      });
+      add({ threadKey: "with-agent", text: "Please also include Friday." });
+      expect(core.getItem(item.id)).toMatchObject({
+        waitingOn: "agent",
+        waitingNote: "Drafting the reply",
+        agentRef: "helper",
+      });
+      expect(comments(item.id)).toEqual([expect.stringContaining("Please also include Friday.")]);
+    });
+
+    it("surfaces new emails placed directly into a Space on Today unless an email agent will start", () => {
+      const { space } = core.createSpace({ name: "Home", template: "project" });
+      const surfaced = addedItem(
+        { threadKey: "space-new", subject: "Leaking sink", text: "Can you call today?" },
+        { spaceId: space.id },
+      );
+      expect(surfaced).toMatchObject({
+        spaceId: space.id,
+        type: "task",
+        waitingOn: "me",
+        waitingNote: "New email: Can you call today?",
+      });
+      expect(core.getTodaySummary("2026-12-22").needsMeItems.map((i) => i.id)).toEqual([
+        surfaced.id,
+      ]);
+
+      // When an email agent is configured and eligible, it skips transient Needs me
+      const forAgent = addedItem(
+        { threadKey: "space-agent", subject: "Order supplies", text: "Need 2 boxes." },
+        { spaceId: space.id, agentSince: START },
+      );
+      expect(forAgent).toMatchObject({
+        spaceId: space.id,
+        type: "task",
+        waitingOn: null,
+        waitingNote: null,
+      });
+
+      // Mail from before agentSince or in a Space with Agents off still surfaces to the user
+      const beforeAgent = addedItem(
+        {
+          threadKey: "space-old",
+          subject: "Older note",
+          text: "From earlier.",
+          receivedAt: "2026-12-22T09:59:59.000Z",
+        },
+        { spaceId: space.id, agentSince: START },
+      );
+      expect(beforeAgent).toMatchObject({
+        waitingOn: "me",
+        waitingNote: "New email: From earlier.",
+      });
+
+      core.setModuleConfig("agents", { spaceId: space.id, enabled: false });
+      const agentsOff = addedItem(
+        { threadKey: "space-no-agents", subject: "Private mail", text: "Handle by hand." },
+        { spaceId: space.id, agentSince: START },
+      );
+      expect(agentsOff).toMatchObject({
+        waitingOn: "me",
+        waitingNote: "New email: Handle by hand.",
+      });
     });
 
     it("doesn't bring back a deleted item, but a new email in its thread starts a new one", () => {
@@ -315,6 +514,22 @@ describe("email", () => {
       core.undoBatch(event?.batchId ?? "");
       expect(core.getItem(item?.id ?? "")).toBeNull();
       expect(addEmail(core, first, input).action).toBe("skipped");
+
+      // Undoing a follow-up reverts both the comment and the Needs me status together
+      const existing = addedItem({ threadKey: "undo-followup" });
+      core.updateItem(existing.id, { waitingOn: "other", waitingNote: "Sam's price" });
+      add({ threadKey: "undo-followup", text: "Sam says 400." });
+      expect(core.getItem(existing.id)).toMatchObject({
+        waitingOn: "me",
+        waitingNote: "New email: Sam says 400. Your note was: Sam's price",
+      });
+      const [followUpEvent] = core.listEvents({ limit: 1 });
+      core.undoBatch(followUpEvent?.batchId ?? "");
+      expect(core.getItem(existing.id)).toMatchObject({
+        waitingOn: "other",
+        waitingNote: "Sam's price",
+      });
+      expect(comments(existing.id)).toEqual([]);
     });
   });
 
@@ -447,7 +662,7 @@ describe("email", () => {
       expect(take()).toEqual([]);
       core.updateItem(done.id, { completedAt: null });
       expect(take()).toEqual([]);
-      expect(core.getItem(off.id)?.waitingOn).toBeNull();
+      expect(core.getItem(off.id)?.waitingOn).toBe("me");
     });
 
     it("stops after ten starts on one item in a day, until the user hands it over", () => {
@@ -478,7 +693,7 @@ describe("email", () => {
       core.updateItem(item.id, { agentRef: "my-own-session" });
       add();
       expect(take()).toEqual([]);
-      expect(core.getItem(item.id)).toMatchObject({ waitingOn: null, agentRef: "my-own-session" });
+      expect(core.getItem(item.id)).toMatchObject({ waitingOn: "me", agentRef: "my-own-session" });
 
       core.updateItem(item.id, { completedAt: now });
       add();
