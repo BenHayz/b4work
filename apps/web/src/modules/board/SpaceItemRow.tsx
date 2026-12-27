@@ -1,4 +1,5 @@
 import type { Item } from "@b4work/contracts";
+import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { useState } from "react";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
@@ -28,6 +29,11 @@ export function SpaceItemRow(props: {
   const { actions } = list;
   const [showsSubtasks, setShowsSubtasks] = useState(false);
   const isCanceled = statuses.find(({ id }) => id === item.statusId)?.group === "canceled";
+  const statusChoices = item.parentId !== null ? subtaskStatusChoices(statuses) : statuses;
+  const selectedStatusId =
+    item.parentId !== null
+      ? (currentSubtaskStatusChoice(statuses, item.statusId)?.id ?? "")
+      : (item.statusId ?? "");
   return (
     <div>
       <ItemRow
@@ -71,14 +77,14 @@ export function SpaceItemRow(props: {
         {props.showsStatus && (
           <select
             aria-label={`Status for "${item.title}"`}
-            value={item.statusId ?? ""}
+            value={selectedStatusId}
             onChange={(e) => {
-              const status = statuses.find((st) => st.id === e.target.value);
+              const status = statusChoices.find((st) => st.id === e.target.value);
               if (status) actions.setStatus(item, status);
             }}
             className={`${QUIET_FIELD} hidden w-28 shrink-0 text-ink-secondary sm:block`}
           >
-            {statuses.map((st) => (
+            {statusChoices.map((st) => (
               <option key={st.id} value={st.id}>
                 {st.name}
               </option>

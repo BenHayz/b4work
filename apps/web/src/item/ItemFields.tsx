@@ -1,4 +1,5 @@
 import type { ItemPriority } from "@b4work/contracts";
+import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { isModuleOn } from "../lib/modules.ts";
 import { PRIORITIES } from "../lib/priority.ts";
 import { FieldValue } from "../modules/custom-fields/FieldValue.tsx";
@@ -9,17 +10,38 @@ import { LabelsField } from "./LabelsField.tsx";
 import { WaitingFields } from "./WaitingFields.tsx";
 import { WhenFields } from "./WhenFields.tsx";
 import type { PartProps } from "./partProps.ts";
-import type { Parts } from "./useParts.ts";
+import type { OptionalKeys, Parts } from "./useParts.ts";
 
 /** What is known about an item, to change right there. */
-export function ItemFields(props: PartProps & { parts: Parts; onReply: () => void }) {
-  const { item, place, bootstrap, parts, actions, save } = props;
+export function ItemFields(
+  props: PartProps & {
+    parts: Parts;
+    customFields?: OptionalKeys;
+    onReply: () => void;
+  },
+) {
+  const { item, place, bootstrap, parts, customFields, actions, save } = props;
   const { entry, cycles } = place;
-  const ownFields = entry && isModuleOn(entry, "custom_fields") ? entry.fieldDefinitions : [];
+  const isSubtask = item.parentId !== null;
+  const statusChoices = entry
+    ? isSubtask
+      ? subtaskStatusChoices(entry.statuses)
+      : entry.statuses
+    : [];
+  const selectedStatusId = entry
+    ? isSubtask
+      ? (currentSubtaskStatusChoice(entry.statuses, item.statusId)?.id ?? "")
+      : (item.statusId ?? "")
+    : "";
+  const allOwnFields = entry && isModuleOn(entry, "custom_fields") ? entry.fieldDefinitions : [];
+  const ownFields =
+    isSubtask && customFields
+      ? allOwnFields.filter((def) => customFields.has(def.key))
+      : allOwnFields;
 
   return (
     <div>
-      {!item.parentId && (
+      {!isSubtask && (
         <Field label="Space">
           {(id) => (
             <ActionPicker
@@ -46,18 +68,18 @@ export function ItemFields(props: PartProps & { parts: Parts; onReply: () => voi
           )}
         </Field>
       )}
-      {entry && (
+      {entry && statusChoices.length > 0 && (
         <Field label="Status">
           {(id) => (
             <QuietSelect
               id={id}
-              value={item.statusId ?? ""}
+              value={selectedStatusId}
               onChange={(e) => {
-                const status = entry.statuses.find((each) => each.id === e.target.value);
+                const status = statusChoices.find((each) => each.id === e.target.value);
                 if (status) actions.setStatus(item, status);
               }}
             >
-              {entry.statuses.map((status) => (
+              {statusChoices.map((status) => (
                 <option key={status.id} value={status.id}>
                   {status.name}
                 </option>
@@ -112,6 +134,7 @@ export function ItemFields(props: PartProps & { parts: Parts; onReply: () => voi
             def={def}
             value={item.fields[def.key]}
             todayKey={actions.todayKey}
+            opensItself={isSubtask && Boolean(customFields?.isNew(def.key))}
             onSave={(next) => save({ fields: { [def.key]: next } })}
           />
         );

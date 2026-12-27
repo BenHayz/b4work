@@ -2,6 +2,7 @@ import type { BootstrapPayload, Item, ItemComment, ItemTimelineResponse } from "
 import { getLocalDateKey } from "@b4work/contracts/date";
 import { readItemLinks } from "@b4work/contracts/itemLinks";
 import { replaceWikiLinkWithItemMention } from "@b4work/contracts/itemMentions";
+import { subtaskStatusName } from "@b4work/contracts/statuses";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -25,6 +26,7 @@ import { describeItem, useCopyItem } from "../lib/agents.ts";
 import { api } from "../lib/api.ts";
 import { formatHumanDateKey } from "../lib/date.ts";
 import { isItemInActiveList } from "../lib/itemPanel.ts";
+import { isModuleOn } from "../lib/modules.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import {
   acquireShortcutFieldGuard,
@@ -74,7 +76,7 @@ import { SaveTemplateDialog } from "./SaveTemplateDialog.tsx";
 import { itemStore, textOf } from "./itemStore.ts";
 import type { PartProps } from "./partProps.ts";
 import { useItemPlace } from "./useItemPlace.ts";
-import { type PartName, useParts } from "./useParts.ts";
+import { type PartName, hasCustomFieldValue, useOptionalKeys, useParts } from "./useParts.ts";
 
 const MOST_LETTERS_IN_TITLE = 240;
 
@@ -281,6 +283,11 @@ export function OpenItem(props: {
     agent: item.waitingOn === "agent" || item.agentRef !== null,
   });
 
+  const ownFields = entry && isModuleOn(entry, "custom_fields") ? entry.fieldDefinitions : [];
+  const customFields = useOptionalKeys(
+    ownFields.filter((def) => hasCustomFieldValue(def, item.fields[def.key])).map((def) => def.key),
+  );
+
   const part: PartProps = {
     item,
     place,
@@ -359,6 +366,15 @@ export function OpenItem(props: {
     ...optional("Time of day", "time"),
     ...optional("Repeat", "repeat"),
     ...optional("Cycle", "cycle", place.cycles.length > 0),
+    ...(item.parentId !== null
+      ? ownFields
+          .filter((def) => !customFields.has(def.key))
+          .map((def) => ({
+            key: `field:${def.id}`,
+            label: def.label,
+            add: () => customFields.add(def.key),
+          }))
+      : []),
     ...(isOpen && branch && !parts.has("agent")
       ? [{ label: branch, icon: GitBranch, add: () => void part.save({ agentRef: branch }) }]
       : []),
@@ -377,10 +393,14 @@ export function OpenItem(props: {
   }
 
   const group = entry?.statuses.find(({ id }) => id === item.statusId)?.group;
-  const startedStatus =
+  const rawStartedStatus =
     group === "backlog" || group === "todo"
       ? entry?.statuses.find((status) => status.group === "in_progress")
       : null;
+  const startedStatus =
+    rawStartedStatus && item.parentId !== null
+      ? { ...rawStartedStatus, name: subtaskStatusName("in_progress") }
+      : rawStartedStatus;
   const doneCount = subtasks.filter(({ completedAt }) => completedAt).length;
 
   return (
@@ -573,7 +593,12 @@ export function OpenItem(props: {
           />
         </div>
         <div>
-          <ItemFields {...part} parts={parts} onReply={() => replyRef.current?.focus()} />
+          <ItemFields
+            {...part}
+            parts={parts}
+            customFields={customFields}
+            onReply={() => replyRef.current?.focus()}
+          />
           <AddParts additions={additions} />
         </div>
         <ItemNotes
