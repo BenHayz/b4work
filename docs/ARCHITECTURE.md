@@ -234,5 +234,5 @@ b4work/
 └── docs/
     ├── ARCHITECTURE.md  # This document (SSOT)
     ├── RELEASING.md     # How a version becomes a release
-    └── ROADMAP.md       # Phased build & feature roadmap (SSOT)
+    └── ROADMAP.md       # What comes next
 ```
