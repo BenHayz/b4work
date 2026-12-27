@@ -1361,12 +1361,19 @@ export type EveningDraft = z.infer<typeof EveningDraftSchema>;
 // Habits. What counts is the week, so missing a day is fine.
 // ---------------------------------------------------------------------------
 
+export const HabitTargetHistoryEntrySchema = z.object({
+  fromWeek: DateKeySchema.nullable(),
+  targetPerWeek: z.number().int().min(1).max(7),
+});
+export type HabitTargetHistoryEntry = z.infer<typeof HabitTargetHistoryEntrySchema>;
+
 export const HabitSchema = z.object({
   id: z.string(),
   spaceId: z.string().nullable(),
   title: z.string(),
   description: z.string(),
   targetPerWeek: z.number().int().min(1).max(7),
+  targetHistory: z.array(HabitTargetHistoryEntrySchema).default([]),
   color: z.string(),
   archivedAt: IsoTimestampSchema.nullable(),
   deletedAt: IsoTimestampSchema.nullable(),
@@ -1425,6 +1432,7 @@ export const CreateHabitInputSchema = z.object({
   title: z.string().trim().min(1).max(120),
   description: z.string().max(400).optional(),
   targetPerWeek: z.number().int().min(1).max(7).optional(),
+  targetHistory: z.array(HabitTargetHistoryEntrySchema).max(520).optional(),
   color: z.string().trim().min(1).max(32).optional(),
 });
 export type CreateHabitInput = z.infer<typeof CreateHabitInputSchema>;

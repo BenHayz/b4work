@@ -43,6 +43,26 @@ export function normalizeWikiTarget(raw: string): string {
   return raw.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+/** Strictly O(n) scan of CommonMark blockquote prefixes (`[ ]{0,3}>[ ]?` repeated). */
+function scanBlockquotePrefixes(line: string): { count: number; end: number } {
+  let idx = 0;
+  let count = 0;
+  const len = line.length;
+  while (idx < len) {
+    let sp = 0;
+    while (sp < 3 && idx + sp < len && line.charCodeAt(idx + sp) === 32) sp += 1;
+    if (idx + sp < len && line.charCodeAt(idx + sp) === 62) {
+      // '>'
+      count += 1;
+      idx += sp + 1;
+      if (idx < len && line.charCodeAt(idx) === 32) idx += 1;
+    } else {
+      break;
+    }
+  }
+  return { count, end: idx };
+}
+
 /**
  * Strips CommonMark fenced code blocks (preserving exact 1-to-1 line count so callers like
  * `extractMarkdownHeadings` keep accurate line numbers and preserve inline code inside headings).
@@ -60,12 +80,8 @@ function stripFencedCodeBlocks(markdown: string): {
   let activeBqPrefixCount = 0;
 
   for (const line of lines) {
-    let rest = line;
-    let bqCount = 0;
-    while (/^[ ]{0,3}>/.test(rest)) {
-      bqCount += 1;
-      rest = rest.replace(/^[ ]{0,3}>[ ]?/, "");
-    }
+    const { count: bqCount, end: bqEnd } = scanBlockquotePrefixes(line);
+    const rest = bqEnd === 0 ? line : line.slice(bqEnd);
 
     if (activeFenceChar !== null) {
       if (bqCount < activeBqPrefixCount) {
@@ -253,12 +269,8 @@ function stripFencesAndCommentsForHeadings(markdown: string): string[] {
   let inComment = false;
 
   for (const line of rawLines) {
-    let rest = line;
-    let bqCount = 0;
-    while (/^[ ]{0,3}>/.test(rest)) {
-      bqCount += 1;
-      rest = rest.replace(/^[ ]{0,3}>[ ]?/, "");
-    }
+    const { count: bqCount, end: bqEnd } = scanBlockquotePrefixes(line);
+    const rest = bqEnd === 0 ? line : line.slice(bqEnd);
 
     if (activeFenceChar !== null) {
       if (bqCount < activeBqPrefixCount) {
@@ -380,20 +392,8 @@ function stripClosingAtxHashes(s: string): string {
 
 /** Strictly O(n) iterative blockquote prefix stripper (`[ ]{0,3}>[ ]?` repeated). */
 function stripBlockquotePrefixes(line: string): string {
-  let idx = 0;
-  const len = line.length;
-  while (idx < len) {
-    let sp = 0;
-    while (sp < 3 && idx + sp < len && line.charCodeAt(idx + sp) === 32) sp += 1;
-    if (idx + sp < len && line.charCodeAt(idx + sp) === 62) {
-      // '>'
-      idx += sp + 1;
-      if (idx < len && line.charCodeAt(idx) === 32) idx += 1;
-    } else {
-      break;
-    }
-  }
-  return idx === 0 ? line : line.slice(idx);
+  const { end } = scanBlockquotePrefixes(line);
+  return end === 0 ? line : line.slice(end);
 }
 
 /**
@@ -606,14 +606,8 @@ export function rewriteWikiLinks(
       : rawLine.endsWith("\n")
         ? rawLine.slice(0, -1)
         : rawLine;
-    let bqCount = 0;
-    let strippedForFence = cleanForFence;
-    for (;;) {
-      const bqMatch = /^[ ]{0,3}>[ ]?/.exec(strippedForFence);
-      if (!bqMatch) break;
-      bqCount += 1;
-      strippedForFence = strippedForFence.slice(bqMatch[0].length);
-    }
+    const { count: bqCount, end: bqEnd } = scanBlockquotePrefixes(cleanForFence);
+    const strippedForFence = bqEnd === 0 ? cleanForFence : cleanForFence.slice(bqEnd);
 
     // Per CommonMark, a fenced code block opened inside a blockquote closes if the blockquote ends
     if (inFence && activeBqPrefixCount > 0 && bqCount < activeBqPrefixCount) {
@@ -913,11 +907,12 @@ export function uncheckChecklistBoxes(markdown: string): string {
     if (raw === undefined) continue;
     const hasCr = raw.endsWith("\r");
     const coreLine = hasCr ? raw.slice(0, -1) : raw;
-    const nextLine = coreLine.replace(
-      /^((?:[ ]{0,3}>[ ]?)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)[xX](\])/,
-      "$1 $2",
-    );
-    if (nextLine !== coreLine) {
+    const { end: bqEnd } = scanBlockquotePrefixes(coreLine);
+    const prefix = bqEnd === 0 ? "" : coreLine.slice(0, bqEnd);
+    const rest = bqEnd === 0 ? coreLine : coreLine.slice(bqEnd);
+    const nextRest = rest.replace(/^([ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)[xX](\])/, "$1 $2");
+    if (nextRest !== rest) {
+      const nextLine = prefix + nextRest;
       lines[idx] = hasCr ? `${nextLine}\r` : nextLine;
       changed = true;
     }
@@ -928,6 +923,7 @@ export function uncheckChecklistBoxes(markdown: string): string {
 /**
  * Toggles ONLY the single GFM checkbox on 1-based `lineNumber` without touching any other line
  * (preserving GFM tables, raw HTML, footnotes, links, images, and `\r\n` endings byte-for-byte).
+ * Runs in linear O(n) time even on lines with thousands of `> ` blockquote prefixes.
  */
 export function toggleMarkdownChecklistLine(
   markdown: string,
@@ -941,14 +937,18 @@ export function toggleMarkdownChecklistLine(
   const raw = lines[idx] ?? "";
   const hasCr = raw.endsWith("\r");
   const coreLine = hasCr ? raw.slice(0, -1) : raw;
-  const nextLine = coreLine.replace(
-    /^((?:[ ]{0,3}>[ ]?)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\])/,
+  const { end: bqEnd } = scanBlockquotePrefixes(coreLine);
+  const prefix = bqEnd === 0 ? "" : coreLine.slice(0, bqEnd);
+  const rest = bqEnd === 0 ? coreLine : coreLine.slice(bqEnd);
+  const nextRest = rest.replace(
+    /^([ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)([ xX])(\])/,
     (_all, pre: string, mark: string, post: string) => {
       const nextChecked = checked !== undefined ? checked : mark.toLowerCase() !== "x";
       return `${pre}${nextChecked ? "x" : " "}${post}`;
     },
   );
-  if (nextLine === coreLine) return markdown;
+  if (nextRest === rest) return markdown;
+  const nextLine = prefix + nextRest;
   lines[idx] = hasCr ? `${nextLine}\r` : nextLine;
   return lines.join("\n");
 }

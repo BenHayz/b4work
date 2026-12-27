@@ -1388,6 +1388,16 @@ const MIGRATIONS: readonly Migration[] = [
         ON agent_item_reads(item_id, read_at DESC);
     `,
   },
+  {
+    id: 22,
+    namespace: "core",
+    name: "habit_target_history",
+    // Remember each past week's weekly goal when a habit's target changes so raising or lowering
+    // days per week never rewrites earlier weeks' streaks or Metrics planned-day counts.
+    sql: `
+      ALTER TABLE habits ADD COLUMN target_history_json TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
 ];
 
 export class SqliteConnection {

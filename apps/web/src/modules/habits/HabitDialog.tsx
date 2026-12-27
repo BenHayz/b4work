@@ -3,7 +3,9 @@ import { describeHowOften } from "@b4work/contracts/habits";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api } from "../../lib/api.ts";
+import { createClientBatchId } from "../../lib/batchId.ts";
 import { invalidateUndoableQueries } from "../../lib/useItemMutations.ts";
+import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { PRIMARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { ColorChoice } from "../../ui/ColorChoice.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
@@ -22,6 +24,7 @@ export function HabitDialog(props: {
 }) {
   const { id, spaces, onClose } = props;
   const queryClient = useQueryClient();
+  const offerUndo = useOfferUndo();
   const formId = useId();
   const [initial] = useState(props.start);
   const [draft, setDraft] = useState(initial);
@@ -31,14 +34,30 @@ export function HabitDialog(props: {
     draft.spaceId !== initial.spaceId ||
     draft.color !== initial.color;
   const title = draft.title.trim();
+  const hasSavedChange =
+    title !== initial.title.trim() ||
+    draft.targetPerWeek !== initial.targetPerWeek ||
+    draft.spaceId !== initial.spaceId ||
+    draft.color !== initial.color;
   const save = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       const input = { ...draft, title };
-      return id ? api.updateHabit(id, input) : api.createHabit(input);
+      if (!id) {
+        await api.createHabit(input);
+        return null;
+      }
+      const batchId = createClientBatchId();
+      await api.updateHabit(id, input, { batchId });
+      const message =
+        draft.targetPerWeek !== initial.targetPerWeek
+          ? `Changed "${title}" to ${describeHowOften(draft.targetPerWeek).toLowerCase()}`
+          : `Saved changes to "${title}"`;
+      return { batchId, message };
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       invalidateUndoableQueries(queryClient);
       onClose();
+      if (result) offerUndo(result.message, result.batchId);
     },
     meta: { showsOwnError: true },
   });
@@ -66,6 +85,10 @@ export function HabitDialog(props: {
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
+          if (id && !hasSavedChange) {
+            onClose();
+            return;
+          }
           save.mutate();
         }}
       >

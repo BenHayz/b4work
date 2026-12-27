@@ -511,7 +511,7 @@ function ModuleRouteHost(props: { moduleId: ModuleId }) {
 
   const Component = webMod.routeComponent;
   return (
-    <ErrorBoundary label={moduleState.manifest.name}>
+    <ErrorBoundary key={props.moduleId} label={moduleState.manifest.name}>
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading module...</p>}>
         <Component
           bootstrap={bootstrap}
@@ -579,9 +579,9 @@ function SpaceRoutePage() {
     });
   };
 
-  // Keyed by space.id so switching Spaces never leaks local draft state
+  // Keyed by space.id so switching Spaces never leaks local draft state or error screens
   return (
-    <ErrorBoundary label={entry.space.name}>
+    <ErrorBoundary key={entry.space.id} label={entry.space.name}>
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading Space...</p>}>
         <LazySpaceView
           key={entry.space.id}
@@ -656,7 +656,7 @@ function HistoryRoutePage() {
   const { openPage } = useOpenPage({ bootstrap, spaceId: null });
   const search = useSearch({ from: "__root__" });
   return (
-    <ErrorBoundary label="History">
+    <ErrorBoundary resetKey={search.section ?? "all"} label="History">
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading history...</p>}>
         <LazyHistoryView
           modules={bootstrap.modules}
@@ -674,7 +674,7 @@ function ViewsRoutePage() {
   const search = useSearch({ from: "__root__" });
   const navigate = useNavigate();
   return (
-    <ErrorBoundary label="Views">
+    <ErrorBoundary resetKey={search.view ?? "default"} label="Views">
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading views...</p>}>
         <LazyViewsPage
           bootstrap={bootstrap}
@@ -703,12 +703,13 @@ function ReviewRoutePage() {
     return <Navigate to="/settings/$section" params={{ section: "modules" }} replace />;
   }
   const picked = REVIEWED_WEEKS.find((week) => search.view === `${week}-week`);
+  const activeWeek = picked ?? weekToReview(todayKey);
   return (
-    <ErrorBoundary label="Weekly review">
+    <ErrorBoundary resetKey={activeWeek} label="Weekly review">
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading the review...</p>}>
         <LazyWeeklyReviewPage
           bootstrap={bootstrap}
-          week={picked ?? weekToReview(todayKey)}
+          week={activeWeek}
           onChangeWeek={(week) => {
             void navigate({
               to: ".",

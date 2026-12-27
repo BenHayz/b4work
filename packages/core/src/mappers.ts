@@ -9,6 +9,7 @@ import {
   type FieldType,
   type GlobalModuleMode,
   type Habit,
+  type HabitTargetHistoryEntry,
   type Item,
   type ItemComment,
   type ItemCommentKind,
@@ -33,6 +34,7 @@ import {
   type StatusGroup,
   type WaitingOn,
 } from "@b4work/contracts";
+import { normalizeHabitTargetHistory } from "@b4work/contracts/habits";
 import { B4WorkError } from "./errors.ts";
 import { isTextEdit } from "./textEdit.ts";
 
@@ -85,6 +87,7 @@ export interface HabitRow {
   title: string;
   description: string;
   target_per_week: number;
+  target_history_json?: string;
   color: string;
   archived_at: string | null;
   deleted_at: string | null;
@@ -681,6 +684,12 @@ export function mapHabitRow(row: HabitRow): Habit {
     title: row.title,
     description: row.description,
     targetPerWeek: row.target_per_week,
+    targetHistory: normalizeHabitTargetHistory(
+      row.target_history_json
+        ? safeJsonParse<HabitTargetHistoryEntry[]>(row.target_history_json, [])
+        : [],
+      row.target_per_week,
+    ),
     color: row.color,
     archivedAt: row.archived_at,
     deletedAt: row.deleted_at,

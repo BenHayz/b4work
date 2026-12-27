@@ -114,7 +114,9 @@ describe("lazyRetry", () => {
       </ErrorBoundary>,
     );
 
-    expect(await screen.findByText("temporary failure")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Could not show Views" })).toBeTruthy();
+    expect(screen.getByText("Something went wrong while showing Views.")).toBeTruthy();
+    expect(screen.queryByText("temporary failure")).toBeNull();
     expect(LazyView.isLoaded()).toBe(false);
 
     shouldFail = false;

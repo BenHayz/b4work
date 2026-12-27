@@ -12,11 +12,17 @@ import {
   DateKeySchema,
   diffDateKeys,
   formatHumanDateKey,
+  getLocalDateKey,
   MAX_HABIT_HISTORY_DAYS,
   mondayOf,
   recentDateKeys,
   shiftDateKey,
 } from "@b4work/contracts";
+import {
+  habitTargetForWeek,
+  normalizeHabitTargetHistory,
+  recordHabitTargetChange,
+} from "@b4work/contracts/habits";
 import { countOf } from "@b4work/contracts/words";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
@@ -51,12 +57,17 @@ export function assertHabitsEnabledForScope(ctx: CoreContext, spaceId: string | 
 }
 
 /** How a habit is going, from the days it was done in each week. A week is named by its Monday. */
-function describeWeeks(daysByWeek: ReadonlyMap<string, number>, goal: number, today: string) {
+function describeWeeks(
+  daysByWeek: ReadonlyMap<string, number>,
+  habit: Pick<Habit, "targetPerWeek" | "targetHistory">,
+  today: string,
+) {
   const thisWeek = mondayOf(today);
   let weeksInARow = 0;
   let mostWeeksInARow = 0;
   let previous: string | null = null;
   for (const week of [...daysByWeek.keys()].sort()) {
+    const goal = habitTargetForWeek(habit, week);
     if ((daysByWeek.get(week) ?? 0) < goal) continue;
     weeksInARow = previous && shiftDateKey(previous, 7) === week ? weeksInARow + 1 : 1;
     mostWeeksInARow = Math.max(mostWeeksInARow, weeksInARow);
@@ -265,17 +276,13 @@ export function listHabits(
     const days = recentDays.get(habit.id) ?? [];
     const weeks = daysByWeek.get(habit.id) ?? new Map<string, number>();
     const completedToday = days.at(-1)?.completed ?? false;
-    const progress = describeWeeks(weeks, habit.targetPerWeek, today);
+    const progress = describeWeeks(weeks, habit, today);
+    const weekGoal = habitTargetForWeek(habit, today);
     return {
       habit,
       completedToday,
       ...progress,
-      daysToSpare: countDaysToSpare(
-        habit.targetPerWeek,
-        progress.completedThisWeek,
-        today,
-        completedToday,
-      ),
+      daysToSpare: countDaysToSpare(weekGoal, progress.completedThisWeek, today, completedToday),
       totalCompletions: [...weeks.values()].reduce((sum, count) => sum + count, 0),
       recentDays: days,
       ...(rangeEntries ? { rangeDays: rangeEntries.get(habit.id) ?? [] } : {}),
@@ -355,12 +362,15 @@ export function createHabit(
       "habit",
     );
 
+    const targetPerWeek = input.targetPerWeek ?? 7;
+    const targetHistory = normalizeHabitTargetHistory(input.targetHistory, targetPerWeek);
     const habit: Habit = {
       id,
       spaceId,
       title: input.title,
       description: input.description ?? "",
-      targetPerWeek: input.targetPerWeek ?? 7,
+      targetPerWeek,
+      targetHistory,
       color: input.color ?? "#10b981",
       archivedAt: null,
       deletedAt: null,
@@ -371,8 +381,8 @@ export function createHabit(
     ctx.conn.db
       .prepare(
         `INSERT INTO habits
-          (id, space_id, title, description, target_per_week, color, archived_at, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+          (id, space_id, title, description, target_per_week, target_history_json, color, archived_at, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
       )
       .run(
         habit.id,
@@ -380,6 +390,7 @@ export function createHabit(
         habit.title,
         habit.description,
         habit.targetPerWeek,
+        JSON.stringify(habit.targetHistory),
         habit.color,
         habit.createdAt,
         habit.updatedAt,
@@ -424,11 +435,39 @@ export function updateHabit(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${nextSpaceId}`);
     }
 
+    const nextTargetPerWeek = patch.targetPerWeek ?? existing.targetPerWeek;
+    let nextTargetHistory = existing.targetHistory;
+    if (nextTargetPerWeek !== existing.targetPerWeek) {
+      const today = ctx.todayDateKey();
+      const thisWeek = mondayOf(today);
+      const createdDay = getLocalDateKey(new Date(existing.createdAt));
+      const hasPriorWeeks =
+        existing.targetHistory.length > 0 ||
+        mondayOf(createdDay) < thisWeek ||
+        Boolean(
+          ctx.conn.db
+            .prepare(
+              `SELECT 1 FROM habit_entries
+               WHERE habit_id = ? AND completed = 1 AND date_key < ?
+               LIMIT 1`,
+            )
+            .get(id, thisWeek),
+        );
+      nextTargetHistory = recordHabitTargetChange(
+        existing.targetPerWeek,
+        existing.targetHistory,
+        nextTargetPerWeek,
+        today,
+        hasPriorWeeks,
+      );
+    }
+
     const candidate: Record<string, unknown> = {
       spaceId: nextSpaceId,
       title: patch.title ?? existing.title,
       description: patch.description ?? existing.description,
-      targetPerWeek: patch.targetPerWeek ?? existing.targetPerWeek,
+      targetPerWeek: nextTargetPerWeek,
+      targetHistory: nextTargetHistory,
       color: patch.color ?? existing.color,
       archivedAt: patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt,
     };
@@ -671,12 +710,13 @@ export function applyHabitFieldMap(
     ...(fields as Partial<Habit>),
     updatedAt: ctx.nowIso(),
   };
+  updated.targetHistory = normalizeHabitTargetHistory(updated.targetHistory, updated.targetPerWeek);
 
   ctx.conn.db
     .prepare(
       `UPDATE habits
        SET space_id = ?, title = ?, description = ?, target_per_week = ?,
-           color = ?, archived_at = ?, deleted_at = ?, updated_at = ?
+           target_history_json = ?, color = ?, archived_at = ?, deleted_at = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -684,6 +724,7 @@ export function applyHabitFieldMap(
       updated.title,
       updated.description,
       updated.targetPerWeek,
+      JSON.stringify(updated.targetHistory),
       updated.color,
       updated.archivedAt,
       updated.deletedAt,
