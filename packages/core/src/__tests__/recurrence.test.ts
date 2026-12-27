@@ -1,8 +1,10 @@
 import type { Item, RepeatRule } from "@b4work/contracts";
+import { formatHumanDateKey, readItemLinks } from "@b4work/contracts";
 import { comingDates, nextOccurrenceForItem } from "@b4work/contracts/recurrence";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { CommandRegistry } from "../commands.ts";
+import { B4WorkError } from "../errors.ts";
 
 const START = "2026-12-22";
 const END = "2027-07-31";
@@ -423,5 +425,530 @@ describe("Items that repeat", () => {
     const skippedComp = core.skipRecurringOccurrence(staleCompletion.id);
     expect(skippedComp.scheduledFor).toBe("2027-03-27");
     expect(skippedComp.meta.recurrenceAnchorDay).toBeUndefined();
+  });
+
+  it("issue #72: carries full nested subtask tree, done+archived subtasks, dependencies, daySlot, relative dates, cycle, unchecked boxes, clean round metadata, skip subtask shift, and Trash restore guard on one item", () => {
+    today = "2026-12-26";
+    const { space, statuses } = core.createSpace({ name: "Home", template: "project" });
+    const doneStatus = statuses.find((s) => s.group === "done");
+    const defaultOpen =
+      statuses.find((s) => s.isDefault) ?? statuses.find((s) => s.group === "todo");
+    if (!doneStatus || !defaultOpen) throw new Error("Expected statuses");
+
+    const winter = core.createCycle({
+      spaceId: space.id,
+      name: "Winter",
+      startDate: "2026-12-20",
+      endDate: "2027-01-31",
+    });
+
+    const externalBlocker = core.createItem({
+      spaceId: space.id,
+      title: "External plumber visit",
+    });
+
+    // Build ONE repeating item combining every aspect of issue #72
+    const parent = core.createItem({
+      spaceId: space.id,
+      cycleId: winter.id,
+      title: "Weekly garden & house check",
+      description: [
+        "- [x] Download the statements",
+        "- [X] Match the receipts",
+        "  * [x] Check utilities",
+        "1. [x] Send the summary",
+        "```md",
+        "- [x] Keep code fence example ticked",
+        "```",
+      ].join("\n"),
+      scheduledFor: "2026-12-26",
+      dueAt: "2026-12-27T23:59:59.000Z",
+      daySlot: "morning",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      blockedByIds: [externalBlocker.id],
+      meta: {
+        templateId: "tpl_garden",
+        templateName: "Garden Round",
+        links: [
+          {
+            id: "dec-report",
+            url: "https://example.com/reports/december",
+            title: "December Report",
+            kind: "doc",
+          },
+          {
+            id: "agent-pr",
+            url: "https://github.com/example/repo/pull/99",
+            title: "PR #99",
+            kind: "pr",
+          },
+        ],
+        answers: { to: "agent-1", options: ["Yes", "No"] },
+        waitingSince: "2026-12-25T09:00:00.000Z",
+        putOffOn: "2026-12-25",
+        leftAsItIsOn: "2026-12-25",
+        t3ThreadId: "t3:old-round-thread",
+        agentQuestion: "Should we order mulch?",
+        askedAbout: { prUrls: ["https://github.com/example/repo/pull/99"] },
+        _t3WaitingKind: "handoff",
+      },
+    });
+
+    // Subtask 1: Greenhouse — done AND archived, with a nested sub-subtask (also with checked boxes) and a 3rd-level task
+    const greenhouse = core.createItem({
+      spaceId: space.id,
+      parentId: parent.id,
+      title: "Greenhouse",
+      description: "- [x] Check thermostat\n- [X] Mist seedlings",
+      dueAt: "2026-12-26T23:59:59.000Z",
+      daySlot: "morning",
+    });
+    const greenhousePump = core.createItem({
+      spaceId: space.id,
+      parentId: greenhouse.id,
+      title: "Check drip pump",
+      description: "- [x] Flush nozzle\n```txt\n- [x] Keep fence\n```",
+      scheduledFor: "2026-12-25",
+      dueAt: "2026-12-26T23:59:59.000Z",
+      daySlot: "afternoon",
+    });
+    const pumpFilter = core.createItem({
+      spaceId: space.id,
+      parentId: greenhousePump.id,
+      title: "Rinse filter screen",
+      scheduledFor: "2026-12-25",
+    });
+
+    // Subtask 2: Balcony — waits for Greenhouse AND an external blocker, evening slot, scheduled & due
+    const balcony = core.createItem({
+      spaceId: space.id,
+      parentId: parent.id,
+      title: "Balcony",
+      daySlot: "evening",
+      scheduledFor: "2026-12-26",
+      dueAt: "2026-12-27T23:59:59.000Z",
+      blockedByIds: [greenhouse.id, externalBlocker.id],
+    });
+
+    // Subtask 3: Earlier sibling that waits for a LATER sibling (tests deferred pass-2 dependency remapping!)
+    const wrapUp = core.createItem({
+      spaceId: space.id,
+      parentId: parent.id,
+      title: "Lock shed",
+      scheduledFor: "2026-12-26",
+    });
+
+    // Subtask 4: Archived WITHOUT being done (plus a child under it) — MUST stay away!
+    const archivedOpen = core.createItem({
+      spaceId: space.id,
+      parentId: parent.id,
+      title: "Repaint fence (archived open)",
+      scheduledFor: "2026-12-26",
+    });
+    core.createItem({
+      spaceId: space.id,
+      parentId: archivedOpen.id,
+      title: "Buy paint",
+    });
+    core.updateItem(archivedOpen.id, { archivedAt: core.nowIso() });
+
+    // Subtask 5: Soft-deleted subtask — MUST stay away!
+    const deletedSub = core.createItem({
+      spaceId: space.id,
+      parentId: parent.id,
+      title: "Deleted chore",
+    });
+    core.deleteItem(deletedSub.id);
+
+    // 28 more direct subtasks so total eligible direct subtasks > 25 (31 direct + 2 nested = 33 total!)
+    const extraSubs: Item[] = [];
+    for (let i = 1; i <= 28; i += 1) {
+      extraSubs.push(
+        core.createItem({
+          spaceId: space.id,
+          parentId: parent.id,
+          title: `Bed ${String(i).padStart(2, "0")}`,
+        }),
+      );
+    }
+    const lastExtra = extraSubs[extraSubs.length - 1] as Item;
+    // Wire reverse-order dependency (Lock shed waits for Bed 28) AND parent-waits-for-child (Greenhouse waits for Check drip pump)
+    core.updateItem(wrapUp.id, { blockedByIds: [lastExtra.id] });
+    core.updateItem(greenhouse.id, { blockedByIds: [greenhousePump.id] });
+
+    // Mark Greenhouse + its nested tasks DONE, then archive Greenhouse (done + archived MUST come along!)
+    core.updateItem(pumpFilter.id, { statusId: doneStatus.id });
+    core.updateItem(greenhousePump.id, { statusId: doneStatus.id });
+    core.updateItem(greenhouse.id, { statusId: doneStatus.id });
+    core.updateItem(greenhouse.id, { archivedAt: core.nowIso() });
+
+    // First test Skip this time: parent shifts +7 days (2026-12-26 -> 2027-01-02) AND open dated subtasks shift +7 days!
+    const skipped = core.skipRecurringOccurrence(parent.id);
+    expect(skipped.scheduledFor).toBe("2027-01-02");
+    expect(skipped.dueAt).toBe("2027-01-03T23:59:59.000Z");
+    expect(core.getItem(balcony.id)?.scheduledFor).toBe("2027-01-02");
+    expect(core.getItem(balcony.id)?.dueAt).toBe("2027-01-03T23:59:59.000Z");
+    expect(core.getItem(wrapUp.id)?.scheduledFor).toBe("2027-01-02");
+    // Archived or completed subtasks are untouched by skip
+    expect(core.getItem(greenhouse.id)?.dueAt).toBe("2026-12-26T23:59:59.000Z");
+    expect(core.getItem(archivedOpen.id)?.scheduledFor).toBe("2026-12-26");
+
+    // 1-click Undo reverts BOTH the skipped parent AND all shifted subtasks back to Dec 26!
+    core.undoLatestUserAction();
+    expect(core.getItem(parent.id)?.scheduledFor).toBe("2026-12-26");
+    expect(core.getItem(parent.id)?.dueAt).toBe("2026-12-27T23:59:59.000Z");
+    expect(core.getItem(balcony.id)?.scheduledFor).toBe("2026-12-26");
+    expect(core.getItem(balcony.id)?.dueAt).toBe("2026-12-27T23:59:59.000Z");
+    expect(core.getItem(wrapUp.id)?.scheduledFor).toBe("2026-12-26");
+
+    // Now COMPLETE the parent on 2026-12-26 -> spawns 2027-01-02 round!
+    core.updateItem(parent.id, { statusId: doneStatus.id });
+    const next = core
+      .listItems({ spaceId: space.id, topLevelOnly: true, includeCompleted: false })
+      .find((it) => it.title === "Weekly garden & house check");
+    if (!next) throw new Error("Expected spawned next occurrence");
+
+    // 1) Parent dates, cycle, unchecked checklist boxes, and clean round metadata
+    expect(next.scheduledFor).toBe("2027-01-02");
+    expect(next.dueAt).toBe("2027-01-03T23:59:59.000Z");
+    expect(next.daySlot).toBe("morning");
+    expect(next.cycleId).toBe(winter.id);
+    expect(next.blockedByIds).toEqual([]);
+    expect(next.description).toBe(
+      [
+        "- [ ] Download the statements",
+        "- [ ] Match the receipts",
+        "  * [ ] Check utilities",
+        "1. [ ] Send the summary",
+        "```md",
+        "- [x] Keep code fence example ticked",
+        "```",
+      ].join("\n"),
+    );
+    // Round-only metadata stripped; static template + fresh series markers kept
+    expect(next.meta).toEqual({
+      templateId: "tpl_garden",
+      templateName: "Garden Round",
+      recurrenceSeriesId: parent.id,
+      spawnedFromItemId: parent.id,
+    });
+    expect(readItemLinks(next.meta)).toEqual([]);
+    // Completed round keeps its original links & ticked notes intact
+    expect(readItemLinks(core.getItem(parent.id)?.meta)).toHaveLength(2);
+    expect(core.getItem(parent.id)?.description).toContain("- [x] Download the statements");
+
+    // Cycle counts include the new open round alongside the completed round!
+    const winterProgress = core
+      .listCyclesWithProgress(space.id)
+      .find((c) => c.cycle.id === winter.id);
+    expect(winterProgress?.totalItems).toBe(2);
+    expect(winterProgress?.completedItems).toBe(1);
+
+    // 2) ALL 31 direct subtasks (exceeding 25!), with archived-open & deleted excluded
+    const directSubs = core.listSubtasks(next.id);
+    expect(directSubs).toHaveLength(31);
+    expect(directSubs.some((s) => s.title.includes("Repaint fence"))).toBe(false);
+    expect(directSubs.some((s) => s.title === "Deleted chore")).toBe(false);
+    expect(directSubs.every((s) => s.completedAt === null && s.archivedAt === null)).toBe(true);
+    expect(directSubs.every((s) => s.statusId === defaultOpen.id)).toBe(true);
+
+    // 3) Done+archived Greenhouse came along open with nested sub-subtasks, unchecked boxes, daySlot, and shifted dates!
+    const nextGreenhouse = directSubs.find((s) => s.title === "Greenhouse");
+    if (!nextGreenhouse) throw new Error("Expected Greenhouse subtask");
+    expect(nextGreenhouse.dueAt).toBe("2027-01-02T23:59:59.000Z");
+    expect(nextGreenhouse.daySlot).toBe("morning");
+    expect(nextGreenhouse.description).toBe("- [ ] Check thermostat\n- [ ] Mist seedlings");
+
+    const nextGreenhouseChildren = core.listSubtasks(nextGreenhouse.id);
+    expect(nextGreenhouseChildren).toHaveLength(1);
+    const nextPump = nextGreenhouseChildren[0] as Item;
+    expect(nextPump.title).toBe("Check drip pump");
+    expect(nextPump.scheduledFor).toBe("2027-01-01");
+    expect(nextPump.dueAt).toBe("2027-01-02T23:59:59.000Z");
+    expect(nextPump.daySlot).toBe("afternoon");
+    expect(nextPump.description).toBe("- [ ] Flush nozzle\n```txt\n- [x] Keep fence\n```");
+
+    const nextPumpChildren = core.listSubtasks(nextPump.id);
+    expect(nextPumpChildren).toHaveLength(1);
+    expect(nextPumpChildren[0]?.title).toBe("Rinse filter screen");
+    expect(nextPumpChildren[0]?.scheduledFor).toBe("2027-01-01");
+
+    // 4) Subtask dependencies remapped (forward, reverse, and parent->child) while external blocker stays behind
+    const nextBalcony = directSubs.find((s) => s.title === "Balcony");
+    const nextWrapUp = directSubs.find((s) => s.title === "Lock shed");
+    const nextLastExtra = directSubs.find((s) => s.title === "Bed 28");
+    if (!nextBalcony || !nextWrapUp || !nextLastExtra) throw new Error("Expected named subtasks");
+    expect(nextBalcony.daySlot).toBe("evening");
+    expect(nextBalcony.scheduledFor).toBe("2027-01-02");
+    expect(nextBalcony.dueAt).toBe("2027-01-03T23:59:59.000Z");
+    expect(nextBalcony.blockedByIds).toEqual([nextGreenhouse.id]);
+    expect(nextWrapUp.blockedByIds).toEqual([nextLastExtra.id]);
+    expect(nextGreenhouse.blockedByIds).toEqual([nextPump.id]);
+
+    // 5) 1-click Undo reverts completion + ALL 33 subtasks cleanly, and Redo restores them all with dependencies intact!
+    const spawnBatch = core.listBatches({ limit: 5 })[0];
+    if (!spawnBatch) throw new Error("Expected recurring spawn batch");
+    core.undoBatch(spawnBatch.batchId);
+    expect(core.getItem(parent.id)?.completedAt).toBeNull();
+    expect(core.getItem(next.id)).toBeNull();
+    expect(core.listSubtasks(next.id)).toHaveLength(0);
+
+    core.redoBatch(spawnBatch.batchId);
+    expect(core.getItem(parent.id)?.completedAt).not.toBeNull();
+    expect(core.getItem(next.id)?.cycleId).toBe(winter.id);
+    expect(core.listSubtasks(next.id)).toHaveLength(31);
+    expect(core.getItem(nextBalcony.id)?.blockedByIds).toEqual([nextGreenhouse.id]);
+    expect(core.getItem(nextWrapUp.id)?.blockedByIds).toEqual([nextLastExtra.id]);
+    expect(core.getItem(nextGreenhouse.id)?.blockedByIds).toEqual([nextPump.id]);
+
+    // 6) Cycle clears when next occurrence moves past cycle endDate (2027-01-31)
+    let cur = next;
+    for (const day of ["2027-01-02", "2027-01-09", "2027-01-16", "2027-01-23", "2027-01-30"]) {
+      cur = completeOn(cur, day);
+      if (day === "2027-01-30") {
+        expect(cur.scheduledFor).toBe("2027-02-06");
+        expect(cur.cycleId).toBeNull();
+      } else {
+        expect(cur.cycleId).toBe(winter.id);
+      }
+    }
+
+    // 7) Cycle also clears if the cycle was finished before completion
+    today = "2027-01-05";
+    const earlyFinish = core.createCycle({
+      spaceId: space.id,
+      name: "January Sprint",
+      startDate: "2027-01-01",
+      endDate: "2027-01-31",
+    });
+    const inFinishedCycle = core.createItem({
+      spaceId: space.id,
+      cycleId: earlyFinish.id,
+      title: "Standup notes",
+      scheduledFor: "2027-01-05",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+    });
+    core.finishCycle(earlyFinish.id, {});
+    const afterFinished = completeOn(inFinishedCycle, "2027-01-05");
+    expect(afterFinished.scheduledFor).toBe("2027-01-12");
+    expect(afterFinished.cycleId).toBeNull();
+  });
+
+  it("handles 100 subtasks quickly in one atomic undoable batch", () => {
+    today = "2027-01-04";
+    const { space } = core.createSpace({ name: "Operations", template: "project" });
+    const parent = core.createItem({
+      spaceId: space.id,
+      title: "Quarterly audit",
+      scheduledFor: "2027-01-04",
+      repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+    });
+    const createdSubs: Item[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      createdSubs.push(
+        core.createItem({
+          spaceId: space.id,
+          parentId: i > 0 && i % 25 === 0 ? createdSubs[i - 1]?.id : parent.id,
+          title: `Check ${String(i + 1).padStart(3, "0")}`,
+          description: `- [x] Verify step ${i + 1}`,
+          daySlot: i % 3 === 0 ? "morning" : i % 3 === 1 ? "afternoon" : "evening",
+        }),
+      );
+    }
+
+    const t0 = performance.now();
+    const next = completeOn(parent, "2027-01-04");
+    const elapsedMs = performance.now() - t0;
+
+    expect(next.scheduledFor).toBe("2027-02-04");
+    const direct = core.listSubtasks(next.id);
+    const nested = direct.flatMap((sub) => core.listSubtasks(sub.id));
+    expect(direct.length + nested.length).toBe(100);
+    expect([...direct, ...nested].every((s) => s.description.startsWith("- [ ] Verify step"))).toBe(
+      true,
+    );
+    expect(elapsedMs).toBeLessThan(3000);
+
+    // One ⌘Z takes back the next round and all 100 subtasks
+    core.undoLatestUserAction();
+    expect(core.getItem(parent.id)?.completedAt).toBeNull();
+    expect(core.getItem(next.id)).toBeNull();
+  });
+
+  it("unchecks checklist boxes in saved templates while Duplicate keeps checked boxes intact", () => {
+    const { space } = core.createSpace({ name: "Finance", template: "project" });
+    const notes = [
+      "- [x] Download the statements",
+      "- [X] Match the receipts",
+      "  1. [x] Verify totals",
+      "```md",
+      "- [x] Keep fenced code",
+      "```",
+    ].join("\n");
+    const expectedUnchecked = [
+      "- [ ] Download the statements",
+      "- [ ] Match the receipts",
+      "  1. [ ] Verify totals",
+      "```md",
+      "- [x] Keep fenced code",
+      "```",
+    ].join("\n");
+
+    const source = core.createItem({
+      spaceId: space.id,
+      title: "Close the month",
+      description: notes,
+    });
+    const sourceSub = core.createItem({
+      spaceId: space.id,
+      parentId: source.id,
+      title: "Archive receipts",
+      description: "- [x] Export PDF",
+    });
+
+    // Save as a template via core API clears checked boxes
+    const { template } = core.createSpaceItemTemplate({
+      spaceId: space.id,
+      name: "Monthly Close",
+      title: source.title,
+      description: source.description,
+      subtasks: [sourceSub.title],
+    });
+    expect(template.description).toBe(expectedUnchecked);
+
+    // Updating a template also clears checked boxes
+    const { template: updatedTemplate } = core.updateSpaceItemTemplate({
+      spaceId: space.id,
+      templateId: template.id,
+      description: "* [x] Updated checked item\n+ [X] Another checked item",
+    });
+    expect(updatedTemplate.description).toBe(
+      "* [ ] Updated checked item\n+ [ ] Another checked item",
+    );
+
+    // Instantiating starts with empty boxes
+    const instantiated = core.instantiateItemTemplate({
+      spaceId: space.id,
+      templateId: template.id,
+    });
+    expect(instantiated.item.description).toBe(
+      "* [ ] Updated checked item\n+ [ ] Another checked item",
+    );
+
+    // Duplicate KEEPS checked boxes intact in both parent and subtasks
+    const dup = core.duplicateItem({ id: source.id, includeSubtasks: true });
+    expect(dup.item.description).toBe(notes);
+    expect(dup.subtasks[0]?.description).toBe("- [x] Export PDF");
+  });
+
+  it("refuses restoring a deleted recurring occurrence from Trash when another occurrence already exists, while allowing normal restores", () => {
+    today = "2026-12-26";
+    const { space } = core.createSpace({ name: "Plants", template: "life_area" });
+    const original = core.createItem({
+      spaceId: space.id,
+      title: "Water the plants",
+      scheduledFor: "2026-12-26",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+    });
+
+    // Complete -> spawns Jan 2 occurrence
+    const firstNext = completeOn(original, "2026-12-26");
+    expect(firstNext.scheduledFor).toBe("2027-01-02");
+
+    // Delete Jan 2 occurrence -> moves to Trash
+    core.deleteItem(firstNext.id);
+    const deleteEvent = core
+      .listEvents({ limit: 10 })
+      .find((e) => e.action === "item.deleted" && e.entityId === firstNext.id);
+
+    // Reopen original & complete again -> spawns a replacement Jan 2 occurrence
+    core.updateItem(original.id, { completedAt: null });
+    const replacement = completeOn(original, "2026-12-26");
+    expect(replacement.id).not.toBe(firstNext.id);
+    expect(replacement.scheduledFor).toBe("2027-01-02");
+
+    // Trying to restore the deleted occurrence from Trash fails with a plain-language CONFLICT
+    const expectedDate = formatHumanDateKey("2027-01-02");
+    expect(() => core.restoreFromTrash({ entityType: "item", id: firstNext.id })).toThrow(
+      B4WorkError,
+    );
+    expect(() => core.restoreFromTrash({ entityType: "item", id: firstNext.id })).toThrow(
+      `there is already an occurrence for ${expectedDate}`,
+    );
+
+    // Undoing the deletion event from History also refuses to create a duplicate occurrence
+    if (deleteEvent) {
+      expect(() => core.undoEvent(deleteEvent.id)).toThrow(
+        `there is already an occurrence for ${expectedDate}`,
+      );
+    }
+
+    // Even if the replacement is moved to another day, restoring the old occurrence for the same round is still refused
+    core.updateItem(replacement.id, { scheduledFor: "2027-01-04" });
+    expect(() => core.restoreFromTrash({ entityType: "item", id: firstNext.id })).toThrow(
+      `there is already an occurrence for ${formatHumanDateKey("2027-01-04")}`,
+    );
+
+    // Even if the replacement is completed (spawning Jan 11) and then deleted, restoring the open deleted Jan 2 is refused
+    today = "2027-01-04";
+    const jan11 = completeOn(replacement, "2027-01-04");
+    expect(jan11.scheduledFor).toBe("2027-01-11");
+    core.deleteItem(replacement.id);
+    expect(() => core.restoreFromTrash({ entityType: "item", id: firstNext.id })).toThrow(
+      `there is already an occurrence for ${formatHumanDateKey("2027-01-11")}`,
+    );
+
+    // Legitimate restores still succeed:
+    // 1) Deleting the only active open occurrence (Jan 11) and restoring it immediately works
+    core.deleteItem(jan11.id);
+    const restoredOpen = core.restoreFromTrash({ entityType: "item", id: jan11.id });
+    expect(restoredOpen.id).toBe(jan11.id);
+    expect(core.getItem(jan11.id)?.scheduledFor).toBe("2027-01-11");
+
+    // 2) Restoring a deleted COMPLETED historical occurrence (replacement on Jan 4) while Jan 11 is open works
+    const restoredCompleted = core.restoreFromTrash({ entityType: "item", id: replacement.id });
+    expect(restoredCompleted.id).toBe(replacement.id);
+    expect(core.getItem(replacement.id)?.completedAt).not.toBeNull();
+  });
+
+  it("shifts nested open subtasks on Skip this time and supports History undoChange on the skip event", () => {
+    today = "2026-12-28";
+    const { space } = core.createSpace({ name: "Accounting", template: "project" });
+    const parent = core.createItem({
+      spaceId: space.id,
+      title: "Close the month",
+      scheduledFor: "2026-12-28",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+    });
+    const receipts = core.createItem({
+      spaceId: space.id,
+      parentId: parent.id,
+      title: "Collect the receipts",
+      scheduledFor: "2026-12-28",
+      dueAt: "2026-12-29T23:59:59.000Z",
+    });
+    const nestedScan = core.createItem({
+      spaceId: space.id,
+      parentId: receipts.id,
+      title: "Scan paper slips",
+      scheduledFor: "2026-12-27",
+    });
+
+    const skipped = core.skipRecurringOccurrence(parent.id);
+    expect(skipped.scheduledFor).toBe("2027-01-04");
+    expect(core.getItem(receipts.id)?.scheduledFor).toBe("2027-01-04");
+    expect(core.getItem(receipts.id)?.dueAt).toBe("2027-01-05T23:59:59.000Z");
+    expect(core.getItem(nestedScan.id)?.scheduledFor).toBe("2027-01-03");
+
+    // Single-row History undoChange on the parent's skip event reverts parent AND shifted subtasks
+    const skipEv = core
+      .listEvents({ limit: 10 })
+      .find((e) => e.action === "item.updated" && e.entityId === parent.id);
+    if (!skipEv) throw new Error("Expected skip event");
+    core.undoChange(skipEv.id);
+    expect(core.getItem(parent.id)?.scheduledFor).toBe("2026-12-28");
+    expect(core.getItem(receipts.id)?.scheduledFor).toBe("2026-12-28");
+    expect(core.getItem(receipts.id)?.dueAt).toBe("2026-12-29T23:59:59.000Z");
+    expect(core.getItem(nestedScan.id)?.scheduledFor).toBe("2026-12-27");
   });
 });

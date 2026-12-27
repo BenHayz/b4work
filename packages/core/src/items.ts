@@ -9,6 +9,7 @@ import {
   type DuplicateItemInput,
   type DuplicateItemResult,
   type FieldDefinition,
+  INVALID_DUE_DATE_MESSAGE,
   type InstantiateItemTemplateInput,
   type InstantiateItemTemplateResult,
   type Item,
@@ -26,14 +27,18 @@ import {
   type StatusGroup,
   type SubtaskCount,
   type UpdateItemInput,
+  formatHumanDateKey,
   generateOrderKeyBetween,
+  generateOrderKeysBetween,
   inferItemLinkKind,
   isDateKey,
   nextRequestDates,
+  normalizeDueAtToDayIso,
   normalizeItemLinkKey,
   readItemLinks,
   readRequestFields,
   shiftDateKey,
+  uncheckChecklistBoxes,
   validateItemLinkUrl,
 } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
@@ -80,6 +85,15 @@ import {
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function normalizeItemDueAt(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const normalized = normalizeDueAtToDayIso(raw);
+  if (!normalized) {
+    throw new B4WorkError("VALIDATION", INVALID_DUE_DATE_MESSAGE);
+  }
+  return normalized.dueAt;
+}
 
 function normalizeItemMeta(
   raw: Record<string, unknown> | undefined,
@@ -801,6 +815,7 @@ export function createItem(
     }
 
     const waitingOn = input.waitingOn ?? null;
+    const waitingNote = waitingOn === null ? null : (input.waitingNote ?? null);
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
@@ -820,14 +835,14 @@ export function createItem(
       statusId,
       priority: input.priority ?? "none",
       waitingOn,
-      waitingNote: input.waitingNote ?? null,
+      waitingNote,
       agentRef: input.agentRef ?? null,
       repeatRule: input.repeatRule ?? null,
       cycleId,
       labelIds,
       blockedByIds,
       scheduledFor: input.scheduledFor ?? null,
-      dueAt: input.dueAt ?? null,
+      dueAt: normalizeItemDueAt(input.dueAt),
       estimatedMinutes: input.estimatedMinutes ?? null,
       daySlot: input.daySlot ?? null,
       parentId: input.parentId ?? null,
@@ -1234,10 +1249,15 @@ function updateItemInternal(
         : autoClearWaiting
           ? null
           : existing.waitingOn;
+    const clearedWaitingOn =
+      nextWaitingOn === null &&
+      (autoClearWaiting || existing.waitingOn !== null || patch.waitingOn === null);
     const nextWaitingNote =
       patch.waitingNote !== undefined
-        ? patch.waitingNote
-        : nextWaitingOn === null && autoClearWaiting
+        ? nextWaitingOn === null && patch.waitingOn === null
+          ? null
+          : patch.waitingNote
+        : clearedWaitingOn
           ? null
           : existing.waitingNote;
 
@@ -1327,7 +1347,7 @@ function updateItemInternal(
       }
     }
 
-    const nextDueAt = patch.dueAt !== undefined ? patch.dueAt : existing.dueAt;
+    const nextDueAt = patch.dueAt !== undefined ? normalizeItemDueAt(patch.dueAt) : existing.dueAt;
     const todayKey = ctx.todayDateKey();
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     let nextMeta = applyIncrementalLinkOps(
@@ -1344,14 +1364,13 @@ function updateItemInternal(
       patch.meta !== undefined &&
       Object.prototype.hasOwnProperty.call(patch.meta, "waitingSince") &&
       patch.meta.waitingSince !== existing.meta.waitingSince;
-    const waitingChanged =
-      nextWaitingOn !== existing.waitingOn || nextWaitingNote !== existing.waitingNote;
+    const waitingOnChanged = nextWaitingOn !== existing.waitingOn;
     if (nextWaitingOn === null) {
       if ("waitingSince" in nextMeta) {
         const { waitingSince: _omitWaitingSince, ...restMeta } = nextMeta;
         nextMeta = restMeta;
       }
-    } else if (waitingChanged && !hasExplicitWaitingSince) {
+    } else if (waitingOnChanged && !hasExplicitWaitingSince) {
       nextMeta = { ...nextMeta, waitingSince: ctx.nowIso() };
     }
 
@@ -1744,6 +1763,168 @@ function getNextOccurrence(ctx: CoreContext, itemId: string): Item | null {
   return row ? mapItemRow(row) : null;
 }
 
+/**
+ * Only static series/template provenance keys from `completedItem.meta` carry over to the next
+ * round. Everything else (links, answers, waitingSince, putOffOn, leftAsItIsOn, T3/GitHub sync
+ * markers, agent questions, etc.) belongs to one round only and stays with the completed item.
+ */
+const CARRIED_RECURRENCE_META_KEYS = ["templateId", "templateName"] as const;
+
+function pickCarriedRecurrenceMeta(meta: Record<string, unknown>): Record<string, unknown> {
+  const carried: Record<string, unknown> = {};
+  for (const key of CARRIED_RECURRENCE_META_KEYS) {
+    const val = meta[key];
+    if (typeof val === "string" && val.length > 0) {
+      carried[key] = val;
+    }
+  }
+  return carried;
+}
+
+/**
+ * Carries a cycle forward to a spawned occurrence only when the cycle still exists in the same
+ * Space, Cycles is enabled there, the cycle has not been finished, and the occurrence date falls
+ * within `[startDate, endDate]`.
+ */
+function resolveCarriedCycleId(
+  ctx: CoreContext,
+  spaceId: string | null,
+  cycleId: string | null,
+  targetDateKey: string | null,
+): string | null {
+  if (!cycleId || !spaceId || !targetDateKey) return null;
+  if (!ctx.isModuleEnabled("cycles", spaceId)) return null;
+  const cycle = ctx.getCycle(cycleId);
+  if (!cycle || cycle.spaceId !== spaceId || cycle.status === "completed") return null;
+  if (targetDateKey < cycle.startDate || targetDateKey > cycle.endDate) return null;
+  return cycle.id;
+}
+
+/**
+ * Collects the full descendant subtask tree to respawn on the next round (parent-first BFS,
+ * preserving sibling order). Includes subtasks that were completed and archived, while keeping
+ * subtasks archived without being done (and soft-deleted subtasks) excluded.
+ */
+function collectRecurringSubtasksToSpawn(ctx: CoreContext, rootParentId: string): Item[] {
+  const collected: Item[] = [];
+  const queue: string[] = [rootParentId];
+  const visited = new Set<string>([rootParentId]);
+  const selectChildren = ctx.conn.db.prepare(
+    `SELECT i.*
+     FROM items i
+     LEFT JOIN spaces s ON s.id = i.space_id
+     WHERE i.parent_id = ?
+       AND i.deleted_at IS NULL
+       AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
+       AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+     ORDER BY i.position ASC, i.created_at ASC`,
+  );
+
+  while (queue.length > 0) {
+    const curId = queue.shift();
+    if (!curId) break;
+    const rows = selectChildren.all(curId) as unknown as ItemRow[];
+    for (const row of rows) {
+      if (visited.has(row.id)) continue;
+      visited.add(row.id);
+      collected.push(mapItemRow(row));
+      queue.push(row.id);
+    }
+  }
+  return collected;
+}
+
+/**
+ * Checks whether restoring a soft-deleted recurring item would duplicate another active
+ * occurrence of the same round (same `spawnedFromItemId`, same `recurrenceSeriesId` +
+ * `scheduledFor`, or another active open spawned occurrence in the same series).
+ */
+export function assertNoRecurringOccurrenceConflict(ctx: CoreContext, item: Item): void {
+  const spawnedFromItemId =
+    typeof item.meta.spawnedFromItemId === "string" && item.meta.spawnedFromItemId.length > 0
+      ? item.meta.spawnedFromItemId
+      : null;
+  const seriesId =
+    typeof item.meta.recurrenceSeriesId === "string" && item.meta.recurrenceSeriesId.length > 0
+      ? item.meta.recurrenceSeriesId
+      : item.repeatRule !== null
+        ? item.id
+        : null;
+  if (!spawnedFromItemId && !seriesId) return;
+
+  type ConflictRow = { id: string; scheduled_for: string | null; due_at: string | null };
+  let conflict: ConflictRow | undefined;
+
+  if (spawnedFromItemId) {
+    conflict = ctx.conn.db
+      .prepare(
+        `SELECT i.id, i.scheduled_for, i.due_at
+         FROM items i
+         LEFT JOIN spaces s ON s.id = i.space_id
+         WHERE i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND i.id != ?
+           AND json_extract(i.meta_json, '$.spawnedFromItemId') = ?
+         LIMIT 1`,
+      )
+      .get(item.id, spawnedFromItemId) as ConflictRow | undefined;
+  }
+
+  if (!conflict && seriesId && item.scheduledFor !== null) {
+    conflict = ctx.conn.db
+      .prepare(
+        `SELECT i.id, i.scheduled_for, i.due_at
+         FROM items i
+         LEFT JOIN spaces s ON s.id = i.space_id
+         WHERE i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND i.id != ?
+           AND (json_extract(i.meta_json, '$.recurrenceSeriesId') = ? OR i.id = ?)
+           AND i.scheduled_for = ?
+         LIMIT 1`,
+      )
+      .get(item.id, seriesId, seriesId, item.scheduledFor) as ConflictRow | undefined;
+  }
+
+  if (
+    !conflict &&
+    seriesId &&
+    spawnedFromItemId &&
+    item.completedAt === null &&
+    item.repeatRule !== null
+  ) {
+    conflict = ctx.conn.db
+      .prepare(
+        `SELECT i.id, i.scheduled_for, i.due_at
+         FROM items i
+         LEFT JOIN spaces s ON s.id = i.space_id
+         WHERE i.deleted_at IS NULL
+           AND i.archived_at IS NULL
+           AND i.completed_at IS NULL
+           AND i.repeat_rule_json IS NOT NULL
+           AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND i.id != ?
+           AND json_extract(i.meta_json, '$.recurrenceSeriesId') = ?
+         LIMIT 1`,
+      )
+      .get(item.id, seriesId) as ConflictRow | undefined;
+  }
+
+  if (!conflict) return;
+
+  const conflictDate =
+    conflict.scheduled_for ??
+    item.scheduledFor ??
+    conflict.due_at?.slice(0, 10) ??
+    item.dueAt?.slice(0, 10);
+  throw new B4WorkError(
+    "CONFLICT",
+    conflictDate
+      ? `Cannot restore "${item.title}": there is already an occurrence for ${formatHumanDateKey(conflictDate)}.`
+      : `Cannot restore "${item.title}": there is already another occurrence for this round.`,
+  );
+}
+
 function spawnNextRecurringOccurrence(
   ctx: CoreContext,
   completedItem: Item,
@@ -1752,11 +1933,12 @@ function spawnNextRecurringOccurrence(
   const rule = completedItem.repeatRule;
   if (!rule) return null;
   const requests = getRequestFields(ctx, completedItem);
+  const { itemEffects: _omitEffects, ...spawnOpts } = options;
 
   // Idempotency guard: if this specific item ALREADY spawned an active successor, never duplicate!
   const existingSuccessor = getNextOccurrence(ctx, completedItem.id);
   if (existingSuccessor) {
-    if (requests) followArrival(ctx, completedItem, existingSuccessor, requests, options);
+    if (requests) followArrival(ctx, completedItem, existingSuccessor, requests, spawnOpts);
     return null;
   }
 
@@ -1792,27 +1974,14 @@ function spawnNextRecurringOccurrence(
     nextDueAt = shiftIsoByDays(completedItem.dueAt, dueShiftDays);
   }
 
-  // Drop agent hand-in/question state and internal T3 sync markers on the next round while keeping user links.
-  const {
-    askedAbout: _omitAskedAbout,
-    _t3WaitingKind: _omitT3WaitingKind,
-    _t3AutoCompletedAt: _omitT3AutoCompletedAt,
-    _t3AutoCompletedKey: _omitT3AutoCompletedKey,
-    _t3AutoCanceledAt: _omitT3AutoCanceledAt,
-    _t3NotifiedPrs: _omitT3NotifiedPrs,
-    _t3SettledNotified: _omitT3SettledNotified,
-    waitingSince: _omitWaitingSince,
-    answers: _omitAnswers,
-    putOffOn: _omitPutOffOn,
-    recurrenceAnchorDay: _omitAnchorDay,
-    ...carriedMeta
-  } = completedItem.meta;
+  // Keep only series/template metadata; round-specific links, answers, waiting/sync/review markers stay with the completed round.
+  const carriedMeta = pickCarriedRecurrenceMeta(completedItem.meta);
 
   const nextInput: CreateItemInput = {
     spaceId: completedItem.spaceId,
     type: "task",
     title: completedItem.title,
-    description: completedItem.description,
+    description: uncheckChecklistBoxes(completedItem.description),
     priority: completedItem.priority,
     repeatRule: rule,
     labelIds: filterValidLabelsForSpaceMove(ctx, completedItem.labelIds, completedItem.spaceId),
@@ -1847,20 +2016,21 @@ function spawnNextRecurringOccurrence(
     nextInput.meta = { ...meta, requestOn: next.requestOn };
   }
 
-  const nextParent = createItem(ctx, nextInput, options);
+  const targetParentDateKey =
+    nextInput.scheduledFor ?? nextInput.dueAt?.slice(0, 10) ?? nextDateKey;
+  nextInput.cycleId = resolveCarriedCycleId(
+    ctx,
+    completedItem.spaceId,
+    completedItem.cycleId,
+    targetParentDateKey,
+  );
 
-  // Carry over up to 25 active direct subtasks reset to open under the SAME batchId so recurring
-  // checklists respawn intact and 1-click Undo/Redo Batch reverts parent + cloned subtasks cleanly!
-  const directSubtasks = ctx.conn.db
-    .prepare(
-      `SELECT * FROM items
-       WHERE parent_id = ? AND deleted_at IS NULL AND archived_at IS NULL
-       ORDER BY position ASC, created_at ASC
-       LIMIT 25`,
-    )
-    .all(completedItem.id) as unknown as ItemRow[];
+  const nextParent = createItem(ctx, nextInput, spawnOpts);
 
-  if (directSubtasks.length > 0) {
+  // Clone the entire eligible subtask tree (including nested sub-subtasks and done+archived subtasks)
+  // in one atomic undoable batch, preserving order, daySlot, relative dates, and internal dependencies.
+  const subtasksToSpawn = collectRecurringSubtasksToSpawn(ctx, completedItem.id);
+  if (subtasksToSpawn.length > 0) {
     let defaultOpenStatusId: string | null = null;
     if (completedItem.spaceId !== null) {
       const stRow = ctx.conn.db
@@ -1874,25 +2044,96 @@ function spawnNextRecurringOccurrence(
       defaultOpenStatusId = stRow?.id ?? null;
     }
 
-    for (const subRow of directSubtasks) {
-      const sub = mapItemRow(subRow);
-      createItem(
+    const lastPosRow = ctx.conn.db
+      .prepare(
+        `SELECT position FROM items
+         WHERE space_id IS ? AND status_id IS ? AND deleted_at IS NULL
+         ORDER BY position DESC LIMIT 1`,
+      )
+      .get(completedItem.spaceId, defaultOpenStatusId) as { position: string } | undefined;
+    const subtaskPositions = generateOrderKeysBetween(
+      lastPosRow?.position ?? null,
+      null,
+      subtasksToSpawn.length,
+    );
+
+    const oldParentBase = completedItem.scheduledFor ?? dueDateKey ?? todayKey;
+    const deltaDays = diffDateKeys(oldParentBase, targetParentDateKey);
+    const spawnedOldIdSet = new Set(subtasksToSpawn.map((s) => s.id));
+    const oldToNewId = new Map<string, string>();
+    const deferredBlockers: Array<{ newSubId: string; oldBlockerIds: string[] }> = [];
+
+    for (let idx = 0; idx < subtasksToSpawn.length; idx += 1) {
+      const sub = subtasksToSpawn[idx] as Item;
+      const newParentId =
+        sub.parentId === completedItem.id
+          ? nextParent.id
+          : (oldToNewId.get(sub.parentId ?? "") ?? nextParent.id);
+
+      const nextSubScheduledFor =
+        sub.scheduledFor !== null ? shiftDateKey(sub.scheduledFor, deltaDays) : null;
+      const nextSubDueAt = sub.dueAt !== null ? shiftIsoByDays(sub.dueAt, deltaDays) : null;
+      const nextSubCycleId = resolveCarriedCycleId(
+        ctx,
+        completedItem.spaceId,
+        sub.cycleId,
+        nextSubScheduledFor ?? nextSubDueAt?.slice(0, 10) ?? targetParentDateKey,
+      );
+
+      const internalOldBlockers: string[] = [];
+      const seenBlocker = new Set<string>();
+      for (const bid of sub.blockedByIds) {
+        if (bid === sub.id || !spawnedOldIdSet.has(bid) || seenBlocker.has(bid)) continue;
+        seenBlocker.add(bid);
+        internalOldBlockers.push(bid);
+        if (internalOldBlockers.length >= 20) break;
+      }
+
+      const canWireInline =
+        internalOldBlockers.length > 0 && internalOldBlockers.every((bid) => oldToNewId.has(bid));
+      const inlineBlockedByIds = canWireInline
+        ? internalOldBlockers.map((bid) => oldToNewId.get(bid) as string)
+        : [];
+
+      const createdSub = createItem(
         ctx,
         {
           spaceId: completedItem.spaceId,
           type: "task",
           title: sub.title,
-          description: sub.description,
+          description: uncheckChecklistBoxes(sub.description),
           priority: sub.priority,
           statusId: defaultOpenStatusId,
+          cycleId: nextSubCycleId,
           labelIds: filterValidLabelsForSpaceMove(ctx, sub.labelIds, completedItem.spaceId),
+          blockedByIds: inlineBlockedByIds,
+          scheduledFor: nextSubScheduledFor,
+          dueAt: nextSubDueAt,
           estimatedMinutes: sub.estimatedMinutes,
-          parentId: nextParent.id,
+          daySlot: sub.daySlot,
+          parentId: newParentId,
+          position: subtaskPositions[idx],
           fields: { ...sub.fields },
           source: sub.source === "sense" || completedItem.source === "sense" ? "sense" : sub.source,
         },
-        options,
+        spawnOpts,
       );
+
+      oldToNewId.set(sub.id, createdSub.id);
+      if (internalOldBlockers.length > 0 && !canWireInline) {
+        deferredBlockers.push({ newSubId: createdSub.id, oldBlockerIds: internalOldBlockers });
+      }
+    }
+
+    for (const { newSubId, oldBlockerIds } of deferredBlockers) {
+      const remapped = oldBlockerIds
+        .map((bid) => oldToNewId.get(bid))
+        .filter((mappedId): mappedId is string => Boolean(mappedId));
+      if (remapped.length > 0) {
+        updateItemInternal(ctx, newSubId, { blockedByIds: remapped }, spawnOpts, {
+          fromParent: true,
+        });
+      }
     }
   }
 
@@ -1929,7 +2170,8 @@ export function getSkippableItem(
 
 /**
  * Advances a recurring item to its next occurrence in-place without marking it complete
- * (keeps completion metrics honest, preserves dueAt lead time, and stays 100% Undo/Redoable).
+ * (keeps completion metrics honest, preserves dueAt lead time, shifts dated open subtasks in the
+ * same undoable batch, and stays 100% Undo/Redoable).
  */
 export function skipRecurringOccurrence(
   ctx: CoreContext,
@@ -1957,11 +2199,27 @@ export function skipRecurringOccurrence(
       nextDueAt = shiftIsoByDays(existing.dueAt, dueShiftDays);
     }
 
+    const oldParentBase = existing.scheduledFor ?? dueDateKey ?? todayKey;
+    const deltaDays = diffDateKeys(oldParentBase, nextDateKey);
+    const subtasksToShift =
+      deltaDays !== 0
+        ? collectDescendantSubtasks(ctx, id).filter(
+            (sub) =>
+              sub.archivedAt === null &&
+              isItemOpen(ctx, sub) &&
+              (sub.scheduledFor !== null || sub.dueAt !== null),
+          )
+        : [];
+    const effectiveOpts: MutationOptions =
+      subtasksToShift.length > 0 && !options.batchId
+        ? { ...options, batchId: randomUUID() }
+        : options;
+
     const { recurrenceAnchorDay: _omitAnchorDay, ...restMeta } = existing.meta;
     const nextMeta =
       nextAnchorDay !== undefined ? { ...restMeta, recurrenceAnchorDay: nextAnchorDay } : restMeta;
 
-    return updateItem(
+    const updatedParent = updateItem(
       ctx,
       id,
       {
@@ -1970,8 +2228,23 @@ export function skipRecurringOccurrence(
         meta: nextMeta,
         expectedVersion: params.expectedVersion,
       },
-      options,
+      effectiveOpts,
     );
+
+    if (subtasksToShift.length > 0) {
+      const { itemEffects: _omitEffects, ...subOpts } = effectiveOpts;
+      for (const sub of subtasksToShift) {
+        const subPatch: UpdateItemInput = {
+          ...(sub.scheduledFor !== null
+            ? { scheduledFor: shiftDateKey(sub.scheduledFor, deltaDays) }
+            : {}),
+          ...(sub.dueAt !== null ? { dueAt: shiftIsoByDays(sub.dueAt, deltaDays) } : {}),
+        };
+        updateItemInternal(ctx, sub.id, subPatch, subOpts, { fromParent: true });
+      }
+    }
+
+    return updatedParent;
   });
 }
 

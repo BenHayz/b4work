@@ -164,28 +164,28 @@ describe("Wave 23 (v1.6.0) Core: Hardening, Structured Search, Space Overview, F
       const overdue = core.createItem({
         type: "task",
         title: "Overdue taxes",
-        dueAt: "2026-12-20T17:00:00.000Z",
+        dueAt: "2026-12-20T23:59:59.000Z",
       });
       const dueToday = core.createItem({
         type: "task",
         title: "Due today unscheduled",
-        dueAt: "2026-12-22T23:59:00.000Z",
+        dueAt: "2026-12-22T23:59:59.000Z",
       });
       const dueIn2d = core.createItem({
         type: "task",
         title: "Due in 2 days",
-        dueAt: "2026-12-24T12:00:00.000Z",
+        dueAt: "2026-12-24T23:59:59.000Z",
       });
       const dueFar = core.createItem({
         type: "task",
         title: "Due next month",
-        dueAt: "2027-01-20T12:00:00.000Z",
+        dueAt: "2027-01-20T23:59:59.000Z",
       });
       const scheduledAndDue = core.createItem({
         type: "task",
         title: "Already scheduled today",
         scheduledFor: targetDate,
-        dueAt: "2026-12-22T18:00:00.000Z",
+        dueAt: "2026-12-22T23:59:59.000Z",
       });
 
       const summary = core.getTodaySummary(targetDate);

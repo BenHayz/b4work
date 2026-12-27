@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MAX_ANSWERS, MAX_ANSWER_LEN } from "./agents.ts";
-import { isValidIanaTimeZone } from "./date.ts";
+import { INVALID_DUE_DATE_MESSAGE, isValidIanaTimeZone, normalizeDueAtToDayIso } from "./date.ts";
 import {
   ITEM_LINK_KINDS,
   MAX_ITEM_LINKS,
@@ -17,7 +17,9 @@ import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
 export { DEFAULT_DAEMON_PORT } from "./daemon.ts";
 export {
+  INVALID_DUE_DATE_MESSAGE,
   type MultiDaySpan,
+  type NormalizedDueAt,
   canonicalizeIanaTimeZone,
   diffDateKeys,
   formatDuration,
@@ -31,6 +33,7 @@ export {
   multiDayPositionOn,
   multiDaySpanOf,
   nextMondayDateKey,
+  normalizeDueAtToDayIso,
   recentDateKeys,
   shiftDateKey,
 } from "./date.ts";
@@ -94,6 +97,13 @@ export {
   type QuickParseSpaceLike,
   type QuickParseWarning,
 } from "./quickParse.ts";
+export {
+  type ParsedWaitingNote,
+  extractWaitingPeople,
+  formatWaitingDuration,
+  formatWaitingNote,
+  parseWaitingNote,
+} from "./waiting.ts";
 export {
   type NextOccurrenceResult,
   type RecurringItemLike,
@@ -178,6 +188,7 @@ export {
   normalizeWikiTarget,
   rewriteWikiLinks,
   toggleMarkdownChecklistLine,
+  uncheckChecklistBoxes,
 } from "./wikiLinks.ts";
 
 export const B4WORK_VERSION = "1.7.0";
@@ -192,6 +203,19 @@ export const DateKeySchema = z
     return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
   }, "Expected a valid calendar date (YYYY-MM-DD)");
 export const IsoTimestampSchema = z.iso.datetime({ offset: true });
+export const DueAtInputSchema = z
+  .string({ error: INVALID_DUE_DATE_MESSAGE })
+  .transform((raw, ctx) => {
+    const normalized = normalizeDueAtToDayIso(raw);
+    if (!normalized) {
+      ctx.addIssue({
+        code: "custom",
+        message: INVALID_DUE_DATE_MESSAGE,
+      });
+      return z.NEVER;
+    }
+    return normalized.dueAt;
+  });
 
 // ---------------------------------------------------------------------------
 // Modules & Presets
@@ -827,7 +851,7 @@ export const CreateItemInputSchema = z.object({
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
   scheduledFor: DateKeySchema.nullable().optional(),
-  dueAt: IsoTimestampSchema.nullable().optional(),
+  dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
   parentId: z.string().nullable().optional(),
@@ -856,7 +880,7 @@ export const UpdateItemInputSchema = z.object({
   removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
   scheduledFor: DateKeySchema.nullable().optional(),
-  dueAt: IsoTimestampSchema.nullable().optional(),
+  dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
   parentId: z.string().nullable().optional(),
@@ -902,7 +926,7 @@ export const BulkUpdateItemPatchSchema = z
     addLabelIds: z.array(z.string().min(1)).max(20).optional(),
     removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
     scheduledFor: DateKeySchema.nullable().optional(),
-    dueAt: IsoTimestampSchema.nullable().optional(),
+    dueAt: DueAtInputSchema.nullable().optional(),
     estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
     daySlot: DaySlotSchema.nullable().optional(),
     completedAt: IsoTimestampSchema.nullable().optional(),
@@ -1023,7 +1047,7 @@ export const InstantiateItemTemplateInputSchema = z.object({
   statusId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
   scheduledFor: DateKeySchema.nullable().optional(),
-  dueAt: IsoTimestampSchema.nullable().optional(),
+  dueAt: DueAtInputSchema.nullable().optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
   waitingNote: z.string().max(500).nullable().optional(),
 });
@@ -2854,6 +2878,7 @@ export const WorkspaceImportPreviewSchema = z.object({
   spaceDestinations: z.array(WorkspaceImportSpaceDestinationSchema).optional(),
   truncated: z.boolean().optional(),
   unresolvedItemMentions: z.number().int().min(0).optional(),
+  dueTimesNormalized: z.number().int().min(0).optional(),
   spaceNames: z.array(z.string()),
   labelNames: z.array(z.string()),
   fieldNames: z.array(z.string()).optional(),

@@ -44,6 +44,7 @@ import {
   cleanLine,
   cleanText,
   inferItemLinkKind,
+  normalizeDueAtToDayIso,
   readSavedViews,
   readSpaceAgentInstructions,
   validateItemLinkUrl,
@@ -336,6 +337,7 @@ interface PlannedItem {
   priority: ItemPriority;
   scheduledFor: string | null;
   dueAt: string | null;
+  dueHadTimeOfDay?: boolean;
   estimatedMinutes?: number | null;
   daySlot?: DaySlot | null;
   completedAt: string | null;
@@ -589,8 +591,8 @@ function extractDateKey(raw: string | null | undefined): string | null {
   // 1. ISO date (`YYYY-MM-DD`) or strict ISO-8601 / space-separated datetime (`YYYY-MM-DD[T ]HH:mm...`)
   //    Never silently accept malformed timestamps like `2026-12-25T25:00:00Z` or `2026-12-25Tgarbage`!
   if (/^\d{4}-\d{2}-\d{2}[T\s]/i.test(trimmed)) {
-    const strictIso = parseStrictIsoTimestamp(trimmed);
-    if (strictIso) return strictIso.slice(0, 10);
+    const normalized = normalizeDueAtToDayIso(trimmed);
+    if (normalized) return normalized.dueAt.slice(0, 10);
     // Also allow `YYYY-MM-DD HH:mm AM/PM` with validated 12h clock
     const ampm = trimmed.match(
       /^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([aApP][mM])$/,
@@ -644,7 +646,8 @@ function extractDateKey(raw: string | null | undefined): string | null {
 /**
  * Strictly validates ISO-8601 and SQL/CSV datetime timestamps while supporting optional seconds,
  * up to 9 fractional digits, space separators, `UTC` suffix, `±HHMM` / `±HH:MM` offsets, or
- * bare local datetimes (normalized to ISO-8601). Rejects out-of-range dates/times like T25:00:00Z.
+ * bare local datetimes (interpreted in this computer's local time zone, never UTC).
+ * Rejects out-of-range dates/times like T25:00:00Z.
  */
 function parseStrictIsoTimestamp(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -654,12 +657,22 @@ function parseStrictIsoTimestamp(raw: string | null | undefined): string | null 
     /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})|\s+(\d{1,2})):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:\s*(Z|UTC|[+-]\d{2}:?\d{2}))?$/i,
   );
   if (!m) return null;
-  const dk = formatValidDateKey(Number(m[1]), Number(m[2]), Number(m[3]));
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const dk = formatValidDateKey(year, month, day);
   if (!dk) return null;
   const h = Number(m[4] ?? m[5]);
   const min = Number(m[6]);
   const sec = m[7] !== undefined ? Number(m[7]) : 0;
   if (h > 23 || min > 59 || sec > 59) return null;
+
+  const ms = m[8] ? Number(m[8].slice(0, 3).padEnd(3, "0")) : 0;
+  if (!m[9]) {
+    const local = new Date(year, month - 1, day, h, min, sec, ms);
+    if (Number.isNaN(local.getTime())) return null;
+    return local.toISOString();
+  }
 
   const hh = String(h).padStart(2, "0");
   const mm = String(min).padStart(2, "0");
@@ -667,32 +680,84 @@ function parseStrictIsoTimestamp(raw: string | null | undefined): string | null 
   const frac = m[8] ? `.${m[8].slice(0, 3).padEnd(3, "0")}` : "";
 
   let tzSuffix = "Z";
-  if (m[9]) {
-    const rawTz = m[9].toUpperCase();
-    if (rawTz === "Z" || rawTz === "UTC") {
-      tzSuffix = "Z";
-    } else {
-      const sign = rawTz[0];
-      const digits = rawTz.slice(1).replace(":", "");
-      const offH = Number(digits.slice(0, 2));
-      const offM = Number(digits.slice(2, 4));
-      if (offH > 23 || offM > 59) return null;
-      tzSuffix = `${sign}${digits.slice(0, 2)}:${digits.slice(2, 4)}`;
-    }
+  const rawTz = m[9].toUpperCase();
+  if (rawTz === "Z" || rawTz === "UTC") {
+    tzSuffix = "Z";
+  } else {
+    const sign = rawTz[0];
+    const digits = rawTz.slice(1).replace(":", "");
+    const offH = Number(digits.slice(0, 2));
+    const offM = Number(digits.slice(2, 4));
+    if (offH > 23 || offM > 59) return null;
+    tzSuffix = `${sign}${digits.slice(0, 2)}:${digits.slice(2, 4)}`;
   }
 
-  const normalized = `${dk}T${hh}:${mm}:${ss}${frac}${tzSuffix}`;
-  if (Number.isNaN(Date.parse(normalized))) return null;
-  return normalized;
+  const parsed = new Date(`${dk}T${hh}:${mm}:${ss}${frac}${tzSuffix}`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
 }
 
-function toDueIso(raw: string | null | undefined): string | null {
+function parseCsvCompletedTimestamp(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const strictTs = parseStrictIsoTimestamp(raw);
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const strictTs = parseStrictIsoTimestamp(trimmed);
   if (strictTs) return strictTs;
-  const dk = extractDateKey(raw);
+
+  const ampm = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([aApP][mM])$/,
+  );
+  if (ampm) {
+    const year = Number(ampm[1]);
+    const month = Number(ampm[2]);
+    const day = Number(ampm[3]);
+    const h12 = Number(ampm[4]);
+    const min = Number(ampm[5]);
+    const sec = ampm[6] !== undefined ? Number(ampm[6]) : 0;
+    const isPm = (ampm[7] ?? "").toLowerCase() === "pm";
+    if (formatValidDateKey(year, month, day) && h12 >= 1 && h12 <= 12 && min <= 59 && sec <= 59) {
+      const h24 = (h12 % 12) + (isPm ? 12 : 0);
+      const local = new Date(year, month - 1, day, h24, min, sec, 0);
+      if (!Number.isNaN(local.getTime())) return local.toISOString();
+    }
+    return null;
+  }
+
+  const dk = extractDateKey(trimmed);
   if (!dk) return null;
-  return `${dk}T23:59:59.000Z`;
+  const [year = 0, month = 1, day = 1] = dk.split("-").map(Number);
+  const localNoon = new Date(year, month - 1, day, 12, 0, 0, 0);
+  return Number.isNaN(localNoon.getTime()) ? null : localNoon.toISOString();
+}
+
+function toDueIso(raw: string | null | undefined): { dueAt: string; hadTimeOfDay: boolean } | null {
+  if (!raw) return null;
+  const normalized = normalizeDueAtToDayIso(raw);
+  if (normalized) return normalized;
+
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const ampm = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*([aApP][mM])$/,
+  );
+  if (ampm) {
+    const h = Number(ampm[4]);
+    const min = Number(ampm[5]);
+    const sec = ampm[6] !== undefined ? Number(ampm[6]) : 0;
+    if (h >= 1 && h <= 12 && min <= 59 && sec <= 59) {
+      const dk = formatValidDateKey(Number(ampm[1]), Number(ampm[2]), Number(ampm[3]));
+      if (dk) return { dueAt: `${dk}T23:59:59.000Z`, hadTimeOfDay: true };
+    }
+    return null;
+  }
+
+  const dk = extractDateKey(trimmed);
+  if (!dk) return null;
+  return {
+    dueAt: `${dk}T23:59:59.000Z`,
+    hadTimeOfDay: /\s+\d{1,2}:\d{2}/.test(trimmed),
+  };
 }
 
 function mapPriority(raw: string | null | undefined, todoistInverted = false): ItemPriority {
@@ -1021,29 +1086,21 @@ function parseLinearOrPlaneOrGenericCsv(
       warnings.push(`Skipped unparseable schedule date "${rawSched}" on "${title}".`);
     }
     const rawDue = get(row, "due_date", "due_at", "due", "target_date");
-    const dueAt = toDueIso(rawDue);
+    const dueRes = toDueIso(rawDue);
+    const dueAt = dueRes?.dueAt ?? null;
     if (rawDue && !dueAt) {
       warnings.push(`Skipped unparseable due date "${rawDue}" on "${title}".`);
     }
     const completedRaw = get(row, "completed", "completed_at", "done");
-    const completedDate = extractDateKey(completedRaw);
-    const completedIso = parseStrictIsoTimestamp(completedRaw);
     const completedBoolTrue = /^(true|yes|1|done|completed)$/i.test(completedRaw);
     const completedBoolFalse = /^(false|no|0)$/i.test(completedRaw);
-    if (
-      completedRaw &&
-      !completedBoolTrue &&
-      !completedBoolFalse &&
-      !completedDate &&
-      !completedIso
-    ) {
+    const completedIso =
+      completedBoolTrue || completedBoolFalse ? null : parseCsvCompletedTimestamp(completedRaw);
+    if (completedRaw && !completedBoolTrue && !completedBoolFalse && !completedIso) {
       warnings.push(`Skipped unparseable completed timestamp "${completedRaw}" on "${title}".`);
     }
-    const isCompleted =
-      statusGroup === "done" || completedBoolTrue || Boolean(completedDate || completedIso);
-    const completedAt = isCompleted
-      ? (completedIso ?? (completedDate ? `${completedDate}T12:00:00.000Z` : nowIso))
-      : null;
+    const isCompleted = statusGroup === "done" || completedBoolTrue || Boolean(completedIso);
+    const completedAt = isCompleted ? (completedIso ?? nowIso) : null;
 
     const labelNames = parseLabelListCell(get(row, "labels", "label", "tags", "tag"));
     const labelRefKeys: string[] = [];
@@ -1081,6 +1138,7 @@ function parseLinearOrPlaneOrGenericCsv(
       priority,
       scheduledFor,
       dueAt,
+      ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       completedAt,
       archivedAt: null,
       repeatRule: null,
@@ -1437,7 +1495,12 @@ function parseTrelloJson(
 
     const statusName = listInfo?.name ?? null;
     const statusGroup = mapStatusGroup(statusName);
-    const dueAt = typeof card.due === "string" ? toDueIso(card.due) : null;
+    const rawCardDue = typeof card.due === "string" ? card.due.trim() : "";
+    const dueRes = rawCardDue ? toDueIso(rawCardDue) : null;
+    const dueAt = dueRes?.dueAt ?? null;
+    if (rawCardDue && !dueAt) {
+      warnings.push(`Skipped unparseable due date "${rawCardDue}" on "${title}".`);
+    }
     const completedAt = card.dueComplete === true || statusGroup === "done" ? nowIso : null;
     const cardRefKey = `tc_${i}`;
 
@@ -1455,6 +1518,7 @@ function parseTrelloJson(
       priority: "none",
       scheduledFor: null,
       dueAt,
+      ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       completedAt,
       archivedAt: null,
       repeatRule: null,
@@ -2044,7 +2108,8 @@ function parseB4WorkJson(
     }
 
     const rawDue = typeof it.dueAt === "string" ? it.dueAt : null;
-    const dueAt = toDueIso(rawDue);
+    const dueRes = toDueIso(rawDue);
+    const dueAt = dueRes?.dueAt ?? null;
     if (rawDue && !dueAt) {
       warnings.push(`Skipped invalid dueAt "${rawDue}" on "${title}".`);
     }
@@ -2175,6 +2240,7 @@ function parseB4WorkJson(
       priority: mapPriority(typeof it.priority === "string" ? it.priority : null, false),
       scheduledFor,
       dueAt,
+      ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       estimatedMinutes,
       daySlot,
       completedAt,
@@ -4081,6 +4147,9 @@ export function previewWorkspaceImport(
     alreadyPresentComments > 0;
 
   const hasInTrash = inTrashItems > 0 || inTrashPages > 0 || inTrashHabits > 0 || inTrashSpaces > 0;
+  const dueTimesNormalized = allPreviewItemsToAdd.filter(
+    (entry) => entry.item.dueHadTimeOfDay,
+  ).length;
 
   return {
     detectedFormat: plan.detectedFormat,
@@ -4141,6 +4210,7 @@ export function previewWorkspaceImport(
     ...(spaceDestinations.length > 0 ? { spaceDestinations } : {}),
     ...(plan.truncated ? { truncated: true } : {}),
     ...(unresolvedItemMentions > 0 ? { unresolvedItemMentions } : {}),
+    ...(dueTimesNormalized > 0 ? { dueTimesNormalized } : {}),
     spaceNames: spacesToCreate.map((s) => s.name),
     labelNames: labelsToCreate.map((l) => l.name),
     ...(previewFieldNames.length > 0 ? { fieldNames: previewFieldNames } : {}),

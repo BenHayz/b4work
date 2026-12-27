@@ -16,6 +16,7 @@ import {
   TrashEntityTypeSchema,
 } from "@b4work/contracts";
 import {
+  describeImportDueTimeNote,
   describeImportInFileLines,
   describeImportSpaceRouting,
 } from "@b4work/contracts/importPreview";
@@ -1344,6 +1345,10 @@ async function main(): Promise<void> {
           );
           for (const line of describeImportInFileLines(preview)) {
             print(`  ${line}`);
+          }
+          const dueTimeNote = describeImportDueTimeNote(preview.dueTimesNormalized);
+          if (dueTimeNote) {
+            print(`  ${dueTimeNote}`);
           }
           const routing = describeImportSpaceRouting(preview.spaceDestinations);
           for (const line of routing.existingLines) {

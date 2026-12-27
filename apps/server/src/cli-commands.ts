@@ -463,6 +463,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     const repeatRule = parsed.repeatRule ?? null;
     const priority: ItemPriority = explicitPriority ?? parsed.priority ?? "none";
     const waitingOn = parsed.waitingOn ?? null;
+    const waitingNote = parsed.waitingNote ?? null;
     const type: "task" | "intake" = spaceId || scheduledFor ? "task" : "intake";
 
     const payload = {
@@ -477,6 +478,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       ...(repeatRule ? { repeatRule } : {}),
       priority,
       waitingOn,
+      ...(waitingNote ? { waitingNote } : {}),
     };
     const checked = CreateItemInputSchema.safeParse(payload);
     if (!checked.success) {
@@ -497,6 +499,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       ...(repeatRule ? { repeatRule } : {}),
       priority,
       waitingOn,
+      ...(waitingNote ? { waitingNote } : {}),
     });
 
     if (args.json) {
@@ -513,7 +516,13 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     if (item.daySlot) extras.push(`@${item.daySlot}`);
     if (item.repeatRule) extras.push(formatRepeatRuleLabel(item.repeatRule));
     if (item.priority !== "none") extras.push(item.priority);
-    if (item.waitingOn) extras.push(`@${item.waitingOn}`);
+    if (item.waitingOn) {
+      extras.push(
+        item.waitingOn === "other" && item.waitingNote
+          ? `waiting for ${item.waitingNote}`
+          : `@${item.waitingOn}`,
+      );
+    }
     const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
     io.stdout(
       `Added [${item.id.slice(0, 6)}] "${item.title}" [${extras.join(" · ")}] (${modeLabel})\n`,
