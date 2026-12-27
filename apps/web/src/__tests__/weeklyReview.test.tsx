@@ -237,4 +237,63 @@ describe("the weekly review", () => {
     click("Try again");
     await screen.findByRole("region", { name: "Done this week" });
   });
+
+  it("resurfaces up to 5 old Later items with calm actions and links to 90-day untouched Backlog/Todo items", async () => {
+    const work = await addSpace("Website");
+    // 6 old Later items (all 28+ days before TODAY = 2026-12-22)
+    await server.onDay("2026-09-10", () =>
+      addItem("Later 1", { spaceId: work, waitingOn: "date" }),
+    );
+    await server.onDay("2026-09-20", () => addItem("Later 2", { waitingOn: "date" }));
+    await server.onDay("2026-10-01", () => addItem("Later 3", { waitingOn: "date" }));
+    await server.onDay("2026-10-15", () => addItem("Later 4", { waitingOn: "date" }));
+    await server.onDay("2026-11-01", () => addItem("Later 5", { waitingOn: "date" }));
+    await server.onDay("2026-11-20", () => addItem("Later 6", { waitingOn: "date" }));
+    // Too recent for Later review (<28 days)
+    await server.onDay("2026-12-10", () => addItem("Later fresh", { waitingOn: "date" }));
+
+    // 2 untouched Todo/Backlog items (90+ days before 2026-12-22)
+    await server.onDay("2026-09-01", async () => {
+      await addItem("Dusty task 1", { spaceId: work });
+      await addItem("Dusty task 2", { spaceId: work });
+    });
+
+    await open();
+    const laterSection = part("In Later for a while");
+    expect(laterSection.getByText("5 of 6")).toBeTruthy();
+    expect(laterSection.getByText("Showing 5 of 6")).toBeTruthy();
+    expect(laterSection.getByText("In Later since Sep 10")).toBeTruthy();
+    expect(laterSection.queryByText("Later 6")).toBeNull();
+    expect(laterSection.queryByText("Later fresh")).toBeNull();
+
+    // Snooze menu in Later review offers In a month and omits redundant Later
+    fireEvent.click(laterSection.getByRole("button", { name: 'Snooze "Later 1"' }));
+    expect(screen.queryByRole("menuitem", { name: /^Later/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /^In a month/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^In a month/ }));
+    await screen.findByText(/Scheduled "Later 1"/);
+    await waitFor(() => expect(laterSection.queryByText("Later 1")).toBeNull());
+    // With Later 1 scheduled, Later 6 steps into the top 5
+    await laterSection.findByText("Later 6");
+
+    // Leave it in Later snoozes for 4 weeks, and Undo brings it back
+    fireEvent.click(laterSection.getByRole("button", { name: 'Leave "Later 2" in Later' }));
+    const leftNotice = await screen.findByText('Left "Later 2" in Later');
+    await waitFor(() => expect(laterSection.queryByText("Later 2")).toBeNull());
+    fireEvent.click(
+      within(leftNotice.parentElement as HTMLElement).getByRole("button", { name: "Undo" }),
+    );
+    await laterSection.findByText("Later 2");
+
+    // Archive removes it cleanly with Undo
+    fireEvent.click(laterSection.getByRole("button", { name: 'Archive "Later 3"' }));
+    await screen.findByText('Archived "Later 3"');
+    await waitFor(() => expect(laterSection.queryByText("Later 3")).toBeNull());
+
+    // Quiet single line for 90-day untouched Backlog/Todo items links to builtin:untouched
+    const untouchedLink = screen.getByRole("link", {
+      name: "2 open items that nobody has touched for three months",
+    });
+    expect(untouchedLink.getAttribute("href")).toBe("/views?view=builtin%3Auntouched");
+  });
 });

@@ -29,12 +29,23 @@ const pick = (entry: RegExp) => {
 };
 
 describe("putting an item off", () => {
-  it("goes to a later day, or to no day at all", () => {
+  it("goes to a later day including in a month, or to no day at all", () => {
     pick(/^Next Mon/);
     expect(onSelectDate).toHaveBeenCalledWith("2026-12-28");
+    pick(/^In a month/);
+    expect(onSelectDate).toHaveBeenCalledWith("2027-01-22");
     pick(/^Later/);
     expect(onSelectLater).toHaveBeenCalledOnce();
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("omits Later when the item is already in Later", () => {
+    cleanup();
+    render(<SnoozePopover todayKey={TODAY} itemTitle="Old idea" onSelectDate={onSelectDate} />);
+    fireEvent.click(screen.getByRole("button", { name: 'Snooze "Old idea"' }));
+    expect(screen.queryByRole("menuitem", { name: /^Later/ })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^In a month/ }));
+    expect(onSelectDate).toHaveBeenCalledWith("2027-01-22");
   });
 
   it("works with the keyboard, which nothing else gets meanwhile", () => {

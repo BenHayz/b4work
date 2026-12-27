@@ -84,7 +84,7 @@ export function ItemRow(props: {
           data-kb-row-title
           onClick={props.onOpen}
           {...props.dragListeners}
-          className={`touch-manipulation max-w-full min-w-0 flex-auto py-[5px] text-left text-sm outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
+          className={`touch-manipulation max-w-full min-w-[min(100%,9rem)] flex-auto py-[5px] text-left text-sm outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
           }`}
         >
