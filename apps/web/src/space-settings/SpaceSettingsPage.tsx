@@ -32,6 +32,8 @@ export function SpaceSettingsPage(props: {
   entry: SpaceWithMeta;
   /** Of all Spaces. */
   labels: readonly Label[];
+  /** All Spaces, so Settings can name where matching labels live. */
+  spaces?: readonly SpaceWithMeta[];
   sectionId: SpaceSettingsSectionId;
   onDeleted: () => void;
 }) {
@@ -60,6 +62,8 @@ export function SpaceSettingsPage(props: {
       <Content
         entry={entry}
         labels={props.labels.filter(({ spaceId }) => spaceId === null || spaceId === space.id)}
+        allLabels={props.labels}
+        spaces={props.spaces ?? [entry]}
         onDeleted={props.onDeleted}
       />
     </SettingsLayout>

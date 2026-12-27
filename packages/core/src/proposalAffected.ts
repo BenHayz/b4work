@@ -8,7 +8,7 @@ import type {
 import { capitalize, countOf } from "@b4work/contracts/words";
 import type { CoreContext } from "./context.ts";
 import { getCycle, listOpenItemIds } from "./cycles.ts";
-import { getLabel } from "./labels.ts";
+import { findMatchingLabelForSpace, getLabel } from "./labels.ts";
 import { getTodaySummary } from "./today.ts";
 
 /** The most IDs one bulk command accepts, so every item a proposal names gets listed. */
@@ -433,6 +433,7 @@ export function findSpaceMoveDrops(
       for (const labelId of item.labelIds) {
         const label = getLabel(ctx, labelId);
         if (label && label.spaceId !== null && label.spaceId !== nextSpaceId) {
+          if (findMatchingLabelForSpace(ctx, label.name, nextSpaceId)) continue;
           noteSpace(label.spaceId);
           let set = droppedLabelsBySpace.get(label.spaceId);
           if (!set) {

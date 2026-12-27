@@ -4,6 +4,7 @@ import { countOf } from "@b4work/contracts/words";
 import { ListFilter, X } from "lucide-react";
 import { useState } from "react";
 import { BLOCKED_STATES, DUE_WINDOWS } from "../../lib/filterChoices.ts";
+import { isDuplicateGlobalLabel } from "../../lib/labels.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
 import { Pill } from "../../ui/Pill.tsx";
@@ -139,7 +140,9 @@ function FilterMenu(props: {
               name="Labels"
               options={props.labels.map((label) => ({
                 value: label.id,
-                label: label.name,
+                label: isDuplicateGlobalLabel(label, props.labels)
+                  ? `${label.name} (In all Spaces)`
+                  : label.name,
                 color: sanitizeLabelColor(label.color),
               }))}
               chosen={filters.labelIds}

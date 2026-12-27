@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api.ts";
-import { pickLabelColor } from "../lib/labels.ts";
+import { isDuplicateGlobalLabel, pickLabelColor } from "../lib/labels.ts";
 import { queueItemUpdate } from "../lib/useItemMutations.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { LabelPill } from "../ui/LabelPill.tsx";
@@ -51,19 +51,21 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
     }));
   }
 
-  function create() {
+  function create(targetSpaceId: string | null = item.spaceId) {
     setTyped("");
     change.mutate({
       run: async (options) => {
         const color = pickLabelColor(labels);
-        const { label } = await api.createLabel({ spaceId: item.spaceId, name, color }, options);
+        const { label } = await api.createLabel({ spaceId: targetSpaceId, name, color }, options);
         await queueItemUpdate(
           queryClient,
           item.id,
           ({ labelIds }) => ({ labelIds: [...new Set([...labelIds, label.id])] }),
           options,
         );
-        return `Added the label "${label.name}"`;
+        return targetSpaceId === null
+          ? `Added the label “${label.name}” for all Spaces`
+          : `Added the label “${label.name}”`;
       },
     });
   }
@@ -132,14 +134,32 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
                     style={{ backgroundColor: sanitizeLabelColor(label.color) }}
                   />
                   <span className="min-w-0 truncate">{label.name}</span>
+                  {isDuplicateGlobalLabel(label, labels) && (
+                    <span className="ml-auto shrink-0 text-[11px] text-ink-secondary">
+                      In all Spaces
+                    </span>
+                  )}
                 </label>
               ))}
             </fieldset>
             {isNew ? (
-              <button type="button" onClick={create} className={ENTRY}>
-                <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span className="min-w-0 truncate">Add “{name}”</span>
-              </button>
+              item.spaceId === null ? (
+                <button type="button" onClick={() => create(null)} className={ENTRY}>
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0 truncate">Add “{name}” (for all Spaces)</span>
+                </button>
+              ) : (
+                <>
+                  <button type="button" onClick={() => create(item.spaceId)} className={ENTRY}>
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span className="min-w-0 truncate">Add “{name}”</span>
+                  </button>
+                  <button type="button" onClick={() => create(null)} className={ENTRY}>
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span className="min-w-0 truncate">Add “{name}” for all Spaces</span>
+                  </button>
+                </>
+              )
             ) : (
               labels.length === 0 && (
                 <p className="px-2 py-1.5 text-xs text-ink-secondary">
