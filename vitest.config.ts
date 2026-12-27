@@ -1,7 +1,18 @@
 import { defineConfig } from "vitest/config";
 
+// Keep local Vitest runs gentle on workstations when parallel checkouts are open;
+// GitHub Actions runs uncapped across sharded runners.
+const rawLocalMaxWorkers = process.env.VITEST_MAX_WORKERS?.trim();
+const localMaxWorkers = rawLocalMaxWorkers
+  ? /^\d+$/.test(rawLocalMaxWorkers)
+    ? Number(rawLocalMaxWorkers)
+    : rawLocalMaxWorkers
+  : 2;
+const maxWorkers = process.env.CI ? undefined : localMaxWorkers;
+
 export default defineConfig({
   test: {
+    ...(maxWorkers !== undefined ? { maxWorkers } : {}),
     projects: [
       {
         test: {
