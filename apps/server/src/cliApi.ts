@@ -6,7 +6,7 @@ import {
   type SpaceWithMeta,
   stripTerminalControlChars,
 } from "@b4work/contracts";
-import { B4WorkCore } from "@b4work/core";
+import { B4WorkCore, classifyStorageError } from "@b4work/core";
 import { findDaemon, type LiveDaemon, probeDaemon } from "./daemonDiscovery.ts";
 import { isNamed, notFound } from "./mcp/names.ts";
 
@@ -233,7 +233,8 @@ export async function runWithCliApi(
     else io.stdout(out);
     return 0;
   } catch (err) {
-    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    const storage = classifyStorageError(err, { dbPath: args.dbPath, operation: "open" });
+    io.stderr(`${storage ? storage.message : err instanceof Error ? err.message : String(err)}\n`);
     return 1;
   } finally {
     api?.close();
