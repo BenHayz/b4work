@@ -55,15 +55,15 @@ function action<Shape extends ToolShape>(
   };
 }
 
-const spaceIdOf = (names: Names, given: string) => names.findSpace(given).space.id;
+const spaceIdOf = async (names: Names, given: string) => (await names.findSpace(given)).space.id;
 const color = () => z.string().regex(/^#[0-9a-f]{6}$/i, "Use a color such as #4f46e5");
 const cycleStatus = () => z.enum(["upcoming", "active", "completed"]);
 const daysPerWeek = () => z.number().int().min(1).max(7);
 const fieldType = () => z.enum(["text", "number", "select", "date", "checkbox", "url", "rating"]);
 
 /** Without a Space, a label of any Space as long as it is clear which one is meant. */
-function findLabel(names: Names, space: string | undefined, given: string): Label {
-  if (space !== undefined) return names.findLabel(names.findSpace(space), given);
+async function findLabel(names: Names, space: string | undefined, given: string): Promise<Label> {
+  if (space !== undefined) return names.findLabel(await names.findSpace(space), given);
   const [label, another] = names.labels.filter((entry) => isNamed(entry.name, given));
   if (another) throw new Error(`Several labels are called "${given}". Say which Space you mean.`);
   if (label) return label;
@@ -74,23 +74,66 @@ function findLabel(names: Names, space: string | undefined, given: string): Labe
   );
 }
 
-async function findHabitId(api: AgentApi, given: string): Promise<string> {
-  const { habits } = await api.get<{ habits: HabitWithProgress[] }>("/api/habits");
-  const found = habits.find(({ habit }) => isId(habit.id, given) || isNamed(habit.title, given));
-  if (found) return found.habit.id;
+async function findHabitId(
+  api: AgentApi,
+  names: Names,
+  given: string,
+  space?: string | null,
+): Promise<string> {
+  const spaceEntry = typeof space === "string" ? await names.findSpace(space) : undefined;
+  const spaceId = space === null ? null : spaceEntry?.space.id;
+  const { habits } = await api.get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId });
+
+  const formatChoices = (entries: readonly HabitWithProgress[]) =>
+    entries
+      .map(({ habit }) => {
+        const where = habit.spaceId ? (names.spaceName(habit.spaceId) ?? "a Space") : "No Space";
+        return `${where} (${shortId(habit.id)})`;
+      })
+      .join(", ");
+
+  const byId = habits.filter(({ habit }) => isId(habit.id, given));
+  if (byId.length === 1 && byId[0]) return byId[0].habit.id;
+  if (byId.length > 1) {
+    throw new Error(
+      `Several habits match "${given}": ${formatChoices(byId)}. Give more of the ID or the Space of the one you mean.`,
+    );
+  }
+
+  const byName = habits.filter(({ habit }) => isNamed(habit.title, given));
+  if (byName.length === 1 && byName[0]) return byName[0].habit.id;
+  if (byName.length > 1) {
+    throw new Error(
+      `Several habits are called "${given}": ${formatChoices(byName)}. Give the Space or the ID of the one you mean.`,
+    );
+  }
+
+  if (space === undefined) {
+    await api.get<{ habits: HabitWithProgress[] }>("/api/habits", { match: given });
+  }
+  const where = spaceEntry
+    ? ` in ${spaceEntry.space.name}`
+    : space === null
+      ? " outside of Spaces"
+      : "";
   throw notFound(
     "habit",
     given,
     habits.map(({ habit }) => habit.title),
+    where,
   );
 }
 
-function findCycleId(names: Names, space: string | undefined, given: string): string {
-  return names.findCycle(space === undefined ? undefined : names.findSpace(space), given).id;
+async function findCycleId(
+  names: Names,
+  space: string | undefined,
+  given: string,
+): Promise<string> {
+  return names.findCycle(space === undefined ? undefined : await names.findSpace(space), given).id;
 }
 
-function findFieldId(names: Names, space: string, given: string): string {
-  const entry = names.findSpace(space);
+async function findFieldId(names: Names, space: string, given: string): Promise<string> {
+  const entry = await names.findSpace(space);
   const fields = fieldsOf(entry);
   const field = findField(fields, given);
   if (field) return field.id;
@@ -139,9 +182,9 @@ const ACTIONS: Record<string, Action> = {
   ),
   create_label: action(
     { name: line(48), space: name().optional(), color: color().optional() },
-    ({ space, ...values }, names) => ({
+    async ({ space, ...values }, names) => ({
       commandId: "labels.create",
-      payload: { ...values, spaceId: space === undefined ? null : spaceIdOf(names, space) },
+      payload: { ...values, spaceId: space === undefined ? null : await spaceIdOf(names, space) },
     }),
   ),
   update_label: action(
@@ -151,15 +194,18 @@ const ACTIONS: Record<string, Action> = {
       name: line(48).optional(),
       color: color().optional(),
     },
-    ({ label, space, ...values }, names) => ({
+    async ({ label, space, ...values }, names) => ({
       commandId: "labels.update",
-      payload: { ...values, id: findLabel(names, space, label).id },
+      payload: { ...values, id: (await findLabel(names, space, label)).id },
     }),
   ),
-  delete_label: action({ label: name(), space: name().optional() }, ({ label, space }, names) => ({
-    commandId: "labels.delete",
-    payload: { id: findLabel(names, space, label).id },
-  })),
+  delete_label: action(
+    { label: name(), space: name().optional() },
+    async ({ label, space }, names) => ({
+      commandId: "labels.delete",
+      payload: { id: (await findLabel(names, space, label)).id },
+    }),
+  ),
   create_cycle: action(
     {
       space: name(),
@@ -169,9 +215,9 @@ const ACTIONS: Record<string, Action> = {
       description: text(500).optional(),
       status: cycleStatus().optional(),
     },
-    ({ space, from, to, ...values }, names) => ({
+    async ({ space, from, to, ...values }, names) => ({
       commandId: "cycles.create",
-      payload: { ...values, startDate: from, endDate: to, spaceId: spaceIdOf(names, space) },
+      payload: { ...values, startDate: from, endDate: to, spaceId: await spaceIdOf(names, space) },
     }),
     { moduleId: "cycles" },
   ),
@@ -185,9 +231,14 @@ const ACTIONS: Record<string, Action> = {
       description: text(500).optional(),
       status: cycleStatus().optional(),
     },
-    ({ cycle, space, from, to, ...values }, names) => ({
+    async ({ cycle, space, from, to, ...values }, names) => ({
       commandId: "cycles.update",
-      payload: { ...values, startDate: from, endDate: to, id: findCycleId(names, space, cycle) },
+      payload: {
+        ...values,
+        startDate: from,
+        endDate: to,
+        id: await findCycleId(names, space, cycle),
+      },
     }),
     { moduleId: "cycles" },
   ),
@@ -197,8 +248,11 @@ const ACTIONS: Record<string, Action> = {
       space: name().optional(),
       moveOpenItemsTo: name().nullable().optional().describe("a cycle, or null for none"),
     },
-    ({ cycle, space, moveOpenItemsTo }, names) => {
-      const { id, spaceId } = names.findCycle(space ? names.findSpace(space) : undefined, cycle);
+    async ({ cycle, space, moveOpenItemsTo }, names) => {
+      const { id, spaceId } = names.findCycle(
+        space ? await names.findSpace(space) : undefined,
+        cycle,
+      );
       const next = moveOpenItemsTo && names.findCycle(names.space(spaceId), moveOpenItemsTo).id;
       return { commandId: "cycles.finish", payload: { id, moveOpenItemsTo: next } };
     },
@@ -206,18 +260,24 @@ const ACTIONS: Record<string, Action> = {
   ),
   delete_cycle: action(
     { cycle: name(), space: name().optional() },
-    ({ cycle, space }, names) => ({
+    async ({ cycle, space }, names) => ({
       commandId: "cycles.delete",
-      payload: { id: findCycleId(names, space, cycle) },
+      payload: { id: await findCycleId(names, space, cycle) },
     }),
     { moduleId: "cycles" },
   ),
   log_habit: action(
-    { habitId: name(), date: day(), done: z.boolean(), note: text(300).optional() },
-    async ({ habitId, date, done, note }, _names, api) => ({
+    {
+      habitId: name(),
+      space: name().nullable().optional(),
+      date: day(),
+      done: z.boolean(),
+      note: text(300).optional(),
+    },
+    async ({ habitId, space, date, done, note }, names, api) => ({
       commandId: "habits.log",
       payload: {
-        habitId: await findHabitId(api, habitId),
+        habitId: await findHabitId(api, names, habitId, space),
         dateKey: date,
         completed: done,
         note,
@@ -232,12 +292,12 @@ const ACTIONS: Record<string, Action> = {
       description: text(400).optional(),
       daysPerWeek: daysPerWeek().optional(),
     },
-    ({ space, daysPerWeek: targetPerWeek, ...values }, names) => ({
+    async ({ space, daysPerWeek: targetPerWeek, ...values }, names) => ({
       commandId: "habits.create",
       payload: {
         ...values,
         targetPerWeek,
-        spaceId: space === undefined ? null : spaceIdOf(names, space),
+        spaceId: space === undefined ? null : await spaceIdOf(names, space),
       },
     }),
     { moduleId: "habits" },
@@ -245,21 +305,22 @@ const ACTIONS: Record<string, Action> = {
   update_habit: action(
     {
       habitId: name(),
+      space: name().nullable().optional(),
       title: line(120).optional(),
       description: text(400).optional(),
       daysPerWeek: daysPerWeek().optional(),
     },
-    async ({ habitId, daysPerWeek: targetPerWeek, ...values }, _names, api) => ({
+    async ({ habitId, space, daysPerWeek: targetPerWeek, ...values }, names, api) => ({
       commandId: "habits.update",
-      payload: { ...values, targetPerWeek, id: await findHabitId(api, habitId) },
+      payload: { ...values, targetPerWeek, id: await findHabitId(api, names, habitId, space) },
     }),
     { moduleId: "habits" },
   ),
   delete_habit: action(
-    { habitId: name() },
-    async ({ habitId }, _names, api) => ({
+    { habitId: name(), space: name().nullable().optional() },
+    async ({ habitId, space }, names, api) => ({
       commandId: "habits.delete",
-      payload: { id: await findHabitId(api, habitId) },
+      payload: { id: await findHabitId(api, names, habitId, space) },
     }),
     { moduleId: "habits" },
   ),
@@ -270,9 +331,9 @@ const ACTIONS: Record<string, Action> = {
       type: fieldType(),
       options: listOf(line(60), 50).optional(),
     },
-    ({ space, name: label, ...values }, names) => ({
+    async ({ space, name: label, ...values }, names) => ({
       commandId: "fields.create_definition",
-      payload: { ...values, label, spaceId: spaceIdOf(names, space) },
+      payload: { ...values, label, spaceId: await spaceIdOf(names, space) },
     }),
     { moduleId: "custom_fields" },
   ),
@@ -283,17 +344,17 @@ const ACTIONS: Record<string, Action> = {
       name: line(60).optional(),
       options: listOf(line(60), 50).optional(),
     },
-    ({ space, field, name: label, options }, names) => ({
+    async ({ space, field, name: label, options }, names) => ({
       commandId: "fields.update_definition",
-      payload: { label, options, id: findFieldId(names, space, field) },
+      payload: { label, options, id: await findFieldId(names, space, field) },
     }),
     { moduleId: "custom_fields" },
   ),
   delete_field: action(
     { space: name(), field: name() },
-    ({ space, field }, names) => ({
+    async ({ space, field }, names) => ({
       commandId: "fields.delete_definition",
-      payload: { id: findFieldId(names, space, field) },
+      payload: { id: await findFieldId(names, space, field) },
     }),
     { moduleId: "custom_fields" },
   ),
@@ -307,14 +368,14 @@ const ACTIONS: Record<string, Action> = {
   ),
   update_space: action(
     { space: name(), name: line(80).optional(), description: text(500).optional() },
-    ({ space, ...values }, names) => ({
+    async ({ space, ...values }, names) => ({
       commandId: "spaces.update",
-      payload: { ...values, id: spaceIdOf(names, space) },
+      payload: { ...values, id: await spaceIdOf(names, space) },
     }),
   ),
-  delete_space: action({ space: name() }, ({ space }, names) => ({
+  delete_space: action({ space: name() }, async ({ space }, names) => ({
     commandId: "spaces.delete",
-    payload: { id: spaceIdOf(names, space) },
+    payload: { id: await spaceIdOf(names, space) },
   })),
 };
 

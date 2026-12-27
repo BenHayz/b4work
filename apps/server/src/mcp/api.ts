@@ -43,11 +43,13 @@ export interface AgentApi {
 
 export class ApiError extends Error {
   readonly code: string;
+  readonly moduleId?: string;
 
-  constructor(message: string, code: string) {
+  constructor(message: string, code: string, moduleId?: string) {
     super(message);
     this.name = "ApiError";
     this.code = code;
+    this.moduleId = moduleId;
   }
 }
 
@@ -154,15 +156,18 @@ async function readError(response: Response): Promise<ApiError> {
   ) as {
     error?: string;
     code?: string;
+    details?: { moduleId?: string };
     issues?: Array<{ path: Array<string | number>; message: string }>;
   };
   const issues = (body.issues ?? [])
     .slice(0, 5)
     .map(({ path, message }) => (path.length > 0 ? `${path.join(".")}: ${message}` : message));
   const message = body.error ?? `B4Work answered with an error (${response.status})`;
+  const moduleId = typeof body.details?.moduleId === "string" ? body.details.moduleId : undefined;
   return new ApiError(
     issues.length > 0 ? `${message}: ${issues.join("; ")}` : message,
     body.code ?? "UNKNOWN",
+    moduleId,
   );
 }
 
@@ -175,10 +180,13 @@ export function path(parts: TemplateStringsArray, ...ids: string[]): string {
   return String.raw({ raw: parts }, ...encoded);
 }
 
-/** For what is only there while a module is on. */
-export function orIfOff<T>(fallback: T): (err: unknown) => T {
+/** For what is only there while a module is on. Never swallows an Agents refusal. */
+export function orIfOff<T>(fallback: T, moduleId?: string): (err: unknown) => T {
   return (err) => {
-    if (err instanceof ApiError && err.code === "MODULE_DISABLED") return fallback;
+    if (err instanceof ApiError && err.code === "MODULE_DISABLED") {
+      if (err.moduleId === "agents") throw err;
+      if (moduleId === undefined || err.moduleId === moduleId) return fallback;
+    }
     throw err;
   };
 }

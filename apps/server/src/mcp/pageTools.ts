@@ -36,7 +36,7 @@ export const listPages = defineTool({
     const names = await Names.load(api);
     const { pages, total } = await api.get<{ pages: Page[]; total: number }>("/api/pages", {
       q: query,
-      spaceId: space ? names.findSpace(space).space.id : space,
+      spaceId: space ? (await names.findSpace(space)).space.id : space,
       linkedItemId: itemId && (await findItemId(api, itemId)),
       limit,
       offset,
@@ -125,7 +125,7 @@ export async function toWriteCommand(
   const values = {
     title,
     contentMd: input.text,
-    spaceId: input.space ? names.findSpace(input.space).space.id : input.space,
+    spaceId: input.space ? (await names.findSpace(input.space)).space.id : input.space,
     linkedItemId: input.itemId ? await findItemId(api, input.itemId) : input.itemId,
   };
   const mode = input.text === undefined ? undefined : replace ? "replace" : "append";

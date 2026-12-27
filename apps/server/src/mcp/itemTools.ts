@@ -1,15 +1,19 @@
 import {
   BUILTIN_SMART_VIEWS,
+  type HabitWithProgress,
   type Item,
   type ItemBacklinksResponse,
+  type ItemFocusSummary,
   type ItemTimelineEntry,
+  type ModuleId,
   type SearchResult,
   type SmartView,
   cleanLine,
   cleanText,
 } from "@b4work/contracts";
+import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import { z } from "zod";
-import { path, type AgentApi, type Query } from "./api.ts";
+import { path, type AgentApi, type Query, orIfOff } from "./api.ts";
 import {
   type ItemCounts,
   type ItemDetail,
@@ -19,7 +23,7 @@ import {
   expandItemMentionsForAgent,
   resolveMentionedItems,
 } from "./describe.ts";
-import { findItemId, shortId } from "./ids.ts";
+import { findItemId, isId, shortId } from "./ids.ts";
 import {
   createItemInput,
   priority,
@@ -29,8 +33,18 @@ import {
   updateItemInput,
   waitingOn,
 } from "./itemInput.ts";
-import { Names, isNamed, notFound } from "./names.ts";
-import { type Input, day, defineTool, itemId, line, listOf, name, text } from "./tool.ts";
+import { Names, isNamed, isOn, notFound } from "./names.ts";
+import {
+  type Input,
+  type Tool,
+  day,
+  defineTool,
+  itemId,
+  line,
+  listOf,
+  name,
+  text,
+} from "./tool.ts";
 
 type ItemPage = ItemCounts & { items: Item[]; total: number };
 
@@ -62,7 +76,7 @@ const filters = {
 };
 
 async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi): Promise<Query> {
-  const space = input.space ? names.findSpace(input.space) : undefined;
+  const space = input.space ? await names.findSpace(input.space) : undefined;
   const statusId = input.status && names.statusIds(space, input.status);
   const wantsClosed = Boolean(
     input.completedFrom ||
@@ -161,30 +175,60 @@ export const listItems = defineTool({
   },
 });
 
-export const search = defineTool({
-  name: "b4work_search",
-  title: "Search",
-  about: "Finds items, comments and pages by the words in them.",
-  effect: "reads",
-  input: {
-    query: line(200),
-    space: name().nullable().optional().describe("null: only outside of Spaces"),
-    kind: z.enum(["item", "page"]).optional(),
-    onlyOpen: z.boolean().optional().describe("Without done and canceled items"),
-    limit: z.number().int().min(1).max(50).optional().describe("20 unless you say otherwise"),
-  },
-  async run({ query, space, kind, onlyOpen, limit = 20 }, { api }) {
-    const names = await Names.load(api);
-    const { results } = await api.get<{ results: SearchResult[] }>("/api/search", {
-      q: query,
-      spaceId: space ? names.findSpace(space).space.id : space,
-      entityType: kind,
-      status: onlyOpen ? "open" : undefined,
-      limit,
-    });
-    return {
-      found: results.length,
-      results: results.map((result) => {
+interface SearchHit {
+  kind: "item" | "page" | "habit";
+  id: string;
+  title: string;
+  space?: string;
+  done?: boolean;
+  text?: string;
+}
+
+export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool {
+  const withHabits = isModuleOn("habits");
+  const kinds = withHabits ? (["item", "page", "habit"] as const) : (["item", "page"] as const);
+  return defineTool({
+    name: "b4work_search",
+    title: "Search",
+    about: withHabits
+      ? "Finds items, comments, pages and habits by the words in them."
+      : "Finds items, comments and pages by the words in them.",
+    effect: "reads",
+    input: {
+      query: line(200),
+      space: name().nullable().optional().describe("null: only outside of Spaces"),
+      kind: z.enum(kinds).optional(),
+      onlyOpen: z.boolean().optional().describe("Without done and canceled items"),
+      limit: z.number().int().min(1).max(50).optional().describe("20 unless you say otherwise"),
+    },
+    async run({ query, space, kind, onlyOpen, limit = 20 }, { api }) {
+      const names = await Names.load(api);
+      const spaceEntry = space ? await names.findSpace(space) : undefined;
+      const spaceId = spaceEntry ? spaceEntry.space.id : space;
+      const wantsSearch = kind !== "habit";
+      const wantsHabits =
+        withHabits &&
+        (kind === "habit" || (kind === undefined && !onlyOpen)) &&
+        !(spaceEntry && !isOn(spaceEntry, "habits") && kind !== "habit");
+
+      const [searchRes, habitsRes] = await Promise.all([
+        wantsSearch
+          ? api.get<{ results: SearchResult[] }>("/api/search", {
+              q: query,
+              spaceId,
+              entityType: kind === "item" || kind === "page" ? kind : undefined,
+              status: onlyOpen ? "open" : undefined,
+              limit,
+            })
+          : Promise.resolve({ results: [] as SearchResult[] }),
+        wantsHabits
+          ? api
+              .get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId })
+              .catch(orIfOff<{ habits: HabitWithProgress[] }>({ habits: [] }, "habits"))
+          : Promise.resolve({ habits: [] as HabitWithProgress[] }),
+      ]);
+
+      const itemAndPageHits: SearchHit[] = searchRes.results.map((result) => {
         const spaceName = names.spaceName(result.spaceId);
         return {
           kind: result.entityType,
@@ -194,18 +238,57 @@ export const search = defineTool({
           done: result.completed || undefined,
           text: result.snippet ? cleanText(result.snippet) : undefined,
         };
-      }),
-    };
-  },
-});
+      });
+
+      const words = searchWords(query);
+      const habitHits: SearchHit[] = habitsRes.habits
+        .filter(({ habit }) => {
+          if (isId(habit.id, query)) return true;
+          if (words.length === 0) return false;
+          return hasWords(`${habit.title} ${habit.description}`, words);
+        })
+        .map(({ habit }) => {
+          const spaceName = names.spaceName(habit.spaceId);
+          return {
+            kind: "habit" as const,
+            id: shortId(habit.id),
+            title: cleanLine(habit.title),
+            space: spaceName ? cleanLine(spaceName) : undefined,
+            text:
+              habit.description && !hasWords(habit.title, words)
+                ? cleanText(habit.description)
+                : undefined,
+          };
+        });
+
+      const combined =
+        habitHits.length === 0
+          ? itemAndPageHits
+          : [...itemAndPageHits, ...habitHits]
+              .map((hit, index) => ({
+                hit,
+                index,
+                rank: isId(hit.id, query) ? -1 : fitOf(hit.title, query),
+              }))
+              .sort((a, b) => a.rank - b.rank || a.index - b.index)
+              .map(({ hit }) => hit)
+              .slice(0, limit);
+
+      return { found: combined.length, results: combined };
+    },
+  });
+}
 
 const MAX_MENTIONED_IN = 50;
 
 /** Everything about one item, as `b4work_get_item` and `b4work_start_work` answer it. */
-export async function readItem(api: AgentApi, id: string, names: Names) {
-  const [detail, backlinks] = await Promise.all([
-    api.get<ItemDetail>(path`/api/items/${id}`),
+export async function readItem(api: AgentApi, id: string, names: Names, commentsBefore?: string) {
+  const [detail, backlinks, focus] = await Promise.all([
+    api.get<ItemDetail>(path`/api/items/${id}`, commentsBefore ? { commentsBefore } : undefined),
     api.get<ItemBacklinksResponse>(path`/api/items/${id}/backlinks`),
+    api
+      .get<{ summary: ItemFocusSummary }>(path`/api/focus/item/${id}`)
+      .catch(orIfOff<{ summary: ItemFocusSummary } | null>(null, "today")),
   ]);
   const mentionedItems = await resolveMentionedItems(api, [
     detail.item.description,
@@ -214,6 +297,7 @@ export async function readItem(api: AgentApi, id: string, names: Names) {
   return describeItemDetail(detail, names, {
     mentionedItems,
     mentionedIn: backlinks.backlinks.slice(0, MAX_MENTIONED_IN),
+    focusMinutes: focus?.summary.totalMinutes,
   });
 }
 
@@ -225,11 +309,16 @@ export const getItem = defineTool({
   input: {
     itemId: itemId(),
     history: z.boolean().optional().describe("Also who changed what, and when"),
+    commentsBefore: name()
+      .optional()
+      .describe(
+        "Comment ID to read older comments before (pass nextCommentsBefore or a comment's id)",
+      ),
   },
   async run(input, { api }) {
     const id = await findItemId(api, input.itemId);
     const [item, timeline] = await Promise.all([
-      Names.load(api).then((names) => readItem(api, id, names)),
+      Names.load(api).then((names) => readItem(api, id, names, input.commentsBefore)),
       input.history
         ? api.get<{ entries: ItemTimelineEntry[] }>(path`/api/items/${id}/timeline`, { limit: 50 })
         : undefined,

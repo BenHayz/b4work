@@ -379,6 +379,7 @@ interface PlannedComment {
   body: string;
   threadId: string | null;
   createdAt?: string;
+  editedAt?: string | null;
 }
 
 interface PlannedSmartView {
@@ -2473,6 +2474,8 @@ function parseB4WorkJson(
         typeof c.createdAt === "string"
           ? (parseStrictIsoTimestamp(c.createdAt) ?? undefined)
           : undefined;
+      const editedAt =
+        typeof c.editedAt === "string" ? (parseStrictIsoTimestamp(c.editedAt) ?? null) : null;
       comments.push({
         ...(originalId ? { originalId } : {}),
         itemRefKey: `bh_it_${oldItemId}`,
@@ -2482,6 +2485,7 @@ function parseB4WorkJson(
         body,
         threadId,
         createdAt,
+        editedAt,
       });
     }
   }
@@ -4798,6 +4802,7 @@ export function commitWorkspaceImport(
             body: rewriteMentions(cmt.body),
             threadId: cmt.threadId,
             createdAt: cmt.createdAt,
+            editedAt: cmt.editedAt ?? null,
           },
           batchOpts,
         );

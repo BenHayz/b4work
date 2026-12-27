@@ -1,7 +1,10 @@
+import type { AddressInfo } from "node:net";
 import type { Actor, Status } from "@b4work/contracts";
 import { B4WorkCore } from "@b4work/core";
+import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { openDataFile } from "../mcp/api.ts";
+import { createApp } from "../app.ts";
+import { connectToDaemon, openDataFile } from "../mcp/api.ts";
 import { type Agent, connectAgent } from "./agent.ts";
 
 const TODAY = "2026-12-22";
@@ -118,7 +121,7 @@ describe("What agents read in B4Work", () => {
 
     const briefing = await agent.use("get_briefing");
     expect(briefing).toMatchObject({
-      date: TODAY,
+      date: "2026-12-22, Tuesday",
       waitingForUser: [{ title: "Fix the menu", waitingNote: "Which color?" }],
       fromEarlier: [{ title: "Pay the rent", scheduledFor: "2026-12-19" }],
       counts: { openItems: 3, inIntake: 1 },
@@ -586,12 +589,20 @@ describe("What agents read in B4Work", () => {
 
       clock = new Date("2026-12-22T12:00:00");
 
-      const fullBriefing = await timedAgent.use("get_briefing");
+      const fullBriefing = await timedAgent.use("get_briefing", { week: "this" });
       expect(fullBriefing.counts).toMatchObject({
         forLater: 4,
         inLaterOver4Weeks: 3,
         untouchedOver90Days: 2,
       });
+      expect(fullBriefing.weeklyReview).toMatchObject({
+        untouchedOver90Days: 2,
+      });
+      expect(titles(fullBriefing.weeklyReview.later).sort()).toEqual([
+        "Old personal later",
+        "Old private later",
+        "Old website later",
+      ]);
       const fullUntouched = await timedAgent.use("list_items", {
         view: "Untouched for a long time",
       });
@@ -605,11 +616,15 @@ describe("What agents read in B4Work", () => {
       timedCore.setModuleConfig("agents", { globalMode: "per_space" });
       timedCore.setModuleConfig("agents", { spaceId: allowed.space.id, enabled: true });
 
-      const scopedBriefing = await timedAgent.use("get_briefing");
+      const scopedBriefing = await timedAgent.use("get_briefing", { week: "this" });
       expect(scopedBriefing.counts).toMatchObject({
         forLater: 2,
         inLaterOver4Weeks: 1,
         untouchedOver90Days: 1,
+      });
+      expect(scopedBriefing.weeklyReview).toMatchObject({
+        untouchedOver90Days: 1,
+        later: [expect.objectContaining({ title: "Old website later" })],
       });
       const scopedUntouched = await timedAgent.use("list_items", {
         view: "Untouched for a long time",
@@ -619,6 +634,270 @@ describe("What agents read in B4Work", () => {
     } finally {
       await timedAgent.close();
       timedCore.close();
+    }
+  });
+
+  it("gives accurate weekly review numbers on Monday morning matching the app, and excludes closed Spaces (#111)", async () => {
+    let now = new Date("2026-12-28T09:00:00"); // Monday
+    const clock = () => now;
+    const mondayCore = new B4WorkCore(":memory:", { clock });
+    const work = mondayCore.createSpace({ name: "Work", template: "project" }).space;
+    const routines = mondayCore.createSpace({ name: "Routines", template: "habits" }).space;
+    const books = mondayCore.createSpace({ name: "Books", template: "life_area" }).space;
+    mondayCore.setModuleConfig("habits", { spaceId: books.id, enabled: true });
+
+    // Last week (2026-12-21 to 2026-12-27): completed offer with 95m focus, habit "Read" ticked twice
+    now = new Date("2026-12-21T10:00:00");
+    const offer = mondayCore.createItem({
+      spaceId: work.id,
+      title: "Write the offer",
+      estimatedMinutes: 60,
+    });
+    const read = mondayCore.createHabit({ spaceId: routines.id, title: "Read", targetPerWeek: 7 });
+    const secretItem = mondayCore.createItem({ spaceId: books.id, title: "Secret manuscript" });
+    const secretHabit = mondayCore.createHabit({
+      spaceId: books.id,
+      title: "Secret read",
+      targetPerWeek: 7,
+    });
+
+    now = new Date("2026-12-24T14:00:00");
+    mondayCore.logManualFocusSession({
+      itemId: offer.id,
+      actualMinutes: 60,
+      dateKey: "2026-12-24",
+    });
+    mondayCore.logManualFocusSession({
+      itemId: offer.id,
+      actualMinutes: 35,
+      dateKey: "2026-12-24",
+    });
+    mondayCore.logHabit({
+      habitId: read.id,
+      dateKey: "2026-12-24",
+      completed: true,
+      note: "Chapter 4",
+    });
+    mondayCore.logManualFocusSession({
+      itemId: secretItem.id,
+      actualMinutes: 50,
+      dateKey: "2026-12-24",
+    });
+    mondayCore.logHabit({ habitId: secretHabit.id, dateKey: "2026-12-24", completed: true });
+
+    now = new Date("2026-12-25T16:00:00");
+    mondayCore.updateItem(offer.id, { completedAt: now.toISOString() });
+    mondayCore.logHabit({ habitId: read.id, dateKey: "2026-12-25", completed: true });
+    mondayCore.updateItem(secretItem.id, { completedAt: now.toISOString() });
+
+    // Close Books to agents, then step forward to Monday Dec 28
+    mondayCore.setModuleConfig("agents", { spaceId: books.id, enabled: false });
+    now = new Date("2026-12-28T09:00:00");
+
+    const mondayAgent = await connectAgent(await openDataFile(mondayCore), { clock });
+    try {
+      // 1. Prompt instructs reading last week with week: "last" and habits with from/to
+      const { messages } = await mondayAgent.client.getPrompt({ name: "weekly_review" });
+      const promptText = (messages[0]?.content as { text: string }).text;
+      expect(promptText).toContain("from 2026-12-21 to 2026-12-27");
+      expect(promptText).toContain('b4work_get_briefing with week: "last"');
+      expect(promptText).toContain("b4work_list_habits with from 2026-12-21 and to 2026-12-27");
+      expect(promptText).toContain('"Weekly review · Dec 21 – 27, 2026"');
+
+      // 2. Briefing with week: "last" has Monday weekday and exact app numbers (minus closed Books)
+      const appReview = mondayCore.getWeeklyReview(
+        { week: "last" },
+        { agentSpaceScope: mondayCore.getAgentAccess().scope },
+      );
+      const briefing = await mondayAgent.use("get_briefing", { week: "last" });
+      expect(briefing.date).toBe("2026-12-28, Monday");
+      expect(briefing.weeklyReview).toMatchObject({
+        from: "2026-12-21",
+        to: "2026-12-27",
+        total: {
+          itemsDone: appReview.done.total.itemsDone,
+          focusMinutes: appReview.done.total.focusMinutes,
+          focusSessions: appReview.done.total.focusSessions,
+        },
+        estimates: { items: 1, estimatedMinutes: 60, focusMinutes: 95 },
+        habits: [
+          {
+            id: read.id.slice(0, 8),
+            title: "Read",
+            space: "Routines",
+            daysDone: 2,
+            daysPlanned: 7,
+          },
+        ],
+        doneItems: [{ title: "Write the offer", space: "Work", date: "2026-12-25" }],
+      });
+      expect(briefing.weeklyReview.bySpace).toEqual([
+        { space: "Work", itemsDone: 1, focusMinutes: 95, focusSessions: 2 },
+        { space: "Routines", habitsDone: 2 },
+      ]);
+      expect(JSON.stringify(briefing)).not.toContain("Secret");
+      expect(JSON.stringify(briefing)).not.toContain("Books");
+
+      // 3. list_habits with from/to shows logged days and notes in last week (not 0 from new week)
+      const habitsRange = await mondayAgent.use("list_habits", {
+        from: "2026-12-21",
+        to: "2026-12-27",
+      });
+      expect(habitsRange).toEqual({
+        from: "2026-12-21",
+        to: "2026-12-27",
+        total: 1,
+        habits: [
+          {
+            id: read.id.slice(0, 8),
+            title: "Read",
+            space: "Routines",
+            daysPerWeek: 7,
+            doneToday: false,
+            doneThisWeek: 0,
+            doneInRange: 2,
+            days: [{ date: "2026-12-24", note: "Chapter 4" }, { date: "2026-12-25" }],
+          },
+        ],
+      });
+
+      // 4. get_space_context reports last-7-days focus time alongside done items
+      const workContext = await mondayAgent.use("get_space_context", { space: "Work" });
+      expect(workContext.counts).toMatchObject({
+        doneInLast7Days: 1,
+        focusMinutesInLast7Days: 95,
+      });
+    } finally {
+      await mondayAgent.close();
+      mondayCore.close();
+    }
+  });
+
+  it("includes focusMinutes on b4work_get_item next to estimatedMinutes, omitted when 0 or Today is off (#111)", async () => {
+    const offer = core.createItem({
+      spaceId: website,
+      title: "Write the offer",
+      estimatedMinutes: 60,
+    });
+    const plain = core.createItem({ spaceId: website, title: "Plain item" });
+    core.logManualFocusSession({ itemId: offer.id, actualMinutes: 45, dateKey: "2026-12-21" });
+    core.logManualFocusSession({ itemId: offer.id, actualMinutes: 50, dateKey: TODAY });
+
+    const withFocus = await agent.use("get_item", { itemId: offer.id });
+    expect(withFocus).toMatchObject({ estimatedMinutes: 60, focusMinutes: 95 });
+    const keys = Object.keys(withFocus);
+    expect(keys.indexOf("focusMinutes")).toBe(keys.indexOf("estimatedMinutes") + 1);
+
+    const withoutFocus = await agent.use("get_item", { itemId: plain.id });
+    expect(withoutFocus).not.toHaveProperty("focusMinutes");
+
+    // When Today/focus is disabled, focusMinutes is omitted without failing get_item
+    core.setModuleConfig("today", { globalMode: "disabled" });
+    const whenTodayOff = await agent.use("get_item", { itemId: offer.id });
+    expect(whenTodayOff).toMatchObject({ title: "Write the offer", estimatedMinutes: 60 });
+    expect(whenTodayOff).not.toHaveProperty("focusMinutes");
+  });
+
+  it("supports list_habits date ranges and validation across both direct and HTTP daemon MCP backends (#111)", async () => {
+    const read = core.createHabit({ spaceId: null, title: "Read", targetPerWeek: 5 });
+    core.logHabit({
+      habitId: read.id,
+      dateKey: "2026-12-18",
+      completed: true,
+      note: "Finished intro",
+    });
+    core.logHabit({
+      habitId: read.id,
+      dateKey: "2026-12-19",
+      completed: false,
+      note: "Too tired",
+    });
+
+    const { fetch } = createApp(core, {
+      authToken: "human-token-habits-range-0123",
+      agentToken: "agent-token-habits-range-0123",
+    });
+    const server = serve({ fetch, hostname: "127.0.0.1", port: 0 });
+    if (!server.listening) await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const httpAgent = await connectAgent(connectToDaemon(url, "agent-token-habits-range-0123"));
+    try {
+      for (const client of [agent, httpAgent]) {
+        const res = await client.use("list_habits", { from: "2026-12-14", to: "2026-12-20" });
+        expect(res).toEqual({
+          from: "2026-12-14",
+          to: "2026-12-20",
+          total: 1,
+          habits: [
+            {
+              id: read.id.slice(0, 8),
+              title: "Read",
+              daysPerWeek: 5,
+              doneToday: false,
+              doneThisWeek: 0,
+              doneInRange: 1,
+              days: [
+                { date: "2026-12-18", note: "Finished intro" },
+                { date: "2026-12-19", done: false, note: "Too tired" },
+              ],
+            },
+          ],
+        });
+        expect(await client.fail("list_habits", { to: "2026-12-20" })).toContain('Give "from"');
+        expect(
+          await client.fail("list_habits", { from: "2026-12-22", to: "2026-12-20" }),
+        ).toContain('"from" must be on or before "to"');
+        expect(
+          await client.fail("list_habits", { from: "2025-01-01", to: "2026-12-20" }),
+        ).toContain("371 days");
+      }
+    } finally {
+      await httpAgent.close();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("finds active habits in b4work_search while respecting module gating and closed Spaces (#111)", async () => {
+    const health = core.createSpace({ name: "Health", template: "habits" }).space;
+    const books = core.createSpace({ name: "Books", template: "habits" }).space;
+    const walk = core.createHabit({
+      spaceId: health.id,
+      title: "Walk",
+      description: "Around the park",
+      targetPerWeek: 5,
+    });
+    core.createHabit({ spaceId: books.id, title: "Walk and listen", targetPerWeek: 3 });
+    core.setModuleConfig("agents", { spaceId: books.id, enabled: false });
+
+    const found = await agent.use("search", { query: "walk" });
+    expect(found).toEqual({
+      found: 1,
+      results: [{ kind: "habit", id: walk.id.slice(0, 8), title: "Walk", space: "Health" }],
+    });
+    expect(await agent.use("search", { query: "park", kind: "habit" })).toEqual({
+      found: 1,
+      results: [
+        {
+          kind: "habit",
+          id: walk.id.slice(0, 8),
+          title: "Walk",
+          space: "Health",
+          text: "Around the park",
+        },
+      ],
+    });
+    expect(await agent.use("search", { query: "walk", kind: "item" })).toEqual({ found: 0 });
+    expect(await agent.fail("search", { query: "walk", space: "Books" })).toBe(
+      "Error: Agents are switched off in Books.",
+    );
+
+    // When Habits module is switched off, search does not expose or return habits
+    core.setModuleConfig("habits", { globalMode: "disabled" });
+    const noHabitsAgent = await connectAgent(await openDataFile(core));
+    try {
+      expect(await noHabitsAgent.use("search", { query: "walk" })).toEqual({ found: 0 });
+    } finally {
+      await noHabitsAgent.close();
     }
   });
 });

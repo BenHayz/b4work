@@ -163,4 +163,42 @@ describe("Database migration safety & pre-upgrade backups", () => {
     core.createItem({ title: "In-memory migrate" });
     core.close();
   });
+
+  it("enables Agents by default on new habits-template Spaces while core:18 keeps existing pre-upgrade ones off (#111)", () => {
+    const dir = makeTempDir();
+    const dbPath = join(dir, "habits-upgrade.sqlite");
+
+    // Create a DB with two habits-template Spaces: one untouched, one explicitly enabled for Agents
+    const initial = new B4WorkCore(dbPath);
+    const legacyOff = initial.createSpace({ name: "Routines", template: "habits" }).space;
+    const legacyExplicitOn = initial.createSpace({ name: "Guitar", template: "habits" }).space;
+    initial.setModuleConfig("agents", { spaceId: legacyExplicitOn.id, enabled: true });
+    // Also a brand-new habits Space starts with Agents enabled now
+    expect(initial.isModuleEnabled("agents", legacyOff.id)).toBe(true);
+    initial.close();
+
+    // Roll back migration core:18 and simulate pre-core:18 state (no explicit agents row on legacyOff)
+    const raw = new DatabaseSync(dbPath);
+    try {
+      raw.exec("DELETE FROM schema_migrations WHERE namespace = 'core' AND id = 18;");
+      raw
+        .prepare("DELETE FROM module_configs WHERE module_id = 'agents' AND space_id = ?")
+        .run(legacyOff.id);
+      raw.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } finally {
+      raw.close();
+    }
+
+    // Upgrading with allowMigrate: true pins legacyOff to Agents OFF, keeps legacyExplicitOn ON,
+    // and newly created habits Spaces after upgrade start with Agents ON.
+    const upgraded = new B4WorkCore(dbPath, { allowMigrate: true });
+    try {
+      expect(upgraded.isModuleEnabled("agents", legacyOff.id)).toBe(false);
+      expect(upgraded.isModuleEnabled("agents", legacyExplicitOn.id)).toBe(true);
+      const freshHabits = upgraded.createSpace({ name: "Piano", template: "habits" }).space;
+      expect(upgraded.isModuleEnabled("agents", freshHabits.id)).toBe(true);
+    } finally {
+      upgraded.close();
+    }
+  });
 });

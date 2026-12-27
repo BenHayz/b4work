@@ -124,6 +124,7 @@ import type {
   UpdateFieldDefinitionInput,
   UpdateFirstStepsInput,
   UpdateHabitInput,
+  UpdateItemCommentInput,
   UpdateItemInput,
   UpdateLabelInput,
   UpdatePageInput,
@@ -1149,7 +1150,10 @@ export class B4WorkCore {
   // Item Thread Comments & Per-Item Activity Timeline (Wave 14A)
   // -------------------------------------------------------------------------
 
-  listItemComments(itemId: string, options: { limit?: number } = {}): ItemComment[] {
+  listItemComments(
+    itemId: string,
+    options: { limit?: number; beforeId?: string } = {},
+  ): ItemComment[] {
     return commentsDomain.listItemComments(this.ctx, itemId, options);
   }
 
@@ -1159,13 +1163,17 @@ export class B4WorkCore {
 
   getItemTimeline(
     itemId: string,
-    options: { eventLimit?: number; commentLimit?: number } = {},
+    options: commentsDomain.GetItemTimelineOptions = {},
   ): ItemTimelineResponse {
     return commentsDomain.getItemTimeline(this.ctx, itemId, options);
   }
 
   createItemComment(input: CreateItemCommentInput, options: MutationOptions = {}): ItemComment {
     return commentsDomain.createItemComment(this.ctx, input, options);
+  }
+
+  updateItemComment(input: UpdateItemCommentInput, options: MutationOptions = {}): ItemComment {
+    return commentsDomain.updateItemComment(this.ctx, input, options);
   }
 
   insertImportedComment(
@@ -1178,6 +1186,7 @@ export class B4WorkCore {
       body: string;
       threadId: string | null;
       createdAt?: string;
+      editedAt?: string | null;
     },
     options: MutationOptions = {},
   ): ItemComment {
@@ -1293,8 +1302,11 @@ export class B4WorkCore {
     return todayDomain.getEveningDraft(this.ctx, dateKey);
   }
 
-  getWeeklyReview(query?: WeeklyReviewQuery): WeeklyReview {
-    return getWeeklyReview(this.ctx, query);
+  getWeeklyReview(
+    query?: WeeklyReviewQuery,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): WeeklyReview {
+    return getWeeklyReview(this.ctx, query, options);
   }
 
   listOldLaterItems(
@@ -1344,6 +1356,8 @@ export class B4WorkCore {
       spaceId?: string | null;
       includeArchived?: boolean;
       archivedOnly?: boolean;
+      from?: string;
+      to?: string;
     } = {},
   ): HabitWithProgress[] {
     return habitsDomain.listHabits(this.ctx, options);

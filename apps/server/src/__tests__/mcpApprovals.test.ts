@@ -403,4 +403,145 @@ describe("What agents ask approval for", () => {
       timedCore.close();
     }
   });
+
+  it("lets an agent see a newly approved habits-template Space right away and add habits to it (#111)", async () => {
+    await ask("create_space", { name: "Guitar", template: "habits" }, "Add Guitar Space");
+    approveAll();
+
+    // Agent immediately sees Guitar and can propose adding a habit there
+    const briefing = await agent.use("get_briefing");
+    expect(briefing.spaces.map((s: { name: string }) => s.name)).toContain("Guitar");
+
+    await ask(
+      "create_habit",
+      { space: "Guitar", title: "Scales", daysPerWeek: 5 },
+      "Add Scales habit",
+    );
+    approveAll();
+
+    const listed = await agent.use("list_habits", { space: "Guitar" });
+    expect(listed.habits).toMatchObject([{ title: "Scales", space: "Guitar", daysPerWeek: 5 }]);
+  });
+
+  it("refuses with a clear closed-Space message when asking for habits in a Space with Agents off (#111)", async () => {
+    const books = core.createSpace({ name: "Books", template: "habits" }).space;
+    core.createHabit({ spaceId: books.id, title: "Practice", targetPerWeek: 5 });
+    core.createHabit({ spaceId: null, title: "Read", targetPerWeek: 7 });
+    core.setModuleConfig("agents", { spaceId: books.id, enabled: false });
+
+    expect(await agent.fail("list_habits", { space: "Books" })).toBe(
+      "Error: Agents are switched off in Books.",
+    );
+    expect(
+      await agent.fail("propose_action", {
+        action: "create_habit",
+        input: { space: "Books", title: "Scales" },
+        title: "Add Scales",
+      }),
+    ).toBe("Error: Agents are switched off in Books.");
+    for (const [action, input] of [
+      ["log_habit", { habitId: "Practice", date: TODAY, done: true }],
+      ["log_habit", { habitId: "Practice", space: "Books", date: TODAY, done: true }],
+      ["update_habit", { habitId: "Practice", daysPerWeek: 6 }],
+      ["delete_habit", { habitId: "Practice" }],
+    ] as const) {
+      expect(
+        await agent.fail("propose_action", { action, input, title: "Touch Practice" }),
+        action,
+      ).toBe("Error: Agents are switched off in Books.");
+    }
+
+    // In per_space mode, unspaced habits refuse cleanly rather than pretending not to exist
+    core.setModuleConfig("agents", { globalMode: "per_space" });
+    core.setModuleConfig("agents", { spaceId, enabled: true });
+    expect(
+      await agent.fail("propose_action", {
+        action: "log_habit",
+        input: { habitId: "Read", date: TODAY, done: true },
+        title: "Tick Read",
+      }),
+    ).toBe("Error: Agents are only turned on in chosen Spaces, not outside of Spaces.");
+    expect(core.listProposals()).toEqual([]);
+  });
+
+  it("asks back with Spaces and IDs when multiple habits share a name instead of taking the first (#111)", async () => {
+    const health = core.createSpace({ name: "Health", template: "habits" }).space;
+    const band = core.createSpace({ name: "Band", template: "habits" }).space;
+    const healthPractice = core.createHabit({
+      spaceId: health.id,
+      title: "Practice",
+      targetPerWeek: 3,
+    });
+    const bandPractice = core.createHabit({
+      spaceId: band.id,
+      title: "Practice",
+      targetPerWeek: 4,
+    });
+
+    const expectedError = `Error: Several habits are called "Practice": Health (${healthPractice.id.slice(0, 8)}), Band (${bandPractice.id.slice(0, 8)}). Give the Space or the ID of the one you mean.`;
+    expect(
+      await agent.fail("propose_action", {
+        action: "log_habit",
+        input: { habitId: "Practice", date: TODAY, done: true },
+        title: "Tick Practice",
+      }),
+    ).toBe(expectedError);
+    expect(
+      await agent.fail("propose_action", {
+        action: "update_habit",
+        input: { habitId: "Practice", daysPerWeek: 5 },
+        title: "Update Practice",
+      }),
+    ).toBe(expectedError);
+    expect(
+      await agent.fail("propose_action", {
+        action: "delete_habit",
+        input: { habitId: "Practice" },
+        title: "Delete Practice",
+      }),
+    ).toBe(expectedError);
+    expect(core.listProposals()).toEqual([]);
+
+    // Disambiguating with `space: "Band"` or the short ID targets Band's habit, leaving Health untouched
+    await ask(
+      "log_habit",
+      { habitId: "Practice", space: "Band", date: TODAY, done: true },
+      "Tick Band practice",
+    );
+    await ask(
+      "update_habit",
+      { habitId: bandPractice.id.slice(0, 8), daysPerWeek: 5 },
+      "Change Band practice goal",
+    );
+    approveAll();
+
+    expect(core.getHabit(healthPractice.id)?.targetPerWeek).toBe(3);
+    expect(core.getHabit(bandPractice.id)?.targetPerWeek).toBe(5);
+    const bandList = core.listHabits({ dateKey: TODAY, spaceId: band.id });
+    const healthList = core.listHabits({ dateKey: TODAY, spaceId: health.id });
+    expect(bandList[0]?.completedToday).toBe(true);
+    expect(healthList[0]?.completedToday).toBe(false);
+
+    // Two habits with the same name in the SAME Space also refuse until an ID is given
+    const secondBandPractice = core.createHabit({
+      spaceId: band.id,
+      title: "Practice",
+      targetPerWeek: 2,
+    });
+    expect(
+      await agent.fail("propose_action", {
+        action: "delete_habit",
+        input: { habitId: "Practice", space: "Band" },
+        title: "Delete Band practice",
+      }),
+    ).toBe(
+      `Error: Several habits are called "Practice": Band (${bandPractice.id.slice(0, 8)}), Band (${secondBandPractice.id.slice(0, 8)}). Give the Space or the ID of the one you mean.`,
+    );
+
+    // Deleting by ID deletes only the chosen habit
+    await ask("delete_habit", { habitId: secondBandPractice.id.slice(0, 8) }, "Delete duplicate");
+    approveAll();
+    expect(core.getHabit(bandPractice.id)).not.toBeNull();
+    expect(core.getHabit(secondBandPractice.id)).toBeNull();
+  });
 });

@@ -44,6 +44,7 @@ import {
   UpdateFieldDefinitionInputSchema,
   UpdateFirstStepsInputSchema,
   UpdateHabitInputSchema,
+  UpdateItemCommentInputSchema,
   UpdateItemInputSchema,
   UpdateLabelInputSchema,
   UpdatePageInputSchema,
@@ -54,6 +55,7 @@ import {
   UpdateUserPageTemplateInputSchema,
   UpsertDailyLogInputSchema,
   WelcomeBackClearInputSchema,
+  validateItemLinkUrl,
 } from "@b4work/contracts";
 import { z } from "zod";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
@@ -815,6 +817,16 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     execute: (core, input, options) => core.createItemComment(input, options),
   }),
   defineCommand({
+    id: "items.update_comment",
+    owner: "core",
+    title: "Edit Item Comment",
+    description: "Edit a human-authored comment in an item's thread (human-only)",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateItemCommentInputSchema,
+    execute: (core, input, options) => core.updateItemComment(input, options),
+  }),
+  defineCommand({
     id: "items.delete_comment",
     owner: "core",
     title: "Delete Item Comment",
@@ -1064,6 +1076,7 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "statuses.create",
   "statuses.update",
   "statuses.delete",
+  "items.update_comment",
   "items.delete_comment",
   "items.reply_and_handback",
   "items.handoff_to_agent",
@@ -1169,6 +1182,19 @@ export class CommandRegistry {
       }
     }
     const parsed = def.inputSchema.parse(rawPayload) as Record<string, unknown>;
+    if (commandId === "items.create" && parsed.meta && typeof parsed.meta === "object") {
+      const links = (parsed.meta as { links?: unknown }).links;
+      if (Array.isArray(links)) {
+        for (const entry of links) {
+          const url =
+            entry && typeof entry === "object" ? (entry as { url?: unknown }).url : undefined;
+          const check = validateItemLinkUrl(url);
+          if (!check.ok) {
+            throw new B4WorkError("VALIDATION", check.error);
+          }
+        }
+      }
+    }
     if (commandId === "items.add_comment" && parsed.kind === "answer") {
       throw new B4WorkError(
         "VALIDATION",

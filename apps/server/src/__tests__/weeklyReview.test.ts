@@ -29,7 +29,7 @@ describe("the routes of the weekly review", () => {
       body: JSON.stringify(input),
     });
 
-  it("give the review of this week or the last one, to people only", async () => {
+  it("give the review of this week or the last one, scoped for agents", async () => {
     const weekOf = async (response: Response) => {
       expect(response.status).toBe(200);
       const { review } = (await response.json()) as { review: WeeklyReview };
@@ -41,9 +41,41 @@ describe("the routes of the weekly review", () => {
       "2026-12-28",
       "2027-01-03",
     ]);
-    expect((await read("?date=2027-01-05&week=last", AGENT_TOKEN)).status).toBe(403);
+    expect(await weekOf(await read("?date=2027-01-05&week=last", AGENT_TOKEN))).toEqual([
+      "2026-12-28",
+      "2027-01-03",
+    ]);
     expect((await read("?week=next")).status).toBe(400);
     expect((await read("?date=tomorrow")).status).toBe(400);
+
+    // Closed Spaces never leak into an agent's weekly review
+    const open = core.createSpace({ name: "Work", template: "project" }).space;
+    const closed = core.createSpace({ name: "Books", template: "life_area" }).space;
+    core.setModuleConfig("habits", { spaceId: open.id, enabled: true });
+    core.setModuleConfig("habits", { spaceId: closed.id, enabled: true });
+    const openItem = core.createItem({ spaceId: open.id, title: "Ship footer" });
+    core.updateItem(openItem.id, { completedAt: "2026-12-22T12:00:00" });
+    core.logManualFocusSession({ itemId: openItem.id, actualMinutes: 40, dateKey: "2026-12-22" });
+    const closedItem = core.createItem({ spaceId: closed.id, title: "Secret chapter" });
+    core.updateItem(closedItem.id, { completedAt: "2026-12-22T12:00:00" });
+    core.logManualFocusSession({ itemId: closedItem.id, actualMinutes: 60, dateKey: "2026-12-22" });
+    const openHabit = core.createHabit({ spaceId: open.id, title: "Review PRs", targetPerWeek: 5 });
+    core.logHabit({ habitId: openHabit.id, dateKey: "2026-12-22", completed: true });
+    const closedHabit = core.createHabit({ spaceId: closed.id, title: "Secret reading" });
+    core.logHabit({ habitId: closedHabit.id, dateKey: "2026-12-22", completed: true });
+
+    core.setModuleConfig("agents", { spaceId: closed.id, enabled: false });
+
+    const agentRes = await read("?week=this", AGENT_TOKEN);
+    expect(agentRes.status).toBe(200);
+    const agentText = await agentRes.text();
+    expect(agentText).not.toContain("Secret chapter");
+    expect(agentText).not.toContain("Secret reading");
+    expect(agentText).not.toContain("Books");
+    const { review: agentReview } = JSON.parse(agentText) as { review: WeeklyReview };
+    expect(agentReview.done.total).toMatchObject({ itemsDone: 1, focusMinutes: 40 });
+    expect(agentReview.done.habits.map((h) => h.title)).toEqual(["Review PRs"]);
+    expect(agentReview.done.spaces.map((s) => s.space?.name)).toEqual(["Work"]);
   });
 
   it("write the page of a week, but only for people", async () => {
@@ -61,7 +93,7 @@ describe("the routes of the weekly review", () => {
     expect(core.listPages({ kind: "doc" })).toHaveLength(1);
   });
 
-  it("filters later items and untouchedBacklogCount strictly by agent Space access", () => {
+  it("filters later items and untouchedBacklogCount strictly by agent Space access", async () => {
     const allowed = core.createSpace({ name: "Website", template: "project" });
     const blocked = core.createSpace({ name: "Private", template: "project" });
 
@@ -117,6 +149,17 @@ describe("the routes of the weekly review", () => {
       "Website later 2",
     ]);
     expect(scoped.untouchedBacklogCount).toBe(1);
+
+    // HTTP GET /api/weekly-review for an agent enforces the exact same per_space scope
+    const httpScopedRes = await read("?week=this", AGENT_TOKEN);
+    expect(httpScopedRes.status).toBe(200);
+    const { review: httpScoped } = (await httpScopedRes.json()) as { review: WeeklyReview };
+    expect(httpScoped.later.total).toBe(2);
+    expect(httpScoped.later.items.map(({ item }) => item.title)).toEqual([
+      "Website later 1",
+      "Website later 2",
+    ]);
+    expect(httpScoped.untouchedBacklogCount).toBe(1);
 
     // Global agents mode with one Space explicitly opted out keeps global + allowed Space
     core.setModuleConfig("agents", { globalMode: "enabled" });

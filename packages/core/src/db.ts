@@ -1227,6 +1227,58 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE event_log ADD COLUMN redacted_at TEXT;
     `,
   },
+  {
+    id: 17,
+    namespace: "core",
+    name: "item_comments_edited_at",
+    // Records when a comment was explicitly edited so the UI shows "Edited" without false
+    // positives from JSON imports or delete+undo.
+    sql: `
+      ALTER TABLE item_comments ADD COLUMN edited_at TEXT;
+    `,
+  },
+  {
+    id: 18,
+    namespace: "core",
+    name: "preserve_existing_habits_space_agents_off",
+    // Existing "Routines and habits" Spaces started with Agents off by default. Now that new ones
+    // start with Agents on, pin existing ones without an explicit override to off so upgrading
+    // never silently opens a previously closed Space to agents.
+    run: (db, nowIso) => {
+      const existingHabitsSpaces = db
+        .prepare(
+          `SELECT s.id
+           FROM spaces s
+           WHERE s.template = 'habits'
+             AND NOT EXISTS (
+               SELECT 1 FROM module_configs mc
+               WHERE mc.module_id = 'agents'
+                 AND mc.space_id = s.id
+                 AND mc.space_enabled IS NOT NULL
+             )`,
+        )
+        .all() as Array<{ id: string }>;
+      const existingRow = db.prepare(
+        "SELECT id FROM module_configs WHERE module_id = 'agents' AND space_id = ?",
+      );
+      const updateStmt = db.prepare(
+        "UPDATE module_configs SET space_enabled = 0, updated_at = ? WHERE id = ?",
+      );
+      const insertStmt = db.prepare(
+        `INSERT INTO module_configs
+           (id, module_id, space_id, global_mode, space_enabled, settings_json, updated_at)
+         VALUES (?, 'agents', ?, NULL, 0, '{}', ?)`,
+      );
+      for (const { id } of existingHabitsSpaces) {
+        const row = existingRow.get(id) as { id: string } | undefined;
+        if (row) {
+          updateStmt.run(nowIso, row.id);
+        } else {
+          insertStmt.run(randomUUID(), id, nowIso);
+        }
+      }
+    },
+  },
 ];
 
 export class SqliteConnection {

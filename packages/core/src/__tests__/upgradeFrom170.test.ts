@@ -97,7 +97,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(24);
+      expect(liveMigs).toBe(26);
 
       // Core reads and full workspace JSON export succeed with all realistic v1.7.0 data intact
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-26" });
@@ -118,6 +118,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
       expect(exported.labels.length).toBe(4);
       expect(exported.focusSessions.length).toBe(1);
       expect(exported.itemComments.length).toBe(3);
+      expect(exported.itemComments.every((c) => c.editedAt === null)).toBe(true);
       expect(exported.proposals.length).toBe(2);
       expect(exported.standingOrders.length).toBe(1);
       expect(exported.smartViews.length).toBe(1);
