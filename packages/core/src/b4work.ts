@@ -124,6 +124,7 @@ import type {
   UpdateFieldDefinitionInput,
   UpdateFirstStepsInput,
   UpdateHabitInput,
+  UpdateItemCommentInput,
   UpdateItemInput,
   UpdateLabelInput,
   UpdatePageInput,
@@ -1142,7 +1143,10 @@ export class B4WorkCore {
   // Item Thread Comments & Per-Item Activity Timeline (Wave 14A)
   // -------------------------------------------------------------------------
 
-  listItemComments(itemId: string, options: { limit?: number } = {}): ItemComment[] {
+  listItemComments(
+    itemId: string,
+    options: { limit?: number; beforeId?: string } = {},
+  ): ItemComment[] {
     return commentsDomain.listItemComments(this.ctx, itemId, options);
   }
 
@@ -1152,13 +1156,17 @@ export class B4WorkCore {
 
   getItemTimeline(
     itemId: string,
-    options: { eventLimit?: number; commentLimit?: number } = {},
+    options: commentsDomain.GetItemTimelineOptions = {},
   ): ItemTimelineResponse {
     return commentsDomain.getItemTimeline(this.ctx, itemId, options);
   }
 
   createItemComment(input: CreateItemCommentInput, options: MutationOptions = {}): ItemComment {
     return commentsDomain.createItemComment(this.ctx, input, options);
+  }
+
+  updateItemComment(input: UpdateItemCommentInput, options: MutationOptions = {}): ItemComment {
+    return commentsDomain.updateItemComment(this.ctx, input, options);
   }
 
   insertImportedComment(
@@ -1171,6 +1179,7 @@ export class B4WorkCore {
       body: string;
       threadId: string | null;
       createdAt?: string;
+      editedAt?: string | null;
     },
     options: MutationOptions = {},
   ): ItemComment {

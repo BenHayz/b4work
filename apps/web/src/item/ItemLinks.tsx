@@ -9,17 +9,21 @@ import {
 } from "@b4work/contracts/itemLinks";
 import {
   CircleDot,
+  Copy,
   FileText,
   GitCommitHorizontal,
   GitPullRequest,
   Globe,
   type LucideIcon,
+  Pencil,
   Plus,
-  X,
+  Trash2,
 } from "lucide-react";
 import { useState } from "react";
 import { completeAddress, shortAddress } from "../lib/addresses.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
+import { useCopyText } from "../lib/useCopyText.ts";
+import { Menu } from "../ui/Menu.tsx";
 import { Section } from "../ui/Section.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
@@ -42,8 +46,16 @@ export function ItemLinks(
   },
 ) {
   const { item, actions, save } = props;
+  const copyText = useCopyText();
   const [isAdding, setIsAdding] = useState(props.startsAdding);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [limitNotice, setLimitNotice] = useState(false);
   const links = readItemLinks(item.meta);
+  const atLimit = links.length >= MAX_ITEM_LINKS;
+
+  if (limitNotice && !atLimit) {
+    setLimitNotice(false);
+  }
 
   /** Another window or an agent can add links at the same time. */
   const without =
@@ -55,17 +67,41 @@ export function ItemLinks(
       },
     });
 
+  /** Replaces an existing link in place so its order in the list stays put. */
+  const replace =
+    (updated: ItemLink) =>
+    ({ meta }: Pick<typeof item, "meta">) => {
+      const current = readItemLinks(meta);
+      const exists = current.some((link) => link.id === updated.id);
+      return {
+        meta: {
+          ...meta,
+          links: exists
+            ? current.map((link) => (link.id === updated.id ? updated : link))
+            : [...current, updated],
+        },
+      };
+    };
+
   return (
     <Section
       title="Links"
       count={links.length}
       action={
-        !isAdding &&
-        links.length < MAX_ITEM_LINKS && (
+        !isAdding && (
           <button
             type="button"
             aria-label="Add a link"
-            onClick={() => setIsAdding(true)}
+            title={atLimit ? `At most ${MAX_ITEM_LINKS} links per item` : undefined}
+            onClick={() => {
+              if (atLimit) {
+                setLimitNotice(true);
+                return;
+              }
+              setLimitNotice(false);
+              setEditingId(null);
+              setIsAdding(true);
+            }}
             className={TOOL_BUTTON}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -79,6 +115,22 @@ export function ItemLinks(
           {links.map((link) => {
             const Icon = ICONS[link.kind];
             const name = link.title ?? link.url;
+            if (editingId === link.id) {
+              return (
+                <li key={link.id} className="p-2">
+                  <LinkForm
+                    mode="edit"
+                    initial={link}
+                    onSubmit={(updated) => {
+                      const updatedName = updated.title ?? updated.url;
+                      actions.change(item, replace(updated), `Changed the link "${updatedName}"`);
+                      setEditingId(null);
+                    }}
+                    onCancel={() => setEditingId(null)}
+                  />
+                </li>
+              );
+            }
             return (
               <li key={link.id} className="flex items-center gap-2 py-1 pr-1.5 pl-3 text-xs">
                 <Icon className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
@@ -91,25 +143,55 @@ export function ItemLinks(
                 >
                   {name}
                 </a>
-                <button
-                  type="button"
-                  aria-label={`Remove the link "${name}"`}
-                  title="Remove"
-                  onClick={() =>
-                    actions.change(item, without(link.id), `Removed the link "${name}"`)
-                  }
-                  className={TOOL_BUTTON}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <Menu
+                  label={`Actions for the link "${name}"`}
+                  groups={[
+                    {
+                      entries: [
+                        {
+                          label: "Change…",
+                          icon: Pencil,
+                          onSelect: () => {
+                            setIsAdding(false);
+                            setLimitNotice(false);
+                            setEditingId(link.id);
+                          },
+                        },
+                        {
+                          label: "Copy address",
+                          icon: Copy,
+                          onSelect: () =>
+                            void copyText(link.url, "the address", `It is ${link.url}.`),
+                        },
+                      ],
+                    },
+                    {
+                      entries: [
+                        {
+                          label: "Remove",
+                          icon: Trash2,
+                          danger: true,
+                          onSelect: () =>
+                            actions.change(item, without(link.id), `Removed the link "${name}"`),
+                        },
+                      ],
+                    },
+                  ]}
+                />
               </li>
             );
           })}
         </ul>
       )}
+      {limitNotice && atLimit && (
+        <p role="alert" className="text-xs text-ink-secondary">
+          At most {MAX_ITEM_LINKS} links per item. Change or remove one to add another.
+        </p>
+      )}
       {isAdding && (
-        <AddLink
-          onAdd={(link) => {
+        <LinkForm
+          mode="add"
+          onSubmit={(link) => {
             void save(without(link.id, link));
             setIsAdding(false);
           }}
@@ -120,33 +202,42 @@ export function ItemLinks(
   );
 }
 
-function AddLink(props: { onAdd: (link: ItemLink) => void; onCancel: () => void }) {
-  const [address, setAddress] = useState("");
-  const [name, setName] = useState("");
+function LinkForm(props: {
+  mode: "add" | "edit";
+  initial?: ItemLink;
+  onSubmit: (link: ItemLink) => void;
+  onCancel: () => void;
+}) {
+  const { mode, initial } = props;
+  const [address, setAddress] = useState(initial?.url ?? "");
+  const [name, setName] = useState(initial?.title ?? "");
   const [isWrong, setIsWrong] = useState(false);
 
-  function add() {
-    const checked = validateItemLinkUrl(completeAddress(address));
+  function submit() {
+    const checked = validateItemLinkUrl(completeAddress(address), { allowAppSchemes: true });
     if (!checked.ok) {
       setIsWrong(true);
       return;
     }
     const { url } = checked;
-    props.onAdd({
-      id: createClientBatchId(),
+    const trimmedName = name.trim();
+    const title = trimmedName || shortAddress(url).slice(0, MAX_ITEM_LINK_TITLE_LEN);
+    const kind = initial && url === initial.url ? initial.kind : inferItemLinkKind(url);
+    props.onSubmit({
+      id: initial?.id ?? createClientBatchId(),
       url,
-      title: name.trim() || shortAddress(url).slice(0, MAX_ITEM_LINK_TITLE_LEN),
-      kind: inferItemLinkKind(url),
+      title,
+      kind,
     });
   }
 
   return (
     <form
-      aria-label="New link"
+      aria-label={mode === "add" ? "New link" : "Change link"}
       className="space-y-2 rounded-lg border border-border-subtle p-3"
       onSubmit={(event) => {
         event.preventDefault();
-        add();
+        submit();
       }}
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
@@ -175,7 +266,7 @@ function AddLink(props: { onAdd: (link: ItemLink) => void; onCancel: () => void 
       </label>
       {isWrong && (
         <p role="alert" className="text-xs text-danger">
-          That is not a web address, such as example.com/plan.
+          Enter a web address (such as example.com/plan) or a message:, obsidian:, or notion: link.
         </p>
       )}
       <label className="block space-y-1 text-xs text-ink-secondary">
@@ -192,7 +283,7 @@ function AddLink(props: { onAdd: (link: ItemLink) => void; onCancel: () => void 
           Cancel
         </button>
         <button type="submit" disabled={!address.trim()} className={SECONDARY_BUTTON}>
-          Add
+          {mode === "add" ? "Add" : "Save"}
         </button>
       </div>
     </form>
