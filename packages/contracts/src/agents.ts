@@ -112,7 +112,7 @@ export const T3_REFUSED_PREFIX = "t3-refused:";
 /**
  * Why a comment cannot be edited by a human user, or `null` if it can.
  * Only human-authored comments that haven't been delivered to or queued for an agent in T3 Code
- * may be edited.
+ * (and aren't system approval records) may be edited.
  */
 export function getCommentEditBlockReason(comment: {
   actorType: string;
@@ -121,6 +121,9 @@ export function getCommentEditBlockReason(comment: {
 }): string | null {
   if (comment.actorType !== "user") {
     return "Only your own comments can be changed.";
+  }
+  if (comment.kind === "approved") {
+    return "An approval record can't be changed here.";
   }
   if (
     comment.threadId?.startsWith(T3_WAITING_PREFIX) ||
@@ -134,6 +137,24 @@ export function getCommentEditBlockReason(comment: {
       : "This reply has already gone to the agent, so it can't be changed here.";
   }
   return null;
+}
+
+/** Text someone can paste into an agent's terminal after answering a question in B4Work. */
+export function answerFollowUpMessage(title: string): string {
+  return `I answered in B4Work: "${title}". Go on.`;
+}
+
+/** Known agent name for a toast or notice, or "the agent" / "The agent" when unknown. */
+export function agentLabelForNotice(
+  item: { agentRef: string | null; meta: Record<string, unknown> },
+  options: { capitalize?: boolean } = {},
+): string {
+  const ref = readAgentRef(item);
+  if (ref) {
+    const known = knownAgentName(ref) ?? knownAgentName(agentIdFromClient(ref));
+    if (known && known !== "Unnamed agent") return known;
+  }
+  return options.capitalize ? "The agent" : "the agent";
 }
 
 export function canEditComment(comment: {

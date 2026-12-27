@@ -12,7 +12,7 @@ import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import type { AgentSpaceScope, CoreContext } from "./context.ts";
 import { excerptAroundWords } from "./excerpts.ts";
 import { createItemTitleResolver } from "./itemBacklinks.ts";
-import { IS_OPEN_SQL } from "./itemSql.ts";
+import { IS_OPEN_SQL, ITEM_PARENT_TITLE_SQL } from "./itemSql.ts";
 import { buildSafeFtsQuery, toIdRange } from "./mappers.ts";
 import { listSpaces } from "./spaces.ts";
 
@@ -46,6 +46,8 @@ interface Condition {
 interface ItemRow {
   id: string;
   space_id: string | null;
+  parent_id: string | null;
+  parent_title: string | null;
   title: string;
   /** Where the words may be, besides the title. */
   text: string;
@@ -68,7 +70,7 @@ interface PageRow {
   updated_at: string;
 }
 
-const ITEM_COLUMNS = `i.id, i.space_id, i.title, i.completed_at, i.archived_at,
+const ITEM_COLUMNS = `i.id, i.space_id, i.parent_id, ${ITEM_PARENT_TITLE_SQL}, i.title, i.completed_at, i.archived_at,
   st."group" AS status_group, i.priority, i.waiting_on, i.scheduled_for, i.due_at, i.updated_at`;
 const ITEM_JOINS = `LEFT JOIN spaces s ON s.id = i.space_id
   LEFT JOIN statuses st ON st.id = i.status_id`;
@@ -198,6 +200,8 @@ function resultReader(
       title: row.title,
       snippet: excerpt(row.title, row.text),
       spaceId: row.space_id,
+      parentId: row.parent_id,
+      parentTitle: row.parent_title ?? null,
       matchSource,
       completed:
         row.completed_at !== null || row.status_group === "done" || row.status_group === "canceled",

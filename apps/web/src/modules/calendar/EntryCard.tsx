@@ -5,7 +5,7 @@ import type { CSSProperties } from "react";
 import { dayInWords, formatHumanDateKey } from "../../lib/date.ts";
 import { startTimeOf } from "../../lib/timeOfDay.ts";
 import { CompleteButton } from "../../ui/CompleteButton.tsx";
-import { Badge, WaitingBadge } from "../../ui/ItemBadges.tsx";
+import { Badge, ParentBadge, WaitingBadge } from "../../ui/ItemBadges.tsx";
 import { type CalendarContext, spaceOf } from "./context.ts";
 import type { Entry } from "./entries.ts";
 
@@ -72,6 +72,24 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
           type="button"
           data-stop
           title={describe(entry, space?.name, todayKey)}
+          aria-label={
+            item.parentTitle
+              ? [
+                  startTime ? `${startTime} ${displayTitle}` : displayTitle,
+                  `part of ${item.parentTitle}`,
+                  isComing && "comes back",
+                  entry.isDue && !isClosed && (isLate ? "overdue" : "due"),
+                  !whole && needsMe && "needs me",
+                  !whole &&
+                    !isClosed &&
+                    !isComing &&
+                    item.waitingOn === "other" &&
+                    (item.waitingNote?.trim() ? `waiting: ${item.waitingNote.trim()}` : "waiting"),
+                ]
+                  .filter(Boolean)
+                  .join(", ")
+              : undefined
+          }
           onClick={() => context.onOpenItem(item.id)}
           className={`block w-full text-left leading-4 outline-hidden after:absolute after:inset-0 after:rounded focus-visible:after:ring-2 focus-visible:after:ring-accent ${
             whole ? "break-words" : "truncate"
@@ -85,27 +103,32 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
         >
           {startTime && <span className="text-ink-secondary">{startTime} </span>}
           {displayTitle}
-          {/* The looks say the same */}
-          <span className="sr-only">
-            {isComing && ", comes back"}
-            {entry.isDue && !isClosed && (isLate ? ", overdue" : ", due")}
-            {!whole && needsMe && ", needs me"}
-            {!whole &&
-              !isClosed &&
-              !isComing &&
-              item.waitingOn === "other" &&
-              (item.waitingNote?.trim() ? `, waiting: ${item.waitingNote.trim()}` : ", waiting")}
-          </span>
+          {/* The looks say the same (when parentTitle is set, aria-label carries the full text) */}
+          {!item.parentTitle && (
+            <span className="sr-only">
+              {isComing && ", comes back"}
+              {entry.isDue && !isClosed && (isLate ? ", overdue" : ", due")}
+              {!whole && needsMe && ", needs me"}
+              {!whole &&
+                !isClosed &&
+                !isComing &&
+                item.waitingOn === "other" &&
+                (item.waitingNote?.trim() ? `, waiting: ${item.waitingNote.trim()}` : ", waiting")}
+            </span>
+          )}
         </button>
-        {whole && !isClosed && (
+        {whole && (
           <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-ink-secondary empty:hidden">
-            {item.estimatedMinutes !== null && (
+            <ParentBadge item={item} />
+            {!isClosed && item.estimatedMinutes !== null && (
               <span>~{formatDuration(item.estimatedMinutes)}</span>
             )}
-            {entry.isDue && (
+            {!isClosed && entry.isDue && (
               <Badge tone={isLate ? "amber" : "sky"}>{isLate ? "Overdue" : "Due"}</Badge>
             )}
-            {!isComing && <WaitingBadge waitingOn={item.waitingOn} note={item.waitingNote} />}
+            {!isClosed && !isComing && (
+              <WaitingBadge waitingOn={item.waitingOn} note={item.waitingNote} />
+            )}
           </div>
         )}
       </div>
@@ -133,6 +156,7 @@ function describe(
   const endTime = typeof item.meta.endTime === "string" ? item.meta.endTime : null;
   return [
     formatMultiDayTitle(item.title, span),
+    item.parentTitle,
     spaceName,
     !isClosed &&
       kind !== "coming" &&

@@ -1195,10 +1195,13 @@ export class CommandRegistry {
         }
       }
     }
-    if (commandId === "items.add_comment" && parsed.kind === "answer") {
+    if (
+      commandId === "items.add_comment" &&
+      (parsed.kind === "answer" || parsed.kind === "approved")
+    ) {
       throw new B4WorkError(
         "VALIDATION",
-        'Proposals for "items.add_comment" cannot use kind "answer"',
+        `Proposals for "items.add_comment" cannot use kind "${parsed.kind}"`,
       );
     }
     if (commandId === "pages.update" && Boolean(parsed.refactorWikiLinks)) {

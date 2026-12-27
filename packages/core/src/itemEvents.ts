@@ -84,10 +84,10 @@ export function listHandovers(ctx: Pick<CoreContext, "conn">, itemId: string): H
 /** Who put the field's current value there. Null when it has none. */
 export function getSetBy(
   ctx: Pick<CoreContext, "conn">,
-  item: Item,
-  field: "agentRef",
+  item: Pick<Item, "id"> & Partial<Pick<Item, "agentRef" | "waitingNote">>,
+  field: "agentRef" | "waitingNote",
 ): Actor | null {
-  if (item[field] === null) return null;
+  if (item[field] === null || item[field] === undefined) return null;
   const undone = getUndoneItemSeqs(ctx, item.id);
   const rows = ctx.conn.db
     .prepare(

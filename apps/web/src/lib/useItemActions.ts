@@ -6,10 +6,12 @@ import type {
   Status,
   UpdateItemInput,
 } from "@b4work/contracts";
+import { agentLabelForNotice } from "@b4work/contracts/agents";
 import { shiftDateKey } from "@b4work/contracts/date";
 import { appendSentence, formatSingleEndedRepeatNote } from "@b4work/contracts/recurrence";
 import { countOf } from "@b4work/contracts/words";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
 import { api } from "./api.ts";
 import { createClientBatchId } from "./batchId.ts";
 import { dayInWords, useTodayDateKey } from "./date.ts";
@@ -21,6 +23,7 @@ import { useFocusTimer } from "./useFocusTimer.ts";
 import {
   type ItemChange,
   type ItemUpdateResponse,
+  invalidateWorkspaceItemQueries,
   queueItemSkip,
   useUpdateItem,
 } from "./useItemMutations.ts";
@@ -43,6 +46,39 @@ export function useItemActions() {
   const completeSubtasks = useCompleteOpenSubtasks();
   const timer = useFocusTimer();
   const t3 = useT3();
+  const acceptingIds = useRef(new Set<string>());
+  const acceptMutation = useMutation({
+    mutationFn: async (params: {
+      item: Item;
+      hasChat: boolean;
+      agentNoticeName: string;
+    }) => {
+      const { item } = params;
+      return api.replyToItem(item.id, {
+        body: "Looks good",
+        handback: "complete",
+        kind: "approved",
+        expectedVersion: item.version,
+      });
+    },
+    onSuccess: (res, { item, hasChat, agentNoticeName }) => {
+      invalidateWorkspaceItemQueries(queryClient);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.batchesPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.itemTimelinePrefix });
+      const baseMessage = hasChat
+        ? `Completed "${item.title}"`
+        : `Completed "${item.title}". ${agentNoticeName} wasn't notified automatically`;
+      const resolved = withOpenSubtasksHint(baseMessage, res.openSubtaskIds);
+      if (typeof resolved === "string") {
+        offerUndo(resolved, res.batchId, { topic: "completed" });
+      } else {
+        offerUndo(resolved.message, res.batchId, { topic: "completed", next: resolved.next });
+      }
+    },
+    onSettled: (_data, _err, { item }) => {
+      acceptingIds.current.delete(item.id);
+    },
+  });
 
   function save(item: Item, patch: UpdateItemInput): void {
     update.mutate({ id: item.id, patch });
@@ -97,6 +133,17 @@ export function useItemActions() {
       (res) => withOpenSubtasksHint(`Completed "${item.title}"`, res.openSubtaskIds),
       "completed",
     );
+  }
+
+  /** Accepts handed-in agent work ("Looks good"): completes it and logs an `approved` comment in one undoable batch. */
+  function acceptWork(item: Item): void {
+    if (item.completedAt || acceptingIds.current.has(item.id)) return;
+    acceptingIds.current.add(item.id);
+    acceptMutation.mutate({
+      item,
+      hasChat: t3.hasChat(item),
+      agentNoticeName: agentLabelForNotice(item, { capitalize: true }),
+    });
   }
 
   function schedule(
@@ -243,6 +290,7 @@ export function useItemActions() {
      */
     change,
     toggleDone,
+    acceptWork,
     schedule,
     scheduleToday: (item: Item) => schedule(item, todayKey),
     scheduleTomorrow: (item: Item) => schedule(item, shiftDateKey(todayKey, 1)),

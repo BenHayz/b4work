@@ -29,6 +29,7 @@ import {
   validateItemLinkUrl,
 } from "@b4work/contracts";
 import { clearAgentTrackingMeta, clearSilentAgentMarkers, isClosed } from "./agentActivity.ts";
+import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.ts";
 import { createItemComment } from "./comments.ts";
 import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
@@ -220,8 +221,12 @@ export function startAgentWork(
         ? findInProgressTransitionStatusId(ctx, existing.spaceId, existing.statusId)
         : null;
     const note = input.note?.trim() || null;
-    // What was written while it waited for someone else is about them
-    const lastNote = existing.waitingOn === "agent" ? existing.waitingNote : null;
+    // What was written while it waited for someone else is about them, and a human answer
+    // (such as "June") shouldn't linger on the item as if it were the agent's own status note.
+    const lastNote =
+      existing.waitingOn === "agent" && !isWaitingNoteFromUserAnswer(ctx, existing)
+        ? existing.waitingNote
+        : null;
     const existingStartComment =
       actor.type === "agent" && existing.waitingOn === "agent"
         ? findSameSessionStartComment(ctx, existing.id, session, note)
@@ -277,6 +282,10 @@ export function startAgentWork(
         { itemId: existing.id, body: note ?? "Started work", kind: "handoff" },
         batchOpts,
       );
+
+    if (actor.type === "agent") {
+      recordAgentItemRead(ctx, existing.id, actor.id);
+    }
 
     const space = existing.spaceId ? ctx.getSpace(existing.spaceId) : null;
     return {

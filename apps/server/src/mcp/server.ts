@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { B4WORK_VERSION, type ModuleId, agentIdFromClient, cleanText } from "@b4work/contracts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -121,9 +122,13 @@ export async function createMcpServer(
   // Agents say what they are called once they connect
   const getAgentId = () =>
     options.agentId ?? agentIdFromClient(server.server.getClientVersion()?.name);
+  const threadId = options.threadId ?? randomUUID();
+  const identifiedApi = api.withIdentity
+    ? api.withIdentity(() => ({ agentId: getAgentId(), threadId }))
+    : api;
   const context: Context = {
-    api,
-    changes: new Changes(api, getAgentId, options.threadId),
+    api: identifiedApi,
+    changes: new Changes(identifiedApi, getAgentId, threadId),
     getAgentId,
     filesDir: options.filesDir ?? null,
     findWorkFolders: () => findWorkFolders(server, options.startedIn ?? process.cwd()),
@@ -144,6 +149,6 @@ export async function createMcpServer(
     });
   }
   registerPrompts(server, isOn, timezoneSync, options.clock);
-  registerResources(server, api, isOn, timezoneSync, getAgentId);
+  registerResources(server, identifiedApi, isOn, timezoneSync, getAgentId);
   return server;
 }

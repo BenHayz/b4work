@@ -50,7 +50,7 @@ function corruptOpenTablePage(core: B4WorkCore, tableName: string): void {
   } finally {
     closeSync(fd);
   }
-  core.conn.db.exec("PRAGMA cache_size = 0;");
+  core.conn.db.exec("PRAGMA cache_size = 0; PRAGMA shrink_memory;");
 }
 
 describe("Server backup integrity, corrupt DB recovery, status counting, and doctor checks (#173)", () => {

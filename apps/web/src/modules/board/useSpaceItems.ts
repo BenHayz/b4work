@@ -3,7 +3,13 @@ import { useTodayDateKey } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useItemPages } from "../../lib/useItemPages.ts";
 import { useSettled } from "../../lib/useSettled.ts";
-import { type SpaceFilters, type SpaceSort, matchesFilters, toListParams } from "./spaceFilters.ts";
+import {
+  type SpaceFilters,
+  type SpaceSort,
+  includesSubtasks,
+  matchesFilters,
+  toListParams,
+} from "./spaceFilters.ts";
 
 /** The items of a Space that match its filters. */
 export function useSpaceItems(
@@ -12,21 +18,25 @@ export function useSpaceItems(
   enabled: boolean,
   closedStatusIds?: ReadonlySet<string>,
   sort?: SpaceSort,
+  options?: { allowSubtasks?: boolean },
 ) {
+  const allowSubtasks = options?.allowSubtasks ?? false;
   const todayKey = useTodayDateKey();
   const typedText = filters.filterText.trim();
   const settledText = useSettled(typedText);
   const filterText = typedText && settledText;
+  const queryIncludesSubtasks = allowSubtasks && includesSubtasks({ ...filters, filterText });
+  const wantsSubtasks = allowSubtasks && includesSubtasks(filters);
   const params = useMemo(
     () => ({
       ...toListParams({ ...filters, filterText }, todayKey),
       spaceId,
-      topLevelOnly: true,
+      topLevelOnly: !queryIncludesSubtasks,
       ...(sort
         ? { sortBy: sort.key, sortDir: (sort.ascending ? "asc" : "desc") as "asc" | "desc" }
         : { openFirst: true, includeCounts: true, date: todayKey }),
     }),
-    [filters, filterText, todayKey, spaceId, sort],
+    [filters, filterText, todayKey, spaceId, sort, queryIncludesSubtasks],
   );
   const found = useItemPages({ queryKey: queryKeys.spaceItems(spaceId), params, enabled });
 
@@ -36,14 +46,16 @@ export function useSpaceItems(
   const shown = lastFound.current;
   const items = useMemo(
     () =>
-      shown.items.filter((item) =>
-        matchesFilters(item, filters, {
-          todayKey,
-          closedStatusIds,
-          activeBlockerCounts: shown.activeBlockerCounts,
-        }),
+      shown.items.filter(
+        (item) =>
+          (wantsSubtasks || item.parentId === null) &&
+          matchesFilters(item, filters, {
+            todayKey,
+            closedStatusIds,
+            activeBlockerCounts: shown.activeBlockerCounts,
+          }),
       ),
-    [shown.items, shown.activeBlockerCounts, filters, todayKey, closedStatusIds],
+    [shown.items, shown.activeBlockerCounts, filters, todayKey, closedStatusIds, wantsSubtasks],
   );
   const isCurrent = found.isLoaded && filterText === typedText;
   const remaining = isCurrent ? found.remaining : 0;

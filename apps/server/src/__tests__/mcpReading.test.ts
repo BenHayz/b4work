@@ -179,12 +179,19 @@ describe("What agents read in B4Work", () => {
       fields: [{ name: "Browser", type: "select", options: ["Safari", "Firefox"] }],
       // Without the one that is over
       cycles: [{ name: "Launch", to: "2027-01-03", done: 0, total: 1 }],
-      counts: { inProgress: 1, waitingForUser: 1, withAgents: 1, dueInNext7Days: 1 },
+      counts: { inProgress: 1, waitingForUser: 1, withAgents: 2, dueInNext7Days: 1 },
       pages: [{ title: "Plan" }],
       habits: [{ title: "Read feedback", daysPerWeek: 5, doneToday: false }],
     });
     expect(byName.statuses).toContainEqual({ name: "In Progress", kind: "in_progress", items: 1 });
     expect(titles(byName.withAgents).sort()).toEqual(["Check the spelling", "Draw a logo"]);
+    expect(byName.withAgents).toContainEqual(
+      expect.objectContaining({
+        title: "Check the spelling",
+        parentId: shortIdOf(texts),
+        partOf: "Write the texts",
+      }),
+    );
     expect(titles(byName.nextUp)).toEqual(["Write the texts"]);
     expect(titles(byName.otherOpenItems)).toEqual(["Fix the menu"]);
     core.updateSpace(website, { name: "The new website" });

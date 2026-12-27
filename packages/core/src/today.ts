@@ -9,11 +9,12 @@ import type {
 } from "@b4work/contracts";
 import { agentName, formatDuration, getLocalDateKey, shiftDateKey } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
+import { getUnreadAnswerItemIds } from "./agentReads.ts";
 import type { CoreContext, ItemUpdateEffects, MutationOptions } from "./context.ts";
 import { DUE_SOON_DAYS, listDueItems, waitingOnAfterLater } from "./deadlines.ts";
 import { B4WorkError } from "./errors.ts";
 import { getFocusSummaryForDate } from "./focus.ts";
-import { ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
+import { ITEM_COLUMNS_SQL, ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
 import { getActiveBlockerCounts, getActiveBlockingCounts, getSubtaskCounts } from "./items.ts";
 import { type ItemRow, mapItemRow, safeJsonParse } from "./mappers.ts";
 import { listSpaces } from "./spaces.ts";
@@ -96,7 +97,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
 
   const needsMeRows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
@@ -131,7 +132,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
 
   const rolloverRows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
@@ -170,7 +171,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
 
   const scheduledRows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        WHERE i.deleted_at IS NULL
@@ -209,7 +210,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
       ? ([] as ItemRow[])
       : (ctx.conn.db
           .prepare(
-            `SELECT i.*
+            `SELECT ${ITEM_COLUMNS_SQL}
              FROM items i
              LEFT JOIN spaces sp ON sp.id = i.space_id
              LEFT JOIN statuses st ON st.id = i.status_id
@@ -327,6 +328,10 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
   const activeBlockerCounts = getActiveBlockerCounts(ctx, allVisibleIds);
   const activeBlockingCounts = getActiveBlockingCounts(ctx, allVisibleIds);
   const subtaskCounts = getSubtaskCounts(ctx, allVisibleIds);
+  const unreadAnswerItemIds = getUnreadAnswerItemIds(
+    ctx,
+    waitingOnAgentItems.map((i) => i.id),
+  );
 
   return {
     dateKey: targetDate,
@@ -343,6 +348,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
     scheduledDoneTotal: scheduledCounts.doneTotal,
     waitingOnAgentItems,
     waitingOnAgentTotal,
+    ...(unreadAnswerItemIds.length > 0 ? { unreadAnswerItemIds } : {}),
     laterCount,
     activeBlockerCounts,
     activeBlockingCounts,
@@ -542,7 +548,7 @@ export function welcomeBackClear(
     // Query ALL rollover items without the display LIMIT 200 so "Move all to today" moves every one.
     const allRolloverRows = ctx.conn.db
       .prepare(
-        `SELECT i.*
+        `SELECT ${ITEM_COLUMNS_SQL}
          FROM items i
          LEFT JOIN spaces sp ON sp.id = i.space_id
          LEFT JOIN statuses st ON st.id = i.status_id
@@ -603,7 +609,7 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
 
   const candidateCompletedRows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        WHERE i.deleted_at IS NULL
@@ -615,7 +621,7 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
     )
     .all() as unknown as ItemRow[];
 
-  const completedItems = candidateCompletedRows
+  const completedItemsWithParent = candidateCompletedRows
     .map(mapItemRow)
     .filter((item) => {
       if (item.scheduledFor === targetDate) return true;
@@ -625,8 +631,14 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
     .map((item) => ({
       id: item.id,
       title: item.title,
+      parentTitle: item.parentTitle ?? null,
       spaceName: item.spaceId ? (spaceNameById.get(item.spaceId) ?? null) : null,
     }));
+  const completedItems = completedItemsWithParent.map(({ id, title, spaceName }) => ({
+    id,
+    title,
+    spaceName,
+  }));
 
   // Completed habits on targetDate (include per_space habits whenever Habits is not globally disabled!)
   const completedHabits: Array<{ id: string; title: string }> = [];
@@ -717,18 +729,20 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
     .map((r) => ({ actorId: r.actor_id, summary: r.summary }));
 
   const summary = getTodaySummary(ctx, targetDate);
-  const carryingForward = summary.scheduledItems
+  const carryingForwardWithParent = summary.scheduledItems
     .filter((i) => !i.completedAt)
-    .map((i) => ({ id: i.id, title: i.title }));
+    .map((i) => ({ id: i.id, title: i.title, parentTitle: i.parentTitle ?? null }));
+  const carryingForward = carryingForwardWithParent.map(({ id, title }) => ({ id, title }));
 
   const focusSummary = getFocusSummaryForDate(ctx, targetDate);
 
   const lines: string[] = ["## Recap", ""];
 
-  if (completedItems.length > 0) {
+  if (completedItemsWithParent.length > 0) {
     lines.push("### Done");
-    for (const item of completedItems) {
-      lines.push(item.spaceName ? `- ${item.title} *(${item.spaceName})*` : `- ${item.title}`);
+    for (const item of completedItemsWithParent) {
+      const label = item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title;
+      lines.push(item.spaceName ? `- ${label} *(${item.spaceName})*` : `- ${label}`);
     }
     lines.push("");
   }
@@ -761,10 +775,11 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
     lines.push("");
   }
 
-  if (carryingForward.length > 0) {
+  if (carryingForwardWithParent.length > 0) {
     lines.push("### Still open");
-    for (const item of carryingForward) {
-      lines.push(`- [ ] ${item.title}`);
+    for (const item of carryingForwardWithParent) {
+      const label = item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title;
+      lines.push(`- [ ] ${label}`);
     }
     lines.push("");
   }

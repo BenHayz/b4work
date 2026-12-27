@@ -6,7 +6,7 @@ import {
 } from "@b4work/contracts";
 import { describeCycle } from "@b4work/contracts/cycles";
 import { describeWork } from "@b4work/contracts/metrics";
-import { OPEN_ITEM_FACTS } from "@b4work/contracts/spaceOverview";
+import { OPEN_ITEM_FACTS, openItemsWithSubtasksLabel } from "@b4work/contracts/spaceOverview";
 import { countOf } from "@b4work/contracts/words";
 import { describeHabitInList } from "./cli-habits.ts";
 import { type CliConnectionArgs, findSpaceId, runWithCliApi, toJson } from "./cliApi.ts";
@@ -53,9 +53,9 @@ function describeOverview(overview: SpaceOverview): string {
     "",
     ...(inStatuses.length > 0
       ? [
-          [countOf(open.total, "open item"), ...(facts.length > 0 ? [facts.join(", ")] : [])].join(
-            ": ",
-          ),
+          facts.length > 0
+            ? `${openItemsWithSubtasksLabel(open.total)}: ${facts.join(", ")}`
+            : countOf(open.total, "open item"),
           inStatuses.join(" · "),
         ]
       : ["No items yet"]),

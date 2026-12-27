@@ -1591,7 +1591,9 @@ export function buildWorkspaceJsonExport(
     .map(({ modules: _modules, ...rest }) => rest);
   const labels = core.listAllLabelsForExport();
   const cycles = core.listAllCyclesForExport();
-  const items = core.listAllItemsForExport({ includeArchived: true });
+  const items = core
+    .listAllItemsForExport({ includeArchived: true })
+    .map(({ parentTitle: _parentTitle, ...rest }) => rest);
   const itemComments = core.listAllItemCommentsForExport();
   const pages = core.listAllPagesForExport();
   const habitsRaw = core.listAllHabitsForExport();

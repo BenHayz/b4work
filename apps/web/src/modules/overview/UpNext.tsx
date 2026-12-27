@@ -45,6 +45,7 @@ export function UpNext(props: {
                   todayKey={todayKey}
                   labelById={labelById}
                   status={startedIds.get(item.statusId ?? "")}
+                  onOpenParent={props.onOpenItem}
                   blockingCount={overview.activeBlockingCounts[item.id]}
                   subtaskCount={overview.subtaskCounts[item.id]}
                 />

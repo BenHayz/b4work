@@ -57,6 +57,7 @@ export function LaterReviewSection(props: {
                   todayKey={todayKey}
                   labelById={labelById}
                   space={entry?.space}
+                  onOpenParent={props.onOpenItem}
                   blockerCount={props.blockerCounts[item.id]}
                 />
               }

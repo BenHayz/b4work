@@ -51,7 +51,7 @@ export const AGENT_COMMAND_IDS: ReadonlySet<string> = new Set([
   "items.duplicate",
   "items.skip_occurrence",
   "items.instantiate_template",
-  "items.add_comment", // Never `kind: "answer"` (`assertAgentCannotPostAnswer`)
+  "items.add_comment", // Never `kind: "answer"` or `"approved"` (`assertAgentCannotPostHumanCommentKind`)
   "pages.create",
   "pages.update",
   "pages.upsert_daily_log",

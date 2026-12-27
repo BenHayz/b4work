@@ -7,6 +7,8 @@ export interface Entry {
   id: string;
   kind: "place" | "action" | "thing" | "add" | "more";
   name: string;
+  /** Parent item name for subtasks, shown next to the title rather than in the narrow right column. */
+  parentName?: string;
   /** Says more about it, such as what it is a part of, or where something new goes. */
   detail?: string;
   /** Other words that people may look for. */

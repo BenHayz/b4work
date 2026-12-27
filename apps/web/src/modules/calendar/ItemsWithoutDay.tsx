@@ -173,6 +173,7 @@ function ItemToPlan(props: {
         </span>
         <button
           type="button"
+          aria-label={item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined}
           onClick={() => context.onOpenItem(item.id)}
           className="min-w-0 flex-1 text-left text-xs leading-4 break-words text-ink-primary outline-hidden after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-accent"
         >

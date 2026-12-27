@@ -44,6 +44,7 @@ export function StuckItems(props: {
                   status={entry?.statuses.find(
                     ({ id, group }) => id === item.statusId && group === "in_progress",
                   )}
+                  onOpenParent={props.onOpenItem}
                   blockerCount={props.blockerCounts[item.id]}
                   hideWaitingNote
                 />

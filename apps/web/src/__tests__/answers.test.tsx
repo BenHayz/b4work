@@ -145,7 +145,7 @@ describe("the answers that an agent suggests", () => {
     await openWork();
     await screen.findByText(QUESTION);
     click(TWO);
-    await undo('Replied, and "Buy ovens" is with the agent again');
+    await undo("Answered. Tell Codex to go on");
     await screen.findByRole("button", { name: TWO });
   });
 

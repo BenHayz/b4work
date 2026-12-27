@@ -182,6 +182,15 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
         ...JSON_OUTPUT,
       },
     },
+    wait: {
+      summary: "Wait until an item is answered, approved, or no longer waiting",
+      usage: [ID],
+      options: {
+        "--timeout <time>": "How long to wait, such as 3600, 30m or 2h (default: 3600s)",
+        ...JSON_OUTPUT,
+      },
+      more: "Exit codes: 0 answered or approved, 2 timed out, 3 taken back, archived, canceled, deleted, or closed without approval.",
+    },
     approvals: {
       summary: "Approve or reject what agents want to do",
       usage: ["", `approve ${ID}`, `reject ${ID}`, "approve-safe"],

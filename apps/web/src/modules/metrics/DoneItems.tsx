@@ -33,10 +33,16 @@ export function DoneItems(props: {
             <li key={item.id} className="flex flex-wrap items-baseline gap-x-3 px-4 py-2">
               <button
                 type="button"
+                aria-label={
+                  item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined
+                }
                 onClick={() => props.onOpenItem(item.id)}
                 className="min-w-0 flex-1 basis-48 rounded text-left text-sm break-words text-ink-primary outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {item.title}
+                {item.parentTitle && (
+                  <span className="text-ink-secondary"> · {item.parentTitle}</span>
+                )}
               </button>
               <span className="text-xs text-ink-muted">{detailsOf(item).join(" · ")}</span>
             </li>

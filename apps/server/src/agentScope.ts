@@ -37,6 +37,7 @@ export function filterBootstrapForAgent(
   core: B4WorkCore,
   payload: BootstrapPayload,
   access: AgentAccess,
+  agentKey = "mcp-agent",
 ): BootstrapPayload {
   const spaces = payload.spaces
     .filter((entry) => access.canAccessSpace(entry.space.id))
@@ -153,6 +154,10 @@ export function filterBootstrapForAgent(
     reminderSettings: _reminderSettings,
     ...publicPayload
   } = payload;
+  const answeredByUser = core.listAnsweredByUser({
+    agentKey,
+    agentSpaceScope: access.scope,
+  });
 
   return {
     ...publicPayload,
@@ -169,6 +174,7 @@ export function filterBootstrapForAgent(
     recentEvents: [],
     activeFocusSession,
     ...(t3 !== undefined ? { t3 } : {}),
+    ...(answeredByUser.length > 0 ? { answeredByUser } : {}),
     counts,
   };
 }
@@ -177,6 +183,7 @@ export function filterTodaySummaryForAgent(
   core: B4WorkCore,
   summary: TodaySummary,
   access: AgentAccess,
+  agentKey = "mcp-agent",
 ): TodaySummary {
   const keep = <T extends { spaceId: string | null }>(items: readonly T[]) =>
     items.filter((item) => access.canAccessSpace(item.spaceId));
@@ -223,6 +230,10 @@ export function filterTodaySummaryForAgent(
   const scheduledOpenTotal = isUnrestricted
     ? summary.scheduledOpenTotal
     : scheduledItems.filter((item) => item.completedAt === null).length;
+  const unreadAnswerItemIds = core.getUnreadAnswerItemIds(
+    waitingOnAgentItems.map((item) => item.id),
+    { agentKey, includeT3Delivered: true },
+  );
   return {
     ...summary,
     needsMeItems,
@@ -238,6 +249,7 @@ export function filterTodaySummaryForAgent(
     ...(scheduledDoneTotal !== undefined ? { scheduledDoneTotal } : {}),
     waitingOnAgentItems,
     ...(waitingOnAgentTotal !== undefined ? { waitingOnAgentTotal } : {}),
+    unreadAnswerItemIds: unreadAnswerItemIds.length > 0 ? unreadAnswerItemIds : undefined,
     laterCount: core.countItems({
       waitingOn: "date",
       includeCompleted: false,
