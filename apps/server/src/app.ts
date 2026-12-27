@@ -117,6 +117,7 @@ import { isId } from "./mcp/ids.ts";
 import { isNamed } from "./mcp/names.ts";
 import {
   assertDistinctTokens,
+  buildAppContentSecurityPolicy,
   constantTimeTokenEquals,
   extractHostnameFromHostHeader,
   isAllowedOrigin,
@@ -3732,6 +3733,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const distRoot = resolve(options.webDistDir);
     const distPrefix = distRoot.endsWith(sep) ? distRoot : `${distRoot}${sep}`;
     const indexHtmlPath = join(distRoot, "index.html");
+    let cachedIndexHtml: Buffer | null = null;
+    let cachedIndexCsp: string | null = null;
+
+    function cspHeaderFor(safePath: string, content: Buffer): Record<string, string> {
+      if (extname(safePath) !== ".html") return {};
+      if (safePath === indexHtmlPath && cachedIndexHtml?.equals(content) && cachedIndexCsp) {
+        return { "Content-Security-Policy": cachedIndexCsp };
+      }
+      const policy = buildAppContentSecurityPolicy(content.toString("utf8"));
+      if (safePath === indexHtmlPath) {
+        cachedIndexHtml = content;
+        cachedIndexCsp = policy;
+      }
+      return { "Content-Security-Policy": policy };
+    }
 
     app.get("*", (c) => {
       if (c.req.path.startsWith("/api/")) {
@@ -3781,6 +3797,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           "Cache-Control": "no-store, private",
           "Referrer-Policy": "no-referrer",
           "X-Frame-Options": "DENY",
+          ...cspHeaderFor(safePath, content),
         });
       }
 
@@ -3806,6 +3823,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         "Cache-Control": isHashedAsset ? "public, max-age=31536000, immutable" : "no-cache",
         // To the browser, a page on another local port is same-site: a frame there would be signed in
         "X-Frame-Options": "DENY",
+        ...cspHeaderFor(safePath, content),
       });
     });
   }

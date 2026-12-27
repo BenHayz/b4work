@@ -164,12 +164,17 @@ function toPosixLike(rawPath: string): string {
 
 /** Replaces the user's home directory prefix with `~` for concise, readable error messages. */
 export function formatDisplayPath(rawPath: string, homeDir?: string): string {
-  const effectivePath = isAbsoluteAnyPlatform(rawPath) ? rawPath : resolve(rawPath);
   const rawHome = homeDir ?? homedir();
-  const effectiveHome = isAbsoluteAnyPlatform(rawHome) ? rawHome : resolve(rawHome);
-  const normPath = toPosixLike(effectivePath);
-  const normHome = toPosixLike(effectiveHome);
-  if (normHome && normHome !== "/") {
+  const directPath = isAbsoluteAnyPlatform(rawPath) ? rawPath : resolve(rawPath);
+  const directHome = isAbsoluteAnyPlatform(rawHome) ? rawHome : resolve(rawHome);
+  const pairs: Array<[string, string]> = [
+    [directPath, directHome],
+    [resolve(rawPath), resolve(rawHome)],
+  ];
+  for (const [candidatePath, candidateHome] of pairs) {
+    const normPath = toPosixLike(candidatePath);
+    const normHome = toPosixLike(candidateHome);
+    if (!normHome || normHome === "/") continue;
     const fold = WINDOWS_ABS_RE.test(normHome)
       ? (value: string) => value.toLowerCase()
       : (value: string) => value;
@@ -178,7 +183,7 @@ export function formatDisplayPath(rawPath: string, homeDir?: string): string {
       return `~/${normPath.slice(normHome.length + 1)}`;
     }
   }
-  return effectivePath;
+  return directPath;
 }
 
 function normalizeErrorPath(rawPath: string): string {

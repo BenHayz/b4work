@@ -1,3 +1,4 @@
+import { isAllowedPictureAddress, missingPicture, scrubUrlControlChars } from "../lib/files.ts";
 import { SECONDARY_BUTTON } from "./buttonStyles.ts";
 import { Dialog } from "./Dialog.tsx";
 
@@ -8,7 +9,9 @@ export interface ShownPicture {
 
 /** Shows a picture as large as the window allows. */
 export function PictureViewer(props: { picture: ShownPicture; onClose: () => void }) {
-  const { address, description } = props.picture;
+  const { description } = props.picture;
+  const address = scrubUrlControlChars(props.picture.address);
+  const allowed = isAllowedPictureAddress(address);
   return (
     <Dialog
       full
@@ -16,23 +19,29 @@ export function PictureViewer(props: { picture: ShownPicture; onClose: () => voi
       closeLabel="Close"
       onClose={props.onClose}
       actions={
-        <a
-          href={address}
-          target="_blank"
-          rel="noopener noreferrer"
-          referrerPolicy="no-referrer"
-          className={SECONDARY_BUTTON}
-        >
-          Open the original
-        </a>
+        allowed ? (
+          <a
+            href={address}
+            target="_blank"
+            rel="noopener noreferrer"
+            referrerPolicy="no-referrer"
+            className={SECONDARY_BUTTON}
+          >
+            Open the original
+          </a>
+        ) : undefined
       }
     >
-      <img
-        src={address}
-        alt={description}
-        referrerPolicy="no-referrer"
-        className="mx-auto max-h-[62dvh] max-w-full rounded-md"
-      />
+      {allowed ? (
+        <img
+          src={address}
+          alt={description}
+          referrerPolicy="no-referrer"
+          className="mx-auto max-h-[62dvh] max-w-full rounded-md"
+        />
+      ) : (
+        <p className="text-sm text-ink-secondary">{missingPicture("", description)}</p>
+      )}
     </Dialog>
   );
 }
