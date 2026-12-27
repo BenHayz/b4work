@@ -71,7 +71,7 @@ describe("formatted notes", () => {
 
   it("leaves an escaped [[Page]] as text", () => {
     for (const markdown of ["See \\[\\[Plan|it]]", "See \\[[Plan|it]]", "See [\\[Plan|it]]"]) {
-      expect(markdownToSafePreviewHtml(markdown)).toBe("<p>See [[Plan|it]]</p>");
+      expect(markdownToSafePreviewHtml(markdown)).toBe('<p dir="auto">See [[Plan|it]]</p>');
     }
   });
 });

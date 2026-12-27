@@ -36,7 +36,7 @@ import { ViewOptions } from "./ViewOptions.tsx";
 /** More than this at once, and little of it gets done. */
 const MANY_IN_PROGRESS = 5;
 
-const CARD_TITLE = "text-left text-sm leading-snug break-words";
+const CARD_TITLE = "b4-bidi text-left text-sm leading-snug break-words";
 
 /** What every card needs to know. */
 interface CardContext {
@@ -344,7 +344,7 @@ function CollapsedColumn(props: {
         aria-label={`Expand ${status.name} column`}
         title={`Expand ${status.name}`}
         onClick={props.onExpand}
-        className="flex h-full min-h-40 w-full flex-col items-center gap-2 rounded-lg py-3 text-ink-secondary hover:bg-surface-hover/50 hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+        className="flex h-full min-h-40 w-full flex-col items-center gap-2 rounded-lg py-3 text-ink-secondary hover:bg-surface-hover/50 hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
       >
         <ChevronRight className="h-3.5 w-3.5 shrink-0" />
         <span
@@ -352,7 +352,7 @@ function CollapsedColumn(props: {
           style={{ backgroundColor: status.color }}
         />
         <ColumnCount status={status} loaded={items.length} total={total} compact />
-        <span className="flex-1 text-xs font-semibold [writing-mode:vertical-rl]">
+        <span className="b4-bidi flex-1 text-xs font-semibold [writing-mode:vertical-rl]">
           {status.name}
         </span>
       </button>
@@ -400,7 +400,7 @@ function Column(props: {
           className="h-2.5 w-2.5 shrink-0 rounded-full"
           style={{ backgroundColor: status.color }}
         />
-        <h2 className="truncate text-xs font-semibold text-ink-primary">{status.name}</h2>
+        <h2 className="b4-bidi truncate text-xs font-semibold text-ink-primary">{status.name}</h2>
         <ColumnCount status={status} loaded={items.length} total={total} />
         <div className="ml-auto flex shrink-0 text-ink-secondary">
           <button
@@ -409,7 +409,7 @@ function Column(props: {
             aria-label={`Collapse ${status.name} column`}
             title={`Collapse ${status.name}`}
             onClick={props.onCollapse}
-            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
@@ -420,7 +420,7 @@ function Column(props: {
             title={`Add card to ${status.name}`}
             aria-expanded={isAdding}
             onClick={() => setIsAdding((v) => !v)}
-            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -480,6 +480,7 @@ function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () 
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
+        dir="auto"
         aria-label={`New card in ${status.name}`}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
@@ -490,7 +491,7 @@ function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () 
           }
         }}
         placeholder="Card title..."
-        className="w-full rounded border border-border-subtle bg-surface-card px-2.5 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+        className="w-full rounded border border-border-subtle bg-surface-card px-2.5 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
       />
       <div className="flex justify-end gap-1.5">
         <button type="button" onClick={props.onClose} className={QUIET_BUTTON}>
@@ -608,7 +609,7 @@ function CardPlace(props: { item: Item; card: CardContext }) {
         {...activeSortable?.listeners}
         className={`group relative touch-manipulation rounded-lg border p-2.5 ${
           isSelected
-            ? "border-accent bg-accent/10"
+            ? "border-accent bg-accent/10 forced-colors:border-2 forced-colors:border-[Highlight]"
             : "border-border-subtle bg-surface-card hover:border-border-strong"
         } ${activeSortable?.isDragging ? "opacity-40" : ""}`}
       >
@@ -627,7 +628,7 @@ function CardPlace(props: { item: Item; card: CardContext }) {
             data-item-trigger={item.id}
             aria-label={item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined}
             onClick={() => view.onOpenItem(item.id)}
-            className={`min-w-0 flex-1 ${CARD_TITLE} outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
+            className={`min-w-0 flex-1 ${CARD_TITLE} focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
               isClosed ? "text-ink-muted line-through" : "text-ink-primary"
             } ${isNear && selection.isSelecting ? "pr-6" : ""}`}
           >
@@ -672,7 +673,7 @@ function CardPlace(props: { item: Item; card: CardContext }) {
                 aria-roledescription={undefined}
                 aria-label={`Drag "${item.title}"`}
                 title="Drag, or press Space and use the arrow keys"
-                className="cursor-grab rounded p-0.5 text-ink-muted outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden"
+                className="cursor-grab rounded p-0.5 text-ink-muted focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden"
               >
                 <GripVertical className="h-3.5 w-3.5" />
               </button>
@@ -702,7 +703,7 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
           type="button"
           aria-label={item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined}
           onClick={props.onOpen}
-          className={`min-w-0 flex-1 ${CARD_TITLE} outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
+          className={`min-w-0 flex-1 ${CARD_TITLE} focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
           } ${card.selection.isSelecting ? "pr-6" : ""}`}
         >

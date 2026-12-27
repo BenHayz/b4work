@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { describeImportDueTimeNote } from "../importPreview.ts";
 import {
   BulkUpdateItemPatchSchema,
@@ -11,13 +11,11 @@ import {
 } from "../index.ts";
 
 function withTimeZone<T>(tz: string, fn: () => T): T {
-  const prev = process.env.TZ;
-  process.env.TZ = tz;
+  vi.stubEnv("TZ", tz);
   try {
     return fn();
   } finally {
-    if (prev === undefined) Reflect.deleteProperty(process.env, "TZ");
-    else process.env.TZ = prev;
+    vi.unstubAllEnvs();
   }
 }
 

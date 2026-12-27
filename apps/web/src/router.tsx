@@ -433,7 +433,7 @@ export function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
             value={token}
             onChange={(e) => setToken(e.target.value)}
             placeholder="Paste token"
-            className="w-full rounded-md border border-border-subtle bg-surface-card px-3 py-2 font-mono text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+            className="w-full rounded-md border border-border-subtle bg-surface-card px-3 py-2 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
           />
           {errorMsg && <p className="text-xs text-red-300">{errorMsg}</p>}
         </div>
@@ -441,7 +441,7 @@ export function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
         <button
           type="submit"
           disabled={!token.trim() || login.isPending}
-          className="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
+          className="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50 forced-colors:border forced-colors:border-[ButtonBorder]"
         >
           {login.isPending ? "Opening…" : "Open"}
         </button>

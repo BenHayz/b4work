@@ -797,6 +797,9 @@ export function createItem(
       assertValidParent(ctx, id, input.parentId);
       parentForSpace = getItem(ctx, input.parentId);
     }
+    if (parentForSpace && input.spaceId !== undefined && input.spaceId !== parentForSpace.spaceId) {
+      throw crossSpaceSubtaskError(ctx, parentForSpace.spaceId);
+    }
     const spaceId = input.spaceId !== undefined ? input.spaceId : (parentForSpace?.spaceId ?? null);
 
     if (options.actor?.type === "agent" && !options.humanApproved) {
@@ -991,7 +994,7 @@ interface UpdateItemCascadeOptions {
   skipParentDetach?: boolean;
 }
 
-function collectDescendantSubtasks(ctx: CoreContext, parentId: string): Item[] {
+export function collectDescendantSubtasks(ctx: CoreContext, parentId: string): Item[] {
   const descendants: Item[] = [];
   const queue: string[] = [parentId];
   const visited = new Set<string>([parentId]);
@@ -1198,6 +1201,18 @@ function remapItemFieldsForSpaceMove(
   return remapped;
 }
 
+/** Moves a subtask along with its parent without detaching it or recursing into its own subtasks. */
+export function moveSubtaskWithParent(
+  ctx: CoreContext,
+  subtaskId: string,
+  nextSpaceId: string | null,
+  options: MutationOptions = {},
+): Item {
+  return updateItemInternal(ctx, subtaskId, { spaceId: nextSpaceId }, options, {
+    fromParent: true,
+  });
+}
+
 export function updateItem(
   ctx: CoreContext,
   id: string,
@@ -1244,6 +1259,10 @@ function updateItemInternal(
 
     if (patch.parentId !== undefined && patch.parentId !== null) {
       assertValidParent(ctx, id, patch.parentId);
+      const nextParent = getItem(ctx, patch.parentId);
+      if (nextParent && nextSpaceId !== nextParent.spaceId) {
+        throw crossSpaceSubtaskError(ctx, nextParent.spaceId);
+      }
     }
 
     // Resolve & validate statusId against nextSpaceId
@@ -1300,11 +1319,25 @@ function updateItemInternal(
         (targetGroup === "todo" && currentGroup === "done")
       ) {
         const mapped =
-          findStatusInSpaceByGroup(ctx, nextSpaceId, targetGroup) ??
-          (targetGroup === "todo" ? findDefaultSubtaskStatus(ctx, nextSpaceId) : null);
+          targetGroup === "done"
+            ? findStatusInSpaceByGroup(ctx, nextSpaceId, "done")
+            : findReopenStatusInSpace(ctx, nextSpaceId);
         if (mapped) {
           nextStatusId = mapped.id;
         }
+      }
+    } else if (patch.statusId !== undefined && patch.completedAt !== undefined && nextSpaceId) {
+      const group = nextStatusId ? getStatusGroup(ctx, nextStatusId) : null;
+      if (group === "done" && nextCompletedAt === null) {
+        nextCompletedAt = existing.completedAt ?? ctx.nowIso();
+      } else if (
+        group !== null &&
+        group !== "done" &&
+        group !== "canceled" &&
+        nextCompletedAt !== null &&
+        findStatusInSpaceByGroup(ctx, nextSpaceId, "done") !== null
+      ) {
+        nextCompletedAt = null;
       }
     }
 
@@ -2167,12 +2200,185 @@ function collectRecurringSubtasksToSpawn(ctx: CoreContext, rootParentId: string)
   return collected;
 }
 
+const RECURRENCE_CONFLICT_FIELDS = new Set([
+  "deletedAt",
+  "archivedAt",
+  "completedAt",
+  "scheduledFor",
+  "repeatRule",
+  "meta",
+  "spaceId",
+]);
+
+type RecurrenceHistoryRow = {
+  seq: number;
+  action: string;
+  batch_id: string | null;
+  undoes_seq: number | null;
+  patch_after_json: string | null;
+};
+
+function findLatestItemDeleteSeq(ctx: CoreContext, itemId: string): number | null {
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT seq FROM event_log
+       WHERE entity_type = 'item' AND entity_id = ?
+         AND (action = 'item.deleted'
+              OR (action = 'event.undone' AND json_extract(patch_after_json, '$.deletedAt') IS NOT NULL))
+       ORDER BY seq DESC
+       LIMIT 1`,
+    )
+    .get(itemId) as { seq: number } | undefined;
+  return row?.seq ?? null;
+}
+
+function patchTouchesRecurrenceConflictField(patchAfterJson: string | null): boolean {
+  if (!patchAfterJson) return true;
+  try {
+    const parsed = JSON.parse(patchAfterJson) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return true;
+    return Object.keys(parsed as Record<string, unknown>).some((k) =>
+      RECURRENCE_CONFLICT_FIELDS.has(k),
+    );
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Returns true if `candidateId` was created, restored, or changed in a recurrence-relevant way
+ * after `deletedSeq` (ignoring reverted post-delete changes and events in `ignoreBatchId`).
+ * When false, `candidateId` already coexisted with the deleted item in this exact state before
+ * deletion (e.g., an earlier occurrence reopened while its successor was open, then deleted and
+ * immediately undone with ⌘Z), so restoring does not introduce a new duplicate occurrence.
+ */
+function wasConflictIntroducedAfterDelete(
+  ctx: CoreContext,
+  candidateId: string,
+  candidateSpaceId: string | null,
+  deletedSeq: number | null,
+  ignoreBatchId?: string | null,
+): boolean {
+  if (deletedSeq === null) return true;
+
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT seq, action, batch_id, undoes_seq, patch_after_json
+       FROM event_log
+       WHERE entity_type = 'item' AND entity_id = ?
+       ORDER BY seq ASC`,
+    )
+    .all(candidateId) as unknown as RecurrenceHistoryRow[];
+
+  if (rows.length === 0) return false;
+
+  const bySeq = new Map<number, RecurrenceHistoryRow>();
+  for (const r of rows) bySeq.set(r.seq, r);
+
+  const undoneSeqs = new Set<number>();
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const r = rows[i] as RecurrenceHistoryRow;
+    if (r.action === "event.undone" && r.undoes_seq !== null && !undoneSeqs.has(r.seq)) {
+      undoneSeqs.add(r.undoes_seq);
+    }
+  }
+
+  const rootOriginalSeq = (start: RecurrenceHistoryRow): number => {
+    let cur: RecurrenceHistoryRow | undefined = start;
+    const seen = new Set<number>();
+    while (cur && cur.action === "event.undone" && cur.undoes_seq !== null && !seen.has(cur.seq)) {
+      seen.add(cur.seq);
+      const target = bySeq.get(cur.undoes_seq);
+      if (!target) return cur.undoes_seq;
+      cur = target;
+    }
+    return cur?.seq ?? start.seq;
+  };
+
+  for (const r of rows) {
+    if (r.seq <= deletedSeq) continue;
+    if (undoneSeqs.has(r.seq)) continue;
+    if (ignoreBatchId && r.batch_id === ignoreBatchId) continue;
+
+    if (r.action === "event.undone") {
+      if (rootOriginalSeq(r) > deletedSeq) continue;
+      if (patchTouchesRecurrenceConflictField(r.patch_after_json)) return true;
+      continue;
+    }
+
+    if (r.action === "item.created" || r.action === "item.restored") {
+      return true;
+    }
+
+    if (r.action === "item.updated" && patchTouchesRecurrenceConflictField(r.patch_after_json)) {
+      return true;
+    }
+  }
+
+  if (candidateSpaceId !== null) {
+    const spaceRows = ctx.conn.db
+      .prepare(
+        `SELECT seq, action, batch_id, undoes_seq, patch_after_json
+         FROM event_log
+         WHERE entity_type = 'space' AND entity_id = ?
+         ORDER BY seq ASC`,
+      )
+      .all(candidateSpaceId) as unknown as RecurrenceHistoryRow[];
+    if (spaceRows.length > 0) {
+      const spaceBySeq = new Map<number, RecurrenceHistoryRow>();
+      for (const r of spaceRows) spaceBySeq.set(r.seq, r);
+      const spaceUndone = new Set<number>();
+      for (let i = spaceRows.length - 1; i >= 0; i -= 1) {
+        const r = spaceRows[i] as RecurrenceHistoryRow;
+        if (r.action === "event.undone" && r.undoes_seq !== null && !spaceUndone.has(r.seq)) {
+          spaceUndone.add(r.undoes_seq);
+        }
+      }
+      const spaceRootSeq = (start: RecurrenceHistoryRow): number => {
+        let cur: RecurrenceHistoryRow | undefined = start;
+        const seen = new Set<number>();
+        while (
+          cur &&
+          cur.action === "event.undone" &&
+          cur.undoes_seq !== null &&
+          !seen.has(cur.seq)
+        ) {
+          seen.add(cur.seq);
+          const target = spaceBySeq.get(cur.undoes_seq);
+          if (!target) return cur.undoes_seq;
+          cur = target;
+        }
+        return cur?.seq ?? start.seq;
+      };
+      for (const r of spaceRows) {
+        if (r.seq <= deletedSeq) continue;
+        if (spaceUndone.has(r.seq)) continue;
+        if (ignoreBatchId && r.batch_id === ignoreBatchId) continue;
+        if (r.action === "space.restored") return true;
+        if (
+          r.action === "event.undone" &&
+          spaceRootSeq(r) <= deletedSeq &&
+          patchTouchesRecurrenceConflictField(r.patch_after_json)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
 /**
  * Checks whether restoring a soft-deleted recurring item would duplicate another active
  * occurrence of the same round (same `spawnedFromItemId`, same `recurrenceSeriesId` +
  * `scheduledFor`, or another active open spawned occurrence in the same series).
  */
-export function assertNoRecurringOccurrenceConflict(ctx: CoreContext, item: Item): void {
+export function assertNoRecurringOccurrenceConflict(
+  ctx: CoreContext,
+  item: Item,
+  options?: { deletedSeq?: number | null; ignoreBatchId?: string | null },
+): void {
   const spawnedFromItemId =
     typeof item.meta.spawnedFromItemId === "string" && item.meta.spawnedFromItemId.length > 0
       ? item.meta.spawnedFromItemId
@@ -2185,38 +2391,52 @@ export function assertNoRecurringOccurrenceConflict(ctx: CoreContext, item: Item
         : null;
   if (!spawnedFromItemId && !seriesId) return;
 
-  type ConflictRow = { id: string; scheduled_for: string | null; due_at: string | null };
+  const deletedSeq =
+    options?.deletedSeq !== undefined ? options.deletedSeq : findLatestItemDeleteSeq(ctx, item.id);
+  const ignoreBatchId = options?.ignoreBatchId ?? null;
+
+  type ConflictRow = {
+    id: string;
+    space_id: string | null;
+    scheduled_for: string | null;
+    due_at: string | null;
+  };
+  const pickIntroducedConflict = (rows: readonly ConflictRow[]): ConflictRow | undefined =>
+    rows.find((row) =>
+      wasConflictIntroducedAfterDelete(ctx, row.id, row.space_id, deletedSeq, ignoreBatchId),
+    );
+
   let conflict: ConflictRow | undefined;
 
   if (spawnedFromItemId) {
-    conflict = ctx.conn.db
+    const rows = ctx.conn.db
       .prepare(
-        `SELECT i.id, i.scheduled_for, i.due_at
+        `SELECT i.id, i.space_id, i.scheduled_for, i.due_at
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.deleted_at IS NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
            AND i.id != ?
-           AND json_extract(i.meta_json, '$.spawnedFromItemId') = ?
-         LIMIT 1`,
+           AND json_extract(i.meta_json, '$.spawnedFromItemId') = ?`,
       )
-      .get(item.id, spawnedFromItemId) as ConflictRow | undefined;
+      .all(item.id, spawnedFromItemId) as unknown as ConflictRow[];
+    conflict = pickIntroducedConflict(rows);
   }
 
   if (!conflict && seriesId && item.scheduledFor !== null) {
-    conflict = ctx.conn.db
+    const rows = ctx.conn.db
       .prepare(
-        `SELECT i.id, i.scheduled_for, i.due_at
+        `SELECT i.id, i.space_id, i.scheduled_for, i.due_at
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.deleted_at IS NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
            AND i.id != ?
            AND (json_extract(i.meta_json, '$.recurrenceSeriesId') = ? OR i.id = ?)
-           AND i.scheduled_for = ?
-         LIMIT 1`,
+           AND i.scheduled_for = ?`,
       )
-      .get(item.id, seriesId, seriesId, item.scheduledFor) as ConflictRow | undefined;
+      .all(item.id, seriesId, seriesId, item.scheduledFor) as unknown as ConflictRow[];
+    conflict = pickIntroducedConflict(rows);
   }
 
   if (
@@ -2226,9 +2446,9 @@ export function assertNoRecurringOccurrenceConflict(ctx: CoreContext, item: Item
     item.completedAt === null &&
     item.repeatRule !== null
   ) {
-    conflict = ctx.conn.db
+    const rows = ctx.conn.db
       .prepare(
-        `SELECT i.id, i.scheduled_for, i.due_at
+        `SELECT i.id, i.space_id, i.scheduled_for, i.due_at
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.deleted_at IS NULL
@@ -2237,10 +2457,10 @@ export function assertNoRecurringOccurrenceConflict(ctx: CoreContext, item: Item
            AND i.repeat_rule_json IS NOT NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
            AND i.id != ?
-           AND json_extract(i.meta_json, '$.recurrenceSeriesId') = ?
-         LIMIT 1`,
+           AND json_extract(i.meta_json, '$.recurrenceSeriesId') = ?`,
       )
-      .get(item.id, seriesId) as ConflictRow | undefined;
+      .all(item.id, seriesId) as unknown as ConflictRow[];
+    conflict = pickIntroducedConflict(rows);
   }
 
   if (!conflict) return;
@@ -3783,7 +4003,28 @@ function getStatusGroup(ctx: CoreContext, statusId: string): StatusGroup | null 
   return row ? (row.group as StatusGroup) : null;
 }
 
-function findStatusInSpaceByGroup(
+export function crossSpaceSubtaskError(
+  ctx: Pick<CoreContext, "getSpace">,
+  parentSpaceId: string | null,
+): B4WorkError {
+  if (parentSpaceId !== null) {
+    const parentSpaceName = ctx.getSpace(parentSpaceId)?.name;
+    if (parentSpaceName) {
+      return new B4WorkError(
+        "VALIDATION",
+        `A subtask has to stay in the same Space as its parent item ("${parentSpaceName}").`,
+      );
+    }
+  }
+  return new B4WorkError(
+    "VALIDATION",
+    parentSpaceId === null
+      ? "A subtask has to stay in the same Space as its parent item (which is not in a Space)."
+      : "A subtask has to stay in the same Space as its parent item.",
+  );
+}
+
+export function findStatusInSpaceByGroup(
   ctx: CoreContext,
   spaceId: string,
   group: StatusGroup,
@@ -3794,6 +4035,24 @@ function findStatusInSpaceByGroup(
     )
     .get(spaceId, group) as unknown as StatusRow | undefined;
   return row ? mapStatusRow(row) : null;
+}
+
+/**
+ * Status to reopen a completed item into: first `todo` status, else the Space's open default
+ * status (where new items start), else the first open status (`backlog` or `in_progress`).
+ */
+export function findReopenStatusInSpace(ctx: CoreContext, spaceId: string): Status | null {
+  const todo = findStatusInSpaceByGroup(ctx, spaceId, "todo");
+  if (todo) return todo;
+  const openRow = ctx.conn.db
+    .prepare(
+      `SELECT * FROM statuses
+       WHERE space_id = ? AND "group" NOT IN ('done', 'canceled')
+       ORDER BY is_default DESC, position ASC, rowid ASC
+       LIMIT 1`,
+    )
+    .get(spaceId) as unknown as StatusRow | undefined;
+  return openRow ? mapStatusRow(openRow) : null;
 }
 
 /** First `todo` status for a subtask, falling back cleanly if the Space has no `todo` status. */
@@ -3881,11 +4140,14 @@ function resolveStatusForSpace(
     };
   }
 
-  // If moving across spaces, try matching the previous status group (or recovering a prior canceled state,
-  // or mapping a completed No-Space item to the target Space's done status).
-  const prevGroup =
-    (previousStatusId ? getStatusGroup(ctx, previousStatusId) : null) ??
-    (isCompleted ? "done" : null);
+  // If moving across spaces, completed items always aim for a "done" status first (even when leaving
+  // a Space whose "done" status was deleted); open items match their previous status group (or recover
+  // a prior canceled fallback).
+  const prevGroup = isCompleted
+    ? "done"
+    : previousStatusId
+      ? getStatusGroup(ctx, previousStatusId)
+      : null;
   if (wasCanceledFallback && !isCompleted) {
     const canceledMatch = findStatusInSpaceByGroup(ctx, spaceId, "canceled");
     if (canceledMatch) {

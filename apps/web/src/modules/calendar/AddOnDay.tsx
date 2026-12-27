@@ -51,6 +51,7 @@ export function AddOnDay(props: { dateKey: string; context: CalendarContext; sma
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
+        dir="auto"
         aria-label={`New item for ${dayInWords(dateKey, todayKey)}`}
         aria-invalid={isTooLong || undefined}
         value={text}
@@ -67,7 +68,7 @@ export function AddOnDay(props: { dateKey: string; context: CalendarContext; sma
           day?.querySelector<HTMLElement>("[data-add]")?.focus();
         }}
         placeholder={props.small ? "New item" : "New item (try !high, ~30m or @morning)"}
-        className={`w-full rounded border bg-surface-card text-ink-primary placeholder:text-ink-muted outline-hidden ${
+        className={`w-full rounded border bg-surface-card text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden ${
           isTooLong ? "border-danger" : "border-accent"
         } ${props.small ? "px-1.5 py-1 text-xs" : "px-3 py-2 text-sm"}`}
       />

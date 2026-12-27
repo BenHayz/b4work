@@ -235,6 +235,7 @@ export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) 
     openBlockers: counts.activeBlockerCounts?.[item.id] || undefined,
     hasDescription: cleanText(item.description).trim() !== "" || undefined,
     completedAt: toLocalTime(item.completedAt),
+    archived: item.archivedAt !== null || undefined,
     archivedAt: toLocalTime(item.archivedAt),
   };
 }

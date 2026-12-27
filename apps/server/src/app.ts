@@ -2666,6 +2666,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       labelId: rawLabelId,
       labelIds: joinedLabelIds,
       includeArchived: c.req.query("includeArchived") || undefined,
+      includeTrashCount: c.req.query("includeTrashCount") || undefined,
     });
     const searchSpaceId = parsed.spaceId === "null" ? null : parsed.spaceId;
     const searchLabelIds = Array.from(
@@ -2679,7 +2680,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
       agentSpaceScope = core.getAgentAccess().scope;
     }
-    const results = core.search(parsed.q, {
+    const searchOptions = {
       limit: parsed.limit,
       spaceId: searchSpaceId,
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
@@ -2689,8 +2690,20 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       waitingOn: parsed.waitingOn,
       ...(searchLabelIds.length > 0 ? { labelIds: searchLabelIds } : {}),
       includeArchived: parsed.includeArchived === "true",
+    };
+    const results = core.search(parsed.q, searchOptions);
+    const inTrash =
+      results.length === 0 && parsed.includeTrashCount === "true"
+        ? core.countTrashSearchMatches(parsed.q, {
+            ...searchOptions,
+            includeHabits: parsed.entityType === undefined || parsed.entityType === "all",
+          })
+        : 0;
+    return c.json({
+      query: parsed.q,
+      results,
+      ...(inTrash > 0 ? { inTrash } : {}),
     });
-    return c.json({ query: parsed.q, results });
   });
 
   app.get("/api/search/results", (c) => {

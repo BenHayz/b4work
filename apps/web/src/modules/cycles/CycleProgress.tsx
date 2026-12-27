@@ -1,5 +1,6 @@
 import type { BootstrapActiveCycle } from "@b4work/contracts";
 import { describeCycle, isCycleBehind } from "@b4work/contracts/cycles";
+import { Bidi } from "../../ui/BidiText.tsx";
 
 type Progress = Pick<
   BootstrapActiveCycle,
@@ -16,7 +17,12 @@ export function CycleWords(props: {
   const { cycle, todayKey, spaceName } = props;
   return (
     <p className="text-xs text-ink-secondary">
-      {[...(spaceName ? [spaceName] : []), ...describeCycle(cycle, todayKey)].join(" · ")}
+      {spaceName && (
+        <>
+          <Bidi className="b4-bidi">{spaceName}</Bidi> ·{" "}
+        </>
+      )}
+      {describeCycle(cycle, todayKey).join(" · ")}
       {isCycleBehind(cycle, todayKey) && (
         <>
           {" · "}

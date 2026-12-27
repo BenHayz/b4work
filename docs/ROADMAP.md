@@ -11,7 +11,7 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 - [ ] **Signed Mac app download and auto-updates:** so nobody has to install Node or open a terminal to install or remove B4Work. Requires Apple signing and notarization; Windows and Linux desktop apps follow
 - [x] **One plain language across the CLI and errors (`#12`):** match the app's plain wording across `b4work` commands, help text, and error messages
 - [ ] **Newcomer docs and security policy (`#13`):** a README with screenshots and plain explanations, an in-app guide, a security policy, and a contributor guide
-- [ ] **Accessibility and international layouts (`#52`, `#83`, `#109`, `#112`):** Windows high-contrast (forced colors), larger browser text scaling, right-to-left text (Arabic/Hebrew), and non-US keyboard shortcuts
+- [ ] **Accessibility and international layouts (`#83`, `#109`, `#112`):** larger browser text scaling, right-to-left text (Arabic/Hebrew), and non-US keyboard shortcuts
 - [ ] **First tagged public release and npm install (`#15`):** publish the first release and package so the README can show a one-line install
 
 ---

@@ -11,6 +11,7 @@ import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { FIELD } from "../../ui/fieldStyles.ts";
@@ -43,7 +44,7 @@ export function StartWithTemplate(props: {
           key={id}
           type="button"
           onClick={() => onPick({ title: name, contentMd })}
-          className={SECONDARY_BUTTON}
+          className={`${SECONDARY_BUTTON} b4-bidi`}
         >
           {name}
         </button>
@@ -97,7 +98,7 @@ function TemplateList(props: { templates: UserPageTemplate[]; onClose: () => voi
       <ul className={LIST_CARD}>
         {props.templates.map((template) => (
           <li key={template.id} className="flex items-center justify-between gap-3 px-3 py-2">
-            <span className="min-w-0 truncate text-ink-primary">{template.name}</span>
+            <span className="b4-bidi min-w-0 truncate text-ink-primary">{template.name}</span>
             <button
               type="button"
               aria-label={`Delete the template "${template.name}"`}
@@ -112,7 +113,9 @@ function TemplateList(props: { templates: UserPageTemplate[]; onClose: () => voi
         ))}
         {deleted.map(({ template, batchId }) => (
           <li key={batchId} className="flex items-center justify-between gap-3 px-3 py-2">
-            <span className="min-w-0 truncate text-ink-muted">Deleted “{template.name}”</span>
+            <span className="min-w-0 truncate text-ink-muted">
+              Deleted “<Bidi>{template.name}</Bidi>”
+            </span>
             <button
               type="button"
               disabled={isBusy}
@@ -188,6 +191,7 @@ export function SaveTemplateDialog(props: {
           Name
           <input
             required
+            dir="auto"
             maxLength={80}
             value={name}
             onChange={(e) => setName(e.target.value)}

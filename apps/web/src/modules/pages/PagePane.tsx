@@ -39,6 +39,7 @@ import { useOpenPage } from "../../lib/useOpenPage.ts";
 import { useTextDraft } from "../../lib/useTextDraft.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { AutoGrowTextarea } from "../../ui/AutoGrowTextarea.tsx";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../../ui/buttonStyles.ts";
 import { DraftProblem } from "../../ui/DraftProblem.tsx";
 import { ErrorBoundary } from "../../ui/ErrorBoundary.tsx";
@@ -293,7 +294,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   }
 
   return (
-    <article ref={rootRef} tabIndex={-1} aria-label={title} className="space-y-3 outline-hidden">
+    <article ref={rootRef} tabIndex={-1} aria-label={title} className="space-y-3 outline-none">
       <header>
         <div className="flex items-start gap-2">
           <AutoGrowTextarea
@@ -615,7 +616,9 @@ function LinkedItem(props: { itemId: string; onOpen: (itemId: string) => void })
       className={`${TOOL_BUTTON} min-w-0 max-w-full shrink`}
     >
       <Link2 className="h-3.5 w-3.5 shrink-0" />
-      <span className="truncate">Belongs to {data.item.title}</span>
+      <span className="truncate">
+        Belongs to <Bidi className="b4-bidi">{data.item.title}</Bidi>
+      </span>
     </button>
   );
 }

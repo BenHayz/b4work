@@ -9,6 +9,7 @@ import { formatMoment } from "../../lib/date.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../../lib/numbers.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { LabeledSelect } from "../../settings/selects.tsx";
+import { BidiSentence } from "../../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { LIST_CARD } from "../../ui/listStyles.ts";
@@ -78,7 +79,7 @@ export function AllowedActions(props: { spaceId?: string; spaces: readonly Space
                 <p
                   className={`text-sm break-words ${rule.enabled ? "text-ink-primary" : "text-ink-muted"}`}
                 >
-                  {sentence}
+                  <BidiSentence text={sentence} />
                 </p>
                 <p className="text-xs text-ink-muted">
                   {rule.enabled
@@ -188,7 +189,9 @@ export function RuleDialog(props: {
         </button>
       }
     >
-      <p className="text-ink-primary">{sentence}, B4Work says yes for you.</p>
+      <p className="text-ink-primary">
+        <BidiSentence text={`${sentence}, B4Work says yes for you.`} />
+      </p>
       <div className="flex flex-wrap items-end gap-3">
         <LabeledSelect
           label="Who"
@@ -225,7 +228,7 @@ export function RuleDialog(props: {
             aria-describedby={limitError ? limitErrorId : undefined}
             value={limit}
             onChange={(e) => setLimit(e.target.value)}
-            className="w-18 rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-ink-primary tabular-nums outline-hidden focus-visible:border-accent aria-invalid:border-danger"
+            className="w-18 rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-ink-primary tabular-nums focus-visible:outline-hidden focus-visible:border-accent aria-invalid:border-danger"
           />
           times an hour
         </label>

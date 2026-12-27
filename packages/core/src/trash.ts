@@ -467,11 +467,36 @@ export function restoreFromTrash(
               `Can't restore "${space.name}": another Space already uses that address ("${space.slug}"). Rename or delete the other Space first.`,
             );
           }
+          const itemsToPruneLabels = (
+            ctx.conn.db
+              .prepare(
+                `SELECT id, label_ids_json FROM items
+                 WHERE space_id = ? AND deleted_at IS NULL AND label_ids_json != '[]'`,
+              )
+              .all(space.id) as Array<{ id: string; label_ids_json: string }>
+          )
+            .map((row) => {
+              const currentLabels = safeJsonParse<string[]>(row.label_ids_json, []);
+              const validLabels = filterValidLabelsForSpaceMove(ctx, currentLabels, space.id);
+              return validLabels.length !== currentLabels.length
+                ? { id: row.id, nextLabelIds: validLabels }
+                : null;
+            })
+            .filter((entry): entry is { id: string; nextLabelIds: string[] } => entry !== null);
+
+          const effectiveBatchId =
+            itemsToPruneLabels.length > 0
+              ? (options.batchId ?? randomUUID())
+              : (options.batchId ?? null);
+          const effectiveOpts: MutationOptions = effectiveBatchId
+            ? { ...options, batchId: effectiveBatchId }
+            : options;
+
           const patchBefore = { deletedAt: space.deletedAt };
           const patchAfter = { deletedAt: null };
           applySpaceFieldMap(ctx, space, patchAfter);
           ctx.recordEvent({
-            options,
+            options: effectiveOpts,
             action: "space.restored",
             entityType: "space",
             entityId: space.id,
@@ -479,7 +504,18 @@ export function restoreFromTrash(
             patchBefore,
             patchAfter,
           });
-          return { entityType: "space", id: space.id, title: space.name, warnings: [] };
+          for (const entry of itemsToPruneLabels) {
+            ctx.updateItem(entry.id, { labelIds: entry.nextLabelIds }, effectiveOpts);
+          }
+          return {
+            entityType: "space",
+            id: space.id,
+            title: space.name,
+            warnings: [],
+            ...(itemsToPruneLabels.length > 0 && effectiveBatchId
+              ? { batchId: effectiveBatchId }
+              : {}),
+          };
         }
 
         case "item": {
@@ -613,21 +649,12 @@ export function restoreFromTrash(
           const warnings: string[] = [];
           const patchBefore: Record<string, unknown> = { deletedAt: page.deletedAt };
           const patchAfter: Record<string, unknown> = { deletedAt: null };
-          if (page.linkedItemId && !ctx.getItem(page.linkedItemId)) {
-            const linkedRaw = getItemRaw(ctx, page.linkedItemId);
+          // Keep the link when the item is in Trash (just as an active page keeps its link when
+          // its item is deleted); only clear it if the item record is gone completely.
+          if (page.linkedItemId && !getItemRaw(ctx, page.linkedItemId)) {
             patchBefore.linkedItemId = page.linkedItemId;
             patchAfter.linkedItemId = null;
-            if (linkedRaw && linkedRaw.deletedAt !== null) {
-              warnings.push(
-                `It belonged to the item "${linkedRaw.title}", which is in the trash. It belongs to no item now.`,
-              );
-            } else if (linkedRaw) {
-              warnings.push(
-                `It belonged to the item "${linkedRaw.title}", which isn't available. It belongs to no item now.`,
-              );
-            } else {
-              warnings.push("It belonged to a deleted item. It belongs to no item now.");
-            }
+            warnings.push("It belonged to a deleted item. It belongs to no item now.");
           }
 
           applyPageFieldMap(ctx, page, patchAfter);
@@ -911,6 +938,11 @@ function restoreSingleItemRecord(
       if (item.waitingNote !== null) {
         patchBefore.waitingNote = item.waitingNote;
         patchAfter.waitingNote = null;
+      }
+      if ("waitingSince" in item.meta) {
+        const { waitingSince: _omitWaitingSince, ...cleanedMeta } = item.meta;
+        patchBefore.meta = item.meta;
+        patchAfter.meta = cleanedMeta;
       }
     }
   }

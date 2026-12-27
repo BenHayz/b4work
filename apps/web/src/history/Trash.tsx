@@ -7,6 +7,7 @@ import { api } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useRestore } from "../lib/useRestore.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { LoadError } from "../ui/LoadError.tsx";
@@ -119,13 +120,22 @@ export function Trash(props: { isModuleOn: IsModuleOn }) {
               className="flex items-center justify-between gap-4 px-4 py-3"
             >
               <div className="min-w-0 flex-1 space-y-1">
-                <p className="text-sm break-words text-ink-primary">{entry.title}</p>
+                <p className="b4-bidi text-sm break-words text-ink-primary">{entry.title}</p>
                 <p className="text-xs text-ink-muted">
-                  {entry.parentTitle
-                    ? `Subtask of "${entry.parentTitle}"`
-                    : kindName(entry.entityType)}
-                  {entry.spaceName && entry.entityType !== "space" && ` in ${entry.spaceName}`} ·{" "}
-                  {formatMoment(entry.deletedAt)}
+                  {entry.parentTitle ? (
+                    <>
+                      Subtask of "<Bidi>{entry.parentTitle}</Bidi>"
+                    </>
+                  ) : (
+                    kindName(entry.entityType)
+                  )}
+                  {entry.spaceName && entry.entityType !== "space" && (
+                    <>
+                      {" "}
+                      in <Bidi>{entry.spaceName}</Bidi>
+                    </>
+                  )}{" "}
+                  · {formatMoment(entry.deletedAt)}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
@@ -202,9 +212,9 @@ export function Trash(props: { isModuleOn: IsModuleOn }) {
           }
         >
           <p>
-            This was a subtask of “{subtaskToRestore.parentTitle ?? "its parent"}”, which is in the
-            trash too. Restore both to keep them together, or restore this one as an item of its
-            own.
+            This was a subtask of “<Bidi>{subtaskToRestore.parentTitle ?? "its parent"}</Bidi>”,
+            which is in the trash too. Restore both to keep them together, or restore this one as an
+            item of its own.
           </p>
         </Dialog>
       )}

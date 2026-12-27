@@ -159,7 +159,7 @@ export function BrowseBackupsPanel(props: {
           value={dir}
           onChange={(e) => setDir(e.target.value)}
           placeholder="Path to a folder"
-          className="min-w-0 flex-1 basis-56 rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:font-sans placeholder:text-ink-muted outline-hidden focus-visible:border-accent"
+          className="min-w-0 flex-1 basis-56 rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:font-sans placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
         />
         {props.canPickFolder && (
           <button

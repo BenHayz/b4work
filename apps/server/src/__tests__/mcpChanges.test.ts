@@ -115,6 +115,39 @@ describe("What agents change in B4Work", () => {
       expect(await agent.fail("update_item", { itemIds: step.id, status: "Canceled" })).toBe(
         'Error: There is no status called "Canceled" in Catering. Use To do, In progress, or Done.',
       );
+
+      // Refuses creating or updating a subtask in a different Space from its parent (#66)
+      expect(
+        await agent.fail("create_item", {
+          title: "Wrong Space step",
+          space: "Website",
+          parentId: event.id,
+        }),
+      ).toBe('Error: A subtask has to stay in the same Space as its parent item ("Catering").');
+
+      const websiteTask = inWebsite("Website task");
+      expect(
+        await agent.fail("update_item", {
+          itemIds: websiteTask.id,
+          parentId: event.id,
+        }),
+      ).toBe('Error: A subtask has to stay in the same Space as its parent item ("Catering").');
+
+      expect(
+        await agent.fail("update_item", {
+          itemIds: step.id,
+          space: "Website",
+          parentId: event.id,
+        }),
+      ).toBe('Error: A subtask has to stay in the same Space as its parent item ("Catering").');
+
+      // Moving the item into the parent's Space at the same time is allowed
+      const moved = await agent.use("update_item", {
+        itemIds: websiteTask.id,
+        space: "Catering",
+        parentId: event.id,
+      });
+      expect(moved).toMatchObject({ space: "Catering", parentId: shortId(event) });
     });
 
     it("starts from a template, or from another item", async () => {

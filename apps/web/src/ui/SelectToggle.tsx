@@ -9,7 +9,7 @@ export function SelectToggle(props: { selection: ItemSelection }) {
       aria-pressed={props.selection.isSelecting}
       title="Select several items (Space)"
       onClick={props.selection.toggleSelecting}
-      className={`${SECONDARY_BUTTON} aria-pressed:border-accent`}
+      className={`${SECONDARY_BUTTON} aria-pressed:border-accent forced-colors:aria-pressed:border-[Highlight] forced-colors:aria-pressed:bg-[Highlight] forced-colors:aria-pressed:text-[HighlightText]`}
     >
       Select
     </button>

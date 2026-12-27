@@ -5,6 +5,7 @@ import { shortcutLabel } from "../lib/platform.ts";
 import { clearHandOff, useUnsentHandOff } from "../lib/unsentTexts.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { PRIMARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
@@ -98,6 +99,7 @@ export function HandOffDialog(props: {
           What should it do, and when is it done?
           <textarea
             required
+            dir="auto"
             rows={4}
             aria-invalid={instructionsTooLong || undefined}
             value={instructions}
@@ -119,6 +121,7 @@ export function HandOffDialog(props: {
         <label className="block space-y-1 text-xs">
           Which agent? (optional)
           <input
+            dir="auto"
             aria-invalid={agentRefTooLong || undefined}
             value={agentRef}
             onChange={(event) => setAgentRef(event.target.value)}
@@ -139,7 +142,7 @@ export function HandOffDialog(props: {
               onChange={(event) => setIsStarted(event.target.checked)}
               className="h-3.5 w-3.5 accent-accent"
             />
-            Move it to {startedStatus.name}
+            Move it to <Bidi>{startedStatus.name}</Bidi>
           </label>
         )}
         <label className="flex items-center gap-2 text-xs">

@@ -7,6 +7,7 @@ import { useId, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { dayInWords, weekdayLetter } from "../../lib/date.ts";
 import { useUndoableChange } from "../../lib/useUndoableChange.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { Menu } from "../../ui/Menu.tsx";
 import { HabitDetails } from "./HabitDetails.tsx";
 import { useLogHabit } from "./useLogHabit.ts";
@@ -40,9 +41,9 @@ export function HabitRow(props: {
               aria-expanded={isOpen}
               aria-controls={isOpen ? detailsId : undefined}
               onClick={() => setIsOpen(!isOpen)}
-              className="group flex max-w-full items-center gap-1 rounded text-left text-sm text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+              className="group flex max-w-full items-center gap-1 rounded text-left text-sm text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <span className="truncate">{habit.title}</span>
+              <span className="b4-bidi truncate">{habit.title}</span>
               <ChevronRight
                 className={`h-3.5 w-3.5 shrink-0 text-ink-muted group-hover:text-ink-primary ${
                   isOpen ? "rotate-90" : ""
@@ -50,7 +51,12 @@ export function HabitRow(props: {
               />
             </button>
             <p className="text-xs text-ink-secondary">
-              {[props.spaceName, ...describeHabitWeek(entry)].filter(Boolean).join(" · ")}
+              {props.spaceName && (
+                <>
+                  <Bidi className="b4-bidi">{props.spaceName}</Bidi> ·{" "}
+                </>
+              )}
+              {describeHabitWeek(entry).join(" · ")}
             </p>
           </div>
         </div>
@@ -136,15 +142,15 @@ function DayButton(props: {
       title={capitalize(name) + (day.note ? `: ${day.note}` : "")}
       onClick={props.onToggle}
       style={day.completed ? { backgroundColor: props.color, borderColor: props.color } : undefined}
-      className={`relative flex size-7 items-center justify-center rounded-full border text-[11px] outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-elevated pointer-coarse:size-9 ${
+      className={`relative flex size-7 items-center justify-center rounded-full border text-[11px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-elevated pointer-coarse:size-9 ${
         day.completed
-          ? "font-semibold text-zinc-950"
-          : "border-border-strong text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+          ? "font-semibold text-zinc-950 forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+          : "border-border-strong text-ink-secondary hover:bg-surface-hover hover:text-ink-primary forced-colors:border-[ButtonText]"
       } ${day.dateKey === mondayOf(day.dateKey) ? "not-first:ml-2" : ""}`}
     >
       {weekdayLetter(day.dateKey)}
       {day.dateKey === todayKey && (
-        <span className="absolute -bottom-1.5 h-0.5 w-3 rounded-full bg-ink-muted" />
+        <span className="absolute -bottom-1.5 h-0.5 w-3 rounded-full bg-ink-muted forced-colors:bg-[CanvasText]" />
       )}
       {day.note && (
         <span className="absolute top-0 right-0 h-2 w-2 rounded-full border border-surface-elevated bg-ink-primary" />

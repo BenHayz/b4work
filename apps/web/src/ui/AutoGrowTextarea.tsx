@@ -8,11 +8,12 @@ import type { ComponentProps } from "react";
  */
 export function AutoGrowTextarea({
   className = "",
+  dir = "auto",
   ...textarea
 }: ComponentProps<"textarea"> & { value: string }) {
   return (
     <div className={`b4-autogrow ${className}`} data-value={textarea.value}>
-      <textarea rows={1} {...textarea} />
+      <textarea rows={1} dir={dir} {...textarea} />
     </div>
   );
 }

@@ -68,6 +68,7 @@ export function LinkDialog({ editor, onClose }: { editor: Editor; onClose: () =>
           <span>{isPage ? "Page" : "Address"}</span>
           <input
             required
+            dir={isPage ? "auto" : "ltr"}
             value={target}
             onChange={(event) => {
               setTarget(event.target.value);
@@ -81,6 +82,7 @@ export function LinkDialog({ editor, onClose }: { editor: Editor; onClose: () =>
           <label className="block space-y-1 text-xs">
             <span>Text</span>
             <input
+              dir="auto"
               value={words}
               onChange={(event) => setWords(event.target.value)}
               placeholder={isPage ? target : "The address, if you leave this empty"}

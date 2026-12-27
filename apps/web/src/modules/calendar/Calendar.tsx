@@ -244,7 +244,7 @@ export function Calendar(props: {
           aria-label="Show items from"
           value={shownSpaceId === null ? NO_SPACE : (shownSpaceId ?? EVERYWHERE)}
           onChange={(e) => setPlaceId(e.target.value)}
-          className="max-w-48 rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary outline-hidden focus-visible:border-accent"
+          className="max-w-48 rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary focus-visible:outline-hidden focus-visible:border-accent"
         >
           <option value={EVERYWHERE}>All Spaces</option>
           {places.map((each) => (
@@ -491,7 +491,7 @@ function PeriodHeading(props: {
             aria-haspopup="dialog"
             title="Pick a month or day"
             onClick={toggleJump}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 focus-visible:outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
           >
             {period.name}
             <ChevronDown
@@ -522,7 +522,7 @@ function PeriodHeading(props: {
                 type="button"
                 aria-label="Previous year"
                 onClick={() => setPickerYear((y) => Math.max(1900, y - 1))}
-                className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                className="rounded p-1 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -533,7 +533,7 @@ function PeriodHeading(props: {
                 type="button"
                 aria-label="Next year"
                 onClick={() => setPickerYear((y) => Math.min(2100, y + 1))}
-                className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                className="rounded p-1 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -555,11 +555,11 @@ function PeriodHeading(props: {
                     title={fullLabel}
                     aria-pressed={isSelected}
                     onClick={() => pickMonth(monthIndex)}
-                    className={`rounded-md px-2 py-1.5 text-xs font-medium outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`rounded-md px-2 py-1.5 text-xs font-medium focus-visible:outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
                       isSelected
-                        ? "bg-accent text-white"
+                        ? "bg-accent text-white forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
                         : isCurrentMonth
-                          ? "border border-accent/60 bg-accent/10 text-ink-primary hover:bg-accent/20"
+                          ? "border border-accent/60 bg-accent/10 text-ink-primary hover:bg-accent/20 forced-colors:border-2 forced-colors:border-[Highlight]"
                           : "text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
                     }`}
                   >
@@ -579,7 +579,7 @@ function PeriodHeading(props: {
                       setOpen(false);
                       triggerRef.current?.focus();
                     }}
-                    className="text-[11px] text-link outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                    className="text-[11px] text-link focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     Today
                   </button>
@@ -620,7 +620,7 @@ function StepButton(props: {
       aria-label={props.label}
       title={`${props.label} (${props.shortcut})`}
       onClick={props.onClick}
-      className="rounded p-1.5 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+      className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
     >
       {props.children}
     </button>

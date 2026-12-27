@@ -7,6 +7,7 @@ import { api } from "../../lib/api.ts";
 import { shortMoment } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useSettled } from "../../lib/useSettled.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import { LoadError } from "../../ui/LoadError.tsx";
 import { LIST_CARD } from "../../ui/listStyles.ts";
@@ -218,14 +219,22 @@ function PageRow(props: {
       data-page={page.id}
       aria-current={isOpen ? "page" : undefined}
       className={`flex items-start gap-2.5 px-3 py-2.5 -outline-offset-2 ${
-        isOpen ? "bg-surface-hover" : "hover:bg-surface-hover/50"
+        isOpen
+          ? "bg-surface-hover forced-colors:bg-[Highlight] forced-colors:text-[HighlightText] forced-colors:[&_span]:text-[HighlightText] forced-colors:[&_svg]:text-[HighlightText]"
+          : "hover:bg-surface-hover/50"
       }`}
     >
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-ink-secondary" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm text-ink-primary">{page.title}</span>
+        <span className="b4-bidi block truncate text-sm text-ink-primary">{page.title}</span>
         <span className="block truncate text-xs text-ink-secondary">
-          {[shortMoment(props.moment), props.spaceName].filter(Boolean).join(" · ")}
+          {shortMoment(props.moment)}
+          {props.spaceName && (
+            <>
+              {" "}
+              · <Bidi className="b4-bidi">{props.spaceName}</Bidi>
+            </>
+          )}
         </span>
       </span>
     </Link>

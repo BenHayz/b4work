@@ -20,19 +20,28 @@ export function HabitChecks(props: { habits: readonly HabitWithProgress[]; dateK
               type="button"
               aria-pressed={completed}
               onClick={() => log({ habitId: habit.id, dateKey, completed: !completed })}
-              className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2.5 text-left outline-hidden hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent"
+              className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2.5 text-left focus-visible:outline-hidden hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent"
             >
               <span
-                className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-2"
+                className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-2 ${
+                  completed
+                    ? "forced-colors:border-[Highlight] forced-colors:bg-[Highlight]"
+                    : "forced-colors:border-[ButtonText]"
+                }`}
                 style={{
                   borderColor: habit.color,
                   backgroundColor: completed ? habit.color : undefined,
                 }}
               >
-                {completed && <Check className="h-3 w-3 text-zinc-950" strokeWidth={3} />}
+                {completed && (
+                  <Check
+                    className="h-3 w-3 text-zinc-950 forced-colors:text-[HighlightText]"
+                    strokeWidth={3}
+                  />
+                )}
               </span>
               <span
-                className={`min-w-0 flex-1 truncate text-sm ${
+                className={`b4-bidi min-w-0 flex-1 truncate text-sm ${
                   completed ? "text-ink-secondary" : "text-ink-primary"
                 }`}
               >

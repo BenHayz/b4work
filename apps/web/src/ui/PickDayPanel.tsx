@@ -37,7 +37,7 @@ export function PickDayPanel(props: {
             clearTrackedEditableField();
             onBack();
           }}
-          className="inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted transition-colors outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+          className="inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
