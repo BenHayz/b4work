@@ -114,8 +114,6 @@ export function PlanPicker(props: {
       {
         scheduledFor: dateKey,
         ...(time ? { daySlot: toDaySlot(time) } : {}),
-        // An item in Later waited for a date, and here it is
-        ...(item.waitingOn === "date" ? { waitingOn: null } : {}),
       },
       `Added "${item.title}" to the plan`,
       "plan",

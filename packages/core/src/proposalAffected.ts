@@ -1,11 +1,13 @@
-import type {
-  Item,
-  Proposal,
-  ProposalAffected,
-  ProposalAffectedItem,
-  ProposalDiffAction,
-  SpaceTemplate,
-  StatusGroup,
+import {
+  type Item,
+  type Proposal,
+  type ProposalAffected,
+  type ProposalAffectedItem,
+  type ProposalDiffAction,
+  type SpaceTemplate,
+  type StatusGroup,
+  type WaitingOn,
+  reconcileScheduleAndWaiting,
 } from "@b4work/contracts";
 import { subtaskStatusName } from "@b4work/contracts/statuses";
 import { capitalize, countOf } from "@b4work/contracts/words";
@@ -61,6 +63,26 @@ function isClosedItem(ctx: CoreContext, item: Pick<Item, "completedAt" | "status
   return group === "done" || group === "canceled";
 }
 
+function extractScheduleWaitingPatch(patch: Record<string, unknown>): {
+  scheduledFor?: string | null;
+  waitingOn?: WaitingOn | null;
+} {
+  const out: { scheduledFor?: string | null; waitingOn?: WaitingOn | null } = {};
+  if (patch.scheduledFor !== undefined) {
+    out.scheduledFor = typeof patch.scheduledFor === "string" ? patch.scheduledFor : null;
+  }
+  if (patch.waitingOn !== undefined) {
+    out.waitingOn =
+      patch.waitingOn === "me" ||
+      patch.waitingOn === "agent" ||
+      patch.waitingOn === "other" ||
+      patch.waitingOn === "date"
+        ? patch.waitingOn
+        : null;
+  }
+  return out;
+}
+
 /**
  * Single shared action classifier for item updates (both single-item and multi-item).
  * When a patch changes several things at once, the strongest transition wins the headline and
@@ -110,10 +132,16 @@ export function classifyItemUpdateAction(
     ) {
       return "reopen";
     }
+    const reconciled = reconcileScheduleAndWaiting(
+      {
+        scheduledFor: existing?.scheduledFor ?? null,
+        waitingOn: existing?.waitingOn ?? null,
+      },
+      extractScheduleWaitingPatch(patch),
+    );
     if (
-      patch.waitingOn === "date" &&
-      (patch.scheduledFor === null ||
-        (patch.scheduledFor === undefined && !existing?.scheduledFor)) &&
+      reconciled.waitingOn === "date" &&
+      reconciled.scheduledFor === null &&
       !(existing?.waitingOn === "date" && !existing?.scheduledFor)
     ) {
       return "later";
@@ -147,10 +175,15 @@ export function classifyItemUpdateAction(
   ) {
     return "reopen";
   }
+  const bulkPatch = extractScheduleWaitingPatch(patch);
+  const bulkReconciled = reconcileScheduleAndWaiting(
+    { scheduledFor: null, waitingOn: null },
+    bulkPatch,
+  );
   if (
-    patch.waitingOn === "date" &&
-    (patch.scheduledFor === null ||
-      (patch.scheduledFor === undefined && targets.every((t) => t.scheduledFor === null)))
+    bulkPatch.waitingOn === "date" &&
+    bulkReconciled.waitingOn === "date" &&
+    bulkReconciled.scheduledFor === null
   ) {
     return "later";
   }

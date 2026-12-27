@@ -31,15 +31,10 @@ export function useThingEntries(props: {
   const change = useUndoableChange();
   const { openPage } = useOpenPage({ bootstrap, spaceId: null, tabSpaceId: here.space?.id });
 
-  function planForToday({ id, title, waitingOn }: SearchResult): void {
-    // An item in Later waited for a date, and here it is
-    const patch = {
-      scheduledFor: todayKey,
-      ...(waitingOn === "date" ? { waitingOn: null } : {}),
-    };
+  function planForToday({ id, title }: SearchResult): void {
     change.mutate({
       run: async (options) => {
-        await queueItemUpdate(queryClient, id, patch, options);
+        await queueItemUpdate(queryClient, id, { scheduledFor: todayKey }, options);
         return `Scheduled "${title}" for today`;
       },
     });

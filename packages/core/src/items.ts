@@ -37,6 +37,7 @@ import {
   normalizeItemLinkKey,
   readItemLinks,
   readRequestFields,
+  reconcileScheduleAndWaiting,
   shiftDateKey,
   uncheckChecklistBoxes,
   validateItemLinkUrl,
@@ -767,8 +768,20 @@ export function createItem(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
 
+    if (input.scheduledFor !== undefined && input.scheduledFor !== null) {
+      const dkCheck = DateKeySchema.safeParse(input.scheduledFor);
+      if (!dkCheck.success) {
+        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${input.scheduledFor}`);
+      }
+    }
+
+    const { scheduledFor, waitingOn } = reconcileScheduleAndWaiting(
+      { scheduledFor: null, waitingOn: null },
+      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+    );
+
     // Clean rule: Intake means an un-triaged inbox item (no Space, no scheduled day, not put off to Later).
-    const isDecided = spaceId !== null || Boolean(input.scheduledFor) || input.waitingOn === "date";
+    const isDecided = spaceId !== null || scheduledFor !== null || waitingOn === "date";
     const wantedType: ItemType = input.type ?? (isDecided ? "task" : "intake");
 
     if (wantedType === "intake" && spaceId !== null) {
@@ -806,13 +819,6 @@ export function createItem(
     const blockedByIds =
       input.blockedByIds !== undefined ? validateBlockedByIds(ctx, id, input.blockedByIds) : [];
 
-    if (input.scheduledFor !== undefined && input.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(input.scheduledFor);
-      if (!dkCheck.success) {
-        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${input.scheduledFor}`);
-      }
-    }
-
     const source = input.source ?? (options.actor?.type === "agent" ? "agent" : "user");
     const externalRef = input.externalRef ?? null;
     const holder = externalRef !== null ? getActiveExternalItem(ctx, source, externalRef) : null;
@@ -824,7 +830,6 @@ export function createItem(
       );
     }
 
-    const waitingOn = input.waitingOn ?? null;
     const waitingNote = waitingOn === null ? null : (input.waitingNote ?? null);
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
@@ -851,7 +856,7 @@ export function createItem(
       cycleId,
       labelIds,
       blockedByIds,
-      scheduledFor: input.scheduledFor ?? null,
+      scheduledFor,
       dueAt: normalizeItemDueAt(input.dueAt),
       estimatedMinutes: input.estimatedMinutes ?? null,
       daySlot: input.daySlot ?? null,
@@ -1249,6 +1254,13 @@ function updateItemInternal(
             ? null
             : existing.archivedAt;
 
+    if (patch.scheduledFor !== undefined && patch.scheduledFor !== null) {
+      const dkCheck = DateKeySchema.safeParse(patch.scheduledFor);
+      if (!dkCheck.success) {
+        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${patch.scheduledFor}`);
+      }
+    }
+
     // Clear waitingOn & waitingNote automatically when completing, archiving, or canceling an item
     // (unless explicitly set in the patch), so closed/archived items never keep stale Needs Me state!
     const nextStatusGroup = nextStatusId ? getStatusGroup(ctx, nextStatusId) : null;
@@ -1258,26 +1270,29 @@ function updateItemInternal(
     const transitionedToCanceled =
       nextStatusGroup === "canceled" && prevStatusGroup !== "canceled" && !autoRestoreCanceled;
     const autoClearWaiting = transitionedToDone || transitionedToArchived || transitionedToCanceled;
-    const nextWaitingOn =
-      patch.waitingOn !== undefined
-        ? patch.waitingOn
-        : autoClearWaiting
-          ? null
-          : existing.waitingOn;
+    const { scheduledFor: nextScheduledFor, waitingOn: nextWaitingOn } =
+      reconcileScheduleAndWaiting(
+        { scheduledFor: existing.scheduledFor, waitingOn: existing.waitingOn },
+        {
+          ...(patch.scheduledFor !== undefined ? { scheduledFor: patch.scheduledFor } : {}),
+          ...(patch.waitingOn !== undefined
+            ? { waitingOn: patch.waitingOn }
+            : autoClearWaiting
+              ? { waitingOn: null }
+              : {}),
+        },
+      );
     const clearedWaitingOn =
       nextWaitingOn === null &&
       (autoClearWaiting || existing.waitingOn !== null || patch.waitingOn === null);
     const nextWaitingNote =
       patch.waitingNote !== undefined
-        ? nextWaitingOn === null && patch.waitingOn === null
+        ? nextWaitingOn === null && (patch.waitingOn === null || patch.waitingOn === "date")
           ? null
           : patch.waitingNote
         : clearedWaitingOn
           ? null
           : existing.waitingNote;
-
-    const nextScheduledFor =
-      patch.scheduledFor !== undefined ? patch.scheduledFor : existing.scheduledFor;
 
     // An item in Intake waits for a decision. With a Space, a day, or "later", it is a task.
     const isDecided = nextSpaceId !== null || nextScheduledFor !== null || nextWaitingOn === "date";
@@ -1354,13 +1369,6 @@ function updateItemInternal(
       patch.blockedByIds !== undefined
         ? validateBlockedByIds(ctx, id, patch.blockedByIds, existing.blockedByIds)
         : existing.blockedByIds;
-
-    if (patch.scheduledFor !== undefined && patch.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(patch.scheduledFor);
-      if (!dkCheck.success) {
-        throw new B4WorkError("VALIDATION", `Invalid scheduledFor date: ${patch.scheduledFor}`);
-      }
-    }
 
     const nextDueAt = patch.dueAt !== undefined ? normalizeItemDueAt(patch.dueAt) : existing.dueAt;
     const todayKey = ctx.todayDateKey();
@@ -2994,11 +3002,15 @@ export function upsertExternalItem(
     const hasEstimatedMinutes =
       Object.prototype.hasOwnProperty.call(input, "estimatedMinutes") &&
       input.estimatedMinutes !== undefined;
+    const reconciledIncoming = reconcileScheduleAndWaiting(
+      { scheduledFor: null, waitingOn: null },
+      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+    );
     const incomingSnapshot: Record<string, unknown> = {
       title: input.title,
       description: input.description ?? "",
-      scheduledFor: input.scheduledFor ?? null,
-      waitingOn: input.waitingOn ?? null,
+      scheduledFor: reconciledIncoming.scheduledFor,
+      waitingOn: reconciledIncoming.waitingOn,
       waitingNote: input.waitingNote ?? null,
       agentRef: input.agentRef ?? null,
       ...(hasEstimatedMinutes ? { estimatedMinutes: input.estimatedMinutes } : {}),

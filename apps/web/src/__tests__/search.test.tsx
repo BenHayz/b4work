@@ -284,7 +284,6 @@ describe("the search window", () => {
   it("plans what it found for today, and can take that back", async () => {
     const { id } = await addItem("Paint the fence", {
       waitingOn: "date",
-      scheduledFor: "2027-01-05",
     });
     const { onOpenItem } = await openSearch();
     type("fence");
@@ -297,7 +296,7 @@ describe("the search window", () => {
     fireEvent.click(said.getByRole("button", { name: "Undo" }));
     await waitFor(async () =>
       expect((await api.getItem(id)).item).toMatchObject({
-        scheduledFor: "2027-01-05",
+        scheduledFor: null,
         waitingOn: "date",
       }),
     );

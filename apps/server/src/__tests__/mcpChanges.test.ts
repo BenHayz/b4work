@@ -297,6 +297,88 @@ describe("What agents change in B4Work", () => {
       expect(await change({ space: null })).not.toHaveProperty("space");
     });
 
+    it("keeps a planned day and Later mutually exclusive while preserving waiting on people or agents", async () => {
+      // Planning an item from Later clears waitingOn="later"
+      const parked = core.createItem({
+        spaceId: website.space.id,
+        title: "Rework footer",
+        waitingOn: "date",
+      });
+      const scheduled = await agent.use("update_item", {
+        itemIds: parked.id,
+        scheduledFor: TODAY,
+      });
+      expect(scheduled.scheduledFor).toBe(TODAY);
+      expect(scheduled.waitingOn).toBeUndefined();
+
+      // Undo the agent's batch restores both fields cleanly (back to Later, unscheduled)
+      await agent.use("undo_batch", { batchId: scheduled.batchId });
+      expect(await read(parked)).toMatchObject({ waitingOn: "later" });
+      expect((await read(parked)).scheduledFor).toBeUndefined();
+
+      // Putting a scheduled item into Later clears scheduledFor
+      core.updateItem(parked.id, { scheduledFor: TODAY });
+      const putOff = await agent.use("update_item", {
+        itemIds: parked.id,
+        waitingOn: "later",
+      });
+      expect(putOff.waitingOn).toBe("later");
+      expect(putOff.scheduledFor).toBeUndefined();
+
+      // Passing both scheduledFor and waitingOn="later" lets the day count
+      const createdBoth = await agent.use("create_item", {
+        title: "Launch banner",
+        space: "Website",
+        scheduledFor: "2026-12-25",
+        waitingOn: "later",
+      });
+      expect(createdBoth.scheduledFor).toBe("2026-12-25");
+      expect(createdBoth.waitingOn).toBeUndefined();
+
+      // Waiting on someone else, an agent, or the user keeps its scheduled day
+      for (const who of ["other", "agent", "user"] as const) {
+        const kept = await agent.use("update_item", {
+          itemIds: createdBoth.id,
+          waitingOn: who,
+        });
+        expect(kept.scheduledFor).toBe("2026-12-25");
+        expect(kept.waitingOn).toBe(who);
+      }
+
+      // Multi-item update: scheduling a Later item and an "other" item together
+      const laterOne = await agent.use("create_item", {
+        title: "Try new font",
+        space: "Website",
+        waitingOn: "later",
+      });
+      const personOne = await agent.use("create_item", {
+        title: "Ask photographer",
+        space: "Website",
+        waitingOn: "other",
+      });
+      const bulkSched = await agent.use("update_item", {
+        itemIds: [laterOne.id, personOne.id],
+        scheduledFor: TODAY,
+      });
+      expect(bulkSched.updated).toBe(2);
+      expect(await read(laterOne)).toMatchObject({ scheduledFor: TODAY });
+      expect((await read(laterOne)).waitingOn).toBeUndefined();
+      expect(await read(personOne)).toMatchObject({
+        scheduledFor: TODAY,
+        waitingOn: "other",
+      });
+
+      // Multi-item update to Later clears scheduledFor on all of them
+      await agent.use("update_item", {
+        itemIds: [laterOne.id, personOne.id],
+        waitingOn: "later",
+      });
+      expect(await read(laterOne)).toMatchObject({ waitingOn: "later" });
+      expect((await read(laterOne)).scheduledFor).toBeUndefined();
+      expect(await read(personOne)).toMatchObject({ waitingOn: "later" });
+      expect((await read(personOne)).scheduledFor).toBeUndefined();
+    });
+
     it("adds, deduplicates, and clears links on an item while preserving other metadata", async () => {
       const task = await agent.use("create_item", {
         title: "Ship release",

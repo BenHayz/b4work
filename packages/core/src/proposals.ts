@@ -13,12 +13,14 @@ import {
   type ProposalStatus,
   type ProposalTextDiff,
   STANDING_ORDER_ALLOWED_COMMANDS,
+  type WaitingOn,
   computeLineDiff,
   extractPureAppend,
   formatLineDiffSummary,
   nextOccurrenceForItem,
   normalizeItemLinkKey,
   readItemLinks,
+  reconcileScheduleAndWaiting,
 } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
 import { findInProgressTransitionStatusId } from "./agentWork.ts";
@@ -1157,6 +1159,26 @@ function computeSingleProposalDiff(
   if (cmd === "items.create" || cmd === "intake.capture") {
     const title = getStringProp(payload, "title");
     const isSubtask = getStringProp(payload, "parentId") !== null;
+    const reconciledCreate = reconcileScheduleAndWaiting(
+      { scheduledFor: null, waitingOn: null },
+      {
+        scheduledFor: typeof payload.scheduledFor === "string" ? payload.scheduledFor : null,
+        waitingOn:
+          payload.waitingOn === "me" ||
+          payload.waitingOn === "agent" ||
+          payload.waitingOn === "other" ||
+          payload.waitingOn === "date"
+            ? payload.waitingOn
+            : null,
+      },
+    );
+    const effectivePayload: Record<string, unknown> = {
+      ...payload,
+      ...(payload.scheduledFor !== undefined
+        ? { scheduledFor: reconciledCreate.scheduledFor }
+        : {}),
+      ...(payload.waitingOn !== undefined ? { waitingOn: reconciledCreate.waitingOn } : {}),
+    };
     const knownKeys = [
       "spaceId",
       "type",
@@ -1181,14 +1203,15 @@ function computeSingleProposalDiff(
     ];
     const handled = new Set<string>(["title", "fields", ...knownKeys]);
     for (const k of knownKeys) {
-      if (payload[k] !== undefined && payload[k] !== null && payload[k] !== "") {
+      const value = effectivePayload[k];
+      if (value !== undefined && value !== null && value !== "") {
         if (k === "meta") {
-          pushMetaLinksDiff(fields, null, payload[k], nameOf);
+          pushMetaLinksDiff(fields, null, value, nameOf);
           continue;
         }
         const after = formatFieldValue(
           k,
-          payload[k],
+          value,
           isSubtask && k === "statusId" ? subtaskNameOf : nameOf,
         );
         if (
@@ -1300,13 +1323,36 @@ function computeSingleProposalDiff(
         fields,
       };
     }
-    if (rolloverAction === "today") {
-      pushChangedField(fields, "scheduledFor", existing?.scheduledFor ?? null, baseDate, nameOf);
-    } else if (rolloverAction === "tomorrow") {
-      const d = new Date(`${baseDate}T12:00:00Z`);
-      d.setUTCDate(d.getUTCDate() + 1);
-      const tomorrowKey = d.toISOString().slice(0, 10);
-      pushChangedField(fields, "scheduledFor", existing?.scheduledFor ?? null, tomorrowKey, nameOf);
+    if (rolloverAction === "today" || rolloverAction === "tomorrow") {
+      let targetDay = baseDate;
+      if (rolloverAction === "tomorrow") {
+        const d = new Date(`${baseDate}T12:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + 1);
+        targetDay = d.toISOString().slice(0, 10);
+      }
+      const reconciledRollover = reconcileScheduleAndWaiting(
+        {
+          scheduledFor: existing?.scheduledFor ?? null,
+          waitingOn: existing?.waitingOn ?? null,
+        },
+        { scheduledFor: targetDay },
+      );
+      pushChangedField(
+        fields,
+        "scheduledFor",
+        existing?.scheduledFor ?? null,
+        reconciledRollover.scheduledFor,
+        nameOf,
+      );
+      if (existing) {
+        pushChangedField(
+          fields,
+          "waitingOn",
+          existing.waitingOn,
+          reconciledRollover.waitingOn,
+          nameOf,
+        );
+      }
     } else if (rolloverAction === "later") {
       pushChangedField(fields, "scheduledFor", existing?.scheduledFor ?? null, null, nameOf);
       if (existing) {
@@ -1448,14 +1494,54 @@ function computeSingleProposalDiff(
                 }
             : payload;
 
+    let effectivePatch = rawPatch;
+    if (rawPatch.scheduledFor !== undefined || rawPatch.waitingOn !== undefined) {
+      const reconciled = reconcileScheduleAndWaiting(
+        {
+          scheduledFor: existing?.scheduledFor ?? null,
+          waitingOn: existing?.waitingOn ?? null,
+        },
+        {
+          ...(rawPatch.scheduledFor !== undefined
+            ? {
+                scheduledFor:
+                  typeof rawPatch.scheduledFor === "string" ? rawPatch.scheduledFor : null,
+              }
+            : {}),
+          ...(rawPatch.waitingOn !== undefined
+            ? {
+                waitingOn:
+                  rawPatch.waitingOn === "me" ||
+                  rawPatch.waitingOn === "agent" ||
+                  rawPatch.waitingOn === "other" ||
+                  rawPatch.waitingOn === "date"
+                    ? (rawPatch.waitingOn as WaitingOn)
+                    : null,
+              }
+            : {}),
+        },
+      );
+      effectivePatch = {
+        ...rawPatch,
+        ...(rawPatch.scheduledFor !== undefined ||
+        reconciled.scheduledFor !== (existing?.scheduledFor ?? null)
+          ? { scheduledFor: reconciled.scheduledFor }
+          : {}),
+        ...(rawPatch.waitingOn !== undefined ||
+        reconciled.waitingOn !== (existing?.waitingOn ?? null)
+          ? { waitingOn: reconciled.waitingOn }
+          : {}),
+      };
+    }
+
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
     const existingLabelSet = new Set(existing?.labelIds ?? []);
     const addLabelSet = new Set(
-      Array.isArray(rawPatch.addLabelIds)
-        ? rawPatch.addLabelIds.filter((lid): lid is string => typeof lid === "string")
+      Array.isArray(effectivePatch.addLabelIds)
+        ? effectivePatch.addLabelIds.filter((lid): lid is string => typeof lid === "string")
         : [],
     );
-    for (const [k, v] of Object.entries(rawPatch)) {
+    for (const [k, v] of Object.entries(effectivePatch)) {
       if (
         v === undefined ||
         k === "id" ||
@@ -1470,7 +1556,7 @@ function computeSingleProposalDiff(
         continue;
       }
       if (k === "fields") {
-        const spaceId = getStringProp(rawPatch, "spaceId") ?? existing?.spaceId ?? null;
+        const spaceId = getStringProp(effectivePatch, "spaceId") ?? existing?.spaceId ?? null;
         pushCustomFieldChanges(ctx, fields, spaceId, existing?.fields ?? {}, v, nameOf);
         continue;
       }
@@ -1594,7 +1680,7 @@ function computeSingleProposalDiff(
         ? "create"
         : cmd === "agents.finish_work" && payload.needsReview === false
           ? "complete"
-          : classifyItemUpdateAction(ctx, rawPatch, existing ? [existing] : [], "single");
+          : classifyItemUpdateAction(ctx, effectivePatch, existing ? [existing] : [], "single");
     return {
       entityType: "item",
       entityId: id,
@@ -1744,7 +1830,53 @@ function computeSingleProposalDiff(
         ? ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null)
         : [];
     const allSubtasks = targets.length > 0 && targets.every((item) => item.parentId !== null);
-    for (const [k, v] of Object.entries(patch)) {
+    let effectiveBulkPatch = patch;
+    if (
+      cmd === "items.bulk_update" &&
+      (patch.scheduledFor !== undefined || patch.waitingOn !== undefined)
+    ) {
+      const swPatch: { scheduledFor?: string | null; waitingOn?: WaitingOn | null } = {
+        ...(patch.scheduledFor !== undefined
+          ? {
+              scheduledFor: typeof patch.scheduledFor === "string" ? patch.scheduledFor : null,
+            }
+          : {}),
+        ...(patch.waitingOn !== undefined
+          ? {
+              waitingOn:
+                patch.waitingOn === "me" ||
+                patch.waitingOn === "agent" ||
+                patch.waitingOn === "other" ||
+                patch.waitingOn === "date"
+                  ? (patch.waitingOn as WaitingOn)
+                  : null,
+            }
+          : {}),
+      };
+      const baseReconciled = reconcileScheduleAndWaiting(
+        { scheduledFor: null, waitingOn: null },
+        swPatch,
+      );
+      effectiveBulkPatch = { ...patch };
+      if (swPatch.scheduledFor !== undefined && swPatch.scheduledFor !== null) {
+        if (swPatch.waitingOn === "date") {
+          if (targets.some((t) => t.waitingOn === "date")) {
+            effectiveBulkPatch.waitingOn = null;
+          } else {
+            effectiveBulkPatch.waitingOn = undefined;
+          }
+        } else if (swPatch.waitingOn === undefined && targets.some((t) => t.waitingOn === "date")) {
+          effectiveBulkPatch.waitingOn = null;
+        }
+      } else if (
+        baseReconciled.waitingOn === "date" &&
+        swPatch.scheduledFor === undefined &&
+        targets.some((t) => t.scheduledFor !== null)
+      ) {
+        effectiveBulkPatch.scheduledFor = null;
+      }
+    }
+    for (const [k, v] of Object.entries(effectiveBulkPatch)) {
       if (v === undefined) continue;
       if (k === "archivedAt") {
         fields.push({
@@ -1769,13 +1901,24 @@ function computeSingleProposalDiff(
         v,
         allSubtasks && k === "statusId" ? subtaskNameOf : nameOf,
       );
-      fields.push({ field: k, label: FIELD_LABELS[k] ?? k, before: null, after });
+      fields.push({
+        field: k,
+        label: FIELD_LABELS[k] ?? k,
+        before:
+          k === "waitingOn" &&
+          v === null &&
+          patch.waitingOn === undefined &&
+          targets.some((t) => t.waitingOn === "date")
+            ? formatFieldValue("waitingOn", "date", nameOf)
+            : null,
+        after,
+      });
     }
     const action =
       cmd === "items.bulk_delete"
         ? "delete"
         : cmd === "items.bulk_update"
-          ? classifyItemUpdateAction(ctx, patch, targets, "bulk")
+          ? classifyItemUpdateAction(ctx, effectiveBulkPatch, targets, "bulk")
           : "bulk";
     return {
       entityType: "item",

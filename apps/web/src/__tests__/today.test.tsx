@@ -245,11 +245,7 @@ describe("Today", () => {
       fireEvent.click(button('Snooze "Fix the tap"'));
       fireEvent.click(screen.getByRole("menuitem", { name: /^Later/ }));
       await screen.findByText('Moved "Fix the tap" to Later');
-      expect(update).toHaveBeenLastCalledWith(
-        "Fix the tap",
-        { scheduledFor: null, waitingOn: "date" },
-        BATCH,
-      );
+      expect(update).toHaveBeenLastCalledWith("Fix the tap", { waitingOn: "date" }, BATCH);
     });
 
     it("by finishing one right there, which Undo takes back", async () => {
@@ -498,14 +494,10 @@ describe("Today", () => {
       fireEvent.click(button('Add "Oil the gate" to the plan'));
       await screen.findByText('Added "Oil the gate" to the plan');
       expect(update).toHaveBeenLastCalledWith("Oil the gate", { scheduledFor: TODAY }, BATCH);
-      // It waited for a day, and this is it
+      // Core clears waitingOn="date" once the item gets a day
       fireEvent.click(button('Add "Learn a song" to the plan'));
       await screen.findByText('Added "Learn a song" to the plan');
-      expect(update).toHaveBeenLastCalledWith(
-        "Learn a song",
-        { scheduledFor: TODAY, waitingOn: null },
-        BATCH,
-      );
+      expect(update).toHaveBeenLastCalledWith("Learn a song", { scheduledFor: TODAY }, BATCH);
 
       fireEvent.click(button("Done"));
       expect(screen.queryByRole("region", { name: "Items to add for today" })).toBeNull();
