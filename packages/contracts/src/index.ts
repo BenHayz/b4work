@@ -40,12 +40,14 @@ export {
   defaultAuthServer,
 } from "./email.ts";
 export {
+  HUMAN_ITEM_LINK_SCHEMES,
   ITEM_LINK_KINDS,
   type ItemLink,
   type ItemLinkKind,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINK_URL_LEN,
   MAX_ITEM_LINKS,
+  type ValidateItemLinkUrlOptions,
   inferItemLinkKind,
   normalizeItemLinkKey,
   readItemLinks,
@@ -635,7 +637,7 @@ export const ItemLinkSchema = z
     url: z
       .string()
       .superRefine((val, ctx) => {
-        const check = validateItemLinkUrl(val);
+        const check = validateItemLinkUrl(val, { allowAppSchemes: true });
         if (!check.ok) {
           ctx.addIssue({ code: "custom", message: check.error });
         }
@@ -2853,6 +2855,7 @@ export const ItemCommentSchema = z.object({
   body: z.string(),
   threadId: z.string().nullable(),
   deletedAt: IsoTimestampSchema.nullable(),
+  editedAt: IsoTimestampSchema.nullable().default(null),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -2865,6 +2868,15 @@ export const CreateItemCommentInputSchema = z.object({
   kind: ItemCommentKindSchema.default("note"),
 });
 export type CreateItemCommentInput = z.infer<typeof CreateItemCommentInputSchema>;
+
+export const UpdateItemCommentInputSchema = z.object({
+  id: z.string().min(1),
+  itemId: z.string().min(1).optional(),
+  body: z.string().trim().min(1).max(4000),
+  expectedBody: z.string().optional(),
+  expectedUpdatedAt: z.string().min(1).optional(),
+});
+export type UpdateItemCommentInput = z.infer<typeof UpdateItemCommentInputSchema>;
 
 export const DeleteItemCommentInputSchema = z.object({
   id: z.string().min(1),
