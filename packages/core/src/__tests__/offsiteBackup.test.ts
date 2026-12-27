@@ -31,6 +31,22 @@ import {
 import { B4WorkError } from "../errors.ts";
 import { resolveSafeBackupCopyDir } from "../mirrorPaths.ts";
 
+async function renameDirWithRetry(from: string, to: string): Promise<void> {
+  // Windows antivirus/indexers can briefly lock a directory right after files are copied into it.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (attempt === 9 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
+}
+
 describe("Off-site backup folder safety and failure visibility", () => {
   const tempDirs: string[] = [];
 
@@ -74,7 +90,7 @@ describe("Off-site backup folder safety and failure visibility", () => {
       expect(second.skipped).toEqual([snap1.filename]);
 
       // Unplug the external disk (parent folder disappears!)
-      renameSync(diskDir, unpluggedDir);
+      await renameDirWithRetry(diskDir, unpluggedDir);
       expect(existsSync(diskDir)).toBe(false);
 
       // Sync MUST NOT silently recreate the folder on the local disk
@@ -95,7 +111,7 @@ describe("Off-site backup folder safety and failure visibility", () => {
       rmSync(diskDir, { recursive: true, force: true });
 
       // Reconnect the disk -> sync heals automatically and copies a new snapshot
-      renameSync(unpluggedDir, diskDir);
+      await renameDirWithRetry(unpluggedDir, diskDir);
       now = new Date("2026-12-20T12:00:00.000Z");
       const snap2 = createSqliteBackup(core);
       const healed = await syncBackupsToOffsiteDir(core);
