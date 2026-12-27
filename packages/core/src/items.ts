@@ -65,7 +65,13 @@ import {
   toIdRange,
 } from "./mappers.ts";
 import { isPagesEnabledForScope, listSameSpaceLinkedDocPages, movePageToSpace } from "./pages.ts";
-import { computeNextOccurrenceDate, diffDateKeys, shiftIsoByDays } from "./recurrence.ts";
+import {
+  diffDateKeys,
+  effectiveMonthlyAnchorDay,
+  nextOccurrenceForItem,
+  rememberedMonthlyAnchorDay,
+  shiftIsoByDays,
+} from "./recurrence.ts";
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1342,6 +1348,31 @@ function updateItemInternal(
       }
     }
 
+    // Changing Repeat always forgets any remembered monthly anchor day; moving a date keeps it
+    // only while the item still sits on the last day of a shorter month (e.g. Feb 28 for the 31st).
+    const repeatRuleChanged = !deepEqual(existing.repeatRule, nextRepeatRule);
+    const scheduleDateChanged =
+      nextScheduledFor !== existing.scheduledFor || nextDueAt !== existing.dueAt;
+    if ("recurrenceAnchorDay" in nextMeta && (repeatRuleChanged || scheduleDateChanged)) {
+      const nextPlannedDay = nextScheduledFor ?? nextDueAt?.slice(0, 10) ?? null;
+      const keepAnchor =
+        !repeatRuleChanged && nextRepeatRule && nextPlannedDay
+          ? rememberedMonthlyAnchorDay(
+              nextRepeatRule,
+              nextPlannedDay,
+              effectiveMonthlyAnchorDay(
+                nextRepeatRule,
+                nextPlannedDay,
+                nextMeta.recurrenceAnchorDay,
+              ),
+            )
+          : undefined;
+      if (keepAnchor === undefined) {
+        const { recurrenceAnchorDay: _omitAnchorDay, ...restMeta } = nextMeta;
+        nextMeta = restMeta;
+      }
+    }
+
     // Done means a request arrived: fill in the day, and clear it again if the item is reopened
     const requests = getRequestFields(ctx, { spaceId: nextSpaceId, repeatRule: nextRepeatRule });
     if (requests && transitionedToDone && !isDateKey(nextFields[requests.arrived])) {
@@ -1703,20 +1734,11 @@ function spawnNextRecurringOccurrence(
 
   const todayKey = ctx.todayDateKey();
   const dueDateKey = completedItem.dueAt ? completedItem.dueAt.slice(0, 10) : null;
-  const anchorSourceDate = completedItem.scheduledFor ?? dueDateKey ?? todayKey;
-  const baseDate = rule.from === "completion" ? todayKey : anchorSourceDate;
-  const baseDayNum = Number(baseDate.split("-")[2]);
-  const anchorDay =
-    typeof completedItem.meta.recurrenceAnchorDay === "number"
-      ? completedItem.meta.recurrenceAnchorDay
-      : Number.isFinite(baseDayNum)
-        ? baseDayNum
-        : undefined;
-  const nextDateKey = computeNextOccurrenceDate(rule, baseDate, {
-    anchorDay,
-    // Always advance strictly past today so completing an overdue recurring task never respawns on the same day!
-    minDateKey: shiftDateKey(todayKey, 1),
-  });
+  const { dateKey: nextDateKey, recurrenceAnchorDay: nextAnchorDay } = nextOccurrenceForItem(
+    { ...completedItem, repeatRule: rule },
+    todayKey,
+    "complete",
+  );
   const seriesId =
     typeof completedItem.meta.recurrenceSeriesId === "string"
       ? completedItem.meta.recurrenceSeriesId
@@ -1754,6 +1776,7 @@ function spawnNextRecurringOccurrence(
     waitingSince: _omitWaitingSince,
     answers: _omitAnswers,
     putOffOn: _omitPutOffOn,
+    recurrenceAnchorDay: _omitAnchorDay,
     ...carriedMeta
   } = completedItem.meta;
 
@@ -1774,7 +1797,7 @@ function spawnNextRecurringOccurrence(
     meta: {
       ...carriedMeta,
       recurrenceSeriesId: seriesId,
-      recurrenceAnchorDay: anchorDay ?? null,
+      ...(nextAnchorDay !== undefined ? { recurrenceAnchorDay: nextAnchorDay } : {}),
       spawnedFromItemId: completedItem.id,
     },
     source: completedItem.source,
@@ -1893,25 +1916,11 @@ export function skipRecurringOccurrence(
     }
     const todayKey = ctx.todayDateKey();
     const dueDateKey = existing.dueAt ? existing.dueAt.slice(0, 10) : null;
-    const rawBaseDate = existing.scheduledFor ?? dueDateKey ?? todayKey;
-    const baseDate = rule.from === "completion" && rawBaseDate < todayKey ? todayKey : rawBaseDate;
-    const baseDayNum = Number(baseDate.split("-")[2]);
-    const anchorDay =
-      rule.from === "completion" && rawBaseDate < todayKey
-        ? Number.isFinite(baseDayNum)
-          ? baseDayNum
-          : undefined
-        : typeof existing.meta.recurrenceAnchorDay === "number"
-          ? existing.meta.recurrenceAnchorDay
-          : Number.isFinite(baseDayNum)
-            ? baseDayNum
-            : undefined;
-    // Always step strictly forward past BOTH today and the item's current scheduled date!
-    const floorDate = rawBaseDate > todayKey ? rawBaseDate : todayKey;
-    const nextDateKey = computeNextOccurrenceDate(rule, baseDate, {
-      anchorDay,
-      minDateKey: shiftDateKey(floorDate, 1),
-    });
+    const { dateKey: nextDateKey, recurrenceAnchorDay: nextAnchorDay } = nextOccurrenceForItem(
+      { ...existing, repeatRule: rule },
+      todayKey,
+      "skip",
+    );
 
     let nextDueAt: string | undefined;
     if (existing.dueAt && dueDateKey) {
@@ -1920,16 +1929,17 @@ export function skipRecurringOccurrence(
       nextDueAt = shiftIsoByDays(existing.dueAt, dueShiftDays);
     }
 
+    const { recurrenceAnchorDay: _omitAnchorDay, ...restMeta } = existing.meta;
+    const nextMeta =
+      nextAnchorDay !== undefined ? { ...restMeta, recurrenceAnchorDay: nextAnchorDay } : restMeta;
+
     return updateItem(
       ctx,
       id,
       {
         scheduledFor: nextDateKey,
         ...(nextDueAt !== undefined ? { dueAt: nextDueAt } : {}),
-        meta: {
-          ...existing.meta,
-          recurrenceAnchorDay: anchorDay ?? null,
-        },
+        meta: nextMeta,
         expectedVersion: params.expectedVersion,
       },
       options,
