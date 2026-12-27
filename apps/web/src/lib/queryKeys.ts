@@ -40,6 +40,7 @@ export const queryKeys = {
   smartViews: () => ["smart_views"] as const,
   cyclesPrefix: ["cycles"] as const,
   spaceCycles: (spaceId: string) => ["cycles", spaceId] as const,
+  calendarCycles: (place: string) => ["cycles", "calendar", place] as const,
   habitsPrefix: ["habits"] as const,
   habitsList: (dateKey: string, spaceId?: string | null) =>
     ["habits", dateKey, spaceId ?? "all"] as const,

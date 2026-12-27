@@ -12,6 +12,7 @@ export default function SpaceCalendarView(props: SpaceViewProps) {
       optionsSlot={props.optionsSlot}
       hasToday={Boolean(props.todayEnabled)}
       hasActiveFocus={Boolean(props.hasActiveFocus)}
+      dailyCapacityMinutes={props.dailyCapacityMinutes ?? null}
       onOpenItem={props.onOpenItem}
     />
   );

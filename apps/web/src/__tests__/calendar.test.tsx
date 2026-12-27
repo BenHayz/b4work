@@ -306,10 +306,9 @@ describe("a day", () => {
     expect(parts.slice(1, 4)).toEqual(["Morning", "Swim", "Any time"]);
     expect(parts.slice(4, 8).sort()).toEqual(["Four", "One", "Three", "Two"]);
     expect(parts.slice(8)).toEqual(["Done", "Post"]);
-    // What is only due isn't work that is planned for this day
-    expect(within(day(TODAY)).getByTitle("Work that is planned for this day").textContent).toBe(
-      "~50m",
-    );
+    // Unscheduled due items count in the day's sum, and unestimated items are called out
+    expect(day(TODAY).querySelector("[data-day-sum]")?.textContent).toBe("~55m");
+    expect(within(day(TODAY)).getByText("and 4 without an estimate")).toBeTruthy();
     // A day where nothing has a time needs no headings
     expect(within(day("2026-12-23")).queryByRole("heading")).toBeNull();
     expect(within(day("2026-12-23")).getByText("Needs me")).toBeTruthy();
@@ -584,5 +583,165 @@ describe("the link for calendar apps", () => {
     await waitFor(() => expect(link()).toContain("/api/calendar.ics?token="));
     expect(screen.getByLabelText<HTMLInputElement>("Remind me of deadlines").checked).toBe(true);
     expect(new URL(link()).searchParams.get("reminders")).toBe("1");
+  });
+});
+
+describe("multi-day events, day capacity, cycles, and month jump (#106)", () => {
+  it("renders multi-day imported events on every spanned day with day N of M", async () => {
+    await add("Trip to the coast", {
+      scheduledFor: "2026-12-21",
+      meta: { connector: "ics", allDay: true, endDate: "2026-12-25" },
+    });
+    await open();
+    expect(on("2026-12-21")).toEqual(["Trip to the coast (day 1 of 5)"]);
+    expect(on("2026-12-22")).toEqual(["Trip to the coast (day 2 of 5)"]);
+    expect(on("2026-12-23")).toEqual(["Trip to the coast (day 3 of 5)"]);
+    expect(on("2026-12-24")).toEqual(["Trip to the coast (day 4 of 5)"]);
+    expect(on("2026-12-25")).toEqual(["Trip to the coast (day 5 of 5)"]);
+    expect(on("2026-12-26")).toEqual([]);
+  });
+
+  it("shows capacity progress bar and amber over-capacity warning in Month and Week once configured", async () => {
+    // 7 x 2h 30m planned + 1 x 2h unscheduled due = 19h 30m? Let's use 6 x 2h 30m + 2h 30m = 17h 30m
+    for (let i = 1; i <= 6; i += 1) {
+      await add(`Deep work ${i}`, { scheduledFor: TODAY, estimatedMinutes: 150 });
+    }
+    await add("Tax form", { dueAt: due(TODAY), estimatedMinutes: 150 });
+    await add("Walk", { scheduledFor: "2026-12-23", estimatedMinutes: 15 });
+
+    // Without the setting, Month has no capacity bar and no amber over-capacity warning
+    await open();
+    expect(day(TODAY).querySelector("[data-capacity-bar]")).toBeNull();
+    expect(day(TODAY).querySelector("[data-over-capacity]")).toBeNull();
+    cleanup();
+
+    // Configure "Hours for a day" = 6 hours (360 minutes)
+    await api.updateDailyCapacity(360);
+    await open();
+
+    // Month view shows thin progress bar on both days, amber + "~17h 30m, of 6h" on full day
+    const tuesdayBar = day(TODAY).querySelector("[data-capacity-bar]");
+    expect(tuesdayBar?.getAttribute("data-over-capacity")).toBe("true");
+    expect(day(TODAY).querySelector("[data-day-sum]")?.textContent).toBe("~17h 30m, of 6h");
+    expect(day(TODAY).querySelector("[data-day-sum]")?.getAttribute("data-over-capacity")).toBe(
+      "true",
+    );
+
+    const wednesdayBar = day("2026-12-23").querySelector("[data-capacity-bar]");
+    expect(wednesdayBar).toBeTruthy();
+    expect(wednesdayBar?.getAttribute("data-over-capacity")).toBeNull();
+    expect(day("2026-12-23").querySelector("[data-day-sum]")).toBeNull();
+
+    // Week view shows amber over-capacity warning on Tuesday and quiet sum on Wednesday
+    fireEvent.click(screen.getByRole("radio", { name: "Week" }));
+    await loaded();
+    expect(day(TODAY).querySelector("[data-day-sum]")?.textContent).toBe("~17h 30m, of 6h");
+    expect(day(TODAY).querySelector("[data-day-sum]")?.getAttribute("data-over-capacity")).toBe(
+      "true",
+    );
+    expect(day("2026-12-23").querySelector("[data-day-sum]")?.textContent).toBe("~15m");
+    expect(
+      day("2026-12-23").querySelector("[data-day-sum]")?.getAttribute("data-over-capacity"),
+    ).toBeNull();
+  });
+
+  it("shows overlapping cycles in the global calendar and hides them when Cycles is off", async () => {
+    const cycle = (
+      await api.createCycle({
+        spaceId: houseId,
+        name: "January sprint",
+        startDate: "2026-12-28",
+        endDate: "2027-01-08",
+      })
+    ).cycle;
+    await open();
+
+    // Dec 28..Jan 3 is the last week of December 2026, so the cycle starts there and continues into Jan
+    const strip = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(`[data-cycle-id="${cycle.id}"]`);
+      if (!el) throw new Error("cycle strip not rendered yet");
+      return el;
+    });
+    expect(strip.textContent).toContain("January sprint");
+    expect(strip.getAttribute("data-cycle-start")).toBe("true");
+    expect(strip.getAttribute("data-cycle-end")).toBeNull();
+
+    // Jump into January 2027: week 2 ends the cycle with data-cycle-end="true"
+    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("January 2027"),
+    );
+    const janStrips = [...document.querySelectorAll<HTMLElement>(`[data-cycle-id="${cycle.id}"]`)];
+    expect(janStrips.some((el) => el.getAttribute("data-cycle-end") === "true")).toBe(true);
+
+    // Turning Cycles off removes cycle strips from the calendar
+    cleanup();
+    await api.setModule("cycles", { enabled: false });
+    await open();
+    expect(document.querySelector(`[data-cycle-id="${cycle.id}"]`)).toBeNull();
+  });
+
+  it("shows cycles in a Space's own calendar without repeating the Space name", async () => {
+    const cycle = (
+      await api.createCycle({
+        spaceId: houseId,
+        name: "Winter remodel",
+        startDate: "2026-12-21",
+        endDate: "2026-12-27",
+      })
+    ).cycle;
+    const bootstrap = await api.getBootstrap(TODAY);
+    const space = bootstrap.spaces.find((each) => each.space.id === houseId);
+    if (!space) throw new Error("There is no Space");
+    showAt(
+      "/s/house?view=calendar",
+      <SpaceCalendarView
+        space={space}
+        allSpaces={bootstrap.spaces}
+        items={[]}
+        subtaskCounts={{}}
+        customFieldsEnabled={false}
+        onOpenItem={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { level: 2, name: "December 2026" });
+    const strip = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(`[data-cycle-id="${cycle.id}"]`);
+      if (!el) throw new Error("Space cycle strip not rendered yet");
+      return el;
+    });
+    expect(strip.textContent).toContain("Winter remodel");
+    expect(strip.textContent).not.toContain("House");
+    expect(strip.getAttribute("data-cycle-start")).toBe("true");
+    expect(strip.getAttribute("data-cycle-end")).toBe("true");
+  });
+
+  it("lets people jump to any month/year or exact day by clicking the calendar header", async () => {
+    const { where } = await open();
+    const headingBtn = screen.getByRole("button", { name: "December 2026" });
+    fireEvent.click(headingBtn);
+
+    const dialog = screen.getByRole("dialog", { name: "Jump to a month or day" });
+    expect(within(dialog).getByText("2026")).toBeTruthy();
+
+    // Advance one year to 2027 and click Oct -> jumps 10 months ahead in two clicks!
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next year" }));
+    expect(within(dialog).getByText("2027")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Oct" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("October 2027"),
+    );
+    expect(where()).toBe("?date=2027-10-01");
+    expect(screen.queryByRole("dialog", { name: "Jump to a month or day" })).toBeNull();
+
+    // Open again and pick a specific day
+    fireEvent.click(screen.getByRole("button", { name: "October 2027" }));
+    const dateInput = screen.getByLabelText("Go to a day");
+    fireEvent.change(dateInput, { target: { value: "2028-03-15" } });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("March 2028"),
+    );
+    expect(where()).toBe("?date=2028-03-15");
   });
 });

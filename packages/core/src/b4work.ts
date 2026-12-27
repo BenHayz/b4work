@@ -1625,6 +1625,33 @@ export class B4WorkCore {
     return next;
   }
 
+  getDailyCapacityMinutes(): number | null {
+    return bootstrapDomain.readDailyCapacityMinutes(this.ctx);
+  }
+
+  setDailyCapacityMinutes(minutes: number | null, options: MutationOptions = {}): number | null {
+    if (options.actor && options.actor.type !== "user") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user may change hours for a day");
+    }
+    if (minutes === null) {
+      writeAppState(this.ctx, bootstrapDomain.DAILY_CAPACITY_MINUTES_KEY, null);
+      return null;
+    }
+    if (
+      typeof minutes !== "number" ||
+      !Number.isInteger(minutes) ||
+      minutes < 1 ||
+      minutes > 1440
+    ) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Daily capacity must be between 1 minute and 24 hours, or empty.",
+      );
+    }
+    writeAppState(this.ctx, bootstrapDomain.DAILY_CAPACITY_MINUTES_KEY, minutes);
+    return minutes;
+  }
+
   getVaultMirrorDir(): string | null {
     const row = this.conn.db
       .prepare("SELECT value_json FROM app_state WHERE key = 'vault_mirror_dir'")

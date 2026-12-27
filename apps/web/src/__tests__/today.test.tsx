@@ -930,4 +930,62 @@ describe("Today", () => {
       expect(screen.getByText("Showing 200 of 320 planned for today")).toBeTruthy();
     });
   });
+
+  describe("multi-day events, honest effort totals, and day capacity (#106)", () => {
+    it("labels ongoing multi-day events as day N of M and calls out unestimated items", async () => {
+      showToday({
+        scheduledItems: [
+          makeItem("Trip to the coast", {
+            scheduledFor: "2026-12-21",
+            meta: { connector: "ics", allDay: true, endDate: "2026-12-25" },
+          }),
+          planned("Read chapter 2", { estimatedMinutes: 60 }),
+          planned("Sheet 2", { estimatedMinutes: null }),
+        ],
+      });
+
+      await screen.findByText("Trip to the coast (day 2 of 5)");
+      const headerSummary = screen.getByText(/0 of 3 done/).textContent;
+      expect(headerSummary).toBe(
+        "Tue, Dec 22 · 0 of 3 done · ~1h to do, and 1 without an estimate",
+      );
+    });
+
+    it("counts unscheduled due-today items and warns in amber on Today and Plan the day when over daily capacity", async () => {
+      const heavy = Array.from({ length: 6 }, (_, i) =>
+        planned(`Block ${i + 1}`, { estimatedMinutes: 150 }),
+      );
+      const dueForm = makeItem("Tax form", {
+        scheduledFor: null,
+        dueAt: `${TODAY}T23:59:59.000Z`,
+        estimatedMinutes: 150,
+      });
+
+      showToday(
+        {
+          scheduledItems: heavy,
+          dueItems: [dueForm],
+        },
+        { dailyCapacityMinutes: 360 },
+      );
+
+      // 6 x 2h 30m planned + 2h 30m unscheduled due = 17h 30m, exceeding 6h capacity
+      const overEl = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>("[data-over-capacity='true']");
+        if (!el) throw new Error("expected over-capacity warning in TodayHeader");
+        return el;
+      });
+      expect(overEl.textContent).toBe("~17h 30m, of 6h");
+
+      // Opening "Plan the day" also displays the amber over-capacity status right inside the picker
+      fireEvent.click(button("Plan the day"));
+      const pickerStatus = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>("[data-plan-effort]");
+        if (!el) throw new Error("expected plan effort status bar");
+        return el;
+      });
+      expect(pickerStatus.getAttribute("data-over-capacity")).toBe("true");
+      expect(pickerStatus.textContent).toContain("~17h 30m, of 6h");
+    });
+  });
 });
