@@ -6,6 +6,7 @@ export type CoreErrorCode =
   | "FORBIDDEN"
   | "PAYLOAD_TOO_LARGE"
   | "DATABASE_CORRUPT"
+  | "DISK_FULL"
   | "STORAGE_ERROR";
 
 const HTTP_STATUS_BY_CODE: Record<CoreErrorCode, number> = {
@@ -16,6 +17,7 @@ const HTTP_STATUS_BY_CODE: Record<CoreErrorCode, number> = {
   FORBIDDEN: 403,
   PAYLOAD_TOO_LARGE: 413,
   DATABASE_CORRUPT: 500,
+  DISK_FULL: 507,
   STORAGE_ERROR: 500,
 };
 

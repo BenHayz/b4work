@@ -3031,6 +3031,8 @@ export const ReplyToItemInputSchema = z.object({
   body: z.string().trim().min(1).max(4000),
   handback: ReplyHandbackModeSchema.default("agent"),
   kind: z.enum(["answer", "approved"]).optional(),
+  /** When answering one of several open agent questions, the ID of that question. */
+  questionId: z.string().trim().min(1).max(64).optional(),
   waitingNote: z.string().trim().max(500).nullable().optional(),
   expectedVersion: z.number().int().positive().optional(),
   /** Gives the user a few seconds to take it back before an agent in T3 Code gets it. */
@@ -3043,6 +3045,7 @@ export const ReplyToItemResultSchema = z.object({
   comment: ItemCommentSchema,
   batchId: z.string(),
   openSubtaskIds: z.array(z.string()).optional(),
+  remainingQuestions: z.number().int().positive().optional(),
 });
 export type ReplyToItemResult = z.infer<typeof ReplyToItemResultSchema>;
 

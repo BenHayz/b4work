@@ -1,12 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   type Actor,
-  type ActorType,
   type AskHumanInput,
   agentIdFromClient,
-  agentName,
   type FinishAgentWorkInput,
-  getLocalTime,
+  formatOpenQuestionsNote,
   HANDED_IN,
   type HandoffToAgentInput,
   type HandoffToAgentResult,
@@ -15,17 +13,18 @@ import {
   inferItemLinkKind,
   isSameItemAgent,
   isSilentAgentReturn,
-  itemAgentLabel,
-  knownAgentName,
   MAX_ITEM_LINKS,
+  MAX_OPEN_QUESTIONS,
   normalizeItemLinkKey,
   readAgentRef,
   readAgentStartedAt,
   readHandedIn,
   readItemLinks,
   readSpaceAgentInstructions,
+  readStoredOpenQuestions,
   type StartAgentWorkInput,
   type StartAgentWorkResult,
+  type StoredOpenQuestion,
   validateItemLinkUrl,
 } from "@b4work/contracts";
 import { clearAgentTrackingMeta, clearSilentAgentMarkers, isClosed } from "./agentActivity.ts";
@@ -33,10 +32,17 @@ import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.t
 import { createItemComment } from "./comments.ts";
 import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
-import { chatIdOf, getItemChats, type Move } from "./itemChats.ts";
+import { getItemChats } from "./itemChats.ts";
 import { getSetBy, listHandovers } from "./itemEvents.ts";
+import {
+  type AgentSession,
+  assertNotTaken,
+  getLastAgentHandoff,
+  getOpenQuestion,
+  isSameSession,
+  namesAgent,
+} from "./itemOwnership.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
-import { type ItemCommentRow, mapItemCommentRow } from "./mappers.ts";
 import { listStatuses } from "./statuses.ts";
 import { normalizePrUrl } from "./t3Sync.ts";
 
@@ -147,12 +153,14 @@ export function handoffItemToAgent(
     const {
       askedAbout: _omitAskedAbout,
       _t3WaitingKind: _omitWaitingKind,
+      openQuestions: _omitOpenQuestions,
       ...withoutAskMeta
     } = existing.meta;
     const clearedMeta = clearAgentTrackingMeta(withoutAskMeta);
     const metaChanged =
       "askedAbout" in existing.meta ||
       "_t3WaitingKind" in existing.meta ||
+      "openQuestions" in existing.meta ||
       clearedMeta !== withoutAskMeta;
 
     const item = ctx.updateItem(
@@ -235,6 +243,7 @@ export function startAgentWork(
     const {
       askedAbout: _omitAskedAbout,
       _t3WaitingKind: _omitWaitingKind,
+      openQuestions: _omitOpenQuestions,
       ...withoutAskMeta
     } = existing.meta;
     const now = ctx.nowIso();
@@ -273,7 +282,7 @@ export function startAgentWork(
         ...(nextStatusId ? { statusId: nextStatusId } : {}),
         ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
       },
-      batchOpts,
+      input.takeover ? { ...batchOpts, skipAgentOwnershipCheck: true } : batchOpts,
     );
     const comment =
       existingStartComment ??
@@ -326,12 +335,25 @@ export function askHuman(
         );
       }
       const now = ctx.nowIso();
+      const existingQuestions = collectExistingOpenQuestions(ctx, existing);
+      const nextQuestions = appendOpenQuestion(existingQuestions, input);
+      const { waitingNote: nextWaitingNote, meta: withQuestionMeta } = applyOpenQuestionsToMeta(
+        existing.meta,
+        nextQuestions,
+      );
+      const prevAskedPrs = Array.isArray(existing.meta.askedAbout)
+        ? existing.meta.askedAbout.filter((u): u is string => typeof u === "string")
+        : [];
+      // Only keep PR auto-completion hints when every open question is about those PRs; a
+      // non-PR follow-up question must not auto-complete out from under the user on PR merge.
+      const effectiveAskedPrs =
+        existingQuestions.length > 0
+          ? prevAskedPrs.length > 0 && askedPrs.length > 0
+            ? Array.from(new Set([...prevAskedPrs, ...askedPrs]))
+            : []
+          : askedPrs;
       const baseAskMeta = clearSilentAgentMarkers(
-        withAskedAbout(
-          withLinks(withAnswers(existing.meta, input), input.addLinks),
-          askedPrs,
-          "question",
-        ),
+        withAskedAbout(withLinks(withQuestionMeta, input.addLinks), effectiveAskedPrs, "question"),
       );
       const keepAgentSign =
         actor.type === "agent" &&
@@ -342,7 +364,7 @@ export function askHuman(
         {
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
           waitingOn: "me",
-          waitingNote: input.question,
+          waitingNote: nextWaitingNote,
           agentRef: chooseAgentRef(ctx, existing, agentRef, actor),
           meta: {
             ...baseAskMeta,
@@ -384,8 +406,81 @@ export function askHuman(
 
 /** Keeps the answers that an agent suggests to its question, instead of those to the last one. */
 function withAnswers(meta: Item["meta"], { question, answers }: AskHumanInput): Item["meta"] {
-  const { answers: _last, ...others } = meta;
+  const { answers: _last, openQuestions: _lastOpen, ...others } = meta;
   return answers?.length ? { ...others, answers: { to: question, options: answers } } : others;
+}
+
+/** Collects unanswered agent questions currently waiting on the user for `item`. */
+function collectExistingOpenQuestions(ctx: CoreContext, item: Item): StoredOpenQuestion[] {
+  if (item.waitingOn !== "me" || readHandedIn(item) !== null || isSilentAgentReturn(item)) {
+    return [];
+  }
+  const stored = readStoredOpenQuestions(item);
+  if (stored.length >= 2) return stored;
+  const note = item.waitingNote?.trim();
+  if (!note || !getOpenQuestion(ctx, item)) return [];
+  const rawAnswers = item.meta.answers as { to?: unknown; options?: unknown } | undefined;
+  const prevAnswers =
+    rawAnswers && rawAnswers.to === item.waitingNote && Array.isArray(rawAnswers.options)
+      ? rawAnswers.options.filter(
+          (opt): opt is string => typeof opt === "string" && opt.trim().length > 0,
+        )
+      : undefined;
+  return [
+    {
+      id: randomUUID().slice(0, 12),
+      question: note,
+      ...(prevAnswers && prevAnswers.length > 0 ? { answers: prevAnswers } : {}),
+    },
+  ];
+}
+
+function appendOpenQuestion(
+  existing: readonly StoredOpenQuestion[],
+  input: Pick<AskHumanInput, "question" | "answers">,
+): StoredOpenQuestion[] {
+  const question = input.question.trim();
+  const answers = input.answers?.length ? [...input.answers] : undefined;
+  const duplicateIndex = existing.findIndex((q) => q.question === question);
+  if (duplicateIndex !== -1) {
+    const existingEntry = existing[duplicateIndex] as StoredOpenQuestion;
+    const updated: StoredOpenQuestion = {
+      id: existingEntry.id,
+      question,
+      ...(answers ? { answers } : {}),
+    };
+    return existing.map((q, idx) => (idx === duplicateIndex ? updated : q));
+  }
+  const next: StoredOpenQuestion[] = [
+    ...existing,
+    { id: randomUUID().slice(0, 12), question, ...(answers ? { answers } : {}) },
+  ];
+  return next.length > MAX_OPEN_QUESTIONS ? next.slice(-MAX_OPEN_QUESTIONS) : next;
+}
+
+function applyOpenQuestionsToMeta(
+  meta: Item["meta"],
+  questions: readonly StoredOpenQuestion[],
+): { waitingNote: string; meta: Item["meta"] } {
+  const { answers: _lastAnswers, openQuestions: _lastOpen, ...others } = meta;
+  if (questions.length <= 1) {
+    const only = questions[0];
+    const waitingNote = only?.question ?? "";
+    return {
+      waitingNote,
+      meta: only?.answers?.length
+        ? { ...others, answers: { to: waitingNote, options: only.answers } }
+        : others,
+    };
+  }
+  const waitingNote = formatOpenQuestionsNote(questions);
+  return {
+    waitingNote,
+    meta: {
+      ...others,
+      openQuestions: { to: waitingNote, items: questions },
+    },
+  };
 }
 
 /** Hands work back for the user to look at, or marks it done. What was done goes in a comment. */
@@ -413,7 +508,8 @@ export function finishAgentWork(
     const needsReview = input.needsReview !== false;
     const closed = isClosed(ctx, existing);
     const now = ctx.nowIso();
-    const baseMeta = clearSilentAgentMarkers(withLinks(existing.meta, input.addLinks));
+    const { openQuestions: _omitOpenQuestions, ...metaWithoutQuestions } = existing.meta;
+    const baseMeta = clearSilentAgentMarkers(withLinks(metaWithoutQuestions, input.addLinks));
     const handedInPrs = extractNormalizedPrUrls(input.addLinks);
     const keepAgentSign =
       actor.type === "agent" &&
@@ -432,6 +528,7 @@ export function finishAgentWork(
       (!closed && needsReview) ||
       "askedAbout" in existing.meta ||
       "_t3WaitingKind" in existing.meta ||
+      "openQuestions" in existing.meta ||
       "agentSilentSince" in existing.meta ||
       "agentSilentLeftAt" in existing.meta;
 
@@ -517,88 +614,6 @@ export function hasAgent(ctx: Pick<CoreContext, "conn">, item: Item): boolean {
   return getItemChats(ctx, [item]).size > 0;
 }
 
-/** The same agent can work in several chats at a time, so its name alone doesn't tell. */
-interface AgentSession {
-  /** Where it works, such as a chat or a branch, when it said so. */
-  agentRef: string | null;
-  actorId: string;
-  threadId: string | null;
-}
-
-function takeoverHint(allowTakeoverHint: boolean, condition: string): string {
-  return allowTakeoverHint
-    ? `Pass takeover: true only if ${condition}.`
-    : `Start work with takeover: true first only if ${condition}.`;
-}
-
-function assertNotTaken(
-  ctx: CoreContext,
-  item: Item,
-  session: AgentSession,
-  { allowTakeoverHint = true }: { allowTakeoverHint?: boolean } = {},
-): void {
-  const current = readAgentRef(item);
-  if (session.agentRef !== null && session.agentRef === current && !namesAgent(current)) return;
-
-  if (item.waitingOn === "me") {
-    if (isSilentAgentReturn(item)) {
-      if (isSameItemAgent(item, session.actorId)) return;
-      throw new B4WorkError(
-        "CONFLICT",
-        `"${item.title}" waits for the user because ${itemAgentLabel(item)} hasn't been heard of. ${takeoverHint(allowTakeoverHint, "the user wants you to take over")}`,
-      );
-    }
-    if (readHandedIn(item) !== null) {
-      const handedIn = getLastAgentHandoff(ctx, item.id);
-      if (handedIn && isSameSession(handedIn, session)) return;
-      const who = handedIn ? ` from ${agentName(handedIn.actorId)}` : "";
-      throw new B4WorkError(
-        "CONFLICT",
-        `"${item.title}" waits for the user to check work${who}. ${takeoverHint(allowTakeoverHint, "the user wants you to go on")}`,
-      );
-    }
-    const asked = getOpenQuestion(ctx, item.id);
-    if (!asked || isSameSession(asked, session)) return;
-    throw new B4WorkError(
-      "CONFLICT",
-      `"${item.title}" waits for the user to answer a question from ${agentName(asked.actorId)}. ${takeoverHint(allowTakeoverHint, "the user answered it or wants you to go on")}`,
-    );
-  }
-  if (item.waitingOn !== "agent") return;
-
-  const [last, ...earlier] = listHandovers(ctx, item.id);
-  if (last?.actorType === "agent") {
-    if (isSameSession(last, session)) return;
-    throw new B4WorkError(
-      "CONFLICT",
-      `${agentName(last.actorId)} has been working on "${item.title}" since ${getLocalTime(new Date(last.createdAt))}. ${takeoverHint(allowTakeoverHint, "that was you, or if the user wants you to take over")}`,
-    );
-  }
-  if (last && chatIdOf(last.threadId) && last.threadId !== session.threadId) {
-    // Not every agent knows its chat, so one without may be in there
-    const isElsewhere =
-      chatIdOf(session.threadId) !== null ||
-      earlier.some((move) => move.actorType === "agent" && move.threadId === last.threadId);
-    if (isElsewhere) {
-      throw new B4WorkError(
-        "CONFLICT",
-        `The user gave "${item.title}" to another chat at ${getLocalTime(new Date(last.createdAt))}. ${takeoverHint(allowTakeoverHint, "the user wants you to do it instead")}`,
-      );
-    }
-  }
-  if (
-    current !== null &&
-    namesAgent(current) &&
-    agentIdFromClient(current) !== session.actorId &&
-    getSetBy(ctx, item, "agentRef")?.type === "user"
-  ) {
-    throw new B4WorkError(
-      "CONFLICT",
-      `The user gave "${item.title}" to ${agentName(agentIdFromClient(current))}. ${takeoverHint(allowTakeoverHint, "the user wants you to do it instead")}`,
-    );
-  }
-}
-
 /**
  * When the same session calls `start_work` again without a new note, reuse its last handoff
  * comment instead of adding another "Started work".
@@ -614,47 +629,6 @@ function findSameSessionStartComment(
   const comment = getLastAgentHandoff(ctx, itemId);
   if (!comment || !isSameSession(comment, session)) return null;
   return note === null || comment.body === note ? comment : null;
-}
-
-function getLastAgentHandoff(ctx: CoreContext, itemId: string): ItemComment | null {
-  const row = ctx.conn.db
-    .prepare(
-      `SELECT * FROM item_comments
-       WHERE item_id = ? AND deleted_at IS NULL AND kind = 'handoff'
-       ORDER BY created_at DESC, rowid DESC
-       LIMIT 1`,
-    )
-    .get(itemId) as unknown as ItemCommentRow | undefined;
-  return row && row.actor_type === "agent" ? mapItemCommentRow(row) : null;
-}
-
-function isSameSession(move: Pick<Move, "actorId" | "threadId">, session: AgentSession): boolean {
-  return move.threadId !== null && session.threadId !== null
-    ? move.threadId === session.threadId
-    : move.actorId === session.actorId;
-}
-
-/** An agent's question that the user hasn't answered. */
-function getOpenQuestion(
-  ctx: CoreContext,
-  itemId: string,
-): Pick<Move, "actorId" | "threadId"> | null {
-  const last = ctx.conn.db
-    .prepare(
-      `SELECT kind, actor_type AS actorType, actor_id AS actorId, thread_id AS threadId
-       FROM item_comments
-       WHERE item_id = ? AND deleted_at IS NULL AND kind IN ('question', 'answer')
-       ORDER BY created_at DESC, rowid DESC
-       LIMIT 1`,
-    )
-    .get(itemId) as
-    | { kind: string; actorType: ActorType; actorId: string; threadId: string | null }
-    | undefined;
-  return last?.kind === "question" && last.actorType === "agent" ? last : null;
-}
-
-function namesAgent(ref: string): boolean {
-  return knownAgentName(agentIdFromClient(ref)) !== null;
 }
 
 /**

@@ -106,7 +106,11 @@ function Lines({ by, text }: { by: string; text: string }) {
       <h3 className="text-xs text-ink-secondary">{by}</h3>
       <div className="max-h-60 overflow-y-auto rounded-md border border-border-subtle bg-surface-base p-3">
         {text.trim() ? (
-          <MarkdownPreview markdown={text} className="text-sm leading-relaxed text-ink-primary" />
+          <MarkdownPreview
+            markdown={text}
+            linkRemoteImages
+            className="text-sm leading-relaxed text-ink-primary"
+          />
         ) : (
           <p className="text-ink-muted">Nothing: these lines are gone</p>
         )}

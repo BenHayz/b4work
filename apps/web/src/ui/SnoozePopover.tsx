@@ -68,6 +68,7 @@ export function SnoozePopover(props: {
       <button
         ref={triggerRef}
         type="button"
+        data-row-action="snooze"
         disabled={props.disabled}
         aria-haspopup="menu"
         aria-expanded={open}

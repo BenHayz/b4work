@@ -1,9 +1,10 @@
 import type { Item, Label, Space } from "@b4work/contracts";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { ListItemsParams } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import type { ItemActions } from "../lib/useItemActions.ts";
 import { useItemPages } from "../lib/useItemPages.ts";
+import { useListRowFocus } from "../lib/useListRowFocus.ts";
 import { placesInLongList } from "../lib/useNearScreen.ts";
 import { useSettled } from "../lib/useSettled.ts";
 import { QUIET_BUTTON } from "./buttonStyles.ts";
@@ -67,14 +68,22 @@ export function ItemPicker(props: {
   if (found.isLoaded) lastFound.current = found;
   const { items, activeBlockerCounts, isLoaded } = lastFound.current;
 
-  const cannotStart = (item: Item) =>
-    Boolean(activeBlockerCounts[item.id]) ||
-    item.waitingOn === "agent" ||
-    item.waitingOn === "other";
-  const choices = items
-    .filter((item) => item.completedAt === null && props.canAdd(item))
-    .sort((a, b) => Number(cannotStart(a)) - Number(cannotStart(b)));
+  const choices = useMemo(() => {
+    const cannotStart = (item: Item) =>
+      Boolean(activeBlockerCounts[item.id]) ||
+      item.waitingOn === "agent" ||
+      item.waitingOn === "other";
+    return items
+      .filter((item) => item.completedAt === null && props.canAdd(item))
+      .sort((a, b) => Number(cannotStart(a)) - Number(cannotStart(b)));
+  }, [items, activeBlockerCounts, props.canAdd]);
+  const choiceIds = useMemo(() => choices.map((item) => item.id), [choices]);
   const places = placesInLongList(choices);
+  const rowFocus = useListRowFocus({
+    itemIds: choiceIds,
+    emptyFallbackRef: searchRef,
+    resetKey: settledText,
+  });
 
   return (
     <section
@@ -107,7 +116,11 @@ export function ItemPicker(props: {
               : props.emptyText}
         </p>
       ) : (
-        <div className="max-h-96 divide-y divide-border-subtle overflow-y-auto">
+        <div
+          ref={rowFocus.containerRef}
+          onFocusCapture={rowFocus.onFocusCapture}
+          className="max-h-96 divide-y divide-border-subtle overflow-y-auto"
+        >
           {choices.map((item) => (
             <ItemRow
               key={item.id}

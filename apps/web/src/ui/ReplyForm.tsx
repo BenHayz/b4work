@@ -1,5 +1,10 @@
 import type { Item, ReplyHandbackMode } from "@b4work/contracts";
-import { readAgentRef, readHandedIn, readSuggestedAnswers } from "@b4work/contracts/agents";
+import {
+  readAgentRef,
+  readHandedIn,
+  readOpenQuestions,
+  readSuggestedAnswers,
+} from "@b4work/contracts/agents";
 import { validateItemLinkUrl } from "@b4work/contracts/itemLinks";
 import { useRef } from "react";
 import { shortcutLabel } from "../lib/platform.ts";
@@ -23,7 +28,7 @@ export function githubSenseUrl(item: Item, hasChat: boolean): string | null {
     return null;
   }
   if (readAgentRef(item) !== null || readHandedIn(item) !== null) return null;
-  if (readSuggestedAnswers(item).length > 0) return null;
+  if (readSuggestedAnswers(item).length > 0 || readOpenQuestions(item).length > 0) return null;
   if (
     item.waitingNote !== null &&
     item.waitingNote.trim() !== "" &&

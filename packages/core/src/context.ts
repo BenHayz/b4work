@@ -116,6 +116,8 @@ export interface MutationOptions {
   eventSummary?: string;
   /** Internal: set only by `approveProposal` after verifying a human user approved the action. */
   humanApproved?: boolean;
+  /** Internal: set only by `startAgentWork` after verifying an explicit `takeover: true`. */
+  skipAgentOwnershipCheck?: boolean;
   /** Internal: collects cascaded subtask counts and warnings for HTTP/UI responses. */
   itemEffects?: ItemUpdateEffects;
 }

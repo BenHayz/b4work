@@ -311,6 +311,7 @@ describe("the window with all shortcuts", () => {
     expect(groups()["Go to"]).toContain("A Space, in the order of the sidebar");
     expect(groups()["Go to"]).toContain("Weekly review");
     expect(groups()["On Today"]).toContain("Pick items for the day");
+    expect(groups()["On a page"]).toContain("Leave the text editor");
   });
 
   it("closes once, with its button", async () => {

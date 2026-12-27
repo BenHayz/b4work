@@ -4,7 +4,12 @@ import { parseItemMentionHref } from "@b4work/contracts/itemMentions";
 import { extractMarkdownChecklists, wikiLinkAt } from "@b4work/contracts/wikiLinks";
 import { Marked } from "marked";
 import { ITEM_MENTION_RE } from "../editor/markdown/document.ts";
-import { fileLinkAttributes } from "./files.ts";
+import {
+  externalPictureSite,
+  fileLinkAttributes,
+  missingPicture,
+  scrubUrlControlChars,
+} from "./files.ts";
 import { mentionLabel } from "./mentions.ts";
 
 /*
@@ -113,16 +118,6 @@ const PREVIEW_ALLOWED_TAGS = new Set([
 const WIKI_LINK_SKIP_ANCESTORS = new Set(["code", "pre", "a", "kbd", "button"]);
 const SAFE_RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 
-function scrubUrlControlChars(raw: string): string {
-  let out = "";
-  for (let i = 0; i < raw.length; i += 1) {
-    const code = raw.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) continue;
-    out += raw[i] ?? "";
-  }
-  return out.trim();
-}
-
 function isSafePreviewHref(raw: string): { safe: boolean; normalized: string; external: boolean } {
   const normalized = scrubUrlControlChars(raw);
   const slashNormalized = normalized.replace(/\\/g, "/");
@@ -136,23 +131,49 @@ function isSafePreviewHref(raw: string): { safe: boolean; normalized: string; ex
   return { safe: true, normalized, external: false };
 }
 
-function isSafePreviewImgSrc(raw: string): { safe: boolean; normalized: string } {
+type PreviewImgSrc =
+  | { kind: "file" | "remote" | "data"; normalized: string }
+  | { kind: "blocked_internal" | "unsafe"; normalized: "" };
+
+function isSafePreviewImgSrc(raw: string): PreviewImgSrc {
   const normalized = scrubUrlControlChars(raw);
   const slashNormalized = normalized.replace(/\\/g, "/");
   if (!normalized || slashNormalized.startsWith("//")) {
-    return { safe: false, normalized: "" };
-  }
-  if (/^https?:\/\//i.test(normalized)) {
-    return { safe: true, normalized };
+    return { kind: "unsafe", normalized: "" };
   }
   if (SAFE_RASTER_DATA_URI_RE.test(normalized)) {
-    return { safe: true, normalized };
+    return { kind: "data", normalized };
+  }
+  if (readFileAddress(normalized) !== null) {
+    return { kind: "file", normalized };
+  }
+  if (/^https?:\/\//i.test(normalized)) {
+    if (externalPictureSite(normalized) !== null) {
+      return { kind: "remote", normalized };
+    }
+    // Same-origin http(s) URL pointing at this app itself (not a valid `/files/...` path)
+    try {
+      const url = new URL(normalized);
+      if (
+        (url.protocol === "http:" || url.protocol === "https:") &&
+        typeof window !== "undefined" &&
+        window.location?.origin &&
+        url.origin === window.location.origin
+      ) {
+        return { kind: "blocked_internal", normalized: "" };
+      }
+    } catch {
+      // Malformed URL falls through to unsafe
+    }
+    return { kind: "unsafe", normalized: "" };
   }
   // Reject any other scheme (javascript:, data:image/svg+xml, file:, blob:, vbscript:, etc.)
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalized)) {
-    return { safe: false, normalized: "" };
+    return { kind: "unsafe", normalized: "" };
   }
-  return { safe: true, normalized };
+  // Any other relative/internal address outside `/files/...` (e.g. `/api/export?format=json`,
+  // `/files/../api/export`) must not be fetched by the browser.
+  return { kind: "blocked_internal", normalized: "" };
 }
 
 function sanitizePreviewNode(
@@ -199,9 +220,17 @@ function sanitizePreviewNode(
   if (tag === "img") {
     const rawSrc = el.getAttribute("src") ?? "";
     const checkedSrc = isSafePreviewImgSrc(rawSrc);
-    if (!checkedSrc.safe) return null;
+    if (checkedSrc.kind === "unsafe") return null;
     const alt = el.getAttribute("alt");
-    if (linkRemoteImages && /^https?:/i.test(checkedSrc.normalized)) {
+    if (checkedSrc.kind === "blocked_internal") {
+      const note = outDoc.createElement("span");
+      note.textContent = missingPicture("", alt ?? "");
+      const frame = outDoc.createElement("span");
+      frame.setAttribute("class", "picture");
+      frame.appendChild(note);
+      return frame;
+    }
+    if (linkRemoteImages && checkedSrc.kind === "remote") {
       const label = alt || checkedSrc.normalized;
       if (el.closest("a")) return outDoc.createTextNode(label);
       const link = outDoc.createElement("a");
@@ -304,8 +333,10 @@ function hydratePreviewWikiLinks(container: HTMLElement, doc: Document): void {
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
-    const tag = (node as HTMLElement).tagName.toLowerCase();
-    const skip = insideSkipped || WIKI_LINK_SKIP_ANCESTORS.has(tag);
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    const skip =
+      insideSkipped || WIKI_LINK_SKIP_ANCESTORS.has(tag) || el.classList.contains("picture");
     for (const child of Array.from(node.childNodes)) {
       walk(child, skip);
     }
@@ -580,7 +611,10 @@ function hydratePreviewCallouts(
             cur.remove();
             break;
           }
-          if (CALLOUT_ALLOWED_TITLE_INLINE_TAGS.has(tag)) {
+          if (
+            CALLOUT_ALLOWED_TITLE_INLINE_TAGS.has(tag) &&
+            !(tag === "span" && (cur as HTMLElement).classList.contains("picture"))
+          ) {
             titleFragment.appendChild(cur);
             continue;
           }

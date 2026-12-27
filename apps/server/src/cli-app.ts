@@ -1,7 +1,13 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { B4WORK_VERSION, stripTerminalControlChars } from "@b4work/contracts";
-import { isValidRegularBackup, listBackups } from "@b4work/core";
+import {
+  classifyStorageError,
+  isDatabaseFileHeaderInvalid,
+  isValidRegularBackup,
+  listBackups,
+  readBackupStatus,
+} from "@b4work/core";
 import { type Background, backgroundOf, startedByHand, thisComputer } from "./background.ts";
 import { type DaemonProbe, findOwnDaemon, probeDaemon } from "./daemonDiscovery.ts";
 import {
@@ -25,6 +31,8 @@ import { openAddress } from "./programs.ts";
 import { readPrivateFile } from "./security.ts";
 
 const NOT_RUNNING = "B4Work is not running. Start it with: b4work start";
+const CORRUPT_CLI_ADVICE =
+  "Run `b4work doctor` to check it, or go back to a backup with `b4work backup restore <file>`.";
 
 /** The commands that put B4Work on the computer, start it and stop it. */
 export function appCommands(dbPath: string, say: (text: string) => void = console.log) {
@@ -145,11 +153,30 @@ export function appCommands(dbPath: string, say: (text: string) => void = consol
         url ??
         own?.url ??
         (isUsualDbPath(dbPath) ? `http://127.0.0.1:${readPort(layout.dataDir)}` : null);
-      const token = readDaemonToken();
-      const probe: DaemonProbe = baseUrl
-        ? await probeDaemon(baseUrl, token ?? "")
-        : { status: "unreachable", problem: `No B4Work daemon is running for ${dbPath}` };
+      let token: string | undefined;
+      let tokenError: string | null = null;
+      try {
+        token = readDaemonToken();
+      } catch (err) {
+        const storage = classifyStorageError(err, {
+          dbPath,
+          targetPath: join(layout.dataDir, "daemon.token"),
+          operation: "open",
+        });
+        tokenError = storage ? storage.message : err instanceof Error ? err.message : String(err);
+      }
+      const probe: DaemonProbe = tokenError
+        ? { status: "error", code: "STORAGE_ERROR", serverError: tokenError, problem: tokenError }
+        : baseUrl
+          ? await probeDaemon(baseUrl, token ?? "", { checkDb: true })
+          : { status: "unreachable", problem: `No B4Work daemon is running for ${dbPath}` };
       const backups = listBackups(dbPath).filter(isValidRegularBackup);
+      const offlineCorrupt =
+        probe.status === "unreachable" &&
+        existsSync(dbPath) &&
+        (Boolean(readBackupStatus(dbPath)?.corrupt) || isDatabaseFileHeaderInvalid(dbPath));
+      const isCorrupt =
+        (probe.status === "error" && probe.code === "DATABASE_CORRUPT") || offlineCorrupt;
 
       if (json) {
         const answer =
@@ -162,7 +189,26 @@ export function appCommands(dbPath: string, say: (text: string) => void = consol
                 enabledModules: probe.health.enabledModules,
                 backupsCount: backups.length,
               }
-            : { online: false, baseUrl, dbPath, error: probe.problem };
+            : isCorrupt
+              ? {
+                  online: false,
+                  running: !offlineCorrupt,
+                  corrupt: true,
+                  code: "DATABASE_CORRUPT",
+                  baseUrl,
+                  dbPath,
+                  error: offlineCorrupt
+                    ? `Your B4Work database is damaged. ${CORRUPT_CLI_ADVICE}`
+                    : `${probe.problem}. ${CORRUPT_CLI_ADVICE}`,
+                  backupsCount: backups.length,
+                }
+              : {
+                  online: false,
+                  ...(probe.code ? { code: probe.code } : {}),
+                  baseUrl,
+                  dbPath,
+                  error: probe.serverError ?? probe.problem,
+                };
         say(JSON.stringify(answer, null, 2));
         return probe.status === "ok";
       }
@@ -172,8 +218,17 @@ export function appCommands(dbPath: string, say: (text: string) => void = consol
         if (installed?.isRegistered() && installed.startsAtLogin) {
           print("It starts whenever you log in.");
         }
+      } else if (isCorrupt) {
+        print(
+          offlineCorrupt
+            ? "B4Work is not running. Your B4Work database is damaged."
+            : `${probe.problem}.`,
+        );
+        print(CORRUPT_CLI_ADVICE);
+      } else if (probe.status === "unreachable") {
+        print(NOT_RUNNING);
       } else {
-        print(probe.status === "unreachable" ? NOT_RUNNING : `${probe.problem}.`);
+        print(probe.serverError ?? `${probe.problem}.`);
       }
       const newest = backups[0] && new Date(backups[0].createdAt).toLocaleString();
       print(`\nData:    ${existsSync(dbPath) ? dbPath : "none yet"}`);

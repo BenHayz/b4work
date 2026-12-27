@@ -6,7 +6,7 @@ import { currentCallout, removeCallout, setCallout } from "../editor/callouts.ts
 import { linkAtCursor, removeLink, savePageLink, saveWebLink } from "../editor/links.ts";
 import { countTicked, currentChecklistLine } from "../editor/lists.ts";
 import type { LivePage } from "../editor/livePage.ts";
-import { savePicture, selectedPicture } from "../editor/pictures.ts";
+import { canOpenPicture, savePicture, selectedPicture } from "../editor/pictures.ts";
 import { alignColumns, columnAlign, deleteFromTable } from "../editor/tables.ts";
 import { clickAfter, clickBefore, openPage, paste, press, select, type } from "./openPages.ts";
 
@@ -69,6 +69,54 @@ describe("lists", () => {
   it("let Tab leave a line that is not in a list", () => {
     const page = openPage("One");
     expect(press(page, "Tab")).toBe(false);
+  });
+
+  it("let Escape then Tab or Shift+Tab leave a list without changing its text (WCAG 2.1.2)", () => {
+    const dispatchKey = (
+      page: LivePage,
+      key: string,
+      init: KeyboardEventInit = {},
+    ): KeyboardEvent => {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      page.editor.view.dom.dispatchEvent(event);
+      return event;
+    };
+
+    const page = openPage("- one\n- two");
+    clickAfter(page, "two");
+
+    // Plain Tab indents the list item (defaultPrevented = true)
+    expect(dispatchKey(page, "Tab").defaultPrevented).toBe(true);
+    expect(page.markdown).toBe("- one\n  - two");
+
+    // Escape followed by Tab lets the browser move focus out without changing the list
+    expect(dispatchKey(page, "Escape").defaultPrevented).toBe(true);
+    expect(dispatchKey(page, "Tab").defaultPrevented).toBe(false);
+    expect(page.markdown).toBe("- one\n  - two");
+
+    // Escape, holding Shift, then Shift+Tab also leaves without outdenting the list
+    dispatchKey(page, "Escape");
+    dispatchKey(page, "Shift", { shiftKey: true });
+    expect(dispatchKey(page, "Tab", { shiftKey: true }).defaultPrevented).toBe(false);
+    expect(page.markdown).toBe("- one\n  - two");
+
+    // Typing any non-modifier key after Escape disarms it so Tab works in the list again
+    dispatchKey(page, "Escape");
+    dispatchKey(page, "ArrowLeft");
+    expect(dispatchKey(page, "Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(page.markdown).toBe("- one\n- two");
+
+    // Works in checklists and code blocks too
+    const checklist = openPage("- [ ] one\n- [ ] two");
+    clickAfter(checklist, "two");
+    dispatchKey(checklist, "Escape");
+    expect(dispatchKey(checklist, "Tab").defaultPrevented).toBe(false);
+    expect(checklist.markdown).toBe("- [ ] one\n- [ ] two");
   });
 });
 
@@ -547,6 +595,44 @@ describe("pictures", () => {
     });
     expect(savePicture(page.editor, "https://example.com/b.png", "Another")).toBe(true);
     expect(page.markdown).toBe("Here: ![Another](https://example.com/b.png)");
+  });
+
+  it("never loads disallowed internal app addresses or unsafe schemes as pictures", () => {
+    const id = "b".repeat(32);
+    const sameOrigin = `${window.location.origin}/api/export?format=json`;
+    for (const [md, expectedText] of [
+      ["![](/api/export?format=json)", "Could not load this picture"],
+      ["![Export](/files/../api/export?format=json)", "Could not load this picture: Export"],
+      [`![Loopback](${sameOrigin})`, "Could not load this picture: Loopback"],
+      ["![Bad](javascript:alert(1))", "Could not load this picture: Bad"],
+      ["![Proto](//evil.test/x.png)", "Could not load this picture: Proto"],
+    ] as const) {
+      const page = openPage(md);
+      const box = pictureIn(page);
+      expect(box?.querySelector("img"), md).toBeNull();
+      expect(box?.querySelector("button"), md).toBeNull();
+      expect(box?.textContent, md).toBe(expectedText);
+    }
+
+    // Valid /files/<32hex>/<name> still loads as an <img>
+    const own = openPage(`![Plan](/files/${id}/plan.png)`);
+    expect(pictureIn(own)?.querySelector("img")?.getAttribute("src")).toBe(`/files/${id}/plan.png`);
+    expect(canOpenPicture(`/files/${id}/plan.png`)).toBe(true);
+    expect(canOpenPicture("/api/export?format=json")).toBe(false);
+    expect(canOpenPicture(sameOrigin)).toBe(false);
+    expect(canOpenPicture("https://unapproved.example.com/x.png")).toBe(false);
+
+    // savePicture refuses relative and same-origin addresses
+    const editorPage = openPage("Here: ");
+    expect(savePicture(editorPage.editor, "/api/export?format=json", "")).toBe(false);
+    expect(savePicture(editorPage.editor, sameOrigin, "")).toBe(false);
+
+    // Pasting raw HTML with internal/same-origin img drops it
+    const pasted = openPage();
+    paste(pasted, {
+      "text/html": `<p>Hi<img src="/api/export?format=json"><img src="${sameOrigin}"></p>`,
+    });
+    expect(pasted.markdown.trim()).toBe("Hi");
   });
 });
 

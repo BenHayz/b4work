@@ -24,6 +24,7 @@ import {
   B4WorkCore,
   buildWorkspaceJsonExport,
   buildWorkspaceMarkdownExport,
+  classifyStorageError,
   commitWorkspaceImport,
   createSqliteBackup,
   exportVaultMirror,
@@ -74,6 +75,7 @@ import { readPort } from "./install.ts";
 import { isUsualDbPath, RELEASE_DIR, usualDbPath } from "./paths.ts";
 
 let cliInstalledOptIn = false;
+let lastCliDbPath: string | undefined;
 
 class CliExitError extends Error {
   readonly code: number;
@@ -202,6 +204,7 @@ function buildCliConnArgs(flags: ReadonlyMap<string, string>) {
   const envDb = process.env.B4WORK_DB_PATH?.trim() || undefined;
 
   const dbPath = resolve(cliDb ?? envDb ?? usualDbPath());
+  lastCliDbPath = dbPath;
   const hasCliHostOrPort = Boolean(cliHost || cliPort);
   const host = cliHost ?? envHost;
   const port = cliPort ?? envPort;
@@ -1654,6 +1657,11 @@ main().catch((err) => {
   }
   if (err instanceof InstalledTargetBlockedError) {
     printErr(`Error: ${err.message}`);
+    process.exit(1);
+  }
+  const storage = classifyStorageError(err, { dbPath: lastCliDbPath, operation: "open" });
+  if (storage) {
+    printErr(storage.message);
     process.exit(1);
   }
   if (isB4WorkError(err)) {

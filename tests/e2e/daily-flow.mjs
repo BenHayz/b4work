@@ -11,7 +11,7 @@ import { InMemoryTransport } from "../../apps/server/node_modules/@modelcontextp
 import { connectToDaemon } from "../../apps/server/src/mcp/api.ts";
 import { createMcpServer } from "../../apps/server/src/mcp/server.ts";
 import { clockOffset, shiftClock } from "../setup/clock.mts";
-import { environmentWithHome, releaseCommand } from "./support/app.mjs";
+import { environmentWithHome, releaseCommand, trackCspViolations } from "./support/app.mjs";
 import { chooseFilters, pickFromRowMenu, waitUntil } from "./support/lists.mjs";
 
 const rootDir = resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -138,6 +138,7 @@ async function run() {
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
     await context.addInitScript(shiftClock, clockOffset);
+    const cspViolations = await trackCspViolations(context);
     const page = await context.newPage();
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -2383,6 +2384,11 @@ async function run() {
     console.log("[e2e] 73/73 repeating requests passed");
 
     assert.deepEqual(pageErrors, [], `Unexpected browser page errors: ${pageErrors.join("; ")}`);
+    assert.deepEqual(
+      cspViolations,
+      [],
+      `Unexpected CSP violations: ${JSON.stringify(cspViolations)}`,
+    );
     console.log("[e2e] ALL 73 BROWSER E2E SCENARIOS PASSED!");
   } finally {
     if (browser) await browser.close();
