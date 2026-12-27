@@ -84,6 +84,8 @@ export function countRecentAgentStarts(core: B4WorkCore): number {
 /** What the user wrote to an agent in T3 Code, which hasn't got it yet. */
 export interface WaitingReply {
   commentId: string;
+  /** Earlier partial-answer comments from a multi-question round sent together with `commentId`. */
+  bundledCommentIds?: string[];
   itemId: string;
   chatId: string;
   body: string;
@@ -94,11 +96,47 @@ export function listWaitingReplies(core: B4WorkCore): WaitingReply[] {
   return listAllWaiting(core).flatMap(({ isNeeded, ...reply }) => (isNeeded ? [reply] : []));
 }
 
+function findBundledPartialAnswers(
+  core: B4WorkCore,
+  itemId: string,
+  beforeRowid: number,
+): Array<{ id: string; body: string }> {
+  const lastBreak = core.conn.db
+    .prepare(
+      `SELECT MAX(rowid) AS max_rowid
+       FROM item_comments
+       WHERE item_id = ?
+         AND deleted_at IS NULL
+         AND rowid < ?
+         AND (
+           (actor_type = 'agent' AND kind IN ('question', 'handoff'))
+           OR (actor_type = 'user' AND kind = 'handoff')
+         )`,
+    )
+    .get(itemId, beforeRowid) as { max_rowid: number | null } | undefined;
+  const afterRowid = lastBreak?.max_rowid ?? 0;
+  return core.conn.db
+    .prepare(
+      `SELECT id, body
+       FROM item_comments
+       WHERE item_id = ?
+         AND deleted_at IS NULL
+         AND actor_type = 'user'
+         AND kind = 'answer'
+         AND thread_id IS NULL
+         AND rowid > ?
+         AND rowid < ?
+         AND body LIKE '> %'
+       ORDER BY created_at ASC, rowid ASC`,
+    )
+    .all(itemId, afterRowid, beforeRowid) as Array<{ id: string; body: string }>;
+}
+
 function listAllWaiting(core: B4WorkCore): Array<WaitingReply & { isNeeded: boolean }> {
   if (!getT3Settings(core).enabled) return [];
   const rows = core.conn.db
     .prepare(
-      `SELECT id, item_id, thread_id, body, EXISTS (
+      `SELECT rowid, id, item_id, thread_id, body, EXISTS (
          SELECT 1 FROM item_comments later
          WHERE later.item_id = c.item_id AND later.deleted_at IS NULL AND later.kind = 'handoff'
            AND (later.created_at, later.rowid) > (c.created_at, c.rowid)) AS is_read
@@ -108,6 +146,7 @@ function listAllWaiting(core: B4WorkCore): Array<WaitingReply & { isNeeded: bool
        ORDER BY created_at, rowid`,
     )
     .all() as Array<{
+    rowid: number;
     id: string;
     item_id: string;
     thread_id: string;
@@ -118,13 +157,17 @@ function listAllWaiting(core: B4WorkCore): Array<WaitingReply & { isNeeded: bool
     const item = core.getItem(row.item_id);
     const chatId = waitingChatIdOf(row.thread_id);
     if (!item || !chatId) return []; // It can still come back from the trash
+    const isNeeded = item.waitingOn === "agent" && !isClosed(core, item) && row.is_read === 0;
+    const bundled = isNeeded ? findBundledPartialAnswers(core, item.id, row.rowid) : [];
     return {
       commentId: row.id,
+      ...(bundled.length > 0 ? { bundledCommentIds: bundled.map(({ id }) => id) } : {}),
       itemId: item.id,
       chatId,
-      body: row.body,
+      body:
+        bundled.length > 0 ? [...bundled.map(({ body }) => body), row.body].join("\n\n") : row.body,
       // An agent that got the item later has read the comments itself
-      isNeeded: item.waitingOn === "agent" && !isClosed(core, item) && row.is_read === 0,
+      isNeeded,
     };
   });
 }
@@ -148,7 +191,12 @@ export function takeReply(
     for (const { isNeeded, ...reply } of listAllWaiting(core)) {
       if (isPaused(reply.chatId)) continue;
       setThread(core, reply.commentId, isNeeded ? `${T3_THREAD_PREFIX}${reply.chatId}` : null);
-      if (isNeeded) return reply;
+      if (isNeeded) {
+        for (const bundledId of reply.bundledCommentIds ?? []) {
+          setThread(core, bundledId, `${T3_THREAD_PREFIX}${reply.chatId}`);
+        }
+        return reply;
+      }
     }
     return null;
   });
@@ -157,6 +205,9 @@ export function takeReply(
 /** Nothing has happened with it, so that it waits again. */
 export function putReplyBack(core: B4WorkCore, reply: WaitingReply): void {
   setThread(core, reply.commentId, `${WAITING_PREFIX}${reply.chatId}`);
+  for (const bundledId of reply.bundledCommentIds ?? []) {
+    setThread(core, bundledId, null);
+  }
 }
 
 /** Marks a 1-click reply as briefly paused for Undo, distinct from waiting on a closed T3 Code. */
@@ -198,10 +249,15 @@ export function refuseReply(
   return core.runInTransaction(() => {
     const later = listAllWaiting(core).filter(({ itemId }) => itemId === reply.itemId);
     const allRefused = [reply, ...later];
+    const refused: string[] = [];
     for (const entry of allRefused) {
+      for (const bundledId of entry.bundledCommentIds ?? []) {
+        setThread(core, bundledId, `${REFUSED_PREFIX}${entry.chatId}`);
+        refused.push(bundledId);
+      }
       setThread(core, entry.commentId, `${REFUSED_PREFIX}${entry.chatId}`);
+      refused.push(entry.commentId);
     }
-    const refused = allRefused.map(({ commentId }) => commentId);
     const item = core.getItem(reply.itemId);
     const isInChat = findChat(listHandovers(core, reply.itemId)) === reply.chatId;
     if (item?.waitingOn === "agent" && !isClosed(core, item) && isInChat) {

@@ -931,5 +931,141 @@ describe("What agents change in B4Work", () => {
         note: "2 of them repeat and won't come back; no next occurrence was made.",
       });
     });
+
+    it("refuses another chat from hijacking, closing, or clearing a question via b4work_update_item (#61)", async () => {
+      const chatA = await connectAgent(await openDataFile(core), {
+        name: "claude-code",
+        threadId: "chat-a",
+      });
+      const chatB = await connectAgent(await openDataFile(core), {
+        name: "claude-code",
+        threadId: "chat-b",
+      });
+      try {
+        // Rows 1-3: Chat A works on "Water the tomatoes"
+        const tomatoes = inWebsite("Water the tomatoes");
+        await chatA.use("start_work", { itemId: tomatoes.id });
+
+        expect(
+          await chatB.fail("update_item", {
+            itemIds: [tomatoes.id],
+            waitingOn: "agent",
+            agentRef: "chat-b",
+          }),
+        ).toMatch(
+          /^Error: Claude Code has been working on "Water the tomatoes" since .+\. Start work with takeover: true first only if that was you, or if the user wants you to take over\.$/,
+        );
+        expect(
+          await chatB.fail("update_item", {
+            itemIds: [tomatoes.id],
+            waitingOn: "user",
+            waitingNote: "Look at this",
+          }),
+        ).toMatch(/^Error: Claude Code has been working on "Water the tomatoes"/);
+        expect(
+          await chatB.fail("update_item", { itemIds: [tomatoes.id], completed: true }),
+        ).toMatch(/^Error: Claude Code has been working on "Water the tomatoes"/);
+        expect(await chatB.fail("update_item", { itemIds: [tomatoes.id], status: "Done" })).toMatch(
+          /^Error: Claude Code has been working on "Water the tomatoes"/,
+        );
+        expect(
+          await chatB.fail("update_item", { itemIds: [tomatoes.id], status: "Canceled" }),
+        ).toMatch(/^Error: Claude Code has been working on "Water the tomatoes"/);
+        expect(await chatB.fail("update_item", { itemIds: [tomatoes.id], archived: true })).toMatch(
+          /^Error: Claude Code has been working on "Water the tomatoes"/,
+        );
+
+        // Non-ownership changes and comments from Chat B stay allowed
+        expect(
+          await chatB.use("update_item", { itemIds: [tomatoes.id], priority: "high" }),
+        ).toMatchObject({ priority: "high", waitingOn: "agent" });
+        expect(
+          await chatB.use("add_comment", { itemId: tomatoes.id, text: "Check the drip line too" }),
+        ).toMatchObject({ added: true });
+
+        // Same chat (Chat A) can still update its own item
+        expect(
+          await chatA.use("update_item", { itemIds: [tomatoes.id], waitingNote: "Checking soil" }),
+        ).toMatchObject({ waitingOn: "agent", waitingNote: "Checking soil" });
+
+        // Row 4: Chat A handed in "Mow the lawn"
+        const lawn = inWebsite("Mow the lawn");
+        await chatA.use("start_work", { itemId: lawn.id });
+        await chatA.use("finish_work", { itemId: lawn.id, summary: "Mowed and edged" });
+        expect(await chatB.fail("update_item", { itemIds: [lawn.id], waitingOn: "agent" })).toMatch(
+          /^Error: "Mow the lawn" waits for the user to check work from Claude Code\. Start work with takeover: true first only if the user wants you to go on\.$/,
+        );
+
+        // Rows 5-6: Chat A asked "20 or 30 metres?" with answers
+        const hose = inWebsite("Buy a garden hose");
+        await chatA.use("start_work", { itemId: hose.id });
+        await chatA.use("ask_human", {
+          itemId: hose.id,
+          question: "20 or 30 metres?",
+          answers: ["20m", "30m"],
+        });
+        expect(
+          await chatB.fail("update_item", {
+            itemIds: [hose.id],
+            waitingNote: "Never mind...",
+          }),
+        ).toMatch(
+          /^Error: "Buy a garden hose" waits for the user to answer a question from Claude Code\. Start work with takeover: true first only if the user answered it or wants you to go on\.$/,
+        );
+        expect(await chatB.fail("update_item", { itemIds: [hose.id], waitingOn: null })).toMatch(
+          /^Error: "Buy a garden hose" waits for the user to answer a question from Claude Code\./,
+        );
+
+        // Bulk update across a free item + Chat A's item refuses cleanly and changes neither
+        const free = inWebsite("Wash the pots");
+        expect(
+          await chatB.fail("update_item", {
+            itemIds: [free.id, tomatoes.id],
+            completed: true,
+          }),
+        ).toMatch(/^Error: Claude Code has been working on "Water the tomatoes"/);
+        expect(core.getItem(free.id)?.completedAt).toBeNull();
+      } finally {
+        await chatA.close();
+        await chatB.close();
+      }
+    });
+
+    it("surfaces multiple consecutive open questions in b4work_get_briefing and b4work_get_item (#61)", async () => {
+      const roses = inWebsite("Prune the roses");
+      await agent.use("start_work", { itemId: roses.id });
+      const first = await agent.use("ask_human", {
+        itemId: roses.id,
+        question: "Cut them back to knee height?",
+        answers: ["Yes (Recommended)", "No"],
+      });
+      expect(first).not.toHaveProperty("openQuestions");
+
+      const second = await agent.use("ask_human", {
+        itemId: roses.id,
+        question: "And the climbing rose on the shed?",
+      });
+      expect(second.openQuestions).toEqual([
+        { question: "Cut them back to knee height?", answers: ["Yes (Recommended)", "No"] },
+        { question: "And the climbing rose on the shed?" },
+      ]);
+
+      const detail = await read(roses);
+      expect(detail.openQuestions).toEqual([
+        { question: "Cut them back to knee height?", answers: ["Yes (Recommended)", "No"] },
+        { question: "And the climbing rose on the shed?" },
+      ]);
+
+      const briefing = await agent.use("get_briefing");
+      expect(briefing.waitingForUser).toContainEqual(
+        expect.objectContaining({
+          title: "Prune the roses",
+          openQuestions: [
+            { question: "Cut them back to knee height?", answers: ["Yes (Recommended)", "No"] },
+            { question: "And the climbing rose on the shed?" },
+          ],
+        }),
+      );
+    });
   });
 });

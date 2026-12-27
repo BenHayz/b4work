@@ -8,6 +8,7 @@ import {
   readAgentLastSignAt,
   readAgentStartedAt,
   readHandedIn,
+  readOpenQuestions,
   UNSTARTED_HANDOFF_AFTER_MS,
 } from "@b4work/contracts/agents";
 import { formatLastSignLabel, formatSinceLabel } from "@b4work/contracts/date";
@@ -37,7 +38,7 @@ import { formatMoment, useTodayDateKey } from "../lib/date.ts";
 import { useT3 } from "../lib/t3.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
 import type { ItemActions } from "../lib/useItemActions.ts";
-import { AnswerButtons, hasAnswerButtons } from "./AnswerButtons.tsx";
+import { AnswerButtons, hasAnswerButtons, QuestionAnswerButtons } from "./AnswerButtons.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
 import { ItemBadges } from "./ItemBadges.tsx";
 import { ItemMenu } from "./ItemMenu.tsx";
@@ -84,6 +85,8 @@ export function WaitingRow(props: {
   const agentLastSignAt = readAgentLastSignAt(item.meta);
   const isNotStarted = isWithAgent && !hasChat && !agentRef && agentStartedAt === null;
   const links = readItemLinks(item.meta).filter(({ url }) => url !== item.agentRef);
+  const openQuestions = readOpenQuestions(item);
+  const hasMultipleQuestions = openQuestions.length > 1;
   const hasAnswers = hasAnswerButtons(item);
   const isHandedIn = readHandedIn(item) !== null;
   const waitingAt =
@@ -131,10 +134,34 @@ export function WaitingRow(props: {
         }
         details={
           <>
-            {item.waitingNote && (
-              <p className="text-sm break-words text-ink-secondary">
-                <WaitingNote text={item.waitingNote} />
-              </p>
+            {hasMultipleQuestions ? (
+              <ul aria-label={`Open questions on "${item.title}"`} className="space-y-2">
+                {openQuestions.map((q) => (
+                  <li key={q.id} className="space-y-1">
+                    <p className="text-sm break-words text-ink-secondary">
+                      <WaitingNote text={q.question} />
+                    </p>
+                    {q.answers.length > 0 && (
+                      <div
+                        className={`${ROW_CONTROL} flex w-fit max-w-full flex-wrap items-center gap-1.5`}
+                      >
+                        <QuestionAnswerButtons
+                          item={item}
+                          question={q}
+                          agentsOn={agentsOn}
+                          isInList
+                        />
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              item.waitingNote && (
+                <p className="text-sm break-words text-ink-secondary">
+                  <WaitingNote text={item.waitingNote} />
+                </p>
+              )
             )}
             {isReplyWaiting && (
               <p className="text-xs text-warning">Not sent yet. T3 Code is closed.</p>

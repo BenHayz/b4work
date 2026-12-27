@@ -66,6 +66,7 @@ export function readHandedIn({ waitingOn, waitingNote }: Waiting): string | null
 
 export const MAX_ANSWERS = 5;
 export const MAX_ANSWER_LEN = 100;
+export const MAX_OPEN_QUESTIONS = 10;
 /** Agents write this after the answer that they would choose, as they do for their own questions. */
 const RECOMMENDED = /\s*\(recommended\)$/i;
 
@@ -75,14 +76,22 @@ export interface SuggestedAnswer {
   isRecommended: boolean;
 }
 
-/** The answers that an agent has suggested to the question that the item waits with. */
-export function readSuggestedAnswers(
-  item: Waiting & { meta: Record<string, unknown> },
-): SuggestedAnswer[] {
-  const { to, options } = (item.meta.answers ?? {}) as { to?: unknown; options?: unknown };
-  // They stay on the item once it waits for something else
-  const isOpen = item.waitingOn === "me" && item.waitingNote === to;
-  if (!isOpen || !Array.isArray(options)) return [];
+/** One unanswered agent question when an agent has asked several in a row. */
+export interface OpenQuestion {
+  id: string;
+  question: string;
+  answers: SuggestedAnswer[];
+}
+
+/** Raw stored open-question entry in `item.meta.openQuestions.items`. */
+export interface StoredOpenQuestion {
+  id: string;
+  question: string;
+  answers?: string[];
+}
+
+function parseSuggestedAnswerOptions(options: unknown): SuggestedAnswer[] {
+  if (!Array.isArray(options)) return [];
   const answers = new Map<string, SuggestedAnswer>();
   for (const option of options) {
     if (typeof option !== "string") continue;
@@ -92,6 +101,82 @@ export function readSuggestedAnswers(
     answers.set(text, { text, isRecommended: text !== given });
   }
   return [...answers.values()].slice(0, MAX_ANSWERS);
+}
+
+/** Joins multiple open questions into a concise `waitingNote` (capped at 500 chars). */
+export function formatOpenQuestionsNote(
+  questions: ReadonlyArray<{ question: string }>,
+  maxLen = 500,
+): string {
+  const joined = questions
+    .map((q) => q.question.trim())
+    .filter(Boolean)
+    .join(" · ");
+  return joined.length <= maxLen ? joined : `${joined.slice(0, maxLen - 1)}…`;
+}
+
+/** The answers that an agent has suggested to the question that the item waits with. */
+export function readSuggestedAnswers(
+  item: Waiting & { meta: Record<string, unknown> },
+): SuggestedAnswer[] {
+  const { to, options } = (item.meta.answers ?? {}) as { to?: unknown; options?: unknown };
+  // They stay on the item once it waits for something else
+  const isOpen = item.waitingOn === "me" && item.waitingNote === to;
+  if (!isOpen) return [];
+  return parseSuggestedAnswerOptions(options);
+}
+
+/** Raw stored open questions (preserving original `(Recommended)` labels) when 2+ are open. */
+export function readStoredOpenQuestions(
+  item: Waiting & { meta: Record<string, unknown> },
+): StoredOpenQuestion[] {
+  if (item.waitingOn !== "me" || readHandedIn(item) !== null || isSilentAgentReturn(item)) {
+    return [];
+  }
+  const raw = item.meta.openQuestions as { to?: unknown; items?: unknown } | undefined;
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    typeof raw.to !== "string" ||
+    raw.to !== item.waitingNote ||
+    !Array.isArray(raw.items)
+  ) {
+    return [];
+  }
+  const out: StoredOpenQuestion[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw.items) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as { id?: unknown; question?: unknown; answers?: unknown };
+    if (typeof rec.id !== "string" || !rec.id.trim()) continue;
+    if (typeof rec.question !== "string" || !rec.question.trim()) continue;
+    if (seen.has(rec.id)) continue;
+    seen.add(rec.id);
+    const answers = Array.isArray(rec.answers)
+      ? rec.answers.filter((opt): opt is string => typeof opt === "string" && opt.trim().length > 0)
+      : undefined;
+    out.push({
+      id: rec.id,
+      question: rec.question.trim(),
+      ...(answers && answers.length > 0 ? { answers } : {}),
+    });
+    if (out.length >= MAX_OPEN_QUESTIONS) break;
+  }
+  return out.length >= 2 ? out : [];
+}
+
+/**
+ * Unanswered agent questions on an item when an agent has asked more than one in a row.
+ * Returns `[]` for single-question items (which use `waitingNote` + `readSuggestedAnswers`).
+ */
+export function readOpenQuestions(
+  item: Waiting & { meta: Record<string, unknown> },
+): OpenQuestion[] {
+  return readStoredOpenQuestions(item).map(({ id, question, answers }) => ({
+    id,
+    question,
+    answers: parseSuggestedAnswerOptions(answers),
+  }));
 }
 
 /**

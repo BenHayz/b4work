@@ -62,4 +62,61 @@ describe("What the Agents page gets from the server", () => {
     await call(PERSON, `/api/batches/${batches[0]?.batchId}/undo`, {});
     expect(core.listItems().map((item) => item.title)).toEqual(["Paint the fence"]);
   });
+
+  it("enforces agent ownership on PATCH /api/items/:id and POST /api/commands/items.update (#61)", async () => {
+    const plants = core.createItem({ title: "Water the tomatoes" });
+    core.startAgentWork(
+      { itemId: plants.id },
+      { actor: { type: "agent", id: "claude-code" }, threadId: "chat-a" },
+    );
+
+    // Another chat calling POST /api/commands/items.update gets 409 CONFLICT
+    const cmdRes = await app.request("/api/commands/items.update", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${AGENT}`,
+        "content-type": "application/json",
+        "x-b4work-actor-id": "claude-code",
+        "x-b4work-thread-id": "chat-b",
+      },
+      body: JSON.stringify({ id: plants.id, waitingOn: "agent", agentRef: "chat-b" }),
+    });
+    expect(cmdRes.status).toBe(409);
+    expect(await cmdRes.json()).toMatchObject({
+      code: "CONFLICT",
+      error: expect.stringMatching(/Claude Code has been working on "Water the tomatoes"/),
+    });
+
+    // Direct PATCH /api/items/:id with an agent actor header from another chat also gets 409 CONFLICT
+    const patchRes = await app.request(`/api/items/${plants.id}`, {
+      method: "PATCH",
+      headers: {
+        authorization: `Bearer ${PERSON}`,
+        "content-type": "application/json",
+        "x-b4work-actor-type": "agent",
+        "x-b4work-actor-id": "claude-code",
+        "x-b4work-thread-id": "chat-b",
+      },
+      body: JSON.stringify({ completedAt: core.nowIso() }),
+    });
+    expect(patchRes.status).toBe(409);
+    expect(await patchRes.json()).toMatchObject({
+      code: "CONFLICT",
+      error: expect.stringMatching(/Start work with takeover: true first/),
+    });
+
+    // Same chat calling POST /api/commands/items.update succeeds
+    const ownRes = await app.request("/api/commands/items.update", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${AGENT}`,
+        "content-type": "application/json",
+        "x-b4work-actor-id": "claude-code",
+        "x-b4work-thread-id": "chat-a",
+      },
+      body: JSON.stringify({ id: plants.id, waitingNote: "Almost done" }),
+    });
+    expect(ownRes.status).toBe(200);
+    expect(core.getItem(plants.id)?.waitingNote).toBe("Almost done");
+  });
 });
