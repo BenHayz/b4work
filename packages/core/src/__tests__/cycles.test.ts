@@ -58,7 +58,7 @@ describe("Cycles", () => {
     expect(states()).toEqual({ "Sprint 12": "completed" });
   });
 
-  it("count what is in them, without canceled, archived and deleted items", () => {
+  it("count what is in them, keeping archived finished items while leaving out canceled, archived-open, and deleted items", () => {
     const sprint = makeCycle("Sprint 12", "2026-12-07", "2026-12-20");
     expect(list()).toMatchObject([
       { totalItems: 0, completedItems: 0, inProgressItems: 0, percentComplete: 0 },
@@ -67,13 +67,15 @@ describe("Cycles", () => {
     makeItem("Open", sprint);
     makeItem("Started", sprint, "in_progress");
     makeItem("Done", sprint, "done");
+    const archivedDone = makeItem("Done and archived", sprint, "done");
+    core.updateItem(archivedDone.id, { archivedAt: core.nowIso() });
     core.createItem({ spaceId, title: "Without a status", cycleId: sprint.id, statusId: null });
     makeItem("Canceled", sprint, "canceled");
-    core.updateItem(makeItem("Archived", sprint).id, { archivedAt: core.nowIso() });
+    core.updateItem(makeItem("Archived open", sprint).id, { archivedAt: core.nowIso() });
     core.deleteItem(makeItem("Deleted", sprint).id);
     makeItem("In no cycle", null);
     expect(list()).toMatchObject([
-      { totalItems: 4, completedItems: 1, inProgressItems: 1, percentComplete: 25 },
+      { totalItems: 5, completedItems: 2, inProgressItems: 1, percentComplete: 40 },
     ]);
   });
 

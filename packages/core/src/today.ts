@@ -15,8 +15,15 @@ import { DUE_SOON_DAYS, listDueItems, waitingOnAfterLater } from "./deadlines.ts
 import { B4WorkError } from "./errors.ts";
 import { getFocusSummaryForDate } from "./focus.ts";
 import { ITEM_COLUMNS_SQL, ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
-import { getActiveBlockerCounts, getActiveBlockingCounts, getSubtaskCounts } from "./items.ts";
+import {
+  getActiveBlockerCounts,
+  getActiveBlockingCounts,
+  getSubtaskCounts,
+  startOfDay,
+} from "./items.ts";
 import { type ItemRow, mapItemRow, safeJsonParse } from "./mappers.ts";
+import { listDoneItems } from "./metrics.ts";
+import { toMarkdown } from "./plainText.ts";
 import { listSpaces } from "./spaces.ts";
 
 const TODAY_ORDER_STATE_KEY = "today_order";
@@ -607,33 +614,16 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
 
   const spaceNameById = new Map(listSpaces(ctx).map((s) => [s.id, s.name]));
 
-  const candidateCompletedRows = ctx.conn.db
-    .prepare(
-      `SELECT ${ITEM_COLUMNS_SQL}
-       FROM items i
-       LEFT JOIN spaces sp ON sp.id = i.space_id
-       WHERE i.deleted_at IS NULL
-         AND i.archived_at IS NULL
-         AND i.completed_at IS NOT NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
-       ORDER BY i.completed_at DESC
-       LIMIT 200`,
-    )
-    .all() as unknown as ItemRow[];
-
-  const completedItemsWithParent = candidateCompletedRows
-    .map(mapItemRow)
-    .filter((item) => {
-      if (item.scheduledFor === targetDate) return true;
-      if (!item.completedAt) return false;
-      return getLocalDateKey(new Date(item.completedAt)) === targetDate;
-    })
-    .map((item) => ({
-      id: item.id,
-      title: item.title,
-      parentTitle: item.parentTitle ?? null,
-      spaceName: item.spaceId ? (spaceNameById.get(item.spaceId) ?? null) : null,
-    }));
+  const completedItemsWithParent = listDoneItems(ctx, {
+    from: targetDate,
+    to: targetDate,
+    spaceId: null,
+  }).map((item) => ({
+    id: item.id,
+    title: item.title,
+    parentTitle: item.parentTitle ?? null,
+    spaceName: item.spaceId ? (spaceNameById.get(item.spaceId) ?? null) : null,
+  }));
   const completedItems = completedItemsWithParent.map(({ id, title, spaceName }) => ({
     id,
     title,
@@ -673,6 +663,8 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
 
   const agentsGlobalMode =
     ctx.listEffectiveModules().find((m) => m.manifest.id === "agents")?.globalMode ?? "disabled";
+  const dayStartIso = startOfDay(targetDate);
+  const nextDayStartIso = startOfDay(shiftDateKey(targetDate, 1));
   const recentAgentRows =
     agentsGlobalMode !== "disabled"
       ? (ctx.conn.db
@@ -688,11 +680,13 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
              LEFT JOIN proposals pr ON e.entity_type = 'proposal' AND pr.id = e.entity_id
              LEFT JOIN item_comments c ON e.entity_type = 'comment' AND c.id = e.entity_id
              LEFT JOIN items c_i ON c_i.id = c.item_id
-             WHERE e.actor_type = 'agent' AND e.action != 'event.undone'
-             ORDER BY e.seq DESC
-             LIMIT 40`,
+             WHERE e.actor_type = 'agent'
+               AND e.action != 'event.undone'
+               AND e.created_at >= ?
+               AND e.created_at < ?
+             ORDER BY e.seq DESC`,
           )
-          .all() as Array<{
+          .all(dayStartIso, nextDayStartIso) as Array<{
           actor_id: string;
           summary: string;
           created_at: string;
@@ -741,8 +735,10 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
   if (completedItemsWithParent.length > 0) {
     lines.push("### Done");
     for (const item of completedItemsWithParent) {
-      const label = item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title;
-      lines.push(item.spaceName ? `- ${label} *(${item.spaceName})*` : `- ${label}`);
+      const label = toMarkdown(
+        item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title,
+      );
+      lines.push(item.spaceName ? `- ${label} *(${toMarkdown(item.spaceName)})*` : `- ${label}`);
     }
     lines.push("");
   }
@@ -751,7 +747,7 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
     const { sessions, sessionCount, totalMinutes } = focusSummary;
     const subjects = sessions
       .slice(0, 6)
-      .map(({ label, minutes }) => `${label} (${formatDuration(minutes)})`);
+      .map(({ label, minutes }) => `${toMarkdown(label)} (${formatDuration(minutes)})`);
     lines.push(
       "### Focus",
       `- ${formatDuration(totalMinutes)} in ${countOf(sessionCount, "session")}: ${subjects.join(", ")}`,
@@ -762,7 +758,7 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
   if (completedHabits.length > 0) {
     lines.push("### Habits");
     for (const habit of completedHabits) {
-      lines.push(`- ${habit.title}`);
+      lines.push(`- ${toMarkdown(habit.title)}`);
     }
     lines.push("");
   }
@@ -770,7 +766,7 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
   if (agentHighlights.length > 0) {
     lines.push("### What agents did");
     for (const ev of agentHighlights) {
-      lines.push(`- **${agentName(ev.actorId)}:** ${ev.summary}`);
+      lines.push(`- **${toMarkdown(agentName(ev.actorId))}:** ${toMarkdown(ev.summary)}`);
     }
     lines.push("");
   }
@@ -778,7 +774,9 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
   if (carryingForwardWithParent.length > 0) {
     lines.push("### Still open");
     for (const item of carryingForwardWithParent) {
-      const label = item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title;
+      const label = toMarkdown(
+        item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title,
+      );
       lines.push(`- [ ] ${label}`);
     }
     lines.push("");

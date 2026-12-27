@@ -241,7 +241,7 @@ function placeholders(values: readonly unknown[]): string {
 }
 
 /** When a day starts here, written as the timestamps in the database are. */
-function startOfDay(dateKey: string): string {
+export function startOfDay(dateKey: string): string {
   const [year = 0, month = 1, day = 1] = dateKey.split("-").map(Number);
   return new Date(year, month - 1, day).toISOString();
 }
@@ -582,7 +582,7 @@ export function getSubtaskCounts(
          LEFT JOIN spaces s ON s.id = i.space_id
          LEFT JOIN statuses st ON st.id = i.status_id
          WHERE i.deleted_at IS NULL
-           AND i.archived_at IS NULL
+           AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
            AND i.parent_id IN (${placeholders})
          GROUP BY i.parent_id`,
