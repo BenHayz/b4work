@@ -763,6 +763,7 @@ export interface MarkdownChecklistItem {
 }
 
 const CHECKLIST_LINE_RE = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\][ \t]+(\S.*)$/;
+const CHECKED_CHECKLIST_LINE_RE = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\[[xX]\](?:[ \t]+.*|[ \t]*)$/;
 const LIST_ITEM_START_RE = /^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+/;
 
 function measureIndentWidth(ws: string): number {
@@ -774,14 +775,14 @@ function measureIndentWidth(ws: string): number {
 }
 
 /**
- * Extracts GFM checklist items (`- [ ] ...`, `- [x] ...`, `1. [ ] ...`) in O(n) time,
- * aligned with CommonMark/GFM: ignores fenced code blocks (including list-indented fences),
- * 4-space indented code blocks, HTML comments outside inline code, and bare `- [ ]` without space.
+ * Walks CommonMark/GFM list-item lines outside fenced code blocks (including list-indented and
+ * blockquote-nested fences), 4-space indented code blocks, and HTML comments outside inline code.
  */
-export function extractMarkdownChecklists(markdown: string): MarkdownChecklistItem[] {
-  if (!markdown) return [];
+function scanMarkdownListItemLines(
+  markdown: string,
+  onListItemLine: (lineIndex: number, stripped: string) => void,
+): void {
   const lines = stripFencesAndCommentsForHeadings(markdown);
-  const items: MarkdownChecklistItem[] = [];
   // Track open list-item content indentation stack so nested list items are allowed while
   // standalone 4-space indented code blocks (and list-indented fences) are strictly excluded!
   const listContentIndents: number[] = [];
@@ -855,24 +856,73 @@ export function extractMarkdownChecklists(markdown: string): MarkdownChecklistIt
     if (listStart) {
       const contentCol = measureIndentWidth(listStart[0]);
       listContentIndents.push(contentCol);
-      const m = CHECKLIST_LINE_RE.exec(stripped);
-      if (m) {
-        const indent = m[1] ?? "";
-        const checked = (m[2] ?? " ").toLowerCase() === "x";
-        const text = (m[3] ?? "").trim();
-        items.push({
-          index: items.length,
-          line: i + 1,
-          checked,
-          text,
-          indent,
-        });
-      }
+      onListItemLine(i, stripped);
     } else if (activeListIndent === 0) {
       listContentIndents.length = 0;
     }
   }
+}
+
+/**
+ * Extracts GFM checklist items (`- [ ] ...`, `- [x] ...`, `1. [ ] ...`) in O(n) time,
+ * aligned with CommonMark/GFM: ignores fenced code blocks (including list-indented fences),
+ * 4-space indented code blocks, HTML comments outside inline code, and bare `- [ ]` without space.
+ */
+export function extractMarkdownChecklists(markdown: string): MarkdownChecklistItem[] {
+  if (!markdown) return [];
+  const items: MarkdownChecklistItem[] = [];
+  scanMarkdownListItemLines(markdown, (i, stripped) => {
+    const m = CHECKLIST_LINE_RE.exec(stripped);
+    if (m) {
+      const indent = m[1] ?? "";
+      const checked = (m[2] ?? " ").toLowerCase() === "x";
+      const text = (m[3] ?? "").trim();
+      items.push({
+        index: items.length,
+        line: i + 1,
+        checked,
+        text,
+        indent,
+      });
+    }
+  });
   return items;
+}
+
+/**
+ * Resets checked Markdown task list boxes (`- [x]`, `- [X]`, `* [x]`, `+ [x]`, `1. [x]`, `1) [x]`,
+ * including nested and blockquoted checklists) to unchecked `[ ]` while leaving fenced code blocks,
+ * indented code blocks, HTML comments, formatting, indentation, and `\r\n` line endings untouched.
+ */
+export function uncheckChecklistBoxes(markdown: string): string {
+  if (!markdown || (!markdown.includes("[x]") && !markdown.includes("[X]"))) {
+    return markdown;
+  }
+  const checkedIndices: number[] = [];
+  scanMarkdownListItemLines(markdown, (i, stripped) => {
+    if (CHECKED_CHECKLIST_LINE_RE.test(stripped)) {
+      checkedIndices.push(i);
+    }
+  });
+  if (checkedIndices.length === 0) return markdown;
+
+  const lines = markdown.split("\n");
+  let changed = false;
+  for (const idx of checkedIndices) {
+    const raw = lines[idx];
+    if (raw === undefined) continue;
+    const hasCr = raw.endsWith("\r");
+    const coreLine = hasCr ? raw.slice(0, -1) : raw;
+    const nextLine = coreLine.replace(
+      /^((?:[ ]{0,3}>[ ]?)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[)[xX](\])/,
+      "$1 $2",
+    );
+    if (nextLine !== coreLine) {
+      lines[idx] = hasCr ? `${nextLine}\r` : nextLine;
+      changed = true;
+    }
+  }
+  return changed ? lines.join("\n") : markdown;
 }
 
 /**

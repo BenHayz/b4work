@@ -34,6 +34,7 @@ import { WAITING_PREFIX, chatIdOf } from "./itemChats.ts";
 import {
   applyItemFieldMap,
   assertNoDependencyCycle,
+  assertNoRecurringOccurrenceConflict,
   assertValidParent,
   getItemRaw,
   nextPositionInBucket,
@@ -790,7 +791,8 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       const changedArchive = "archivedAt" in parsedAfter;
       const nextStatusId = typeof parsedAfter.statusId === "string" ? parsedAfter.statusId : null;
       const canceled = Boolean(nextStatusId && getStatus(ctx, nextStatusId)?.group === "canceled");
-      if (!movedSpace && !changedArchive && !canceled) return [];
+      const shiftedDates = "scheduledFor" in parsedAfter || "dueAt" in parsedAfter;
+      if (!movedSpace && !changedArchive && !canceled && !shiftedDates) return [];
       const subtasks = ctx.conn.db
         .prepare(
           `WITH RECURSIVE below(id) AS (
@@ -832,6 +834,13 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
           canceled &&
           (row.patch_after_json.includes('"statusId":') ||
             row.patch_after_json.includes('"archivedAt":'))
+        ) {
+          return true;
+        }
+        if (
+          shiftedDates &&
+          (row.patch_after_json.includes('"scheduledFor":') ||
+            row.patch_after_json.includes('"dueAt":'))
         ) {
           return true;
         }
@@ -2888,6 +2897,9 @@ function applyItemPatchReverse(
     "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
   if (isRestoringDeleted && restoreTargetSpaceId !== null && !ctx.getSpace(restoreTargetSpaceId)) {
     throw new B4WorkError("CONFLICT", "Cannot restore item into a deleted Space");
+  }
+  if (isRestoringDeleted) {
+    assertNoRecurringOccurrenceConflict(ctx, current);
   }
 
   let positionChangedSince = false;

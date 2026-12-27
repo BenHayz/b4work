@@ -24,6 +24,7 @@ import { applyHabitFieldMap, assertHabitsEnabledForScope, getHabitRaw } from "./
 import {
   applyItemFieldMap,
   assertNoDependencyCycle,
+  assertNoRecurringOccurrenceConflict,
   assertValidParent,
   getItemRaw,
   nextPositionInBucket,
@@ -852,6 +853,7 @@ function restoreSingleItemRecord(
       );
     }
   }
+  assertNoRecurringOccurrenceConflict(ctx, item);
 
   const patchBefore: Record<string, unknown> = { deletedAt: item.deletedAt };
   const patchAfter: Record<string, unknown> = { deletedAt: null };
