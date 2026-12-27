@@ -6,13 +6,72 @@ export interface RepeatRuleLike {
   from: "scheduled" | "completion";
 }
 
+export interface RecurringItemLike {
+  scheduledFor: string | null;
+  dueAt: string | null;
+  repeatRule: RepeatRuleLike | null;
+  meta: Record<string, unknown>;
+}
+
+export interface NextOccurrenceResult {
+  dateKey: string;
+  /** Remembered day of the month to store in `meta.recurrenceAnchorDay`, only when clamped by a shorter month. */
+  recurrenceAnchorDay: number | undefined;
+}
+
 function parseDateKeyParts(dateKey: string): [number, number, number] {
   const parts = dateKey.split("-").map(Number);
   return [parts[0] ?? 2026, parts[1] ?? 1, parts[2] ?? 1];
 }
 
+function daysInMonth(year: number, month1: number): number {
+  return new Date(Date.UTC(year, month1, 0)).getUTCDate();
+}
+
 function formatParts(year: number, month1: number, day: number): string {
   return `${String(year).padStart(4, "0")}-${String(month1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+/**
+ * The day of the month that counts for a monthly repeat counted from its planned day.
+ * A remembered day only applies when the item sits on the last day of a shorter month
+ * (e.g. Feb 28 with 31 remembered -> Mar 31); everywhere else the current planned day wins,
+ * and non-monthly or completion-based rules have no remembered anchor day.
+ */
+export function effectiveMonthlyAnchorDay(
+  rule: RepeatRuleLike,
+  baseDateKey: string,
+  rememberedDay?: unknown,
+): number | undefined {
+  if (rule.frequency !== "monthly" || rule.from !== "scheduled") return undefined;
+  const [year, month, day] = parseDateKeyParts(baseDateKey);
+  const remembered =
+    typeof rememberedDay === "number" &&
+    Number.isInteger(rememberedDay) &&
+    rememberedDay >= 1 &&
+    rememberedDay <= 31
+      ? rememberedDay
+      : undefined;
+  if (remembered !== undefined && day === daysInMonth(year, month) && remembered > day) {
+    return remembered;
+  }
+  return day;
+}
+
+/**
+ * The monthly anchor day to store in `meta.recurrenceAnchorDay` for `dateKey`,
+ * only when a shorter month clamped the anchor day (e.g. 31 clamped to Feb 28 or Apr 30).
+ */
+export function rememberedMonthlyAnchorDay(
+  rule: RepeatRuleLike,
+  dateKey: string,
+  anchorDay: number | undefined,
+): number | undefined {
+  if (rule.frequency !== "monthly" || rule.from !== "scheduled" || anchorDay === undefined) {
+    return undefined;
+  }
+  const [, , day] = parseDateKeyParts(dateKey);
+  return anchorDay > day ? anchorDay : undefined;
 }
 
 export function diffDateKeys(fromKey: string, toKey: string): number {
@@ -121,25 +180,43 @@ export function computeNextOccurrenceDate(
 }
 
 /**
+ * Computes the next occurrence date and remembered monthly anchor day when a repeating item
+ * is completed or skipped. Shared across spawning, skipping, proposal previews, and the UI.
+ */
+export function nextOccurrenceForItem(
+  item: Omit<RecurringItemLike, "repeatRule"> & { repeatRule: RepeatRuleLike },
+  todayKey: string,
+  mode: "complete" | "skip",
+): NextOccurrenceResult {
+  const rule = item.repeatRule;
+  const plannedDay = item.scheduledFor ?? item.dueAt?.slice(0, 10) ?? todayKey;
+  const isLate = plannedDay < todayKey;
+  const baseDate =
+    rule.from === "completion" && (mode === "complete" || isLate) ? todayKey : plannedDay;
+  const anchorDay = effectiveMonthlyAnchorDay(rule, baseDate, item.meta.recurrenceAnchorDay);
+  const floorDate = mode === "skip" && plannedDay > todayKey ? plannedDay : todayKey;
+  const dateKey = computeNextOccurrenceDate(rule, baseDate, {
+    anchorDay,
+    minDateKey: shiftDateKey(floorDate, 1),
+  });
+  return {
+    dateKey,
+    recurrenceAnchorDay: rememberedMonthlyAnchorDay(rule, dateKey, anchorDay),
+  };
+}
+
+/**
  * The days in a time on which an item comes back after the one it is on now, if it gets done in time.
  * Nobody can know them for an item that repeats from the day it was done.
  */
 export function comingDates(
-  item: {
-    scheduledFor: string | null;
-    dueAt: string | null;
-    repeatRule: RepeatRuleLike | null;
-    meta: Record<string, unknown>;
-  },
+  item: RecurringItemLike,
   time: { from: string; to: string; todayKey: string },
 ): string[] {
   const rule = item.repeatRule;
   const day = item.scheduledFor ?? item.dueAt?.slice(0, 10);
   if (rule?.from !== "scheduled" || !day) return [];
-  const { recurrenceAnchorDay } = item.meta;
-  // The 31st stays the 31st, also after a month with fewer days
-  const anchorDay =
-    typeof recurrenceAnchorDay === "number" ? recurrenceAnchorDay : Number(day.slice(8));
+  let anchorDay = effectiveMonthlyAnchorDay(rule, day, item.meta.recurrenceAnchorDay);
   // One that is late can be done today at the earliest
   const doneOn = day > time.todayKey ? day : time.todayKey;
   const earliest = shiftDateKey(doneOn, 1);
@@ -150,6 +227,8 @@ export function comingDates(
   const dates: string[] = [];
   while (next <= time.to) {
     dates.push(next);
+    const storedAnchor = rememberedMonthlyAnchorDay(rule, next, anchorDay);
+    anchorDay = effectiveMonthlyAnchorDay(rule, next, storedAnchor);
     next = computeNextOccurrenceDate(rule, next, { anchorDay });
   }
   return dates;

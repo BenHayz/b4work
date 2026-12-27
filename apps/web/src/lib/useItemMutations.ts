@@ -122,10 +122,19 @@ function withChange(item: Item, change: ItemChange): Item {
     ([, value]) => value !== null,
   );
   const isMoving = rest.spaceId !== undefined && rest.spaceId !== item.spaceId;
+  const repeatChanged =
+    rest.repeatRule !== undefined &&
+    JSON.stringify(rest.repeatRule) !== JSON.stringify(item.repeatRule);
+  let nextMeta = rest.meta !== undefined ? rest.meta : item.meta;
+  if (repeatChanged && rest.meta === undefined && "recurrenceAnchorDay" in nextMeta) {
+    const { recurrenceAnchorDay: _omitAnchorDay, ...restMeta } = nextMeta;
+    nextMeta = restMeta;
+  }
   return {
     ...item,
     ...(isMoving ? { statusId: null } : {}), // Every Space has its own
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
+    meta: nextMeta,
     fields: Object.fromEntries(values),
   };
 }
