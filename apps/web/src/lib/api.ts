@@ -101,6 +101,7 @@ import type {
   PurgeTrashInput,
   PurgeTrashResult,
   RedactEventResult,
+  ReminderSettings,
   RemoveSampleResult,
   ReorderItemsInput,
   ReplyToItemInput,
@@ -147,6 +148,7 @@ import type {
   UpdateItemInput,
   UpdateLabelInput,
   UpdatePageInput,
+  UpdateReminderSettingsInput,
   UpdateRoutineInput,
   UpdateSettingsPatch,
   UpdateSmartViewInput,
@@ -1705,7 +1707,15 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  // Outbound Read-Only Calendar Feed (.ics)
+  // Outbound Read-Only Calendar Feed (.ics) & Opt-In Reminder Settings
+  getReminderSettings: () => apiFetch<ReminderSettings>("/api/reminders/settings"),
+
+  updateReminderSettings: (input: UpdateReminderSettingsInput) =>
+    apiFetch<ReminderSettings>("/api/reminders/settings", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }),
+
   getCalendarFeedToken: () => apiFetch<CalendarFeedTokenResponse>("/api/calendar/feed-token"),
 
   rotateCalendarFeedToken: () =>
@@ -1719,6 +1729,7 @@ export const api = {
     includeCompleted?: boolean;
     includeCycles?: boolean;
     summaryOnly?: boolean;
+    reminders?: boolean;
   }): Promise<string> => {
     const qs = new URLSearchParams();
     if (params?.spaceId !== undefined) {
@@ -1727,6 +1738,7 @@ export const api = {
     if (params?.includeCompleted) qs.set("includeCompleted", "true");
     if (params?.includeCycles === false) qs.set("includeCycles", "false");
     if (params?.summaryOnly === false) qs.set("summaryOnly", "false");
+    if (params?.reminders !== undefined) qs.set("reminders", params.reminders ? "1" : "0");
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const res = await sendWithSession(`/api/calendar.ics${suffix}`);
     if (!res.ok) {

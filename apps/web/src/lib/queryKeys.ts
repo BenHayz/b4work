@@ -98,5 +98,6 @@ export const queryKeys = {
   mirrorConfig: () => ["mirror", "config"] as const,
   agentConnections: () => ["agents", "connections"] as const,
   authSettings: () => ["auth", "settings"] as const,
+  reminderSettings: () => ["reminders", "settings"] as const,
   desktopSettings: () => ["desktop", "settings"] as const,
 };

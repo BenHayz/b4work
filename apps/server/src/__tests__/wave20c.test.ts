@@ -235,4 +235,146 @@ describe("Wave 20C: Outbound .ics Feed Security, Token Isolation & CLI Export", 
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("guards /api/reminders/settings as human-only, serves item URLs and VALARM on /api/calendar.ics, and supports CLI --reminders", async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), "b4work-reminders-ics-"));
+    const dbPath = join(tmpDir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    const app = createApp(core, {
+      authToken: HUMAN_TOKEN,
+      agentToken: AGENT_TOKEN,
+      calendarToken: CAL_TOKEN,
+      allowedHosts: ["192.168.1.50"],
+    });
+
+    try {
+      const work = core.createSpace({ name: "Work", template: "project" });
+      const dueItem = core.createItem({
+        spaceId: work.space.id,
+        title: "Renew the web address",
+        scheduledFor: "2026-12-26",
+        dueAt: "2026-12-28T23:59:59.000Z",
+      });
+
+      // 1. Default reminder settings are off; agent token is blocked (403) and bootstrap omits them for agents
+      const defaultRes = await app.request("/api/reminders/settings", {
+        headers: { host: "127.0.0.1:4310", authorization: `Bearer ${HUMAN_TOKEN}` },
+      });
+      expect(defaultRes.status).toBe(200);
+      expect(await defaultRes.json()).toEqual({
+        morningReminderEnabled: false,
+        morningReminderTime: "09:00",
+        calendarFeedReminders: false,
+      });
+
+      const agentGet = await app.request("/api/reminders/settings", {
+        headers: { host: "127.0.0.1:4310", authorization: `Bearer ${AGENT_TOKEN}` },
+      });
+      expect(agentGet.status).toBe(403);
+      const agentPut = await app.request("/api/reminders/settings", {
+        method: "PUT",
+        headers: {
+          host: "127.0.0.1:4310",
+          authorization: `Bearer ${AGENT_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ morningReminderEnabled: true }),
+      });
+      expect(agentPut.status).toBe(403);
+
+      const agentBoot = (await (
+        await app.request("/api/bootstrap", {
+          headers: { host: "127.0.0.1:4310", authorization: `Bearer ${AGENT_TOKEN}` },
+        })
+      ).json()) as Record<string, unknown>;
+      expect(agentBoot.reminderSettings).toBeUndefined();
+
+      // 2. Invalid time fails validation; valid human update persists and appears in human bootstrap
+      const badTime = await app.request("/api/reminders/settings", {
+        method: "PUT",
+        headers: {
+          host: "127.0.0.1:4310",
+          authorization: `Bearer ${HUMAN_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ morningReminderTime: "99:99" }),
+      });
+      expect(badTime.status).toBe(400);
+
+      // 3. GET /api/calendar.ics emits URL using request origin/port and omits VALARM by default
+      const defaultFeed = await (
+        await app.request(`/api/calendar.ics?token=${CAL_TOKEN}`, {
+          headers: { host: "192.168.1.50:4311" },
+        })
+      ).text();
+      expect(defaultFeed.replace(/\r\n /g, "")).toContain(
+        `URL:http://192.168.1.50:4311/?item=${dueItem.id}\r\n`,
+      );
+      expect(defaultFeed).not.toContain("BEGIN:VALARM");
+
+      // 4. Query override ?reminders=1 enables VALARM even when saved setting is off
+      const queryReminders = await (
+        await app.request(`/api/calendar.ics?token=${CAL_TOKEN}&reminders=1`, {
+          headers: { host: "127.0.0.1:4311" },
+        })
+      ).text();
+      expect(queryReminders).toContain("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT9H\r\n");
+
+      // 5. Saved calendarFeedReminders=true enables VALARM by default, and ?reminders=0 overrides it off
+      const savedRes = await app.request("/api/reminders/settings", {
+        method: "PUT",
+        headers: {
+          host: "127.0.0.1:4310",
+          authorization: `Bearer ${HUMAN_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          morningReminderEnabled: true,
+          morningReminderTime: "08:15",
+          calendarFeedReminders: true,
+        }),
+      });
+      expect(savedRes.status).toBe(200);
+      expect(await savedRes.json()).toEqual({
+        morningReminderEnabled: true,
+        morningReminderTime: "08:15",
+        calendarFeedReminders: true,
+      });
+
+      const savedFeed = await (
+        await app.request(`/api/calendar.ics?token=${CAL_TOKEN}`, {
+          headers: { host: "127.0.0.1:4311" },
+        })
+      ).text();
+      expect(savedFeed).toContain("TRIGGER:PT8H15M\r\n");
+
+      const disabledOverride = await (
+        await app.request(`/api/calendar.ics?token=${CAL_TOKEN}&reminders=0`, {
+          headers: { host: "127.0.0.1:4311" },
+        })
+      ).text();
+      expect(disabledOverride).not.toContain("BEGIN:VALARM");
+
+      // 6. CLI --reminders works in direct SQLite mode even when workspace setting is off
+      core.updateReminderSettings({ calendarFeedReminders: false, morningReminderTime: "09:00" });
+      let cliOut = "";
+      const rc = await runCalendarExportCommand({
+        dbPath,
+        explicitDbFlag: true,
+        reminders: true,
+        io: {
+          stdout: (s) => {
+            cliOut += s;
+          },
+          stderr: () => {},
+        },
+      });
+      expect(rc).toBe(0);
+      expect(cliOut).toContain("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:PT9H\r\n");
+      expect(cliOut.replace(/\r\n /g, "")).toContain(`/?item=${dueItem.id}\r\n`);
+    } finally {
+      core.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
