@@ -84,12 +84,17 @@ const verified = (overrides: Partial<BackupVerifyResult> = {}): BackupVerifyResu
   ...overrides,
 });
 
-function openSettings(sectionId: SettingsSectionId, modules = resolveEffectiveModules([])) {
+function openSettings(
+  sectionId: SettingsSectionId,
+  modules = resolveEffectiveModules([]),
+  overrides: Partial<BootstrapPayload> = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const bootstrap = {
     modules,
     presets: ONBOARDING_PRESETS,
     spaces: [{ space: { id: "garden", name: "Garden" } }],
+    ...overrides,
   } as unknown as BootstrapPayload;
   render(
     <QueryClientProvider client={client}>
@@ -1217,5 +1222,42 @@ describe("Settings", () => {
     const note = found.getByText("3 due dates had a time of day; B4Work keeps the day.");
     expect(note.className).toContain("text-ink-secondary");
     expect(note.className).not.toContain("text-warning");
+  });
+
+  it("configures Hours for a day under General using a text input with decimal validation and clear", async () => {
+    const updateCapacity = vi
+      .spyOn(api, "updateDailyCapacity")
+      .mockImplementation(async (dailyCapacityMinutes) => ({ dailyCapacityMinutes }));
+
+    openSettings("general", undefined, { dailyCapacityMinutes: null });
+    const card = within(screen.getByRole("region", { name: "Hours for a day" }));
+    const input = card.getByLabelText<HTMLInputElement>("Hours for a day");
+    expect(input.type).toBe("text");
+    expect(input.inputMode).toBe("decimal");
+    expect(input.value).toBe("");
+
+    // Rejects invalid text and out-of-range numbers without calling the API
+    fireEvent.change(input, { target: { value: "30" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(card.getByRole("alert").textContent).toContain("up to 24");
+    expect(updateCapacity).not.toHaveBeenCalled();
+
+    // Escape reverts the invalid draft and clears the error
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input.value).toBe("");
+    expect(card.queryByRole("alert")).toBeNull();
+
+    // Valid decimal saves in minutes (6.5 hours -> 390 minutes)
+    fireEvent.change(input, { target: { value: "6.5" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(updateCapacity).toHaveBeenLastCalledWith(390));
+
+    // When configured, displays saved hours and lets users clear back to null
+    cleanup();
+    openSettings("general", undefined, { dailyCapacityMinutes: 360 });
+    const configured = within(screen.getByRole("region", { name: "Hours for a day" }));
+    expect(configured.getByLabelText<HTMLInputElement>("Hours for a day").value).toBe("6");
+    fireEvent.click(configured.getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(updateCapacity).toHaveBeenLastCalledWith(null));
   });
 });

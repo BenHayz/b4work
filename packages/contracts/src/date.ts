@@ -130,6 +130,65 @@ export function shiftDateKey(dateKey: string, deltaDays: number): string {
   return getLocalDateKey(local);
 }
 
+/** Whole calendar days from `fromDateKey` to `toDateKey` (positive when `toDateKey` is later). */
+export function diffDateKeys(fromDateKey: string, toDateKey: string): number {
+  const [y1, m1, d1] = fromDateKey.split("-").map(Number);
+  const [y2, m2, d2] = toDateKey.split("-").map(Number);
+  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86_400_000);
+}
+
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_MULTI_DAY_SPAN = 366;
+
+export interface MultiDaySpan {
+  startDate: string;
+  endDate: string;
+  totalDays: number;
+}
+
+/**
+ * Multi-day inclusive date span for an imported calendar event (`scheduledFor` .. `meta.endDate`),
+ * or `null` when the item is single-day or has no valid later end date.
+ */
+export function multiDaySpanOf(item: {
+  scheduledFor: string | null;
+  meta?: Record<string, unknown> | null;
+}): MultiDaySpan | null {
+  const start = item.scheduledFor;
+  const rawEnd = item.meta?.endDate;
+  if (
+    typeof start !== "string" ||
+    typeof rawEnd !== "string" ||
+    !DATE_KEY_PATTERN.test(start) ||
+    !DATE_KEY_PATTERN.test(rawEnd) ||
+    rawEnd <= start
+  ) {
+    return null;
+  }
+  const totalDays = diffDateKeys(start, rawEnd) + 1;
+  if (totalDays < 2 || totalDays > MAX_MULTI_DAY_SPAN) return null;
+  return { startDate: start, endDate: rawEnd, totalDays };
+}
+
+/** 1-based day index (`day` of `total`) when `dateKey` falls inside a multi-day event span. */
+export function multiDayPositionOn(
+  item: { scheduledFor: string | null; meta?: Record<string, unknown> | null },
+  dateKey: string,
+): { day: number; total: number } | null {
+  const span = multiDaySpanOf(item);
+  if (!span || dateKey < span.startDate || dateKey > span.endDate) return null;
+  return { day: diffDateKeys(span.startDate, dateKey) + 1, total: span.totalDays };
+}
+
+/** Formats `"Trip to the coast (day 2 of 5)"` for a day inside a multi-day span. */
+export function formatMultiDayTitle(
+  title: string,
+  span: { day: number; total: number } | null | undefined,
+): string {
+  return span && span.total > 1 ? `${title} (day ${span.day} of ${span.total})` : title;
+}
+
 /**
  * Returns the next local Monday strictly after `todayKey` (Sun -> +1d, Mon -> +7d, ..., Sat -> +2d).
  */
