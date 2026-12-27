@@ -293,7 +293,9 @@ export function SpaceRepoBar(props: {
   const now = new Date(nowMs);
   const checkedLabel = formatCheckedAt(repo.checkedAt, now);
   const branchLabel = repo.unborn
-    ? "No commits yet"
+    ? repo.branch
+      ? `${repo.branch} · No commits yet`
+      : "No commits yet"
     : repo.detached
       ? `At commit ${repo.headShort ?? "HEAD"}`
       : (repo.branch ?? "HEAD");

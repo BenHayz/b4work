@@ -879,7 +879,11 @@ function WriteComment({
           spaces,
         }}
         className="bg-surface-base"
-        onEscape={(field) => field.blur()}
+        onEscape={(field) => {
+          const panel = field.closest<HTMLElement>("[data-item-panel]");
+          if (panel) panel.focus({ preventScroll: true });
+          else field.blur();
+        }}
         onSend={box.send}
       >
         {purpose !== "note" && (

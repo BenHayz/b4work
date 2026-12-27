@@ -84,6 +84,8 @@ export function useWorkspaceShortcuts(options: {
 interface Shortcut {
   /** Each of these does it, or its part of it: "[" goes back and "]" goes forward. */
   keys: string[];
+  /** Pressed before `keys`, such as `Esc` then `Tab`. */
+  first?: string;
   does: string;
   /** Only works while this module is on. */
   module?: ModuleId;
@@ -153,7 +155,10 @@ function shortcutGroups(bootstrap: BootstrapPayload): ShortcutGroup[] {
     },
     {
       title: "On a page",
-      shortcuts: [{ keys: [shortcutLabel("S")], does: "Save this version", module: "pages" }],
+      shortcuts: [
+        { keys: [shortcutLabel("S")], does: "Save this version", module: "pages" },
+        { first: "Esc", keys: ["Tab"], does: "Leave the text editor", module: "pages" },
+      ],
     },
   ];
   return groups
@@ -172,21 +177,24 @@ export function ShortcutsDialog(props: { bootstrap: BootstrapPayload; onClose: (
           <section key={title} className="mb-5 break-inside-avoid">
             <h3 className="mb-1 font-medium text-ink-primary">{title}</h3>
             <dl className="divide-y divide-border-subtle">
-              {shortcuts.map(({ keys, does }) => (
-                <div key={does} className="flex items-center justify-between gap-3 py-1">
-                  <dt className="leading-snug">{does}</dt>
-                  <dd className="flex shrink-0 items-center gap-1 text-xs">
-                    {first && (
-                      <>
-                        <Key>{first}</Key> then
-                      </>
-                    )}
-                    {keys.map((key) => (
-                      <Key key={key}>{key}</Key>
-                    ))}
-                  </dd>
-                </div>
-              ))}
+              {shortcuts.map(({ keys, first: shortcutFirst, does }) => {
+                const prefix = shortcutFirst ?? first;
+                return (
+                  <div key={does} className="flex items-center justify-between gap-3 py-1">
+                    <dt className="leading-snug">{does}</dt>
+                    <dd className="flex shrink-0 items-center gap-1 text-xs">
+                      {prefix && (
+                        <>
+                          <Key>{prefix}</Key> then
+                        </>
+                      )}
+                      {keys.map((key) => (
+                        <Key key={key}>{key}</Key>
+                      ))}
+                    </dd>
+                  </div>
+                );
+              })}
             </dl>
           </section>
         ))}
