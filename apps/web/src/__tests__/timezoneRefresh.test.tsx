@@ -1,0 +1,224 @@
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { api, resetDaemonReachabilityForTests } from "../lib/api.ts";
+import { getBrowserTimeZone } from "../lib/date.ts";
+import { createQueryClient } from "../lib/queryClient.ts";
+import { queryKeys } from "../lib/queryKeys.ts";
+import { resetLiveSyncStateForTests, useLiveSync } from "../lib/useLiveSync.ts";
+import MetricsView from "../modules/metrics/MetricsView.tsx";
+import { TODAY } from "./fixtures.tsx";
+import { type RealServer, startServer } from "./realServer.ts";
+import { showAt } from "./showAt.tsx";
+
+class FakeEventSource {
+  static readonly CLOSED = 2;
+  static opened: FakeEventSource[] = [];
+  readyState = 1;
+  private readonly listeners = new Map<string, (event: { data: string }) => void>();
+
+  constructor() {
+    FakeEventSource.opened.push(this);
+  }
+
+  addEventListener(type: string, listener: (event: { data: string }) => void) {
+    this.listeners.set(type, listener);
+  }
+
+  removeEventListener(type: string) {
+    this.listeners.delete(type);
+  }
+
+  close() {
+    this.readyState = FakeEventSource.CLOSED;
+  }
+
+  emit(type: string, payload: Record<string, unknown>) {
+    act(() => this.listeners.get(type)?.({ data: JSON.stringify(payload) }));
+  }
+}
+
+describe("Web time zone hint and live SSE refresh", () => {
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    resetDaemonReachabilityForTests();
+    resetLiveSyncStateForTests();
+  });
+
+  it("sends the browser IANA time zone on /api/bootstrap", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      requested.push(url);
+      return Response.json({ todayDateKey: TODAY });
+    });
+
+    const tz = getBrowserTimeZone();
+    expect(tz).toBeTruthy();
+
+    await api.getBootstrap(TODAY);
+    expect(requested).toHaveLength(1);
+    const parsed = new URL(requested[0] ?? "", "http://127.0.0.1");
+    expect(parsed.pathname).toBe("/api/bootstrap");
+    expect(parsed.searchParams.get("date")).toBe(TODAY);
+    expect(parsed.searchParams.get("tz")).toBe(tz);
+  });
+
+  it("invalidates Metrics, Today, Weekly review, Space overview, and Bootstrap when SSE emits a timezone event", async () => {
+    FakeEventSource.opened = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const client = createQueryClient();
+
+    const loadBootstrap = vi.fn(async () => ({ todayDateKey: TODAY }));
+    const loadMetrics = vi.fn(async () => ({ metrics: { total: { itemsDone: 0 } } }));
+    const loadToday = vi.fn(async () => ({ summary: { dateKey: TODAY } }));
+    const loadWeekly = vi.fn(async () => ({ review: { from: TODAY, to: TODAY } }));
+    const loadOverview = vi.fn(async () => ({ overview: { dateKey: TODAY } }));
+
+    renderHook(
+      () => {
+        useQuery({ queryKey: queryKeys.bootstrap(TODAY), queryFn: loadBootstrap });
+        useQuery({ queryKey: queryKeys.metrics(14, TODAY), queryFn: loadMetrics });
+        useQuery({ queryKey: queryKeys.todaySummary(TODAY), queryFn: loadToday });
+        useQuery({ queryKey: queryKeys.weeklyReview(TODAY, "this"), queryFn: loadWeekly });
+        useQuery({ queryKey: queryKeys.spaceOverview("sp1", TODAY), queryFn: loadOverview });
+        return useLiveSync(() => {});
+      },
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(loadBootstrap).toHaveBeenCalledTimes(1);
+      expect(loadMetrics).toHaveBeenCalledTimes(1);
+      expect(loadToday).toHaveBeenCalledTimes(1);
+      expect(loadWeekly).toHaveBeenCalledTimes(1);
+      expect(loadOverview).toHaveBeenCalledTimes(1);
+    });
+
+    const source = FakeEventSource.opened[0];
+    source?.emit("connected", { restoredAt: null, timeZone: "Asia/Tokyo" });
+    expect(loadMetrics).toHaveBeenCalledTimes(1);
+
+    // Server detects a time zone change and broadcasts event: timezone
+    source?.emit("timezone", { previous: "Asia/Tokyo", current: "America/New_York" });
+
+    await waitFor(() => {
+      expect(loadBootstrap).toHaveBeenCalledTimes(2);
+      expect(loadMetrics).toHaveBeenCalledTimes(2);
+      expect(loadToday).toHaveBeenCalledTimes(2);
+      expect(loadWeekly).toHaveBeenCalledTimes(2);
+      expect(loadOverview).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("refetches bootstrap and day queries when an already-open tab wakes in a new browser time zone", async () => {
+    FakeEventSource.opened = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const client = createQueryClient();
+
+    let browserTz = "Asia/Tokyo";
+    const OriginalDateTimeFormat = Intl.DateTimeFormat;
+    function MockDateTimeFormat(...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
+      const fmt = new OriginalDateTimeFormat(...args);
+      const originalResolved = fmt.resolvedOptions.bind(fmt);
+      fmt.resolvedOptions = () => ({ ...originalResolved(), timeZone: browserTz });
+      return fmt;
+    }
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(
+      MockDateTimeFormat as unknown as typeof Intl.DateTimeFormat,
+    );
+
+    const loadBootstrap = vi.fn(async () => ({ todayDateKey: TODAY }));
+    const loadMetrics = vi.fn(async () => ({ metrics: { total: { itemsDone: 0 } } }));
+
+    renderHook(
+      () => {
+        useQuery({ queryKey: queryKeys.bootstrap(TODAY), queryFn: loadBootstrap });
+        useQuery({ queryKey: queryKeys.metrics(14, TODAY), queryFn: loadMetrics });
+        return useLiveSync(() => {});
+      },
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(loadBootstrap).toHaveBeenCalledTimes(1);
+      expect(loadMetrics).toHaveBeenCalledTimes(1);
+    });
+
+    browserTz = "America/New_York";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    await waitFor(() => {
+      expect(loadBootstrap).toHaveBeenCalledTimes(2);
+      expect(loadMetrics).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("reloads an open Metrics view from 'Nothing was finished' to today's completion once the server syncs its time zone", async () => {
+    const nodeEnv = (
+      globalThis as unknown as { process: { env: Record<string, string | undefined> } }
+    ).process.env;
+    const originalTz = nodeEnv.TZ;
+    const server: RealServer = await startServer();
+    try {
+      FakeEventSource.opened = [];
+      vi.stubGlobal("EventSource", FakeEventSource);
+
+      // Friday Dec 25, 2026 9:00 PM in New York = Saturday Dec 26 11:00 AM in Tokyo
+      const instantIso = "2026-12-26T02:00:00.000Z";
+      nodeEnv.TZ = "Asia/Tokyo";
+
+      const { item } = await api.createItem({ title: "Stretch", scheduledFor: "2026-12-25" });
+      await api.updateItem(item.id, { completedAt: instantIso });
+
+      // Simulate a browser whose local day is Friday Dec 25 (New York) while the server is still in Tokyo
+      const realGetMetrics = api.getMetrics.bind(api);
+      vi.spyOn(api, "getMetrics").mockImplementation((days) => realGetMetrics(days, "2026-12-25"));
+
+      const bootstrap = await api.getBootstrap("2026-12-25");
+      const moduleState = bootstrap.modules.find(({ manifest }) => manifest.id === "metrics");
+      if (!moduleState) throw new Error("Metrics module missing");
+      const metricsModule = moduleState;
+
+      function OpenMetricsWithLiveSync() {
+        useLiveSync(() => {});
+        return (
+          <MetricsView bootstrap={bootstrap} moduleState={metricsModule} onOpenItem={() => {}} />
+        );
+      }
+
+      showAt("/metrics", <OpenMetricsWithLiveSync />);
+      await screen.findByText(/^Nothing was finished in the last 2 weeks\./);
+
+      // Server detects New York time zone and broadcasts SSE event: timezone
+      nodeEnv.TZ = "America/New_York";
+      FakeEventSource.opened[0]?.emit("timezone", {
+        previous: "Asia/Tokyo",
+        current: "America/New_York",
+      });
+
+      // Open Metrics view automatically refetches and shows "Stretch" finished today
+      await screen.findByRole("button", { name: "Stretch" });
+      expect(screen.queryByText(/^Nothing was finished in the last 2 weeks\./)).toBeNull();
+    } finally {
+      await server.stop();
+      if (originalTz === undefined) {
+        Reflect.deleteProperty(nodeEnv, "TZ");
+      } else {
+        nodeEnv.TZ = originalTz;
+      }
+    }
+  });
+});

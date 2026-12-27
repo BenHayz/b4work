@@ -109,3 +109,37 @@ export function formatHumanDateKey(dateKey: string): string {
     ...(year === new Date().getFullYear() ? {} : { year: "numeric" }),
   });
 }
+
+const MAX_IANA_TIMEZONE_LEN = 100;
+const IANA_TIMEZONE_RE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
+
+/**
+ * Validates an IANA time zone identifier (such as "America/New_York" or "Europe/Lisbon") and
+ * returns its canonical Intl identifier, or null when malformed or unknown.
+ * Rejects numeric offsets ("+05:30", "+0500"), POSIX rules ("EST5EDT,M3.2.0"), and path segments.
+ */
+export function canonicalizeIanaTimeZone(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_IANA_TIMEZONE_LEN) return null;
+  if (!IANA_TIMEZONE_RE.test(trimmed)) return null;
+  try {
+    const resolved = new Intl.DateTimeFormat(undefined, { timeZone: trimmed }).resolvedOptions()
+      .timeZone;
+    return resolved && IANA_TIMEZONE_RE.test(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `value` is a valid IANA time zone identifier. */
+export function isValidIanaTimeZone(value: string): boolean {
+  return canonicalizeIanaTimeZone(value) !== null;
+}
+
+/**
+ * Whether a valid IANA time zone is a generic UTC/GMT alias (such as "UTC", "Etc/UTC", or "GMT"),
+ * which privacy-hardened browsers sometimes report in place of the host's real zone.
+ */
+export function isGenericUtcTimeZone(value: string): boolean {
+  return canonicalizeIanaTimeZone(value) === "UTC";
+}

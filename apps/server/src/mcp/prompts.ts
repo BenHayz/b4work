@@ -2,6 +2,7 @@ import { type ModuleId, getLocalDateKey } from "@b4work/contracts";
 import { daysOfWeek, weekToReview, weeklyPageTitle } from "@b4work/contracts/weeklyReview";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
 
 // Commands that people can pick in their agent. They say which tools to use, and leave the reading
 // to those: what they answer is up to date and marked as information.
@@ -11,14 +12,19 @@ function say(...lines: Array<string | false>) {
   return { messages: [{ role: "user" as const, content: { type: "text" as const, text } }] };
 }
 
-export function registerPrompts(server: McpServer, isOn: (moduleId: ModuleId) => boolean): void {
+export function registerPrompts(
+  server: McpServer,
+  isOn: (moduleId: ModuleId) => boolean,
+  timezoneSync: TimezoneSync = getDefaultTimezoneSync(),
+): void {
   if (!isOn("agents")) return;
   if (isOn("today")) {
     server.registerPrompt(
       "daily_briefing",
       { title: "Daily briefing", description: "What waits for you, and what to focus on today" },
-      () =>
-        say(
+      () => {
+        timezoneSync.syncIfDue();
+        return say(
           "Give me a short and calm briefing for today. Read b4work_get_briefing first.",
           "",
           `- What waits for me: questions${isOn("agents") ? ", and requests to approve (b4work_list_proposals)" : ""}.`,
@@ -27,7 +33,8 @@ export function registerPrompts(server: McpServer, isOn: (moduleId: ModuleId) =>
           isOn("agents") && "- What agents are working on.",
           "",
           "Change nothing before I say so.",
-        ),
+        );
+      },
     );
   }
 
@@ -35,14 +42,16 @@ export function registerPrompts(server: McpServer, isOn: (moduleId: ModuleId) =>
     server.registerPrompt(
       "triage_intake",
       { title: "Sort Intake", description: "Decide what happens with new items" },
-      () =>
-        say(
+      () => {
+        timezoneSync.syncIfDue();
+        return say(
           "Help me sort my Intake. Read b4work_list_items with intake: true, and b4work_get_briefing to know my Spaces.",
           "",
           "For each item, suggest a Space, a day, later, or archiving it. Suggest a priority only where it matters, and point out what is there twice.",
           "",
           "Wait until I agree. Then change the items with b4work_update_item.",
-        ),
+        );
+      },
     );
   }
 
@@ -54,8 +63,9 @@ export function registerPrompts(server: McpServer, isOn: (moduleId: ModuleId) =>
         description: "Choose what to get done in a Space in the next week or two",
         argsSchema: { space: z.string().trim().optional().describe("Name of the Space") },
       },
-      ({ space }) =>
-        say(
+      ({ space }) => {
+        timezoneSync.syncIfDue();
+        return say(
           `Help me plan the next cycle${space ? ` for my Space "${space}"` : ". If I have several Spaces, ask me which one it is for"}. Read b4work_get_space_context first.`,
           "",
           "- What to finish or take along from the current cycle.",
@@ -65,7 +75,8 @@ export function registerPrompts(server: McpServer, isOn: (moduleId: ModuleId) =>
           isOn("agents")
             ? "Wait until I agree. Then ask for the cycle with b4work_propose_action (create_cycle), and put the items into it with b4work_update_item once I have approved it."
             : "Wait until I agree and have added the cycle. Then put the items into it with b4work_update_item.",
-        ),
+        );
+      },
     );
   }
 
@@ -73,6 +84,7 @@ export function registerPrompts(server: McpServer, isOn: (moduleId: ModuleId) =>
     "weekly_review",
     { title: "Weekly review", description: "Look back on a week, and plan the next" },
     () => {
+      timezoneSync.syncIfDue();
       const today = getLocalDateKey();
       const { from, to } = daysOfWeek(weekToReview(today), today);
       return say(
@@ -96,7 +108,10 @@ export function registerPrompts(server: McpServer, isOn: (moduleId: ModuleId) =>
         description: "Take on an item, and work on it until you can check the result",
         argsSchema: { itemId: z.string().trim().min(6).describe("ID of the item") },
       },
-      ({ itemId }) => say(...workOnItem(itemId)),
+      ({ itemId }) => {
+        timezoneSync.syncIfDue();
+        return say(...workOnItem(itemId));
+      },
     );
   }
 }

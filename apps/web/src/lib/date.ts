@@ -2,12 +2,23 @@ import {
   dayInWords,
   formatHumanDateKey,
   getLocalDateKey,
+  isValidIanaTimeZone,
   nextMondayDateKey,
   shiftDateKey,
 } from "@b4work/contracts/date";
 import { useSyncExternalStore } from "react";
 
 export { dayInWords, formatHumanDateKey, getLocalDateKey, nextMondayDateKey };
+
+/** The browser's IANA time zone (such as "America/New_York"), or null if unavailable. */
+export function getBrowserTimeZone(): string | null {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === "string" && isValidIanaTimeZone(tz) ? tz.trim() : null;
+  } catch {
+    return null;
+  }
+}
 
 /** A day as people say it: "Today", or "Tue, Dec 22". */
 export function formatDay(moment: Date): string {
