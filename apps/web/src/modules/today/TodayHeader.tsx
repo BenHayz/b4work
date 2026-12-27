@@ -79,14 +79,14 @@ export function TodayHeader(props: {
         <div className="-ml-1.5 flex items-center gap-0.5">
           <DayButton
             label="Previous day"
-            shortcut="["
+            shortcut="[ or ⇧←"
             onClick={() => props.onChangeDateKey(shiftDateKey(dateKey, -1))}
           >
             <ChevronLeft className="h-4 w-4" />
           </DayButton>
           <DayButton
             label="Next day"
-            shortcut="]"
+            shortcut="] or ⇧→"
             onClick={() => props.onChangeDateKey(shiftDateKey(dateKey, 1))}
           >
             <ChevronRight className="h-4 w-4" />

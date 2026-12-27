@@ -9,7 +9,7 @@ import { isModuleOnAnywhere } from "../../lib/modules.ts";
 import type { Place } from "../../lib/places.ts";
 import { isApplePlatform, shortcutLabel } from "../../lib/platform.ts";
 import { consumeBufferedInput } from "../../lib/shortcutState.ts";
-import { hasMod } from "../../lib/shortcuts.ts";
+import { hasMod, resolveShortcutKey } from "../../lib/shortcuts.ts";
 import { Key } from "../../ui/Key.tsx";
 import { LengthNotice } from "../../ui/LengthNotice.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
@@ -267,9 +267,10 @@ export function SearchWindow(props: {
       else selected?.run();
       return;
     }
-    const isEmacsKey = isApplePlatform() && event.ctrlKey && !event.metaKey;
-    const isDown = event.key === "ArrowDown" || (isEmacsKey && event.key === "n");
-    const isUp = event.key === "ArrowUp" || (isEmacsKey && event.key === "p");
+    const isEmacsKey = isApplePlatform() && event.ctrlKey && !event.metaKey && !event.altKey;
+    const resolvedKey = isEmacsKey ? resolveShortcutKey(event) : undefined;
+    const isDown = event.key === "ArrowDown" || (isEmacsKey && resolvedKey === "n");
+    const isUp = event.key === "ArrowUp" || (isEmacsKey && resolvedKey === "p");
     if (!isDown && !isUp) return;
     event.preventDefault();
     const next =

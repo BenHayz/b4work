@@ -49,8 +49,9 @@ describe("B4Work web module registry & shell UI", () => {
       </ErrorBoundary>,
     );
 
-    expect(screen.getByText("Habits encountered an error")).toBeDefined();
-    expect(screen.getByText("Slot exploded")).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Could not show Habits" })).toBeDefined();
+    expect(screen.getByText("Something went wrong while showing Habits.")).toBeDefined();
+    expect(screen.queryByText("Slot exploded")).toBeNull();
     spy.mockRestore();
   });
 });

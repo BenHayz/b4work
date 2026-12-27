@@ -18,7 +18,7 @@ import type { ReactNode } from "react";
 import { api } from "../lib/api.ts";
 import { isAt, listPlaces, type Place } from "../lib/places.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
-import { keyLabel } from "../lib/shortcuts.ts";
+import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
 import { useAppUpdate, usePostUpdateToast } from "../lib/useAppUpdate.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
 import { useOpenPage } from "../lib/useOpenPage.ts";
@@ -97,7 +97,7 @@ export function Sidebar(props: {
         <button
           type="button"
           aria-label="Collapse sidebar"
-          title={`Hide the sidebar (${keyLabel("sidebar")})`}
+          title={`Hide the sidebar (${keyLabels("sidebar").join(" or ")})`}
           onClick={props.onCollapse}
           className={`${ICON_BUTTON} max-md:hidden`}
         >

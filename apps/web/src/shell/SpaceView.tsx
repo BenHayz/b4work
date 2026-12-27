@@ -256,7 +256,7 @@ export function SpaceView(props: {
       ) : showsItems && !found.isLoaded ? (
         <Notice>Loading items...</Notice>
       ) : (
-        <ErrorBoundary label={activeView.label}>
+        <ErrorBoundary key={activeView.id} label={activeView.label}>
           <Suspense fallback={<Notice>Loading {activeView.label}...</Notice>}>
             <activeView.component
               space={props.entry}

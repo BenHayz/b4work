@@ -1,10 +1,22 @@
-import { capitalize } from "@b4work/contracts/words";
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { checkDaemonHealth, explainError } from "../lib/api.ts";
+import { ApiError, checkDaemonHealth, isUnreachableError } from "../lib/api.ts";
 import { resetLazyRetries } from "../lib/lazyRetry.tsx";
+
+export interface ErrorFallbackProps {
+  error: Error;
+  retry: () => void;
+}
 
 interface Props {
   label?: string;
+  /** Resets a caught error when this changes while the boundary stays mounted. */
+  resetKey?: string | number | boolean | null;
+  /** Optional plain-language explanation shown instead of the default generic message. */
+  message?: string;
+  /** Custom UI for non-preload errors (such as raw Markdown recovery for a broken page). */
+  fallback?: (props: ErrorFallbackProps) => ReactNode;
+  /** Wraps any rendered fallback (including offline/update states), e.g. with an item panel frame. */
+  wrapFallback?: (content: ReactNode) => ReactNode;
   /** Interval in ms for checking `/api/health` while offline. */
   pollMs?: number;
   children: ReactNode;
@@ -30,6 +42,13 @@ function isPreloadError(error: Error): boolean {
   return missingFileErrors.has(error) || CHUNK_LOAD_ERROR_RE.test(error.message);
 }
 
+function describeBoundaryError(error: Error, label?: string, customMessage?: string): string {
+  if (error instanceof ApiError && error.message) return error.message;
+  if (isUnreachableError(error)) return "B4Work isn't running right now.";
+  if (customMessage) return customMessage;
+  return label ? `Something went wrong while showing ${label}.` : "Something went wrong.";
+}
+
 const HEALTH_POLL_MS = 2_000;
 
 export class ErrorBoundary extends Component<Props, State> {
@@ -49,6 +68,12 @@ export class ErrorBoundary extends Component<Props, State> {
     this.unmounted = false;
   }
 
+  override componentDidUpdate(prevProps: Props): void {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.retry();
+    }
+  }
+
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error(`[ErrorBoundary:${this.props.label ?? "slot"}]`, error, info);
     if (isPreloadError(error)) void this.verifyDaemon(error);
@@ -66,6 +91,12 @@ export class ErrorBoundary extends Component<Props, State> {
       this.pollTimer = null;
     }
   }
+
+  private retry = (): void => {
+    this.clearPoll();
+    resetLazyRetries();
+    this.setState({ error: null, preloadCheck: null, isStarting: false });
+  };
 
   private async verifyDaemon(forError: Error): Promise<void> {
     this.clearPoll();
@@ -106,18 +137,20 @@ export class ErrorBoundary extends Component<Props, State> {
   override render() {
     const { error, preloadCheck, isStarting } = this.state;
     if (error) {
-      const { label } = this.props;
+      const { label, message, fallback, wrapFallback } = this.props;
+      const present = (node: ReactNode) => (wrapFallback ? wrapFallback(node) : node);
+
       if (preloadCheck === "checking") {
-        return (
+        return present(
           <div className="mx-auto max-w-xl rounded-lg border border-border-subtle bg-surface-card p-6 text-sm text-ink-secondary">
             Checking B4Work…
-          </div>
+          </div>,
         );
       }
 
       if (preloadCheck === "offline") {
         const isDesktop = Boolean(window.b4workDesktop);
-        return (
+        return present(
           <div
             role="alert"
             className="mx-auto max-w-xl rounded-lg border border-warning/50 bg-surface-card p-6"
@@ -143,23 +176,30 @@ export class ErrorBoundary extends Component<Props, State> {
                 {isStarting ? "Starting…" : "Start it"}
               </button>
             )}
-          </div>
+          </div>,
         );
+      }
+
+      if (preloadCheck === null && fallback) {
+        return present(fallback({ error, retry: this.retry }));
       }
 
       const needsReload = preloadCheck === "update";
       const title = needsReload
         ? `Reload to open ${label ?? "this"}`
         : label
-          ? `${capitalize(label)} encountered an error`
+          ? `Could not show ${label}`
           : "Something went wrong";
-      return (
-        <div className="mx-auto max-w-xl rounded-lg border border-danger/40 bg-surface-card p-6">
+      return present(
+        <div
+          role="alert"
+          className="mx-auto max-w-xl rounded-lg border border-danger/40 bg-surface-card p-6"
+        >
           <h2 className="text-base font-semibold text-ink-primary">{title}</h2>
           <p className="mt-1.5 text-sm text-ink-secondary">
             {needsReload
               ? "B4Work was updated or restarted since you opened it."
-              : explainError(error)}
+              : describeBoundaryError(error, label, message)}
           </p>
           <button
             type="button"
@@ -167,15 +207,14 @@ export class ErrorBoundary extends Component<Props, State> {
               if (needsReload) {
                 window.location.reload();
               } else {
-                resetLazyRetries();
-                this.setState({ error: null, preloadCheck: null, isStarting: false });
+                this.retry();
               }
             }}
             className="mt-4 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
           >
             {needsReload ? "Reload" : "Try again"}
           </button>
-        </div>
+        </div>,
       );
     }
 
