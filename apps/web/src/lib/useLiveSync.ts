@@ -242,6 +242,12 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
         reload(queryKeys.itemBacklinksPrefix);
         reload(queryKeys.itemTimelinePrefix);
         reload(queryKeys.pageBacklinksPrefix);
+        if (
+          hasWildcard ||
+          batch.some((event) => event.entityType === "comment" && event.actorType === "agent")
+        ) {
+          reload(queryKeys.itemsPrefix);
+        }
       }
       if (types.has("focus_session") || hasWildcard) {
         reload(queryKeys.focusPrefix);

@@ -12,6 +12,7 @@ import {
   type UpdateItemCommentInput,
   getCommentEditBlockReason,
 } from "@b4work/contracts";
+import { recordAgentSign } from "./agentActivity.ts";
 import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.ts";
 import {
   type CoreContext,
@@ -399,6 +400,10 @@ export function createItemComment(
       patchBefore: null,
       patchAfter: comment as unknown as Record<string, unknown>,
     });
+
+    if (actor.type === "agent") {
+      recordAgentSign(ctx, item.id, options);
+    }
 
     return comment;
   });

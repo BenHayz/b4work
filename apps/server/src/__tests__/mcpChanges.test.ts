@@ -795,6 +795,51 @@ describe("What agents change in B4Work", () => {
       expect(core.getItem(menu.id)?.priority).toBe("none");
     });
 
+    it("updates lastSign on MCP writes across windows and reclaims a silent-returned item automatically (#91)", async () => {
+      let now = new Date(2026, 11, 25, 22, 25, 0);
+      const timedCore = new B4WorkCore(":memory:", { clock: () => now });
+      timedCore.completeOnboarding({ presetId: "builder_pm" });
+      const workshop = timedCore.createSpace({ name: "Workshop", template: "project" }).space;
+      const blades = timedCore.createItem({
+        spaceId: workshop.id,
+        title: "Sharpen the saw blades",
+      });
+      const sub = timedCore.createItem({
+        spaceId: workshop.id,
+        parentId: blades.id,
+        title: "Blade 1",
+      });
+
+      const win1 = await connectAgent(await openDataFile(timedCore), { name: "claude-code" });
+      const win2 = await connectAgent(await openDataFile(timedCore), { name: "Claude Code" });
+      try {
+        await win1.use("start_work", { itemId: blades.id });
+        const startedIso = now.toISOString();
+
+        // Advance 25h and return due to silence
+        now = new Date(now.getTime() + 25 * 60 * 60 * 1000);
+        timedCore.returnSilentAgentItems();
+        expect(timedCore.getItem(blades.id)?.waitingOn).toBe("me");
+        expect(timedCore.getItem(blades.id)?.meta.agentSilentSince).toBe(startedIso);
+
+        // Window 2 writes a comment on the subtask via MCP -> automatically reclaims parent item!
+        now = new Date(now.getTime() + 15 * 60 * 1000);
+        const reclaimIso = now.toISOString();
+        await win2.use("add_comment", { itemId: sub.id, text: "Finished blade 1" });
+
+        const reclaimed = timedCore.getItem(blades.id);
+        expect(reclaimed?.waitingOn).toBe("agent");
+        expect(reclaimed?.waitingNote).toBeNull();
+        expect(reclaimed?.meta.agentStartedAt).toBe(startedIso);
+        expect(reclaimed?.meta.agentLastSignAt).toBe(reclaimIso);
+        expect(reclaimed?.meta.agentSilentSince).toBeUndefined();
+      } finally {
+        await win1.close();
+        await win2.close();
+        timedCore.close();
+      }
+    });
+
     it("tells the agent when canceling or archiving a repeating item ends its repeat, and refuses skipOccurrence on closed items (#32)", async () => {
       const weekly = { frequency: "weekly" as const, interval: 1, from: "scheduled" as const };
       const plants = core.createItem({
