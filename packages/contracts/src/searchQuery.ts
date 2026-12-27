@@ -1,4 +1,5 @@
 import type { ItemPriority, WaitingOn } from "./index.ts";
+import { normalizeLabelName } from "./labels.ts";
 import { capitalize } from "./words.ts";
 
 export type SearchEntityFilter = "all" | "item" | "page";
@@ -33,6 +34,7 @@ export interface ParsedSearchQuery {
   priority?: ItemPriority;
   waitingOn?: SearchWaitingFilter;
   labelId?: string;
+  labelIds?: string[];
   chips: SearchFilterChip[];
   hasFilters: boolean;
 }
@@ -120,12 +122,13 @@ export function parseSearchQuery(
       }
     }
 
-    // `#label` token (resolved after spaceId is known so Space-scoped labels win cleanly; supports hyphenated multi-word labels)
+    // `#label` token (resolved after spaceId is known so Space-scoped labels narrow cleanly; supports hyphenated multi-word labels)
     if (tok.startsWith("#") && tok.length > 1 && !tok.includes(":")) {
-      const candidate = normalizeKey(tok.slice(1));
-      const matchesLabel = (l: SearchLabelOption): boolean =>
-        normalizeKey(l.name) === candidate ||
-        normalizeKey(l.name).replace(/\s+/g, "-") === candidate;
+      const candidate = normalizeLabelName(tok.slice(1));
+      const matchesLabel = (l: SearchLabelOption): boolean => {
+        const norm = normalizeLabelName(l.name);
+        return norm === candidate || norm.replace(/\s+/g, "-") === candidate;
+      };
       if (labels.some(matchesLabel)) {
         pendingLabelTokens.push({ raw: tok, name: candidate });
         continue;
@@ -205,21 +208,27 @@ export function parseSearchQuery(
   }
 
   let labelId: string | undefined;
-  const matchesLabelName = (l: SearchLabelOption, candidate: string): boolean =>
-    normalizeKey(l.name) === candidate || normalizeKey(l.name).replace(/\s+/g, "-") === candidate;
+  let labelIds: string[] | undefined;
+  const matchesLabelName = (l: SearchLabelOption, candidate: string): boolean => {
+    const norm = normalizeLabelName(l.name);
+    return norm === candidate || norm.replace(/\s+/g, "-") === candidate;
+  };
   for (const pendingLabelToken of pendingLabelTokens) {
-    const exactInSpace =
+    const allMatches = labels.filter((l) => matchesLabelName(l, pendingLabelToken.name));
+    const scopedMatches =
       spaceId !== undefined
-        ? labels.find((l) => l.spaceId === spaceId && matchesLabelName(l, pendingLabelToken.name))
-        : undefined;
-    const globalMatch = labels.find(
-      (l) => l.spaceId === null && matchesLabelName(l, pendingLabelToken.name),
-    );
-    const anyMatch = labels.find((l) => matchesLabelName(l, pendingLabelToken.name));
-    const resolved = exactInSpace ?? globalMatch ?? anyMatch;
-    if (resolved) {
-      labelId = resolved.id;
-      chips.push({ key: "label", label: `#${resolved.name}`, rawToken: pendingLabelToken.raw });
+        ? allMatches.filter((l) => l.spaceId === spaceId || l.spaceId === null)
+        : allMatches;
+    const matched = scopedMatches.length > 0 ? scopedMatches : allMatches;
+    if (matched.length > 0) {
+      const exactInSpace =
+        spaceId !== undefined ? matched.find((l) => l.spaceId === spaceId) : undefined;
+      const globalMatch = matched.find((l) => l.spaceId === null);
+      const preferred = exactInSpace ?? globalMatch ?? (matched[0] as SearchLabelOption);
+      const resolvedIds = Array.from(new Set(matched.map((l) => l.id)));
+      labelId = preferred.id;
+      labelIds = resolvedIds;
+      chips.push({ key: "label", label: `#${preferred.name}`, rawToken: pendingLabelToken.raw });
     } else {
       remaining.push(pendingLabelToken.raw);
     }
@@ -245,6 +254,7 @@ export function parseSearchQuery(
     ...(priority !== undefined ? { priority } : {}),
     ...(waitingOn !== undefined ? { waitingOn } : {}),
     ...(labelId !== undefined ? { labelId } : {}),
+    ...(labelIds !== undefined ? { labelIds } : {}),
     chips: finalChips,
     hasFilters: finalChips.length > 0,
   };
