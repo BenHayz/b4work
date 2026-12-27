@@ -67,25 +67,29 @@ describe("mutually exclusive scheduledFor and waitingOn='date' (#151)", () => {
     try {
       const { space } = core.createSpace({ name: "Workshop", template: "project" });
 
-      // 1. Later -> give it a day -> leaves Later, strips waitingSince, Undo restores both
+      // 1. Later -> give it a day -> leaves Later, clears waitingNote & waitingSince, Undo restores all
       const parked = core.createItem({
         spaceId: space.id,
         title: "Paint the shed",
         waitingOn: "date",
+        waitingNote: "After winter",
       });
       expect(parked.waitingOn).toBe("date");
+      expect(parked.waitingNote).toBe("After winter");
       expect(parked.scheduledFor).toBeNull();
       expect(typeof parked.meta.waitingSince).toBe("string");
 
       const planned = core.updateItem(parked.id, { scheduledFor: TODAY });
       expect(planned.scheduledFor).toBe(TODAY);
       expect(planned.waitingOn).toBeNull();
+      expect(planned.waitingNote).toBeNull();
       expect(planned.meta.waitingSince).toBeUndefined();
 
       expect(core.undoLatestUserAction()?.status).toBe("undone");
       const undonePlan = core.getItem(parked.id);
       expect(undonePlan?.scheduledFor).toBeNull();
       expect(undonePlan?.waitingOn).toBe("date");
+      expect(undonePlan?.waitingNote).toBe("After winter");
       expect(typeof undonePlan?.meta.waitingSince).toBe("string");
 
       expect(core.redoLatestUserAction()?.status).toBe("redone");
@@ -300,7 +304,9 @@ describe("mutually exclusive scheduledFor and waitingOn='date' (#151)", () => {
     try {
       raw.exec("DELETE FROM schema_migrations WHERE namespace = 'core' AND id = 20;");
       raw
-        .prepare("UPDATE items SET waiting_on = 'date', meta_json = ? WHERE id = ?")
+        .prepare(
+          "UPDATE items SET waiting_on = 'date', waiting_note = 'Snoozed', meta_json = ? WHERE id = ?",
+        )
         .run(
           JSON.stringify({ keepMe: true, waitingSince: "2026-12-20T09:00:00.000Z" }),
           activeBoth.id,
@@ -321,10 +327,11 @@ describe("mutually exclusive scheduledFor and waitingOn='date' (#151)", () => {
       clock: () => new Date(`${TODAY}T10:05:00`),
     });
     try {
-      // Active item keeps its day, leaves Later, loses waitingSince, keeps other meta keys
+      // Active item keeps its day, leaves Later, clears waitingNote & waitingSince, keeps other meta keys
       const fixedActive = core2.getItem(activeBoth.id);
       expect(fixedActive?.scheduledFor).toBe(TODAY);
       expect(fixedActive?.waitingOn).toBeNull();
+      expect(fixedActive?.waitingNote).toBeNull();
       expect(fixedActive?.meta).toEqual({ keepMe: true });
 
       // Archived item also cleaned

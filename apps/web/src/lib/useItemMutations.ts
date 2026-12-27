@@ -138,11 +138,16 @@ function withChange(item: Item, change: ItemChange): Item {
       ...(rest.waitingOn !== undefined ? { waitingOn: rest.waitingOn } : {}),
     },
   );
+  const clearedWaitingOptimistically =
+    rest.waitingNote === undefined &&
+    scheduleWaiting.waitingOn === null &&
+    (item.waitingOn !== null || rest.waitingOn === null);
   return {
     ...item,
     ...(isMoving ? { statusId: null } : {}), // Every Space has its own
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
     ...scheduleWaiting,
+    ...(clearedWaitingOptimistically ? { waitingNote: null } : {}),
     meta: nextMeta,
     fields: Object.fromEntries(values),
   };

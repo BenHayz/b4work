@@ -567,7 +567,7 @@ describe("what an item waits for", () => {
     // Waiting on someone else or an agent keeps the planned day
     choose("Waiting on", "Someone else");
     await expectSaved(item, { scheduledFor: TODAY, waitingOn: "other" });
-    expect(dayIn("Scheduled")).toBe("Today");
+    expect(dayIn("Ask again on")).toBe("Today");
 
     choose("Waiting on", "Agent");
     await expectSaved(item, { scheduledFor: TODAY, waitingOn: "agent" });

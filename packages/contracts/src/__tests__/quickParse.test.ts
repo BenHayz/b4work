@@ -288,4 +288,84 @@ describe("an item typed in one line", () => {
       labelIds: ["bug"],
     });
   });
+
+  it("understands trailing 'waiting for <person>' while leaving quoted phrases untouched", () => {
+    expect(parse("Get the key back waiting for Mr. Kim")).toMatchObject({
+      title: "Get the key back",
+      waitingOn: "other",
+      waitingNote: "Mr. Kim",
+      hasMetadata: true,
+    });
+    expect(parse("Quote for the roof WAITING FOR Mr. Kim: sends the numbers")).toMatchObject({
+      title: "Quote for the roof",
+      waitingOn: "other",
+      waitingNote: "Mr. Kim: sends the numbers",
+      hasMetadata: true,
+    });
+    expect(parse("Get the key back, waiting for Mr. Kim")).toMatchObject({
+      title: "Get the key back",
+      waitingOn: "other",
+      waitingNote: "Mr. Kim",
+      hasMetadata: true,
+    });
+    expect(parse("Get the key back - waiting for Mr. Kim")).toMatchObject({
+      title: "Get the key back",
+      waitingOn: "other",
+      waitingNote: "Mr. Kim",
+      hasMetadata: true,
+    });
+    expect(parse("Get the key back waiting for Mr. Kim #work !high tomorrow")).toMatchObject({
+      title: "Get the key back",
+      spaceId: "work",
+      priority: "high",
+      scheduledFor: "2026-12-23",
+      waitingOn: "other",
+      waitingNote: "Mr. Kim",
+      hasMetadata: true,
+    });
+    expect(parse('See "Waiting for Godot" waiting for Mr. Kim')).toMatchObject({
+      title: "See Waiting for Godot",
+      waitingOn: "other",
+      waitingNote: "Mr. Kim",
+      hasMetadata: true,
+    });
+    expect(parse('Read "waiting for Godot"')).toMatchObject({
+      title: "Read waiting for Godot",
+      waitingOn: undefined,
+      waitingNote: undefined,
+      hasMetadata: false,
+    });
+    expect(parse('"waiting for Godot"')).toMatchObject({
+      title: "waiting for Godot",
+      waitingOn: undefined,
+      waitingNote: undefined,
+      hasMetadata: false,
+    });
+    expect(parse('Read "waiting" for Godot')).toMatchObject({
+      title: "Read waiting for Godot",
+      waitingOn: undefined,
+      waitingNote: undefined,
+      hasMetadata: false,
+    });
+    // Nothing before or nothing after "waiting for" stays part of the title
+    expect(parse("Waiting for Mr. Kim")).toMatchObject({
+      title: "Waiting for Mr. Kim",
+      waitingOn: undefined,
+      waitingNote: undefined,
+      hasMetadata: false,
+    });
+    expect(parse("Check what we are waiting for")).toMatchObject({
+      title: "Check what we are waiting for",
+      waitingOn: undefined,
+      waitingNote: undefined,
+      hasMetadata: false,
+    });
+    // Explicit @agent or @me takes precedence over "waiting for"
+    expect(parse("Review PR waiting for CI @agent")).toMatchObject({
+      title: "Review PR waiting for CI",
+      waitingOn: "agent",
+      waitingNote: undefined,
+      hasMetadata: true,
+    });
+  });
 });

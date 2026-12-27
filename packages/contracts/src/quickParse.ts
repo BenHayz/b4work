@@ -39,6 +39,7 @@ export interface ParsedQuickCapture {
   labelIds: string[];
   labelNames: string[];
   waitingOn?: WaitingOn;
+  waitingNote?: string;
   warnings: QuickParseWarning[];
   hasMetadata: boolean;
 }
@@ -322,7 +323,7 @@ function diagnoseDueToken(
  * - Recurrence: `every day|weekday|week|month`, `every <N> days|weekdays|weeks|months`
  * - Priority: `p1`/`!urgent`..`p4`/`!low`
  * - Space & labels: `#space` (slug or lowercase name), `#label` (matching Space or global)
- * - Waiting on & day slot: `@me`, `@agent` (when `allowAgent`), `@other`, `@morning`, `@afternoon`, `@evening`
+ * - Waiting on & day slot: `@me`, `@agent` (when `allowAgent`), `@other`, trailing `waiting for <person>`, `@morning`, `@afternoon`, `@evening`
  * - Escaping: wrap literal words or phrases in `"..."` to keep them in the title
  */
 export interface ParseQuickCaptureOptions {
@@ -351,6 +352,7 @@ export function parseQuickCapture(
   let spaceId: string | undefined;
   let spaceName: string | undefined;
   let waitingOn: WaitingOn | undefined;
+  let waitingNote: string | undefined;
   const warnings: QuickParseWarning[] = [];
   const seenWarnings = new Set<string>();
   const addWarning = (warning: QuickParseWarning) => {
@@ -562,7 +564,7 @@ export function parseQuickCapture(
   const labelIds: string[] = [];
   const labelNames: string[] = [];
   const seenLabelIds = new Set<string>();
-  const kept: string[] = [];
+  const keptTokens: RawToken[] = [];
 
   const effectiveLabelSpaceId = spaceId ?? options.defaultSpaceId ?? null;
   for (const tok of afterSpacePass) {
@@ -598,10 +600,67 @@ export function parseQuickCapture(
         continue;
       }
     }
-    kept.push(tok.text);
+    keptTokens.push(tok);
   }
 
-  const cleanedTitle = kept.join(" ").trim();
+  // 4. Trailing unquoted "waiting for <person/detail>" (only when not already waiting on me/agent)
+  let titleTokens = keptTokens;
+  if (!waitingOn || waitingOn === "other") {
+    for (let idx = keptTokens.length - 3; idx >= 1; idx -= 1) {
+      const wTok = keptTokens[idx];
+      const fTok = keptTokens[idx + 1];
+      if (
+        wTok &&
+        fTok &&
+        !wTok.quoted &&
+        !fTok.quoted &&
+        wTok.raw.toLowerCase() === "waiting" &&
+        fTok.raw.toLowerCase() === "for"
+      ) {
+        const candidateNote = keptTokens
+          .slice(idx + 2)
+          .map((t) => t.text)
+          .join(" ")
+          .trim();
+        const candidateTitleTokens = keptTokens.slice(0, idx);
+        while (candidateTitleTokens.length > 0) {
+          const last = candidateTitleTokens[candidateTitleTokens.length - 1];
+          if (last && !last.quoted && /^[,;\-–—]+$/.test(last.raw)) {
+            candidateTitleTokens.pop();
+          } else {
+            break;
+          }
+        }
+        const lastTitle = candidateTitleTokens[candidateTitleTokens.length - 1];
+        if (lastTitle && !lastTitle.quoted && /[,;]+$/.test(lastTitle.text)) {
+          const stripped = lastTitle.text.replace(/[,;]+$/, "");
+          if (stripped) {
+            candidateTitleTokens[candidateTitleTokens.length - 1] = {
+              ...lastTitle,
+              text: stripped,
+            };
+          } else {
+            candidateTitleTokens.pop();
+          }
+        }
+        const candidateTitle = candidateTitleTokens
+          .map((t) => t.text)
+          .join(" ")
+          .trim();
+        if (candidateTitle && candidateNote) {
+          waitingOn = "other";
+          waitingNote = candidateNote;
+          titleTokens = candidateTitleTokens;
+        }
+        break;
+      }
+    }
+  }
+
+  const cleanedTitle = titleTokens
+    .map((t) => t.text)
+    .join(" ")
+    .trim();
   const hasMetadata = Boolean(
     scheduledFor ||
       dueAt ||
@@ -611,6 +670,7 @@ export function parseQuickCapture(
       priority ||
       spaceId ||
       waitingOn ||
+      waitingNote ||
       labelIds.length > 0,
   );
   // If stripping tokens leaves an empty title (e.g. "tomorrow ~30m"), treat the whole input as literal
@@ -638,6 +698,7 @@ export function parseQuickCapture(
     labelIds,
     labelNames,
     waitingOn,
+    waitingNote,
     warnings,
     hasMetadata,
   };

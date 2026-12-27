@@ -1303,6 +1303,7 @@ const MIGRATIONS: readonly Migration[] = [
     sql: `
       UPDATE items
       SET waiting_on = NULL,
+          waiting_note = NULL,
           meta_json = CASE
             WHEN json_valid(meta_json) AND json_type(meta_json, '$.waitingSince') IS NOT NULL
               THEN json_remove(meta_json, '$.waitingSince')

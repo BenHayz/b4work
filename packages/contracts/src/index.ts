@@ -97,6 +97,13 @@ export {
   type QuickParseWarning,
 } from "./quickParse.ts";
 export {
+  type ParsedWaitingNote,
+  extractWaitingPeople,
+  formatWaitingDuration,
+  formatWaitingNote,
+  parseWaitingNote,
+} from "./waiting.ts";
+export {
   type NextOccurrenceResult,
   type RecurringItemLike,
   type RepeatRuleLike,
