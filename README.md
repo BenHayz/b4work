@@ -96,7 +96,7 @@ B4Work only trusts an address when the mailbox's own mail server confirms it. Ma
 pnpm install
 pnpm dev           # Web app at http://localhost:5173, with data of its own in .b4work/dev.sqlite
 pnpm b4work help   # The b4work command from source (uses .b4work/dev.sqlite, never ~/.b4work unless --installed)
-pnpm verify        # Before every push: private-info check, lint, build and tests
+pnpm verify        # Full local check: private-info, lint, build and tests (GitHub Actions runs this on PRs)
 pnpm test:e2e      # Builds the release in dist/b4work and tests it in a browser
 pnpm test:package  # Installs the release with npm and tries it out
 pnpm test:desktop  # Builds the Mac app in dist/desktop and tests it, without showing it
