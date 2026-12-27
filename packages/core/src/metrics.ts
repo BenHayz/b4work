@@ -39,7 +39,7 @@ interface FocusTime {
  * What was finished on these days, the latest first. That includes what is in the archive by now,
  * but not the finished examples of the sample project: they were never work.
  */
-function listDoneItems(ctx: CoreContext, { from, to, spaceId }: Period): DoneItem[] {
+export function listDoneItems(ctx: CoreContext, { from, to, spaceId }: Period): DoneItem[] {
   const rows = ctx.conn.db
     .prepare(
       // An item was finished by whoever first gave it this time. Undo and redo can repeat that.
