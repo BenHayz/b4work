@@ -12,6 +12,7 @@ import type {
   TrashEntry,
 } from "@b4work/contracts";
 import { describeHowOften } from "@b4work/contracts/habits";
+import { foldText } from "@b4work/contracts/searchWords";
 import { countOf } from "@b4work/contracts/words";
 import { resolveEffectiveModules } from "@b4work/modules";
 import { readBackupAwareness } from "./backup.ts";
@@ -72,7 +73,8 @@ export function listTrash(
   } = {},
 ): TrashEntry[] {
   const limit = Math.max(1, Math.min(filter.limit ?? 50, 200));
-  const q = filter.q?.trim().toLowerCase() ?? "";
+  const rawQ = filter.q?.trim() ?? "";
+  const q = rawQ ? foldText(rawQ) || rawQ.toLowerCase() : "";
   const likeParam = q ? `%${escapeLikePattern(q)}%` : null;
 
   let prefixLike: string | null = null;
@@ -168,7 +170,7 @@ export function listTrash(
     }
     if (likeParam) {
       where.push(
-        `(LOWER(i.id) LIKE ? ESCAPE '\\' OR LOWER(i.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR LOWER(i.type) LIKE ? ESCAPE '\\' OR LOWER(i.priority) LIKE ? ESCAPE '\\' OR 'item' LIKE ? ESCAPE '\\')`,
+        `(fold_search(i.id) LIKE ? ESCAPE '\\' OR fold_search(i.title) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(i.type) LIKE ? ESCAPE '\\' OR fold_search(i.priority) LIKE ? ESCAPE '\\' OR 'item' LIKE ? ESCAPE '\\')`,
       );
       params.push(likeParam, likeParam, likeParam, likeParam, likeParam, likeParam);
     }
@@ -233,7 +235,7 @@ export function listTrash(
       }
       if (likeParam) {
         where.push(
-          `(LOWER(p.id) LIKE ? ESCAPE '\\' OR LOWER(p.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR LOWER(CASE WHEN p.kind = 'daily_log' THEN 'daily log ' || COALESCE(p.date_key, '') ELSE 'doc' END) LIKE ? ESCAPE '\\' OR 'page' LIKE ? ESCAPE '\\')`,
+          `(fold_search(p.id) LIKE ? ESCAPE '\\' OR fold_search(p.title) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(CASE WHEN p.kind = 'daily_log' THEN 'daily log ' || COALESCE(p.date_key, '') ELSE 'doc' END) LIKE ? ESCAPE '\\' OR 'page' LIKE ? ESCAPE '\\')`,
         );
         params.push(likeParam, likeParam, likeParam, likeParam, likeParam);
       }
@@ -287,7 +289,7 @@ export function listTrash(
     }
     if (likeParam) {
       where.push(
-        `(LOWER(id) LIKE ? ESCAPE '\\' OR LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(slug) LIKE ? ESCAPE '\\' OR LOWER(template) LIKE ? ESCAPE '\\' OR 'space' LIKE ? ESCAPE '\\')`,
+        `(fold_search(id) LIKE ? ESCAPE '\\' OR fold_search(name) LIKE ? ESCAPE '\\' OR fold_search(slug) LIKE ? ESCAPE '\\' OR fold_search(template) LIKE ? ESCAPE '\\' OR 'space' LIKE ? ESCAPE '\\')`,
       );
       params.push(likeParam, likeParam, likeParam, likeParam, likeParam);
     }
@@ -331,7 +333,7 @@ export function listTrash(
       }
       if (likeParam) {
         where.push(
-          `(LOWER(h.id) LIKE ? ESCAPE '\\' OR LOWER(h.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR 'habit' LIKE ? ESCAPE '\\')`,
+          `(fold_search(h.id) LIKE ? ESCAPE '\\' OR fold_search(h.title) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR 'habit' LIKE ? ESCAPE '\\')`,
         );
         params.push(likeParam, likeParam, likeParam, likeParam);
       }
@@ -384,7 +386,7 @@ export function listTrash(
       }
       if (likeParam) {
         where.push(
-          `(LOWER(c.id) LIKE ? ESCAPE '\\' OR LOWER(c.name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR LOWER(c.start_date || ' → ' || c.end_date) LIKE ? ESCAPE '\\' OR 'cycle' LIKE ? ESCAPE '\\')`,
+          `(fold_search(c.id) LIKE ? ESCAPE '\\' OR fold_search(c.name) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(c.start_date || ' → ' || c.end_date) LIKE ? ESCAPE '\\' OR 'cycle' LIKE ? ESCAPE '\\')`,
         );
         params.push(likeParam, likeParam, likeParam, likeParam, likeParam);
       }

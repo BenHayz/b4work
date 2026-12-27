@@ -1329,6 +1329,7 @@ function updateItemInternal(
       } else if (
         group !== null &&
         group !== "done" &&
+        group !== "canceled" &&
         nextCompletedAt !== null &&
         findStatusInSpaceByGroup(ctx, nextSpaceId, "done") !== null
       ) {
