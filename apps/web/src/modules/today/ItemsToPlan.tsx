@@ -49,10 +49,13 @@ export function ItemsToPlan(props: {
 
   const renderRow = (item: Item) => {
     const entry = spaceById.get(item.spaceId ?? "");
+    const isFollowUp =
+      item.waitingOn === "other" && item.scheduledFor !== null && !/^ask again\b/i.test(item.title);
     return (
       <ItemRow
         key={item.id}
         item={item}
+        titlePrefix={isFollowUp ? "Ask again:" : undefined}
         onToggleDone={() => actions.toggleDone(item)}
         onOpen={() => props.onOpenItem(item.id)}
         badges={

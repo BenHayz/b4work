@@ -95,7 +95,7 @@ describe("what an approval card tells the reviewer", () => {
       spaceId: space.id,
       title: "Send invoices",
       statusId: status("todo").id,
-      dueAt: "2026-12-24T17:00:00.000Z",
+      dueAt: "2026-12-24T23:59:59.000Z",
     });
     const overdue = core.createItem({ title: "Call the bank", scheduledFor: YESTERDAY });
     const recurring = core.createItem({

@@ -16,7 +16,10 @@ export function CaptureDetails(props: { parsed: ParsedQuickCapture }) {
     parsed.dueDateKey && `Due: ${dayInWords(parsed.dueDateKey, todayKey)}`,
     parsed.estimatedMinutes !== undefined && `~${formatDuration(parsed.estimatedMinutes)}`,
     parsed.repeatRule && `Repeat: ${formatRepeatRuleLabel(parsed.repeatRule)}`,
-    parsed.waitingOn && `Waiting on: ${waitingOnLabel(parsed.waitingOn)}`,
+    parsed.waitingOn &&
+      (parsed.waitingOn === "other" && parsed.waitingNote
+        ? `Waiting on: ${parsed.waitingNote}`
+        : `Waiting on: ${waitingOnLabel(parsed.waitingOn)}`),
     ...parsed.labelNames.map((name) => `#${name}`),
   ].filter((detail) => typeof detail === "string");
   return (

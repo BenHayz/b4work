@@ -34,6 +34,7 @@
     "./text": "./src/text.ts",
     "./textDiff": "./src/textDiff.ts",
     "./updates": "./src/updates.ts",
+    "./waiting": "./src/waiting.ts",
     "./weeklyReview": "./src/weeklyReview.ts",
     "./wikiLinks": "./src/wikiLinks.ts",
     "./words": "./src/words.ts"

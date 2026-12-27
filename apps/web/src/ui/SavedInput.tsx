@@ -26,6 +26,7 @@ export function SavedInput({
 }: Pick<
   ComponentProps<"input">,
   | "id"
+  | "list"
   | "aria-label"
   | "aria-describedby"
   | "aria-invalid"
