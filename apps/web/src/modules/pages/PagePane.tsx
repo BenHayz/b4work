@@ -148,6 +148,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   const save = () => void draft.save().catch(() => {}); // The page says when that didn't work
 
   const rootRef = useRef<HTMLElement | null>(null);
+  const headerActionsRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const editorRef = useRef<PageEditorHandle | null>(null);
   const [dialog, setDialog] = useState<"versions" | "template" | "item" | null>(null);
@@ -269,8 +270,12 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
       event.preventDefault();
       if (!isTitleTooLong) editorRef.current?.focus();
     } else if (event.key === "Escape") {
+      event.preventDefault();
       draft.writeTitle(page.title);
-      event.currentTarget.blur();
+      const nextControl =
+        headerActionsRef.current?.querySelector<HTMLElement>("button:not(:disabled)");
+      if (nextControl) nextControl.focus({ preventScroll: true });
+      else rootRef.current?.focus({ preventScroll: true });
     } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
       event.preventDefault();
       if (!isTitleTooLong) save();
@@ -278,7 +283,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   }
 
   return (
-    <article ref={rootRef} aria-label={title} className="space-y-3">
+    <article ref={rootRef} tabIndex={-1} aria-label={title} className="space-y-3 outline-hidden">
       <header>
         <div className="flex items-start gap-2">
           <AutoGrowTextarea
@@ -296,7 +301,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
             }}
             className="-ml-1.5 min-w-0 flex-1 rounded text-xl font-semibold text-ink-primary *:px-1.5 after:px-1.5 focus-within:bg-surface-card"
           />
-          <div className="flex items-center gap-1">
+          <div ref={headerActionsRef} className="flex items-center gap-1">
             <PinButton entityType="page" id={page.id} pins={props.pins} />
             <Menu
               label="More actions"

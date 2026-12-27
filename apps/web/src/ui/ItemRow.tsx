@@ -48,6 +48,7 @@ export function ItemRow(props: {
     <div
       ref={ref}
       style={style}
+      data-row-id={item.id}
       data-kb-item-id={props.focused === undefined ? undefined : item.id}
       data-kb-focused={props.focused ? "true" : undefined}
       className={`group relative flex flex-wrap items-start gap-x-2.5 gap-y-1 py-1.5 pr-2 pointer-coarse:py-2 ${start} ${
@@ -82,6 +83,8 @@ export function ItemRow(props: {
           type="button"
           data-kb-item-trigger={props.focused === undefined ? undefined : ""}
           data-kb-row-title
+          data-row-action="open"
+          data-item-trigger={item.id}
           aria-label={
             item.parentTitle
               ? `${props.titlePrefix ? `${props.titlePrefix} ` : ""}${props.displayTitle ?? item.title}, part of ${item.parentTitle}`
