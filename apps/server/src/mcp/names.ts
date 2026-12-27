@@ -5,8 +5,10 @@ import {
   type ModuleId,
   type SpaceWithMeta,
   type Status,
+  type StatusGroup,
   cleanLine,
 } from "@b4work/contracts";
+import { STATUS_KINDS, subtaskStatusChoices, subtaskStatusGroup } from "@b4work/contracts/statuses";
 import { type AgentApi, orIfOff } from "./api.ts";
 import { isId } from "./ids.ts";
 
@@ -19,6 +21,12 @@ function toKey(name: string): string {
 
 export function isNamed(name: string, given: string): boolean {
   return toKey(name) === toKey(given);
+}
+
+/** Matches a generic status kind by group ("todo", "in_progress") or plain name ("To do", "In progress"). */
+function statusGroupOf(given: string): StatusGroup | undefined {
+  return STATUS_KINDS.find((kind) => isNamed(kind.group, given) || isNamed(kind.name, given))
+    ?.group;
 }
 
 const OR = new Intl.ListFormat("en", { type: "disjunction" });
@@ -129,13 +137,39 @@ export class Names {
     );
   }
 
-  /** A group such as "done" stands for the first status in it. */
-  findStatus(space: SpaceWithMeta | undefined, given: string): Status {
+  /** Whether `given` names a generic status kind ("todo", "To do", "done", …) rather than a custom stage. */
+  isStatusKind(given: string): boolean {
+    return statusGroupOf(given) !== undefined;
+  }
+
+  /** A group such as "done" or plain kind such as "To do" stands for the first status in it. */
+  findStatus(space: SpaceWithMeta | undefined, given: string, forSubtask = false): Status {
     if (!space) throw new Error("Items without a Space have no status.");
     const { statuses } = space;
+    const kind = statusGroupOf(given);
+    if (forSubtask) {
+      const choices = subtaskStatusChoices(statuses);
+      const byKind =
+        kind !== undefined
+          ? choices.find((choice) => choice.group === subtaskStatusGroup(kind))
+          : undefined;
+      const byName = statuses.find(({ name }) => isNamed(name, given));
+      const matched =
+        byKind ??
+        (byName
+          ? (choices.find((choice) => choice.group === subtaskStatusGroup(byName.group)) ?? byName)
+          : undefined);
+      if (matched) return matched;
+      throw notFound(
+        "status",
+        given,
+        choices.map(({ name }) => name),
+        ` in ${space.space.name}`,
+      );
+    }
     const status =
       statuses.find(({ name }) => isNamed(name, given)) ??
-      statuses.find(({ group }) => isNamed(group, given));
+      (kind ? statuses.find(({ group }) => group === kind) : undefined);
     if (status) return status;
     throw notFound(
       "status",
@@ -188,10 +222,14 @@ export class Names {
   /** Every status with one of these names or groups, for a filter. */
   statusIds(space: SpaceWithMeta | undefined, given: readonly string[]): string[] {
     const statuses = (space ? [space] : this.spaces).flatMap((entry) => entry.statuses);
-    return given.flatMap((wanted) => {
+    const ids = given.flatMap((wanted) => {
+      const kind = statusGroupOf(wanted);
       const named = statuses.filter(({ name }) => isNamed(name, wanted));
+      const byKind = kind ? statuses.filter(({ group }) => group === kind) : [];
       const found =
-        named.length > 0 ? named : statuses.filter(({ group }) => isNamed(group, wanted));
+        kind !== undefined
+          ? [...new Map([...named, ...byKind].map((st) => [st.id, st])).values()]
+          : named;
       if (found.length > 0) return found.map(({ id }) => id);
       throw notFound(
         "status",
@@ -200,6 +238,7 @@ export class Names {
         space ? ` in ${space.space.name}` : "",
       );
     });
+    return [...new Set(ids)];
   }
 
   /** Every label with one of these names, for a filter. */

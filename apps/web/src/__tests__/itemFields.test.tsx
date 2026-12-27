@@ -559,6 +559,31 @@ describe("what an item waits for", () => {
     await waitFor(() => expect(textbox("What for").value).toBe(""));
   });
 
+  it("clears the planned day when changed to A later date, but keeps it for someone else or an agent", async () => {
+    const item = await addItem("Ask about delivery", { scheduledFor: TODAY });
+    await openPanel(item.id);
+    expect(dayIn("Scheduled")).toBe("Today");
+
+    // Waiting on someone else or an agent keeps the planned day
+    choose("Waiting on", "Someone else");
+    await expectSaved(item, { scheduledFor: TODAY, waitingOn: "other" });
+    expect(dayIn("Ask again on")).toBe("Today");
+
+    choose("Waiting on", "Agent");
+    await expectSaved(item, { scheduledFor: TODAY, waitingOn: "agent" });
+    expect(dayIn("Scheduled")).toBe("Today");
+
+    // Switching to A later date clears the planned day immediately and on the server
+    choose("Waiting on", "A later date");
+    await waitFor(() => expect(dayIn("Scheduled")).toBe("Later"));
+    await expectSaved(item, { scheduledFor: null, waitingOn: "date" });
+
+    // Typing a scheduled day ends A later date immediately and on the server
+    typeDay("Scheduled", TOMORROW);
+    await waitFor(() => expect(chosen("Waiting on")).toBe("Nobody"));
+    await expectSaved(item, { scheduledFor: TOMORROW, waitingOn: null });
+  });
+
   it("can be an agent, with the branch that it works on", async () => {
     vi.spyOn(api, "getSpaceRepo").mockResolvedValue({
       repo: { available: true, branch: "feat/ovens" },
@@ -781,5 +806,115 @@ describe("the fields that a Space has added", () => {
     fillIn("Oven", "javascript:alert(1)");
     await expectSaved(item, { fields: { oven: "javascript:alert(1)" } });
     await waitFor(() => expect(screen.queryByRole("link", { name: "Open Oven" })).toBeNull());
+  });
+
+  it("uses plain status kinds and hides empty custom fields behind + buttons on subtasks (#148)", async () => {
+    const { space: catering, statuses: blankStatuses } = await api.createSpace({
+      name: "Catering",
+      template: "blank",
+    });
+    const [todo, doing, done] = blankStatuses;
+    if (!todo || !doing || !done) throw new Error("Expected blank statuses");
+    await api.updateStatus(catering.id, todo.id, { name: "Offer sent" });
+    await api.updateStatus(catering.id, doing.id, { name: "Booked" });
+    await api.updateStatus(catering.id, done.id, { name: "Paid" });
+    const { status: asked } = await api.createStatus({
+      spaceId: catering.id,
+      name: "Asked",
+      group: "backlog",
+      isDefault: true,
+    });
+    const { status: cooked } = await api.createStatus({
+      spaceId: catering.id,
+      name: "Cooked",
+      group: "in_progress",
+    });
+    await api.updateStatus(catering.id, asked.id, { position: 0 });
+    await api.updateStatus(catering.id, todo.id, { position: 1 });
+    await api.updateStatus(catering.id, doing.id, { position: 2 });
+    await api.updateStatus(catering.id, cooked.id, { position: 3 });
+    await api.updateStatus(catering.id, done.id, { position: 4 });
+
+    await api.setModule("custom_fields", { spaceId: catering.id, enabled: true });
+    await api.createFieldDefinition({ spaceId: catering.id, label: "Price", type: "number" });
+    await api.createFieldDefinition({ spaceId: catering.id, label: "Guests", type: "number" });
+
+    const event = await addItem("Museum gala", { spaceId: catering.id });
+    const step = await addItem("Confirm the date", { spaceId: catering.id, parentId: event.id });
+
+    // Top-level event shows custom stage names and shows custom fields directly
+    await openPanel(event.id);
+    expect(choices("Status")).toEqual([
+      "Asked",
+      ["Asked", "Offer sent", "Booked", "Cooked", "Paid"],
+    ]);
+    expect(screen.getByLabelText("Price")).toBeTruthy();
+    expect(screen.getByLabelText("Guests")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add price" })).toBeNull();
+    cleanup();
+
+    // Subtask shows only plain kinds (no "Asked", "Offer sent", "Booked", "Cooked", "Paid")
+    // and hides empty Price / Guests behind "+ Price" / "+ Guests" chips
+    await openPanel(step.id);
+    expect(choices("Status")).toEqual(["To do", ["To do", "In progress", "Done"]]);
+    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(screen.queryByLabelText("Guests")).toBeNull();
+
+    const addGroup = within(screen.getByRole("group", { name: "Add to this item" }));
+    expect(addGroup.getByRole("button", { name: "Add price" }).textContent).toBe("Price");
+    expect(addGroup.getByRole("button", { name: "Add guests" }).textContent).toBe("Guests");
+
+    // Changing status to Done says "Done" (not "Paid") in the toast and in Show history
+    choose("Status", "Done");
+    await screen.findByText('Moved "Confirm the date" to Done');
+    await expectSaved(step, { statusId: done.id });
+    click("Show history");
+    const statusChange = await screen.findByText(/^Status:/);
+    expect(statusChange.textContent).toBe("Status: To do → Done");
+    expect(screen.queryByText(/Offer sent|Paid/)).toBeNull();
+
+    // Clicking "+ Price" reveals and focuses Price while keeping Guests hidden behind "+ Guests"
+    click("Add price");
+    const priceInput = screen.getByRole<HTMLInputElement>("textbox", { name: "Price" });
+    expect(document.activeElement).toBe(priceInput);
+    expect(screen.queryByRole("button", { name: "Add price" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add guests" })).toBeTruthy();
+
+    fireEvent.change(priceInput, { target: { value: "450" } });
+    fireEvent.keyDown(priceInput, { key: "Enter" });
+    await expectSaved(step, { fields: { price: 450 } });
+
+    // Reopening the subtask shows populated Price immediately, while empty Guests stays hidden
+    cleanup();
+    await openPanel(step.id);
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Price" }).value).toBe("450");
+    expect(screen.queryByLabelText("Guests")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add guests" })).toBeTruthy();
+
+    // Clearing Price keeps it visible while open, then hides it behind "+ Price" on reopen
+    const reopenedPrice = screen.getByRole<HTMLInputElement>("textbox", { name: "Price" });
+    reopenedPrice.focus();
+    fireEvent.change(reopenedPrice, { target: { value: "" } });
+    fireEvent.keyDown(reopenedPrice, { key: "Enter" });
+    await waitFor(async () => expect((await saved(step)).fields).toEqual({}));
+    expect(screen.getByLabelText("Price")).toBeTruthy();
+    cleanup();
+
+    await openPanel(step.id);
+    expect(screen.queryByLabelText("Price")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add price" })).toBeTruthy();
+
+    // Detaching into a standalone item reveals stage names and all custom fields immediately
+    pickAction("Make an item of its own");
+    await screen.findByText('"Confirm the date" is an item of its own now.');
+    await waitFor(() => {
+      expect(choices("Status")).toEqual([
+        "Paid",
+        ["Asked", "Offer sent", "Booked", "Cooked", "Paid"],
+      ]);
+      expect(screen.getByLabelText("Price")).toBeTruthy();
+      expect(screen.getByLabelText("Guests")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Add price" })).toBeNull();
+    });
   });
 });

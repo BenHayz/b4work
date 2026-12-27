@@ -895,6 +895,22 @@ function restoreSingleItemRecord(
     }
   }
 
+  // Keep scheduledFor <-> waitingOn="date" mutual exclusion intact on restore (the day counts)
+  const restoredWaitingOn = "waitingOn" in patchAfter ? patchAfter.waitingOn : item.waitingOn;
+  if (item.scheduledFor !== null && restoredWaitingOn === "date") {
+    patchBefore.waitingOn = item.waitingOn;
+    patchAfter.waitingOn = null;
+    if (item.waitingNote !== null) {
+      patchBefore.waitingNote = item.waitingNote;
+      patchAfter.waitingNote = null;
+    }
+    if ("waitingSince" in item.meta) {
+      const { waitingSince: _omitWaitingSince, ...cleanedMeta } = item.meta;
+      patchBefore.meta = item.meta;
+      patchAfter.meta = cleanedMeta;
+    }
+  }
+
   // 2) Heal parentId if parent is missing/deleted, would create a parent cycle, or moved to another Space
   if (item.parentId !== null) {
     let parentValid = false;

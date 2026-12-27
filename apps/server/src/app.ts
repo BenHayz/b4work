@@ -1676,6 +1676,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         : { total: core.countItems(filter), groupCounts: undefined };
     const total = counted.total;
     const hasMore = filter.offset + items.length < total;
+    const subtaskTotal =
+      filter.offset === 0 && !hasMore
+        ? items.filter((i) => i.parentId !== null).length
+        : filter.topLevelOnly || filter.parentId === null
+          ? 0
+          : typeof filter.parentId === "string"
+            ? total
+            : Math.max(0, total - core.countItems({ ...filter, topLevelOnly: true }));
     const itemIds = items.map((i) => i.id);
     const subtaskCounts = core.getSubtaskCounts(itemIds);
     const activeBlockerCounts = core.getActiveBlockerCounts(itemIds);
@@ -1683,6 +1691,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       items,
       total,
+      subtaskTotal,
       hasMore,
       ...(counted.groupCounts ? { groupCounts: counted.groupCounts } : {}),
       subtaskCounts,

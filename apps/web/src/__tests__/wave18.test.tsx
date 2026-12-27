@@ -367,14 +367,13 @@ describe("Wave 18B & 18C (v1.1.0) Daily-Driver View Craft & Cmd+K v1.1", () => {
       }),
     );
     await waitFor(() => {
-      expect(bulkSpy).toHaveBeenCalledTimes(2);
+      expect(bulkSpy).toHaveBeenCalledTimes(1);
     });
     const b1 = bulkSpy.mock.calls[0]?.[1]?.batchId;
-    const b2 = bulkSpy.mock.calls[1]?.[1]?.batchId;
     expect(b1).toBeTruthy();
-    expect(b1).toBe(b2);
-    expect(bulkSpy.mock.calls[0]?.[0].patch.waitingOn).toBeNull();
-    expect(bulkSpy.mock.calls[1]?.[0].patch.waitingOn).toBeUndefined();
+    expect(bulkSpy.mock.calls[0]?.[0].ids).toEqual(["mix-me-1", "mix-date-1"]);
+    expect(bulkSpy.mock.calls[0]?.[0].patch.waitingOn).toBeUndefined();
+    expect(bulkSpy.mock.calls[0]?.[0].patch.scheduledFor).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() => {
       expect(undoBatchSpy).toHaveBeenCalledWith(b1);

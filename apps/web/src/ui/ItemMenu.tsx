@@ -1,5 +1,6 @@
 import type { Item, Status } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
+import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import {
   Archive,
   ArchiveRestore,
@@ -64,7 +65,12 @@ export function ItemMenu(props: {
       onSelect: () => t3.start(item),
     });
   }
-  const statuses = item.archivedAt ? [] : (props.statuses ?? []);
+  const rawStatuses = item.archivedAt ? [] : (props.statuses ?? []);
+  const statuses = item.parentId !== null ? subtaskStatusChoices(rawStatuses) : rawStatuses;
+  const currentStatusId =
+    item.parentId !== null
+      ? currentSubtaskStatusChoice(rawStatuses, item.statusId)?.id
+      : item.statusId;
   return (
     <Menu
       label={`Actions for "${item.title}"`}
@@ -76,7 +82,7 @@ export function ItemMenu(props: {
           entries: statuses.map((status) => ({
             label: status.name,
             color: status.color,
-            checked: status.id === item.statusId,
+            checked: status.id === currentStatusId,
             onSelect: () => actions.setStatus(item, status),
           })),
         },
