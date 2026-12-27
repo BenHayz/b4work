@@ -37,7 +37,7 @@ import {
   restoreSqliteBackup,
   verifySqliteBackup,
 } from "@b4work/core";
-import { InstalledTargetBlockedError, assertNotInstalledFromCheckout } from "./checkoutGuard.ts";
+import { assertNotInstalledFromCheckout, InstalledTargetBlockedError } from "./checkoutGuard.ts";
 import { appCommands } from "./cli-app.ts";
 import {
   runAddCommand,
@@ -69,8 +69,9 @@ import { findOwnDaemon } from "./daemonDiscovery.ts";
 const cliIo = createTerminalIo();
 const print = (text: string) => cliIo.stdout(`${text}\n`);
 const printErr = (text: string) => cliIo.stderr(`${text}\n`);
+
 import { readPort } from "./install.ts";
-import { RELEASE_DIR, isUsualDbPath, usualDbPath } from "./paths.ts";
+import { isUsualDbPath, RELEASE_DIR, usualDbPath } from "./paths.ts";
 
 let cliInstalledOptIn = false;
 

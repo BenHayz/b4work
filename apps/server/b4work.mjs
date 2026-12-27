@@ -5,7 +5,6 @@ import { readFileSync } from "node:fs";
 
 // The Node in the Mac app is the app itself, told so by this. Programs that B4Work starts would
 // believe it too, if they are made with Electron as well.
-// biome-ignore lint/performance/noDelete: assigning undefined would make it the text "undefined"
 delete process.env.ELECTRON_RUN_AS_NODE;
 
 const { engines } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));

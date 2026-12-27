@@ -7,7 +7,7 @@ import {
   ReactNodeViewRenderer,
   useEditorState,
 } from "@tiptap/react";
-import { mentionLabel, mentionedItemQuery } from "../lib/mentions.ts";
+import { mentionedItemQuery, mentionLabel } from "../lib/mentions.ts";
 import { wordsOf } from "./lists.ts";
 import { ITEM_MENTION_RE } from "./markdown/document.ts";
 

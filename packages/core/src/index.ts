@@ -1,10 +1,23 @@
 export { hasAgent } from "./agentWork.ts";
 export { checkMorningReminder, describeAlert, evaluateMorningReminder } from "./alerts.ts";
-export { returnSilentAgentItems } from "./silentAgents.ts";
+export type {
+  AgentAccess,
+  AgentSpaceScope,
+  B4WorkCoreOptions,
+  ListItemsFilter,
+  ListPagesFilter,
+  MutationOptions,
+} from "./b4work.ts";
+export { B4WorkCore, buildSafeFtsQuery, DEFAULT_ACTOR } from "./b4work.ts";
+export type {
+  BackupStatusRecord,
+  ExportedSpace,
+  FindBackupOptions,
+  LocalBackupHealth,
+  OffsiteBackupHealth,
+  WorkspaceJsonExport,
+} from "./backup.ts";
 export {
-  LOCAL_BACKUP_FAILURE_ALERT_MS,
-  OFFSITE_FAILURE_ALERT_MS,
-  REQUIRE_BROWSER_TOKEN_KEY,
   browseBackupsInFolder,
   browseBackupsInFolderAsync,
   buildWorkspaceJsonExport,
@@ -33,11 +46,14 @@ export {
   isSafeComputerSubdirName,
   isValidBackupFilename,
   isValidRegularBackup,
+  LOCAL_BACKUP_FAILURE_ALERT_MS,
   listBackups,
   listPartialBackupFiles,
   newBackupPath,
+  OFFSITE_FAILURE_ALERT_MS,
   parseBackupOffsiteConfig,
   prunePreRestoreBackups,
+  REQUIRE_BROWSER_TOKEN_KEY,
   readBackupAwareness,
   readBackupStatus,
   recordBackupFailure,
@@ -47,27 +63,17 @@ export {
   verifyPartialBackupFile,
   verifySqliteBackup,
 } from "./backup.ts";
-export type {
-  BackupStatusRecord,
-  ExportedSpace,
-  FindBackupOptions,
-  LocalBackupHealth,
-  OffsiteBackupHealth,
-  WorkspaceJsonExport,
-} from "./backup.ts";
-export { B4WorkCore, DEFAULT_ACTOR, buildSafeFtsQuery } from "./b4work.ts";
-export type {
-  AgentAccess,
-  AgentSpaceScope,
-  B4WorkCoreOptions,
-  ListItemsFilter,
-  ListPagesFilter,
-  MutationOptions,
-} from "./b4work.ts";
-export { escapeIcsText, exportCalendarIcs, foldIcsLine } from "./calendarExport.ts";
 export type { CalendarIcsExportOptions } from "./calendarExport.ts";
-export { CommandRegistry } from "./commands.ts";
+export { escapeIcsText, exportCalendarIcs, foldIcsLine } from "./calendarExport.ts";
 export type { CommandDefinition } from "./commands.ts";
+export { CommandRegistry } from "./commands.ts";
+export type {
+  ConnectorSyncResult,
+  ExpandedIcsOccurrence,
+  GithubQueryRunner,
+  GithubSearchEntry,
+  ParsedIcsEvent,
+} from "./connectors.ts";
 export {
   checkGithubCliStatus,
   expandIcsEventOccurrences,
@@ -76,19 +82,14 @@ export {
   syncGithubToCore,
   syncIcsToCore,
 } from "./connectors.ts";
-export type {
-  ConnectorSyncResult,
-  ExpandedIcsOccurrence,
-  GithubQueryRunner,
-  GithubSearchEntry,
-  ParsedIcsEvent,
-} from "./connectors.ts";
-export { OLDER_SCHEMA_ERROR_MESSAGE, SqliteConnection } from "./db.ts";
+export type { ItemUpdateEffects } from "./context.ts";
 export type { SqliteConnectionOptions } from "./db.ts";
+export { OLDER_SCHEMA_ERROR_MESSAGE, SqliteConnection } from "./db.ts";
+export type { ApprovedEmail, EmailAgentStart } from "./email.ts";
 export {
-  EMAIL_CLOCK_DIFFERENCE_MS,
   addEmail,
   clearEmailProblem,
+  EMAIL_CLOCK_DIFFERENCE_MS,
   getEmailSettings,
   getFinishedEmailThreads,
   isEmailAdded,
@@ -101,21 +102,15 @@ export {
   takeEmailAgentStarts,
   updateEmailSettings,
 } from "./email.ts";
-export type { ApprovedEmail, EmailAgentStart } from "./email.ts";
-export { B4WorkError, isB4WorkError } from "./errors.ts";
 export type { CoreErrorCode } from "./errors.ts";
+export { B4WorkError, isB4WorkError } from "./errors.ts";
 export type {
   GlobalUndoNotUndoableResult,
   GlobalUndoRedoResult,
   UndoBatchOptions,
 } from "./events.ts";
-export {
-  NON_UNDOABLE_USER_ACTIONS,
-  REVERSIBLE_ACTIONS,
-  isReversibleEvent,
-} from "./mappers.ts";
-export type { NonUndoableActionMeta } from "./mappers.ts";
 export { addFile, findFile, getFilesDir, tooLarge } from "./files.ts";
+export type { GitCommandResult, GitCommandRunner, ParsedPorcelainV2 } from "./gitRepo.ts";
 export {
   defaultGitRunner,
   inspectSpaceGitRepo,
@@ -125,19 +120,23 @@ export {
   parseGitWorktreeListPorcelain,
   resolveSafeRepoPath,
 } from "./gitRepo.ts";
-export type { GitCommandResult, GitCommandRunner, ParsedPorcelainV2 } from "./gitRepo.ts";
+export type { ImportLimits } from "./importer.ts";
 export {
+  commitWorkspaceImport,
   MAX_B4WORK_JSON_IMPORT_BYTES,
   MAX_IMPORT_BYTES,
   MAX_IMPORT_ITEMS,
-  commitWorkspaceImport,
   parseCsv,
   previewWorkspaceImport,
 } from "./importer.ts";
-export type { ImportLimits } from "./importer.ts";
-export type { ItemUpdateEffects } from "./context.ts";
-export { createItemUpdateEffects } from "./items.ts";
 export { getItemChats } from "./itemChats.ts";
+export { createItemUpdateEffects } from "./items.ts";
+export type { NonUndoableActionMeta } from "./mappers.ts";
+export {
+  isReversibleEvent,
+  NON_UNDOABLE_USER_ACTIONS,
+  REVERSIBLE_ACTIONS,
+} from "./mappers.ts";
 export { exportVaultMirror, importVaultMirror, parseMirrorMarkdown } from "./mirror.ts";
 export {
   resolveSafeBackupBrowseDir,
@@ -154,17 +153,19 @@ export {
   shiftIsoByDays,
 } from "./recurrence.ts";
 export {
-  MORNING_REMINDER_LAST_SENT_KEY,
-  REMINDER_SETTINGS_KEY,
   getMorningReminderLastSentDate,
   getReminderSettings,
+  MORNING_REMINDER_LAST_SENT_KEY,
+  REMINDER_SETTINGS_KEY,
   setMorningReminderLastSentDate,
   updateReminderSettings,
 } from "./reminders.ts";
 export { restoreSqliteBackup } from "./restore.ts";
 export { isRoutineDue } from "./routines.ts";
 export type { SearchOptions } from "./search.ts";
+export { returnSilentAgentItems } from "./silentAgents.ts";
 export { parseSpaceItemTemplates } from "./spaces.ts";
+export type { ItemInChat, WaitingReply } from "./t3.ts";
 export {
   countRecentAgentStarts,
   getReplyState,
@@ -180,8 +181,15 @@ export {
   returnFromChat,
   takeReply,
 } from "./t3.ts";
-export type { ItemInChat, WaitingReply } from "./t3.ts";
+export type { T3Memory } from "./t3Settings.ts";
 export { getT3Memory, getT3Settings, rememberT3, updateT3Settings } from "./t3Settings.ts";
+export type {
+  T3SnapshotProject,
+  T3SnapshotPullRequest,
+  T3SnapshotThread,
+  T3SyncPollingHints,
+  T3SyncSnapshot,
+} from "./t3Sync.ts";
 export {
   getT3SyncPollingHints,
   getT3WaitingThreadState,
@@ -191,20 +199,12 @@ export {
   prNumberFromUrl,
   syncT3SnapshotToCore,
 } from "./t3Sync.ts";
-export type {
-  T3SnapshotProject,
-  T3SnapshotPullRequest,
-  T3SnapshotThread,
-  T3SyncPollingHints,
-  T3SyncSnapshot,
-} from "./t3Sync.ts";
-export type { T3Memory } from "./t3Settings.ts";
+export type { UpdateCheckCache } from "./updateSettings.ts";
 export {
-  UPDATE_CACHE_KEY,
-  UPDATE_SETTINGS_KEY,
   getUpdateCache,
   getUpdateSettings,
   saveUpdateCache,
+  UPDATE_CACHE_KEY,
+  UPDATE_SETTINGS_KEY,
   updateUpdateSettings,
 } from "./updateSettings.ts";
-export type { UpdateCheckCache } from "./updateSettings.ts";

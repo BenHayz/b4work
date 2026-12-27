@@ -6,8 +6,8 @@ import { shortcutLabel } from "../lib/platform.ts";
 import { useT3 } from "../lib/t3.ts";
 import { mainHandback } from "../lib/useReply.ts";
 import { useWriting } from "../lib/useWriting.ts";
-import { WriteForm } from "./WriteForm.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
+import { WriteForm } from "./WriteForm.tsx";
 
 /**
  * Returns the validated GitHub URL when an item is an untouched GitHub PR review request with no

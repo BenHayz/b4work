@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Proposal } from "@b4work/contracts";
@@ -560,10 +560,7 @@ describe("Issue #260 & #201: Partial batch undo, protected agent creations, and 
       const unclassified: string[] = [];
       for (const action of emittedActions) {
         const inReversible = REVERSIBLE_ACTIONS.has(action);
-        const inNonUndoable = Object.prototype.hasOwnProperty.call(
-          NON_UNDOABLE_USER_ACTIONS,
-          action,
-        );
+        const inNonUndoable = Object.hasOwn(NON_UNDOABLE_USER_ACTIONS, action);
         if (!inReversible && !inNonUndoable) {
           unclassified.push(action);
         }

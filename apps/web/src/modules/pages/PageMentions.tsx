@@ -1,7 +1,7 @@
 import type { PageBacklink } from "@b4work/contracts";
 import { Calendar, CheckCircle2, Circle, FileText } from "lucide-react";
-import { Section } from "../../ui/Section.tsx";
 import { LIST_CARD } from "../../ui/listStyles.ts";
+import { Section } from "../../ui/Section.tsx";
 
 /** The pages and items that link to a page. */
 export function PageMentions(props: {

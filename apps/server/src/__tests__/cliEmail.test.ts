@@ -10,7 +10,7 @@ import { createApp } from "../app.ts";
 import { runEmailCommand } from "../cli-email.ts";
 import { readEmailAgent } from "../emailAgent.ts";
 import type { InboxEmail, MailboxLogin } from "../emailMailbox.ts";
-import { type EmailWatcher, createEmailWatcher } from "../emailWatcher.ts";
+import { createEmailWatcher, type EmailWatcher } from "../emailWatcher.ts";
 import { findProgram } from "../programs.ts";
 
 const TOKEN = "cli-email-token";

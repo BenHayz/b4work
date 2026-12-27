@@ -3,29 +3,29 @@ import {
   type Actor,
   type ActorType,
   type AskHumanInput,
+  agentIdFromClient,
+  agentName,
   type FinishAgentWorkInput,
+  getLocalTime,
   HANDED_IN,
   type HandoffToAgentInput,
   type HandoffToAgentResult,
   type Item,
   type ItemComment,
-  MAX_ITEM_LINKS,
-  type StartAgentWorkInput,
-  type StartAgentWorkResult,
-  agentIdFromClient,
-  agentName,
-  getLocalTime,
   inferItemLinkKind,
   isSameItemAgent,
   isSilentAgentReturn,
   itemAgentLabel,
   knownAgentName,
+  MAX_ITEM_LINKS,
   normalizeItemLinkKey,
   readAgentRef,
   readAgentStartedAt,
   readHandedIn,
   readItemLinks,
   readSpaceAgentInstructions,
+  type StartAgentWorkInput,
+  type StartAgentWorkResult,
   validateItemLinkUrl,
 } from "@b4work/contracts";
 import { clearAgentTrackingMeta, clearSilentAgentMarkers, isClosed } from "./agentActivity.ts";
@@ -33,7 +33,7 @@ import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.t
 import { createItemComment } from "./comments.ts";
 import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
-import { type Move, chatIdOf, getItemChats } from "./itemChats.ts";
+import { chatIdOf, getItemChats, type Move } from "./itemChats.ts";
 import { getSetBy, listHandovers } from "./itemEvents.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
 import { type ItemCommentRow, mapItemCommentRow } from "./mappers.ts";

@@ -1,7 +1,7 @@
 import type { DocNode } from "./document.ts";
 import { type LinkTargets, type ReadPiece, readMarkdown, readNodes } from "./read.ts";
 import { blocksKey, isEmptyParagraph, sameBlocks, tidyBlock, tidyBlocks } from "./tidy.ts";
-import { MarkdownWriter, followsSameKind, otherMarker } from "./write.ts";
+import { followsSameKind, MarkdownWriter, otherMarker } from "./write.ts";
 
 /** A block with its text, and with the line breaks between it and the next block. */
 interface WrittenBlock {
@@ -43,7 +43,9 @@ export class KeptMarkdown {
     this.usesCrLf = markdown.includes("\r\n") && !/(?:^|[^\r])\n/.test(markdown);
     this.writer = new MarkdownWriter(read.links);
     this.writerLinks = JSON.stringify(read.links);
-    this.pieces.forEach((piece, index) => this.pieceOf.set(piece.node, index));
+    for (const [index, piece] of this.pieces.entries()) {
+      this.pieceOf.set(piece.node, index);
+    }
     this.written = this.pieces.map((piece, index) => ({
       block: piece.node,
       text: piece.source,

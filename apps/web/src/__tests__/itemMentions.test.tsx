@@ -7,7 +7,7 @@ import { PageEditor, type PageEditorProps } from "../editor/PageEditor.tsx";
 import { api } from "../lib/api.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
 import { PagesScreen } from "../modules/pages/PagesView.tsx";
-import { TODAY, makeItem, makePage, makeSpace, show } from "./fixtures.tsx";
+import { makeItem, makePage, makeSpace, show, TODAY } from "./fixtures.tsx";
 import { type } from "./openPages.ts";
 import { openPanel, textbox } from "./openPanel.tsx";
 import { type RealServer, startServer } from "./realServer.ts";

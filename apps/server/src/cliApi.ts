@@ -7,7 +7,7 @@ import {
   stripTerminalControlChars,
 } from "@b4work/contracts";
 import { B4WorkCore } from "@b4work/core";
-import { type LiveDaemon, findDaemon, probeDaemon } from "./daemonDiscovery.ts";
+import { findDaemon, type LiveDaemon, probeDaemon } from "./daemonDiscovery.ts";
 import { isNamed, notFound } from "./mcp/names.ts";
 
 export interface CliConnectionInfo {

@@ -1,13 +1,13 @@
 import {
   BulkUpdateItemPatchSchema,
-  type Proposal,
-  type ProposalDiffSummary,
-  type StatusGroup,
-  UpdateItemInputSchema,
   describeProposalSummary,
   formatProposalDiffLines,
   formatProposalDoneMessage,
+  type Proposal,
+  type ProposalDiffSummary,
   readItemLinks,
+  type StatusGroup,
+  UpdateItemInputSchema,
 } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";

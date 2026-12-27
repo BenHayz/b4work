@@ -1,5 +1,5 @@
 import { readFileAddress } from "@b4work/contracts/files";
-import { type Editor, Node, mergeAttributes } from "@tiptap/core";
+import { type Editor, mergeAttributes, Node } from "@tiptap/core";
 import type { Node as PageNode } from "@tiptap/pm/model";
 import { type EditorState, NodeSelection, Plugin } from "@tiptap/pm/state";
 import { missingPicture } from "../lib/files.ts";

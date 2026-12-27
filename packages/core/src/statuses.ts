@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { CreateStatusInput, Status, UpdateStatusInput } from "@b4work/contracts";
-import { STATUS_KINDS, isOpenGroup, statusKind } from "@b4work/contracts/statuses";
+import { isOpenGroup, STATUS_KINDS, statusKind } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { closeGaps, moveInList, placeInList } from "./listOrder.ts";
-import { type StatusRow, mapStatusRow } from "./mappers.ts";
+import { mapStatusRow, type StatusRow } from "./mappers.ts";
 import { getSpace } from "./spaces.ts";
 import { assertNoPatchConflict } from "./undoState.ts";
 

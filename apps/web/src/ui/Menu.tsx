@@ -77,6 +77,7 @@ export function Menu(props: {
         >
           {groups.map((group, groupIdx) => (
             <fieldset
+              // biome-ignore lint/suspicious/noArrayIndexKey: static menu groups have no ids and never reorder
               key={`${group.heading ?? "group"}-${groupIdx}`}
               aria-label={group.heading}
               className="p-1"
@@ -86,36 +87,57 @@ export function Menu(props: {
                   {group.heading}
                 </div>
               )}
-              {group.entries.map((entry, entryIdx) => (
-                <button
-                  key={`${entry.label}-${entryIdx}`}
-                  type="button"
-                  role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
-                  aria-checked={entry.checked}
-                  disabled={entry.disabled}
-                  onClick={() => {
-                    setOpen(false);
-                    // An entry that moves the keyboard elsewhere does so after this
-                    triggerRef.current?.focus();
-                    entry.onSelect();
-                  }}
-                  className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors -outline-offset-2 hover:bg-surface-hover disabled:opacity-40 ${
-                    entry.danger ? "text-danger" : "text-ink-primary"
-                  }`}
-                >
-                  {entry.icon && <entry.icon className="h-3.5 w-3.5 shrink-0" />}
-                  {entry.color && (
-                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: entry.color }}
-                      />
-                    </span>
-                  )}
-                  <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                  {entry.checked && <Check className="h-3.5 w-3.5 shrink-0" />}
-                </button>
-              ))}
+              {group.entries.map((entry, entryIdx) => {
+                const entryKey = `${entry.label}-${entryIdx}`;
+                const onSelect = () => {
+                  setOpen(false);
+                  // An entry that moves the keyboard elsewhere does so after this
+                  triggerRef.current?.focus();
+                  entry.onSelect();
+                };
+                const className = `flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors -outline-offset-2 hover:bg-surface-hover disabled:opacity-40 ${
+                  entry.danger ? "text-danger" : "text-ink-primary"
+                }`;
+                const body = (
+                  <>
+                    {entry.icon && <entry.icon className="h-3.5 w-3.5 shrink-0" />}
+                    {entry.color && (
+                      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: entry.color }}
+                        />
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                    {entry.checked && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  </>
+                );
+                return entry.checked === undefined ? (
+                  <button
+                    key={entryKey}
+                    type="button"
+                    role="menuitem"
+                    disabled={entry.disabled}
+                    onClick={onSelect}
+                    className={className}
+                  >
+                    {body}
+                  </button>
+                ) : (
+                  <button
+                    key={entryKey}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={entry.checked}
+                    disabled={entry.disabled}
+                    onClick={onSelect}
+                    className={className}
+                  >
+                    {body}
+                  </button>
+                );
+              })}
             </fieldset>
           ))}
         </div>

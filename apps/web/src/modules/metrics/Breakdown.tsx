@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Section } from "../../ui/Section.tsx";
 import { type Bar, BarList } from "./BarList.tsx";
-import { type Series, type Wording, averageByWeekday } from "./figures.ts";
+import { averageByWeekday, type Series, type Wording } from "./figures.ts";
 
 /** Parts of the page that fit beside each other where there is room. */
 export function SideBySide(props: { children: ReactNode }) {

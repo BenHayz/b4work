@@ -6,8 +6,7 @@
 export type NumberParseErrorReason = "not_a_number" | "too_many_digits";
 
 export type ParseNumberResult =
-  | { ok: true; value: number | null }
-  | { ok: false; reason: NumberParseErrorReason };
+  { ok: true; value: number | null } | { ok: false; reason: NumberParseErrorReason };
 
 export type ParseWholeNumberResult =
   | { ok: true; value: number }

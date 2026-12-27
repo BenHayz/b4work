@@ -19,7 +19,7 @@ export function SearchFilters(props: {
   const isInText = (key: SearchFilterChip["key"]) => chips.some((chip) => chip.key === key);
   const change = (next: Partial<Filters>) => props.onChange({ ...filters, ...next });
   return (
-    // A click must not take the cursor out of the text
+    // biome-ignore lint/a11y/noStaticElementInteractions: prevents toolbar chrome clicks from taking focus out of the search input
     <div
       onMouseDown={(event) => event.preventDefault()}
       className="flex flex-wrap items-center gap-2 border-b border-border-subtle px-3.5 py-2"

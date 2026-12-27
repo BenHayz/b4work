@@ -904,7 +904,7 @@ const MIGRATIONS: readonly Migration[] = [
         } catch {
           afterObj = null;
         }
-        if (!afterObj || !Object.prototype.hasOwnProperty.call(afterObj, "spaceId")) continue;
+        if (!afterObj || !Object.hasOwn(afterObj, "spaceId")) continue;
         try {
           beforeObj = ev.patch_before_json
             ? (JSON.parse(ev.patch_before_json) as Record<string, unknown>)
@@ -914,7 +914,7 @@ const MIGRATIONS: readonly Migration[] = [
         }
         const afterSpaceId = (afterObj.spaceId as string | null) ?? null;
         const beforeSpaceId =
-          beforeObj && Object.prototype.hasOwnProperty.call(beforeObj, "spaceId")
+          beforeObj && Object.hasOwn(beforeObj, "spaceId")
             ? ((beforeObj.spaceId as string | null) ?? null)
             : undefined;
         if (beforeSpaceId !== undefined && beforeSpaceId === afterSpaceId) continue;

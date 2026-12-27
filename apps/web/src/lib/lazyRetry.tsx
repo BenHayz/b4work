@@ -63,6 +63,7 @@ export function lazyRetry<T extends ComponentType<any>>(
 
   let Current = make();
 
+  // biome-ignore lint/correctness/noComponentHookFactories: lazyRetry is a module-level component factory like React.lazy
   function LazyRetry(props: ComponentProps<T>) {
     if (failed && builtAt !== retryGeneration) {
       failed = false;

@@ -5,9 +5,9 @@ import { useId, useState } from "react";
 import { formatHumanDateKey } from "../lib/date.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../lib/numbers.ts";
 import { canSkip, getRequestFields, isCanceledItem } from "../lib/requests.ts";
-import { QuietSelect } from "../ui/QuietSelect.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { QuietSelect } from "../ui/QuietSelect.tsx";
 import { Field } from "./Field.tsx";
 import type { PartProps } from "./partProps.ts";
 

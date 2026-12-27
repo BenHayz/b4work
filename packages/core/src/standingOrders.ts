@@ -10,7 +10,7 @@ import {
 } from "@b4work/contracts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
-import { type StandingOrderRow, mapStandingOrderRow } from "./mappers.ts";
+import { mapStandingOrderRow, type StandingOrderRow } from "./mappers.ts";
 import { findSpaceMoveDrops } from "./proposalAffected.ts";
 
 const ALLOWED_COMMAND_SET = new Set<string>(STANDING_ORDER_ALLOWED_COMMANDS);

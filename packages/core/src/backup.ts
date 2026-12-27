@@ -10,9 +10,9 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
-  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -35,6 +35,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  agentRefName,
   type BackupAwareness,
   type BackupInfo,
   type BackupInvalidReason,
@@ -50,13 +51,12 @@ import {
   type ItemComment,
   type Label,
   type Proposal,
+  readItemLinks,
+  readSpaceAgentInstructions,
   type ScheduledRoutine,
   type SmartView,
   type StandingOrder,
   type UserPageTemplate,
-  agentRefName,
-  readItemLinks,
-  readSpaceAgentInstructions,
 } from "@b4work/contracts";
 import { describeHowOften } from "@b4work/contracts/habits";
 import type { B4WorkCore } from "./b4work.ts";
@@ -2682,7 +2682,7 @@ export async function syncBackupsToOffsiteDir(
   const config = core.getBackupOffsiteConfig();
   const isExplicitTarget = options.targetDir !== undefined;
   const rawTarget = options.targetDir ?? config.dir;
-  if (!rawTarget || !rawTarget.trim()) {
+  if (!rawTarget?.trim()) {
     throw new B4WorkError("VALIDATION", "No off-site backup folder is configured");
   }
 

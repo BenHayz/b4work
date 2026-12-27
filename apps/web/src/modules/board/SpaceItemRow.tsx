@@ -1,13 +1,13 @@
 import type { Item } from "@b4work/contracts";
 import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { useState } from "react";
+import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
 import { ItemRow } from "../../ui/ItemRow.tsx";
 import type { MenuEntry } from "../../ui/Menu.tsx";
 import { SubtaskChecklist } from "../../ui/SubtaskChecklist.tsx";
 import { SubtasksToggle } from "../../ui/SubtasksToggle.tsx";
-import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
 import type { SpaceViewProps } from "../types.ts";
 import type { SpaceList } from "./useSpaceList.ts";
 

@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { B4WorkCore, type EmailAgentStart } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  type EmailAgent,
   buildEmailAgentPrompt,
+  type EmailAgent,
   hasEmailAgentLog,
   readEmailAgent,
   runEmailAgent,

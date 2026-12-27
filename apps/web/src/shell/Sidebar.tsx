@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { api } from "../lib/api.ts";
-import { type Place, isAt, listPlaces } from "../lib/places.ts";
+import { isAt, listPlaces, type Place } from "../lib/places.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { keyLabel } from "../lib/shortcuts.ts";
 import { useAppUpdate, usePostUpdateToast } from "../lib/useAppUpdate.ts";

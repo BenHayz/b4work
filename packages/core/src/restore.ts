@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { DatabaseSync, backup } from "node:sqlite";
+import { backup, DatabaseSync } from "node:sqlite";
 import type { BackupRestoreResult, NotBroughtAlongFeature } from "@b4work/contracts";
 import { B4WorkCore } from "./b4work.ts";
 import {

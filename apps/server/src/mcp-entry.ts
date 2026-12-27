@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { T3_THREAD_PREFIX } from "@b4work/contracts";
 import { B4WorkCore, getFilesDir } from "@b4work/core";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { InstalledTargetBlockedError, assertNotInstalledFromCheckout } from "./checkoutGuard.ts";
+import { assertNotInstalledFromCheckout, InstalledTargetBlockedError } from "./checkoutGuard.ts";
 import { DaemonConnectionError, findDaemon, probeDaemon, readPidFile } from "./daemonDiscovery.ts";
 import { type AgentApi, connectToDaemon, openDataFile } from "./mcp/api.ts";
 import { createMcpServer } from "./mcp/server.ts";

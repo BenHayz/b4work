@@ -7,10 +7,10 @@ import { ActionPicker } from "../ui/ActionPicker.tsx";
 import { QuietSelect } from "../ui/QuietSelect.tsx";
 import { Field } from "./Field.tsx";
 import { LabelsField } from "./LabelsField.tsx";
-import { WaitingFields } from "./WaitingFields.tsx";
-import { WhenFields } from "./WhenFields.tsx";
 import type { PartProps } from "./partProps.ts";
 import type { OptionalKeys, Parts } from "./useParts.ts";
+import { WaitingFields } from "./WaitingFields.tsx";
+import { WhenFields } from "./WhenFields.tsx";
 
 /** What is known about an item, to change right there. */
 export function ItemFields(

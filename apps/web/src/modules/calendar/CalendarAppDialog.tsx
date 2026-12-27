@@ -3,8 +3,8 @@ import { Copy, Download, RefreshCw } from "lucide-react";
 import { useRef, useState } from "react";
 import { api, getApiBaseUrl } from "../../lib/api.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
-import { Dialog } from "../../ui/Dialog.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { Dialog } from "../../ui/Dialog.tsx";
 import { FIELD } from "../../ui/fieldStyles.ts";
 
 /** Gives out a link, with which calendar apps can show what is planned here. */

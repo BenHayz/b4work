@@ -5,8 +5,8 @@ import { X } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
-import { Dialog } from "../ui/Dialog.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { Dialog } from "../ui/Dialog.tsx";
 
 export interface BackupNoticeInfo {
   id: string;

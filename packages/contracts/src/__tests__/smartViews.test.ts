@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { shiftDateKeyMonths } from "../date.ts";
 import {
-  BUILTIN_SMART_VIEWS,
   BUILTIN_SMART_VIEW_BY_ID,
+  BUILTIN_SMART_VIEWS,
   resolveSmartViewFilterToListQuery,
 } from "../smartViews.ts";
 import { OPEN_ITEM_FACTS } from "../spaceOverview.ts";

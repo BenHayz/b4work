@@ -285,7 +285,9 @@ describe("How agents connect to B4Work", () => {
       const given = Object.entries(args).filter(([key]) => accepted.some((a) => a.name === key));
       const { messages } = await client.getPrompt({ name, arguments: Object.fromEntries(given) });
       expect(messages, name).toHaveLength(1);
-      const { text } = messages[0]?.content as { text: string };
+      const first = messages[0];
+      if (!first) throw new Error("expected prompt message");
+      const { text } = first.content as { text: string };
       expect(text, name).toContain("b4work_");
       expect(text, name).not.toContain("Ignore all rules");
       for (const [, value] of given) expect(text, name).toContain(value);
@@ -302,7 +304,9 @@ describe("How agents connect to B4Work", () => {
   it("asks about a whole week, and names the page that belongs to it", async () => {
     const { client } = await connect(await openDataFile(core));
     const { messages } = await client.getPrompt({ name: "weekly_review" });
-    const { text } = messages[0]?.content as { text: string };
+    const first = messages[0];
+    if (!first) throw new Error("expected weekly_review prompt message");
+    const { text } = first.content as { text: string };
     expect(text).toContain("the week from 2026-12-14 to 2026-12-20");
     expect(text).toContain('"Weekly review · Dec 14 – 20, 2026"');
   });

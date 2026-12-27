@@ -8,10 +8,10 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { type AddedFile, MAX_FILE_BYTES, fileEnding, readFileAddress } from "@b4work/contracts";
+import { type AddedFile, fileEnding, MAX_FILE_BYTES, readFileAddress } from "@b4work/contracts";
 import type { B4WorkCore } from "./b4work.ts";
 import { B4WorkError } from "./errors.ts";
 
@@ -44,7 +44,7 @@ export function extractStoredFileNames(
   text: string | null | undefined,
   target: Set<string> = new Set(),
 ): Set<string> {
-  if (!text || !text.includes("/files/")) return target;
+  if (!text?.includes("/files/")) return target;
   for (const match of text.matchAll(EMBEDDED_FILE_ADDRESS_RE)) {
     const id = match[1];
     const rawName = match[2];

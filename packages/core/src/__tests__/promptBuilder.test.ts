@@ -1,6 +1,6 @@
 import {
-  type ItemPromptInput,
   buildItemHandoffPrompt,
+  type ItemPromptInput,
   readSpaceAgentInstructions,
 } from "@b4work/contracts";
 import { describe, expect, it } from "vitest";

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   type ActorType,
   type CreateCycleInput,
+  cleanLine,
+  cleanText,
   type DaySlot,
   type DetectedImportFormat,
   FieldKeySchema,
@@ -11,14 +13,16 @@ import {
   type ItemLink,
   ItemLinkKindSchema,
   type ItemPriority,
-  MAX_ITEM_LINKS,
+  inferItemLinkKind,
   MAX_ITEM_LINK_TITLE_LEN,
+  MAX_ITEM_LINKS,
   MAX_SPACE_AGENT_INSTRUCTIONS_LEN,
   MAX_SPACE_SAVED_VIEWS,
-  MAX_USER_PAGE_TEMPLATES,
   MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES,
+  MAX_USER_PAGE_TEMPLATES,
   type ModuleConfigRecord,
   type ModuleId,
+  normalizeDueAtToDayIso,
   PAGE_TEMPLATE_ICON_IDS,
   type PageTemplateIcon,
   REQUEST_FIELD_TYPES,
@@ -26,6 +30,8 @@ import {
   RepeatRuleSchema,
   type RequestFields,
   RequestFieldsSchema,
+  readSavedViews,
+  readSpaceAgentInstructions,
   SavedCycleStatusSchema,
   type SmartViewFilter,
   SmartViewFilterSchema,
@@ -36,18 +42,12 @@ import {
   type SpaceTemplate,
   type Status,
   type StatusGroup,
+  validateItemLinkUrl,
   type WaitingOn,
   type WorkspaceImportCommitResult,
   type WorkspaceImportInput,
   type WorkspaceImportPreview,
   type WorkspaceImportSpaceDestination,
-  cleanLine,
-  cleanText,
-  inferItemLinkKind,
-  normalizeDueAtToDayIso,
-  readSavedViews,
-  readSpaceAgentInstructions,
-  validateItemLinkUrl,
 } from "@b4work/contracts";
 import { extractItemMentions, rewriteItemMentionIds } from "@b4work/contracts/itemMentions";
 import {
@@ -56,7 +56,7 @@ import {
   sanitizeLabelColor,
 } from "@b4work/contracts/labels";
 import { countOf } from "@b4work/contracts/words";
-import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
+import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
 import { B4WorkError } from "./errors.ts";
 import { isValidExplicitEntityId } from "./ids.ts";
@@ -1830,8 +1830,7 @@ function parseB4WorkJson(
   }
 
   type SpaceRefResolution =
-    | { ok: true; spaceRefKey: string | null }
-    | { ok: false; reason: "skipped" | "missing" };
+    { ok: true; spaceRefKey: string | null } | { ok: false; reason: "skipped" | "missing" };
 
   const resolveSpaceRef = (oldSpaceId: unknown): SpaceRefResolution => {
     if (explicitTargetSpaceId !== undefined) return { ok: true, spaceRefKey: null }; // overridden at commit time!

@@ -13,7 +13,7 @@ import TodayView from "../modules/today/TodayView.tsx";
 import { SpaceView } from "../shell/SpaceView.tsx";
 import { ViewsPage } from "../shell/ViewsPage.tsx";
 import "../shell/search/SearchWindow.tsx";
-import { TODAY, shownItems } from "./fixtures.tsx";
+import { shownItems, TODAY } from "./fixtures.tsx";
 import { openFrame } from "./openFrame.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 import { showAt } from "./showAt.tsx";

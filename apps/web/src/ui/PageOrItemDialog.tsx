@@ -1,6 +1,6 @@
 import type { Item, SpaceWithMeta } from "@b4work/contracts";
-import { Dialog } from "./Dialog.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
+import { Dialog } from "./Dialog.tsx";
 
 /**
  * Shown when a user clicks `[[Title]]` and no page with that title exists, but an item does.

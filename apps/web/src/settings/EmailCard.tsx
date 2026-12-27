@@ -8,9 +8,9 @@ import { formatMoment } from "../lib/date.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../lib/numbers.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useToast } from "../lib/toast.tsx";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Switch } from "../ui/Switch.tsx";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { SettingsCard } from "./SettingsCard.tsx";
 import { SpaceSelect } from "./selects.tsx";
 
@@ -444,12 +444,7 @@ function EmailSetupForm(props: {
   );
 }
 
-function Field(props: {
-  label: string;
-  hint?: ReactNode;
-  error?: ReactNode;
-  children: ReactNode;
-}) {
+function Field(props: { label: string; hint?: ReactNode; error?: ReactNode; children: ReactNode }) {
   return (
     <div className="space-y-1 text-xs text-ink-secondary">
       {/* biome-ignore lint/a11y/noLabelWithoutControl: the control is passed in as a child */}

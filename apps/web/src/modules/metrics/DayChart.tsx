@@ -2,11 +2,11 @@ import type { MetricsDay } from "@b4work/contracts";
 import { Section } from "../../ui/Section.tsx";
 import {
   type Column,
-  type Series,
-  type Wording,
   isByWeek,
   pickLines,
+  type Series,
   toColumns,
+  type Wording,
 } from "./figures.ts";
 
 /** A column for every day, or for every week when there are many days. */

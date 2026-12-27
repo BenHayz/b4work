@@ -1,12 +1,12 @@
 import {
+  agentRefName,
   type EventLogEntry,
   type FieldChange,
+  formatDuration,
   type HistoryEntry,
   type RepeatRule,
-  type StatusGroup,
-  agentRefName,
-  formatDuration,
   readItemLinks,
+  type StatusGroup,
 } from "@b4work/contracts";
 import { COLORS } from "@b4work/contracts/labels";
 import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";

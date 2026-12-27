@@ -14,8 +14,6 @@ import type {
 import {
   type B4WorkCore,
   B4WorkError,
-  type MutationOptions,
-  type WaitingReply,
   countRecentAgentStarts,
   getItemChats,
   getReplyState,
@@ -26,6 +24,7 @@ import {
   hasAgent,
   listItemsInChats,
   listWaitingReplies,
+  type MutationOptions,
   pauseReply,
   putReplyBack,
   recordT3Start,
@@ -39,14 +38,15 @@ import {
   syncT3SnapshotToCore,
   takeReply,
   updateT3Settings,
+  type WaitingReply,
 } from "@b4work/core";
 import { workOnItem } from "./mcp/prompts.ts";
 import {
+  createT3Code,
   type T3Chat,
   type T3Code,
   T3Error,
   type T3ProjectDetails,
-  createT3Code,
 } from "./t3Code.ts";
 
 /** Starts agents in T3 Code on the user's items, and stays in touch with them. */

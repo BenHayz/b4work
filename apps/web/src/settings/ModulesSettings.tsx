@@ -3,9 +3,9 @@ import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { getWebModule } from "../modules/registry.ts";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 import { Switch } from "../ui/Switch.tsx";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { SettingsCard } from "./SettingsCard.tsx";
 
 const MODE_LABELS: Record<GlobalModuleMode, string> = {

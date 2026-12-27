@@ -3,8 +3,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -83,7 +83,6 @@ describe("installing", () => {
   afterEach(async () => {
     await stopDaemon(layout.dbPath);
     rmSync(folder, { recursive: true, force: true });
-    // biome-ignore lint/performance/noDelete: assigning undefined would make it the text "undefined"
     delete process.env.TEST_PORT;
   });
 
@@ -253,7 +252,6 @@ describe("installing", () => {
       path: "",
       log: layout.log,
     });
-    // biome-ignore lint/performance/noDelete: assigning undefined would make it the text "undefined"
     delete process.env.TEST_DATA_DIR;
     await expect.poll(() => findOwnDaemon(layout.dbPath), { timeout: 5000 }).toBeTruthy();
 

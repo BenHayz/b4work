@@ -24,27 +24,27 @@ import {
   type UpdateSpaceItemTemplateInput,
   uncheckChecklistBoxes,
 } from "@b4work/contracts";
-import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
+import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import { ZodError, ZodRealError } from "zod";
 import type { CoreContext, MutationOptions } from "./context.ts";
-import { B4WorkError, assertStillVersion } from "./errors.ts";
+import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import { IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
 import { validateLabelIdsForSpace } from "./labels.ts";
 import { closeGaps, moveInList, placeInList } from "./listOrder.ts";
 import {
-  type FieldDefinitionRow,
-  type ModuleConfigRow,
-  type SpaceRow,
-  type StatusRow,
   deepEqual,
   deriveFieldKey,
+  type FieldDefinitionRow,
   isStashedFieldKey,
+  type ModuleConfigRow,
   mapFieldDefinitionRow,
   mapModuleConfigRow,
   mapSpaceRow,
   mapStatusRow,
   randomFieldKey,
+  type SpaceRow,
+  type StatusRow,
 } from "./mappers.ts";
 
 // ---------------------------------------------------------------------------

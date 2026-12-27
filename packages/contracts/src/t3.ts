@@ -113,5 +113,4 @@ export type WorkOnItemResult =
  * agent has it, the item is back with the user.
  */
 export type T3Delivery =
-  | { status: "sent" | "soon" | "waits" }
-  | { status: "refused"; problem: string };
+  { status: "sent" | "soon" | "waits" } | { status: "refused"; problem: string };

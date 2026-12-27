@@ -1,7 +1,7 @@
 import { RotateCcw, X } from "lucide-react";
 import {
-  type ReactNode,
   createContext,
+  type ReactNode,
   useCallback,
   useContext,
   useEffect,
@@ -97,7 +97,7 @@ export function ToastProvider(props: { children: ReactNode }) {
         for (const old of dropped) old.onDismiss?.();
         return [...kept.slice(-3), toast];
       });
-      const shortestMs = toast.tone === "error" || Boolean(toast.actionLabel) ? 6000 : 4500;
+      const shortestMs = toast.tone === "error" || toast.actionLabel ? 6000 : 4500;
       countDown(toast.id, Math.max(shortestMs, toast.message.length * READING_MS_PER_CHARACTER));
     };
     listeners.add(handler);

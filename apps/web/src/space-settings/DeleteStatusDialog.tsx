@@ -8,8 +8,8 @@ import { queryKeys } from "../lib/queryKeys.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
-import { LoadError } from "../ui/LoadError.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { LoadError } from "../ui/LoadError.tsx";
 
 /** What another status means for an item, if that is more than another name. */
 function whatChanges(from: Status, to: Status): string | null {

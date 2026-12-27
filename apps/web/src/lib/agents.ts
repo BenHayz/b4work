@@ -1,5 +1,5 @@
 import type { BootstrapPayload, Item } from "@b4work/contracts";
-import { type ItemPromptInput, buildItemHandoffPrompt } from "@b4work/contracts/promptBuilder";
+import { buildItemHandoffPrompt, type ItemPromptInput } from "@b4work/contracts/promptBuilder";
 import { itemStatusName } from "@b4work/contracts/statuses";
 import { useCopyText } from "./useCopyText.ts";
 

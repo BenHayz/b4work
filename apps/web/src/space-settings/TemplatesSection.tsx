@@ -8,8 +8,8 @@ import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { SettingsList } from "./SettingsList.tsx";
-import { TemplateDialog } from "./TemplateDialog.tsx";
 import type { SectionProps } from "./sections.ts";
+import { TemplateDialog } from "./TemplateDialog.tsx";
 
 /** What new items of a Space can start with. */
 export function TemplatesSection({ entry: { space }, labels }: SectionProps) {

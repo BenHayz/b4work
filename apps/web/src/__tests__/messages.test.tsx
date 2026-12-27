@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ToastProvider, pushToast } from "../lib/toast.tsx";
+import { pushToast, ToastProvider } from "../lib/toast.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 
 /** A page with messages, where a dialog can be open. */

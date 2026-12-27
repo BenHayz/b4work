@@ -2,19 +2,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  inferItemLinkKind,
+  readItemLinks,
   T3_REFUSED_PREFIX,
   T3_SOON_PREFIX,
   T3_THREAD_PREFIX,
   T3_WAITING_PREFIX,
-  inferItemLinkKind,
-  readItemLinks,
   validateItemLinkUrl,
 } from "@b4work/contracts";
 import { describe, expect, it } from "vitest";
 import {
   B4WorkCore,
-  CommandRegistry,
   buildWorkspaceJsonExport,
+  CommandRegistry,
   commitWorkspaceImport,
   exportVaultMirror,
   importVaultMirror,

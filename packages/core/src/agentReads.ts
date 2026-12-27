@@ -3,8 +3,8 @@ import {
   type AnsweredByUserKind,
   type Item,
   type LatestUserAnswer,
-  T3_THREAD_PREFIX,
   readHandedIn,
+  T3_THREAD_PREFIX,
 } from "@b4work/contracts";
 import type { AgentSpaceScope, CoreContext } from "./context.ts";
 import { getSetBy } from "./itemEvents.ts";
@@ -105,7 +105,7 @@ export function isWaitingNoteFromUserAnswer(
        LIMIT 1`,
     )
     .get(item.id) as { actor_type: string; kind: string } | undefined;
-  if (!latest || latest.actor_type !== "user" || latest.kind !== "answer") return false;
+  if (latest?.actor_type !== "user" || latest.kind !== "answer") return false;
   return getSetBy(ctx, item, "waitingNote")?.type === "user";
 }
 
@@ -137,7 +137,7 @@ function readReplyBatchPrompt(
   if (!itemEvent?.patch_before_json) return null;
 
   const before = safeJsonParse<Record<string, unknown> | null>(itemEvent.patch_before_json, null);
-  if (!before || before.waitingOn !== "me") return null;
+  if (before?.waitingOn !== "me") return null;
   if (typeof before.waitingNote !== "string" || !before.waitingNote.trim()) return null;
 
   const handedIn = readHandedIn({ waitingOn: "me", waitingNote: before.waitingNote });

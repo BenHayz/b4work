@@ -7,7 +7,7 @@ import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
 import { SpaceView } from "../shell/SpaceView.tsx";
-import { TODAY, shownItems } from "./fixtures.tsx";
+import { shownItems, TODAY } from "./fixtures.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 import { showAt } from "./showAt.tsx";
 

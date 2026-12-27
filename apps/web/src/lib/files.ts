@@ -1,7 +1,7 @@
 import {
   type AddedFile,
-  MAX_FILE_BYTES,
   isPicture,
+  MAX_FILE_BYTES,
   readFileAddress,
   shownType,
 } from "@b4work/contracts/files";

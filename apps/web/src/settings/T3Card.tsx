@@ -12,9 +12,9 @@ import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useToast } from "../lib/toast.tsx";
 import { useSafeUndo } from "../lib/useItemMutations.ts";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { LoadError } from "../ui/LoadError.tsx";
 import { Switch } from "../ui/Switch.tsx";
-import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { SettingsCard } from "./SettingsCard.tsx";
 import { LabeledSelect } from "./selects.tsx";
 

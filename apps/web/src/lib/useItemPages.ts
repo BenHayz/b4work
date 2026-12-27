@@ -1,7 +1,7 @@
 import type { Item, ItemGroupCounts, SubtaskCount } from "@b4work/contracts";
 import { type UseQueryResult, useQueries } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { type ListItemsParams, api } from "./api.ts";
+import { api, type ListItemsParams } from "./api.ts";
 
 const PAGE_SIZE = 200;
 

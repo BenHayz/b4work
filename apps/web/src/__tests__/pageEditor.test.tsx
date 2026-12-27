@@ -4,7 +4,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PageEditor, type PageEditorProps } from "../editor/PageEditor.tsx";
 import { api } from "../lib/api.ts";
-import { TODAY, makePage, show } from "./fixtures.tsx";
+import { makePage, show, TODAY } from "./fixtures.tsx";
 import { clickAfter, clickBefore, press, select, type } from "./openPages.ts";
 
 const changed = vi.fn();

@@ -6,8 +6,8 @@ import {
   type DragEndEvent,
   DragOverlay,
   MouseSensor,
-  TouchSensor,
   pointerWithin,
+  TouchSensor,
   useDroppable,
   useSensor,
   useSensors,
@@ -30,10 +30,10 @@ import { formatDaySumCompact } from "../../lib/dayEffort.ts";
 import { isEditableElement, isFieldGoneSuppressed } from "../../lib/shortcutState.ts";
 import { TIMES_OF_DAY, timeOfDay } from "../../lib/timeOfDay.ts";
 import { AddOnDay } from "./AddOnDay.tsx";
-import { DayLink } from "./DayLink.tsx";
-import { EntryCard } from "./EntryCard.tsx";
 import type { CalendarContext } from "./context.ts";
+import { DayLink } from "./DayLink.tsx";
 import type { Period } from "./days.ts";
+import { EntryCard } from "./EntryCard.tsx";
 import {
   type CycleWeekSegment,
   type Entry,

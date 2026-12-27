@@ -1,6 +1,6 @@
 // Runs in the app that is tested, before its first line. Someone may be working at this computer, so
 // nothing may come up there: not a window, and not a question that they would have to click away.
-import { BrowserWindow, app, dialog, shell } from "electron";
+import { app, BrowserWindow, dialog, shell } from "electron";
 
 /** What the app has asked, or told about. */
 global.asked = [];

@@ -6,7 +6,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { lazyRetry } from "../../lib/lazyRetry.tsx";
-import { UNTITLED, keepPage } from "../../lib/pages.ts";
+import { keepPage, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useOpenPage } from "../../lib/useOpenPage.ts";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../../ui/buttonStyles.ts";

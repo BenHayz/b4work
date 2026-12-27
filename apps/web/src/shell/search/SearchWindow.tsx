@@ -16,12 +16,12 @@ import { LoadError } from "../../ui/LoadError.tsx";
 import { useModal } from "../../ui/useModal.ts";
 import { AddingHelp } from "./AddingHelp.tsx";
 import { EntryRow } from "./EntryRow.tsx";
-import { SearchFilters } from "./SearchFilters.tsx";
 import { type Entry, type EntryGroup, pickByName, pickByWords, withoutRepeats } from "./entries.ts";
 import { listPlaceEntries } from "./listPlaceEntries.tsx";
+import { SearchFilters } from "./SearchFilters.tsx";
 import { type AppCommands, useActionEntries } from "./useActionEntries.tsx";
 import { useAddEntries } from "./useAddEntries.tsx";
-import { NO_FILTERS, hasFilters, useFound, useReadSearch } from "./useFound.ts";
+import { hasFilters, NO_FILTERS, useFound, useReadSearch } from "./useFound.ts";
 import { useHere } from "./useHere.ts";
 import { useThingEntries } from "./useThingEntries.tsx";
 
@@ -361,6 +361,7 @@ export function SearchWindow(props: {
           </p>
         )}
 
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: prevents clicks in the list scroll area from taking focus out of the search input */}
         <div
           ref={listRef}
           // The cursor stays in the text
@@ -370,7 +371,6 @@ export function SearchWindow(props: {
           {isAdding && !typed && <AddingHelp bootstrap={bootstrap} place={adding.place} />}
           <div
             id={listId}
-            // biome-ignore lint/a11y/useSemanticElements: a <select> can only have text
             role="listbox"
             aria-label={label}
             tabIndex={-1}

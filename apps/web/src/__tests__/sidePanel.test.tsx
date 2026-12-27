@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
-import { SidePanel, mostPanelWidth, shouldOverlayPanel } from "../shell/SidePanel.tsx";
+import { mostPanelWidth, SidePanel, shouldOverlayPanel } from "../shell/SidePanel.tsx";
 import { openFrame } from "./openFrame.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 

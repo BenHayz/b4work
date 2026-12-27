@@ -4,9 +4,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { invalidateUndoableQueries } from "../../lib/useItemMutations.ts";
+import { PRIMARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { ColorChoice } from "../../ui/ColorChoice.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
-import { PRIMARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { FIELD } from "../../ui/fieldStyles.ts";
 
 export type HabitDraft = Pick<Habit, "title" | "targetPerWeek" | "spaceId" | "color">;

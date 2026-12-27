@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   type ActorType,
   type CreateItemCommentInput,
+  getCommentEditBlockReason,
   type ItemComment,
   type ItemCommentKind,
   type ItemTimelineEntry,
@@ -10,7 +11,6 @@ import {
   type ReplyToItemResult,
   T3_THREAD_PREFIX,
   type UpdateItemCommentInput,
-  getCommentEditBlockReason,
 } from "@b4work/contracts";
 import { recordAgentSign } from "./agentActivity.ts";
 import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.ts";
@@ -23,7 +23,7 @@ import {
 import { B4WorkError } from "./errors.ts";
 import { toHistoryEntries } from "./fieldChanges.ts";
 import { resolveEntityId } from "./ids.ts";
-import { WAITING_PREFIX, getItemChats, waitingChatIdOf } from "./itemChats.ts";
+import { getItemChats, WAITING_PREFIX, waitingChatIdOf } from "./itemChats.ts";
 import {
   type EventRow,
   type ItemCommentRow,

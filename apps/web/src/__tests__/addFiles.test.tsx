@@ -8,7 +8,7 @@ import { ItemComments } from "../item/ItemComments.tsx";
 import { ItemNotes } from "../item/ItemNotes.tsx";
 import { api } from "../lib/api.ts";
 import { filesFrom, stopStrayFiles } from "../lib/files.ts";
-import { TODAY, show } from "./fixtures.tsx";
+import { show, TODAY } from "./fixtures.tsx";
 import { clickAfter, type } from "./openPages.ts";
 import { type RealServer, startServer } from "./realServer.ts";
 

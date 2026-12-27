@@ -33,8 +33,8 @@ import type {
   CreateUserPageTemplateInput,
   Cycle,
   CycleWithProgress,
-  DeletePageRevisionResult,
   DeletedFieldDefinitionSummary,
+  DeletePageRevisionResult,
   DuplicateItemInput,
   DuplicateItemResult,
   EffectiveModuleState,
@@ -153,9 +153,9 @@ import * as agentWorkDomain from "./agentWork.ts";
 import { checkMorningReminder, describeAlert } from "./alerts.ts";
 import { readAppState, writeAppState } from "./appState.ts";
 import {
-  REQUIRE_BROWSER_TOKEN_KEY,
   defaultComputerName,
   parseBackupOffsiteConfig,
+  REQUIRE_BROWSER_TOKEN_KEY,
   validateBackupOffsiteSetupDir,
   validateComputerName,
 } from "./backup.ts";
@@ -185,25 +185,25 @@ import * as itemBacklinksDomain from "./itemBacklinks.ts";
 import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import * as itemsDomain from "./items.ts";
 import * as labelsDomain from "./labels.ts";
-import { type ItemRow, buildSafeFtsQuery, mapItemRow } from "./mappers.ts";
+import { buildSafeFtsQuery, type ItemRow, mapItemRow } from "./mappers.ts";
 import { summarizeDays } from "./metrics.ts";
 import { resolveSafeMirrorDir } from "./mirrorPaths.ts";
 import * as modulesDomain from "./modules.ts";
-import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pagesDomain from "./pages.ts";
+import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pinsDomain from "./pins.ts";
 import * as proposalsDomain from "./proposals.ts";
 import { getReminderSettings, updateReminderSettings } from "./reminders.ts";
 import { restoreSqliteBackup } from "./restore.ts";
 import {
-  type RoutineOutcome,
   listRoutineRuns,
   listScheduledRoutines,
+  type RoutineOutcome,
   runScheduledRoutine,
   updateScheduledRoutine,
 } from "./routines.ts";
 import * as sampleDomain from "./sample.ts";
-import { type SearchOptions, listSearchResults, search } from "./search.ts";
+import { listSearchResults, type SearchOptions, search } from "./search.ts";
 import { returnSilentAgentItems } from "./silentAgents.ts";
 import * as smartViewsDomain from "./smartViews.ts";
 import { getSpaceOverview } from "./spaceOverview.ts";
@@ -221,7 +221,7 @@ import {
   writeWeeklyPage,
 } from "./weeklyReview.ts";
 
-export { buildSafeFtsQuery, DEFAULT_ACTOR };
+export type { AgentAccess } from "./modules.ts";
 export type {
   AgentSpaceScope,
   B4WorkCoreOptions,
@@ -229,7 +229,7 @@ export type {
   ListPagesFilter,
   MutationOptions,
 };
-export type { AgentAccess } from "./modules.ts";
+export { buildSafeFtsQuery, DEFAULT_ACTOR };
 
 /**
  * Public facade for the local-first B4Work SQLite engine.
@@ -444,12 +444,7 @@ export class B4WorkCore {
   }
 
   listTrash(
-    filter: {
-      entityType?: TrashEntityType;
-      idPrefix?: string;
-      q?: string;
-      limit?: number;
-    } = {},
+    filter: { entityType?: TrashEntityType; idPrefix?: string; q?: string; limit?: number } = {},
   ): TrashEntry[] {
     return trashDomain.listTrash(this.ctx, filter);
   }

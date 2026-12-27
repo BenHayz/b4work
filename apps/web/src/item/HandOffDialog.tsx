@@ -5,10 +5,10 @@ import { shortcutLabel } from "../lib/platform.ts";
 import { clearHandOff, useUnsentHandOff } from "../lib/unsentTexts.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
-import { Dialog } from "../ui/Dialog.tsx";
-import { LengthNotice } from "../ui/LengthNotice.tsx";
 import { PRIMARY_BUTTON } from "../ui/buttonStyles.ts";
+import { Dialog } from "../ui/Dialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { LengthNotice } from "../ui/LengthNotice.tsx";
 
 const MAX_INSTRUCTIONS_LENGTH = 4000;
 const MAX_AGENT_REF_LENGTH = 500;

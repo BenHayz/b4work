@@ -16,9 +16,9 @@ import {
   useNotificationState,
 } from "../lib/notifications.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
-import { Switch } from "../ui/Switch.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { Switch } from "../ui/Switch.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
 
 function describe(state: NotificationState): string {

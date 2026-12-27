@@ -6,8 +6,8 @@ import { queryKeys } from "../lib/queryKeys.ts";
 import { useSettled } from "../lib/useSettled.ts";
 import { Dialog } from "./Dialog.tsx";
 import { Badge } from "./ItemBadges.tsx";
-import { SearchField } from "./SearchField.tsx";
 import { LIST_CARD } from "./listStyles.ts";
+import { SearchField } from "./SearchField.tsx";
 
 const MOST_ITEMS = 30;
 

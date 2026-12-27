@@ -1,7 +1,7 @@
 import {
+  computeLineDiff,
   type DiffLine,
   type DiffPart,
-  computeLineDiff,
   groupDiffParts,
 } from "@b4work/contracts/textDiff";
 import { useMemo, useState } from "react";

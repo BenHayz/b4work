@@ -1,7 +1,7 @@
 import type { UserPageTemplate } from "@b4work/contracts";
 import {
-  MAX_USER_PAGE_TEMPLATES,
   MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES,
+  MAX_USER_PAGE_TEMPLATES,
   PAGE_TEMPLATES,
 } from "@b4work/contracts/pageTemplates";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,8 +11,8 @@ import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
-import { Dialog } from "../../ui/Dialog.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { Dialog } from "../../ui/Dialog.tsx";
 import { FIELD } from "../../ui/fieldStyles.ts";
 import { LIST_CARD } from "../../ui/listStyles.ts";
 

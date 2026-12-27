@@ -3,7 +3,7 @@ import { delimiter, join } from "node:path";
 import type { T3Model, T3Project } from "@b4work/contracts";
 import { B4WorkError } from "@b4work/core";
 import { z } from "zod";
-import { PROGRAM_FOLDERS, findProgram, openAddress, runProgram } from "./programs.ts";
+import { findProgram, openAddress, PROGRAM_FOLDERS, runProgram } from "./programs.ts";
 
 // T3 Code is an app for AI agents on this computer. B4Work talks to it through its command, t3,
 // which works while the app is open.

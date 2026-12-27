@@ -1,12 +1,12 @@
 import {
   type BootstrapActiveCycle,
+  cleanLine,
   type FieldDefinition,
   type Label,
   type ModuleId,
   type SpaceWithMeta,
   type Status,
   type StatusGroup,
-  cleanLine,
 } from "@b4work/contracts";
 import { STATUS_KINDS, subtaskStatusChoices, subtaskStatusGroup } from "@b4work/contracts/statuses";
 import { type AgentApi, orIfOff } from "./api.ts";

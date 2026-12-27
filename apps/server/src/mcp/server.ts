@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { B4WORK_VERSION, type ModuleId, agentIdFromClient, cleanText } from "@b4work/contracts";
+import { agentIdFromClient, B4WORK_VERSION, cleanText, type ModuleId } from "@b4work/contracts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
+import { getDefaultTimezoneSync, type TimezoneSync } from "../timezone.ts";
 import type { AgentApi } from "./api.ts";
 import { createProposeAction, listProposals } from "./approvalTools.ts";
 import { Changes } from "./changes.ts";

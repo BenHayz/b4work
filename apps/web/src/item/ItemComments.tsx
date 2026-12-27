@@ -6,11 +6,11 @@ import type {
   SpaceWithMeta,
 } from "@b4work/contracts";
 import {
+  actorName,
+  canEditComment,
   T3_REFUSED_PREFIX,
   T3_SOON_PREFIX,
   T3_WAITING_PREFIX,
-  actorName,
-  canEditComment,
 } from "@b4work/contracts/agents";
 import { findWords, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -30,16 +30,16 @@ import { MAX_COMMENT_LENGTH, useWriting } from "../lib/useWriting.ts";
 import { AddFilesButton } from "../ui/AddFilesButton.tsx";
 import { AnswerButtons } from "../ui/AnswerButtons.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
+import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Badge } from "../ui/ItemBadges.tsx";
 import { LengthNotice } from "../ui/LengthNotice.tsx";
 import { LoadError } from "../ui/LoadError.tsx";
 import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
-import { ReplyButtons, githubSenseUrl, replyHint } from "../ui/ReplyForm.tsx";
+import { githubSenseUrl, ReplyButtons, replyHint } from "../ui/ReplyForm.tsx";
 import { Section } from "../ui/Section.tsx";
 import { useTextareaLinkSuggestions } from "../ui/TextareaLinkSuggestions.tsx";
 import { WriteForm } from "../ui/WriteForm.tsx";
-import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 
 const COMMENTS_PAGE_SIZE = 100;
 const EVENTS_PAGE_SIZE = 50;
@@ -758,6 +758,7 @@ function EditComment(props: {
             in the history of this item, so you can still get it back.
           </p>
           {conflict.clashes.map((clash, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: clashes have no ids and never reorder
             <div key={`${index}-${clash.mine}`} className="grid gap-3 sm:grid-cols-2">
               <section aria-label="You wrote" className="min-w-0 space-y-1">
                 <h3 className="text-xs text-ink-secondary">You wrote</h3>

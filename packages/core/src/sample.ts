@@ -23,7 +23,7 @@ import { B4WorkError } from "./errors.ts";
 import { createHabit, deleteHabit, getHabit, logHabit } from "./habits.ts";
 import { createItem, deleteItem, getItem, updateItem } from "./items.ts";
 import { createLabel, deleteLabel, getLabel } from "./labels.ts";
-import { REVERSIBLE_ACTIONS, deepEqual, safeJsonParse } from "./mappers.ts";
+import { deepEqual, REVERSIBLE_ACTIONS, safeJsonParse } from "./mappers.ts";
 import { createPage, deletePage, getPage } from "./pages.ts";
 import {
   createFieldDefinition,

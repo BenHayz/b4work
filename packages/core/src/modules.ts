@@ -15,7 +15,7 @@ import {
 } from "@b4work/modules";
 import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
-import { type ModuleConfigRow, deepEqual, mapModuleConfigRow, safeJsonParse } from "./mappers.ts";
+import { deepEqual, type ModuleConfigRow, mapModuleConfigRow, safeJsonParse } from "./mappers.ts";
 
 export interface AgentAccess {
   globalMode: GlobalModuleMode;

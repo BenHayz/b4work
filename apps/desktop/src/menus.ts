@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { BrowserWindow, Menu, type MenuItemConstructorOptions, Tray, app } from "electron";
+import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, Tray } from "electron";
 import type { Windows } from "./windows.ts";
 
 /** The menu at the top of the screen. */

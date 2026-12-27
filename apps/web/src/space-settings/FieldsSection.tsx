@@ -6,9 +6,9 @@ import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { FieldDialog } from "./FieldDialog.tsx";
+import { FIELD_TYPES } from "./fieldTypes.ts";
 import { RequestsCard } from "./RequestsCard.tsx";
 import { SettingsList } from "./SettingsList.tsx";
-import { FIELD_TYPES } from "./fieldTypes.ts";
 import type { SectionProps } from "./sections.ts";
 
 const nameOfType = (type: FieldType) => FIELD_TYPES.find((each) => each.type === type)?.name;

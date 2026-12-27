@@ -4,13 +4,13 @@ import {
   constants as fsConstants,
   lstatSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
 } from "node:fs";
 import { dirname, join, posix } from "node:path";
-import { MAX_FILE_BYTES, fileEnding, fileMarkdown, readFileAddress } from "@b4work/contracts";
+import { fileEnding, fileMarkdown, MAX_FILE_BYTES, readFileAddress } from "@b4work/contracts";
 import { z } from "zod";
 import type { B4WorkCore } from "./b4work.ts";
 import { addFile, addressFor, findFile, idOf } from "./files.ts";

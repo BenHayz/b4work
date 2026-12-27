@@ -2,8 +2,8 @@ import { shiftDateKey } from "@b4work/contracts/date";
 import { diffDateKeys } from "@b4work/contracts/recurrence";
 import { useId } from "react";
 import { DateField } from "../../ui/DateField.tsx";
-import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { FIELD } from "../../ui/fieldStyles.ts";
+import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import type { CycleDraft } from "./nextCycle.ts";
 
 const LENGTHS = [

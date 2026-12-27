@@ -1,11 +1,11 @@
 import {
   type ActorType,
+  chatIdFromT3Link,
   type Item,
   T3_REFUSED_PREFIX,
   T3_SOON_PREFIX,
   T3_THREAD_PREFIX,
   T3_WAITING_PREFIX,
-  chatIdFromT3Link,
 } from "@b4work/contracts";
 import type { CoreContext } from "./context.ts";
 import { IS_OPEN_SQL } from "./itemSql.ts";
