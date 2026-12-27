@@ -202,9 +202,9 @@ export const search = defineTool({
 const MAX_MENTIONED_IN = 50;
 
 /** Everything about one item, as `b4work_get_item` and `b4work_start_work` answer it. */
-export async function readItem(api: AgentApi, id: string, names: Names) {
+export async function readItem(api: AgentApi, id: string, names: Names, commentsBefore?: string) {
   const [detail, backlinks] = await Promise.all([
-    api.get<ItemDetail>(path`/api/items/${id}`),
+    api.get<ItemDetail>(path`/api/items/${id}`, commentsBefore ? { commentsBefore } : undefined),
     api.get<ItemBacklinksResponse>(path`/api/items/${id}/backlinks`),
   ]);
   const mentionedItems = await resolveMentionedItems(api, [
@@ -225,11 +225,16 @@ export const getItem = defineTool({
   input: {
     itemId: itemId(),
     history: z.boolean().optional().describe("Also who changed what, and when"),
+    commentsBefore: name()
+      .optional()
+      .describe(
+        "Comment ID to read older comments before (pass nextCommentsBefore or a comment's id)",
+      ),
   },
   async run(input, { api }) {
     const id = await findItemId(api, input.itemId);
     const [item, timeline] = await Promise.all([
-      Names.load(api).then((names) => readItem(api, id, names)),
+      Names.load(api).then((names) => readItem(api, id, names, input.commentsBefore)),
       input.history
         ? api.get<{ entries: ItemTimelineEntry[] }>(path`/api/items/${id}/timeline`, { limit: 50 })
         : undefined,

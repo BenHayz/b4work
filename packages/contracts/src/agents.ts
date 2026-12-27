@@ -101,6 +101,41 @@ export const T3_SOON_PREFIX = "t3-soon:";
 /** Starts the thread id of a reply that did not reach its chat in T3 Code. */
 export const T3_REFUSED_PREFIX = "t3-refused:";
 
+/**
+ * Why a comment cannot be edited by a human user, or `null` if it can.
+ * Only human-authored comments that haven't been delivered to or queued for an agent in T3 Code
+ * may be edited.
+ */
+export function getCommentEditBlockReason(comment: {
+  actorType: string;
+  kind: string;
+  threadId: string | null;
+}): string | null {
+  if (comment.actorType !== "user") {
+    return "Only your own comments can be changed.";
+  }
+  if (
+    comment.threadId?.startsWith(T3_WAITING_PREFIX) ||
+    comment.threadId?.startsWith(T3_SOON_PREFIX)
+  ) {
+    return "This reply is waiting to be sent to the agent, so its text is fixed.";
+  }
+  if (comment.threadId?.startsWith(T3_THREAD_PREFIX)) {
+    return comment.kind === "handoff"
+      ? "This hand-off has already gone to the agent, so it can't be changed here."
+      : "This reply has already gone to the agent, so it can't be changed here.";
+  }
+  return null;
+}
+
+export function canEditComment(comment: {
+  actorType: string;
+  kind: string;
+  threadId: string | null;
+}): boolean {
+  return getCommentEditBlockReason(comment) === null;
+}
+
 const T3_LINK =
   /^(?:t3-thread:\/\/v\d+|t3code(?:-[a-z]+)?:\/\/threads|https:\/\/app\.t3\.codes\/threads)\/[^/\s]+\/([^/?#\s]+)\/?$/;
 
