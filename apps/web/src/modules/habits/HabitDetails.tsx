@@ -87,7 +87,7 @@ export function HabitDetails(props: { entry: HabitWithProgress; todayKey: string
                     <span className="shrink-0 text-ink-muted tabular-nums">
                       {formatHumanDateKey(dateKey)}
                     </span>
-                    <span className="min-w-0 break-words text-ink-primary">{note}</span>
+                    <span className="b4-bidi min-w-0 break-words text-ink-primary">{note}</span>
                   </button>
                 </li>
               ))}
@@ -203,6 +203,7 @@ function DayForm(props: {
       <label className="block space-y-1 text-ink-secondary">
         Note
         <input
+          dir="auto"
           aria-invalid={isTooLong || undefined}
           value={value}
           onChange={(e) => setDraft(e.target.value)}

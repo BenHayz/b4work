@@ -8,6 +8,7 @@ import type { ListItemsParams } from "../../lib/api.ts";
 import { dayInWords, formatHumanDateKey } from "../../lib/date.ts";
 import { formatEffortToDo, isOverCapacity } from "../../lib/dayEffort.ts";
 import { startTimeOf, timeInWords, timeOfDay } from "../../lib/timeOfDay.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { Badge, ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
@@ -269,7 +270,7 @@ function DayList(props: DayProps & { dateKey: string }) {
                 className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: cycle.spaceColor }}
               />
-              <span className="font-medium text-ink-primary">{cycle.name}</span>
+              <span className="b4-bidi font-medium text-ink-primary">{cycle.name}</span>
               <span className="text-ink-muted">
                 {formatDateRange(cycle.startDate, cycle.endDate)}
               </span>
@@ -346,8 +347,13 @@ function EntryRow(props: {
       >
         <Repeat aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" />
         <span className="min-w-0 break-words">
-          {item.title}
-          {item.parentTitle && <span className="text-ink-muted"> · {item.parentTitle}</span>}
+          <Bidi className="b4-bidi">{item.title}</Bidi>
+          {item.parentTitle && (
+            <span className="text-ink-muted">
+              {" "}
+              · <Bidi className="b4-bidi">{item.parentTitle}</Bidi>
+            </span>
+          )}
         </span>
         <span className="mt-0.5 ml-auto shrink-0 text-xs text-ink-muted">Comes back</span>
       </button>

@@ -20,7 +20,7 @@ export function NavItem(props: {
     >
       <span className="flex min-w-0 items-center gap-2.5">
         <span className="shrink-0">{props.icon}</span>
-        <span className="truncate">{props.label}</span>
+        <span className="b4-bidi truncate">{props.label}</span>
       </span>
       {props.badge !== null && props.badge !== undefined && (
         <span

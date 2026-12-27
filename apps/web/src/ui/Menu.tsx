@@ -59,7 +59,7 @@ export function Menu(props: {
         {text ? (
           <>
             {props.icon && <props.icon className="h-3.5 w-3.5" />}
-            {text}
+            <span className="b4-bidi">{text}</span>
             <ChevronDown className="h-3 w-3 text-ink-muted" />
           </>
         ) : (
@@ -109,7 +109,7 @@ export function Menu(props: {
                         />
                       </span>
                     )}
-                    <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                    <span className="b4-bidi min-w-0 flex-1 truncate">{entry.label}</span>
                     {entry.checked && <Check className="h-3.5 w-3.5 shrink-0" />}
                   </>
                 );

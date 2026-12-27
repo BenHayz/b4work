@@ -26,7 +26,7 @@ export function CycleSummaries(props: {
                   to="/s/$slug"
                   params={{ slug: cycle.spaceSlug }}
                   search={{ view: "cycles", cycle: cycle.id }}
-                  className="block max-w-full truncate rounded text-sm text-ink-primary focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                  className="b4-bidi block max-w-full truncate rounded text-sm text-ink-primary focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {cycle.name}
                 </Link>

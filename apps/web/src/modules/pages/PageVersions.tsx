@@ -7,6 +7,7 @@ import { api } from "../../lib/api.ts";
 import { formatMoment } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
@@ -148,12 +149,17 @@ export function PageVersions(props: {
             >
               {before && before.title !== chosen.title && (
                 <p className="border-b border-border-subtle px-3 py-2 text-xs">
-                  New title: <del className="text-ink-muted">{before.title}</del>{" "}
-                  <ins className="text-ink-primary no-underline">{chosen.title}</ins>
+                  New title:{" "}
+                  <del className="text-ink-muted">
+                    <Bidi className="b4-bidi">{before.title}</Bidi>
+                  </del>{" "}
+                  <ins className="text-ink-primary no-underline">
+                    <Bidi className="b4-bidi">{chosen.title}</Bidi>
+                  </ins>
                 </p>
               )}
               {!before ? (
-                <p className="px-3 py-2 text-xs whitespace-pre-wrap text-ink-primary">
+                <p className="b4-bidi px-3 py-2 text-xs whitespace-pre-wrap text-ink-primary">
                   {chosen.contentMd.trim() ? chosen.contentMd : "The page started empty."}
                 </p>
               ) : before.contentMd === chosen.contentMd ? (

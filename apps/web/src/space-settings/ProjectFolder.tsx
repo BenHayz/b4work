@@ -42,6 +42,7 @@ export function ProjectFolder({ space }: { space: Space }) {
         <label htmlFor={inputId}>Folder on this computer</label>
         <SavedInput
           framed
+          dir="ltr"
           id={inputId}
           aria-describedby={`${inputId}-state`}
           aria-invalid={isWrong}

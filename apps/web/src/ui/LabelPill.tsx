@@ -21,7 +21,7 @@ export function LabelPill(props: {
       }}
     >
       <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: hex }} />
-      <span className="max-w-28 truncate">{name}</span>
+      <span className="b4-bidi max-w-28 truncate">{name}</span>
       {props.onRemove && (
         <button
           type="button"

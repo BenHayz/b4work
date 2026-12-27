@@ -363,7 +363,7 @@ export function DayPlan(props: {
           </div>
           <DragOverlay>
             {dragged && (
-              <div className="truncate rounded-lg border border-accent bg-surface-card px-3 py-2 text-sm text-ink-primary shadow-2xl">
+              <div className="b4-bidi truncate rounded-lg border border-accent bg-surface-card px-3 py-2 text-sm text-ink-primary shadow-2xl">
                 {dragged.title}
               </div>
             )}

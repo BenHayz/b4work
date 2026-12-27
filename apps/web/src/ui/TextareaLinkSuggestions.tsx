@@ -7,6 +7,7 @@ import {
   type LinkSuggestionConfig,
   useLinkSuggestions,
 } from "../lib/useLinkSuggestions.ts";
+import { Bidi } from "./BidiText.tsx";
 
 export interface TextareaLinkSuggestionState {
   isOpen: boolean;
@@ -208,14 +209,18 @@ function TextareaSuggestionsList(props: {
             <Icon className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
             <span
               className={`min-w-0 flex-1 truncate ${
-                suggestion.kind === "item" && suggestion.done
-                  ? "text-ink-secondary line-through"
-                  : ""
-              }`}
+                suggestion.kind === "new_page" ? "" : "b4-bidi"
+              } ${suggestion.kind === "item" && suggestion.done ? "text-ink-secondary line-through" : ""}`}
             >
-              {label}
+              {suggestion.kind === "new_page" ? (
+                <>
+                  Link to a new page “<Bidi>{suggestion.title}</Bidi>”
+                </>
+              ) : (
+                label
+              )}
             </span>
-            {hint && <span className="shrink-0 text-[11px] text-ink-muted">{hint}</span>}
+            {hint && <span className="b4-bidi shrink-0 text-[11px] text-ink-muted">{hint}</span>}
           </div>
         );
       })}

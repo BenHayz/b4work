@@ -82,6 +82,7 @@ export function RawMarkdownRecovery(props: RawMarkdownRecoveryProps) {
         <p className="text-xs text-ink-secondary">{message}</p>
       </div>
       <textarea
+        dir="auto"
         aria-label={`${label}, as Markdown`}
         rows={compact ? 8 : 14}
         value={rawText}
@@ -95,7 +96,7 @@ export function RawMarkdownRecovery(props: RawMarkdownRecoveryProps) {
             void handleSave();
           }
         }}
-        className="w-full resize-y rounded-md border border-border-subtle bg-surface-base p-3 font-mono text-[13px] leading-relaxed text-ink-primary focus-visible:outline-hidden focus-visible:border-border-strong focus-visible:ring-2 focus-visible:ring-accent"
+        className="b4-bidi w-full resize-y rounded-md border border-border-subtle bg-surface-base p-3 font-mono text-[13px] leading-relaxed text-ink-primary focus-visible:outline-hidden focus-visible:border-border-strong focus-visible:ring-2 focus-visible:ring-accent"
       />
       {saveError && (
         <p role="alert" className="text-xs text-danger">

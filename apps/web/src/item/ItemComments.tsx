@@ -31,6 +31,7 @@ import { MAX_COMMENT_LENGTH, useWriting } from "../lib/useWriting.ts";
 import { AddFilesButton } from "../ui/AddFilesButton.tsx";
 import { AnswerButtons, QuestionAnswerButtons } from "../ui/AnswerButtons.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
+import { BidiSentence } from "../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Badge } from "../ui/ItemBadges.tsx";
@@ -816,11 +817,13 @@ function Change({
         <FieldChanges changes={entry.changes} />
       ) : entry.redacted ? (
         <p className="text-ink-muted">
-          {entry.summary}
+          <BidiSentence text={entry.summary} />
           <RedactedTag />
         </p>
       ) : (
-        <p className="text-ink-secondary">{entry.summary}</p>
+        <p className="text-ink-secondary">
+          <BidiSentence text={entry.summary} />
+        </p>
       )}
     </div>
   );
@@ -874,7 +877,7 @@ function WriteComment({
         >
           {openQuestions.map((q) => (
             <li key={q.id} className="space-y-1.5">
-              <p className="text-sm break-words text-ink-primary">{q.question}</p>
+              <p className="b4-bidi text-sm break-words text-ink-primary">{q.question}</p>
               {q.answers.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   <QuestionAnswerButtons item={item} question={q} agentsOn={agentsOn} />

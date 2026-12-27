@@ -125,10 +125,10 @@ export function SpaceView(props: {
                 className="h-3 w-3 shrink-0 rounded-full"
                 style={{ backgroundColor: space.color }}
               />
-              <span className="min-w-0 break-words">{space.name}</span>
+              <span className="b4-bidi min-w-0 break-words">{space.name}</span>
             </h1>
             {space.description && (
-              <p className="mt-1 text-xs text-ink-secondary">{space.description}</p>
+              <p className="b4-bidi mt-1 text-xs text-ink-secondary">{space.description}</p>
             )}
             {props.sample?.spaceId === space.id && (
               <div className="mt-2">

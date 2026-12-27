@@ -29,6 +29,7 @@ import { dayInWords } from "../../lib/date.ts";
 import { formatDaySumCompact } from "../../lib/dayEffort.ts";
 import { isEditableElement, isFieldGoneSuppressed } from "../../lib/shortcutState.ts";
 import { TIMES_OF_DAY, timeOfDay } from "../../lib/timeOfDay.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { AddOnDay } from "./AddOnDay.tsx";
 import type { CalendarContext } from "./context.ts";
 import { DayLink } from "./DayLink.tsx";
@@ -149,7 +150,7 @@ export function BigCalendar(props: {
       </div>
       <DragOverlay dropAnimation={null}>
         {dragged && (
-          <div className="w-fit max-w-56 truncate rounded border border-accent bg-surface-card px-2 py-1 text-xs text-ink-primary shadow-2xl">
+          <div className="b4-bidi w-fit max-w-56 truncate rounded border border-accent bg-surface-card px-2 py-1 text-xs text-ink-primary shadow-2xl">
             {("entry" in dragged ? dragged.entry.item : dragged.item).title}
           </div>
         )}
@@ -396,7 +397,15 @@ function CycleWeekRow(props: { lanes: readonly CycleWeekSegment[][]; hidesSpaces
                           : "bg-[color-mix(in_oklab,var(--cycle-tint)_14%,var(--color-surface-elevated))] text-ink-primary hover:bg-[color-mix(in_oklab,var(--cycle-tint)_24%,var(--color-surface-elevated))]"
                     }`}
                   >
-                    <span className="min-w-0 flex-1 truncate font-medium">{label}</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      <Bidi className="b4-bidi">{cycle.name}</Bidi>
+                      {!props.hidesSpaces && (
+                        <>
+                          {" "}
+                          · <Bidi className="b4-bidi">{cycle.spaceName}</Bidi>
+                        </>
+                      )}
+                    </span>
                     {seg.endsThisWeek && (
                       <span
                         aria-hidden="true"

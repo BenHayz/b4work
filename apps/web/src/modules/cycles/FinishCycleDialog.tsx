@@ -9,6 +9,7 @@ import { useTodayDateKey } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { invalidateUndoableQueries } from "../../lib/useItemMutations.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
+import { BidiSentence } from "../../ui/BidiText.tsx";
 import { PRIMARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
@@ -190,7 +191,7 @@ function Option(props: {
           className="translate-y-0.5 accent-accent"
         />
         <span className="min-w-0">
-          {props.label}
+          <BidiSentence text={props.label} />
           {props.note && <span className="ml-2 text-xs text-ink-muted">{props.note}</span>}
         </span>
       </label>

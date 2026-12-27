@@ -156,6 +156,7 @@ export function AddFocusDialog(props: {
       <label className="grid gap-1">
         <span>Note (optional)</span>
         <input
+          dir="auto"
           aria-invalid={isNoteTooLong || undefined}
           value={note}
           onChange={(e) => setNote(e.target.value)}
@@ -248,6 +249,7 @@ function TextField(props: {
     <label className="grid gap-1">
       <span>{props.label}</span>
       <input
+        dir="auto"
         maxLength={props.maxLength}
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}

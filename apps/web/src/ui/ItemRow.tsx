@@ -3,6 +3,7 @@ import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import type { ReactNode } from "react";
 import type { ItemSelection } from "../lib/useItemSelection.ts";
 import { useNearScreen } from "../lib/useNearScreen.ts";
+import { Bidi } from "./BidiText.tsx";
 import { CompleteButton } from "./CompleteButton.tsx";
 import { SelectBox } from "./SelectBox.tsx";
 
@@ -96,10 +97,16 @@ export function ItemRow(props: {
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
           }`}
         >
-          <span className="line-clamp-3 break-words">
-            {props.titlePrefix && <span className="text-ink-secondary">{props.titlePrefix} </span>}
-            {props.displayTitle ?? item.title}
-          </span>
+          {props.titlePrefix ? (
+            <span className="line-clamp-3 break-words">
+              <span className="text-ink-secondary">{props.titlePrefix} </span>
+              <Bidi className="b4-bidi">{props.displayTitle ?? item.title}</Bidi>
+            </span>
+          ) : (
+            <span className="b4-bidi line-clamp-3 break-words">
+              {props.displayTitle ?? item.title}
+            </span>
+          )}
         </button>
         {isNear && (
           <div className="flex min-h-7.5 max-w-full flex-wrap items-center gap-1.5 py-1 empty:hidden">

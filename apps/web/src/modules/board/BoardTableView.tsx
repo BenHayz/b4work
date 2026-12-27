@@ -188,7 +188,7 @@ export default function BoardTableView(props: SpaceViewProps) {
                 <th
                   key={field.id}
                   scope="col"
-                  className={`truncate px-3.5 font-medium ${
+                  className={`b4-bidi truncate px-3.5 font-medium ${
                     field.type === "number" ? "text-right" : ""
                   }`}
                 >
@@ -302,7 +302,7 @@ function TableRow(props: { item: Item; table: Table }) {
                 item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined
               }
               onClick={() => view.onOpenItem(item.id)}
-              className={`block max-w-full rounded text-left text-sm focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`b4-bidi block max-w-full rounded text-left text-sm focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
                 isNear ? "truncate" : ""
               } ${isClosed ? "text-ink-muted line-through" : "text-ink-primary"}`}
             >
@@ -407,7 +407,7 @@ function TableFields(props: { item: Item; table: Table }) {
         {item.waitingOn === "other" && item.waitingNote?.trim() && (
           <p
             title={item.waitingNote.trim()}
-            className="max-w-44 truncate px-1.5 text-[11px] leading-4 text-ink-muted"
+            className="b4-bidi max-w-44 truncate px-1.5 text-[11px] leading-4 text-ink-muted"
           >
             {item.waitingNote.trim()}
           </p>
@@ -499,7 +499,7 @@ function FieldColumns(props: {
                     }
                     className="h-3.5 w-3.5 accent-accent"
                   />
-                  <span className="truncate">{field.label}</span>
+                  <span className="b4-bidi truncate">{field.label}</span>
                 </label>
               );
             })}

@@ -3,6 +3,7 @@ import { useEditorState } from "@tiptap/react";
 import { CheckCircle2, Circle, FilePlus2, FileText, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { type LinkSuggestionConfig, useLinkSuggestions } from "../lib/useLinkSuggestions.ts";
+import { BidiSentence } from "../ui/BidiText.tsx";
 import type { Block } from "./blocks.ts";
 import { findBlocks } from "./blocks.ts";
 import { closeSuggestions, type Typed, typedText } from "./suggest.ts";
@@ -228,14 +229,14 @@ function OptionList(props: {
         >
           <option.icon className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
           <span
-            className={`min-w-0 flex-1 truncate ${
+            className={`b4-bidi min-w-0 flex-1 truncate ${
               option.done ? "text-ink-secondary line-through" : ""
             }`}
           >
-            {option.label}
+            <BidiSentence text={option.label} />
           </span>
           {option.hint && (
-            <span className="shrink-0 text-[11px] text-ink-muted">{option.hint}</span>
+            <span className="b4-bidi shrink-0 text-[11px] text-ink-muted">{option.hint}</span>
           )}
         </div>
       ))}

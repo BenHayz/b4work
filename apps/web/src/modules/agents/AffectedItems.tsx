@@ -40,12 +40,12 @@ export function AffectedItems(props: {
                 <button
                   type="button"
                   onClick={() => props.onOpenItem(item.id)}
-                  className="max-w-full truncate text-left text-ink-primary hover:underline"
+                  className="b4-bidi max-w-full truncate text-left text-ink-primary hover:underline"
                 >
                   {item.title}
                 </button>
               )}
-              {item.context && <span className="text-ink-muted">{item.context}</span>}
+              {item.context && <span className="b4-bidi text-ink-muted">{item.context}</span>}
             </li>
           ))}
         </ul>

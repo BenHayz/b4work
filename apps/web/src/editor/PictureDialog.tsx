@@ -56,6 +56,7 @@ export function PictureDialog({ editor, onClose }: { editor: Editor; onClose: ()
             <span>{picture ? "Address of the picture" : "Or its address on the web"}</span>
             <input
               required
+              dir="ltr"
               value={address}
               onChange={(event) => {
                 setAddress(event.target.value);
@@ -69,6 +70,7 @@ export function PictureDialog({ editor, onClose }: { editor: Editor; onClose: ()
         <label className="block space-y-1 text-xs">
           <span>What it shows, for people who cannot see it</span>
           <input
+            dir="auto"
             value={description}
             onChange={(event) => setDescription(event.target.value)}
             className={FIELD}

@@ -138,7 +138,7 @@ export function WaitingRow(props: {
               <ul aria-label={`Open questions on "${item.title}"`} className="space-y-2">
                 {openQuestions.map((q) => (
                   <li key={q.id} className="space-y-1">
-                    <p className="text-sm break-words text-ink-secondary">
+                    <p className="b4-bidi text-sm break-words text-ink-secondary">
                       <WaitingNote text={q.question} />
                     </p>
                     {q.answers.length > 0 && (
@@ -158,7 +158,7 @@ export function WaitingRow(props: {
               </ul>
             ) : (
               item.waitingNote && (
-                <p className="text-sm break-words text-ink-secondary">
+                <p className="b4-bidi text-sm break-words text-ink-secondary">
                   <WaitingNote text={item.waitingNote} />
                 </p>
               )
@@ -547,7 +547,7 @@ function RowLink(props: { href: string; children: ReactNode }) {
       href={props.href}
       target="_blank"
       rel="noopener noreferrer"
-      className={`${ROW_CONTROL} inline-block max-w-72 truncate align-bottom text-link hover:underline`}
+      className={`${ROW_CONTROL} b4-bidi inline-block max-w-72 truncate align-bottom text-link hover:underline`}
     >
       {props.children}
     </a>

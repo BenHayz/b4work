@@ -147,7 +147,7 @@ export function SubtaskChecklist(props: {
                     data-subtask-title=""
                     data-item-trigger={subtask.id}
                     onClick={() => props.onOpenItem(subtask.id)}
-                    className={`max-w-full rounded text-left break-words focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`b4-bidi max-w-full rounded text-left break-words focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
                       isDone ? "text-ink-muted line-through" : "text-ink-primary"
                     }`}
                   >
@@ -182,6 +182,7 @@ export function SubtaskChecklist(props: {
             <div className="flex items-center gap-1.5">
               <input
                 ref={addInputRef}
+                dir="auto"
                 // biome-ignore lint/a11y/noAutofocus: only when someone asks for it
                 autoFocus={props.autoFocus}
                 aria-label={`Add subtask to ${parentItem.title}`}

@@ -7,6 +7,7 @@ import { useId, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { dayInWords, weekdayLetter } from "../../lib/date.ts";
 import { useUndoableChange } from "../../lib/useUndoableChange.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { Menu } from "../../ui/Menu.tsx";
 import { HabitDetails } from "./HabitDetails.tsx";
 import { useLogHabit } from "./useLogHabit.ts";
@@ -42,7 +43,7 @@ export function HabitRow(props: {
               onClick={() => setIsOpen(!isOpen)}
               className="group flex max-w-full items-center gap-1 rounded text-left text-sm text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <span className="truncate">{habit.title}</span>
+              <span className="b4-bidi truncate">{habit.title}</span>
               <ChevronRight
                 className={`h-3.5 w-3.5 shrink-0 text-ink-muted group-hover:text-ink-primary ${
                   isOpen ? "rotate-90" : ""
@@ -50,7 +51,12 @@ export function HabitRow(props: {
               />
             </button>
             <p className="text-xs text-ink-secondary">
-              {[props.spaceName, ...describeHabitWeek(entry)].filter(Boolean).join(" · ")}
+              {props.spaceName && (
+                <>
+                  <Bidi className="b4-bidi">{props.spaceName}</Bidi> ·{" "}
+                </>
+              )}
+              {describeHabitWeek(entry).join(" · ")}
             </p>
           </div>
         </div>

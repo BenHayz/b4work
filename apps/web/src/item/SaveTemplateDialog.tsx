@@ -2,6 +2,7 @@ import type { Item, Label, Space } from "@b4work/contracts";
 import { useId, useState } from "react";
 import { api } from "../lib/api.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { PRIMARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
@@ -62,8 +63,8 @@ export function SaveTemplateDialog(props: {
       }
     >
       <p>
-        New items in {space.name} can then start with the same title, notes, priority, labels and
-        subtasks.
+        New items in <Bidi>{space.name}</Bidi> can then start with the same title, notes, priority,
+        labels and subtasks.
         {subtasks.length > MOST_SUBTASKS && ` Only the first ${MOST_SUBTASKS} subtasks fit in.`}
       </p>
       <form
@@ -77,6 +78,7 @@ export function SaveTemplateDialog(props: {
           Name
           <input
             required
+            dir="auto"
             maxLength={80}
             value={name}
             onChange={(event) => setName(event.target.value)}

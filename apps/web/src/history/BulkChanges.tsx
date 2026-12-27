@@ -20,6 +20,7 @@ import { formatMoment } from "../lib/date.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useToast } from "../lib/toast.tsx";
 import { useSafeUndo } from "../lib/useItemMutations.ts";
+import { Bidi, BidiSentence } from "../ui/BidiText.tsx";
 import { QUIET_BUTTON } from "../ui/buttonStyles.ts";
 import { LoadError } from "../ui/LoadError.tsx";
 import { LIST_CARD } from "../ui/listStyles.ts";
@@ -317,18 +318,18 @@ function KeptItemLine(props: {
   const content =
     onOpen && idx !== -1 ? (
       <>
-        {item.reason.slice(0, idx)}
+        <BidiSentence text={item.reason.slice(0, idx)} />
         <button
           type="button"
           onClick={onOpen}
           className="font-medium text-ink-primary underline decoration-border-strong underline-offset-2 hover:text-accent"
         >
-          {quoted}
+          “<Bidi>{item.title}</Bidi>”
         </button>
-        {item.reason.slice(idx + quoted.length)}
+        <BidiSentence text={item.reason.slice(idx + quoted.length)} />
       </>
     ) : (
-      item.reason
+      <BidiSentence text={item.reason} />
     );
 
   return (
@@ -355,7 +356,7 @@ function ChangeText(props: {
 }) {
   const { event, text, onOpenItem } = props;
   if (!onOpenItem || event?.entityType !== "item" || event.action.endsWith(".deleted")) {
-    return <>{text}</>;
+    return <BidiSentence text={text} />;
   }
   return (
     <button
@@ -363,7 +364,7 @@ function ChangeText(props: {
       onClick={() => onOpenItem(event.entityId)}
       className="text-left break-words hover:underline"
     >
-      {text}
+      <BidiSentence text={text} />
     </button>
   );
 }

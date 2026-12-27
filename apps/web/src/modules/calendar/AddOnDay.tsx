@@ -51,6 +51,7 @@ export function AddOnDay(props: { dateKey: string; context: CalendarContext; sma
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
+        dir="auto"
         aria-label={`New item for ${dayInWords(dateKey, todayKey)}`}
         aria-invalid={isTooLong || undefined}
         value={text}
