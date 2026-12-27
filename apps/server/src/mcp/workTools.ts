@@ -6,7 +6,7 @@ import {
 } from "@b4work/contracts";
 import { z } from "zod";
 import { describeItem } from "./describe.ts";
-import { findItemId } from "./ids.ts";
+import { findItemId, shortId } from "./ids.ts";
 import { priority } from "./itemInput.ts";
 import { readItem } from "./itemTools.ts";
 import { Names } from "./names.ts";
@@ -86,7 +86,13 @@ export const askHuman = defineTool({
       },
     });
     changes.end();
-    return { ...describeItem(result, names), batchId };
+    const waitCommand = `b4work wait ${shortId(result.id)}`;
+    return {
+      ...describeItem(result, names),
+      batchId,
+      waitCommand,
+      tip: `To wait for the user's answer in the background, run \`${waitCommand}\` in a terminal (exits 0 with the answer, 2 on timeout, 3 if canceled/taken back).`,
+    };
   },
 });
 
@@ -116,6 +122,19 @@ export const finishWork = defineTool({
       payload: { ...input, itemId: await findItemId(api, input.itemId), addLinks },
     });
     changes.end();
-    return { ...describeItem(result, names), batchId };
+    const waitCommand =
+      input.needsReview !== false && result.waitingOn === "me"
+        ? `b4work wait ${shortId(result.id)}`
+        : undefined;
+    return {
+      ...describeItem(result, names),
+      batchId,
+      ...(waitCommand
+        ? {
+            waitCommand,
+            tip: `To wait for the user's review in the background, run \`${waitCommand}\` in a terminal (exits 0 on approval or change request, 2 on timeout, 3 if closed/taken back).`,
+          }
+        : {}),
+    };
   },
 });

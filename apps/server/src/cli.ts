@@ -56,6 +56,7 @@ import {
   runTodayCommand,
   runTrashCommand,
   runUndoCommand,
+  runWaitCommand,
 } from "./cli-commands.ts";
 import { runCyclesCommand } from "./cli-cycles.ts";
 import { EMAIL_VALUE_FLAGS, runEmailCommand } from "./cli-email.ts";
@@ -630,6 +631,29 @@ async function main(): Promise<void> {
       body: parsed.positionals.slice(1).join(" "),
       handback,
       waitingNote: parsed.flags.get("--note"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "wait") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "wait",
+      new Set(["--db", "--port", "--host", "--timeout"]),
+      new Set(["--json"]),
+    );
+    if (parsed.positionals.length !== 1) {
+      throw new CliExitError(
+        1,
+        "Usage: b4work wait <id-or-prefix> [--timeout <seconds|duration>] [--json]",
+      );
+    }
+    const code = await runWaitCommand({
+      idOrPrefix: parsed.positionals[0] ?? "",
+      timeout: parsed.flags.get("--timeout"),
       json: parsed.bools.has("--json"),
       ...buildCliConnArgs(parsed.flags),
     });

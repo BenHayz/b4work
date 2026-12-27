@@ -1,6 +1,7 @@
-import type { BootstrapPayload } from "@b4work/contracts";
+import type { BootstrapPayload, Item } from "@b4work/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useMemo } from "react";
 import { BulkChangeList, useBulkChanges } from "../../history/BulkChanges.tsx";
 import { api } from "../../lib/api.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
@@ -40,11 +41,41 @@ export function AgentWork(props: {
   const needsMe = useWaitingItems("me", spaceId);
   const withAgents = useWaitingItems("agent", spaceId);
   const withAgentsCount = withAgents.data?.total ?? 0;
+  const withAgentsItems = withAgents.data?.items ?? [];
+  const unreadAnswerIds = useMemo(
+    () => new Set(withAgents.data?.unreadAnswerItemIds ?? []),
+    [withAgents.data?.unreadAnswerItemIds],
+  );
+  const unreadItems = useMemo(
+    () => withAgentsItems.filter((item) => unreadAnswerIds.has(item.id)),
+    [withAgentsItems, unreadAnswerIds],
+  );
+  const workingItems = useMemo(
+    () => withAgentsItems.filter((item) => !unreadAnswerIds.has(item.id)),
+    [withAgentsItems, unreadAnswerIds],
+  );
   const changes = useBulkChanges({ actorType: "agent", spaceId });
   const hasRules = Boolean(useRules(spaceId).data?.standingOrders.length);
   const actions = useItemActions();
   const { openPage } = useOpenPage({ bootstrap, spaceId: spaceId ?? null, tabSpaceId: spaceId });
   const { isOn: canStartAgents } = useT3();
+
+  const renderRows = (items: readonly Item[], hasUnreadAnswer = false) => (
+    <div className={LIST_CARD}>
+      {items.map((item) => (
+        <WaitingRow
+          key={item.id}
+          item={item}
+          bootstrap={bootstrap}
+          actions={actions}
+          blockerCount={withAgents.data?.activeBlockerCounts?.[item.id]}
+          hideSpace={Boolean(spaceId)}
+          hasUnreadAnswer={hasUnreadAnswer}
+          onOpenItem={onOpenItem}
+        />
+      ))}
+    </div>
+  );
 
   return (
     <>
@@ -64,19 +95,34 @@ export function AgentWork(props: {
               onRetry={() => void withAgents.refetch()}
             />
           ) : withAgentsCount > 0 ? (
-            <div className={LIST_CARD}>
-              {withAgents.data?.items.map((item) => (
-                <WaitingRow
-                  key={item.id}
-                  item={item}
-                  bootstrap={bootstrap}
-                  actions={actions}
-                  blockerCount={withAgents.data.activeBlockerCounts?.[item.id]}
-                  hideSpace={Boolean(spaceId)}
-                  onOpenItem={onOpenItem}
-                />
-              ))}
-            </div>
+            unreadItems.length > 0 ? (
+              <div className="space-y-4">
+                <section aria-label="Answered, not read yet" className="space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-medium text-ink-secondary">
+                      Answered, not read yet
+                    </h3>
+                    <span className="text-xs text-ink-muted tabular-nums">
+                      {unreadItems.length}
+                    </span>
+                  </div>
+                  {renderRows(unreadItems, true)}
+                </section>
+                {workingItems.length > 0 && (
+                  <section aria-label="Working on it" className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-xs font-medium text-ink-secondary">Working on it</h3>
+                      <span className="text-xs text-ink-muted tabular-nums">
+                        {workingItems.length}
+                      </span>
+                    </div>
+                    {renderRows(workingItems, false)}
+                  </section>
+                )}
+              </div>
+            ) : (
+              renderRows(withAgentsItems, false)
+            )
           ) : (
             <p className="text-sm text-ink-secondary">
               {withAgents.data

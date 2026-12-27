@@ -2485,7 +2485,13 @@ function parseB4WorkJson(
   const comments: PlannedComment[] = [];
   const seenCommentOriginalIds = new Set<string>();
   if (Array.isArray(obj.itemComments)) {
-    const validKinds = new Set<ItemCommentKind>(["note", "question", "answer", "handoff"]);
+    const validKinds = new Set<ItemCommentKind>([
+      "note",
+      "question",
+      "answer",
+      "handoff",
+      "approved",
+    ]);
     const validActors = new Set<ActorType>(["user", "agent", "system"]);
     for (const rawCmt of obj.itemComments) {
       if (!rawCmt || typeof rawCmt !== "object") continue;
@@ -2524,9 +2530,10 @@ function parseB4WorkJson(
         typeof c.kind === "string" && validKinds.has(c.kind as ItemCommentKind)
           ? (c.kind as ItemCommentKind)
           : "note";
-      if (actorType === "agent" && kind === "answer") {
+      if (actorType === "agent" && (kind === "answer" || kind === "approved")) {
+        const originalKind = kind;
         kind = "note";
-        warnings.push('Downgraded imported agent comment with kind "answer" to "note".');
+        warnings.push(`Downgraded imported agent comment with kind "${originalKind}" to "note".`);
       }
       const actorId =
         typeof c.actorId === "string" && c.actorId.trim()

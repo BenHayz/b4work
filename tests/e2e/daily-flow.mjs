@@ -926,9 +926,7 @@ async function run() {
       .getByRole("textbox", { name: 'Reply to "v07 Thread Handback Item"' })
       .fill("Yes, ship PKCE S256 now.");
     await page.getByRole("button", { name: "Reply to the agent" }).click();
-    await page
-      .getByText('Replied, and "v07 Thread Handback Item" is with the agent again')
-      .waitFor();
+    await page.getByText("Answered. Tell the agent to go on").waitFor();
 
     // The item shows the comments, and the rest of its history on request
     await page.goto(`${baseUrl}/s/work?view=list&item=${threadItemRes.item.id}`, {

@@ -267,12 +267,16 @@ function enforceAgentBulkLimits(
   }
 }
 
-function assertAgentCannotPostAnswer(principal: RequestPrincipal | undefined, body: unknown): void {
+function assertAgentCannotPostHumanCommentKind(
+  principal: RequestPrincipal | undefined,
+  body: unknown,
+): void {
   if (principal !== "agent") return;
-  if (body && typeof body === "object" && (body as { kind?: unknown }).kind === "answer") {
+  const kind = body && typeof body === "object" ? (body as { kind?: unknown }).kind : undefined;
+  if (kind === "answer" || kind === "approved") {
     throw new B4WorkError(
       "FORBIDDEN",
-      'Scoped agent token cannot post comments with kind "answer"',
+      `Scoped agent token cannot post comments with kind "${kind}"`,
     );
   }
 }
@@ -855,7 +859,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       backupHomeDir: options.backupHomeDir,
     });
     if (principal === "agent") {
-      return c.json(filterBootstrapForAgent(core, payload, core.getAgentAccess()));
+      return c.json(
+        filterBootstrapForAgent(core, payload, core.getAgentAccess(), resolveActor(c.req.raw).id),
+      );
     }
     return c.json(payload);
   });
@@ -867,6 +873,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   const MAX_CONCURRENT_SSE_STREAMS = 32;
   const SSE_BURST_COALESCE_THRESHOLD = 64;
   const activeSseCleanups = new Set<() => void>();
+  const activeReadNotifiers = new Set<(itemId: string) => void>();
+
+  function notifyAgentRead(itemId: string): void {
+    for (const notify of activeReadNotifiers) {
+      notify(itemId);
+    }
+  }
 
   // The CLI and direct-SQLite MCP servers write without telling this process, so check for new
   // events every second while at least one stream is open.
@@ -908,6 +921,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       let keepalive: ReturnType<typeof setInterval> | null = null;
       let unsubscribe: (() => void) | null = null;
       let unsubscribeTimezone: (() => void) | null = null;
+      let notifyRead: ((itemId: string) => void) | null = null;
       let pendingWrites = 0;
       let coalescedBurst: {
         seq: number;
@@ -933,6 +947,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           unsubscribeTimezone = null;
         }
         activeSseCleanups.delete(cleanup);
+        if (notifyRead) {
+          activeReadNotifiers.delete(notifyRead);
+          notifyRead = null;
+        }
         stopExternalEventCheckWhenIdle();
         options.shutdownSignal?.removeEventListener("abort", cleanup);
         resolveStream?.();
@@ -1022,6 +1040,24 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         });
       });
 
+      notifyRead = (itemId: string) => {
+        if (finished || replaying) return;
+        enqueueWrite({
+          event: "change",
+          data: JSON.stringify({
+            seq: 0,
+            id: `agent-read:${itemId}`,
+            action: "item.agent_read",
+            entityType: "item",
+            entityId: itemId,
+            summary: "Agent read item",
+            actorType: "agent",
+            createdAt: core.nowIso(),
+          }),
+        });
+      };
+      activeReadNotifiers.add(notifyRead);
+
       try {
         const latest = core.listEvents({ limit: 1 })[0]?.seq ?? 0;
 
@@ -1104,7 +1140,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       enforceAgentBulkLimits("agent", (body as { ids: string[] }).ids);
     }
     if (commandId === "items.add_comment") {
-      assertAgentCannotPostAnswer(principal, body);
+      assertAgentCannotPostHumanCommentKind(principal, body);
     }
     const result = commands.execute(commandId, body, resolveMutationOptions(c.req.raw));
     if (
@@ -1684,6 +1720,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const subtaskCounts = core.getSubtaskCounts(itemIds);
     const activeBlockerCounts = core.getActiveBlockerCounts(itemIds);
     const activeBlockingCounts = core.getActiveBlockingCounts(itemIds);
+    const unreadAnswerItemIds = core.getUnreadAnswerItemIds(
+      itemIds,
+      isAgent ? { agentKey: resolveActor(c.req.raw).id, includeT3Delivered: true } : undefined,
+    );
     return c.json({
       items,
       total,
@@ -1693,6 +1733,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       subtaskCounts,
       activeBlockerCounts,
       activeBlockingCounts,
+      ...(unreadAnswerItemIds.length > 0 ? { unreadAnswerItemIds } : {}),
     });
   });
 
@@ -1723,6 +1764,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const comments = newest.slice(-MAX_COMMENTS);
     const hasMoreComments = newest.length > comments.length;
     const linkedPages = filterItems(core.listLinkedPagesForItem(item.id));
+    if (isAgent && !commentsBefore) {
+      if (core.recordAgentItemRead(item.id, resolveActor(c.req.raw).id)) {
+        notifyAgentRead(item.id);
+      }
+    }
+    const latestUserAnswer = core.getLatestUserAnswerForItem(item.id);
     return c.json({
       item,
       subtasks,
@@ -1733,6 +1780,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       hasMoreComments,
       linkedPages,
       hasT3Chat: getItemChats(core, [item]).has(item.id),
+      ...(latestUserAnswer ? { latestUserAnswer } : {}),
     });
   });
 
@@ -1978,7 +2026,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const query = BootstrapQuerySchema.parse({ date: c.req.query("date") || undefined });
     const summary = core.getTodaySummary(query.date);
     if (requestPrincipal.get(c.req.raw) === "agent") {
-      return c.json({ summary: filterTodaySummaryForAgent(core, summary, core.getAgentAccess()) });
+      return c.json({
+        summary: filterTodaySummaryForAgent(
+          core,
+          summary,
+          core.getAgentAccess(),
+          resolveActor(c.req.raw).id,
+        ),
+      });
     }
     return c.json({ summary });
   });

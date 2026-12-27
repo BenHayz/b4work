@@ -1193,6 +1193,29 @@ export const TodayReorderItemsInputSchema = z.object({
 });
 export type TodayReorderItemsInput = z.infer<typeof TodayReorderItemsInputSchema>;
 
+export const AnsweredByUserKindSchema = z.enum(["answer", "changes", "approved"]);
+export type AnsweredByUserKind = z.infer<typeof AnsweredByUserKindSchema>;
+
+export const AnsweredByUserItemSchema = z.object({
+  itemId: z.string(),
+  title: z.string(),
+  spaceId: z.string().nullable(),
+  kind: AnsweredByUserKindSchema,
+  question: z.string().nullable(),
+  answer: z.string(),
+  answeredAt: z.string(),
+});
+export type AnsweredByUserItem = z.infer<typeof AnsweredByUserItemSchema>;
+
+export const LatestUserAnswerSchema = z.object({
+  commentId: z.string(),
+  kind: AnsweredByUserKindSchema,
+  question: z.string().nullable(),
+  answer: z.string(),
+  answeredAt: z.string(),
+});
+export type LatestUserAnswer = z.infer<typeof LatestUserAnswerSchema>;
+
 export const TodaySummarySchema = z.object({
   dateKey: DateKeySchema,
   needsMeItems: z.array(ItemSchema),
@@ -1208,6 +1231,7 @@ export const TodaySummarySchema = z.object({
   scheduledDoneTotal: z.number().int().min(0).optional(),
   waitingOnAgentItems: z.array(ItemSchema),
   waitingOnAgentTotal: z.number().int().min(0).optional(),
+  unreadAnswerItemIds: z.array(z.string()).optional(),
   laterCount: z.number().int(),
   activeBlockerCounts: z.record(z.string(), z.number().int().min(0)).optional(),
   activeBlockingCounts: z.record(z.string(), z.number().int().min(0)).optional(),
@@ -2414,6 +2438,8 @@ export const BootstrapPayloadSchema = z.object({
   requireBrowserToken: z.boolean().optional(),
   /** Optional planned daily capacity in minutes (e.g. 360 for 6h), or null when unset. */
   dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
+  /** Agent-only: unread user answers, change requests, and recent Looks good approvals. */
+  answeredByUser: z.array(AnsweredByUserItemSchema).optional(),
   counts: z.object({
     intake: z.number().int(),
     today: z.number().int(),
@@ -2886,7 +2912,7 @@ export type WorkspaceImportCommitResult = z.infer<typeof WorkspaceImportCommitRe
 // Item Thread Comments & Per-Item Activity Timeline (v0.7 Wave 14A)
 // ---------------------------------------------------------------------------
 
-export const ItemCommentKindSchema = z.enum(["note", "question", "answer", "handoff"]);
+export const ItemCommentKindSchema = z.enum(["note", "question", "answer", "handoff", "approved"]);
 export type ItemCommentKind = z.infer<typeof ItemCommentKindSchema>;
 
 export const ItemCommentSchema = z.object({
@@ -2934,6 +2960,7 @@ export const ReplyToItemInputSchema = z.object({
   itemId: z.string().min(1),
   body: z.string().trim().min(1).max(4000),
   handback: ReplyHandbackModeSchema.default("agent"),
+  kind: z.enum(["answer", "approved"]).optional(),
   waitingNote: z.string().trim().max(500).nullable().optional(),
   expectedVersion: z.number().int().positive().optional(),
   /** Gives the user a few seconds to take it back before an agent in T3 Code gets it. */
@@ -2945,6 +2972,7 @@ export const ReplyToItemResultSchema = z.object({
   item: ItemSchema,
   comment: ItemCommentSchema,
   batchId: z.string(),
+  openSubtaskIds: z.array(z.string()).optional(),
 });
 export type ReplyToItemResult = z.infer<typeof ReplyToItemResultSchema>;
 

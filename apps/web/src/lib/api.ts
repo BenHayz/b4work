@@ -758,6 +758,7 @@ export const api = {
       subtaskCounts: Record<string, SubtaskCount>;
       activeBlockerCounts?: Record<string, number>;
       activeBlockingCounts?: Record<string, number>;
+      unreadAnswerItemIds?: string[];
     }>(`/api/items${suffix}`);
   },
 

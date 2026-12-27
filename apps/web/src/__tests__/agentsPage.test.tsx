@@ -936,7 +936,7 @@ describe("the Agents page", () => {
       expect(send.disabled).toBe(true);
       fireEvent.change(text, { target: { value: " Blue " } });
       fireEvent.click(send);
-      await screen.findByText('Replied, and "Which colour?" is with the agent again');
+      await screen.findByText("Answered. Tell the agent to go on");
       expect(reply).toHaveBeenCalledWith("Which colour?", {
         body: "Blue",
         handback: "agent",

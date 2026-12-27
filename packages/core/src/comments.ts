@@ -12,7 +12,13 @@ import {
   type UpdateItemCommentInput,
   getCommentEditBlockReason,
 } from "@b4work/contracts";
-import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
+import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.ts";
+import {
+  type CoreContext,
+  DEFAULT_ACTOR,
+  type ItemUpdateEffects,
+  type MutationOptions,
+} from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { toHistoryEntries } from "./fieldChanges.ts";
 import { resolveEntityId } from "./ids.ts";
@@ -314,9 +320,9 @@ export function createItemComment(
   const actor = options.actor ?? DEFAULT_ACTOR;
   const kind: ItemCommentKind = input.kind ?? "note";
 
-  // Anti-impersonation invariant: agents may NEVER forge human "answer" entries!
-  if (actor.type === "agent" && kind === "answer") {
-    throw new B4WorkError("FORBIDDEN", 'Agents cannot post comments with kind "answer"');
+  // Anti-impersonation invariant: agents may NEVER forge human "answer" or "approved" entries!
+  if (actor.type === "agent" && (kind === "answer" || kind === "approved")) {
+    throw new B4WorkError("FORBIDDEN", `Agents cannot post comments with kind "${kind}"`);
   }
 
   return ctx.conn.transaction(() => {
@@ -326,6 +332,12 @@ export function createItemComment(
     }
     if (actor.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(item.spaceId);
+    }
+
+    // When an agent resumes by posting a comment on an item still showing the user's answer
+    // text (e.g. "June") in waitingNote, clear that stale human text in the same batch.
+    if (actor.type === "agent" && isWaitingNoteFromUserAnswer(ctx, item)) {
+      ctx.updateItem(item.id, { waitingNote: null }, options);
     }
 
     const id = resolveEntityId(
@@ -348,6 +360,10 @@ export function createItemComment(
       )
       .run(id, item.id, actor.type, actor.id, kind, body, threadId, now, now);
 
+    if (actor.type === "agent") {
+      recordAgentItemRead(ctx, item.id, actor.id);
+    }
+
     const comment: ItemComment = {
       id,
       itemId: item.id,
@@ -368,9 +384,11 @@ export function createItemComment(
         ? "Asked on"
         : kind === "answer"
           ? "Replied on"
-          : kind === "handoff"
-            ? "Handed off"
-            : "Commented on";
+          : kind === "approved"
+            ? "Approved"
+            : kind === "handoff"
+              ? "Handed off"
+              : "Commented on";
 
     ctx.recordEvent({
       options,
@@ -600,15 +618,28 @@ export function replyToItem(
     }
 
     const handback = input.handback ?? "agent";
+    const commentKind: "answer" | "approved" = input.kind ?? "answer";
+    if (commentKind === "approved" && handback !== "complete") {
+      throw new B4WorkError(
+        "VALIDATION",
+        'Comment kind "approved" can only be used when completing an item',
+      );
+    }
     if (handback === "agent") {
       ctx.assertModuleEnabled("agents", existing.spaceId);
     }
 
     const batchId = options.batchId ?? randomUUID();
+    const itemEffects: ItemUpdateEffects | undefined =
+      options.itemEffects ??
+      (handback === "complete"
+        ? { affectedSubtasks: 0, archivedBecauseNoCanceledStatus: false, openSubtaskIds: [] }
+        : undefined);
     const batchOpts: MutationOptions = {
       ...options,
       batchId,
     };
+    const updateOpts: MutationOptions = itemEffects ? { ...batchOpts, itemEffects } : batchOpts;
     const chatId =
       handback === "agent" &&
       getT3Settings(ctx).enabled &&
@@ -654,24 +685,26 @@ export function replyToItem(
               ...(clearAskMeta ? { meta: clearedMeta } : {}),
               expectedVersion: input.expectedVersion,
             },
-      chatId ? { ...batchOpts, threadId: `${T3_THREAD_PREFIX}${chatId}` } : batchOpts,
+      chatId ? { ...updateOpts, threadId: `${T3_THREAD_PREFIX}${chatId}` } : updateOpts,
     );
 
-    // 2. Append structured human `answer` comment SECOND under the same batchId
+    // 2. Append structured human `answer` or `approved` comment SECOND under the same batchId
     const comment = createItemComment(
       ctx,
       {
         itemId: existing.id,
         body,
-        kind: "answer",
+        kind: commentKind,
       },
       chatId ? { ...batchOpts, threadId: `${WAITING_PREFIX}${chatId}` } : batchOpts,
     );
 
+    const openSubtaskIds = itemEffects?.openSubtaskIds ?? [];
     return {
       item: updatedItem,
       comment,
       batchId,
+      ...(openSubtaskIds.length > 0 ? { openSubtaskIds } : {}),
     };
   });
 }

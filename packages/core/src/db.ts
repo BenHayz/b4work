@@ -29,6 +29,8 @@ export interface Migration {
   id: number;
   namespace: string;
   name: string;
+  /** Table-rebuild migrations run with `PRAGMA foreign_keys = OFF` and verify `PRAGMA foreign_key_check`. */
+  disableForeignKeys?: boolean;
   sql?: string;
   run?: (db: DatabaseSync, nowIso: string) => void;
 }
@@ -1313,6 +1315,79 @@ const MIGRATIONS: readonly Migration[] = [
         AND waiting_on = 'date';
     `,
   },
+  {
+    id: 21,
+    namespace: "core",
+    name: "comment_approved_kind_and_agent_reads",
+    // 1. Rebuild item_comments to allow kind = 'approved' alongside existing kinds while
+    //    preserving every row, rowid, edited_at, foreign key, index, and FTS5 triggers/index.
+    // 2. Add agent_item_reads to track what each agent has read or written on an item so
+    //    unread user answers and recent Looks good approvals stay visible until actually read.
+    disableForeignKeys: true,
+    sql: `
+      DROP TRIGGER IF EXISTS item_comments_ai;
+      DROP TRIGGER IF EXISTS item_comments_ad;
+      DROP TRIGGER IF EXISTS item_comments_au;
+
+      CREATE TABLE item_comments_new (
+        id TEXT PRIMARY KEY,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'agent', 'system')),
+        actor_id TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'note'
+          CHECK (kind IN ('note', 'question', 'answer', 'handoff', 'approved')),
+        body TEXT NOT NULL,
+        thread_id TEXT,
+        deleted_at TEXT,
+        edited_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO item_comments_new (
+        rowid, id, item_id, actor_type, actor_id, kind, body, thread_id,
+        deleted_at, edited_at, created_at, updated_at
+      )
+      SELECT
+        rowid, id, item_id, actor_type, actor_id, kind, body, thread_id,
+        deleted_at, edited_at, created_at, updated_at
+      FROM item_comments;
+
+      DROP TABLE item_comments;
+      ALTER TABLE item_comments_new RENAME TO item_comments;
+
+      CREATE INDEX idx_item_comments_item
+        ON item_comments(item_id, created_at ASC) WHERE deleted_at IS NULL;
+
+      CREATE TRIGGER item_comments_ai AFTER INSERT ON item_comments BEGIN
+        INSERT INTO item_comments_fts(rowid, body) VALUES (new.rowid, new.body);
+      END;
+
+      CREATE TRIGGER item_comments_ad AFTER DELETE ON item_comments BEGIN
+        INSERT INTO item_comments_fts(item_comments_fts, rowid, body)
+        VALUES ('delete', old.rowid, old.body);
+      END;
+
+      CREATE TRIGGER item_comments_au AFTER UPDATE OF body ON item_comments
+      WHEN old.body IS NOT new.body BEGIN
+        INSERT INTO item_comments_fts(item_comments_fts, rowid, body)
+        VALUES ('delete', old.rowid, old.body);
+        INSERT INTO item_comments_fts(rowid, body) VALUES (new.rowid, new.body);
+      END;
+
+      INSERT INTO item_comments_fts(item_comments_fts) VALUES('rebuild');
+
+      CREATE TABLE agent_item_reads (
+        agent_key TEXT NOT NULL,
+        item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        read_at TEXT NOT NULL,
+        last_comment_rowid INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (agent_key, item_id)
+      );
+      CREATE INDEX idx_agent_item_reads_item
+        ON agent_item_reads(item_id, read_at DESC);
+    `,
+  },
 ];
 
 export class SqliteConnection {
@@ -1403,50 +1478,92 @@ export class SqliteConnection {
     return hasPending ? { status: "older" } : { status: "current" };
   }
 
+  private hasPendingForeignKeyDisableMigration(): boolean {
+    const hasSchemaMigrations = Boolean(
+      this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
+        .get(),
+    );
+    if (!hasSchemaMigrations) {
+      return MIGRATIONS.some((m) => m.disableForeignKeys);
+    }
+    const appliedRows = this.db
+      .prepare("SELECT namespace, id FROM schema_migrations")
+      .all() as Array<{ namespace: string; id: number }>;
+    const applied = new Set(appliedRows.map((row) => `${row.namespace}:${row.id}`));
+    return MIGRATIONS.some((m) => m.disableForeignKeys && !applied.has(`${m.namespace}:${m.id}`));
+  }
+
   private migrate(): void {
-    // Run migration check + application atomically under BEGIN IMMEDIATE so concurrent opens never race!
-    this.transaction(() => {
-      this.db.exec(`
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-          namespace TEXT NOT NULL,
-          id INTEGER NOT NULL,
-          name TEXT NOT NULL,
-          applied_at TEXT NOT NULL,
-          PRIMARY KEY (namespace, id)
-        );
-      `);
+    // SQLite ignores PRAGMA foreign_keys changes inside a transaction, so disable it outside
+    // when any pending migration rebuilds a table, verify foreign_key_check inside the
+    // transaction before committing, and always re-enable foreign_keys in finally.
+    const disableFk = this.hasPendingForeignKeyDisableMigration();
+    if (disableFk) {
+      this.db.exec("PRAGMA foreign_keys = OFF;");
+    }
+    try {
+      // Run migration check + application atomically under BEGIN IMMEDIATE so concurrent opens never race!
+      this.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+            namespace TEXT NOT NULL,
+            id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL,
+            PRIMARY KEY (namespace, id)
+          );
+        `);
 
-      const appliedRows = this.db
-        .prepare("SELECT namespace, id FROM schema_migrations")
-        .all() as Array<{ namespace: string; id: number }>;
+        const appliedRows = this.db
+          .prepare("SELECT namespace, id FROM schema_migrations")
+          .all() as Array<{ namespace: string; id: number }>;
 
-      const newer = findNewerSchemaMigration(appliedRows);
-      if (newer) {
-        throw new Error(formatNewerSchemaError(newer));
-      }
-
-      const applied = new Set(appliedRows.map((row) => `${row.namespace}:${row.id}`));
-      const pending = MIGRATIONS.filter((m) => !applied.has(`${m.namespace}:${m.id}`));
-      if (pending.length === 0) return;
-      if (appliedRows.length > 0 && !this.allowMigrate) {
-        throw new Error(OLDER_SCHEMA_ERROR_MESSAGE);
-      }
-
-      const nowIso = this.clock().toISOString();
-      for (const migration of pending) {
-        if (migration.sql) {
-          this.db.exec(migration.sql);
+        const newer = findNewerSchemaMigration(appliedRows);
+        if (newer) {
+          throw new Error(formatNewerSchemaError(newer));
         }
-        if (migration.run) {
-          migration.run(this.db, nowIso);
+
+        const applied = new Set(appliedRows.map((row) => `${row.namespace}:${row.id}`));
+        const pending = MIGRATIONS.filter((m) => !applied.has(`${m.namespace}:${m.id}`));
+        if (pending.length === 0) return;
+        if (appliedRows.length > 0 && !this.allowMigrate) {
+          throw new Error(OLDER_SCHEMA_ERROR_MESSAGE);
         }
-        this.db
-          .prepare(
-            "INSERT INTO schema_migrations (namespace, id, name, applied_at) VALUES (?, ?, ?, ?)",
-          )
-          .run(migration.namespace, migration.id, migration.name, nowIso);
+
+        const nowIso = this.clock().toISOString();
+        let ranFkRebuild = false;
+        for (const migration of pending) {
+          if (migration.sql) {
+            this.db.exec(migration.sql);
+          }
+          if (migration.run) {
+            migration.run(this.db, nowIso);
+          }
+          if (migration.disableForeignKeys) {
+            ranFkRebuild = true;
+          }
+          this.db
+            .prepare(
+              "INSERT INTO schema_migrations (namespace, id, name, applied_at) VALUES (?, ?, ?, ?)",
+            )
+            .run(migration.namespace, migration.id, migration.name, nowIso);
+        }
+
+        if (ranFkRebuild) {
+          const violations = this.db.prepare("PRAGMA foreign_key_check;").all();
+          if (violations.length > 0) {
+            throw new Error(
+              `Database migration failed foreign_key_check with ${violations.length} violation(s).`,
+            );
+          }
+        }
+      });
+    } finally {
+      if (disableFk) {
+        this.db.exec("PRAGMA foreign_keys = ON;");
       }
-    });
+    }
   }
 
   /**

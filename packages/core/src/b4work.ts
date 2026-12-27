@@ -3,6 +3,7 @@ import type {
   AddSampleResult,
   AgentBatchSummary,
   Alert,
+  AnsweredByUserItem,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
   AskHumanInput,
@@ -64,6 +65,7 @@ import type {
   ItemTimelineResponse,
   Label,
   LastRestore,
+  LatestUserAnswer,
   LinkedPageSummary,
   ListHistoryQuery,
   LogHabitInput,
@@ -144,6 +146,7 @@ import type {
   WrittenWeeklyPage,
 } from "@b4work/contracts";
 import { getLocalDateKey } from "@b4work/contracts";
+import * as agentReadsDomain from "./agentReads.ts";
 import * as agentWorkDomain from "./agentWork.ts";
 import { describeAlert } from "./alerts.ts";
 import { readAppState, writeAppState } from "./appState.ts";
@@ -1216,6 +1219,29 @@ export class B4WorkCore {
 
   finishAgentWork(input: FinishAgentWorkInput, options: MutationOptions = {}): Item {
     return agentWorkDomain.finishAgentWork(this.ctx, input, options);
+  }
+
+  recordAgentItemRead(itemId: string, agentKey: string): boolean {
+    return agentReadsDomain.recordAgentItemRead(this.ctx, itemId, agentKey);
+  }
+
+  getUnreadAnswerItemIds(
+    itemIds: readonly string[],
+    options?: { agentKey?: string; includeT3Delivered?: boolean },
+  ): string[] {
+    return agentReadsDomain.getUnreadAnswerItemIds(this.ctx, itemIds, options);
+  }
+
+  listAnsweredByUser(options: {
+    agentKey: string;
+    agentSpaceScope?: AgentSpaceScope;
+    limit?: number;
+  }): AnsweredByUserItem[] {
+    return agentReadsDomain.listAnsweredByUser(this.ctx, options);
+  }
+
+  getLatestUserAnswerForItem(itemId: string): LatestUserAnswer | null {
+    return agentReadsDomain.getLatestUserAnswerForItem(this.ctx, itemId);
   }
 
   listAllFocusSessionsForExport(): FocusSession[] {

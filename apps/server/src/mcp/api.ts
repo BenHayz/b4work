@@ -26,6 +26,12 @@ export interface RequestOutcome {
   batchId: string | null;
 }
 
+/** Who is reading or writing over this MCP connection. */
+export interface AgentIdentity {
+  agentId: string;
+  threadId: string;
+}
+
 /** What agents can do with B4Work, whether it is running or not. */
 export interface AgentApi {
   get<T>(path: string, query?: Query): Promise<T>;
@@ -39,6 +45,8 @@ export interface AgentApi {
   /** The content of a file that a text points to. */
   getFile(address: string): Promise<Uint8Array>;
   addFile(name: string, content: Uint8Array): Promise<AddedFile>;
+  /** Returns a view of this API that identifies the agent on read requests too. */
+  withIdentity?(getIdentity: () => AgentIdentity): AgentApi;
 }
 
 export class ApiError extends Error {
@@ -92,9 +100,21 @@ export async function openDataFile(
   return createApi(agentToken, (path, init) => app.request(path, init));
 }
 
-function createApi(token: string, send: Send): AgentApi {
+function headerSafe(value: string): string {
+  return value.replace(/[^\x21-\x7e]+/g, "-");
+}
+
+function createApi(token: string, send: Send, getIdentity?: () => AgentIdentity): AgentApi {
   const ask = async (path: string, init: RequestInit = {}): Promise<Response> => {
-    const headers = { ...init.headers, authorization: `Bearer ${token}` };
+    const identity = getIdentity?.();
+    const identityHeaders = identity
+      ? {
+          "x-b4work-actor-type": "agent",
+          "x-b4work-actor-id": headerSafe(identity.agentId),
+          "x-b4work-thread-id": headerSafe(identity.threadId),
+        }
+      : {};
+    const headers = { ...identityHeaders, ...init.headers, authorization: `Bearer ${token}` };
     const response = await send(path, { ...init, headers });
     if (!response.ok) throw await readError(response);
     return response;
@@ -130,6 +150,7 @@ function createApi(token: string, send: Send): AgentApi {
       });
       return file;
     },
+    withIdentity: (nextGetIdentity) => createApi(token, send, nextGetIdentity),
   };
 }
 

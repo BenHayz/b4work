@@ -1,5 +1,10 @@
 import type { BootstrapPayload, Item } from "@b4work/contracts";
-import { agentRefName, chatIdFromT3Link, readHandedIn } from "@b4work/contracts/agents";
+import {
+  agentRefName,
+  answerFollowUpMessage,
+  chatIdFromT3Link,
+  readHandedIn,
+} from "@b4work/contracts/agents";
 import {
   type ItemLink,
   type ItemLinkKind,
@@ -10,6 +15,7 @@ import {
 import {
   Bot,
   CalendarCheck,
+  Copy,
   ExternalLink,
   MessageSquare,
   Play,
@@ -21,6 +27,7 @@ import { shortAddress } from "../lib/addresses.ts";
 import { areAgentsOn, useCopyItem } from "../lib/agents.ts";
 import { formatMoment, useTodayDateKey } from "../lib/date.ts";
 import { useT3 } from "../lib/t3.ts";
+import { useCopyText } from "../lib/useCopyText.ts";
 import type { ItemActions } from "../lib/useItemActions.ts";
 import { AnswerButtons, hasAnswerButtons } from "./AnswerButtons.tsx";
 import { ItemBadges } from "./ItemBadges.tsx";
@@ -39,11 +46,14 @@ export function WaitingRow(props: {
   blockerCount?: number;
   /** For a list of one Space. */
   hideSpace?: boolean;
+  /** True when the user answered this item and no agent has read or written to it yet. */
+  hasUnreadAnswer?: boolean;
   onOpenItem: (itemId: string) => void;
 }) {
   const { item, bootstrap, actions } = props;
   const todayKey = useTodayDateKey();
   const copyItem = useCopyItem(bootstrap);
+  const copyText = useCopyText();
   const t3 = useT3();
   const [isReplying, setIsReplying] = useState(false);
   const labelById = useMemo(
@@ -122,7 +132,7 @@ export function WaitingRow(props: {
                   item={item}
                   agentsOn={agentsOn}
                   isInList
-                  onAccept={() => actions.toggleDone(item)}
+                  onAccept={() => actions.acceptWork(item)}
                 />
                 {isHandedIn ? (
                   <button
@@ -215,19 +225,38 @@ export function WaitingRow(props: {
                 Open in T3
               </button>
             ) : (
-              isNotStarted &&
-              t3.canStart(item) && (
-                <button
-                  type="button"
-                  aria-label={`${startLabel}: "${item.title}"`}
-                  aria-disabled={t3.isStarting(item)}
-                  onClick={() => t3.start(item)}
-                  className={SECONDARY_BUTTON}
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  {startLabel}
-                </button>
-              )
+              <>
+                {props.hasUnreadAnswer && (
+                  <button
+                    type="button"
+                    title={`Copy: ${answerFollowUpMessage(item.title)}`}
+                    aria-label={`Copy message for agent: "${item.title}"`}
+                    onClick={() =>
+                      void copyText(
+                        answerFollowUpMessage(item.title),
+                        "the message for the agent",
+                        "Your browser doesn't allow it at this address.",
+                      )
+                    }
+                    className={SECONDARY_BUTTON}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy
+                  </button>
+                )}
+                {isNotStarted && t3.canStart(item) && (
+                  <button
+                    type="button"
+                    aria-label={`${startLabel}: "${item.title}"`}
+                    aria-disabled={t3.isStarting(item)}
+                    onClick={() => t3.start(item)}
+                    className={SECONDARY_BUTTON}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    {startLabel}
+                  </button>
+                )}
+              </>
             )}
           </>
         ) : (
