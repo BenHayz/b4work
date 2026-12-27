@@ -10,6 +10,7 @@ export default function CalendarView({ bootstrap, onOpenItem }: ModuleRouteProps
         workspace={bootstrap}
         hasToday={isModuleOn(bootstrap, "today")}
         hasActiveFocus={Boolean(bootstrap.activeFocusSession)}
+        dailyCapacityMinutes={bootstrap.dailyCapacityMinutes ?? null}
         onOpenItem={onOpenItem}
       />
     </div>

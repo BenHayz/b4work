@@ -556,6 +556,7 @@ function SpaceRoutePage() {
           pins={bootstrap.pins}
           sample={bootstrap.sample}
           hasActiveFocus={Boolean(bootstrap.activeFocusSession)}
+          dailyCapacityMinutes={bootstrap.dailyCapacityMinutes ?? null}
           initialView={search.view}
           initialCycleId={search.cycle}
           onChangeView={handleChangeView}

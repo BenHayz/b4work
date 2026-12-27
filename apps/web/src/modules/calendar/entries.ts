@@ -1,5 +1,7 @@
-import type { Item } from "@b4work/contracts";
+import type { BootstrapActiveCycle, Item } from "@b4work/contracts";
+import { diffDateKeys, multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
 import { comingDates } from "@b4work/contracts/recurrence";
+import { type DayEffort, effortFromItems } from "../../lib/dayEffort.ts";
 import { TIMES_OF_DAY, startTimeOf, timeOfDay } from "../../lib/timeOfDay.ts";
 
 /** Why an item is on a day: it is planned or due then, or comes back once it is done. */
@@ -15,6 +17,8 @@ export interface Entry {
   isDue: boolean;
   /** Done or canceled. */
   isClosed: boolean;
+  /** Set on each day of a multi-day imported event (1-based day out of total days). */
+  span?: { day: number; total: number };
 }
 
 /** What each day of a time has, in the order it shows in. */
@@ -38,12 +42,31 @@ export function entriesByDay(options: {
     const dueDay = item.dueAt?.slice(0, 10);
     const closed = isClosed(item);
     const entry = { item, isClosed: closed };
-    if (day) {
+    const span = multiDaySpanOf(item);
+    if (day && span) {
+      const start = span.startDate < time.from ? time.from : span.startDate;
+      const end = span.endDate > time.to ? time.to : span.endDate;
+      for (let cursor = start; cursor <= end; cursor = shiftDateKey(cursor, 1)) {
+        const dayNum = diffDateKeys(span.startDate, cursor) + 1;
+        add({
+          ...entry,
+          key: cursor === span.startDate ? `planned:${item.id}` : `planned:${item.id}:${cursor}`,
+          kind: "planned",
+          dateKey: cursor,
+          isDue: cursor === dueDay,
+          span: { day: dayNum, total: span.totalDays },
+        });
+      }
+    } else if (day) {
       const isDue = day === dueDay;
       add({ ...entry, key: `planned:${item.id}`, kind: "planned", dateKey: day, isDue });
     }
+    const dueCoveredByPlan =
+      dueDay !== undefined &&
+      day !== null &&
+      (span ? dueDay >= span.startDate && dueDay <= span.endDate : dueDay === day);
     // What is done isn't due any more, but it stays where someone marked it as done
-    if (dueDay && dueDay !== day && !(closed && day)) {
+    if (dueDay && !dueCoveredByPlan && !(closed && day)) {
       add({ ...entry, key: `due:${item.id}`, kind: "due", dateKey: dueDay, isDue: true });
     }
   }
@@ -71,17 +94,106 @@ function rankOf({ kind, isDue, isClosed }: Entry): number {
   return isDue ? 0 : PLANNED;
 }
 
-function timeRank({ item }: Entry): number {
+function timeRank({ item, span }: Entry): number {
+  if (span && span.day > 1) return 0;
   const part = TIMES_OF_DAY.findIndex(({ value }) => value === timeOfDay(item));
   const [hours = 0, minutes = 0] = (startTimeOf(item) ?? "").split(":").map(Number);
   return part * 24 * 60 + hours * 60 + minutes;
 }
 
-/** How long everything takes that is planned for a day and still to do, as far as anyone guessed. */
+/** Whether an entry counts toward the effort total of its day (planned, or unscheduled & due). */
+function countsTowardEffort(entry: Entry): boolean {
+  if (entry.isClosed) return false;
+  if (entry.kind === "planned") return true;
+  return entry.kind === "due" && entry.item.scheduledFor === null;
+}
+
+/** Total estimated minutes and unestimated count for open planned and unscheduled-due items. */
+export function effortOfEntries(entries: readonly Entry[]): DayEffort {
+  return effortFromItems(entries.filter(countsTowardEffort).map(({ item }) => item));
+}
+
+/** How long everything takes that is planned or due (without another planned day) and still to do. */
 export function minutesToDo(entries: readonly Entry[]): number {
-  return entries.reduce(
-    (sum, { item, kind, isClosed }) =>
-      sum + (kind === "planned" && !isClosed ? (item.estimatedMinutes ?? 0) : 0),
-    0,
+  return effortOfEntries(entries).minutes;
+}
+
+/**
+ * Effort total a day would have if `dragged` were dropped onto `dateKey`.
+ * Deduplicates by item ID so dropping an unscheduled due item onto its own due day never doubles it.
+ */
+export function previewDayEffort(
+  entries: readonly Entry[],
+  dateKey: string,
+  dragged: { entry: Entry } | { item: Item } | null,
+): DayEffort {
+  const baseItems = entries.filter(countsTowardEffort).map(({ item }) => item);
+  if (!dragged) return effortFromItems(baseItems);
+  if ("item" in dragged) {
+    if (dragged.item.completedAt !== null) return effortFromItems(baseItems);
+    return effortFromItems([...baseItems, dragged.item]);
+  }
+  const { entry } = dragged;
+  if (entry.isClosed || entry.kind === "coming" || entry.dateKey === dateKey) {
+    return effortFromItems(baseItems);
+  }
+  if (entry.kind === "planned" || (entry.kind === "due" && entry.item.scheduledFor === null)) {
+    return effortFromItems([...baseItems, entry.item]);
+  }
+  return effortFromItems(baseItems);
+}
+
+/** One cycle's horizontal slice across a single calendar week (1-based columns 1..7). */
+export interface CycleWeekSegment {
+  cycle: BootstrapActiveCycle;
+  startCol: number;
+  endCol: number;
+  startsThisWeek: boolean;
+  endsThisWeek: boolean;
+}
+
+/** Packs cycles overlapping a Monday–Sunday week into non-overlapping horizontal lanes. */
+export function packCyclesForWeek(
+  cycles: readonly BootstrapActiveCycle[],
+  week: readonly string[],
+): CycleWeekSegment[][] {
+  const firstDay = week[0];
+  const lastDay = week[week.length - 1];
+  if (!firstDay || !lastDay || cycles.length === 0) return [];
+
+  const segments: CycleWeekSegment[] = [];
+  for (const cycle of cycles) {
+    if (cycle.startDate > lastDay || cycle.endDate < firstDay) continue;
+    const clampedStart = cycle.startDate < firstDay ? firstDay : cycle.startDate;
+    const clampedEnd = cycle.endDate > lastDay ? lastDay : cycle.endDate;
+    const startCol = Math.max(1, diffDateKeys(firstDay, clampedStart) + 1);
+    const endCol = Math.min(week.length, diffDateKeys(firstDay, clampedEnd) + 1);
+    if (endCol < startCol) continue;
+    segments.push({
+      cycle,
+      startCol,
+      endCol,
+      startsThisWeek: cycle.startDate >= firstDay,
+      endsThisWeek: cycle.endDate <= lastDay,
+    });
+  }
+
+  segments.sort(
+    (a, b) =>
+      a.startCol - b.startCol ||
+      b.endCol - a.endCol ||
+      a.cycle.name.localeCompare(b.cycle.name) ||
+      a.cycle.id.localeCompare(b.cycle.id),
   );
+
+  const lanes: CycleWeekSegment[][] = [];
+  for (const seg of segments) {
+    const lane = lanes.find((existing) => {
+      const last = existing[existing.length - 1];
+      return !last || last.endCol < seg.startCol;
+    });
+    if (lane) lane.push(seg);
+    else lanes.push([seg]);
+  }
+  return lanes;
 }

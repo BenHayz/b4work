@@ -44,6 +44,7 @@ export interface SpaceViewProps {
   customFieldsEnabled: boolean;
   todayEnabled?: boolean;
   hasActiveFocus?: boolean;
+  dailyCapacityMinutes?: number | null;
   agentsEnabled?: boolean;
   initialCycleId?: string;
   /** The page's filters. `items` are already filtered: only views that load their own need these. */

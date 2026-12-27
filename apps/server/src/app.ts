@@ -45,6 +45,7 @@ import {
   type UndoBatchResult,
   UpdateBackupOffsiteConfigInputSchema,
   UpdateBrowserAccessSettingsInputSchema,
+  UpdateDailyCapacityInputSchema,
   UpdatePageInputSchema,
   UpdateRoutineInputSchema,
   UpdateSmartViewInputSchema,
@@ -717,6 +718,22 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     core.setRequireBrowserToken(input.requireBrowserToken, resolveMutationOptions(c.req.raw));
     c.header("Cache-Control", "no-store, private");
     return c.json(getBrowserAccessSettings());
+  });
+
+  // Human-only workspace setting: optional "Hours for a day" capacity target (stored in minutes)
+  app.get("/api/settings/daily-capacity", (c) => {
+    return c.json({ dailyCapacityMinutes: core.getDailyCapacityMinutes() });
+  });
+
+  app.put("/api/settings/daily-capacity", async (c) => {
+    const input = UpdateDailyCapacityInputSchema.parse(
+      await readJsonBody(c.req.raw, 4096, "Daily capacity settings"),
+    );
+    const dailyCapacityMinutes = core.setDailyCapacityMinutes(
+      input.dailyCapacityMinutes,
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ dailyCapacityMinutes });
   });
 
   const MAX_JSON_HTTP_BYTES = 2 * 1024 * 1024;

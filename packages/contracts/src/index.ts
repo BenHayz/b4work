@@ -16,14 +16,19 @@ import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
 export { DEFAULT_DAEMON_PORT } from "./daemon.ts";
 export {
+  type MultiDaySpan,
   canonicalizeIanaTimeZone,
+  diffDateKeys,
   formatDuration,
   formatHumanDateKey,
+  formatMultiDayTitle,
   getLocalDateKey,
   getLocalTime,
   isGenericUtcTimeZone,
   isValidIanaTimeZone,
   mondayOf,
+  multiDayPositionOn,
+  multiDaySpanOf,
   nextMondayDateKey,
   recentDateKeys,
   shiftDateKey,
@@ -94,7 +99,6 @@ export {
   type RecurringItemLike,
   type RepeatRuleLike,
   computeNextOccurrenceDate,
-  diffDateKeys,
   effectiveMonthlyAnchorDay,
   formatRepeatRuleLabel,
   nextOccurrenceForItem,
@@ -2384,6 +2388,8 @@ export const BootstrapPayloadSchema = z.object({
     .optional(),
   /** Human-only: whether new browsers on this computer must enter the key once. Omitted for agents. */
   requireBrowserToken: z.boolean().optional(),
+  /** Optional planned daily capacity in minutes (e.g. 360 for 6h), or null when unset. */
+  dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   counts: z.object({
     intake: z.number().int(),
     today: z.number().int(),
@@ -3312,6 +3318,20 @@ export const UpdateBrowserAccessSettingsInputSchema = z
 export type UpdateBrowserAccessSettingsInput = z.infer<
   typeof UpdateBrowserAccessSettingsInputSchema
 >;
+
+export const DailyCapacityMinutesSchema = z.number().int().min(1).max(1440);
+
+export const UpdateDailyCapacityInputSchema = z
+  .object({
+    dailyCapacityMinutes: DailyCapacityMinutesSchema.nullable(),
+  })
+  .strict();
+export type UpdateDailyCapacityInput = z.infer<typeof UpdateDailyCapacityInputSchema>;
+
+export const DailyCapacitySettingsSchema = z.object({
+  dailyCapacityMinutes: DailyCapacityMinutesSchema.nullable(),
+});
+export type DailyCapacitySettings = z.infer<typeof DailyCapacitySettingsSchema>;
 
 export const AuthHandoffResponseSchema = z.object({
   code: z.string().min(1),
