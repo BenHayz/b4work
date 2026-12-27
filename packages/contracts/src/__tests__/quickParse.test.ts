@@ -289,6 +289,217 @@ describe("an item typed in one line", () => {
     });
   });
 
+  it("matches exact label names first across alphabets, symbols, and emojis, and never collides on empty or ambiguous slugs", () => {
+    const unicodeSpaces = [
+      { id: "cafe", slug: "cafe", name: "Café" },
+      { id: "dacha", slug: "space", name: "Дача" },
+      { id: "bike", slug: "space-2", name: "自行车店" },
+      { id: "shop", slug: "space-3", name: "ψώνια" },
+    ];
+    const unicodeLabels = [
+      { id: "home", name: "дом", spaceId: null },
+      { id: "urgent", name: "срочно", spaceId: null },
+      { id: "naive", name: "naïve", spaceId: null },
+      { id: "c", name: "C", spaceId: null },
+      { id: "csharp", name: "C#", spaceId: null },
+      { id: "cpp", name: "C++", spaceId: null },
+      { id: "fire", name: "🔥", spaceId: null },
+      { id: "size", name: "Größe", spaceId: null },
+      { id: "multi", name: "Срочно дома", spaceId: null },
+    ];
+    const parseUnicode = (text: string, options: ParseQuickCaptureOptions = {}) =>
+      parseQuickCapture(text, TODAY, unicodeSpaces, unicodeLabels, options);
+
+    // Exact match wins over earlier non-ASCII / shared-slug labels
+    expect(parseUnicode("Позвонить в банк #срочно")).toMatchObject({
+      title: "Позвонить в банк",
+      labelIds: ["urgent"],
+      labelNames: ["срочно"],
+      hasMetadata: true,
+    });
+    expect(parseUnicode("Позвонить в банк #СРОЧНО")).toMatchObject({
+      title: "Позвонить в банк",
+      labelIds: ["urgent"],
+      labelNames: ["срочно"],
+    });
+    expect(parseUnicode("Hotfix #🔥")).toMatchObject({
+      title: "Hotfix",
+      labelIds: ["fire"],
+      labelNames: ["🔥"],
+    });
+    expect(parseUnicode("Port parser #C++")).toMatchObject({
+      title: "Port parser",
+      labelIds: ["cpp"],
+      labelNames: ["C++"],
+    });
+    expect(parseUnicode("Port parser #C#")).toMatchObject({
+      title: "Port parser",
+      labelIds: ["csharp"],
+      labelNames: ["C#"],
+    });
+    expect(parseUnicode("Port parser #C")).toMatchObject({
+      title: "Port parser",
+      labelIds: ["c"],
+      labelNames: ["C"],
+    });
+    expect(parseUnicode("Check #größe and #naïve")).toMatchObject({
+      title: "Check and",
+      labelIds: ["size", "naive"],
+      labelNames: ["Größe", "naïve"],
+    });
+    // Decomposed (NFD) accented input still matches NFC label cleanly
+    expect(parseUnicode("Check #nai\u0308ve")).toMatchObject({
+      title: "Check",
+      labelIds: ["naive"],
+      labelNames: ["naïve"],
+    });
+
+    // Accent-insensitive and hyphenated Unicode look-alikes match when unique
+    expect(parseUnicode("Read paper #naive")).toMatchObject({
+      title: "Read paper",
+      labelIds: ["naive"],
+      labelNames: ["naïve"],
+    });
+    expect(parseUnicode("Check #große")).toMatchObject({
+      title: "Check",
+      labelIds: ["size"],
+      labelNames: ["Größe"],
+    });
+    expect(parseUnicode("Уборка #срочно-дома")).toMatchObject({
+      title: "Уборка",
+      labelIds: ["multi"],
+      labelNames: ["Срочно дома"],
+    });
+
+    // Nonexistent non-ASCII or punctuation-only tokens never match and stay in the title
+    for (const title of [
+      "Check #紧急",
+      "Check #عاجل",
+      "Check #東京",
+      "Check #!!",
+      "Check #—",
+      "Check #🚀",
+    ]) {
+      expect(parseUnicode(title), title).toMatchObject({
+        title,
+        labelIds: [],
+        labelNames: [],
+        warnings: [],
+        hasMetadata: false,
+      });
+    }
+
+    // Ambiguous look-alikes (C, C#, C++ all fold to "c") match none and stay in the title
+    for (const title of ["Port parser #C--", "Port parser #C!"]) {
+      expect(parseUnicode(title), title).toMatchObject({
+        title,
+        labelIds: [],
+        labelNames: [],
+        warnings: [],
+        hasMetadata: false,
+      });
+    }
+
+    // Single emoji-only label never steals unrelated non-ASCII or punctuation #tokens
+    const emojiOnly = [{ id: "fire", name: "🔥", spaceId: null }];
+    expect(parseQuickCapture("Hot #🔥", TODAY, [], emojiOnly)).toMatchObject({
+      title: "Hot",
+      labelIds: ["fire"],
+    });
+    for (const title of ["Check #срочно", "Check #紧急", "Check #!!", "Check #—", "Check #🚀"]) {
+      expect(parseQuickCapture(title, TODAY, [], emojiOnly), title).toMatchObject({
+        title,
+        labelIds: [],
+        hasMetadata: false,
+      });
+    }
+
+    // Spaces in every alphabet work alongside Unicode labels without regressing
+    expect(parseUnicode("Купить доски #Дача #срочно")).toMatchObject({
+      title: "Купить доски",
+      spaceId: "dacha",
+      spaceName: "Дача",
+      labelIds: ["urgent"],
+      labelNames: ["срочно"],
+    });
+    expect(parseUnicode("Repair brake #自行车店")).toMatchObject({
+      title: "Repair brake",
+      spaceId: "bike",
+      spaceName: "自行车店",
+    });
+    expect(parseUnicode("Buy olive oil #ψώνια")).toMatchObject({
+      title: "Buy olive oil",
+      spaceId: "shop",
+      spaceName: "ψώνια",
+    });
+    expect(parseUnicode("Order beans #cafe #naive")).toMatchObject({
+      title: "Order beans",
+      spaceId: "cafe",
+      spaceName: "Café",
+      labelIds: ["naive"],
+      labelNames: ["naïve"],
+    });
+    expect(parseUnicode("Order beans #Cafe\u0301")).toMatchObject({
+      title: "Order beans",
+      spaceId: "cafe",
+      spaceName: "Café",
+    });
+
+    // Quoted Unicode/symbol #tokens stay literal in the title
+    expect(parseUnicode('Keep "#срочно" and "#C++" and "#🔥"')).toMatchObject({
+      title: "Keep #срочно and #C++ and #🔥",
+      labelIds: [],
+      hasMetadata: false,
+    });
+  });
+
+  it("checks exact matches across Space and global labels before look-alikes, and rejects cross-scope ambiguity", () => {
+    const spaces = [{ id: "work", slug: "work", name: "Work" }];
+    const labels = [
+      { id: "work-c", name: "C", spaceId: "work" },
+      { id: "global-cpp", name: "C++", spaceId: null },
+      { id: "work-ux", name: "UX polish", spaceId: "work" },
+      { id: "global-ux", name: "UX polish", spaceId: null },
+      { id: "global-naive-1", name: "naïve", spaceId: null },
+      { id: "global-naive-2", name: "naîve", spaceId: null },
+    ];
+
+    // Exact global match beats Space look-alike
+    expect(parseQuickCapture("Fix #C++ #work", TODAY, spaces, labels)).toMatchObject({
+      title: "Fix",
+      spaceId: "work",
+      labelIds: ["global-cpp"],
+      labelNames: ["C++"],
+    });
+
+    // Ambiguous look-alike across Space ("C") and global ("C++") matches none
+    expect(parseQuickCapture("Fix #C-- #work", TODAY, spaces, labels)).toMatchObject({
+      title: "Fix #C--",
+      spaceId: "work",
+      labelIds: [],
+      labelNames: [],
+    });
+
+    // Ambiguous accent look-alikes ("naïve" vs "naîve") match none unless typed exactly
+    expect(parseQuickCapture("Check #naive", TODAY, spaces, labels)).toMatchObject({
+      title: "Check #naive",
+      labelIds: [],
+      hasMetadata: false,
+    });
+    expect(parseQuickCapture("Check #naïve", TODAY, spaces, labels)).toMatchObject({
+      title: "Check",
+      labelIds: ["global-naive-1"],
+    });
+
+    // Same-name Space label shadowing a global label still resolves cleanly by look-alike
+    expect(parseQuickCapture("Polish #ux-polish #work", TODAY, spaces, labels)).toMatchObject({
+      title: "Polish",
+      spaceId: "work",
+      labelIds: ["work-ux"],
+      labelNames: ["UX polish"],
+    });
+  });
+
   it("understands trailing 'waiting for <person>' while leaving quoted phrases untouched", () => {
     expect(parse("Get the key back waiting for Mr. Kim")).toMatchObject({
       title: "Get the key back",
