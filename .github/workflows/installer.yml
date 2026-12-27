@@ -19,6 +19,10 @@ on:
       - apps/server/src/programs.ts
       - apps/server/src/updates.ts
       - apps/server/src/updateTarball.ts
+      - apps/web/src/lib/desktop.ts
+      - apps/web/src/settings/DesktopCards.tsx
+      - apps/web/src/shell/AddWindow.tsx
+      - apps/web/src/shell/FindBar.tsx
       - packages/contracts/src/desktop.ts
       - scripts/build-desktop.mjs
       - scripts/build-package.mjs
