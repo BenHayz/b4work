@@ -122,6 +122,7 @@ function withChange(item: Item, change: ItemChange): Item {
     ([, value]) => value !== null,
   );
   const isMoving = rest.spaceId !== undefined && rest.spaceId !== item.spaceId;
+  const parentChanged = rest.parentId !== undefined && rest.parentId !== item.parentId;
   const repeatChanged =
     rest.repeatRule !== undefined &&
     JSON.stringify(rest.repeatRule) !== JSON.stringify(item.repeatRule);
@@ -133,6 +134,7 @@ function withChange(item: Item, change: ItemChange): Item {
   return {
     ...item,
     ...(isMoving ? { statusId: null } : {}), // Every Space has its own
+    ...(parentChanged ? { parentTitle: null } : {}),
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
     meta: nextMeta,
     fields: Object.fromEntries(values),

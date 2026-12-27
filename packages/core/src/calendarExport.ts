@@ -2,6 +2,7 @@ import { DateKeySchema, shiftDateKey } from "@b4work/contracts";
 import type { CoreContext } from "./context.ts";
 import * as cyclesDomain from "./cycles.ts";
 import { B4WorkError } from "./errors.ts";
+import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 import * as spacesDomain from "./spaces.ts";
 
@@ -175,7 +176,7 @@ export function exportCalendarIcs(
 
   const rows = ctx.conn.db
     .prepare(
-      `SELECT i.*
+      `SELECT ${ITEM_COLUMNS_SQL}
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id

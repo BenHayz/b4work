@@ -57,6 +57,7 @@ export function SpaceItemRow(props: {
               closed={Boolean(item.completedAt) || isCanceled}
               todayKey={actions.todayKey}
               labelById={list.labelById}
+              onOpenParent={view.onOpenItem}
               blockerCount={view.activeBlockerCounts?.[item.id]}
               blockingCount={view.activeBlockingCounts?.[item.id]}
               fields={view.customFieldsEnabled ? fieldDefinitions.slice(0, SHOWN_FIELDS) : []}

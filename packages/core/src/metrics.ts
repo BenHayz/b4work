@@ -11,6 +11,7 @@ import {
 } from "@b4work/contracts";
 import { type AgentSpaceScope, type CoreContext, SAMPLE_ACTOR } from "./context.ts";
 import { listHabits, readHabitDays } from "./habits.ts";
+import { ITEM_PARENT_TITLE_SQL } from "./itemSql.ts";
 import { listSpaces } from "./spaces.ts";
 
 // What got done in a number of days. Every place that shows such numbers gets them from here, so
@@ -41,7 +42,7 @@ function listDoneItems(ctx: CoreContext, { from, to, spaceId }: Period): DoneIte
   const rows = ctx.conn.db
     .prepare(
       // An item was finished by whoever first gave it this time. Undo and redo can repeat that.
-      `SELECT i.id, i.title, i.space_id, i.completed_at, e.actor_type, e.actor_id
+      `SELECT i.id, i.title, i.space_id, ${ITEM_PARENT_TITLE_SQL}, i.completed_at, e.actor_type, e.actor_id
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
        LEFT JOIN event_log e ON e.seq = (
@@ -63,6 +64,7 @@ function listDoneItems(ctx: CoreContext, { from, to, spaceId }: Period): DoneIte
     id: string;
     title: string;
     space_id: string | null;
+    parent_title: string | null;
     completed_at: string;
     actor_type: ActorType | null;
     actor_id: string | null;
@@ -73,6 +75,7 @@ function listDoneItems(ctx: CoreContext, { from, to, spaceId }: Period): DoneIte
       id: row.id,
       title: row.title,
       spaceId: row.space_id,
+      parentTitle: row.parent_title ?? null,
       dateKey: getLocalDateKey(new Date(row.completed_at)),
       agentId: row.actor_type === "agent" ? row.actor_id : null,
     }))

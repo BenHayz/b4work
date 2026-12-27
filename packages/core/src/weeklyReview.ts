@@ -17,7 +17,7 @@ import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts
 import { listCycles } from "./cycles.ts";
 import { listDueItems } from "./deadlines.ts";
 import { getLastChangeAt } from "./itemEvents.ts";
-import { IS_OPEN_SQL } from "./itemSql.ts";
+import { IS_OPEN_SQL, ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { countItems, getActiveBlockerCounts, listItems } from "./items.ts";
 import { type ItemRow, type PageRow, mapItemRow, mapPageRow } from "./mappers.ts";
 import { summarizeDays } from "./metrics.ts";
@@ -116,7 +116,7 @@ function listStuckItems(
 ): WeeklyReview["stuck"] {
   const rows = ctx.conn.db
     .prepare(
-      `SELECT i.*, st."group" AS status_group, MAX(
+      `SELECT ${ITEM_COLUMNS_SQL}, st."group" AS status_group, MAX(
          COALESCE((
            SELECT MAX(c.created_at) FROM item_comments c
            WHERE c.item_id = i.id AND c.deleted_at IS NULL
@@ -285,8 +285,10 @@ function describeWeek(ctx: CoreContext, week: Week): string[] {
 
 /** Finished items by Space, with the agents that finished them. */
 function listDone(ctx: CoreContext, items: readonly DoneItem[], total: number): string[] {
-  const lineOf = ({ title, agentId }: DoneItem) =>
-    `- ${toMarkdown(title)}${agentId ? ` (${agentName(agentId)})` : ""}`;
+  const lineOf = ({ title, parentTitle, agentId }: DoneItem) => {
+    const label = parentTitle ? `${title} · ${parentTitle}` : title;
+    return `- ${toMarkdown(label)}${agentId ? ` (${agentName(agentId)})` : ""}`;
+  };
   const groups = [...listSpaces(ctx), null]
     .map((space) => ({
       name: space ? toMarkdown(space.name) : "No Space",

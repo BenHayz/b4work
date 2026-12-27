@@ -82,6 +82,11 @@ export function ItemRow(props: {
           type="button"
           data-kb-item-trigger={props.focused === undefined ? undefined : ""}
           data-kb-row-title
+          aria-label={
+            item.parentTitle
+              ? `${props.titlePrefix ? `${props.titlePrefix} ` : ""}${props.displayTitle ?? item.title}, part of ${item.parentTitle}`
+              : undefined
+          }
           onClick={props.onOpen}
           {...props.dragListeners}
           className={`touch-manipulation max-w-full min-w-0 flex-auto py-[5px] text-left text-sm outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${

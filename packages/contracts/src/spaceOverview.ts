@@ -1,4 +1,5 @@
 import type { SpaceOverview } from "./index.ts";
+import { countOf } from "./words.ts";
 
 export type OpenItemFact = Exclude<keyof SpaceOverview["open"], "total">;
 
@@ -11,3 +12,10 @@ export const OPEN_ITEM_FACTS: ReadonlyArray<{ key: OpenItemFact; label: string }
   { key: "withOthers", label: "Waiting on someone else" },
   { key: "later", label: "For later" },
 ];
+
+/** Label before the open-item attribute counts (which include subtasks). */
+export function openItemsWithSubtasksLabel(openTotal: number): string {
+  const count = countOf(openTotal, "open item");
+  if (openTotal === 0) return `${count} (with subtasks)`;
+  return `${count} (with ${openTotal === 1 ? "its" : "their"} subtasks)`;
+}

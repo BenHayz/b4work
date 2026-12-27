@@ -62,6 +62,24 @@ export function sameFilters(a: SpaceFilters, b: SpaceFilters): boolean {
 const showsClosed = ({ showCompleted, dueWindow, blockedState }: SpaceFilters) =>
   showCompleted && dueWindow === "any" && blockedState !== "blocked";
 
+/**
+ * Whether Space filters should also include matching subtasks (in List and Table views).
+ * Text search, labels, priority, waiting-on, blocked, and due-date filters bring in matching
+ * subtasks — unless a Space workflow stage status filter is active (subtasks don't use stages).
+ * A status filter alone, hiding completed items alone, or no filters stay top-level only.
+ */
+export function includesSubtasks(filters: SpaceFilters): boolean {
+  if (filters.statusIds.length > 0) return false;
+  return (
+    filters.filterText.trim() !== "" ||
+    filters.labelIds.length > 0 ||
+    filters.priorities.length > 0 ||
+    filters.waitingOn.length > 0 ||
+    filters.blockedState !== "all" ||
+    filters.dueWindow !== "any"
+  );
+}
+
 /** Whether filters let an item through, as far as the app can tell without asking the server. */
 export function matchesFilters(
   item: Item,

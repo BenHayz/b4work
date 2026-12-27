@@ -14,6 +14,7 @@ import {
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { IS_OPEN_SQL } from "./itemSql.ts";
+import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, type LabelRow, mapItemRow, mapLabelRow } from "./mappers.ts";
 import { remapSmartViewsLabelIds } from "./smartViews.ts";
 import { listSpaces, updateSpace } from "./spaces.ts";
@@ -402,7 +403,7 @@ export function deleteLabel(
     // and redoBatch (seq ASC) detaches items BEFORE re-deleting the label!
     const taggedRows = ctx.conn.db
       .prepare(
-        `SELECT i.*
+        `SELECT ${ITEM_COLUMNS_SQL}
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.deleted_at IS NULL
@@ -501,7 +502,7 @@ function executeLabelMergeBatch(
     // 2. Reassign all active (including archived) items carrying any source label, deduplicating IDs.
     const taggedRows = ctx.conn.db
       .prepare(
-        `SELECT i.*
+        `SELECT ${ITEM_COLUMNS_SQL}
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.deleted_at IS NULL

@@ -806,6 +806,7 @@ export const ItemSchema = z.object({
   estimatedMinutes: EstimatedMinutesSchema.nullable(),
   daySlot: DaySlotSchema.nullable(),
   parentId: z.string().nullable(),
+  parentTitle: z.string().nullable().optional(),
   position: z.string(),
   fields: z.record(z.string(), z.unknown()),
   meta: z.record(z.string(), z.unknown()),
@@ -1469,6 +1470,8 @@ export const HistoryEntrySchema = EventLogEntrySchema.omit({
 }).extend({
   /** Empty when the summary says it all, as it does for something new. */
   changes: z.array(FieldChangeSchema),
+  /** Parent item title when this entry is about a subtask. */
+  parentTitle: z.string().nullable().optional(),
   /** Whether the underlying event still holds stored patch details that can be removed from history. */
   hasDetails: z.boolean().optional(),
 });
@@ -2113,6 +2116,8 @@ export const SearchResultSchema = z.object({
   /** The words around what was found, without Markdown. Empty when the title says it all. */
   snippet: z.string(),
   spaceId: z.string().nullable(),
+  parentId: z.string().nullable().optional(),
+  parentTitle: z.string().nullable().optional(),
   matchSource: z.enum(["item", "comment"]).optional(),
   completed: z.boolean().optional(),
   archived: z.boolean().optional(),
@@ -2153,6 +2158,7 @@ export const PinnedEntrySchema = z.discriminatedUnion("entityType", [
     spaceId: z.string().nullable(),
     spaceSlug: z.string().nullable(),
     spaceColor: z.string().nullable(),
+    parentTitle: z.string().nullable().optional(),
     completed: z.boolean(),
     pinnedAt: z.string(),
   }),
@@ -2466,6 +2472,7 @@ export const DoneItemSchema = z.object({
   id: z.string(),
   title: z.string(),
   spaceId: z.string().nullable(),
+  parentTitle: z.string().nullable().optional(),
   /** The day it was finished. */
   dateKey: DateKeySchema,
   /** Null when no agent finished it. */

@@ -21,6 +21,13 @@ export const IS_BLOCKED_SQL = `(i.blocked_by_ids_json != '[]' AND ${IS_OPEN_SQL}
 /** Whether lists show it on its own: it is no subtask, or what it was a part of is deleted. */
 export const IS_TOP_LEVEL_SQL = "(i.parent_id IS NULL OR parent.deleted_at IS NOT NULL)";
 
+/** Live parent title for queries that alias `items` as `i` (NULL for top-level items or deleted parents). */
+export const ITEM_PARENT_TITLE_SQL =
+  "(SELECT p.title FROM items p WHERE p.id = i.parent_id AND p.deleted_at IS NULL) AS parent_title";
+
+/** Columns for queries that alias `items` as `i`, including `parent_title` without N+1 queries. */
+export const ITEM_COLUMNS_SQL = `i.*, ${ITEM_PARENT_TITLE_SQL}`;
+
 /** Valid inclusive YYYY-MM-DD end date stored on a multi-day event (`meta.endDate >= scheduled_for`), or NULL. */
 export const ITEM_END_DATE_SQL = `(CASE
   WHEN json_type(i.meta_json, '$.endDate') = 'text'

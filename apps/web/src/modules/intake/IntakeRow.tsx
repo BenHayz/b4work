@@ -46,6 +46,7 @@ export function IntakeRow(props: {
           todayKey={todayKey}
           space={entry?.space}
           labelById={labelById}
+          onOpenParent={props.onOpenItem}
         />
       }
     >

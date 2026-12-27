@@ -535,6 +535,7 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
         />
         <button
           type="button"
+          aria-label={item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined}
           onClick={props.onOpen}
           className={`min-w-0 flex-1 ${CARD_TITLE} outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"

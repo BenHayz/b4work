@@ -285,6 +285,9 @@ function TableRow(props: { item: Item; table: Table }) {
             <button
               type="button"
               data-kb-item-trigger=""
+              aria-label={
+                item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined
+              }
               onClick={() => view.onOpenItem(item.id)}
               className={`block max-w-full rounded text-left text-sm outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
                 isNear ? "truncate" : ""

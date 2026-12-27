@@ -441,6 +441,7 @@ export function ViewsPage(props: {
                             space={effectiveGrouping === "space" ? undefined : entry?.space}
                             labelById={labelById}
                             hideWaitingNote={isWaitingOtherView}
+                            onOpenParent={props.onOpenItem}
                             blockerCount={found.activeBlockerCounts[item.id]}
                             blockingCount={found.activeBlockingCounts[item.id]}
                             subtaskCount={found.subtaskCounts[item.id]}

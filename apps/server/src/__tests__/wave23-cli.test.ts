@@ -537,7 +537,7 @@ describe("Wave 23 (v1.6.0) CLI Power Commands: search, space, handoff & enriched
     );
     expect(todayOut).toContain("With agents (1)");
     expect(todayOut).toContain(
-      `[${agentItem.id.slice(0, 6)}] Audit CLI commands (Product) · neon/worker-2`,
+      `[${agentItem.id.slice(0, 6)}] Audit CLI commands · Release Readiness (Product) · neon/worker-2`,
     );
     expect(todayOut).toContain("Running full CLI verification");
 

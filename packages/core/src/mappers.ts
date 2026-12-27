@@ -187,6 +187,7 @@ export interface ItemRow {
   estimated_minutes: number | null;
   day_slot: string | null;
   parent_id: string | null;
+  parent_title?: string | null;
   position: string;
   fields_json: string;
   meta_json: string;
@@ -581,6 +582,7 @@ export function mapItemRow(row: ItemRow): Item {
     estimatedMinutes: row.estimated_minutes ?? null,
     daySlot: (row.day_slot as DaySlot | null) ?? null,
     parentId: row.parent_id,
+    parentTitle: row.parent_title ?? null,
     position: row.position,
     fields: safeJsonParse(row.fields_json, {}),
     meta: safeJsonParse(row.meta_json, {}),

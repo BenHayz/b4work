@@ -224,6 +224,8 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
     return 0;
   }
 
+  const fmtTitle = (it: Pick<Item, "title" | "parentTitle">) =>
+    it.parentTitle ? `${it.title} · ${it.parentTitle}` : it.title;
   const fmtSpace = (spaceId: string | null) =>
     spaceId ? ` (${spaceNameById.get(spaceId) ?? spaceId.slice(0, 8)})` : "";
   const fmtPriority = (p: ItemPriority) => (p === "none" ? "" : `[${p}] `);
@@ -245,7 +247,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
   } else {
     for (const it of summary.needsMeItems) {
       lines.push(
-        `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${it.title}${fmtSpace(it.spaceId)}`,
+        `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}`,
       );
       if (it.waitingNote) lines.push(`      ↳ ${it.waitingNote}`);
       if (it.agentRef) lines.push(`      ${agentRefName(it.agentRef)}`);
@@ -264,7 +266,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
       const dueDate = it.dueAt ? it.dueAt.slice(0, 10) : "";
       const dueBadge = dueDate ? ` [${dueDate < dateKey ? "overdue" : "due"}: ${dueDate}]` : "";
       lines.push(
-        `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${it.title}${fmtSpace(it.spaceId)}${dueBadge}`,
+        `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}${dueBadge}`,
       );
     }
     pushMore(dueItems.length, summary.dueTotal);
@@ -279,7 +281,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
   } else {
     for (const it of summary.rolloverItems) {
       lines.push(
-        `  - [${it.id.slice(0, 6)}] [${it.scheduledFor ?? "earlier"}] ${it.title}${fmtSpace(it.spaceId)}`,
+        `  - [${it.id.slice(0, 6)}] [${it.scheduledFor ?? "earlier"}] ${fmtTitle(it)}${fmtSpace(it.spaceId)}`,
       );
     }
     pushMore(summary.rolloverItems.length, summary.rolloverTotal);
@@ -303,7 +305,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
       const slotTag = it.daySlot ? ` [${it.daySlot}]` : "";
       const waitTag = it.waitingOn ? ` [waiting: ${it.waitingOn}]` : "";
       lines.push(
-        `  - [${mark}] [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${it.title}${fmtSpace(it.spaceId)}${estTag}${slotTag}${waitTag}`,
+        `  - [${mark}] [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}${estTag}${slotTag}${waitTag}`,
       );
     }
     pushMore(summary.scheduledItems.length, summary.scheduledTotal);
@@ -329,7 +331,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
     for (const it of summary.waitingOnAgentItems) {
       const refTag = it.agentRef ? ` · ${agentRefName(it.agentRef)}` : "";
       lines.push(
-        `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${it.title}${fmtSpace(it.spaceId)}${refTag}`,
+        `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}${refTag}`,
       );
       if (it.waitingNote) lines.push(`      ↳ ${it.waitingNote}`);
       for (const link of readItemLinks(it.meta).filter(({ url }) => url !== it.agentRef)) {
@@ -1055,8 +1057,9 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         const mark = r.completed ? "x" : " ";
         const prioTag = r.priority && r.priority !== "none" ? ` [${r.priority}]` : "";
         const waitTag = r.waitingOn ? ` [waiting: ${r.waitingOn}]` : "";
+        const titleWithParent = r.parentTitle ? `${r.title} · ${r.parentTitle}` : r.title;
         lines.push(
-          `  - [${mark}] [${r.id.slice(0, 6)}] [item]${prioTag} ${r.title}${fmtSpace(r.spaceId)}${waitTag}`,
+          `  - [${mark}] [${r.id.slice(0, 6)}] [item]${prioTag} ${titleWithParent}${fmtSpace(r.spaceId)}${waitTag}`,
         );
       } else {
         lines.push(`  - [${r.id.slice(0, 6)}] [page] ${r.title}${fmtSpace(r.spaceId)}`);
@@ -1203,8 +1206,9 @@ export async function runInboxCommand(args: InboxCommandArgs): Promise<number> {
     lines.push("  (empty)");
   } else {
     for (const it of items) {
+      const titleWithParent = it.parentTitle ? `${it.title} · ${it.parentTitle}` : it.title;
       lines.push(
-        `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${it.title}${fmtSpace(it.spaceId)}`,
+        `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${titleWithParent}${fmtSpace(it.spaceId)}`,
       );
     }
   }
