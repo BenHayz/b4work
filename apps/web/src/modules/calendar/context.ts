@@ -22,6 +22,8 @@ export interface CalendarContext {
   hasDayPages: boolean;
   /** Whether the timer is free. */
   canFocus: boolean;
+  /** Optional planned daily capacity in minutes (e.g. 360 for 6h), or null when unset. */
+  dailyCapacityMinutes: number | null;
   adding: {
     draft: Draft | null;
     setDraft: Dispatch<SetStateAction<Draft | null>>;

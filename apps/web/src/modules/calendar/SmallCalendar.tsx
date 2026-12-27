@@ -1,11 +1,12 @@
-import type { Item } from "@b4work/contracts";
-import { formatDuration } from "@b4work/contracts/date";
+import type { BootstrapActiveCycle, Item } from "@b4work/contracts";
+import { formatDateRange, formatMultiDayTitle } from "@b4work/contracts/date";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { Link } from "@tanstack/react-router";
-import { ChevronRight, Plus, Repeat } from "lucide-react";
+import { AlertTriangle, ChevronRight, Plus, Repeat } from "lucide-react";
 import { useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { dayInWords, formatHumanDateKey } from "../../lib/date.ts";
+import { formatEffortToDo, isOverCapacity } from "../../lib/dayEffort.ts";
 import { startTimeOf, timeInWords, timeOfDay } from "../../lib/timeOfDay.ts";
 import { Badge, ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
@@ -16,11 +17,12 @@ import { LIST_CARD } from "../../ui/listStyles.ts";
 import { AddOnDay } from "./AddOnDay.tsx";
 import { type CalendarContext, spaceOf } from "./context.ts";
 import type { Period } from "./days.ts";
-import { type Entry, minutesToDo } from "./entries.ts";
+import { type Entry, effortOfEntries } from "./entries.ts";
 
 /** What each day of the small calendar needs. */
 interface DayProps {
   days: ReadonlyMap<string, Entry[]>;
+  cycles?: readonly BootstrapActiveCycle[];
   context: CalendarContext;
   activeBlockerCounts: Record<string, number>;
   /** Items without a day, to pick from. */
@@ -98,6 +100,13 @@ function SmallMonth(props: {
                 const isShown = dateKey === shownDay;
                 const isToday = dateKey === context.todayKey;
                 const day = capitalize(dayInWords(dateKey, context.todayKey));
+                const capacity = context.dailyCapacityMinutes;
+                const minutes = capacity ? effortOfEntries(entries).minutes : 0;
+                const over = isOverCapacity(minutes, capacity);
+                const fill =
+                  capacity && minutes > 0
+                    ? Math.min(100, Math.round((minutes / capacity) * 100))
+                    : 0;
                 return (
                   <td key={dateKey} className="p-0.5">
                     <button
@@ -108,7 +117,7 @@ function SmallMonth(props: {
                         entries.length > 0 ? `${day}, ${countOf(entries.length, "item")}` : day
                       }
                       onClick={() => props.onShowDay(dateKey)}
-                      className={`flex h-11 w-full flex-col items-center gap-1 rounded-md pt-1 text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+                      className={`flex h-11 w-full flex-col items-center gap-0.5 rounded-md pt-1 text-sm outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
                         isShown ? "bg-accent/20" : "hover:bg-surface-hover"
                       }`}
                     >
@@ -123,21 +132,33 @@ function SmallMonth(props: {
                       >
                         {Number(dateKey.slice(8))}
                       </span>
-                      <span aria-hidden="true" className="flex gap-0.5">
-                        {(open.length > 0 ? open : entries.slice(0, 1))
-                          .slice(0, MOST_DOTS)
-                          .map((entry) => (
-                            <span
-                              key={entry.key}
-                              className="h-1.5 w-1.5 rounded-full bg-ink-muted"
-                              style={
-                                entry.isClosed
-                                  ? { opacity: 0.4 }
-                                  : { backgroundColor: spaceOf(entry.item, context)?.color }
-                              }
-                            />
-                          ))}
-                      </span>
+                      {capacity && minutes > 0 ? (
+                        <span
+                          aria-hidden="true"
+                          className="h-1 w-7 overflow-hidden rounded-full bg-border-subtle/80"
+                        >
+                          <span
+                            style={{ width: `${fill}%` }}
+                            className={`block h-full rounded-full ${over ? "bg-warning" : "bg-accent/70"}`}
+                          />
+                        </span>
+                      ) : (
+                        <span aria-hidden="true" className="flex gap-0.5">
+                          {(open.length > 0 ? open : entries.slice(0, 1))
+                            .slice(0, MOST_DOTS)
+                            .map((entry) => (
+                              <span
+                                key={entry.key}
+                                className="h-1.5 w-1.5 rounded-full bg-ink-muted"
+                                style={
+                                  entry.isClosed
+                                    ? { opacity: 0.4 }
+                                    : { backgroundColor: spaceOf(entry.item, context)?.color }
+                                }
+                              />
+                            ))}
+                        </span>
+                      )}
                     </button>
                   </td>
                 );
@@ -159,9 +180,12 @@ function DayList(props: DayProps & { dateKey: string }) {
   const day = dayInWords(dateKey, todayKey);
   const name = capitalize(day);
   const date = formatHumanDateKey(dateKey);
-  const minutes = minutesToDo(entries);
+  const effort = effortOfEntries(entries);
+  const effortDisplay = formatEffortToDo(effort, context.dailyCapacityMinutes);
+  const dayCycles = (props.cycles ?? []).filter(
+    (c) => c.startDate <= dateKey && c.endDate >= dateKey,
+  );
   const isAdding = adding.draft?.dateKey === dateKey;
-  const facts = [name !== date && date, minutes > 0 && `~${formatDuration(minutes)}`];
 
   return (
     <section aria-label={name} data-date-key={dateKey} className="space-y-2">
@@ -180,9 +204,27 @@ function DayList(props: DayProps & { dateKey: string }) {
           ) : (
             name
           )}
-          <span className="text-xs font-normal text-ink-muted">
-            {facts.filter(Boolean).join(" · ")}
-          </span>
+          {(name !== date || effortDisplay.text) && (
+            <span className="inline-flex flex-wrap items-center gap-1 text-xs font-normal text-ink-muted">
+              {name !== date && <span>{date}</span>}
+              {name !== date && effortDisplay.text && <span>·</span>}
+              {effortDisplay.text && (
+                <span
+                  data-over-capacity={effortDisplay.overCapacity ? "true" : undefined}
+                  className={
+                    effortDisplay.overCapacity
+                      ? "inline-flex items-center gap-0.5 font-medium text-warning"
+                      : undefined
+                  }
+                >
+                  {effortDisplay.overCapacity && (
+                    <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0" />
+                  )}
+                  {effortDisplay.text}
+                </span>
+              )}
+            </span>
+          )}
         </h2>
         <button
           type="button"
@@ -211,6 +253,28 @@ function DayList(props: DayProps & { dateKey: string }) {
           Add
         </button>
       </div>
+      {dayCycles.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {dayCycles.map((cycle) => (
+            <Link
+              key={cycle.id}
+              to="/s/$slug"
+              params={{ slug: cycle.spaceSlug }}
+              search={{ view: "cycles", cycle: cycle.id }}
+              className="inline-flex items-center gap-1.5 rounded border border-border-subtle bg-surface-elevated px-2 py-1 text-xs text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: cycle.spaceColor }}
+              />
+              <span className="font-medium text-ink-primary">{cycle.name}</span>
+              <span className="text-ink-muted">
+                {formatDateRange(cycle.startDate, cycle.endDate)}
+              </span>
+            </Link>
+          ))}
+        </div>
+      )}
       {isAdding && <AddOnDay dateKey={dateKey} context={context} />}
       {isPicking && (
         <ItemPicker
@@ -282,10 +346,16 @@ function EntryRow(props: {
     );
   }
   const time = timeOfDay(item);
-  const startTime = startTimeOf(item);
+  const rawStartTime = startTimeOf(item);
+  const startTime =
+    (!entry.span || entry.span.day === 1) && rawStartTime && !item.title.includes(rawStartTime)
+      ? rawStartTime
+      : null;
+  const displayTitle = formatMultiDayTitle(item.title, entry.span);
   return (
     <ItemRow
       item={item}
+      displayTitle={displayTitle}
       canceled={isClosed}
       onToggleDone={() => actions.toggleDone(item)}
       onOpen={() => context.onOpenItem(item.id)}

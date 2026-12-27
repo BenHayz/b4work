@@ -67,17 +67,39 @@ export default function TodayView(props: ModuleRouteProps) {
   }).data;
 
   const { canceledStatusIds } = useWorkspaceIndex(bootstrap);
-  const { open, done, closed } = useMemo(() => {
+  const { open, done, closed, unscheduledDue } = useMemo(() => {
     const items = summary?.scheduledItems ?? [];
     const isCanceled = (statusId: string | null) => canceledStatusIds.has(statusId ?? "");
     const done = items.filter((item) => item.completedAt);
     const canceled = items.filter((item) => !item.completedAt && isCanceled(item.statusId));
+    const open = items.filter((item) => !item.completedAt && !isCanceled(item.statusId));
+    const openIds = new Set(open.map((item) => item.id));
+    const dueCandidates = [
+      ...(summary?.dueItems ?? []),
+      ...(isToday ? (summary?.needsMeItems ?? []) : []),
+    ];
+    const unscheduledDue: typeof open = [];
+    const seenDue = new Set<string>();
+    for (const item of dueCandidates) {
+      if (
+        item.scheduledFor === null &&
+        !item.completedAt &&
+        !isCanceled(item.statusId) &&
+        item.dueAt?.slice(0, 10) === dateKey &&
+        !openIds.has(item.id) &&
+        !seenDue.has(item.id)
+      ) {
+        seenDue.add(item.id);
+        unscheduledDue.push(item);
+      }
+    }
     return {
-      open: items.filter((item) => !item.completedAt && !isCanceled(item.statusId)),
+      open,
       done,
       closed: [...done, ...canceled],
+      unscheduledDue,
     };
-  }, [summary, canceledStatusIds]);
+  }, [summary, canceledStatusIds, isToday, dateKey]);
 
   const showDay = (day: string) => onChangeDateKey?.(day === todayKey ? undefined : day);
   const onKey = (key: string) => {
@@ -112,6 +134,7 @@ export default function TodayView(props: ModuleRouteProps) {
         dateKey={dateKey}
         todayKey={todayKey}
         open={open}
+        unscheduledDue={unscheduledDue}
         openTotal={summary?.scheduledOpenTotal}
         doneCount={summary?.scheduledDoneTotal ?? done.length}
         focusMinutes={focus?.todayMinutes ?? 0}
@@ -292,6 +315,7 @@ export default function TodayView(props: ModuleRouteProps) {
             summary={summary}
             todayKey={todayKey}
             open={open}
+            unscheduledDue={unscheduledDue}
             closed={closed}
             isPicking={isPicking}
             onPick={setWantsToPick}

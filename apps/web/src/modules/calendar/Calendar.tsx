@@ -1,20 +1,24 @@
 import type { BootstrapPayload, Item, SpaceWithMeta } from "@b4work/contracts";
-import { formatDuration } from "@b4work/contracts/date";
-import { useQueryClient } from "@tanstack/react-query";
+import { diffDateKeys, multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   CalendarCheck,
   CalendarSync,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Eye,
   EyeOff,
   Import,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../../lib/api.ts";
 import { dayInWords, useTodayDateKey } from "../../lib/date.ts";
+import { formatEffortToDo } from "../../lib/dayEffort.ts";
 import { isItemPanelOpen } from "../../lib/itemPanel.ts";
 import { isModuleOn } from "../../lib/modules.ts";
+import { queryKeys } from "../../lib/queryKeys.ts";
 import { useQuickCapture } from "../../lib/quickCapture.ts";
 import { canSkip } from "../../lib/requests.ts";
 import {
@@ -28,10 +32,13 @@ import {
 import { useItemActions } from "../../lib/useItemActions.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
+import { DateField } from "../../ui/DateField.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
 import { Menu } from "../../ui/Menu.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
+import { FIELD } from "../../ui/fieldStyles.ts";
+import { usePopover } from "../../ui/usePopover.ts";
 import { ViewOptions } from "../board/ViewOptions.tsx";
 import { matchesFilters, toListParams } from "../board/spaceFilters.ts";
 import type { SpaceFiltersController } from "../board/useSpaceFilters.ts";
@@ -41,7 +48,7 @@ import { ItemsWithoutDay } from "./ItemsWithoutDay.tsx";
 import { SmallCalendar } from "./SmallCalendar.tsx";
 import type { CalendarContext, Draft } from "./context.ts";
 import { type Period, type Range, periodOf, stepTo } from "./days.ts";
-import { type Entry, entriesByDay, minutesToDo } from "./entries.ts";
+import { type Entry, effortOfEntries, entriesByDay } from "./entries.ts";
 import { addToCalendar, useCalendarItems } from "./useCalendarItems.ts";
 import { useIsNarrow } from "./useIsNarrow.ts";
 import { useShownDay } from "./useShownDay.ts";
@@ -65,6 +72,8 @@ export function Calendar(props: {
   hasToday: boolean;
   /** Whether that timer is running. */
   hasActiveFocus: boolean;
+  /** Optional planned daily capacity in minutes, or null when unset. */
+  dailyCapacityMinutes?: number | null;
   onOpenItem: (itemId: string) => void;
 }) {
   const { workspace, space, filtering, hasToday, onOpenItem } = props;
@@ -91,10 +100,13 @@ export function Calendar(props: {
   const picked = space ?? places.find((each) => each.space.id === placeId);
   const shownSpaceId = picked ? picked.space.id : placeId === NO_SPACE ? null : undefined;
   const placeIds = useMemo(() => new Set(places.map((each) => each.space.id)), [places]);
-  const shows = (spaceId: string | null) =>
-    shownSpaceId === undefined
-      ? spaceId === null || placeIds.has(spaceId)
-      : spaceId === shownSpaceId;
+  const shows = useCallback(
+    (spaceId: string | null) =>
+      shownSpaceId === undefined
+        ? spaceId === null || placeIds.has(spaceId)
+        : spaceId === shownSpaceId,
+    [shownSpaceId, placeIds],
+  );
 
   const { canceledStatusIds, spaceById } = index;
   const isClosed = (item: Item) =>
@@ -119,6 +131,31 @@ export function Calendar(props: {
 
   const found = useCalendarItems(shownSpaceId, period);
   const { activeBlockerCounts } = found;
+  const cyclesEnabled = space
+    ? isModuleOn(space, "cycles")
+    : shownSpaceId !== null &&
+      (workspace.modules.find((m) => m.manifest.id === "cycles")?.globalMode ?? "disabled") !==
+        "disabled" &&
+      (picked ? isModuleOn(picked, "cycles") : spaces.some((each) => isModuleOn(each, "cycles")));
+  const cyclesPlace = shownSpaceId === undefined ? "all" : (shownSpaceId ?? "none");
+  const cyclesQuery = useQuery({
+    queryKey: queryKeys.calendarCycles(cyclesPlace),
+    queryFn: () =>
+      api.listAllCycles({
+        spaceId: shownSpaceId ?? undefined,
+        includeCompleted: true,
+      }),
+    enabled: cyclesEnabled,
+    placeholderData: keepPreviousData,
+  });
+  const visibleCycles = useMemo(() => {
+    if (!cyclesEnabled) return [];
+    return (cyclesQuery.data?.cycles ?? []).filter(
+      (cycle) =>
+        shows(cycle.spaceId) && cycle.startDate <= period.to && cycle.endDate >= period.from,
+    );
+  }, [cyclesEnabled, cyclesQuery.data?.cycles, period.from, period.to, shows]);
+
   const days = entriesByDay({
     items: found.items.filter((item) => isShown(item, activeBlockerCounts)),
     repeating: hidesRepeats
@@ -139,6 +176,21 @@ export function Calendar(props: {
   function move({ item, kind, dateKey: fromDay }: Entry, toDay: string, batchId?: string): void {
     if (toDay === fromDay || kind === "coming") return;
     if (kind === "planned") {
+      const span = multiDaySpanOf(item);
+      if (span) {
+        const delta = diffDateKeys(fromDay, toDay);
+        const nextStart = shiftDateKey(span.startDate, delta);
+        const nextEnd = shiftDateKey(span.endDate, delta);
+        addToCalendar(queryClient, item);
+        actions.change(
+          item,
+          { scheduledFor: nextStart, meta: { ...item.meta, endDate: nextEnd } },
+          `Moved "${item.title}" to ${dayInWords(nextStart, todayKey)}`,
+          "plan",
+          batchId,
+        );
+        return;
+      }
       // The item can still have its old day after two quick steps, and then nothing would happen
       plan({ ...item, scheduledFor: fromDay }, toDay, batchId);
       return;
@@ -169,6 +221,7 @@ export function Calendar(props: {
     hidesSpaces: space !== undefined,
     hasDayPages: hasToday,
     canFocus: hasToday && !props.hasActiveFocus,
+    dailyCapacityMinutes: props.dailyCapacityMinutes ?? null,
     adding: { draft, setDraft, entry: picked ?? null, filtering, read, shows },
     onOpenItem,
   };
@@ -269,6 +322,8 @@ export function Calendar(props: {
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <PeriodHeading
           period={period}
+          dateKey={dateKey}
+          todayKey={todayKey}
           isPartOfPage={space !== undefined}
           facts={
             found.isLoaded
@@ -276,6 +331,7 @@ export function Calendar(props: {
               : ""
           }
           onStep={step}
+          onJump={(day) => goTo(() => day)}
           onToday={isAtToday ? undefined : goToToday}
         />
         {space ? (
@@ -295,6 +351,7 @@ export function Calendar(props: {
           dateKey={dateKey}
           onShowDay={(day) => goTo(() => day)}
           days={days}
+          cycles={visibleCycles}
           context={context}
           activeBlockerCounts={activeBlockerCounts}
           params={params}
@@ -306,6 +363,7 @@ export function Calendar(props: {
         <BigCalendar
           period={period}
           days={days}
+          cycles={visibleCycles}
           context={context}
           around={space ? AROUND.space : AROUND.page}
           onMove={move}
@@ -355,35 +413,58 @@ function describe(
     new Set(placed.filter(which).map(({ item }) => item.id)).size;
   const done = count(({ item }) => item.completedAt !== null);
   const open = count(({ isClosed }) => !isClosed);
-  const minutes = minutesToDo(entries);
+  const effort = effortOfEntries(entries);
+  const effortText = formatEffortToDo(effort).text;
   if (entries.length === 0) {
     if (page.isFiltering) return "Nothing here matches the filters.";
     return page.isNarrow
       ? "Nothing planned yet."
       : "Nothing planned yet. Click a day to add something.";
   }
-  return [
-    open + done > 0 && `${done} of ${open + done} done`,
-    minutes > 0 && `~${formatDuration(minutes)} to do`,
-  ]
+  return [open + done > 0 && `${done} of ${open + done} done`, effortText]
     .filter(Boolean)
     .join(" · ");
 }
 
+const MONTH_INDEXES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
+
 function PeriodHeading(props: {
   period: Period;
+  dateKey: string;
+  todayKey: string;
   /** The page has another name, so this is only the name of a part of it. */
   isPartOfPage: boolean;
   facts: string;
   onStep: (by: -1 | 1) => void;
+  onJump: (dateKey: string) => void;
   /** Set when today is somewhere else. */
   onToday: (() => void) | undefined;
 }) {
-  const { period, isPartOfPage } = props;
+  const { period, dateKey, todayKey, isPartOfPage, onJump } = props;
   const Name = isPartOfPage ? "h2" : "h1";
+  const { open, setOpen, rootRef, triggerRef, contentRef } = usePopover<HTMLDialogElement>();
+  const shownYear = Number(dateKey.slice(0, 4)) || 2026;
+  const shownMonth = Number(dateKey.slice(5, 7)) || 1;
+  const todayYear = Number(todayKey.slice(0, 4)) || 2026;
+  const todayMonth = Number(todayKey.slice(5, 7)) || 1;
+  const [pickerYear, setPickerYear] = useState(shownYear);
+
+  function toggleJump(): void {
+    if (!open) setPickerYear(shownYear);
+    setOpen(!open);
+  }
+
+  function pickMonth(monthIndex: number): void {
+    const firstDay = `${pickerYear}-${String(monthIndex + 1).padStart(2, "0")}-01`;
+    const target = periodOf("month", firstDay).has(todayKey) ? todayKey : firstDay;
+    onJump(target);
+    setOpen(false);
+    triggerRef.current?.focus();
+  }
+
   return (
     <div className={isPartOfPage ? "flex flex-wrap items-center gap-x-3" : ""}>
-      <div className="-ml-1.5 flex items-center gap-0.5">
+      <div ref={rootRef} className="relative -ml-1.5 flex items-center gap-0.5">
         <StepButton
           label={`Previous ${period.range}`}
           shortcut="["
@@ -396,9 +477,23 @@ function PeriodHeading(props: {
         </StepButton>
         <Name
           aria-live="polite"
-          className={`ml-1.5 font-semibold text-ink-primary ${isPartOfPage ? "text-base" : "text-xl"}`}
+          className={`ml-1 font-semibold text-ink-primary ${isPartOfPage ? "text-base" : "text-xl"}`}
         >
-          {period.name}
+          <button
+            ref={triggerRef}
+            type="button"
+            aria-expanded={open}
+            aria-haspopup="dialog"
+            title="Pick a month or day"
+            onClick={toggleJump}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {period.name}
+            <ChevronDown
+              aria-hidden="true"
+              className={`h-4 w-4 text-ink-muted transition-transform ${open ? "rotate-180" : ""}`}
+            />
+          </button>
         </Name>
         {props.onToday && (
           <button
@@ -409,6 +504,95 @@ function PeriodHeading(props: {
           >
             Back to today
           </button>
+        )}
+        {open && (
+          <dialog
+            open
+            ref={contentRef}
+            aria-label="Jump to a month or day"
+            className="absolute top-full left-14 z-40 m-0 mt-1.5 w-64 rounded-lg border border-border-strong bg-surface-elevated p-3 text-ink-primary shadow-xl"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <button
+                type="button"
+                aria-label="Previous year"
+                onClick={() => setPickerYear((y) => Math.max(1900, y - 1))}
+                className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="text-sm font-semibold tabular-nums text-ink-primary">
+                {pickerYear}
+              </span>
+              <button
+                type="button"
+                aria-label="Next year"
+                onClick={() => setPickerYear((y) => Math.min(2100, y + 1))}
+                className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {MONTH_INDEXES.map((monthIndex) => {
+                const date = new Date(pickerYear, monthIndex, 1);
+                const shortLabel = date.toLocaleDateString(undefined, { month: "short" });
+                const fullLabel = date.toLocaleDateString(undefined, {
+                  month: "long",
+                  year: "numeric",
+                });
+                const isSelected = pickerYear === shownYear && monthIndex + 1 === shownMonth;
+                const isCurrentMonth = pickerYear === todayYear && monthIndex + 1 === todayMonth;
+                return (
+                  <button
+                    key={monthIndex}
+                    type="button"
+                    title={fullLabel}
+                    aria-pressed={isSelected}
+                    onClick={() => pickMonth(monthIndex)}
+                    className={`rounded-md px-2 py-1.5 text-xs font-medium outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
+                      isSelected
+                        ? "bg-accent text-white"
+                        : isCurrentMonth
+                          ? "border border-accent/60 bg-accent/10 text-ink-primary hover:bg-accent/20"
+                          : "text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+                    }`}
+                  >
+                    {shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-3 space-y-1.5 border-t border-border-subtle pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-ink-secondary">Go to a day</span>
+                {props.onToday && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      props.onToday?.();
+                      setOpen(false);
+                      triggerRef.current?.focus();
+                    }}
+                    className="text-[11px] text-link outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    Today
+                  </button>
+                )}
+              </div>
+              <DateField
+                aria-label="Go to a day"
+                value={dateKey}
+                onCommit={(picked) => {
+                  if (!picked) return;
+                  onJump(picked);
+                  setOpen(false);
+                  triggerRef.current?.focus();
+                }}
+                className={FIELD}
+              />
+            </div>
+          </dialog>
         )}
       </div>
       {/* Keeps its place until the numbers are there */}

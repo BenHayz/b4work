@@ -22,6 +22,8 @@ export function ItemPicker(props: {
   /** Another choice of these, next to the search. */
   filter?: ReactNode;
   isFiltered?: boolean;
+  /** Optional status line shown below the search bar (e.g. day capacity while planning). */
+  statusBar?: ReactNode;
   /** Not for an item that was just added, which stays in the list until that is loaded again. */
   canAdd: (item: Item) => boolean;
   /** The buttons that add an item. */
@@ -92,6 +94,7 @@ export function ItemPicker(props: {
           Done
         </button>
       </div>
+      {props.statusBar}
 
       {found.retry ? (
         <LoadError message="Could not load your items." onRetry={() => void found.retry?.()} />

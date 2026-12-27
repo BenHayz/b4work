@@ -1,8 +1,10 @@
 import type { BootstrapPayload, Item } from "@b4work/contracts";
-import { Plus } from "lucide-react";
+import { formatDuration } from "@b4work/contracts/date";
+import { AlertTriangle, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { dayInWords } from "../../lib/date.ts";
+import { type DayEffort, formatEffortToDo } from "../../lib/dayEffort.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { TIMES_OF_DAY, type TimeOfDay, timeInWords, toDaySlot } from "../../lib/timeOfDay.ts";
 import type { ItemActions } from "../../lib/useItemActions.ts";
@@ -63,15 +65,48 @@ export function PlanPicker(props: {
   todayKey: string;
   /** Asks for a time of the day too. */
   byTime: boolean;
+  /** Current planned + unscheduled-due effort for this day. */
+  dayEffort?: DayEffort;
   actions: ItemActions;
   onOpenItem: (itemId: string) => void;
   onClose: () => void;
 }) {
-  const { bootstrap, dateKey, todayKey, actions } = props;
+  const { bootstrap, dateKey, todayKey, dayEffort, actions } = props;
   const { labelById, spaceById } = useWorkspaceIndex(bootstrap);
   const groups = useMemo(() => listSources(bootstrap), [bootstrap]);
   const [from, setFrom] = useState(EVERYTHING);
   const source = groups.flatMap(({ sources }) => sources).find(({ id }) => id === from);
+  const capacityMinutes = bootstrap.dailyCapacityMinutes ?? null;
+  const effortSummary = dayEffort ? formatEffortToDo(dayEffort, capacityMinutes) : null;
+  const statusBar =
+    dayEffort && (effortSummary?.text || capacityMinutes) ? (
+      <div
+        data-plan-effort
+        data-over-capacity={effortSummary?.overCapacity ? "true" : undefined}
+        className={`flex items-center gap-1.5 border-b border-border-subtle px-3 py-1.5 text-xs ${
+          effortSummary?.overCapacity
+            ? "bg-warning/10 font-medium text-warning"
+            : "text-ink-secondary"
+        }`}
+      >
+        {effortSummary?.overCapacity && (
+          <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+        )}
+        <span>
+          {effortSummary?.overCapacity
+            ? effortSummary.text
+            : capacityMinutes
+              ? dayEffort.minutes > 0
+                ? `~${formatDuration(dayEffort.minutes)} of ${formatDuration(capacityMinutes)}${
+                    dayEffort.unestimatedCount > 0
+                      ? `, and ${dayEffort.unestimatedCount} without an estimate`
+                      : ""
+                  }`
+                : `0m of ${formatDuration(capacityMinutes)}`
+              : effortSummary?.text}
+        </span>
+      </div>
+    ) : undefined;
 
   function add(item: Item, time?: TimeOfDay): void {
     actions.change(
@@ -93,6 +128,7 @@ export function PlanPicker(props: {
       searchLabel="Search items without a day"
       params={{ ...source?.params, unscheduled: true, topLevelOnly: true }}
       isFiltered={from !== EVERYTHING}
+      statusBar={statusBar}
       filter={
         <select
           aria-label="Show items from"

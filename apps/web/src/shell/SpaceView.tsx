@@ -33,6 +33,7 @@ export function SpaceView(props: {
   pins?: PinnedEntry[];
   sample?: BootstrapPayload["sample"];
   hasActiveFocus?: boolean;
+  dailyCapacityMinutes?: number | null;
   initialView?: string;
   initialCycleId?: string;
   onChangeView?: (viewId: string, options?: { replace: boolean }) => void;
@@ -84,6 +85,10 @@ export function SpaceView(props: {
     enabled: false,
   });
   const hasActiveFocus = props.hasActiveFocus ?? Boolean(bootstrapCache.data?.activeFocusSession);
+  const dailyCapacityMinutes =
+    props.dailyCapacityMinutes !== undefined
+      ? props.dailyCapacityMinutes
+      : (bootstrapCache.data?.dailyCapacityMinutes ?? null);
   const closedStatusIds = useMemo(
     () =>
       new Set(
@@ -268,6 +273,7 @@ export function SpaceView(props: {
               customFieldsEnabled={customFieldsEnabled}
               todayEnabled={isEnabled("today")}
               hasActiveFocus={hasActiveFocus}
+              dailyCapacityMinutes={dailyCapacityMinutes}
               agentsEnabled={agentsEnabled}
               filtering={filtering}
               optionsSlot={optionsSlot}
