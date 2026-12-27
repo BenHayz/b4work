@@ -224,7 +224,7 @@ function OptionList(props: {
           onMouseMove={() => {
             if (each !== index) setPicked({ query: typed.query, index: each });
           }}
-          className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-ink-primary aria-selected:bg-surface-hover"
+          className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-ink-primary aria-selected:bg-surface-hover forced-colors:aria-selected:bg-[Highlight] forced-colors:aria-selected:text-[HighlightText] forced-colors:aria-selected:[&_span]:text-[HighlightText] forced-colors:aria-selected:[&_svg]:text-[HighlightText]"
         >
           <option.icon className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
           <span

@@ -18,7 +18,7 @@ export function LabeledSelect(props: {
         id={id}
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
-        className="w-full rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-xs text-ink-primary outline-hidden focus-visible:border-accent"
+        className="w-full rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-xs text-ink-primary focus-visible:outline-hidden focus-visible:border-accent"
       >
         {props.children}
       </select>

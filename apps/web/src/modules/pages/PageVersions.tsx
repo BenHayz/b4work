@@ -129,7 +129,7 @@ export function PageVersions(props: {
                     type="button"
                     aria-current={at === index}
                     onClick={() => setChosenId(version.id)}
-                    className="block w-full rounded-md px-2.5 py-1.5 text-left text-xs -outline-offset-2 hover:bg-surface-hover aria-[current=true]:bg-surface-hover"
+                    className="block w-full rounded-md px-2.5 py-1.5 text-left text-xs -outline-offset-2 hover:bg-surface-hover aria-[current=true]:bg-surface-hover forced-colors:aria-[current=true]:bg-[Highlight] forced-colors:aria-[current=true]:text-[HighlightText] forced-colors:aria-[current=true]:[&_span]:text-[HighlightText]"
                   >
                     <span className="block text-ink-primary">
                       {formatMoment(version.createdAt)}

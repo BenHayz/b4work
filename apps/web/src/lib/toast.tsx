@@ -134,7 +134,7 @@ export function ToastProvider(props: { children: ReactNode }) {
                     toast.onAction?.();
                     dismiss(toast.id);
                   }}
-                  className="inline-flex items-center gap-1 rounded border border-border-strong px-2 py-0.5 text-xs font-medium text-ink-primary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className="inline-flex items-center gap-1 rounded border border-border-strong px-2 py-0.5 text-xs font-medium text-ink-primary hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {(toast.actionLabel.startsWith("Undo") ||
                     toast.actionLabel.startsWith("Redo")) && <RotateCcw className="h-3 w-3" />}
@@ -148,7 +148,7 @@ export function ToastProvider(props: { children: ReactNode }) {
                     toast.onSecondaryAction?.();
                     dismiss(toast.id);
                   }}
-                  className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/15 px-2 py-0.5 text-xs font-medium text-indigo-200 hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/15 px-2 py-0.5 text-xs font-medium text-indigo-200 hover:bg-accent/25 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {toast.secondaryActionLabel}
                 </button>
@@ -157,7 +157,7 @@ export function ToastProvider(props: { children: ReactNode }) {
                 type="button"
                 aria-label="Dismiss notification"
                 onClick={() => dismiss(toast.id)}
-                className="rounded p-0.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="rounded p-0.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

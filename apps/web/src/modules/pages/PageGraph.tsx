@@ -206,7 +206,9 @@ function Picture(props: {
               >
                 <span
                   className={`rounded-full ${
-                    isOpen ? "ring-2 ring-accent ring-offset-2 ring-offset-surface-base" : ""
+                    isOpen
+                      ? "ring-2 ring-accent ring-offset-2 ring-offset-surface-base forced-colors:border-2 forced-colors:border-[Highlight] forced-colors:bg-[Highlight]"
+                      : "forced-colors:border forced-colors:border-[ButtonText] forced-colors:bg-[ButtonFace]"
                   }`}
                   style={{ width: radius * 2, height: radius * 2, backgroundColor: colorOf(node) }}
                 />

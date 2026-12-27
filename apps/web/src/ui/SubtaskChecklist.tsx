@@ -147,7 +147,7 @@ export function SubtaskChecklist(props: {
                     data-subtask-title=""
                     data-item-trigger={subtask.id}
                     onClick={() => props.onOpenItem(subtask.id)}
-                    className={`max-w-full rounded text-left break-words outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`max-w-full rounded text-left break-words focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
                       isDone ? "text-ink-muted line-through" : "text-ink-primary"
                     }`}
                   >
@@ -162,7 +162,7 @@ export function SubtaskChecklist(props: {
                     pendingDeleteRef.current = { id: subtask.id, index };
                     actions.remove(subtask);
                   }}
-                  className="-my-1 shrink-0 rounded p-1.25 text-ink-muted opacity-0 outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:opacity-100"
+                  className="-my-1 shrink-0 rounded p-1.25 text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:opacity-100"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>

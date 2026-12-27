@@ -92,7 +92,7 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
               : undefined
           }
           onClick={() => context.onOpenItem(item.id)}
-          className={`block w-full text-left leading-4 outline-hidden after:absolute after:inset-0 after:rounded focus-visible:after:ring-2 focus-visible:after:ring-accent ${
+          className={`block w-full text-left leading-4 focus-visible:outline-hidden after:absolute after:inset-0 after:rounded focus-visible:after:ring-2 focus-visible:after:ring-accent ${
             whole ? "break-words" : "truncate"
           } ${
             isClosed

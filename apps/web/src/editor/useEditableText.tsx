@@ -125,7 +125,7 @@ export function useEditableText(options: EditableTextOptions): {
           onFocus={prepareEditor}
           onPaste={files.onPaste}
           onClick={() => startEditing(true)}
-          className={`${FRAME} ${TEXT} flex w-full text-left text-ink-muted outline-hidden focus-visible:ring-2 focus-visible:ring-accent`}
+          className={`${FRAME} ${TEXT} flex w-full text-left text-ink-muted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent`}
         >
           {placeholder}
         </button>

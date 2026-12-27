@@ -138,7 +138,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 type="button"
                 disabled={isStarting}
                 onClick={() => void this.startDesktop()}
-                className="mt-4 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className="mt-4 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
               >
                 {isStarting ? "Starting…" : "Start it"}
               </button>
@@ -171,7 +171,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 this.setState({ error: null, preloadCheck: null, isStarting: false });
               }
             }}
-            className="mt-4 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            className="mt-4 rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
           >
             {needsReload ? "Reload" : "Try again"}
           </button>

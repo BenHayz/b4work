@@ -171,7 +171,7 @@ export function FindBar({ ref }: { ref?: Ref<FindBarHandle> }) {
           }
         }}
         placeholder="Find…"
-        className="w-48 bg-transparent py-1 text-xs text-ink-primary outline-hidden placeholder:text-ink-muted [&::-webkit-search-cancel-button]:hidden"
+        className="w-48 bg-transparent py-1 text-xs text-ink-primary focus-visible:outline-hidden placeholder:text-ink-muted [&::-webkit-search-cancel-button]:hidden"
       />
       {hasQuery && result !== null && (
         <output
@@ -188,7 +188,7 @@ export function FindBar({ ref }: { ref?: Ref<FindBarHandle> }) {
         title="Previous match (⇧⌘G)"
         disabled={!hasQuery}
         onClick={() => runSearch(query, { forward: false, isNew: false })}
-        className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+        className="rounded p-1 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
       >
         <ChevronUp className="h-3.5 w-3.5" />
       </button>
@@ -198,7 +198,7 @@ export function FindBar({ ref }: { ref?: Ref<FindBarHandle> }) {
         title="Next match (⌘G)"
         disabled={!hasQuery}
         onClick={() => runSearch(query, { forward: true, isNew: false })}
-        className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+        className="rounded p-1 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
       >
         <ChevronDown className="h-3.5 w-3.5" />
       </button>
@@ -207,7 +207,7 @@ export function FindBar({ ref }: { ref?: Ref<FindBarHandle> }) {
         aria-label="Close find bar"
         title="Close (Esc)"
         onClick={close}
-        className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+        className="rounded p-1 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
       >
         <X className="h-3.5 w-3.5" />
       </button>

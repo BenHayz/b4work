@@ -165,7 +165,7 @@ export function ItemLinks(
                   target="_blank"
                   rel="noreferrer"
                   title={link.url}
-                  className="text-link min-w-0 flex-1 truncate rounded py-1 outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                  className="text-link min-w-0 flex-1 truncate rounded py-1 focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {name}
                 </a>

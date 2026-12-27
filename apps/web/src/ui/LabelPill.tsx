@@ -28,7 +28,7 @@ export function LabelPill(props: {
           aria-label={`Remove the label "${name}"`}
           title="Remove"
           onClick={props.onRemove}
-          className="-my-0.5 -mr-1.5 rounded-full p-1 text-ink-secondary outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2"
+          className="-my-0.5 -mr-1.5 rounded-full p-1 text-ink-secondary focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2"
         >
           <X className="h-3 w-3" />
         </button>

@@ -81,7 +81,7 @@ function NumberChip(props: { count: number; onClick?: () => void; children: Reac
         <button
           type="button"
           onClick={onClick}
-          className={`${CHIP} outline-hidden hover:border-border-strong hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent`}
+          className={`${CHIP} focus-visible:outline-hidden hover:border-border-strong hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent`}
         >
           {content}
         </button>
