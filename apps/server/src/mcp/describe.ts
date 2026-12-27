@@ -131,6 +131,22 @@ export function atMost<T>(
   return [...shown, moreHint ? `and ${remaining} more, ${moreHint}` : `and ${remaining} more`];
 }
 
+const WEEKDAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+
+/** "2026-12-26, Saturday" so agents know which day of the week today is. */
+export function formatBriefingDate(dateKey: string): string {
+  const weekday = WEEKDAYS[new Date(`${dateKey}T12:00:00Z`).getUTCDay()];
+  return weekday ? `${dateKey}, ${weekday}` : dateKey;
+}
+
 /** In the user's time zone, so that "today" means the same to an agent as to the user. */
 export function toLocalTime(
   timestamp: string | null,
@@ -170,6 +186,7 @@ function describeFields(item: Item, names: Names): Record<string, unknown> {
 export interface ItemCounts {
   subtaskCounts?: Record<string, SubtaskCount>;
   activeBlockerCounts?: Record<string, number>;
+  focusMinutes?: number;
 }
 
 /** An item in a list. */
@@ -191,6 +208,7 @@ export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) 
     daySlot: item.daySlot,
     dueOn: item.dueAt?.slice(0, 10),
     estimatedMinutes: item.estimatedMinutes,
+    focusMinutes: counts.focusMinutes || undefined,
     repeatRule: item.repeatRule && describeRepeatRule(item.repeatRule),
     labels: names.labelNames(item.labelIds).map(cleanLine),
     cycle: cleanOptionalLine(names.cycleName(item.cycleId)),
@@ -224,10 +242,15 @@ export function describeItemDetail(
   options: {
     mentionedItems?: ReadonlyMap<string, Item>;
     mentionedIn?: readonly ItemBacklink[];
+    focusMinutes?: number;
   } = {},
 ) {
   const { item, parent } = detail;
-  const { hasDescription: _, parentId: __, ...facts } = describeItem(item, names);
+  const {
+    hasDescription: _,
+    parentId: __,
+    ...facts
+  } = describeItem(item, names, { focusMinutes: options.focusMinutes });
   const expand = (text: string) =>
     options.mentionedItems ? expandItemMentionsForAgent(text, options.mentionedItems) : text;
 

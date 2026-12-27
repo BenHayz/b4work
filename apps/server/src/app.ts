@@ -107,6 +107,8 @@ import {
   filterTodaySummaryForAgent,
 } from "./agentScope.ts";
 import type { EmailWatcher } from "./emailWatcher.ts";
+import { isId } from "./mcp/ids.ts";
+import { isNamed } from "./mcp/names.ts";
 import {
   assertDistinctTokens,
   constantTimeTokenEquals,
@@ -1177,15 +1179,29 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const spaces = core.listSpacesWithMeta();
     if (requestPrincipal.get(c.req.raw) === "agent") {
       const access = core.getAgentAccess();
-      return c.json({
-        spaces: spaces
-          .filter((entry) => access.canAccessSpace(entry.space.id))
-          .map((entry) => ({
-            ...entry,
-            hasRepo: Boolean(entry.space.repoPath),
-            space: { ...entry.space, repoPath: null },
-          })),
-      });
+      const allowed = spaces
+        .filter((entry) => access.canAccessSpace(entry.space.id))
+        .map((entry) => ({
+          ...entry,
+          hasRepo: Boolean(entry.space.repoPath),
+          space: { ...entry.space, repoPath: null },
+        }));
+      const lookup = c.req.query("name")?.trim();
+      if (lookup) {
+        const openMatch = allowed.some(
+          ({ space }) =>
+            isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup),
+        );
+        if (!openMatch) {
+          const closed = spaces.find(
+            ({ space }) =>
+              !access.canAccessSpace(space.id) &&
+              (isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup)),
+          );
+          if (closed) core.assertAgentsAllowedForAgent(closed.space.id);
+        }
+      }
+      return c.json({ spaces: allowed });
     }
     return c.json({ spaces });
   });
@@ -1901,7 +1917,11 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       date: c.req.query("date") || undefined,
       week: c.req.query("week") || undefined,
     });
-    const review = core.getWeeklyReview(query);
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    const review = core.getWeeklyReview(
+      query,
+      isAgent ? { agentSpaceScope: core.getAgentAccess().scope } : undefined,
+    );
     return c.json({ review });
   });
 
@@ -1995,6 +2015,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       spaceId: c.req.query("spaceId") || undefined,
       includeArchived: c.req.query("includeArchived") || undefined,
       archivedOnly: c.req.query("archivedOnly") || undefined,
+      from: c.req.query("from") || undefined,
+      to: c.req.query("to") || undefined,
     });
     const spaceId =
       parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
@@ -2007,12 +2029,33 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       spaceId,
       includeArchived: parsed.includeArchived === "true",
       archivedOnly: parsed.archivedOnly === "true",
+      from: parsed.from,
+      to: parsed.to,
     });
+    const range =
+      parsed.from !== undefined
+        ? { from: parsed.from, to: parsed.to ?? parsed.date ?? core.todayDateKey() }
+        : {};
     if (isAgent) {
       const access = core.getAgentAccess();
-      return c.json({ habits: habits.filter((h) => access.canAccessSpace(h.habit.spaceId)) });
+      const allowed = habits.filter((h) => access.canAccessSpace(h.habit.spaceId));
+      const match = c.req.query("match")?.trim();
+      if (match) {
+        const openMatch = allowed.some(
+          ({ habit }) => isId(habit.id, match) || isNamed(habit.title, match),
+        );
+        if (!openMatch) {
+          const closed = habits.find(
+            ({ habit }) =>
+              !access.canAccessSpace(habit.spaceId) &&
+              (isId(habit.id, match) || isNamed(habit.title, match)),
+          );
+          if (closed) core.assertAgentsAllowedForAgent(closed.habit.spaceId);
+        }
+      }
+      return c.json({ habits: allowed, ...range });
     }
-    return c.json({ habits });
+    return c.json({ habits, ...range });
   });
 
   app.post("/api/habits", async (c) => {
@@ -2043,6 +2086,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.get("/api/habits/:id/history", (c) => {
     const habitId = c.req.param("id");
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      const habit = core.getHabit(habitId);
+      if (habit) core.assertAgentsAllowedForAgent(habit.spaceId);
+    }
     const parsed = HabitHistoryQuerySchema.parse({
       days: c.req.query("days") || undefined,
       date: c.req.query("date") || undefined,
@@ -2831,6 +2878,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.get("/api/focus/item/:itemId", (c) => {
     const itemId = c.req.param("itemId");
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      const item = core.getItem(itemId);
+      if (item) core.assertAgentsAllowedForAgent(item.spaceId);
+    }
     const summary = core.getItemFocusSummary(itemId);
     return c.json({ summary });
   });

@@ -241,7 +241,9 @@ export async function toCreateCommand(
       ? await findItem(api, input.parentId)
       : null;
   const space =
-    input.space === undefined ? names.space(parent?.spaceId ?? null) : names.findSpace(input.space);
+    input.space === undefined
+      ? names.space(parent?.spaceId ?? null)
+      : await names.findSpace(input.space);
 
   if (template !== undefined) {
     const fromTemplate = ["template", "title", "space", "status", "cycle", "scheduledFor"];
@@ -367,7 +369,7 @@ export async function toUpdateCommands(
   const target =
     changes.space === undefined || changes.space === null
       ? changes.space
-      : names.findSpace(changes.space);
+      : await names.findSpace(changes.space);
   const spaceId = target === null ? null : target?.space.id;
   const spaceOf = (item: Item) => names.space(spaceId === undefined ? item.spaceId : spaceId);
   const toChange = async (space: SpaceWithMeta | undefined) => ({

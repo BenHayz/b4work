@@ -97,7 +97,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(24);
+      expect(liveMigs).toBe(25);
 
       // Core reads and full workspace JSON export succeed with all realistic v1.7.0 data intact
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-26" });

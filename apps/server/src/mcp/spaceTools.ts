@@ -6,16 +6,26 @@ import {
   type SpaceGitStatus,
   type SpaceOverview,
   type TodaySummary,
+  type WeeklyReview,
   agentName,
   cleanLine,
   cleanText,
   shiftDateKey,
 } from "@b4work/contracts";
+import type { ReviewedWeek } from "@b4work/contracts/weeklyReview";
+import { z } from "zod";
 import { path, type AgentApi, orIfOff } from "./api.ts";
-import { type ItemCounts, atMost, describeItem, describeSpace, toLocalTime } from "./describe.ts";
+import {
+  type ItemCounts,
+  atMost,
+  describeItem,
+  describeSpace,
+  formatBriefingDate,
+  toLocalTime,
+} from "./describe.ts";
 import { shortId } from "./ids.ts";
 import { Names, fieldsOf } from "./names.ts";
-import { defineTool, name } from "./tool.ts";
+import { day, defineTool, name } from "./tool.ts";
 
 const MAX_IN_BRIEFING = 25;
 const MAX_RECENT_DECLINED_REQUESTS = 15;
@@ -24,17 +34,123 @@ const RECENT_DECISION_DAYS = 7;
 type Today = { summary: Partial<TodaySummary> };
 type ProposalsPage = { proposals: Proposal[] };
 
-export async function readBriefing(api: AgentApi) {
-  const [names, bootstrap, { summary }, rejected, failed] = await Promise.all([
+function describeWeeklyReview(review: WeeklyReview, names: Names) {
+  const spaceLabel = (spaceId: string | null, fallback?: string) => {
+    if (spaceId === null) return "No Space";
+    const resolved = names.spaceName(spaceId) ?? fallback;
+    return resolved ? cleanLine(resolved) : "Space";
+  };
+  const spaceStats = new Map<
+    string,
+    {
+      space: string;
+      itemsDone?: number;
+      itemsDoneByAgents?: number;
+      focusMinutes?: number;
+      focusSessions?: number;
+      habitsDone?: number;
+    }
+  >();
+  for (const entry of review.done.spaces) {
+    const key = entry.space?.id ?? "";
+    spaceStats.set(key, {
+      space: spaceLabel(entry.space?.id ?? null, entry.space?.name),
+      itemsDone: entry.itemsDone || undefined,
+      itemsDoneByAgents: entry.itemsDoneByAgents || undefined,
+      focusMinutes: entry.focusMinutes || undefined,
+      focusSessions: entry.focusSessions || undefined,
+    });
+  }
+  for (const habit of review.done.habits) {
+    if (habit.daysDone <= 0) continue;
+    const spaceId = habit.spaceId ?? null;
+    const key = spaceId ?? "";
+    const existing = spaceStats.get(key) ?? { space: spaceLabel(spaceId) };
+    existing.habitsDone = (existing.habitsDone ?? 0) + habit.daysDone;
+    spaceStats.set(key, existing);
+  }
+  return {
+    from: review.from,
+    to: review.to,
+    total: {
+      itemsDone: review.done.total.itemsDone,
+      itemsDoneByAgents: review.done.total.itemsDoneByAgents || undefined,
+      focusMinutes: review.done.total.focusMinutes || undefined,
+      focusSessions: review.done.total.focusSessions || undefined,
+    },
+    previousWeek: {
+      itemsDone: review.done.before.itemsDone || undefined,
+      itemsDoneByAgents: review.done.before.itemsDoneByAgents || undefined,
+      focusMinutes: review.done.before.focusMinutes || undefined,
+      focusSessions: review.done.before.focusSessions || undefined,
+    },
+    bySpace: [...spaceStats.values()],
+    byDay: review.done.days
+      .filter((day) => day.itemsDone > 0 || day.focusMinutes > 0 || day.habitsDone > 0)
+      .map((day) => ({
+        date: day.dateKey,
+        itemsDone: day.itemsDone || undefined,
+        itemsDoneByAgents: day.itemsDoneByAgents || undefined,
+        focusMinutes: day.focusMinutes || undefined,
+        focusSessions: day.focusSessions || undefined,
+        habitsDone: day.habitsDone || undefined,
+      })),
+    habits: review.done.habits.map((habit) => {
+      const spaceName = habit.spaceId ? names.spaceName(habit.spaceId) : undefined;
+      return {
+        id: shortId(habit.id),
+        title: cleanLine(habit.title),
+        space: spaceName ? cleanLine(spaceName) : undefined,
+        daysDone: habit.daysDone,
+        daysPlanned: habit.daysPlanned,
+      };
+    }),
+    doneItems: atMost(
+      MAX_IN_BRIEFING,
+      review.done.doneItems.map((item) => {
+        const spaceName = item.spaceId ? names.spaceName(item.spaceId) : undefined;
+        return {
+          id: shortId(item.id),
+          title: cleanLine(item.title),
+          space: spaceName ? cleanLine(spaceName) : undefined,
+          date: item.dateKey,
+          by: item.agentId ? cleanLine(agentName(item.agentId)) : undefined,
+        };
+      }),
+      review.done.total.itemsDone,
+    ),
+    estimates: review.done.estimates ?? undefined,
+    stuck: atMost(
+      MAX_IN_BRIEFING,
+      review.stuck.items.map(({ item, lastChange }) => ({
+        ...describeItem(item, names, review),
+        lastChange: toLocalTime(lastChange),
+      })),
+      review.stuck.total,
+    ),
+    page: review.page && {
+      id: shortId(review.page.id),
+      title: cleanLine(review.page.title),
+    },
+  };
+}
+
+export async function readBriefing(api: AgentApi, week?: ReviewedWeek) {
+  const [names, bootstrap, { summary }, rejected, failed, weekly] = await Promise.all([
     Names.load(api),
     api.get<BootstrapPayload>("/api/bootstrap"),
-    api.get<Today>("/api/today").catch(orIfOff<Today>({ summary: {} })),
+    api.get<Today>("/api/today").catch(orIfOff<Today>({ summary: {} }, "today")),
     api
       .get<ProposalsPage>("/api/proposals", { status: "rejected", limit: 25 })
       .catch(orIfOff<ProposalsPage>({ proposals: [] })),
     api
       .get<ProposalsPage>("/api/proposals", { status: "failed", limit: 25 })
       .catch(orIfOff<ProposalsPage>({ proposals: [] })),
+    week
+      ? api
+          .get<{ review: WeeklyReview }>("/api/weekly-review", { week })
+          .catch(orIfOff<{ review: WeeklyReview } | null>(null, "today"))
+      : Promise.resolve(null),
   ]);
 
   const cutoffDate = shiftDateKey(bootstrap.todayDateKey, -RECENT_DECISION_DAYS);
@@ -71,12 +187,13 @@ export async function readBriefing(api: AgentApi) {
     );
   const { counts, activeFocusSession: focus } = bootstrap;
   return {
-    date: bootstrap.todayDateKey,
+    date: formatBriefingDate(bootstrap.todayDateKey),
     waitingForUser: list(summary.needsMeItems, summary.needsMeTotal),
     due: list(summary.dueItems, summary.dueTotal),
     today: list(summary.scheduledItems, summary.scheduledTotal),
     fromEarlier: list(summary.rolloverItems, summary.rolloverTotal),
     withAgents: list(summary.waitingOnAgentItems, summary.waitingOnAgentTotal),
+    weeklyReview: weekly && describeWeeklyReview(weekly.review, names),
     rejectedOrFailedRequests: atMost(MAX_RECENT_DECLINED_REQUESTS, recentDeclined),
     focus: focus && {
       on: cleanLine(focus.label),
@@ -107,15 +224,20 @@ export const getBriefing = defineTool({
   name: "b4work_get_briefing",
   title: "See what is going on",
   about:
-    "What matters today, any requests that were rejected or failed recently, and every Space with its instructions, statuses, labels, templates and cycles.",
+    "What matters today, any requests that were rejected or failed recently, every Space with its instructions, statuses, labels, templates and cycles, and optionally a Monday–Sunday weekly review (done items, focus time by Space, and habits).",
   effect: "reads",
-  input: {},
-  run: (_input, { api }) => readBriefing(api),
+  input: {
+    week: z
+      .enum(["this", "last"])
+      .optional()
+      .describe("Include a Monday–Sunday weekly review for this week or last week"),
+  },
+  run: ({ week }, { api }) => readBriefing(api, week),
 });
 
 export async function readSpace(api: AgentApi, given: string) {
   const names = await Names.load(api);
-  const entry = names.findSpace(given);
+  const entry = await names.findSpace(given);
   const { id } = entry.space;
   const listOpen = (query: Record<string, string | number | boolean>) =>
     api.get<ItemCounts & { items: Item[]; total: number }>("/api/items", {
@@ -171,6 +293,7 @@ export async function readSpace(api: AgentApi, given: string) {
       overdue: overview.open.overdue || undefined,
       dueInNext7Days: overview.open.dueNext7Days || undefined,
       doneInLast7Days: overview.last7Days.total.itemsDone || undefined,
+      focusMinutesInLast7Days: overview.last7Days.total.focusMinutes || undefined,
     },
     hasRepository: undefined,
     repository,
@@ -212,9 +335,10 @@ export const getSpaceContext = defineTool({
   run: ({ space }, { api }) => readSpace(api, space),
 });
 
-function describeHabit(entry: HabitWithProgress, names: Names) {
+function describeHabit(entry: HabitWithProgress, names: Names, includeRange = false) {
   const { habit } = entry;
   const spaceName = names.spaceName(habit.spaceId);
+  const rangeDays = includeRange ? (entry.rangeDays ?? []) : undefined;
   return {
     id: shortId(habit.id),
     title: cleanLine(habit.title),
@@ -223,20 +347,49 @@ function describeHabit(entry: HabitWithProgress, names: Names) {
     doneToday: entry.completedToday,
     doneThisWeek: entry.completedThisWeek,
     weeksInARow: entry.weeksInARow || undefined,
+    ...(rangeDays !== undefined
+      ? {
+          doneInRange: rangeDays.filter((day) => day.completed).length,
+          days: rangeDays.map((day) => ({
+            date: day.dateKey,
+            ...(day.completed ? {} : { done: false }),
+            ...(day.note ? { note: cleanText(day.note) } : {}),
+          })),
+        }
+      : {}),
   };
 }
 
 export const listHabits = defineTool({
   name: "b4work_list_habits",
   title: "List habits",
-  about: "Lists habits, and how they are going this week, which starts on Monday.",
+  about:
+    "Lists habits and how they are going this week (starting Monday). Pass from (and optional to) to see logged days and notes in a date range.",
   effect: "reads",
-  input: { space: name().optional() },
-  async run({ space }, { api }) {
+  input: {
+    space: name().optional(),
+    from: day().optional().describe("First day of a date range, such as 2026-12-21"),
+    to: day().optional().describe("Last day of the range (defaults to today)"),
+  },
+  async run({ space, from, to }, { api }) {
+    if (to !== undefined && from === undefined) {
+      throw new Error('Give "from" as well when setting "to".');
+    }
     const names = await Names.load(api);
-    const { habits } = await api.get<{ habits: HabitWithProgress[] }>("/api/habits", {
-      spaceId: space && names.findSpace(space).space.id,
-    });
-    return { total: habits.length, habits: habits.map((habit) => describeHabit(habit, names)) };
+    const spaceEntry = space ? await names.findSpace(space) : undefined;
+    const response = await api.get<{ habits: HabitWithProgress[]; from?: string; to?: string }>(
+      "/api/habits",
+      {
+        spaceId: spaceEntry?.space.id,
+        from,
+        to,
+      },
+    );
+    const includeRange = from !== undefined;
+    return {
+      ...(includeRange ? { from: response.from ?? from, to: response.to ?? to } : {}),
+      total: response.habits.length,
+      habits: response.habits.map((habit) => describeHabit(habit, names, includeRange)),
+    };
   },
 });

@@ -735,7 +735,7 @@ describe("MCP server runtime time zone refresh", () => {
     cleanups.push(agent.close);
 
     // Initially in Tokyo (Sat Dec 26, 11:00)
-    expect(await agent.use("get_briefing")).toMatchObject({ date: "2026-12-26" });
+    expect(await agent.use("get_briefing")).toMatchObject({ date: "2026-12-26, Saturday" });
     expect(await agent.use("get_item", { itemId: item.id })).toMatchObject({
       completedAt: "2026-12-26 11:00",
     });
@@ -745,7 +745,7 @@ describe("MCP server runtime time zone refresh", () => {
     hostLink = "/var/db/timezone/zoneinfo/America/New_York";
     nowMs += 5_000;
 
-    expect(await agent.use("get_briefing")).toMatchObject({ date: "2026-12-25" });
+    expect(await agent.use("get_briefing")).toMatchObject({ date: "2026-12-25, Friday" });
     expect(await agent.use("get_item", { itemId: item.id })).toMatchObject({
       completedAt: "2026-12-25 21:00",
     });
@@ -755,7 +755,7 @@ describe("MCP server runtime time zone refresh", () => {
     const resource = await agent.client.readResource({ uri: "b4work://briefing" });
     const firstContent = resource.contents[0];
     const parsed = JSON.parse(firstContent && "text" in firstContent ? firstContent.text : "{}");
-    expect(parsed.date).toBe("2026-12-25");
+    expect(parsed.date).toBe("2026-12-25, Friday");
 
     // Host moves back to Tokyo and prompt check picks it up directly (even without calling a tool first)
     hostLink = "/var/db/timezone/zoneinfo/Asia/Tokyo";
@@ -809,7 +809,7 @@ describe("MCP server runtime time zone refresh", () => {
 
     // Next MCP tool call receives X-B4Work-Time-Zone and updates the MCP process too
     const briefing = await agent.use("get_briefing");
-    expect(briefing.date).toBe("2026-12-25");
+    expect(briefing.date).toBe("2026-12-25, Friday");
     expect(mcpEnv.TZ).toBe("America/New_York");
     expect(mcpTz.getCurrentTimeZone()).toBe("America/New_York");
   });

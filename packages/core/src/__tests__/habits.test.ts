@@ -186,4 +186,40 @@ describe("Habits", () => {
     core.setModuleConfig("habits", { spaceId: health, enabled: false });
     expect(() => core.getHabitHistory(stretch.id)).toThrow();
   });
+
+  it("returns logged days and notes for an explicit date range, and validates range bounds", () => {
+    const read = core.createHabit({ title: "Read", targetPerWeek: 5 });
+    core.logHabit({ habitId: read.id, dateKey: "2026-12-20", completed: true, note: "Before" });
+    core.logHabit({ habitId: read.id, dateKey: "2026-12-24", completed: true, note: "Chapter 4" });
+    core.logHabit({ habitId: read.id, dateKey: "2026-12-25", completed: true });
+    core.logHabit({ habitId: read.id, dateKey: "2026-12-26", completed: false, note: "Rest day" });
+    core.logHabit({ habitId: read.id, dateKey: "2026-12-28", completed: true, note: "After" });
+
+    const [entry] = core.listHabits({
+      dateKey: "2026-12-28",
+      from: "2026-12-21",
+      to: "2026-12-27",
+    });
+    expect(entry?.rangeDays).toEqual([
+      { dateKey: "2026-12-24", completed: true, note: "Chapter 4" },
+      { dateKey: "2026-12-25", completed: true },
+      { dateKey: "2026-12-26", completed: false, note: "Rest day" },
+    ]);
+
+    // Defaults `to` to `dateKey` when omitted
+    const [untilToday] = core.listHabits({ dateKey: "2026-12-28", from: "2026-12-25" });
+    expect(untilToday?.rangeDays?.map((d) => d.dateKey)).toEqual([
+      "2026-12-25",
+      "2026-12-26",
+      "2026-12-28",
+    ]);
+
+    // Validates malformed or impossible ranges even when no habits match
+    expect(() => core.listHabits({ to: "2026-12-27" })).toThrow(/Give "from"/);
+    expect(() => core.listHabits({ from: "2026-12-28", to: "2026-12-21" })).toThrow(
+      /"from" must be on or before "to"/,
+    );
+    expect(() => core.listHabits({ from: "2025-01-01", to: "2026-12-27" })).toThrow(/371 days/);
+    expect(() => core.listHabits({ from: "not-a-date" })).toThrow(/Invalid calendar date/);
+  });
 });
