@@ -21,6 +21,7 @@ import {
   type WaitingOn,
   WaitingOnSchema,
   inferItemLinkKind,
+  normalizeDueAtToDayIso,
   readItemLinks,
   validateItemLinkUrl,
 } from "@b4work/contracts";
@@ -588,46 +589,21 @@ function parseMirrorDueAt(
   if (typeof raw !== "string") {
     return {
       ok: false,
-      error: `Invalid due_at "${String(raw)}" (expected YYYY-MM-DD or ISO timestamp)`,
+      error: `Invalid due_at "${String(raw)}" (expected YYYY-MM-DD, such as 2026-12-30, or ISO timestamp)`,
     };
   }
   const trimmed = raw.trim();
   if (!trimmed || trimmed === "null" || trimmed === "~") {
     return { ok: true, value: null };
   }
-  if (isValidCalendarDateKey(trimmed)) {
-    return { ok: true, value: `${trimmed}T23:59:59.000Z` };
+  const normalized = normalizeDueAtToDayIso(trimmed);
+  if (normalized) {
+    return { ok: true, value: normalized.dueAt };
   }
-  const isoMatch =
-    /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(
-      trimmed,
-    );
-  if (isoMatch) {
-    const datePart = isoMatch[1] ?? "";
-    const hh = Number(isoMatch[2]);
-    const mm = Number(isoMatch[3]);
-    const ss = isoMatch[4] !== undefined ? Number(isoMatch[4]) : 0;
-    const offH = isoMatch[8] !== undefined ? Number(isoMatch[8]) : 0;
-    const offM = isoMatch[9] !== undefined ? Number(isoMatch[9]) : 0;
-    if (
-      isValidCalendarDateKey(datePart) &&
-      hh >= 0 &&
-      hh <= 23 &&
-      mm >= 0 &&
-      mm <= 59 &&
-      ss >= 0 &&
-      ss <= 59 &&
-      offH <= 14 &&
-      offM <= 59 &&
-      !(offH === 14 && offM > 0)
-    ) {
-      const ms = Date.parse(trimmed);
-      if (Number.isFinite(ms)) {
-        return { ok: true, value: new Date(ms).toISOString() };
-      }
-    }
-  }
-  return { ok: false, error: `Invalid due_at "${trimmed}" (expected YYYY-MM-DD or ISO timestamp)` };
+  return {
+    ok: false,
+    error: `Invalid due_at "${trimmed}" (expected YYYY-MM-DD, such as 2026-12-30, or ISO timestamp)`,
+  };
 }
 
 function formatMirrorItemLinks(item: Item): string[] {

@@ -7,6 +7,7 @@ import type {
   WorkspaceImportPreview,
 } from "@b4work/contracts";
 import {
+  describeImportDueTimeNote,
   describeImportInFileLines,
   describeImportSpaceRouting,
 } from "@b4work/contracts/importPreview";
@@ -169,6 +170,7 @@ function ImportPreview(props: { preview: WorkspaceImportPreview }) {
     [counts.comments, "comment"],
   ]);
   const inFileLines = describeImportInFileLines(props.preview);
+  const dueTimeNote = describeImportDueTimeNote(props.preview.dueTimesNormalized);
   const routing = describeImportSpaceRouting(props.preview.spaceDestinations);
 
   return (
@@ -188,6 +190,7 @@ function ImportPreview(props: { preview: WorkspaceImportPreview }) {
             ))}
           </ul>
         )}
+        {dueTimeNote && <p className="text-ink-secondary">{dueTimeNote}</p>}
         {fieldNames && fieldNames.length > 0 && (
           <p className="text-ink-secondary">
             Custom fields to add: {fieldNames.slice(0, 8).join(", ")}

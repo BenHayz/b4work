@@ -9,6 +9,7 @@ import {
   type DuplicateItemInput,
   type DuplicateItemResult,
   type FieldDefinition,
+  INVALID_DUE_DATE_MESSAGE,
   type InstantiateItemTemplateInput,
   type InstantiateItemTemplateResult,
   type Item,
@@ -32,6 +33,7 @@ import {
   inferItemLinkKind,
   isDateKey,
   nextRequestDates,
+  normalizeDueAtToDayIso,
   normalizeItemLinkKey,
   readItemLinks,
   readRequestFields,
@@ -83,6 +85,15 @@ import {
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function normalizeItemDueAt(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const normalized = normalizeDueAtToDayIso(raw);
+  if (!normalized) {
+    throw new B4WorkError("VALIDATION", INVALID_DUE_DATE_MESSAGE);
+  }
+  return normalized.dueAt;
+}
 
 function normalizeItemMeta(
   raw: Record<string, unknown> | undefined,
@@ -830,7 +841,7 @@ export function createItem(
       labelIds,
       blockedByIds,
       scheduledFor: input.scheduledFor ?? null,
-      dueAt: input.dueAt ?? null,
+      dueAt: normalizeItemDueAt(input.dueAt),
       estimatedMinutes: input.estimatedMinutes ?? null,
       daySlot: input.daySlot ?? null,
       parentId: input.parentId ?? null,
@@ -1330,7 +1341,7 @@ function updateItemInternal(
       }
     }
 
-    const nextDueAt = patch.dueAt !== undefined ? patch.dueAt : existing.dueAt;
+    const nextDueAt = patch.dueAt !== undefined ? normalizeItemDueAt(patch.dueAt) : existing.dueAt;
     const todayKey = ctx.todayDateKey();
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     let nextMeta = applyIncrementalLinkOps(

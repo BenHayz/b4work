@@ -462,7 +462,7 @@ describe("Items that repeat", () => {
         "```",
       ].join("\n"),
       scheduledFor: "2026-12-26",
-      dueAt: "2026-12-27T18:00:00.000Z",
+      dueAt: "2026-12-27T23:59:59.000Z",
       daySlot: "morning",
       repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
       blockedByIds: [externalBlocker.id],
@@ -500,7 +500,7 @@ describe("Items that repeat", () => {
       parentId: parent.id,
       title: "Greenhouse",
       description: "- [x] Check thermostat\n- [X] Mist seedlings",
-      dueAt: "2026-12-26T17:00:00.000Z",
+      dueAt: "2026-12-26T23:59:59.000Z",
       daySlot: "morning",
     });
     const greenhousePump = core.createItem({
@@ -509,7 +509,7 @@ describe("Items that repeat", () => {
       title: "Check drip pump",
       description: "- [x] Flush nozzle\n```txt\n- [x] Keep fence\n```",
       scheduledFor: "2026-12-25",
-      dueAt: "2026-12-26T12:00:00.000Z",
+      dueAt: "2026-12-26T23:59:59.000Z",
       daySlot: "afternoon",
     });
     const pumpFilter = core.createItem({
@@ -526,7 +526,7 @@ describe("Items that repeat", () => {
       title: "Balcony",
       daySlot: "evening",
       scheduledFor: "2026-12-26",
-      dueAt: "2026-12-27T20:00:00.000Z",
+      dueAt: "2026-12-27T23:59:59.000Z",
       blockedByIds: [greenhouse.id, externalBlocker.id],
     });
 
@@ -585,20 +585,20 @@ describe("Items that repeat", () => {
     // First test Skip this time: parent shifts +7 days (2026-12-26 -> 2027-01-02) AND open dated subtasks shift +7 days!
     const skipped = core.skipRecurringOccurrence(parent.id);
     expect(skipped.scheduledFor).toBe("2027-01-02");
-    expect(skipped.dueAt).toBe("2027-01-03T18:00:00.000Z");
+    expect(skipped.dueAt).toBe("2027-01-03T23:59:59.000Z");
     expect(core.getItem(balcony.id)?.scheduledFor).toBe("2027-01-02");
-    expect(core.getItem(balcony.id)?.dueAt).toBe("2027-01-03T20:00:00.000Z");
+    expect(core.getItem(balcony.id)?.dueAt).toBe("2027-01-03T23:59:59.000Z");
     expect(core.getItem(wrapUp.id)?.scheduledFor).toBe("2027-01-02");
     // Archived or completed subtasks are untouched by skip
-    expect(core.getItem(greenhouse.id)?.dueAt).toBe("2026-12-26T17:00:00.000Z");
+    expect(core.getItem(greenhouse.id)?.dueAt).toBe("2026-12-26T23:59:59.000Z");
     expect(core.getItem(archivedOpen.id)?.scheduledFor).toBe("2026-12-26");
 
     // 1-click Undo reverts BOTH the skipped parent AND all shifted subtasks back to Dec 26!
     core.undoLatestUserAction();
     expect(core.getItem(parent.id)?.scheduledFor).toBe("2026-12-26");
-    expect(core.getItem(parent.id)?.dueAt).toBe("2026-12-27T18:00:00.000Z");
+    expect(core.getItem(parent.id)?.dueAt).toBe("2026-12-27T23:59:59.000Z");
     expect(core.getItem(balcony.id)?.scheduledFor).toBe("2026-12-26");
-    expect(core.getItem(balcony.id)?.dueAt).toBe("2026-12-27T20:00:00.000Z");
+    expect(core.getItem(balcony.id)?.dueAt).toBe("2026-12-27T23:59:59.000Z");
     expect(core.getItem(wrapUp.id)?.scheduledFor).toBe("2026-12-26");
 
     // Now COMPLETE the parent on 2026-12-26 -> spawns 2027-01-02 round!
@@ -610,7 +610,7 @@ describe("Items that repeat", () => {
 
     // 1) Parent dates, cycle, unchecked checklist boxes, and clean round metadata
     expect(next.scheduledFor).toBe("2027-01-02");
-    expect(next.dueAt).toBe("2027-01-03T18:00:00.000Z");
+    expect(next.dueAt).toBe("2027-01-03T23:59:59.000Z");
     expect(next.daySlot).toBe("morning");
     expect(next.cycleId).toBe(winter.id);
     expect(next.blockedByIds).toEqual([]);
@@ -655,7 +655,7 @@ describe("Items that repeat", () => {
     // 3) Done+archived Greenhouse came along open with nested sub-subtasks, unchecked boxes, daySlot, and shifted dates!
     const nextGreenhouse = directSubs.find((s) => s.title === "Greenhouse");
     if (!nextGreenhouse) throw new Error("Expected Greenhouse subtask");
-    expect(nextGreenhouse.dueAt).toBe("2027-01-02T17:00:00.000Z");
+    expect(nextGreenhouse.dueAt).toBe("2027-01-02T23:59:59.000Z");
     expect(nextGreenhouse.daySlot).toBe("morning");
     expect(nextGreenhouse.description).toBe("- [ ] Check thermostat\n- [ ] Mist seedlings");
 
@@ -664,7 +664,7 @@ describe("Items that repeat", () => {
     const nextPump = nextGreenhouseChildren[0] as Item;
     expect(nextPump.title).toBe("Check drip pump");
     expect(nextPump.scheduledFor).toBe("2027-01-01");
-    expect(nextPump.dueAt).toBe("2027-01-02T12:00:00.000Z");
+    expect(nextPump.dueAt).toBe("2027-01-02T23:59:59.000Z");
     expect(nextPump.daySlot).toBe("afternoon");
     expect(nextPump.description).toBe("- [ ] Flush nozzle\n```txt\n- [x] Keep fence\n```");
 
@@ -680,7 +680,7 @@ describe("Items that repeat", () => {
     if (!nextBalcony || !nextWrapUp || !nextLastExtra) throw new Error("Expected named subtasks");
     expect(nextBalcony.daySlot).toBe("evening");
     expect(nextBalcony.scheduledFor).toBe("2027-01-02");
-    expect(nextBalcony.dueAt).toBe("2027-01-03T20:00:00.000Z");
+    expect(nextBalcony.dueAt).toBe("2027-01-03T23:59:59.000Z");
     expect(nextBalcony.blockedByIds).toEqual([nextGreenhouse.id]);
     expect(nextWrapUp.blockedByIds).toEqual([nextLastExtra.id]);
     expect(nextGreenhouse.blockedByIds).toEqual([nextPump.id]);
@@ -925,7 +925,7 @@ describe("Items that repeat", () => {
       parentId: parent.id,
       title: "Collect the receipts",
       scheduledFor: "2026-12-28",
-      dueAt: "2026-12-29T18:00:00.000Z",
+      dueAt: "2026-12-29T23:59:59.000Z",
     });
     const nestedScan = core.createItem({
       spaceId: space.id,
@@ -937,7 +937,7 @@ describe("Items that repeat", () => {
     const skipped = core.skipRecurringOccurrence(parent.id);
     expect(skipped.scheduledFor).toBe("2027-01-04");
     expect(core.getItem(receipts.id)?.scheduledFor).toBe("2027-01-04");
-    expect(core.getItem(receipts.id)?.dueAt).toBe("2027-01-05T18:00:00.000Z");
+    expect(core.getItem(receipts.id)?.dueAt).toBe("2027-01-05T23:59:59.000Z");
     expect(core.getItem(nestedScan.id)?.scheduledFor).toBe("2027-01-03");
 
     // Single-row History undoChange on the parent's skip event reverts parent AND shifted subtasks
@@ -948,7 +948,7 @@ describe("Items that repeat", () => {
     core.undoChange(skipEv.id);
     expect(core.getItem(parent.id)?.scheduledFor).toBe("2026-12-28");
     expect(core.getItem(receipts.id)?.scheduledFor).toBe("2026-12-28");
-    expect(core.getItem(receipts.id)?.dueAt).toBe("2026-12-29T18:00:00.000Z");
+    expect(core.getItem(receipts.id)?.dueAt).toBe("2026-12-29T23:59:59.000Z");
     expect(core.getItem(nestedScan.id)?.scheduledFor).toBe("2026-12-27");
   });
 });

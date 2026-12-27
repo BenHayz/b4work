@@ -241,7 +241,7 @@ describe("Wave 12D: Universal Local Importer", () => {
     }
   });
 
-  it("preserves full B4Work JSON v2 state (archivedAt, historical completedAt, repeatRule, fields, exact dueAt, duplicate IDs) without silent corruption (Wave 12.5 MF iii)", () => {
+  it("preserves full B4Work JSON v2 state (archivedAt, historical completedAt, repeatRule, fields, day-only dueAt, duplicate IDs) without silent corruption (Wave 12.5 MF iii)", () => {
     const src = new B4WorkCore(":memory:");
     const dst = new B4WorkCore(":memory:");
     try {
@@ -307,15 +307,15 @@ describe("Wave 12D: Universal Local Importer", () => {
       const impArchived = allItems.find((i) => i.title === "Archived Old Task");
       expect(impArchived?.archivedAt).toBe("2025-02-01T10:00:00.000Z");
 
-      // Completed historical Space item preserves EXACT completedAt, dueAt, repeatRule, and spawns ZERO extras!
+      // Completed historical Space item preserves EXACT completedAt, canonical day-only dueAt, repeatRule, and spawns ZERO extras!
       const impDone = allItems.find(
         (i) => i.title === "Historical Completed Space Item" && i.completedAt !== null,
       );
       expect(impDone?.completedAt).toBe("2026-03-05T14:15:00.000Z");
-      expect(impDone?.dueAt).toBe("2026-03-10T09:30:00.000Z");
+      expect(impDone?.dueAt).toBe("2026-03-10T23:59:59.000Z");
       expect(impDone?.repeatRule?.frequency).toBe("weekly");
 
-      // Custom fields + repeatRule + exact dueAt preserved!
+      // Custom fields + repeatRule + canonical day-only dueAt preserved!
       const impFields = allItems.find((i) => i.title === "With Custom Fields & Repeat");
       expect(impFields?.fields).toEqual({ estimate: 8 });
       expect(impFields?.repeatRule).toEqual({
@@ -323,7 +323,7 @@ describe("Wave 12D: Universal Local Importer", () => {
         interval: 2,
         from: "completion",
       });
-      expect(impFields?.dueAt).toBe("2026-12-25T09:30:00.000Z");
+      expect(impFields?.dueAt).toBe("2026-12-25T23:59:59.000Z");
 
       // Duplicate ID item was NOT silently collapsed!
       expect(allItems.some((i) => i.title === "Duplicate ID Sibling")).toBe(true);
@@ -586,7 +586,7 @@ describe("Wave 12D: Universal Local Importer", () => {
         "SqlOff",
       ]) {
         const it = items.find((x) => x.title === t);
-        expect(it?.dueAt?.startsWith("2026-12-25T10:00:00")).toBe(true);
+        expect(it?.dueAt).toBe("2026-12-25T23:59:59.000Z");
       }
 
       // Unparseable completed_at MUST warn and stay open!
@@ -681,9 +681,11 @@ describe("Wave 12D: Universal Local Importer", () => {
         targetSpaceId: sp.space.id,
       });
       const polishItems = core.listItems({ spaceId: sp.space.id, includeCompleted: true });
-      expect(polishItems.find((i) => i.title === "SingleHour")?.dueAt).toBe("2026-12-25T09:00:00Z");
+      expect(polishItems.find((i) => i.title === "SingleHour")?.dueAt).toBe(
+        "2026-12-25T23:59:59.000Z",
+      );
       expect(polishItems.find((i) => i.title === "DoubleSpace")?.dueAt).toBe(
-        "2026-12-25T09:00:00Z",
+        "2026-12-25T23:59:59.000Z",
       );
       expect(polishItems.find((i) => i.title === "LeadingBang")?.completedAt).toBeNull();
 
