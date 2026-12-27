@@ -135,6 +135,14 @@
   background: none;
   font-size: inherit;
 }
+.b4-document [data-format-fallback-notice] {
+  font-size: 0.85em;
+  color: var(--color-ink-secondary);
+}
+.b4-document pre[data-format-fallback] {
+  text-align: start;
+  unicode-bidi: plaintext;
+}
 .b4-document mark {
   padding: 0.05em 0.2em;
   border-radius: 0.2em;

@@ -572,4 +572,49 @@ describe("Issue #199: list shortcuts work while an item is open", () => {
     await waitFor(() => expect(panelTitle().value).toBe("Job 2"));
     expect(focusedRowId()).toBe(job2.id);
   });
+
+  it("supports Russian, French AZERTY, and German QWERTZ layouts in list triage (#112)", async () => {
+    const { space } = await api.createSpace({ name: "Work", template: "project" });
+    const jobs = await createJobs({ spaceId: space.id, count: 4 });
+    const job1 = at(jobs, 0);
+    const job2 = at(jobs, 1);
+
+    open(`/s/${space.slug}?view=list`);
+    await screen.findByText("Job 4");
+
+    // Russian layout: о (KeyJ) -> next, л (KeyK) -> prev, ч (KeyX) -> toggle done, у (KeyE) -> archive
+    press("о", { code: "KeyJ" });
+    expect(focusedRowId()).toBe(job1.id);
+    press("о", { code: "KeyJ" });
+    expect(focusedRowId()).toBe(job2.id);
+    press("л", { code: "KeyK" });
+    expect(focusedRowId()).toBe(job1.id);
+
+    // Option+J (∆ on Mac) must NOT advance focus
+    press("∆", { code: "KeyJ", altKey: true });
+    expect(focusedRowId()).toBe(job1.id);
+
+    // French AZERTY: M sits on Semicolon -> schedules for tomorrow; Shift+2 -> high priority; unshifted & ignored
+    press("m", { code: "Semicolon" });
+    await waitFor(async () =>
+      expect((await saved(job1.id)).scheduledFor).toBe(shiftDateKey(getLocalDateKey(), 1)),
+    );
+    press("&", { code: "Digit1" });
+    expect((await saved(job1.id)).priority).toBe("none");
+    press("2", { code: "Digit2", shiftKey: true });
+    await waitFor(async () => expect((await saved(job1.id)).priority).toBe("high"));
+
+    // Russian X (ч) completes Job 1 (moving focus to Job 2), Russian J/K step to Job 3 and back, Russian E (у) archives Job 2
+    const job3 = at(jobs, 2);
+    press("ч", { code: "KeyX" });
+    await waitFor(async () => expect((await saved(job1.id)).completedAt).not.toBeNull());
+    await waitFor(() => expect(focusedRowId()).toBe(job2.id));
+    press("о", { code: "KeyJ" });
+    expect(focusedRowId()).toBe(job3.id);
+    press("л", { code: "KeyK" });
+    expect(focusedRowId()).toBe(job2.id);
+    press("у", { code: "KeyE" });
+    await screen.findByText('Archived "Job 2"');
+    expect((await saved(job2.id)).archivedAt).not.toBeNull();
+  });
 });

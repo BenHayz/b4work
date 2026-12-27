@@ -8,6 +8,7 @@ import {
   type TokenizerThis,
   type Tokens,
 } from "marked";
+import { GuardedTokenizer } from "../../lib/markedGuards.ts";
 import { type DocMark, type DocNode, ITEM_MENTION_RE, textOf } from "./document.ts";
 import { decodeEntities } from "./entities.ts";
 
@@ -64,7 +65,10 @@ const MARKDOWN: MarkedOptions = {
 };
 
 function newLexer(links?: LinkTargets): Lexer {
-  const lexer = new Lexer(MARKDOWN);
+  const lexer = new Lexer({
+    ...MARKDOWN,
+    tokenizer: new GuardedTokenizer({ maxUnmatchedWork: 500_000, onLimitExceeded: "throw" }),
+  });
   if (links) Object.assign(lexer.tokens.links, links);
   return lexer;
 }

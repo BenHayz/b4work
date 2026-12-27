@@ -12,6 +12,7 @@ import {
 import { subtaskStatusName } from "@b4work/contracts/statuses";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
+import { compareNames } from "./collation.ts";
 import type { CoreContext } from "./context.ts";
 import { getCycle, listOpenItemIds } from "./cycles.ts";
 import { hasLiveRepeat } from "./items.ts";
@@ -221,6 +222,23 @@ function withSubtasks(query: AffectedQuery): AffectedQuery {
   };
 }
 
+function sortAffectedRows(rows: AffectedRow[]): AffectedRow[] {
+  return rows.sort(
+    (a, b) =>
+      b.picked - a.picked ||
+      Number(Boolean(a.completed_at || a.archived_at)) -
+        Number(Boolean(b.completed_at || b.archived_at)) ||
+      Number(a.scheduled_for === null) - Number(b.scheduled_for === null) ||
+      ((a.scheduled_for ?? "") < (b.scheduled_for ?? "")
+        ? -1
+        : (a.scheduled_for ?? "") > (b.scheduled_for ?? "")
+          ? 1
+          : 0) ||
+      compareNames(a.title, b.title) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+}
+
 /**
  * Finds items and cascading subtasks matching `childFilter` for archive, cancel, or Space move.
  * Mirrors `updateItemInternal` in `items.ts`: traverses all non-deleted descendants of targets
@@ -238,7 +256,7 @@ function findAffectedWithCascade(
 ): AffectedRow[] {
   const cascadesParams = opts.cascadesParams ?? [];
   const childParams = opts.childParams ?? [];
-  return ctx.conn.db
+  const rows = ctx.conn.db
     .prepare(
       `WITH RECURSIVE tree(id, picked, cascades) AS (
          SELECT i.id, 1, (${opts.cascadesExpr})
@@ -283,10 +301,13 @@ function findAffectedWithCascade(
                 (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
                 i.scheduled_for IS NULL,
                 i.scheduled_for,
-                i.title COLLATE NOCASE
+                fold_search(i.title),
+                i.title,
+                i.id
        LIMIT ${MAX_LISTED_ITEMS}`,
     )
     .all(...cascadesParams, JSON.stringify(ids), ...childParams) as unknown as AffectedRow[];
+  return sortAffectedRows(rows);
 }
 
 /**
@@ -294,7 +315,7 @@ function findAffectedWithCascade(
  * in `items.ts`: `archivedWithParentId === parentId || archivedAt === parent.archivedAt`).
  */
 function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): AffectedRow[] {
-  return ctx.conn.db
+  const rows = ctx.conn.db
     .prepare(
       `WITH RECURSIVE tree(id, picked, root_id, root_archived_at) AS (
          SELECT i.id, 1, i.id, i.archived_at
@@ -344,15 +365,18 @@ function findAffectedForRestore(ctx: CoreContext, ids: readonly string[]): Affec
                 (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
                 i.scheduled_for IS NULL,
                 i.scheduled_for,
-                i.title COLLATE NOCASE
+                fold_search(i.title),
+                i.title,
+                i.id
        LIMIT ${MAX_LISTED_ITEMS}`,
     )
     .all(JSON.stringify(ids)) as unknown as AffectedRow[];
+  return sortAffectedRows(rows);
 }
 
 /** Direct targets first, then open before closed, then soonest scheduled. */
 function findAffected(ctx: CoreContext, query: AffectedQuery): AffectedRow[] {
-  return ctx.conn.db
+  const rows = ctx.conn.db
     .prepare(
       `WITH RECURSIVE affected(id, picked) AS (${query.sql})
        SELECT i.id, i.title, i.type, i.scheduled_for, i.due_at, i.completed_at, i.archived_at,
@@ -371,10 +395,13 @@ function findAffected(ctx: CoreContext, query: AffectedQuery): AffectedRow[] {
                 (i.completed_at IS NOT NULL OR i.archived_at IS NOT NULL),
                 i.scheduled_for IS NULL,
                 i.scheduled_for,
-                i.title COLLATE NOCASE
+                fold_search(i.title),
+                i.title,
+                i.id
        LIMIT ${MAX_LISTED_ITEMS}`,
     )
     .all(...query.params) as unknown as AffectedRow[];
+  return sortAffectedRows(rows);
 }
 
 function rowStatusName(row: AffectedRow): string | null {

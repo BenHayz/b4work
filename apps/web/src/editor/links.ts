@@ -5,6 +5,7 @@ import { isAllowedUri, Link } from "@tiptap/extension-link";
 import type { Mark, Node as PageNode } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import { openFile } from "../lib/files.ts";
+import { resolveShortcutKey } from "../lib/shortcuts.ts";
 import { readInline } from "./markdown/read.ts";
 
 /** Whether Markdown takes this text for a link by itself, such as a web or email address. */
@@ -42,7 +43,7 @@ export const WebLink = Link.extend({
         props: {
           handleKeyDown(_view, event) {
             const isShortcut = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
-            if (!isShortcut || event.key.toLowerCase() !== "k") return false;
+            if (!isShortcut || resolveShortcutKey(event) !== "k") return false;
             // With nothing to link, this opens the search of the app
             if (editor.state.selection.empty && !linkAtCursor(editor)) return false;
             const { onEditLink } = editor.storage.host.current;

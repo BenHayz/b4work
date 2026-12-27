@@ -25,6 +25,7 @@ afterEach(async () => {
   await server.stop();
   localStorage.clear();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetItemMutationStateForTests();
 });
 
@@ -371,6 +372,43 @@ describe("the keys of the calendar", () => {
     await waitFor(async () => expect((await saved("Call the bank")).version).toBe(3));
     expect((await saved("Call the bank")).scheduledFor).toBe(TODAY);
     expect(on(TODAY)).toEqual(["Call the bank"]);
+  });
+
+  it("works with PageUp/PageDown, German/French Option/AltGr brackets, and Russian layout (#112)", async () => {
+    await add("Paint the hall");
+    await open();
+    expect(heading()).toBe("December 2026");
+
+    // Universal secondary keys: PageDown / PageUp (while Ctrl+PageDown and Shift+PageDown do nothing)
+    await press("PageDown");
+    await waitFor(() => expect(heading()).toBe("January 2027"));
+    await press("PageDown", { ctrlKey: true });
+    await press("PageDown", { shiftKey: true });
+    expect(heading()).toBe("January 2027");
+    await press("PageUp");
+    await waitFor(() => expect(heading()).toBe("December 2026"));
+
+    // German Mac Option+5 / Option+6 and French Mac Option+Shift+5 / Option+Shift+°
+    vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)" });
+    await press("]", { code: "Digit6", altKey: true });
+    await waitFor(() => expect(heading()).toBe("January 2027"));
+    await press("[", { code: "Digit5", altKey: true, shiftKey: true });
+    await waitFor(() => expect(heading()).toBe("December 2026"));
+
+    // German Windows AltGr+9 / AltGr+8
+    vi.stubGlobal("navigator", { platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0)" });
+    await press("]", { code: "Digit9", ctrlKey: true, altKey: true });
+    await waitFor(() => expect(heading()).toBe("January 2027"));
+    await press("[", { code: "Digit8", ctrlKey: true, altKey: true });
+    await waitFor(() => expect(heading()).toBe("December 2026"));
+
+    // Russian: ъ (BracketRight), е (KeyT -> back to today), з (KeyP -> items without a day)
+    await press("ъ", { code: "BracketRight" });
+    await waitFor(() => expect(heading()).toBe("January 2027"));
+    await press("е", { code: "KeyT" });
+    await waitFor(() => expect(heading()).toBe("December 2026"));
+    await press("з", { code: "KeyP" });
+    await screen.findByText("Paint the hall");
   });
 });
 

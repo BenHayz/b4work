@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { extractMarkdownChecklists, uncheckChecklistBoxes } from "../wikiLinks.ts";
+import {
+  extractMarkdownChecklists,
+  toggleMarkdownChecklistLine,
+  uncheckChecklistBoxes,
+} from "../wikiLinks.ts";
 
 describe("uncheckChecklistBoxes", () => {
   it("resets checked unordered, ordered, nested, blockquoted, and empty task list boxes to unchecked", () => {
@@ -120,5 +124,42 @@ describe("uncheckChecklistBoxes", () => {
     const untouched = "Plain notes\n- [ ] Open item\n";
     expect(uncheckChecklistBoxes(untouched)).toBe(untouched);
     expect(uncheckChecklistBoxes("")).toBe("");
+  });
+
+  it("handles thousands of blockquote prefixes in linear time", () => {
+    const deep = `${"> ".repeat(5000)}- [x] Deep quoted task`;
+    const started = performance.now();
+    const result = uncheckChecklistBoxes(deep);
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(result).toBe(`${"> ".repeat(5000)}- [ ] Deep quoted task`);
+  });
+});
+
+describe("toggleMarkdownChecklistLine", () => {
+  it("toggles unordered, ordered, blockquoted, and CRLF checkboxes on the target line only", () => {
+    const input = "- [ ] First\r\n> > - [x] Second\r\n>    > 1. [ ] Third\r\n";
+    expect(toggleMarkdownChecklistLine(input, 1)).toBe(
+      "- [x] First\r\n> > - [x] Second\r\n>    > 1. [ ] Third\r\n",
+    );
+    expect(toggleMarkdownChecklistLine(input, 2)).toBe(
+      "- [ ] First\r\n> > - [ ] Second\r\n>    > 1. [ ] Third\r\n",
+    );
+    expect(toggleMarkdownChecklistLine(input, 3, true)).toBe(
+      "- [ ] First\r\n> > - [x] Second\r\n>    > 1. [x] Third\r\n",
+    );
+  });
+
+  it("completes in milliseconds on lines with 5,000 blockquote prefixes and no checkbox", () => {
+    const adversarialNoBox = `${"> ".repeat(5000)}plain text without a checkbox`;
+    const startedNoBox = performance.now();
+    expect(toggleMarkdownChecklistLine(adversarialNoBox, 1)).toBe(adversarialNoBox);
+    expect(performance.now() - startedNoBox).toBeLessThan(200);
+
+    const adversarialWithBox = `${"> ".repeat(5000)}- [ ] nested task`;
+    const startedWithBox = performance.now();
+    expect(toggleMarkdownChecklistLine(adversarialWithBox, 1)).toBe(
+      `${"> ".repeat(5000)}- [x] nested task`,
+    );
+    expect(performance.now() - startedWithBox).toBeLessThan(200);
   });
 });

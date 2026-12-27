@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PageEditor } from "../editor/PageEditor.tsx";
+import { RawMarkdownRecovery } from "../editor/RawMarkdownRecovery.tsx";
 import { markdownToSafePreviewHtml } from "../lib/markdown.ts";
 import { pushToast, ToastProvider } from "../lib/toast.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
@@ -169,6 +170,12 @@ describe("text input auto-direction (#83)", () => {
         <SavedInput aria-label="Website" type="url" value="" onSave={async () => {}} />
         <SavedInput aria-label="Project folder" dir="ltr" value="" onSave={async () => {}} />
         <SearchField label="Filter items" value="" onChange={() => {}} />
+        <RawMarkdownRecovery
+          label="Broken page"
+          value=""
+          onSave={async () => {}}
+          onRetry={() => {}}
+        />
       </div>,
     );
 
@@ -177,6 +184,9 @@ describe("text input auto-direction (#83)", () => {
     expect(screen.getByLabelText("Website").getAttribute("dir")).toBe("ltr");
     expect(screen.getByLabelText("Project folder").getAttribute("dir")).toBe("ltr");
     expect(screen.getByLabelText("Filter items").getAttribute("dir")).toBe("auto");
+    const recovery = screen.getByLabelText("Broken page, as Markdown");
+    expect(recovery.getAttribute("dir")).toBe("auto");
+    expect(recovery.className).toContain("b4-bidi");
   });
 });
 

@@ -37,6 +37,7 @@ import {
   isModalOrDialogOpen,
   isTextEditableElement,
 } from "../lib/shortcutState.ts";
+import { plainShortcutKey } from "../lib/shortcuts.ts";
 import { useT3 } from "../lib/t3.ts";
 import { timeOfDay } from "../lib/timeOfDay.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
@@ -195,7 +196,8 @@ export function OpenItem(props: {
     const releaseGuard = acquireShortcutFieldGuard();
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.defaultPrevented || e.repeat || e.isComposing) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = plainShortcutKey(e);
+      if (!key) return;
       if (isChordEventConsumed(e) || isGChordActive() || isFieldGoneSuppressed(e)) return;
       if (isTextEditableElement(e.target) || isModalOrDialogOpen() || isFindBarOpen()) return;
 
@@ -206,8 +208,6 @@ export function OpenItem(props: {
         hasActiveFocus,
       } = shortcutContextRef.current;
       if (isItemInActiveList(current.id)) return;
-
-      const key = e.key.toLowerCase();
 
       if (key === "x") {
         e.preventDefault();
