@@ -34,7 +34,9 @@ function lookAtHandles() {
         if (!isHandleAt(x, y)) continue;
         const pressed = document
           .elementFromPoint(x, y)
-          ?.closest("a, button, input, select, textarea, label, summary, [tabindex], [draggable]");
+          ?.closest(
+            'a, button, input, select, textarea, label, summary, [tabindex]:not([tabindex="-1"]), [draggable]',
+          );
         // What darkens the page behind an open item is large enough
         if (!pressed || pressed.ariaHidden) free.add(`${x} ${y}`);
         else pressedInVain.add(pressed.ariaLabel ?? pressed.textContent);

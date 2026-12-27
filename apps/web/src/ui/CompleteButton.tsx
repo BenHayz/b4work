@@ -17,6 +17,7 @@ export function CompleteButton(props: {
   return (
     <button
       type="button"
+      data-row-action="complete"
       aria-label={`Mark "${props.title}" as ${done ? "incomplete" : "complete"}`}
       title={done ? "Mark as not done" : "Mark as done"}
       onClick={(e) => {

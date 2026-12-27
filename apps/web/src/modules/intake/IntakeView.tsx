@@ -1,25 +1,17 @@
 import type { Item } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
 import { Clock, Inbox, type LucideIcon } from "lucide-react";
-import {
-  type FocusEvent as ReactFocusEvent,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { dayInWords, useTodayDateKey } from "../../lib/date.ts";
-import { isItemPanelOpen } from "../../lib/itemPanel.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { capturedFields } from "../../lib/quickCapture.ts";
-import { isModalOrDialogOpen } from "../../lib/shortcutState.ts";
 import { itemActionKeys, useItemActions } from "../../lib/useItemActions.ts";
 import { useItemPages } from "../../lib/useItemPages.ts";
 import { useItemSelection } from "../../lib/useItemSelection.ts";
 import { useListKeyboardNav } from "../../lib/useListKeyboardNav.ts";
+import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { placesInLongList } from "../../lib/useNearScreen.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
@@ -143,71 +135,12 @@ export default function IntakeView(props: ModuleRouteProps) {
   });
 
   const captureInputRef = useRef<HTMLInputElement | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const activeRowRef = useRef<{ id: string; index: number } | null>(null);
-  const prevTabRef = useRef<Tab>(tab);
-
-  useEffect(() => {
-    const onFocusIn = (e: FocusEvent) => {
-      if (!activeRowRef.current) return;
-      const target = e.target as HTMLElement | null;
-      if (!target || listRef.current?.contains(target)) return;
-      if (target.closest('dialog[open], [role="menu"], [role="dialog"], [data-bulk-bar]')) {
-        return;
-      }
-      activeRowRef.current = null;
-    };
-    document.addEventListener("focusin", onFocusIn, true);
-    return () => document.removeEventListener("focusin", onFocusIn, true);
-  }, []);
-
-  // When a focused Intake item leaves the list, hand focus to the next row (or the add field)
-  useLayoutEffect(() => {
-    if (prevTabRef.current !== tab) {
-      prevTabRef.current = tab;
-      activeRowRef.current = null;
-      return;
-    }
-    const active = activeRowRef.current;
-    if (!active) return;
-
-    const currentIndex = items.findIndex((item) => item.id === active.id);
-    if (currentIndex >= 0) {
-      activeRowRef.current = { id: active.id, index: currentIndex };
-      return;
-    }
-
-    activeRowRef.current = null;
-    if (isItemPanelOpen() || isModalOrDialogOpen()) return;
-    const focusedEl = document.activeElement;
-    const focusLost = !focusedEl || focusedEl === document.body || !focusedEl.isConnected;
-    if (!focusLost) return;
-
-    if (items.length === 0) {
-      captureInputRef.current?.focus();
-      return;
-    }
-    const nextIdx = Math.min(active.index, items.length - 1);
-    const nextItem = items[nextIdx];
-    if (!nextItem || !listRef.current) return;
-    const safeId = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(nextItem.id) : nextItem.id;
-    const target =
-      listRef.current.querySelector<HTMLElement>(
-        `[data-kb-item-id="${safeId}"] [data-kb-row-title]`,
-      ) ?? listRef.current.querySelector<HTMLElement>(`[data-kb-item-id="${safeId}"] button`);
-    if (target) {
-      activeRowRef.current = { id: nextItem.id, index: nextIdx };
-      target.focus();
-    }
-  }, [items, tab]);
-
-  function onRowFocusCapture(e: ReactFocusEvent<HTMLDivElement>): void {
-    const row = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-kb-item-id]");
-    const id = row?.dataset.kbItemId;
-    if (!id) return;
-    const rowIdx = items.findIndex((item) => item.id === id);
-    if (rowIdx >= 0) activeRowRef.current = { id, index: rowIdx };
-  }
+  const itemIds = useMemo(() => items.map((item) => item.id), [items]);
+  const rowFocus = useListRowFocus({
+    itemIds,
+    emptyFallbackRef: captureInputRef,
+    resetKey: tab,
+  });
 
   /** With a Space or a day, a new item is on another page. */
   function describeOtherPlace(item: Item): string | null {
@@ -295,8 +228,8 @@ export default function IntakeView(props: ModuleRouteProps) {
               </div>
             </div>
             <div
-              ref={listRef}
-              onFocusCapture={onRowFocusCapture}
+              ref={rowFocus.containerRef}
+              onFocusCapture={rowFocus.onFocusCapture}
               className="divide-y divide-border-subtle"
             >
               {items.map((item) => (

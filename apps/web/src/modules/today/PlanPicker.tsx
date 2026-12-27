@@ -165,6 +165,7 @@ export function PlanPicker(props: {
               <button
                 key={value}
                 type="button"
+                data-row-action={`add-${value}`}
                 aria-label={`Plan "${item.title}" for ${timeInWords(value)}`}
                 onClick={() => add(item, value)}
                 className="rounded px-2 py-1 text-xs text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:py-2"
@@ -176,6 +177,7 @@ export function PlanPicker(props: {
         ) : (
           <button
             type="button"
+            data-row-action="add"
             aria-label={`Add "${item.title}" to the plan`}
             onClick={() => add(item)}
             className={SECONDARY_BUTTON}

@@ -1,4 +1,5 @@
 import {
+  type Announcements,
   type Collision,
   type CollisionDetection,
   closestCorners,
@@ -7,19 +8,166 @@ import {
   type DroppableContainer,
   KeyboardSensor,
   MouseSensor,
+  type Over,
   pointerWithin,
+  type ScreenReaderInstructions,
   TouchSensor,
   useDroppable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 const GROUP_PREFIX = "group:";
 
 /** What dnd-kit calls a whole group. */
 export const groupDropId = (key: string) => `${GROUP_PREFIX}${key}`;
+
+/** Plain-language instructions read once when a drag handle gets focus. */
+export const GROUP_DRAG_INSTRUCTIONS: ScreenReaderInstructions = {
+  draggable:
+    "To pick up an item, press the space bar. While dragging, use the arrow keys to move the item. Press space again to drop the item in its new position, or press escape to cancel.",
+};
+
+export type GroupDragItem = { id: string; title?: string };
+export type GroupDragGroups = ReadonlyMap<string, readonly GroupDragItem[]>;
+
+interface LocatedItem {
+  groupKey: string;
+  index: number;
+  count: number;
+  title?: string;
+}
+
+interface DropTarget {
+  groupKey: string;
+  index: number;
+  count: number;
+  from: number;
+}
+
+function findItemInGroups(groups: GroupDragGroups, itemId: string): LocatedItem | null {
+  for (const [groupKey, items] of groups) {
+    const index = items.findIndex((item) => item.id === itemId);
+    if (index !== -1) {
+      return { groupKey, index, count: items.length, title: items[index]?.title };
+    }
+  }
+  return null;
+}
+
+function resolveDropTarget(
+  activeId: string,
+  over: Pick<Over, "id" | "rect"> | null,
+  groups: GroupDragGroups,
+  pointerY: number | null,
+): DropTarget | null {
+  if (!over) return null;
+  const overId = String(over.id);
+  if (overId === activeId) {
+    const located = findItemInGroups(groups, activeId);
+    return located
+      ? {
+          groupKey: located.groupKey,
+          index: located.index,
+          count: located.count,
+          from: located.index,
+        }
+      : null;
+  }
+  for (const [groupKey, items] of groups) {
+    const ids = items.map((item) => item.id);
+    if (overId !== groupDropId(groupKey) && !ids.includes(overId)) continue;
+    const others = ids.filter((other) => other !== activeId);
+    const from = ids.indexOf(activeId);
+    let to = others.length;
+    if (ids.includes(overId)) {
+      const isBelow =
+        from === -1
+          ? pointerY !== null && pointerY > over.rect.top + over.rect.height / 2
+          : // Within a group, the items make room in the direction of the drag
+            from < ids.indexOf(overId);
+      to = others.indexOf(overId) + (isBelow ? 1 : 0);
+    }
+    return { groupKey, index: to, count: others.length + 1, from };
+  }
+  return null;
+}
+
+function itemLabel(title: string | undefined): string {
+  const trimmed = title?.trim();
+  return trimmed ? `"${trimmed}"` : "item";
+}
+
+function formatPlace(
+  groupKey: string,
+  index: number,
+  count: number,
+  groupNames?: ReadonlyMap<string, string>,
+): string {
+  const pos = index + 1;
+  const groupName = groupNames?.get(groupKey)?.trim();
+  return groupName ? `${groupName}, ${pos} of ${count}` : `${pos} of ${count}`;
+}
+
+/**
+ * Plain-language screen reader announcements for dragging items within or across groups.
+ * Never exposes internal item or group IDs.
+ */
+export function createGroupDragAnnouncements(options: {
+  getGroups: () => GroupDragGroups;
+  getGroupNames?: () => ReadonlyMap<string, string> | undefined;
+  getLastPointerY?: () => number | null;
+  getDraggedTitle?: () => string | undefined;
+}): Announcements {
+  const titleFor = (activeId: string) =>
+    findItemInGroups(options.getGroups(), activeId)?.title ?? options.getDraggedTitle?.();
+
+  return {
+    onDragStart({ active }) {
+      const groups = options.getGroups();
+      const located = findItemInGroups(groups, String(active.id));
+      if (!located) return `Picked up ${itemLabel(options.getDraggedTitle?.())}.`;
+      const place = formatPlace(
+        located.groupKey,
+        located.index,
+        located.count,
+        options.getGroupNames?.(),
+      );
+      return `Picked up ${itemLabel(located.title)}. ${place}.`;
+    },
+    onDragOver({ active, over }) {
+      const target = resolveDropTarget(
+        String(active.id),
+        over,
+        options.getGroups(),
+        options.getLastPointerY?.() ?? null,
+      );
+      if (!target) return undefined;
+      return `${formatPlace(target.groupKey, target.index, target.count, options.getGroupNames?.())}.`;
+    },
+    onDragEnd({ active, over }) {
+      const id = String(active.id);
+      const label = itemLabel(titleFor(id));
+      const target = resolveDropTarget(
+        id,
+        over,
+        options.getGroups(),
+        options.getLastPointerY?.() ?? null,
+      );
+      if (!target) return `Dropped ${label}. Not moved.`;
+      const groupName = options.getGroupNames?.()?.get(target.groupKey)?.trim();
+      const pos = target.index + 1;
+      return groupName
+        ? `Dropped ${label} in ${groupName}, ${pos} of ${target.count}.`
+        : `Dropped ${label}, ${pos} of ${target.count}.`;
+    },
+    onDragCancel({ active }) {
+      return `Cancelled moving ${itemLabel(titleFor(String(active.id)))}.`;
+    },
+  };
+}
 
 function distToRange(point: number, min: number, max: number): number {
   if (point < min) return min - point;
@@ -138,15 +286,22 @@ export function useDropGroup(key: string, items: readonly { id: string }[]) {
  */
 export function useGroupDrag(options: {
   /** Each group with its items, in the order they show in. */
-  groups: ReadonlyMap<string, readonly { id: string }[]>;
+  groups: GroupDragGroups;
+  /** Human-readable name for each group key (such as a board column or time-of-day label). */
+  groupNames?: ReadonlyMap<string, string>;
   /** Groups that don't show their items: whatever is dropped there goes to the end. */
   collapsed?: readonly string[];
   /** `index` is the new place among the other items of the group. */
   onDrop: (itemId: string, group: string, index: number) => void;
 }) {
-  const { groups, collapsed } = options;
+  const { groups, groupNames, collapsed } = options;
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const lastPointerY = useRef<number | null>(null);
+  const draggedTitleRef = useRef<string | undefined>(undefined);
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+  const groupNamesRef = useRef(groupNames);
+  groupNamesRef.current = groupNames;
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
@@ -165,33 +320,33 @@ export function useGroupDrag(options: {
     [groups, collapsed],
   );
 
+  const accessibility = useMemo(
+    () => ({
+      announcements: createGroupDragAnnouncements({
+        getGroups: () => groupsRef.current,
+        getGroupNames: () => groupNamesRef.current,
+        getLastPointerY: () => lastPointerY.current,
+        getDraggedTitle: () => draggedTitleRef.current,
+      }),
+      screenReaderInstructions: GROUP_DRAG_INSTRUCTIONS,
+    }),
+    [],
+  );
+
   function onDragStart({ active }: DragStartEvent): void {
+    const id = String(active.id);
     lastPointerY.current = null;
-    setDraggedId(String(active.id));
+    draggedTitleRef.current = findItemInGroups(groupsRef.current, id)?.title;
+    setDraggedId(id);
   }
 
   function onDragEnd({ active, over }: DragEndEvent): void {
     setDraggedId(null);
     if (!over || over.id === active.id) return;
     const id = String(active.id);
-    const overId = String(over.id);
-    for (const [key, items] of groups) {
-      const ids = items.map((item) => item.id);
-      if (overId !== groupDropId(key) && !ids.includes(overId)) continue;
-      const others = ids.filter((other) => other !== id);
-      const from = ids.indexOf(id);
-      let to = others.length;
-      if (ids.includes(overId)) {
-        const pointerY = lastPointerY.current;
-        const isBelow =
-          from === -1
-            ? pointerY !== null && pointerY > over.rect.top + over.rect.height / 2
-            : // Within a group, the items make room in the direction of the drag
-              from < ids.indexOf(overId);
-        to = others.indexOf(overId) + (isBelow ? 1 : 0);
-      }
-      if (to !== from) options.onDrop(id, key, to);
-      return;
+    const target = resolveDropTarget(id, over, groups, lastPointerY.current);
+    if (target && target.index !== target.from) {
+      options.onDrop(id, target.groupKey, target.index);
     }
   }
 
@@ -201,6 +356,7 @@ export function useGroupDrag(options: {
     dndProps: {
       sensors,
       collisionDetection,
+      accessibility,
       onDragStart,
       onDragEnd,
       onDragCancel: () => setDraggedId(null),

@@ -766,6 +766,7 @@ function EditComment(props: {
                 <div className="max-h-60 overflow-y-auto rounded-md border border-border-subtle bg-surface-base p-3">
                   <MarkdownPreview
                     markdown={clash.mine}
+                    linkRemoteImages
                     className="text-sm leading-relaxed text-ink-primary"
                   />
                 </div>
@@ -775,6 +776,7 @@ function EditComment(props: {
                 <div className="max-h-60 overflow-y-auto rounded-md border border-border-subtle bg-surface-base p-3">
                   <MarkdownPreview
                     markdown={clash.theirs}
+                    linkRemoteImages
                     className="text-sm leading-relaxed text-ink-primary"
                   />
                 </div>
@@ -898,7 +900,11 @@ function WriteComment({
           spaces,
         }}
         className="bg-surface-base"
-        onEscape={(field) => field.blur()}
+        onEscape={(field) => {
+          const panel = field.closest<HTMLElement>("[data-item-panel]");
+          if (panel) panel.focus({ preventScroll: true });
+          else field.blur();
+        }}
         onSend={box.send}
       >
         {purpose !== "note" && (
