@@ -3,13 +3,14 @@ import {
   type FieldChange,
   type HistoryEntry,
   type RepeatRule,
+  type StatusGroup,
   agentRefName,
   formatDuration,
   readItemLinks,
 } from "@b4work/contracts";
 import { COLORS } from "@b4work/contracts/labels";
 import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
-import { STATUS_KINDS } from "@b4work/contracts/statuses";
+import { STATUS_KINDS, subtaskStatusName } from "@b4work/contracts/statuses";
 import {
   computeLineDiff,
   extractPureAppend,
@@ -117,6 +118,17 @@ export function nameLookup(ctx: CoreContext): NameOf {
   return (kind, id) => {
     const row = ctx.conn.db.prepare(NAME_QUERIES[kind]).get(id) as { name: string } | undefined;
     return row?.name ?? GONE;
+  };
+}
+
+/** Formats statuses by their plain subtask kind ("To do", "In progress", "Done", "Canceled"). */
+export function subtaskStatusLookup(ctx: CoreContext, base: NameOf): NameOf {
+  return (kind, id) => {
+    if (kind !== "status") return base(kind, id);
+    const row = ctx.conn.db.prepare('SELECT "group" FROM statuses WHERE id = ?').get(id) as
+      | { group: StatusGroup }
+      | undefined;
+    return row ? subtaskStatusName(row.group) : GONE;
   };
 }
 
@@ -410,6 +422,53 @@ function resolveItemSpaceAtEvent(
   return { spaceBefore: sid, spaceAfter: sid };
 }
 
+/** Finds whether an item was a subtask before and after an event, so History uses plain status kinds. */
+function resolveItemSubtaskAtEvent(
+  ctx: CoreContext,
+  event: EventLogEntry,
+): { isSubtaskBefore: boolean; isSubtaskAfter: boolean } {
+  const hasBefore = Boolean(event.patchBefore && "parentId" in event.patchBefore);
+  const hasAfter = Boolean(event.patchAfter && "parentId" in event.patchAfter);
+  if (hasBefore && hasAfter) {
+    return {
+      isSubtaskBefore: event.patchBefore?.parentId != null,
+      isSubtaskAfter: event.patchAfter?.parentId != null,
+    };
+  }
+
+  let historicalParent: string | null | undefined;
+  if (event.entityType === "item") {
+    const row = ctx.conn.db
+      .prepare(
+        `SELECT json_extract(patch_after_json, '$.parentId') AS parent_id
+         FROM event_log
+         WHERE entity_type = 'item'
+           AND entity_id = ?
+           AND seq < ?
+           AND patch_after_json IS NOT NULL
+           AND json_type(patch_after_json, '$.parentId') IS NOT NULL
+         ORDER BY seq DESC
+         LIMIT 1`,
+      )
+      .get(event.entityId, event.seq) as { parent_id: string | null } | undefined;
+    if (row !== undefined) {
+      historicalParent = row.parent_id ?? null;
+    }
+  }
+  if (historicalParent === undefined) {
+    const item = ctx.conn.db
+      .prepare("SELECT parent_id FROM items WHERE id = ?")
+      .get(event.entityId) as { parent_id: string | null } | undefined;
+    historicalParent = item?.parent_id ?? null;
+  }
+
+  const isSubtaskBefore = hasBefore
+    ? event.patchBefore?.parentId != null
+    : historicalParent !== null;
+  const isSubtaskAfter = hasAfter ? event.patchAfter?.parentId != null : isSubtaskBefore;
+  return { isSubtaskBefore, isSubtaskAfter };
+}
+
 /** One line per custom field, named by its label rather than its key. */
 export function pushCustomFieldChanges(
   ctx: CoreContext,
@@ -493,6 +552,7 @@ function describeEventChanges(
   ctx: CoreContext,
   event: EventLogEntry,
   nameOf: NameOf,
+  subtaskNameOf: NameOf,
 ): FieldChange[] {
   const { patchBefore, patchAfter } = event;
   if (!patchBefore || !patchAfter) return [];
@@ -507,7 +567,17 @@ function describeEventChanges(
     const add = (before: string | null, after: string | null, name = label) => {
       if (before !== after) changes.push({ field: key, label: name, before, after });
     };
-    if (key === "fields") {
+    if (key === "statusId" && event.entityType === "item") {
+      const { isSubtaskBefore, isSubtaskAfter } = resolveItemSubtaskAtEvent(ctx, event);
+      if (isSubtaskBefore || isSubtaskAfter) {
+        add(
+          formatFieldValue("statusId", was, isSubtaskBefore ? subtaskNameOf : nameOf),
+          formatFieldValue("statusId", is, isSubtaskAfter ? subtaskNameOf : nameOf),
+        );
+      } else {
+        pushChangedField(changes, key, was, is, nameOf);
+      }
+    } else if (key === "fields") {
       const { spaceBefore, spaceAfter } = resolveItemSpaceAtEvent(ctx, event);
       const current = asRecord(was);
       const next = { ...asRecord(is) };
@@ -550,9 +620,14 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 export function toHistoryEntries(ctx: CoreContext, events: EventLogEntry[]): HistoryEntry[] {
   const nameOf = nameLookup(ctx);
+  const subtaskNameOf = subtaskStatusLookup(ctx, nameOf);
   return events.map((event) => {
     const { patchBefore, patchAfter, ...entry } = event;
     const hasDetails = !event.redacted && (patchBefore !== null || patchAfter !== null);
-    return { ...entry, changes: describeEventChanges(ctx, event, nameOf), hasDetails };
+    return {
+      ...entry,
+      changes: describeEventChanges(ctx, event, nameOf, subtaskNameOf),
+      hasDetails,
+    };
   });
 }

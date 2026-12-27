@@ -36,6 +36,7 @@ import {
   nameLookup,
   pushChangedField,
   pushCustomFieldChanges,
+  subtaskStatusLookup,
 } from "./fieldChanges.ts";
 import { type ProposalRow, deepEqual, mapProposalRow } from "./mappers.ts";
 import {
@@ -1151,9 +1152,11 @@ function computeSingleProposalDiff(
   const cmd = proposal.commandId;
   const fields: FieldChange[] = [];
   const textDiffs: ProposalTextDiff[] = [];
+  const subtaskNameOf = subtaskStatusLookup(ctx, nameOf);
 
   if (cmd === "items.create" || cmd === "intake.capture") {
     const title = getStringProp(payload, "title");
+    const isSubtask = getStringProp(payload, "parentId") !== null;
     const knownKeys = [
       "spaceId",
       "type",
@@ -1183,7 +1186,11 @@ function computeSingleProposalDiff(
           pushMetaLinksDiff(fields, null, payload[k], nameOf);
           continue;
         }
-        const after = formatFieldValue(k, payload[k], nameOf);
+        const after = formatFieldValue(
+          k,
+          payload[k],
+          isSubtask && k === "statusId" ? subtaskNameOf : nameOf,
+        );
         if (
           after &&
           !(k === "priority" && after === "none") &&
@@ -1358,8 +1365,15 @@ function computeSingleProposalDiff(
         ? findInProgressTransitionStatusId(ctx, existing.spaceId, existing.statusId)
         : null;
     pushChangedField(fields, "waitingOn", existing?.waitingOn, "agent", nameOf);
-    if (nextStatusId)
-      pushChangedField(fields, "statusId", existing?.statusId, nextStatusId, nameOf);
+    if (nextStatusId) {
+      pushChangedField(
+        fields,
+        "statusId",
+        existing?.statusId,
+        nextStatusId,
+        existing?.parentId ? subtaskNameOf : nameOf,
+      );
+    }
     if (payload.agentRef !== undefined) {
       pushChangedField(fields, "agentRef", existing?.agentRef, payload.agentRef, nameOf);
     }
@@ -1541,6 +1555,22 @@ function computeSingleProposalDiff(
         }
         continue;
       }
+      if (k === "statusId") {
+        const isSubtaskBefore = existing?.parentId !== null && existing !== null;
+        const isSubtaskAfter = "parentId" in rawPatch ? rawPatch.parentId != null : isSubtaskBefore;
+        if (isSubtaskBefore || isSubtaskAfter) {
+          const before = formatFieldValue(
+            "statusId",
+            beforeRaw,
+            isSubtaskBefore ? subtaskNameOf : nameOf,
+          );
+          const after = formatFieldValue("statusId", v, isSubtaskAfter ? subtaskNameOf : nameOf);
+          if (before !== after) {
+            fields.push({ field: k, label: FIELD_LABELS[k] ?? k, before, after });
+          }
+          continue;
+        }
+      }
       pushChangedField(fields, k, beforeRaw, v, nameOf);
     }
 
@@ -1709,6 +1739,11 @@ function computeSingleProposalDiff(
       payload.patch && typeof payload.patch === "object" && !Array.isArray(payload.patch)
         ? (payload.patch as Record<string, unknown>)
         : {};
+    const targets =
+      cmd === "items.bulk_update"
+        ? ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null)
+        : [];
+    const allSubtasks = targets.length > 0 && targets.every((item) => item.parentId !== null);
     for (const [k, v] of Object.entries(patch)) {
       if (v === undefined) continue;
       if (k === "archivedAt") {
@@ -1729,13 +1764,13 @@ function computeSingleProposalDiff(
         });
         continue;
       }
-      const after = formatFieldValue(k, v, nameOf);
+      const after = formatFieldValue(
+        k,
+        v,
+        allSubtasks && k === "statusId" ? subtaskNameOf : nameOf,
+      );
       fields.push({ field: k, label: FIELD_LABELS[k] ?? k, before: null, after });
     }
-    const targets =
-      cmd === "items.bulk_update"
-        ? ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null)
-        : [];
     const action =
       cmd === "items.bulk_delete"
         ? "delete"

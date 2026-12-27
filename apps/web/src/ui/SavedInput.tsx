@@ -1,4 +1,11 @@
-import { type ChangeEvent, type ComponentProps, type KeyboardEvent, useId } from "react";
+import {
+  type ChangeEvent,
+  type ComponentProps,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useRef,
+} from "react";
 import { AutoGrowTextarea } from "./AutoGrowTextarea.tsx";
 import { LengthNotice } from "./LengthNotice.tsx";
 import { FIELD, QUIET_FIELD } from "./fieldStyles.ts";
@@ -20,6 +27,7 @@ export function SavedInput({
   limit,
   limitLabel,
   type = "text",
+  opensItself = false,
   className = "",
   maxLength,
   ...input
@@ -34,6 +42,8 @@ export function SavedInput({
   | "className"
 > & {
   type?: "text" | "url";
+  /** Someone has just asked for this field, so put the cursor there. */
+  opensItself?: boolean;
   /** For a form, where every field shows that it is one. */
   framed?: boolean;
   /** Shows a longer text in full, on several lines. */
@@ -50,7 +60,11 @@ export function SavedInput({
   value: string;
 } & Pick<Parameters<typeof useSavedText>[0], "onSave" | "onProblem">) {
   const { text, change, cancel, finish } = useSavedText({ value, limit, onSave, onProblem });
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const noticeId = useId();
+  useEffect(() => {
+    if (opensItself) inputRef.current?.focus();
+  }, [opensItself]);
   const length = text.trim().length;
   const isTooLong = limit !== undefined && length > limit;
   const isInvalid = Boolean(input["aria-invalid"]) || isTooLong;
@@ -81,7 +95,12 @@ export function SavedInput({
   };
   const control =
     !wraps && !multiline ? (
-      <input type={type} {...box} className={`${framed ? FIELD : QUIET_FIELD} ${className}`} />
+      <input
+        ref={inputRef}
+        type={type}
+        {...box}
+        className={`${framed ? FIELD : QUIET_FIELD} ${className}`}
+      />
     ) : (
       <AutoGrowTextarea
         {...box}

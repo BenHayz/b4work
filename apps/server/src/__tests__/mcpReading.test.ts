@@ -398,7 +398,7 @@ describe("What agents read in B4Work", () => {
       description: "It stays open.",
       links: [{ url: "https://example.com/pull/7", title: "PR 7" }],
       parent: { id: shortIdOf(page), title: "Build the page" },
-      subtasks: [{ title: "On phones", status: "Todo" }],
+      subtasks: [{ title: "On phones", status: "To do" }],
       // Not in the same Space
       blockedBy: [{ id: shortIdOf(font), title: "Choose a font" }],
       blocking: [{ title: "Publish it", status: "Todo" }],
@@ -808,5 +808,154 @@ describe("What agents read in B4Work", () => {
     } finally {
       await noHabitsAgent.close();
     }
+  });
+
+  it("never counts subtasks as Space stages and reports plain kinds for subtasks (#148)", async () => {
+    const { space: catering, statuses: blankStatuses } = core.createSpace({
+      name: "Catering",
+      template: "blank",
+    });
+    const [todo, doing, done] = blankStatuses;
+    if (!todo || !doing || !done) throw new Error("Expected blank statuses");
+    const offerSent = core.updateStatus(todo.id, { name: "Offer sent" });
+    const booked = core.updateStatus(doing.id, { name: "Booked" });
+    const paid = core.updateStatus(done.id, { name: "Paid" });
+    const asked = core.createStatus({
+      spaceId: catering.id,
+      name: "Asked",
+      group: "backlog",
+      isDefault: true,
+    });
+    const cooked = core.createStatus({
+      spaceId: catering.id,
+      name: "Cooked",
+      group: "in_progress",
+    });
+    core.updateStatus(asked.id, { position: 0 });
+    core.updateStatus(offerSent.id, { position: 1 });
+    core.updateStatus(booked.id, { position: 2 });
+    core.updateStatus(cooked.id, { position: 3 });
+    core.updateStatus(paid.id, { position: 4 });
+    core.setModuleConfig("custom_fields", { spaceId: catering.id, enabled: true });
+    core.createFieldDefinition({ spaceId: catering.id, label: "Price", type: "number" });
+    core.createFieldDefinition({ spaceId: catering.id, label: "Guests", type: "number" });
+
+    // Two events in Asked, with 19 subtasks total (backed by Offer sent as first todo status)
+    const museum = core.createItem({
+      spaceId: catering.id,
+      title: "Museum gala",
+      statusId: asked.id,
+    });
+    const wedding = core.createItem({
+      spaceId: catering.id,
+      title: "Summer wedding",
+      statusId: asked.id,
+    });
+    const confirmDate = core.createItem({
+      spaceId: catering.id,
+      parentId: museum.id,
+      title: "Confirm the date",
+    });
+    for (let i = 1; i <= 9; i += 1) {
+      core.createItem({ spaceId: catering.id, parentId: museum.id, title: `Museum step ${i}` });
+    }
+    for (let i = 1; i <= 9; i += 1) {
+      core.createItem({ spaceId: catering.id, parentId: wedding.id, title: `Wedding step ${i}` });
+    }
+    // Tick "Confirm the date" done (stored statusId becomes Paid)
+    core.updateItem(confirmDate.id, { completedAt: "2026-12-22T11:00:00.000Z" });
+
+    // Asking for events in "Offer sent" or "Paid" excludes subtasks -> 0 instead of 18/19 or "Confirm the date"
+    expect(await agent.use("list_items", { space: "Catering", status: ["Offer sent"] })).toEqual({
+      total: 0,
+    });
+    expect(await agent.use("list_items", { space: "Catering", status: ["Paid"] })).toEqual({
+      total: 0,
+    });
+
+    // Generic kinds ("todo", "To do", "done", "Done") include subtasks with count & plain status labels
+    const todoList = await agent.use("list_items", { space: "Catering", status: ["todo"] });
+    expect(todoList).toMatchObject({ total: 18, subtasks: 18 });
+    expect(todoList.items.every((item: { status?: string }) => item.status === "To do")).toBe(true);
+
+    const toDoByLabel = await agent.use("list_items", { space: "Catering", status: ["To do"] });
+    expect(toDoByLabel).toMatchObject({ total: 18, subtasks: 18 });
+
+    const doneList = await agent.use("list_items", { space: "Catering", status: ["done"] });
+    expect(doneList).toMatchObject({
+      total: 1,
+      subtasks: 1,
+      items: [{ title: "Confirm the date", status: "Done", parentId: shortIdOf(museum) }],
+    });
+
+    // Explicit includeSubtasks or parentId allows inspecting subtasks even with a stage filter
+    const withSubtasks = await agent.use("list_items", {
+      space: "Catering",
+      status: ["Offer sent"],
+      includeSubtasks: true,
+    });
+    expect(withSubtasks).toMatchObject({ total: 18, subtasks: 18 });
+    expect(withSubtasks.items[0]?.status).toBe("To do");
+
+    const byParent = await agent.use("list_items", {
+      space: "Catering",
+      status: ["Paid"],
+      parentId: shortIdOf(museum),
+    });
+    expect(byParent).toMatchObject({
+      total: 1,
+      subtasks: 1,
+      items: [{ title: "Confirm the date", status: "Done" }],
+    });
+
+    // Once real events enter Offer sent / Paid, stage filters return ONLY those events
+    core.updateItem(museum.id, { statusId: offerSent.id });
+    core.updateItem(wedding.id, { statusId: paid.id });
+    expect(
+      await agent.use("list_items", { space: "Catering", status: ["Offer sent"] }),
+    ).toMatchObject({
+      total: 1,
+      items: [{ title: "Museum gala", status: "Offer sent" }],
+    });
+    expect(await agent.use("list_items", { space: "Catering", status: ["Paid"] })).toMatchObject({
+      total: 1,
+      items: [{ title: "Summer wedding", status: "Paid" }],
+    });
+
+    // Cross-Space generic kind filter ("done") finds both Website's "Done" and Catering's "Paid"
+    const siteDone = core.createItem({
+      spaceId: website,
+      title: "Ship homepage",
+      statusId: statusId("Done"),
+    });
+    const allDone = await agent.use("list_items", { status: ["done"] });
+    expect(allDone.total).toBe(3);
+    expect(allDone.subtasks).toBe(1);
+    expect(titles(allDone.items).sort()).toEqual([
+      "Confirm the date",
+      "Ship homepage",
+      "Summer wedding",
+    ]);
+    expect(siteDone.id).toBeTruthy();
+
+    // get_item on the subtask and parent report plain kinds and plain History
+    const subDetail = await agent.use("get_item", { itemId: confirmDate.id, history: true });
+    expect(subDetail).toMatchObject({ title: "Confirm the date", status: "Done" });
+    expect(subDetail.history).toContainEqual(
+      expect.objectContaining({ text: "Status: To do → Done" }),
+    );
+    const parentDetail = await agent.use("get_item", { itemId: museum.id });
+    expect(parentDetail.status).toBe("Offer sent");
+    expect(parentDetail.subtasks).toContainEqual(
+      expect.objectContaining({ title: "Confirm the date", status: "Done" }),
+    );
+    expect(parentDetail.subtasks).toContainEqual(
+      expect.objectContaining({ title: "Museum step 1", status: "To do" }),
+    );
+
+    // Rejects contradictory topLevelOnly + includeSubtasks
+    expect(await agent.fail("list_items", { topLevelOnly: true, includeSubtasks: true })).toBe(
+      "Error: Choose either topLevelOnly or includeSubtasks, not both.",
+    );
   });
 });

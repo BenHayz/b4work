@@ -20,9 +20,11 @@ export function DateField(props: {
   onCommit: (dateKey: string | null) => void;
   /** Says the day in words until someone gets to the field, such as "Tomorrow". */
   words?: ReactNode;
+  /** Someone has just asked for this field, so put the cursor there. */
+  opensItself?: boolean;
   className?: string;
 }) {
-  const { value, onCommit, words, className = "", pickerLabel } = props;
+  const { value, onCommit, words, opensItself = false, className = "", pickerLabel } = props;
   const [draft, setDraft] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   /** The last day that counts. The page may still show the one before. */
@@ -35,6 +37,10 @@ export function DateField(props: {
   useEffect(() => {
     committedRef.current = value;
   }, [value]);
+
+  useEffect(() => {
+    if (opensItself) inputRef.current?.focus();
+  }, [opensItself]);
 
   function commit(dateKey: string): boolean {
     if (dateKey === committedRef.current) return true;

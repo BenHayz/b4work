@@ -8,6 +8,7 @@ import type {
   WaitingOn,
 } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
+import { subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { countOf, describeCounts } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, Trash2, X } from "lucide-react";
@@ -279,6 +280,11 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
       : label.name,
     color: label.color,
   }));
+  const sharedStatusChoices = sharedSpace
+    ? selectedItems.every((item) => item.parentId !== null)
+      ? subtaskStatusChoices(sharedSpace.statuses)
+      : sharedSpace.statuses
+    : [];
   const nameOf = (options: ReadonlyArray<{ value: string; label: string }>, value: string) =>
     options.find((option) => option.value === value)?.label ?? value;
 
@@ -319,18 +325,18 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
           </button>
         ) : (
           <>
-            {sharedSpace && (
+            {sharedSpace && sharedStatusChoices.length > 0 && (
               <BulkSelect
                 label="Bulk set status"
                 placeholder="Status…"
                 disabled={busy}
-                options={sharedSpace.statuses.map((st) => ({
+                options={sharedStatusChoices.map((st) => ({
                   value: st.id,
                   label: st.name,
                   color: st.color,
                 }))}
                 onPick={(statusId) => {
-                  const status = sharedSpace.statuses.find((st) => st.id === statusId);
+                  const status = sharedStatusChoices.find((st) => st.id === statusId);
                   change({ statusId }, `Set status to ${status?.name}`);
                 }}
               />

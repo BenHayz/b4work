@@ -1,6 +1,7 @@
 import type { FieldDefinition } from "@b4work/contracts";
 import { capitalize } from "@b4work/contracts/words";
 import { ExternalLink, Star } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { completeAddress } from "../../lib/addresses.ts";
 import { dayInWords } from "../../lib/date.ts";
 import { DateField } from "../../ui/DateField.tsx";
@@ -22,10 +23,19 @@ export function FieldValue(props: {
   todayKey: string;
   /** Narrow table cells align numbers to the right and use shorter error messages. */
   compact?: boolean;
+  /** Someone has just added this field to a subtask, so focus it right away. */
+  opensItself?: boolean;
   onSave: (value: unknown) => Promise<unknown>;
 }) {
-  const { id, def, value, compact, onSave } = props;
+  const { id, def, value, compact, opensItself = false, onSave } = props;
   const label = props["aria-label"];
+  const checkboxRef = useRef<HTMLInputElement | null>(null);
+  const firstStarRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!opensItself) return;
+    if (def.type === "checkbox") checkboxRef.current?.focus();
+    else if (def.type === "rating") firstStarRef.current?.focus();
+  }, [opensItself, def.type]);
   // Every failed change already shows a message
   const save = (next: unknown) => void onSave(next).catch(() => {});
 
@@ -33,6 +43,7 @@ export function FieldValue(props: {
     case "checkbox":
       return (
         <input
+          ref={checkboxRef}
           id={id}
           type="checkbox"
           aria-label={label}
@@ -47,6 +58,7 @@ export function FieldValue(props: {
         <QuietSelect
           id={id}
           aria-label={label}
+          opensItself={opensItself}
           isEmpty={!choice}
           value={choice}
           onChange={(e) => save(e.target.value || null)}
@@ -67,6 +79,7 @@ export function FieldValue(props: {
         <DateField
           id={id}
           aria-label={label}
+          opensItself={opensItself}
           value={dateKey}
           words={dateKey ? capitalize(dayInWords(dateKey, props.todayKey)) : EMPTY}
           onCommit={save}
@@ -81,6 +94,7 @@ export function FieldValue(props: {
           {[1, 2, 3, 4, 5].map((stars) => (
             <button
               key={stars}
+              ref={stars === 1 ? firstStarRef : undefined}
               type="button"
               aria-label={stars === 1 ? "1 star" : `${stars} stars`}
               aria-pressed={rating === stars}
@@ -103,6 +117,7 @@ export function FieldValue(props: {
         <NumberField
           id={id}
           aria-label={label}
+          opensItself={opensItself}
           value={amount}
           placeholder={EMPTY}
           compact={compact}
@@ -118,6 +133,7 @@ export function FieldValue(props: {
           <SavedInput
             id={id}
             aria-label={label}
+            opensItself={opensItself}
             type={inputType}
             value={text}
             placeholder={EMPTY}

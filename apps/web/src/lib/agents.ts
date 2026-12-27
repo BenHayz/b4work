@@ -1,5 +1,6 @@
 import type { BootstrapPayload, Item } from "@b4work/contracts";
 import { type ItemPromptInput, buildItemHandoffPrompt } from "@b4work/contracts/promptBuilder";
+import { itemStatusName } from "@b4work/contracts/statuses";
 import { useCopyText } from "./useCopyText.ts";
 
 type Workspace = Pick<BootstrapPayload, "modules" | "spaces" | "labels">;
@@ -32,7 +33,10 @@ export function describeItem(
   return buildItemHandoffPrompt({
     item,
     space: entry?.space ?? null,
-    statusName: entry?.statuses.find((status) => status.id === item.statusId)?.name ?? null,
+    statusName: itemStatusName(
+      item,
+      entry?.statuses.find((status) => status.id === item.statusId),
+    ),
     labelNames: item.labelIds.flatMap(
       (id) => workspace.labels.find((label) => label.id === id)?.name ?? [],
     ),

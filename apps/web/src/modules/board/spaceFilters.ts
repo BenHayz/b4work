@@ -81,7 +81,8 @@ export function matchesFilters(
   const dueKey = item.dueAt?.slice(0, 10);
   return (
     item.title.toLowerCase().includes(filters.filterText.trim().toLowerCase()) &&
-    isAnyOf(filters.statusIds, item.statusId ?? "") &&
+    (filters.statusIds.length === 0 ||
+      (item.parentId === null && filters.statusIds.includes(item.statusId ?? ""))) &&
     isAnyOf(filters.priorities, item.priority) &&
     isAnyOf<WaitingOnFilter>(filters.waitingOn, item.waitingOn ?? "none") &&
     (filters.labelIds.length === 0 || item.labelIds.some((id) => filters.labelIds.includes(id))) &&
@@ -96,6 +97,7 @@ export function toListParams(filters: SpaceFilters, todayKey: string): ListItems
   return {
     titleContains: filters.filterText.trim(),
     statusId: filters.statusIds,
+    ...(filters.statusIds.length > 0 ? { topLevelOnly: true } : {}),
     priority: filters.priorities,
     waitingOn: filters.waitingOn,
     labelId: filters.labelIds,

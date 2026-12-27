@@ -82,10 +82,39 @@ describe("What agents change in B4Work", () => {
       expect(milk).not.toHaveProperty("intake");
     });
 
-    it("puts a subtask into the Space of its item", async () => {
+    it("puts a subtask into the Space of its item and accepts plain status kinds (#148)", async () => {
       const page = inWebsite("Build the page");
       const header = await agent.use("create_item", { title: "Header", parentId: page.id });
-      expect(header).toMatchObject({ space: "Website", parentId: shortId(page) });
+      expect(header).toMatchObject({ space: "Website", parentId: shortId(page), status: "To do" });
+
+      // In a Space with custom stages, creating/updating subtasks accepts plain kinds and reports plain kinds
+      const { space: catering, statuses: blankStatuses } = core.createSpace({
+        name: "Catering",
+        template: "blank",
+      });
+      const [todo, doing, done] = blankStatuses;
+      if (!todo || !doing || !done) throw new Error("Expected statuses");
+      core.updateStatus(todo.id, { name: "Offer sent" });
+      core.updateStatus(doing.id, { name: "Booked" });
+      core.updateStatus(done.id, { name: "Paid" });
+      const event = core.createItem({ spaceId: catering.id, title: "Museum gala" });
+
+      const step = await agent.use("create_item", {
+        title: "Pack the van",
+        parentId: event.id,
+        status: "In progress",
+      });
+      expect(step).toMatchObject({ space: "Catering", status: "In progress" });
+
+      const reset = await agent.use("update_item", { itemIds: step.id, status: "To do" });
+      expect(reset).toMatchObject({ status: "To do" });
+
+      const finished = await agent.use("update_item", { itemIds: step.id, status: "Done" });
+      expect(finished).toMatchObject({ status: "Done" });
+
+      expect(await agent.fail("update_item", { itemIds: step.id, status: "Canceled" })).toBe(
+        'Error: There is no status called "Canceled" in Catering. Use To do, In progress, or Done.',
+      );
     });
 
     it("starts from a template, or from another item", async () => {
