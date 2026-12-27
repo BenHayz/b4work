@@ -5,6 +5,19 @@ export const MAX_ITEM_LINK_TITLE_LEN = 120;
 export const ITEM_LINK_KINDS = ["pr", "issue", "doc", "commit", "url"] as const;
 export type ItemLinkKind = (typeof ITEM_LINK_KINDS)[number];
 
+/** Local app-link schemes allowed ONLY for human-authored item links (never agents or imports). */
+export const HUMAN_ITEM_LINK_SCHEMES = ["message:", "obsidian:", "notion:"] as const;
+const HUMAN_APP_SCHEME_SET = new Set<string>(HUMAN_ITEM_LINK_SCHEMES);
+
+export interface ValidateItemLinkUrlOptions {
+  /**
+   * Allow approved local app-link schemes (`message:`, `obsidian:`, `notion:`) alongside `http:`
+   * and `https:`. MUST only be enabled for trusted human-authored item links (never for agents,
+   * proposals, untrusted imports, or Markdown vault folder sync).
+   */
+  allowAppSchemes?: boolean;
+}
+
 export interface ItemLink {
   id: string;
   url: string;
@@ -24,12 +37,15 @@ function hasControlChars(str: string): boolean {
 
 /**
  * Strictly validates an external reference link URL.
- * Allows ONLY `http:` or `https:` URLs with a non-empty hostname and rejects control characters,
- * internal whitespace, protocol-relative (`//...`), backslash prefixes, and unsafe schemes
- * (`javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, `mailto:`, etc.).
+ * By default allows ONLY `http:` or `https:` URLs with a non-empty hostname and rejects control
+ * characters, internal whitespace, protocol-relative (`//...`), backslash prefixes, and unsafe
+ * schemes (`javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, `mailto:`, etc.).
+ * When `allowAppSchemes: true` is passed for human-authored links, also allows `message:`,
+ * `obsidian:`, and `notion:` URLs with a non-empty target.
  */
 export function validateItemLinkUrl(
   raw: unknown,
+  options: ValidateItemLinkUrlOptions = {},
 ): { ok: true; url: string } | { ok: false; error: string } {
   if (typeof raw !== "string") {
     return { ok: false, error: "Link URL must be a string" };
@@ -53,24 +69,70 @@ export function validateItemLinkUrl(
   if (trimmed.startsWith("//") || trimmed.startsWith("\\")) {
     return { ok: false, error: "Link URL must include http:// or https://" };
   }
-  if (!/^https?:\/\//i.test(trimmed)) {
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    if (/^https?:\/\/[^/?#]*\\/i.test(trimmed)) {
+      return { ok: false, error: "Link URL authority cannot contain backslashes" };
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return { ok: false, error: "Link URL is not a valid http(s) URL" };
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { ok: false, error: "Only http:// and https:// URLs are allowed" };
+    }
+    if (!parsed.hostname) {
+      return { ok: false, error: "Link URL must include a hostname" };
+    }
+    return { ok: true, url: trimmed };
+  }
+
+  if (options.allowAppSchemes !== true) {
     return { ok: false, error: "Only http:// and https:// URLs are allowed" };
   }
-  if (/^https?:\/\/[^/?#]*\\/i.test(trimmed)) {
-    return { ok: false, error: "Link URL authority cannot contain backslashes" };
+
+  const schemeMatch = /^([a-z][a-z0-9+.-]*:)(.*)$/i.exec(trimmed);
+  if (!schemeMatch?.[1]) {
+    return {
+      ok: false,
+      error: "Only http://, https://, message:, obsidian:, and notion: links are allowed",
+    };
+  }
+  const scheme = schemeMatch[1].toLowerCase();
+  const rest = schemeMatch[2] ?? "";
+  if (!HUMAN_APP_SCHEME_SET.has(scheme)) {
+    return {
+      ok: false,
+      error: "Only http://, https://, message:, obsidian:, and notion: links are allowed",
+    };
+  }
+  if (rest.includes("\\")) {
+    return { ok: false, error: "Link URL cannot contain backslashes" };
+  }
+  if (scheme === "message:") {
+    // Apple Mail uses both `message://%3Cid@host%3E` and `message:%3Cid@host%3E`
+    const target = rest.startsWith("//") ? rest.slice(2) : rest;
+    if (!target || target.startsWith("/")) {
+      return { ok: false, error: "Message link must include a message address" };
+    }
+  } else if (!rest.startsWith("//") || rest.length <= 2 || rest[2] === "/") {
+    return { ok: false, error: `${scheme}// link must include a target` };
   }
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, error: "Link URL is not a valid http(s) URL" };
+    return { ok: false, error: `Link URL is not a valid ${scheme} URL` };
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return { ok: false, error: "Only http:// and https:// URLs are allowed" };
-  }
-  if (!parsed.hostname) {
-    return { ok: false, error: "Link URL must include a hostname" };
+  if (parsed.protocol !== scheme) {
+    return {
+      ok: false,
+      error: "Only http://, https://, message:, obsidian:, and notion: links are allowed",
+    };
   }
   return { ok: true, url: trimmed };
 }
@@ -105,6 +167,7 @@ const GITLAB_COMMIT_PATH = /(?:^|\/)-\/commit\/[0-9a-f]{7,64}(?:\/|$)/;
 export function inferItemLinkKind(rawUrl: string): ItemLinkKind {
   try {
     const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === "obsidian:" || parsed.protocol === "notion:") return "doc";
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "url";
     const host = parsed.hostname.toLowerCase();
     const path = parsed.pathname.toLowerCase();
@@ -143,7 +206,10 @@ export function inferItemLinkKind(rawUrl: string): ItemLinkKind {
  * Defensively reads and re-validates `item.meta.links` so corrupted/legacy rows can NEVER render
  * an unsafe `href` in the browser or Markdown handoff prompt.
  */
-export function readItemLinks(meta: Record<string, unknown> | null | undefined): ItemLink[] {
+export function readItemLinks(
+  meta: Record<string, unknown> | null | undefined,
+  options: ValidateItemLinkUrlOptions = { allowAppSchemes: true },
+): ItemLink[] {
   if (!meta || !Array.isArray(meta.links)) return [];
   const seenIds = new Set<string>();
   const out: ItemLink[] = [];
@@ -152,7 +218,7 @@ export function readItemLinks(meta: Record<string, unknown> | null | undefined):
     const rec = entry as Record<string, unknown>;
     const id = typeof rec.id === "string" ? rec.id.trim().slice(0, 64) : "";
     if (!id || seenIds.has(id)) continue;
-    const urlCheck = validateItemLinkUrl(rec.url);
+    const urlCheck = validateItemLinkUrl(rec.url, options);
     if (!urlCheck.ok) continue;
     const rawKind = typeof rec.kind === "string" ? rec.kind : "";
     const kind: ItemLinkKind = ITEM_LINK_KIND_SET.has(rawKind)

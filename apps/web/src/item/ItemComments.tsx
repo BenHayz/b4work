@@ -10,29 +10,40 @@ import {
   T3_SOON_PREFIX,
   T3_WAITING_PREFIX,
   actorName,
+  canEditComment,
 } from "@b4work/contracts/agents";
 import { findWords, hasWords, searchWords } from "@b4work/contracts/searchWords";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { History, X } from "lucide-react";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { History, Pencil, X } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { BackupNotice, type BackupNoticeInfo } from "../history/BackupNotice.tsx";
 import { FieldChanges, RedactedTag, UndoneTag } from "../history/parts.tsx";
-import { api } from "../lib/api.ts";
+import { ApiError, api } from "../lib/api.ts";
 import { formatMoment, shortMoment } from "../lib/date.ts";
+import { type Clash, mergeTexts } from "../lib/mergeTexts.ts";
 import { shortcutLabel } from "../lib/platform.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { useAddFiles } from "../lib/useAddFiles.ts";
 import { mainHandback } from "../lib/useReply.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
-import { useWriting } from "../lib/useWriting.ts";
+import { MAX_COMMENT_LENGTH, useWriting } from "../lib/useWriting.ts";
+import { AddFilesButton } from "../ui/AddFilesButton.tsx";
 import { AnswerButtons } from "../ui/AnswerButtons.tsx";
+import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Badge } from "../ui/ItemBadges.tsx";
+import { LengthNotice } from "../ui/LengthNotice.tsx";
 import { LoadError } from "../ui/LoadError.tsx";
 import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
 import { ReplyButtons, githubSenseUrl, replyHint } from "../ui/ReplyForm.tsx";
 import { Section } from "../ui/Section.tsx";
+import { useTextareaLinkSuggestions } from "../ui/TextareaLinkSuggestions.tsx";
 import { WriteForm } from "../ui/WriteForm.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
+
+const COMMENTS_PAGE_SIZE = 100;
+const EVENTS_PAGE_SIZE = 50;
+const MAX_FIND_AUTO_PAGES = 50;
 
 /** Ordinary comments need no name. */
 const KINDS: Partial<
@@ -42,6 +53,8 @@ const KINDS: Partial<
   answer: { name: "Reply", tone: "plain" },
   handoff: { name: "Hand-off", tone: "indigo" },
 };
+
+type TimelineEventEntry = Extract<ItemTimelineEntry, { entryType: "event" }>;
 
 interface CommentsProps {
   item: Item;
@@ -63,17 +76,122 @@ interface CommentsProps {
 export function ItemComments(props: CommentsProps) {
   const { item, find } = props;
   const queryClient = useQueryClient();
+  const [prevItemId, setPrevItemId] = useState(item.id);
   const [showsHistory, setShowsHistory] = useState(false);
-  const [entryToRedact, setEntryToRedact] = useState<Extract<
-    ItemTimelineEntry,
-    { entryType: "event" }
-  > | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [entryToRedact, setEntryToRedact] = useState<TimelineEventEntry | null>(null);
   const [backupNotice, setBackupNotice] = useState<BackupNoticeInfo | null>(null);
-  const { data, isError, refetch } = useQuery({
-    queryKey: queryKeys.itemTimeline(item.id),
-    queryFn: () => api.getItemTimeline(item.id),
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+
+  if (prevItemId !== item.id) {
+    setPrevItemId(item.id);
+    if (showsHistory) setShowsHistory(false);
+    if (editingCommentId !== null) setEditingCommentId(null);
+    if (entryToRedact !== null) setEntryToRedact(null);
+    if (highlightedId !== null) setHighlightedId(null);
+  }
+
+  const commentsQuery = useInfiniteQuery({
+    queryKey: [...queryKeys.itemTimeline(item.id), "pages"],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      api.getItemTimeline(
+        item.id,
+        pageParam
+          ? { commentLimit: COMMENTS_PAGE_SIZE, commentsBefore: pageParam, eventLimit: 0 }
+          : { commentLimit: COMMENTS_PAGE_SIZE, eventLimit: EVENTS_PAGE_SIZE },
+      ),
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMoreComments ? lastPage.comments[0]?.id : undefined,
   });
-  const entries = data?.entries.filter(({ entryType }) => showsHistory || entryType === "comment");
+
+  const eventsQuery = useInfiniteQuery({
+    queryKey: [...queryKeys.itemTimeline(item.id), "events"],
+    enabled: showsHistory,
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam }) =>
+      api.getItemTimeline(item.id, {
+        commentLimit: 0,
+        eventLimit: EVENTS_PAGE_SIZE,
+        ...(pageParam !== undefined ? { eventsBefore: pageParam } : {}),
+      }),
+    getNextPageParam: (lastPage) => {
+      if (!lastPage.hasMoreEvents) return undefined;
+      const firstEvent = lastPage.entries.find((e) => e.entryType === "event");
+      return firstEvent?.seq;
+    },
+  });
+
+  const allComments = useMemo(() => {
+    const pages = commentsQuery.data?.pages;
+    if (!pages) return [];
+    const seen = new Set<string>();
+    const merged: ItemComment[] = [];
+    for (let i = pages.length - 1; i >= 0; i -= 1) {
+      for (const comment of pages[i]?.comments ?? []) {
+        if (seen.has(comment.id)) continue;
+        seen.add(comment.id);
+        merged.push(comment);
+      }
+    }
+    return merged;
+  }, [commentsQuery.data?.pages]);
+
+  const allEvents = useMemo(() => {
+    if (!showsHistory) return [];
+    const pages =
+      eventsQuery.data?.pages ??
+      (commentsQuery.data?.pages[0] ? [commentsQuery.data.pages[0]] : []);
+    const seen = new Set<string>();
+    const merged: TimelineEventEntry[] = [];
+    for (let i = pages.length - 1; i >= 0; i -= 1) {
+      for (const entry of pages[i]?.entries ?? []) {
+        if (entry.entryType !== "event" || seen.has(entry.id)) continue;
+        seen.add(entry.id);
+        merged.push(entry);
+      }
+    }
+    return merged;
+  }, [showsHistory, eventsQuery.data?.pages, commentsQuery.data?.pages]);
+
+  const entries = useMemo(() => {
+    const commentEntries: Array<Extract<ItemTimelineEntry, { entryType: "comment" }>> =
+      allComments.map((comment) => ({
+        entryType: "comment",
+        id: comment.id,
+        createdAt: comment.createdAt,
+        actorType: comment.actorType,
+        actorId: comment.actorId,
+        threadId: comment.threadId,
+        comment,
+      }));
+    if (!showsHistory || allEvents.length === 0) return commentEntries;
+
+    const indexed: Array<{ entry: ItemTimelineEntry; order: number }> = [
+      ...allEvents.map((entry, idx) => ({ entry, order: idx })),
+      ...commentEntries.map((entry, idx) => ({ entry, order: idx })),
+    ];
+    indexed.sort((a, b) => {
+      if (a.entry.createdAt !== b.entry.createdAt) {
+        return a.entry.createdAt < b.entry.createdAt ? -1 : 1;
+      }
+      const rankA = a.entry.entryType === "event" ? 0 : 1;
+      const rankB = b.entry.entryType === "event" ? 0 : 1;
+      if (rankA !== rankB) return rankA - rankB;
+      return a.order - b.order;
+    });
+    return indexed.map((x) => x.entry);
+  }, [allComments, allEvents, showsHistory]);
+
+  const commentCount = commentsQuery.data?.pages[0]?.commentCount;
+  const hasMoreComments = Boolean(commentsQuery.hasNextPage);
+  const remainingComments =
+    commentCount !== undefined ? Math.max(0, commentCount - allComments.length) : 0;
+  const hasMoreEvents =
+    showsHistory &&
+    (eventsQuery.data
+      ? Boolean(eventsQuery.hasNextPage)
+      : Boolean(commentsQuery.data?.pages[0]?.hasMoreEvents));
 
   const redact = useMutation({
     mutationFn: (eventId: string) => api.redactEvent(eventId),
@@ -92,22 +210,22 @@ export function ItemComments(props: CommentsProps) {
 
   const matchedCommentId = useMemo(() => {
     const query = find?.trim();
-    if (!query || !data?.comments.length) return null;
+    if (!query || allComments.length === 0) return null;
     const words = searchWords(query);
     if (words.length === 0) {
       const lower = query.toLowerCase();
-      return data.comments.find((c) => c.body.toLowerCase().includes(lower))?.id ?? null;
+      return allComments.find((c) => c.body.toLowerCase().includes(lower))?.id ?? null;
     }
     return (
-      data.comments.find((c) => hasWords(c.body, words))?.id ??
-      data.comments.find((c) => findWords(c.body, words).length > 0)?.id ??
+      allComments.find((c) => hasWords(c.body, words))?.id ??
+      allComments.find((c) => findWords(c.body, words).length > 0)?.id ??
       null
     );
-  }, [find, data?.comments]);
+  }, [find, allComments]);
 
-  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const matchRef = useRef<HTMLLIElement | null>(null);
   const consumedFindRef = useRef<string | null>(null);
+  const findPagesLoadedRef = useRef(0);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onFindConsumedRef = useRef(props.onFindConsumed);
   onFindConsumedRef.current = props.onFindConsumed;
@@ -119,15 +237,34 @@ export function ItemComments(props: CommentsProps) {
   );
   useEffect(() => {
     const query = find?.trim();
-    if (!query) {
+    const findKey = query ? `${item.id}:${query}` : null;
+    if (!findKey) {
       consumedFindRef.current = null;
+      findPagesLoadedRef.current = 0;
       return;
     }
-    if (!data) return; // Wait until comments load before consuming
-    if (consumedFindRef.current === query) return;
-    consumedFindRef.current = query;
+    if (!commentsQuery.data) return; // Wait until comments load before consuming
+    if (consumedFindRef.current === findKey) return;
+
+    if (!matchedCommentId) {
+      if (
+        commentsQuery.hasNextPage &&
+        !commentsQuery.isFetchNextPageError &&
+        findPagesLoadedRef.current < MAX_FIND_AUTO_PAGES
+      ) {
+        if (!commentsQuery.isFetchingNextPage) {
+          findPagesLoadedRef.current += 1;
+          void commentsQuery.fetchNextPage();
+        }
+        return;
+      }
+      consumedFindRef.current = findKey;
+      onFindConsumedRef.current?.();
+      return;
+    }
+
+    consumedFindRef.current = findKey;
     onFindConsumedRef.current?.();
-    if (!matchedCommentId) return;
     setHighlightedId(matchedCommentId);
     if (typeof matchRef.current?.scrollIntoView === "function") {
       matchRef.current.scrollIntoView({ block: "center" });
@@ -137,12 +274,21 @@ export function ItemComments(props: CommentsProps) {
       highlightTimerRef.current = null;
       setHighlightedId(null);
     }, 6_000);
-  }, [find, data, matchedCommentId]);
+  }, [
+    item.id,
+    find,
+    commentsQuery.data,
+    commentsQuery.hasNextPage,
+    commentsQuery.isFetchingNextPage,
+    commentsQuery.isFetchNextPageError,
+    commentsQuery.fetchNextPage,
+    matchedCommentId,
+  ]);
 
   return (
     <Section
       title="Comments"
-      count={data?.commentCount}
+      count={commentCount}
       action={
         <button
           type="button"
@@ -162,15 +308,51 @@ export function ItemComments(props: CommentsProps) {
           onDismiss={() => setBackupNotice(null)}
         />
       )}
-      {isError && !data && (
-        <LoadError message="Could not load the comments." onRetry={() => void refetch()} />
+      {commentsQuery.isError && !commentsQuery.data && (
+        <LoadError
+          message="Could not load the comments."
+          onRetry={() => void commentsQuery.refetch()}
+        />
       )}
-      {data?.hasMoreComments && (
-        <p className="text-xs text-ink-muted">
-          These are the latest {data.comments.length} of {data.commentCount}.
+      {(hasMoreComments || hasMoreEvents) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {hasMoreComments && (
+            <button
+              type="button"
+              disabled={commentsQuery.isFetchingNextPage}
+              onClick={() => void commentsQuery.fetchNextPage()}
+              className={SECONDARY_BUTTON}
+            >
+              {commentsQuery.isFetchingNextPage
+                ? "Loading earlier comments…"
+                : remainingComments > 0
+                  ? `Show earlier comments (${remainingComments} more)`
+                  : "Show earlier comments"}
+            </button>
+          )}
+          {hasMoreEvents && (
+            <button
+              type="button"
+              disabled={eventsQuery.isFetching || eventsQuery.isFetchingNextPage}
+              onClick={() => void eventsQuery.fetchNextPage()}
+              className={SECONDARY_BUTTON}
+            >
+              {eventsQuery.isFetchingNextPage ? "Loading earlier changes…" : "Show earlier changes"}
+            </button>
+          )}
+        </div>
+      )}
+      {commentsQuery.isFetchNextPageError && (
+        <p role="alert" className="text-xs text-danger">
+          Could not load earlier comments.
         </p>
       )}
-      {entries && entries.length > 0 && (
+      {showsHistory && eventsQuery.isFetchNextPageError && (
+        <p role="alert" className="text-xs text-danger">
+          Could not load earlier changes.
+        </p>
+      )}
+      {entries.length > 0 && (
         <ol className="space-y-3">
           {entries.map((entry) => {
             const isMatch = entry.entryType === "comment" && entry.comment.id === matchedCommentId;
@@ -183,7 +365,15 @@ export function ItemComments(props: CommentsProps) {
                 className={`text-xs ${isHighlighted ? "b4-search-hit -mx-2 px-2 py-1" : ""}`}
               >
                 {entry.entryType === "comment" ? (
-                  <Comment {...props} comment={entry.comment} />
+                  <Comment
+                    {...props}
+                    comment={entry.comment}
+                    isEditing={editingCommentId === entry.comment.id}
+                    onStartEdit={() => setEditingCommentId(entry.comment.id)}
+                    onStopEdit={() =>
+                      setEditingCommentId((curr) => (curr === entry.comment.id ? null : curr))
+                    }
+                  />
                 ) : (
                   <Change
                     entry={entry}
@@ -230,21 +420,37 @@ export function ItemComments(props: CommentsProps) {
   );
 }
 
-function Head(props: { by: string; at: string; children?: ReactNode }) {
+function Head(props: { by: string; at: string; editedAt?: string | null; children?: ReactNode }) {
   return (
     <div className="flex min-h-5 items-center gap-1.5 text-ink-muted">
       <span className="min-w-0 truncate font-medium text-ink-secondary">{props.by}</span>
       <time dateTime={props.at} title={formatMoment(props.at)} className="shrink-0">
         {shortMoment(props.at)}
       </time>
+      {props.editedAt && (
+        <span
+          title={`Edited ${formatMoment(props.editedAt)}`}
+          className="shrink-0 text-[11px] text-ink-muted"
+        >
+          Edited
+        </span>
+      )}
       {props.children}
     </div>
   );
 }
 
-function Comment(props: CommentsProps & { comment: ItemComment }) {
-  const { item, comment } = props;
+function Comment(
+  props: CommentsProps & {
+    comment: ItemComment;
+    isEditing: boolean;
+    onStartEdit: () => void;
+    onStopEdit: () => void;
+  },
+) {
+  const { item, comment, isEditing, onStartEdit, onStopEdit } = props;
   const kind = KINDS[comment.kind];
+  const editable = canEditComment(comment);
   const isWaitingReply =
     comment.kind === "answer" && Boolean(comment.threadId?.startsWith(T3_WAITING_PREFIX));
   const isSoonReply =
@@ -252,38 +458,63 @@ function Comment(props: CommentsProps & { comment: ItemComment }) {
   const isRefusedReply =
     comment.kind === "answer" && Boolean(comment.threadId?.startsWith(T3_REFUSED_PREFIX));
   const change = useUndoableChange();
+
   return (
     <article className="group">
-      <Head by={actorName(comment)} at={comment.createdAt}>
+      <Head by={actorName(comment)} at={comment.createdAt} editedAt={comment.editedAt}>
         {kind && <Badge tone={kind.tone}>{kind.name}</Badge>}
         {isWaitingReply && <Badge tone="amber">Not sent yet</Badge>}
         {isSoonReply && <Badge tone="plain">Sending soon</Badge>}
         {isRefusedReply && <Badge tone="danger">Not sent</Badge>}
-        <button
-          type="button"
-          aria-label="Delete this comment"
-          title="Delete"
-          disabled={change.isPending}
-          onClick={() =>
-            change.mutate({
-              run: async (options) => {
-                await api.deleteItemComment(item.id, comment.id, options);
-                return "Deleted a comment";
-              },
-            })
-          }
-          className="ml-auto shrink-0 rounded p-1 opacity-0 outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2 pointer-coarse:opacity-100"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+          {editable && !isEditing && (
+            <button
+              type="button"
+              aria-label="Edit this comment"
+              title="Edit"
+              disabled={change.isPending}
+              onClick={onStartEdit}
+              className="shrink-0 rounded p-1 opacity-0 outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2 pointer-coarse:opacity-100"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Delete this comment"
+            title="Delete"
+            disabled={change.isPending}
+            onClick={() =>
+              change.mutate({
+                run: async (options) => {
+                  await api.deleteItemComment(item.id, comment.id, options);
+                  return "Deleted a comment";
+                },
+              })
+            }
+            className="shrink-0 rounded p-1 opacity-0 outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2 pointer-coarse:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </span>
       </Head>
-      <MarkdownPreview
-        markdown={comment.body}
-        onOpenItem={props.onOpenItem}
-        onOpenPage={props.onOpenPage}
-        linkRemoteImages
-        className="mt-0.5 overflow-x-auto text-sm leading-relaxed text-ink-primary"
-      />
+      {isEditing ? (
+        <EditComment
+          item={item}
+          spaces={props.spaces}
+          comment={comment}
+          canLinkPages={Boolean(props.onOpenPage)}
+          onDone={onStopEdit}
+        />
+      ) : (
+        <MarkdownPreview
+          markdown={comment.body}
+          onOpenItem={props.onOpenItem}
+          onOpenPage={props.onOpenPage}
+          linkRemoteImages
+          className="mt-0.5 overflow-x-auto text-sm leading-relaxed text-ink-primary"
+        />
+      )}
       {isWaitingReply && (
         <p className="mt-1 text-xs text-warning">Not sent yet. T3 Code is closed.</p>
       )}
@@ -292,12 +523,273 @@ function Comment(props: CommentsProps & { comment: ItemComment }) {
   );
 }
 
+interface CommentConflict {
+  theirs: ItemComment;
+  mine: string;
+  clashes: readonly Clash[];
+}
+
+function readConflictComment(error: unknown): ItemComment | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const candidate = error.details?.comment;
+  if (!candidate || typeof candidate !== "object") return null;
+  const rec = candidate as Partial<ItemComment>;
+  if (typeof rec.id !== "string" || typeof rec.body !== "string") return null;
+  return rec as ItemComment;
+}
+
+function EditComment(props: {
+  item: Item;
+  spaces?: readonly SpaceWithMeta[];
+  comment: ItemComment;
+  canLinkPages: boolean;
+  onDone: () => void;
+}) {
+  const { item, comment, onDone } = props;
+  const queryClient = useQueryClient();
+  const [base] = useState(() => ({ body: comment.body, updatedAt: comment.updatedAt }));
+  const [text, setText] = useState(comment.body);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<CommentConflict | null>(null);
+  const boxRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const files = useAddFiles({
+    value: text,
+    onChange: setText,
+    boxRef,
+    maxLength: MAX_COMMENT_LENGTH,
+  });
+  const linkSuggestions = useTextareaLinkSuggestions({
+    value: text,
+    onChange: setText,
+    boxRef,
+    enabled: true,
+    config: {
+      canLinkPages: props.canLinkPages,
+      canLinkItems: true,
+      currentItemId: item.id,
+      spaceId: item.spaceId,
+      spaces: props.spaces,
+    },
+  });
+
+  const save = useUndoableChange({ showsOwnError: true });
+  const trimmed = text.trim();
+  const isTooLong = trimmed.length > MAX_COMMENT_LENGTH;
+  const canSave = !save.isPending && trimmed !== "" && !isTooLong && files.status === "";
+
+  function submitEdit(
+    nextBody: string,
+    expected: { expectedBody: string; expectedUpdatedAt: string },
+    baseBody: string,
+  ) {
+    setErrorMessage(null);
+    save.mutate(
+      {
+        run: async (options) => {
+          try {
+            await api.updateItemComment(
+              item.id,
+              comment.id,
+              { body: nextBody, ...expected },
+              options,
+            );
+            return "Updated a comment";
+          } catch (err) {
+            const theirs = readConflictComment(err);
+            if (!theirs) throw err;
+            const merged = mergeTexts(baseBody, nextBody, theirs.body);
+            if (merged.clashes.length === 0) {
+              await api.updateItemComment(
+                item.id,
+                comment.id,
+                {
+                  body: merged.text,
+                  expectedBody: theirs.body,
+                  expectedUpdatedAt: theirs.updatedAt,
+                },
+                options,
+              );
+              return "Updated a comment";
+            }
+            setConflict({ theirs, mine: nextBody, clashes: merged.clashes });
+            throw err;
+          }
+        },
+      },
+      {
+        onSuccess: () => {
+          setConflict(null);
+          onDone();
+        },
+        onError: (err) => {
+          if (readConflictComment(err)) return;
+          setErrorMessage(err instanceof Error ? err.message : "Could not save the comment.");
+        },
+      },
+    );
+  }
+
+  function handleSave() {
+    if (!canSave) return;
+    if (trimmed === base.body) {
+      onDone();
+      return;
+    }
+    submitEdit(trimmed, { expectedBody: base.body, expectedUpdatedAt: base.updatedAt }, base.body);
+  }
+
+  return (
+    <div className="mt-1 space-y-2">
+      <form
+        aria-label="Edit comment"
+        className="space-y-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          handleSave();
+        }}
+      >
+        <div className="relative">
+          <AutoGrowTextarea
+            ref={boxRef}
+            autoFocus
+            aria-label="Edit comment"
+            aria-invalid={isTooLong || undefined}
+            {...files.dropZone}
+            onPaste={files.onPaste}
+            value={text}
+            onChange={(event) => {
+              setText(event.target.value);
+              setErrorMessage(null);
+              linkSuggestions.syncCaret(event.currentTarget);
+            }}
+            onSelect={(event) => linkSuggestions.syncCaret(event.currentTarget)}
+            onClick={(event) => linkSuggestions.syncCaret(event.currentTarget)}
+            onBlur={linkSuggestions.onBlur}
+            onKeyDown={(event) => {
+              if (linkSuggestions.onKeyDown(event)) return;
+              if (event.key === "Escape") {
+                event.preventDefault();
+                onDone();
+              } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                event.preventDefault();
+                handleSave();
+              }
+            }}
+            className={`rounded-lg border bg-surface-base text-sm text-ink-primary *:min-h-16 *:px-3 *:py-2 after:px-3 after:py-2 ${
+              isTooLong
+                ? "border-danger focus-within:border-danger"
+                : "border-border-subtle focus-within:border-accent"
+            }`}
+          />
+          {linkSuggestions.popover}
+        </div>
+        <LengthNotice length={trimmed.length} max={MAX_COMMENT_LENGTH} label="A comment" />
+        {errorMessage && (
+          <p role="alert" className="text-xs text-danger">
+            {errorMessage}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <span className="mr-auto flex min-w-0 items-center gap-1">
+            <AddFilesButton files={files} />
+          </span>
+          <button type="button" onClick={onDone} className={QUIET_BUTTON}>
+            Cancel
+          </button>
+          <button type="submit" disabled={!canSave} className={PRIMARY_BUTTON}>
+            {save.isPending ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </form>
+
+      {conflict && (
+        <Dialog
+          title="Which text do you want to keep?"
+          closeLabel="Later"
+          wide
+          busy={save.isPending}
+          onClose={() => setConflict(null)}
+          actions={
+            <>
+              <button
+                type="button"
+                disabled={save.isPending}
+                onClick={() => {
+                  setConflict(null);
+                  void queryClient.invalidateQueries({
+                    queryKey: queryKeys.itemTimelinePrefix,
+                  });
+                  onDone();
+                }}
+                className={SECONDARY_BUTTON}
+              >
+                Use the other version
+              </button>
+              <button
+                type="button"
+                disabled={save.isPending}
+                onClick={() => {
+                  const chosen = mergeTexts(
+                    base.body,
+                    conflict.mine,
+                    conflict.theirs.body,
+                    "mine",
+                  ).text;
+                  submitEdit(
+                    chosen,
+                    {
+                      expectedBody: conflict.theirs.body,
+                      expectedUpdatedAt: conflict.theirs.updatedAt,
+                    },
+                    conflict.theirs.body,
+                  );
+                }}
+                className={PRIMARY_BUTTON}
+              >
+                Keep mine
+              </button>
+            </>
+          }
+        >
+          <p>
+            Another window changed this comment while you were editing it. The other version stays
+            in the history of this item, so you can still get it back.
+          </p>
+          {conflict.clashes.map((clash, index) => (
+            <div key={`${index}-${clash.mine}`} className="grid gap-3 sm:grid-cols-2">
+              <section aria-label="You wrote" className="min-w-0 space-y-1">
+                <h3 className="text-xs text-ink-secondary">You wrote</h3>
+                <div className="max-h-60 overflow-y-auto rounded-md border border-border-subtle bg-surface-base p-3">
+                  <MarkdownPreview
+                    markdown={clash.mine}
+                    className="text-sm leading-relaxed text-ink-primary"
+                  />
+                </div>
+              </section>
+              <section aria-label="Another window wrote" className="min-w-0 space-y-1">
+                <h3 className="text-xs text-ink-secondary">Another window wrote</h3>
+                <div className="max-h-60 overflow-y-auto rounded-md border border-border-subtle bg-surface-base p-3">
+                  <MarkdownPreview
+                    markdown={clash.theirs}
+                    className="text-sm leading-relaxed text-ink-primary"
+                  />
+                </div>
+              </section>
+            </div>
+          ))}
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
 function Change({
   entry,
   onRequestRedact,
 }: {
-  entry: Extract<ItemTimelineEntry, { entryType: "event" }>;
-  onRequestRedact: (entry: Extract<ItemTimelineEntry, { entryType: "event" }>) => void;
+  entry: TimelineEventEntry;
+  onRequestRedact: (entry: TimelineEventEntry) => void;
 }) {
   const canRedact = !entry.redacted && (entry.changes.length > 0 || entry.hasDetails !== false);
   return (

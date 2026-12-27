@@ -9,13 +9,21 @@ import {
   type ReplyToItemInput,
   type ReplyToItemResult,
   T3_THREAD_PREFIX,
+  type UpdateItemCommentInput,
+  getCommentEditBlockReason,
 } from "@b4work/contracts";
 import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { toHistoryEntries } from "./fieldChanges.ts";
 import { resolveEntityId } from "./ids.ts";
 import { WAITING_PREFIX, getItemChats, waitingChatIdOf } from "./itemChats.ts";
-import { type EventRow, type ItemCommentRow, mapEventRow, mapItemCommentRow } from "./mappers.ts";
+import {
+  type EventRow,
+  type ItemCommentRow,
+  mapEventRow,
+  mapItemCommentRow,
+  toIdRange,
+} from "./mappers.ts";
 import { getT3Settings } from "./t3Settings.ts";
 import { getActiveUndoneSeqs } from "./undoState.ts";
 
@@ -34,43 +42,96 @@ export function applyCommentFieldMap(
   const nextDeletedAt =
     fields.deletedAt !== undefined ? (fields.deletedAt as string | null) : existing.deletedAt;
   const nextBody = fields.body !== undefined ? String(fields.body) : existing.body;
+  const nextEditedAt =
+    fields.editedAt !== undefined ? (fields.editedAt as string | null) : existing.editedAt;
   const now = ctx.nowIso();
 
   ctx.conn.db
     .prepare(
       `UPDATE item_comments
-       SET body = ?, deleted_at = ?, updated_at = ?
+       SET body = ?, deleted_at = ?, edited_at = ?, updated_at = ?
        WHERE id = ?`,
     )
-    .run(nextBody, nextDeletedAt, now, existing.id);
+    .run(nextBody, nextDeletedAt, nextEditedAt, now, existing.id);
 
   return {
     ...existing,
     body: nextBody,
     deletedAt: nextDeletedAt,
+    editedAt: nextEditedAt,
     updatedAt: now,
   };
+}
+
+function resolveCommentAnchor(
+  ctx: CoreContext,
+  itemId: string,
+  beforeId: string,
+): { created_at: string; rowid: number } {
+  const trimmed = beforeId.trim();
+  if (!trimmed) {
+    throw new B4WorkError("VALIDATION", "commentsBefore cannot be empty");
+  }
+  // Do not require deleted_at IS NULL so paging past a comment deleted in another tab still works.
+  const exact = ctx.conn.db
+    .prepare("SELECT created_at, rowid FROM item_comments WHERE item_id = ? AND id = ?")
+    .get(itemId, trimmed) as { created_at: string; rowid: number } | undefined;
+  if (exact) return exact;
+
+  const lower = trimmed.toLowerCase();
+  if (/^[0-9a-f-]{6,36}$/.test(lower)) {
+    const [from, before] = toIdRange(lower);
+    const matches = ctx.conn.db
+      .prepare(
+        "SELECT id, created_at, rowid FROM item_comments WHERE item_id = ? AND id >= ? AND id < ? LIMIT 2",
+      )
+      .all(itemId, from, before) as Array<{ id: string; created_at: string; rowid: number }>;
+    if (matches.length === 1 && matches[0]) {
+      return { created_at: matches[0].created_at, rowid: matches[0].rowid };
+    }
+    if (matches.length > 1) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `More than one comment starts with "${trimmed}". Give more of its ID.`,
+      );
+    }
+  }
+  throw new B4WorkError("NOT_FOUND", `Comment not found on item: ${trimmed}`);
 }
 
 export function listItemComments(
   ctx: CoreContext,
   itemId: string,
-  options: { limit?: number } = {},
+  options: { limit?: number; beforeId?: string } = {},
 ): ItemComment[] {
   const item = ctx.getItem(itemId);
   if (!item) {
     throw new B4WorkError("NOT_FOUND", `Item not found: ${itemId}`);
   }
-  const limit = Math.max(1, Math.min(options.limit ?? 100, 200));
-  // Select the NEWEST `limit` comments then reverse to chronological ASC so long threads never hide recent replies!
-  const rows = ctx.conn.db
-    .prepare(
-      `SELECT * FROM item_comments
-       WHERE item_id = ? AND deleted_at IS NULL
-       ORDER BY created_at DESC, rowid DESC
-       LIMIT ?`,
-    )
-    .all(itemId, limit) as unknown as ItemCommentRow[];
+  const limit = Math.max(1, Math.min(options.limit ?? 100, 201));
+  // Select the NEWEST `limit` comments (optionally strictly before `beforeId`) then reverse to
+  // chronological ASC so long threads never hide recent replies and backward paging is gapless.
+  const rows = (options.beforeId !== undefined
+    ? (() => {
+        const anchor = resolveCommentAnchor(ctx, itemId, options.beforeId);
+        return ctx.conn.db
+          .prepare(
+            `SELECT * FROM item_comments
+               WHERE item_id = ? AND deleted_at IS NULL
+                 AND (created_at < ? OR (created_at = ? AND rowid < ?))
+               ORDER BY created_at DESC, rowid DESC
+               LIMIT ?`,
+          )
+          .all(itemId, anchor.created_at, anchor.created_at, anchor.rowid, limit);
+      })()
+    : ctx.conn.db
+        .prepare(
+          `SELECT * FROM item_comments
+             WHERE item_id = ? AND deleted_at IS NULL
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?`,
+        )
+        .all(itemId, limit)) as unknown as ItemCommentRow[];
   return rows.reverse().map(mapItemCommentRow);
 }
 
@@ -90,92 +151,122 @@ export function listAllItemCommentsForExport(ctx: CoreContext): ItemComment[] {
   return rows.map(mapItemCommentRow);
 }
 
+export interface GetItemTimelineOptions {
+  eventLimit?: number;
+  commentLimit?: number;
+  commentsBefore?: string;
+  eventsBefore?: number;
+}
+
 export function getItemTimeline(
   ctx: CoreContext,
   itemId: string,
-  options: { eventLimit?: number; commentLimit?: number } = {},
+  options: GetItemTimelineOptions = {},
 ): ItemTimelineResponse {
   const item = ctx.getItem(itemId);
   if (!item) {
     throw new B4WorkError("NOT_FOUND", `Item not found: ${itemId}`);
   }
 
-  const eventLimit = Math.max(1, Math.min(options.eventLimit ?? 50, 100));
-  const commentLimit = Math.max(1, Math.min(options.commentLimit ?? 100, 200));
+  const eventLimit = Math.max(0, Math.min(options.eventLimit ?? 50, 100));
+  const commentLimit = Math.max(0, Math.min(options.commentLimit ?? 100, 200));
 
-  const comments = listItemComments(ctx, itemId, { limit: commentLimit });
   const totalComments = (
     ctx.conn.db
       .prepare("SELECT COUNT(*) AS cnt FROM item_comments WHERE item_id = ? AND deleted_at IS NULL")
       .get(itemId) as { cnt: number }
   ).cnt;
-  const hasMoreComments = totalComments > comments.length;
 
-  // Exact undo/redo parity with listEvents (walks undoes_seq in DESC order)
-  const undoneSeqs = getActiveUndoneSeqs(ctx);
-
-  // Page through item events in chunks so high-volume position-only drag reorders can NEVER crowd out real edits!
-  const mappedEvents: ReturnType<typeof mapEventRow>[] = [];
-  const PAGE_CHUNK = 100;
-  let cursorSeq: number | null = null;
-  let maxChunks = 25;
-  while (mappedEvents.length <= eventLimit && maxChunks > 0) {
-    maxChunks -= 1;
-    const chunk = (cursorSeq === null
-      ? ctx.conn.db
-          .prepare(
-            `SELECT * FROM event_log
-               WHERE entity_type = 'item' AND entity_id = ?
-               ORDER BY seq DESC
-               LIMIT ?`,
-          )
-          .all(itemId, PAGE_CHUNK)
-      : ctx.conn.db
-          .prepare(
-            `SELECT * FROM event_log
-               WHERE entity_type = 'item' AND entity_id = ? AND seq < ?
-               ORDER BY seq DESC
-               LIMIT ?`,
-          )
-          .all(itemId, cursorSeq, PAGE_CHUNK)) as unknown as EventRow[];
-
-    if (chunk.length === 0) break;
-    cursorSeq = chunk[chunk.length - 1]?.seq ?? null;
-
-    for (const r of chunk) {
-      const ev = mapEventRow(r, undoneSeqs);
-      if (ev.action === "item.updated" && ev.patchAfter) {
-        const keys = Object.keys(ev.patchAfter).filter((k) => k !== "updatedAt" && k !== "version");
-        if (keys.length === 1 && keys[0] === "position") continue;
-      }
-      mappedEvents.push(ev);
-      if (mappedEvents.length > eventLimit) break;
-    }
-    if (chunk.length < PAGE_CHUNK) break;
+  let comments: ItemComment[] = [];
+  let hasMoreComments = false;
+  if (commentLimit > 0) {
+    const fetched = listItemComments(ctx, itemId, {
+      limit: commentLimit + 1,
+      beforeId: options.commentsBefore,
+    });
+    hasMoreComments = fetched.length > commentLimit;
+    comments = hasMoreComments ? fetched.slice(-commentLimit) : fetched;
   }
 
-  const hasMoreEvents = mappedEvents.length > eventLimit;
-  const keptEvents = mappedEvents.slice(0, eventLimit).reverse();
+  // Filter pure position-only drag reorders directly in SQL so arbitrarily many reorders can
+  // never hide real edits or break `hasMoreEvents`, and include `comment.updated` edits (and
+  // their undo/redo entries) for comments on this item.
+  let eventEntries: Array<Extract<ItemTimelineEntry, { entryType: "event" }>> = [];
+  let hasMoreEvents = false;
+  if (eventLimit > 0) {
+    const undoneSeqs = getActiveUndoneSeqs(ctx);
+    const beforeSeq = options.eventsBefore ?? null;
+    const rows = ctx.conn.db
+      .prepare(
+        `SELECT * FROM (
+           SELECT e.*
+           FROM event_log e
+           WHERE e.entity_type = 'item' AND e.entity_id = :itemId
+             AND (:beforeSeq IS NULL OR e.seq < :beforeSeq)
+             AND NOT (
+               e.action = 'item.updated'
+               AND e.patch_after_json IS NOT NULL
+               AND json_type(e.patch_after_json) = 'object'
+               AND json_type(e.patch_after_json, '$.position') IS NOT NULL
+               AND NOT EXISTS (
+                 SELECT 1 FROM json_each(e.patch_after_json)
+                 WHERE key NOT IN ('position', 'updatedAt', 'version')
+               )
+             )
+           UNION ALL
+           SELECT e.*
+           FROM item_comments c
+           CROSS JOIN event_log e
+             ON e.entity_type = 'comment' AND e.entity_id = c.id
+           WHERE c.item_id = :itemId
+             AND (:beforeSeq IS NULL OR e.seq < :beforeSeq)
+             AND (
+               e.action = 'comment.updated'
+               OR (
+                 e.action = 'event.undone'
+                 AND (
+                   json_type(e.patch_before_json, '$.body') IS NOT NULL
+                   OR json_type(e.patch_after_json, '$.body') IS NOT NULL
+                   OR (e.redacted_at IS NOT NULL AND e.summary LIKE 'Comment%')
+                 )
+               )
+             )
+         )
+         ORDER BY seq DESC
+         LIMIT :limitPlusOne`,
+      )
+      .all({
+        itemId,
+        beforeSeq,
+        limitPlusOne: eventLimit + 1,
+      }) as unknown as EventRow[];
 
-  const eventEntries = toHistoryEntries(ctx, keptEvents).map(
-    (event): Extract<ItemTimelineEntry, { entryType: "event" }> => ({
-      entryType: "event",
-      id: event.id,
-      seq: event.seq,
-      createdAt: event.createdAt,
-      actorType: event.actorType,
-      actorId: event.actorId,
-      batchId: event.batchId,
-      threadId: event.threadId,
-      action: event.action,
-      summary: event.summary,
-      changes: event.changes,
-      isUndone: event.isUndone,
-      undoable: event.undoable,
-      ...(event.redacted ? { redacted: true } : {}),
-      hasDetails: event.hasDetails,
-    }),
-  );
+    hasMoreEvents = rows.length > eventLimit;
+    const keptEvents = rows
+      .slice(0, eventLimit)
+      .map((r) => mapEventRow(r, undoneSeqs))
+      .reverse();
+
+    eventEntries = toHistoryEntries(ctx, keptEvents).map(
+      (event): Extract<ItemTimelineEntry, { entryType: "event" }> => ({
+        entryType: "event",
+        id: event.id,
+        seq: event.seq,
+        createdAt: event.createdAt,
+        actorType: event.actorType,
+        actorId: event.actorId,
+        batchId: event.batchId,
+        threadId: event.threadId,
+        action: event.action,
+        summary: event.summary,
+        changes: event.changes,
+        isUndone: event.isUndone,
+        undoable: event.undoable,
+        ...(event.redacted ? { redacted: true } : {}),
+        hasDetails: event.hasDetails,
+      }),
+    );
+  }
 
   const commentEntries: Array<Extract<ItemTimelineEntry, { entryType: "comment" }>> = comments.map(
     (c) => ({
@@ -252,8 +343,8 @@ export function createItemComment(
     ctx.conn.db
       .prepare(
         `INSERT INTO item_comments
-          (id, item_id, actor_type, actor_id, kind, body, thread_id, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          (id, item_id, actor_type, actor_id, kind, body, thread_id, deleted_at, edited_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
       )
       .run(id, item.id, actor.type, actor.id, kind, body, threadId, now, now);
 
@@ -266,6 +357,7 @@ export function createItemComment(
       body,
       threadId,
       deletedAt: null,
+      editedAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -295,6 +387,72 @@ export function createItemComment(
 }
 
 /**
+ * Human-only comment edit with optimistic concurrency, `editedAt` tracking, and reversible
+ * before/after History. Only the user's own comments that haven't been delivered to or queued for
+ * an agent in T3 Code may be changed.
+ */
+export function updateItemComment(
+  ctx: CoreContext,
+  input: UpdateItemCommentInput,
+  options: MutationOptions = {},
+): ItemComment {
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can edit item comments");
+  }
+
+  return ctx.conn.transaction(() => {
+    const existing = getItemCommentRaw(ctx, input.id);
+    if (!existing || existing.deletedAt !== null) {
+      throw new B4WorkError("NOT_FOUND", `Comment not found: ${input.id}`);
+    }
+    if (input.itemId && existing.itemId !== input.itemId) {
+      throw new B4WorkError("NOT_FOUND", `Comment not found on item: ${input.id}`);
+    }
+    const item = ctx.getItem(existing.itemId);
+    if (!item) {
+      throw new B4WorkError("NOT_FOUND", `Item not found: ${existing.itemId}`);
+    }
+
+    const blockReason = getCommentEditBlockReason(existing);
+    if (blockReason) {
+      throw new B4WorkError(existing.actorType !== "user" ? "FORBIDDEN" : "CONFLICT", blockReason);
+    }
+
+    if (
+      (input.expectedBody !== undefined && existing.body !== input.expectedBody) ||
+      (input.expectedUpdatedAt !== undefined && existing.updatedAt !== input.expectedUpdatedAt)
+    ) {
+      throw new B4WorkError("CONFLICT", "This comment was changed in another window.", {
+        comment: existing,
+      });
+    }
+
+    const body = input.body.trim();
+    if (!body) {
+      throw new B4WorkError("VALIDATION", "Comment body cannot be empty");
+    }
+    if (body === existing.body) {
+      return existing;
+    }
+
+    const editedAt = ctx.nowIso();
+    const updated = applyCommentFieldMap(ctx, existing, { body, editedAt });
+
+    ctx.recordEvent({
+      options,
+      action: "comment.updated",
+      entityType: "comment",
+      entityId: existing.id,
+      summary: `Edited comment on "${item.title}"`,
+      patchBefore: { body: existing.body, editedAt: existing.editedAt },
+      patchAfter: { body, editedAt },
+    });
+
+    return updated;
+  });
+}
+
+/**
  * Internal helper used by B4Work JSON importer to preserve historical comment actor/timestamps
  * while recording the reversible `comment.created` event under the human importer's batch!
  */
@@ -309,6 +467,7 @@ export function insertImportedComment(
     body: string;
     threadId: string | null;
     createdAt?: string;
+    editedAt?: string | null;
   },
   options: MutationOptions = {},
 ): ItemComment {
@@ -324,14 +483,15 @@ export function insertImportedComment(
     );
     const now = ctx.nowIso();
     const createdAt = params.createdAt ?? now;
+    const editedAt = params.editedAt ?? null;
     // Nobody wrote this to an agent just now, so none gets it as a message
     const threadId = waitingChatIdOf(params.threadId) ? null : params.threadId;
 
     ctx.conn.db
       .prepare(
         `INSERT INTO item_comments
-          (id, item_id, actor_type, actor_id, kind, body, thread_id, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          (id, item_id, actor_type, actor_id, kind, body, thread_id, deleted_at, edited_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
       )
       .run(
         id,
@@ -341,6 +501,7 @@ export function insertImportedComment(
         params.kind,
         params.body,
         threadId,
+        editedAt,
         createdAt,
         now,
       );
@@ -354,6 +515,7 @@ export function insertImportedComment(
       body: params.body,
       threadId,
       deletedAt: null,
+      editedAt,
       createdAt,
       updatedAt: now,
     };

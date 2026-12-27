@@ -631,7 +631,7 @@ function parseMirrorDueAt(
 }
 
 function formatMirrorItemLinks(item: Item): string[] {
-  return readItemLinks(item.meta).map((lk) =>
+  return readItemLinks(item.meta, { allowAppSchemes: false }).map((lk) =>
     lk.title ? `[${lk.kind}] ${lk.title} | ${lk.url}` : `[${lk.kind}] ${lk.url}`,
   );
 }
@@ -2105,7 +2105,9 @@ export function importVaultMirror(
         metaChanged = true;
       }
 
-      const existingLinks = readItemLinks(existing.meta);
+      const existingAllLinks = readItemLinks(existing.meta);
+      const existingLinks = readItemLinks(existing.meta, { allowAppSchemes: false });
+      const existingAppLinks = existingAllLinks.filter((lk) => !validateItemLinkUrl(lk.url).ok);
       if (!metaError && "b4work_links" in parsed.meta) {
         const rawLinkEntries = Array.isArray(parsed.meta.b4work_links)
           ? parsed.meta.b4work_links
@@ -2126,9 +2128,13 @@ export function importVaultMirror(
               );
             });
           if (!sameLinks) {
+            const combinedLinks = [...parsedLinks.links, ...existingAppLinks].slice(
+              0,
+              MAX_ITEM_LINKS,
+            );
             const { links: _omitLinks, ...restMeta } = existing.meta;
             itemPatch.meta =
-              parsedLinks.links.length === 0 ? restMeta : { ...restMeta, links: parsedLinks.links };
+              combinedLinks.length === 0 ? restMeta : { ...restMeta, links: combinedLinks };
             metaChanged = true;
           }
         }
@@ -2139,7 +2145,8 @@ export function importVaultMirror(
         (prevManifestEntry?.fmVersion ?? 0) >= 4
       ) {
         const { links: _omitLinks, ...restMeta } = existing.meta;
-        itemPatch.meta = restMeta;
+        itemPatch.meta =
+          existingAppLinks.length === 0 ? restMeta : { ...restMeta, links: existingAppLinks };
         metaChanged = true;
       }
 

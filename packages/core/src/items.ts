@@ -79,7 +79,10 @@ import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-function normalizeItemMeta(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+function normalizeItemMeta(
+  raw: Record<string, unknown> | undefined,
+  options: { allowAppSchemes?: boolean; existingLinks?: readonly ItemLink[] } = {},
+): Record<string, unknown> {
   if (!raw) return {};
   const next: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) {
@@ -101,12 +104,25 @@ function normalizeItemMeta(raw: Record<string, unknown> | undefined): Record<str
         parsed.error.issues[0]?.message ?? "Invalid item reference links",
       );
     }
-    const cleaned = parsed.data.map((l) => ({
-      id: l.id,
-      url: l.url.trim(),
-      ...(l.title && l.title.trim().length > 0 ? { title: l.title.trim() } : {}),
-      kind: l.kind,
-    }));
+    const allowAppSchemes = options.allowAppSchemes === true;
+    const existingKeys = !allowAppSchemes
+      ? new Set((options.existingLinks ?? []).map((l) => normalizeItemLinkKey(l.url)))
+      : null;
+    const cleaned = parsed.data.map((l) => {
+      const trimmedUrl = l.url.trim();
+      if (!allowAppSchemes) {
+        const strictCheck = validateItemLinkUrl(trimmedUrl);
+        if (!strictCheck.ok && !existingKeys?.has(normalizeItemLinkKey(trimmedUrl))) {
+          throw new B4WorkError("VALIDATION", strictCheck.error);
+        }
+      }
+      return {
+        id: l.id,
+        url: trimmedUrl,
+        ...(l.title && l.title.trim().length > 0 ? { title: l.title.trim() } : {}),
+        kind: l.kind,
+      };
+    });
     if (cleaned.length === 0) {
       return rest;
     }
@@ -118,6 +134,7 @@ function normalizeItemMeta(raw: Record<string, unknown> | undefined): Record<str
 function applyIncrementalLinkOps(
   baseMeta: Record<string, unknown>,
   ops: Pick<UpdateItemInput, "addLinks" | "removeLinkUrls" | "clearLinks">,
+  options: { allowAppSchemes?: boolean } = {},
 ): Record<string, unknown> {
   const hasAdd = Boolean(ops.addLinks && ops.addLinks.length > 0);
   const hasRemove = Boolean(ops.removeLinkUrls && ops.removeLinkUrls.length > 0);
@@ -136,8 +153,9 @@ function applyIncrementalLinkOps(
       currentLinks.map((link, index) => [normalizeItemLinkKey(link.url), index]),
     );
     const out = [...currentLinks];
+    const allowAppSchemes = options.allowAppSchemes === true;
     for (const entry of ops.addLinks) {
-      const check = validateItemLinkUrl(entry.url);
+      const check = validateItemLinkUrl(entry.url, { allowAppSchemes });
       if (!check.ok) {
         throw new B4WorkError("VALIDATION", check.error);
       }
@@ -781,7 +799,8 @@ export function createItem(
     }
 
     const waitingOn = input.waitingOn ?? null;
-    const rawMeta = normalizeItemMeta(input.meta);
+    const allowAppSchemes = (options.actor?.type ?? "user") === "user";
+    const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
     if (waitingOn !== null && rawMeta.waitingSince === undefined) {
       meta = { ...rawMeta, waitingSince: now };
@@ -1308,9 +1327,16 @@ function updateItemInternal(
 
     const nextDueAt = patch.dueAt !== undefined ? patch.dueAt : existing.dueAt;
     const todayKey = ctx.todayDateKey();
+    const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     let nextMeta = applyIncrementalLinkOps(
-      patch.meta !== undefined ? normalizeItemMeta(patch.meta) : existing.meta,
+      patch.meta !== undefined
+        ? normalizeItemMeta(patch.meta, {
+            allowAppSchemes,
+            existingLinks: readItemLinks(existing.meta),
+          })
+        : existing.meta,
       patch,
+      { allowAppSchemes },
     );
     const hasExplicitWaitingSince =
       patch.meta !== undefined &&

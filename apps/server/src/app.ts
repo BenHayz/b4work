@@ -1672,7 +1672,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       rawParent && (!access || access.canAccessSpace(rawParent.spaceId)) ? rawParent : null;
     const blockedBy = filterItems(core.listBlockedByItems(item));
     const blocking = filterItems(core.listBlockingItems(item.id));
-    const newest = core.listItemComments(item.id, { limit: MAX_COMMENTS + 1 });
+    const rawCommentsBefore = c.req.query("commentsBefore")?.trim();
+    const commentsBefore = rawCommentsBefore || undefined;
+    const newest = core.listItemComments(item.id, {
+      limit: MAX_COMMENTS + 1,
+      beforeId: commentsBefore,
+    });
     const comments = newest.slice(-MAX_COMMENTS);
     const hasMoreComments = newest.length > comments.length;
     const linkedPages = filterItems(core.listLinkedPagesForItem(item.id));
@@ -1706,9 +1711,29 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       const item = core.getItem(itemId);
       if (item) core.assertAgentsAllowedForAgent(item.spaceId);
     }
-    const rawLimit = c.req.query("limit");
-    const eventLimit = rawLimit ? z.coerce.number().int().min(1).max(100).parse(rawLimit) : 50;
-    const timeline = core.getItemTimeline(itemId, { eventLimit });
+    const rawEventLimit = c.req.query("eventLimit") ?? c.req.query("limit");
+    const eventLimit =
+      rawEventLimit !== undefined
+        ? z.coerce.number().int().min(0).max(100).parse(rawEventLimit)
+        : 50;
+    const rawCommentLimit = c.req.query("commentLimit");
+    const commentLimit =
+      rawCommentLimit !== undefined
+        ? z.coerce.number().int().min(0).max(200).parse(rawCommentLimit)
+        : 100;
+    const rawCommentsBefore = c.req.query("commentsBefore")?.trim();
+    const commentsBefore = rawCommentsBefore || undefined;
+    const rawEventsBefore = c.req.query("eventsBefore");
+    const eventsBefore =
+      rawEventsBefore !== undefined
+        ? z.coerce.number().int().min(1).parse(rawEventsBefore)
+        : undefined;
+    const timeline = core.getItemTimeline(itemId, {
+      eventLimit,
+      commentLimit,
+      commentsBefore,
+      eventsBefore,
+    });
     return c.json(timeline);
   });
 
@@ -1721,6 +1746,16 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       resolveMutationOptions(c.req.raw),
     );
     return c.json({ comment }, 201);
+  });
+
+  app.patch("/api/items/:id/comments/:commentId", async (c) => {
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const comment = commands.execute(
+      "items.update_comment",
+      { ...body, id: c.req.param("commentId"), itemId: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ comment });
   });
 
   app.delete("/api/items/:id/comments/:commentId", (c) => {
