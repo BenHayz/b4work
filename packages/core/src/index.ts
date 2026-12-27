@@ -143,7 +143,10 @@ export {
 export {
   computeNextOccurrenceDate,
   diffDateKeys,
+  effectiveMonthlyAnchorDay,
   formatRepeatRuleLabel,
+  nextOccurrenceForItem,
+  rememberedMonthlyAnchorDay,
   shiftIsoByDays,
 } from "./recurrence.ts";
 export { restoreSqliteBackup } from "./restore.ts";
