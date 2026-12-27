@@ -2,7 +2,7 @@ import type { Alert, SlimEventNotification } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { syncGithubToCore } from "../connectors.ts";
-import { reportEmailProblem } from "../email.ts";
+import { type ApprovedEmail, addEmail, reportEmailProblem } from "../email.ts";
 import { recordT3Start, resumeInChat, returnFromChat } from "../t3.ts";
 
 const CLAUDE = { actor: { type: "agent", id: "claude-code" }, threadId: "chat-1" } as const;
@@ -101,6 +101,100 @@ describe("what the user hears about right away", () => {
     expect(hear()).toMatchObject([
       { title: "Email needs your attention", text: "The mail server refused the password." },
     ]);
+  });
+
+  it("follow-up emails on existing items and new emails landing directly in a Space", () => {
+    const { space } = core.createSpace({ name: "Home" });
+    let count = 0;
+    const makeEmail = (more: Partial<ApprovedEmail> = {}): ApprovedEmail => {
+      count += 1;
+      return {
+        messageKey: `msg-${count}`,
+        threadKey: "thread-1",
+        messageId: `<msg-${count}@example.com>`,
+        from: "Alex Doe <alex@example.com>",
+        subject: "Leaking sink",
+        receivedAt: "2026-12-22T10:00:00.000Z",
+        text: "Can you take a look this week?",
+        replyText: more.text ?? "Can you take a look this week?",
+        attachments: [],
+        url: null,
+        ...more,
+      };
+    };
+
+    // New thread in Intake has its own sidebar badge and does not alert
+    const intake = addEmail(core, makeEmail({ threadKey: "intake-thread" }), { spaceId: null });
+    expect(hear()).toEqual([]);
+
+    // Follow-up email on an existing non-agent item notifies with the first line and user note
+    core.updateItem(intake.item?.id ?? "", { waitingOn: "other", waitingNote: "Sam's price" });
+    hear();
+    addEmail(
+      core,
+      makeEmail({
+        threadKey: "intake-thread",
+        text: "Sam says 400. Can you say yes by tonight?",
+      }),
+      { spaceId: null },
+    );
+    expect(hear()).toMatchObject([
+      {
+        topic: `item:${intake.item?.id}`,
+        title: "Leaking sink",
+        text: "New email: Sam says 400. Can you say yes by tonight? Your note was: Sam's price",
+        itemId: intake.item?.id,
+      },
+    ]);
+
+    // Follow-up reopening a completed item notifies with the reopened note
+    core.updateItem(intake.item?.id ?? "", { completedAt: "2026-12-22T11:00:00.000Z" });
+    hear();
+    addEmail(
+      core,
+      makeEmail({ threadKey: "intake-thread", text: "The quote was for the wrong wall." }),
+      { spaceId: null },
+    );
+    expect(hear()).toMatchObject([
+      {
+        topic: `item:${intake.item?.id}`,
+        title: "Leaking sink",
+        text: "Reopened by email: The quote was for the wrong wall.",
+        itemId: intake.item?.id,
+      },
+    ]);
+
+    // Follow-up on an item currently with an agent stays quiet
+    core.updateItem(intake.item?.id ?? "", { waitingOn: "agent", waitingNote: "Working on it" });
+    hear();
+    addEmail(core, makeEmail({ threadKey: "intake-thread", text: "Also check the pipe." }), {
+      spaceId: null,
+    });
+    expect(hear()).toEqual([]);
+
+    // New thread placed directly into a Space notifies immediately when no email agent runs
+    const inSpace = addEmail(
+      core,
+      makeEmail({ threadKey: "space-thread", subject: "Call plumber", text: "It leaks now." }),
+      { spaceId: space.id },
+    );
+    expect(hear()).toMatchObject([
+      {
+        topic: `item:${inSpace.item?.id}`,
+        title: "Call plumber",
+        text: "New email: It leaks now.",
+        itemId: inSpace.item?.id,
+        spaceId: space.id,
+      },
+    ]);
+
+    // New thread in a Space that an email agent will immediately pick up stays quiet
+    addEmail(
+      core,
+      makeEmail({ threadKey: "agent-space-thread", subject: "Handled by agent", text: "Book it." }),
+      { spaceId: space.id, agentSince: "2026-12-22T09:00:00.000Z" },
+    );
+    expect(hear()).toEqual([]);
   });
 
   it("an agent in T3 Code that has stopped, but not that it goes on", () => {

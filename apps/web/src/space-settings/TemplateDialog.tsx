@@ -2,6 +2,7 @@ import type { ItemPriority, Label, SpaceItemTemplate } from "@b4work/contracts";
 import { sanitizeLabelColor } from "@b4work/contracts/labels";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
+import { isDuplicateGlobalLabel } from "../lib/labels.ts";
 import { PRIORITIES } from "../lib/priority.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { FormDialog } from "../ui/FormDialog.tsx";
@@ -146,25 +147,30 @@ export function TemplateDialog(props: {
         <fieldset className="space-y-1.5 text-xs">
           <legend>Labels</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
-            {labels.map(({ id, name, color }) => (
-              <label key={id} className="flex min-w-0 cursor-pointer items-center gap-1.5">
+            {labels.map((label) => (
+              <label key={label.id} className="flex min-w-0 cursor-pointer items-center gap-1.5">
                 <input
                   type="checkbox"
-                  checked={draft.labelIds.includes(id)}
+                  checked={draft.labelIds.includes(label.id)}
                   onChange={(event) =>
                     edit({
                       labelIds: event.target.checked
-                        ? [...draft.labelIds, id]
-                        : draft.labelIds.filter((other) => other !== id),
+                        ? [...draft.labelIds, label.id]
+                        : draft.labelIds.filter((other) => other !== label.id),
                     })
                   }
                   className="h-3.5 w-3.5 accent-accent"
                 />
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: sanitizeLabelColor(color) }}
+                  style={{ backgroundColor: sanitizeLabelColor(label.color) }}
                 />
-                <span className="min-w-0 break-words text-ink-primary">{name}</span>
+                <span className="min-w-0 break-words text-ink-primary">
+                  {label.name}
+                  {isDuplicateGlobalLabel(label, labels) && (
+                    <span className="ml-1 text-ink-secondary">(In all Spaces)</span>
+                  )}
+                </span>
               </label>
             ))}
           </div>

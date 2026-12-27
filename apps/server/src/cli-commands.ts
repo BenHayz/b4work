@@ -850,6 +850,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
   let finalPriority: ItemPriority | undefined;
   let finalWaitingOn: SearchWaitingFilter | undefined;
   let finalLabelId: string | undefined;
+  let finalLabelIds: string[] | undefined;
   const spaceNameById = new Map<string, string>();
   const labelNameById = new Map<string, string>();
 
@@ -887,6 +888,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
     finalPriority = explicitPriority ?? parsed.priority;
     finalWaitingOn = explicitWaitingOn ?? parsed.waitingOn;
     finalLabelId = parsed.labelId;
+    finalLabelIds = parsed.labelIds;
     return true;
   };
 
@@ -935,7 +937,11 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
       }
       if (finalPriority) qs.set("priority", finalPriority);
       if (finalWaitingOn) qs.set("waitingOn", finalWaitingOn);
-      if (finalLabelId) qs.set("labelId", finalLabelId);
+      if (finalLabelIds && finalLabelIds.length > 1) {
+        qs.set("labelIds", finalLabelIds.join(","));
+      } else if (finalLabelId) {
+        qs.set("labelId", finalLabelId);
+      }
 
       const res = await httpJson<{ query?: string; results: SearchResult[] }>(
         conn,
@@ -973,7 +979,11 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         ...(finalStatus ? { status: finalStatus } : {}),
         ...(finalPriority ? { priority: finalPriority } : {}),
         ...(finalWaitingOn ? { waitingOn: finalWaitingOn } : {}),
-        ...(finalLabelId ? { labelId: finalLabelId } : {}),
+        ...(finalLabelIds && finalLabelIds.length > 0
+          ? { labelIds: finalLabelIds }
+          : finalLabelId
+            ? { labelId: finalLabelId }
+            : {}),
       });
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -990,6 +1000,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
     ...(finalPriority ? { priority: finalPriority } : {}),
     ...(finalWaitingOn ? { waitingOn: finalWaitingOn } : {}),
     ...(finalLabelId ? { labelId: finalLabelId } : {}),
+    ...(finalLabelIds && finalLabelIds.length > 0 ? { labelIds: finalLabelIds } : {}),
   };
 
   if (args.json) {

@@ -68,6 +68,8 @@ import type {
   ListHistoryQuery,
   LogHabitInput,
   LogManualFocusSessionInput,
+  MergeLabelsInput,
+  MergeLabelsResult,
   MetricsSummary,
   ModuleId,
   Page,
@@ -78,6 +80,7 @@ import type {
   PagesGraphResponse,
   PinnedEntry,
   PresetId,
+  PromoteLabelInput,
   Proposal,
   ProposalDiffSummary,
   ProposalStatus,
@@ -121,6 +124,7 @@ import type {
   UpdateFieldDefinitionInput,
   UpdateFirstStepsInput,
   UpdateHabitInput,
+  UpdateItemCommentInput,
   UpdateItemInput,
   UpdateLabelInput,
   UpdatePageInput,
@@ -687,7 +691,9 @@ export class B4WorkCore {
   // Colored Labels (Global & Per-Space)
   // -------------------------------------------------------------------------
 
-  listLabels(filter: { spaceId?: string | null; includeGlobal?: boolean } = {}): Label[] {
+  listLabels(
+    filter: { spaceId?: string | null; includeGlobal?: boolean; includeCounts?: boolean } = {},
+  ): Label[] {
     return labelsDomain.listLabels(this.ctx, filter);
   }
 
@@ -707,8 +713,23 @@ export class B4WorkCore {
     return labelsDomain.updateLabel(this.ctx, id, patch, options);
   }
 
-  deleteLabel(id: string, options: MutationOptions = {}): { deleted: true; batchId: string } {
+  deleteLabel(
+    id: string,
+    options: MutationOptions = {},
+  ): { deleted: true; batchId: string; affectedItemCount: number } {
     return labelsDomain.deleteLabel(this.ctx, id, options);
+  }
+
+  mergeLabels(input: MergeLabelsInput, options: MutationOptions = {}): MergeLabelsResult {
+    return labelsDomain.mergeLabels(this.ctx, input, options);
+  }
+
+  promoteLabel(
+    id: string,
+    input: PromoteLabelInput = {},
+    options: MutationOptions = {},
+  ): MergeLabelsResult {
+    return labelsDomain.promoteLabel(this.ctx, id, input, options);
   }
 
   // -------------------------------------------------------------------------
@@ -1122,7 +1143,10 @@ export class B4WorkCore {
   // Item Thread Comments & Per-Item Activity Timeline (Wave 14A)
   // -------------------------------------------------------------------------
 
-  listItemComments(itemId: string, options: { limit?: number } = {}): ItemComment[] {
+  listItemComments(
+    itemId: string,
+    options: { limit?: number; beforeId?: string } = {},
+  ): ItemComment[] {
     return commentsDomain.listItemComments(this.ctx, itemId, options);
   }
 
@@ -1132,13 +1156,17 @@ export class B4WorkCore {
 
   getItemTimeline(
     itemId: string,
-    options: { eventLimit?: number; commentLimit?: number } = {},
+    options: commentsDomain.GetItemTimelineOptions = {},
   ): ItemTimelineResponse {
     return commentsDomain.getItemTimeline(this.ctx, itemId, options);
   }
 
   createItemComment(input: CreateItemCommentInput, options: MutationOptions = {}): ItemComment {
     return commentsDomain.createItemComment(this.ctx, input, options);
+  }
+
+  updateItemComment(input: UpdateItemCommentInput, options: MutationOptions = {}): ItemComment {
+    return commentsDomain.updateItemComment(this.ctx, input, options);
   }
 
   insertImportedComment(
@@ -1151,6 +1179,7 @@ export class B4WorkCore {
       body: string;
       threadId: string | null;
       createdAt?: string;
+      editedAt?: string | null;
     },
     options: MutationOptions = {},
   ): ItemComment {

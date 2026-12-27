@@ -353,6 +353,50 @@ export function deleteSmartView(ctx: CoreContext, id: string, options: MutationO
   });
 }
 
+/**
+ * Remaps Smart Views whose `filter.labelId` matches one of `sourceIdSet` to `targetId`
+ * inside an existing transaction/batch (including views whose Space is currently in Trash).
+ */
+export function remapSmartViewsLabelIds(
+  ctx: CoreContext,
+  sourceIdSet: ReadonlySet<string>,
+  targetId: string,
+  options: MutationOptions = {},
+): number {
+  assertHumanActor(options);
+  if (sourceIdSet.size === 0) return 0;
+  const currentViews = loadRawSmartViews(ctx);
+  if (currentViews.length === 0) return 0;
+
+  let updatedCount = 0;
+  const nextViews = [...currentViews];
+  const now = ctx.nowIso();
+
+  for (let i = 0; i < nextViews.length; i += 1) {
+    const view = nextViews[i] as SmartView;
+    if (!view.filter.labelId || !sourceIdSet.has(view.filter.labelId)) continue;
+    const updated: SmartView = SmartViewSchema.parse({
+      ...view,
+      filter: { ...view.filter, labelId: targetId },
+      updatedAt: now,
+    });
+    nextViews[i] = updated;
+    saveRawSmartViews(ctx, nextViews);
+    ctx.recordEvent({
+      options,
+      action: "smart_view.updated",
+      entityType: "smart_view",
+      entityId: updated.id,
+      summary: `Updated view "${updated.name}"`,
+      patchBefore: view as unknown as Record<string, unknown>,
+      patchAfter: updated as unknown as Record<string, unknown>,
+    });
+    updatedCount += 1;
+  }
+
+  return updatedCount;
+}
+
 function assertSmartViewMatchesExpected(
   current: SmartView,
   expected: Record<string, unknown>,

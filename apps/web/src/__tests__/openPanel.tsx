@@ -8,8 +8,9 @@ import { TODAY } from "./fixtures.tsx";
 import { showAt } from "./showAt.tsx";
 
 /** An empty page beside the panel, with what the server has right now. */
-function Page({ start }: { start: string }) {
+function Page({ start, startFind }: { start: string; startFind?: string }) {
   const [openId, setOpenId] = useState<string | null>(start);
+  const [find, setFind] = useState<string | undefined>(startFind);
   const { data } = useQuery({
     queryKey: queryKeys.bootstrap(TODAY),
     queryFn: () => api.getBootstrap(TODAY),
@@ -22,8 +23,13 @@ function Page({ start }: { start: string }) {
       {data && openId && (
         <ItemPanel
           itemId={openId}
+          find={find}
+          onFindConsumed={() => setFind(undefined)}
           bootstrap={data}
-          onOpenItem={setOpenId}
+          onOpenItem={(id, nextFind) => {
+            setOpenId(id);
+            setFind(nextFind);
+          }}
           onClose={() => setOpenId(null)}
         />
       )}
@@ -32,8 +38,8 @@ function Page({ start }: { start: string }) {
 }
 
 /** Shows the panel of an item beside an empty page, whether there is such an item or not. */
-export function showPanel(itemId: string) {
-  const { client, history } = showAt("/", <Page start={itemId} />);
+export function showPanel(itemId: string, options: { find?: string } = {}) {
+  const { client, history } = showAt("/", <Page start={itemId} startFind={options.find} />);
   return {
     history,
     /** What the live connection does when someone else changes something. */
@@ -46,8 +52,8 @@ export function showPanel(itemId: string) {
 }
 
 /** Shows an item, and waits until it is there. */
-export async function openPanel(itemId: string) {
-  const shown = showPanel(itemId);
+export async function openPanel(itemId: string, options: { find?: string } = {}) {
+  const shown = showPanel(itemId, options);
   await screen.findByRole("textbox", { name: "Item title" });
   return shown;
 }

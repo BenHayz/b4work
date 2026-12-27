@@ -1,5 +1,5 @@
 import type { Item } from "@b4work/contracts";
-import { readItemLinks } from "@b4work/contracts/itemLinks";
+import { MAX_ITEM_LINKS, readItemLinks } from "@b4work/contracts/itemLinks";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
@@ -108,7 +108,18 @@ describe("the subtasks of an item", () => {
 });
 
 describe("the links of an item", () => {
-  it("can be added as people type them, with or without a name", async () => {
+  const pickLinkAction = (linkName: string, action: string) => {
+    click(`Actions for the link "${linkName}"`);
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: action }));
+  };
+
+  it("can be added, changed in place, copied, and removed with Undo", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
     const item = await addItem("Buy ovens");
     await openPanel(item.id);
     click("Add link");
@@ -121,7 +132,7 @@ describe("the links of an item", () => {
     for (const wrong of ["javascript:alert(1)", "ovens", "alex@example.com"]) {
       add(wrong);
       expect(screen.getByRole("alert").textContent).toBe(
-        "That is not a web address, such as example.com/plan.",
+        "Enter a web address (such as example.com/plan) or a message:, obsidian:, or notion: link.",
       );
     }
     add("example.com/shop/ovens/7");
@@ -139,10 +150,61 @@ describe("the links of an item", () => {
       ]),
     );
 
-    click('Remove the link "example.com/ovens/7"');
+    // Edit the first link in place (order stays [first, second]!) and Undo restores it
+    pickLinkAction("example.com/ovens/7", "Change…");
+    const editForm = within(screen.getByRole("form", { name: "Change link" }));
+    fireEvent.change(editForm.getByLabelText("Address"), {
+      target: { value: "obsidian://open?vault=Bakery&file=Ovens" },
+    });
+    fireEvent.change(editForm.getByLabelText("Name (optional)"), {
+      target: { value: "Oven notes" },
+    });
+    fireEvent.click(editForm.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(entries("Links")).toEqual(["Oven notes", "New menu"]));
+    expect(screen.getByRole("link", { name: "Oven notes" }).getAttribute("href")).toBe(
+      "obsidian://open?vault=Bakery&file=Ovens",
+    );
+
+    // Copy address copies the exact URL
+    pickLinkAction("Oven notes", "Copy address");
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("obsidian://open?vault=Bakery&file=Ovens"),
+    );
+
+    await undo('Changed the link "Oven notes"');
+    await waitFor(() => expect(entries("Links")).toEqual(["example.com/ovens/7", "New menu"]));
+
+    pickLinkAction("example.com/ovens/7", "Remove");
     await waitFor(() => expect(entries("Links")).toEqual(["New menu"]));
     await undo('Removed the link "example.com/ovens/7"');
     await waitFor(() => expect(entries("Links")).toEqual(["example.com/ovens/7", "New menu"]));
+  });
+
+  it("supports message:, obsidian:, and notion: links and explains the 15-link cap without hiding Add", async () => {
+    const fifteen = Array.from({ length: MAX_ITEM_LINKS }, (_, i) => ({
+      id: `lnk-${i + 1}`,
+      url:
+        i === 0
+          ? "message://%3Cquote@example.com%3E"
+          : i === 1
+            ? "notion://www.notion.so/Bakery-123"
+            : `https://example.com/doc/${i + 1}`,
+      title: `Link ${i + 1}`,
+      kind: i === 0 ? "url" : "doc",
+    }));
+    const item = await addItem("Buy ovens", { meta: { links: fifteen } });
+    await openPanel(item.id);
+    expect(entries("Links")).toHaveLength(MAX_ITEM_LINKS);
+    expect(screen.getByRole("link", { name: "Link 1" }).getAttribute("href")).toBe(
+      "message://%3Cquote@example.com%3E",
+    );
+    expect(screen.getByRole("link", { name: "Link 2" }).getAttribute("href")).toBe(
+      "notion://www.notion.so/Bakery-123",
+    );
+
+    // Add button stays visible at 15 links and explains the limit when clicked
+    click("Add a link");
+    expect(screen.getByRole("alert").textContent).toContain("At most 15 links per item.");
   });
 
   it("keep what an agent has added meanwhile, and show those without a name", async () => {
@@ -155,7 +217,7 @@ describe("the links of an item", () => {
       id: item.id,
       meta: { links: [...links, added], color: "red" },
     });
-    click('Remove the link "https://example.com/plan"');
+    pickLinkAction("https://example.com/plan", "Remove");
     await waitFor(() => expect(entries("Links")).toEqual(["Offer"]));
     expect((await saved(item)).meta.color).toBe("red");
   });
@@ -382,5 +444,124 @@ describe("the comments about an item", () => {
     expect(screen.getByRole("status", { name: "Backup notice" }).textContent).toContain(
       "Removed details from history (Notes changed).",
     );
+  });
+
+  it("loads earlier comments with a button and auto-loads older comments found by search", async () => {
+    const item = await addItem("Plumber work");
+    for (let i = 1; i <= 110; i += 1) {
+      await api.addItemComment(item.id, {
+        kind: "note",
+        body: i === 5 ? "The plumber is called Quimby" : `Note ${i}`,
+      });
+    }
+
+    await openPanel(item.id);
+    const loadEarlier = await screen.findByRole("button", {
+      name: "Show earlier comments (10 more)",
+    });
+    expect(comments()).toHaveLength(100);
+    expect(screen.queryByText("The plumber is called Quimby")).toBeNull();
+
+    fireEvent.click(loadEarlier);
+    await screen.findByText("The plumber is called Quimby");
+    expect(comments()).toHaveLength(110);
+    expect(screen.queryByRole("button", { name: /Show earlier comments/ })).toBeNull();
+    cleanup();
+
+    // Opening from search with find="Quimby" auto-loads older comments and highlights comment #5
+    await openPanel(item.id, { find: "Quimby" });
+    const matchText = await screen.findByText("The plumber is called Quimby");
+    await waitFor(() => {
+      const li = matchText.closest("li");
+      expect(li?.className).toContain("b4-search-hit");
+    });
+    expect(comments()).toHaveLength(110);
+  });
+
+  it("loads earlier history changes beyond the latest 50 via Show earlier changes", async () => {
+    const item = await addItem("Evolving task");
+    for (let i = 1; i <= 55; i += 1) {
+      await api.updateItem(item.id, { title: `Evolving task ${i}` });
+    }
+
+    await openPanel(item.id);
+    click("Show history");
+    const moreBtn = await screen.findByRole("button", { name: "Show earlier changes" });
+    expect(screen.queryByText('Created task "Evolving task"')).toBeNull();
+
+    await waitFor(() => expect((moreBtn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(moreBtn);
+    await screen.findByText('Created task "Evolving task"');
+    expect(screen.queryByRole("button", { name: "Show earlier changes" })).toBeNull();
+  });
+
+  it("edits only own unsent comments, shows Edited + History diff + Undo, and asks on concurrent conflict", async () => {
+    // Enable T3 Code so we can test both a delivered reply and a waiting reply end-to-end
+    server.t3.isInstalled = true;
+    server.t3.isOpen = true;
+    server.t3.addProject("proj-1", "Home");
+    server.t3.addPastChat("chat-9", "claude-opus-5-5");
+    await api.updateT3({
+      enabled: true,
+      model: { provider: "claudeAgent", model: "claude-opus-5-5", options: [] },
+    });
+
+    const item = await addItem("Sink repair");
+    const { comment: own } = await api.addItemComment(item.id, {
+      kind: "note",
+      body: "The plumber comes at 8",
+    });
+    // Start a real T3 Code chat on the item (adds a sent hand-off comment)
+    await api.workOnItem(item.id, { projectId: "proj-1" });
+    // Agent comment in that T3 chat
+    await server.asAgent(
+      "codex",
+      "POST",
+      "/api/commands/agents.ask_human",
+      { itemId: item.id, question: "Which tap?" },
+      "chat-1",
+    );
+    // Reply delivered to T3 Code (T3 is open)
+    await api.replyToItem(item.id, { body: "Kitchen tap", handback: "agent" });
+    // Reply queued for T3 Code (T3 is closed)
+    server.t3.isOpen = false;
+    await api.replyToItem(item.id, { body: "Bring spare washers", handback: "agent" });
+
+    await openPanel(item.id);
+    await screen.findByText("The plumber comes at 8");
+    // Only the user's own unsent comment offers an Edit button (agent, sent T3, waiting T3 do not)
+    expect(screen.getAllByRole("button", { name: "Edit this comment" })).toHaveLength(1);
+
+    // Edit own comment -> shows Edited, History says "Comment: before → after", Undo clears Edited
+    click("Edit this comment");
+    fill("Edit comment", "The plumber comes at 9");
+    click("Save");
+    await screen.findByText("The plumber comes at 9");
+    expect(screen.getByText("Edited")).toBeTruthy();
+
+    click("Show history");
+    const change = await screen.findByText(/^Comment:/);
+    expect(change.textContent).toBe("Comment: The plumber comes at 8 → The plumber comes at 9");
+    click("Show history");
+
+    await undo("Updated a comment");
+    await waitFor(() => expect(comments()).toContain("The plumber comes at 8"));
+    await waitFor(() => expect(screen.queryByText("Edited")).toBeNull());
+
+    // Conflict in another window asks which version to keep
+    click("Edit this comment");
+    fill("Edit comment", "The plumber comes at 10");
+    await api.updateItemComment(item.id, own.id, { body: "The plumber comes at 11" });
+    click("Save");
+
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Which text do you want to keep?" }),
+    );
+    expect(dialog.getByText("The plumber comes at 10")).toBeTruthy();
+    expect(dialog.getByText("The plumber comes at 11")).toBeTruthy();
+
+    fireEvent.click(dialog.getByRole("button", { name: "Keep mine" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await screen.findByText("The plumber comes at 10");
   });
 });

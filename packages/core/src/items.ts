@@ -49,7 +49,7 @@ import { resolveEntityId } from "./ids.ts";
 import { IS_BLOCKED_SQL, IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
 import {
   filterValidLabelsForSpaceMove,
-  getLabel,
+  remapLabelsForSpaceMove,
   validateLabelIdsForSpace,
   validateLabelIdsForUpdate,
 } from "./labels.ts";
@@ -76,7 +76,10 @@ import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-function normalizeItemMeta(raw: Record<string, unknown> | undefined): Record<string, unknown> {
+function normalizeItemMeta(
+  raw: Record<string, unknown> | undefined,
+  options: { allowAppSchemes?: boolean; existingLinks?: readonly ItemLink[] } = {},
+): Record<string, unknown> {
   if (!raw) return {};
   const next: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) {
@@ -98,12 +101,25 @@ function normalizeItemMeta(raw: Record<string, unknown> | undefined): Record<str
         parsed.error.issues[0]?.message ?? "Invalid item reference links",
       );
     }
-    const cleaned = parsed.data.map((l) => ({
-      id: l.id,
-      url: l.url.trim(),
-      ...(l.title && l.title.trim().length > 0 ? { title: l.title.trim() } : {}),
-      kind: l.kind,
-    }));
+    const allowAppSchemes = options.allowAppSchemes === true;
+    const existingKeys = !allowAppSchemes
+      ? new Set((options.existingLinks ?? []).map((l) => normalizeItemLinkKey(l.url)))
+      : null;
+    const cleaned = parsed.data.map((l) => {
+      const trimmedUrl = l.url.trim();
+      if (!allowAppSchemes) {
+        const strictCheck = validateItemLinkUrl(trimmedUrl);
+        if (!strictCheck.ok && !existingKeys?.has(normalizeItemLinkKey(trimmedUrl))) {
+          throw new B4WorkError("VALIDATION", strictCheck.error);
+        }
+      }
+      return {
+        id: l.id,
+        url: trimmedUrl,
+        ...(l.title && l.title.trim().length > 0 ? { title: l.title.trim() } : {}),
+        kind: l.kind,
+      };
+    });
     if (cleaned.length === 0) {
       return rest;
     }
@@ -115,6 +131,7 @@ function normalizeItemMeta(raw: Record<string, unknown> | undefined): Record<str
 function applyIncrementalLinkOps(
   baseMeta: Record<string, unknown>,
   ops: Pick<UpdateItemInput, "addLinks" | "removeLinkUrls" | "clearLinks">,
+  options: { allowAppSchemes?: boolean } = {},
 ): Record<string, unknown> {
   const hasAdd = Boolean(ops.addLinks && ops.addLinks.length > 0);
   const hasRemove = Boolean(ops.removeLinkUrls && ops.removeLinkUrls.length > 0);
@@ -133,8 +150,9 @@ function applyIncrementalLinkOps(
       currentLinks.map((link, index) => [normalizeItemLinkKey(link.url), index]),
     );
     const out = [...currentLinks];
+    const allowAppSchemes = options.allowAppSchemes === true;
     for (const entry of ops.addLinks) {
-      const check = validateItemLinkUrl(entry.url);
+      const check = validateItemLinkUrl(entry.url, { allowAppSchemes });
       if (!check.ok) {
         throw new B4WorkError("VALIDATION", check.error);
       }
@@ -779,7 +797,8 @@ export function createItem(
 
     const waitingOn = input.waitingOn ?? null;
     const waitingNote = waitingOn === null ? null : (input.waitingNote ?? null);
-    const rawMeta = normalizeItemMeta(input.meta);
+    const allowAppSchemes = (options.actor?.type ?? "user") === "user";
+    const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
     if (waitingOn !== null && rawMeta.waitingSince === undefined) {
       meta = { ...rawMeta, waitingSince: now };
@@ -1253,17 +1272,24 @@ function updateItemInternal(
 
     // Validate labelIds ONLY when explicitly set (silently dropping any pre-existing stale IDs so
     // restored items with deleted labels are never locked out); when moving across Spaces without
-    // explicit labelIds, automatically strip old-Space labels (preserving global labels).
+    // explicit labelIds, preserve global labels and remap Space-local labels whose name matches an
+    // active label in the destination Space (or globally), dropping only unmatched Space-local ones.
     // Incremental addLabelIds/removeLabelIds are evaluated against the live item's current labels.
     const hasIncrementalLabelOps =
       (patch.addLabelIds && patch.addLabelIds.length > 0) ||
       (patch.removeLabelIds && patch.removeLabelIds.length > 0);
+    const spaceMoveRemap =
+      patch.labelIds === undefined && spaceChanged
+        ? remapLabelsForSpaceMove(ctx, existing.labelIds, nextSpaceId)
+        : null;
     let nextLabelIds =
       patch.labelIds !== undefined
         ? validateLabelIdsForUpdate(ctx, patch.labelIds, existing.labelIds, nextSpaceId)
-        : spaceChanged || hasIncrementalLabelOps
-          ? filterValidLabelsForSpaceMove(ctx, existing.labelIds, nextSpaceId)
-          : existing.labelIds;
+        : spaceMoveRemap !== null
+          ? spaceMoveRemap.labelIds
+          : hasIncrementalLabelOps
+            ? filterValidLabelsForSpaceMove(ctx, existing.labelIds, nextSpaceId)
+            : existing.labelIds;
     if (hasIncrementalLabelOps) {
       const removeSet = new Set(patch.removeLabelIds ?? []);
       const validAdded =
@@ -1286,17 +1312,7 @@ function updateItemInternal(
         ? (ctx.getCycle(existing.cycleId)?.name ?? null)
         : null;
 
-    const droppedLabelNames: string[] = [];
-    if (spaceChanged && patch.labelIds === undefined && existing.labelIds.length > 0) {
-      const keptSet = new Set(nextLabelIds);
-      for (const labelId of existing.labelIds) {
-        if (keptSet.has(labelId)) continue;
-        const label = getLabel(ctx, labelId);
-        if (label && label.spaceId !== null && label.spaceId !== nextSpaceId) {
-          droppedLabelNames.push(label.name);
-        }
-      }
-    }
+    const droppedLabelNames = spaceMoveRemap ? spaceMoveRemap.droppedLabelNames : [];
 
     // Validate blockedByIds ONLY when explicitly set (silently pruning stale deleted/archived IDs
     // already attached to the item so deleting/archiving a blocker never bricks unrelated edits!).
@@ -1314,9 +1330,16 @@ function updateItemInternal(
 
     const nextDueAt = patch.dueAt !== undefined ? patch.dueAt : existing.dueAt;
     const todayKey = ctx.todayDateKey();
+    const allowAppSchemes = (options.actor?.type ?? "user") === "user";
     let nextMeta = applyIncrementalLinkOps(
-      patch.meta !== undefined ? normalizeItemMeta(patch.meta) : existing.meta,
+      patch.meta !== undefined
+        ? normalizeItemMeta(patch.meta, {
+            allowAppSchemes,
+            existingLinks: readItemLinks(existing.meta),
+          })
+        : existing.meta,
       patch,
+      { allowAppSchemes },
     );
     const hasExplicitWaitingSince =
       patch.meta !== undefined &&
@@ -2127,10 +2150,19 @@ export function bulkUpdateItems(
       if (!current) continue;
       const destSpaceId = basePatch.spaceId !== undefined ? basePatch.spaceId : current.spaceId;
       let itemPatch: UpdateItemInput = basePatch;
+      let bulkRemapDropped: string[] = [];
       if (hasLabelOps) {
         // Always prune any pre-existing stale/out-of-scope label IDs before applying bulk add/remove
         // so one stale ID never aborts bulk labeling across the entire selection!
-        const baseLabels = filterValidLabelsForSpaceMove(ctx, current.labelIds, destSpaceId);
+        const bulkSpaceChanged =
+          basePatch.spaceId !== undefined && basePatch.spaceId !== current.spaceId;
+        const remapped = bulkSpaceChanged
+          ? remapLabelsForSpaceMove(ctx, current.labelIds, destSpaceId)
+          : null;
+        if (remapped) bulkRemapDropped = remapped.droppedLabelNames;
+        const baseLabels = remapped
+          ? remapped.labelIds
+          : filterValidLabelsForSpaceMove(ctx, current.labelIds, destSpaceId);
         const validAdded =
           addLabelIds && addLabelIds.length > 0
             ? validateLabelIdsForSpace(ctx, addLabelIds, destSpaceId)
@@ -2146,7 +2178,7 @@ export function bulkUpdateItems(
       const perItemEffects: ItemUpdateEffects = {
         affectedSubtasks: 0,
         movedPagesCount: 0,
-        droppedLabels: [],
+        droppedLabels: [...bulkRemapDropped],
         droppedCycleName: null,
         droppedCycles: [],
         detachedFromParentTitle: null,

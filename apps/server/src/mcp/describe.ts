@@ -263,6 +263,8 @@ export function describeItemDetail(
     })),
     comments: detail.comments.map((comment) => describeComment(comment, options.mentionedItems)),
     olderCommentsLeftOut: detail.hasMoreComments || undefined,
+    nextCommentsBefore:
+      detail.hasMoreComments && detail.comments[0] ? shortId(detail.comments[0].id) : undefined,
     version: item.version,
     createdAt: toLocalTime(item.createdAt),
     updatedAt: toLocalTime(item.updatedAt),
@@ -278,9 +280,11 @@ function describeAuthor({ actorType, actorId }: { actorType: string; actorId: st
 
 export function describeComment(comment: ItemComment, mentionedItems?: ReadonlyMap<string, Item>) {
   return {
+    id: shortId(comment.id),
     from: cleanLine(describeAuthor(comment)),
     kind: comment.kind === "note" ? undefined : comment.kind,
     at: toLocalTime(comment.createdAt),
+    editedAt: comment.editedAt ? toLocalTime(comment.editedAt) : undefined,
     text: cleanText(
       mentionedItems ? expandItemMentionsForAgent(comment.body, mentionedItems) : comment.body,
     ),

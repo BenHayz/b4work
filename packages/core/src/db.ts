@@ -1227,6 +1227,16 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE event_log ADD COLUMN redacted_at TEXT;
     `,
   },
+  {
+    id: 17,
+    namespace: "core",
+    name: "item_comments_edited_at",
+    // Records when a comment was explicitly edited so the UI shows "Edited" without false
+    // positives from JSON imports or delete+undo.
+    sql: `
+      ALTER TABLE item_comments ADD COLUMN edited_at TEXT;
+    `,
+  },
 ];
 
 export class SqliteConnection {
