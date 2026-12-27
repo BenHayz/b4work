@@ -231,4 +231,120 @@ describe("Today", () => {
       expect(overview?.pagesTotal).toBe(27);
     });
   });
+
+  describe("Today order retention (#150)", () => {
+    it("never evicts today or near-term days when 30+ future days or yearly items are ordered, while pruning old past days and dead future buckets", () => {
+      let currentDay = "2026-12-22";
+      const dated = new B4WorkCore(":memory:", {
+        clock: () => new Date(`${currentDay}T10:00:00`),
+      });
+      try {
+        // Seed old past days (> 30 days ago) and a recent past day (<= 30 days ago)
+        const oldPastItem = dated.createItem({ title: "Old past", scheduledFor: "2026-11-01" });
+        const recentPastItem = dated.createItem({
+          title: "Recent past",
+          scheduledFor: "2026-12-10",
+        });
+        currentDay = "2026-11-01";
+        dated.reorderTodayItems({
+          dateKey: "2026-11-01",
+          moves: [{ id: oldPastItem.id, position: "a0" }],
+        });
+        currentDay = "2026-12-10";
+        dated.reorderTodayItems({
+          dateKey: "2026-12-10",
+          moves: [{ id: recentPastItem.id, position: "a0" }],
+        });
+
+        // Today (2026-12-22): order 3 items including a yearly repeating item
+        currentDay = "2026-12-22";
+        const yearly = dated.createItem({
+          title: "Renew passport",
+          scheduledFor: "2026-12-22",
+          repeatRule: { frequency: "monthly", interval: 12, from: "scheduled" },
+        });
+        const second = dated.createItem({ title: "Feed the cat", scheduledFor: "2026-12-22" });
+        const first = dated.createItem({ title: "Stretch", scheduledFor: "2026-12-22" });
+        dated.reorderTodayItems({
+          dateKey: "2026-12-22",
+          moves: [
+            { id: first.id, position: "a0" },
+            { id: yearly.id, position: "a1" },
+            { id: second.id, position: "a2" },
+          ],
+        });
+
+        // Plan and sort 35 future days ahead (exceeding the old 30-date cap!)
+        const futureDates: string[] = [];
+        for (let offset = 1; offset <= 35; offset += 1) {
+          const day = new Date(Date.UTC(2026, 11, 22 + offset)).toISOString().slice(0, 10);
+          futureDates.push(day);
+          const f1 = dated.createItem({ title: `Future ${offset} B`, scheduledFor: day });
+          const f2 = dated.createItem({ title: `Future ${offset} A`, scheduledFor: day });
+          dated.reorderTodayItems({
+            dateKey: day,
+            moves: [
+              { id: f2.id, position: "a0" },
+              { id: f1.id, position: "a1" },
+            ],
+          });
+        }
+
+        // Complete the yearly item so its next occurrence lands a full year ahead (2027-12-22)
+        dated.updateItem(yearly.id, { completedAt: dated.nowIso() });
+
+        // Also archive all items on one future day and trigger a save to verify dead future buckets prune
+        const deadDay = "2027-06-15";
+        const deadItem = dated.createItem({ title: "Canceled future trip", scheduledFor: deadDay });
+        dated.reorderTodayItems({
+          dateKey: deadDay,
+          moves: [{ id: deadItem.id, position: "a0" }],
+        });
+        dated.updateItem(deadItem.id, { archivedAt: dated.nowIso() });
+        // Re-save today to trigger retention pruning
+        dated.reorderTodayItems({
+          dateKey: "2026-12-22",
+          moves: [
+            { id: first.id, position: "a0" },
+            { id: second.id, position: "a2" },
+          ],
+        });
+
+        const stored = JSON.parse(
+          (
+            dated.conn.db
+              .prepare("SELECT value_json FROM app_state WHERE key = 'today_order'")
+              .get() as { value_json: string }
+          ).value_json,
+        ) as Record<string, Record<string, string>>;
+
+        // Today is NEVER evicted, and keeps its exact order!
+        expect(stored["2026-12-22"]).toBeDefined();
+        expect(
+          dated
+            .getTodaySummary("2026-12-22")
+            .scheduledItems.filter((i) => !i.completedAt)
+            .map((i) => i.title),
+        ).toEqual(["Stretch", "Feed the cat"]);
+
+        // Recent past day (<= 30 days ago) stays; old past day (> 30 days ago) was pruned
+        expect(stored["2026-12-10"]).toBeDefined();
+        expect(stored["2026-11-01"]).toBeUndefined();
+
+        // All 35 active future days AND the yearly occurrence a year ahead (2027-12-22) stay!
+        for (const day of futureDates) {
+          expect(stored[day]).toBeDefined();
+        }
+        expect(stored["2027-12-22"]).toBeDefined();
+        expect(dated.getTodaySummary("2027-12-22").scheduledItems.map((i) => i.title)).toEqual([
+          "Renew passport",
+        ]);
+
+        // Dead future bucket (whose only item was archived) was pruned
+        expect(stored[deadDay]).toBeUndefined();
+      } finally {
+        dated.close();
+      }
+    });
+  });
 });

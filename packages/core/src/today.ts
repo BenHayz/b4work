@@ -16,11 +16,17 @@ import { B4WorkError } from "./errors.ts";
 import { getFocusSummaryForDate } from "./focus.ts";
 import { ITEM_COLUMNS_SQL, ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
 import { getActiveBlockerCounts, getActiveBlockingCounts, getSubtaskCounts } from "./items.ts";
-import { type ItemRow, mapItemRow, safeJsonParse } from "./mappers.ts";
+import { type ItemRow, mapItemRow } from "./mappers.ts";
 import { listSpaces } from "./spaces.ts";
+import {
+  applyTodayPatchReverse,
+  getTodayOrderBucket,
+  loadTodayOrderMap,
+  saveTodayOrderMap,
+} from "./todayOrder.ts";
 
-const TODAY_ORDER_STATE_KEY = "today_order";
-const MAX_STORED_TODAY_ORDER_DAYS = 30;
+export { applyTodayPatchReverse, getTodayOrderBucket };
+
 const DUE_ITEMS_LIMIT = 30;
 const DUE_PRIORITY_THRESHOLD = 25;
 
@@ -51,44 +57,6 @@ function selectTodayDueItems(allDue: readonly Item[], targetDate: string): Item[
   });
   const limit = Math.max(DUE_ITEMS_LIMIT, front.length);
   return [...front, ...restOverdue.slice(0, Math.max(0, limit - front.length))];
-}
-
-function loadTodayOrderMap(ctx: CoreContext): Record<string, Record<string, string>> {
-  const row = ctx.conn.db
-    .prepare("SELECT value_json FROM app_state WHERE key = ?")
-    .get(TODAY_ORDER_STATE_KEY) as { value_json: string } | undefined;
-  if (!row) return {};
-  const parsed = safeJsonParse<unknown>(row.value_json, {});
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-  const out: Record<string, Record<string, string>> = {};
-  for (const [dateKey, entry] of Object.entries(parsed as Record<string, unknown>)) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const inner: Record<string, string> = {};
-    for (const [id, pos] of Object.entries(entry as Record<string, unknown>)) {
-      if (typeof pos === "string" && pos.length > 0 && pos.length <= 64) {
-        inner[id] = pos;
-      }
-    }
-    out[dateKey] = inner;
-  }
-  return out;
-}
-
-function saveTodayOrderMap(ctx: CoreContext, map: Record<string, Record<string, string>>): void {
-  // Keep only the most recent 30 date buckets so app_state never grows unbounded
-  const keys = Object.keys(map).sort().slice(-MAX_STORED_TODAY_ORDER_DAYS);
-  const pruned: Record<string, Record<string, string>> = {};
-  for (const k of keys) {
-    const bucket = map[k];
-    if (bucket && Object.keys(bucket).length > 0) pruned[k] = bucket;
-  }
-  ctx.conn.db
-    .prepare(
-      `INSERT INTO app_state (key, value_json, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    )
-    .run(TODAY_ORDER_STATE_KEY, JSON.stringify(pruned), ctx.nowIso());
 }
 
 export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummary {
@@ -437,7 +405,7 @@ export function reorderTodayItems(
       nextBucket[mv.id] = mv.position;
     }
     orderMap[targetDate] = nextBucket;
-    saveTodayOrderMap(ctx, orderMap);
+    saveTodayOrderMap(ctx, orderMap, targetDate);
 
     ctx.recordEvent({
       options: effectiveOptions,
@@ -451,59 +419,6 @@ export function reorderTodayItems(
 
     return items;
   });
-}
-
-export function getTodayOrderBucket(ctx: CoreContext, dateKey: string): Record<string, string> {
-  return { ...(loadTodayOrderMap(ctx)[dateKey] ?? {}) };
-}
-
-export function applyTodayPatchReverse(
-  ctx: CoreContext,
-  entityId: string,
-  patchBefore: Record<string, unknown> | null,
-  patchAfter: Record<string, unknown> | null,
-): void {
-  if (!patchBefore || typeof patchBefore.positions !== "object" || patchBefore.positions === null) {
-    throw new B4WorkError(
-      "VALIDATION",
-      "Can't undo this: this Today order was saved without the previous order.",
-    );
-  }
-  const dateKey =
-    typeof patchBefore.dateKey === "string" && patchBefore.dateKey ? patchBefore.dateKey : entityId;
-  const beforePositions = patchBefore.positions as Record<string, unknown>;
-  const afterPositions =
-    patchAfter && typeof patchAfter.positions === "object" && patchAfter.positions !== null
-      ? (patchAfter.positions as Record<string, unknown>)
-      : null;
-
-  const orderMap = loadTodayOrderMap(ctx);
-  const currentBucket = { ...(orderMap[dateKey] ?? {}) };
-
-  if (afterPositions) {
-    for (const [itemId, expectedPos] of Object.entries(afterPositions)) {
-      const actualPos = currentBucket[itemId] ?? null;
-      const expected = typeof expectedPos === "string" ? expectedPos : null;
-      if (actualPos !== expected) {
-        throw new B4WorkError(
-          "CONFLICT",
-          "Can't undo this: the order of Today was changed again later. Undo that first.",
-          { field: "positions", entityTitle: "Today" },
-        );
-      }
-    }
-  }
-
-  for (const [itemId, prevPos] of Object.entries(beforePositions)) {
-    if (typeof prevPos === "string" && prevPos.length > 0 && prevPos.length <= 64) {
-      currentBucket[itemId] = prevPos;
-    } else {
-      delete currentBucket[itemId];
-    }
-  }
-
-  orderMap[dateKey] = currentBucket;
-  saveTodayOrderMap(ctx, orderMap);
 }
 
 export function rolloverItem(
