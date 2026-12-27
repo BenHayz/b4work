@@ -66,7 +66,9 @@ export const createItemInput = {
   repeatRule: repeatRule().optional(),
   waitingOn: waitingOn().optional(),
   waitingNote: line(500).optional().describe("What it waits for"),
-  agentRef: line(500).optional().describe("Agent, chat, branch or pull request"),
+  agentRef: line(500)
+    .optional()
+    .describe("Agent, chat, branch (bare name, such as new-header), or pull request"),
   links: z
     .array(z.object({ url: line(2048), title: line(120).optional() }).strict())
     .max(10)
@@ -100,7 +102,10 @@ export function updateItemInput(maxItems: number) {
     repeatRule: repeatRule().nullable().optional(),
     waitingOn: waitingOn().nullable().optional(),
     waitingNote: line(500).nullable().optional().describe("What it waits for"),
-    agentRef: line(500).nullable().optional().describe("Agent, chat, branch or pull request"),
+    agentRef: line(500)
+      .nullable()
+      .optional()
+      .describe("Agent, chat, branch (bare name, such as new-header), or pull request"),
     links: z
       .array(z.object({ url: line(2048), title: line(120).optional() }).strict())
       .max(10)
