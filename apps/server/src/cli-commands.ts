@@ -49,6 +49,7 @@ import {
   type SearchStatusFilter,
   type SearchWaitingFilter,
   type SpaceWithMeta,
+  type StatusGroup,
   type TodaySummary,
   type TrashEntityType,
   TrashEntityTypeSchema,
@@ -57,10 +58,12 @@ import {
   agentName,
   agentRefName,
   buildItemHandoffPrompt,
+  formatBulkEndedRepeatNote,
   formatDuration,
   formatHumanDateKey,
   formatProposalDiffLines,
   formatRepeatRuleLabel,
+  formatSingleEndedRepeatNote,
   getLocalDateKey,
   parseQuickCapture,
   parseSearchQuery,
@@ -2640,7 +2643,13 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
 
   const emitApproveOutcome = (
     source: CliConnectionInfo["mode"],
-    res: { proposal: Proposal; batchId: string },
+    res: {
+      proposal: Proposal;
+      result?: unknown;
+      batchId: string;
+      endedRepeat?: boolean;
+      endedRepeatCount?: number;
+    },
   ): number => {
     const failed = res.proposal.status !== "executed";
     if (args.json) {
@@ -2656,6 +2665,25 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     io.stdout(
       `Approved [${res.proposal.id.slice(0, 6)}] "${res.proposal.title}" (batch ${res.batchId}) (${modeLabel})\n`,
     );
+    const isBulkCommand =
+      res.proposal.commandId === "items.bulk_update" ||
+      res.proposal.commandId === "today.welcome_back_clear" ||
+      res.proposal.commandId === "board.reorder_items";
+    const resultObj =
+      res.result && typeof res.result === "object" ? (res.result as Record<string, unknown>) : null;
+    const bulkTotal =
+      typeof resultObj?.updatedCount === "number"
+        ? resultObj.updatedCount +
+          (typeof resultObj.affectedSubtasks === "number" ? resultObj.affectedSubtasks : 0)
+        : typeof resultObj?.count === "number"
+          ? resultObj.count
+          : undefined;
+    const repeatNote = isBulkCommand
+      ? formatBulkEndedRepeatNote(res.endedRepeatCount, bulkTotal)
+      : formatSingleEndedRepeatNote(res);
+    if (repeatNote) {
+      io.stdout(`  ${repeatNote}\n`);
+    }
     return 0;
   };
 
@@ -2822,11 +2850,16 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
           );
           return 1;
         }
-        const res = await httpJson<{ proposal: Proposal; batchId: string }>(
-          conn,
-          `/api/proposals/${encodeURIComponent(target.id)}/approve`,
-          { method: "POST", body: "{}" },
-        );
+        const res = await httpJson<{
+          proposal: Proposal;
+          result?: unknown;
+          batchId: string;
+          endedRepeat?: boolean;
+          endedRepeatCount?: number;
+        }>(conn, `/api/proposals/${encodeURIComponent(target.id)}/approve`, {
+          method: "POST",
+          body: "{}",
+        });
         return emitApproveOutcome(conn.mode, res);
       }
 
@@ -3008,6 +3041,7 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
   let comments: ItemComment[] = [];
   let spaceName: string | null = null;
   let statusName: string | null = null;
+  let statusGroup: StatusGroup | null = null;
   let labelNames: string[] = [];
 
   if (conn.mode === "http") {
@@ -3050,10 +3084,9 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
           const sp = spacesRes.spaces.find((s) => s.space.id === item.spaceId);
           spaceName = sp?.space.name ?? null;
           if (item.statusId) {
-            statusName = itemStatusName(
-              item,
-              sp?.statuses.find((st) => st.id === item.statusId),
-            );
+            const st = sp?.statuses.find((s) => s.id === item.statusId);
+            statusName = itemStatusName(item, st);
+            statusGroup = st?.group ?? null;
           }
           if (
             item.cycleId &&
@@ -3098,10 +3131,9 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
       if (item.spaceId) {
         spaceName = core.getSpace(item.spaceId)?.name ?? null;
         if (item.statusId) {
-          statusName = itemStatusName(
-            item,
-            core.listStatuses(item.spaceId).find((st) => st.id === item.statusId),
-          );
+          const st = core.listStatuses(item.spaceId).find((s) => s.id === item.statusId);
+          statusName = itemStatusName(item, st);
+          statusGroup = st?.group ?? null;
         }
         if (item.cycleId && core.isModuleEnabled("cycles", item.spaceId)) {
           cycle = core.getCycle(item.cycleId);
@@ -3142,7 +3174,14 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
     return 0;
   }
 
-  const stateTag = item.archivedAt ? "archived" : item.completedAt ? "done" : "open";
+  const isCanceled = statusGroup === "canceled";
+  const stateTag = item.archivedAt
+    ? "archived"
+    : item.completedAt
+      ? "done"
+      : isCanceled
+        ? "canceled"
+        : "open";
   const lines: string[] = [];
   lines.push(`[${item.id.slice(0, 6)}] ${item.title}  (${stateTag})`);
   lines.push(`  ID:        ${item.id} (v${item.version})`);
@@ -3168,7 +3207,17 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
   }
   if (item.repeatRule) {
     const fromSuffix = item.repeatRule.from === "completion" ? " (from completion)" : "";
-    lines.push(`  Repeat:    ${formatRepeatRuleLabel(item.repeatRule)}${fromSuffix}`);
+    const repeatEndedNote =
+      item.completedAt === null
+        ? item.archivedAt !== null
+          ? " — won't come back while archived"
+          : isCanceled
+            ? " — won't come back while canceled"
+            : ""
+        : "";
+    lines.push(
+      `  Repeat:    ${formatRepeatRuleLabel(item.repeatRule)}${fromSuffix}${repeatEndedNote}`,
+    );
   }
   if (labelNames.length > 0) {
     lines.push(`  Labels:    ${labelNames.join(", ")}`);

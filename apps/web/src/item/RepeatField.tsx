@@ -4,7 +4,7 @@ import { isDateKey, nextRequestDates } from "@b4work/contracts/requests";
 import { useId, useState } from "react";
 import { formatHumanDateKey } from "../lib/date.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../lib/numbers.ts";
-import { canSkip, getRequestFields } from "../lib/requests.ts";
+import { canSkip, getRequestFields, isCanceledItem } from "../lib/requests.ts";
 import { QuietSelect } from "../ui/QuietSelect.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
@@ -42,6 +42,8 @@ export function RepeatField(props: PartProps & { opensItself: boolean }) {
   const { repeatRule: rule, archivedAt, completedAt } = item;
   const [choosing, setChoosing] = useState<"usual" | "other" | "done">("usual");
   const requests = getRequestFields(item, place.entry);
+  const isCanceled = isCanceledItem(item, place.entry);
+  const isClosed = Boolean(completedAt) || Boolean(archivedAt) || isCanceled;
   const choices =
     rule && !USUAL.some((usual) => keyOf(usual) === keyOf(rule)) ? [...USUAL, rule] : USUAL;
 
@@ -85,17 +87,22 @@ export function RepeatField(props: PartProps & { opensItself: boolean }) {
                 <option value={OTHER}>Other…</option>
               </QuietSelect>
             )}
-            {rule && requests && !completedAt && !archivedAt && (
+            {rule && requests && !isClosed && (
               <NextRequest
                 {...nextRequestDates(item, requests, actions.todayKey)}
                 hasArrived={isDateKey(item.fields[requests.arrived])}
               />
             )}
-            {rule && !archivedAt && canSkip(item, place.entry) && (
+            {rule && canSkip(item, place.entry) && (
               <NextTime
                 day={formatHumanDateKey(nextDayOf(item, rule, actions.todayKey))}
                 onSkip={() => actions.skip(item)}
               />
+            )}
+            {rule && !completedAt && (archivedAt || isCanceled) && (
+              <p className="px-1.75 pb-1 text-xs text-ink-secondary">
+                {archivedAt ? "Won't come back while archived." : "Won't come back while canceled."}
+              </p>
             )}
           </>
         )}

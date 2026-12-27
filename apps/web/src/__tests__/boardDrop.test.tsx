@@ -1,7 +1,8 @@
 import type { ClientRect, CollisionDetection, DroppableContainer } from "@dnd-kit/core";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
+import * as groupDrag from "../lib/useGroupDrag.ts";
 import { detectGroupCollision, groupDropId } from "../lib/useGroupDrag.ts";
 import { SpaceView } from "../shell/SpaceView.tsx";
 import { itemPage, makeItem, makeSpace, show } from "./fixtures.tsx";
@@ -209,5 +210,51 @@ describe("BoardKanbanView column stretching (#97)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add card to In Progress" }));
     expect(screen.getByLabelText("New card in In Progress")).toBeTruthy();
     expect(Array.from(doingCol.children, (el) => el.tagName)).toEqual(["HEADER", "FORM", "DIV"]);
+  });
+
+  it("says 'It won't come back.' with Undo when dragging a repeating card to Canceled on Kanban or choosing Canceled in Table (#32)", async () => {
+    const plants = makeItem("Water the plants", {
+      spaceId: "app",
+      statusId: "todo",
+      scheduledFor: "2026-12-28",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+    });
+    vi.spyOn(api, "listItems").mockResolvedValue(itemPage([plants]));
+
+    // 1. Kanban drag to Canceled column
+    let capturedOnDrop: ((itemId: string, groupId: string, index: number) => void) | undefined;
+    const realUseGroupDrag = groupDrag.useGroupDrag;
+    vi.spyOn(groupDrag, "useGroupDrag").mockImplementation((options) => {
+      capturedOnDrop = options.onDrop;
+      return realUseGroupDrag(options);
+    });
+    vi.spyOn(api, "reorderItems").mockResolvedValueOnce({
+      items: [{ ...plants, statusId: "canceled", version: 2 }],
+      endedRepeat: true,
+      endedRepeatCount: 1,
+    });
+
+    show(<SpaceView entry={makeSpace("app", "App")} initialView="kanban" onOpenItem={() => {}} />);
+    await screen.findByText("Water the plants");
+    expect(capturedOnDrop).toBeTypeOf("function");
+
+    act(() => {
+      capturedOnDrop?.(plants.id, "canceled", 0);
+    });
+    await screen.findByText('Moved "Water the plants" to Canceled. It won\'t come back.');
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+
+    // 2. Table view status select to Canceled
+    cleanup();
+    vi.spyOn(api, "updateItem").mockResolvedValueOnce({
+      item: { ...plants, statusId: "canceled", version: 2 },
+      endedRepeat: true,
+      endedRepeatCount: 1,
+    });
+    show(<SpaceView entry={makeSpace("app", "App")} initialView="table" onOpenItem={() => {}} />);
+    const statusSelect = await screen.findByLabelText('Table status for "Water the plants"');
+    fireEvent.change(statusSelect, { target: { value: "canceled" } });
+    await screen.findByText('Moved "Water the plants" to Canceled. It won\'t come back.');
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
   });
 });

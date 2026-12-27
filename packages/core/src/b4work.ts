@@ -1336,7 +1336,7 @@ export class B4WorkCore {
   welcomeBackClear(
     input: WelcomeBackClearInput,
     options: MutationOptions = {},
-  ): { batchId: string; count: number; items: Item[] } {
+  ): { batchId: string; count: number; items: Item[]; endedRepeatCount?: number } {
     return todayDomain.welcomeBackClear(this.ctx, input, options);
   }
 
@@ -1516,7 +1516,13 @@ export class B4WorkCore {
     id: string,
     executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
     options: MutationOptions = {},
-  ): { proposal: Proposal; result: unknown; batchId: string } {
+  ): {
+    proposal: Proposal;
+    result: unknown;
+    batchId: string;
+    endedRepeat?: boolean;
+    endedRepeatCount?: number;
+  } {
     return proposalsDomain.approveProposal(this.ctx, id, executor, options);
   }
 

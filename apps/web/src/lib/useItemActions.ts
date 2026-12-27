@@ -7,6 +7,7 @@ import type {
   UpdateItemInput,
 } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
+import { appendSentence, formatSingleEndedRepeatNote } from "@b4work/contracts/recurrence";
 import { countOf } from "@b4work/contracts/words";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "./api.ts";
@@ -156,6 +157,8 @@ export function useItemActions() {
         droppedCycles: res.droppedCycles,
         detachedFromParentTitle: res.detachedFromParentTitle,
         archivedBecauseNoCanceledStatus: res.archivedBecauseNoCanceledStatus,
+        endedRepeat: res.endedRepeat,
+        endedRepeatCount: res.endedRepeatCount,
       }),
     );
   }
@@ -171,10 +174,11 @@ export function useItemActions() {
       const subtasks = res.affectedSubtasks
         ? ` and ${countOf(res.affectedSubtasks, "subtask")}`
         : "";
-      return withOpenSubtasksHint(
+      const base = appendSentence(
         `Moved "${item.title}"${subtasks} to ${status.name}`,
-        res.openSubtaskIds,
+        formatSingleEndedRepeatNote(res),
       );
+      return withOpenSubtasksHint(base, res.openSubtaskIds);
     });
   }
 
@@ -185,7 +189,10 @@ export function useItemActions() {
       const subtasks = res.affectedSubtasks
         ? ` and ${countOf(res.affectedSubtasks, "subtask")}`
         : "";
-      return `Archived "${item.title}"${subtasks}`;
+      return appendSentence(
+        `Archived "${item.title}"${subtasks}`,
+        formatSingleEndedRepeatNote(res),
+      );
     });
   }
 

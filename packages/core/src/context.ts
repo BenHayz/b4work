@@ -98,6 +98,12 @@ export interface ItemUpdateEffects {
   droppedCycles?: string[];
   detachedFromParentTitle?: string | null;
   archivedBecauseNoCanceledStatus: boolean;
+  /** True when the directly updated item had a live repeat that ended (canceled or archived). */
+  endedRepeat?: boolean;
+  /** Total distinct items (target + cascaded subtasks) whose live repeat ended. */
+  endedRepeatCount?: number;
+  /** Internal set used to deduplicate ended-repeat counts across cascades and bulk operations. */
+  endedRepeatIds?: Set<string>;
   openSubtaskIds: string[];
   cascadedIds?: Set<string>;
 }

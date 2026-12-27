@@ -972,6 +972,55 @@ function collectDescendantSubtasks(ctx: CoreContext, parentId: string): Item[] {
   return descendants;
 }
 
+export function createItemUpdateEffects(): ItemUpdateEffects {
+  return {
+    affectedSubtasks: 0,
+    movedPagesCount: 0,
+    droppedLabels: [],
+    droppedCycleName: null,
+    droppedCycles: [],
+    detachedFromParentTitle: null,
+    archivedBecauseNoCanceledStatus: false,
+    endedRepeat: false,
+    endedRepeatCount: 0,
+    endedRepeatIds: new Set<string>(),
+    openSubtaskIds: [],
+  };
+}
+
+/**
+ * Whether an item currently has a live repeat that will spawn a next occurrence when completed:
+ * it has a `repeatRule` and is still open (not completed, not archived, and not done/canceled).
+ */
+export function hasLiveRepeat(ctx: CoreContext, item: Item): boolean {
+  if (item.repeatRule === null) return false;
+  if (item.completedAt !== null || item.archivedAt !== null) return false;
+  if (item.statusId !== null) {
+    const group = getStatusGroup(ctx, item.statusId);
+    if (group === "done" || group === "canceled") return false;
+  }
+  return true;
+}
+
+function recordEndedRepeat(
+  target: ItemUpdateEffects | undefined,
+  itemId: string,
+  isDirectTarget: boolean,
+): void {
+  if (!target) return;
+  if (isDirectTarget) {
+    target.endedRepeat = true;
+  }
+  if (target.endedRepeatIds) {
+    if (!target.endedRepeatIds.has(itemId)) {
+      target.endedRepeatIds.add(itemId);
+      target.endedRepeatCount = target.endedRepeatIds.size;
+    }
+  } else {
+    target.endedRepeatCount = (target.endedRepeatCount ?? 0) + 1;
+  }
+}
+
 function isItemOpen(ctx: CoreContext, item: Item): boolean {
   if (item.completedAt !== null) return false;
   if (item.statusId === null) return true;
@@ -1310,6 +1359,21 @@ function updateItemInternal(
 
     const nextRepeatRule = patch.repeatRule !== undefined ? patch.repeatRule : existing.repeatRule;
 
+    // A live repeat ends when an open repeating item transitions to canceled or archived without
+    // being completed (completed items already spawned their next occurrence).
+    const hadLiveRepeat =
+      existing.repeatRule !== null &&
+      nextRepeatRule !== null &&
+      existing.completedAt === null &&
+      existing.archivedAt === null &&
+      prevStatusGroup !== "done" &&
+      prevStatusGroup !== "canceled";
+    const endedThisItemRepeat =
+      hadLiveRepeat &&
+      nextCompletedAt === null &&
+      nextStatusGroup !== "done" &&
+      (transitionedToCanceled || transitionedToArchived);
+
     // Clear cycleId automatically if item moves to another Space unless explicitly reassigned.
     // Validate cycleId & cycles module whenever cycleId changes to a non-null value OR when spaceId changes
     // (preventing a cross-Space move from smuggling Space A's cycle into Space B!).
@@ -1618,6 +1682,9 @@ function updateItemInternal(
     }
 
     if (options.itemEffects) {
+      if (endedThisItemRepeat) {
+        recordEndedRepeat(options.itemEffects, id, !cascade.fromParent);
+      }
       if (detachedFromParentTitle) {
         options.itemEffects.detachedFromParentTitle = detachedFromParentTitle;
       }
@@ -1663,6 +1730,15 @@ function updateItemInternal(
           const curSub = getItem(ctx, sub.id);
           if (!curSub || curSub.archivedAt !== null) continue;
           const prevVersion = curSub.version;
+          const subEffects: ItemUpdateEffects | undefined = options.itemEffects
+            ? {
+                affectedSubtasks: 0,
+                archivedBecauseNoCanceledStatus: false,
+                openSubtaskIds: [],
+                endedRepeatCount: 0,
+                endedRepeatIds: options.itemEffects.endedRepeatIds,
+              }
+            : undefined;
           const res = updateItemInternal(
             ctx,
             curSub.id,
@@ -1672,10 +1748,18 @@ function updateItemInternal(
               waitingNote: null,
               meta: { ...curSub.meta, archivedWithParentId: id },
             },
-            childOpts,
+            subEffects ? { ...childOpts, itemEffects: subEffects } : childOpts,
             { fromParent: true },
           );
           if (res.version !== prevVersion) changedSubtaskIds.add(curSub.id);
+          if (options.itemEffects && subEffects) {
+            if (options.itemEffects.endedRepeatIds) {
+              options.itemEffects.endedRepeatCount = options.itemEffects.endedRepeatIds.size;
+            } else if ((subEffects.endedRepeatCount ?? 0) > 0) {
+              options.itemEffects.endedRepeatCount =
+                (options.itemEffects.endedRepeatCount ?? 0) + (subEffects.endedRepeatCount ?? 0);
+            }
+          }
         }
       }
 
@@ -1715,8 +1799,31 @@ function updateItemInternal(
                 waitingNote: null,
                 meta: { ...curSub.meta, canceledStatusFallback: true },
               };
-          const res = updateItemInternal(ctx, curSub.id, subPatch, childOpts, { fromParent: true });
+          const subEffects: ItemUpdateEffects | undefined = options.itemEffects
+            ? {
+                affectedSubtasks: 0,
+                archivedBecauseNoCanceledStatus: false,
+                openSubtaskIds: [],
+                endedRepeatCount: 0,
+                endedRepeatIds: options.itemEffects.endedRepeatIds,
+              }
+            : undefined;
+          const res = updateItemInternal(
+            ctx,
+            curSub.id,
+            subPatch,
+            subEffects ? { ...childOpts, itemEffects: subEffects } : childOpts,
+            { fromParent: true },
+          );
           if (res.version !== prevVersion) changedSubtaskIds.add(curSub.id);
+          if (options.itemEffects && subEffects) {
+            if (options.itemEffects.endedRepeatIds) {
+              options.itemEffects.endedRepeatCount = options.itemEffects.endedRepeatIds.size;
+            } else if ((subEffects.endedRepeatCount ?? 0) > 0) {
+              options.itemEffects.endedRepeatCount =
+                (options.itemEffects.endedRepeatCount ?? 0) + (subEffects.endedRepeatCount ?? 0);
+            }
+          }
         }
       }
 
@@ -2188,10 +2295,20 @@ export function getSkippableItem(
   if (!rule) {
     throw new B4WorkError("VALIDATION", "Only recurring items can skip an occurrence");
   }
-  if (existing.completedAt !== null || existing.archivedAt !== null) {
+  const statusGroup = existing.statusId ? getStatusGroup(ctx, existing.statusId) : null;
+  if (
+    existing.completedAt !== null ||
+    existing.archivedAt !== null ||
+    statusGroup === "done" ||
+    statusGroup === "canceled"
+  ) {
     throw new B4WorkError(
       "VALIDATION",
-      "Cannot skip an occurrence on a completed or archived item",
+      existing.completedAt !== null || statusGroup === "done"
+        ? "Cannot skip an occurrence on a completed item."
+        : existing.archivedAt !== null
+          ? "Cannot skip an occurrence on an archived item. Restore it first."
+          : "Cannot skip an occurrence on a canceled item. Reopen it first.",
     );
   }
   if (getRequestFields(ctx, existing)) {
@@ -2291,7 +2408,24 @@ export function reorderItems(
   const batchId = options.batchId ?? randomUUID();
   return ctx.conn.transaction(() => {
     const updatedItems: Item[] = [];
+    const parentEffects = options.itemEffects;
+    const endedRepeatIds = parentEffects?.endedRepeatIds ?? new Set<string>();
+    const cascadedIds = parentEffects?.cascadedIds ?? new Set<string>();
+    const openSubtaskIdSet = new Set<string>(parentEffects?.openSubtaskIds ?? []);
+    if (parentEffects) {
+      parentEffects.endedRepeatIds = endedRepeatIds;
+      parentEffects.cascadedIds = cascadedIds;
+    }
     for (const move of input.moves) {
+      const moveEffects: ItemUpdateEffects | undefined = parentEffects
+        ? {
+            affectedSubtasks: 0,
+            archivedBecauseNoCanceledStatus: false,
+            openSubtaskIds: [],
+            endedRepeatIds,
+            cascadedIds,
+          }
+        : undefined;
       const updated = updateItem(
         ctx,
         move.id,
@@ -2299,9 +2433,18 @@ export function reorderItems(
           statusId: move.statusId,
           position: move.position,
         },
-        { ...options, batchId },
+        moveEffects ? { ...options, batchId, itemEffects: moveEffects } : { ...options, batchId },
       );
+      if (parentEffects && moveEffects) {
+        parentEffects.affectedSubtasks += moveEffects.affectedSubtasks;
+        if (moveEffects.endedRepeat) parentEffects.endedRepeat = true;
+        parentEffects.endedRepeatCount = endedRepeatIds.size;
+        for (const sid of moveEffects.openSubtaskIds) openSubtaskIdSet.add(sid);
+      }
       updatedItems.push(updated);
+    }
+    if (parentEffects) {
+      parentEffects.openSubtaskIds = Array.from(openSubtaskIdSet);
     }
     return updatedItems;
   });
@@ -2446,6 +2589,7 @@ export function bulkUpdateItems(
 
     const batchId = options.batchId ?? randomUUID();
     const cascadedIds = new Set<string>();
+    const endedRepeatIds = new Set<string>();
     const openSubtaskIdSet = new Set<string>();
     const droppedLabels: string[] = [];
     const droppedCycles: string[] = [];
@@ -2491,6 +2635,8 @@ export function bulkUpdateItems(
         droppedCycles: [],
         detachedFromParentTitle: null,
         archivedBecauseNoCanceledStatus: false,
+        endedRepeatCount: 0,
+        endedRepeatIds,
         openSubtaskIds: [],
         cascadedIds,
       };
@@ -2532,6 +2678,7 @@ export function bulkUpdateItems(
     const extraCascadedSubtasks = Array.from(cascadedIds).filter(
       (sid) => !targetIdSet.has(sid),
     ).length;
+    const endedRepeatCount = endedRepeatIds.size;
     const openSubtaskIds = Array.from(openSubtaskIdSet);
 
     return {
@@ -2543,6 +2690,7 @@ export function bulkUpdateItems(
       ...(droppedCycles.length > 0 ? { droppedCycles } : {}),
       ...(detachedParents.length > 0 ? { detachedParents } : {}),
       ...(archivedCanceledCount > 0 ? { archivedCanceledCount } : {}),
+      ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
       ...(openSubtaskIds.length > 0 ? { openSubtaskIds } : {}),
     };
   });

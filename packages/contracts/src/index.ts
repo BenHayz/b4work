@@ -109,9 +109,12 @@ export {
   type NextOccurrenceResult,
   type RecurringItemLike,
   type RepeatRuleLike,
+  appendSentence,
   computeNextOccurrenceDate,
   effectiveMonthlyAnchorDay,
+  formatBulkEndedRepeatNote,
   formatRepeatRuleLabel,
+  formatSingleEndedRepeatNote,
   nextOccurrenceForItem,
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
@@ -981,6 +984,7 @@ export const BulkUpdateItemsResultSchema = z.object({
   droppedCycles: z.array(z.string()).optional(),
   detachedParents: z.array(z.string()).optional(),
   archivedCanceledCount: z.number().int().min(0).optional(),
+  endedRepeatCount: z.number().int().min(0).optional(),
   openSubtaskIds: z.array(z.string()).optional(),
 });
 export type BulkUpdateItemsResult = z.infer<typeof BulkUpdateItemsResultSchema>;
