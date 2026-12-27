@@ -99,6 +99,7 @@ import {
   shiftIsoByDays,
 } from "./recurrence.ts";
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
+import { carryRecurringTodayOrder } from "./todayOrder.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -1297,12 +1298,7 @@ function updateItemInternal(
       }
     }
 
-    // Allocate a fresh trailing fractional key whenever moving across status columns or Spaces
-    // without an explicit position, preventing duplicate keys in Kanban drag-and-drop.
     const bucketChanged = nextStatusId !== existing.statusId || nextSpaceId !== existing.spaceId;
-    const nextPosition =
-      patch.position ??
-      (bucketChanged ? nextPositionInBucket(ctx, nextSpaceId, nextStatusId) : existing.position);
 
     // Never silently reopen a canceled item when moved to a Space without a canceled status (or No Space).
     // Archive it cleanly instead, and restore its canceled status if moved back to a Space that has one.
@@ -1379,6 +1375,16 @@ function updateItemInternal(
     const nextType: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
 
     const nextRepeatRule = patch.repeatRule !== undefined ? patch.repeatRule : existing.repeatRule;
+
+    // Allocate a fresh trailing fractional key whenever moving across status columns or Spaces
+    // without an explicit position (or completing a repeating item in place, such as No Space, so
+    // its old key is freed for the next occurrence without collisions or key growth).
+    const movedCompletedRepeat = transitionedToDone && nextRepeatRule !== null && !bucketChanged;
+    const nextPosition =
+      patch.position ??
+      (bucketChanged || movedCompletedRepeat
+        ? nextPositionInBucket(ctx, nextSpaceId, nextStatusId)
+        : existing.position);
 
     // A live repeat ends when an open repeating item transitions to canceled or archived without
     // being completed (completed items already spawned their next occurrence).
@@ -1945,7 +1951,10 @@ function updateItemInternal(
     }
 
     if (willSpawnNext && nextRepeatRule) {
-      spawnNextRecurringOccurrence(ctx, updated, effectiveOptions);
+      spawnNextRecurringOccurrence(ctx, updated, effectiveOptions, {
+        previousPosition: existing.position,
+        previousScheduledFor: existing.scheduledFor,
+      });
     } else if (arrivalCorrected) {
       const next = getNextOccurrence(ctx, id);
       if (next) followArrival(ctx, updated, next, requests, effectiveOptions);
@@ -2185,10 +2194,51 @@ export function assertNoRecurringOccurrenceConflict(ctx: CoreContext, item: Item
   );
 }
 
+/**
+ * Places a newly spawned recurring occurrence at its predecessor's original Space/list key when
+ * that key is free in the target `(spaceId, statusId)` bucket, or immediately after it without
+ * colliding when another active item already uses that exact key (e.g., completing from another
+ * status column).
+ */
+function resolveSpawnedPosition(
+  ctx: CoreContext,
+  spaceId: string | null,
+  statusId: string | null,
+  preferredPosition: string,
+): string {
+  if (!preferredPosition || preferredPosition.length > 64) {
+    return nextPositionInBucket(ctx, spaceId, statusId);
+  }
+  const collision = ctx.conn.db
+    .prepare(
+      `SELECT 1 FROM items
+       WHERE space_id IS ? AND status_id IS ? AND deleted_at IS NULL AND position = ?
+       LIMIT 1`,
+    )
+    .get(spaceId, statusId, preferredPosition);
+  if (!collision) {
+    return preferredPosition;
+  }
+  const nextRow = ctx.conn.db
+    .prepare(
+      `SELECT position FROM items
+       WHERE space_id IS ? AND status_id IS ? AND deleted_at IS NULL AND position > ?
+       ORDER BY position ASC
+       LIMIT 1`,
+    )
+    .get(spaceId, statusId, preferredPosition) as { position: string } | undefined;
+  try {
+    return generateOrderKeyBetween(preferredPosition, nextRow?.position ?? null);
+  } catch {
+    return nextPositionInBucket(ctx, spaceId, statusId);
+  }
+}
+
 function spawnNextRecurringOccurrence(
   ctx: CoreContext,
   completedItem: Item,
   options: MutationOptions,
+  prior: { previousPosition: string; previousScheduledFor: string | null },
 ): Item | null {
   const rule = completedItem.repeatRule;
   if (!rule) return null;
@@ -2283,6 +2333,21 @@ function spawnNextRecurringOccurrence(
     completedItem.spaceId,
     completedItem.cycleId,
     targetParentDateKey,
+  );
+  const { statusId: resolvedTargetStatusId } = resolveStatusForSpace(
+    ctx,
+    nextInput.spaceId ?? null,
+    nextInput.statusId ?? null,
+    null,
+    false,
+    false,
+    Boolean(nextParentId),
+  );
+  nextInput.position = resolveSpawnedPosition(
+    ctx,
+    nextInput.spaceId ?? null,
+    resolvedTargetStatusId,
+    prior.previousPosition,
   );
 
   const nextParent = createItem(ctx, nextInput, spawnOpts);
@@ -2388,6 +2453,8 @@ function spawnNextRecurringOccurrence(
       }
     }
   }
+
+  carryRecurringTodayOrder(ctx, completedItem, nextParent, spawnOpts, prior.previousScheduledFor);
 
   return nextParent;
 }
