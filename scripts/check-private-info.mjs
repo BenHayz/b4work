@@ -14,7 +14,8 @@ const EMAIL = /([A-Za-z0-9._%+-]+)@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})/g;
 // Domains reserved for examples and local use (RFC 2606 and 6762), so nobody's real address.
 const EXAMPLE_DOMAIN =
   /(?:^|\.)(?:example\.(?:com|net|org)|example|test|invalid|localhost|local)$/i;
-const SERVICE_ADDRESS = /^(?:git@github\.com|noreply@.+|.+@users\.noreply\.github\.com)$/i;
+const SERVICE_ADDRESS =
+  /^(?:git@github\.com|support@github\.com|noreply@.+|.+@users\.noreply\.github\.com)$/i;
 // Apple's name for a picture with twice as many pixels, such as icon@2x.png
 const SHARP_PICTURE = /^[23]x\.png$/;
 

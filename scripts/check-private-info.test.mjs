@@ -37,6 +37,7 @@ describe("findPrivateInfo", () => {
   it.each([
     "Write to alex@example.com, sam@mail.example or t@b4work.local",
     "git@github.com:someone/repo.git",
+    "Signed-off-by: dependabot[bot] <support@github.com>",
     "Co-Authored-By: Some Agent <noreply@agent-company.com>",
     "Look in /Users/you/project, C:\\Users\\alex or /Users/alex.",
     "import x from '@b4work/contracts'; // hono@4.6.1, @types/node@26.0.0",
