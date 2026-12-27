@@ -9,7 +9,7 @@ import { useRegisterItemPanel } from "../lib/itemPanel.ts";
 import { lazyRetry } from "../lib/lazyRetry.tsx";
 import { isModuleOn } from "../lib/modules.ts";
 import { clearInputOpening, markInputOpening } from "../lib/shortcutState.ts";
-import { keyLabel } from "../lib/shortcuts.ts";
+import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
 import { useDocumentTitle } from "../lib/useDocumentTitle.ts";
 import { useIsWide } from "../lib/useIsWide.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
@@ -293,7 +293,7 @@ function Frame(props: ShellProps) {
               <button
                 type="button"
                 aria-label="Expand sidebar"
-                title={`Show the sidebar (${keyLabel("sidebar")})`}
+                title={`Show the sidebar (${keyLabels("sidebar").join(" or ")})`}
                 onClick={commands.sidebar}
                 className={SECONDARY_BUTTON}
               >

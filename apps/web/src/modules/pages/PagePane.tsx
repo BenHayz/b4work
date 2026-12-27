@@ -30,6 +30,7 @@ import { createClientBatchId } from "../../lib/batchId.ts";
 import { momentInWords, useTodayDateKey } from "../../lib/date.ts";
 import { keepPage, lastEditQuery, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { resolveShortcutKey } from "../../lib/shortcuts.ts";
 import type { DraftState } from "../../lib/textDraft.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
@@ -276,7 +277,12 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
         headerActionsRef.current?.querySelector<HTMLElement>("button:not(:disabled)");
       if (nextControl) nextControl.focus({ preventScroll: true });
       else rootRef.current?.focus({ preventScroll: true });
-    } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+    } else if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      resolveShortcutKey(event) === "s"
+    ) {
       event.preventDefault();
       if (!isTitleTooLong) save();
     }
