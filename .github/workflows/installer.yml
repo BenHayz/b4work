@@ -75,7 +75,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
@@ -90,6 +90,7 @@ jobs:
 
   install:
     needs: package
+    if: always() && !cancelled() && needs.package.result == 'success'
     strategy:
       fail-fast: false
       matrix:
@@ -114,11 +115,12 @@ jobs:
 
   mac-app:
     needs: package
+    if: always() && !cancelled() && needs.package.result == 'success'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
@@ -147,7 +149,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
