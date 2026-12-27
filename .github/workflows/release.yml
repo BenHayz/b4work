@@ -1,17 +1,78 @@
 name: Release
 
 # Checks a version, tries it on every system and prepares its release as a draft. Someone has to
-# read and publish that. See docs/RELEASING.md.
+# read and publish that. Runs automatically as a trial on pull requests that change B4WORK_VERSION,
+# this workflow, or scripts/release-notes.mjs (without creating a release). See docs/RELEASING.md.
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/release-notes.mjs
+      - packages/contracts/src/index.ts
   workflow_dispatch: # A trial: everything except the release
 
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.changed.outputs.should_run }}
+    steps:
+      - name: Check out pull request history
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: changed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "Running Release workflow for $EVENT_NAME." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+
+          if git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null 2>&1; then
+            changed_files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+            version_diff="$(git diff -U0 "$BASE_SHA...$HEAD_SHA" -- packages/contracts/src/index.ts)"
+          else
+            changed_files="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")"
+            version_diff="$(git diff -U0 "$BASE_SHA" "$HEAD_SHA" -- packages/contracts/src/index.ts)"
+          fi
+
+          if printf '%s\n' "$changed_files" | grep -xE '\.github/workflows/release\.yml|scripts/release-notes\.mjs' >/dev/null; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "Release workflow or release-notes script changed; running Release trial." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if printf '%s\n' "$version_diff" | awk '/^[+-]/ && !/^(\+\+\+|---) / && /(^|[^A-Za-z0-9_])B4WORK_VERSION([^A-Za-z0-9_]|$)/ { found = 1 } END { exit !found }'; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "B4WORK_VERSION changed in packages/contracts/src/index.ts; running Release trial." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "should_run=false" >> "$GITHUB_OUTPUT"
+          echo "Neither B4WORK_VERSION nor release files changed; skipping Release trial." >> "$GITHUB_STEP_SUMMARY"
+
   notes:
+    needs: check
+    if: needs.check.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,18 +96,21 @@ jobs:
           retention-days: 1
 
   checks:
-    needs: notes
+    needs: [check, notes]
+    if: needs.check.outputs.should_run == 'true'
     uses: ./.github/workflows/ci.yml
 
   installer:
-    needs: notes
+    needs: [check, notes]
+    if: needs.check.outputs.should_run == 'true'
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/installer.yml
 
   draft:
-    needs: [checks, installer]
+    needs: [check, checks, installer]
+    if: needs.check.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -55,7 +119,7 @@ jobs:
       - uses: actions/download-artifact@v8 # The files that the installer was tried with
       - run: npm pack ./b4work && mv b4work-*.tgz b4work.tgz && tar -tzf b4work.tgz
       - name: Prepare the release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: >
           gh release create "$GITHUB_REF_NAME" b4work.tgz --draft --verify-tag
           --title "B4Work ${GITHUB_REF_NAME#v}" --notes-file notes/notes.md
