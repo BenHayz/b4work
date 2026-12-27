@@ -138,10 +138,15 @@ export {
   REVERSIBLE_ACTIONS,
 } from "./mappers.ts";
 export { exportVaultMirror, importVaultMirror, parseMirrorMarkdown } from "./mirror.ts";
+export type { ResolveSafeFolderOptions, ValidatedFolderResult } from "./mirrorPaths.ts";
 export {
+  describeFolderFsError,
   resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
   resolveSafeMirrorDir,
+  translateFolderFsError,
+  validateMirrorExportDir,
+  validateMirrorImportDir,
 } from "./mirrorPaths.ts";
 export {
   computeNextOccurrenceDate,

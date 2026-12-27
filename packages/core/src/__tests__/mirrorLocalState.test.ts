@@ -1,6 +1,7 @@
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { B4WorkError } from "../errors.ts";
@@ -43,6 +44,7 @@ function listEntityMarkdownFiles(root: string): string[] {
 
 function copySqliteDb(srcDbPath: string, dstDbPath: string): void {
   // Checkpoint WAL by opening & closing via B4WorkCore before copying, or copy directly after close.
+  mkdirSync(dirname(dstDbPath), { recursive: true });
   copyFileSync(srcDbPath, dstDbPath);
 }
 
@@ -57,8 +59,8 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
   it("never empties or overwrites another B4Work's 71-file folder from a new empty B4Work (with or without manifest)", () => {
     const workDir = makeTempDir();
     const vaultDir = join(workDir, "shared-vault");
-    const core1 = new B4WorkCore(join(workDir, "db1.sqlite"));
-    const core2 = new B4WorkCore(join(workDir, "db2.sqlite"));
+    const core1 = new B4WorkCore(join(workDir, "data1", "db1.sqlite"));
+    const core2 = new B4WorkCore(join(workDir, "data2", "db2.sqlite"));
 
     try {
       const spWork = core1.createSpace({ name: "Work", template: "project" });
@@ -146,8 +148,8 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
   it("protects newer files and diverged edits when an older backup writes to a newer folder, fixes conflict wording, and supports Overwrite all", () => {
     const workDir = makeTempDir();
     const vaultDir = join(workDir, "shared-vault");
-    const db1Path = join(workDir, "db1.sqlite");
-    const db2Path = join(workDir, "db2-older-backup.sqlite");
+    const db1Path = join(workDir, "data1", "db1.sqlite");
+    const db2Path = join(workDir, "data2", "db2-older-backup.sqlite");
 
     let core1 = new B4WorkCore(db1Path);
     let planId: string;
@@ -263,8 +265,8 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
     for (const simulateUpgrade of [false, true]) {
       const workDir = makeTempDir();
       const vaultDir = join(workDir, "shared-vault");
-      const db1Path = join(workDir, "db1.sqlite");
-      const db2Path = join(workDir, "db2.sqlite");
+      const db1Path = join(workDir, "data1", "db1.sqlite");
+      const db2Path = join(workDir, "data2", "db2.sqlite");
 
       let core1 = new B4WorkCore(db1Path);
       let planId: string;
@@ -327,8 +329,8 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
   it("handles renamed pages cleanly: normal rename is not counted as removed, and stale B4Work #2 never wipes or duplicates B4Work #1's renamed file", () => {
     const workDir = makeTempDir();
     const vaultDir = join(workDir, "shared-vault");
-    const db1Path = join(workDir, "db1.sqlite");
-    const db2Path = join(workDir, "db2.sqlite");
+    const db1Path = join(workDir, "data1", "db1.sqlite");
+    const db2Path = join(workDir, "data2", "db2.sqlite");
 
     let core1 = new B4WorkCore(db1Path);
     let pageAId: string;
@@ -402,9 +404,9 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
   it("imports another B4Work's pages keeping original IDs without duplicating on subsequent syncs, keeps items in folder, and stays safe after Undo", () => {
     const workDir = makeTempDir();
     const vaultDir = join(workDir, "shared-vault");
-    const core1 = new B4WorkCore(join(workDir, "db1.sqlite"));
-    const core2 = new B4WorkCore(join(workDir, "db2.sqlite"));
-    const core3 = new B4WorkCore(join(workDir, "db3-undo.sqlite"));
+    const core1 = new B4WorkCore(join(workDir, "data1", "db1.sqlite"));
+    const core2 = new B4WorkCore(join(workDir, "data2", "db2.sqlite"));
+    const core3 = new B4WorkCore(join(workDir, "data3", "db3-undo.sqlite"));
 
     try {
       const spWork1 = core1.createSpace({ name: "Work", template: "project" });
@@ -541,7 +543,7 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
   it("still prunes files when the same B4Work deletes/archives entities or deletes a Space, while keeping hand-edited files safe", () => {
     const workDir = makeTempDir();
     const vaultDir = join(workDir, "vault");
-    const core = new B4WorkCore(join(workDir, "db.sqlite"));
+    const core = new B4WorkCore(join(workDir, "data", "db.sqlite"));
     try {
       const spKeep = core.createSpace({ name: "Keep", template: "project" });
       const spDrop = core.createSpace({ name: "Drop", template: "project" });
@@ -623,8 +625,8 @@ describe("Vault Mirror local DB state (Issue #176 — two databases, one shared 
   it("bridges upgrades seamlessly from <=1.7.0 (empty mirror_state) while refusing to prune foreign entities", () => {
     const workDir = makeTempDir();
     const vaultDir = join(workDir, "vault");
-    const core1 = new B4WorkCore(join(workDir, "db1.sqlite"));
-    const core2 = new B4WorkCore(join(workDir, "db2.sqlite"));
+    const core1 = new B4WorkCore(join(workDir, "data1", "db1.sqlite"));
+    const core2 = new B4WorkCore(join(workDir, "data2", "db2.sqlite"));
 
     try {
       const pEdit = core1.createPage({ spaceId: null, title: "Edited In DB", contentMd: "v1" });
