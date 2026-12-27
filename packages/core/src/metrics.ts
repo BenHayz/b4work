@@ -9,7 +9,7 @@ import {
   recentDateKeys,
   shiftDateKey,
 } from "@b4work/contracts";
-import { type CoreContext, SAMPLE_ACTOR } from "./context.ts";
+import { type AgentSpaceScope, type CoreContext, SAMPLE_ACTOR } from "./context.ts";
 import { listHabits, readHabitDays } from "./habits.ts";
 import { listSpaces } from "./spaces.ts";
 
@@ -130,9 +130,18 @@ function compareEstimates(
     : { items: sums.items, estimatedMinutes: sums.estimated, focusMinutes: sums.spent };
 }
 
+function isSpaceVisible(spaceId: string | null, agentSpaceScope?: AgentSpaceScope): boolean {
+  if (!agentSpaceScope) return true;
+  if (spaceId === null) return agentSpaceScope.allowsGlobal;
+  return agentSpaceScope.allowedSpaceIds.includes(spaceId);
+}
+
 /** On which of these days each habit was done, and on how many it was meant to be. */
-function countHabitDays(ctx: CoreContext, dateKeys: string[]) {
-  const habits = listHabits(ctx, { dateKey: dateKeys.at(-1) }).map(({ habit }) => habit);
+function countHabitDays(ctx: CoreContext, dateKeys: string[], agentSpaceScope?: AgentSpaceScope) {
+  const habits = listHabits(ctx, { dateKey: dateKeys.at(-1) })
+    .map(({ habit }) => habit)
+    .filter(({ spaceId }) => isSpaceVisible(spaceId, agentSpaceScope));
+  if (habits.length === 0) return { done: [], habits: [] };
   const ids = habits.map(({ id }) => id);
   const daysOf = readHabitDays(ctx, ids, dateKeys);
   const done = ids.flatMap((id) =>
@@ -148,7 +157,7 @@ function countHabitDays(ctx: CoreContext, dateKeys: string[]) {
     .all(JSON.stringify(ids)) as Array<{ id: string; dateKey: string }>;
   return {
     done,
-    habits: habits.map(({ id, title, color, targetPerWeek, createdAt }): MetricsHabit => {
+    habits: habits.map(({ id, title, color, spaceId, targetPerWeek, createdAt }): MetricsHabit => {
       // It is only expected since it began, which can be before someone wrote it down here
       const added = getLocalDateKey(new Date(createdAt));
       const firstDone = firstDays.find((first) => first.id === id)?.dateKey ?? added;
@@ -158,6 +167,7 @@ function countHabitDays(ctx: CoreContext, dateKeys: string[]) {
         id,
         title,
         color,
+        spaceId,
         daysDone: done.filter((day) => day.id === id).length,
         daysPlanned: Math.max(1, Math.round((targetPerWeek / 7) * days)),
       };
@@ -191,7 +201,11 @@ export function summarizeSpace(
 /** What got done in this many days, the last of which is `dateKey`. */
 export function summarizeDays(
   ctx: CoreContext,
-  { days, dateKey }: { days: number; dateKey: string },
+  {
+    days,
+    dateKey,
+    agentSpaceScope,
+  }: { days: number; dateKey: string; agentSpaceScope?: AgentSpaceScope },
 ): MetricsSummary {
   const modules = ctx.listEffectiveModules();
   const isUsed = (id: ModuleId) =>
@@ -201,14 +215,21 @@ export function summarizeDays(
   const from = shiftDateKey(dateKey, 1 - days);
   const isBefore = (entry: { dateKey: string }) => entry.dateKey < from;
   const isNow = (entry: { dateKey: string }) => entry.dateKey >= from;
+  const visible = (spaceId: string | null) => isSpaceVisible(spaceId, agentSpaceScope);
   const both = { from: shiftDateKey(from, -days), to: dateKey, spaceId: null };
-  const allItems = listDoneItems(ctx, both);
-  const allFocus = isUsed("today") ? listFocusTime(ctx, both) : [];
+  const allItems = listDoneItems(ctx, both).filter(({ spaceId }) => visible(spaceId));
+  const allFocus = isUsed("today")
+    ? listFocusTime(ctx, both).filter(({ spaceId }) => visible(spaceId))
+    : [];
   const items = allItems.filter(isNow);
   const focus = allFocus.filter(isNow);
   const { done: habitDays, habits } = isUsed("habits")
-    ? countHabitDays(ctx, dateKeys)
+    ? countHabitDays(ctx, dateKeys, agentSpaceScope)
     : { done: [], habits: [] };
+  const visibleSpaces = [
+    ...listSpaces(ctx).filter((space) => visible(space.id)),
+    ...(visible(null) ? [null] : []),
+  ];
 
   return {
     days: dateKeys.map((day) => {
@@ -221,7 +242,7 @@ export function summarizeDays(
     }),
     total: addUp(items, focus),
     before: addUp(allItems.filter(isBefore), allFocus.filter(isBefore)),
-    spaces: [...listSpaces(ctx), null]
+    spaces: visibleSpaces
       .map((space) => {
         const isInSpace = (entry: { spaceId: string | null }) =>
           entry.spaceId === (space?.id ?? null);

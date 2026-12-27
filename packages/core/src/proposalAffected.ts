@@ -4,11 +4,14 @@ import type {
   ProposalAffected,
   ProposalAffectedItem,
   ProposalDiffAction,
+  SpaceTemplate,
 } from "@b4work/contracts";
 import { capitalize, countOf } from "@b4work/contracts/words";
+import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
 import type { CoreContext } from "./context.ts";
 import { getCycle, listOpenItemIds } from "./cycles.ts";
 import { findMatchingLabelForSpace, getLabel } from "./labels.ts";
+import { listRawModuleConfigs } from "./modules.ts";
 import { getTodaySummary } from "./today.ts";
 
 /** The most IDs one bulk command accepts, so every item a proposal names gets listed. */
@@ -779,6 +782,32 @@ export function describeProposalNotes(
             : `${countOf(repeating, "repeating item")} won't repeat again`,
         );
       }
+    }
+    return notes;
+  }
+
+  if (commandId === "habits.delete" && typeof payload.id === "string") {
+    const exists = ctx.conn.db
+      .prepare("SELECT 1 FROM habits WHERE id = ? AND deleted_at IS NULL")
+      .get(payload.id);
+    if (exists) {
+      const { cnt } = ctx.conn.db
+        .prepare("SELECT COUNT(*) AS cnt FROM habit_entries WHERE habit_id = ? AND completed = 1")
+        .get(payload.id) as { cnt: number };
+      notes.push(cnt > 0 ? `Also deletes ${countOf(cnt, "ticked day")}` : "No ticked days yet");
+    }
+    return notes;
+  }
+
+  if (commandId === "spaces.create") {
+    const rawTemplate = typeof payload.template === "string" ? payload.template : "project";
+    const template: SpaceTemplate =
+      rawTemplate in SPACE_TEMPLATES ? (rawTemplate as SpaceTemplate) : "project";
+    const agentsState = resolveEffectiveModules(listRawModuleConfigs(ctx, null), {
+      spaceTemplate: template,
+    }).find((mod) => mod.manifest.id === "agents");
+    if (agentsState && !agentsState.effectiveEnabled) {
+      notes.push("Agents will be switched off in this Space, so they won't be able to see it");
     }
     return notes;
   }

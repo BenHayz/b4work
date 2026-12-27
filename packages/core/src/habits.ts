@@ -10,6 +10,7 @@ import type {
 } from "@b4work/contracts";
 import {
   DateKeySchema,
+  MAX_HABIT_HISTORY_DAYS,
   diffDateKeys,
   formatHumanDateKey,
   mondayOf,
@@ -146,6 +147,35 @@ export function getHabit(ctx: CoreContext, id: string): Habit | null {
   return habit;
 }
 
+/** Logged entries (completed or with a note) for these habits between `from` and `to`, inclusive. */
+function readHabitRangeEntries(
+  ctx: CoreContext,
+  habitIds: string[],
+  from: string,
+  to: string,
+): Map<string, HabitDayCell[]> {
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT habit_id, date_key, completed, note
+       FROM habit_entries
+       WHERE habit_id IN (SELECT value FROM json_each(?))
+         AND date_key >= ? AND date_key <= ?
+         AND (completed = 1 OR note != '')
+       ORDER BY date_key ASC`,
+    )
+    .all(JSON.stringify(habitIds), from, to) as unknown as HabitEntryRow[];
+  const byHabit = new Map<string, HabitDayCell[]>(habitIds.map((id) => [id, []]));
+  for (const row of rows) {
+    const cell: HabitDayCell = {
+      dateKey: row.date_key,
+      completed: Boolean(row.completed),
+      ...(row.note ? { note: row.note } : {}),
+    };
+    byHabit.get(row.habit_id)?.push(cell);
+  }
+  return byHabit;
+}
+
 /** The habits of the whole app or of one Space, and how each one is going on a day. */
 export function listHabits(
   ctx: CoreContext,
@@ -154,11 +184,33 @@ export function listHabits(
     spaceId?: string | null;
     includeArchived?: boolean;
     archivedOnly?: boolean;
+    from?: string;
+    to?: string;
   } = {},
 ): HabitWithProgress[] {
   ctx.assertModuleEnabled("habits", options.spaceId ?? null);
   const today = options.dateKey ?? ctx.todayDateKey();
   assertValidDateKey(today);
+
+  let range: { from: string; to: string } | null = null;
+  if (options.from !== undefined || options.to !== undefined) {
+    if (options.from === undefined) {
+      throw new B4WorkError("VALIDATION", 'Give "from" as well when setting "to"');
+    }
+    assertValidDateKey(options.from);
+    const rangeTo = options.to ?? today;
+    assertValidDateKey(rangeTo);
+    if (options.from > rangeTo) {
+      throw new B4WorkError("VALIDATION", '"from" must be on or before "to"');
+    }
+    if (diffDateKeys(options.from, rangeTo) + 1 > MAX_HABIT_HISTORY_DAYS) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Date range cannot exceed ${MAX_HABIT_HISTORY_DAYS} days`,
+      );
+    }
+    range = { from: options.from, to: rangeTo };
+  }
 
   const clauses: string[] = [
     "h.deleted_at IS NULL",
@@ -205,6 +257,7 @@ export function listHabits(
   const ids = habits.map((habit) => habit.id);
   const recentDays = readHabitDays(ctx, ids, recentDateKeys(today, 14));
   const daysByWeek = countHabitDaysByWeek(ctx, ids, today);
+  const rangeEntries = range ? readHabitRangeEntries(ctx, ids, range.from, range.to) : null;
 
   return habits.map((habit) => {
     const days = recentDays.get(habit.id) ?? [];
@@ -223,6 +276,7 @@ export function listHabits(
       ),
       totalCompletions: [...weeks.values()].reduce((sum, count) => sum + count, 0),
       recentDays: days,
+      ...(rangeEntries ? { rangeDays: rangeEntries.get(habit.id) ?? [] } : {}),
     };
   });
 }

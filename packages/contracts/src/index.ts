@@ -1329,6 +1329,8 @@ export const HabitWithProgressSchema = z.object({
   totalCompletions: z.number().int(),
   /** The last two weeks, with today at the end. */
   recentDays: z.array(HabitDayCellSchema),
+  /** Logged days within an explicitly requested `[from, to]` range (completed or with a note). */
+  rangeDays: z.array(HabitDayCellSchema).optional(),
 });
 export type HabitWithProgress = z.infer<typeof HabitWithProgressSchema>;
 
@@ -1372,6 +1374,8 @@ export const ListHabitsQuerySchema = z.object({
   spaceId: z.string().optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
   archivedOnly: z.enum(["true", "false"]).optional(),
+  from: DateKeySchema.optional(),
+  to: DateKeySchema.optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -1546,6 +1550,8 @@ export const ProposalDiffSummarySchema = z.object({
   entityId: z.string().nullable(),
   /** Null with an `entityId` means the target no longer exists. */
   entityTitle: z.string().nullable(),
+  /** Optional scope qualification for the headline, e.g. "in Band" or "in all Spaces". */
+  entityScope: z.string().nullable().optional(),
   action: ProposalDiffActionSchema,
   fields: z.array(FieldChangeSchema),
   affected: ProposalAffectedSchema.optional(),
@@ -2420,6 +2426,7 @@ export const MetricsHabitSchema = z.object({
   id: z.string(),
   title: z.string(),
   color: z.string(),
+  spaceId: z.string().nullable().optional(),
   daysDone: CountSchema,
   /** What its goal comes to, for the days since it began. */
   daysPlanned: CountSchema,
