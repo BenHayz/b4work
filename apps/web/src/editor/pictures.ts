@@ -2,7 +2,12 @@ import { readFileAddress } from "@b4work/contracts/files";
 import { type Editor, mergeAttributes, Node } from "@tiptap/core";
 import type { Node as PageNode } from "@tiptap/pm/model";
 import { type EditorState, NodeSelection, Plugin } from "@tiptap/pm/state";
-import { missingPicture } from "../lib/files.ts";
+import {
+  externalPictureSite,
+  isAllowedPictureAddress,
+  missingPicture,
+  scrubUrlControlChars,
+} from "../lib/files.ts";
 import { readStored, writeStored } from "../lib/useStoredState.ts";
 
 const SHOWN_SITES_KEY = "b4-picture-sites";
@@ -14,15 +19,17 @@ function shownSites(): string[] {
   return Array.isArray(stored) ? stored.filter((site) => typeof site === "string") : [];
 }
 
-/** The site that a picture comes from, or nothing when it is on this computer. */
+/** The site that a picture comes from, or nothing when it is not an external web picture. */
 export function siteOf(address: string): string | null {
-  try {
-    const url = new URL(address, window.location.href);
-    if (!/^https?:$/.test(url.protocol)) return null;
-    return url.origin === window.location.origin ? null : url.host;
-  } catch {
-    return null;
-  }
+  return externalPictureSite(address);
+}
+
+/** Whether a picture can currently be opened in the large viewer without bypassing site consent. */
+export function canOpenPicture(address: string): boolean {
+  const normalized = scrubUrlControlChars(address);
+  if (readFileAddress(normalized) !== null) return true;
+  const site = siteOf(normalized);
+  return site !== null && shownSites().includes(site);
 }
 
 /** Loads pictures from this site from now on. */
@@ -52,8 +59,7 @@ export const Picture = Node.create({
 
   parseHTML() {
     // The data of a whole picture is too long for a page, and other addresses only work elsewhere
-    const isKept = (address: string) =>
-      /^https?:/i.test(address) || readFileAddress(address) !== null;
+    const isKept = (address: string) => isAllowedPictureAddress(address);
     return [{ tag: "img[src]", getAttrs: (img) => isKept(img.getAttribute("src") ?? "") && null }];
   },
 
@@ -99,7 +105,7 @@ export const Picture = Node.create({
             // The first click selected it, and the second one took that away
             const selection = NodeSelection.create(view.state.doc, nodePlace);
             view.dispatch(view.state.tr.setSelection(selection));
-            editor.storage.host.current.onOpenPicture?.();
+            if (canOpenPicture(node.attrs.src)) editor.storage.host.current.onOpenPicture?.();
             return true;
           },
         },
@@ -110,22 +116,31 @@ export const Picture = Node.create({
 
 function drawPicture(dom: HTMLElement, node: PageNode): void {
   const { src, alt, title } = node.attrs;
-  const site = siteOf(src);
-  if (site === null || shownSites().includes(site)) {
+  const normalized = scrubUrlControlChars(src);
+  const isOwnFile = readFileAddress(normalized) !== null;
+  const site = isOwnFile ? null : siteOf(normalized);
+  if (isOwnFile || (site !== null && shownSites().includes(site))) {
     const picture = document.createElement("img");
     picture.referrerPolicy = "no-referrer";
     picture.alt = alt;
     if (title) picture.title = title;
-    picture.addEventListener("error", () => dom.replaceChildren(note(missingPicture(src, alt))));
-    picture.src = src;
+    picture.addEventListener("error", () =>
+      dom.replaceChildren(note(missingPicture(normalized, alt))),
+    );
+    picture.src = normalized;
     dom.replaceChildren(picture);
     return;
   }
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = `Show pictures from ${site}`;
-  button.addEventListener("click", () => showPicturesFrom(site));
-  dom.replaceChildren(note(alt || "Picture"), button);
+  if (site !== null) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = `Show pictures from ${site}`;
+    button.addEventListener("click", () => showPicturesFrom(site));
+    dom.replaceChildren(note(alt || "Picture"), button);
+    return;
+  }
+  // Never fetch disallowed internal addresses (such as `/api/...`) or unsafe schemes
+  dom.replaceChildren(note(missingPicture("", alt)));
 }
 
 export function selectedPicture(
@@ -143,12 +158,13 @@ export function selectedPicture(
  * addresses, but a new address has to be one on the web.
  */
 export function savePicture(editor: Editor, address: string, description: string): boolean {
-  const isNew = selectedPicture(editor.state)?.address !== address;
-  if (isNew && !/^https?:\/\/[^/]/i.test(address)) return false;
-  const site = siteOf(address);
+  const normalized = scrubUrlControlChars(address);
+  const isNew = selectedPicture(editor.state)?.address !== normalized;
+  const site = siteOf(normalized);
+  if (isNew && site === null) return false;
   // Whoever adds a picture wants to see it
   if (site) showPicturesFrom(site);
-  const attrs = { src: address, alt: description };
+  const attrs = { src: normalized, alt: description };
   const chain = editor.chain().focus();
   return selectedPicture(editor.state)
     ? chain.updateAttributes(Picture.name, attrs).run()

@@ -74,6 +74,64 @@ describe("formatted Markdown", () => {
     }
   });
 
+  it("blocks internal app picture addresses outside /files/... and renders them like broken pictures", () => {
+    const id = "a".repeat(32);
+    const sameOrigin = `${window.location.origin}/api/export?format=json`;
+    const blockedSources = [
+      '<img src="/api/export?format=json">',
+      '<img src="/api/export?format=json" alt="Full export">',
+      "![Traversal](/files/../api/export?format=json)",
+      `![DotDot](/files/${id}/..)`,
+      `![Encoded](/files/${id}/..%2f..%2fapi%2fexport)`,
+      "![NoFile](/files)",
+      "![SlashOnly](/files/)",
+      "![BadId](/files/not-a-real-id/plan.png)",
+      `![Query](/files/${id}/plan.png?format=json)`,
+      `![Hash](/files/${id}/plan.png#part)`,
+      "![Relative](api/export?format=json)",
+      "![Parent](../api/export?format=json)",
+      `![SameOrigin](${sameOrigin})`,
+      '<img src="/api/export?format=json" alt="[[Not a page]]">',
+    ];
+    const droppedSources = [
+      '<img src="//evil.test/track.png">',
+      '<img src="/\\evil.test/track.png">',
+      '<img src="javascript:alert(1)">',
+      '<img src="file:///etc/passwd">',
+      '<img src="blob:http://127.0.0.1:4310/abc">',
+    ];
+    const markdown = [...blockedSources, ...droppedSources, `![Good](/files/${id}/plan.png)`].join(
+      "\n\n",
+    );
+
+    const text = formatted(markdown, { linkRemoteImages: true });
+
+    // Only the genuine /files/<32hex>/<name> picture stays an <img>
+    const imgs = [...text.querySelectorAll("img")];
+    expect(imgs.map((img) => img.getAttribute("src"))).toEqual([`/files/${id}/plan.png`]);
+
+    // Every blocked internal address renders the same placeholder as a broken picture, never a fetch
+    const notices = [...text.querySelectorAll(".picture > span")].map((el) => el.textContent);
+    expect(notices).toEqual([
+      "Could not load this picture",
+      "Could not load this picture: Full export",
+      "Could not load this picture: Traversal",
+      "Could not load this picture: DotDot",
+      "Could not load this picture: Encoded",
+      "Could not load this picture: NoFile",
+      "Could not load this picture: SlashOnly",
+      "Could not load this picture: BadId",
+      "Could not load this picture: Query",
+      "Could not load this picture: Hash",
+      "Could not load this picture: Relative",
+      "Could not load this picture: Parent",
+      "Could not load this picture: SameOrigin",
+      "Could not load this picture: [[Not a page]]",
+    ]);
+    // Wiki-link syntax inside a blocked picture's alt text must stay plain text
+    expect(text.querySelector("button[data-page]")).toBeNull();
+  });
+
   it("knows the line of each checkbox, also next to things that only look like one", () => {
     const linesOf = (lines: string[]) =>
       [...formatted(lines.join("\n"), { interactiveChecklists: true }).querySelectorAll("input")]

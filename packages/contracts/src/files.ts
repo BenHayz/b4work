@@ -27,12 +27,15 @@ const ADDRESS_RE = /^\/files\/([0-9a-f]{32})\/([^\s/\\?#]+)$/;
 export function readFileAddress(address: string): FileAddress | null {
   const [, id, name] = ADDRESS_RE.exec(address) ?? [];
   if (!id || !name) return null;
+  let decoded = name;
   try {
     // Browsers and Markdown readers write "ü" as "%C3%BC"
-    return { id, name: decodeURIComponent(name) };
+    decoded = decodeURIComponent(name);
   } catch {
-    return { id, name };
+    decoded = name;
   }
+  if (decoded === "." || decoded === ".." || /[/\\]/.test(decoded)) return null;
+  return { id, name: decoded };
 }
 
 /** What browsers show by themselves, by the ending of its name. They save everything else. */
