@@ -11,9 +11,15 @@ import {
   useState,
 } from "react";
 import { missingPicture } from "../lib/files.ts";
-import { markdownToSafePreviewHtml } from "../lib/markdown.ts";
+import {
+  MARKDOWN_PREVIEW_INITIAL_CHARS,
+  MARKDOWN_PREVIEW_LONG_THRESHOLD,
+  renderSafePreviewHtml,
+  sliceMarkdownPreview,
+} from "../lib/markdown.ts";
 import { mentionedItemQuery } from "../lib/mentions.ts";
 import { useUpdateItem } from "../lib/useItemMutations.ts";
+import { QUIET_BUTTON } from "./buttonStyles.ts";
 import { PictureViewer, type ShownPicture } from "./PictureViewer.tsx";
 
 /** The items that a text mentions, by what it calls them. */
@@ -49,20 +55,27 @@ export function MarkdownPreview(props: {
 }) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [openPicture, setOpenPicture] = useState<ShownPicture | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const updateItem = useUpdateItem();
   const { markdown, linkRemoteImages } = props;
+  const isLong = markdown.length > MARKDOWN_PREVIEW_LONG_THRESHOLD;
+  const isTruncated = isLong && !showAll;
+  const displayedMarkdown = useMemo(
+    () => (isTruncated ? sliceMarkdownPreview(markdown, MARKDOWN_PREVIEW_INITIAL_CHARS) : markdown),
+    [isTruncated, markdown],
+  );
   const interactiveChecklists = Boolean(props.onChange);
   const wikiLinks = Boolean(props.onOpenPage);
-  const mentionedItems = useMentionedItems(markdown);
-  const html = useMemo(
+  const mentionedItems = useMentionedItems(displayedMarkdown);
+  const { html } = useMemo(
     () =>
-      markdownToSafePreviewHtml(markdown, {
+      renderSafePreviewHtml(displayedMarkdown, {
         interactiveChecklists,
         wikiLinks,
         linkRemoteImages,
         mentionedItem: (id) => mentionedItems.get(id.toLowerCase()),
       }),
-    [markdown, interactiveChecklists, wikiLinks, linkRemoteImages, mentionedItems],
+    [displayedMarkdown, interactiveChecklists, wikiLinks, linkRemoteImages, mentionedItems],
   );
 
   function tick(line: number, linkedMentionId?: string) {
@@ -115,22 +128,53 @@ export function MarkdownPreview(props: {
       return;
     }
     // Selecting text to copy it ends in a click too
-    if (target.closest("a, summary") || window.getSelection()?.isCollapsed === false) return;
+    if (target.closest("a, summary, button") || window.getSelection()?.isCollapsed === false) {
+      return;
+    }
     props.onClickText?.(e);
   }
 
   return (
     <>
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the buttons and links inside work with the keyboard, and callers of onClickText add a button of their own */}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks inside rendered markdown; interactive elements inside are keyboard-accessible */}
-      <div
-        ref={boxRef}
-        onClick={handleClick}
-        onErrorCapture={showMissingPicture}
-        className={`b4-document ${props.className ?? ""}`}
-        // biome-ignore lint/security/noDangerouslySetInnerHtml: markdownToSafePreviewHtml only lets known-safe HTML through
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      {isTruncated ? (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: the buttons and links inside work with the keyboard, and callers of onClickText add a button of their own
+        // biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks inside rendered markdown; interactive elements inside are keyboard-accessible
+        <div
+          ref={boxRef}
+          onClick={handleClick}
+          onErrorCapture={showMissingPicture}
+          className={props.className}
+        >
+          <div
+            className="b4-document"
+            // biome-ignore lint/security/noDangerouslySetInnerHtml: renderSafePreviewHtml only lets known-safe HTML through
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+          <div className="mt-3 flex items-center gap-2 border-t border-border-subtle pt-2">
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                setShowAll(true);
+              }}
+              className={QUIET_BUTTON}
+            >
+              Show all ({markdown.length.toLocaleString("en-US")} characters)
+            </button>
+          </div>
+        </div>
+      ) : (
+        // biome-ignore lint/a11y/useKeyWithClickEvents: the buttons and links inside work with the keyboard, and callers of onClickText add a button of their own
+        // biome-ignore lint/a11y/noStaticElementInteractions: delegates clicks inside rendered markdown; interactive elements inside are keyboard-accessible
+        <div
+          ref={boxRef}
+          onClick={handleClick}
+          onErrorCapture={showMissingPicture}
+          className={`b4-document ${props.className ?? ""}`}
+          // biome-ignore lint/security/noDangerouslySetInnerHtml: renderSafePreviewHtml only lets known-safe HTML through
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      )}
       {openPicture && <PictureViewer picture={openPicture} onClose={() => setOpenPicture(null)} />}
     </>
   );

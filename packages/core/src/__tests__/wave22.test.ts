@@ -35,13 +35,13 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       const capped = core.extendFocusSession({ id: session.id, addMinutes: 120 }); // clamped to 240m
       expect(capped.plannedMinutes).toBe(240);
       expect(() => core.extendFocusSession({ id: session.id, addMinutes: 5 })).toThrow(
-        /240-minute maximum/i,
+        /at most 4 hours/i,
       );
 
       // Extending completed session rejected (409)
       core.completeFocusSession({ id: session.id, actualMinutes: 30 });
       expect(() => core.extendFocusSession({ id: session.id, addMinutes: 5 })).toThrow(
-        /already completed/i,
+        /already finished/i,
       );
     } finally {
       core.close();
@@ -149,12 +149,12 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       const pastCapExpired = core.startFocusSession({ plannedMinutes: 25, label: "Overnight" });
       now = new Date("2026-12-22T20:00:00.000Z"); // 240m elapsed
       expect(() => core.extendFocusSession({ id: pastCapExpired.id, addMinutes: 5 })).toThrow(
-        /240-minute maximum/i,
+        /4 hours long/i,
       );
       expect(core.getActiveFocusSession()?.plannedMinutes).toBe(25);
       now = new Date("2026-12-22T21:00:00.000Z"); // 300m elapsed
       expect(() => core.extendFocusSession({ id: pastCapExpired.id, addMinutes: 15 })).toThrow(
-        /240-minute maximum/i,
+        /4 hours long/i,
       );
       expect(core.getActiveFocusSession()?.plannedMinutes).toBe(25);
     } finally {
@@ -270,26 +270,25 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       core.undoEvent(undoRestoreEv.id);
       expect(core.getItem(childItem.id)?.parentId).toBeNull();
 
-      // Page restore heals linkedItemId pointing to still-deleted parentItem with a plain-language note
+      // Page restore keeps linkedItemId pointing to an item still in Trash (#66), just as an active
+      // page keeps its link when its item is deleted, so restoring either order preserves the link.
       const restoredPage = core.restoreFromTrash({ entityType: "page", id: page.id });
-      expect(
-        restoredPage.warnings.some((w) => /Parent Epic.*in the trash.*belongs to no item/i.test(w)),
-      ).toBe(true);
-      expect(core.getPage(page.id)?.linkedItemId).toBeNull();
+      expect(restoredPage.warnings).toEqual([]);
+      expect(core.getPage(page.id)?.linkedItemId).toBe(parentItem.id);
 
       // Daily log uniqueness collision guard on restore
       const log1 = core.upsertDailyLog({ dateKey: "2026-12-22", spaceId: null, contentMd: "v1" });
       core.deletePage(log1.id);
       core.upsertDailyLog({ dateKey: "2026-12-22", spaceId: null, contentMd: "v2" });
       expect(() => core.restoreFromTrash({ entityType: "page", id: log1.id })).toThrow(
-        /daily log already exists/i,
+        /already a daily log/i,
       );
 
       // Module gating: disabling Habits hides deleted habits from Trash and blocks restore
       core.setModuleConfig("habits", { globalMode: "disabled" });
       expect(core.listTrash({ entityType: "habit" })).toEqual([]);
       expect(() => core.restoreFromTrash({ entityType: "habit", id: habit.id })).toThrow(
-        /disabled/i,
+        /Habits is off/i,
       );
       core.setModuleConfig("habits", { globalMode: "enabled" });
       expect(core.restoreFromTrash({ entityType: "habit", id: habit.id }).id).toBe(habit.id);
@@ -311,7 +310,7 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       core.deleteItem(b.id);
       core.updateItem(a.id, { blockedByIds: [c.id] });
       // Now restoring B from Trash would close A -> C -> B -> A! Must reject!
-      expect(() => core.restoreFromTrash({ entityType: "item", id: b.id })).toThrow(/cycle/i);
+      expect(() => core.restoreFromTrash({ entityType: "item", id: b.id })).toThrow(/in a loop/i);
     } finally {
       core.close();
     }
@@ -348,14 +347,16 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
     try {
       // NF-1: non-integer addMinutes rejected
       const sess = core.startFocusSession({ plannedMinutes: 25, label: "Guard Test" });
-      expect(() => core.extendFocusSession({ id: sess.id, addMinutes: 0.6 })).toThrow(/integer/i);
+      expect(() => core.extendFocusSession({ id: sess.id, addMinutes: 0.6 })).toThrow(
+        /between 1 and 120 minutes/i,
+      );
       core.extendFocusSession({ id: sess.id, addMinutes: 10 });
       const extEv = core.listEvents({ limit: 5 }).find((e) => e.action === "focus.extended");
       expect(extEv).toBeTruthy();
 
       // MF-3: cannot undo focus.extended after session completes!
       core.completeFocusSession({ id: sess.id, actualMinutes: 25 });
-      expect(() => core.undoEvent(extEv?.id ?? "")).toThrow(/after the session has ended/i);
+      expect(() => core.undoEvent(extEv?.id ?? "")).toThrow(/already ended/i);
 
       // MF-1: restoreFromTrash throws clean CONFLICT (not raw SQLite UNIQUE 500) on (source, externalRef) collision
       const ext1 = core.createItem({
@@ -370,7 +371,7 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
         externalRef: "gh:org/repo#100",
       });
       expect(() => core.restoreFromTrash({ entityType: "item", id: ext1.id })).toThrow(
-        /external reference/i,
+        /same source/i,
       );
 
       // NF-2: restoring a done-status item clears stale waitingOn / waitingNote
@@ -499,7 +500,7 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       expect(core.getItem(ch.id)).toBeNull();
 
       const undoPg = core.undoEvent(delPgEv?.id ?? "");
-      expect(core.getPage(pg.id)?.linkedItemId).toBeNull();
+      expect(core.getPage(pg.id)?.linkedItemId).toBe(par.id);
       core.undoEvent(undoPg.id);
       expect(core.getPage(pg.id)).toBeNull();
 
@@ -537,9 +538,9 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
 
       expect(() => core.undoEvent(updSpEv?.id ?? "")).toThrow(/deleted Space/i);
       expect(() => core.undoEvent(updLblEv?.id ?? "")).toThrow(/deleted label/i);
-      expect(() => core.undoEvent(updFdEv?.id ?? "")).toThrow(/deleted field definition/i);
-      expect(() => core.undoEvent(delLblEv?.id ?? "")).toThrow(/deleted Space/i);
-      expect(() => core.undoEvent(delFdEv?.id ?? "")).toThrow(/deleted Space/i);
+      expect(() => core.undoEvent(updFdEv?.id ?? "")).toThrow(/deleted custom field/i);
+      expect(() => core.undoEvent(delLblEv?.id ?? "")).toThrow(/Space is in the Trash/i);
+      expect(() => core.undoEvent(delFdEv?.id ?? "")).toThrow(/Space is in the Trash/i);
 
       // NF-4: Item fields rejects prototype-pollution keys
       const badCreate = CreateItemInputSchema.safeParse({

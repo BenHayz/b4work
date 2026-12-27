@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { B4WorkCore } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
+import { buildAppContentSecurityPolicy, extractInlineScriptHashes } from "../security.ts";
 
 describe("serving the built web app", () => {
   let core: B4WorkCore;
@@ -49,5 +51,52 @@ describe("serving the built web app", () => {
   it("serves the manifest under the type browsers expect", async () => {
     const res = await get("/manifest.webmanifest");
     expect(res.headers.get("content-type")).toMatch(/^application\/manifest\+json/);
+  });
+
+  it("serves a strict Content-Security-Policy with dynamic SHA-256 hashes on HTML pages", async () => {
+    const inlineBody = "\n  document.documentElement.dataset.theme = 'dark';\n";
+    const expectedHash = `'sha256-${createHash("sha256").update(inlineBody, "utf8").digest("base64")}'`;
+    writeFileSync(
+      join(webDistDir, "index.html"),
+      `<!doctype html><head><script>${inlineBody}</script></head><body><script type="module" src="/assets/TodayView-abc123.js"></script></body>`,
+    );
+
+    for (const path of ["/", "/today", "/add", "/focus", "/s/some-space", "/?handoff=invalid"]) {
+      const res = await get(path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-security-policy"), path).toBe(
+        [
+          "default-src 'self'",
+          `script-src 'self' ${expectedHash}`,
+          "style-src 'self'",
+          "img-src 'self' data: https: http:",
+          "connect-src 'self'",
+          "object-src 'none'",
+          "base-uri 'none'",
+          "form-action 'self'",
+          "frame-ancestors 'none'",
+        ].join("; "),
+      );
+    }
+
+    // Recomputes automatically if index.html changes without inline scripts
+    writeFileSync(join(webDistDir, "index.html"), "<!doctype html><title>Updated</title>");
+    const updated = await get("/");
+    expect(updated.headers.get("content-security-policy")).toContain("script-src 'self';");
+
+    // Non-HTML assets do not receive the HTML document CSP
+    const jsRes = await get("/assets/TodayView-abc123.js");
+    expect(jsRes.headers.get("content-security-policy")).toBeNull();
+  });
+
+  it("normalizes CRLF line endings when hashing inline scripts and ignores external scripts", () => {
+    const html = [
+      "<script>const a = 1;\r\nconst b = 2;</script>",
+      '<script type="module" src="/src/main.tsx">ignored</script>',
+      "<script>const a = 1;\nconst b = 2;</script>",
+    ].join("");
+    const expected = `'sha256-${createHash("sha256").update("const a = 1;\nconst b = 2;", "utf8").digest("base64")}'`;
+    expect(extractInlineScriptHashes(html)).toEqual([expected]);
+    expect(buildAppContentSecurityPolicy(html)).toContain(`script-src 'self' ${expected};`);
   });
 });

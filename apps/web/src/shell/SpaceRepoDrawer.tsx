@@ -182,7 +182,7 @@ export function SpaceRepoBar(props: {
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-1 text-xs text-ink-primary transition hover:border-border-strong hover:bg-surface-hover outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+          className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-1 text-xs text-ink-primary transition hover:border-border-strong hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
         >
           {expanded ? (
             <ChevronDown className="h-3 w-3 text-ink-muted" />
@@ -296,7 +296,7 @@ export function SpaceRepoBar(props: {
                               onClick={() => handleCopyBranch(wt.branch ?? wt.headShort ?? wt.name)}
                               aria-label={`Copy branch ${wt.branch ?? wt.headShort ?? wt.name}`}
                               title={`Copy branch "${wt.branch ?? wt.headShort ?? wt.name}"`}
-                              className="inline-flex shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-card p-1 text-ink-secondary hover:border-accent hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+                              className="inline-flex shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-card p-1 text-ink-secondary hover:border-accent hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
                             >
                               <Copy className="h-2.5 w-2.5" />
                             </button>

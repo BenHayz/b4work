@@ -3,6 +3,7 @@ import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import type { ReactNode } from "react";
 import type { ItemSelection } from "../lib/useItemSelection.ts";
 import { useNearScreen } from "../lib/useNearScreen.ts";
+import { Bidi } from "./BidiText.tsx";
 import { CompleteButton } from "./CompleteButton.tsx";
 import { SelectBox } from "./SelectBox.tsx";
 
@@ -48,13 +49,14 @@ export function ItemRow(props: {
     <div
       ref={ref}
       style={style}
+      data-row-id={item.id}
       data-kb-item-id={props.focused === undefined ? undefined : item.id}
       data-kb-focused={props.focused ? "true" : undefined}
       className={`group relative flex flex-wrap items-start gap-x-2.5 gap-y-1 py-1.5 pr-2 pointer-coarse:py-2 ${start} ${
         props.focused
-          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset"
+          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
           : isSelected
-            ? "bg-accent/10"
+            ? "bg-accent/10 forced-colors:border-l-4 forced-colors:border-l-[Highlight]"
             : "hover:bg-surface-hover/40"
       }`}
     >
@@ -82,6 +84,8 @@ export function ItemRow(props: {
           type="button"
           data-kb-item-trigger={props.focused === undefined ? undefined : ""}
           data-kb-row-title
+          data-row-action="open"
+          data-item-trigger={item.id}
           aria-label={
             item.parentTitle
               ? `${props.titlePrefix ? `${props.titlePrefix} ` : ""}${props.displayTitle ?? item.title}, part of ${item.parentTitle}`
@@ -89,14 +93,20 @@ export function ItemRow(props: {
           }
           onClick={props.onOpen}
           {...props.dragListeners}
-          className={`touch-manipulation max-w-full min-w-[min(100%,9rem)] flex-auto py-[5px] text-left text-sm outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
+          className={`touch-manipulation max-w-full min-w-[min(100%,9rem)] flex-auto py-[5px] text-left text-sm focus-visible:outline-hidden after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-inset ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
           }`}
         >
-          <span className="line-clamp-3 break-words">
-            {props.titlePrefix && <span className="text-ink-secondary">{props.titlePrefix} </span>}
-            {props.displayTitle ?? item.title}
-          </span>
+          {props.titlePrefix ? (
+            <span className="line-clamp-3 break-words">
+              <span className="text-ink-secondary">{props.titlePrefix} </span>
+              <Bidi className="b4-bidi">{props.displayTitle ?? item.title}</Bidi>
+            </span>
+          ) : (
+            <span className="b4-bidi line-clamp-3 break-words">
+              {props.displayTitle ?? item.title}
+            </span>
+          )}
         </button>
         {isNear && (
           <div className="flex min-h-7.5 max-w-full flex-wrap items-center gap-1.5 py-1 empty:hidden">

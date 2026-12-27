@@ -1,12 +1,17 @@
 import type { BootstrapPayload } from "@b4work/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { ApiError, api } from "../lib/api.ts";
-import { useRegisterItemPanel } from "../lib/itemPanel.ts";
+import {
+  capturePanelFocusOrigin,
+  restorePanelFocus,
+  useRegisterItemPanel,
+} from "../lib/itemPanel.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
-import { isFindBarOpen } from "../lib/shortcutState.ts";
+import { isFindBarOpen, isModalOrDialogOpen } from "../lib/shortcutState.ts";
 import { useRestore } from "../lib/useRestore.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { LoadError } from "../ui/LoadError.tsx";
 import { isModalOpen } from "../ui/useModal.ts";
@@ -25,11 +30,32 @@ export function ItemPanel(props: {
   onClose: () => void;
 }) {
   const { itemId, overlay, onOpenItem, onClose } = props;
+  const panelRef = useRef<HTMLElement | null>(null);
+  const latestItemIdRef = useRef(itemId);
+  latestItemIdRef.current = itemId;
   useRegisterItemPanel({ itemId, onOpenItem, onClose });
   const { data, error, refetch } = useQuery({
     queryKey: queryKeys.item(itemId),
     queryFn: () => api.getItem(itemId),
   });
+
+  // Move focus into the panel when it opens or switches items so the first Tab lands inside it,
+  // while keeping list shortcuts (J/K/X/E) and single-press Escape working right away.
+  useLayoutEffect(() => {
+    capturePanelFocusOrigin(itemId);
+    if (isModalOrDialogOpen() || isFindBarOpen()) return;
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) {
+      panel.focus({ preventScroll: true });
+    }
+  }, [itemId]);
+
+  useEffect(
+    () => () => {
+      restorePanelFocus(latestItemIdRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -60,16 +86,18 @@ export function ItemPanel(props: {
         />
       )}
       <aside
+        ref={panelRef}
+        tabIndex={-1}
         aria-label="Item"
         data-item-panel
         data-item-panel-id={itemId}
         data-overlay={overlay ? "true" : undefined}
         className={
           overlay === true
-            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl"
+            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-none"
             : overlay === false
-              ? "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated"
-              : "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl md:static md:z-auto md:max-w-none md:shadow-none"
+              ? "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated outline-none"
+              : "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-none md:static md:z-auto md:max-w-none md:shadow-none"
         }
       >
         {data && !isGone ? (
@@ -117,7 +145,9 @@ function DeletedItem({ itemId }: { itemId: string }) {
   if (!entry) return <p>There is no such item.</p>;
   return (
     <div className="space-y-3">
-      <p>“{entry.title}” is in the trash.</p>
+      <p>
+        “<Bidi>{entry.title}</Bidi>” is in the trash.
+      </p>
       {entry.parentSpaceDeleted ? (
         <p>To get it back, restore its Space first.</p>
       ) : (

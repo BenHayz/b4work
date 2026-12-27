@@ -124,25 +124,68 @@ export async function startServer(t, { preset, fill } = {}) {
 }
 
 /**
- * Starts the release with a browser tab to drive it. An uncaught error on the page fails the test.
+ * Records Content Security Policy violations on app pages in this browser context so E2E tests fail
+ * whenever a real screen or feature gets blocked. Sandboxed `/files/...` previews are excluded
+ * because tests intentionally open hostile uploaded files there to verify the file sandbox.
+ */
+export async function trackCspViolations(context) {
+  const violations = [];
+  await context.exposeBinding("__b4workReportCspViolation", ({ page }, violation) => {
+    try {
+      if (new URL(page.url() || "about:blank").pathname.startsWith("/files/")) return;
+    } catch {
+      // keep recording if URL cannot be parsed
+    }
+    violations.push(violation);
+  });
+  await context.addInitScript(() => {
+    window.addEventListener(
+      "securitypolicyviolation",
+      (event) => {
+        window.__b4workReportCspViolation?.({
+          url: window.location.href,
+          violatedDirective: event.violatedDirective,
+          effectiveDirective: event.effectiveDirective,
+          blockedURI: event.blockedURI,
+          disposition: event.disposition,
+          sourceFile: event.sourceFile,
+          lineNumber: event.lineNumber,
+          sample: event.sample,
+        });
+      },
+      true,
+    );
+  });
+  return violations;
+}
+
+/**
+ * Starts the release with a browser tab to drive it. An uncaught error or CSP violation on the page
+ * fails the test.
  *
  * `phone` makes the screen small, and has it touched instead of clicked.
  */
-export async function startApp(t, { phone = false, ...options } = {}) {
+export async function startApp(t, { phone = false, forcedColors, ...options } = {}) {
   const { cleanups, ...server } = await startServer(t, options);
   const pageErrors = [];
+  let cspViolations = [];
+  cleanups.unshift(() =>
+    assert.deepEqual(cspViolations, [], "Content Security Policy violations on the page"),
+  );
   cleanups.unshift(() => assert.deepEqual(pageErrors, [], "Errors on the page"));
 
   const browser = await chromium.launch();
   cleanups.push(() => browser.close());
-  const context = await browser.newContext(
-    phone
+  const context = await browser.newContext({
+    ...(phone
       ? { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }
-      : { viewport: { width: 1280, height: 860 } },
-  );
+      : { viewport: { width: 1280, height: 860 } }),
+    ...(forcedColors ? { forcedColors } : {}),
+  });
   await context.addInitScript(shiftClock, clockOffset);
+  cspViolations = await trackCspViolations(context);
   const page = await context.newPage();
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
-  return { ...server, browser, context, page };
+  return { ...server, browser, context, cspViolations, page };
 }

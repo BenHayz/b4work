@@ -246,6 +246,15 @@ export function formatDuration(minutes: number): string {
   return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`;
 }
 
+/** Plain-word duration: "45 min", "1 hr", "1 hr 30 min", "2 hr". */
+export function formatPlainDuration(minutes: number): string {
+  const total = Math.max(0, Math.round(minutes));
+  const hours = Math.floor(total / 60);
+  const rest = total % 60;
+  if (hours === 0) return `${rest} min`;
+  return rest === 0 ? `${hours} hr` : `${hours} hr ${rest} min`;
+}
+
 /** "Dec 14 – 27" or "Nov 30 – Dec 13", with the years when they are not obvious. */
 export function formatDateRange(from: string, to: string): string {
   const first = new Date(`${from}T12:00`);
@@ -286,6 +295,26 @@ export function formatHumanDateKey(dateKey: string): string {
     day: "numeric",
     ...(year === new Date().getFullYear() ? {} : { year: "numeric" }),
   });
+}
+
+/** "Today, 9:12 AM", "Yesterday, 2:05 PM", or "Thu, Dec 24, 2:04 PM" in local time. */
+export function formatLocalMoment(iso: string, options?: { seconds?: boolean }): string {
+  const moment = new Date(iso);
+  if (Number.isNaN(moment.getTime())) return iso;
+  const dateKey = getLocalDateKey(moment);
+  const todayKey = getLocalDateKey();
+  const day =
+    dateKey === todayKey
+      ? "Today"
+      : dateKey === shiftDateKey(todayKey, -1)
+        ? "Yesterday"
+        : formatHumanDateKey(dateKey);
+  const time = moment.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    ...(options?.seconds ? { second: "2-digit" } : {}),
+  });
+  return `${day}, ${time}`;
 }
 
 function formatLocalClockTime(moment: Date): string {

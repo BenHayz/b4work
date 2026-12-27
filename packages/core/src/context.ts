@@ -106,6 +106,12 @@ export interface ItemUpdateEffects {
   endedRepeatIds?: Set<string>;
   openSubtaskIds: string[];
   cascadedIds?: Set<string>;
+  /** Populated when completing a repeating item creates its next occurrence. */
+  nextOccurrence?: {
+    id: string;
+    scheduledFor: string | null;
+    dueAt: string | null;
+  };
 }
 
 export interface FocusExtendEffects {
@@ -120,6 +126,8 @@ export interface MutationOptions {
   eventSummary?: string;
   /** Internal: set only by `approveProposal` after verifying a human user approved the action. */
   humanApproved?: boolean;
+  /** Internal: set only by `startAgentWork` after verifying an explicit `takeover: true`. */
+  skipAgentOwnershipCheck?: boolean;
   /** Internal: collects cascaded subtask counts and warnings for HTTP/UI responses. */
   itemEffects?: ItemUpdateEffects;
   /** Internal: records how many minutes were actually added when extending a focus session. */

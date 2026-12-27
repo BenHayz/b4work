@@ -1,4 +1,5 @@
 import { splitAtWords } from "@b4work/contracts/searchWords";
+import { Bidi, hasRtlOrBidi } from "../../ui/BidiText.tsx";
 import { Key } from "../../ui/Key.tsx";
 import type { Entry } from "./entries.ts";
 
@@ -34,14 +35,16 @@ export function EntryRow(props: {
       aria-label={accessibleLabel}
       onMouseMove={isSelected ? undefined : props.onPoint}
       onClick={entry.run}
-      className="group flex min-h-9 scroll-mt-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-ink-secondary aria-selected:bg-surface-hover pointer-coarse:min-h-11"
+      className="group flex min-h-9 scroll-mt-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1.5 text-ink-secondary aria-selected:bg-surface-hover forced-colors:aria-selected:bg-[Highlight] forced-colors:aria-selected:text-[HighlightText] forced-colors:aria-selected:[&_*]:text-[HighlightText] pointer-coarse:min-h-11"
     >
       {entry.icon}
       <span className="min-w-0 flex-1">
         {entry.kind === "add" ? (
           <span className="flex gap-x-1 text-ink-primary max-sm:flex-col">
-            <span className="truncate">Add “{name}”</span>{" "}
-            <span className="shrink-0 truncate sm:max-w-1/2">{detail}</span>
+            <span className="truncate">
+              Add “<Bidi className="b4-bidi">{name}</Bidi>”
+            </span>{" "}
+            <span className="b4-bidi shrink-0 truncate sm:max-w-1/2">{detail}</span>
           </span>
         ) : entry.parentName ? (
           <span
@@ -49,19 +52,19 @@ export function EntryRow(props: {
               entry.isDone ? "text-ink-muted" : "text-ink-primary"
             }`}
           >
-            <span className={`min-w-0 sm:truncate ${entry.isDone ? "line-through" : ""}`}>
+            <span className={`b4-bidi min-w-0 sm:truncate ${entry.isDone ? "line-through" : ""}`}>
               <Marked text={name} words={words} />
             </span>{" "}
             <span
               title={entry.parentName}
               className="shrink-0 text-xs text-ink-secondary sm:max-w-[45%] sm:truncate"
             >
-              · {entry.parentName}
+              · <Bidi className="b4-bidi">{entry.parentName}</Bidi>
             </span>
           </span>
         ) : (
           <span
-            className={`max-sm:line-clamp-2 sm:block sm:truncate ${
+            className={`b4-bidi max-sm:line-clamp-2 sm:block sm:truncate ${
               entry.isDone ? "text-ink-muted line-through" : "text-ink-primary"
             }`}
           >
@@ -71,7 +74,14 @@ export function EntryRow(props: {
         {/* The spaces between these parts are for screen readers */}{" "}
         {excerpt && (
           <span className="mt-0.5 block truncate text-xs">
-            {excerpt.from} <Marked text={excerpt.text} words={words} />
+            {excerpt.from}{" "}
+            {hasRtlOrBidi(excerpt.text) ? (
+              <bdi className="b4-bidi">
+                <Marked text={excerpt.text} words={words} />
+              </bdi>
+            ) : (
+              <Marked text={excerpt.text} words={words} />
+            )}
           </span>
         )}
         {entry.details && (
@@ -82,7 +92,7 @@ export function EntryRow(props: {
         {entry.badges}
       </span>
       {detail && entry.kind !== "add" && (
-        <span className="max-w-32 shrink-0 truncate text-xs">{detail}</span>
+        <span className="b4-bidi max-w-32 shrink-0 truncate text-xs">{detail}</span>
       )}
       {alternative && isSelected && (
         <button
@@ -115,7 +125,10 @@ function Marked({ text, words }: { text: string; words: readonly string[] }) {
     end += part.text.length;
     if (!part.isFound) return part.text;
     return (
-      <mark key={end} className="rounded-xs bg-accent/25 text-ink-primary">
+      <mark
+        key={end}
+        className="rounded-xs bg-accent/25 text-ink-primary forced-colors:bg-[Mark] forced-colors:text-[MarkText]"
+      >
         {part.text}
       </mark>
     );

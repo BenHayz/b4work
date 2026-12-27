@@ -422,7 +422,7 @@ describe("Wave 23 (v1.6.0) Core: Hardening, Structured Search, Space Overview, F
       expect(missingRes.items).toEqual([]);
 
       core.setModuleConfig("agents", { globalMode: "disabled" });
-      expect(() => core.runSmartView("builtin:with_agents")).toThrow(/disabled/i);
+      expect(() => core.runSmartView("builtin:with_agents")).toThrow(/Agents is off/i);
     } finally {
       core.close();
     }

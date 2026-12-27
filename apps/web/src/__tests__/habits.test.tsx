@@ -243,7 +243,50 @@ describe("a habit", () => {
     fill("How often?", "1");
     fireEvent.click(dialog().getByRole("button", { name: "Save" }));
     await screen.findByText("1 of 1 day this week");
+    await screen.findByText('Changed "Walk to work" to 1 day a week');
     expect(names()).toEqual(["Walk to work"]);
+  });
+
+  it("preserves past streaks when raising days per week and offers Undo on edit (#39)", async () => {
+    const swim = await addHabit("Swim", 3);
+    for (let w = 8; w >= 1; w -= 1) {
+      const mon = shiftDateKey(MONDAY, -7 * w);
+      for (const offset of [0, 2, 4]) {
+        await checkOff(swim.id, shiftDateKey(mon, offset));
+      }
+    }
+    await checkOff(swim.id, MONDAY);
+    await checkOff(swim.id, TODAY);
+
+    await open();
+    screen.getByText("2 of 3 days this week · 4 days to spare · 8 weeks in a row");
+
+    await pick("Swim", "Edit...");
+    fill("How often?", "4");
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+
+    await screen.findByText('Changed "Swim" to 4 days a week');
+    await screen.findByText("2 of 4 days this week · 3 days to spare · 8 weeks in a row");
+
+    // Clicking Undo in the toast restores the 3/wk goal and clears targetHistory cleanly
+    await click("Undo");
+    await screen.findByText("2 of 3 days this week · 4 days to spare · 8 weeks in a row");
+    expect((await listed())[0]).toMatchObject({ targetPerWeek: 3, targetHistory: [] });
+
+    // Editing non-goal fields shows "Saved changes to ..." with working Undo
+    await pick("Swim", "Edit...");
+    fill("Name", "Morning swim");
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+    await screen.findByText('Saved changes to "Morning swim"');
+    expect(names()).toEqual(["Morning swim"]);
+    await click("Undo");
+    await waitFor(() => expect(names()).toEqual(["Swim"]));
+
+    // Saving without changing anything closes quietly with no toast
+    await pick("Swim", "Edit...");
+    fireEvent.click(dialog().getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText('Saved changes to "Swim"')).toBeNull();
   });
 
   it("shows its last half year and what was noted, and changes any of those days", async () => {

@@ -114,7 +114,12 @@ export function updateItemInput(maxItems: number) {
     blockedBy: itemIds().optional(),
     fields: customFields().optional(),
     completed: z.boolean().optional(),
-    archived: z.boolean().optional(),
+    archived: z
+      .boolean()
+      .optional()
+      .describe(
+        "Put out of active lists (still found by search and completed-date lists, and can be brought back)",
+      ),
     skipOccurrence: z
       .boolean()
       .optional()
@@ -220,6 +225,18 @@ function assertOnly(input: Record<string, unknown>, allowed: readonly string[], 
   if (others.length > 0) throw new Error(`${why}: ${others.join(", ")}.`);
 }
 
+function crossSpaceSubtaskMessage(parentSpaceId: string | null, names: Names): string {
+  if (parentSpaceId !== null) {
+    const parentSpaceName = names.spaceName(parentSpaceId);
+    if (parentSpaceName) {
+      return `A subtask has to stay in the same Space as its parent item ("${parentSpaceName}").`;
+    }
+  }
+  return parentSpaceId === null
+    ? "A subtask has to stay in the same Space as its parent item (which is not in a Space)."
+    : "A subtask has to stay in the same Space as its parent item.";
+}
+
 export async function toCreateCommand(
   input: CreateItemInput,
   names: Names,
@@ -237,14 +254,12 @@ export async function toCreateCommand(
   }
 
   // A subtask belongs to the Space of its item
-  const parent =
-    input.parentId !== undefined && input.space === undefined
-      ? await findItem(api, input.parentId)
-      : null;
-  const space =
-    input.space === undefined
-      ? names.space(parent?.spaceId ?? null)
-      : await names.findSpace(input.space);
+  const parent = input.parentId !== undefined ? await findItem(api, input.parentId) : null;
+  const requestedSpace = input.space === undefined ? undefined : await names.findSpace(input.space);
+  if (parent && requestedSpace && requestedSpace.space.id !== parent.spaceId) {
+    throw new Error(crossSpaceSubtaskMessage(parent.spaceId, names));
+  }
+  const space = input.space === undefined ? names.space(parent?.spaceId ?? null) : requestedSpace;
 
   if (template !== undefined) {
     const fromTemplate = ["template", "title", "space", "status", "cycle", "scheduledFor"];
@@ -382,6 +397,13 @@ export async function toUpdateCommands(
   const { addLabels = [], removeLabels = [] } = changes;
 
   if (items.length === 1) {
+    if (changes.parentId !== undefined && changes.parentId !== null) {
+      const nextParent = await findItem(api, changes.parentId);
+      const effectiveSpaceId = spaceId === undefined ? first.spaceId : spaceId;
+      if (effectiveSpaceId !== nextParent.spaceId) {
+        throw new Error(crossSpaceSubtaskMessage(nextParent.spaceId, names));
+      }
+    }
     const space = spaceOf(first);
     const forSubtask =
       (changes.parentId !== undefined ? changes.parentId : first.parentId) !== null;

@@ -446,7 +446,7 @@ describe("Wave 22A (v1.5.0) HTTP Security Boundaries, Shared Batch Undo & Dual-M
         body: JSON.stringify({ addMinutes: 5 }),
       });
       expect(overCapRes.status).toBe(422);
-      expect(await overCapRes.text()).toMatch(/240-minute maximum/i);
+      expect(await overCapRes.text()).toMatch(/4 hours long/i);
 
       // Forgotten 25m session past 240m elapsed -> 422 validation error without altering plan
       core.cancelFocusSession(session.id);

@@ -27,6 +27,7 @@ import {
 } from "@b4work/contracts";
 import { resolveEffectiveModules } from "@b4work/modules";
 import { readBackupAwareness } from "./backup.ts";
+import { compareNames } from "./collation.ts";
 import { applyCommentFieldMap, getItemCommentRaw } from "./comments.ts";
 import {
   type CoreContext,
@@ -49,6 +50,7 @@ import {
   type PageRow,
   toIdRange,
 } from "./mappers.ts";
+import { formatModuleDisabledMessage } from "./modules.ts";
 import { diffText } from "./textEdit.ts";
 
 export function isPagesEnabledForScope(ctx: CoreContext, spaceId: string | null): boolean {
@@ -112,9 +114,7 @@ export function assertPagesEnabledForScope(ctx: CoreContext, spaceId: string | n
   if (globalMode !== "enabled") {
     throw new B4WorkError(
       "MODULE_DISABLED",
-      globalMode === "per_space"
-        ? 'Module "Pages" is in per-Space mode; select a Space with Pages enabled'
-        : 'Module "Pages" is currently disabled',
+      formatModuleDisabledMessage("pages", { perSpace: globalMode === "per_space" }),
       { moduleId: "pages", spaceId: null },
     );
   }
@@ -269,17 +269,44 @@ export function listPages(ctx: CoreContext, filter: ListPagesFilter = {}): Page[
   const built = buildPageFilterClauses(ctx, filter);
   if (built.empty) return [];
 
+  const limit = Math.max(1, Math.min(filter.limit ?? 100, 200));
+  const offset = Math.max(0, Math.floor(filter.offset ?? 0));
+
+  if (filter.sort === "title") {
+    const matching = ctx.conn.db
+      .prepare(
+        `SELECT p.id, p.title
+         FROM pages p
+         ${built.ftsJoin}
+         LEFT JOIN spaces s ON s.id = p.space_id
+         ${built.where}`,
+      )
+      .all(...built.params) as Array<{ id: string; title: string }>;
+
+    matching.sort(
+      (a, b) => compareNames(a.title, b.title) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    const pageIds = matching.slice(offset, offset + limit).map((row) => row.id);
+    if (pageIds.length === 0) return [];
+
+    const placeholders = pageIds.map(() => "?").join(", ");
+    const rows = ctx.conn.db
+      .prepare(`SELECT * FROM pages WHERE id IN (${placeholders})`)
+      .all(...pageIds) as unknown as PageRow[];
+    const byId = new Map(rows.map((row) => [row.id, mapPageRow(row)]));
+    return pageIds.flatMap((id) => {
+      const page = byId.get(id);
+      return page ? [page] : [];
+    });
+  }
+
   const orderBy =
     filter.sort === "created"
       ? "p.created_at DESC"
-      : filter.sort === "title"
-        ? "p.title COLLATE NOCASE ASC"
-        : built.ftsQuery
-          ? "bm25(pages_fts), p.updated_at DESC"
-          : "p.updated_at DESC";
+      : built.ftsQuery
+        ? "bm25(pages_fts), p.updated_at DESC"
+        : "p.updated_at DESC";
 
-  const limit = Math.max(1, Math.min(filter.limit ?? 100, 200));
-  const offset = Math.max(0, Math.floor(filter.offset ?? 0));
   const rows = ctx.conn.db
     .prepare(
       `SELECT p.*
@@ -664,7 +691,10 @@ export function createPage(
     const kind: PageKind = input.kind ?? "doc";
     const dateKey = input.dateKey ?? (kind === "daily_log" ? ctx.todayDateKey() : null);
     if (dateKey !== null && !DateKeySchema.safeParse(dateKey).success) {
-      throw new B4WorkError("VALIDATION", `Invalid page dateKey: ${dateKey}`);
+      throw new B4WorkError(
+        "VALIDATION",
+        `"${dateKey}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+      );
     }
 
     if (kind === "daily_log" && dateKey) {
@@ -1177,7 +1207,10 @@ export function upsertDailyLog(
   }
   assertPagesEnabledForScope(ctx, spaceId);
   if (!DateKeySchema.safeParse(input.dateKey).success) {
-    throw new B4WorkError("VALIDATION", `Invalid daily log dateKey: ${input.dateKey}`);
+    throw new B4WorkError(
+      "VALIDATION",
+      `"${input.dateKey}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+    );
   }
 
   return ctx.conn.transaction(() => {
@@ -1304,7 +1337,7 @@ export function getPagesGraph(ctx: CoreContext, query: PagesGraphQuery = {}): Pa
   const globalPagesMode =
     ctx.listEffectiveModules().find((m) => m.manifest.id === "pages")?.globalMode ?? "disabled";
   if (globalPagesMode === "disabled") {
-    throw new B4WorkError("MODULE_DISABLED", 'Module "Pages" is currently disabled', {
+    throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage("pages"), {
       moduleId: "pages",
     });
   }

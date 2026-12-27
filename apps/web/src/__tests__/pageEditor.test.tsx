@@ -106,6 +106,9 @@ describe("the page editor", () => {
     expect(changed).toHaveBeenLastCalledWith("# Costs\n\nThe **rent** for March");
     fireEvent.keyDown(asMarkdown(), { key: "s", ctrlKey: true });
     expect(onSave).toHaveBeenCalledOnce();
+    // Non-Latin layout (Russian Ctrl+ы on KeyS) also saves
+    fireEvent.keyDown(asMarkdown(), { key: "ы", code: "KeyS", ctrlKey: true });
+    expect(onSave).toHaveBeenCalledTimes(2);
 
     cleanup();
     open("# Costs\n\nThe **rent** for March");

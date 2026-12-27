@@ -9,7 +9,7 @@ import { isModuleOnAnywhere } from "../../lib/modules.ts";
 import type { Place } from "../../lib/places.ts";
 import { isApplePlatform, shortcutLabel } from "../../lib/platform.ts";
 import { consumeBufferedInput } from "../../lib/shortcutState.ts";
-import { hasMod } from "../../lib/shortcuts.ts";
+import { hasMod, resolveShortcutKey } from "../../lib/shortcuts.ts";
 import { Key } from "../../ui/Key.tsx";
 import { LengthNotice } from "../../ui/LengthNotice.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
@@ -267,9 +267,10 @@ export function SearchWindow(props: {
       else selected?.run();
       return;
     }
-    const isEmacsKey = isApplePlatform() && event.ctrlKey && !event.metaKey;
-    const isDown = event.key === "ArrowDown" || (isEmacsKey && event.key === "n");
-    const isUp = event.key === "ArrowUp" || (isEmacsKey && event.key === "p");
+    const isEmacsKey = isApplePlatform() && event.ctrlKey && !event.metaKey && !event.altKey;
+    const resolvedKey = isEmacsKey ? resolveShortcutKey(event) : undefined;
+    const isDown = event.key === "ArrowDown" || (isEmacsKey && resolvedKey === "n");
+    const isUp = event.key === "ArrowUp" || (isEmacsKey && resolvedKey === "p");
     if (!isDown && !isUp) return;
     event.preventDefault();
     const next =
@@ -301,6 +302,7 @@ export function SearchWindow(props: {
         <ModeIcon className="h-4 w-4 shrink-0 text-ink-secondary" />
         <input
           ref={inputRef}
+          dir="auto"
           role="combobox"
           aria-label={label}
           aria-expanded="true"
@@ -316,13 +318,13 @@ export function SearchWindow(props: {
           onChange={(event) => change(event.target.value)}
           onKeyDown={onKeyDown}
           placeholder={isAdding ? "What is there to do?" : "Search or add something…"}
-          className="min-w-0 flex-1 bg-transparent py-3 text-sm outline-hidden placeholder:text-ink-muted pointer-coarse:text-base"
+          className="min-w-0 flex-1 bg-transparent py-3 text-sm focus-visible:outline-hidden placeholder:text-ink-muted pointer-coarse:text-base"
         />
         <button
           type="button"
           aria-label="Close"
           onClick={onClose}
-          className="shrink-0 rounded-md p-2 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+          className="shrink-0 rounded-md p-2 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
         >
           <X className="h-4 w-4" />
         </button>
@@ -369,13 +371,7 @@ export function SearchWindow(props: {
           className="min-h-0 flex-1 overflow-y-auto p-2 text-sm"
         >
           {isAdding && !typed && <AddingHelp bootstrap={bootstrap} place={adding.place} />}
-          <div
-            id={listId}
-            role="listbox"
-            aria-label={label}
-            tabIndex={-1}
-            className="outline-hidden"
-          >
+          <div id={listId} role="listbox" aria-label={label} tabIndex={-1} className="outline-none">
             {groups.map(({ id, heading, entries, note }) => (
               // biome-ignore lint/a11y/useSemanticElements: a <fieldset> is for a form
               <div key={id} role="group" aria-label={heading.text} className="mb-2">

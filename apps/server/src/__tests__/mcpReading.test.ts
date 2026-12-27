@@ -960,6 +960,43 @@ describe("What agents read in B4Work", () => {
     }
   });
 
+  it("keeps weeksInARow in b4work_list_habits and last week's daysPlanned in b4work_get_briefing after raising a habit goal (#39)", async () => {
+    const swim = core.createHabit({ spaceId: null, title: "Swim", targetPerWeek: 3 });
+    for (let w = 8; w >= 1; w -= 1) {
+      const start = new Date("2026-12-21T12:00:00");
+      for (const offset of [0, 2, 4]) {
+        const d = new Date(start.getTime() + (-7 * w + offset) * 86_400_000);
+        const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        core.logHabit({ habitId: swim.id, dateKey, completed: true });
+      }
+    }
+    core.logHabit({ habitId: swim.id, dateKey: "2026-12-21", completed: true });
+    core.logHabit({ habitId: swim.id, dateKey: "2026-12-22", completed: true });
+
+    core.updateHabit(swim.id, { targetPerWeek: 4 });
+
+    const listed = await agent.use("list_habits");
+    expect(listed).toMatchObject({
+      total: 1,
+      habits: [
+        {
+          title: "Swim",
+          daysPerWeek: 4,
+          doneToday: true,
+          doneThisWeek: 2,
+          weeksInARow: 8,
+        },
+      ],
+    });
+
+    const lastWeek = await agent.use("get_briefing", { week: "last" });
+    expect(lastWeek).toMatchObject({
+      weeklyReview: {
+        habits: [{ title: "Swim", daysDone: 3, daysPlanned: 3 }],
+      },
+    });
+  });
+
   it("finds active habits in b4work_search while respecting module gating and closed Spaces (#111)", async () => {
     const health = core.createSpace({ name: "Health", template: "habits" }).space;
     const books = core.createSpace({ name: "Books", template: "habits" }).space;

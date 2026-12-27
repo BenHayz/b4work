@@ -79,14 +79,14 @@ export function TodayHeader(props: {
         <div className="-ml-1.5 flex items-center gap-0.5">
           <DayButton
             label="Previous day"
-            shortcut="["
+            shortcut="[ or ⇧←"
             onClick={() => props.onChangeDateKey(shiftDateKey(dateKey, -1))}
           >
             <ChevronLeft className="h-4 w-4" />
           </DayButton>
           <DayButton
             label="Next day"
-            shortcut="]"
+            shortcut="] or ⇧→"
             onClick={() => props.onChangeDateKey(shiftDateKey(dateKey, 1))}
           >
             <ChevronRight className="h-4 w-4" />
@@ -119,7 +119,7 @@ function DayButton(props: {
       aria-label={props.label}
       title={`${props.label} (${props.shortcut})`}
       onClick={props.onClick}
-      className="rounded p-1.5 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+      className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
     >
       {props.children}
     </button>

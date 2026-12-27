@@ -12,6 +12,8 @@ import { dirname, join, resolve } from "node:path";
 import {
   B4WORK_VERSION,
   DEFAULT_DAEMON_PORT,
+  formatByteSize,
+  formatLocalMoment,
   ImportFormatSchema,
   TrashEntityTypeSchema,
 } from "@b4work/contracts";
@@ -24,6 +26,7 @@ import {
   B4WorkCore,
   buildWorkspaceJsonExport,
   buildWorkspaceMarkdownExport,
+  classifyStorageError,
   commitWorkspaceImport,
   createSqliteBackup,
   exportVaultMirror,
@@ -74,6 +77,7 @@ import { readPort } from "./install.ts";
 import { isUsualDbPath, RELEASE_DIR, usualDbPath } from "./paths.ts";
 
 let cliInstalledOptIn = false;
+let lastCliDbPath: string | undefined;
 
 class CliExitError extends Error {
   readonly code: number;
@@ -202,6 +206,7 @@ function buildCliConnArgs(flags: ReadonlyMap<string, string>) {
   const envDb = process.env.B4WORK_DB_PATH?.trim() || undefined;
 
   const dbPath = resolve(cliDb ?? envDb ?? usualDbPath());
+  lastCliDbPath = dbPath;
   const hasCliHostOrPort = Boolean(cliHost || cliPort);
   const host = cliHost ?? envHost;
   const port = cliPort ?? envPort;
@@ -506,7 +511,7 @@ async function main(): Promise<void> {
     if (parsed.positionals.length < 2) {
       throw new CliExitError(
         1,
-        'Usage: b4work handoff <id-or-prefix> "<instructions>" [--ref "..."] [--in-progress] [--prompt] [--json]',
+        'Usage: b4work handoff <id> "<instructions>" [--ref "..."] [--in-progress] [--prompt] [--json]',
       );
     }
     const code = await runHandoffCommand({
@@ -549,7 +554,7 @@ async function main(): Promise<void> {
       new Set(["--reopen", "--json"]),
     );
     if (parsed.positionals.length !== 1) {
-      throw new CliExitError(1, "Usage: b4work done <id-or-prefix> [--reopen] [--json]");
+      throw new CliExitError(1, "Usage: b4work done <id> [--reopen] [--json]");
     }
     const code = await runDoneCommand({
       idOrPrefix: parsed.positionals[0] ?? "",
@@ -569,7 +574,7 @@ async function main(): Promise<void> {
       new Set(["--json"]),
     );
     if (parsed.positionals.length !== 1) {
-      throw new CliExitError(1, "Usage: b4work show <id-or-prefix> [--json]");
+      throw new CliExitError(1, "Usage: b4work show <id> [--json]");
     }
     const code = await runShowCommand({
       idOrPrefix: parsed.positionals[0] ?? "",
@@ -591,7 +596,7 @@ async function main(): Promise<void> {
       throw new CliExitError(1, "Cannot combine --raw and --json on `b4work prompt`.");
     }
     if (parsed.positionals.length !== 1) {
-      throw new CliExitError(1, "Usage: b4work prompt <id-or-prefix> [--raw] [--json]");
+      throw new CliExitError(1, "Usage: b4work prompt <id> [--raw] [--json]");
     }
     const code = await runPromptCommand({
       idOrPrefix: parsed.positionals[0] ?? "",
@@ -608,25 +613,35 @@ async function main(): Promise<void> {
       args,
       "reply",
       new Set(["--db", "--port", "--host", "--note"]),
-      new Set(["--to-agent", "--done", "--json"]),
+      new Set(["--keep", "--to-agent", "--done", "--json"]),
     );
-    if (parsed.bools.has("--to-agent") && parsed.bools.has("--done")) {
-      throw new CliExitError(1, "Cannot combine --to-agent and --done on `b4work reply`.");
+    const modeCount = [
+      parsed.bools.has("--keep"),
+      parsed.bools.has("--to-agent"),
+      parsed.bools.has("--done"),
+    ].filter(Boolean).length;
+    if (modeCount > 1) {
+      throw new CliExitError(1, "Cannot combine --keep, --done, and --to-agent on `b4work reply`.");
     }
-    if (parsed.flags.has("--note") && !parsed.bools.has("--to-agent")) {
-      throw new CliExitError(1, "--note is only valid with `--to-agent` on `b4work reply`.");
+    if (parsed.flags.has("--note") && (parsed.bools.has("--keep") || parsed.bools.has("--done"))) {
+      throw new CliExitError(
+        1,
+        "--note cannot be used with `--keep` or `--done` on `b4work reply`.",
+      );
     }
     if (parsed.positionals.length < 2) {
       throw new CliExitError(
         1,
-        'Usage: b4work reply <id-or-prefix> "<text>" [--to-agent|--done] [--note "..."] [--json]',
+        'Usage: b4work reply <id> "<answer>" [--keep|--done] [--note "..."] [--json]',
       );
     }
-    const handback = parsed.bools.has("--to-agent")
-      ? "agent"
+    const handback = parsed.bools.has("--keep")
+      ? "clear"
       : parsed.bools.has("--done")
         ? "complete"
-        : "clear";
+        : parsed.bools.has("--to-agent")
+          ? "agent"
+          : undefined;
     const code = await runReplyCommand({
       idOrPrefix: parsed.positionals[0] ?? "",
       body: parsed.positionals.slice(1).join(" "),
@@ -647,10 +662,7 @@ async function main(): Promise<void> {
       new Set(["--json"]),
     );
     if (parsed.positionals.length !== 1) {
-      throw new CliExitError(
-        1,
-        "Usage: b4work wait <id-or-prefix> [--timeout <seconds|duration>] [--json]",
-      );
+      throw new CliExitError(1, "Usage: b4work wait <id> [--timeout <seconds|duration>] [--json]");
     }
     const code = await runWaitCommand({
       idOrPrefix: parsed.positionals[0] ?? "",
@@ -734,7 +746,7 @@ async function main(): Promise<void> {
       if (parsed.positionals.length > 2) {
         throw new CliExitError(
           1,
-          'Usage: b4work focus start [minutes=25] [--item <id-or-prefix>] [--label "..."] [--json]',
+          'Usage: b4work focus start [minutes=25] [--item <id>] [--label "..."] [--json]',
         );
       }
       if (parsed.positionals[1] !== undefined) {
@@ -846,7 +858,7 @@ async function main(): Promise<void> {
     if (parsed.positionals.length !== 3) {
       throw new CliExitError(
         1,
-        "Usage: b4work trash restore <item|page|space|habit|cycle> <id-or-prefix> [--json]",
+        "Usage: b4work trash restore <item|page|space|habit|cycle> <id> [--json]",
       );
     }
     const rawType = parsed.positionals[1] ?? "";
@@ -935,7 +947,7 @@ async function main(): Promise<void> {
     if ((rawSub === "approve" || rawSub === "reject") && parsed.positionals.length !== 2) {
       throw new CliExitError(
         1,
-        `Usage: b4work approvals ${rawSub} <id-or-prefix>${rawSub === "approve" ? " [--confirm-tainted]" : ' [--reason "..."]'} [--json]`,
+        `Usage: b4work approvals ${rawSub} <id>${rawSub === "approve" ? " [--confirm-tainted]" : ' [--reason "..."]'} [--json]`,
       );
     }
     if (rawSub !== "reject" && parsed.flags.has("--reason")) {
@@ -1077,7 +1089,9 @@ async function main(): Promise<void> {
               : b.invalidReason === "invalid"
                 ? "  [invalid file, not a backup]"
                 : "";
-          print(`${b.filename}  ${b.sizeBytes} bytes  ${b.createdAt}${note}`);
+          print(
+            `${b.filename}  ${formatByteSize(b.sizeBytes)}  ${formatLocalMoment(b.createdAt)}${note}`,
+          );
         }
       }
       return;
@@ -1249,7 +1263,7 @@ async function main(): Promise<void> {
       if (jsonOut) {
         cliIo.json({ backup });
       } else {
-        print(`Backup created: ${backup.filename} (${backup.sizeBytes} bytes)`);
+        print(`Backup created: ${backup.filename} (${formatByteSize(backup.sizeBytes)})`);
       }
     } finally {
       core.close();
@@ -1307,7 +1321,7 @@ async function main(): Promise<void> {
     const filePath = parsed.positionals[0];
     if (!filePath || parsed.positionals.length > 1) {
       printErr(
-        "Usage: b4work import <file> [--format auto|linear_csv|todoist_csv|plane_csv|generic_csv|trello_json|b4work_json] [--space <slug>] [--dry-run] [--json] [--db <path>]",
+        "Usage: b4work import <file> [--format auto|linear_csv|todoist_csv|plane_csv|generic_csv|trello_json|b4work_json] [--space <name>] [--dry-run] [--json] [--db <path>]",
       );
       process.exit(1);
     }
@@ -1331,11 +1345,18 @@ async function main(): Promise<void> {
       let targetSpaceId: string | null | undefined;
       if (spaceNeedle) {
         const needle = spaceNeedle.trim().toLowerCase();
-        const found = core
-          .listSpaces()
-          .find((s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle);
+        const spaces = core.listSpaces();
+        const found = spaces.find(
+          (s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle,
+        );
         if (!found) {
-          throw new CliExitError(1, `Space not found: ${spaceNeedle}`);
+          const available = spaces.map((s) => s.name).join(", ");
+          throw new CliExitError(
+            1,
+            available
+              ? `There is no Space called "${spaceNeedle}". Available Spaces: ${available}.`
+              : `There is no Space called "${spaceNeedle}". There are no Spaces yet.`,
+          );
         }
         targetSpaceId = found.id;
       }
@@ -1461,7 +1482,7 @@ async function main(): Promise<void> {
         process.exit(err.code);
       }
       if (isB4WorkError(err)) {
-        printErr(`Import failed (${err.code}): ${err.message}`);
+        printErr(`Import failed: ${err.message}`);
         process.exit(1);
       }
       throw err;
@@ -1626,7 +1647,7 @@ async function main(): Promise<void> {
     if (parsed.positionals[0] !== "export" || parsed.positionals.length !== 1) {
       throw new CliExitError(
         1,
-        "Usage: b4work calendar export [--space <slug>] [--include-completed] [--full] [--no-cycles] [--reminders] [--out <path.ics>] [--db <path>]",
+        "Usage: b4work calendar export [--space <name>] [--include-completed] [--full] [--no-cycles] [--reminders] [--out <path.ics>] [--db <path>]",
       );
     }
     const connArgs = buildCliConnArgs(parsed.flags);
@@ -1656,8 +1677,13 @@ main().catch((err) => {
     printErr(`Error: ${err.message}`);
     process.exit(1);
   }
+  const storage = classifyStorageError(err, { dbPath: lastCliDbPath, operation: "open" });
+  if (storage) {
+    printErr(storage.message);
+    process.exit(1);
+  }
   if (isB4WorkError(err)) {
-    printErr(`Error (${err.code}): ${err.message}`);
+    printErr(err.message);
     process.exit(1);
   }
   if (err instanceof Error) {

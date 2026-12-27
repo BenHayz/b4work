@@ -80,7 +80,7 @@ function PalettePicker() {
         return (
           <label
             key={option.id}
-            className="relative flex cursor-pointer items-center gap-2.5 rounded-lg border border-border-subtle bg-surface-base px-2.5 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary has-checked:border-accent has-checked:bg-accent/10 has-checked:text-ink-primary has-focus-visible:ring-2 has-focus-visible:ring-accent has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-surface-elevated"
+            className="relative flex cursor-pointer items-center gap-2.5 rounded-lg border border-border-subtle bg-surface-base px-2.5 py-2 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary has-checked:border-accent has-checked:bg-accent/10 has-checked:text-ink-primary forced-colors:has-checked:border-2 forced-colors:has-checked:border-[Highlight] forced-colors:has-checked:bg-[Highlight] forced-colors:has-checked:text-[HighlightText] has-focus-visible:ring-2 has-focus-visible:ring-accent has-focus-visible:ring-offset-2 has-focus-visible:ring-offset-surface-elevated"
           >
             <input
               type="radio"
@@ -88,11 +88,11 @@ function PalettePicker() {
               value={option.id}
               checked={palette === option.id}
               onChange={() => setPalette(option.id)}
-              className="absolute inset-0 cursor-pointer appearance-none"
+              className="absolute inset-0 cursor-pointer appearance-none focus-visible:outline-hidden"
             />
             <span
               aria-hidden="true"
-              className="relative flex h-5 w-7 shrink-0 overflow-hidden rounded border border-border-strong/70"
+              className="relative flex h-5 w-7 shrink-0 overflow-hidden rounded border border-border-strong/70 forced-colors:forced-color-adjust-none"
               style={{ backgroundColor: swatch.base }}
             >
               <span

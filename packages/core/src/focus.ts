@@ -294,7 +294,12 @@ export function completeFocusSession(
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
     }
     if (existing.status !== "running") {
-      throw new B4WorkError("CONFLICT", `Focus session is already ${existing.status}`);
+      throw new B4WorkError(
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
+      );
     }
 
     const now = ctx.nowIso();
@@ -351,7 +356,12 @@ export function cancelFocusSession(
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
     }
     if (existing.status !== "running") {
-      throw new B4WorkError("CONFLICT", `Focus session is already ${existing.status}`);
+      throw new B4WorkError(
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
+      );
     }
 
     const now = ctx.nowIso();
@@ -398,10 +408,15 @@ export function extendFocusSession(
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
     }
     if (existing.status !== "running") {
-      throw new B4WorkError("CONFLICT", `Focus session is already ${existing.status}`);
+      throw new B4WorkError(
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
+      );
     }
     if (!Number.isInteger(input.addMinutes) || input.addMinutes < 1 || input.addMinutes > 120) {
-      throw new B4WorkError("VALIDATION", "addMinutes must be an integer between 1 and 120");
+      throw new B4WorkError("VALIDATION", "Choose between 1 and 120 minutes to add.");
     }
     const addMinutes = input.addMinutes;
     const nowMs = Date.parse(ctx.nowIso());
@@ -411,10 +426,7 @@ export function extendFocusSession(
       nowMs,
     );
     if (baseMinutes >= MAX_FOCUS_MINUTES) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "Focus session is already at the 240-minute maximum duration",
-      );
+      throw new B4WorkError("VALIDATION", "A focus timer can be at most 4 hours long.");
     }
 
     if (options.focusExtendEffects) {

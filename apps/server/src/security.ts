@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -249,4 +249,51 @@ export function parseCookieValue(cookieHeader: string | undefined, name: string)
     }
   }
   return null;
+}
+
+/**
+ * Extracts CSP `'sha256-...'` hashes for all inline `<script>` elements (those without a `src`
+ * attribute) in an HTML document, normalizing line endings to `\n` per HTML parsing rules so the
+ * hash matches what browsers compute on every platform.
+ */
+export function extractInlineScriptHashes(html: string): string[] {
+  const hashes: string[] = [];
+  const seen = new Set<string>();
+  const scriptRe = /<script(?:\s+([^>]*))?>([\s\S]*?)<\/script>/gi;
+  for (const match of html.matchAll(scriptRe)) {
+    const attrs = match[1] ?? "";
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    const body = (match[2] ?? "").replace(/\r\n?/g, "\n");
+    const digest = createHash("sha256").update(body, "utf8").digest("base64");
+    const token = `'sha256-${digest}'`;
+    if (!seen.has(token)) {
+      seen.add(token);
+      hashes.push(token);
+    }
+  }
+  return hashes;
+}
+
+/**
+ * Builds the strict Content-Security-Policy header for B4Work's HTML app shell.
+ *
+ * - Scripts may load only from `'self'` plus exact SHA-256 hashes of inline `<script>` blocks
+ *   present in the served HTML (such as the theme bootstrap in `index.html`).
+ * - Styles load only from `'self'` (no inline `<style>` tags or `style="..."` HTML attributes).
+ * - Pictures allow `'self'`, `data:` (for CSS SVG masks and inline raster previews), and `https:` /
+ *   `http:` so pages can load external web pictures after the user explicitly opts in per site.
+ */
+export function buildAppContentSecurityPolicy(html: string): string {
+  const scriptSources = ["'self'", ...extractInlineScriptHashes(html)].join(" ");
+  return [
+    "default-src 'self'",
+    `script-src ${scriptSources}`,
+    "style-src 'self'",
+    "img-src 'self' data: https: http:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
 }

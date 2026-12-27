@@ -148,7 +148,7 @@ function MarkdownFolder(props: { savedDir: string }) {
           clearResults();
         }}
         placeholder={SUGGESTED_FOLDER}
-        className="w-full rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 font-mono text-xs text-ink-primary outline-hidden focus-visible:border-accent"
+        className="w-full rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 font-mono text-xs text-ink-primary focus-visible:outline-hidden focus-visible:border-accent"
       />
       <div className="divide-y divide-border-subtle rounded-md border border-border-subtle text-xs">
         <Direction

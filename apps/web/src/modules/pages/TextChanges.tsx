@@ -21,7 +21,7 @@ function Line({ kind, text }: DiffLine) {
       <span aria-hidden="true" className="w-2 shrink-0 text-center">
         {sign}
       </span>
-      <span className="min-w-0 flex-1 break-words whitespace-pre-wrap">{text || " "}</span>
+      <span className="b4-bidi min-w-0 flex-1 break-words whitespace-pre-wrap">{text || " "}</span>
     </Tag>
   );
 }

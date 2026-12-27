@@ -1,9 +1,10 @@
 import type { ItemGroupCounts, ItemPriority, WaitingOnFilter } from "@b4work/contracts";
 import { ChevronRight, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { ListItemsParams } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import type { ItemSection } from "../../lib/itemSections.ts";
+import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { SelectToggle } from "../../ui/SelectToggle.tsx";
@@ -168,6 +169,13 @@ function Section(props: {
 }) {
   const { view, section, total, groupKey, groupFilter, collapsed } = props;
   const [isAdding, setIsAdding] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const itemIds = useMemo(() => section.items.map((item) => item.id), [section.items]);
+  const rowFocus = useListRowFocus({
+    itemIds,
+    emptyFallbackRef: toggleRef,
+    resetKey: `${groupKey}:${collapsed}`,
+  });
   const loaded = section.items.length;
   const missing = Math.max(0, total - loaded);
   const isLoadingGroup = groupFilter
@@ -182,10 +190,11 @@ function Section(props: {
       <header className="flex items-center gap-1 pr-2">
         <h2 className="min-w-0 flex-1">
           <button
+            ref={toggleRef}
             type="button"
             aria-expanded={!collapsed}
             onClick={props.onToggleCollapsed}
-            className="flex w-full items-center gap-2 rounded-lg py-2 pl-3 text-left text-xs font-semibold text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+            className="flex w-full items-center gap-2 rounded-lg py-2 pl-3 text-left text-xs font-semibold text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
           >
             <ChevronRight
               className={`h-4 w-4 shrink-0 text-ink-muted transition-transform ${
@@ -196,7 +205,7 @@ function Section(props: {
               className="h-2.5 w-2.5 shrink-0 rounded-full"
               style={{ backgroundColor: section.color }}
             />
-            <span className="truncate">{section.label}</span>
+            <span className="b4-bidi truncate">{section.label}</span>
             <span className="font-normal text-ink-muted">
               {loaded < total ? `${loaded} of ${total}` : total}
             </span>
@@ -209,7 +218,7 @@ function Section(props: {
             title={`Add item to ${section.label}`}
             aria-expanded={isAdding}
             onClick={() => setIsAdding((v) => !v)}
-            className="rounded p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+            className="rounded p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -219,7 +228,11 @@ function Section(props: {
       {isAdding && <InlineAdd view={view} section={section} onClose={() => setIsAdding(false)} />}
 
       {!collapsed && (loaded > 0 || missing > 0) && (
-        <div className="divide-y divide-border-subtle border-t border-border-subtle">
+        <div
+          ref={rowFocus.containerRef}
+          onFocusCapture={rowFocus.onFocusCapture}
+          className="divide-y divide-border-subtle border-t border-border-subtle"
+        >
           {section.items.map((item) => (
             <SpaceItemRow
               key={item.id}
@@ -268,6 +281,7 @@ function InlineAdd(props: { view: SpaceViewProps; section: ItemSection; onClose:
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
+        dir="auto"
         aria-label={`New item in ${section.label}`}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
@@ -278,7 +292,7 @@ function InlineAdd(props: { view: SpaceViewProps; section: ItemSection; onClose:
           }
         }}
         placeholder={`New item in ${section.label}...`}
-        className="min-w-0 flex-1 rounded border border-border-subtle bg-surface-card px-2.5 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+        className="min-w-0 flex-1 rounded border border-border-subtle bg-surface-card px-2.5 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
       />
       <button
         type="submit"
