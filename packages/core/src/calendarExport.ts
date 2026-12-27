@@ -7,6 +7,7 @@ import {
 import type { CoreContext } from "./context.ts";
 import * as cyclesDomain from "./cycles.ts";
 import { B4WorkError } from "./errors.ts";
+import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 import { getReminderSettings } from "./reminders.ts";
 import * as spacesDomain from "./spaces.ts";
@@ -216,7 +217,7 @@ export function exportCalendarIcs(
 
   const rows = ctx.conn.db
     .prepare(
-      `SELECT i.*, st."group" AS status_group
+      `SELECT ${ITEM_COLUMNS_SQL}, st."group" AS status_group
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id

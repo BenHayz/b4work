@@ -129,6 +129,7 @@ export function listHydratedPins(
         spaceId: item.spaceId,
         spaceSlug: sp?.slug ?? null,
         spaceColor: sp?.color ?? null,
+        ...(item.parentTitle ? { parentTitle: item.parentTitle } : {}),
         completed: Boolean(item.completedAt),
         pinnedAt: ref.pinnedAt,
       });

@@ -93,7 +93,7 @@ const numbers = () =>
 describe("the overview of a Space", () => {
   it("has numbers that open exactly the items behind them", async () => {
     const text = await addItem("Write the text", dueOn(YESTERDAY));
-    // A part of another item is not in the list, so it doesn't count either
+    // Subtasks stay out of status counts and total open items, and count in attribute chips (overdue, etc.)
     await addItem("Write the headline", { parentId: text.id, ...dueOn(YESTERDAY) });
     const photos = await addItem("Choose photos", dueOn(FRIDAY));
     await addItem("Draw the logo", { blockedByIds: [photos.id] });
@@ -115,7 +115,7 @@ describe("the overview of a Space", () => {
       ],
       "In Progress 1": ["Fix the menu"],
       "Done 1": ["Buy a name"],
-      "Overdue 1": ["Write the text"],
+      "Overdue 2": ["Write the headline", "Write the text"],
       "Due in the next 7 days 1": ["Choose photos"],
       "Blocked 1": ["Draw the logo"],
       "With agents 1": ["Compare hosts"],
@@ -123,7 +123,7 @@ describe("the overview of a Space", () => {
       "For later 1": ["Tell everyone"],
     };
     expect(numbers()).toEqual(Object.keys(TITLES));
-    expect(part("Items").getByText("7 open items:")).toBeTruthy();
+    expect(part("Items").getByText("7 open items (with their subtasks):")).toBeTruthy();
     for (const [name, titles] of Object.entries(TITLES)) {
       fireEvent.click(part("Items").getByRole("button", { name }));
       await screen.findByRole("button", { name: "List", pressed: true });

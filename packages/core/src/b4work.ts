@@ -182,6 +182,7 @@ import * as firstStepsDomain from "./firstSteps.ts";
 import * as focusDomain from "./focus.ts";
 import * as habitsDomain from "./habits.ts";
 import * as itemBacklinksDomain from "./itemBacklinks.ts";
+import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import * as itemsDomain from "./items.ts";
 import * as labelsDomain from "./labels.ts";
 import { type ItemRow, buildSafeFtsQuery, mapItemRow } from "./mappers.ts";
@@ -1138,7 +1139,7 @@ export class B4WorkCore {
   findExternalItemByRef(source: string, externalRef: string): Item | null {
     const row = this.conn.db
       .prepare(
-        `SELECT i.* FROM items i
+        `SELECT ${ITEM_COLUMNS_SQL} FROM items i
          LEFT JOIN spaces sp ON sp.id = i.space_id
          WHERE i.source = ?
            AND i.external_ref = ?
@@ -1154,7 +1155,7 @@ export class B4WorkCore {
   listActiveExternalItemsByPrefix(source: string, refPrefix: string): Item[] {
     const rows = this.conn.db
       .prepare(
-        `SELECT i.* FROM items i
+        `SELECT ${ITEM_COLUMNS_SQL} FROM items i
          LEFT JOIN spaces sp ON sp.id = i.space_id
          WHERE i.source = ?
            AND i.external_ref LIKE ?
@@ -1172,7 +1173,7 @@ export class B4WorkCore {
   listCompletedExternalItemsByPrefix(source: string, refPrefix: string): Item[] {
     const rows = this.conn.db
       .prepare(
-        `SELECT i.* FROM items i
+        `SELECT ${ITEM_COLUMNS_SQL} FROM items i
          LEFT JOIN spaces sp ON sp.id = i.space_id
          WHERE i.source = ?
            AND i.external_ref LIKE ?

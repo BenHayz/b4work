@@ -56,6 +56,7 @@ export function IntakeRow(props: {
             todayKey={todayKey}
             space={entry?.space}
             labelById={labelById}
+            onOpenParent={props.onOpenItem}
           />
           {putOffSince && (
             <span className="text-[11px] text-ink-muted">

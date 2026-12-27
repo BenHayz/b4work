@@ -1,6 +1,9 @@
 import type { SpaceOverview } from "@b4work/contracts";
-import { OPEN_ITEM_FACTS, type OpenItemFact } from "@b4work/contracts/spaceOverview";
-import { countOf } from "@b4work/contracts/words";
+import {
+  OPEN_ITEM_FACTS,
+  type OpenItemFact,
+  openItemsWithSubtasksLabel,
+} from "@b4work/contracts/spaceOverview";
 import type { ReactNode } from "react";
 import { Section } from "../../ui/Section.tsx";
 import type { SpaceFilters } from "../board/spaceFilters.ts";
@@ -48,7 +51,7 @@ export function ItemNumbers(props: {
       </ul>
       {facts.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <p className="text-xs text-ink-secondary">{countOf(open.total, "open item")}:</p>
+          <p className="text-xs text-ink-secondary">{openItemsWithSubtasksLabel(open.total)}:</p>
           <ul className="flex flex-wrap gap-1.5">
             {facts.map(({ key, label }) => (
               <NumberChip key={key} count={open[key]} onClick={show(FILTERS[key])}>

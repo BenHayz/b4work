@@ -96,6 +96,7 @@ export function WaitingRow(props: {
             todayKey={todayKey}
             labelById={labelById}
             space={props.hideSpace ? undefined : entry?.space}
+            onOpenParent={props.onOpenItem}
             blockerCount={props.blockerCount}
             hideWaitingOn
           />

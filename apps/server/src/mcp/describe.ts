@@ -214,6 +214,7 @@ export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) 
     labels: names.labelNames(item.labelIds).map(cleanLine),
     cycle: cleanOptionalLine(names.cycleName(item.cycleId)),
     parentId: item.parentId && shortId(item.parentId),
+    partOf: cleanOptionalLine(item.parentTitle),
     fields: describeFields(item, names),
     subtasks: subtasks && { done: subtasks.completed, total: subtasks.total },
     openBlockers: counts.activeBlockerCounts?.[item.id] || undefined,
@@ -250,6 +251,7 @@ export function describeItemDetail(
   const {
     hasDescription: _,
     parentId: __,
+    partOf: ___,
     ...facts
   } = describeItem(item, names, { focusMinutes: options.focusMinutes });
   const expand = (text: string) =>
@@ -271,7 +273,7 @@ export function describeItemDetail(
     ],
     parent: parent && { id: shortId(parent.id), title: cleanLine(parent.title) },
     subtasks: detail.subtasks.map((subtask) => {
-      const { parentId: _parent, ...rest } = describeRelated(subtask);
+      const { parentId: _parent, partOf: _partOf, ...rest } = describeRelated(subtask);
       return rest;
     }),
     blockedBy: detail.blockedBy.map(describeRelated),

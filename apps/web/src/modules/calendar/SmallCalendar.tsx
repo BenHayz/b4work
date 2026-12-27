@@ -336,11 +336,17 @@ function EntryRow(props: {
     return (
       <button
         type="button"
+        aria-label={
+          item.parentTitle ? `${item.title}, part of ${item.parentTitle}, comes back` : undefined
+        }
         onClick={() => context.onOpenItem(item.id)}
         className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left text-sm text-ink-secondary outline-hidden hover:bg-surface-hover/40 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
       >
         <Repeat aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" />
-        <span className="min-w-0 break-words">{item.title}</span>
+        <span className="min-w-0 break-words">
+          {item.title}
+          {item.parentTitle && <span className="text-ink-muted"> · {item.parentTitle}</span>}
+        </span>
         <span className="mt-0.5 ml-auto shrink-0 text-xs text-ink-muted">Comes back</span>
       </button>
     );
@@ -371,6 +377,7 @@ function EntryRow(props: {
             labelById={index.labelById}
             space={space}
             hideDay={entry.kind === "planned"}
+            onOpenParent={context.onOpenItem}
             blockerCount={props.blockerCount}
           />
         </>

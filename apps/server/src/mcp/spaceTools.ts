@@ -112,6 +112,7 @@ function describeWeeklyReview(review: WeeklyReview, names: Names) {
         return {
           id: shortId(item.id),
           title: cleanLine(item.title),
+          partOf: item.parentTitle ? cleanLine(item.parentTitle) : undefined,
           space: spaceName ? cleanLine(spaceName) : undefined,
           date: item.dateKey,
           by: item.agentId ? cleanLine(agentName(item.agentId)) : undefined,
@@ -207,7 +208,14 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek) {
     atMost(
       MAX_IN_BRIEFING,
       items.map((item) => {
-        if (described.has(item.id)) return { id: shortId(item.id), title: cleanLine(item.title) };
+        if (described.has(item.id)) {
+          return {
+            id: shortId(item.id),
+            title: cleanLine(item.title),
+            parentId: item.parentId ? shortId(item.parentId) : undefined,
+            partOf: item.parentTitle ? cleanLine(item.parentTitle) : undefined,
+          };
+        }
         described.add(item.id);
         const describedItem = describeItem(item, names, summary);
         if (unreadAnswerIds.has(item.id)) {
@@ -244,10 +252,11 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek) {
       waitingForApproval: counts.pendingProposals || undefined,
       pages: counts.pages || undefined,
     },
-    pinned: bootstrap.pins.map(({ entityType, id, title }) => ({
-      kind: entityType === "smart_view" ? "view" : entityType,
-      id: entityType === "smart_view" ? undefined : shortId(id),
-      title: cleanLine(title),
+    pinned: bootstrap.pins.map((pin) => ({
+      kind: pin.entityType === "smart_view" ? "view" : pin.entityType,
+      id: pin.entityType === "smart_view" ? undefined : shortId(pin.id),
+      title: cleanLine(pin.title),
+      partOf: pin.entityType === "item" && pin.parentTitle ? cleanLine(pin.parentTitle) : undefined,
     })),
     spaces: names.spaces.map((space) => describeSpace(space, names)),
     labels: names.labelsFor(undefined).map((label) => cleanLine(label.name)),
