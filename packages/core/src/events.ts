@@ -2342,7 +2342,7 @@ function planBatchEvent(
       }
       const actual = current[k] ?? null;
       const expBefore = patchBefore[k] ?? null;
-      if (matchesAfterValue(actual, expAfter)) {
+      if (matchesAfterValue(actual, expAfter, k)) {
         revertableKeys.add(k);
       } else if (matchesBeforeValue(k, actual, expBefore)) {
         alreadyRevertedKeys.add(k);

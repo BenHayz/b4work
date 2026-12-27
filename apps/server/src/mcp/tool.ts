@@ -8,6 +8,8 @@ import type { Changes } from "./changes.ts";
 export interface Context {
   api: AgentApi;
   changes: Changes;
+  /** Normalized ID of the calling agent (such as `"claude-code"` or `"codex"`). */
+  getAgentId: () => string;
   /** Where the files of texts are, if that is on this computer. */
   filesDir: string | null;
   /** The folders that the agent can add files from. */
