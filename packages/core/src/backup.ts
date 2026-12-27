@@ -69,6 +69,11 @@ import {
   resolveSafeBackupCopyDir,
 } from "./mirrorPaths.ts";
 import { MORNING_REMINDER_LAST_SENT_KEY } from "./reminders.ts";
+import {
+  formatDisplayPath,
+  isDatabaseCorruptionError,
+  isPathOwnedByOtherAccount,
+} from "./storageErrors.ts";
 import { T3_MEMORY_KEY, T3_SETTINGS_KEY } from "./t3Settings.ts";
 import { UPDATE_CACHE_KEY, UPDATE_SETTINGS_KEY } from "./updateSettings.ts";
 
@@ -431,27 +436,27 @@ export function clearBackupFailure(dbPath: string): void {
   }
 }
 
-export function isDatabaseCorruptionError(err: unknown): boolean {
-  if (isB4WorkError(err)) {
-    if (err.code === "DATABASE_CORRUPT") return true;
-    if (err.details?.corrupt === true) return true;
+export { isDatabaseCorruptionError };
+
+/**
+ * Checks whether an existing file-backed database looks damaged based on its header or recorded
+ * corruption status without opening or modifying the file.
+ */
+export function isDatabaseFileHeaderInvalid(dbPath: string): boolean {
+  if (!dbPath || dbPath === ":memory:") return false;
+  try {
+    const lst = lstatSync(dbPath);
+    if (!lst.isFile() || lst.size === 0) return false;
+    return !hasSqliteMagicHeader(dbPath);
+  } catch {
+    return false;
   }
-  if (!err || typeof err !== "object") return false;
-  const rec = err as { errcode?: unknown; errstr?: unknown; message?: unknown };
-  if (typeof rec.errcode === "number") {
-    const primary = rec.errcode & 0xff;
-    if (primary === 11 || primary === 26) return true; // SQLITE_CORRUPT, SQLITE_NOTADB
-  }
-  const text = [
-    typeof rec.message === "string" ? rec.message : "",
-    typeof rec.errstr === "string" ? rec.errstr : "",
-  ].join(" ");
-  return /database disk image is malformed|file is not a database|sqlite_corrupt|sqlite_notadb|quick_check failed|integrity_check failed/i.test(
-    text,
-  );
 }
 
-export function classifyBackupError(err: unknown): {
+export function classifyBackupError(
+  err: unknown,
+  options?: { targetDir?: string; homeDir?: string },
+): {
   reason: string;
   message: string;
   corrupt: boolean;
@@ -524,10 +529,22 @@ export function classifyBackupError(err: unknown): {
       text,
     )
   ) {
+    const dirLabel = options?.targetDir
+      ? formatDisplayPath(options.targetDir, options.homeDir)
+      : null;
+    const isReadOnlyFs = fsCode === "EROFS" || /read-only file system|\berofs\b/i.test(text);
+    const ownedByOther =
+      !isReadOnlyFs && options?.targetDir ? isPathOwnedByOtherAccount(options.targetDir) : false;
+    const message = dirLabel
+      ? isReadOnlyFs
+        ? `Could not save the backup: B4Work can't write to the backups folder (${dirLabel}). The disk is read-only.`
+        : ownedByOther
+          ? `Could not save the backup: B4Work can't write to the backups folder (${dirLabel}). It belongs to another account on this computer.`
+          : `Could not save the backup: B4Work can't write to the backups folder (${dirLabel}). Check its permissions, or whether it belongs to another account on this computer.`
+      : "Could not save the backup: B4Work can't write to the backups folder. Check its permissions.";
     return {
       reason: "B4Work can't write to the backups folder",
-      message:
-        "Could not save the backup: B4Work can't write to the backups folder. Check its permissions.",
+      message,
       corrupt: false,
       code: "STORAGE_ERROR",
     };
@@ -1177,17 +1194,22 @@ export function createSqliteBackup(
     if (partialPath) {
       unlinkBackupWithSidecars(partialPath);
     }
-    const classified = classifyBackupError(err);
+    const classified = classifyBackupError(err, { targetDir: dir });
+    const isDiskFull = classified.reason === "the disk is full";
+    const errorCode = isDiskFull ? "DISK_FULL" : classified.code;
+    const errorMessage = isDiskFull
+      ? "Could not save the backup: the disk is full. Make some room, then try again."
+      : classified.message;
     recordBackupFailure(core.dbPath, {
       reason: classified.reason,
-      message: classified.message,
+      message: errorMessage,
       corrupt: classified.corrupt,
       at: core.nowIso(),
     });
     const lastGood = classified.corrupt ? getLatestValidBackup(core.dbPath, dir) : null;
     throw new B4WorkError(
-      classified.code,
-      classified.message,
+      errorCode,
+      errorMessage,
       classified.corrupt
         ? {
             corrupt: true,
@@ -3017,7 +3039,13 @@ export function getBackupOffsiteStatus(
   core: B4WorkCore,
   options: { homeDir?: string; platform?: NodeJS.Platform } = {},
 ): BackupOffsiteStatus {
-  const config = core.getBackupOffsiteConfig();
+  let config: BackupOffsiteConfig;
+  try {
+    config = core.getBackupOffsiteConfig();
+  } catch (err) {
+    if (!isDatabaseCorruptionError(err)) throw err;
+    config = parseBackupOffsiteConfig(null);
+  }
   const thisComputer = config.computerName ?? defaultComputerName();
   const destinations = detectCloudBackupDestinations(options);
   const localDir = getBackupsDir(core.dbPath);
@@ -3088,7 +3116,13 @@ export async function getBackupOffsiteStatusAsync(
   core: B4WorkCore,
   options: { homeDir?: string; platform?: NodeJS.Platform; timeoutMs?: number } = {},
 ): Promise<BackupOffsiteStatus> {
-  const config = core.getBackupOffsiteConfig();
+  let config: BackupOffsiteConfig;
+  try {
+    config = core.getBackupOffsiteConfig();
+  } catch (err) {
+    if (!isDatabaseCorruptionError(err)) throw err;
+    config = parseBackupOffsiteConfig(null);
+  }
   const thisComputer = config.computerName ?? defaultComputerName();
   const destinations = detectCloudBackupDestinations(options);
   const localDir = getBackupsDir(core.dbPath);

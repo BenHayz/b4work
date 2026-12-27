@@ -42,6 +42,7 @@ export {
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
   isDatabaseCorruptionError,
+  isDatabaseFileHeaderInvalid,
   isPreRestoreBackupFilename,
   isSafeComputerSubdirName,
   isValidBackupFilename,
@@ -165,6 +166,23 @@ export { isRoutineDue } from "./routines.ts";
 export type { SearchOptions } from "./search.ts";
 export { returnSilentAgentItems } from "./silentAgents.ts";
 export { parseSpaceItemTemplates } from "./spaces.ts";
+export type {
+  ClassifiedStorageError,
+  StorageErrorContext,
+  StorageErrorKind,
+  StorageFsProbe,
+  StorageOperation,
+} from "./storageErrors.ts";
+export {
+  classifyStorageError,
+  DISK_FULL_OPEN_MESSAGE,
+  DISK_FULL_START_MESSAGE,
+  DISK_FULL_WRITE_MESSAGE,
+  diagnoseStartupStorageProblem,
+  formatDisplayPath,
+  isDiskFullError,
+  isPathOwnedByOtherAccount,
+} from "./storageErrors.ts";
 export type { ItemInChat, WaitingReply } from "./t3.ts";
 export {
   countRecentAgentStarts,

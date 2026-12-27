@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { api } from "../lib/api.ts";
+import { ApiError, api, isNoAnswerError } from "../lib/api.ts";
 import { useTodayDateKey } from "../lib/date.ts";
 import { useDesktopCommands } from "../lib/desktop.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
@@ -65,11 +65,17 @@ export function AddWindow() {
         "Open B4Work first, and choose what you want to use it for."
       ) : (
         <>
-          B4Work doesn't answer right now.
+          {bootstrap.error &&
+          !isNoAnswerError(bootstrap.error) &&
+          bootstrap.error instanceof ApiError
+            ? bootstrap.error.message
+            : "B4Work doesn't answer right now."}
           <button
             type="button"
             onClick={async () => {
-              await window.b4workDesktop?.start();
+              if (!bootstrap.error || isNoAnswerError(bootstrap.error)) {
+                await window.b4workDesktop?.start();
+              }
               await bootstrap.refetch();
             }}
             className={SECONDARY_BUTTON}

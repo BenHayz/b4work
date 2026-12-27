@@ -76,6 +76,7 @@ import { countOf } from "@b4work/contracts/words";
 import {
   B4WorkCore,
   CommandRegistry,
+  classifyStorageError,
   evaluateLocalBackupHealth,
   evaluateOffsiteBackupHealth,
   isBeforeUpgradeBackupFilename,
@@ -101,7 +102,8 @@ function openCoreForCli(dbPath: string, io: CliIo): B4WorkCore | null {
   try {
     return new B4WorkCore(dbPath, { allowMigrate: false });
   } catch (err) {
-    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    const storage = classifyStorageError(err, { dbPath, operation: "open" });
+    io.stderr(`${storage ? storage.message : err instanceof Error ? err.message : String(err)}\n`);
     return null;
   }
 }
