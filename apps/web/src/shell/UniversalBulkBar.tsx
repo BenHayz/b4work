@@ -16,6 +16,7 @@ import { api } from "../lib/api.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
 import { describeBatchUndoOutcome, normalizeUndoBatchResponse } from "../lib/batchUndoText.ts";
 import { dayInWords, useTodayDateKey } from "../lib/date.ts";
+import { isDuplicateGlobalLabel } from "../lib/labels.ts";
 import { formatDetachedFromParents, formatStayedBehind } from "../lib/moveToast.ts";
 import { PRIORITIES } from "../lib/priority.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
@@ -268,9 +269,16 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
   const cycles = (cyclesQuery.data?.cycles ?? []).filter(
     ({ cycle }) => cycle.status !== "completed",
   );
-  const labelOptions = (props.labels ?? [])
-    .filter((label) => label.spaceId === null || label.spaceId === sharedSpace?.space.id)
-    .map((label) => ({ value: label.id, label: label.name, color: label.color }));
+  const visibleLabels = (props.labels ?? []).filter(
+    (label) => label.spaceId === null || label.spaceId === sharedSpace?.space.id,
+  );
+  const labelOptions = visibleLabels.map((label) => ({
+    value: label.id,
+    label: isDuplicateGlobalLabel(label, visibleLabels)
+      ? `${label.name} (In all Spaces)`
+      : label.name,
+    color: label.color,
+  }));
   const nameOf = (options: ReadonlyArray<{ value: string; label: string }>, value: string) =>
     options.find((option) => option.value === value)?.label ?? value;
 

@@ -45,6 +45,7 @@ function Page() {
       <SpaceSettingsPage
         entry={entry}
         labels={data.labels}
+        spaces={data.spaces}
         sectionId={sectionId}
         onDeleted={onDeleted}
       />
@@ -311,7 +312,8 @@ describe("the labels of a Space", () => {
     fireEvent.click(submit);
     await isClosed();
     await isListed("Urgent", "outside");
-    expect(row("Urgent")).toBe("UrgentIn all Spaces");
+    expect(row("Urgent")).toBe("UrgentIn all Spaces · 0 items");
+    expect(row("outside")).toBe("outside0 items");
 
     const label = (await api.getBootstrap(TODAY)).labels.find(({ name }) => name === "outside");
     const wood = await addItem("Buy wood", { labelIds: [label?.id ?? ""] });
@@ -320,13 +322,115 @@ describe("the labels of a Space", () => {
     fireEvent.click(color("Orange"));
     click("Save");
     await isListed("Urgent", "outdoors");
+    await waitFor(() => expect(row("outdoors")).toBe("outdoors1 item, 1 open"));
 
     pick("outdoors", "Delete");
     await isListed("Urgent");
     expect((await api.getItem(wood.id)).item.labelIds).toEqual([]);
-    await undo("Deleted the label “outdoors”");
+    await undo("Deleted the label “outdoors” from 1 item");
     await isListed("Urgent", "outdoors");
     expect((await api.getItem(wood.id)).item.labelIds).toEqual([label?.id]);
+
+    // Deleting a label with 0 items uses the plain message without "from 0 items"
+    pick("Urgent", "Delete");
+    await isListed("outdoors");
+    await screen.findByText("Deleted the label “Urgent”");
+  });
+
+  it("shows usage counts, prompts when another Space already has a label, promotes to all Spaces, and merges duplicate names with Undo", async () => {
+    const home = (await api.createSpace({ name: "Home", template: "project" })).space;
+    const shop = (await api.createSpace({ name: "Shop", template: "project" })).space;
+    const { label: homePhone } = await api.createLabel({
+      spaceId: home.id,
+      name: "phone",
+      color: "#3b82f6",
+    });
+    const { label: shopPhone } = await api.createLabel({
+      spaceId: shop.id,
+      name: "phone",
+      color: "#10b981",
+    });
+    const homeItem = (
+      await api.createItem({ title: "Call plumber", spaceId: home.id, labelIds: [homePhone.id] })
+    ).item;
+    const shopItem = (
+      await api.createItem({ title: "Call baker", spaceId: shop.id, labelIds: [shopPhone.id] })
+    ).item;
+
+    await open("labels");
+
+    // 1. Add label warns when other Spaces already have that name, with quick action to combine for all Spaces
+    click("Add label");
+    write("Name", "phone");
+    await screen.findByText(
+      "There is already a “phone” in Home and Shop. Use one for all Spaces instead?",
+    );
+    click("Use one for all Spaces");
+    await isClosed();
+    await isListed("phone");
+    expect(row("phone")).toBe("phoneIn all Spaces · 2 items, 2 open");
+    expect((await api.getItem(homeItem.id)).item.labelIds).toEqual([homePhone.id]);
+    expect((await api.getItem(shopItem.id)).item.labelIds).toEqual([homePhone.id]);
+
+    // Undo restores both separate Space labels!
+    await undo("Combined “phone” for all Spaces");
+    await waitFor(() => expect(listed()).toEqual([]));
+    expect((await api.getItem(shopItem.id)).item.labelIds).toEqual([shopPhone.id]);
+
+    // 2. Edit label -> toggle "For all Spaces" prompts naming the other Spaces and combines cleanly
+    const { label: gardenPhone } = await api.createLabel({
+      spaceId,
+      name: "phone",
+      color: "#f59e0b",
+    });
+    const { label: gardenCalls } = await api.createLabel({
+      spaceId,
+      name: "calls",
+      color: "#ec4899",
+    });
+    const g1 = await addItem("Call landscaper", { labelIds: [gardenPhone.id] });
+    const g2 = await addItem("Call nursery", { labelIds: [gardenPhone.id] });
+    // Refresh settings view after external setup
+    cleanup();
+    await open("labels");
+    await isListed("calls", "phone");
+    expect(row("phone")).toBe("phone2 items, 2 open");
+
+    // 3. Edit label -> rename "phone" to existing "calls" offers Merge with item count + Undo
+    pick("phone", "Edit...");
+    write("Name", "calls");
+    await screen.findByText(
+      "There is already a label “calls”. Put “calls” on the 2 items that have “phone”, and delete “phone”?",
+    );
+    click("Merge");
+    await isClosed();
+    await isListed("calls");
+    expect(row("calls")).toBe("calls2 items, 2 open");
+    expect((await api.getItem(g1.id)).item.labelIds).toEqual([gardenCalls.id]);
+    expect((await api.getItem(g2.id)).item.labelIds).toEqual([gardenCalls.id]);
+
+    await undo("Merged “phone” into “calls”");
+    await isListed("calls", "phone");
+    expect((await api.getItem(g1.id)).item.labelIds).toEqual([gardenPhone.id]);
+
+    // 4. Edit label -> toggle "For all Spaces" on Garden's "phone" asks to combine with Home and Shop
+    pick("phone", "Edit...");
+    fireEvent.click(screen.getByRole("checkbox", { name: "For all Spaces" }));
+    await screen.findByText(
+      "There is already a “phone” in Home and Shop. Combine them with “phone” for all Spaces?",
+    );
+    click("Merge for all Spaces");
+    await isClosed();
+    await isListed("phone", "calls");
+    expect(row("phone")).toBe("phoneIn all Spaces · 4 items, 4 open");
+    expect((await api.getItem(homeItem.id)).item.labelIds).toEqual([gardenPhone.id]);
+    expect((await api.getItem(shopItem.id)).item.labelIds).toEqual([gardenPhone.id]);
+
+    await undo("Combined “phone” for all Spaces");
+    await isListed("calls", "phone");
+    expect(row("phone")).toBe("phone2 items, 2 open");
+    expect((await api.getItem(homeItem.id)).item.labelIds).toEqual([homePhone.id]);
+    expect((await api.getItem(shopItem.id)).item.labelIds).toEqual([shopPhone.id]);
   });
 });
 

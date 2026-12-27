@@ -591,4 +591,30 @@ describe("doing something from the search", () => {
     await isClosed();
     expect(where()).toBe("/activity?section=trash");
   });
+
+  it("finds items across all Spaces for #phone even with an unused global label, and scopes with in:<space>", async () => {
+    const home = await addSpace("Home");
+    const shop = await addSpace("Shop");
+    const { label: homePhone } = await api.createLabel({ spaceId: home, name: "phone" });
+    const { label: shopPhone } = await api.createLabel({ spaceId: shop, name: "phone" });
+    await api.createLabel({ spaceId: null, name: "phone" }); // 0 items
+
+    await addItem("Call plumber", { spaceId: home, labelIds: [homePhone.id] });
+    await addItem("Call roofer", { spaceId: home, labelIds: [homePhone.id] });
+    await addItem("Call baker", { spaceId: shop, labelIds: [shopPhone.id] });
+
+    await openSearch();
+    type("#phone");
+    const allFound = await group("Items and pages");
+    await within(allFound).findByText("Call baker");
+    expect(names(allFound).sort()).toEqual(["Call baker", "Call plumber", "Call roofer"]);
+
+    type("in:home #phone");
+    await waitFor(() =>
+      expect(names(screen.getByRole("group", { name: "Items and pages" })).sort()).toEqual([
+        "Call plumber",
+        "Call roofer",
+      ]),
+    );
+  });
 });

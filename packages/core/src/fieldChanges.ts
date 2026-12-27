@@ -65,7 +65,7 @@ export const FIELD_LABELS: Record<string, string> = {
   mode: "Mode",
   type: "Type",
   kind: "Kind",
-  body: "Body",
+  body: "Comment",
   cadence: "Cadence",
   targetPerWeek: "Days per week",
   externalRef: "External ref",
@@ -268,6 +268,29 @@ function describeTextChange(
   };
 }
 
+const MAX_INLINE_COMMENT = 400;
+
+/** Full before/after for ordinary comments, or an excerpt around the edit for very long ones. */
+function describeCommentChange(
+  was: unknown,
+  is: unknown,
+): { before: string | null; after: string | null } {
+  const beforeText = (isTextEdit(was) ? was.text : String(was ?? "")).trim();
+  const afterText = (isTextEdit(is) ? is.text : String(is ?? "")).trim();
+  if (beforeText.length <= MAX_INLINE_COMMENT && afterText.length <= MAX_INLINE_COMMENT) {
+    return { before: beforeText || null, after: afterText || null };
+  }
+  const edit =
+    isTextEdit(was) && isTextEdit(is)
+      ? { before: was, after: is }
+      : diffText(beforeText, afterText);
+  const [rawBefore, rawAfter] = excerpts(edit.before, edit.after);
+  return {
+    before: clipText(rawBefore, MAX_INLINE_COMMENT) || null,
+    after: clipText(rawAfter, MAX_INLINE_COMMENT) || null,
+  };
+}
+
 export function pushChangedField(
   fields: FieldChange[],
   key: string,
@@ -290,7 +313,11 @@ export function pushChangedField(
   let labelOverride: string | undefined;
   let before: string | null;
   let after: string | null;
-  if (LONG_TEXTS.has(key)) {
+  if (key === "body") {
+    const desc = describeCommentChange(normBefore, normAfter);
+    before = desc.before;
+    after = desc.after;
+  } else if (LONG_TEXTS.has(key)) {
     const desc = describeTextChange(normBefore, normAfter);
     before = desc.before;
     after = desc.after;
@@ -505,6 +532,11 @@ function describeEventChanges(
       if (!("statusId" in patchAfter)) add(was ? "Done" : "Open", is ? "Done" : "Open", "State");
     } else if (key === "archivedAt") {
       add(was ? "Archived" : "Active", is ? "Archived" : "Active", "State");
+    } else if (key === "spaceId" && event.entityType === "label") {
+      add(
+        typeof was === "string" ? formatFieldValue("spaceId", was, nameOf) : "All Spaces",
+        typeof is === "string" ? formatFieldValue("spaceId", is, nameOf) : "All Spaces",
+      );
     } else {
       pushChangedField(changes, key, was, is, nameOf);
     }

@@ -239,7 +239,7 @@ export function createEmailWatcher(
           attachments: content.attachments,
           url: getThreadUrl(settings.host, settings.address, email.threadKey),
         },
-        { spaceId: settings.spaceId },
+        { spaceId: settings.spaceId, agentSince: readEmailAgentSince(dataDir) },
       );
       if (action === "created") result.created += 1;
       if (action === "updated") result.updated += 1;
@@ -540,6 +540,14 @@ async function readOrGiveUp(
 /** Names one email in the Inbox. The key alone won't do: some servers take it from the sender. */
 function getInboxKey(email: InboxEmail): string {
   return `${email.uid} ${email.messageKey}`;
+}
+
+function readEmailAgentSince(dataDir: string): string | null {
+  try {
+    return readEmailAgent(dataDir)?.since ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function formatSender(name: string, address: string): string {

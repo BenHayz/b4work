@@ -10,7 +10,7 @@ import { capitalize, countOf } from "@b4work/contracts/words";
 import { SPACE_TEMPLATES, resolveEffectiveModules } from "@b4work/modules";
 import type { CoreContext } from "./context.ts";
 import { getCycle, listOpenItemIds } from "./cycles.ts";
-import { getLabel } from "./labels.ts";
+import { findMatchingLabelForSpace, getLabel } from "./labels.ts";
 import { listRawModuleConfigs } from "./modules.ts";
 import { getTodaySummary } from "./today.ts";
 
@@ -436,6 +436,7 @@ export function findSpaceMoveDrops(
       for (const labelId of item.labelIds) {
         const label = getLabel(ctx, labelId);
         if (label && label.spaceId !== null && label.spaceId !== nextSpaceId) {
+          if (findMatchingLabelForSpace(ctx, label.name, nextSpaceId)) continue;
           noteSpace(label.spaceId);
           let set = droppedLabelsBySpace.get(label.spaceId);
           if (!set) {

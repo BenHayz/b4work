@@ -40,12 +40,14 @@ export {
   defaultAuthServer,
 } from "./email.ts";
 export {
+  HUMAN_ITEM_LINK_SCHEMES,
   ITEM_LINK_KINDS,
   type ItemLink,
   type ItemLinkKind,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINK_URL_LEN,
   MAX_ITEM_LINKS,
+  type ValidateItemLinkUrlOptions,
   inferItemLinkKind,
   normalizeItemLinkKey,
   readItemLinks,
@@ -489,6 +491,8 @@ export const LabelSchema = z.object({
   deletedAt: IsoTimestampSchema.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  totalCount: z.number().int().min(0).optional(),
+  openCount: z.number().int().min(0).optional(),
 });
 export type Label = z.infer<typeof LabelSchema>;
 
@@ -510,6 +514,38 @@ export const UpdateLabelInputSchema = z.object({
     .optional(),
 });
 export type UpdateLabelInput = z.infer<typeof UpdateLabelInputSchema>;
+
+export const MergeLabelsInputSchema = z.object({
+  sourceIds: z.array(z.string().min(1)).min(1).max(100),
+  targetId: z.string().min(1),
+  name: z.string().trim().min(1).max(48).optional(),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, "Expected hex color (#rrggbb)")
+    .optional(),
+  makeGlobal: z.boolean().optional(),
+});
+export type MergeLabelsInput = z.infer<typeof MergeLabelsInputSchema>;
+
+export const PromoteLabelInputSchema = z.object({
+  name: z.string().trim().min(1).max(48).optional(),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, "Expected hex color (#rrggbb)")
+    .optional(),
+  mergeMatching: z.boolean().optional(),
+});
+export type PromoteLabelInput = z.infer<typeof PromoteLabelInputSchema>;
+
+export const MergeLabelsResultSchema = z.object({
+  label: LabelSchema,
+  mergedIds: z.array(z.string()),
+  updatedItemCount: z.number().int().min(0),
+  updatedSavedViewCount: z.number().int().min(0),
+  updatedSmartViewCount: z.number().int().min(0),
+  batchId: z.string(),
+});
+export type MergeLabelsResult = z.infer<typeof MergeLabelsResultSchema>;
 
 const FORBIDDEN_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -601,7 +637,7 @@ export const ItemLinkSchema = z
     url: z
       .string()
       .superRefine((val, ctx) => {
-        const check = validateItemLinkUrl(val);
+        const check = validateItemLinkUrl(val, { allowAppSchemes: true });
         if (!check.ok) {
           ctx.addIssue({ code: "custom", message: check.error });
         }
@@ -2015,7 +2051,8 @@ export const SearchQuerySchema = z.object({
   status: z.enum(["all", "open", "done"]).optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: z.union([WaitingOnSchema, z.literal("any"), z.literal("none")]).optional(),
-  labelId: z.string().min(1).optional(),
+  labelId: commaList(z.string(), 100).optional(),
+  labelIds: commaList(z.string(), 100).optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
 });
 
@@ -2825,6 +2862,7 @@ export const ItemCommentSchema = z.object({
   body: z.string(),
   threadId: z.string().nullable(),
   deletedAt: IsoTimestampSchema.nullable(),
+  editedAt: IsoTimestampSchema.nullable().default(null),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -2837,6 +2875,15 @@ export const CreateItemCommentInputSchema = z.object({
   kind: ItemCommentKindSchema.default("note"),
 });
 export type CreateItemCommentInput = z.infer<typeof CreateItemCommentInputSchema>;
+
+export const UpdateItemCommentInputSchema = z.object({
+  id: z.string().min(1),
+  itemId: z.string().min(1).optional(),
+  body: z.string().trim().min(1).max(4000),
+  expectedBody: z.string().optional(),
+  expectedUpdatedAt: z.string().min(1).optional(),
+});
+export type UpdateItemCommentInput = z.infer<typeof UpdateItemCommentInputSchema>;
 
 export const DeleteItemCommentInputSchema = z.object({
   id: z.string().min(1),

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EmailSetupInput, Item } from "@b4work/contracts";
+import type { Alert, EmailSetupInput, Item, SlimEventNotification } from "@b4work/contracts";
 import { B4WorkCore, type EmailAgentStart } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type EmailAgent, writeEmailAgent } from "../emailAgent.ts";
@@ -263,6 +263,10 @@ describe("email watcher", () => {
     });
     const other = mailbox.receive({ from: "Sam <sam@example.org>", thread: "t" });
     expect(await watcher.checkNow()).toMatchObject({ created: 0, updated: 1, filed: 0 });
+    expect(core.getItem(item.id)).toMatchObject({
+      waitingOn: "me",
+      waitingNote: "New email: Make it Saturday.",
+    });
     const comments = core.listItemComments(item.id);
     expect(comments).toHaveLength(1);
     expect(comments[0]?.body).toMatch(
@@ -283,6 +287,59 @@ describe("email watcher", () => {
     expect(watcher.getStatus()).toMatchObject({ lastCheckedAt: now, lastError: null });
   });
 
+  it("surfaces follow-up emails and Space-routed emails under Needs me and notifies", async () => {
+    const { space } = core.createSpace({ name: "Home", template: "project" });
+    const events: SlimEventNotification[] = [];
+    core.onEvent((event) => events.push(event));
+    const hear = (): Alert[] =>
+      events.splice(0).flatMap((event) => core.describeAlert(event) ?? []);
+
+    watcher.update({ ...SETUP, spaceId: space.id });
+    mailbox.receive({
+      thread: "t-space",
+      subject: "Leaking sink",
+      text: "Can you call the plumber?",
+    });
+    expect(await watcher.checkNow()).toMatchObject({ created: 1, updated: 0, agentsStarted: 0 });
+    const sink = onlyItem();
+    expect(sink).toMatchObject({
+      spaceId: space.id,
+      type: "task",
+      waitingOn: "me",
+      waitingNote: "New email: Can you call the plumber?",
+    });
+    expect(hear()).toMatchObject([
+      {
+        itemId: sink.id,
+        spaceId: space.id,
+        title: "Leaking sink",
+        text: "New email: Can you call the plumber?",
+      },
+    ]);
+
+    // Put the item into Waiting on someone else with a note, then receive a follow-up
+    core.updateItem(sink.id, { waitingOn: "other", waitingNote: "Sam's price" });
+    hear();
+    mailbox.receive({
+      thread: "t-space",
+      subject: "Re: Leaking sink",
+      text: "Sam says 400. Can you say yes by tonight?\r\n\r\nOn Tue, Dec 22, 2026 at 10:00 AM Alex wrote:\r\n> Can you call the plumber?",
+    });
+    expect(await watcher.checkNow()).toMatchObject({ created: 0, updated: 1, agentsStarted: 0 });
+    expect(core.getItem(sink.id)).toMatchObject({
+      waitingOn: "me",
+      waitingNote:
+        "New email: Sam says 400. Can you say yes by tonight? Your note was: Sam's price",
+    });
+    expect(hear()).toMatchObject([
+      {
+        itemId: sink.id,
+        title: "Leaking sink",
+        text: "New email: Sam says 400. Can you say yes by tonight? Your note was: Sam's price",
+      },
+    ]);
+  });
+
   it("reopens a finished item instead of filing a thread with a new email", async () => {
     watcher.update({ ...SETUP, doneFolder: "Complete" });
     const first = mailbox.receive({ thread: "t" });
@@ -290,7 +347,11 @@ describe("email watcher", () => {
     complete(onlyItem());
     const second = mailbox.receive({ thread: "t", receivedAt: START });
     expect(await watcher.checkNow()).toMatchObject({ updated: 1, filed: 0 });
-    expect(onlyItem().completedAt).toBeNull();
+    expect(onlyItem()).toMatchObject({
+      completedAt: null,
+      waitingOn: "me",
+      waitingNote: "Reopened by email: For Friday, please.",
+    });
     expect(mailbox.folderOf(first, second)).toEqual(["INBOX", "INBOX"]);
     complete(onlyItem());
     await watcher.checkNow();
@@ -845,6 +906,34 @@ describe("email watcher", () => {
         { start: { item: { id: item.id }, note: "Only draft the reply." } },
       ]);
       expect(mailbox.logins).toHaveLength(2);
+    });
+
+    it("hand Space mail straight to the agent without spurious user alerts, unless agents are off", async () => {
+      const { space } = core.createSpace({ name: "Home", template: "project" });
+      const events: SlimEventNotification[] = [];
+      core.onEvent((event) => events.push(event));
+      const hear = (): Alert[] =>
+        events.splice(0).flatMap((event) => core.describeAlert(event) ?? []);
+
+      writeEmailAgent(dataDir, { ...agent, maxPerHour: 10 });
+      watcher.update({ ...SETUP, spaceId: space.id });
+      mailbox.receive({ thread: "t1", subject: "Handled by agent", text: "Please check." });
+      expect(await watcher.checkNow()).toMatchObject({ created: 1, agentsStarted: 1 });
+      expect(onlyItem().waitingOn).toBe("agent");
+      expect(hear()).toEqual([]);
+
+      // When Agents is off in that Space, new mail still surfaces to Needs me and alerts
+      core.setModuleConfig("agents", { spaceId: space.id, enabled: false });
+      mailbox.receive({ thread: "t2", subject: "Manual follow-up", text: "Please call today." });
+      expect(await watcher.checkNow()).toMatchObject({ created: 1, agentsStarted: 0 });
+      const manual = items().find((item) => item.title === "Manual follow-up");
+      expect(manual).toMatchObject({
+        waitingOn: "me",
+        waitingNote: "New email: Please call today.",
+      });
+      expect(hear()).toMatchObject([
+        { itemId: manual?.id, title: "Manual follow-up", text: "New email: Please call today." },
+      ]);
     });
 
     it("are off by default, and don't hold up mail when their file is damaged", async () => {

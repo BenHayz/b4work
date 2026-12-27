@@ -1230,6 +1230,16 @@ const MIGRATIONS: readonly Migration[] = [
   {
     id: 17,
     namespace: "core",
+    name: "item_comments_edited_at",
+    // Records when a comment was explicitly edited so the UI shows "Edited" without false
+    // positives from JSON imports or delete+undo.
+    sql: `
+      ALTER TABLE item_comments ADD COLUMN edited_at TEXT;
+    `,
+  },
+  {
+    id: 18,
+    namespace: "core",
     name: "preserve_existing_habits_space_agents_off",
     // Existing "Routines and habits" Spaces started with Agents off by default. Now that new ones
     // start with Agents on, pin existing ones without an explicit override to off so upgrading

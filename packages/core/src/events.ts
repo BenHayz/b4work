@@ -839,6 +839,10 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       });
     }
     case "label.deleted":
+      if (change.actor_type === "user" && change.summary.startsWith("Merged ")) {
+        return others;
+      }
+      return listItemsThatLostIt();
     case "cycle.deleted":
       return listItemsThatLostIt();
     case "cycle.restored":
@@ -1040,7 +1044,7 @@ function summarizeBatch(
   // An item is deleted after its subtasks, and a label, status or cycle after its items lost it
   const isLast =
     first.summary.startsWith("Deleted subtask") ||
-    /^Deleted (the )?(label|status|cycle) /.test(last.summary);
+    /^(Deleted (the )?(label|status|cycle) |Merged )/.test(last.summary);
   if (isLast) return last.summary;
   return rows.length === 1 ? first.summary : `${first.summary} (+${rows.length - 1} more)`;
 }
@@ -3541,14 +3545,42 @@ function applyLabelPatchReverse(
   if (current.deletedAt !== null && !isRestoringDeleted) {
     throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted label");
   }
-  if (isRestoringDeleted && current.spaceId !== null && !ctx.getSpace(current.spaceId)) {
+  const nextSpaceId =
+    "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
+  if (
+    (isRestoringDeleted || "spaceId" in patchBefore) &&
+    nextSpaceId !== null &&
+    !ctx.getSpace(nextSpaceId)
+  ) {
     throw new B4WorkError("CONFLICT", "Cannot restore label into a deleted Space");
   }
   if (patchAfter) {
     assertNoPatchConflict(current as unknown as Record<string, unknown>, patchAfter, current.name);
   }
+  if (current.deletedAt === null && current.spaceId === null && nextSpaceId !== null) {
+    const outsideItem = ctx.conn.db
+      .prepare(
+        `SELECT 1
+         FROM items i
+         LEFT JOIN spaces s ON s.id = i.space_id
+         WHERE i.deleted_at IS NULL
+           AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND (i.space_id IS NULL OR i.space_id != ?)
+           AND EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)
+         LIMIT 1`,
+      )
+      .get(nextSpaceId, id);
+    if (outsideItem) {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Can't undo this: an item in another Space now uses “${current.name}”.`,
+      );
+    }
+  }
   const willBeActive =
-    isRestoringDeleted || (current.deletedAt === null && typeof patchBefore.name === "string");
+    isRestoringDeleted ||
+    (current.deletedAt === null &&
+      (typeof patchBefore.name === "string" || "spaceId" in patchBefore));
   if (willBeActive) {
     const nextName = typeof patchBefore.name === "string" ? patchBefore.name : current.name;
     const activeLabels = ctx.conn.db
@@ -3558,7 +3590,7 @@ function applyLabelPatchReverse(
            AND deleted_at IS NULL
            AND id != ?`,
       )
-      .all(current.spaceId, id) as Array<{ id: string; name: string }>;
+      .all(nextSpaceId, id) as Array<{ id: string; name: string }>;
     const sameName = activeLabels.find(
       (other) => other.name.toLowerCase() === nextName.toLowerCase(),
     );
@@ -3720,6 +3752,11 @@ function applyCommentPatchReverse(
   if (!patchBefore) {
     throw new B4WorkError("VALIDATION", "Missing before patch for comment undo");
   }
+  const isRestoringDeleted =
+    current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
+  if (current.deletedAt !== null && !isRestoringDeleted) {
+    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted comment");
+  }
   if (patchAfter) {
     const parentItemTitle = getItemRaw(ctx, current.itemId)?.title;
     assertNoPatchConflict(
@@ -3729,7 +3766,7 @@ function applyCommentPatchReverse(
     );
   }
   // Restore guard: cannot restore a comment onto a soft-deleted item or soft-deleted Space!
-  if (current.deletedAt !== null && patchBefore.deletedAt === null) {
+  if (isRestoringDeleted) {
     if (!ctx.getItem(current.itemId)) {
       throw new B4WorkError(
         "CONFLICT",
@@ -3830,7 +3867,7 @@ function buildRedactedSummary(
   return `${noun} changed`;
 }
 
-const SNAPSHOT_ENTITY_TYPES = new Set(["item", "page", "space", "habit", "cycle"]);
+const SNAPSHOT_ENTITY_TYPES = new Set(["item", "comment", "page", "space", "habit", "cycle"]);
 
 /**
  * Permanently erases stored text/patches from a single history event while keeping the row,
@@ -3945,7 +3982,7 @@ export function redactEvent(
             );
             updatedAfter[key] = undefined;
             changed = true;
-            if (key === "title" || key === "name") {
+            if (key === "title" || key === "name" || key === "body") {
               extractStoredFileNames(created.summary, candidateFiles);
               nextSummary = buildRedactedSummary(created, null, null);
             }

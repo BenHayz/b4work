@@ -252,6 +252,7 @@ export interface ItemCommentRow {
   body: string;
   thread_id: string | null;
   deleted_at: string | null;
+  edited_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -709,6 +710,7 @@ export function mapItemCommentRow(row: ItemCommentRow): ItemComment {
     body: row.body,
     threadId: row.thread_id,
     deletedAt: row.deleted_at,
+    editedAt: row.edited_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

@@ -164,7 +164,7 @@ describe("Database migration safety & pre-upgrade backups", () => {
     core.close();
   });
 
-  it("enables Agents by default on new habits-template Spaces while core:17 keeps existing pre-upgrade ones off (#111)", () => {
+  it("enables Agents by default on new habits-template Spaces while core:18 keeps existing pre-upgrade ones off (#111)", () => {
     const dir = makeTempDir();
     const dbPath = join(dir, "habits-upgrade.sqlite");
 
@@ -177,10 +177,10 @@ describe("Database migration safety & pre-upgrade backups", () => {
     expect(initial.isModuleEnabled("agents", legacyOff.id)).toBe(true);
     initial.close();
 
-    // Roll back migration core:17 and simulate pre-core:17 state (no explicit agents row on legacyOff)
+    // Roll back migration core:18 and simulate pre-core:18 state (no explicit agents row on legacyOff)
     const raw = new DatabaseSync(dbPath);
     try {
-      raw.exec("DELETE FROM schema_migrations WHERE namespace = 'core' AND id = 17;");
+      raw.exec("DELETE FROM schema_migrations WHERE namespace = 'core' AND id = 18;");
       raw
         .prepare("DELETE FROM module_configs WHERE module_id = 'agents' AND space_id = ?")
         .run(legacyOff.id);

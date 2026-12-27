@@ -44,9 +44,9 @@ export function filterBootstrapForAgent(
       hasRepo: Boolean(entry.space.repoPath),
       space: { ...entry.space, repoPath: null },
     }));
-  const labels = payload.labels.filter(
-    (label) => label.spaceId === null || access.canAccessSpace(label.spaceId),
-  );
+  const labels = payload.labels
+    .filter((label) => label.spaceId === null || access.canAccessSpace(label.spaceId))
+    .map(({ totalCount: _t, openCount: _o, ...label }) => label);
   const activeCycles = payload.activeCycles?.filter((cycle) =>
     access.canAccessSpace(cycle.spaceId),
   );
