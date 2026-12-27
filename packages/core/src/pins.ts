@@ -294,11 +294,11 @@ export function togglePin(
         }
       }
 
-      // Prune permanently deleted/archived refs before enforcing the 12-pin cap,
-      // while preserving non-deleted pages and agent views even when a module is temporarily disabled!
-      const cleaned = pruneDeadPinRefs(ctx, refs);
+      // Enforce the 12-pin cap against live entries while keeping soft-deleted/archived refs intact
+      // so undoing a delete or archive still restores the item's pin cleanly.
+      const liveRefs = pruneDeadPinRefs(ctx, refs);
 
-      if (cleaned.length >= MAX_PINNED_ENTRIES) {
+      if (liveRefs.length >= MAX_PINNED_ENTRIES) {
         throw new B4WorkError(
           "VALIDATION",
           `Maximum of ${MAX_PINNED_ENTRIES} pinned entries reached. Unpin one first.`,
@@ -307,7 +307,7 @@ export function togglePin(
 
       const pinnedAt = ctx.nowIso();
       nextRefs = [
-        ...cleaned,
+        ...refs,
         {
           entityType: input.entityType,
           id: input.id,
@@ -432,8 +432,8 @@ export function applyPinPatchReverse(
     }
   }
 
-  const cleaned = pruneDeadPinRefs(ctx, refs);
-  if (cleaned.length >= MAX_PINNED_ENTRIES) {
+  const liveRefs = pruneDeadPinRefs(ctx, refs);
+  if (liveRefs.length >= MAX_PINNED_ENTRIES) {
     throw new B4WorkError(
       "CONFLICT",
       `Can't pin "${title}" back: there are already ${MAX_PINNED_ENTRIES} pinned items in the sidebar. Unpin one first.`,
@@ -442,14 +442,14 @@ export function applyPinPatchReverse(
 
   const desiredIndex =
     typeof patchBefore.index === "number" && Number.isInteger(patchBefore.index)
-      ? Math.max(0, Math.min(patchBefore.index, cleaned.length))
-      : cleaned.length;
+      ? Math.max(0, Math.min(patchBefore.index, refs.length))
+      : refs.length;
   const pinnedAt =
     typeof patchBefore.pinnedAt === "string" && patchBefore.pinnedAt
       ? patchBefore.pinnedAt
       : ctx.nowIso();
 
-  const nextRefs = [...cleaned];
+  const nextRefs = [...refs];
   nextRefs.splice(desiredIndex, 0, { entityType, id, pinnedAt });
   saveRawPinRefs(ctx, nextRefs);
 }

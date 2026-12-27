@@ -156,12 +156,11 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       core.undoEvent(undoRestoreEv.id);
       expect(core.getItem(childItem.id)?.parentId).toBeNull();
 
-      // Page restore heals linkedItemId pointing to still-deleted parentItem with a plain-language note
+      // Page restore keeps linkedItemId pointing to an item still in Trash (#66), just as an active
+      // page keeps its link when its item is deleted, so restoring either order preserves the link.
       const restoredPage = core.restoreFromTrash({ entityType: "page", id: page.id });
-      expect(
-        restoredPage.warnings.some((w) => /Parent Epic.*in the trash.*belongs to no item/i.test(w)),
-      ).toBe(true);
-      expect(core.getPage(page.id)?.linkedItemId).toBeNull();
+      expect(restoredPage.warnings).toEqual([]);
+      expect(core.getPage(page.id)?.linkedItemId).toBe(parentItem.id);
 
       // Daily log uniqueness collision guard on restore
       const log1 = core.upsertDailyLog({ dateKey: "2026-12-22", spaceId: null, contentMd: "v1" });
@@ -385,7 +384,7 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
       expect(core.getItem(ch.id)).toBeNull();
 
       const undoPg = core.undoEvent(delPgEv?.id ?? "");
-      expect(core.getPage(pg.id)?.linkedItemId).toBeNull();
+      expect(core.getPage(pg.id)?.linkedItemId).toBe(par.id);
       core.undoEvent(undoPg.id);
       expect(core.getPage(pg.id)).toBeNull();
 

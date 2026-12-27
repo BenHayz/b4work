@@ -796,6 +796,9 @@ export function createItem(
       assertValidParent(ctx, id, input.parentId);
       parentForSpace = getItem(ctx, input.parentId);
     }
+    if (parentForSpace && input.spaceId !== undefined && input.spaceId !== parentForSpace.spaceId) {
+      throw crossSpaceSubtaskError(ctx, parentForSpace.spaceId);
+    }
     const spaceId = input.spaceId !== undefined ? input.spaceId : (parentForSpace?.spaceId ?? null);
 
     if (options.actor?.type === "agent" && !options.humanApproved) {
@@ -987,7 +990,7 @@ interface UpdateItemCascadeOptions {
   skipParentDetach?: boolean;
 }
 
-function collectDescendantSubtasks(ctx: CoreContext, parentId: string): Item[] {
+export function collectDescendantSubtasks(ctx: CoreContext, parentId: string): Item[] {
   const descendants: Item[] = [];
   const queue: string[] = [parentId];
   const visited = new Set<string>([parentId]);
@@ -1194,6 +1197,18 @@ function remapItemFieldsForSpaceMove(
   return remapped;
 }
 
+/** Moves a subtask along with its parent without detaching it or recursing into its own subtasks. */
+export function moveSubtaskWithParent(
+  ctx: CoreContext,
+  subtaskId: string,
+  nextSpaceId: string | null,
+  options: MutationOptions = {},
+): Item {
+  return updateItemInternal(ctx, subtaskId, { spaceId: nextSpaceId }, options, {
+    fromParent: true,
+  });
+}
+
 export function updateItem(
   ctx: CoreContext,
   id: string,
@@ -1240,6 +1255,10 @@ function updateItemInternal(
 
     if (patch.parentId !== undefined && patch.parentId !== null) {
       assertValidParent(ctx, id, patch.parentId);
+      const nextParent = getItem(ctx, patch.parentId);
+      if (nextParent && nextSpaceId !== nextParent.spaceId) {
+        throw crossSpaceSubtaskError(ctx, nextParent.spaceId);
+      }
     }
 
     // Resolve & validate statusId against nextSpaceId
@@ -1296,11 +1315,24 @@ function updateItemInternal(
         (targetGroup === "todo" && currentGroup === "done")
       ) {
         const mapped =
-          findStatusInSpaceByGroup(ctx, nextSpaceId, targetGroup) ??
-          (targetGroup === "todo" ? findDefaultSubtaskStatus(ctx, nextSpaceId) : null);
+          targetGroup === "done"
+            ? findStatusInSpaceByGroup(ctx, nextSpaceId, "done")
+            : findReopenStatusInSpace(ctx, nextSpaceId);
         if (mapped) {
           nextStatusId = mapped.id;
         }
+      }
+    } else if (patch.statusId !== undefined && patch.completedAt !== undefined && nextSpaceId) {
+      const group = nextStatusId ? getStatusGroup(ctx, nextStatusId) : null;
+      if (group === "done" && nextCompletedAt === null) {
+        nextCompletedAt = existing.completedAt ?? ctx.nowIso();
+      } else if (
+        group !== null &&
+        group !== "done" &&
+        nextCompletedAt !== null &&
+        findStatusInSpaceByGroup(ctx, nextSpaceId, "done") !== null
+      ) {
+        nextCompletedAt = null;
       }
     }
 
@@ -3694,7 +3726,28 @@ function getStatusGroup(ctx: CoreContext, statusId: string): StatusGroup | null 
   return row ? (row.group as StatusGroup) : null;
 }
 
-function findStatusInSpaceByGroup(
+export function crossSpaceSubtaskError(
+  ctx: Pick<CoreContext, "getSpace">,
+  parentSpaceId: string | null,
+): B4WorkError {
+  if (parentSpaceId !== null) {
+    const parentSpaceName = ctx.getSpace(parentSpaceId)?.name;
+    if (parentSpaceName) {
+      return new B4WorkError(
+        "VALIDATION",
+        `A subtask has to stay in the same Space as its parent item ("${parentSpaceName}").`,
+      );
+    }
+  }
+  return new B4WorkError(
+    "VALIDATION",
+    parentSpaceId === null
+      ? "A subtask has to stay in the same Space as its parent item (which is not in a Space)."
+      : "A subtask has to stay in the same Space as its parent item.",
+  );
+}
+
+export function findStatusInSpaceByGroup(
   ctx: CoreContext,
   spaceId: string,
   group: StatusGroup,
@@ -3705,6 +3758,24 @@ function findStatusInSpaceByGroup(
     )
     .get(spaceId, group) as unknown as StatusRow | undefined;
   return row ? mapStatusRow(row) : null;
+}
+
+/**
+ * Status to reopen a completed item into: first `todo` status, else the Space's open default
+ * status (where new items start), else the first open status (`backlog` or `in_progress`).
+ */
+export function findReopenStatusInSpace(ctx: CoreContext, spaceId: string): Status | null {
+  const todo = findStatusInSpaceByGroup(ctx, spaceId, "todo");
+  if (todo) return todo;
+  const openRow = ctx.conn.db
+    .prepare(
+      `SELECT * FROM statuses
+       WHERE space_id = ? AND "group" NOT IN ('done', 'canceled')
+       ORDER BY is_default DESC, position ASC, rowid ASC
+       LIMIT 1`,
+    )
+    .get(spaceId) as unknown as StatusRow | undefined;
+  return openRow ? mapStatusRow(openRow) : null;
 }
 
 /** First `todo` status for a subtask, falling back cleanly if the Space has no `todo` status. */
@@ -3789,11 +3860,14 @@ function resolveStatusForSpace(
     };
   }
 
-  // If moving across spaces, try matching the previous status group (or recovering a prior canceled state,
-  // or mapping a completed No-Space item to the target Space's done status).
-  const prevGroup =
-    (previousStatusId ? getStatusGroup(ctx, previousStatusId) : null) ??
-    (isCompleted ? "done" : null);
+  // If moving across spaces, completed items always aim for a "done" status first (even when leaving
+  // a Space whose "done" status was deleted); open items match their previous status group (or recover
+  // a prior canceled fallback).
+  const prevGroup = isCompleted
+    ? "done"
+    : previousStatusId
+      ? getStatusGroup(ctx, previousStatusId)
+      : null;
   if (wasCanceledFallback && !isCompleted) {
     const canceledMatch = findStatusInSpaceByGroup(ctx, spaceId, "canceled");
     if (canceledMatch) {
