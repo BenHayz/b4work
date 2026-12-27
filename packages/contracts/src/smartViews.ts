@@ -1,8 +1,17 @@
 import { shiftDateKey } from "./date.ts";
-import type { ItemPriority, SmartViewDueWindow, SmartViewFilter, WaitingOn } from "./index.ts";
+import type {
+  ItemPriority,
+  ItemSortBy,
+  SmartViewDueWindow,
+  SmartViewFilter,
+  SortDir,
+  StatusGroup,
+  WaitingOn,
+} from "./index.ts";
 
 export interface SmartViewListQueryParams {
   spaceId?: string | null;
+  statusGroup?: StatusGroup[];
   priority?: ItemPriority[];
   waitingOn?: WaitingOn | "any" | "none";
   labelId?: string;
@@ -10,10 +19,13 @@ export interface SmartViewListQueryParams {
   unblockedOnly?: boolean;
   dueBefore?: string;
   dueAfter?: string;
+  updatedBefore?: string;
   unscheduled?: boolean;
   hasAgentRef?: boolean;
   includeCompleted?: boolean;
   archivedOnly?: boolean;
+  sortBy?: ItemSortBy;
+  sortDir?: SortDir;
 }
 
 /** The first and the last due date of items that are due then. */
@@ -46,6 +58,9 @@ export function resolveSmartViewFilterToListQuery(
     return out;
   }
   if (filter.spaceId !== undefined) out.spaceId = filter.spaceId;
+  if (filter.statusGroups && filter.statusGroups.length > 0) {
+    out.statusGroup = [...filter.statusGroups];
+  }
   if (filter.priorities && filter.priorities.length > 0) out.priority = [...filter.priorities];
   if (filter.waitingOn) out.waitingOn = filter.waitingOn;
   if (filter.labelId) out.labelId = filter.labelId;
@@ -57,6 +72,11 @@ export function resolveSmartViewFilterToListQuery(
     filter.dueWindow === "any" ? filter : dueDatesOf(filter.dueWindow, todayKey);
   if (dueAfter) out.dueAfter = dueAfter;
   if (dueBefore) out.dueBefore = dueBefore;
+  if (filter.untouchedDays !== undefined) {
+    out.updatedBefore = shiftDateKey(todayKey, -filter.untouchedDays);
+    out.sortBy = "updatedAt";
+    out.sortDir = "asc";
+  }
   if (filter.hasAgentRef === true) out.hasAgentRef = true;
   out.includeCompleted = Boolean(filter.includeCompleted);
   return out;
@@ -123,6 +143,19 @@ export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
     icon: "clock",
     requiresAgents: false,
     filter: { ...OPEN, waitingOn: "other" },
+  },
+  {
+    id: "builtin:untouched",
+    name: "Untouched for a long time",
+    description: "Open items in Backlog or Todo that haven't changed for three months",
+    icon: "hourglass",
+    requiresAgents: false,
+    filter: {
+      ...OPEN,
+      statusGroups: ["backlog", "todo"],
+      waitingOn: "none",
+      untouchedDays: 90,
+    },
   },
   {
     id: "builtin:archived",

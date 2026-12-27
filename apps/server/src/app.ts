@@ -1610,6 +1610,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       cycleId: rawCycleId,
       labelId: rawLabelId,
       statusId: rawStatusId,
+      statusGroup: c.req.query("statusGroup") || undefined,
       titleContains: c.req.query("titleContains") || undefined,
       parentId: rawParentId,
       topLevelOnly: c.req.query("topLevelOnly") || undefined,
@@ -1620,6 +1621,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       scheduledTo: c.req.query("scheduledTo") || undefined,
       dueBefore: c.req.query("dueBefore") || undefined,
       dueAfter: c.req.query("dueAfter") || undefined,
+      updatedBefore: c.req.query("updatedBefore") || undefined,
       completedFrom: c.req.query("completedFrom") || undefined,
       completedTo: c.req.query("completedTo") || undefined,
       waitingOn: c.req.query("waitingOn"),
@@ -1676,6 +1678,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       cycleId,
       labelId: parsed.labelId,
       statusId: parsed.statusId,
+      statusGroup: parsed.statusGroup,
       titleContains: parsed.titleContains,
       parentId,
       topLevelOnly: parsed.topLevelOnly === "true",
@@ -1686,6 +1689,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       scheduledTo: parsed.scheduledTo,
       dueBefore: parsed.dueBefore,
       dueAfter: parsed.dueAfter,
+      updatedBefore: parsed.updatedBefore,
       completedFrom: parsed.completedFrom,
       completedTo: parsed.completedTo,
       waitingOn: parsed.waitingOn,
@@ -1713,6 +1717,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         : { total: core.countItems(filter), groupCounts: undefined };
     const total = counted.total;
     const hasMore = filter.offset + items.length < total;
+    const subtaskTotal =
+      filter.offset === 0 && !hasMore
+        ? items.filter((i) => i.parentId !== null).length
+        : filter.topLevelOnly || filter.parentId === null
+          ? 0
+          : typeof filter.parentId === "string"
+            ? total
+            : Math.max(0, total - core.countItems({ ...filter, topLevelOnly: true }));
     const itemIds = items.map((i) => i.id);
     const subtaskCounts = core.getSubtaskCounts(itemIds);
     const activeBlockerCounts = core.getActiveBlockerCounts(itemIds);
@@ -1720,6 +1732,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       items,
       total,
+      subtaskTotal,
       hasMore,
       ...(counted.groupCounts ? { groupCounts: counted.groupCounts } : {}),
       subtaskCounts,

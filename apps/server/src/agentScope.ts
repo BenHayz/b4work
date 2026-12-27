@@ -3,6 +3,7 @@ import type {
   ItemBacklinksResponse,
   PageBacklinksResponse,
   TodaySummary,
+  WeeklyReview,
 } from "@b4work/contracts";
 import type { AgentAccess, B4WorkCore } from "@b4work/core";
 
@@ -134,6 +135,12 @@ export function filterBootstrapForAgent(
           includeCompleted: false,
           agentSpaceScope: access.scope,
         }),
+        laterStale: core.countOldLaterItems(payload.todayDateKey, {
+          agentSpaceScope: access.scope,
+        }),
+        untouchedBacklog: core.countUntouchedBacklogItems(payload.todayDateKey, {
+          agentSpaceScope: access.scope,
+        }),
         openItems: core.countItems({
           includeCompleted: false,
           agentSpaceScope: access.scope,
@@ -262,5 +269,74 @@ export function filterItemBacklinksForAgent(
 ): ItemBacklinksResponse {
   return {
     backlinks: graph.backlinks.filter((link) => access.canAccessSpace(link.spaceId)),
+  };
+}
+
+export function filterWeeklyReviewForAgent(
+  core: B4WorkCore,
+  review: WeeklyReview,
+  access: AgentAccess,
+  dateKey?: string,
+): WeeklyReview {
+  const isUnrestricted =
+    access.allowsGlobal && core.listSpaces().every((space) => access.canAccessSpace(space.id));
+  if (isUnrestricted) return review;
+
+  const keep = <T extends { spaceId: string | null }>(items: readonly T[]) =>
+    items.filter((item) => access.canAccessSpace(item.spaceId));
+
+  const effectiveDateKey = dateKey ?? core.todayDateKey();
+  const needsMe = keep(review.needsMe);
+  const needsMeTotal = core.countItems({
+    waitingOn: "me",
+    includeCompleted: false,
+    agentSpaceScope: access.scope,
+  });
+  const intake = access.allowsGlobal ? review.intake : { items: [], total: 0 };
+  const stuckItems = review.stuck.items.filter(({ item }) => access.canAccessSpace(item.spaceId));
+  const stuck = { items: stuckItems, total: stuckItems.length };
+  const later = core.listOldLaterItems(effectiveDateKey, { agentSpaceScope: access.scope });
+  const untouchedBacklogCount = core.countUntouchedBacklogItems(effectiveDateKey, {
+    agentSpaceScope: access.scope,
+  });
+  const dueSoon = keep(review.dueSoon);
+  const visibleIds = new Set(
+    [
+      ...needsMe,
+      ...intake.items,
+      ...stuck.items.map(({ item }) => item),
+      ...later.items.map(({ item }) => item),
+      ...dueSoon,
+    ].map((item) => item.id),
+  );
+  const cycles = review.cycles.filter((cycle) => access.canAccessSpace(cycle.spaceId));
+  const doneItems = review.done.doneItems.filter((item) => access.canAccessSpace(item.spaceId));
+  const doneSpaces = review.done.spaces.filter((entry) =>
+    access.canAccessSpace(entry.space?.id ?? null),
+  );
+  const doneHabits = review.done.habits.filter((habit) =>
+    canAgentSeeEntity(core, "habit", habit.id, access),
+  );
+  const page = review.page && access.allowsGlobal ? review.page : null;
+
+  return {
+    ...review,
+    done: {
+      ...review.done,
+      doneItems,
+      spaces: doneSpaces,
+      habits: doneHabits,
+    },
+    needsMe,
+    ...(review.needsMeTotal !== undefined ? { needsMeTotal } : {}),
+    intake,
+    stuck,
+    later,
+    untouchedBacklogCount,
+    dueSoon,
+    ...(review.dueSoonTotal !== undefined ? { dueSoonTotal: dueSoon.length } : {}),
+    activeBlockerCounts: core.getActiveBlockerCounts([...visibleIds]),
+    cycles,
+    page,
   };
 }

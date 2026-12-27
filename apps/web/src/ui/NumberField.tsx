@@ -25,21 +25,36 @@ export function NumberField(props: {
   placeholder?: string;
   /** Compact table cells are narrow and right-aligned, so they show a shorter message. */
   compact?: boolean;
+  /** Someone has just asked for this field, so put the cursor there. */
+  opensItself?: boolean;
   onSave: (value: number | null) => Promise<unknown>;
   className?: string;
 }) {
-  const { id, value, placeholder, compact = false, onSave, className = "" } = props;
+  const {
+    id,
+    value,
+    placeholder,
+    compact = false,
+    opensItself = false,
+    onSave,
+    className = "",
+  } = props;
   const savedValue = typeof value === "number" && Number.isFinite(value) ? value : null;
   const savedDisplay = savedValue === null ? "" : formatNumberDisplay(savedValue);
 
   const [shown, setShown] = useState<string | null>(null);
   const [error, setError] = useState<ErrorState | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const draftRef = useRef<string | null>(null);
   const savedValueRef = useRef(savedValue);
   const onSaveRef = useRef(onSave);
   const saveSeqRef = useRef(0);
   const isGoneRef = useRef(false);
   const errorId = useId();
+
+  useEffect(() => {
+    if (opensItself) inputRef.current?.focus();
+  }, [opensItself]);
 
   useEffect(() => {
     savedValueRef.current = savedValue;
@@ -111,6 +126,7 @@ export function NumberField(props: {
   return (
     <div className="min-w-0 flex-1 space-y-0.5">
       <input
+        ref={inputRef}
         id={id}
         aria-label={props["aria-label"]}
         aria-invalid={errorMessage ? true : undefined}

@@ -26,6 +26,7 @@
     "./recurrence": "./src/recurrence.ts",
     "./reminders": "./src/reminders.ts",
     "./requests": "./src/requests.ts",
+    "./schedule": "./src/schedule.ts",
     "./searchQuery": "./src/searchQuery.ts",
     "./searchWords": "./src/searchWords.ts",
     "./smartViews": "./src/smartViews.ts",

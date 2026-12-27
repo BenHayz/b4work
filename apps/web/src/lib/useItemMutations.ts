@@ -1,4 +1,5 @@
 import type { Item, TodaySummary, UpdateItemInput } from "@b4work/contracts";
+import { reconcileScheduleAndWaiting } from "@b4work/contracts/schedule";
 import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ApiError, type UndoBatchResponse, api } from "./api.ts";
 import { describeBatchUndoOutcome, normalizeUndoBatchResponse } from "./batchUndoText.ts";
@@ -130,10 +131,23 @@ function withChange(item: Item, change: ItemChange): Item {
     const { recurrenceAnchorDay: _omitAnchorDay, ...restMeta } = nextMeta;
     nextMeta = restMeta;
   }
+  const scheduleWaiting = reconcileScheduleAndWaiting(
+    { scheduledFor: item.scheduledFor, waitingOn: item.waitingOn },
+    {
+      ...(rest.scheduledFor !== undefined ? { scheduledFor: rest.scheduledFor } : {}),
+      ...(rest.waitingOn !== undefined ? { waitingOn: rest.waitingOn } : {}),
+    },
+  );
+  const clearedWaitingOptimistically =
+    rest.waitingNote === undefined &&
+    scheduleWaiting.waitingOn === null &&
+    (item.waitingOn !== null || rest.waitingOn === null);
   return {
     ...item,
     ...(isMoving ? { statusId: null } : {}), // Every Space has its own
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
+    ...scheduleWaiting,
+    ...(clearedWaitingOptimistically ? { waitingNote: null } : {}),
     meta: nextMeta,
     fields: Object.fromEntries(values),
   };

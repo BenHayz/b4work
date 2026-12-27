@@ -56,7 +56,7 @@ describe.each(["is running", "is not running"])("b4work space, while B4Work %s",
       agentRef: "claude-code",
     });
     add("Ask the printer", { waitingOn: "other" });
-    add("Think about a shop", { waitingOn: "date", scheduledFor: "2027-03-01" });
+    add("Think about a shop", { waitingOn: "date" });
     core.updateItem(add("Draw a logo").id, { completedAt: core.nowIso() }, asAgent);
     core.logManualFocusSession({ spaceId, label: "Sketches", actualMinutes: 75 });
     core.createCycle({

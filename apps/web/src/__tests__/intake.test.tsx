@@ -44,6 +44,7 @@ const rowOf = (title: string) =>
 describe("Intake", () => {
   afterEach(() => {
     cleanup();
+    localStorage.clear();
     vi.restoreAllMocks();
     resetItemMutationStateForTests();
   });
@@ -80,7 +81,7 @@ describe("Intake", () => {
     expect(shownItems()).toEqual(["Sort photos", "Paint the fence"]);
   });
 
-  it("changes several items at once. A new day ends the wait for one, but not for a person", async () => {
+  it("changes several items at once in one atomic request, and Undo takes it back", async () => {
     openIntake({
       nowhereElse: [makeItem("Ask Sam", { waitingOn: "other" })],
       putOff: [makeItem("Paint the fence", { waitingOn: "date" })],
@@ -97,33 +98,30 @@ describe("Intake", () => {
     fireEvent.click(button("Select all 2"));
     pickFromActionPicker("Bulk set schedule", "Today");
     await screen.findByText("Scheduled for today (2 items)");
-    expect(bulkUpdate.mock.calls.map(([input]) => input)).toEqual([
-      { ids: ["Paint the fence"], patch: { scheduledFor: TODAY, waitingOn: null } },
-      { ids: ["Ask Sam"], patch: { scheduledFor: TODAY } },
-    ]);
-    const batchIds = bulkUpdate.mock.calls.map(([, options]) => options?.batchId);
-    expect(batchIds[0]).toBe(batchIds[1]);
+    expect(bulkUpdate).toHaveBeenCalledTimes(1);
+    expect(bulkUpdate.mock.calls[0]?.[0]).toEqual({
+      ids: ["Ask Sam", "Paint the fence"],
+      patch: { scheduledFor: TODAY },
+    });
+    const batchId = bulkUpdate.mock.calls[0]?.[1]?.batchId;
+    expect(batchId).toBeTruthy();
     fireEvent.click(button("Undo"));
-    await waitFor(() => expect(undoBatch).toHaveBeenCalledWith(batchIds[0]));
+    await waitFor(() => expect(undoBatch).toHaveBeenCalledWith(batchId));
   });
 
-  it("takes back the first part of a change when the second one fails", async () => {
+  it("keeps the selection when a bulk change fails", async () => {
     openIntake({
       nowhereElse: [makeItem("Ask Sam", { waitingOn: "other" })],
       putOff: [makeItem("Paint the fence", { waitingOn: "date" })],
     });
     const bulkUpdate = vi
       .spyOn(api, "bulkUpdateItems")
-      .mockResolvedValueOnce({ batchId: "batch", updatedCount: 1 })
       .mockRejectedValueOnce(new Error("The server is not reachable"));
-    const undoBatch = vi.spyOn(api, "undoBatch").mockResolvedValue({ events: [] });
     fireEvent.click(await screen.findByRole("button", { name: "Later (2)" }));
     fireEvent.click(screen.getByLabelText('Select "Ask Sam"'));
     fireEvent.click(button("Select all 2"));
     pickFromActionPicker("Bulk set schedule", "Today");
-    await waitFor(() =>
-      expect(undoBatch).toHaveBeenCalledWith(bulkUpdate.mock.calls[0]?.[1]?.batchId),
-    );
+    await waitFor(() => expect(bulkUpdate).toHaveBeenCalledTimes(1));
     // Still selected, for another try
     expect(screen.getByText("2 selected")).toBeTruthy();
   });
@@ -168,5 +166,40 @@ describe("Intake", () => {
         scheduledFor: undefined,
       }),
     );
+  });
+
+  it("shows since dates on put-off Later rows, hides it on unspaced tasks, and toggles sort order", async () => {
+    const older = makeItem("Paint the shed", {
+      waitingOn: "date",
+      meta: { waitingSince: "2026-10-05T12:00:00.000Z" },
+    });
+    const newer = makeItem("Clean garage", {
+      waitingOn: "date",
+      meta: { waitingSince: "2026-12-10T12:00:00.000Z" },
+    });
+    const unspaced = makeItem("Sort photos");
+    openIntake({ nowhereElse: [unspaced], putOff: [newer, older] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Later (3)" }));
+    // Defaults to Longest first, with unspaced/never-put-off tasks predictably last
+    expect(shownItems()).toEqual(["Paint the shed", "Clean garage", "Sort photos"]);
+    expect(rowOf("Paint the shed").getByText("since Oct 5")).toBeTruthy();
+    expect(rowOf("Clean garage").getByText("since Dec 10")).toBeTruthy();
+    expect(rowOf("Sort photos").queryByText(/^since /)).toBeNull();
+
+    // Snooze on an item already in Later omits the redundant Later option and includes In a month
+    fireEvent.click(
+      rowOf("Paint the shed").getByRole("button", { name: 'Snooze "Paint the shed"' }),
+    );
+    expect(screen.queryByRole("menuitem", { name: /^Later/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /^In a month/ })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Toggle to Newest first and back to Longest first
+    fireEvent.click(screen.getByRole("radio", { name: "Newest first" }));
+    expect(shownItems()).toEqual(["Clean garage", "Paint the shed", "Sort photos"]);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Longest first" }));
+    expect(shownItems()).toEqual(["Paint the shed", "Clean garage", "Sort photos"]);
   });
 });

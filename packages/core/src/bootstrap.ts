@@ -36,6 +36,7 @@ import { addSample, getSample } from "./sample.ts";
 import { listSmartViews } from "./smartViews.ts";
 import { createSpace, listSpaces, listSpacesWithMeta } from "./spaces.ts";
 import { getT3Settings, listSpaceIdsWithProject } from "./t3Settings.ts";
+import { countOldLaterItems, countUntouchedBacklogItems } from "./weeklyReview.ts";
 
 const ONBOARDED_KEY = "onboarding_completed";
 export const DAILY_CAPACITY_MINUTES_KEY = "daily_capacity_minutes";
@@ -286,6 +287,8 @@ export function getBootstrap(
       waitingOnAgents: waitingOnAgentsCount,
       pendingProposals: countWaitingProposals(ctx),
       later: laterCount,
+      laterStale: countOldLaterItems(ctx, todayDateKey),
+      untouchedBacklog: countUntouchedBacklogItems(ctx, todayDateKey),
       openItems,
       pages: pagesCount,
     },
