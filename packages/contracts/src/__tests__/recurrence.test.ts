@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  type RepeatRuleLike,
   comingDates,
   effectiveMonthlyAnchorDay,
   nextOccurrenceForItem,
+  type RepeatRuleLike,
   rememberedMonthlyAnchorDay,
 } from "../recurrence.ts";
 

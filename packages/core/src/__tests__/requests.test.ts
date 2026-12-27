@@ -1,4 +1,4 @@
-import { type CreateItemInput, type RepeatRule, nextRequestDates } from "@b4work/contracts";
+import { type CreateItemInput, nextRequestDates, type RepeatRule } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { buildWorkspaceJsonExport } from "../backup.ts";

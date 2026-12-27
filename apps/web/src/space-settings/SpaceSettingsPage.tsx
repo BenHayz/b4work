@@ -10,12 +10,12 @@ import { GeneralSection } from "./GeneralSection.tsx";
 import { LabelsSection } from "./LabelsSection.tsx";
 import { ModulesSection } from "./ModulesSection.tsx";
 import { StatusesSection } from "./StatusesSection.tsx";
-import { TemplatesSection } from "./TemplatesSection.tsx";
 import {
   type SectionProps,
   type SpaceSettingsSectionId,
   spaceSettingsSections,
 } from "./sections.ts";
+import { TemplatesSection } from "./TemplatesSection.tsx";
 
 const SECTION_CONTENT: Record<SpaceSettingsSectionId, ComponentType<SectionProps>> = {
   general: GeneralSection,

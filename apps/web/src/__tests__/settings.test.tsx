@@ -15,8 +15,8 @@ import { api } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
 import { ToastProvider } from "../lib/toast.tsx";
 import { SettingsView } from "../settings/SettingsView.tsx";
-import { connectionIdForT3Model } from "../settings/T3Card.tsx";
 import type { SettingsSectionId } from "../settings/sections.ts";
+import { connectionIdForT3Model } from "../settings/T3Card.tsx";
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),

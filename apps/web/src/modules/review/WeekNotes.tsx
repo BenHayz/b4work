@@ -7,9 +7,9 @@ import { api } from "../../lib/api.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { AutoGrowTextarea } from "../../ui/AutoGrowTextarea.tsx";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { LengthNotice } from "../../ui/LengthNotice.tsx";
 import { Section } from "../../ui/Section.tsx";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 
 const MAX_WEEK_NOTES_LENGTH = 4000;
 

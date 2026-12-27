@@ -3,12 +3,12 @@ import { resolve, sep } from "node:path";
 import {
   type Item,
   type ItemLink,
-  MAX_ITEM_LINKS,
-  type Space,
-  type T3SyncResult,
   inferItemLinkKind,
+  MAX_ITEM_LINKS,
   readHandedIn,
   readItemLinks,
+  type Space,
+  type T3SyncResult,
   validateItemLinkUrl,
 } from "@b4work/contracts";
 import type { B4WorkCore } from "./b4work.ts";

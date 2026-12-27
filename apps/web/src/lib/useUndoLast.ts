@@ -1,7 +1,7 @@
 import type { BootstrapPayload } from "@b4work/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { ApiError, type GlobalUndoRedoResult, api } from "./api.ts";
+import { ApiError, api, type GlobalUndoRedoResult } from "./api.ts";
 import { describeBatchUndoOutcome, normalizeUndoBatchResponse } from "./batchUndoText.ts";
 import { isEditableElement, isModalOrDialogOpen } from "./shortcutState.ts";
 import { keyLabel } from "./shortcuts.ts";

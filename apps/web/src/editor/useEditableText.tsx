@@ -12,11 +12,11 @@ import { flushSync } from "react-dom";
 import { clearInputOpening, markInputOpening } from "../lib/shortcutState.ts";
 import { useAddFiles } from "../lib/useAddFiles.ts";
 import { AddFilesButton } from "../ui/AddFilesButton.tsx";
+import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
 import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
-import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
-import type { PageEditorProps } from "./PageEditor.tsx";
 import { LazyPageEditor, prepareEditor } from "./lazyPageEditor.ts";
+import type { PageEditorProps } from "./PageEditor.tsx";
 
 const FRAME =
   "rounded-lg border border-border-subtle bg-surface-elevated hover:border-border-strong";
@@ -187,6 +187,7 @@ export function useEditableText(options: EditableTextOptions): {
 
   return {
     text: (
+      // biome-ignore lint/a11y/noStaticElementInteractions: catches Escape and focus-out bubbling from the editor inside
       <div onKeyDown={onKeyDown} onBlur={onBlur}>
         <ErrorBoundary label="the editor">
           <Suspense fallback={formatted}>

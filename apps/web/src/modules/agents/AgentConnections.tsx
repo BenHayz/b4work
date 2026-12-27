@@ -5,8 +5,8 @@ import { useState } from "react";
 import { api } from "../../lib/api.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
-import { LoadError } from "../../ui/LoadError.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { LoadError } from "../../ui/LoadError.tsx";
 
 /** The AI agents on this computer, each with a button that lets it work in B4Work. */
 export function AgentConnections(
@@ -28,7 +28,11 @@ export function AgentConnections(
       agent,
       connect,
       replace,
-    }: { agent: AgentConnection; connect: boolean; replace?: boolean }) =>
+    }: {
+      agent: AgentConnection;
+      connect: boolean;
+      replace?: boolean;
+    }) =>
       connect
         ? api.connectAgent(agent.id, { replace })
         : api.disconnectAgent(agent.id, { replace }),

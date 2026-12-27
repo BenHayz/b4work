@@ -1,10 +1,10 @@
 import type { Item, Status } from "@b4work/contracts";
 import {
-  type ItemSection,
   byPriority,
   bySchedule,
   byStatus,
   byWaitingOn,
+  type ItemSection,
   splitIntoSections,
 } from "../../lib/itemSections.ts";
 

@@ -41,6 +41,7 @@ import {
   SearchQuerySchema,
   SearchResultsQuerySchema,
   type SlimEventNotification,
+  shownType,
   TogglePinInputSchema,
   type UndoBatchResult,
   UpdateBackupOffsiteConfigInputSchema,
@@ -55,30 +56,28 @@ import {
   WorkOnItemInputSchema,
   WorkspaceImportInputSchema,
   WriteWeeklyPageInputSchema,
-  shownType,
 } from "@b4work/contracts";
 import {
+  addFile,
   type B4WorkCore,
   B4WorkError,
-  CommandRegistry,
-  DEFAULT_ACTOR,
-  type FindBackupOptions,
-  type GitCommandRunner,
-  type GithubQueryRunner,
-  type MutationOptions,
-  addFile,
   browseBackupsInFolderAsync,
   buildWorkspaceJsonExport,
   buildWorkspaceMarkdownExport,
+  CommandRegistry,
   checkGithubCliStatus,
   commitWorkspaceImport,
   createItemUpdateEffects,
   createSqliteBackup,
+  DEFAULT_ACTOR,
   deleteOlderLocalBackups,
   deleteSqliteBackup,
   exportVaultMirror,
+  type FindBackupOptions,
   findBackup,
   findFile,
+  type GitCommandRunner,
+  type GithubQueryRunner,
   getBackupOffsiteStatusAsync,
   getBackupsDir,
   getItemChats,
@@ -90,6 +89,7 @@ import {
   isSafeComputerSubdirName,
   isValidBackupFilename,
   listBackups,
+  type MutationOptions,
   previewWorkspaceImport,
   recordBackupFailure,
   resolveSafeBackupBrowseDir,
@@ -126,8 +126,8 @@ import {
   rotateCalendarToken,
 } from "./security.ts";
 import type { T3Work } from "./t3Work.ts";
-import { type TimezoneSync, getDefaultTimezoneSync } from "./timezone.ts";
-import { type UpdateChecker, createUpdateChecker } from "./updates.ts";
+import { getDefaultTimezoneSync, type TimezoneSync } from "./timezone.ts";
+import { createUpdateChecker, type UpdateChecker } from "./updates.ts";
 
 export interface CreateAppOptions {
   /** Required per-install local bearer token guarding /api/* (human principal) */
@@ -286,7 +286,7 @@ function assertAgentCannotPostHumanCommentKind(
 function redactPatchRepoPath(
   patch: Record<string, unknown> | null,
 ): Record<string, unknown> | null {
-  if (!patch || !Object.prototype.hasOwnProperty.call(patch, "repoPath")) return patch;
+  if (!patch || !Object.hasOwn(patch, "repoPath")) return patch;
   return { ...patch, repoPath: null };
 }
 
@@ -2507,7 +2507,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const id = c.req.param("id");
     const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
     const opts = resolveMutationOptions(c.req.raw);
-    if (body && typeof body === "object" && Boolean(body.refactorWikiLinks)) {
+    if (body && typeof body === "object" && body.refactorWikiLinks) {
       const parsed = UpdatePageInputSchema.parse(body);
       const outcome = core.updatePageWithRefactor(id, parsed, opts);
       return c.json(outcome);

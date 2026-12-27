@@ -11,10 +11,10 @@ import { EMAIL_CLOCK_DIFFERENCE_MS } from "@b4work/core";
 import {
   type CliConnectionArgs,
   type CliConnectionInfo,
-  type TerminalIo,
   createTerminalIo,
   httpJson,
   resolveCliConnection,
+  type TerminalIo,
 } from "./cliApi.ts";
 import {
   DEFAULT_AGENTS_PER_HOUR,

@@ -24,6 +24,7 @@ import {
   type Proposal,
   type ProposalStatus,
   type RepeatRule,
+  readSavedViews,
   type Space,
   type SpaceTemplate,
   type StandingOrder,
@@ -31,7 +32,6 @@ import {
   type Status,
   type StatusGroup,
   type WaitingOn,
-  readSavedViews,
 } from "@b4work/contracts";
 import { B4WorkError } from "./errors.ts";
 import { isTextEdit } from "./textEdit.ts";
@@ -441,9 +441,7 @@ export function deepEqual(a: unknown, b: unknown): boolean {
     const keysA = Object.keys(objA);
     const keysB = Object.keys(objB);
     if (keysA.length !== keysB.length) return false;
-    return keysA.every(
-      (k) => Object.prototype.hasOwnProperty.call(objB, k) && deepEqual(objA[k], objB[k]),
-    );
+    return keysA.every((k) => Object.hasOwn(objB, k) && deepEqual(objA[k], objB[k]));
   }
   return false;
 }
@@ -508,7 +506,7 @@ export function mapSpaceRow(row: SpaceRow): Space {
     template: row.template as SpaceTemplate,
     repoPath: row.repo_path,
     // Views saved by an older version are upgraded here, so nothing else has to know about them
-    settings: Object.prototype.hasOwnProperty.call(settings, "savedViews")
+    settings: Object.hasOwn(settings, "savedViews")
       ? { ...settings, savedViews: readSavedViews(settings) }
       : settings,
     version: row.version,

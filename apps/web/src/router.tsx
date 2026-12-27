@@ -2,12 +2,12 @@ import type { BootstrapPayload, ModuleId } from "@b4work/contracts";
 import { REVIEWED_WEEKS, weekToReview } from "@b4work/contracts/weeklyReview";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
-  Link,
-  Navigate,
-  Outlet,
   createRootRoute,
   createRoute,
   createRouter,
+  Link,
+  Navigate,
+  Outlet,
   useNavigate,
   useParams,
   useRouterState,
@@ -15,8 +15,8 @@ import {
 } from "@tanstack/react-router";
 import { Lock } from "lucide-react";
 import {
-  Suspense,
   createContext,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -35,17 +35,17 @@ import { reconnectLiveSync, useLiveSync } from "./lib/useLiveSync.ts";
 import { useNotifications } from "./lib/useNotifications.ts";
 import { useOpenPage } from "./lib/useOpenPage.ts";
 import {
-  WEB_MODULES,
   getWebModule,
   preloadGlobalModulePath,
   preloadSpaceView,
+  WEB_MODULES,
 } from "./modules/registry.ts";
-import { SETTINGS_SECTIONS, findSettingsSection } from "./settings/sections.ts";
+import { findSettingsSection, SETTINGS_SECTIONS } from "./settings/sections.ts";
 import { AppShell, preloadItemPanel, preloadSearchWindow } from "./shell/AppShell.tsx";
 import { DamagedDatabaseScreen, readCorruptDatabaseError } from "./shell/DamagedDatabaseScreen.tsx";
 import { spaceSettingsPath, spaceSettingsSections } from "./space-settings/sections.ts";
-import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 import { SECONDARY_BUTTON } from "./ui/buttonStyles.ts";
+import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 
 const LazyHistoryView = lazyRetry(() =>
   import("./history/HistoryView.tsx").then((m) => ({ default: m.HistoryView })),
@@ -461,7 +461,7 @@ function ModuleRouteHost(props: { moduleId: ModuleId }) {
   // The welcome dialog is open. Which modules a page may use is only known after it.
   if (bootstrap.isFirstRun) return null;
 
-  if (!moduleState || !moduleState.effectiveEnabled || !webMod.routeComponent) {
+  if (!moduleState?.effectiveEnabled || !webMod.routeComponent) {
     return <Navigate to="/settings/$section" params={{ section: "modules" }} replace />;
   }
 

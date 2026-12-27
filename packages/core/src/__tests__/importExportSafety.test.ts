@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { buildWorkspaceJsonExport } from "../backup.ts";
 import { B4WorkError } from "../errors.ts";
-import { MAX_IMPORT_BYTES, commitWorkspaceImport, previewWorkspaceImport } from "../importer.ts";
+import { commitWorkspaceImport, MAX_IMPORT_BYTES, previewWorkspaceImport } from "../importer.ts";
 
 describe("Issues #106 & #186: Lossless large JSON import/export, idempotency, Trash & safe Space matching", () => {
   it("exports compactly without events/pageRevisions or per-Space modules and round-trips a large workspace (45 Spaces, 1,200+ items, 25k notes, 220k page, 3k field, 800 habit days) without truncation or orphaned Intake items", () => {

@@ -9,6 +9,9 @@ import {
   type DuplicateItemInput,
   type DuplicateItemResult,
   type FieldDefinition,
+  formatHumanDateKey,
+  generateOrderKeyBetween,
+  generateOrderKeysBetween,
   INVALID_DUE_DATE_MESSAGE,
   type InstantiateItemTemplateInput,
   type InstantiateItemTemplateResult,
@@ -18,27 +21,24 @@ import {
   ItemLinksArraySchema,
   type ItemSource,
   type ItemType,
-  MAX_DUPLICATE_SUBTASKS,
-  MAX_ITEM_LINKS,
-  type ReorderItemsInput,
-  type RepeatRule,
-  type RequestFields,
-  type Status,
-  type StatusGroup,
-  type SubtaskCount,
-  type UpdateItemInput,
-  formatHumanDateKey,
-  generateOrderKeyBetween,
-  generateOrderKeysBetween,
   inferItemLinkKind,
   isDateKey,
+  MAX_DUPLICATE_SUBTASKS,
+  MAX_ITEM_LINKS,
   nextRequestDates,
   normalizeDueAtToDayIso,
   normalizeItemLinkKey,
+  type ReorderItemsInput,
+  type RepeatRule,
+  type RequestFields,
   readItemLinks,
   readRequestFields,
   reconcileScheduleAndWaiting,
+  type Status,
+  type StatusGroup,
+  type SubtaskCount,
   shiftDateKey,
+  type UpdateItemInput,
   uncheckChecklistBoxes,
   validateItemLinkUrl,
 } from "@b4work/contracts";
@@ -52,7 +52,7 @@ import type {
   MutationOptions,
 } from "./context.ts";
 import { putsDeadlineOff } from "./deadlines.ts";
-import { B4WorkError, assertStillVersion } from "./errors.ts";
+import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import {
   IS_BLOCKED_SQL,
@@ -68,14 +68,14 @@ import {
   validateLabelIdsForUpdate,
 } from "./labels.ts";
 import {
-  type ItemRow,
-  type StatusRow,
   deepEqual,
+  type ItemRow,
   isStashedFieldKey,
   makeStashedFieldKey,
   mapItemRow,
   mapStatusRow,
   parseStashedFieldKey,
+  type StatusRow,
   toIdRange,
 } from "./mappers.ts";
 import { isPagesEnabledForScope, listSameSpaceLinkedDocPages, movePageToSpace } from "./pages.ts";
@@ -111,7 +111,7 @@ function normalizeItemMeta(
     }
     next[k] = v;
   }
-  if (Object.prototype.hasOwnProperty.call(next, "links")) {
+  if (Object.hasOwn(next, "links")) {
     const rawLinks = next.links;
     const { links: _omitLinks, ...rest } = next;
     if (rawLinks === null || rawLinks === undefined) {
@@ -208,7 +208,7 @@ function applyIncrementalLinkOps(
   }
 
   if (currentLinks.length === 0) {
-    if (!Object.prototype.hasOwnProperty.call(baseMeta, "links")) return baseMeta;
+    if (!Object.hasOwn(baseMeta, "links")) return baseMeta;
     const { links: _omit, ...rest } = baseMeta;
     return rest;
   }
@@ -1132,7 +1132,7 @@ function remapItemFieldsForSpaceMove(
     }
     const { spaceId: originSpaceId, fieldKey: originKey } = parsed;
     if (toSpaceId !== null && originSpaceId === toSpaceId) {
-      if (!Object.prototype.hasOwnProperty.call(remapped, originKey)) {
+      if (!Object.hasOwn(remapped, originKey)) {
         remapped[originKey] = v;
       }
       continue;
@@ -1144,7 +1144,7 @@ function remapItemFieldsForSpaceMove(
           `${originDef.label.trim().toLowerCase()}::${originDef.type}`,
         );
         if (destDef) {
-          if (!Object.prototype.hasOwnProperty.call(remapped, destDef.key)) {
+          if (!Object.hasOwn(remapped, destDef.key)) {
             remapped[destDef.key] = v;
           }
           continue;
@@ -1464,7 +1464,7 @@ function updateItemInternal(
     );
     const hasExplicitWaitingSince =
       patch.meta !== undefined &&
-      Object.prototype.hasOwnProperty.call(patch.meta, "waitingSince") &&
+      Object.hasOwn(patch.meta, "waitingSince") &&
       patch.meta.waitingSince !== existing.meta.waitingSince;
     const waitingOnChanged = nextWaitingOn !== existing.waitingOn;
     if (nextWaitingOn === null) {
@@ -1477,7 +1477,7 @@ function updateItemInternal(
     }
     const hasExplicitLaterReviewedOn =
       patch.meta !== undefined &&
-      Object.prototype.hasOwnProperty.call(patch.meta, "laterReviewedOn") &&
+      Object.hasOwn(patch.meta, "laterReviewedOn") &&
       patch.meta.laterReviewedOn !== existing.meta.laterReviewedOn;
     if (
       "laterReviewedOn" in nextMeta &&
@@ -3156,7 +3156,7 @@ function wasDeletedByUndoCreate(ctx: CoreContext, itemId: string): boolean {
        LIMIT 1`,
     )
     .get(itemId) as { action: string; undoes_seq: number | null } | undefined;
-  if (!latest || latest.action !== "event.undone" || latest.undoes_seq === null) return false;
+  if (latest?.action !== "event.undone" || latest.undoes_seq === null) return false;
   let cursor: number | null = latest.undoes_seq;
   for (let hops = 0; hops < 20 && cursor !== null; hops += 1) {
     const target = ctx.conn.db
@@ -3187,8 +3187,7 @@ export function upsertExternalItem(
       .all(input.source, input.externalRef) as unknown as ItemRow[];
 
     const hasEstimatedMinutes =
-      Object.prototype.hasOwnProperty.call(input, "estimatedMinutes") &&
-      input.estimatedMinutes !== undefined;
+      Object.hasOwn(input, "estimatedMinutes") && input.estimatedMinutes !== undefined;
     const reconciledIncoming = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
       { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
@@ -3278,8 +3277,7 @@ export function upsertExternalItem(
       changed = true;
     }
     if (hasEstimatedMinutes && !deepEqual(input.estimatedMinutes, existing.estimatedMinutes)) {
-      const hadTrackedEstimate =
-        prevSnap !== null && Object.prototype.hasOwnProperty.call(prevSnap, "estimatedMinutes");
+      const hadTrackedEstimate = prevSnap !== null && Object.hasOwn(prevSnap, "estimatedMinutes");
       const canSyncEstimate = hadTrackedEstimate
         ? !deepEqual(input.estimatedMinutes, prevSnap.estimatedMinutes)
         : existing.estimatedMinutes === null && input.estimatedMinutes !== null;

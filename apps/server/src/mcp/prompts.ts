@@ -1,8 +1,8 @@
-import { type ModuleId, getLocalDateKey } from "@b4work/contracts";
-import { daysOfWeek, weekToReview, weeklyPageTitle } from "@b4work/contracts/weeklyReview";
+import { getLocalDateKey, type ModuleId } from "@b4work/contracts";
+import { daysOfWeek, weeklyPageTitle, weekToReview } from "@b4work/contracts/weeklyReview";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
+import { getDefaultTimezoneSync, type TimezoneSync } from "../timezone.ts";
 
 // Commands that people can pick in their agent. They say which tools to use, and leave the reading
 // to those: what they answer is up to date and marked as information.

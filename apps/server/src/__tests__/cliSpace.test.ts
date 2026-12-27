@@ -1,6 +1,6 @@
 import type { B4WorkCore } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type SpaceCommandArgs, runSpaceCommand } from "../cli-space.ts";
+import { runSpaceCommand, type SpaceCommandArgs } from "../cli-space.ts";
 import { openCliWorkspace } from "./cliWorkspace.ts";
 
 const TODAY = "2026-12-22";

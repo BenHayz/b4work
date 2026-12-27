@@ -35,18 +35,18 @@ import {
   type MutationOptions,
 } from "./context.ts";
 import { scrubSqliteStorage } from "./db.ts";
-import { B4WorkError, assertStillVersion } from "./errors.ts";
+import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { excerptAroundLink } from "./excerpts.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
 import { createItemTitleResolver } from "./itemBacklinks.ts";
 import {
-  type ModuleConfigRow,
-  type PageRevisionRow,
-  type PageRow,
   buildSafeFtsQuery,
+  type ModuleConfigRow,
   mapModuleConfigRow,
   mapPageRevisionRow,
   mapPageRow,
+  type PageRevisionRow,
+  type PageRow,
   toIdRange,
 } from "./mappers.ts";
 import { diffText } from "./textEdit.ts";
@@ -1412,7 +1412,7 @@ export function getPagesGraph(ctx: CoreContext, query: PagesGraphQuery = {}): Pa
   for (const r of rows) fullAdj.set(r.id, new Set());
 
   for (const r of rows) {
-    if (!r.content_md || !r.content_md.includes("[[")) continue;
+    if (!r.content_md?.includes("[[")) continue;
     const links = extractWikiLinks(r.content_md);
     for (const link of links) {
       const candidates = byNormTitle.get(link.normalizedTarget);

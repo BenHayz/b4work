@@ -1,9 +1,9 @@
 import type { Item } from "@b4work/contracts";
 import { describe, expect, it } from "vitest";
 import {
-  NO_FILTERS,
   includesSubtasks,
   matchesFilters,
+  NO_FILTERS,
   toListParams,
 } from "../modules/board/spaceFilters.ts";
 

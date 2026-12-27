@@ -6,10 +6,10 @@ import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useItemActions } from "../lib/useItemActions.ts";
 import { invalidateWorkspaceItemQueries, useUpdateItem } from "../lib/useItemMutations.ts";
-import { CompleteButton } from "./CompleteButton.tsx";
-import { LengthNotice } from "./LengthNotice.tsx";
 import { SECONDARY_BUTTON } from "./buttonStyles.ts";
+import { CompleteButton } from "./CompleteButton.tsx";
 import { FIELD } from "./fieldStyles.ts";
+import { LengthNotice } from "./LengthNotice.tsx";
 
 const MAX_TITLE_LENGTH = 240;
 
@@ -50,7 +50,7 @@ export function SubtaskChecklist(props: {
   });
 
   return (
-    <div
+    <section
       aria-label={`Subtasks for ${parentItem.title}`}
       className={`text-xs ${
         props.belowRow
@@ -137,6 +137,6 @@ export function SubtaskChecklist(props: {
           </form>
         </>
       )}
-    </div>
+    </section>
   );
 }

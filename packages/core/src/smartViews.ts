@@ -3,11 +3,11 @@ import {
   BUILTIN_SMART_VIEW_BY_ID,
   type CreateSmartViewInput,
   type RunSmartViewResult,
+  resolveSmartViewFilterToListQuery,
   type SmartView,
   type SmartViewFilter,
   SmartViewSchema,
   type UpdateSmartViewInput,
-  resolveSmartViewFilterToListQuery,
 } from "@b4work/contracts";
 import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";

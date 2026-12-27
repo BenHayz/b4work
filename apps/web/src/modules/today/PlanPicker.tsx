@@ -9,8 +9,8 @@ import { isModuleOn } from "../../lib/modules.ts";
 import { TIMES_OF_DAY, type TimeOfDay, timeInWords, toDaySlot } from "../../lib/timeOfDay.ts";
 import type { ItemActions } from "../../lib/useItemActions.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
-import { ItemPicker } from "../../ui/ItemPicker.tsx";
 import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { ItemPicker } from "../../ui/ItemPicker.tsx";
 
 interface SourceGroup {
   heading?: string;

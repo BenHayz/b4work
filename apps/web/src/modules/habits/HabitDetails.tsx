@@ -7,9 +7,9 @@ import { useId, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { dayInWords, formatHumanDateKey, weekdayLetter } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { FIELD } from "../../ui/fieldStyles.ts";
 import { LengthNotice } from "../../ui/LengthNotice.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
-import { FIELD } from "../../ui/fieldStyles.ts";
 import { useLogHabit } from "./useLogHabit.ts";
 
 const WEEKS = 26;

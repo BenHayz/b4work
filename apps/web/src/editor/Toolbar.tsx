@@ -20,15 +20,15 @@ import {
 } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef } from "react";
 import { shortcutLabel } from "../lib/platform.ts";
-import { Menu, type MenuEntry, type MenuGroup } from "../ui/Menu.tsx";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
+import { Menu, type MenuEntry, type MenuGroup } from "../ui/Menu.tsx";
 import type { Block } from "./blocks.ts";
 import { CALLOUT_NAMES, currentCallout, removeCallout, setCallout } from "./callouts.ts";
 import { linkAtCursor } from "./links.ts";
 import { type CurrentLine, countTicked, currentChecklistLine } from "./lists.ts";
 import { CALLOUT_KINDS } from "./markdown/document.ts";
 import { selectedPicture } from "./pictures.ts";
-import { type ColumnAlign, alignColumns, columnAlign, deleteFromTable } from "./tables.ts";
+import { alignColumns, type ColumnAlign, columnAlign, deleteFromTable } from "./tables.ts";
 
 const HEADING_LEVELS = [1, 2, 3, 4, 5, 6] as const;
 

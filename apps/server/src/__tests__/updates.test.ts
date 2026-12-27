@@ -4,21 +4,21 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
   type AboutPayload,
-  type UpdateStatus,
   isNewerVersion,
   normalizeGithubRepo,
   parseChangelog,
   parseSemver,
+  type UpdateStatus,
 } from "@b4work/contracts";
 import { B4WorkCore, buildWorkspaceJsonExport } from "@b4work/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
-import { extractReleaseTarball } from "../updateTarball.ts";
 import {
+  createUpdateChecker,
   type DetachedInstallerParams,
   type ReleaseFetchResult,
-  createUpdateChecker,
 } from "../updates.ts";
+import { extractReleaseTarball } from "../updateTarball.ts";
 
 const AUTH_TOKEN = "updates-test-human-token-0123456789";
 const AGENT_TOKEN = "updates-test-agent-token-0123456789";

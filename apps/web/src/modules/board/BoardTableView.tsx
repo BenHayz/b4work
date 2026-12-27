@@ -17,20 +17,20 @@ import { useUpdateItem } from "../../lib/useItemMutations.ts";
 import { useNearScreen } from "../../lib/useNearScreen.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { CompleteButton } from "../../ui/CompleteButton.tsx";
 import { DateField } from "../../ui/DateField.tsx";
+import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { QuietSelect } from "../../ui/QuietSelect.tsx";
 import { SelectBox } from "../../ui/SelectBox.tsx";
-import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
-import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
 import { usePopover } from "../../ui/usePopover.ts";
 import { FieldValue } from "../custom-fields/FieldValue.tsx";
 import type { SpaceViewProps } from "../types.ts";
 import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
-import { ViewOptions } from "./ViewOptions.tsx";
 import { DEFAULT_SORT } from "./spaceFilters.ts";
 import { type SpaceList, useSpaceList } from "./useSpaceList.ts";
+import { ViewOptions } from "./ViewOptions.tsx";
 
 const COLUMNS: ReadonlyArray<{ key: TableSortKey; label: string }> = [
   { key: "title", label: "Title" },

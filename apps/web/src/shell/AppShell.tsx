@@ -19,20 +19,20 @@ import { useUndoLast } from "../lib/useUndoLast.ts";
 import { preloadModuleViews } from "../modules/registry.ts";
 import { RestoreBackupDialog } from "../settings/RestoreBackupDialog.tsx";
 import { AppName } from "../ui/AppName.tsx";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
 import { Key } from "../ui/Key.tsx";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { isModalOpen } from "../ui/useModal.ts";
 import { readCorruptDatabaseError } from "./DamagedDatabaseScreen.tsx";
 import { FindBar, type FindBarHandle } from "./FindBar.tsx";
 import { FocusTimerButton } from "./FocusTimerButton.tsx";
 import { ShortcutsDialog, useWorkspaceShortcuts } from "./KeyboardShortcuts.tsx";
 import { NewSpaceDialog } from "./NewSpaceDialog.tsx";
-import { SidePanel } from "./SidePanel.tsx";
 import { Sidebar } from "./Sidebar.tsx";
+import { SidePanel } from "./SidePanel.tsx";
 import { SyncStatus } from "./SyncStatus.tsx";
-import { LazyProjectDialog, T3Provider } from "./T3Provider.tsx";
 import type { SearchMode } from "./search/SearchWindow.tsx";
+import { LazyProjectDialog, T3Provider } from "./T3Provider.tsx";
 
 const LazySearchWindow = lazyRetry(() =>
   import("./search/SearchWindow.tsx").then((m) => ({ default: m.SearchWindow })),

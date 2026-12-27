@@ -18,10 +18,7 @@ const SECTION_CONTENT: Record<SettingsSectionId, ComponentType<{ bootstrap: Boot
   about: AboutSettings,
 };
 
-export function SettingsView(props: {
-  bootstrap: BootstrapPayload;
-  sectionId: SettingsSectionId;
-}) {
+export function SettingsView(props: { bootstrap: BootstrapPayload; sectionId: SettingsSectionId }) {
   const Content = SECTION_CONTENT[props.sectionId];
   return (
     <SettingsLayout

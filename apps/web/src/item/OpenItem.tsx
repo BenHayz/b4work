@@ -11,8 +11,8 @@ import {
   Bot,
   Copy,
   CornerLeftUp,
-  FileText,
   Files,
+  FileText,
   GitBranch,
   Hash,
   LayoutTemplate,
@@ -50,6 +50,7 @@ import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { PendingProposalsNotice } from "../modules/agents/PendingProposalsNotice.tsx";
 import { PageMentions } from "../modules/pages/PageMentions.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
+import { SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { CompleteButton } from "../ui/CompleteButton.tsx";
 import { DraftProblem } from "../ui/DraftProblem.tsx";
 import { LengthNotice } from "../ui/LengthNotice.tsx";
@@ -60,8 +61,7 @@ import { PinButton } from "../ui/PinButton.tsx";
 import { PlaceIcon } from "../ui/PlaceIcon.tsx";
 import { Section } from "../ui/Section.tsx";
 import { SubtaskChecklist } from "../ui/SubtaskChecklist.tsx";
-import { SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
-import { AddParts, type Addition } from "./AddParts.tsx";
+import { type Addition, AddParts } from "./AddParts.tsx";
 import { AgentButton } from "./AgentButton.tsx";
 import { HandOffDialog } from "./HandOffDialog.tsx";
 import { ItemBlockers } from "./ItemBlockers.tsx";
@@ -71,12 +71,12 @@ import { ItemFocusTime } from "./ItemFocusTime.tsx";
 import { ItemLinks } from "./ItemLinks.tsx";
 import { ItemNotes } from "./ItemNotes.tsx";
 import { ItemPages } from "./ItemPages.tsx";
-import { PanelHeader } from "./PanelHeader.tsx";
-import { SaveTemplateDialog } from "./SaveTemplateDialog.tsx";
 import { itemStore, textOf } from "./itemStore.ts";
+import { PanelHeader } from "./PanelHeader.tsx";
 import type { PartProps } from "./partProps.ts";
+import { SaveTemplateDialog } from "./SaveTemplateDialog.tsx";
 import { useItemPlace } from "./useItemPlace.ts";
-import { type PartName, hasCustomFieldValue, useOptionalKeys, useParts } from "./useParts.ts";
+import { hasCustomFieldValue, type PartName, useOptionalKeys, useParts } from "./useParts.ts";
 
 const MOST_LETTERS_IN_TITLE = 240;
 

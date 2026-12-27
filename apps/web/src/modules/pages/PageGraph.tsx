@@ -7,7 +7,7 @@ import { queryKeys } from "../../lib/queryKeys.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
-import { TITLE_WIDTH, arrange, fit, placeTitles } from "./pageGraphLayout.ts";
+import { arrange, fit, placeTitles, TITLE_WIDTH } from "./pageGraphLayout.ts";
 
 type OpenPage = (page: { id: string; spaceId: string | null }) => void;
 

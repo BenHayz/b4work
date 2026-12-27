@@ -9,10 +9,10 @@ import { formatMoment } from "../../lib/date.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../../lib/numbers.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { LabeledSelect } from "../../settings/selects.tsx";
-import { Dialog } from "../../ui/Dialog.tsx";
-import { Switch } from "../../ui/Switch.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
+import { Dialog } from "../../ui/Dialog.tsx";
 import { LIST_CARD } from "../../ui/listStyles.ts";
+import { Switch } from "../../ui/Switch.tsx";
 
 /** A rule that auto-approves requests an agent submits via `b4work_propose_action`. */
 export type Rule = Pick<

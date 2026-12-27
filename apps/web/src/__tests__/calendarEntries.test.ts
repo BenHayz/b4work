@@ -8,7 +8,7 @@ import {
   packCyclesForWeek,
   previewDayEffort,
 } from "../modules/calendar/entries.ts";
-import { TODAY, makeItem } from "./fixtures.tsx";
+import { makeItem, TODAY } from "./fixtures.tsx";
 
 const due = (dateKey: string) => `${dateKey}T23:59:59.000Z`;
 const isClosed = (item: Item) => item.completedAt !== null;

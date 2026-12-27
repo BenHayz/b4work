@@ -6,8 +6,8 @@ import { isDuplicateGlobalLabel } from "../lib/labels.ts";
 import { PRIORITIES } from "../lib/priority.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { FormDialog } from "../ui/FormDialog.tsx";
-import { LengthNotice } from "../ui/LengthNotice.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { LengthNotice } from "../ui/LengthNotice.tsx";
 import { checkLines, readLines } from "./lines.ts";
 
 const MAX_DESCRIPTION_LENGTH = 20_000;

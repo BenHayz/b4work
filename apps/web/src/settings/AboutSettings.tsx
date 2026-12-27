@@ -11,13 +11,13 @@ import {
   RefreshCw,
   Terminal,
 } from "lucide-react";
-import { Suspense, lazy, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api, explainError } from "../lib/api.ts";
 import { formatHumanDateKey, formatMoment } from "../lib/date.ts";
 import { useAppUpdate } from "../lib/useAppUpdate.ts";
-import { Switch } from "../ui/Switch.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { Switch } from "../ui/Switch.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
 
 const LazyMarkdownPreview = lazy(() =>

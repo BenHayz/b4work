@@ -541,7 +541,7 @@ function hydratePreviewCallouts(
     const firstEl = Array.from(bq.children).find(
       (el) => el.textContent?.trim() || el.children.length > 0,
     );
-    if (!firstEl || firstEl.tagName.toLowerCase() !== "p") continue;
+    if (firstEl?.tagName.toLowerCase() !== "p") continue;
 
     // Require a direct TEXT_NODE first child so inline code (`> `[!NOTE]``) is never treated as a callout
     const firstNode = firstEl.firstChild;

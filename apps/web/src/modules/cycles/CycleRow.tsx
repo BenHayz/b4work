@@ -4,8 +4,8 @@ import { Check, ChevronRight, Pencil, Play, RotateCcw, Trash2 } from "lucide-rea
 import { useEffect, useId, useRef } from "react";
 import { api } from "../../lib/api.ts";
 import { useUndoableChange } from "../../lib/useUndoableChange.ts";
-import { Menu, type MenuEntry } from "../../ui/Menu.tsx";
 import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { Menu, type MenuEntry } from "../../ui/Menu.tsx";
 import type { SpaceViewProps } from "../types.ts";
 import { CycleItems } from "./CycleItems.tsx";
 import { CycleBar, CycleWords } from "./CycleProgress.tsx";

@@ -30,11 +30,11 @@ import { useT3 } from "../lib/t3.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
 import type { ItemActions } from "../lib/useItemActions.ts";
 import { AnswerButtons, hasAnswerButtons } from "./AnswerButtons.tsx";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
 import { ItemBadges } from "./ItemBadges.tsx";
 import { ItemMenu } from "./ItemMenu.tsx";
 import { ItemRow, ROW_CONTROL } from "./ItemRow.tsx";
-import { ReplyForm, githubSenseUrl } from "./ReplyForm.tsx";
-import { QUIET_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
+import { githubSenseUrl, ReplyForm } from "./ReplyForm.tsx";
 
 const MAX_LINKS = 3;
 

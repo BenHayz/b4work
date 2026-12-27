@@ -6,9 +6,9 @@ import { api } from "../../lib/api.ts";
 import { shortMoment } from "../../lib/date.ts";
 import { UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
-import { Section } from "../../ui/Section.tsx";
 import { QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import { LIST_CARD } from "../../ui/listStyles.ts";
+import { Section } from "../../ui/Section.tsx";
 
 /** The pages of a Space that changed last. */
 export function LatestPages(props: {

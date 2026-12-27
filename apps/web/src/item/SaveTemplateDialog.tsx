@@ -2,8 +2,8 @@ import type { Item, Label, Space } from "@b4work/contracts";
 import { useId, useState } from "react";
 import { api } from "../lib/api.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
-import { Dialog } from "../ui/Dialog.tsx";
 import { PRIMARY_BUTTON } from "../ui/buttonStyles.ts";
+import { Dialog } from "../ui/Dialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
 
 const MOST_SUBTASKS = 25;

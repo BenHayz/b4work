@@ -1,30 +1,30 @@
 import {
+  agentName,
   type BootstrapPayload,
+  cleanLine,
+  cleanText,
   type HabitWithProgress,
   type Item,
   type Proposal,
   type SpaceGitStatus,
   type SpaceOverview,
+  shiftDateKey,
   type TodaySummary,
   type WeeklyReview,
-  agentName,
-  cleanLine,
-  cleanText,
-  shiftDateKey,
 } from "@b4work/contracts";
 import type { ReviewedWeek } from "@b4work/contracts/weeklyReview";
 import { z } from "zod";
-import { path, type AgentApi, orIfOff } from "./api.ts";
+import { type AgentApi, orIfOff, path } from "./api.ts";
 import {
-  type ItemCounts,
   atMost,
   describeItem,
   describeSpace,
   formatBriefingDate,
+  type ItemCounts,
   toLocalTime,
 } from "./describe.ts";
 import { shortId } from "./ids.ts";
-import { Names, fieldsOf } from "./names.ts";
+import { fieldsOf, Names } from "./names.ts";
 import { day, defineTool, name } from "./tool.ts";
 
 const MAX_IN_BRIEFING = 25;

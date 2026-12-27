@@ -1,14 +1,14 @@
 import { join } from "node:path";
 import type { DesktopCommand, DesktopFindResult } from "@b4work/contracts/desktop";
 import {
+  app,
   BrowserWindow,
   type BrowserWindowConstructorOptions,
   type IpcMainInvokeEvent,
-  type WebContents,
-  app,
   nativeTheme,
   screen,
   shell,
+  type WebContents,
 } from "electron";
 import { kindOf } from "./addresses.ts";
 import { addContextMenu } from "./contextMenu.ts";

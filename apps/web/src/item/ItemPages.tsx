@@ -1,8 +1,8 @@
 import type { LinkedPageSummary, SpaceWithMeta } from "@b4work/contracts";
 import { FileText, Plus } from "lucide-react";
-import { Section } from "../ui/Section.tsx";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { LIST_CARD } from "../ui/listStyles.ts";
+import { Section } from "../ui/Section.tsx";
 
 function pageSpaceBadge(pageSpaceId: string | null, spaces: readonly SpaceWithMeta[]): string {
   if (pageSpaceId === null) return "No Space";

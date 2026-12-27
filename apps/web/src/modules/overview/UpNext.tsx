@@ -4,12 +4,12 @@ import { CalendarCheck } from "lucide-react";
 import { isModuleOn } from "../../lib/modules.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
+import { QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
 import { ItemRow } from "../../ui/ItemRow.tsx";
-import { Section } from "../../ui/Section.tsx";
-import { QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import { LIST_CARD } from "../../ui/listStyles.ts";
+import { Section } from "../../ui/Section.tsx";
 
 /** What someone could start with: open items that wait for nothing and nobody. */
 export function UpNext(props: {

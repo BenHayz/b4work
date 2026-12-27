@@ -1,10 +1,10 @@
 export {
+  computeLineDiff,
   type DiffLine,
   type DiffPart,
-  type LineDiffResult,
-  type LineDiffStats,
-  computeLineDiff,
   extractPureAppend,
   formatLineDiffSummary,
   groupDiffParts,
+  type LineDiffResult,
+  type LineDiffStats,
 } from "@b4work/contracts/textDiff";

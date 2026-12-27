@@ -3,24 +3,24 @@ import {
   type ApproveSafeProposalsInput,
   type ApproveSafeProposalsResult,
   type CreateProposalInput,
+  computeLineDiff,
+  extractPureAppend,
   type FieldChange,
+  formatLineDiffSummary,
   HANDED_IN,
   type Item,
   type ItemLink,
   MAX_PROPOSAL_TEXT_DIFF_BYTES,
+  nextOccurrenceForItem,
+  normalizeItemLinkKey,
   type Proposal,
   type ProposalDiffSummary,
   type ProposalStatus,
   type ProposalTextDiff,
-  STANDING_ORDER_ALLOWED_COMMANDS,
-  type WaitingOn,
-  computeLineDiff,
-  extractPureAppend,
-  formatLineDiffSummary,
-  nextOccurrenceForItem,
-  normalizeItemLinkKey,
   readItemLinks,
   reconcileScheduleAndWaiting,
+  STANDING_ORDER_ALLOWED_COMMANDS,
+  type WaitingOn,
 } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
 import { findInProgressTransitionStatusId } from "./agentWork.ts";
@@ -28,20 +28,20 @@ import type { CoreContext, MutationOptions } from "./context.ts";
 import { waitingOnAfterLater } from "./deadlines.ts";
 import { B4WorkError } from "./errors.ts";
 import {
+  clipText,
   FIELD_LABELS,
+  formatFieldValue,
+  formatItemLinkDisplay,
   GONE,
   LONG_TEXT_CLIP,
   type NameOf,
-  clipText,
-  formatFieldValue,
-  formatItemLinkDisplay,
   nameLookup,
   pushChangedField,
   pushCustomFieldChanges,
   subtaskStatusLookup,
 } from "./fieldChanges.ts";
 import { createItemUpdateEffects } from "./items.ts";
-import { type ProposalRow, deepEqual, mapProposalRow } from "./mappers.ts";
+import { deepEqual, mapProposalRow, type ProposalRow } from "./mappers.ts";
 import {
   classifyItemUpdateAction,
   describeAffectedItems,

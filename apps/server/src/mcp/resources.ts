@@ -1,6 +1,6 @@
-import { type ModuleId, cleanLine, cleanText } from "@b4work/contracts";
+import { cleanLine, cleanText, type ModuleId } from "@b4work/contracts";
 import { type McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
+import { getDefaultTimezoneSync, type TimezoneSync } from "../timezone.ts";
 import type { AgentApi } from "./api.ts";
 import { cleanForAgent, withoutEmpty } from "./describe.ts";
 import { findItemId } from "./ids.ts";

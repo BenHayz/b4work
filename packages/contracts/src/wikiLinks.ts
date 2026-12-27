@@ -156,7 +156,7 @@ function stripInlineCodeFromLine(line: string): string {
 }
 
 export function extractWikiLinks(markdown: string): ExtractedWikiLink[] {
-  if (!markdown || !markdown.includes("[[")) return [];
+  if (!markdown?.includes("[[")) return [];
   const clean = stripCodeRegions(markdown);
   const seen = new Set<string>();
   const results: ExtractedWikiLink[] = [];

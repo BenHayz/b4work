@@ -12,10 +12,10 @@ import { StrictMode, Suspense, startTransition, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
-  RESTART_WAIT_MS,
   api,
   explainError,
   isUnreachableError,
+  RESTART_WAIT_MS,
   resetDaemonReachabilityForTests,
 } from "../lib/api.ts";
 import { lazyRetry } from "../lib/lazyRetry.tsx";

@@ -4,12 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { PageGraph } from "../modules/pages/PageGraph.tsx";
 import {
-  type Place,
-  TITLE_WIDTH,
-  type TitlePlace,
   arrange,
   fit,
+  type Place,
   placeTitles,
+  TITLE_WIDTH,
+  type TitlePlace,
 } from "../modules/pages/pageGraphLayout.ts";
 import { show } from "./fixtures.tsx";
 import { Dice } from "./randomPages.ts";

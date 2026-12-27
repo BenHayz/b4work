@@ -11,15 +11,15 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <script>
-      (function () {
+      (() => {
         try {
-          var pref = localStorage.getItem("b4work-theme");
+          let pref = localStorage.getItem("b4work-theme");
           if (!pref) {
             // B4Work used to be dark for everyone, so it stays dark in browsers that know it
             pref = /b4work/.test(Object.keys(localStorage)) ? "dark" : "system";
             localStorage.setItem("b4work-theme", pref);
           }
-          var resolved =
+          const resolved =
             pref === "system"
               ? window.matchMedia("(prefers-color-scheme: light)").matches
                 ? "light"
@@ -27,7 +27,7 @@
               : pref === "light"
                 ? "light"
                 : "dark";
-          var titleBars = {
+          const titleBars = {
             default: "#111111",
             classic: "#111114",
             grove: "#0f1512",
@@ -35,19 +35,19 @@
             ember: "#141110",
             iris: "#121017",
           };
-          var rawPalette = localStorage.getItem("b4work-palette");
-          var palette =
-            rawPalette && Object.prototype.hasOwnProperty.call(titleBars, rawPalette)
+          const rawPalette = localStorage.getItem("b4work-palette");
+          const palette =
+            rawPalette && Object.hasOwn(titleBars, rawPalette)
               ? rawPalette
               : "default";
-          var root = document.documentElement;
+          const root = document.documentElement;
           root.dataset.theme = resolved;
           root.dataset.palette = palette;
           root.classList.toggle("dark", resolved === "dark");
           root.classList.toggle("light", resolved === "light");
           document.querySelector('meta[name="theme-color"]').content =
             resolved === "light" ? "#ffffff" : titleBars[palette];
-        } catch (e) {}
+        } catch {}
       })();
     </script>
   </head>

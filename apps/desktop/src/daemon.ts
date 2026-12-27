@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { findOwnDaemon } from "../../server/src/daemonDiscovery.ts";
-import { USUAL_DB_PATH, layoutOf } from "../../server/src/paths.ts";
+import { layoutOf, USUAL_DB_PATH } from "../../server/src/paths.ts";
 import { terminalPath } from "./terminalPath.ts";
 import { isOlder } from "./versions.ts";
 

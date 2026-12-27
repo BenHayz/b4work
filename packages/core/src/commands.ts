@@ -54,8 +54,8 @@ import {
   UpdateStatusInputSchema,
   UpdateUserPageTemplateInputSchema,
   UpsertDailyLogInputSchema,
-  WelcomeBackClearInputSchema,
   validateItemLinkUrl,
+  WelcomeBackClearInputSchema,
 } from "@b4work/contracts";
 import { z } from "zod";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
@@ -1140,8 +1140,7 @@ export class CommandRegistry {
       (commandId === "spaces.create" || commandId === "spaces.update") &&
       rawPayload &&
       typeof rawPayload === "object" &&
-      (Object.prototype.hasOwnProperty.call(rawPayload, "repoPath") ||
-        Object.prototype.hasOwnProperty.call(rawPayload, "settings"))
+      (Object.hasOwn(rawPayload, "repoPath") || Object.hasOwn(rawPayload, "settings"))
     ) {
       throw new B4WorkError(
         "VALIDATION",
@@ -1155,7 +1154,7 @@ export class CommandRegistry {
       commandId === "items.update" &&
       rawPayload &&
       typeof rawPayload === "object" &&
-      Object.prototype.hasOwnProperty.call(rawPayload, "meta") &&
+      Object.hasOwn(rawPayload, "meta") &&
       (rawPayload as { meta?: unknown }).meta !== undefined
     ) {
       throw new B4WorkError(
@@ -1204,7 +1203,7 @@ export class CommandRegistry {
         `Proposals for "items.add_comment" cannot use kind "${parsed.kind}"`,
       );
     }
-    if (commandId === "pages.update" && Boolean(parsed.refactorWikiLinks)) {
+    if (commandId === "pages.update" && parsed.refactorWikiLinks) {
       throw new B4WorkError(
         "VALIDATION",
         'Proposals for "pages.update" cannot enable workspace-wide wiki-link refactoring',

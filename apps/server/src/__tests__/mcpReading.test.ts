@@ -705,7 +705,9 @@ describe("What agents read in B4Work", () => {
     try {
       // 1. Prompt instructs reading last week with week: "last" and habits with from/to
       const { messages } = await mondayAgent.client.getPrompt({ name: "weekly_review" });
-      const promptText = (messages[0]?.content as { text: string }).text;
+      const first = messages[0];
+      if (!first) throw new Error("expected weekly_review prompt message");
+      const promptText = (first.content as { text: string }).text;
       expect(promptText).toContain("from 2026-12-21 to 2026-12-27");
       expect(promptText).toContain('b4work_get_briefing with week: "last"');
       expect(promptText).toContain("b4work_list_habits with from 2026-12-21 and to 2026-12-27");

@@ -48,11 +48,7 @@ export function useItemActions() {
   const t3 = useT3();
   const acceptingIds = useRef(new Set<string>());
   const acceptMutation = useMutation({
-    mutationFn: async (params: {
-      item: Item;
-      hasChat: boolean;
-      agentNoticeName: string;
-    }) => {
+    mutationFn: async (params: { item: Item; hasChat: boolean; agentNoticeName: string }) => {
       const { item } = params;
       return api.replyToItem(item.id, {
         body: "Looks good",

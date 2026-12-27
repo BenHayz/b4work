@@ -24,10 +24,10 @@ import { placesInLongList } from "../../lib/useNearScreen.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { UniversalBulkBar } from "../../shell/UniversalBulkBar.tsx";
+import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { CaptureForm } from "../../ui/CaptureForm.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { SelectToggle } from "../../ui/SelectToggle.tsx";
-import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import type { ModuleRouteProps } from "../types.ts";
 import { IntakeRow } from "./IntakeRow.tsx";
 

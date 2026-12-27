@@ -122,6 +122,7 @@ export function SidePanel({
     >
       {content}
       {!isOverlay && (
+        // biome-ignore lint/a11y/useSemanticElements: focusable resize splitter (ARIA window splitter pattern), not a thematic <hr>
         <div
           role="separator"
           aria-label="Width of the item"

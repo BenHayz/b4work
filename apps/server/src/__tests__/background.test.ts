@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type Job, backgroundOf } from "../background.ts";
+import { backgroundOf, type Job } from "../background.ts";
 
 describe("running in the background", () => {
   let home: string;

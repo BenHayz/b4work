@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { MAX_ANSWERS, MAX_ANSWER_LEN } from "./agents.ts";
+import { MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
 import { INVALID_DUE_DATE_MESSAGE, isValidIanaTimeZone, normalizeDueAtToDayIso } from "./date.ts";
 import {
   ITEM_LINK_KINDS,
-  MAX_ITEM_LINKS,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINK_URL_LEN,
+  MAX_ITEM_LINKS,
   validateItemLinkUrl,
 } from "./itemLinks.ts";
 import { MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES, PAGE_TEMPLATE_ICON_IDS } from "./pageTemplates.ts";
@@ -17,9 +17,6 @@ import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
 export { DEFAULT_DAEMON_PORT } from "./daemon.ts";
 export {
-  INVALID_DUE_DATE_MESSAGE,
-  type MultiDaySpan,
-  type NormalizedDueAt,
   canonicalizeIanaTimeZone,
   diffDateKeys,
   formatDuration,
@@ -27,11 +24,14 @@ export {
   formatMultiDayTitle,
   getLocalDateKey,
   getLocalTime,
+  INVALID_DUE_DATE_MESSAGE,
   isGenericUtcTimeZone,
   isValidIanaTimeZone,
+  type MultiDaySpan,
   mondayOf,
   multiDayPositionOn,
   multiDaySpanOf,
+  type NormalizedDueAt,
   nextMondayDateKey,
   normalizeDueAtToDayIso,
   recentDateKeys,
@@ -40,6 +40,7 @@ export {
 } from "./date.ts";
 export {
   DEFAULT_EMAIL_SETTINGS,
+  defaultAuthServer,
   type EmailCheckResult,
   type EmailSettings,
   type EmailSetupInput,
@@ -47,25 +48,38 @@ export {
   type EmailStatus,
   type SkippedEmail,
   type UpdateEmailSettingsInput,
-  defaultAuthServer,
 } from "./email.ts";
 export {
   HUMAN_ITEM_LINK_SCHEMES,
   ITEM_LINK_KINDS,
   type ItemLink,
   type ItemLinkKind,
+  inferItemLinkKind,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINK_URL_LEN,
   MAX_ITEM_LINKS,
-  type ValidateItemLinkUrlOptions,
-  inferItemLinkKind,
   normalizeItemLinkKey,
   readItemLinks,
+  type ValidateItemLinkUrlOptions,
   validateItemLinkUrl,
 } from "./itemLinks.ts";
 export {
-  LABEL_COLOR_PALETTE,
+  B4WORK_ITEM_URI_RE,
+  type ExtractedItemMention,
+  extractItemMentions,
+  formatItemMention,
+  ITEM_MENTION_ID_RE,
+  ITEM_MENTION_RE,
+  itemMentionMatchesId,
+  parseItemMentionHref,
+  parseLegacyItemMentionCode,
+  replaceWikiLinkWithItemMention,
+  rewriteItemMentionIds,
+  rewriteItemMentions,
+} from "./itemMentions.ts";
+export {
   isValidHexColor,
+  LABEL_COLOR_PALETTE,
   normalizeLabelName,
   sanitizeLabelColor,
 } from "./labels.ts";
@@ -81,16 +95,22 @@ export {
   type UserPageTemplate,
 } from "./pageTemplates.ts";
 export {
+  buildItemHandoffPrompt,
   type ItemPromptInput,
   MAX_SPACE_AGENT_INSTRUCTIONS_LEN,
-  buildItemHandoffPrompt,
   readSpaceAgentInstructions,
 } from "./promptBuilder.ts";
 export {
-  BUILTIN_SMART_VIEW_BY_ID,
-  BUILTIN_SMART_VIEWS,
-  type BuiltinSmartViewDef,
-} from "./smartViews.ts";
+  describeProposalSummary,
+  formatProposalDiffLines,
+  formatProposalDoneMessage,
+  IMPLIED_FIELDS_BY_ACTION,
+  PROPOSAL_DIFF_ACTIONS,
+  type ProposalDiffAction,
+  type ProposalHeadline,
+  type ProposalPresentation,
+  type ProposalTextDiffLike,
+} from "./proposalSummary.ts";
 export {
   type ParsedQuickCapture,
   parseQuickCapture,
@@ -99,101 +119,81 @@ export {
   type QuickParseWarning,
 } from "./quickParse.ts";
 export {
-  type ParsedWaitingNote,
-  extractWaitingPeople,
-  formatWaitingDuration,
-  formatWaitingNote,
-  parseWaitingNote,
-} from "./waiting.ts";
-export {
-  type NextOccurrenceResult,
-  type RecurringItemLike,
-  type RepeatRuleLike,
   appendSentence,
   computeNextOccurrenceDate,
   effectiveMonthlyAnchorDay,
   formatBulkEndedRepeatNote,
   formatRepeatRuleLabel,
   formatSingleEndedRepeatNote,
+  type NextOccurrenceResult,
   nextOccurrenceForItem,
+  type RecurringItemLike,
+  type RepeatRuleLike,
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
 } from "./recurrence.ts";
 export {
-  B4WORK_ITEM_URI_RE,
-  type ExtractedItemMention,
-  ITEM_MENTION_ID_RE,
-  ITEM_MENTION_RE,
-  extractItemMentions,
-  formatItemMention,
-  itemMentionMatchesId,
-  parseItemMentionHref,
-  parseLegacyItemMentionCode,
-  replaceWikiLinkWithItemMention,
-  rewriteItemMentionIds,
-  rewriteItemMentions,
-} from "./itemMentions.ts";
-export {
   DEFAULT_REMINDER_SETTINGS,
-  REMINDER_TIME_RE,
-  type ReminderSettings,
-  type UpdateReminderSettingsInput,
   formatIcsMorningTrigger,
   isValidReminderTime,
   parseReminderTime,
+  REMINDER_TIME_RE,
+  type ReminderSettings,
+  type UpdateReminderSettingsInput,
 } from "./reminders.ts";
 export {
-  REQUEST_FIELD_TYPES,
-  type RequestFields,
   isDateKey,
   nextRequestDates,
+  REQUEST_FIELD_TYPES,
+  type RequestFields,
   readRequestFields,
 } from "./requests.ts";
 export {
-  IMPLIED_FIELDS_BY_ACTION,
-  PROPOSAL_DIFF_ACTIONS,
-  type ProposalDiffAction,
-  type ProposalHeadline,
-  type ProposalPresentation,
-  type ProposalTextDiffLike,
-  describeProposalSummary,
-  formatProposalDiffLines,
-  formatProposalDoneMessage,
-} from "./proposalSummary.ts";
-export {
+  reconcileScheduleAndWaiting,
   type ScheduleWaitingPatch,
   type ScheduleWaitingState,
-  reconcileScheduleAndWaiting,
 } from "./schedule.ts";
+export {
+  BUILTIN_SMART_VIEW_BY_ID,
+  BUILTIN_SMART_VIEWS,
+  type BuiltinSmartViewDef,
+} from "./smartViews.ts";
 export {
   STANDING_ORDER_ALLOWED_COMMANDS,
   type StandingOrderCommandId,
 } from "./standingOrders.ts";
 export {
+  computeLineDiff,
   DIFF_CONTEXT_LINES,
   type DiffLine,
   type DiffPart,
+  extractPureAppend,
+  formatLineDiffSummary,
+  groupDiffParts,
   type LineDiffResult,
   type LineDiffStats,
   MAX_PROPOSAL_TEXT_DIFF_BYTES,
   type SharedParts,
-  computeLineDiff,
-  extractPureAppend,
-  formatLineDiffSummary,
-  groupDiffParts,
   sharedParts,
 } from "./textDiff.ts";
+export {
+  extractWaitingPeople,
+  formatWaitingDuration,
+  formatWaitingNote,
+  type ParsedWaitingNote,
+  parseWaitingNote,
+} from "./waiting.ts";
 export {
   type ActiveSlashTrigger,
   type ActiveWikiTrigger,
   type ExtractedWikiLink,
-  type MarkdownChecklistItem,
-  type MarkdownHeading,
   extractMarkdownChecklists,
   extractMarkdownHeadings,
   extractWikiLinks,
   findActiveSlashTrigger,
   findActiveWikiTrigger,
+  type MarkdownChecklistItem,
+  type MarkdownHeading,
   normalizeWikiTarget,
   rewriteWikiLinks,
   toggleMarkdownChecklistLine,
@@ -631,7 +631,7 @@ export const SpaceAgentInstructionsSchema = z
 /** Only the settings to change. A setting with the value null is removed. */
 export const SpaceSettingsPatchSchema = createSafeRecordSchema("settings").superRefine(
   (val, ctx) => {
-    if (Object.prototype.hasOwnProperty.call(val, "agentInstructions")) {
+    if (Object.hasOwn(val, "agentInstructions")) {
       const raw = val.agentInstructions;
       if (raw !== null && raw !== undefined) {
         const parsed = SpaceAgentInstructionsSchema.safeParse(raw);
@@ -743,11 +743,7 @@ export const ItemLinksArraySchema = z
   );
 
 export const ItemMetaSchema = createSafeRecordSchema("meta").superRefine((val, ctx) => {
-  if (
-    Object.prototype.hasOwnProperty.call(val, "links") &&
-    val.links !== undefined &&
-    val.links !== null
-  ) {
+  if (Object.hasOwn(val, "links") && val.links !== undefined && val.links !== null) {
     const parsed = ItemLinksArraySchema.safeParse(val.links);
     if (!parsed.success) {
       for (const issue of parsed.error.issues) {
@@ -3259,10 +3255,10 @@ export * from "./agentConnections.ts";
 export * from "./agents.ts";
 export * from "./files.ts";
 export * from "./searchQuery.ts";
+export type { SmartViewListQueryParams } from "./smartViews.ts";
+export { dueDatesOf, resolveSmartViewFilterToListQuery } from "./smartViews.ts";
 export * from "./t3.ts";
 export { cleanLine, cleanText, stripTerminalControlChars } from "./text.ts";
-export { dueDatesOf, resolveSmartViewFilterToListQuery } from "./smartViews.ts";
-export type { SmartViewListQueryParams } from "./smartViews.ts";
 
 export const LinkedPageSummarySchema = z.object({
   id: z.string(),

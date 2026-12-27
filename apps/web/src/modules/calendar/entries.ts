@@ -2,7 +2,7 @@ import type { BootstrapActiveCycle, Item } from "@b4work/contracts";
 import { diffDateKeys, multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
 import { comingDates } from "@b4work/contracts/recurrence";
 import { type DayEffort, effortFromItems } from "../../lib/dayEffort.ts";
-import { TIMES_OF_DAY, startTimeOf, timeOfDay } from "../../lib/timeOfDay.ts";
+import { startTimeOf, TIMES_OF_DAY, timeOfDay } from "../../lib/timeOfDay.ts";
 
 /** Why an item is on a day: it is planned or due then, or comes back once it is done. */
 export type EntryKind = "planned" | "due" | "coming";

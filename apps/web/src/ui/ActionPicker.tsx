@@ -402,7 +402,6 @@ export function ActionPicker(props: {
             />
             <div
               id={listId}
-              // biome-ignore lint/a11y/useSemanticElements: a <select> acts on the first letter when closed
               role="listbox"
               aria-label={label}
               tabIndex={-1}
@@ -420,7 +419,6 @@ export function ActionPicker(props: {
                     <div
                       key={option.value}
                       id={`${listId}-opt-${i}`}
-                      // biome-ignore lint/a11y/useSemanticElements: an <option> cannot live inside a custom listbox
                       role="option"
                       tabIndex={-1}
                       aria-selected={isActive}

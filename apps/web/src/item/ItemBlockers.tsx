@@ -1,10 +1,10 @@
 import type { Item } from "@b4work/contracts";
 import { Plus, X } from "lucide-react";
+import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { Badge, ParentBadge } from "../ui/ItemBadges.tsx";
+import { LIST_CARD } from "../ui/listStyles.ts";
 import { Section } from "../ui/Section.tsx";
 import { ThingIcon } from "../ui/ThingIcon.tsx";
-import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
-import { LIST_CARD } from "../ui/listStyles.ts";
 import type { PartProps } from "./partProps.ts";
 
 /** What has to be done before an item, and what can only be done after it. */

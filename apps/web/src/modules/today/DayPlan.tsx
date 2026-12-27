@@ -6,7 +6,7 @@ import {
   shiftDateKey,
 } from "@b4work/contracts/date";
 import { generateOrderKeysBetween } from "@b4work/contracts/order";
-import { DndContext, DragOverlay, type DraggableSyntheticListeners } from "@dnd-kit/core";
+import { DndContext, type DraggableSyntheticListeners, DragOverlay } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -21,9 +21,9 @@ import { queryKeys } from "../../lib/queryKeys.ts";
 import { capturedFields } from "../../lib/quickCapture.ts";
 import { canSkip } from "../../lib/requests.ts";
 import {
+  startTimeOf,
   TIMES_OF_DAY,
   type TimeOfDay,
-  startTimeOf,
   timeChoices,
   timeInWords,
   timeOfDay,
@@ -39,18 +39,18 @@ import { useStoredState } from "../../lib/useStoredState.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { UniversalBulkBar } from "../../shell/UniversalBulkBar.tsx";
+import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { CaptureForm } from "../../ui/CaptureForm.tsx";
 import { Badge, ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
 import { ItemRow } from "../../ui/ItemRow.tsx";
+import { LIST_CARD } from "../../ui/listStyles.ts";
 import { Section } from "../../ui/Section.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { SelectToggle } from "../../ui/SelectToggle.tsx";
 import { SnoozePopover } from "../../ui/SnoozePopover.tsx";
 import { SubtaskChecklist } from "../../ui/SubtaskChecklist.tsx";
 import { SubtasksToggle } from "../../ui/SubtasksToggle.tsx";
-import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
-import { LIST_CARD } from "../../ui/listStyles.ts";
 import { PlanPicker } from "./PlanPicker.tsx";
 
 type Layout = "list" | "time";

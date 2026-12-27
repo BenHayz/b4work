@@ -2,8 +2,8 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -16,20 +16,20 @@ import { isDeepStrictEqual } from "node:util";
 import type { AgentConnection, AgentServer } from "@b4work/contracts";
 import { B4WorkError } from "@b4work/core";
 import {
-  type EditResult,
-  type Node,
-  type ParseError,
   applyEdits,
   createScanner,
+  type EditResult,
   findNodeAtLocation,
   format as layOut,
   modify,
+  type Node,
+  type ParseError,
   parse as parseJson,
   parseTree,
 } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
-import { CLI_PATH, USUAL_DB_PATH, lastingNodePath, layoutOf } from "./paths.ts";
-import { PROGRAM_FOLDERS, findProgram, runProgram } from "./programs.ts";
+import { CLI_PATH, lastingNodePath, layoutOf, USUAL_DB_PATH } from "./paths.ts";
+import { findProgram, PROGRAM_FOLDERS, runProgram } from "./programs.ts";
 
 /** What agents call B4Work. Their users see it in front of its tools. */
 const NAME = "b4work";
@@ -154,13 +154,7 @@ export function agentConnections(server: AgentServer, place: AgentPlace = thisPl
     if (isThere && args.includes(ownScript)) return { status: "connected" };
     // A source checkout must not silently hijack a working installed release entry
     const entryScript = args.find((arg): arg is string => typeof arg === "string");
-    if (
-      isSourceRun &&
-      isThere &&
-      entryScript &&
-      entryScript.endsWith(".mjs") &&
-      existsSync(entryScript)
-    ) {
+    if (isSourceRun && isThere && entryScript?.endsWith(".mjs") && existsSync(entryScript)) {
       return { status: "other", otherDataDir: dirname(entryDbPath) };
     }
     return { status: "outdated" };

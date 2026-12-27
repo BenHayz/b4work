@@ -1,7 +1,7 @@
 import {
-  MAX_USER_PAGE_TEMPLATES,
-  MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES,
   findActiveSlashTrigger,
+  MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES,
+  MAX_USER_PAGE_TEMPLATES,
 } from "@b4work/contracts";
 import { describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";

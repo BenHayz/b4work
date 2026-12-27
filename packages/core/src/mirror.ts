@@ -11,27 +11,27 @@ import {
   type ItemLinkKind,
   type ItemPriority,
   ItemPrioritySchema,
-  MAX_ITEM_LINKS,
+  inferItemLinkKind,
   MAX_ITEM_LINK_TITLE_LEN,
+  MAX_ITEM_LINKS,
+  normalizeDueAtToDayIso,
   type Page,
+  readItemLinks,
   type UpdateItemInput,
   type VaultMirrorConflict,
   type VaultMirrorExportResult,
   type VaultMirrorImportResult,
+  validateItemLinkUrl,
   type WaitingOn,
   WaitingOnSchema,
-  inferItemLinkKind,
-  normalizeDueAtToDayIso,
-  readItemLinks,
-  validateItemLinkUrl,
 } from "@b4work/contracts";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
 import { B4WorkError } from "./errors.ts";
 import { COPIES, FolderFiles, FolderFilesSchema, type KnownFolderFiles } from "./mirrorFiles.ts";
 import {
-  MAX_MIRROR_FILE_BYTES,
   assertInsideRoot,
   assertNoSymlinkSegments,
+  MAX_MIRROR_FILE_BYTES,
   readMirrorFileSafe,
   resolveSafeMirrorDir,
   writeMirrorFileAtomic,

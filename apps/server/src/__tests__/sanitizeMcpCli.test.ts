@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { B4WorkCore, addFile } from "@b4work/core";
+import { addFile, B4WorkCore } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   runAddCommand,

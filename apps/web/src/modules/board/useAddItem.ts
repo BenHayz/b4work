@@ -6,7 +6,7 @@ import { useTodayDateKey } from "../../lib/date.ts";
 import { useToast } from "../../lib/toast.tsx";
 import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
-import { NO_FILTERS, matchesFilters, newItemDefaults } from "./spaceFilters.ts";
+import { matchesFilters, NO_FILTERS, newItemDefaults } from "./spaceFilters.ts";
 import type { SpaceFiltersController } from "./useSpaceFilters.ts";
 
 /**

@@ -1,30 +1,30 @@
 import {
+  agentName,
+  cleanLine,
+  cleanText,
+  extractItemMentions,
   type FieldChange,
+  formatItemMention,
+  getLocalTime,
   type Item,
   type ItemBacklink,
   type ItemComment,
   type ItemTimelineEntry,
   type LinkedPageSummary,
   type RepeatRule,
-  type SpaceWithMeta,
-  type SubtaskCount,
-  type WaitingOn,
-  agentName,
-  cleanLine,
-  cleanText,
-  extractItemMentions,
-  formatItemMention,
-  getLocalTime,
   readItemLinks,
   readSpaceAgentInstructions,
   rewriteItemMentions,
+  type SpaceWithMeta,
+  type SubtaskCount,
+  type WaitingOn,
 } from "@b4work/contracts";
 import { itemStatusName } from "@b4work/contracts/statuses";
 import { parseSpaceItemTemplates } from "@b4work/core";
-import { type TimezoneSync, getDefaultTimezoneSync } from "../timezone.ts";
+import { getDefaultTimezoneSync, type TimezoneSync } from "../timezone.ts";
 import type { AgentApi } from "./api.ts";
 import { shortId } from "./ids.ts";
-import { type Names, fieldsOf, isOn } from "./names.ts";
+import { fieldsOf, isOn, type Names } from "./names.ts";
 
 const MAX_RESOLVED_MENTIONS = 50;
 

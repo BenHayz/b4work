@@ -21,15 +21,15 @@ import { type ItemSelection, useItemSelection } from "../../lib/useItemSelection
 import { placesInLongList, useNearScreen } from "../../lib/useNearScreen.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
+import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import { CompleteButton } from "../../ui/CompleteButton.tsx";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { SelectBox } from "../../ui/SelectBox.tsx";
 import { SelectToggle } from "../../ui/SelectToggle.tsx";
-import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import type { SpaceViewProps } from "../types.ts";
 import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
-import { ViewOptions } from "./ViewOptions.tsx";
 import { useAddItem } from "./useAddItem.ts";
+import { ViewOptions } from "./ViewOptions.tsx";
 
 /** More than this at once, and little of it gets done. */
 const MANY_IN_PROGRESS = 5;
@@ -290,12 +290,7 @@ function placeBetween(item: Item, statusId: string, others: Item[], index: numbe
   return [{ id: item.id, statusId, position }];
 }
 
-function ColumnCount(props: {
-  status: Status;
-  loaded: number;
-  total: number;
-  compact?: boolean;
-}) {
+function ColumnCount(props: { status: Status; loaded: number; total: number; compact?: boolean }) {
   const { status, loaded, total, compact } = props;
   const isMany = status.group === "in_progress" && total > MANY_IN_PROGRESS;
   const partial = loaded < total;

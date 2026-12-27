@@ -4,12 +4,12 @@ import { ExternalLink, Star } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { completeAddress } from "../../lib/addresses.ts";
 import { dayInWords } from "../../lib/date.ts";
+import { TOOL_BUTTON } from "../../ui/buttonStyles.ts";
 import { DateField } from "../../ui/DateField.tsx";
+import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
 import { NumberField } from "../../ui/NumberField.tsx";
 import { QuietSelect } from "../../ui/QuietSelect.tsx";
 import { SavedInput } from "../../ui/SavedInput.tsx";
-import { TOOL_BUTTON } from "../../ui/buttonStyles.ts";
-import { QUIET_FIELD } from "../../ui/fieldStyles.ts";
 
 const EMPTY = "—";
 

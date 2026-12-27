@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { T3Model } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type FakeT3, startFakeT3 } from "../../../../tests/setup/fakeT3.mts";
-import { type T3Code, type T3ProjectDetails, createT3Code } from "../t3Code.ts";
+import { createT3Code, type T3Code, type T3ProjectDetails } from "../t3Code.ts";
 
 const MODEL: T3Model = {
   provider: "claudeAgent",

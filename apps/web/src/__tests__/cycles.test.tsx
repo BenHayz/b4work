@@ -3,8 +3,8 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
-import SpaceCyclesView from "../modules/cycles/SpaceCyclesView.tsx";
 import { suggestCycle } from "../modules/cycles/nextCycle.ts";
+import SpaceCyclesView from "../modules/cycles/SpaceCyclesView.tsx";
 import TodayView from "../modules/today/TodayView.tsx";
 import { TODAY } from "./fixtures.tsx";
 import { type RealServer, startServer } from "./realServer.ts";

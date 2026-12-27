@@ -1,8 +1,8 @@
 import type { Editor } from "@tiptap/core";
 import { type FormEvent, useId, useState } from "react";
 import { completeAddress } from "../lib/addresses.ts";
-import { Dialog } from "../ui/Dialog.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { Dialog } from "../ui/Dialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
 import { linkAtCursor, openLinkAtCursor, removeLink, savePageLink, saveWebLink } from "./links.ts";
 

@@ -1,7 +1,7 @@
 import { readFileAddress } from "@b4work/contracts/files";
 import { wikiLinkAt } from "@b4work/contracts/wikiLinks";
-import { type Editor, InputRule, Node, getMarkRange } from "@tiptap/core";
-import { Link, isAllowedUri } from "@tiptap/extension-link";
+import { type Editor, getMarkRange, InputRule, Node } from "@tiptap/core";
+import { isAllowedUri, Link } from "@tiptap/extension-link";
 import type { Mark, Node as PageNode } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
 import { openFile } from "../lib/files.ts";

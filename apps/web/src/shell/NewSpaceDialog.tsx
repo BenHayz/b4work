@@ -3,9 +3,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { PRIMARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ChoiceCard } from "../ui/ChoiceCard.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { PRIMARY_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
 
 /** Makes a Space. What it is for decides which steps and tabs it starts with. */

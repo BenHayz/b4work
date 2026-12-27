@@ -6,11 +6,11 @@ import { isModuleOn } from "../../lib/modules.ts";
 import type { ItemActions } from "../../lib/useItemActions.ts";
 import type { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { ActionPicker } from "../../ui/ActionPicker.tsx";
+import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
 import { ItemMenu } from "../../ui/ItemMenu.tsx";
 import { ItemRow } from "../../ui/ItemRow.tsx";
 import { SnoozePopover } from "../../ui/SnoozePopover.tsx";
-import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 
 /** An item without a place, or one in Later: it can get a day or a Space. */
 export function IntakeRow(props: {

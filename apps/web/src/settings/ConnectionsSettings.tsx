@@ -12,12 +12,12 @@ import { queryKeys } from "../lib/queryKeys.ts";
 import { useRunRoutine } from "../lib/useRunRoutine.ts";
 import { AgentConnections } from "../modules/agents/AgentConnections.tsx";
 import { CalendarAppDialog } from "../modules/calendar/CalendarAppDialog.tsx";
-import { Switch } from "../ui/Switch.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { Switch } from "../ui/Switch.tsx";
 import { EmailCard } from "./EmailCard.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
-import { T3Card } from "./T3Card.tsx";
 import { SpaceSelect } from "./selects.tsx";
+import { T3Card } from "./T3Card.tsx";
 import { useRoutine } from "./useRoutine.ts";
 
 export function ConnectionsSettings(props: { bootstrap: BootstrapPayload }) {

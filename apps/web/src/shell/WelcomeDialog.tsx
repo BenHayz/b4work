@@ -10,8 +10,8 @@ import { BrowseBackupsPanel } from "../settings/BrowseBackupsPanel.tsx";
 import { RestoreBackupDialog } from "../settings/RestoreBackupDialog.tsx";
 import { RestoreNotBroughtAlongNotice } from "../settings/RestoreNotice.tsx";
 import { BrandMark } from "../ui/BrandMark.tsx";
-import { ChoiceCard } from "../ui/ChoiceCard.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { ChoiceCard } from "../ui/ChoiceCard.tsx";
 
 /** Sets up a new workspace. The app needs one, so this can't be closed without an answer. */
 export function WelcomeDialog(props: {

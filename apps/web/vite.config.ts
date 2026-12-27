@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_DAEMON_PORT } from "@b4work/contracts";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { type ProxyOptions, defineConfig } from "vite";
+import { defineConfig, type ProxyOptions } from "vite";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const devTokenPath = resolve(here, "../../.b4work/daemon.token");

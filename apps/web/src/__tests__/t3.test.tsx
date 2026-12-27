@@ -6,7 +6,7 @@ import { api } from "../lib/api.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
 import { T3Card } from "../settings/T3Card.tsx";
 import { button, choices, choose, click, pickAction, textbox } from "./openPanel.tsx";
-import { Work, inPanel, message, openWork, panel, switchOnT3 } from "./openWork.tsx";
+import { inPanel, message, openWork, panel, switchOnT3, Work } from "./openWork.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 import { showAt } from "./showAt.tsx";
 

@@ -15,10 +15,10 @@ import {
 } from "./install.ts";
 import {
   CLI_PATH,
-  RELEASE_DIR,
   isUsualDbPath,
   lastingNodePath,
   layoutOf,
+  RELEASE_DIR,
   usualDbPath,
 } from "./paths.ts";
 import { openAddress } from "./programs.ts";

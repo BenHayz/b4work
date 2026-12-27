@@ -28,8 +28,8 @@ import { useCompleteOpenSubtasks } from "../lib/useCompleteOpenSubtasks.ts";
 import { invalidateWorkspaceItemQueries, useSafeUndo } from "../lib/useItemMutations.ts";
 import { waitingOnChoices, waitingOnLabel } from "../lib/waitingOn.ts";
 import { ActionPicker } from "../ui/ActionPicker.tsx";
-import { DateField } from "../ui/DateField.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { DateField } from "../ui/DateField.tsx";
 
 const NO_SPACE = "__personal__";
 

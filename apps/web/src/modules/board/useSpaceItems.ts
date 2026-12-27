@@ -4,10 +4,10 @@ import { queryKeys } from "../../lib/queryKeys.ts";
 import { useItemPages } from "../../lib/useItemPages.ts";
 import { useSettled } from "../../lib/useSettled.ts";
 import {
-  type SpaceFilters,
-  type SpaceSort,
   includesSubtasks,
   matchesFilters,
+  type SpaceFilters,
+  type SpaceSort,
   toListParams,
 } from "./spaceFilters.ts";
 

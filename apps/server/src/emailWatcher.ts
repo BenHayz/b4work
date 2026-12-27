@@ -8,17 +8,17 @@ import type {
   SkippedEmail,
 } from "@b4work/contracts";
 import {
+  addEmail,
   type B4WorkCore,
   B4WorkError,
-  EMAIL_CLOCK_DIFFERENCE_MS,
-  type MutationOptions,
-  addEmail,
   clearEmailProblem,
+  EMAIL_CLOCK_DIFFERENCE_MS,
   getEmailSettings,
   getFinishedEmailThreads,
   isB4WorkError,
   isEmailAdded,
   isMessageIdAdded,
+  type MutationOptions,
   markEmailThreadsFiled,
   removeEmailSettings,
   reportEmailProblem,
@@ -29,14 +29,14 @@ import {
 } from "@b4work/core";
 import { type EmailAgent, readEmailAgent, runEmailAgent, writeEmailAgent } from "./emailAgent.ts";
 import {
+  getThreadUrl,
   type InboxEmail,
   type Mailbox,
   MailboxLoginError,
   type OpenMailbox,
-  getThreadUrl,
   openImapMailbox,
 } from "./emailMailbox.ts";
-import { type EmailContent, dropQuotedHistory, readEmail } from "./emailMessage.ts";
+import { dropQuotedHistory, type EmailContent, readEmail } from "./emailMessage.ts";
 import { checkSender } from "./emailSender.ts";
 import { programName } from "./programs.ts";
 import { readPrivateFile, writePrivateFile } from "./security.ts";

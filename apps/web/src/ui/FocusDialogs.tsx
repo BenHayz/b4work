@@ -3,10 +3,10 @@ import { type ReactNode, useId, useState } from "react";
 import { useTodayDateKey } from "../lib/date.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../lib/numbers.ts";
 import { MAX_FOCUS_MINUTES, useFocusTimer } from "../lib/useFocusTimer.ts";
-import { Dialog } from "./Dialog.tsx";
-import { LengthNotice } from "./LengthNotice.tsx";
 import { PRIMARY_BUTTON } from "./buttonStyles.ts";
+import { Dialog } from "./Dialog.tsx";
 import { FIELD } from "./fieldStyles.ts";
+import { LengthNotice } from "./LengthNotice.tsx";
 
 const MAX_NOTE_LENGTH = 500;
 const MINUTES_RANGE = { min: 1, max: MAX_FOCUS_MINUTES };

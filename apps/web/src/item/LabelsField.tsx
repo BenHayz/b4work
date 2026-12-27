@@ -7,9 +7,9 @@ import { api } from "../lib/api.ts";
 import { isDuplicateGlobalLabel, pickLabelColor } from "../lib/labels.ts";
 import { queueItemUpdate } from "../lib/useItemMutations.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
-import { LabelPill } from "../ui/LabelPill.tsx";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
+import { LabelPill } from "../ui/LabelPill.tsx";
 import { usePopover } from "../ui/usePopover.ts";
 import { Field } from "./Field.tsx";
 import type { PartProps } from "./partProps.ts";
@@ -97,7 +97,6 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
             className="absolute inset-x-0 top-full z-20 m-0 mt-1 w-full rounded-lg border border-border-strong bg-surface-elevated p-1 text-ink-primary shadow-xl"
           >
             <input
-              // biome-ignore lint/a11y/noAutofocus: someone has just opened it to type here
               autoFocus
               aria-label="Find or add a label"
               placeholder="Find or add a label"

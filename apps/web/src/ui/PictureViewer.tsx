@@ -1,5 +1,5 @@
-import { Dialog } from "./Dialog.tsx";
 import { SECONDARY_BUTTON } from "./buttonStyles.ts";
+import { Dialog } from "./Dialog.tsx";
 
 export interface ShownPicture {
   address: string;

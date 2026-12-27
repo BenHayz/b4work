@@ -3,15 +3,7 @@ import { useState } from "react";
 
 /** What stays out of the way until an item uses it, or someone asks for it. */
 export type PartName =
-  | "subtasks"
-  | "links"
-  | "labels"
-  | "estimate"
-  | "time"
-  | "repeat"
-  | "cycle"
-  | "note"
-  | "agent";
+  "subtasks" | "links" | "labels" | "estimate" | "time" | "repeat" | "cycle" | "note" | "agent";
 
 export interface OptionalKeys<Key extends string = string> {
   has: (name: Key) => boolean;

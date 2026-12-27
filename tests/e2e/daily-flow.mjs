@@ -858,7 +858,9 @@ async function run() {
     await page.getByText("Blocked (1)").first().waitFor();
     // Hide blocked items -> v06 Dependent Task hides; remove the filter -> returns!
     await chooseFilters(page, "Without blocked");
-    await page.waitForFunction(() => !document.body.innerText.includes("v06 Dependent Task"));
+    await page.waitForFunction(
+      () => !(document.body.textContent ?? "").includes("v06 Dependent Task"),
+    );
     await page.getByRole("button", { name: "Remove filter: Without blocked" }).click();
     await page.getByText("v06 Dependent Task").waitFor();
 
