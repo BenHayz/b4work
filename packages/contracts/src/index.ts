@@ -83,10 +83,15 @@ export {
   type QuickParseWarning,
 } from "./quickParse.ts";
 export {
+  type NextOccurrenceResult,
+  type RecurringItemLike,
   type RepeatRuleLike,
   computeNextOccurrenceDate,
   diffDateKeys,
+  effectiveMonthlyAnchorDay,
   formatRepeatRuleLabel,
+  nextOccurrenceForItem,
+  rememberedMonthlyAnchorDay,
   shiftIsoByDays,
 } from "./recurrence.ts";
 export {

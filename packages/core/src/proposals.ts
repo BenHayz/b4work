@@ -14,12 +14,11 @@ import {
   type ProposalTextDiff,
   STANDING_ORDER_ALLOWED_COMMANDS,
   computeLineDiff,
-  computeNextOccurrenceDate,
   extractPureAppend,
   formatLineDiffSummary,
+  nextOccurrenceForItem,
   normalizeItemLinkKey,
   readItemLinks,
-  shiftDateKey,
 } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
 import { findInProgressTransitionStatusId } from "./agentWork.ts";
@@ -1580,29 +1579,11 @@ function computeSingleProposalDiff(
     const id = getStringProp(payload, "id");
     const existing = id ? ctx.getItem(id) : null;
     if (existing?.repeatRule) {
-      const todayKey = ctx.todayDateKey();
-      const dueDateKey = existing.dueAt ? existing.dueAt.slice(0, 10) : null;
-      const rawBaseDate = existing.scheduledFor ?? dueDateKey ?? todayKey;
-      const baseDate =
-        existing.repeatRule.from === "completion" && rawBaseDate < todayKey
-          ? todayKey
-          : rawBaseDate;
-      const baseDayNum = Number(baseDate.split("-")[2]);
-      const anchorDay =
-        existing.repeatRule.from === "completion" && rawBaseDate < todayKey
-          ? Number.isFinite(baseDayNum)
-            ? baseDayNum
-            : undefined
-          : typeof existing.meta.recurrenceAnchorDay === "number"
-            ? existing.meta.recurrenceAnchorDay
-            : Number.isFinite(baseDayNum)
-              ? baseDayNum
-              : undefined;
-      const floorDate = rawBaseDate > todayKey ? rawBaseDate : todayKey;
-      const nextDateKey = computeNextOccurrenceDate(existing.repeatRule, baseDate, {
-        anchorDay,
-        minDateKey: shiftDateKey(floorDate, 1),
-      });
+      const { dateKey: nextDateKey } = nextOccurrenceForItem(
+        { ...existing, repeatRule: existing.repeatRule },
+        ctx.todayDateKey(),
+        "skip",
+      );
       fields.push({
         field: "scheduledFor",
         label: "Scheduled",
