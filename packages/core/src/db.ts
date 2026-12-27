@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
+import { foldText } from "@b4work/contracts/searchWords";
 import { createPreUpgradeBackup } from "./backup.ts";
 
 export const OLDER_SCHEMA_ERROR_MESSAGE =
@@ -1424,6 +1425,10 @@ export class SqliteConnection {
     // SQLite's own lower() only knows the letters A to Z
     this.db.function("to_lower_case", { deterministic: true }, (text) =>
       String(text ?? "").toLowerCase(),
+    );
+    // Unicode case- and accent-folded search text matching ⌘K's `foldText`
+    this.db.function("fold_search", { deterministic: true }, (text) =>
+      foldText(String(text ?? "")),
     );
 
     // Inspect schema state before touching journal mode or starting a write transaction so
