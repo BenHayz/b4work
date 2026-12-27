@@ -2140,6 +2140,7 @@ export const SearchQuerySchema = z.object({
   labelId: commaList(z.string(), 100).optional(),
   labelIds: commaList(z.string(), 100).optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
+  includeTrashCount: z.enum(["true", "false"]).optional(),
 });
 
 /** Asks for what a search would say about certain items and pages. */

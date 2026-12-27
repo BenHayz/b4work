@@ -31,6 +31,11 @@ export interface SearchOptions {
   includeArchived?: boolean;
 }
 
+export interface TrashSearchCountOptions extends SearchOptions {
+  /** Also count matching soft-deleted habits when Habits is enabled and no item-only filter is active. */
+  includeHabits?: boolean;
+}
+
 function resolveLabelIds(options: SearchOptions): string[] {
   return Array.from(
     new Set([...(options.labelIds ?? []), ...(options.labelId ? [options.labelId] : [])]),
@@ -152,6 +157,36 @@ export function listSearchResults(ctx: CoreContext, ids: readonly string[]): Sea
     ),
   );
   return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+/**
+ * Counts soft-deleted records in Trash that match `typed` within the caller's allowed Spaces and
+ * enabled modules. Returns only a count — never titles, IDs, Space names, or snippets.
+ */
+export function countTrashSearchMatches(
+  ctx: CoreContext,
+  typed: string,
+  options: TrashSearchCountOptions = {},
+): number {
+  const query = buildSafeFtsQuery(typed);
+  const idStart = typed.trim().toLowerCase();
+  const idRange = /^[0-9a-f]{6,8}(?:-[0-9a-f-]{0,27})?$/.test(idStart) ? toIdRange(idStart) : null;
+  const words = searchWords(typed);
+  if (!query && !idRange && words.length === 0) return 0;
+
+  let total = 0;
+  if (options.entityType !== "page") {
+    const itemFilter = whereItems(ctx, options, "trashed");
+    if (itemFilter) total += countTrashedItems(ctx, itemFilter, query, idRange);
+  }
+  if (!asksForItems(options)) {
+    const pageFilter = wherePages(ctx, options, "trashed");
+    if (pageFilter) total += countTrashedPages(ctx, pageFilter, query, idRange);
+    if (options.includeHabits && options.entityType !== "page") {
+      total += countTrashedHabits(ctx, options, typed, words);
+    }
+  }
+  return total;
 }
 
 /** Pages have no status, priority, label, and nobody they wait for. */
@@ -334,6 +369,119 @@ function findByIdStart(
   );
 }
 
+function countTrashedItems(
+  ctx: CoreContext,
+  filter: Condition,
+  query: string,
+  idRange: [string, string] | null,
+): number {
+  const parts: string[] = [];
+  const values: Array<string | number> = [];
+  if (query) {
+    parts.push(
+      `SELECT i.id
+       FROM items_fts
+       JOIN items i ON i.rowid = items_fts.rowid
+       ${ITEM_JOINS}
+       WHERE items_fts MATCH ? AND ${filter.sql}`,
+    );
+    values.push(query, ...filter.values);
+    parts.push(
+      `SELECT i.id
+       FROM item_comments_fts
+       JOIN item_comments c ON c.rowid = item_comments_fts.rowid
+       JOIN items i ON i.id = c.item_id
+       ${ITEM_JOINS}
+       WHERE item_comments_fts MATCH ? AND c.deleted_at IS NULL AND ${filter.sql}`,
+    );
+    values.push(query, ...filter.values);
+  }
+  if (idRange) {
+    parts.push(
+      `SELECT i.id
+       FROM items i
+       ${ITEM_JOINS}
+       WHERE ${filter.sql} AND i.id >= ? AND i.id < ?`,
+    );
+    values.push(...filter.values, ...idRange);
+  }
+  if (parts.length === 0) return 0;
+  const row = ctx.conn.db
+    .prepare(`SELECT COUNT(*) AS cnt FROM (${parts.join(" UNION ")})`)
+    .get(...values) as { cnt: number };
+  return row.cnt;
+}
+
+function countTrashedPages(
+  ctx: CoreContext,
+  filter: Condition,
+  query: string,
+  idRange: [string, string] | null,
+): number {
+  const parts: string[] = [];
+  const values: Array<string | number> = [];
+  if (query) {
+    parts.push(
+      `SELECT p.id
+       FROM pages_fts
+       JOIN pages p ON p.rowid = pages_fts.rowid
+       WHERE pages_fts MATCH ? AND ${filter.sql}`,
+    );
+    values.push(query, ...filter.values);
+  }
+  if (idRange) {
+    parts.push(
+      `SELECT p.id
+       FROM pages p
+       WHERE ${filter.sql} AND p.id >= ? AND p.id < ?`,
+    );
+    values.push(...filter.values, ...idRange);
+  }
+  if (parts.length === 0) return 0;
+  const row = ctx.conn.db
+    .prepare(`SELECT COUNT(*) AS cnt FROM (${parts.join(" UNION ")})`)
+    .get(...values) as { cnt: number };
+  return row.cnt;
+}
+
+function countTrashedHabits(
+  ctx: CoreContext,
+  options: SearchOptions,
+  typed: string,
+  words: readonly string[],
+): number {
+  const scope = scopeOf(ctx, "habits");
+  const { spaceId, agentSpaceScope } = options;
+  if (spaceId === undefined ? scope.isEmpty : !scope.includes(spaceId)) return 0;
+  const conditions: Condition[] = [
+    { sql: "h.deleted_at IS NOT NULL", values: [] },
+    scope.where("h.space_id"),
+  ];
+  if (agentSpaceScope !== undefined) {
+    const scoped = agentScopeCondition("h.space_id", agentSpaceScope);
+    if (!scoped) return 0;
+    conditions.push(scoped);
+  }
+  if (spaceId === null) conditions.push({ sql: "h.space_id IS NULL", values: [] });
+  else if (spaceId !== undefined) conditions.push({ sql: "h.space_id = ?", values: [spaceId] });
+  const filter = all(conditions);
+  const rows = ctx.conn.db
+    .prepare(`SELECT h.id, h.title, h.description FROM habits h WHERE ${filter.sql}`)
+    .all(...filter.values) as Array<{ id: string; title: string; description: string }>;
+  const idStart = typed.trim().toLowerCase();
+  const matchesId = (id: string) => id === typed || (idStart.length >= 6 && id.startsWith(idStart));
+  let count = 0;
+  for (const row of rows) {
+    if (
+      matchesId(row.id) ||
+      (words.length > 0 && hasWords(`${row.title} ${row.description}`, words))
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 // Their conditions
 
 function all(conditions: readonly Condition[]): Condition {
@@ -360,9 +508,19 @@ function agentScopeCondition(column: string, scope: AgentSpaceScope): Condition 
   };
 }
 
-function whereItems(ctx: CoreContext, options: SearchOptions): Condition | null {
+function whereItems(
+  ctx: CoreContext,
+  options: SearchOptions,
+  deleted: "active" | "trashed" = "active",
+): Condition | null {
   const conditions: Condition[] = [
-    { sql: "i.deleted_at IS NULL AND (i.space_id IS NULL OR s.deleted_at IS NULL)", values: [] },
+    {
+      sql:
+        deleted === "trashed"
+          ? "i.deleted_at IS NOT NULL AND (i.space_id IS NULL OR s.deleted_at IS NULL)"
+          : "i.deleted_at IS NULL AND (i.space_id IS NULL OR s.deleted_at IS NULL)",
+      values: [],
+    },
   ];
   const add = (sql: string, ...values: string[]) => conditions.push({ sql, values });
   const { spaceId, agentSpaceScope, status, priority, waitingOn } = options;
@@ -408,11 +566,15 @@ function whereItems(ctx: CoreContext, options: SearchOptions): Condition | null 
 function wherePages(
   ctx: CoreContext,
   { spaceId, agentSpaceScope }: SearchOptions,
+  deleted: "active" | "trashed" = "active",
 ): Condition | null {
   const scope = scopeOf(ctx, "pages");
   if (spaceId === undefined ? scope.isEmpty : !scope.includes(spaceId)) return null;
   const conditions: Condition[] = [
-    { sql: "p.deleted_at IS NULL", values: [] },
+    {
+      sql: deleted === "trashed" ? "p.deleted_at IS NOT NULL" : "p.deleted_at IS NULL",
+      values: [],
+    },
     scope.where("p.space_id"),
   ];
   if (agentSpaceScope !== undefined) {
