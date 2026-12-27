@@ -1,6 +1,8 @@
 import type { FocusSession } from "@b4work/contracts";
 import { formatDuration } from "@b4work/contracts/date";
+import { planFocusExtension } from "@b4work/contracts/focus";
 import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { computeFocusCountdown, formatCountdownMmSs } from "../lib/focusFormat.ts";
@@ -29,9 +31,22 @@ describe("The focus timer", () => {
     expect([0, 65, 7200].map(formatCountdownMmSs)).toEqual(["00:00", "01:05", "120:00"]);
     const session = makeFocusSession({ startedAt: "2026-12-22T10:00:00.000Z" });
     const at = (time: string) => computeFocusCountdown(session, Date.parse(time));
-    expect(at("2026-12-22T10:10:00.000Z")).toMatchObject({ remainingSec: 900, isDone: false });
-    // Such as when nobody stopped it overnight
-    expect(at("2026-12-23T08:00:00.000Z")).toMatchObject({ remainingSec: 0, isDone: true });
+    expect(at("2026-12-22T10:10:00.000Z")).toMatchObject({
+      remainingSec: 900,
+      isDone: false,
+      canExtend: true,
+    });
+    expect(at("2026-12-22T10:32:00.000Z")).toMatchObject({
+      remainingSec: 0,
+      isDone: true,
+      canExtend: true,
+    });
+    // Such as when nobody stopped it overnight (past the 240-minute maximum)
+    expect(at("2026-12-23T08:00:00.000Z")).toMatchObject({
+      remainingSec: 0,
+      isDone: true,
+      canExtend: false,
+    });
   });
 
   it("is on every page while it runs, and opens its window", () => {
@@ -99,7 +114,7 @@ describe("The focus timer", () => {
     it("can last longer, up to four hours", async () => {
       const extend = vi
         .spyOn(api, "extendFocus")
-        .mockResolvedValue({ session: { ...session, plannedMinutes: 40 } });
+        .mockResolvedValue({ session: { ...session, plannedMinutes: 40 }, addedMinutes: 15 });
       const { unmount } = open();
       fireEvent.click(button("+15 minutes"));
       await screen.findByText("Added 15 minutes to the timer");
@@ -109,6 +124,157 @@ describe("The focus timer", () => {
 
       open({ ...session, plannedMinutes: 240 });
       expect(button("+5 minutes").disabled).toBe(true);
+      expect(button("+15 minutes").disabled).toBe(true);
+    });
+
+    it("adds from now when time is up, updates the countdown and suggested minutes, and caps at 240m (#37)", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      vi.setSystemTime(new Date("2026-12-22T10:32:00.000Z"));
+
+      // Harness mirroring AppShell's live session update after api.extendFocus resolves
+      let latestSession: FocusSession | null = null;
+      let applySession: ((next: FocusSession) => void) | null = null;
+      vi.spyOn(api, "extendFocus").mockImplementation(async (_id, addMinutes) => {
+        if (!latestSession) throw new Error("No active session in harness");
+        const { nextPlannedMinutes, addedMinutes } = planFocusExtension(
+          latestSession,
+          addMinutes,
+          Date.now(),
+        );
+        const updated = { ...latestSession, plannedMinutes: nextPlannedMinutes };
+        latestSession = updated;
+        applySession?.(updated);
+        return { session: updated, addedMinutes };
+      });
+
+      function LiveFocusHarness({ initial }: { initial: FocusSession }) {
+        const [current, setCurrent] = useState(initial);
+        latestSession = current;
+        applySession = setCurrent;
+        return <FocusWindow session={current} onClose={onClose} onOpenItem={onOpenItem} />;
+      }
+
+      // 1) Active timer with 01:59 left -> +5 minutes gives 06:59 and 30 minutes planned
+      const activeView = show(
+        <LiveFocusHarness
+          initial={makeFocusSession({
+            itemId: item.id,
+            label: "Draft the letter",
+            plannedMinutes: 25,
+            startedAt: new Date(Date.now() - (23 * 60 + 1) * 1000).toISOString(),
+          })}
+        />,
+      );
+      expect(screen.getByRole("timer").textContent).toBe("01:59");
+      await act(async () => {
+        fireEvent.click(button("+5 minutes"));
+        await Promise.resolve();
+      });
+      expect(screen.getByText("Added 5 minutes to the timer")).toBeTruthy();
+      expect(screen.getByRole("timer").textContent).toBe("06:59");
+      expect(screen.getByText("30 minutes planned")).toBeTruthy();
+      activeView.unmount();
+
+      // 2) Expired 25m timer started 32m ago -> +5 minutes shows 05:00 and suggests 37m 5m later
+      const expiredView = show(
+        <LiveFocusHarness
+          initial={makeFocusSession({
+            itemId: item.id,
+            label: "Draft the letter",
+            plannedMinutes: 25,
+            startedAt: new Date(Date.now() - 32 * 60_000).toISOString(),
+          })}
+        />,
+      );
+      expect(screen.getByRole("timer").textContent).toBe("00:00");
+      expect(screen.getByText("Time is up")).toBeTruthy();
+      expect(screen.getByLabelText("Minutes").getAttribute("placeholder")).toBe("25");
+
+      await act(async () => {
+        fireEvent.click(button("+5 minutes"));
+        await Promise.resolve();
+      });
+      expect(screen.getByText("Added 5 minutes to the timer")).toBeTruthy();
+      expect(screen.getByRole("timer").textContent).toBe("05:00");
+      expect(screen.getByText("37 minutes planned")).toBeTruthy();
+
+      act(() => vi.advanceTimersByTime(5 * 60_000));
+      expect(screen.getByRole("timer").textContent).toBe("00:00");
+      expect(screen.getByText("Time is up")).toBeTruthy();
+      expect(screen.getByLabelText("Minutes").getAttribute("placeholder")).toBe("37");
+      expiredView.unmount();
+
+      // 3) Forgotten timer started 60m ago -> +15 minutes immediately shows 15:00
+      const forgottenView = show(
+        <LiveFocusHarness
+          initial={makeFocusSession({
+            itemId: item.id,
+            label: "Draft the letter",
+            plannedMinutes: 25,
+            startedAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+          })}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(button("+15 minutes"));
+        await Promise.resolve();
+      });
+      expect(screen.getByText("Added 15 minutes to the timer")).toBeTruthy();
+      expect(screen.getByRole("timer").textContent).toBe("15:00");
+      expect(screen.getByText("75 minutes planned")).toBeTruthy();
+      forgottenView.unmount();
+
+      // 4) Near-cap active (230m + 15m -> Added 10m) and near-cap expired (235m + 15m -> Added 5m)
+      const capActiveView = show(
+        <LiveFocusHarness
+          initial={makeFocusSession({
+            itemId: item.id,
+            label: "Long focus",
+            plannedMinutes: 230,
+            startedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+          })}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(button("+15 minutes"));
+        await Promise.resolve();
+      });
+      expect(screen.getByText("Added 10 minutes to the timer")).toBeTruthy();
+      expect(button("+5 minutes").disabled).toBe(true);
+      expect(button("+15 minutes").disabled).toBe(true);
+      capActiveView.unmount();
+
+      const capExpiredView = show(
+        <LiveFocusHarness
+          initial={makeFocusSession({
+            itemId: item.id,
+            label: "Late focus",
+            plannedMinutes: 25,
+            startedAt: new Date(Date.now() - 235 * 60_000).toISOString(),
+          })}
+        />,
+      );
+      await act(async () => {
+        fireEvent.click(button("+15 minutes"));
+        await Promise.resolve();
+      });
+      expect(screen.getByText("Added 5 minutes to the timer")).toBeTruthy();
+      expect(screen.getByRole("timer").textContent).toBe("05:00");
+      expect(button("+5 minutes").disabled).toBe(true);
+      expect(button("+15 minutes").disabled).toBe(true);
+      capExpiredView.unmount();
+
+      // 5) Forgotten timer >= 240m disables +5/+15 even though plannedMinutes is still 25
+      open(
+        makeFocusSession({
+          itemId: item.id,
+          label: "Overnight",
+          plannedMinutes: 25,
+          startedAt: new Date(Date.now() - 240 * 60_000).toISOString(),
+        }),
+      );
+      expect(button("+5 minutes").disabled).toBe(true);
+      expect(button("+15 minutes").disabled).toBe(true);
     });
 
     it("saves the time that has passed, with a note that it keeps until then", async () => {

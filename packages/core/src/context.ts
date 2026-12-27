@@ -108,6 +108,10 @@ export interface ItemUpdateEffects {
   cascadedIds?: Set<string>;
 }
 
+export interface FocusExtendEffects {
+  addedMinutes: number;
+}
+
 export interface MutationOptions {
   actor?: Actor;
   batchId?: string | null;
@@ -118,6 +122,8 @@ export interface MutationOptions {
   humanApproved?: boolean;
   /** Internal: collects cascaded subtask counts and warnings for HTTP/UI responses. */
   itemEffects?: ItemUpdateEffects;
+  /** Internal: records how many minutes were actually added when extending a focus session. */
+  focusExtendEffects?: FocusExtendEffects;
 }
 
 export interface B4WorkCoreOptions {

@@ -5,6 +5,7 @@ import type {
   LogManualFocusSessionInput,
 } from "@b4work/contracts";
 import { formatDuration } from "@b4work/contracts/date";
+import { focusExtendBaseMinutes, MAX_FOCUS_MINUTES } from "@b4work/contracts/focus";
 import { countOf } from "@b4work/contracts/words";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -15,8 +16,7 @@ import { queueItemUpdate } from "./useItemMutations.ts";
 import { useStoredState } from "./useStoredState.ts";
 import { useUndoableChange } from "./useUndoableChange.ts";
 
-/** The longest that one focus session can be. */
-export const MAX_FOCUS_MINUTES = 240;
+export { MAX_FOCUS_MINUTES };
 
 /**
  * What the user can do with the focus timer. Each of these says what it did, and can be undone. The
@@ -48,9 +48,15 @@ export function useFocusTimer() {
 
     extend: (session: FocusSession, minutes: number) =>
       change(async (options) => {
-        const before = session.plannedMinutes;
-        const { session: longer } = await api.extendFocus(session.id, minutes, options);
-        return `Added ${countOf(longer.plannedMinutes - before, "minute")} to the timer`;
+        const { session: longer, addedMinutes } = await api.extendFocus(
+          session.id,
+          minutes,
+          options,
+        );
+        const added =
+          addedMinutes ??
+          Math.max(0, longer.plannedMinutes - focusExtendBaseMinutes(session, Date.now()));
+        return `Added ${countOf(added, "minute")} to the timer`;
       }),
 
     /** Counts the time that has passed, unless `actualMinutes` says otherwise. Can also complete the item. */

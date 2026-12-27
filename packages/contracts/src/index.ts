@@ -53,6 +53,12 @@ export {
   type UpdateEmailSettingsInput,
 } from "./email.ts";
 export {
+  canExtendFocusSession,
+  focusExtendBaseMinutes,
+  MAX_FOCUS_MINUTES,
+  planFocusExtension,
+} from "./focus.ts";
+export {
   HUMAN_ITEM_LINK_SCHEMES,
   ITEM_LINK_KINDS,
   type ItemLink,

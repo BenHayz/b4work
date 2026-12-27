@@ -12,6 +12,7 @@
     "./date": "./src/date.ts",
     "./desktop": "./src/desktop.ts",
     "./files": "./src/files.ts",
+    "./focus": "./src/focus.ts",
     "./habits": "./src/habits.ts",
     "./importPreview": "./src/importPreview.ts",
     "./itemLinks": "./src/itemLinks.ts",

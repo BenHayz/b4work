@@ -34,7 +34,7 @@ export function FocusWindow(props: {
   const { session, onClose } = props;
   const { itemId, plannedMinutes } = session;
   const timer = useFocusTimer();
-  const { elapsedSec, plannedSec, remainingSec, isDone } = useFocusCountdown(session);
+  const { elapsedSec, plannedSec, remainingSec, isDone, canExtend } = useFocusCountdown(session);
   const [note, setNote] = useFocusNote(session.id);
   const noteLength = note.trim().length;
   const isNoteTooLong = noteLength > MAX_NOTE_LENGTH;
@@ -140,7 +140,7 @@ export function FocusWindow(props: {
             <button
               key={more}
               type="button"
-              disabled={timer.isBusy || plannedMinutes >= MAX_FOCUS_MINUTES}
+              disabled={timer.isBusy || !canExtend}
               onClick={() => void timer.extend(session, more)}
               className={SECONDARY_BUTTON}
             >

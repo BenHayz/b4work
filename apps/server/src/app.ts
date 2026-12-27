@@ -3187,12 +3187,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/focus/:id/extend", async (c) => {
     const id = c.req.param("id");
     const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const focusExtendEffects = { addedMinutes: 0 };
     const session = commands.execute(
       "focus.extend",
       { ...body, id },
-      resolveMutationOptions(c.req.raw),
+      { ...resolveMutationOptions(c.req.raw), focusExtendEffects },
     );
-    return c.json({ session });
+    return c.json({ session, addedMinutes: focusExtendEffects.addedMinutes });
   });
 
   app.delete("/api/focus/:id", (c) => {
