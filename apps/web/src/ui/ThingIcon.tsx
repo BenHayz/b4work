@@ -8,6 +8,7 @@ import {
   FileText,
   Filter,
   Flame,
+  Hourglass,
   Lock,
   type LucideIcon,
 } from "lucide-react";
@@ -18,6 +19,7 @@ const VIEW_ICONS: Record<string, LucideIcon> = {
   calendar: Calendar,
   clock: Clock,
   flame: Flame,
+  hourglass: Hourglass,
   lock: Lock,
 };
 

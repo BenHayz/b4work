@@ -3764,7 +3764,7 @@ export async function runPromptCommand(args: PromptCommandArgs): Promise<number>
 }
 
 // ---------------------------------------------------------------------------
-// `b4work calendar export [--space <slug>] [--include-completed] [--full] [--no-cycles] [--out <path.ics>]`
+// `b4work calendar export [--space <slug>] [--include-completed] [--full] [--no-cycles] [--reminders] [--out <path.ics>]`
 // ---------------------------------------------------------------------------
 
 export interface CalendarExportCommandArgs extends CliConnectionArgs {
@@ -3772,6 +3772,7 @@ export interface CalendarExportCommandArgs extends CliConnectionArgs {
   includeCompleted?: boolean;
   full?: boolean;
   noCycles?: boolean;
+  reminders?: boolean;
   outPath?: string;
 }
 
@@ -3859,6 +3860,7 @@ export async function runCalendarExportCommand(args: CalendarExportCommandArgs):
       if (args.includeCompleted) qs.set("includeCompleted", "true");
       if (args.full) qs.set("summaryOnly", "false");
       if (args.noCycles) qs.set("includeCycles", "false");
+      if (args.reminders) qs.set("reminders", "1");
       const queryStr = qs.toString() ? `?${qs.toString()}` : "";
 
       const res = await fetch(`${conn.baseUrl}/api/calendar.ics${queryStr}`, {
@@ -3905,6 +3907,7 @@ export async function runCalendarExportCommand(args: CalendarExportCommandArgs):
         includeCompleted: Boolean(args.includeCompleted),
         summaryOnly: !args.full,
         includeCycles: !args.noCycles,
+        ...(args.reminders ? { includeReminders: true } : {}),
       });
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);

@@ -1,4 +1,9 @@
-import { formatHumanDateKey, nextMondayDateKey, shiftDateKey } from "@b4work/contracts/date";
+import {
+  formatHumanDateKey,
+  nextMondayDateKey,
+  shiftDateKey,
+  shiftDateKeyMonths,
+} from "@b4work/contracts/date";
 import { CalendarClock } from "lucide-react";
 import { useMemo } from "react";
 import { QUIET_BUTTON } from "./buttonStyles.ts";
@@ -14,7 +19,8 @@ export function SnoozePopover(props: {
   withLabel?: boolean;
   disabled?: boolean;
   onSelectDate: (dateKey: string) => void;
-  onSelectLater: () => void;
+  /** Omit when the item is already in Later. */
+  onSelectLater?: () => void;
   onSkipOccurrence?: () => void;
 }) {
   const { open, setOpen, rootRef, triggerRef, menuRef } = useMenu();
@@ -44,8 +50,18 @@ export function SnoozePopover(props: {
     if (!list.some((o) => o.dateKey === nextWk)) {
       list.push({ id: "nextwk", label: isToday ? "In a week" : "A week later", dateKey: nextWk });
     }
+    const nextMonth = shiftDateKeyMonths(base, 1);
+    if (!list.some((o) => o.dateKey === nextMonth)) {
+      list.push({
+        id: "nextmonth",
+        label: isToday ? "In a month" : "A month later",
+        dateKey: nextMonth,
+      });
+    }
     return list;
   }, [props.todayKey, props.currentDateKey]);
+
+  const hasFooterActions = Boolean(props.onSkipOccurrence || props.onSelectLater);
 
   return (
     <div ref={rootRef} className="relative inline-flex">
@@ -95,7 +111,7 @@ export function SnoozePopover(props: {
               <span className="text-[10px] text-ink-muted">{formatHumanDateKey(opt.dateKey)}</span>
             </button>
           ))}
-          <div className="my-1 border-t border-border-subtle" />
+          {hasFooterActions && <div className="my-1 border-t border-border-subtle" />}
           {props.onSkipOccurrence && (
             <button
               type="button"
@@ -111,20 +127,22 @@ export function SnoozePopover(props: {
               <span className="font-medium">Skip this time</span>
             </button>
           )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpen(false);
-              triggerRef.current?.focus();
-              props.onSelectLater();
-            }}
-            className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
-          >
-            <span>Later</span>
-            <span className="text-[10px] text-ink-muted">No day</span>
-          </button>
+          {props.onSelectLater && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                triggerRef.current?.focus();
+                props.onSelectLater?.();
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+            >
+              <span>Later</span>
+              <span className="text-[10px] text-ink-muted">No day</span>
+            </button>
+          )}
         </div>
       )}
     </div>

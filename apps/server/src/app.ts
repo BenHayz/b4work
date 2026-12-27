@@ -47,6 +47,7 @@ import {
   UpdateBrowserAccessSettingsInputSchema,
   UpdateDailyCapacityInputSchema,
   UpdatePageInputSchema,
+  UpdateReminderSettingsInputSchema,
   UpdateRoutineInputSchema,
   UpdateSmartViewInputSchema,
   UpdateT3SettingsInputSchema,
@@ -724,6 +725,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json(getBrowserAccessSettings());
   });
 
+  // Human-only opt-in due-date reminder settings (morning summary + calendar feed deadline alarms)
+  app.get("/api/reminders/settings", (c) => {
+    c.header("Cache-Control", "no-store, private");
+    return c.json(core.getReminderSettings());
+  });
+
+  app.put("/api/reminders/settings", async (c) => {
+    const input = UpdateReminderSettingsInputSchema.parse(
+      await readJsonBody(c.req.raw, 4096, "Reminder settings"),
+    );
+    const saved = core.updateReminderSettings(input, resolveMutationOptions(c.req.raw));
+    c.header("Cache-Control", "no-store, private");
+    return c.json(saved);
+  });
+
   // Human-only workspace setting: optional "Hours for a day" capacity target (stored in minutes)
   app.get("/api/settings/daily-capacity", (c) => {
     return c.json({ dailyCapacityMinutes: core.getDailyCapacityMinutes() });
@@ -884,13 +900,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // The CLI and direct-SQLite MCP servers write without telling this process, so check for new
   // events every second while at least one stream is open.
   const EXTERNAL_EVENT_CHECK_MS = 1_000;
+  const MORNING_REMINDER_CHECK_EVERY_TICKS = 30;
   let externalEventCheck: ReturnType<typeof setInterval> | null = null;
+  let externalEventTicks = 0;
 
   function startExternalEventCheck(): void {
     externalEventCheck ??= setInterval(() => {
       try {
         timezoneSync.syncIfDue();
         core.notifyNewEvents();
+        externalEventTicks += 1;
+        if (externalEventTicks % MORNING_REMINDER_CHECK_EVERY_TICKS === 0) {
+          core.checkMorningReminder();
+        }
       } catch (err) {
         console.error("[b4work-daemon] could not check for outside changes:", err);
       }
@@ -901,6 +923,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     if (activeSseCleanups.size > 0 || !externalEventCheck) return;
     clearInterval(externalEventCheck);
     externalEventCheck = null;
+    externalEventTicks = 0;
   }
 
   app.get("/api/stream", (c) => {
@@ -922,6 +945,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       let unsubscribe: (() => void) | null = null;
       let unsubscribeTimezone: (() => void) | null = null;
       let notifyRead: ((itemId: string) => void) | null = null;
+      let unsubscribeAlert: (() => void) | null = null;
       let pendingWrites = 0;
       let coalescedBurst: {
         seq: number;
@@ -945,6 +969,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         if (unsubscribeTimezone) {
           unsubscribeTimezone();
           unsubscribeTimezone = null;
+        }
+        if (unsubscribeAlert) {
+          unsubscribeAlert();
+          unsubscribeAlert = null;
         }
         activeSseCleanups.delete(cleanup);
         if (notifyRead) {
@@ -1058,6 +1086,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       };
       activeReadNotifiers.add(notifyRead);
 
+      unsubscribeAlert = core.onAlert((alert) => {
+        if (finished) return;
+        enqueueWrite({
+          event: "alert",
+          data: JSON.stringify(alert),
+        });
+      });
+
       try {
         const latest = core.listEvents({ limit: 1 })[0]?.seq ?? 0;
 
@@ -1097,6 +1133,11 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         }
       }
       bufferedDuringReplay.length = 0;
+      try {
+        core.checkMorningReminder();
+      } catch (err) {
+        console.error("[b4work-daemon] morning reminder check failed:", err);
+      }
 
       keepalive = setInterval(() => {
         if (finished || pendingWrites > 0) return;
@@ -1605,6 +1646,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       cycleId: rawCycleId,
       labelId: rawLabelId,
       statusId: rawStatusId,
+      statusGroup: c.req.query("statusGroup") || undefined,
       titleContains: c.req.query("titleContains") || undefined,
       parentId: rawParentId,
       topLevelOnly: c.req.query("topLevelOnly") || undefined,
@@ -1615,6 +1657,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       scheduledTo: c.req.query("scheduledTo") || undefined,
       dueBefore: c.req.query("dueBefore") || undefined,
       dueAfter: c.req.query("dueAfter") || undefined,
+      updatedBefore: c.req.query("updatedBefore") || undefined,
       completedFrom: c.req.query("completedFrom") || undefined,
       completedTo: c.req.query("completedTo") || undefined,
       waitingOn: c.req.query("waitingOn"),
@@ -1671,6 +1714,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       cycleId,
       labelId: parsed.labelId,
       statusId: parsed.statusId,
+      statusGroup: parsed.statusGroup,
       titleContains: parsed.titleContains,
       parentId,
       topLevelOnly: parsed.topLevelOnly === "true",
@@ -1681,6 +1725,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       scheduledTo: parsed.scheduledTo,
       dueBefore: parsed.dueBefore,
       dueAfter: parsed.dueAfter,
+      updatedBefore: parsed.updatedBefore,
       completedFrom: parsed.completedFrom,
       completedTo: parsed.completedTo,
       waitingOn: parsed.waitingOn,
@@ -2924,6 +2969,23 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // Outbound Read-Only Calendar Feed (.ics) & Rotatable Feed Token
   // -------------------------------------------------------------------------
 
+  function resolveCalendarBaseUrl(req: Request, hostHeader?: string): string | undefined {
+    try {
+      const parsed = new URL(req.url);
+      const protocol = parsed.protocol === "https:" ? "https:" : "http:";
+      const trimmedHost = hostHeader?.trim();
+      if (trimmedHost) {
+        return new URL(`${protocol}//${trimmedHost}`).origin;
+      }
+      if (parsed.port) {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall back to default daemon origin inside exportCalendarIcs
+    }
+    return undefined;
+  }
+
   app.get("/api/calendar.ics", (c) => {
     const rawSpaceId = c.req.query("spaceId");
     if (rawSpaceId === "") {
@@ -2934,14 +2996,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       includeCompleted: c.req.query("includeCompleted"),
       includeCycles: c.req.query("includeCycles"),
       summaryOnly: c.req.query("summaryOnly"),
+      reminders: c.req.query("reminders"),
     });
     const spaceId =
       parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+    const includeReminders =
+      parsed.reminders === undefined
+        ? undefined
+        : parsed.reminders === "1" || parsed.reminders === "true";
     const ics = core.exportCalendarIcs({
       spaceId,
       includeCompleted: parsed.includeCompleted === "true",
       includeCycles: parsed.includeCycles !== "false",
       summaryOnly: parsed.summaryOnly !== "false",
+      includeReminders,
+      baseUrl: resolveCalendarBaseUrl(c.req.raw, c.req.header("host")),
     });
     return c.body(ics, 200, {
       "Content-Type": "text/calendar; charset=utf-8",

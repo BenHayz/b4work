@@ -1,3 +1,4 @@
+import { DEFAULT_DAEMON_PORT } from "@b4work/contracts";
 import { describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { escapeIcsText, foldIcsLine } from "../calendarExport.ts";
@@ -166,6 +167,144 @@ describe("Wave 20C: Hardened Outbound RFC 5545 Calendar Export (.ics)", () => {
       core.setModuleConfig("calendar", { globalMode: "per_space" });
       expect(() => core.exportCalendarIcs({ spaceId: null })).toThrow(/No Space/);
       expect(() => core.exportCalendarIcs({ spaceId: null })).not.toThrow(/Personal/);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("omits VALARM by default and attaches morning VALARM only to open due-date events when enabled", () => {
+    const core = new B4WorkCore(":memory:");
+    try {
+      const { space: work } = core.createSpace({ name: "Work", template: "project" });
+      const plain = core.createItem({
+        spaceId: work.id,
+        title: "Write release notes",
+        scheduledFor: "2026-12-27",
+      });
+      const dueOnly = core.createItem({
+        spaceId: work.id,
+        title: "Pay the rent",
+        dueAt: "2026-12-28T23:59:59.000Z",
+      });
+      const split = core.createItem({
+        spaceId: work.id,
+        title: "Renew the web address\r\nEND:VALARM\r\nSUMMARY:PWN",
+        scheduledFor: "2026-12-26",
+        dueAt: "2026-12-29T23:59:59.000Z",
+      });
+      const sameDay = core.createItem({
+        spaceId: work.id,
+        title: "File quarterly taxes",
+        scheduledFor: "2026-12-30",
+        dueAt: "2026-12-30T23:59:59.000Z",
+      });
+      const completedDue = core.createItem({
+        spaceId: work.id,
+        title: "Already paid bill",
+        dueAt: "2026-12-31T23:59:59.000Z",
+      });
+      core.updateItem(completedDue.id, { completedAt: "2026-12-27T09:00:00.000Z" });
+      core.createCycle({
+        spaceId: work.id,
+        name: "Sprint 1",
+        startDate: "2026-12-21",
+        endDate: "2026-12-31",
+        status: "active",
+      });
+
+      const extractEvents = (ics: string) =>
+        ics
+          .replace(/\r\n /g, "")
+          .split("BEGIN:VEVENT\r\n")
+          .slice(1)
+          .map((chunk) => chunk.split("END:VEVENT")[0] ?? "");
+
+      // Default: VALARM is off
+      const defaultIcs = core.exportCalendarIcs({ includeCompleted: true });
+      expect(defaultIcs).not.toContain("BEGIN:VALARM");
+
+      // Opt-in via saved setting (uses configured morningReminderTime -> PT8H30M)
+      core.updateReminderSettings({
+        calendarFeedReminders: true,
+        morningReminderTime: "08:30",
+      });
+      const enabledIcs = core.exportCalendarIcs({ includeCompleted: true });
+      for (const pl of enabledIcs.split("\r\n")) {
+        expect(Buffer.byteLength(pl, "utf8")).toBeLessThanOrEqual(75);
+      }
+      const events = extractEvents(enabledIcs);
+      const byUid = (uid: string) => events.find((ev) => ev.includes(`UID:${uid}\r\n`)) ?? "";
+
+      // Plain scheduled item, completed due item, split item's scheduled day, and cycle have NO VALARM
+      expect(byUid(`b4work-item-${plain.id}@local`)).not.toContain("BEGIN:VALARM");
+      expect(byUid(`b4work-item-${split.id}@local`)).not.toContain("BEGIN:VALARM");
+      expect(byUid(`b4work-due-${completedDue.id}@local`)).not.toContain("BEGIN:VALARM");
+      expect(events.find((ev) => ev.includes("[Cycle]"))).not.toContain("BEGIN:VALARM");
+
+      // Due-only, split [Due], and same-day scheduled+due open items DO get VALARM with escaped description
+      for (const uid of [
+        `b4work-due-${dueOnly.id}@local`,
+        `b4work-due-${split.id}@local`,
+        `b4work-item-${sameDay.id}@local`,
+      ]) {
+        const block = byUid(uid);
+        expect(block, uid).toContain("BEGIN:VALARM\r\n");
+        expect(block, uid).toContain("ACTION:DISPLAY\r\n");
+        expect(block, uid).toContain("TRIGGER:PT8H30M\r\n");
+        expect(block, uid).toContain("END:VALARM\r\n");
+      }
+      // Adversarial title cannot break out of DESCRIPTION inside VALARM
+      expect(byUid(`b4work-due-${split.id}@local`)).toContain(
+        "DESCRIPTION:Due today: Renew the web address\\nEND:VALARM\\nSUMMARY:PWN\r\n",
+      );
+      expect(parseIcsEvents(enabledIcs)).toHaveLength(7);
+
+      // Explicit includeReminders: false overrides saved setting; default time is PT9H
+      expect(core.exportCalendarIcs({ includeReminders: false })).not.toContain("BEGIN:VALARM");
+      core.updateReminderSettings({ calendarFeedReminders: false, morningReminderTime: "09:00" });
+      expect(core.exportCalendarIcs({ includeReminders: true })).toContain("TRIGGER:PT9H\r\n");
+    } finally {
+      core.close();
+    }
+  });
+
+  it("includes a valid folded RFC 5545 URL property on each exported item event with both summaryOnly true and false", () => {
+    const core = new B4WorkCore(":memory:");
+    try {
+      const { space: work } = core.createSpace({ name: "Work", template: "project" });
+      const item = core.createItem({
+        spaceId: work.id,
+        title: "Renew the web address",
+        description: "Keep private when summaryOnly is true",
+        scheduledFor: "2026-12-26",
+        dueAt: "2026-12-28T23:59:59.000Z",
+      });
+
+      const defaultSummaryOnly = core.exportCalendarIcs({ summaryOnly: true });
+      const defaultUnfolded = defaultSummaryOnly.replace(/\r\n /g, "");
+      const defaultUrl = `URL:http://127.0.0.1:${DEFAULT_DAEMON_PORT}/?item=${item.id}\r\n`;
+      expect(defaultUnfolded.split(defaultUrl).length - 1).toBe(2);
+      expect(defaultSummaryOnly).not.toContain("Keep private when summaryOnly is true");
+
+      // Custom long baseUrl folds cleanly <= 75 UTF-8 octets and works with summaryOnly: false
+      const longBase = "http://my-home-workstation-server.local:4311";
+      const fullWithLongUrl = core.exportCalendarIcs({
+        summaryOnly: false,
+        baseUrl: `${longBase}/ignored/path`,
+      });
+      for (const pl of fullWithLongUrl.split("\r\n")) {
+        expect(Buffer.byteLength(pl, "utf8")).toBeLessThanOrEqual(75);
+      }
+      const expectedLine = `URL:${longBase}/?item=${item.id}`;
+      expect(Buffer.byteLength(expectedLine, "utf8")).toBeGreaterThan(75);
+      expect(fullWithLongUrl).not.toContain(`${expectedLine}\r\n`);
+      const fullUnfolded = fullWithLongUrl.replace(/\r\n /g, "");
+      expect(fullUnfolded.split(`${expectedLine}\r\n`).length - 1).toBe(2);
+      expect(fullWithLongUrl).toContain("Keep private when summaryOnly is true");
+
+      // Unsafe baseUrl schemes fall back safely to default loopback URL
+      const unsafeBase = core.exportCalendarIcs({ baseUrl: "javascript:alert(1)" });
+      expect(unsafeBase.replace(/\r\n /g, "")).toContain(defaultUrl);
     } finally {
       core.close();
     }

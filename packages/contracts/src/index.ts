@@ -11,6 +11,7 @@ import {
 import { MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES, PAGE_TEMPLATE_ICON_IDS } from "./pageTemplates.ts";
 import { MAX_SPACE_AGENT_INSTRUCTIONS_LEN } from "./promptBuilder.ts";
 import { PROPOSAL_DIFF_ACTIONS } from "./proposalSummary.ts";
+import { REMINDER_TIME_RE } from "./reminders.ts";
 import { STANDING_ORDER_ALLOWED_COMMANDS } from "./standingOrders.ts";
 import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
@@ -35,6 +36,7 @@ export {
   normalizeDueAtToDayIso,
   recentDateKeys,
   shiftDateKey,
+  shiftDateKeyMonths,
 } from "./date.ts";
 export {
   DEFAULT_EMAIL_SETTINGS,
@@ -128,6 +130,15 @@ export {
   rewriteItemMentionIds,
   rewriteItemMentions,
 } from "./itemMentions.ts";
+export {
+  DEFAULT_REMINDER_SETTINGS,
+  REMINDER_TIME_RE,
+  type ReminderSettings,
+  type UpdateReminderSettingsInput,
+  formatIcsMorningTrigger,
+  isValidReminderTime,
+  parseReminderTime,
+} from "./reminders.ts";
 export {
   REQUEST_FIELD_TYPES,
   type RequestFields,
@@ -1522,9 +1533,11 @@ export interface Alert {
   topic: string;
   title: string;
   text: string;
-  /** Null for a request, which waits on the Agents page. */
+  /** Null for a request or morning summary, which opens another page instead of one item. */
   itemId: string | null;
   spaceId: string | null;
+  /** Optional app route to open on click when there is no specific item (e.g. "/today"). */
+  route?: "/today" | "/agents";
 }
 
 export const ProposalStatusSchema = z.enum([
@@ -2002,6 +2015,7 @@ export const ListItemsQuerySchema = z.object({
   cycleId: z.string().optional(),
   labelId: commaList(z.string(), 100).optional(),
   statusId: commaList(z.string(), 100).optional(),
+  statusGroup: commaList(StatusGroupSchema, 5).optional(),
   parentId: z.string().optional(),
   topLevelOnly: z.enum(["true", "false"]).optional(),
   type: ItemTypeSchema.optional(),
@@ -2012,6 +2026,7 @@ export const ListItemsQuerySchema = z.object({
   scheduledTo: DateKeySchema.optional(),
   dueBefore: DateKeySchema.optional(),
   dueAfter: DateKeySchema.optional(),
+  updatedBefore: DateKeySchema.optional(),
   completedFrom: DateKeySchema.optional(),
   completedTo: DateKeySchema.optional(),
   waitingOn: commaList(z.union([WaitingOnFilterSchema, z.literal("any")]), 6).optional(),
@@ -2292,12 +2307,14 @@ export function readSavedViews(settings: Record<string, unknown>): SpaceSavedVie
 export const SmartViewFilterSchema = z.object({
   spaceId: z.string().min(1).nullable().optional(),
   labelId: z.string().min(1).optional(),
+  statusGroups: z.array(StatusGroupSchema).max(5).optional(),
   priorities: z.array(ItemPrioritySchema).max(5).optional(),
   waitingOn: z.union([WaitingOnSchema, z.literal("any"), z.literal("none")]).optional(),
   blockedState: BlockedStateSchema.default("all"),
   dueWindow: SmartViewDueWindowSchema.default("any"),
   dueBefore: DateKeySchema.optional(),
   dueAfter: DateKeySchema.optional(),
+  untouchedDays: z.number().int().min(1).max(3650).optional(),
   unscheduled: z.boolean().optional(),
   hasAgentRef: z.boolean().optional(),
   includeCompleted: z.boolean().default(false),
@@ -2348,11 +2365,30 @@ export const CalendarFeedTokenResponseSchema = z.object({
 });
 export type CalendarFeedTokenResponse = z.infer<typeof CalendarFeedTokenResponseSchema>;
 
+export const ReminderTimeSchema = z
+  .string()
+  .regex(REMINDER_TIME_RE, "Use a 24-hour time such as 09:00");
+
+export const ReminderSettingsSchema = z.object({
+  morningReminderEnabled: z.boolean(),
+  morningReminderTime: ReminderTimeSchema,
+  calendarFeedReminders: z.boolean(),
+});
+
+export const UpdateReminderSettingsInputSchema = z
+  .object({
+    morningReminderEnabled: z.boolean().optional(),
+    morningReminderTime: ReminderTimeSchema.optional(),
+    calendarFeedReminders: z.boolean().optional(),
+  })
+  .strict();
+
 export const CalendarIcsQuerySchema = z.object({
   spaceId: z.string().optional(),
   includeCompleted: z.enum(["true", "false"]).optional(),
   includeCycles: z.enum(["true", "false"]).optional(),
   summaryOnly: z.enum(["true", "false"]).optional(),
+  reminders: z.enum(["1", "0", "true", "false"]).optional(),
 });
 export type CalendarIcsQuery = z.infer<typeof CalendarIcsQuerySchema>;
 
@@ -2436,6 +2472,8 @@ export const BootstrapPayloadSchema = z.object({
     .optional(),
   /** Human-only: whether new browsers on this computer must enter the key once. Omitted for agents. */
   requireBrowserToken: z.boolean().optional(),
+  /** Human-only: opt-in morning reminder and calendar feed deadline alarm settings. Omitted for agents. */
+  reminderSettings: ReminderSettingsSchema.optional(),
   /** Optional planned daily capacity in minutes (e.g. 360 for 6h), or null when unset. */
   dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   /** Agent-only: unread user answers, change requests, and recent Looks good approvals. */
@@ -2448,6 +2486,8 @@ export const BootstrapPayloadSchema = z.object({
     waitingOnAgents: z.number().int(),
     pendingProposals: z.number().int(),
     later: z.number().int(),
+    laterStale: z.number().int().optional(),
+    untouchedBacklog: z.number().int().optional(),
     openItems: z.number().int(),
     pages: z.number().int(),
   }),
@@ -2527,6 +2567,14 @@ export type MetricsSummary = z.infer<typeof MetricsSummarySchema>;
 export const StuckItemSchema = z.object({ item: ItemSchema, lastChange: z.string() });
 export type StuckItem = z.infer<typeof StuckItemSchema>;
 
+/** An item put off to Later that has waited four weeks or more for a fresh look. */
+export const LaterReviewItemSchema = z.object({
+  item: ItemSchema,
+  /** When the item was put off to Later (ISO timestamp or date key fallback). */
+  since: z.string(),
+});
+export type LaterReviewItem = z.infer<typeof LaterReviewItemSchema>;
+
 export const WeeklyReviewSchema = z.object({
   /** The first and the last day of the week. */
   from: DateKeySchema,
@@ -2540,6 +2588,10 @@ export const WeeklyReviewSchema = z.object({
   /** Some of the items in Intake, and how many there are. */
   intake: z.object({ items: z.array(ItemSchema), total: CountSchema }),
   stuck: z.object({ items: z.array(StuckItemSchema), total: z.number() }),
+  /** Up to 5 oldest open, unscheduled items put off to Later 28+ days ago, and the true total. */
+  later: z.object({ items: z.array(LaterReviewItemSchema), total: CountSchema }),
+  /** Open items in Backlog or Todo (not in Later) that haven't changed for 90+ days. */
+  untouchedBacklogCount: CountSchema,
   /** What is overdue, or due in the next 7 days, unless it is in one of the lists above. */
   dueSoon: z.array(ItemSchema),
   dueSoonTotal: CountSchema.optional(),

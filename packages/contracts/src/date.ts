@@ -190,6 +190,24 @@ export function formatMultiDayTitle(
 }
 
 /**
+ * Shifts a YYYY-MM-DD calendar date by deltaMonths, clamping the day to the target month's length
+ * (e.g. Jan 31 + 1 month -> Feb 28).
+ */
+export function shiftDateKeyMonths(dateKey: string, deltaMonths: number): string {
+  const parts = dateKey.split("-").map(Number);
+  const year = parts[0];
+  const month = parts[1];
+  const day = parts[2];
+  if (!year || !month || !day) return dateKey;
+  const totalMonths = year * 12 + (month - 1) + deltaMonths;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth1 = (((totalMonths % 12) + 12) % 12) + 1;
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth1, 0)).getUTCDate();
+  const targetDay = Math.min(day, lastDay);
+  return `${String(targetYear).padStart(4, "0")}-${String(targetMonth1).padStart(2, "0")}-${String(targetDay).padStart(2, "0")}`;
+}
+
+/**
  * Returns the next local Monday strictly after `todayKey` (Sun -> +1d, Mon -> +7d, ..., Sat -> +2d).
  */
 export function nextMondayDateKey(todayKey: string): string {

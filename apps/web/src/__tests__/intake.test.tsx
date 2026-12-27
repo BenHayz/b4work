@@ -44,6 +44,7 @@ const rowOf = (title: string) =>
 describe("Intake", () => {
   afterEach(() => {
     cleanup();
+    localStorage.clear();
     vi.restoreAllMocks();
     resetItemMutationStateForTests();
   });
@@ -165,5 +166,40 @@ describe("Intake", () => {
         scheduledFor: undefined,
       }),
     );
+  });
+
+  it("shows since dates on put-off Later rows, hides it on unspaced tasks, and toggles sort order", async () => {
+    const older = makeItem("Paint the shed", {
+      waitingOn: "date",
+      meta: { waitingSince: "2026-10-05T12:00:00.000Z" },
+    });
+    const newer = makeItem("Clean garage", {
+      waitingOn: "date",
+      meta: { waitingSince: "2026-12-10T12:00:00.000Z" },
+    });
+    const unspaced = makeItem("Sort photos");
+    openIntake({ nowhereElse: [unspaced], putOff: [newer, older] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Later (3)" }));
+    // Defaults to Longest first, with unspaced/never-put-off tasks predictably last
+    expect(shownItems()).toEqual(["Paint the shed", "Clean garage", "Sort photos"]);
+    expect(rowOf("Paint the shed").getByText("since Oct 5")).toBeTruthy();
+    expect(rowOf("Clean garage").getByText("since Dec 10")).toBeTruthy();
+    expect(rowOf("Sort photos").queryByText(/^since /)).toBeNull();
+
+    // Snooze on an item already in Later omits the redundant Later option and includes In a month
+    fireEvent.click(
+      rowOf("Paint the shed").getByRole("button", { name: 'Snooze "Paint the shed"' }),
+    );
+    expect(screen.queryByRole("menuitem", { name: /^Later/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /^In a month/ })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Toggle to Newest first and back to Longest first
+    fireEvent.click(screen.getByRole("radio", { name: "Newest first" }));
+    expect(shownItems()).toEqual(["Clean garage", "Paint the shed", "Sort photos"]);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Longest first" }));
+    expect(shownItems()).toEqual(["Paint the shed", "Clean garage", "Sort photos"]);
   });
 });

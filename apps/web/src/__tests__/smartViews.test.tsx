@@ -236,6 +236,42 @@ describe("Views", () => {
     expect(overdue.unscheduled).toBe(false);
   });
 
+  it("includes the built-in Untouched for a long time view and saves Not changed for filters", async () => {
+    const { listItems } = openViews({ viewId: "builtin:untouched" });
+    await screen.findByText("Crash report");
+    expect(button("Untouched for a long time").getAttribute("aria-pressed")).toBe("true");
+    expect(listItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusGroup: ["backlog", "todo"],
+        waitingOn: "none",
+        updatedBefore: "2026-09-23",
+        sortBy: "updatedAt",
+        sortDir: "asc",
+        includeCompleted: false,
+      }),
+    );
+    expect(screen.getAllByText(/Last change Dec 20/).length).toBeGreaterThan(0);
+
+    const createView = vi.spyOn(api, "createSmartView").mockImplementation(async (input) => ({
+      smartView: { ...REPLIES, ...input, id: "stale-30" },
+    }));
+    fireEvent.click(button("New view"));
+    choose("View name", "Stale 30d");
+    choose("Not changed for", "30");
+    fireEvent.click(button("Save view"));
+    await screen.findByText('Created view "Stale 30d"');
+    expect(createView.mock.lastCall?.[0]).toEqual({
+      name: "Stale 30d",
+      filter: {
+        spaceId: undefined,
+        blockedState: "all",
+        dueWindow: "any",
+        untouchedDays: 30,
+        includeCompleted: false,
+      },
+    });
+  });
+
   it("shows the local calendar day in the Archived view across time zones (#31)", async () => {
     const nodeEnv = (globalThis as { process?: { env: Record<string, string | undefined> } })
       .process?.env;

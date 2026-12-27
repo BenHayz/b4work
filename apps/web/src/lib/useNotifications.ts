@@ -22,6 +22,10 @@ export function useNotifications(
   return (alert) =>
     void tellUser(alert, () => {
       if (alert.itemId) return openItem(alert.itemId);
+      if (alert.route === "/today") {
+        void navigate({ to: "/today" });
+        return;
+      }
       const space = bootstrap?.spaces.find((entry) => entry.space.id === alert.spaceId)?.space;
       if (bootstrap && !areAgentsOn(bootstrap, null) && space) {
         // Only some Spaces have agents, so there is no page for all of them

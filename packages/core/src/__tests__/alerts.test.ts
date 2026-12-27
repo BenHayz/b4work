@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Alert, SlimEventNotification } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
@@ -244,5 +247,142 @@ describe("what the user hears about right away", () => {
     core.undoBatch("batch-1", CLAUDE);
     expect(core.getItem(itemId)?.waitingOn).toBe("me");
     expect(hear()).toEqual([]);
+  });
+});
+
+describe("opt-in morning summary notification", () => {
+  const local = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute);
+
+  it("stays off by default, refuses agent edits, and validates start time", () => {
+    const core = new B4WorkCore(":memory:");
+    try {
+      expect(core.getReminderSettings()).toEqual({
+        morningReminderEnabled: false,
+        morningReminderTime: "09:00",
+        calendarFeedReminders: false,
+      });
+
+      core.createItem({ title: "Pay the rent", dueAt: "2026-12-27T23:59:59.000Z" });
+      expect(core.checkMorningReminder(local(27, 9, 0))).toBeNull();
+
+      expect(() =>
+        core.updateReminderSettings({ morningReminderEnabled: true }, CLAUDE),
+      ).toThrowError(/Only a human user/);
+      expect(() => core.updateReminderSettings({ morningReminderTime: "25:00" })).toThrowError(
+        /24-hour time/,
+      );
+      expect(() => core.updateReminderSettings({ morningReminderTime: "9am" })).toThrowError(
+        /24-hour time/,
+      );
+    } finally {
+      core.close();
+    }
+  });
+
+  it("fires once per local day at or after the configured start time and persists across restarts", () => {
+    const dir = mkdtempSync(join(tmpdir(), "b4work-morning-reminder-"));
+    const dbPath = join(dir, "state.sqlite");
+    const core1 = new B4WorkCore(dbPath);
+    try {
+      core1.updateReminderSettings({ morningReminderEnabled: true, morningReminderTime: "08:30" });
+      core1.createItem({ title: "Pay the rent", dueAt: "2026-12-27T23:59:59.000Z" });
+      core1.createItem({ title: "Send invoice", dueAt: "2026-12-25T23:59:59.000Z" });
+      core1.createItem({ title: "Call plumber", scheduledFor: "2026-12-26" });
+
+      const emitted: Alert[] = [];
+      const stopListening = core1.onAlert((alert) => emitted.push(alert));
+
+      // Before configured start time: quiet
+      expect(core1.checkMorningReminder(local(27, 8, 29))).toBeNull();
+      expect(emitted).toEqual([]);
+
+      // At start time: emits ONE concise alert opening Today
+      const first = core1.checkMorningReminder(local(27, 8, 30));
+      expect(first).toEqual({
+        id: "morning-reminder:2026-12-27",
+        topic: "morning-reminder",
+        title: "Due today",
+        text: "Pay the rent, and 2 more",
+        itemId: null,
+        spaceId: null,
+        route: "/today",
+      });
+      expect(emitted).toEqual([first]);
+
+      // Does not repeat later the same day
+      expect(core1.checkMorningReminder(local(27, 10, 0))).toBeNull();
+      stopListening();
+    } finally {
+      core1.close();
+    }
+
+    // Reopen the database to simulate a daemon restart: still does not repeat the same day
+    const core2 = new B4WorkCore(dbPath);
+    try {
+      expect(core2.checkMorningReminder(local(27, 11, 0))).toBeNull();
+      // Next local day: quiet before 08:30, then fires once at 08:30
+      expect(core2.checkMorningReminder(local(28, 8, 29))).toBeNull();
+      expect(core2.checkMorningReminder(local(28, 8, 30))).toMatchObject({
+        id: "morning-reminder:2026-12-28",
+        topic: "morning-reminder",
+        title: "Overdue",
+        text: "Send invoice, and 2 more",
+        route: "/today",
+      });
+    } finally {
+      core2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("prioritizes due today over overdue over left from earlier, deduplicates, and skips when nothing qualifies", () => {
+    const core = new B4WorkCore(":memory:", { clock: () => local(27, 9, 0) });
+    try {
+      core.updateReminderSettings({ morningReminderEnabled: true, morningReminderTime: "09:00" });
+
+      // Nothing qualifying: plain scheduled for today, due tomorrow, completed, archived, or put off
+      const todayOnly = core.createItem({ title: "Read book", scheduledFor: "2026-12-27" });
+      const futureDue = core.createItem({
+        title: "Tomorrow deadline",
+        dueAt: "2026-12-28T23:59:59.000Z",
+      });
+      const doneItem = core.createItem({ title: "Done item", dueAt: "2026-12-27T23:59:59.000Z" });
+      core.updateItem(doneItem.id, { completedAt: local(27, 8, 0).toISOString() });
+      const putOffItem = core.createItem({
+        title: "Put off bill",
+        dueAt: "2026-12-27T23:59:59.000Z",
+      });
+      core.updateItem(putOffItem.id, { scheduledFor: "2026-12-30" });
+      expect(core.checkMorningReminder(local(27, 9, 0))).toBeNull();
+
+      // Only leftover item -> "Left from earlier"
+      const leftover = core.createItem({ title: "Call plumber", scheduledFor: "2026-12-26" });
+      expect(core.checkMorningReminder(local(27, 9, 0))).toMatchObject({
+        title: "Left from earlier",
+        text: "Call plumber",
+        route: "/today",
+      });
+
+      // Next day: finish earlier items and add one that is BOTH overdue AND scheduled earlier -> deduplicated!
+      core.updateItem(todayOnly.id, { completedAt: local(27, 12, 0).toISOString() });
+      core.updateItem(futureDue.id, { completedAt: local(27, 12, 0).toISOString() });
+      core.updateItem(leftover.id, { completedAt: local(27, 12, 0).toISOString() });
+      core.createItem({
+        title: "Pay the rent",
+        scheduledFor: "2026-12-26",
+        dueAt: "2026-12-26T23:59:59.000Z",
+      });
+      expect(core.checkMorningReminder(local(28, 9, 0))).toMatchObject({
+        title: "Overdue",
+        text: "Pay the rent",
+        route: "/today",
+      });
+
+      // Next day: Today module disabled -> skips cleanly
+      core.setModuleConfig("today", { globalMode: "disabled" });
+      expect(core.checkMorningReminder(local(29, 9, 0))).toBeNull();
+    } finally {
+      core.close();
+    }
   });
 });

@@ -11,6 +11,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../lib/api.ts";
 import * as listeningTab from "../lib/listeningTab.ts";
 import { takeBackNotification, tellUser } from "../lib/notifications.ts";
 import { ToastProvider } from "../lib/toast.tsx";
@@ -193,6 +194,41 @@ describe("Notifications", () => {
       showCard(without("agents", "today"));
       expect(screen.queryByText("Notifications")).toBeNull();
     });
+
+    it("keeps the morning reminder off by default, explains when notifications are off, and saves changes when on", async () => {
+      const saveSpy = vi.spyOn(api, "updateReminderSettings").mockImplementation(async (patch) => ({
+        morningReminderEnabled: patch.morningReminderEnabled ?? true,
+        morningReminderTime: patch.morningReminderTime ?? "09:00",
+        calendarFeedReminders: patch.calendarFeedReminders ?? false,
+      }));
+
+      // Notifications off: morning reminder switch is off and disabled with explanation
+      const { unmount } = showCard();
+      const morningSwitch = screen.getByRole("switch", {
+        name: "Morning reminder",
+      }) as HTMLButtonElement;
+      expect(morningSwitch.getAttribute("aria-checked")).toBe("false");
+      expect(morningSwitch.disabled).toBe(true);
+      expect(
+        screen.getByText("Turn on notifications above to get a morning reminder."),
+      ).toBeTruthy();
+      expect(screen.queryByLabelText("Morning reminder time")).toBeNull();
+      unmount();
+
+      // Notifications on: user can enable morning reminder and pick a start time
+      allow();
+      showCard();
+      const enabledSwitch = screen.getByRole("switch", {
+        name: "Morning reminder",
+      }) as HTMLButtonElement;
+      expect(enabledSwitch.disabled).toBe(false);
+      fireEvent.click(enabledSwitch);
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith({ morningReminderEnabled: true }));
+      const timeInput = await screen.findByLabelText<HTMLInputElement>("Morning reminder time");
+      expect(timeInput.value).toBe("09:00");
+      fireEvent.change(timeInput, { target: { value: "08:15" } });
+      await waitFor(() => expect(saveSpy).toHaveBeenCalledWith({ morningReminderTime: "08:15" }));
+    });
   });
 
   it("are offered once on the Agents page", async () => {
@@ -359,6 +395,18 @@ describe("Notifications", () => {
         params: { slug: "garden" },
         search: { view: "agents" },
       });
+
+      const morning: Alert = {
+        id: "morning-reminder:2026-12-27",
+        topic: "morning-reminder",
+        title: "Due today",
+        text: "Pay the rent, and 2 more",
+        itemId: null,
+        spaceId: null,
+        route: "/today",
+      };
+      await click(makeBootstrap(), morning);
+      expect(navigate).toHaveBeenLastCalledWith({ to: "/today" });
     });
 
     it("come when a focus timer ends, also after it was made longer", async () => {
