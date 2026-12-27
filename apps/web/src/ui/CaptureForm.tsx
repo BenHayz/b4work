@@ -52,6 +52,7 @@ export function CaptureForm(props: {
     >
       <input
         ref={props.inputRef}
+        dir="auto"
         aria-label={props.label}
         value={text}
         onChange={(e) => setText(e.target.value)}

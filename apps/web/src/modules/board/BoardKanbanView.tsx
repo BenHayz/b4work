@@ -36,7 +36,7 @@ import { ViewOptions } from "./ViewOptions.tsx";
 /** More than this at once, and little of it gets done. */
 const MANY_IN_PROGRESS = 5;
 
-const CARD_TITLE = "text-left text-sm leading-snug break-words";
+const CARD_TITLE = "b4-bidi text-left text-sm leading-snug break-words";
 
 /** What every card needs to know. */
 interface CardContext {
@@ -352,7 +352,7 @@ function CollapsedColumn(props: {
           style={{ backgroundColor: status.color }}
         />
         <ColumnCount status={status} loaded={items.length} total={total} compact />
-        <span className="flex-1 text-xs font-semibold [writing-mode:vertical-rl]">
+        <span className="b4-bidi flex-1 text-xs font-semibold [writing-mode:vertical-rl]">
           {status.name}
         </span>
       </button>
@@ -400,7 +400,7 @@ function Column(props: {
           className="h-2.5 w-2.5 shrink-0 rounded-full"
           style={{ backgroundColor: status.color }}
         />
-        <h2 className="truncate text-xs font-semibold text-ink-primary">{status.name}</h2>
+        <h2 className="b4-bidi truncate text-xs font-semibold text-ink-primary">{status.name}</h2>
         <ColumnCount status={status} loaded={items.length} total={total} />
         <div className="ml-auto flex shrink-0 text-ink-secondary">
           <button
@@ -480,6 +480,7 @@ function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () 
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
+        dir="auto"
         aria-label={`New card in ${status.name}`}
         value={title}
         onChange={(e) => setTitle(e.target.value)}

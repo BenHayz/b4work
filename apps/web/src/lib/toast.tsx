@@ -8,6 +8,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { BidiSentence } from "../ui/BidiText.tsx";
 
 export interface ToastItem {
   id: string;
@@ -125,7 +126,9 @@ export function ToastProvider(props: { children: ReactNode }) {
                 : "border-border-strong bg-surface-card text-ink-primary"
             }`}
           >
-            <span className="min-w-0 flex-1">{toast.message}</span>
+            <span className="min-w-0 flex-1">
+              <BidiSentence text={toast.message} />
+            </span>
             <div className="flex shrink-0 items-center gap-1.5">
               {toast.actionLabel && toast.onAction && (
                 <button

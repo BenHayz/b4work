@@ -48,6 +48,7 @@ export function AddItemForm(props: {
   return (
     <form onSubmit={submit} className="flex flex-wrap gap-2">
       <input
+        dir="auto"
         aria-label={`Add item to ${place}`}
         value={text}
         onChange={(e) => setText(e.target.value)}

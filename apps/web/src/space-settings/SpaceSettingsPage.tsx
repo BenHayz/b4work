@@ -50,7 +50,7 @@ export function SpaceSettingsPage(props: {
           >
             <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
             <PlaceIcon color={space.color} />
-            <span className="min-w-0 truncate">{space.name}</span>
+            <span className="b4-bidi min-w-0 truncate">{space.name}</span>
           </Link>
           <h1 className="text-xl font-semibold text-ink-primary">Space settings</h1>
         </header>

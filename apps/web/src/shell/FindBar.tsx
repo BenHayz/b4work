@@ -151,6 +151,7 @@ export function FindBar({ ref }: { ref?: Ref<FindBarHandle> }) {
       <input
         ref={inputRef}
         type="search"
+        dir="auto"
         aria-label="Find on page"
         value={query}
         onChange={(event) => {

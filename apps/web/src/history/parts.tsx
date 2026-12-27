@@ -2,6 +2,7 @@ import type { FieldChange } from "@b4work/contracts";
 import { Search } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatHumanDateKey } from "../lib/date.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 
 export function UndoneTag() {
   return (
@@ -28,8 +29,15 @@ export function FieldChanges(props: { changes: readonly FieldChange[]; max?: num
     <ul className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-ink-secondary">
       {changes.slice(0, max).map(({ field, label, before, after }) => (
         <li key={field} className="min-w-0 break-words">
-          {label}: {before !== null && <>{inWords(before)} → </>}
-          <span className="text-ink-primary">{after === null ? "none" : inWords(after)}</span>
+          <Bidi className="b4-bidi">{label}</Bidi>:{" "}
+          {before !== null && (
+            <>
+              <Bidi className="b4-bidi">{inWords(before)}</Bidi> →{" "}
+            </>
+          )}
+          <span className="text-ink-primary">
+            {after === null ? "none" : <Bidi className="b4-bidi">{inWords(after)}</Bidi>}
+          </span>
         </li>
       ))}
       {changes.length > max && <li>and {changes.length - max} more</li>}
@@ -76,6 +84,7 @@ export function SearchBox(props: { label: string; onSearch: (text: string) => vo
       <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
       <input
         type="search"
+        dir="auto"
         aria-label={props.label}
         placeholder="Search"
         value={text}

@@ -96,6 +96,7 @@ export function HabitDialog(props: {
           Name
           <input
             required
+            dir="auto"
             maxLength={120}
             value={draft.title}
             onChange={(e) => change({ title: e.target.value })}

@@ -328,6 +328,11 @@ dialog,
   app-region: none;
 }
 
+/* User-written text resolves its own reading direction per line while the app stays in English */
+.b4-bidi {
+  unicode-bidi: plaintext;
+}
+
 /* The hidden copy of the text is as tall as the text itself, and stretches the text box with it */
 .b4-autogrow {
   display: grid;
@@ -344,6 +349,7 @@ dialog,
 .b4-autogrow::after {
   content: attr(data-value) " ";
   visibility: hidden;
+  unicode-bidi: plaintext;
 }
 .b4-autogrow > textarea {
   resize: none;

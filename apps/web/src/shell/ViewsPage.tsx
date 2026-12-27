@@ -36,6 +36,7 @@ import { useListRowFocus } from "../lib/useListRowFocus.ts";
 import { placesInLongList } from "../lib/useNearScreen.ts";
 import { useStoredState } from "../lib/useStoredState.ts";
 import { useOfferUndo } from "../lib/useUndoableChange.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { ItemBadges } from "../ui/ItemBadges.tsx";
 import { ItemMenu } from "../ui/ItemMenu.tsx";
@@ -87,13 +88,19 @@ function readGrouping(stored: unknown): Grouping {
   return grouping in WAITING_OTHER_GROUPINGS ? (grouping as Grouping) : "none";
 }
 
-function formatWaitingDetails(item: Item, todayKey: string): string | null {
+function formatWaitingDetails(item: Item, todayKey: string): ReactNode | null {
   const note = item.waitingNote?.trim() || null;
   const sinceIso =
     typeof item.meta.waitingSince === "string" ? item.meta.waitingSince : item.updatedAt;
   const duration = formatWaitingDuration(sinceIso, todayKey);
-  if (note && duration) return `${note} · ${duration}`;
-  if (note) return note;
+  if (note && duration) {
+    return (
+      <>
+        <Bidi className="b4-bidi">{note}</Bidi> · {duration}
+      </>
+    );
+  }
+  if (note) return <Bidi className="b4-bidi">{note}</Bidi>;
   if (duration) return `Waiting ${duration}`;
   return null;
 }
@@ -308,7 +315,7 @@ export function ViewsPage(props: {
       <fieldset aria-label="Views" className="flex flex-wrap items-center gap-1.5">
         {[...builtinViews, ...savedViews].map((view) => (
           <Pill key={view.id} pressed={view.id === viewId} onClick={() => showView(view.id)}>
-            <span className="truncate">{view.name}</span>
+            <span className="b4-bidi truncate">{view.name}</span>
           </Pill>
         ))}
       </fieldset>
@@ -336,7 +343,9 @@ export function ViewsPage(props: {
         <header className="space-y-3 border-b border-border-subtle p-3">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold break-words text-ink-primary">{title}</h2>
+              <h2 className="b4-bidi text-sm font-semibold break-words text-ink-primary">
+                {title}
+              </h2>
               {builtinView && (
                 <p className="text-xs text-ink-secondary">{builtinView.description}</p>
               )}
@@ -445,11 +454,14 @@ export function ViewsPage(props: {
             )}
           </Notice>
         ) : found.items.length === 0 ? (
-          <Notice>No items match “{title}” right now.</Notice>
+          <Notice>
+            No items match “<Bidi>{title}</Bidi>” right now.
+          </Notice>
         ) : visibleItems.length === 0 ? (
           <Notice>
             {found.remaining > 0 ? "None of the loaded items match" : "No items match"} “
-            {searchText.trim()}”. <TextButton onClick={() => setSearchText("")}>Clear</TextButton>
+            <Bidi>{searchText.trim()}</Bidi>”.{" "}
+            <TextButton onClick={() => setSearchText("")}>Clear</TextButton>
           </Notice>
         ) : (
           <div ref={rowFocus.containerRef} onFocusCapture={rowFocus.onFocusCapture}>
@@ -610,7 +622,7 @@ function SectionHeading(props: { section: ItemSection }) {
   return (
     <h3 className="flex items-center gap-2 border-b border-border-subtle bg-surface-card/40 px-3 py-1.5 text-xs font-semibold text-ink-primary">
       <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-      <span className="truncate">{label}</span>
+      <span className="b4-bidi truncate">{label}</span>
       <span className="font-normal text-ink-muted">{items.length}</span>
     </h3>
   );

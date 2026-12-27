@@ -7,6 +7,7 @@ import { BLOCKED_STATES, DUE_WINDOWS } from "../../lib/filterChoices.ts";
 import { isDuplicateGlobalLabel } from "../../lib/labels.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { Pill } from "../../ui/Pill.tsx";
 import { SearchField } from "../../ui/SearchField.tsx";
@@ -216,7 +217,7 @@ function Choices<Value extends string>(props: {
                   style={{ backgroundColor: option.color }}
                 />
               )}
-              {option.label}
+              <span className="b4-bidi truncate">{option.label}</span>
             </Pill>
           );
         })}
@@ -232,7 +233,8 @@ function ActiveFilterChip(props: { filter: ActiveFilter; onRemove: () => void })
       <span className="truncate">
         {value ? (
           <>
-            <span className="text-ink-secondary">{field}:</span> {value}
+            <span className="text-ink-secondary">{field}:</span>{" "}
+            <Bidi className="b4-bidi">{value}</Bidi>
           </>
         ) : (
           field
@@ -293,7 +295,7 @@ function SavedViews(props: { filtering: SpaceFiltersController }) {
                 onClick={filtering.updateActiveView}
                 className={QUIET_BUTTON}
               >
-                Update “{activeView.name}”
+                Update “<Bidi>{activeView.name}</Bidi>”
               </button>
             )}
             <button
@@ -322,7 +324,7 @@ function SavedViewPill(props: {
   if (!props.isActive) {
     return (
       <Pill pressed={false} onClick={props.onShow}>
-        {name}
+        <span className="b4-bidi truncate">{name}</span>
       </Pill>
     );
   }
@@ -332,7 +334,7 @@ function SavedViewPill(props: {
         type="button"
         aria-pressed={true}
         onClick={props.onShow}
-        className="rounded-full py-1 pr-1 pl-2.5 outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+        className="b4-bidi rounded-full py-1 pr-1 pl-2.5 outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
       >
         {name}
       </button>
@@ -367,6 +369,7 @@ function NameForm(props: {
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
+        dir="auto"
         aria-label="Name of the view"
         value={name}
         maxLength={60}

@@ -50,6 +50,7 @@ import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { PendingProposalsNotice } from "../modules/agents/PendingProposalsNotice.tsx";
 import { PageMentions } from "../modules/pages/PageMentions.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
+import { Bidi } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { CompleteButton } from "../ui/CompleteButton.tsx";
 import { DraftProblem } from "../ui/DraftProblem.tsx";
@@ -421,7 +422,7 @@ export function OpenItem(props: {
                 className="-ml-1 inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <PlaceIcon color={entry.space.color} />
-                <span className="truncate">{entry.space.name}</span>
+                <span className="b4-bidi truncate">{entry.space.name}</span>
               </Link>
             )}
             {isSaving && <span className="b4-appear-late shrink-0 text-ink-muted">Saving…</span>}
@@ -558,7 +559,9 @@ export function OpenItem(props: {
               className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded text-xs text-ink-secondary outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
             >
               <CornerLeftUp className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Part of {parent.title}</span>
+              <span className="truncate">
+                Part of <Bidi className="b4-bidi">{parent.title}</Bidi>
+              </span>
             </button>
           )}
           <div className="flex items-start gap-2.5">

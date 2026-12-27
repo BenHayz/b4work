@@ -29,14 +29,14 @@ export function FocusSessions(props: {
                 <button
                   type="button"
                   onClick={() => onOpenItem(itemId)}
-                  className="max-w-full rounded text-left break-words text-ink-primary outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                  className="b4-bidi max-w-full rounded text-left break-words text-ink-primary outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {name}
                 </button>
               ) : (
-                <span className="break-words text-ink-primary">{name}</span>
+                <span className="b4-bidi break-words text-ink-primary">{name}</span>
               )}
-              {note && <p className="break-words text-ink-secondary">{note}</p>}
+              {note && <p className="b4-bidi break-words text-ink-secondary">{note}</p>}
             </div>
             {detailOf && <span className="py-1 text-ink-muted">{detailOf(session)}</span>}
             <button

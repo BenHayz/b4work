@@ -301,6 +301,7 @@ export function SearchWindow(props: {
         <ModeIcon className="h-4 w-4 shrink-0 text-ink-secondary" />
         <input
           ref={inputRef}
+          dir="auto"
           role="combobox"
           aria-label={label}
           aria-expanded="true"

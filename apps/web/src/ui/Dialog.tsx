@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useWarnBeforeUnload } from "../lib/beforeUnload.ts";
+import { BidiSentence } from "./BidiText.tsx";
 import { SECONDARY_BUTTON } from "./buttonStyles.ts";
 import { useModal } from "./useModal.ts";
 
@@ -118,11 +119,11 @@ export function Dialog(props: {
       } ${props.hidesPage ? "backdrop:bg-surface-base" : "backdrop:bg-black/65 backdrop:backdrop-blur-[2px]"}`}
     >
       <h2 id={titleId} className="text-base font-semibold">
-        {props.title}
+        <BidiSentence text={props.title} />
       </h2>
       <div className="mt-2 space-y-3 text-sm leading-relaxed text-ink-secondary">
         {props.about !== undefined && (
-          <p id={aboutId} className="break-words text-ink-primary">
+          <p id={aboutId} className="b4-bidi break-words text-ink-primary">
             {props.about}
           </p>
         )}

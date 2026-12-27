@@ -11,6 +11,7 @@ import {
 import { queryKeys } from "../lib/queryKeys.ts";
 import { isFindBarOpen, isModalOrDialogOpen } from "../lib/shortcutState.ts";
 import { useRestore } from "../lib/useRestore.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { LoadError } from "../ui/LoadError.tsx";
 import { isModalOpen } from "../ui/useModal.ts";
@@ -144,7 +145,9 @@ function DeletedItem({ itemId }: { itemId: string }) {
   if (!entry) return <p>There is no such item.</p>;
   return (
     <div className="space-y-3">
-      <p>“{entry.title}” is in the trash.</p>
+      <p>
+        “<Bidi>{entry.title}</Bidi>” is in the trash.
+      </p>
       {entry.parentSpaceDeleted ? (
         <p>To get it back, restore its Space first.</p>
       ) : (

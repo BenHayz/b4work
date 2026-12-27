@@ -667,6 +667,40 @@ function hydratePreviewCallouts(
   }
 }
 
+const AUTO_DIR_TOP_LEVEL_TAGS = new Set([
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "blockquote",
+  "ul",
+  "ol",
+  "dl",
+  "details",
+]);
+
+/**
+ * Sets `dir="auto"` on top-level rendered blocks so Arabic/Hebrew paragraphs, headings, lists,
+ * checklists, blockquotes, callouts, and tables automatically flip to RTL (including bullets,
+ * numbers, checkboxes, and blockquote bars). Nested elements are intentionally left without `dir`
+ * because the HTML spec makes `dir="auto"` skip descendants that carry any `dir` attribute.
+ */
+function hydrateAutoDirection(container: HTMLElement): void {
+  for (const child of Array.from(container.children)) {
+    const tag = child.tagName.toLowerCase();
+    if (
+      AUTO_DIR_TOP_LEVEL_TAGS.has(tag) ||
+      (tag === "div" &&
+        (child.hasAttribute("data-callout") || child.classList.contains("tableWrapper")))
+    ) {
+      child.setAttribute("dir", "auto");
+    }
+  }
+}
+
 /**
  * Renders full GFM Markdown (tables, images, H1–H6, checklists, blockquotes, callouts, fenced code)
  * into strictly allowlist-sanitized HTML with post-sanitization callouts, clickable `[[Wiki-Links]]`,
@@ -729,5 +763,6 @@ export function markdownToSafePreviewHtml(
   }
   if (options?.interactiveChecklists) hydrateInteractiveChecklists(outDoc.body, markdown);
   if (options?.mentionedItem) hydrateLinkedChecklistBoxes(outDoc.body, options.mentionedItem);
+  hydrateAutoDirection(outDoc.body);
   return outDoc.body.innerHTML.trim();
 }

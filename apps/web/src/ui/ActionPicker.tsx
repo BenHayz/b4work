@@ -332,7 +332,7 @@ export function ActionPicker(props: {
         }}
         className={triggerClassName}
       >
-        <span className="min-w-0 truncate">{buttonText}</span>
+        <span className="b4-bidi min-w-0 truncate">{buttonText}</span>
         <ChevronDown
           aria-hidden="true"
           className={
@@ -356,6 +356,7 @@ export function ActionPicker(props: {
           >
             <input
               ref={inputRef}
+              dir="auto"
               role="combobox"
               aria-label={searchPlaceholder}
               aria-expanded="true"
@@ -439,7 +440,7 @@ export function ActionPicker(props: {
                           />
                         </span>
                       )}
-                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      <span className="b4-bidi min-w-0 flex-1 truncate">{option.label}</span>
                       {option.detail && (
                         <span className="shrink-0 text-[11px] text-ink-muted">{option.detail}</span>
                       )}

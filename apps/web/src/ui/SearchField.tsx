@@ -19,6 +19,7 @@ export function SearchField(props: {
       <input
         ref={props.inputRef}
         type="search"
+        dir="auto"
         maxLength={200}
         aria-label={props.label}
         value={props.value}

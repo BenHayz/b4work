@@ -14,6 +14,7 @@ import { Calendar, ListChecks, Lock, type LucideIcon, Repeat } from "lucide-reac
 import type { ReactNode } from "react";
 import { dayInWords, formatHumanDateKey } from "../lib/date.ts";
 import { formatNumberDisplay } from "../lib/numbers.ts";
+import { Bidi } from "./BidiText.tsx";
 import { DueBadge } from "./DueBadge.tsx";
 import { LabelPill } from "./LabelPill.tsx";
 import { PriorityBadge } from "./PriorityBadge.tsx";
@@ -82,7 +83,7 @@ export function WaitingBadge(props: {
       }
       return (
         <Badge title={note} maxWidth="max-w-[min(13rem,100%)]">
-          Waiting: {note}
+          Waiting: <Bidi className="b4-bidi">{note}</Bidi>
         </Badge>
       );
     case "date":
@@ -92,20 +93,37 @@ export function WaitingBadge(props: {
   }
 }
 
-function describeField(field: FieldDefinition, value: unknown): string | null {
+function describeField(field: FieldDefinition, value: unknown): ReactNode | null {
   if (value === undefined || value === null || value === "" || value === false) return null;
+  const label = <Bidi className="b4-bidi">{field.label}</Bidi>;
   switch (field.type) {
     case "checkbox":
     case "url":
-      return field.label;
+      return label;
     case "date":
-      return `${field.label}: ${formatHumanDateKey(String(value).slice(0, 10))}`;
+      return (
+        <>
+          {label}: {formatHumanDateKey(String(value).slice(0, 10))}
+        </>
+      );
     case "rating":
-      return `${field.label}: ${String(value)}/5`;
+      return (
+        <>
+          {label}: {String(value)}/5
+        </>
+      );
     case "number":
-      return typeof value === "number" ? `${field.label}: ${formatNumberDisplay(value)}` : null;
+      return typeof value === "number" ? (
+        <>
+          {label}: {formatNumberDisplay(value)}
+        </>
+      ) : null;
     default:
-      return `${field.label}: ${String(value)}`;
+      return (
+        <>
+          {label}: <Bidi className="b4-bidi">{String(value)}</Bidi>
+        </>
+      );
   }
 }
 
@@ -116,7 +134,13 @@ export function ParentBadge(props: {
 }) {
   const { parentId, parentTitle } = props.item;
   if (!parentId) return null;
-  const text = parentTitle ? `↳ ${parentTitle}` : "Subtask";
+  const content = parentTitle ? (
+    <>
+      ↳ <Bidi className="b4-bidi">{parentTitle}</Bidi>
+    </>
+  ) : (
+    "Subtask"
+  );
   const maxWidth = "max-w-[min(12rem,100%)]";
   if (props.onOpenParent && parentTitle) {
     return (
@@ -129,13 +153,13 @@ export function ParentBadge(props: {
         }}
         className={`relative z-10 inline-flex ${maxWidth} shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-4 ${TONE.plain} outline-hidden hover:bg-ink-secondary/20 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent`}
       >
-        <span className="min-w-0 truncate">{text}</span>
+        <span className="min-w-0 truncate">{content}</span>
       </button>
     );
   }
   return (
     <Badge title={parentTitle ?? undefined} maxWidth={maxWidth}>
-      {text}
+      {content}
     </Badge>
   );
 }
@@ -193,7 +217,7 @@ export function ItemBadges(props: {
                 className="mr-1 inline-block h-1.5 w-1.5 rounded-full align-middle"
                 style={{ backgroundColor: place.color }}
               />
-              {place.name}
+              <Bidi className="b4-bidi">{place.name}</Bidi>
             </Badge>
           ),
       )}

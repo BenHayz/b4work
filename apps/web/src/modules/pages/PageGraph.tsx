@@ -81,7 +81,7 @@ export function PageGraph(props: {
           {spaces.map(([name, node]) => (
             <li key={name} className="flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full" style={{ backgroundColor: colorOf(node) }} />
-              {name}
+              <span className="b4-bidi">{name}</span>
             </li>
           ))}
         </ul>
@@ -95,7 +95,7 @@ export function PageGraph(props: {
                 <button
                   type="button"
                   onClick={() => open(page)}
-                  className="text-link block max-w-full truncate rounded -outline-offset-1 hover:underline"
+                  className="b4-bidi text-link block max-w-full truncate rounded -outline-offset-1 hover:underline"
                 >
                   {page.title}
                 </button>
@@ -212,7 +212,7 @@ function Picture(props: {
                 />
                 {title && (
                   <span
-                    className={`absolute truncate rounded bg-surface-base/80 px-1 text-[11px] leading-4 ${
+                    className={`b4-bidi absolute truncate rounded bg-surface-base/80 px-1 text-[11px] leading-4 ${
                       isOpen || node.id === activeId
                         ? "font-semibold text-ink-primary"
                         : "text-ink-secondary"

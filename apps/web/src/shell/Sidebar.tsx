@@ -437,7 +437,9 @@ function PinnedThing(props: {
           color={entityType === "smart_view" ? null : pin.spaceColor}
           icon={entityType === "smart_view" ? pin.icon : undefined}
         />
-        <span className={`truncate ${isDone ? "text-ink-muted line-through" : ""}`}>{title}</span>
+        <span className={`b4-bidi truncate ${isDone ? "text-ink-muted line-through" : ""}`}>
+          {title}
+        </span>
       </button>
       <button
         type="button"

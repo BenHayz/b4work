@@ -4,6 +4,7 @@ import { CalendarClock, Repeat } from "lucide-react";
 import type { CSSProperties } from "react";
 import { dayInWords, formatHumanDateKey } from "../../lib/date.ts";
 import { startTimeOf } from "../../lib/timeOfDay.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { CompleteButton } from "../../ui/CompleteButton.tsx";
 import { Badge, ParentBadge, WaitingBadge } from "../../ui/ItemBadges.tsx";
 import { type CalendarContext, spaceOf } from "./context.ts";
@@ -93,8 +94,8 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
           }
           onClick={() => context.onOpenItem(item.id)}
           className={`block w-full text-left leading-4 outline-hidden after:absolute after:inset-0 after:rounded focus-visible:after:ring-2 focus-visible:after:ring-accent ${
-            whole ? "break-words" : "truncate"
-          } ${
+            startTime ? "" : "b4-bidi"
+          } ${whole ? "break-words" : "truncate"} ${
             isClosed
               ? "text-ink-muted line-through"
               : isComing
@@ -102,8 +103,14 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
                 : "text-ink-primary"
           }`}
         >
-          {startTime && <span className="text-ink-secondary">{startTime} </span>}
-          {displayTitle}
+          {startTime ? (
+            <>
+              <span className="text-ink-secondary">{startTime} </span>
+              <Bidi className="b4-bidi">{displayTitle}</Bidi>
+            </>
+          ) : (
+            displayTitle
+          )}
           {/* The looks say the same (when parentTitle is set, aria-label carries the full text) */}
           {!item.parentTitle && (
             <span className="sr-only">

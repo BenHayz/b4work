@@ -49,6 +49,7 @@ export function StatusDialog(props: { spaceId: string; status?: Status; onClose:
         Name
         <input
           required
+          dir="auto"
           maxLength={48}
           value={name}
           onChange={(event) => setName(event.target.value)}

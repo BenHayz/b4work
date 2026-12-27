@@ -49,7 +49,7 @@ export function AnswerButtons(props: {
       )}
       className={`${isRecommended ? PRIMARY_BUTTON : SECONDARY_BUTTON} max-w-full text-left`}
     >
-      <span className="min-w-0 break-words">{text}</span>
+      <span className="b4-bidi min-w-0 break-words">{text}</span>
       {isRecommended && <span className="font-normal opacity-80">Recommended</span>}
     </button>
   ));
@@ -83,7 +83,7 @@ export function QuestionAnswerButtons(props: {
         }}
         className={`${isRecommended ? PRIMARY_BUTTON : SECONDARY_BUTTON} max-w-full text-left`}
       >
-        <span className="min-w-0 break-words">{text}</span>
+        <span className="b4-bidi min-w-0 break-words">{text}</span>
         {isRecommended && <span className="font-normal opacity-80">Recommended</span>}
       </button>
     );

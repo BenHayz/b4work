@@ -26,9 +26,11 @@ export function PageMentions(props: {
               >
                 <Icon className="mt-0.5 h-4 w-4 shrink-0 text-ink-secondary" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm text-ink-primary">{mention.title}</span>
+                  <span className="b4-bidi block truncate text-sm text-ink-primary">
+                    {mention.title}
+                  </span>
                   {mention.snippet && (
-                    <span className="mt-0.5 line-clamp-2 text-xs text-ink-secondary">
+                    <span className="b4-bidi mt-0.5 line-clamp-2 text-xs text-ink-secondary">
                       {mention.snippet}
                     </span>
                   )}

@@ -45,7 +45,7 @@ export function ItemNumbers(props: {
         {statuses.map(({ id, name, color, items }) => (
           <NumberChip key={id} count={items} onClick={show({ statusIds: [id] })}>
             <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-            <span className="truncate">{name}</span>
+            <span className="b4-bidi truncate">{name}</span>
           </NumberChip>
         ))}
       </ul>

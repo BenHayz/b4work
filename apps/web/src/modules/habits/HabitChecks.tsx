@@ -32,7 +32,7 @@ export function HabitChecks(props: { habits: readonly HabitWithProgress[]; dateK
                 {completed && <Check className="h-3 w-3 text-zinc-950" strokeWidth={3} />}
               </span>
               <span
-                className={`min-w-0 flex-1 truncate text-sm ${
+                className={`b4-bidi min-w-0 flex-1 truncate text-sm ${
                   completed ? "text-ink-secondary" : "text-ink-primary"
                 }`}
               >

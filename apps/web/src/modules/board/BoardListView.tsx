@@ -205,7 +205,7 @@ function Section(props: {
               className="h-2.5 w-2.5 shrink-0 rounded-full"
               style={{ backgroundColor: section.color }}
             />
-            <span className="truncate">{section.label}</span>
+            <span className="b4-bidi truncate">{section.label}</span>
             <span className="font-normal text-ink-muted">
               {loaded < total ? `${loaded} of ${total}` : total}
             </span>
@@ -281,6 +281,7 @@ function InlineAdd(props: { view: SpaceViewProps; section: ItemSection; onClose:
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
+        dir="auto"
         aria-label={`New item in ${section.label}`}
         value={title}
         onChange={(e) => setTitle(e.target.value)}

@@ -27,7 +27,7 @@ export function FocusTimerButton(props: {
       }`}
     >
       <Timer className={`h-3.5 w-3.5 shrink-0 ${isDone ? "text-success" : "text-accent"}`} />
-      {!props.compact && <span className="min-w-0 flex-1 truncate text-left">{label}</span>}
+      {!props.compact && <span className="b4-bidi min-w-0 flex-1 truncate text-left">{label}</span>}
       <span className={`shrink-0 tabular-nums ${isDone ? "text-success" : ""}`}>
         {isDone ? "Time is up" : formatCountdownMmSs(remainingSec)}
       </span>

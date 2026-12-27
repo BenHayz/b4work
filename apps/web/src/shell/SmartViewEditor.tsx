@@ -15,6 +15,7 @@ import { PRIORITIES } from "../lib/priority.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useOfferUndo } from "../lib/useUndoableChange.ts";
 import { waitingOnChoices } from "../lib/waitingOn.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Pill } from "../ui/Pill.tsx";
 
@@ -118,7 +119,13 @@ export function SmartViewEditor(props: {
       className="space-y-4 rounded-lg border border-border-strong bg-surface-elevated p-4 text-xs"
     >
       <h2 className="text-sm font-semibold text-ink-primary">
-        {view ? `Edit "${view.name}"` : "New view"}
+        {view ? (
+          <>
+            Edit "<Bidi className="b4-bidi">{view.name}</Bidi>"
+          </>
+        ) : (
+          "New view"
+        )}
       </h2>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -126,6 +133,7 @@ export function SmartViewEditor(props: {
           <input
             // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
             autoFocus
+            dir="auto"
             maxLength={60}
             value={name}
             onChange={(e) => setName(e.target.value)}
