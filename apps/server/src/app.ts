@@ -28,8 +28,10 @@ import {
   ListPagesQuerySchema,
   ListTrashQuerySchema,
   MAX_FILE_BYTES,
+  MergeLabelsInputSchema,
   ModuleIdSchema,
   PresetIdSchema,
+  PromoteLabelInputSchema,
   type ProposalDiffSummary,
   ProposalStatusSchema,
   PurgeTrashInputSchema,
@@ -1462,7 +1464,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       core.assertAgentsAllowedForAgent(spaceId);
     }
     const includeGlobal = c.req.query("includeGlobal") === "true";
-    const labels = core.listLabels({ spaceId, includeGlobal });
+    const includeCounts = !isAgent && c.req.query("includeCounts") === "true";
+    const labels = core.listLabels({ spaceId, includeGlobal, includeCounts });
     if (isAgent) {
       const access = core.getAgentAccess();
       return c.json({
@@ -1478,6 +1481,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const body = await readJsonBody(c.req.raw);
     const label = commands.execute("labels.create", body, resolveMutationOptions(c.req.raw));
     return c.json({ label }, 201);
+  });
+
+  app.post("/api/labels/merge", async (c) => {
+    const input = MergeLabelsInputSchema.parse(await readJsonBody(c.req.raw));
+    const result = core.mergeLabels(input, resolveMutationOptions(c.req.raw));
+    return c.json(result);
+  });
+
+  app.post("/api/labels/:id/promote", async (c) => {
+    const raw = await readJsonBody(c.req.raw);
+    const input = PromoteLabelInputSchema.parse(raw ?? {});
+    const result = core.promoteLabel(c.req.param("id"), input, resolveMutationOptions(c.req.raw));
+    return c.json(result);
   });
 
   app.patch("/api/labels/:id", async (c) => {
@@ -2330,9 +2346,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.get("/api/search", (c) => {
     const rawSpaceId = c.req.query("spaceId");
     const rawLabelId = c.req.query("labelId");
-    if (rawSpaceId === "" || rawLabelId === "") {
+    const rawLabelIds = c.req.queries("labelIds");
+    if (rawSpaceId === "" || rawLabelId === "" || rawLabelIds?.some((v) => v === "")) {
       throw new B4WorkError("VALIDATION", "Filter ID query parameters must be non-empty or 'null'");
     }
+    const joinedLabelIds =
+      rawLabelIds && rawLabelIds.length > 0 ? rawLabelIds.join(",") : undefined;
     const parsed = SearchQuerySchema.parse({
       q: c.req.query("q") ?? "",
       limit: c.req.query("limit") || undefined,
@@ -2342,9 +2361,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       priority: c.req.query("priority") || undefined,
       waitingOn: c.req.query("waitingOn") || undefined,
       labelId: rawLabelId,
+      labelIds: joinedLabelIds,
       includeArchived: c.req.query("includeArchived") || undefined,
     });
     const searchSpaceId = parsed.spaceId === "null" ? null : parsed.spaceId;
+    const searchLabelIds = Array.from(
+      new Set([...(parsed.labelIds ?? []), ...(parsed.labelId ?? [])]),
+    );
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
     let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
     if (isAgent) {
@@ -2361,7 +2384,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       status: parsed.status,
       priority: parsed.priority,
       waitingOn: parsed.waitingOn,
-      labelId: parsed.labelId,
+      ...(searchLabelIds.length > 0 ? { labelIds: searchLabelIds } : {}),
       includeArchived: parsed.includeArchived === "true",
     });
     return c.json({ query: parsed.q, results });

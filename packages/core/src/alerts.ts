@@ -10,7 +10,7 @@ const HEARD_OF: ReadonlySet<string> = new Set([EMAIL_ACTOR.id, T3_ACTOR.id]);
 
 /**
  * What to tell the user about a change, or null when it can wait. Agents that need them can't, and
- * neither can one that has stopped, or email that no longer works.
+ * neither can one that has stopped, or email that needs their attention.
  */
 export function describeAlert(ctx: CoreContext, event: SlimEventNotification): Alert | null {
   if (event.actorType === "user") return null;

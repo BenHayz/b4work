@@ -26,8 +26,15 @@ export interface SearchOptions {
   priority?: ItemPriority;
   waitingOn?: SearchWaitingFilter;
   labelId?: string;
+  labelIds?: readonly string[];
   /** Also finds archived items, after the others that fit as well. */
   includeArchived?: boolean;
+}
+
+function resolveLabelIds(options: SearchOptions): string[] {
+  return Array.from(
+    new Set([...(options.labelIds ?? []), ...(options.labelId ? [options.labelId] : [])]),
+  );
 }
 
 /** Part of a query, with the values for its question marks. */
@@ -85,7 +92,7 @@ export function search(
     (options.status ?? "all") !== "all" ||
     options.priority !== undefined ||
     options.waitingOn !== undefined ||
-    Boolean(options.labelId);
+    resolveLabelIds(options).length > 0;
   if (!query && !isFiltered) return [];
 
   const limit = Math.max(1, Math.min(options.limit ?? 20, 100));
@@ -153,7 +160,7 @@ function asksForItems(options: SearchOptions): boolean {
     (options.status ?? "all") !== "all" ||
     options.priority !== undefined ||
     options.waitingOn !== undefined ||
-    Boolean(options.labelId)
+    resolveLabelIds(options).length > 0
   );
 }
 
@@ -354,7 +361,8 @@ function whereItems(ctx: CoreContext, options: SearchOptions): Condition | null 
     { sql: "i.deleted_at IS NULL AND (i.space_id IS NULL OR s.deleted_at IS NULL)", values: [] },
   ];
   const add = (sql: string, ...values: string[]) => conditions.push({ sql, values });
-  const { spaceId, agentSpaceScope, status, priority, waitingOn, labelId } = options;
+  const { spaceId, agentSpaceScope, status, priority, waitingOn } = options;
+  const labelIds = resolveLabelIds(options);
   if (agentSpaceScope !== undefined) {
     const scoped = agentScopeCondition("i.space_id", agentSpaceScope);
     if (!scoped) return null;
@@ -367,7 +375,18 @@ function whereItems(ctx: CoreContext, options: SearchOptions): Condition | null 
   if (status === "open") add(`${IS_OPEN_SQL} AND i.archived_at IS NULL`);
   if (status === "done") add(`NOT ${IS_OPEN_SQL}`);
   if (priority !== undefined) add("i.priority = ?", priority);
-  if (labelId) add("EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)", labelId);
+  if (labelIds.length === 1) {
+    add(
+      "EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)",
+      labelIds[0] as string,
+    );
+  } else if (labelIds.length > 1) {
+    const placeholders = labelIds.map(() => "?").join(", ");
+    add(
+      `EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value IN (${placeholders}))`,
+      ...labelIds,
+    );
+  }
   if (waitingOn !== undefined) {
     // Where agents are off, nothing shows that something waits for one
     const { sql: withAgents, values } = scopeOf(ctx, "agents").where("i.space_id");

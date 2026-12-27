@@ -204,16 +204,20 @@ describe("POSIX host time zone parsing & detection", () => {
       const localtime = join(dir, "localtime");
       const etcTz = join(dir, "timezone");
 
-      symlinkSync("/var/db/timezone/zoneinfo/Europe/Lisbon", localtime);
-      expect(
-        detectSystemTimeZone({
-          platform: "linux",
-          localtimePath: localtime,
-          etcTimezonePath: etcTz,
-        }),
-      ).toBe("Europe/Lisbon");
+      // POSIX symlinks use forward slashes (Windows normalizes symlink targets to backslashes
+      // and never probes /etc/localtime at runtime).
+      if (process.platform !== "win32") {
+        symlinkSync("/var/db/timezone/zoneinfo/Europe/Lisbon", localtime);
+        expect(
+          detectSystemTimeZone({
+            platform: "linux",
+            localtimePath: localtime,
+            etcTimezonePath: etcTz,
+          }),
+        ).toBe("Europe/Lisbon");
+        rmSync(localtime);
+      }
 
-      rmSync(localtime);
       writeFileSync(localtime, "copied-tzif-placeholder", "utf8");
       writeFileSync(etcTz, "America/Los_Angeles\n", "utf8");
       expect(

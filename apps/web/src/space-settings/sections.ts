@@ -44,6 +44,10 @@ export interface SectionProps {
   entry: SpaceWithMeta;
   /** Those that its items can have. */
   labels: readonly Label[];
+  /** Labels across all Spaces. */
+  allLabels?: readonly Label[];
+  /** All Spaces, for naming where matching labels live. */
+  spaces?: readonly SpaceWithMeta[];
   /** The Space is gone. */
   onDeleted: () => void;
 }

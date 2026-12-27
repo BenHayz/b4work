@@ -68,6 +68,8 @@ import type {
   ListHistoryQuery,
   LogHabitInput,
   LogManualFocusSessionInput,
+  MergeLabelsInput,
+  MergeLabelsResult,
   MetricsSummary,
   ModuleId,
   Page,
@@ -78,6 +80,7 @@ import type {
   PagesGraphResponse,
   PinnedEntry,
   PresetId,
+  PromoteLabelInput,
   Proposal,
   ProposalDiffSummary,
   ProposalStatus,
@@ -688,7 +691,9 @@ export class B4WorkCore {
   // Colored Labels (Global & Per-Space)
   // -------------------------------------------------------------------------
 
-  listLabels(filter: { spaceId?: string | null; includeGlobal?: boolean } = {}): Label[] {
+  listLabels(
+    filter: { spaceId?: string | null; includeGlobal?: boolean; includeCounts?: boolean } = {},
+  ): Label[] {
     return labelsDomain.listLabels(this.ctx, filter);
   }
 
@@ -708,8 +713,23 @@ export class B4WorkCore {
     return labelsDomain.updateLabel(this.ctx, id, patch, options);
   }
 
-  deleteLabel(id: string, options: MutationOptions = {}): { deleted: true; batchId: string } {
+  deleteLabel(
+    id: string,
+    options: MutationOptions = {},
+  ): { deleted: true; batchId: string; affectedItemCount: number } {
     return labelsDomain.deleteLabel(this.ctx, id, options);
+  }
+
+  mergeLabels(input: MergeLabelsInput, options: MutationOptions = {}): MergeLabelsResult {
+    return labelsDomain.mergeLabels(this.ctx, input, options);
+  }
+
+  promoteLabel(
+    id: string,
+    input: PromoteLabelInput = {},
+    options: MutationOptions = {},
+  ): MergeLabelsResult {
+    return labelsDomain.promoteLabel(this.ctx, id, input, options);
   }
 
   // -------------------------------------------------------------------------

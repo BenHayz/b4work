@@ -34,3 +34,45 @@ describe("parseSearchQuery Space resolution", () => {
     expect(parsed.chips[0]?.label).toBe("In no Space");
   });
 });
+
+describe("parseSearchQuery multi-label #name resolution (#103)", () => {
+  const HOME = { id: "sp-home", slug: "home", name: "Home" };
+  const SHOP = { id: "sp-shop", slug: "shop", name: "Shop" };
+  const HOME_PHONE = { id: "lbl-home-phone", name: "phone", spaceId: HOME.id };
+  const SHOP_PHONE = { id: "lbl-shop-phone", name: "Phone", spaceId: SHOP.id };
+  const GLOBAL_PHONE = { id: "lbl-global-phone", name: "phone", spaceId: null };
+
+  it("matches every active label with that normalized name when no Space filter is given", () => {
+    const withThree = parseSearchQuery(
+      "#phone",
+      [HOME, SHOP],
+      [HOME_PHONE, SHOP_PHONE, GLOBAL_PHONE],
+    );
+    expect(withThree.labelIds).toEqual([HOME_PHONE.id, SHOP_PHONE.id, GLOBAL_PHONE.id]);
+    expect(withThree.chips).toEqual([
+      { key: "label", label: "#phone", rawToken: "#phone", rawTokens: ["#phone"] },
+    ]);
+
+    const withTwoSpaces = parseSearchQuery("#PHONE", [HOME, SHOP], [HOME_PHONE, SHOP_PHONE]);
+    expect(withTwoSpaces.labelIds).toEqual([HOME_PHONE.id, SHOP_PHONE.id]);
+  });
+
+  it("scopes #phone to the chosen Space plus any global label when in:<space> is given", () => {
+    const inHome = parseSearchQuery(
+      "in:home #phone",
+      [HOME, SHOP],
+      [HOME_PHONE, SHOP_PHONE, GLOBAL_PHONE],
+    );
+    expect(inHome.spaceId).toBe(HOME.id);
+    expect(inHome.labelIds).toEqual([HOME_PHONE.id, GLOBAL_PHONE.id]);
+    expect(inHome.labelId).toBe(HOME_PHONE.id);
+
+    const inNone = parseSearchQuery(
+      "in:none #phone",
+      [HOME, SHOP],
+      [HOME_PHONE, SHOP_PHONE, GLOBAL_PHONE],
+    );
+    expect(inNone.spaceId).toBeNull();
+    expect(inNone.labelIds).toEqual([GLOBAL_PHONE.id]);
+  });
+});

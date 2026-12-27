@@ -238,7 +238,7 @@ export function getBootstrap(
     spaceTemplates: [...SPACE_TEMPLATE_LIST],
     activeCommands: options.activeCommands ?? [],
     spaces: spacesWithMeta,
-    labels: listLabels(ctx),
+    labels: listLabels(ctx, { includeCounts: true }),
     pins: listHydratedPins(ctx, spaceMap),
     smartViews: listSmartViews(ctx),
     activeCycles: listCycles(ctx, { dateKey: todayDateKey }),

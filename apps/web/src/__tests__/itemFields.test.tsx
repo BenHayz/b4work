@@ -624,16 +624,70 @@ describe("the labels of an item", () => {
     expect(textbox("Find or add a label").value).toBe("");
 
     type("  for the   kitchen ");
+    screen.getByRole("button", { name: "Add “for the kitchen” (for all Spaces)" });
     pressEnter();
-    await screen.findByText('Added the label "for the kitchen"');
+    await screen.findByText("Added the label “for the kitchen” for all Spaces");
     await waitFor(() => expect(names()).toEqual(["big", "for the kitchen"]));
     const { labels } = await api.getBootstrap(TODAY);
     const colors = labels.map(({ color }) => color);
     expect(new Set(colors).size).toBe(3); // A new one stands out
-    await undo('Added the label "for the kitchen"');
+    await undo("Added the label “for the kitchen” for all Spaces");
     await expectSaved(item, { labelIds: [big.id] });
     await waitFor(() => expect(names()).toEqual(["big"]));
     expect((await api.getBootstrap(TODAY)).labels).toHaveLength(2);
+  });
+
+  it("distinguishes duplicate Space and all-Spaces labels and offers creating for all Spaces from a Space item", async () => {
+    const home = await addSpace("Home");
+    await api.createLabel({ spaceId: home.id, name: "phone", color: "#3b82f6" });
+    await api.createLabel({ spaceId: null, name: "phone", color: "#f59e0b" });
+    const item = await addItem("Call plumber", { spaceId: home.id });
+    await openPanel(item.id);
+
+    click("Add labels");
+    const found = () =>
+      screen.getAllByRole("checkbox").map((box) => box.closest("label")?.textContent);
+    expect(found()).toEqual(["phoneIn all Spaces", "phone"]);
+
+    // Typing a new label on a Space item offers both Space-local and all-Spaces creation
+    type("errand");
+    screen.getByRole("button", { name: "Add “errand”" });
+    fireEvent.click(screen.getByRole("button", { name: "Add “errand” for all Spaces" }));
+    await screen.findByText("Added the label “errand” for all Spaces");
+    await waitFor(() => expect(names()).toEqual(["errand"]));
+    const created = (await api.getBootstrap(TODAY)).labels.find(({ name }) => name === "errand");
+    expect(created?.spaceId).toBeNull();
+  });
+
+  it("remaps matching-name labels when moving an item to another Space and restores original on Undo", async () => {
+    const shop = await addSpace("Shop");
+    const home = await addSpace("Home");
+    const { label: shopPhone } = await api.createLabel({
+      spaceId: shop.id,
+      name: "phone",
+      color: "#3b82f6",
+    });
+    const { label: shopOven } = await api.createLabel({
+      spaceId: shop.id,
+      name: "oven",
+      color: "#ef4444",
+    });
+    const { label: homePhone } = await api.createLabel({
+      spaceId: home.id,
+      name: "Phone",
+      color: "#10b981",
+    });
+    const item = await addItem("Call the baker", {
+      spaceId: shop.id,
+      labelIds: [shopPhone.id, shopOven.id],
+    });
+    await openPanel(item.id);
+    choose("Space", "Home");
+    await expectSaved(item, { spaceId: home.id, labelIds: [homePhone.id] });
+    // Only the unmatched label "oven" stayed in Shop, not the remapped "phone"
+    await screen.findByText('Moved "Call the baker" to Home. The label "oven" stayed in Shop.');
+    await undo('Moved "Call the baker" to Home. The label "oven" stayed in Shop.');
+    await expectSaved(item, { spaceId: shop.id, labelIds: [shopPhone.id, shopOven.id] });
   });
 
   it("keep those that an agent has added meanwhile", async () => {
