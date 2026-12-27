@@ -6,7 +6,7 @@ import { currentCallout, removeCallout, setCallout } from "../editor/callouts.ts
 import { linkAtCursor, removeLink, savePageLink, saveWebLink } from "../editor/links.ts";
 import { countTicked, currentChecklistLine } from "../editor/lists.ts";
 import type { LivePage } from "../editor/livePage.ts";
-import { savePicture, selectedPicture } from "../editor/pictures.ts";
+import { canOpenPicture, savePicture, selectedPicture } from "../editor/pictures.ts";
 import { alignColumns, columnAlign, deleteFromTable } from "../editor/tables.ts";
 import { clickAfter, clickBefore, openPage, paste, press, select, type } from "./openPages.ts";
 
@@ -595,6 +595,44 @@ describe("pictures", () => {
     });
     expect(savePicture(page.editor, "https://example.com/b.png", "Another")).toBe(true);
     expect(page.markdown).toBe("Here: ![Another](https://example.com/b.png)");
+  });
+
+  it("never loads disallowed internal app addresses or unsafe schemes as pictures", () => {
+    const id = "b".repeat(32);
+    const sameOrigin = `${window.location.origin}/api/export?format=json`;
+    for (const [md, expectedText] of [
+      ["![](/api/export?format=json)", "Could not load this picture"],
+      ["![Export](/files/../api/export?format=json)", "Could not load this picture: Export"],
+      [`![Loopback](${sameOrigin})`, "Could not load this picture: Loopback"],
+      ["![Bad](javascript:alert(1))", "Could not load this picture: Bad"],
+      ["![Proto](//evil.test/x.png)", "Could not load this picture: Proto"],
+    ] as const) {
+      const page = openPage(md);
+      const box = pictureIn(page);
+      expect(box?.querySelector("img"), md).toBeNull();
+      expect(box?.querySelector("button"), md).toBeNull();
+      expect(box?.textContent, md).toBe(expectedText);
+    }
+
+    // Valid /files/<32hex>/<name> still loads as an <img>
+    const own = openPage(`![Plan](/files/${id}/plan.png)`);
+    expect(pictureIn(own)?.querySelector("img")?.getAttribute("src")).toBe(`/files/${id}/plan.png`);
+    expect(canOpenPicture(`/files/${id}/plan.png`)).toBe(true);
+    expect(canOpenPicture("/api/export?format=json")).toBe(false);
+    expect(canOpenPicture(sameOrigin)).toBe(false);
+    expect(canOpenPicture("https://unapproved.example.com/x.png")).toBe(false);
+
+    // savePicture refuses relative and same-origin addresses
+    const editorPage = openPage("Here: ");
+    expect(savePicture(editorPage.editor, "/api/export?format=json", "")).toBe(false);
+    expect(savePicture(editorPage.editor, sameOrigin, "")).toBe(false);
+
+    // Pasting raw HTML with internal/same-origin img drops it
+    const pasted = openPage();
+    paste(pasted, {
+      "text/html": `<p>Hi<img src="/api/export?format=json"><img src="${sameOrigin}"></p>`,
+    });
+    expect(pasted.markdown.trim()).toBe("Hi");
   });
 });
 
