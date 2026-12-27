@@ -304,7 +304,7 @@ export const SPACE_TEMPLATES: Record<SpaceTemplate, SpaceTemplateSpec> = {
       custom_fields: false,
       cycles: false,
       calendar: false,
-      agents: false,
+      agents: true,
     },
   },
   blank: {

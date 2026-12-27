@@ -1295,8 +1295,11 @@ export class B4WorkCore {
     return todayDomain.getEveningDraft(this.ctx, dateKey);
   }
 
-  getWeeklyReview(query?: WeeklyReviewQuery): WeeklyReview {
-    return getWeeklyReview(this.ctx, query);
+  getWeeklyReview(
+    query?: WeeklyReviewQuery,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): WeeklyReview {
+    return getWeeklyReview(this.ctx, query, options);
   }
 
   writeWeeklyPage(input: WriteWeeklyPageInput, options?: MutationOptions): WrittenWeeklyPage {
@@ -1328,6 +1331,8 @@ export class B4WorkCore {
       spaceId?: string | null;
       includeArchived?: boolean;
       archivedOnly?: boolean;
+      from?: string;
+      to?: string;
     } = {},
   ): HabitWithProgress[] {
     return habitsDomain.listHabits(this.ctx, options);

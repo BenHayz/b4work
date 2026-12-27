@@ -1988,10 +1988,24 @@ function computeSingleProposalDiff(
       }
       appendUnhandledPayloadFields(fields, payload, handled, nameOf, existingLabelRec);
     }
+    const labelSpaceId = existing
+      ? existing.space_id
+      : typeof payload.spaceId === "string"
+        ? payload.spaceId
+        : null;
+    const entityScope =
+      id && !existing
+        ? undefined
+        : labelSpaceId === null
+          ? action === "create"
+            ? "for all Spaces"
+            : "in all Spaces"
+          : `in ${nameOf("space", labelSpaceId)}`;
     return {
       entityType: "label",
       entityId: id,
       entityTitle: targetTitle(id, existing?.name, payload, "name"),
+      ...(entityScope ? { entityScope } : {}),
       action,
       fields: prioritizeDestructiveDiffFields(fields),
     };
@@ -2016,12 +2030,24 @@ function computeSingleProposalDiff(
             }
           | undefined)
       : undefined;
+    const habitSpaceId = existing
+      ? existing.space_id
+      : typeof payload.spaceId === "string"
+        ? payload.spaceId
+        : null;
+    const entityScope =
+      id && !existing
+        ? undefined
+        : habitSpaceId === null
+          ? "in No Space"
+          : `in ${nameOf("space", habitSpaceId)}`;
     if (cmd === "habits.delete") {
       fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
       return {
         entityType: "habit",
         entityId: id,
         entityTitle: existing?.title ?? null,
+        ...(entityScope ? { entityScope } : {}),
         action: "delete",
         fields,
       };
@@ -2055,6 +2081,7 @@ function computeSingleProposalDiff(
         entityType: "habit",
         entityId: id,
         entityTitle: existing?.title ?? null,
+        ...(entityScope ? { entityScope } : {}),
         action: "update",
         fields,
       };
@@ -2109,6 +2136,7 @@ function computeSingleProposalDiff(
       entityType: "habit",
       entityId: id,
       entityTitle: targetTitle(id, existing?.title, payload),
+      ...(entityScope ? { entityScope } : {}),
       action,
       fields: prioritizeDestructiveDiffFields(fields),
     };
