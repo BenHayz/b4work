@@ -6,6 +6,7 @@ import {
   type BatchUndoSkippedItem,
   BUILTIN_SMART_VIEW_BY_ID,
   type EventLogEntry,
+  formatHumanDateKey,
   type ModuleId,
   normalizeLabelName,
   type PinEntityType,
@@ -491,7 +492,7 @@ export function undoEvent(
       .prepare("SELECT * FROM event_log WHERE id = ?")
       .get(eventId) as unknown as EventRow | undefined;
     if (!row) {
-      throw new B4WorkError("NOT_FOUND", `Event not found: ${eventId}`);
+      throw new B4WorkError("NOT_FOUND", "That history entry doesn't exist.");
     }
     return undoEventRow(ctx, row, options);
   });
@@ -588,7 +589,7 @@ function undoEventRow(
   pendingDeletedSpaceIds?: ReadonlySet<string>,
 ): EventLogEntry {
   if (isUndone(ctx, row.seq)) {
-    throw new B4WorkError("CONFLICT", `Event ${row.id} has already been undone`);
+    throw new B4WorkError("CONFLICT", "This change was already undone.");
   }
 
   if (row.redacted_at !== null) {
@@ -596,7 +597,7 @@ function undoEventRow(
   }
 
   if (!isReversibleEvent(row.action, row.patch_before_json)) {
-    throw new B4WorkError("VALIDATION", `Undo is not supported for action: ${row.action}`);
+    throw new B4WorkError("VALIDATION", "This kind of change can't be undone.");
   }
 
   const patchBefore =
@@ -818,24 +819,37 @@ function undoEventRow(
         applyPinPatchReverse(ctx, row.entity_id, patchBefore, patchAfter);
         break;
       default:
-        throw new B4WorkError(
-          "VALIDATION",
-          `Undo not supported for entity type: ${row.entity_type}`,
-        );
+        throw new B4WorkError("VALIDATION", "This kind of change can't be undone.");
     }
   } catch (err) {
     if (err instanceof B4WorkError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
+    const kindLabels: Record<string, string> = {
+      item: "item",
+      page: "page",
+      space: "Space",
+      status: "status",
+      field_def: "custom field",
+      habit: "habit",
+      habit_entries: "habit check-ins",
+      cycle: "cycle",
+      label: "label",
+      focus_session: "focus session",
+      comment: "comment",
+      page_template: "page template",
+      smart_view: "view",
+    };
+    const kind = kindLabels[row.entity_type] ?? "entry";
     if (msg.includes("UNIQUE constraint failed")) {
       throw new B4WorkError(
         "CONFLICT",
-        `Cannot restore ${row.entity_type}: another active record already uses the same unique key`,
+        `Can't put this ${kind} back because another active one already uses the same name or key. Rename or remove the other one first.`,
       );
     }
     if (msg.includes("FOREIGN KEY constraint failed")) {
       throw new B4WorkError(
         "CONFLICT",
-        `Cannot restore ${row.entity_type}: a referenced parent or status record no longer exists`,
+        `Can't put this ${kind} back because its Space, parent, or status no longer exists. Restore that first.`,
       );
     }
     throw err;
@@ -967,7 +981,8 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       const nextStatusId = typeof parsedAfter.statusId === "string" ? parsedAfter.statusId : null;
       const canceled = Boolean(nextStatusId && getStatus(ctx, nextStatusId)?.group === "canceled");
       const shiftedDates = "scheduledFor" in parsedAfter || "dueAt" in parsedAfter;
-      if (!movedSpace && !changedArchive && !canceled && !shiftedDates) return [];
+      const completed = "completedAt" in parsedAfter && parsedAfter.completedAt !== null;
+      if (!movedSpace && !changedArchive && !canceled && !shiftedDates && !completed) return [];
       const subtasks = ctx.conn.db
         .prepare(
           `WITH RECURSIVE below(id) AS (
@@ -991,7 +1006,54 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
             ).map((p) => p.id),
           )
         : null;
+      let spawnedRootId: string | null = null;
+      const spawnedItemIds = new Set<string>();
+      if (completed) {
+        for (const row of others) {
+          if (row.action !== "item.created" || !row.patch_after_json) continue;
+          const created = safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null);
+          const meta =
+            created?.meta && typeof created.meta === "object"
+              ? (created.meta as Record<string, unknown>)
+              : null;
+          if (meta?.spawnedFromItemId === id) {
+            spawnedRootId = row.entity_id;
+            break;
+          }
+        }
+        if (spawnedRootId) {
+          spawnedItemIds.add(spawnedRootId);
+          const spawnedSubs = ctx.conn.db
+            .prepare(
+              `WITH RECURSIVE below(id) AS (
+                 SELECT id FROM items WHERE parent_id = ?
+                 UNION SELECT i.id FROM items i JOIN below ON i.parent_id = below.id
+               )
+               SELECT id FROM below`,
+            )
+            .all(spawnedRootId) as Array<{ id: string }>;
+          for (const sub of spawnedSubs) spawnedItemIds.add(sub.id);
+        }
+      }
       return others.filter((row) => {
+        if (
+          spawnedRootId &&
+          (row.action === "item.created" || row.action === "item.updated") &&
+          spawnedItemIds.has(row.entity_id)
+        ) {
+          return true;
+        }
+        if (spawnedRootId && row.action === "today.reordered" && row.patch_after_json) {
+          const reordered = safeJsonParse<Record<string, unknown> | null>(
+            row.patch_after_json,
+            null,
+          );
+          const positions =
+            reordered?.positions && typeof reordered.positions === "object"
+              ? (reordered.positions as Record<string, unknown>)
+              : null;
+          if (positions && Object.hasOwn(positions, spawnedRootId)) return true;
+        }
         if (
           movedSpace &&
           row.action === "page.updated" &&
@@ -1240,6 +1302,23 @@ function summarizeBatch(
     first.summary.startsWith("Deleted subtask") ||
     /^(Deleted (the )?(label|status|cycle) |Merged )/.test(last.summary);
   if (isLast) return last.summary;
+  // Replying, approving, or handing off updates the item first, then adds the comment that says what happened
+  if (
+    rows.length === 2 &&
+    first.summary.startsWith("Updated ") &&
+    /^(Replied on |Approved |Handed off )/.test(last.summary)
+  ) {
+    return last.summary;
+  }
+  // Completing a repeating item creates the next occurrence (and its subtasks) in the same batch
+  const updatedMatch = /^Updated "(.+)"$/.exec(first.summary);
+  const second = rows[1];
+  if (updatedMatch && second && second.summary === `Created task "${updatedMatch[1]}"`) {
+    const extraSubtasks = rows.length - 2;
+    return extraSubtasks > 0
+      ? `Completed "${updatedMatch[1]}" and its next occurrence (${countOf(extraSubtasks, "subtask")})`
+      : `Completed "${updatedMatch[1]}" and its next occurrence`;
+  }
   return rows.length === 1 ? first.summary : `${first.summary} (+${rows.length - 1} more)`;
 }
 
@@ -1443,7 +1522,10 @@ export function redoUndoBatch(
       .all(undoBatchId) as unknown as EventRow[];
 
     if (undoBatchRows.length === 0) {
-      throw new B4WorkError("NOT_FOUND", `Undo batch not found: ${undoBatchId}`);
+      throw new B4WorkError(
+        "NOT_FOUND",
+        "Those undone changes weren't found, so there is nothing to redo.",
+      );
     }
 
     const activeUndoRows = undoBatchRows.filter((u) => {
@@ -1456,10 +1538,7 @@ export function redoUndoBatch(
       return isReversibleEvent(u.action, u.patch_before_json, u.redacted_at);
     });
     if (!activeUndoRows.some((u) => u.action === "event.undone")) {
-      throw new B4WorkError(
-        "CONFLICT",
-        `Undo batch ${undoBatchId} has no remaining events to redo`,
-      );
+      throw new B4WorkError("CONFLICT", "Everything in this group was already redone.");
     }
 
     const redoBatchId =
@@ -1604,7 +1683,6 @@ export function redoLatestUserAction(
 
 const GLOBAL_ONLY_ENTITY_TYPES = new Set([
   "preset",
-  "today",
   "page_template",
   "routine",
   "backup",
@@ -1752,6 +1830,13 @@ export function resolveEntitySpaceIds(
       const patchSpaces = [
         ...readPatchSpaceIds("module", patches?.patchBefore),
         ...readPatchSpaceIds("module", patches?.patchAfter),
+      ];
+      return patchSpaces.length > 0 ? Array.from(new Set(patchSpaces)) : [null];
+    }
+    case "today": {
+      const patchSpaces = [
+        ...readPatchSpaceIds("today", patches?.patchBefore),
+        ...readPatchSpaceIds("today", patches?.patchAfter),
       ];
       return patchSpaces.length > 0 ? Array.from(new Set(patchSpaces)) : [null];
     }
@@ -2903,7 +2988,7 @@ export function previewUndoBatch(
     .all(batchId) as unknown as EventRow[];
 
   if (rows.length === 0) {
-    throw new B4WorkError("NOT_FOUND", `Batch not found: ${batchId}`);
+    throw new B4WorkError("NOT_FOUND", "That group of changes wasn't found.");
   }
 
   const undoneSeqs = getActiveUndoneSeqs(ctx);
@@ -2931,7 +3016,7 @@ export function undoBatch(
       .all(batchId) as unknown as EventRow[];
 
     if (rows.length === 0) {
-      throw new B4WorkError("NOT_FOUND", `Batch not found: ${batchId}`);
+      throw new B4WorkError("NOT_FOUND", "That group of changes wasn't found.");
     }
 
     const undoneSeqs = getActiveUndoneSeqs(ctx);
@@ -2940,7 +3025,7 @@ export function undoBatch(
         isReversibleEvent(r.action, r.patch_before_json, r.redacted_at) && !undoneSeqs.has(r.seq),
     );
     if (targets.length === 0) {
-      throw new B4WorkError("CONFLICT", `Batch ${batchId} has no remaining undoable events`);
+      throw new B4WorkError("CONFLICT", "Everything in this group was already undone.");
     }
 
     assertAgentCanUndoBatchTargets(ctx, targets, options);
@@ -3107,7 +3192,7 @@ export function redoBatch(
       .all(batchId) as unknown as EventRow[];
 
     if (rows.length === 0) {
-      throw new B4WorkError("NOT_FOUND", `Batch not found: ${batchId}`);
+      throw new B4WorkError("NOT_FOUND", "That group of changes wasn't found.");
     }
 
     const { activeUndoIdByTargetSeq } = getActiveUndoState(ctx);
@@ -3119,7 +3204,10 @@ export function redoBatch(
     }
 
     if (undoTargetIds.length === 0) {
-      throw new B4WorkError("CONFLICT", `Batch ${batchId} has no undone events to redo`);
+      throw new B4WorkError(
+        "CONFLICT",
+        "Nothing in this group is undone, so there is nothing to redo.",
+      );
     }
 
     if (options.actor?.type === "agent") {
@@ -3180,12 +3268,12 @@ function applyItemPatchReverse(
 } {
   const current = getItemRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Item no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That item no longer exists.");
   }
 
   if (action === "item.created") {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "Item is already deleted");
+      throw new B4WorkError("CONFLICT", "That item is already in the Trash.");
     }
     const deletedAt = ctx.nowIso();
     applyItemFieldMap(ctx, current, { deletedAt });
@@ -3193,18 +3281,27 @@ function applyItemPatchReverse(
   }
 
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for item undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the item wasn't saved.",
+    );
   }
 
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted item");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted item. Restore it from Trash first.",
+    );
   }
   const restoreTargetSpaceId: string | null =
     "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
   if (isRestoringDeleted && restoreTargetSpaceId !== null && !ctx.getSpace(restoreTargetSpaceId)) {
-    throw new B4WorkError("CONFLICT", "Cannot restore item into a deleted Space");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't put this item back because its Space is in the Trash. Restore the Space first.",
+    );
   }
   if (isRestoringDeleted) {
     assertNoRecurringOccurrenceConflict(ctx, current);
@@ -3570,23 +3667,29 @@ function applyPagePatchReverse(
 } {
   const current = getPageRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Page no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That page no longer exists.");
   }
   if (action === "page.created") {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "Page is already deleted");
+      throw new B4WorkError("CONFLICT", "That page is already in the Trash.");
     }
     const deletedAt = ctx.nowIso();
     applyPageFieldMap(ctx, current, { deletedAt });
     return { deletedAt };
   }
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for page undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the page wasn't saved.",
+    );
   }
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted page");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted page. Restore it from Trash first.",
+    );
   }
   const willBeDeleted =
     typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
@@ -3594,11 +3697,17 @@ function applyPagePatchReverse(
     const targetSpaceId =
       "spaceId" in patchBefore ? (patchBefore.spaceId as string | null) : current.spaceId;
     if (targetSpaceId !== null && !ctx.getSpace(targetSpaceId)) {
-      throw new B4WorkError("CONFLICT", "Cannot restore page into a deleted Space");
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't put this page back because its Space is in the Trash. Restore the Space first.",
+      );
     }
   } else if (!willBeDeleted && "spaceId" in patchBefore && patchBefore.spaceId !== null) {
     if (!ctx.getSpace(patchBefore.spaceId as string)) {
-      throw new B4WorkError("CONFLICT", "Cannot move page into a deleted Space");
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't move this page back because that Space is in the Trash. Restore the Space first.",
+      );
     }
   }
   if (patchAfter) {
@@ -3643,23 +3752,29 @@ function applySpacePatchReverse(
 ): string | null {
   const current = getSpaceRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Space no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That Space no longer exists.");
   }
   if (action === "space.created") {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "Space is already deleted");
+      throw new B4WorkError("CONFLICT", "That Space is already in the Trash.");
     }
     const deletedAt = ctx.nowIso();
     applySpaceFieldMap(ctx, current, { deletedAt });
     return deletedAt;
   }
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for space undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the Space wasn't saved.",
+    );
   }
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted Space");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted Space. Restore it from Trash first.",
+    );
   }
   const { settings: settingsBefore, ...before } = patchBefore;
   const { settings: settingsAfter, ...after } = patchAfter ?? {};
@@ -3684,26 +3799,35 @@ function applyFieldDefPatchReverse(
 ): string | null {
   const current = getFieldDefinitionRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Field definition no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That custom field no longer exists.");
   }
   if (action === "field_def.created") {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "Field definition is already deleted");
+      throw new B4WorkError("CONFLICT", "That custom field was already deleted.");
     }
     const deletedAt = ctx.nowIso();
     applyFieldDefFieldMap(ctx, current, { deletedAt });
     return deletedAt;
   }
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for field definition undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the field wasn't saved.",
+    );
   }
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted field definition");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted custom field. Undo its deletion first.",
+    );
   }
   if (isRestoringDeleted && !ctx.getSpace(current.spaceId)) {
-    throw new B4WorkError("CONFLICT", "Cannot restore field definition into a deleted Space");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't put this custom field back because its Space is in the Trash. Restore the Space first.",
+    );
   }
   if (patchAfter) {
     const position = placeInList(ctx, "field_definitions", current.spaceId, id);
@@ -3743,18 +3867,21 @@ function applyHabitPatchReverse(
 ): string | null {
   const current = getHabitRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Habit no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That habit no longer exists.");
   }
   if (action === "habit.created") {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "Habit is already deleted");
+      throw new B4WorkError("CONFLICT", "That habit is already in the Trash.");
     }
     const deletedAt = ctx.nowIso();
     applyHabitFieldMap(ctx, current, { deletedAt });
     return deletedAt;
   }
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for habit undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the habit wasn't saved.",
+    );
   }
 
   // Handle reversible `habit.logged` AND its redo (`event.undone` carrying dateKey)!
@@ -3816,13 +3943,19 @@ function applyHabitPatchReverse(
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted habit");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted habit. Restore it from Trash first.",
+    );
   }
   if (isRestoringDeleted) {
     const targetSpaceId =
       "spaceId" in patchBefore ? (patchBefore.spaceId as string | null) : current.spaceId;
     if (targetSpaceId !== null && !ctx.getSpace(targetSpaceId)) {
-      throw new B4WorkError("CONFLICT", "Cannot restore habit into a deleted Space");
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't put this habit back because its Space is in the Trash. Restore the Space first.",
+      );
     }
   }
   if (patchAfter) {
@@ -3840,10 +3973,13 @@ function applyHabitEntriesPatchReverse(
 ): string | null {
   const currentHabit = getHabitRaw(ctx, habitId);
   if (!currentHabit) {
-    throw new B4WorkError("NOT_FOUND", `Habit no longer exists: ${habitId}`);
+    throw new B4WorkError("NOT_FOUND", "That habit no longer exists.");
   }
   if (!patchBefore || !patchAfter) {
-    throw new B4WorkError("VALIDATION", "Missing patches for habit entries undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous habit check-ins weren't saved.",
+    );
   }
   const targetPresent = Boolean(patchBefore.present);
   const rawEntries = (patchBefore.entries ?? patchAfter.entries) as Array<{
@@ -3853,7 +3989,10 @@ function applyHabitEntriesPatchReverse(
     note: string;
   }>;
   if (!Array.isArray(rawEntries)) {
-    throw new B4WorkError("VALIDATION", "Malformed habit entries undo payload");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous habit check-ins couldn't be read.",
+    );
   }
 
   if (!targetPresent) {
@@ -3862,7 +4001,10 @@ function applyHabitEntriesPatchReverse(
       currentHabit.deletedAt !== null ||
       (currentHabit.spaceId !== null && !ctx.getSpace(currentHabit.spaceId))
     ) {
-      throw new B4WorkError("CONFLICT", "Cannot undo habit entries on a deleted habit or Space");
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't undo these habit check-ins because the habit or its Space is in the Trash. Restore it first.",
+      );
     }
     // Verify each imported row still matches before deleting
     for (const entry of rawEntries) {
@@ -3872,7 +4014,7 @@ function applyHabitEntriesPatchReverse(
       if (!row || Boolean(row.completed) !== entry.completed || row.note !== entry.note) {
         throw new B4WorkError(
           "CONFLICT",
-          `Imported habit entry on ${entry.dateKey} was modified after import`,
+          `Can't undo this: the habit check-in on ${formatHumanDateKey(entry.dateKey)} was changed later. Undo that first.`,
         );
       }
     }
@@ -3886,7 +4028,10 @@ function applyHabitEntriesPatchReverse(
       currentHabit.deletedAt !== null ||
       (currentHabit.spaceId !== null && !ctx.getSpace(currentHabit.spaceId))
     ) {
-      throw new B4WorkError("CONFLICT", "Cannot restore habit entries onto a deleted habit");
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't restore these habit check-ins because the habit or its Space is in the Trash. Restore it first.",
+      );
     }
     for (const entry of rawEntries) {
       const existing = ctx.conn.db
@@ -3895,7 +4040,7 @@ function applyHabitEntriesPatchReverse(
       if (existing) {
         throw new B4WorkError(
           "CONFLICT",
-          `Habit entry for ${entry.dateKey} already exists; cannot redo import`,
+          `Can't redo this: there is already a habit check-in for ${formatHumanDateKey(entry.dateKey)}.`,
         );
       }
     }
@@ -3920,26 +4065,35 @@ function applyCyclePatchReverse(
 ): string | null {
   const current = getCycleRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Cycle no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That cycle no longer exists.");
   }
   if (action === "cycle.created") {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "Cycle is already deleted");
+      throw new B4WorkError("CONFLICT", "That cycle is already in the Trash.");
     }
     const deletedAt = ctx.nowIso();
     applyCycleFieldMap(ctx, current, { deletedAt });
     return deletedAt;
   }
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for cycle undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the cycle wasn't saved.",
+    );
   }
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted cycle");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted cycle. Restore it from Trash first.",
+    );
   }
   if (isRestoringDeleted && !ctx.getSpace(current.spaceId)) {
-    throw new B4WorkError("CONFLICT", "Cannot restore cycle into a deleted Space");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't put this cycle back because its Space is in the Trash. Restore the Space first.",
+    );
   }
   if (patchAfter) {
     assertNoPatchConflict(current as unknown as Record<string, unknown>, patchAfter, current.name);
@@ -3958,11 +4112,11 @@ function applyLabelPatchReverse(
 ): string | null {
   const current = getLabelRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Label no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That label no longer exists.");
   }
   if (action === "label.created") {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "Label is already deleted");
+      throw new B4WorkError("CONFLICT", "That label was already deleted.");
     }
     // Detach the label from any active items BEFORE soft-deleting it so no item retains a stale ID!
     const taggedRows = ctx.conn.db
@@ -3986,12 +4140,18 @@ function applyLabelPatchReverse(
     return deletedAt;
   }
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for label undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the label wasn't saved.",
+    );
   }
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted label");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted label. Undo its deletion first.",
+    );
   }
   const nextSpaceId =
     "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
@@ -4000,7 +4160,10 @@ function applyLabelPatchReverse(
     nextSpaceId !== null &&
     !ctx.getSpace(nextSpaceId)
   ) {
-    throw new B4WorkError("CONFLICT", "Cannot restore label into a deleted Space");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't put this label back because its Space is in the Trash. Restore the Space first.",
+    );
   }
   if (patchAfter) {
     assertNoPatchConflict(current as unknown as Record<string, unknown>, patchAfter, current.name);
@@ -4061,7 +4224,7 @@ function applyFocusSessionPatchReverse(
 ): string | null {
   const current = getFocusSessionRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Focus session no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That focus session no longer exists.");
   }
   if (
     action === "focus.started" ||
@@ -4069,12 +4232,12 @@ function applyFocusSessionPatchReverse(
     action === "focus.imported"
   ) {
     if (current.deletedAt !== null) {
-      throw new B4WorkError("CONFLICT", "Focus session is already deleted");
+      throw new B4WorkError("CONFLICT", "That focus session was already deleted.");
     }
     if (action === "focus.started" && current.status !== "running") {
       throw new B4WorkError(
         "CONFLICT",
-        "Cannot undo starting a focus session that has already completed or stopped; undo its completion first",
+        "Can't undo starting this focus timer because it has already ended. Undo finishing or stopping it first.",
       );
     }
     const deletedAt = ctx.nowIso();
@@ -4082,11 +4245,17 @@ function applyFocusSessionPatchReverse(
     return deletedAt;
   }
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for focus session undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the focus session wasn't saved.",
+    );
   }
   const isRestoringDeleted = current.deletedAt !== null && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo status on a deleted focus session");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted focus session. Undo its deletion first.",
+    );
   }
   const isFocusExtendUndoOrRedo =
     action === "focus.extended" ||
@@ -4097,17 +4266,29 @@ function applyFocusSessionPatchReverse(
   if (isFocusExtendUndoOrRedo && current.status !== "running") {
     throw new B4WorkError(
       "CONFLICT",
-      "Cannot undo or redo focus extension after the session has ended; undo completion or stop first",
+      "Can't undo or redo extending this focus timer because it has already ended. Undo finishing or stopping it first.",
     );
   }
   if (isRestoringDeleted) {
     if (current.spaceId !== null && !ctx.getSpace(current.spaceId)) {
-      throw new B4WorkError("CONFLICT", "Cannot restore focus session into a deleted Space");
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't put this focus session back because its Space is in the Trash. Restore the Space first.",
+      );
     }
     if (current.itemId !== null) {
       const itemRaw = getItemRaw(ctx, current.itemId);
-      if (!itemRaw || (itemRaw.spaceId !== null && !ctx.getSpace(itemRaw.spaceId))) {
-        throw new B4WorkError("CONFLICT", "Cannot restore focus session for a deleted item");
+      if (!itemRaw) {
+        throw new B4WorkError(
+          "CONFLICT",
+          "Can't put this focus session back because its item is no longer in B4Work.",
+        );
+      }
+      if (itemRaw.spaceId !== null && !ctx.getSpace(itemRaw.spaceId)) {
+        throw new B4WorkError(
+          "CONFLICT",
+          "Can't put this focus session back because its Space is in the Trash. Restore the Space first.",
+        );
       }
     }
   }
@@ -4187,7 +4368,7 @@ function applyCommentPatchReverse(
 ): { deletedAt: string | null; noopDeletedAt?: string } {
   const current = getItemCommentRaw(ctx, id);
   if (!current) {
-    throw new B4WorkError("NOT_FOUND", `Comment no longer exists: ${id}`);
+    throw new B4WorkError("NOT_FOUND", "That comment no longer exists.");
   }
   if (action === "comment.created") {
     // If the user already deleted the comment separately, treat undoing its creation as a safe no-op
@@ -4200,12 +4381,18 @@ function applyCommentPatchReverse(
     return { deletedAt };
   }
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for comment undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the comment wasn't saved.",
+    );
   }
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
   if (current.deletedAt !== null && !isRestoringDeleted) {
-    throw new B4WorkError("CONFLICT", "Cannot undo or redo edit on a deleted comment");
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted comment. Undo its deletion first.",
+    );
   }
   if (patchAfter) {
     const parentItemTitle = getItemRaw(ctx, current.itemId)?.title;
@@ -4220,7 +4407,7 @@ function applyCommentPatchReverse(
     if (!ctx.getItem(current.itemId)) {
       throw new B4WorkError(
         "CONFLICT",
-        "Cannot restore comment because its parent item is deleted or in a deleted Space",
+        "Can't put this comment back because its item or Space is in the Trash. Restore that first.",
       );
     }
   }
@@ -4342,7 +4529,7 @@ export function redactEvent(
       .prepare("SELECT * FROM event_log WHERE id = ?")
       .get(eventId) as unknown as EventRow | undefined;
     if (!row) {
-      throw new B4WorkError("NOT_FOUND", `Event not found: ${eventId}`);
+      throw new B4WorkError("NOT_FOUND", "That history entry doesn't exist.");
     }
     if (row.redacted_at !== null) {
       throw new B4WorkError("CONFLICT", "Details were already removed from this history entry");

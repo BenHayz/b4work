@@ -53,13 +53,13 @@ export function Menu(props: {
             ? TOOL_BUTTON
             : text
               ? SECONDARY_BUTTON
-              : "rounded-md p-1.5 text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+              : "rounded-md p-1.5 text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
         }
       >
         {text ? (
           <>
             {props.icon && <props.icon className="h-3.5 w-3.5" />}
-            {text}
+            <span className="b4-bidi">{text}</span>
             <ChevronDown className="h-3 w-3 text-ink-muted" />
           </>
         ) : (
@@ -109,7 +109,7 @@ export function Menu(props: {
                         />
                       </span>
                     )}
-                    <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                    <span className="b4-bidi min-w-0 flex-1 truncate">{entry.label}</span>
                     {entry.checked && <Check className="h-3.5 w-3.5 shrink-0" />}
                   </>
                 );

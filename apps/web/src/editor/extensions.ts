@@ -4,6 +4,7 @@ import { CodeBlock } from "@tiptap/extension-code-block";
 import { Placeholder } from "@tiptap/extensions";
 import { isInTable } from "@tiptap/pm/tables";
 import { StarterKit } from "@tiptap/starter-kit";
+import { AutoDirection } from "./bidi.ts";
 import { Callout } from "./callouts.ts";
 import { Clipboard } from "./clipboard.ts";
 import { Files } from "./files.ts";
@@ -86,6 +87,7 @@ export function pageExtensions(): AnyExtension[] {
     SummaryMark,
     MissingPages,
     FindHighlight,
+    AutoDirection,
     Files,
     Clipboard,
     Suggest,

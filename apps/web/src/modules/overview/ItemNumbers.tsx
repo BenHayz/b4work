@@ -45,7 +45,7 @@ export function ItemNumbers(props: {
         {statuses.map(({ id, name, color, items }) => (
           <NumberChip key={id} count={items} onClick={show({ statusIds: [id] })}>
             <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-            <span className="truncate">{name}</span>
+            <span className="b4-bidi truncate">{name}</span>
           </NumberChip>
         ))}
       </ul>
@@ -81,7 +81,7 @@ function NumberChip(props: { count: number; onClick?: () => void; children: Reac
         <button
           type="button"
           onClick={onClick}
-          className={`${CHIP} outline-hidden hover:border-border-strong hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent`}
+          className={`${CHIP} focus-visible:outline-hidden hover:border-border-strong hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent`}
         >
           {content}
         </button>

@@ -1,5 +1,6 @@
 import type { Item } from "@b4work/contracts";
 import { Plus, X } from "lucide-react";
+import { Bidi } from "../ui/BidiText.tsx";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { Badge, ParentBadge } from "../ui/ItemBadges.tsx";
 import { LIST_CARD } from "../ui/listStyles.ts";
@@ -43,18 +44,22 @@ export function ItemBlockers(
                 other.parentTitle ? `${other.title}, part of ${other.parentTitle}` : undefined
               }
               onClick={() => props.onOpenItem(other.id)}
-              className="group flex min-w-0 flex-1 items-center gap-2 rounded py-1 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+              className="group flex min-w-0 flex-1 items-center gap-2 rounded py-1 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
             >
               <ThingIcon type="item" isDone={isDone} color={entry?.space.color} />
               <span
-                className={`min-w-0 truncate group-hover:underline ${
+                className={`b4-bidi min-w-0 truncate group-hover:underline ${
                   isDone ? "text-ink-muted line-through" : "text-ink-primary"
                 }`}
               >
                 {other.title}
               </span>
               <ParentBadge item={other} />
-              {entry && other.spaceId !== item.spaceId && <Badge>{entry.space.name}</Badge>}
+              {entry && other.spaceId !== item.spaceId && (
+                <Badge>
+                  <Bidi className="b4-bidi">{entry.space.name}</Bidi>
+                </Badge>
+              )}
             </button>
             <button
               type="button"

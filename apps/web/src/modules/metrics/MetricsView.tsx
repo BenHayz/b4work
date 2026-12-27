@@ -166,7 +166,7 @@ function Tiles(props: { tiles: readonly Tile[]; picked: Topic; onPick: (topic: T
       {props.tiles.map(({ topic, icon: Icon, label, value, detail }) => (
         <label
           key={topic}
-          className="relative grid grid-cols-[1fr_auto] items-center gap-x-3 rounded-lg border border-border-subtle bg-surface-elevated px-4 py-3 has-focus-visible:ring-2 has-focus-visible:ring-accent hover:border-border-strong has-checked:border-accent has-checked:bg-accent/10 @xl:grid-cols-1 @xl:gap-y-1"
+          className="relative grid grid-cols-[1fr_auto] items-center gap-x-3 rounded-lg border border-border-subtle bg-surface-elevated px-4 py-3 has-focus-visible:ring-2 has-focus-visible:ring-accent hover:border-border-strong has-checked:border-accent has-checked:bg-accent/10 forced-colors:has-checked:border-2 forced-colors:has-checked:border-[Highlight] forced-colors:has-checked:bg-[Highlight] forced-colors:has-checked:text-[HighlightText] forced-colors:has-checked:[&_span]:text-[HighlightText] @xl:grid-cols-1 @xl:gap-y-1"
         >
           {/* Covers its label, so it is what gets clicked */}
           <input
@@ -174,7 +174,7 @@ function Tiles(props: { tiles: readonly Tile[]; picked: Topic; onPick: (topic: T
             name={name}
             checked={topic === props.picked}
             onChange={() => props.onPick(topic)}
-            className="absolute inset-0 cursor-pointer appearance-none"
+            className="absolute inset-0 cursor-pointer appearance-none focus-visible:outline-hidden"
           />
           <span className="flex items-center gap-1.5 text-xs text-ink-secondary">
             <Icon className="h-3.5 w-3.5" />

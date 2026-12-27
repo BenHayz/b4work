@@ -125,10 +125,10 @@ export function SpaceView(props: {
                 className="h-3 w-3 shrink-0 rounded-full"
                 style={{ backgroundColor: space.color }}
               />
-              <span className="min-w-0 break-words">{space.name}</span>
+              <span className="b4-bidi min-w-0 break-words">{space.name}</span>
             </h1>
             {space.description && (
-              <p className="mt-1 text-xs text-ink-secondary">{space.description}</p>
+              <p className="b4-bidi mt-1 text-xs text-ink-secondary">{space.description}</p>
             )}
             {props.sample?.spaceId === space.id && (
               <div className="mt-2">
@@ -168,7 +168,7 @@ export function SpaceView(props: {
                 type="button"
                 aria-pressed={id === activeViewId}
                 onClick={() => selectView(id)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-t border-b-2 border-transparent px-3 py-2 font-medium text-ink-secondary outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset aria-pressed:border-accent aria-pressed:text-ink-primary"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-t border-b-0 px-3 pt-2 pb-[10px] font-medium text-ink-secondary focus-visible:outline-hidden forced-colors:focus-visible:-outline-offset-2 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset aria-pressed:border-b-2 aria-pressed:border-accent aria-pressed:pb-2 aria-pressed:text-ink-primary forced-colors:aria-pressed:border-b-[3px] forced-colors:aria-pressed:border-[Highlight] forced-colors:aria-pressed:pb-[7px] forced-colors:aria-pressed:font-semibold"
               >
                 <Icon className="h-3.5 w-3.5" />
                 {label}

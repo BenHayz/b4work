@@ -7,6 +7,7 @@ import { api } from "../lib/api.ts";
 import { isDuplicateGlobalLabel, pickLabelColor } from "../lib/labels.ts";
 import { queueItemUpdate } from "../lib/useItemMutations.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { Bidi } from "../ui/BidiText.tsx";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { FIELD } from "../ui/fieldStyles.ts";
 import { LabelPill } from "../ui/LabelPill.tsx";
@@ -98,6 +99,7 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
           >
             <input
               autoFocus
+              dir="auto"
               aria-label="Find or add a label"
               placeholder="Find or add a label"
               maxLength={48}
@@ -132,7 +134,7 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
                     className="h-2 w-2 shrink-0 rounded-full"
                     style={{ backgroundColor: sanitizeLabelColor(label.color) }}
                   />
-                  <span className="min-w-0 truncate">{label.name}</span>
+                  <span className="b4-bidi min-w-0 truncate">{label.name}</span>
                   {isDuplicateGlobalLabel(label, labels) && (
                     <span className="ml-auto shrink-0 text-[11px] text-ink-secondary">
                       In all Spaces
@@ -145,17 +147,23 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
               item.spaceId === null ? (
                 <button type="button" onClick={() => create(null)} className={ENTRY}>
                   <Plus className="h-3.5 w-3.5 shrink-0" />
-                  <span className="min-w-0 truncate">Add “{name}” (for all Spaces)</span>
+                  <span className="min-w-0 truncate">
+                    Add “<Bidi>{name}</Bidi>” (for all Spaces)
+                  </span>
                 </button>
               ) : (
                 <>
                   <button type="button" onClick={() => create(item.spaceId)} className={ENTRY}>
                     <Plus className="h-3.5 w-3.5 shrink-0" />
-                    <span className="min-w-0 truncate">Add “{name}”</span>
+                    <span className="min-w-0 truncate">
+                      Add “<Bidi>{name}</Bidi>”
+                    </span>
                   </button>
                   <button type="button" onClick={() => create(null)} className={ENTRY}>
                     <Plus className="h-3.5 w-3.5 shrink-0" />
-                    <span className="min-w-0 truncate">Add “{name}” for all Spaces</span>
+                    <span className="min-w-0 truncate">
+                      Add “<Bidi>{name}</Bidi>” for all Spaces
+                    </span>
                   </button>
                 </>
               )

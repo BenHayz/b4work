@@ -2,6 +2,7 @@ import type { Proposal } from "@b4work/contracts";
 import { agentName } from "@b4work/contracts/agents";
 import { Link } from "@tanstack/react-router";
 import { ShieldAlert } from "lucide-react";
+import { Bidi } from "../../ui/BidiText.tsx";
 
 /** Quiet notice on an open item or page when an agent has a request waiting on it. */
 export function PendingProposalsNotice(props: {
@@ -25,7 +26,9 @@ export function PendingProposalsNotice(props: {
         <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
         <p className="min-w-0 flex-1 break-words">
           <span className="text-ink-primary">{agentName(first.requestedBy)}</span> asks:{" "}
-          <span className="text-ink-primary">"{first.title}"</span>
+          <span className="text-ink-primary">
+            "<Bidi className="b4-bidi">{first.title}</Bidi>"
+          </span>
           {rest.length > 0 && ` (+${rest.length} more)`}
         </p>
       </div>

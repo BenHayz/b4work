@@ -56,6 +56,7 @@ export function NewSpaceDialog(props: {
           Name
           <input
             required
+            dir="auto"
             maxLength={80}
             value={name}
             onChange={(event) => setName(event.target.value)}

@@ -23,7 +23,7 @@ export function ColorChoice(props: { value: string; onChange: (color: string) =>
             checked={props.value.toLowerCase() === color.value}
             onChange={() => props.onChange(color.value)}
             style={{ backgroundColor: color.value }}
-            className="size-5 cursor-pointer appearance-none rounded-full border-2 border-surface-elevated outline-hidden checked:ring-2 checked:ring-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:size-7"
+            className="size-5 cursor-pointer appearance-none rounded-full border-2 border-surface-elevated focus-visible:outline-hidden checked:ring-2 checked:ring-ink-primary focus-visible:ring-2 focus-visible:ring-accent forced-colors:forced-color-adjust-none forced-colors:border-[ButtonBorder] forced-colors:checked:border-[Highlight] pointer-coarse:size-7"
           />
         ))}
       </div>

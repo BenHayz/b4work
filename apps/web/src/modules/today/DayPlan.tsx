@@ -363,7 +363,7 @@ export function DayPlan(props: {
           </div>
           <DragOverlay>
             {dragged && (
-              <div className="truncate rounded-lg border border-accent bg-surface-card px-3 py-2 text-sm text-ink-primary shadow-2xl">
+              <div className="b4-bidi truncate rounded-lg border border-accent bg-surface-card px-3 py-2 text-sm text-ink-primary shadow-2xl">
                 {dragged.title}
               </div>
             )}
@@ -485,7 +485,7 @@ function SortableRow(props: { item: Item; row: RowContext }) {
         aria-roledescription={undefined}
         aria-label={`Drag "${item.title}"`}
         title="Drag, or press Space and use the arrow keys"
-        className="absolute top-1.5 left-0 z-10 flex h-7.5 w-3 cursor-grab items-center justify-center rounded text-ink-muted opacity-0 outline-hidden group-hover/drag:opacity-100 hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden"
+        className="absolute top-1.5 left-0 z-10 flex h-7.5 w-3 cursor-grab items-center justify-center rounded text-ink-muted opacity-0 focus-visible:outline-hidden group-hover/drag:opacity-100 hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden"
       >
         <GripVertical className="h-3.5 w-3.5 shrink-0" />
       </button>

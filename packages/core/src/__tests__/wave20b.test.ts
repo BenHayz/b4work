@@ -72,7 +72,7 @@ describe("Wave 20B: Pinned Smart Views & Zero-Trace Gating", () => {
       expect(unpinAgent.pinned).toBe(false);
       // Re-pinning while disabled fails with MODULE_DISABLED
       expect(() => core.togglePin({ entityType: "smart_view", id: "builtin:with_agents" })).toThrow(
-        /disabled/i,
+        /Agents is off/i,
       );
 
       // Re-enabling Agents restores the remaining custom agent view pin cleanly!

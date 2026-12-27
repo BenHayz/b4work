@@ -62,7 +62,7 @@ export function SearchFilters(props: {
             type="button"
             aria-label={`Remove the filter "${chip.label}"`}
             onClick={() => props.onRemoveChip(chip)}
-            className="shrink-0 rounded-full p-1 text-ink-secondary outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+            className="shrink-0 rounded-full p-1 text-ink-secondary focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
           >
             <X className="h-3 w-3" />
           </button>

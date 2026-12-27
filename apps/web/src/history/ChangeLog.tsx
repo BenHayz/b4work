@@ -14,6 +14,7 @@ import { formatDay, formatTime } from "../lib/date.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useToast } from "../lib/toast.tsx";
 import { useSafeUndo } from "../lib/useItemMutations.ts";
+import { Bidi, BidiSentence } from "../ui/BidiText.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { LoadError } from "../ui/LoadError.tsx";
@@ -158,9 +159,12 @@ export function ChangeLog(props: { isModuleOn: IsModuleOn }) {
                       <p
                         className={`text-sm break-words ${entry.redacted ? "text-ink-secondary" : "text-ink-primary"}`}
                       >
-                        {entry.summary}
+                        <BidiSentence text={entry.summary} />
                         {entry.parentTitle && (
-                          <span className="text-ink-secondary"> · {entry.parentTitle}</span>
+                          <span className="text-ink-secondary">
+                            {" "}
+                            · <Bidi className="b4-bidi">{entry.parentTitle}</Bidi>
+                          </span>
                         )}
                         {entry.isUndone && <UndoneTag />}
                         {entry.redacted && <RedactedTag />}

@@ -165,7 +165,7 @@ export function ItemLinks(
                   target="_blank"
                   rel="noreferrer"
                   title={link.url}
-                  className="text-link min-w-0 flex-1 truncate rounded py-1 outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                  className="b4-bidi text-link min-w-0 flex-1 truncate rounded py-1 focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {name}
                 </a>
@@ -277,6 +277,7 @@ function LinkForm(props: {
           // biome-ignore lint/a11y/noAutofocus: someone has just asked for it
           autoFocus
           required
+          dir="ltr"
           inputMode="url"
           autoCapitalize="none"
           spellCheck={false}
@@ -298,6 +299,7 @@ function LinkForm(props: {
       <label className="block space-y-1 text-xs text-ink-secondary">
         Name (optional)
         <input
+          dir="auto"
           maxLength={MAX_ITEM_LINK_TITLE_LEN}
           value={name}
           onChange={(event) => setName(event.target.value)}

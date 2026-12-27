@@ -213,7 +213,7 @@ function NextTime(props: { day: string; onSkip: () => void }) {
         type="button"
         aria-label={`Skip this time, until ${props.day}`}
         onClick={props.onSkip}
-        className="text-link ml-1 rounded outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+        className="text-link ml-1 rounded focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
       >
         Skip this time
       </button>

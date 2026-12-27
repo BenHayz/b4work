@@ -135,7 +135,8 @@ describe("Wave 21B & 21C Server & CLI Prompt Suite", () => {
         },
       });
       expect(rcHttp).toBe(0);
-      expect(errHttp.join("")).toContain("live daemon");
+      expect(errHttp.join("")).toContain("B4Work prompt for");
+      expect(errHttp.join("")).not.toContain("live daemon");
       const renderedHttp = outHttp.join("\n");
       expect(renderedHttp).toContain("# Tighten token checks");
       expect(renderedHttp).toContain("## Instructions for Core API");
