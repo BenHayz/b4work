@@ -2370,6 +2370,24 @@ function planBatchEvent(
       if (conflictedKeys.has("completedAt") && revertableKeys.delete("statusId")) {
         conflictedKeys.add("statusId");
       }
+      // Preserve scheduledFor <-> waitingOn="date" mutual exclusion during partial batch undo
+      const nextScheduledFor = revertableKeys.has("scheduledFor")
+        ? (patchBefore.scheduledFor ?? null)
+        : (current.scheduledFor ?? null);
+      const nextWaitingOn = revertableKeys.has("waitingOn")
+        ? (patchBefore.waitingOn ?? null)
+        : (current.waitingOn ?? null);
+      if (nextScheduledFor !== null && nextWaitingOn === "date") {
+        if (conflictedKeys.has("scheduledFor") && revertableKeys.delete("waitingOn")) {
+          conflictedKeys.add("waitingOn");
+        } else if (conflictedKeys.has("waitingOn") && revertableKeys.delete("scheduledFor")) {
+          conflictedKeys.add("scheduledFor");
+        } else if (revertableKeys.delete("waitingOn")) {
+          conflictedKeys.add("waitingOn");
+        } else if (revertableKeys.delete("scheduledFor")) {
+          conflictedKeys.add("scheduledFor");
+        }
+      }
     }
 
     if (itemPositionTolerated) {
@@ -3042,6 +3060,43 @@ function applyItemPatchReverse(
       effectiveBefore = {
         ...(effectiveBefore ?? patchAfter ?? {}),
         completedAt: current.completedAt,
+      };
+    }
+  }
+
+  // Maintain scheduledFor <-> waitingOn="date" invariant on Undo/Redo (e.g. pre-upgrade events)
+  if (!willBeDeleted) {
+    const nextScheduledFor =
+      "scheduledFor" in appliedPatch
+        ? ((appliedPatch.scheduledFor as string | null) ?? null)
+        : current.scheduledFor;
+    let nextWaitingOn =
+      "waitingOn" in appliedPatch
+        ? ((appliedPatch.waitingOn as string | null) ?? null)
+        : current.waitingOn;
+    if (nextScheduledFor !== null && nextWaitingOn === "date") {
+      appliedPatch.waitingOn = null;
+      nextWaitingOn = null;
+      effectiveAfter = appliedPatch;
+      effectiveBefore = {
+        ...(effectiveBefore ?? patchAfter ?? {}),
+        waitingOn: current.waitingOn,
+      };
+    }
+    const nextMeta =
+      "meta" in appliedPatch &&
+      appliedPatch.meta !== null &&
+      typeof appliedPatch.meta === "object" &&
+      !Array.isArray(appliedPatch.meta)
+        ? (appliedPatch.meta as Record<string, unknown>)
+        : current.meta;
+    if (nextWaitingOn === null && "waitingSince" in nextMeta) {
+      const { waitingSince: _omitWaitingSince, ...cleanedMeta } = nextMeta;
+      appliedPatch.meta = cleanedMeta;
+      effectiveAfter = appliedPatch;
+      effectiveBefore = {
+        ...(effectiveBefore ?? patchAfter ?? {}),
+        meta: current.meta,
       };
     }
   }

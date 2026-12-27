@@ -187,21 +187,19 @@ describe("Wave 20 (v1.3.0) Web Unit Suite", () => {
     expect(labelOptions).not.toContain("WorkOnly");
     fireEvent.keyDown(document, { key: "Escape" });
 
-    // Scheduling Today splits waitingOn="date" vs waitingOn="me" under ONE shared batchId!
+    // Scheduling Today sends one atomic bulkUpdateItems call (core clears waitingOn="date" while keeping waitingOn="me")
     fireEvent.click(screen.getByRole("button", { name: "Bulk set schedule" }));
     fireEvent.click(
       within(screen.getByRole("listbox", { name: "Bulk set schedule" })).getByRole("option", {
         name: "Today",
       }),
     );
-    await waitFor(() => expect(bulkSpy).toHaveBeenCalledTimes(2));
-    const [call1, call2] = bulkSpy.mock.calls;
-    expect(call1?.[0]?.ids).toEqual(["it-1"]);
-    expect(call1?.[0]?.patch?.waitingOn).toBeNull();
-    expect(call2?.[0]?.ids).toEqual(["it-2"]);
-    expect(call2?.[0]?.patch?.waitingOn).toBeUndefined();
+    await waitFor(() => expect(bulkSpy).toHaveBeenCalledTimes(1));
+    const [call1] = bulkSpy.mock.calls;
+    expect(call1?.[0]?.ids).toEqual(["it-1", "it-2"]);
+    expect(call1?.[0]?.patch?.waitingOn).toBeUndefined();
+    expect(call1?.[0]?.patch?.scheduledFor).toBeTruthy();
     expect(call1?.[1]?.batchId).toBeTruthy();
-    expect(call1?.[1]?.batchId).toBe(call2?.[1]?.batchId);
 
     cleanup();
     bulkSpy.mockClear();

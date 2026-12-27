@@ -37,6 +37,17 @@ export function formatMonthDay(dateKey: string): string {
   });
 }
 
+/** "Dec 25" in the same year as today, or "Dec 25, 2025" in another year. */
+export function formatSinceDate(dateKey: string, todayKey: string): string {
+  const year = Number(dateKey.slice(0, 4));
+  const currentYear = Number(todayKey.slice(0, 4));
+  return new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(year && currentYear && year !== currentYear ? { year: "numeric" } : {}),
+  });
+}
+
 /** "T" for a Tuesday. */
 export function weekdayLetter(dateKey: string): string {
   return new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, { weekday: "narrow" });

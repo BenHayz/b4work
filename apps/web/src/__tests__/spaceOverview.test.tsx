@@ -99,7 +99,7 @@ describe("the overview of a Space", () => {
     await addItem("Draw the logo", { blockedByIds: [photos.id] });
     await addItem("Compare hosts", { waitingOn: "agent" });
     await addItem("Get the contract", { waitingOn: "other" });
-    await addItem("Tell everyone", { waitingOn: "date", scheduledFor: "2027-01-11" });
+    await addItem("Tell everyone", { waitingOn: "date" });
     await addItem("Fix the menu", { statusId: await statusId("In Progress") });
     await addDone("Buy a name");
     await open();

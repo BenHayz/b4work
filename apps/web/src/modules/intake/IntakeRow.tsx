@@ -1,6 +1,7 @@
 import type { BootstrapPayload, Item } from "@b4work/contracts";
 import { CalendarCheck } from "lucide-react";
 import type { ComponentProps } from "react";
+import { formatSinceDate, getLocalDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import type { ItemActions } from "../../lib/useItemActions.ts";
 import type { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
@@ -30,6 +31,14 @@ export function IntakeRow(props: {
   const { todayKey } = actions;
   const isTodayOn = isModuleOn(bootstrap, "today");
   const entry = spaceById.get(item.spaceId ?? "");
+  const isAlreadyInLater = item.waitingOn === "date" && item.scheduledFor === null;
+  const putOffSince =
+    props.inLater &&
+    item.waitingOn === "date" &&
+    typeof item.meta.waitingSince === "string" &&
+    item.meta.waitingSince.trim() !== ""
+      ? item.meta.waitingSince
+      : null;
   return (
     <ItemRow
       item={item}
@@ -39,15 +48,22 @@ export function IntakeRow(props: {
       onToggleDone={() => actions.toggleDone(item)}
       onOpen={() => props.onOpenItem(item.id)}
       badges={
-        <ItemBadges
-          item={item}
-          closed={Boolean(item.completedAt)}
-          inLater={props.inLater}
-          todayKey={todayKey}
-          space={entry?.space}
-          labelById={labelById}
-          onOpenParent={props.onOpenItem}
-        />
+        <>
+          <ItemBadges
+            item={item}
+            closed={Boolean(item.completedAt)}
+            inLater={props.inLater}
+            todayKey={todayKey}
+            space={entry?.space}
+            labelById={labelById}
+            onOpenParent={props.onOpenItem}
+          />
+          {putOffSince && (
+            <span className="text-[11px] text-ink-muted">
+              since {formatSinceDate(getLocalDateKey(new Date(putOffSince)), todayKey)}
+            </span>
+          )}
+        </>
       }
     >
       {isTodayOn && (
@@ -65,7 +81,7 @@ export function IntakeRow(props: {
         itemTitle={item.title}
         withLabel
         onSelectDate={(dateKey) => actions.schedule(item, dateKey)}
-        onSelectLater={() => actions.moveToLater(item)}
+        onSelectLater={isAlreadyInLater ? undefined : () => actions.moveToLater(item)}
       />
       {!item.spaceId && bootstrap.spaces.length > 0 && (
         <ActionPicker

@@ -1,5 +1,7 @@
 import {
+  BUILTIN_SMART_VIEW_BY_ID,
   type DoneItem,
+  type LaterReviewItem,
   type Page,
   type StuckItem,
   type WeeklyReview,
@@ -7,6 +9,8 @@ import {
   type WriteWeeklyPageInput,
   type WrittenWeeklyPage,
   getLocalDateKey,
+  isDateKey,
+  resolveSmartViewFilterToListQuery,
   shiftDateKey,
 } from "@b4work/contracts";
 import { agentName } from "@b4work/contracts/agents";
@@ -27,6 +31,10 @@ import { listSpaces } from "./spaces.ts";
 
 /** An item is stuck when nothing has happened to it for this many days. */
 const STUCK_AFTER_DAYS = 7;
+/** An item put off to Later comes back in the weekly review after four weeks. */
+export const LATER_REVIEW_DAYS = 28;
+/** Show only a few oldest Later items at a time so the review stays short and calm. */
+export const MAX_LATER_REVIEW = 5;
 const MAX_NEEDS_ME = 50;
 const MAX_STUCK = 50;
 const MAX_INTAKE = 10;
@@ -80,9 +88,16 @@ export function getWeeklyReview(
         }
       : { items: [], total: 0 };
   const stuck = listStuckItems(ctx, todayKey, agentSpaceScope);
+  const later = listOldLaterItems(ctx, todayKey, { agentSpaceScope });
+  const untouchedBacklogCount = countUntouchedBacklogItems(ctx, todayKey, { agentSpaceScope });
 
   const listed = new Set(
-    [...needsMe, ...intake.items, ...stuck.items.map(({ item }) => item)].map(({ id }) => id),
+    [
+      ...needsMe,
+      ...intake.items,
+      ...stuck.items.map(({ item }) => item),
+      ...later.items.map(({ item }) => item),
+    ].map(({ id }) => id),
   );
   const dueSoon = listDueItems(ctx, todayKey, shiftDateKey(todayKey, 7)).filter(
     (item) => item.waitingOn !== "me" && !listed.has(item.id) && visible(item.spaceId),
@@ -96,12 +111,123 @@ export function getWeeklyReview(
     needsMeTotal,
     intake,
     stuck,
+    later,
+    untouchedBacklogCount,
     dueSoon,
     dueSoonTotal: dueSoon.length,
     activeBlockerCounts: getActiveBlockerCounts(ctx, [...listed, ...dueSoon.map(({ id }) => id)]),
     cycles: listCycles(ctx, { dateKey: todayKey }).filter((cycle) => visible(cycle.spaceId)),
     page: page && { id: page.id, title: page.title },
   };
+}
+
+function toLocalDateKeySafe(moment: string): string {
+  const raw: unknown = moment;
+  if (isDateKey(raw)) return raw;
+  const parsed = new Date(moment);
+  if (Number.isNaN(parsed.getTime())) return moment.slice(0, 10);
+  return getLocalDateKey(parsed);
+}
+
+function buildAgentScopeClause(agentSpaceScope?: AgentSpaceScope): {
+  sql: string;
+  params: string[];
+} {
+  if (!agentSpaceScope) return { sql: "", params: [] };
+  const { allowsGlobal, allowedSpaceIds } = agentSpaceScope;
+  if (!allowsGlobal && allowedSpaceIds.length === 0) {
+    return { sql: "AND 1 = 0", params: [] };
+  }
+  if (allowsGlobal && allowedSpaceIds.length === 0) {
+    return { sql: "AND i.space_id IS NULL", params: [] };
+  }
+  const placeholders = allowedSpaceIds.map(() => "?").join(", ");
+  if (!allowsGlobal) {
+    return { sql: `AND i.space_id IN (${placeholders})`, params: [...allowedSpaceIds] };
+  }
+  return {
+    sql: `AND (i.space_id IS NULL OR i.space_id IN (${placeholders}))`,
+    params: [...allowedSpaceIds],
+  };
+}
+
+/**
+ * Open, unscheduled items put off to Later whose effective timestamp (`laterReviewedOn` or
+ * `waitingSince`, falling back to last change) is at least 28 days old, oldest first (up to 5).
+ */
+export function listOldLaterItems(
+  ctx: CoreContext,
+  todayKey: string,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
+): WeeklyReview["later"] {
+  const scope = buildAgentScopeClause(options.agentSpaceScope);
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT ${ITEM_COLUMNS_SQL}
+       FROM items i
+       LEFT JOIN spaces s ON s.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       WHERE i.deleted_at IS NULL
+         AND i.archived_at IS NULL
+         AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+         AND ${IS_OPEN_SQL}
+         AND i.waiting_on = 'date'
+         AND i.scheduled_for IS NULL
+         ${scope.sql}`,
+    )
+    .all(...scope.params) as unknown as ItemRow[];
+
+  const entries = rows
+    .flatMap((row): Array<LaterReviewItem & { effectiveDay: string }> => {
+      const item = mapItemRow(row);
+      const putOffAt =
+        typeof item.meta.waitingSince === "string" && item.meta.waitingSince.trim() !== ""
+          ? item.meta.waitingSince
+          : getLastChangeAt(ctx, item);
+      const putOffDay = toLocalDateKeySafe(putOffAt);
+      const reviewedRaw =
+        typeof item.meta.laterReviewedOn === "string" && item.meta.laterReviewedOn.trim() !== ""
+          ? item.meta.laterReviewedOn
+          : null;
+      const reviewedDay = reviewedRaw ? toLocalDateKeySafe(reviewedRaw) : null;
+      const effectiveDay = reviewedDay && reviewedDay > putOffDay ? reviewedDay : putOffDay;
+      if (diffDateKeys(effectiveDay, todayKey) < LATER_REVIEW_DAYS) return [];
+      return [{ item, since: putOffAt, effectiveDay }];
+    })
+    .sort(
+      (a, b) =>
+        a.effectiveDay.localeCompare(b.effectiveDay) ||
+        a.since.localeCompare(b.since) ||
+        a.item.id.localeCompare(b.item.id),
+    );
+
+  return {
+    items: entries.slice(0, MAX_LATER_REVIEW).map(({ item, since }) => ({ item, since })),
+    total: entries.length,
+  };
+}
+
+/** Count of open, unscheduled Later items waiting 28+ days for a fresh look. */
+export function countOldLaterItems(
+  ctx: CoreContext,
+  todayKey: string,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
+): number {
+  return listOldLaterItems(ctx, todayKey, options).total;
+}
+
+/** Count of open Backlog/Todo items (not in Later) matching the built-in Untouched view (90+ days). */
+export function countUntouchedBacklogItems(
+  ctx: CoreContext,
+  todayKey: string,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
+): number {
+  const untouchedView = BUILTIN_SMART_VIEW_BY_ID.get("builtin:untouched");
+  if (!untouchedView) return 0;
+  return countItems(ctx, {
+    ...resolveSmartViewFilterToListQuery(untouchedView.filter, todayKey),
+    ...(options.agentSpaceScope ? { agentSpaceScope: options.agentSpaceScope } : {}),
+  });
 }
 
 /**
