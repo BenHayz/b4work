@@ -154,7 +154,9 @@ describe("b4work email", () => {
       "Enter the port as a number from 1 to 65535. Choose a folder other than the Inbox for finished threads.\n",
     );
     expect((await setup({ "--since": "yesterday" })).out).toMatch(/Invalid --since "yesterday"/);
-    expect((await setup({ "--space": "nowhere" })).out).toBe("Space not found: nowhere\n");
+    expect((await setup({ "--space": "nowhere" })).out).toBe(
+      'There is no Space called "nowhere". There are no Spaces yet (or use "intake").\n',
+    );
     expect((await setup({ "--imap-host": "imap.example.com" })).out).toMatch(
       /Authentication-Results/,
     );

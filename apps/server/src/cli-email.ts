@@ -48,7 +48,7 @@ const GOOGLE_APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords";
 const USAGE = `Usage:
   b4work email [status] [--json]
   b4work email setup --address <mailbox> --password-file <path> --from <a@example.com,b@example.com>
-                      [--folder <name>] [--space <slug|intake>] [--since YYYY-MM-DD]
+                      [--folder <name>] [--space <name|intake>] [--since YYYY-MM-DD]
                       [--imap-host <host>] [--imap-port <port>] [--auth-server <name>]
   b4work email check | on | off | remove
   b4work email agent [off]
@@ -137,7 +137,12 @@ export async function runEmailCommand(args: EmailCommandArgs): Promise<number> {
     if (subcommand !== "check") io.stdout(await describeStatus(conn, email));
     return 0;
   } catch (err) {
-    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    const raw = err instanceof Error ? err.message : String(err);
+    const message =
+      subcommand === "setup" && /^Add the mailbox's password first\.?$/.test(raw.trim())
+        ? "Add the mailbox's password first. Put the password in a file, and pass it with --password-file <file>."
+        : raw;
+    io.stderr(`${message}\n`);
     return 1;
   }
 }
@@ -197,7 +202,12 @@ async function findSpaceId(conn: CliConnectionInfo, name: string): Promise<strin
   );
   if (found) return found.space.id;
   if (wanted === "intake") return null;
-  throw new Error(`Space not found: ${name}`);
+  const names = spaces.map(({ space }) => space.name).join(", ");
+  throw new Error(
+    names
+      ? `There is no Space called "${name}". Available Spaces: ${names} (or "intake").`
+      : `There is no Space called "${name}". There are no Spaces yet (or use "intake").`,
+  );
 }
 
 function startOfDay(dateKey: string): string {

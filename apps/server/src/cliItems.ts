@@ -1,5 +1,5 @@
 import type { Item, SubtaskCount } from "@b4work/contracts";
-import { agentRefName } from "@b4work/contracts/agents";
+import { agentRefName, readOpenQuestions, readSuggestedAnswers } from "@b4work/contracts/agents";
 import { dayInWords } from "@b4work/contracts/date";
 
 interface ItemListFacts {
@@ -13,7 +13,7 @@ interface ItemListFacts {
 
 /**
  * An item in the list of a command, such as "  - [a1b2c3] Call the bank (Home): high, due tomorrow",
- * and on a second line what it waits for.
+ * and on following lines what it waits for and any suggested answers.
  */
 export function describeItemInList(item: Item, facts: ItemListFacts): string[] {
   const { todayKey, spaceName } = facts;
@@ -29,11 +29,34 @@ export function describeItemInList(item: Item, facts: ItemListFacts): string[] {
     unblocks && `unblocks ${unblocks}`,
     subtasks?.total && `${subtasks.completed} of ${subtasks.total} subtasks done`,
   ].filter(Boolean);
-  const question = [item.agentRef && agentRefName(item.agentRef), item.waitingNote].filter(Boolean);
   const itemTitle = item.parentTitle ? `${item.title} · ${item.parentTitle}` : item.title;
   const title = `[${item.id.slice(0, 6)}] ${itemTitle}${spaceName ? ` (${spaceName})` : ""}`;
-  return [
-    `  - ${title}${words.length > 0 ? `: ${words.join(", ")}` : ""}`,
-    ...(item.waitingOn && question.length > 0 ? [`      ↳ ${question.join(": ")}`] : []),
-  ];
+  const lines = [`  - ${title}${words.length > 0 ? `: ${words.join(", ")}` : ""}`];
+
+  if (item.waitingOn) {
+    const openQuestions = readOpenQuestions(item);
+    if (openQuestions.length > 1) {
+      if (item.agentRef) lines.push(`      ${agentRefName(item.agentRef)}`);
+      for (const q of openQuestions) {
+        lines.push(`      ↳ ${q.question}`);
+        if (q.answers.length > 0) {
+          const formatted = q.answers.map(
+            ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
+          );
+          lines.push(`        Answers: ${formatted.join(", ")}`);
+        }
+      }
+    } else {
+      const question = [item.agentRef && agentRefName(item.agentRef), item.waitingNote].filter(
+        Boolean,
+      );
+      if (question.length > 0) lines.push(`      ↳ ${question.join(": ")}`);
+      const answers = readSuggestedAnswers(item).map(
+        ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
+      );
+      if (answers.length > 0) lines.push(`      Answers: ${answers.join(", ")}`);
+    }
+  }
+
+  return lines;
 }

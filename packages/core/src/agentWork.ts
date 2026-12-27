@@ -43,6 +43,7 @@ import {
   namesAgent,
 } from "./itemOwnership.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
+import { formatModuleDisabledMessage } from "./modules.ts";
 import { listStatuses } from "./statuses.ts";
 import { normalizePrUrl } from "./t3Sync.ts";
 
@@ -66,9 +67,8 @@ function assertAgentsAllowedForItem(ctx: CoreContext, spaceId: string | null): v
   if (mode !== "enabled") {
     throw new B4WorkError(
       "MODULE_DISABLED",
-      mode === "per_space"
-        ? 'Module "Agents" is in per-Space mode; items in No Space cannot be handed off to agents'
-        : 'Module "Agents" is currently disabled',
+      formatModuleDisabledMessage("agents", { perSpace: mode === "per_space", forNoSpace: true }),
+      { moduleId: "agents", spaceId: null },
     );
   }
 }
