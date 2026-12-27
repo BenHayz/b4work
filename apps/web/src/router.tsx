@@ -485,6 +485,7 @@ function ModuleRouteHost(props: { moduleId: ModuleId }) {
           onOpenFocusWindow={todayEnabled ? openFocusWindow : undefined}
           selectedDateKey={props.moduleId === "today" ? search.date : undefined}
           onChangeDateKey={handleChangeDateKey}
+          selectedView={search.view}
         />
       </Suspense>
     </ErrorBoundary>

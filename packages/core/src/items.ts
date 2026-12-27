@@ -260,6 +260,11 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
     clauses.push(`i.status_id IN (${placeholders(statusIds)})`);
     params.push(...statusIds);
   }
+  const statusGroups = toDistinctList(filter.statusGroup);
+  if (statusGroups.length > 0) {
+    clauses.push(`st."group" IN (${placeholders(statusGroups)})`);
+    params.push(...statusGroups);
+  }
   const titleContains = filter.titleContains?.trim();
   if (titleContains) {
     clauses.push("instr(to_lower_case(i.title), ?) > 0");
@@ -308,6 +313,10 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
   if (filter.dueAfter) {
     clauses.push("i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) >= ?");
     params.push(filter.dueAfter);
+  }
+  if (filter.updatedBefore) {
+    clauses.push("i.updated_at < ?");
+    params.push(startOfDay(shiftDateKey(filter.updatedBefore, 1)));
   }
   if (filter.completedFrom) {
     clauses.push("i.completed_at >= ?");
@@ -1323,6 +1332,17 @@ function updateItemInternal(
     } else if (waitingChanged && !hasExplicitWaitingSince) {
       nextMeta = { ...nextMeta, waitingSince: ctx.nowIso() };
     }
+    const hasExplicitLaterReviewedOn =
+      patch.meta !== undefined &&
+      Object.prototype.hasOwnProperty.call(patch.meta, "laterReviewedOn") &&
+      patch.meta.laterReviewedOn !== existing.meta.laterReviewedOn;
+    if (
+      "laterReviewedOn" in nextMeta &&
+      (nextWaitingOn !== "date" || (existing.waitingOn !== "date" && !hasExplicitLaterReviewedOn))
+    ) {
+      const { laterReviewedOn: _omitLaterReviewedOn, ...restMeta } = nextMeta;
+      nextMeta = restMeta;
+    }
 
     const clearCanceledFallback =
       autoRestoreCanceled ||
@@ -1771,6 +1791,8 @@ function spawnNextRecurringOccurrence(
     _t3NotifiedPrs: _omitT3NotifiedPrs,
     _t3SettledNotified: _omitT3SettledNotified,
     waitingSince: _omitWaitingSince,
+    laterReviewedOn: _omitLaterReviewedOn,
+    leftAsItIsOn: _omitLeftAsItIsOn,
     answers: _omitAnswers,
     putOffOn: _omitPutOffOn,
     recurrenceAnchorDay: _omitAnchorDay,

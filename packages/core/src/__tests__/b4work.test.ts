@@ -4721,6 +4721,8 @@ describe("B4WorkCore (hardened)", () => {
         waitingOnAgents: 0,
         pendingProposals: 0,
         later: 0,
+        laterStale: 0,
+        untouchedBacklog: 0,
       });
 
       // 2. weekly_review_page skips cleanly when pages is in per_space mode (creates 0 hidden global docs!)

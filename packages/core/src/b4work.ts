@@ -203,7 +203,14 @@ import * as standingOrdersDomain from "./standingOrders.ts";
 import * as statusesDomain from "./statuses.ts";
 import * as todayDomain from "./today.ts";
 import * as trashDomain from "./trash.ts";
-import { getWeeklyReview, writeLastWeeksPage, writeWeeklyPage } from "./weeklyReview.ts";
+import {
+  countOldLaterItems,
+  countUntouchedBacklogItems,
+  getWeeklyReview,
+  listOldLaterItems,
+  writeLastWeeksPage,
+  writeWeeklyPage,
+} from "./weeklyReview.ts";
 
 export { buildSafeFtsQuery, DEFAULT_ACTOR };
 export type {
@@ -1288,6 +1295,24 @@ export class B4WorkCore {
 
   getWeeklyReview(query?: WeeklyReviewQuery): WeeklyReview {
     return getWeeklyReview(this.ctx, query);
+  }
+
+  listOldLaterItems(
+    dateKey?: string,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): WeeklyReview["later"] {
+    return listOldLaterItems(this.ctx, dateKey ?? this.todayDateKey(), options);
+  }
+
+  countOldLaterItems(dateKey?: string, options?: { agentSpaceScope?: AgentSpaceScope }): number {
+    return countOldLaterItems(this.ctx, dateKey ?? this.todayDateKey(), options);
+  }
+
+  countUntouchedBacklogItems(
+    dateKey?: string,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): number {
+    return countUntouchedBacklogItems(this.ctx, dateKey ?? this.todayDateKey(), options);
   }
 
   writeWeeklyPage(input: WriteWeeklyPageInput, options?: MutationOptions): WrittenWeeklyPage {

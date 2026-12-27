@@ -124,6 +124,7 @@ import type {
   StandingOrder,
   StandingOrderStats,
   Status,
+  StatusGroup,
   SubtaskCount,
   T3Delivery,
   T3Model,
@@ -182,6 +183,7 @@ export interface ListItemsParams {
   cycleId?: string | null;
   labelId?: string | readonly string[];
   statusId?: readonly string[];
+  statusGroup?: StatusGroup | readonly StatusGroup[];
   titleContains?: string;
   parentId?: string | null;
   topLevelOnly?: boolean;
@@ -192,6 +194,7 @@ export interface ListItemsParams {
   scheduledTo?: string;
   dueBefore?: string;
   dueAfter?: string;
+  updatedBefore?: string;
   waitingOn?: WaitingOn | "any" | "none" | readonly WaitingOnFilter[];
   unscheduled?: boolean;
   repeating?: boolean;

@@ -21,9 +21,11 @@ import { useItemPages } from "../../lib/useItemPages.ts";
 import { useItemSelection } from "../../lib/useItemSelection.ts";
 import { useListKeyboardNav } from "../../lib/useListKeyboardNav.ts";
 import { placesInLongList } from "../../lib/useNearScreen.ts";
+import { useStoredState } from "../../lib/useStoredState.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { UniversalBulkBar } from "../../shell/UniversalBulkBar.tsx";
 import { CaptureForm } from "../../ui/CaptureForm.tsx";
+import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { SelectToggle } from "../../ui/SelectToggle.tsx";
 import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import type { ModuleRouteProps } from "../types.ts";
@@ -42,11 +44,42 @@ const PUT_OFF: ListItemsParams = { waitingOn: "date", includeCompleted: false };
 
 type Tab = "intake" | "later";
 
+const LATER_SORTS = [
+  { value: "oldest", label: "Longest first" },
+  { value: "newest", label: "Newest first" },
+] as const;
+type LaterSort = (typeof LATER_SORTS)[number]["value"];
+
+function readLaterSort(stored: unknown): LaterSort {
+  return stored === "newest" ? "newest" : "oldest";
+}
+
+function putOffTimestamp(item: Item): string | null {
+  if (item.waitingOn !== "date") return null;
+  const raw = item.meta.waitingSince;
+  return typeof raw === "string" && raw.trim() !== "" ? raw : null;
+}
+
+function compareIsoMoments(a: string, b: string): number {
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) {
+    return aMs < bMs ? -1 : 1;
+  }
+  return a.localeCompare(b);
+}
+
 export default function IntakeView(props: ModuleRouteProps) {
   const { bootstrap } = props;
   const todayKey = useTodayDateKey();
   const actions = useItemActions();
-  const [tab, setTab] = useState<Tab>("intake");
+  const [tab, setTab] = useState<Tab>(() => (props.selectedView === "later" ? "later" : "intake"));
+  const [laterSort, setLaterSort] = useStoredState("b4work-later-sort", readLaterSort);
+
+  useEffect(() => {
+    if (props.selectedView === "later") setTab("later");
+    else if (props.selectedView === "intake") setTab("intake");
+  }, [props.selectedView]);
 
   const intake = useItemPages({
     queryKey: queryKeys.intakeItems(),
@@ -66,8 +99,23 @@ export default function IntakeView(props: ModuleRouteProps) {
   const laterItems = useMemo(() => {
     // A task that is put off and has no Space is in both
     const all = [...nowhereElse.items, ...putOff.items];
-    return [...new Map(all.map((item) => [item.id, item])).values()];
-  }, [nowhereElse.items, putOff.items]);
+    const unique = [...new Map(all.map((item) => [item.id, item])).values()];
+    const dir = laterSort === "oldest" ? 1 : -1;
+    return unique
+      .map((item, idx) => ({ item, idx, since: putOffTimestamp(item) }))
+      .sort((a, b) => {
+        if (a.since !== null && b.since !== null) {
+          const cmp = compareIsoMoments(a.since, b.since);
+          if (cmp !== 0) return cmp * dir;
+        } else if (a.since !== null) {
+          return -1;
+        } else if (b.since !== null) {
+          return 1;
+        }
+        return a.idx - b.idx;
+      })
+      .map(({ item }) => item);
+  }, [nowhereElse.items, putOff.items, laterSort]);
 
   const items = tab === "intake" ? intake.items : laterItems;
   const sources = tab === "intake" ? [intake] : [nowhereElse, putOff];
@@ -232,9 +280,19 @@ export default function IntakeView(props: ModuleRouteProps) {
           </p>
         ) : (
           <>
-            <div className="flex items-center justify-between border-b border-border-subtle py-1.5 pr-2 pl-3 text-xs text-ink-muted">
-              {countOf(items.length, "item")}
-              <SelectToggle selection={selection} />
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle py-1.5 pr-2 pl-3 text-xs text-ink-muted">
+              <span>{countOf(items.length, "item")}</span>
+              <div className="flex items-center gap-2">
+                {tab === "later" && (
+                  <SegmentedControl
+                    label="Sort Later"
+                    value={laterSort}
+                    options={LATER_SORTS}
+                    onChange={setLaterSort}
+                  />
+                )}
+                <SelectToggle selection={selection} />
+              </div>
             </div>
             <div
               ref={listRef}

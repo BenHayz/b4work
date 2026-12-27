@@ -172,6 +172,146 @@ describe("the weekly review", () => {
       ]);
     });
   });
+
+  describe("resurfaces old Later items and counts untouched Backlog/Todo items", () => {
+    const laterTitles = () => core.getWeeklyReview().later.items.map(({ item }) => item.title);
+
+    it("surfaces up to 5 oldest unscheduled Later items put off 28+ days ago with honest total", () => {
+      const { space } = createSpace("Work");
+      on("2026-10-01", () => {
+        core.createItem({ title: "Oldest", spaceId: space.id, waitingOn: "date" });
+      });
+      on("2026-10-10", () => {
+        core.createItem({ title: "Second", spaceId: space.id, waitingOn: "date" });
+      });
+      on("2026-10-20", () => {
+        core.createItem({ title: "Third", waitingOn: "date" });
+      });
+      on("2026-11-01", () => {
+        core.createItem({ title: "Fourth", waitingOn: "date" });
+      });
+      on("2026-11-15", () => {
+        core.createItem({ title: "Fifth", waitingOn: "date" });
+      });
+      on("2026-11-26", () => {
+        // Exactly 28 days before 2026-12-24
+        core.createItem({ title: "Sixth (28d)", waitingOn: "date" });
+      });
+      on("2026-11-27", () => {
+        // 27 days before 2026-12-24: too fresh
+        core.createItem({ title: "Fresh (27d)", waitingOn: "date" });
+      });
+      on("2026-09-01", () => {
+        // Scheduled items are not unscheduled Later items
+        core.createItem({
+          title: "Scheduled Later",
+          waitingOn: "date",
+          scheduledFor: "2027-02-01",
+        });
+        const done = core.createItem({ title: "Done Later", waitingOn: "date" });
+        core.updateItem(done.id, { completedAt: at("2026-09-02").toISOString() });
+        const archived = core.createItem({ title: "Archived Later", waitingOn: "date" });
+        core.updateItem(archived.id, { archivedAt: at("2026-09-02").toISOString() });
+      });
+
+      const review = core.getWeeklyReview();
+      expect(laterTitles()).toEqual(["Oldest", "Second", "Third", "Fourth", "Fifth"]);
+      expect(review.later.total).toBe(6);
+      expect(review.later.items[0]?.since).toBe(at("2026-10-01").toISOString());
+    });
+
+    it("snoozes a Later item for another 4 weeks when left in Later, and restores on Undo", () => {
+      const old = on("2026-10-01", () =>
+        core.createItem({ title: "Rebuild shed", waitingOn: "date" }),
+      );
+      const newer = on("2026-11-01", () =>
+        core.createItem({ title: "Sort attic", waitingOn: "date" }),
+      );
+      expect(laterTitles()).toEqual(["Rebuild shed", "Sort attic"]);
+
+      const batchId = "leave-later";
+      core.updateItem(
+        old.id,
+        { meta: { ...old.meta, laterReviewedOn: "2026-12-24" } },
+        { batchId },
+      );
+      expect(laterTitles()).toEqual(["Sort attic"]);
+
+      // Undoing brings it right back
+      core.undoBatch(batchId);
+      expect(laterTitles()).toEqual(["Rebuild shed", "Sort attic"]);
+
+      // Re-apply and advance the clock: still hidden at 27 days, back at 28 days
+      core.redoBatch(batchId);
+      now = at("2027-01-20"); // 27 days after 2026-12-24
+      expect(laterTitles()).toEqual(["Sort attic"]);
+
+      now = at("2027-01-21"); // 28 days after 2026-12-24
+      // Sort attic (never reviewed, effective 2026-11-01) comes ahead of Rebuild shed (reviewed 2026-12-24)
+      expect(laterTitles()).toEqual(["Sort attic", "Rebuild shed"]);
+      // Preserves the original put-off date for display
+      expect(core.getWeeklyReview().later.items.find(({ item }) => item.id === old.id)?.since).toBe(
+        at("2026-10-01").toISOString(),
+      );
+
+      // Moving out of Later and back to Later resets both waitingSince and laterReviewedOn
+      core.updateItem(newer.id, { scheduledFor: "2027-01-21", waitingOn: null });
+      core.updateItem(newer.id, { scheduledFor: null, waitingOn: "date" });
+      expect(laterTitles()).toEqual(["Rebuild shed"]);
+      expect(core.getItem(newer.id)?.meta.laterReviewedOn).toBeUndefined();
+    });
+
+    it("accounts for all six items after 90 days and matches the Untouched for a long time view", () => {
+      const { space, statuses } = createSpace("Work");
+      const backlog = statuses.find(({ group }) => group === "backlog")?.id;
+      const todo = statuses.find(({ group }) => group === "todo")?.id;
+      const inProgress = statuses.find(({ group }) => group === "in_progress")?.id;
+
+      // Exact scenario from issue #94 on Day 0 (2026-12-24)
+      const later1 = core.createItem({ title: "Later 1", spaceId: space.id, waitingOn: "date" });
+      const later2 = core.createItem({ title: "Later 2", waitingOn: "date" });
+      const later3 = core.createItem({ title: "Later 3", spaceId: space.id, waitingOn: "date" });
+      const backlogItem = core.createItem({
+        title: "Old backlog",
+        spaceId: space.id,
+        statusId: backlog,
+      });
+      const todoItem = core.createItem({ title: "Old todo", spaceId: space.id, statusId: todo });
+      core.createItem({ title: "Old in progress", spaceId: space.id, statusId: inProgress });
+
+      // 89 days later (2027-03-23): untouched backlog count is still 0
+      now = at("2027-03-23");
+      expect(core.getWeeklyReview().untouchedBacklogCount).toBe(0);
+      expect(core.runSmartView("builtin:untouched").items).toEqual([]);
+
+      // 90 days later (2027-03-24): all 6 items are surfaced cleanly
+      now = at("2027-03-24");
+      const review = core.getWeeklyReview();
+      expect(review.stuck.items.map(({ item }) => item.title)).toEqual(["Old in progress"]);
+      expect(review.later.total).toBe(3);
+      expect(review.later.items.map(({ item }) => item.id).sort()).toEqual(
+        [later1.id, later2.id, later3.id].sort(),
+      );
+      expect(review.untouchedBacklogCount).toBe(2);
+
+      // The built-in view matches the exact same 2 items
+      const view = core.runSmartView("builtin:untouched");
+      expect(view.total).toBe(2);
+      expect(view.items.map(({ id }) => id).sort()).toEqual([backlogItem.id, todoItem.id].sort());
+
+      // Bootstrap counts match as well
+      const boot = core.getBootstrap();
+      expect(boot.counts.laterStale).toBe(3);
+      expect(boot.counts.untouchedBacklog).toBe(2);
+
+      // Touching one drops it from both the review count and the view
+      core.updateItem(todoItem.id, { priority: "low" });
+      expect(core.getWeeklyReview().untouchedBacklogCount).toBe(1);
+      expect(core.runSmartView("builtin:untouched").items.map(({ title }) => title)).toEqual([
+        "Old backlog",
+      ]);
+    });
+  });
 });
 
 describe("the page of a week", () => {

@@ -89,6 +89,8 @@ export async function readBriefing(api: AgentApi) {
       waitingForUser: summary.needsMeItems ? undefined : counts.needsMe || undefined,
       inIntake: counts.intake || undefined,
       forLater: counts.later || undefined,
+      inLaterOver4Weeks: counts.laterStale || undefined,
+      untouchedOver90Days: counts.untouchedBacklog || undefined,
       waitingForApproval: counts.pendingProposals || undefined,
       pages: counts.pages || undefined,
     },

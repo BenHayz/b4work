@@ -67,7 +67,11 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
                 currentDateKey={scheduledFor && scheduledFor > todayKey ? scheduledFor : undefined}
                 itemTitle={item.title}
                 onSelectDate={(dateKey) => actions.schedule(item, dateKey)}
-                onSelectLater={() => actions.moveToLater(item)}
+                onSelectLater={
+                  item.waitingOn === "date" && !scheduledFor
+                    ? undefined
+                    : () => actions.moveToLater(item)
+                }
                 onSkipOccurrence={canSkip(item, place.entry) ? () => actions.skip(item) : undefined}
               />
             )}

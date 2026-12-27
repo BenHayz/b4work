@@ -24,6 +24,14 @@ const FIELD =
 const ALL_SPACES = "all";
 const NO_SPACE = "none";
 
+const UNTOUCHED_DAY_CHOICES = [
+  { value: 7, label: "7 days" },
+  { value: 30, label: "30 days" },
+  { value: 90, label: "90 days (3 months)" },
+  { value: 180, label: "180 days (6 months)" },
+  { value: 365, label: "1 year" },
+] as const;
+
 function toSpaceChoice(filter: SmartViewFilter | undefined): string {
   if (filter?.spaceId === undefined) return ALL_SPACES;
   return filter.spaceId ?? NO_SPACE;
@@ -213,6 +221,27 @@ export function SmartViewEditor(props: {
                     : ""}
               </option>
             ))}
+          </select>
+        </Field>
+        <Field label="Not changed for">
+          <select
+            disabled={isSpaceDeleted}
+            value={filter.untouchedDays === undefined ? "" : String(filter.untouchedDays)}
+            onChange={(e) =>
+              change({ untouchedDays: e.target.value ? Number(e.target.value) : undefined })
+            }
+            className={FIELD}
+          >
+            <option value="">Any</option>
+            {UNTOUCHED_DAY_CHOICES.map(({ value, label }) => (
+              <option key={value} value={String(value)}>
+                {label}
+              </option>
+            ))}
+            {filter.untouchedDays !== undefined &&
+              !UNTOUCHED_DAY_CHOICES.some(({ value }) => value === filter.untouchedDays) && (
+                <option value={String(filter.untouchedDays)}>{filter.untouchedDays} days</option>
+              )}
           </select>
         </Field>
       </div>
