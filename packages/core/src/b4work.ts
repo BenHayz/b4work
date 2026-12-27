@@ -1295,8 +1295,11 @@ export class B4WorkCore {
     return todayDomain.getEveningDraft(this.ctx, dateKey);
   }
 
-  getWeeklyReview(query?: WeeklyReviewQuery): WeeklyReview {
-    return getWeeklyReview(this.ctx, query);
+  getWeeklyReview(
+    query?: WeeklyReviewQuery,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): WeeklyReview {
+    return getWeeklyReview(this.ctx, query, options);
   }
 
   writeWeeklyPage(input: WriteWeeklyPageInput, options?: MutationOptions): WrittenWeeklyPage {
@@ -1328,6 +1331,8 @@ export class B4WorkCore {
       spaceId?: string | null;
       includeArchived?: boolean;
       archivedOnly?: boolean;
+      from?: string;
+      to?: string;
     } = {},
   ): HabitWithProgress[] {
     return habitsDomain.listHabits(this.ctx, options);
@@ -1572,6 +1577,33 @@ export class B4WorkCore {
     const next = Boolean(require);
     writeAppState(this.ctx, REQUIRE_BROWSER_TOKEN_KEY, next);
     return next;
+  }
+
+  getDailyCapacityMinutes(): number | null {
+    return bootstrapDomain.readDailyCapacityMinutes(this.ctx);
+  }
+
+  setDailyCapacityMinutes(minutes: number | null, options: MutationOptions = {}): number | null {
+    if (options.actor && options.actor.type !== "user") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user may change hours for a day");
+    }
+    if (minutes === null) {
+      writeAppState(this.ctx, bootstrapDomain.DAILY_CAPACITY_MINUTES_KEY, null);
+      return null;
+    }
+    if (
+      typeof minutes !== "number" ||
+      !Number.isInteger(minutes) ||
+      minutes < 1 ||
+      minutes > 1440
+    ) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Daily capacity must be between 1 minute and 24 hours, or empty.",
+      );
+    }
+    writeAppState(this.ctx, bootstrapDomain.DAILY_CAPACITY_MINUTES_KEY, minutes);
+    return minutes;
   }
 
   getVaultMirrorDir(): string | null {

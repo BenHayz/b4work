@@ -1525,4 +1525,114 @@ describe("what an approval card tells the reviewer", () => {
       expect(raceResult.proposal.error).not.toContain("since you read it");
     });
   });
+
+  describe("habit Spaces, ticked-day counts, global labels, and closed-Space warnings (#111)", () => {
+    it("names the Space on habit requests and reports ticked days on delete", () => {
+      const band = core.createSpace({ name: "Band", template: "habits" }).space;
+      const practice = core.createHabit({ spaceId: band.id, title: "Practice", targetPerWeek: 3 });
+      core.logHabit({ habitId: practice.id, dateKey: "2026-12-20", completed: true });
+      core.logHabit({ habitId: practice.id, dateKey: "2026-12-21", completed: true });
+      core.logHabit({
+        habitId: practice.id,
+        dateKey: "2026-12-22",
+        completed: false,
+        note: "Rest day",
+      });
+      const unspaced = core.createHabit({ spaceId: null, title: "Read", targetPerWeek: 7 });
+
+      const logCard = cardFor(
+        propose("habits.log", { habitId: practice.id, dateKey: TODAY, completed: true }),
+      );
+      expect(describeProposalSummary(logCard).headline.cliText).toBe(
+        'Changes the habit "Practice" in Band',
+      );
+      expect(formatProposalDiffLines(logCard)).toEqual([
+        '      Changes the habit "Practice" in Band (Date: 2026-12-22; Completed: Yes)',
+      ]);
+
+      const updateCard = cardFor(propose("habits.update", { id: practice.id, targetPerWeek: 5 }));
+      expect(describeProposalSummary(updateCard).headline.cliText).toBe(
+        'Changes the habit "Practice" in Band',
+      );
+      expect(formatProposalDiffLines(updateCard)).toEqual([
+        '      Changes the habit "Practice" in Band (Days per week: 3 → 5)',
+      ]);
+
+      const deleteWithDaysCard = cardFor(propose("habits.delete", { id: practice.id }));
+      expect(describeProposalSummary(deleteWithDaysCard).headline.cliText).toBe(
+        'Deletes the habit "Practice" in Band',
+      );
+      expect(describeProposalSummary(deleteWithDaysCard).consequence).toBe(
+        "Also deletes 2 ticked days",
+      );
+      expect(formatProposalDiffLines(deleteWithDaysCard)).toEqual([
+        '      Deletes the habit "Practice" in Band',
+        "      Also deletes 2 ticked days",
+      ]);
+
+      const deleteEmptyCard = cardFor(propose("habits.delete", { id: unspaced.id }));
+      expect(describeProposalSummary(deleteEmptyCard).headline.cliText).toBe(
+        'Deletes the habit "Read" in No Space',
+      );
+      expect(describeProposalSummary(deleteEmptyCard).consequence).toBe("No ticked days yet");
+      expect(formatProposalDiffLines(deleteEmptyCard)).toEqual([
+        '      Deletes the habit "Read" in No Space',
+        "      No ticked days yet",
+      ]);
+
+      const createCard = cardFor(
+        propose("habits.create", { spaceId: band.id, title: "Scales", targetPerWeek: 5 }),
+      );
+      expect(describeProposalSummary(createCard).headline.cliText).toBe(
+        'Adds the habit "Scales" in Band',
+      );
+    });
+
+    it("says when a label rename or recolor affects all Spaces vs one Space", () => {
+      const home = core.createSpace({ name: "Home", template: "life_area" }).space;
+      const globalPhone = core.createLabel({ spaceId: null, name: "phone", color: "#3b82f6" });
+      const homeLabel = core.createLabel({ spaceId: home.id, name: "chores", color: "#10b981" });
+
+      const renameGlobal = cardFor(propose("labels.update", { id: globalPhone.id, name: "calls" }));
+      expect(describeProposalSummary(renameGlobal).headline.cliText).toBe(
+        'Changes the label "phone" in all Spaces',
+      );
+      expect(formatProposalDiffLines(renameGlobal)).toEqual([
+        '      Changes the label "phone" in all Spaces (Name: phone → calls)',
+      ]);
+
+      const recolorGlobal = cardFor(
+        propose("labels.update", { id: globalPhone.id, color: "#ef4444" }),
+      );
+      expect(describeProposalSummary(recolorGlobal).headline.cliText).toBe(
+        'Changes the label "phone" in all Spaces',
+      );
+
+      const renameHome = cardFor(propose("labels.update", { id: homeLabel.id, name: "errands" }));
+      expect(describeProposalSummary(renameHome).headline.cliText).toBe(
+        'Changes the label "chores" in Home',
+      );
+
+      const createGlobal = cardFor(propose("labels.create", { spaceId: null, name: "later" }));
+      expect(describeProposalSummary(createGlobal).headline.cliText).toBe(
+        'Adds the label "later" for all Spaces',
+      );
+    });
+
+    it("warns on a spaces.create approval card when the new Space would be closed to agents", () => {
+      const proposal = propose("spaces.create", { name: "Guitar", template: "habits" });
+      // With Agents globally enabled, a new habits Space now has Agents on — no warning
+      expect(describeProposalSummary(cardFor(proposal)).consequence).toBeNull();
+
+      // In per_space mode, a newly created Space starts with Agents off — card warns plainly
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      const cardInPerSpace = cardFor(proposal);
+      expect(describeProposalSummary(cardInPerSpace).consequence).toBe(
+        "Agents will be switched off in this Space, so they won't be able to see it",
+      );
+      expect(formatProposalDiffLines(cardInPerSpace)).toContain(
+        "      Agents will be switched off in this Space, so they won't be able to see it",
+      );
+    });
+  });
 });

@@ -13,7 +13,7 @@ import { agentName } from "@b4work/contracts/agents";
 import { describeWork } from "@b4work/contracts/metrics";
 import { diffDateKeys } from "@b4work/contracts/recurrence";
 import { daysOfWeek, weeklyPageTitle } from "@b4work/contracts/weeklyReview";
-import type { CoreContext, MutationOptions } from "./context.ts";
+import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { listCycles } from "./cycles.ts";
 import { listDueItems } from "./deadlines.ts";
 import { getLastChangeAt } from "./itemEvents.ts";
@@ -36,9 +36,21 @@ interface Week {
   to: string;
 }
 
+function isSpaceVisible(spaceId: string | null, agentSpaceScope?: AgentSpaceScope): boolean {
+  if (!agentSpaceScope) return true;
+  if (spaceId === null) return agentSpaceScope.allowsGlobal;
+  return agentSpaceScope.allowedSpaceIds.includes(spaceId);
+}
+
 /** A look back on a week, and everything that needs a decision now. */
-export function getWeeklyReview(ctx: CoreContext, query: WeeklyReviewQuery = {}): WeeklyReview {
+export function getWeeklyReview(
+  ctx: CoreContext,
+  query: WeeklyReviewQuery = {},
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
+): WeeklyReview {
   ctx.assertModuleEnabled("today");
+  const { agentSpaceScope } = options;
+  const visible = (spaceId: string | null) => isSpaceVisible(spaceId, agentSpaceScope);
   const todayKey = query.date ?? ctx.todayDateKey();
   const week = daysOfWeek(query.week ?? "this", todayKey);
 
@@ -47,28 +59,39 @@ export function getWeeklyReview(ctx: CoreContext, query: WeeklyReviewQuery = {})
     includeCompleted: false,
     urgentFirst: true,
     limit: MAX_NEEDS_ME,
+    ...(agentSpaceScope ? { agentSpaceScope } : {}),
   });
-  const needsMeTotal = countItems(ctx, { waitingOn: "me", includeCompleted: false });
-  const inIntake = { spaceId: null, type: "intake", includeCompleted: false } as const;
-  const intake = ctx.isModuleEnabled("intake")
-    ? {
-        items: listItems(ctx, { ...inIntake, limit: MAX_INTAKE }),
-        total: countItems(ctx, inIntake),
-      }
-    : { items: [], total: 0 };
-  const stuck = listStuckItems(ctx, todayKey);
+  const needsMeTotal = countItems(ctx, {
+    waitingOn: "me",
+    includeCompleted: false,
+    ...(agentSpaceScope ? { agentSpaceScope } : {}),
+  });
+  const inIntake = {
+    spaceId: null,
+    type: "intake" as const,
+    includeCompleted: false,
+    ...(agentSpaceScope ? { agentSpaceScope } : {}),
+  };
+  const intake =
+    ctx.isModuleEnabled("intake") && visible(null)
+      ? {
+          items: listItems(ctx, { ...inIntake, limit: MAX_INTAKE }),
+          total: countItems(ctx, inIntake),
+        }
+      : { items: [], total: 0 };
+  const stuck = listStuckItems(ctx, todayKey, agentSpaceScope);
 
   const listed = new Set(
     [...needsMe, ...intake.items, ...stuck.items.map(({ item }) => item)].map(({ id }) => id),
   );
   const dueSoon = listDueItems(ctx, todayKey, shiftDateKey(todayKey, 7)).filter(
-    (item) => item.waitingOn !== "me" && !listed.has(item.id),
+    (item) => item.waitingOn !== "me" && !listed.has(item.id) && visible(item.spaceId),
   );
-  const page = isPagesOn(ctx) ? findWeeklyPage(ctx, week) : null;
+  const page = isPagesOn(ctx) && visible(null) ? findWeeklyPage(ctx, week) : null;
 
   return {
     ...week,
-    done: summarizeDays(ctx, { days: 7, dateKey: week.to }),
+    done: summarizeDays(ctx, { days: 7, dateKey: week.to, agentSpaceScope }),
     needsMe,
     needsMeTotal,
     intake,
@@ -76,7 +99,7 @@ export function getWeeklyReview(ctx: CoreContext, query: WeeklyReviewQuery = {})
     dueSoon,
     dueSoonTotal: dueSoon.length,
     activeBlockerCounts: getActiveBlockerCounts(ctx, [...listed, ...dueSoon.map(({ id }) => id)]),
-    cycles: listCycles(ctx, { dateKey: todayKey }),
+    cycles: listCycles(ctx, { dateKey: todayKey }).filter((cycle) => visible(cycle.spaceId)),
     page: page && { id: page.id, title: page.title },
   };
 }
@@ -86,7 +109,11 @@ export function getWeeklyReview(ctx: CoreContext, query: WeeklyReviewQuery = {})
  * happened to for a week: no change, no comment, no focus time, and none to their subtasks either.
  * What is planned for another day only comes up then.
  */
-function listStuckItems(ctx: CoreContext, todayKey: string): WeeklyReview["stuck"] {
+function listStuckItems(
+  ctx: CoreContext,
+  todayKey: string,
+  agentSpaceScope?: AgentSpaceScope,
+): WeeklyReview["stuck"] {
   const rows = ctx.conn.db
     .prepare(
       `SELECT i.*, st."group" AS status_group, MAX(
@@ -123,6 +150,7 @@ function listStuckItems(ctx: CoreContext, todayKey: string): WeeklyReview["stuck
     .flatMap((row): StuckItem | [] => {
       if (row.last_work && !isStuckSince(row.last_work)) return [];
       const item = mapItemRow(row);
+      if (!isSpaceVisible(item.spaceId, agentSpaceScope)) return [];
       // Who undoes a decision about a stuck item wants to see it again
       const lastEdit = getLastChangeAt(ctx, item);
       const lastChange = lastEdit > row.last_work ? lastEdit : row.last_work;

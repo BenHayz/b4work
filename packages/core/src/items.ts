@@ -46,7 +46,12 @@ import type {
 import { putsDeadlineOff } from "./deadlines.ts";
 import { B4WorkError, assertStillVersion } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
-import { IS_BLOCKED_SQL, IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
+import {
+  IS_BLOCKED_SQL,
+  IS_OPEN_SQL,
+  IS_TOP_LEVEL_SQL,
+  ITEM_EFFECTIVE_END_DATE_SQL,
+} from "./itemSql.ts";
 import {
   filterValidLabelsForSpaceMove,
   remapLabelsForSpaceMove,
@@ -309,11 +314,11 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
   }
   if (filter.scheduledFrom && filter.scheduledTo) {
     clauses.push(
-      "((i.scheduled_for >= ? AND i.scheduled_for <= ?) OR (i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) >= ? AND substr(i.due_at, 1, 10) <= ?))",
+      `((i.scheduled_for IS NOT NULL AND i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?) OR (i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) >= ? AND substr(i.due_at, 1, 10) <= ?))`,
     );
-    params.push(filter.scheduledFrom, filter.scheduledTo, filter.scheduledFrom, filter.scheduledTo);
+    params.push(filter.scheduledTo, filter.scheduledFrom, filter.scheduledFrom, filter.scheduledTo);
   } else if (filter.scheduledFrom) {
-    clauses.push("i.scheduled_for >= ?");
+    clauses.push(`(i.scheduled_for IS NOT NULL AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?)`);
     params.push(filter.scheduledFrom);
   } else if (filter.scheduledTo) {
     clauses.push("i.scheduled_for <= ?");
@@ -2705,6 +2710,9 @@ export function upsertExternalItem(
       )
       .all(input.source, input.externalRef) as unknown as ItemRow[];
 
+    const hasEstimatedMinutes =
+      Object.prototype.hasOwnProperty.call(input, "estimatedMinutes") &&
+      input.estimatedMinutes !== undefined;
     const incomingSnapshot: Record<string, unknown> = {
       title: input.title,
       description: input.description ?? "",
@@ -2712,6 +2720,7 @@ export function upsertExternalItem(
       waitingOn: input.waitingOn ?? null,
       waitingNote: input.waitingNote ?? null,
       agentRef: input.agentRef ?? null,
+      ...(hasEstimatedMinutes ? { estimatedMinutes: input.estimatedMinutes } : {}),
     };
 
     const existingRow =
@@ -2787,6 +2796,17 @@ export function upsertExternalItem(
     if (input.agentRef !== undefined && shouldSyncField("agentRef", existing.agentRef)) {
       patch.agentRef = input.agentRef;
       changed = true;
+    }
+    if (hasEstimatedMinutes && !deepEqual(input.estimatedMinutes, existing.estimatedMinutes)) {
+      const hadTrackedEstimate =
+        prevSnap !== null && Object.prototype.hasOwnProperty.call(prevSnap, "estimatedMinutes");
+      const canSyncEstimate = hadTrackedEstimate
+        ? !deepEqual(input.estimatedMinutes, prevSnap.estimatedMinutes)
+        : existing.estimatedMinutes === null && input.estimatedMinutes !== null;
+      if (canSyncEstimate) {
+        patch.estimatedMinutes = input.estimatedMinutes;
+        changed = true;
+      }
     }
 
     const incomingMetaClean: Record<string, unknown> = {};

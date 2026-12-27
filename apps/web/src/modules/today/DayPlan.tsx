@@ -1,5 +1,10 @@
 import type { BootstrapPayload, Item, TodaySummary } from "@b4work/contracts";
-import { formatDuration, shiftDateKey } from "@b4work/contracts/date";
+import {
+  formatDuration,
+  formatMultiDayTitle,
+  multiDayPositionOn,
+  shiftDateKey,
+} from "@b4work/contracts/date";
 import { generateOrderKeysBetween } from "@b4work/contracts/order";
 import { DndContext, DragOverlay, type DraggableSyntheticListeners } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
@@ -11,6 +16,7 @@ import { useCopyItem } from "../../lib/agents.ts";
 import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { dayInWords } from "../../lib/date.ts";
+import { effortFromItems } from "../../lib/dayEffort.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { capturedFields } from "../../lib/quickCapture.ts";
 import { canSkip } from "../../lib/requests.ts";
@@ -77,6 +83,8 @@ export function DayPlan(props: {
   todayKey: string;
   /** What is still to do. */
   open: readonly Item[];
+  /** Open items due on this day without a planned day yet. */
+  unscheduledDue?: readonly Item[];
   /** Done or canceled. */
   closed: readonly Item[];
   isPicking: boolean;
@@ -84,7 +92,21 @@ export function DayPlan(props: {
   addRef: Ref<HTMLInputElement>;
   onOpenItem: (itemId: string) => void;
 }) {
-  const { bootstrap, summary, todayKey, open, closed, isPicking, onPick, onOpenItem } = props;
+  const {
+    bootstrap,
+    summary,
+    todayKey,
+    open,
+    unscheduledDue = [],
+    closed,
+    isPicking,
+    onPick,
+    onOpenItem,
+  } = props;
+  const dayEffort = useMemo(
+    () => effortFromItems([...open, ...unscheduledDue]),
+    [open, unscheduledDue],
+  );
   const { dateKey } = summary;
   const isPast = dateKey < todayKey;
   const day = dayInWords(dateKey, todayKey);
@@ -264,6 +286,7 @@ export function DayPlan(props: {
           dateKey={dateKey}
           todayKey={todayKey}
           byTime={layout === "time"}
+          dayEffort={dayEffort}
           actions={actions}
           onOpenItem={onOpenItem}
           onClose={() => onPick(false)}
@@ -429,7 +452,9 @@ function PlanRow(props: {
   const { bootstrap, summary, todayKey, actions, selection, index } = row;
   const [showsSubtasks, setShowsSubtasks] = useState(false);
   const entry = index.spaceById.get(item.spaceId ?? "");
-  const startTime = startTimeOf(item);
+  const span = multiDayPositionOn(item, summary.dateKey);
+  const displayTitle = span ? formatMultiDayTitle(item.title, span) : undefined;
+  const startTime = !span || span.day === 1 ? startTimeOf(item) : null;
   const time =
     item.daySlot && row.layout === "list"
       ? timeChoices(item).find(({ value }) => value === item.daySlot)?.label
@@ -443,6 +468,7 @@ function PlanRow(props: {
       <ItemRow
         item={item}
         titlePrefix={isFollowUp ? "Ask again:" : undefined}
+        displayTitle={displayTitle}
         canceled={closed && !item.completedAt}
         focused={row.focusedId === item.id}
         // The boxes only show in select mode, so that all lists on the page start at the same place

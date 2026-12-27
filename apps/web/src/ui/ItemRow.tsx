@@ -15,6 +15,8 @@ export const ROW_CONTROL = "relative z-10 has-aria-expanded:z-40";
  */
 export function ItemRow(props: {
   item: Item;
+  /** Optional formatted title to display (e.g. multi-day "(day 2 of 5)") while keeping `item.title` for actions. */
+  displayTitle?: string;
   /** Its place in a list that is long. */
   rowIndex?: number;
   canceled?: boolean;
@@ -88,7 +90,7 @@ export function ItemRow(props: {
         >
           <span className="line-clamp-3 break-words">
             {props.titlePrefix && <span className="text-ink-secondary">{props.titlePrefix} </span>}
-            {item.title}
+            {props.displayTitle ?? item.title}
           </span>
         </button>
         {isNear && (

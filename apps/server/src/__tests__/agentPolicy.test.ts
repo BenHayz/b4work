@@ -282,12 +282,17 @@ describe("scoped agent token policy", () => {
 
         // Reading tools
         await callTool("get_briefing");
+        await callTool("get_briefing", { week: "last" });
         await callTool("get_space_context", { space: "Product" });
         await callTool("list_items", { space: "Product" });
         await callTool("list_items", { view: "Open Product" });
         await callTool("search", { query: "Seeded" });
         await callTool("get_item", { itemId: seeded.id, history: true });
-        await callTool("list_habits", { space: "Product" });
+        await callTool("list_habits", {
+          space: "Product",
+          from: "2026-12-21",
+          to: "2026-12-27",
+        });
 
         // Item mutations: create, duplicate, instantiate_template, update, bulk_update, skip_occurrence, add_comment
         const created = (await callTool("create_item", {
@@ -574,6 +579,7 @@ describe("scoped agent token policy", () => {
 
       for (const [method, path, body, expectedError] of [
         ["GET", `/api/items/${bookItem.id}`, undefined, "Agents are switched off in Books."],
+        ["GET", `/api/focus/item/${bookItem.id}`, undefined, "Agents are switched off in Books."],
         [
           "GET",
           `/api/pages/${bookPage.id}/backlinks`,
@@ -583,6 +589,12 @@ describe("scoped agent token policy", () => {
         [
           "GET",
           `/api/items/${personalItem.id}`,
+          undefined,
+          "Agents are only turned on in chosen Spaces, not outside of Spaces.",
+        ],
+        [
+          "GET",
+          `/api/focus/item/${personalItem.id}`,
           undefined,
           "Agents are only turned on in chosen Spaces, not outside of Spaces.",
         ],

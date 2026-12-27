@@ -16,14 +16,19 @@ import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
 export { DEFAULT_DAEMON_PORT } from "./daemon.ts";
 export {
+  type MultiDaySpan,
   canonicalizeIanaTimeZone,
+  diffDateKeys,
   formatDuration,
   formatHumanDateKey,
+  formatMultiDayTitle,
   getLocalDateKey,
   getLocalTime,
   isGenericUtcTimeZone,
   isValidIanaTimeZone,
   mondayOf,
+  multiDayPositionOn,
+  multiDaySpanOf,
   nextMondayDateKey,
   recentDateKeys,
   shiftDateKey,
@@ -100,7 +105,6 @@ export {
   type RecurringItemLike,
   type RepeatRuleLike,
   computeNextOccurrenceDate,
-  diffDateKeys,
   effectiveMonthlyAnchorDay,
   formatRepeatRuleLabel,
   nextOccurrenceForItem,
@@ -1335,6 +1339,8 @@ export const HabitWithProgressSchema = z.object({
   totalCompletions: z.number().int(),
   /** The last two weeks, with today at the end. */
   recentDays: z.array(HabitDayCellSchema),
+  /** Logged days within an explicitly requested `[from, to]` range (completed or with a note). */
+  rangeDays: z.array(HabitDayCellSchema).optional(),
 });
 export type HabitWithProgress = z.infer<typeof HabitWithProgressSchema>;
 
@@ -1378,6 +1384,8 @@ export const ListHabitsQuerySchema = z.object({
   spaceId: z.string().optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
   archivedOnly: z.enum(["true", "false"]).optional(),
+  from: DateKeySchema.optional(),
+  to: DateKeySchema.optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -1552,6 +1560,8 @@ export const ProposalDiffSummarySchema = z.object({
   entityId: z.string().nullable(),
   /** Null with an `entityId` means the target no longer exists. */
   entityTitle: z.string().nullable(),
+  /** Optional scope qualification for the headline, e.g. "in Band" or "in all Spaces". */
+  entityScope: z.string().nullable().optional(),
   action: ProposalDiffActionSchema,
   fields: z.array(FieldChangeSchema),
   affected: ProposalAffectedSchema.optional(),
@@ -2380,6 +2390,8 @@ export const BootstrapPayloadSchema = z.object({
     .optional(),
   /** Human-only: whether new browsers on this computer must enter the key once. Omitted for agents. */
   requireBrowserToken: z.boolean().optional(),
+  /** Optional planned daily capacity in minutes (e.g. 360 for 6h), or null when unset. */
+  dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   counts: z.object({
     intake: z.number().int(),
     today: z.number().int(),
@@ -2426,6 +2438,7 @@ export const MetricsHabitSchema = z.object({
   id: z.string(),
   title: z.string(),
   color: z.string(),
+  spaceId: z.string().nullable().optional(),
   daysDone: CountSchema,
   /** What its goal comes to, for the days since it began. */
   daysPlanned: CountSchema,
@@ -3293,6 +3306,20 @@ export const UpdateBrowserAccessSettingsInputSchema = z
 export type UpdateBrowserAccessSettingsInput = z.infer<
   typeof UpdateBrowserAccessSettingsInputSchema
 >;
+
+export const DailyCapacityMinutesSchema = z.number().int().min(1).max(1440);
+
+export const UpdateDailyCapacityInputSchema = z
+  .object({
+    dailyCapacityMinutes: DailyCapacityMinutesSchema.nullable(),
+  })
+  .strict();
+export type UpdateDailyCapacityInput = z.infer<typeof UpdateDailyCapacityInputSchema>;
+
+export const DailyCapacitySettingsSchema = z.object({
+  dailyCapacityMinutes: DailyCapacityMinutesSchema.nullable(),
+});
+export type DailyCapacitySettings = z.infer<typeof DailyCapacitySettingsSchema>;
 
 export const AuthHandoffResponseSchema = z.object({
   code: z.string().min(1),

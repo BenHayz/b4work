@@ -16,6 +16,7 @@ export function registerPrompts(
   server: McpServer,
   isOn: (moduleId: ModuleId) => boolean,
   timezoneSync: TimezoneSync = getDefaultTimezoneSync(),
+  clock: () => Date = () => new Date(),
 ): void {
   if (!isOn("agents")) return;
   if (isOn("today")) {
@@ -85,10 +86,11 @@ export function registerPrompts(
     { title: "Weekly review", description: "Look back on a week, and plan the next" },
     () => {
       timezoneSync.syncIfDue();
-      const today = getLocalDateKey();
-      const { from, to } = daysOfWeek(weekToReview(today), today);
+      const today = getLocalDateKey(clock());
+      const week = weekToReview(today);
+      const { from, to } = daysOfWeek(week, today);
       return say(
-        `Look back on the week from ${from} to ${to} with me. Read b4work_get_briefing, b4work_list_items with completedFrom ${from} and completedTo ${to}${isOn("habits") ? ", and b4work_list_habits" : ""}.`,
+        `Look back on the week from ${from} to ${to} with me. Read b4work_get_briefing${isOn("today") ? ` with week: "${week}"` : ""}, b4work_list_items with completedFrom ${from} and completedTo ${to}${isOn("habits") ? `, and b4work_list_habits with from ${from} and to ${to}` : ""}.`,
         "",
         "- What got done, and what it adds up to.",
         "- What is still open: what waits for me, and what hasn't moved for long.",
