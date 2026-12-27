@@ -69,6 +69,7 @@ export const FIELD_LABELS: Record<string, string> = {
   body: "Comment",
   cadence: "Cadence",
   targetPerWeek: "Days per week",
+  targetHistory: "Days per week",
   externalRef: "External ref",
   meta: "Metadata",
   linkedItemId: "Linked item",
@@ -527,7 +528,7 @@ export function pushCustomFieldChanges(
 }
 
 /** Fields with a name that people never see or change themselves. */
-export const NOT_IN_HISTORY = new Set(["key", "kind", "externalRef"]);
+export const NOT_IN_HISTORY = new Set(["key", "kind", "externalRef", "targetHistory"]);
 
 /**
  * What a change did to each field. Only fields with a name count: the rest are for B4Work itself,
