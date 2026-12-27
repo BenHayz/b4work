@@ -139,7 +139,9 @@ describe("Wave 20C: Hardened Outbound RFC 5545 Calendar Export (.ics)", () => {
 
       // Disabled calendar throws MODULE_DISABLED
       core.setModuleConfig("calendar", { globalMode: "disabled" });
-      expect(() => core.exportCalendarIcs()).toThrow(/disabled/i);
+      expect(() => core.exportCalendarIcs()).toThrow(
+        /Calendar is off\. Turn it on in the app, under Settings → Modules\./,
+      );
     } finally {
       core.close();
     }

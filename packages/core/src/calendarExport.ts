@@ -17,6 +17,7 @@ import * as cyclesDomain from "./cycles.ts";
 import { B4WorkError } from "./errors.ts";
 import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
+import { formatModuleDisabledMessage } from "./modules.ts";
 import { markdownToPlainText, truncateUtf16Safe } from "./plainText.ts";
 import { getReminderSettings } from "./reminders.ts";
 import * as spacesDomain from "./spaces.ts";
@@ -198,7 +199,10 @@ export function exportCalendarIcs(
   const calendarMod = effectiveModules.find((m) => m.manifest.id === "calendar");
   const calendarGlobalMode = calendarMod?.globalMode ?? "disabled";
   if (calendarGlobalMode === "disabled") {
-    throw new B4WorkError("MODULE_DISABLED", 'Module "calendar" is disabled');
+    throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage("calendar"), {
+      moduleId: "calendar",
+      spaceId: null,
+    });
   }
 
   const spacesWithMeta = spacesDomain.listSpacesWithMeta(ctx);
@@ -221,7 +225,8 @@ export function exportCalendarIcs(
     if (calendarGlobalMode !== "enabled") {
       throw new B4WorkError(
         "MODULE_DISABLED",
-        'Module "calendar" is not enabled for items in No Space',
+        formatModuleDisabledMessage("calendar", { perSpace: true, forNoSpace: true }),
+        { moduleId: "calendar", spaceId: null },
       );
     }
     allowedSpaceIds = new Set();

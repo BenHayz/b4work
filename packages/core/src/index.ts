@@ -154,6 +154,8 @@ export {
   validateMirrorExportDir,
   validateMirrorImportDir,
 } from "./mirrorPaths.ts";
+export type { ModuleDisabledMessageOptions } from "./modules.ts";
+export { formatModuleDisabledMessage } from "./modules.ts";
 export type { MarkdownToPlainTextOptions } from "./plainText.ts";
 export { markdownToPlainText, toMarkdown } from "./plainText.ts";
 export {

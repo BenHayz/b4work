@@ -225,7 +225,8 @@ describe("Wave 20C: Outbound .ics Feed Security, Token Isolation & CLI Export", 
           },
         });
         expect(rcHttp).toBe(0);
-        expect(httpOut).toContain("live daemon");
+        expect(httpOut).toContain("Exported calendar (.ics)");
+        expect(httpOut).not.toContain("live daemon");
         expect(readFileSync(outHttp, "utf8")).toContain("CLI Export Event");
       } finally {
         await new Promise<void>((r) => server.close(() => r()));
