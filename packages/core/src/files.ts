@@ -14,6 +14,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { type AddedFile, fileEnding, MAX_FILE_BYTES, readFileAddress } from "@b4work/contracts";
 import type { B4WorkCore } from "./b4work.ts";
 import { B4WorkError } from "./errors.ts";
+import { describeFolderFsError, translateFolderFsError } from "./mirrorPaths.ts";
 
 /*
  * Pictures and other files that are part of a text, in a folder beside the database. Each one is
@@ -192,7 +193,13 @@ export interface CopiedFiles {
 export async function copyNewFiles(from: string, to: string): Promise<CopiedFiles> {
   const localNames = listFiles(from);
   if (localNames.length === 0) return { copied: 0, failed: [] };
-  const there = new Set(await listFilesAsync(to));
+  let existingNames: string[];
+  try {
+    existingNames = await listFilesAsync(to);
+  } catch (err) {
+    throw translateFolderFsError(err, to, "read");
+  }
+  const there = new Set(existingNames);
   const failed: CopiedFiles["failed"] = [];
   let copied = 0;
   for (const name of localNames) {
@@ -207,11 +214,19 @@ export async function copyNewFiles(from: string, to: string): Promise<CopiedFile
         await writeFile(part, content, { mode: 0o600 });
         await rename(part, path);
       } finally {
-        await rm(part, { force: true });
+        try {
+          await rm(part, { force: true });
+        } catch {
+          // Ignore cleanup errors on read-only/disconnected folders
+        }
       }
       copied += 1;
     } catch (err) {
-      failed.push({ filename: name, error: err instanceof Error ? err.message : String(err) });
+      const fsMessage = describeFolderFsError(err, to, "write");
+      failed.push({
+        filename: name,
+        error: fsMessage ?? (err instanceof Error ? err.message : String(err)),
+      });
     }
   }
   return { copied, failed };

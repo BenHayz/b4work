@@ -154,7 +154,7 @@ test("keyboard triage: J/Tab stays in row, Space selects without opening, Enter 
   const finishFirst = page.getByRole("button", { name: 'Mark "Task 1" as complete' });
   await finishFirst.focus();
   await page.keyboard.press("Enter");
-  await finishFirst.waitFor({ state: "detached" });
+  await page.locator(`[data-row-id="${items[0].id}"]`).waitFor({ state: "detached" });
   assert.equal(
     await page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
     'Mark "Task 2" as complete',
