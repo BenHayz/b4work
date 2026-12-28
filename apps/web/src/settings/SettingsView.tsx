@@ -9,7 +9,13 @@ import { ModulesSettings } from "./ModulesSettings.tsx";
 import { SettingsLayout } from "./SettingsLayout.tsx";
 import { SETTINGS_SECTIONS, type SettingsSectionId } from "./sections.ts";
 
-const SECTION_CONTENT: Record<SettingsSectionId, ComponentType<{ bootstrap: BootstrapPayload }>> = {
+interface SettingsSectionProps {
+  bootstrap: BootstrapPayload;
+  onOpenItem?: (itemId: string) => void;
+  onOpenPage?: (pageId: string, spaceId?: string | null) => void;
+}
+
+const SECTION_CONTENT: Record<SettingsSectionId, ComponentType<SettingsSectionProps>> = {
   general: GeneralSettings,
   modules: ModulesSettings,
   backups: BackupsSettings,
@@ -18,7 +24,12 @@ const SECTION_CONTENT: Record<SettingsSectionId, ComponentType<{ bootstrap: Boot
   about: AboutSettings,
 };
 
-export function SettingsView(props: { bootstrap: BootstrapPayload; sectionId: SettingsSectionId }) {
+export function SettingsView(props: {
+  bootstrap: BootstrapPayload;
+  sectionId: SettingsSectionId;
+  onOpenItem?: (itemId: string) => void;
+  onOpenPage?: (pageId: string, spaceId?: string | null) => void;
+}) {
   const Content = SECTION_CONTENT[props.sectionId];
   return (
     <SettingsLayout
@@ -27,7 +38,11 @@ export function SettingsView(props: { bootstrap: BootstrapPayload; sectionId: Se
       activeId={props.sectionId}
       path="/settings"
     >
-      <Content bootstrap={props.bootstrap} />
+      <Content
+        bootstrap={props.bootstrap}
+        onOpenItem={props.onOpenItem}
+        onOpenPage={props.onOpenPage}
+      />
     </SettingsLayout>
   );
 }

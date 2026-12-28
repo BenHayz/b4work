@@ -14,6 +14,7 @@ import type {
   BulkDeleteItemsResult,
   BulkUpdateItemsInput,
   BulkUpdateItemsResult,
+  CleanupUnusedFilesResult,
   CommandDescriptor,
   CompleteFocusSessionInput,
   CompleteOnboardingInput,
@@ -42,6 +43,7 @@ import type {
   EventLogEntry,
   ExtendFocusSessionInput,
   FieldDefinition,
+  FileStorageSummary,
   FinishAgentWorkInput,
   FinishCycleInput,
   FinishCycleResult,
@@ -179,7 +181,7 @@ import { SqliteConnection } from "./db.ts";
 import { B4WorkError } from "./errors.ts";
 import * as eventsDomain from "./events.ts";
 import { toHistoryEntries } from "./fieldChanges.ts";
-import { getFilesDir } from "./files.ts";
+import { deleteUnusedFiles, getFilesDir, inspectFileStorage } from "./files.ts";
 import * as firstStepsDomain from "./firstSteps.ts";
 import * as focusDomain from "./focus.ts";
 import * as habitsDomain from "./habits.ts";
@@ -1336,6 +1338,22 @@ export class B4WorkCore {
     return focusDomain.startFocusSession(this.ctx, input, options);
   }
 
+  pauseFocusSession(id: string, options: MutationOptions = {}): FocusSession {
+    return focusDomain.pauseFocusSession(this.ctx, id, options);
+  }
+
+  resumeFocusSession(id: string, options: MutationOptions = {}): FocusSession {
+    return focusDomain.resumeFocusSession(this.ctx, id, options);
+  }
+
+  checkInFocusSession(id: string, options: MutationOptions = {}): FocusSession {
+    return focusDomain.checkInFocusSession(this.ctx, id, options);
+  }
+
+  checkFocusSession(): FocusSession | null {
+    return focusDomain.settleExpiredPausedFocusSession(this.ctx);
+  }
+
   completeFocusSession(
     input: CompleteFocusSessionInput,
     options: MutationOptions = {},
@@ -1934,6 +1952,26 @@ export class B4WorkCore {
 
   exportCalendarIcs(options?: CalendarIcsExportOptions): string {
     return exportCalendarIcs(this.ctx, options);
+  }
+
+  getFileStorage(options: MutationOptions = {}): FileStorageSummary {
+    if (options.actor && options.actor.type !== "user") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user can inspect file storage.");
+    }
+    let offsiteBackupDir: string | null = null;
+    try {
+      offsiteBackupDir = this.getBackupOffsiteConfig().dir;
+    } catch {
+      offsiteBackupDir = null;
+    }
+    return inspectFileStorage(this.conn.db, this.conn.dbPath, this.filesDir, {
+      now: new Date(this.nowIso()),
+      offsiteBackupDir,
+    });
+  }
+
+  deleteUnusedFiles(options: MutationOptions = {}): CleanupUnusedFilesResult {
+    return deleteUnusedFiles(this, options);
   }
 
   listRoutines(): ScheduledRoutine[] {

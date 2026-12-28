@@ -17,6 +17,8 @@ import {
   Moon,
   Palette,
   PanelLeft,
+  Pause,
+  Play,
   Plus,
   Redo2,
   RefreshCw,
@@ -186,13 +188,30 @@ export function useActionEntries(props: {
   const others = [
     session
       ? action(
-          "stop",
-          "Stop the focus timer and save the time",
-          TimerOff,
-          () => void timer.finish(session),
-          { words: "finish complete end" },
+          session.status === "paused" ? "focus:resume" : "focus:pause",
+          session.status === "paused" ? "Resume the focus timer" : "Pause the focus timer",
+          session.status === "paused" ? Play : Pause,
+          () => void (session.status === "paused" ? timer.resume(session) : timer.pause(session)),
+          { words: "timer break pause resume continue" },
         )
       : isTodayOn && focus(50),
+    !session &&
+      isTodayOn &&
+      action(
+        "focus:open",
+        "Focus until I stop",
+        Timer,
+        () => void timer.start({ plannedMinutes: null }),
+        { words: "timer start session stopwatch count up open ended" },
+      ),
+    session &&
+      action(
+        "stop",
+        "Stop the focus timer and save the time",
+        TimerOff,
+        () => void timer.finish(session),
+        { words: "finish complete end" },
+      ),
     action("redo", "Redo the last change", Redo2, commands.redo, { keys: keyLabels("redo") }),
     ...(arePagesOn || isForSpace
       ? [

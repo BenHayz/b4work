@@ -1,5 +1,5 @@
 import type { BackupOffsiteStatus } from "@b4work/contracts";
-import { describeCounts } from "@b4work/contracts/words";
+import { countOf, describeCounts, formatByteSize } from "@b4work/contracts/words";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen } from "lucide-react";
 import { useEffect, useId, useState } from "react";
@@ -11,8 +11,12 @@ import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { SettingsCard } from "./SettingsCard.tsx";
 
 /** Copies of the backups on another disk or in a cloud drive. */
-export function BackupCopiesCard(props: { offsite: BackupOffsiteStatus }) {
+export function BackupCopiesCard(props: {
+  offsite: BackupOffsiteStatus;
+  totalFilesBytes?: number;
+}) {
   const { config } = props.offsite;
+  const filesBytes = props.totalFilesBytes ?? props.offsite.totalFilesBytes;
   const [choosing, setChoosing] = useState(false);
   return (
     <SettingsCard
@@ -21,9 +25,18 @@ export function BackupCopiesCard(props: { offsite: BackupOffsiteStatus }) {
       description="Keeps your backups in a cloud drive or on another disk as well, in case something happens to this computer. The pictures and files in your texts are copied too. Copies there are kept until you delete them."
     >
       {config.dir === null || choosing ? (
-        <ChooseFolder offsite={props.offsite} onDone={() => setChoosing(false)} />
+        <ChooseFolder
+          offsite={props.offsite}
+          totalFilesBytes={filesBytes}
+          onDone={() => setChoosing(false)}
+        />
       ) : (
-        <ChosenFolder offsite={props.offsite} dir={config.dir} onChange={() => setChoosing(true)} />
+        <ChosenFolder
+          offsite={props.offsite}
+          totalFilesBytes={filesBytes}
+          dir={config.dir}
+          onChange={() => setChoosing(true)}
+        />
       )}
     </SettingsCard>
   );
@@ -66,7 +79,12 @@ function useCopyNow() {
   });
 }
 
-function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChange: () => void }) {
+function ChosenFolder(props: {
+  offsite: BackupOffsiteStatus;
+  totalFilesBytes?: number;
+  dir: string;
+  onChange: () => void;
+}) {
   const { offsite } = props;
   const { config, destinations, destinationAccessible, syncedCount, syncedFiles } = offsite;
   const queryClient = useQueryClient();
@@ -122,6 +140,12 @@ function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChan
               ? `${missing} not copied yet`
               : `${describeAmount(syncedCount, syncedFiles) || "Nothing"} copied`}
             {config.lastSyncedAt && ` · last copied: ${formatMoment(config.lastSyncedAt)}`}
+          </p>
+        )}
+        {offsite.totalFiles > 0 && props.totalFilesBytes !== undefined && (
+          <p className="mt-1 text-ink-secondary">
+            Pictures and files: {formatByteSize(props.totalFilesBytes)},{" "}
+            {countOf(offsite.totalFiles, "file")}.
           </p>
         )}
         {config.lastError && destinationAccessible && (
@@ -191,7 +215,11 @@ function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChan
   );
 }
 
-function ChooseFolder(props: { offsite: BackupOffsiteStatus; onDone: () => void }) {
+function ChooseFolder(props: {
+  offsite: BackupOffsiteStatus;
+  totalFilesBytes?: number;
+  onDone: () => void;
+}) {
   const { config, destinations, canPickFolder } = props.offsite;
   const [dir, setDir] = useState(config.dir ?? "");
   const [computerName, setComputerName] = useState(config.computerName ?? "");
@@ -271,6 +299,12 @@ function ChooseFolder(props: { offsite: BackupOffsiteStatus; onDone: () => void 
           Copies from this computer go into a subfolder with this name.
         </p>
       </div>
+      {props.offsite.totalFiles > 0 && props.totalFilesBytes !== undefined && (
+        <p className="text-xs text-ink-secondary">
+          Pictures and files: {formatByteSize(props.totalFilesBytes)},{" "}
+          {countOf(props.offsite.totalFiles, "file")}. They are copied into this folder too.
+        </p>
+      )}
       <p className="text-xs text-ink-secondary">
         Backups aren't encrypted, so use a folder that only you can open.
       </p>

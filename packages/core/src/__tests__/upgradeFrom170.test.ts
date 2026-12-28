@@ -97,7 +97,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(31);
+      expect(liveMigs).toBe(32);
 
       // Verify core:21 rebuilt item_comments cleanly (preserving foreign keys, rows, edited_at,
       // and allowing the new 'approved' kind) and created agent_item_reads.

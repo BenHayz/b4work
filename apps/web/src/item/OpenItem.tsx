@@ -448,7 +448,9 @@ export function OpenItem(props: {
             aria-label="Focus for 25 minutes"
             title={
               bootstrap.activeFocusSession
-                ? "The focus timer is already running"
+                ? bootstrap.activeFocusSession.status === "paused"
+                  ? "The focus timer is paused"
+                  : "The focus timer is already running"
                 : "Focus for 25 minutes"
             }
             disabled={Boolean(bootstrap.activeFocusSession)}
@@ -673,6 +675,10 @@ export function OpenItem(props: {
           <ItemFocusTime
             itemId={item.id}
             isRunning={bootstrap.activeFocusSession?.itemId === item.id}
+            isPaused={
+              bootstrap.activeFocusSession?.itemId === item.id &&
+              bootstrap.activeFocusSession?.status === "paused"
+            }
           />
         )}
         <ItemComments
