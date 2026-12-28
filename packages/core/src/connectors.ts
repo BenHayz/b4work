@@ -284,7 +284,10 @@ function icsEstimatedMinutes(ev: ParsedIcsEvent): number | null {
   return Math.min(480, ev.durationMinutes);
 }
 
-function buildIcsEventPayload(ev: ParsedIcsEvent): {
+function buildIcsEventPayload(
+  ev: ParsedIcsEvent,
+  calendarName?: string | null,
+): {
   title: string;
   description: string;
   estimatedMinutes: number | null;
@@ -303,6 +306,7 @@ function buildIcsEventPayload(ev: ParsedIcsEvent): {
   const meta: Record<string, unknown> = {
     connector: "ics",
     uid: ev.uid,
+    ...(calendarName ? { calendarName } : {}),
     startTime: ev.startTimeLabel,
     location: ev.location || null,
     allDay: ev.allDay,
@@ -320,12 +324,16 @@ function buildIcsEventPayload(ev: ParsedIcsEvent): {
 interface ParsedIcsCalendar {
   events: ParsedIcsEvent[];
   cancelledOverridesByUid: Map<string, Set<string>>;
+  cancelledMasterUids: Set<string>;
+  calendarName: string | null;
 }
 
 function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
   const lines = unfoldIcsLines(icsText);
   const events: ParsedIcsEvent[] = [];
   const cancelledOverridesByUid = new Map<string, Set<string>>();
+  const cancelledMasterUids = new Set<string>();
+  let calendarName: string | null = null;
 
   // Track nested components (e.g. VALARM inside VEVENT) so child blocks never clobber VEVENT fields!
   const componentStack: string[] = [];
@@ -373,11 +381,13 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
       if (comp === "VEVENT" && top === "VEVENT") {
         const recDate = recurrenceId ? parseIcsDate(recurrenceId, recurrenceTzid) : null;
         if (status.toUpperCase() === "CANCELLED") {
-          // Record cancelled RECURRENCE-ID dates BEFORE discarding so master RRULE skips them!
+          // Record cancelled RECURRENCE-ID dates AND cancelled whole events BEFORE discarding!
           if (uid && recDate) {
             const set = cancelledOverridesByUid.get(uid) ?? new Set<string>();
             set.add(recDate.dateKey);
             cancelledOverridesByUid.set(uid, set);
+          } else if (uid && !recurrenceId) {
+            cancelledMasterUids.add(uid);
           }
         } else {
           const parsedDate = parseIcsDatePoint(dtstartRaw, dtstartTzid);
@@ -409,6 +419,20 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
       }
       if (top === comp) {
         componentStack.pop();
+      }
+      continue;
+    }
+
+    // Read VCALENDAR-level calendar name (`X-WR-CALNAME`) so re-imports of the same calendar
+    // can safely remove deleted events without affecting events imported from other calendars.
+    if (componentStack[componentStack.length - 1] === "VCALENDAR") {
+      const colonIdx = line.indexOf(":");
+      if (colonIdx !== -1) {
+        const propName = (line.slice(0, colonIdx).split(";")[0] ?? "").toUpperCase();
+        if (propName === "X-WR-CALNAME" && !calendarName) {
+          const parsedName = cleanLine(unescapeIcsText(line.slice(colonIdx + 1))).slice(0, 120);
+          if (parsedName) calendarName = parsedName;
+        }
       }
       continue;
     }
@@ -475,7 +499,7 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
     }
   }
 
-  return { events, cancelledOverridesByUid };
+  return { events, cancelledOverridesByUid, cancelledMasterUids, calendarName };
 }
 
 export function parseIcsEvents(icsText: string): ParsedIcsEvent[] {
@@ -504,8 +528,88 @@ const SUPPORTED_RRULE_KEYS = new Set([
   "UNTIL",
   "BYDAY",
   "BYMONTHDAY",
+  "BYMONTH",
+  "BYSETPOS",
   "WKST",
 ]);
+
+function applyBySetPos(dates: readonly string[], bySetPosRaw: string | undefined): string[] | null {
+  if (!bySetPosRaw) return [...dates];
+  const out = new Set<string>();
+  for (const rawTok of bySetPosRaw.split(",")) {
+    const pos = Number(rawTok);
+    if (!Number.isInteger(pos) || pos === 0 || pos < -366 || pos > 366) return null;
+    const picked = pos > 0 ? dates[pos - 1] : dates[dates.length + pos];
+    if (picked !== undefined) out.add(picked);
+  }
+  return Array.from(out).sort();
+}
+
+function parseByMonthTokens(byMonthRaw: string): number[] | null {
+  const out = new Set<number>();
+  for (const rawTok of byMonthRaw.split(",")) {
+    const num = Number(rawTok);
+    if (!Number.isInteger(num) || num < 1 || num > 12) return null;
+    out.add(num);
+  }
+  return Array.from(out).sort((a, b) => a - b);
+}
+
+/** Resolve all matching dates inside a full `year` for YEARLY BYDAY without BYMONTH (e.g. `1MO`, `-1FR`, `MO`). */
+function resolveYearlyByDayDates(year: number, tokens: readonly string[]): string[] | null {
+  const daysByDow: string[][] = [[], [], [], [], [], [], []];
+  for (let m1 = 1; m1 <= 12; m1 += 1) {
+    const lastDay = new Date(year, m1, 0).getDate();
+    for (let d = 1; d <= lastDay; d += 1) {
+      const dow = new Date(year, m1 - 1, d).getDay();
+      daysByDow[dow]?.push(formatYmd(year, m1, d));
+    }
+  }
+  const out = new Set<string>();
+  for (const rawTok of tokens) {
+    const m = rawTok.match(/^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/);
+    if (!m) return null;
+    const ord = m[1] ? Number(m[1]) : null;
+    const dow = ICS_DAY_TO_JS[m[2] as string];
+    if (dow === undefined || ord === 0) return null;
+    const matching = daysByDow[dow] ?? [];
+    if (ord === null) {
+      for (const dk of matching) out.add(dk);
+    } else if (ord > 0) {
+      const picked = matching[ord - 1];
+      if (picked !== undefined) out.add(picked);
+    } else {
+      const picked = matching[matching.length + ord];
+      if (picked !== undefined) out.add(picked);
+    }
+  }
+  return Array.from(out).sort();
+}
+
+function resolveMonthCandidates(
+  year: number,
+  month1: number,
+  byDayRaw: string | undefined,
+  byMonthDayRaw: string | undefined,
+  origDay: number,
+): string[] | null {
+  if (byDayRaw && byMonthDayRaw) {
+    const byDayDates = resolveMonthlyByDayDates(year, month1, byDayRaw.split(","));
+    const byMonthDayDates = resolveMonthlyByMonthDayDates(year, month1, byMonthDayRaw.split(","));
+    if (!byDayDates || !byMonthDayDates) return null;
+    const allowed = new Set(byMonthDayDates);
+    return byDayDates.filter((dk) => allowed.has(dk));
+  }
+  if (byDayRaw) {
+    return resolveMonthlyByDayDates(year, month1, byDayRaw.split(","));
+  }
+  if (byMonthDayRaw) {
+    return resolveMonthlyByMonthDayDates(year, month1, byMonthDayRaw.split(","));
+  }
+  // Per RFC 5545 §3.3.10, MONTHLY/YEARLY without BYDAY/BYMONTHDAY skips months lacking DTSTART's day (e.g. Feb 29 in non-leap years, Jan 31 in Feb)
+  const lastDay = new Date(year, month1, 0).getDate();
+  return origDay <= lastDay ? [formatYmd(year, month1, origDay)] : [];
+}
 
 function diffDaysSimple(fromDateKey: string, toDateKey: string): number {
   const [y1, m1, d1] = fromDateKey.split("-").map(Number);
@@ -576,17 +680,25 @@ export interface ExpandedIcsOccurrence extends ParsedIcsEvent {
   fromRrule: boolean;
 }
 
+export interface ExpandedIcsResult {
+  occurrences: ExpandedIcsOccurrence[];
+  unsupportedRrule: boolean;
+  untilDateKey: string | null;
+}
+
 /**
- * Expand RFC 5545 `RRULE` (`DAILY`, `WEEKLY`, `MONTHLY` + `INTERVAL`, `COUNT`, `UNTIL`,
- * `BYDAY` including ordinals, positive/negative `BYMONTHDAY`, `EXDATE`) strictly within `[fromKey, toKey]`.
- * Falls back safely to `DTSTART`-only if an unsupported RRULE modifier is present rather than guessing dates.
+ * Expand RFC 5545 `RRULE` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY` + `INTERVAL`, `COUNT`, `UNTIL`,
+ * `BYDAY` including ordinals, positive/negative `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `EXDATE`)
+ * strictly within `[fromKey, toKey]`.
+ * Reports `unsupportedRrule: true` with empty occurrences if an unsupported RRULE modifier is
+ * present rather than guessing dates.
  */
-export function expandIcsEventOccurrences(
+export function expandIcsEventOccurrencesDetailed(
   ev: ParsedIcsEvent,
   fromKey: string,
   toKey: string,
   suppressedDateKeys?: ReadonlySet<string>,
-): ExpandedIcsOccurrence[] {
+): ExpandedIcsResult {
   const spanDaysOffset =
     ev.endDateKey && ev.endDateKey > ev.dateKey
       ? Math.max(0, diffDaysSimple(ev.dateKey, ev.endDateKey))
@@ -595,37 +707,49 @@ export function expandIcsEventOccurrences(
     spanDaysOffset > 0 ? shiftDateKey(startKey, spanDaysOffset) : startKey;
   const effectiveFromKey = spanDaysOffset > 0 ? shiftDateKey(fromKey, -spanDaysOffset) : fromKey;
 
-  const fallbackDtstart = (): ExpandedIcsOccurrence[] => {
+  const singleOccurrence = (): ExpandedIcsResult => {
     const excluded = new Set<string>([...(ev.exdates ?? []), ...(suppressedDateKeys ?? [])]);
     const endKey = occEndFor(ev.dateKey);
     if (ev.dateKey <= toKey && endKey >= fromKey && !excluded.has(ev.dateKey)) {
-      return [{ ...ev, endDateKey: endKey, fromRrule: false }];
+      return {
+        occurrences: [{ ...ev, endDateKey: endKey, fromRrule: false }],
+        unsupportedRrule: false,
+        untilDateKey: null,
+      };
     }
-    return [];
+    return { occurrences: [], unsupportedRrule: false, untilDateKey: null };
   };
 
+  const unsupported = (): ExpandedIcsResult => ({
+    occurrences: [],
+    unsupportedRrule: true,
+    untilDateKey: null,
+  });
+
   if (!ev.rrule) {
-    return fallbackDtstart();
+    return singleOccurrence();
   }
 
   const ruleMap = new Map<string, string>();
   for (const part of ev.rrule.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1) continue;
-    const k = part.slice(0, eq).trim().toUpperCase();
-    const v = part
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) return unsupported();
+    const k = trimmed.slice(0, eq).trim().toUpperCase();
+    const v = trimmed
       .slice(eq + 1)
       .trim()
       .toUpperCase();
-    if (!SUPPORTED_RRULE_KEYS.has(k)) {
-      return fallbackDtstart();
+    if (!SUPPORTED_RRULE_KEYS.has(k) || !v) {
+      return unsupported();
     }
     ruleMap.set(k, v);
   }
 
   const freq = ruleMap.get("FREQ");
-  if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY") {
-    return fallbackDtstart();
+  if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY" && freq !== "YEARLY") {
+    return unsupported();
   }
 
   const rawInterval = ruleMap.get("INTERVAL");
@@ -633,7 +757,7 @@ export function expandIcsEventOccurrences(
   if (rawInterval !== undefined) {
     const parsedInt = Number(rawInterval);
     if (!Number.isInteger(parsedInt) || parsedInt < 1 || parsedInt > 10_000) {
-      return fallbackDtstart();
+      return unsupported();
     }
     interval = parsedInt;
   }
@@ -641,7 +765,7 @@ export function expandIcsEventOccurrences(
   let wkst = 1; // RFC 5545 default WKST is MO (Monday = 1)
   if (rawWkst !== undefined) {
     const parsedWkst = ICS_DAY_TO_JS[rawWkst];
-    if (parsedWkst === undefined) return fallbackDtstart();
+    if (parsedWkst === undefined) return unsupported();
     wkst = parsedWkst;
   }
   const rawCount = ruleMap.get("COUNT");
@@ -649,7 +773,19 @@ export function expandIcsEventOccurrences(
   const maxCount = rawCount ? Math.max(1, Number(rawCount) || 1) : Number.POSITIVE_INFINITY;
   const rawUntil = ruleMap.get("UNTIL");
   const parsedUntil = rawUntil ? parseIcsDate(rawUntil) : null;
-  const upperBound = parsedUntil && parsedUntil.dateKey < toKey ? parsedUntil.dateKey : toKey;
+  if (rawUntil && !parsedUntil) return unsupported();
+  const untilDateKey = parsedUntil?.dateKey ?? null;
+  const upperBound = untilDateKey && untilDateKey < toKey ? untilDateKey : toKey;
+
+  const byMonthRaw = ruleMap.get("BYMONTH");
+  const byMonthList = byMonthRaw ? parseByMonthTokens(byMonthRaw) : null;
+  if (byMonthRaw && !byMonthList) return unsupported();
+  const byMonthSet = byMonthList ? new Set(byMonthList) : null;
+
+  const bySetPosRaw = ruleMap.get("BYSETPOS");
+  if (bySetPosRaw && applyBySetPos(["2026-01-01"], bySetPosRaw) === null) {
+    return unsupported();
+  }
 
   const excluded = new Set<string>([...(ev.exdates ?? []), ...(suppressedDateKeys ?? [])]);
   const results: ExpandedIcsOccurrence[] = [];
@@ -659,14 +795,14 @@ export function expandIcsEventOccurrences(
   let totalGenerated = 0;
 
   if (freq === "DAILY") {
-    if (ruleMap.has("BYMONTHDAY")) return fallbackDtstart();
+    if (ruleMap.has("BYMONTHDAY") || bySetPosRaw) return unsupported();
     const byDayRaw = ruleMap.get("BYDAY");
     let allowedDows: Set<number> | null = null;
     if (byDayRaw) {
       const parsedDows = new Set<number>();
       for (const tok of byDayRaw.split(",")) {
         const dow = ICS_DAY_TO_JS[tok];
-        if (dow === undefined) return fallbackDtstart();
+        if (dow === undefined) return unsupported();
         parsedDows.add(dow);
       }
       allowedDows = parsedDows;
@@ -683,7 +819,11 @@ export function expandIcsEventOccurrences(
     }
 
     for (let step = 0; step < MAX_STEPS && cursor <= upperBound; step += 1) {
-      if (!allowedDows || allowedDows.has(dateKeyDayOfWeek(cursor))) {
+      const curMonth = Number(cursor.slice(5, 7));
+      if (
+        (!allowedDows || allowedDows.has(dateKeyDayOfWeek(cursor))) &&
+        (!byMonthSet || byMonthSet.has(curMonth))
+      ) {
         totalGenerated += 1;
         if (totalGenerated > maxCount) break;
         if (cursor >= effectiveFromKey && !excluded.has(cursor)) {
@@ -694,7 +834,7 @@ export function expandIcsEventOccurrences(
       cursor = shiftDateKey(cursor, interval);
     }
   } else if (freq === "WEEKLY") {
-    if (ruleMap.has("BYMONTHDAY")) return fallbackDtstart();
+    if (ruleMap.has("BYMONTHDAY")) return unsupported();
     const offsetFromWkst = (dow: number): number => (dow - wkst + 7) % 7;
     const byDayRaw = ruleMap.get("BYDAY");
     let sortedOffsets: number[];
@@ -702,7 +842,7 @@ export function expandIcsEventOccurrences(
       const parsedOffsets: number[] = [];
       for (const tok of byDayRaw.split(",")) {
         const dow = ICS_DAY_TO_JS[tok];
-        if (dow === undefined) return fallbackDtstart();
+        if (dow === undefined) return unsupported();
         parsedOffsets.push(offsetFromWkst(dow));
       }
       sortedOffsets = Array.from(new Set(parsedOffsets)).sort((a, b) => a - b);
@@ -722,8 +862,16 @@ export function expandIcsEventOccurrences(
     }
 
     for (let step = 0; step < MAX_STEPS && weekStart <= upperBound; step += 1) {
-      for (const offset of sortedOffsets) {
-        const occ = shiftDateKey(weekStart, offset);
+      let weekDates = sortedOffsets.map((offset) => shiftDateKey(weekStart, offset));
+      if (byMonthSet) {
+        weekDates = weekDates.filter((occ) => byMonthSet.has(Number(occ.slice(5, 7))));
+      }
+      if (bySetPosRaw) {
+        const narrowed = applyBySetPos(weekDates, bySetPosRaw);
+        if (!narrowed) return unsupported();
+        weekDates = narrowed;
+      }
+      for (const occ of weekDates) {
         if (occ < ev.dateKey) continue;
         if (occ > upperBound) break;
         totalGenerated += 1;
@@ -739,7 +887,6 @@ export function expandIcsEventOccurrences(
   } else if (freq === "MONTHLY") {
     const byDayRaw = ruleMap.get("BYDAY");
     const byMonthDayRaw = ruleMap.get("BYMONTHDAY");
-    if (byDayRaw && byMonthDayRaw) return fallbackDtstart();
 
     const [startY, startM, startD] = ev.dateKey.split("-").map(Number);
     const startYear = startY ?? 2026;
@@ -760,18 +907,12 @@ export function expandIcsEventOccurrences(
       const curM1 = (((totalMonths % 12) + 12) % 12) + 1;
       const monthStartKey = formatYmd(curY, curM1, 1);
       if (monthStartKey > upperBound) break;
+      if (byMonthSet && !byMonthSet.has(curM1)) continue;
 
-      let monthDates: string[] | null;
-      if (byDayRaw) {
-        monthDates = resolveMonthlyByDayDates(curY, curM1, byDayRaw.split(","));
-      } else if (byMonthDayRaw) {
-        monthDates = resolveMonthlyByMonthDayDates(curY, curM1, byMonthDayRaw.split(","));
-      } else {
-        // Per RFC 5545 §3.3.10, MONTHLY without BYDAY/BYMONTHDAY skips months lacking DTSTART's day (e.g. Jan 31 skips Feb/Apr)
-        const lastDay = new Date(curY, curM1, 0).getDate();
-        monthDates = origDay <= lastDay ? [formatYmd(curY, curM1, origDay)] : [];
-      }
-      if (!monthDates) return fallbackDtstart();
+      const rawMonthDates = resolveMonthCandidates(curY, curM1, byDayRaw, byMonthDayRaw, origDay);
+      if (!rawMonthDates) return unsupported();
+      const monthDates = applyBySetPos(rawMonthDates, bySetPosRaw);
+      if (!monthDates) return unsupported();
 
       for (const occ of monthDates) {
         if (occ < ev.dateKey) continue;
@@ -785,9 +926,91 @@ export function expandIcsEventOccurrences(
       }
       if (totalGenerated > maxCount || results.length >= MAX_WINDOW_RESULTS) break;
     }
+  } else if (freq === "YEARLY") {
+    const byDayRaw = ruleMap.get("BYDAY");
+    const byMonthDayRaw = ruleMap.get("BYMONTHDAY");
+
+    const [startY, startM, startD] = ev.dateKey.split("-").map(Number);
+    const startYear = startY ?? 2026;
+    const startMonth1 = startM ?? 1;
+    const origDay = startD ?? 1;
+
+    let step = 0;
+    if (!hasCount && ev.dateKey < effectiveFromKey) {
+      const [fromY] = effectiveFromKey.split("-").map(Number);
+      const yearGap = (fromY ?? startYear) - startYear;
+      const jump = Math.floor(yearGap / interval);
+      if (jump > 0) step = jump;
+    }
+
+    for (let iter = 0; iter < MAX_STEPS; iter += 1, step += 1) {
+      const curY = startYear + step * interval;
+      if (formatYmd(curY, 1, 1) > upperBound) break;
+
+      let rawYearDates: string[] | null;
+      if (byMonthList || !byDayRaw) {
+        const months = byMonthList ?? [startMonth1];
+        const collected = new Set<string>();
+        let failed = false;
+        for (const m1 of months) {
+          const monthDates = resolveMonthCandidates(curY, m1, byDayRaw, byMonthDayRaw, origDay);
+          if (!monthDates) {
+            failed = true;
+            break;
+          }
+          for (const dk of monthDates) collected.add(dk);
+        }
+        rawYearDates = failed ? null : Array.from(collected).sort();
+      } else {
+        const yearlyByDay = resolveYearlyByDayDates(curY, byDayRaw.split(","));
+        if (!yearlyByDay) {
+          rawYearDates = null;
+        } else if (byMonthDayRaw) {
+          const tokens = byMonthDayRaw.split(",");
+          const allowed = new Set<string>();
+          let failed = false;
+          for (let m1 = 1; m1 <= 12; m1 += 1) {
+            const md = resolveMonthlyByMonthDayDates(curY, m1, tokens);
+            if (!md) {
+              failed = true;
+              break;
+            }
+            for (const dk of md) allowed.add(dk);
+          }
+          rawYearDates = failed ? null : yearlyByDay.filter((dk) => allowed.has(dk));
+        } else {
+          rawYearDates = yearlyByDay;
+        }
+      }
+      if (!rawYearDates) return unsupported();
+
+      const yearDates = applyBySetPos(rawYearDates, bySetPosRaw);
+      if (!yearDates) return unsupported();
+
+      for (const occ of yearDates) {
+        if (occ < ev.dateKey) continue;
+        if (occ > upperBound) break;
+        totalGenerated += 1;
+        if (totalGenerated > maxCount) break;
+        if (occ >= effectiveFromKey && !excluded.has(occ)) {
+          results.push({ ...ev, dateKey: occ, endDateKey: occEndFor(occ), fromRrule: true });
+          if (results.length >= MAX_WINDOW_RESULTS) break;
+        }
+      }
+      if (totalGenerated > maxCount || results.length >= MAX_WINDOW_RESULTS) break;
+    }
   }
 
-  return results;
+  return { occurrences: results, unsupportedRrule: false, untilDateKey };
+}
+
+export function expandIcsEventOccurrences(
+  ev: ParsedIcsEvent,
+  fromKey: string,
+  toKey: string,
+  suppressedDateKeys?: ReadonlySet<string>,
+): ExpandedIcsOccurrence[] {
+  return expandIcsEventOccurrencesDetailed(ev, fromKey, toKey, suppressedDateKeys).occurrences;
 }
 
 export interface ConnectorSyncResult {
@@ -795,6 +1018,10 @@ export interface ConnectorSyncResult {
   created: number;
   updated: number;
   skipped: number;
+  /** Items moved to the Trash because their event was canceled, excluded, ended earlier, or deleted. */
+  removed?: number;
+  /** Names of calendar events skipped because their RRULE cannot be expanded yet. */
+  unsupportedEvents?: string[];
   totalProcessed: number;
   batchId: string | null;
   /** External items skipped because their B4Work item was deleted and is in Trash. */
@@ -803,6 +1030,22 @@ export interface ConnectorSyncResult {
   truncatedPrs?: boolean;
   /** True when the issue search hit the per-sync limit and more items may exist on GitHub. */
   truncatedIssues?: boolean;
+}
+
+function icsOccurrenceDateKeyForItem(item: {
+  externalRef: string | null;
+  scheduledFor: string | null;
+  meta: Record<string, unknown>;
+}): string | null {
+  if (item.externalRef) {
+    const suffixDate = item.externalRef.match(/:(\d{4}-\d{2}-\d{2})$/);
+    if (suffixDate?.[1]) return suffixDate[1];
+  }
+  const snap = item.meta?._syncedSnapshot as { scheduledFor?: string | null } | undefined;
+  if (typeof snap?.scheduledFor === "string" && /^\d{4}-\d{2}-\d{2}$/.test(snap.scheduledFor)) {
+    return snap.scheduledFor;
+  }
+  return item.scheduledFor;
 }
 
 export function syncIcsToCore(
@@ -841,7 +1084,12 @@ export function syncIcsToCore(
   const fromKey = input.fromDateKey ?? shiftDateKey(today, -1);
   const toKey = input.toDateKey ?? shiftDateKey(today, 30);
 
-  const { events: rawEvents, cancelledOverridesByUid } = parseIcsCalendar(rawText);
+  const {
+    events: rawEvents,
+    cancelledOverridesByUid,
+    cancelledMasterUids,
+    calendarName,
+  } = parseIcsCalendar(rawText);
 
   // Collect both active AND cancelled RECURRENCE-ID override dates per UID so master RRULE skips them
   const overrideDatesByUid = new Map<string, Set<string>>();
@@ -856,18 +1104,63 @@ export function syncIcsToCore(
     }
   }
 
-  const parsed = rawEvents.flatMap((ev) =>
-    expandIcsEventOccurrences(
+  const parsed: ExpandedIcsOccurrence[] = [];
+  const unsupportedEvents: string[] = [];
+  const unsupportedUids = new Set<string>();
+  const masterUidsInFile = new Set<string>();
+  const exdatesByUid = new Map<string, Set<string>>();
+  const untilByUid = new Map<string, string>();
+  const allActiveRefs = new Set<string>();
+
+  for (const ev of rawEvents) {
+    if (!ev.recurrenceId) {
+      masterUidsInFile.add(ev.uid);
+      if (!ev.rrule) {
+        allActiveRefs.add(`ics:${ev.uid}`.slice(0, 250));
+      }
+      if (ev.exdates && ev.exdates.length > 0) {
+        const set = exdatesByUid.get(ev.uid) ?? new Set<string>();
+        for (const d of ev.exdates) set.add(d);
+        exdatesByUid.set(ev.uid, set);
+      }
+    } else {
+      const overrideRef = `ics:${ev.uid}:${ev.recurrenceDateKey ?? ev.recurrenceId}`.slice(0, 250);
+      allActiveRefs.add(overrideRef);
+    }
+
+    const expanded = expandIcsEventOccurrencesDetailed(
       ev,
       fromKey,
       toKey,
       ev.rrule ? overrideDatesByUid.get(ev.uid) : undefined,
-    ),
-  );
+    );
+    if (expanded.unsupportedRrule) {
+      unsupportedUids.add(ev.uid);
+      if (ev.summary && !unsupportedEvents.includes(ev.summary)) {
+        unsupportedEvents.push(ev.summary);
+      }
+      continue;
+    }
+    if (!ev.recurrenceId && expanded.untilDateKey) {
+      untilByUid.set(ev.uid, expanded.untilDateKey);
+    }
+    for (const occ of expanded.occurrences) {
+      parsed.push(occ);
+      const extRef = (
+        occ.recurrenceId
+          ? `ics:${occ.uid}:${occ.recurrenceDateKey ?? occ.recurrenceId}`
+          : occ.fromRrule
+            ? `ics:${occ.uid}:${occ.dateKey}`
+            : `ics:${occ.uid}`
+      ).slice(0, 250);
+      allActiveRefs.add(extRef);
+    }
+  }
 
   let created = 0;
   let updated = 0;
   let skipped = 0;
+  let removed = 0;
 
   const batchId = options.batchId ?? randomUUID();
   const senseOptions: MutationOptions = {
@@ -877,50 +1170,17 @@ export function syncIcsToCore(
   };
 
   core.runInTransaction(() => {
-    // 1. Soft-delete any previously synced active occurrences explicitly cancelled in this calendar feed!
-    for (const [uid, cancelledDates] of cancelledOverridesByUid.entries()) {
-      for (const dateKey of cancelledDates) {
-        const extRef = `ics:${uid}:${dateKey}`.slice(0, 250);
-        if (core.cancelExternalItem("sense", extRef, senseOptions)) {
-          updated += 1;
-        }
+    const alreadyRemovedRefs = new Set<string>();
+    const removeExtRef = (extRef: string) => {
+      if (allActiveRefs.has(extRef) || alreadyRemovedRefs.has(extRef)) return;
+      if (core.cancelExternalItem("sense", extRef, senseOptions)) {
+        alreadyRemovedRefs.add(extRef);
+        removed += 1;
       }
-    }
+    };
 
-    // 2. If a RECURRENCE-ID override moved an already-synced occurrence OUTSIDE [fromKey, toKey],
-    //    update the synced item in place ONLY when the override date actually changed compared to
-    //    our last synced snapshot. Never delete an item just because an unchanged historical override
-    //    aged behind `fromKey` (which would wipe user notes, reschedules, and subtasks!).
-    for (const ev of rawEvents) {
-      if (!ev.recurrenceId) continue;
-      const evEndKey = ev.endDateKey && ev.endDateKey > ev.dateKey ? ev.endDateKey : ev.dateKey;
-      if (ev.dateKey <= toKey && evEndKey >= fromKey) continue;
-      const extRef = `ics:${ev.uid}:${ev.recurrenceDateKey ?? ev.recurrenceId}`.slice(0, 250);
-      const existing = core.getActiveExternalItem("sense", extRef);
-      if (!existing) continue;
-      const prevSyncedDate = (
-        existing.meta?._syncedSnapshot as { scheduledFor?: string | null } | undefined
-      )?.scheduledFor;
-      if (prevSyncedDate === ev.dateKey) continue;
-
-      const payload = buildIcsEventPayload(ev);
-      const outcome = core.upsertExternalItem(
-        {
-          source: "sense",
-          externalRef: extRef,
-          spaceId: input.spaceId ?? null,
-          type: "task",
-          title: payload.title,
-          description: payload.description,
-          scheduledFor: ev.dateKey,
-          estimatedMinutes: payload.estimatedMinutes,
-          meta: payload.meta,
-        },
-        senseOptions,
-      );
-      if (outcome.action === "updated") updated += 1;
-    }
-
+    // 1. Upsert/restore all active expanded occurrences (items previously placed in Trash by an
+    //    earlier calendar cancellation come back automatically; user-deleted items stay in Trash!).
     for (const ev of parsed) {
       // - RECURRENCE-ID override: keyed by `recurrenceDateKey ?? recurrenceId` (matching the master's
       //   `ics:${uid}:${dateKey}` key so moving an already-synced occurrence updates it in place!)
@@ -933,7 +1193,7 @@ export function syncIcsToCore(
             ? `ics:${ev.uid}:${ev.dateKey}`
             : `ics:${ev.uid}`
       ).slice(0, 250);
-      const payload = buildIcsEventPayload(ev);
+      const payload = buildIcsEventPayload(ev, calendarName);
 
       const outcome = core.upsertExternalItem(
         {
@@ -954,6 +1214,107 @@ export function syncIcsToCore(
       else if (outcome.action === "updated") updated += 1;
       else skipped += 1;
     }
+
+    // 2. If a RECURRENCE-ID override or non-recurring event moved an already-synced item OUTSIDE
+    //    [fromKey, toKey], update the synced item in place ONLY when its date actually changed
+    //    compared to our last synced snapshot. Never delete an item just because an unchanged
+    //    historical event aged behind `fromKey` (which would wipe user notes, reschedules, and subtasks!).
+    for (const ev of rawEvents) {
+      if (!ev.recurrenceId && ev.rrule) continue;
+      const evEndKey = ev.endDateKey && ev.endDateKey > ev.dateKey ? ev.endDateKey : ev.dateKey;
+      if (ev.dateKey <= toKey && evEndKey >= fromKey) continue;
+      const extRef = (
+        ev.recurrenceId
+          ? `ics:${ev.uid}:${ev.recurrenceDateKey ?? ev.recurrenceId}`
+          : `ics:${ev.uid}`
+      ).slice(0, 250);
+      const existing = core.getActiveExternalItem("sense", extRef);
+      if (!existing) continue;
+      const prevSyncedDate = (
+        existing.meta?._syncedSnapshot as { scheduledFor?: string | null } | undefined
+      )?.scheduledFor;
+      if (prevSyncedDate === ev.dateKey) continue;
+
+      const payload = buildIcsEventPayload(ev, calendarName);
+      const outcome = core.upsertExternalItem(
+        {
+          source: "sense",
+          externalRef: extRef,
+          spaceId: input.spaceId ?? null,
+          type: "task",
+          title: payload.title,
+          description: payload.description,
+          scheduledFor: ev.dateKey,
+          estimatedMinutes: payload.estimatedMinutes,
+          meta: payload.meta,
+        },
+        senseOptions,
+      );
+      if (outcome.action === "updated") updated += 1;
+    }
+
+    // 3. Soft-delete previously synced occurrences explicitly canceled via RECURRENCE-ID STATUS:CANCELLED.
+    for (const [uid, cancelledDates] of cancelledOverridesByUid.entries()) {
+      for (const dateKey of cancelledDates) {
+        const extRef = `ics:${uid}:${dateKey}`.slice(0, 250);
+        removeExtRef(extRef);
+      }
+    }
+
+    // 4. Reconcile active ICS items for whole-event STATUS:CANCELLED, EXDATE, shortened UNTIL/COUNT
+    //    or changed RRULE, and events deleted from the same named calendar (`X-WR-CALNAME`).
+    const activeIcsItems = core.listActiveExternalItemsByPrefix("sense", "ics:");
+    for (const item of activeIcsItems) {
+      const extRef = item.externalRef;
+      if (!extRef || allActiveRefs.has(extRef) || alreadyRemovedRefs.has(extRef)) continue;
+      const itemUid =
+        typeof item.meta?.uid === "string" && item.meta.uid
+          ? item.meta.uid
+          : extRef.slice(4).replace(/:\d{4}-\d{2}-\d{2}$/, "");
+      if (unsupportedUids.has(itemUid)) continue;
+
+      const occDate = icsOccurrenceDateKeyForItem(item);
+      const isSingleEventRef = extRef === `ics:${itemUid}`;
+
+      // (a) Whole event canceled (`STATUS:CANCELLED` on master / single VEVENT)
+      if (cancelledMasterUids.has(itemUid)) {
+        if (isSingleEventRef || !occDate || occDate >= fromKey) {
+          removeExtRef(extRef);
+        }
+        continue;
+      }
+
+      // (b) Master VEVENT is still in this file: remove EXDATEs, occurrences past shortened UNTIL,
+      //     and occurrences inside `[fromKey, toKey]` dropped by COUNT or RRULE edits.
+      if (masterUidsInFile.has(itemUid)) {
+        const exdates = exdatesByUid.get(itemUid);
+        const untilKey = untilByUid.get(itemUid);
+        if (occDate && exdates?.has(occDate)) {
+          removeExtRef(extRef);
+          continue;
+        }
+        if (occDate && untilKey && occDate > untilKey) {
+          removeExtRef(extRef);
+          continue;
+        }
+        if (occDate && occDate >= fromKey && occDate <= toKey) {
+          removeExtRef(extRef);
+          continue;
+        }
+      }
+
+      // (c) Named calendar (`X-WR-CALNAME`): remove active in-window events of THIS calendar that
+      //     are no longer in the file at all (leaving other calendars completely untouched).
+      if (
+        calendarName &&
+        item.meta?.calendarName === calendarName &&
+        occDate &&
+        occDate >= fromKey &&
+        occDate <= toKey
+      ) {
+        removeExtRef(extRef);
+      }
+    }
   });
 
   return {
@@ -961,8 +1322,10 @@ export function syncIcsToCore(
     created,
     updated,
     skipped,
+    removed,
+    ...(unsupportedEvents.length > 0 ? { unsupportedEvents } : {}),
     totalProcessed: parsed.length,
-    batchId: created + updated > 0 ? batchId : null,
+    batchId: created + updated + removed > 0 ? batchId : null,
   };
 }
 

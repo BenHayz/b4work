@@ -24,6 +24,7 @@ import {
   type UpdateSpaceItemTemplateInput,
   uncheckChecklistBoxes,
 } from "@b4work/contracts";
+import { isOpenGroup, statusKind } from "@b4work/contracts/statuses";
 import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import { ZodError, ZodRealError } from "zod";
 import { compareNames } from "./collation.ts";
@@ -150,10 +151,17 @@ export function getSpaceBySlug(ctx: CoreContext, slug: string): Space | null {
   return row ? mapSpaceRow(row) : null;
 }
 
+export interface InitialSpaceStatusSpec {
+  group: Status["group"];
+  name: string;
+  color?: string;
+  isDefault?: boolean;
+}
+
 export function createSpace(
   ctx: CoreContext,
   input: CreateSpaceInput,
-  options: MutationOptions = {},
+  options: MutationOptions & { initialStatuses?: readonly InitialSpaceStatusSpec[] } = {},
 ): SpaceWithMeta {
   if (options.actor?.type === "agent" && input.repoPath !== undefined) {
     throw new B4WorkError("FORBIDDEN", "Agents can't choose the project folder of a Space");
@@ -182,22 +190,55 @@ export function createSpace(
       )
       .run(id, slug, input.name, description, icon, color, templateKey, repoPath, now, now);
 
-    const statuses: Status[] = templateSpec.statuses.map((spec, idx) => {
+    const statusSpecs: InitialSpaceStatusSpec[] =
+      options.initialStatuses && options.initialStatuses.length > 0
+        ? options.initialStatuses.map((spec) => ({
+            group: spec.group,
+            name: spec.name,
+            color: spec.color ?? statusKind(spec.group).color,
+            isDefault: Boolean(spec.isDefault),
+          }))
+        : templateSpec.statuses.map((spec) => ({
+            group: spec.group,
+            name: spec.name,
+            color: spec.color,
+            isDefault: Boolean(spec.isDefault),
+          }));
+
+    if (!statusSpecs.some((spec) => isOpenGroup(spec.group))) {
+      statusSpecs.unshift({
+        group: "todo",
+        name: "To do",
+        color: statusKind("todo").color,
+        isDefault: true,
+      });
+    }
+    const defaultOpenIdx = statusSpecs.findIndex(
+      (spec) => spec.isDefault && isOpenGroup(spec.group),
+    );
+    const effectiveDefaultIdx =
+      defaultOpenIdx !== -1
+        ? defaultOpenIdx
+        : statusSpecs.findIndex((spec) => isOpenGroup(spec.group));
+
+    const statuses: Status[] = statusSpecs.map((spec, idx) => {
       const statusId = randomUUID();
+      const isDefault = idx === effectiveDefaultIdx;
+      const statusColor = spec.color ?? statusKind(spec.group).color;
       ctx.conn.db
         .prepare(
           `INSERT INTO statuses (id, space_id, "group", name, color, position, is_default)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(statusId, id, spec.group, spec.name, spec.color, idx, spec.isDefault ? 1 : 0);
+        .run(statusId, id, spec.group, spec.name, statusColor, idx, isDefault ? 1 : 0);
       return {
         id: statusId,
         spaceId: id,
         group: spec.group,
         name: spec.name,
-        color: spec.color,
+        color: statusColor,
         position: idx,
-        isDefault: Boolean(spec.isDefault),
+        isDefault,
       };
     });
 
