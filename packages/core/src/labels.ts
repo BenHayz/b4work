@@ -11,6 +11,7 @@ import {
   sanitizeLabelColor,
   type UpdateLabelInput,
 } from "@b4work/contracts";
+import { compareNames } from "./collation.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { IS_OPEN_SQL, ITEM_COLUMNS_SQL } from "./itemSql.ts";
@@ -76,13 +77,19 @@ export function listLabels(
   const where = `WHERE ${clauses.join(" AND ")}`;
   const rows = ctx.conn.db
     .prepare(
-      `SELECT l.*
+      `SELECT l.*, s.name AS space_name
        FROM labels l
        LEFT JOIN spaces s ON s.id = l.space_id
-       ${where}
-       ORDER BY (l.space_id IS NOT NULL) ASC, l.name COLLATE NOCASE ASC, s.name COLLATE NOCASE ASC, l.id ASC`,
+       ${where}`,
     )
-    .all(...params) as unknown as LabelRow[];
+    .all(...params) as unknown as Array<LabelRow & { space_name: string | null }>;
+  rows.sort(
+    (a, b) =>
+      (a.space_id === null ? 0 : 1) - (b.space_id === null ? 0 : 1) ||
+      compareNames(a.name, b.name) ||
+      compareNames(a.space_name ?? "", b.space_name ?? "") ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
   const mapped = rows.map(mapLabelRow);
   if (!filter.includeCounts) return mapped;
   const counts = getLabelUsageCounts(ctx);
@@ -272,6 +279,32 @@ export function validateLabelIdsForUpdate(
   return kept;
 }
 
+/**
+ * Checks for an active label in the same scope whose normalized Unicode name matches `name`.
+ * Enforced in application logic inside transactions so legacy databases that already hold
+ * non-ASCII case pairs (e.g. "Срочно" and "срочно") keep opening and working cleanly.
+ */
+function findActiveLabelConflictInScope(
+  ctx: CoreContext,
+  spaceId: string | null,
+  name: string,
+  excludeId?: string,
+): Label | null {
+  const wanted = normalizeLabelName(name);
+  if (!wanted) return null;
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT * FROM labels
+       WHERE COALESCE(space_id, '') = COALESCE(?, '')
+         AND deleted_at IS NULL`,
+    )
+    .all(spaceId) as unknown as LabelRow[];
+  const conflict = rows.find(
+    (row) => row.id !== excludeId && normalizeLabelName(row.name) === wanted,
+  );
+  return conflict ? mapLabelRow(conflict) : null;
+}
+
 export function createLabel(
   ctx: CoreContext,
   input: CreateLabelInput,
@@ -284,6 +317,9 @@ export function createLabel(
     }
 
     const name = input.name.trim();
+    if (findActiveLabelConflictInScope(ctx, spaceId, name)) {
+      throw new B4WorkError("CONFLICT", `There is already a label "${name}"`);
+    }
     const color = sanitizeLabelColor(input.color);
     const id = randomUUID();
     const now = ctx.nowIso();
@@ -356,6 +392,12 @@ export function updateLabel(
     }
 
     if (Object.keys(patchAfter).length === 0) return existing;
+
+    if (typeof patchAfter.name === "string") {
+      if (findActiveLabelConflictInScope(ctx, existing.spaceId, patchAfter.name, id)) {
+        throw new B4WorkError("CONFLICT", `There is already a label "${patchAfter.name}"`);
+      }
+    }
 
     let updated: Label;
     try {
@@ -652,10 +694,7 @@ export function mergeLabels(
       nextSpaceId !== target.spaceId ||
       normalizeLabelName(nextName) !== normalizeLabelName(target.name)
     ) {
-      const wantedNorm = normalizeLabelName(nextName);
-      const conflict = listLabels(ctx, { spaceId: nextSpaceId }).find(
-        (other) => other.id !== target.id && normalizeLabelName(other.name) === wantedNorm,
-      );
+      const conflict = findActiveLabelConflictInScope(ctx, nextSpaceId, nextName, target.id);
       if (conflict) {
         throw new B4WorkError("CONFLICT", `There is already a label "${conflict.name}"`);
       }

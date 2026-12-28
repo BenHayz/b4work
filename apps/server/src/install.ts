@@ -14,7 +14,13 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { DEFAULT_DAEMON_PORT } from "@b4work/contracts";
-import { getBackupsDir, newBackupPath, verifyPartialBackupFile } from "@b4work/core";
+import {
+  classifyStorageError,
+  diagnoseStartupStorageProblem,
+  getBackupsDir,
+  newBackupPath,
+  verifyPartialBackupFile,
+} from "@b4work/core";
 import { type Background, replaceFile } from "./background.ts";
 import { findOwnDaemon, stopDaemon, whyPortIsTaken } from "./daemonDiscovery.ts";
 import { EMAIL_PASSWORD_FILE } from "./emailWatcher.ts";
@@ -35,7 +41,17 @@ export async function startApp(
   options: { signal?: AbortSignal; seconds?: number } = {},
 ): Promise<string> {
   const logStart = existsSync(log) ? statSync(log).size : 0;
-  background.start();
+  try {
+    background.start();
+  } catch (err) {
+    const storage = classifyStorageError(err, {
+      dbPath,
+      targetPath: dirname(log),
+      operation: "start",
+    });
+    if (storage) throw new Error(storage.message);
+    throw err;
+  }
   const deadline = Date.now() + (options.seconds ?? 30) * 1000;
   while (Date.now() < deadline && !background.hasFailed()) {
     const daemon = await findOwnDaemon(dbPath);
@@ -45,6 +61,12 @@ export async function startApp(
   }
   const news = existsSync(log) ? readFileSync(log).subarray(logStart).toString().trim() : "";
   const reason = news.split("\n").slice(0, 10).join("\n"); // After that comes where in the code
+  if (!reason) {
+    const diagnosed = diagnoseStartupStorageProblem(dbPath);
+    if (diagnosed) {
+      throw new Error(`B4Work did not start. ${diagnosed}`);
+    }
+  }
   throw new Error(`B4Work did not start.${reason && ` From its log, ${log}:\n\n${reason}\n`}`);
 }
 

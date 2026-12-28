@@ -22,6 +22,19 @@ interface StatusChange {
   defaultStatusId?: string;
 }
 
+/** Snapshot of a trashed item whose status or completion changed alongside a status mutation. */
+interface TrashedStatusItem {
+  id: string;
+  statusId: string;
+  completedAt: string | null;
+}
+
+export interface StatusReverseResult {
+  removed?: Record<string, unknown>;
+  effectiveBefore?: Record<string, unknown>;
+  effectiveAfter?: Record<string, unknown>;
+}
+
 export function listStatuses(ctx: CoreContext, spaceId: string): Status[] {
   const rows = ctx.conn.db
     .prepare("SELECT * FROM statuses WHERE space_id = ? ORDER BY position ASC, rowid ASC")
@@ -104,17 +117,23 @@ export function updateStatus(
 
     const pick = (from: Record<string, unknown>) =>
       Object.fromEntries(changed.map((key) => [key, from[key]]));
-    changeStatus(ctx, existing, pick(wanted));
+    const trashedChange = changeStatus(ctx, existing, pick(wanted));
     const updated = requireStatus(ctx, id);
     const onlyMoved = changed.every((key) => key === "position");
+    const patchBefore: Record<string, unknown> = pick(was);
+    const patchAfter: Record<string, unknown> = pick(wanted);
+    if (trashedChange.trashedBefore.length > 0) {
+      patchBefore.trashedItems = trashedChange.trashedBefore;
+      patchAfter.trashedItems = trashedChange.trashedAfter;
+    }
     ctx.recordEvent({
       options,
       action: "status.updated",
       entityType: "status",
       entityId: id,
       summary: `${onlyMoved ? "Moved" : "Updated"} the status "${updated.name}"`,
-      patchBefore: pick(was),
-      patchAfter: pick(wanted),
+      patchBefore,
+      patchAfter,
     });
     return updated;
   });
@@ -190,13 +209,13 @@ export function deleteStatus(
   });
 }
 
-/** Takes back a change of a status, or makes it again. Returns the status if it is gone now. */
+/** Takes back a change of a status, or makes it again. */
 export function applyStatusPatchReverse(
   ctx: CoreContext,
   id: string,
   patchBefore: Record<string, unknown> | null,
   patchAfter: Record<string, unknown> | null,
-): Record<string, unknown> | null {
+): StatusReverseResult {
   const current = getStatus(ctx, id);
 
   if (!patchAfter) {
@@ -206,7 +225,12 @@ export function applyStatusPatchReverse(
       throw new B4WorkError("CONFLICT", "Can't undo this: the Space of the status is gone.");
     }
     insertStatus(ctx, status);
-    return null;
+    const savedTrashed = parseTrashedStatusItems(patchBefore?.trashedItems);
+    const expectedAfter = parseTrashedStatusItems(patchBefore?.trashedAfter);
+    if (savedTrashed.length > 0) {
+      restoreTrashedItems(ctx, savedTrashed, expectedAfter);
+    }
+    return {};
   }
 
   if (!current) throw new B4WorkError("CONFLICT", "Can't undo this: the status is gone.");
@@ -218,12 +242,28 @@ export function applyStatusPatchReverse(
         `Can't undo this: ${countOf(items.length, "item")} ${items.length === 1 ? "has" : "have"} the status "${current.name}" now.`,
       );
     }
-    return removeStatus(ctx, current);
+    const savedFallbackId =
+      typeof patchAfter.fallbackStatusId === "string" ? patchAfter.fallbackStatusId : null;
+    const savedFallback =
+      savedFallbackId && savedFallbackId !== current.id ? getStatus(ctx, savedFallbackId) : null;
+    const fallback =
+      savedFallback && savedFallback.spaceId === current.spaceId ? savedFallback : undefined;
+    const savedTrashedAfter = parseTrashedStatusItems(patchAfter.trashedAfter);
+    return { removed: removeStatus(ctx, current, fallback, savedTrashedAfter) };
   }
 
-  assertNoPatchConflict({ ...describeStatus(ctx, current) }, patchAfter, current.name);
-  changeStatus(ctx, current, patchBefore);
-  return null;
+  const { trashedItems: beforeTrashedRaw, ...statusBefore } = patchBefore;
+  const { trashedItems: _afterTrashedRaw, ...statusAfter } = patchAfter;
+  assertNoPatchConflict({ ...describeStatus(ctx, current) }, statusAfter, current.name);
+  const targetTrashed = parseTrashedStatusItems(beforeTrashedRaw);
+  const trashedChange = changeStatus(ctx, current, statusBefore as StatusChange, targetTrashed);
+  if (trashedChange.trashedBefore.length > 0) {
+    return {
+      effectiveBefore: { ...statusAfter, trashedItems: trashedChange.trashedBefore },
+      effectiveAfter: { ...statusBefore, trashedItems: trashedChange.trashedAfter },
+    };
+  }
+  return {};
 }
 
 function assertPerson({ actor }: MutationOptions): void {
@@ -278,9 +318,18 @@ function insertStatus(ctx: CoreContext, status: Status): void {
   moveInList(ctx, "statuses", status.spaceId, status.id, status.position);
 }
 
-function changeStatus(ctx: CoreContext, status: Status, change: StatusChange): void {
+function changeStatus(
+  ctx: CoreContext,
+  status: Status,
+  change: StatusChange,
+  targetTrashed: readonly TrashedStatusItem[] = [],
+): { trashedBefore: TrashedStatusItem[]; trashedAfter: TrashedStatusItem[] } {
   const { position, defaultStatusId, ...own } = change;
   const next: Status = { ...status, ...own };
+  let trashedChange: { trashedBefore: TrashedStatusItem[]; trashedAfter: TrashedStatusItem[] } = {
+    trashedBefore: [],
+    trashedAfter: [],
+  };
 
   if ((next.group === "done") !== (status.group === "done")) {
     const count = itemsWith(ctx, status.id).length;
@@ -290,7 +339,7 @@ function changeStatus(ctx: CoreContext, status: Status, change: StatusChange): v
         `"${status.name}" has ${countOf(count, "item")}, so it can't change between open and done. Delete it instead, and choose where its items go.`,
       );
     }
-    moveTrashed(ctx, status, next);
+    trashedChange = moveTrashed(ctx, status, next, targetTrashed);
   }
   ctx.conn.db
     .prepare(`UPDATE statuses SET name = ?, "group" = ?, color = ? WHERE id = ?`)
@@ -310,32 +359,125 @@ function changeStatus(ctx: CoreContext, status: Status, change: StatusChange): v
     ctx.conn.db.prepare("UPDATE statuses SET is_default = 1 WHERE id = ?").run(defaultStatusId);
   }
   assertOpenStart(ctx, status.spaceId);
+  return trashedChange;
 }
 
-/** Takes a status away, and returns it as it was. Items in the trash get another one. */
+/** Takes a status away, and returns it as it was (including any trashed items moved off it). */
 function removeStatus(
   ctx: CoreContext,
   status: Status,
   fallback = listStatuses(ctx, status.spaceId).find((other) => other.isDefault) ?? status,
+  savedTrashedAfter: readonly TrashedStatusItem[] = [],
 ): Record<string, unknown> {
   if (status.isDefault) throw new B4WorkError("CONFLICT", startsHere(status));
-  const removed = { ...status, position: placeInList(ctx, "statuses", status.spaceId, status.id) };
-  moveTrashed(ctx, status, fallback);
+  const position = placeInList(ctx, "statuses", status.spaceId, status.id);
+  const { trashedBefore, trashedAfter } = moveTrashed(ctx, status, fallback, savedTrashedAfter);
   ctx.conn.db.prepare("DELETE FROM statuses WHERE id = ?").run(status.id);
   closeGaps(ctx, "statuses", status.spaceId);
-  return removed;
+  return {
+    ...status,
+    position,
+    fallbackStatusId: fallback.id,
+    ...(trashedBefore.length > 0 ? { trashedItems: trashedBefore, trashedAfter } : {}),
+  };
 }
 
-/** Items in the trash go along without a word, so that they can still be restored. */
-function moveTrashed(ctx: CoreContext, from: Status, to: Status): void {
-  ctx.conn.db
+function parseTrashedStatusItems(raw: unknown): TrashedStatusItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TrashedStatusItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== "string" || typeof rec.statusId !== "string") continue;
+    const completedAt =
+      typeof rec.completedAt === "string" || rec.completedAt === null ? rec.completedAt : null;
+    out.push({ id: rec.id, statusId: rec.statusId, completedAt });
+  }
+  return out;
+}
+
+/**
+ * Moves trashed items off a removed or regrouped status so SQLite's status FK stays valid and
+ * Trash items can still be restored, while returning exact before/after snapshots so Undo & Redo
+ * restore every trashed item's original status and completion state.
+ */
+function moveTrashed(
+  ctx: CoreContext,
+  from: Status,
+  to: Status,
+  savedTargets: readonly TrashedStatusItem[] = [],
+): { trashedBefore: TrashedStatusItem[]; trashedAfter: TrashedStatusItem[] } {
+  const rows = ctx.conn.db
     .prepare(
-      `UPDATE items
-       SET status_id = ?, completed_at = CASE WHEN ? THEN COALESCE(completed_at, ?) END,
-           version = version + 1
-       WHERE status_id = ? AND deleted_at IS NOT NULL`,
+      `SELECT id, status_id, completed_at
+       FROM items
+       WHERE status_id = ? AND deleted_at IS NOT NULL
+       ORDER BY rowid ASC`,
     )
-    .run(to.id, to.group === "done" ? 1 : 0, ctx.nowIso(), from.id);
+    .all(from.id) as Array<{ id: string; status_id: string; completed_at: string | null }>;
+  if (rows.length === 0) return { trashedBefore: [], trashedAfter: [] };
+
+  const targetById = new Map(savedTargets.map((entry) => [entry.id, entry]));
+  const now = ctx.nowIso();
+  const updateStmt = ctx.conn.db.prepare(
+    `UPDATE items
+     SET status_id = ?, completed_at = ?, version = version + 1
+     WHERE id = ? AND deleted_at IS NOT NULL`,
+  );
+  const trashedBefore: TrashedStatusItem[] = [];
+  const trashedAfter: TrashedStatusItem[] = [];
+  for (const row of rows) {
+    trashedBefore.push({
+      id: row.id,
+      statusId: row.status_id,
+      completedAt: row.completed_at,
+    });
+    const saved = targetById.get(row.id);
+    const nextCompletedAt =
+      saved && saved.statusId === to.id
+        ? saved.completedAt
+        : to.group === "done"
+          ? (row.completed_at ?? now)
+          : null;
+    updateStmt.run(to.id, nextCompletedAt, row.id);
+    trashedAfter.push({
+      id: row.id,
+      statusId: to.id,
+      completedAt: nextCompletedAt,
+    });
+  }
+  return { trashedBefore, trashedAfter };
+}
+
+/** Puts still-trashed items back onto a restored status with their exact saved completion state. */
+function restoreTrashedItems(
+  ctx: CoreContext,
+  savedBefore: readonly TrashedStatusItem[],
+  expectedAfter: readonly TrashedStatusItem[],
+): void {
+  const expectedById = new Map(expectedAfter.map((entry) => [entry.id, entry]));
+  const selectStmt = ctx.conn.db.prepare(
+    "SELECT status_id, completed_at, deleted_at FROM items WHERE id = ?",
+  );
+  const updateStmt = ctx.conn.db.prepare(
+    `UPDATE items
+     SET status_id = ?, completed_at = ?, version = version + 1
+     WHERE id = ? AND deleted_at IS NOT NULL`,
+  );
+  for (const saved of savedBefore) {
+    const current = selectStmt.get(saved.id) as
+      | { status_id: string | null; completed_at: string | null; deleted_at: string | null }
+      | undefined;
+    if (!current || current.deleted_at === null) continue;
+    const expected = expectedById.get(saved.id);
+    if (
+      expected &&
+      (current.status_id !== expected.statusId || current.completed_at !== expected.completedAt)
+    ) {
+      continue;
+    }
+    updateStmt.run(saved.statusId, saved.completedAt, saved.id);
+  }
 }
 
 function assertOpenStart(ctx: CoreContext, spaceId: string): void {

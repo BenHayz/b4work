@@ -108,7 +108,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     });
     expect(addCode).toBe(0);
     expect(capAdd.getOut()).toMatch(/Added \[[0-9a-f]{6}\] "Ship v0\.3 release"/);
-    expect(capAdd.getOut()).toContain("direct SQLite");
+    expect(capAdd.getOut()).not.toContain("direct SQLite");
 
     // 2. Explicit --today and --priority flags override parsed tokens
     const capOverride = makeCaptureIo();
@@ -144,7 +144,8 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
       io: capBadSpace.io,
     });
     expect(badSpaceCode).toBe(1);
-    expect(capBadSpace.getErr()).toContain("not found");
+    expect(capBadSpace.getErr()).toContain('There is no Space called "nonexistent"');
+    expect(capBadSpace.getErr()).toContain("Work");
     expect(capBadSpace.getErr()).toContain('(or "none")');
 
     // 4. `today` prints what needs you, today's plan and the approvals that wait (text + JSON)
@@ -207,7 +208,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
         io: capHttp.io,
       });
       expect(code).toBe(0);
-      expect(capHttp.getOut()).toContain("live daemon");
+      expect(capHttp.getOut()).not.toContain("live daemon");
       expect(seenEvents).toContain("item.created");
 
       const capHttpSpaceNone = makeCaptureIo();
@@ -678,7 +679,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
     const out = makeCaptureIo();
     expect(runDoctorCommand({ dbPath, now: failTime, io: out.io })).toBe(1);
     expect(out.getOut()).toContain("[FAIL] Backup copies:");
-    expect(out.getOut()).toContain("Overall: ISSUES FOUND");
+    expect(out.getOut()).toContain("Overall: Problems found");
 
     // 4. With automatic copying turned off and no recorded error, an unplugged drive warns instead of failing
     const pausedCore = new B4WorkCore(dbPath, { clock: () => now });
@@ -973,7 +974,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
         io: ambigBuf.io,
       }),
     ).toBe(1);
-    expect(ambigBuf.stderr()).toContain("Ambiguous item prefix");
+    expect(ambigBuf.stderr()).toContain('2 items start with "deadbeef"');
     expect(ambigBuf.stderr()).toContain("Ambiguous First");
     expect(ambigBuf.stderr()).toContain("Ambiguous Second");
 
@@ -1070,7 +1071,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: statusBuf.io,
         }),
       ).toBe(0);
-      expect(statusBuf.stdout()).toContain("Focus RUNNING:");
+      expect(statusBuf.stdout()).toContain("Focus timer running:");
 
       const completeBuf = makeIo();
       expect(
@@ -1083,7 +1084,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: completeBuf.io,
         }),
       ).toBe(0);
-      expect(completeBuf.stdout()).toContain("Completed focus");
+      expect(completeBuf.stdout()).toContain("Finished focus timer");
       expect(seenEvents).toContain("focus_session:focus.started");
       expect(seenEvents).toContain("focus_session:focus.completed");
 
@@ -1113,7 +1114,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: disInboxHttp.io,
         }),
       ).toBe(1);
-      expect(disInboxHttp.stderr()).toContain("disabled");
+      expect(disInboxHttp.stderr()).toContain("Intake is off.");
 
       const disFocusHttp = makeIo();
       expect(
@@ -1126,7 +1127,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: disFocusHttp.io,
         }),
       ).toBe(1);
-      expect(disFocusHttp.stderr()).toContain("disabled");
+      expect(disFocusHttp.stderr()).toContain("Today is off.");
 
       // Explicit HTTP target to dead port fails closed (NEVER silently falls back to SQLite!)
       const deadTargetBuf = makeIo();
@@ -1232,7 +1233,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: textStatusBuf.io,
         }),
       ).toBe(0);
-      expect(textStatusBuf.stdout()).toContain("0 completed session(s)");
+      expect(textStatusBuf.stdout()).toContain("0 focus sessions");
       expect(textStatusBuf.stdout()).not.toContain("undefined");
 
       const jsonStatusBuf = makeIo();
@@ -1729,7 +1730,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: httpUndoBatch.io,
         }),
       ).toBe(0);
-      expect(httpUndoBatch.stdout()).toContain("live daemon");
+      expect(httpUndoBatch.stdout()).not.toContain("live daemon");
       expect(seenActions).toContain("event.undone");
 
       const httpLog = makeIo();
@@ -1744,7 +1745,8 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: httpLog.io,
         }),
       ).toBe(0);
-      expect(httpLog.stdout()).toContain("live daemon");
+      expect(httpLog.stdout()).toContain("Added to");
+      expect(httpLog.stdout()).not.toContain("live daemon");
     } finally {
       unsub();
       server.close();
@@ -1767,13 +1769,13 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
 
     const noteRes = await runSub(["note", "Via alias", "--date", "2026-12-22", "--db", dbPath]);
     expect(noteRes.code).toBe(0);
-    expect(noteRes.stdout).toContain("Appended");
+    expect(noteRes.stdout).toContain("Added to");
 
     // "proposals" is what the command used to be called
     for (const name of ["approvals", "proposals"]) {
       const listed = await runSub([name, "--db", dbPath]);
       expect(listed.code, listed.stderr).toBe(0);
-      expect(listed.stdout).toContain("Approvals (pending: ");
+      expect(listed.stdout).toContain("Approvals waiting (");
       const badFlag = await runSub([name, "list", "--confirm-tainted", "--db", dbPath]);
       expect(badFlag.code).not.toBe(0);
     }
@@ -1948,7 +1950,9 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
           io: perSpaceLogBuf.io,
         }),
       ).toBe(1);
-      expect(perSpaceLogBuf.stderr()).toContain("per-Space mode; pass --space <slug>");
+      expect(perSpaceLogBuf.stderr()).toContain(
+        "Pages is only on for chosen Spaces. Pass --space <name>",
+      );
     } finally {
       edgeSrv.close();
       edgeLive.close();
@@ -2104,6 +2108,8 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
       ).toBe(0);
       expect((JSON.parse(showHttp.getOut()) as { source: string }).source).toBe("http");
 
+      // Ask a fresh question so `parent` is back in Needs me before testing HTTP reply
+      liveCore.askHuman({ itemId: parent.id, question: "Ready to hand back?" });
       const replyHttp = makeCaptureIo();
       expect(
         await runReplyCommand({
@@ -2174,7 +2180,7 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
             io: doneArch.io,
           }),
         ).toBe(1);
-        expect(doneArch.getErr()).toContain("No active item found");
+        expect(doneArch.getErr()).toContain("No active item starts with");
         const replyArch = makeCaptureIo();
         expect(
           await runReplyCommand({
@@ -2189,20 +2195,21 @@ describe("B4Work CLI Power Commands (today, add, doctor)", () => {
             io: replyArch.io,
           }),
         ).toBe(1);
-        expect(replyArch.getErr()).toContain("No active item found");
+        expect(replyArch.getErr()).toContain("No active item starts with");
       }
 
-      const badNoteNoAgent = await runSub([
+      const badNoteWithKeep = await runSub([
         "reply",
         parent.id.slice(0, 8),
         "Hello",
+        "--keep",
         "--note",
         "Stray note",
         "--db",
         dbPath,
       ]);
-      expect(badNoteNoAgent.code).not.toBe(0);
-      expect(badNoteNoAgent.stderr).toMatch(/--note is only valid with.*--to-agent/i);
+      expect(badNoteWithKeep.code).not.toBe(0);
+      expect(badNoteWithKeep.stderr).toMatch(/--note cannot be used with.*--keep/i);
     } finally {
       srv.close();
       liveCore.close();

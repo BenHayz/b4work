@@ -7,7 +7,8 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
@@ -18,6 +19,7 @@ import { useDropGroup, useGroupDrag } from "../../lib/useGroupDrag.ts";
 import { type ItemActions, useItemActions } from "../../lib/useItemActions.ts";
 import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
 import { type ItemSelection, useItemSelection } from "../../lib/useItemSelection.ts";
+import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { placesInLongList, useNearScreen } from "../../lib/useNearScreen.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
@@ -34,7 +36,7 @@ import { ViewOptions } from "./ViewOptions.tsx";
 /** More than this at once, and little of it gets done. */
 const MANY_IN_PROGRESS = 5;
 
-const CARD_TITLE = "text-left text-sm leading-snug break-words";
+const CARD_TITLE = "b4-bidi text-left text-sm leading-snug break-words";
 
 /** What every card needs to know. */
 interface CardContext {
@@ -173,8 +175,14 @@ export default function BoardKanbanView(props: SpaceViewProps) {
     onSettled: () => invalidateWorkspaceItemQueries(queryClient),
   });
 
+  const groupNames = useMemo(
+    () => new Map(allStatuses.map((status) => [status.id, status.name])),
+    [allStatuses],
+  );
+
   const { draggedId, dndProps } = useGroupDrag({
     groups: columns,
+    groupNames,
     collapsed: collapsedIds,
     onDrop: (itemId, statusId, index) => {
       const dragged = props.items.find((item) => item.id === itemId);
@@ -336,7 +344,7 @@ function CollapsedColumn(props: {
         aria-label={`Expand ${status.name} column`}
         title={`Expand ${status.name}`}
         onClick={props.onExpand}
-        className="flex h-full min-h-40 w-full flex-col items-center gap-2 rounded-lg py-3 text-ink-secondary hover:bg-surface-hover/50 hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+        className="flex h-full min-h-40 w-full flex-col items-center gap-2 rounded-lg py-3 text-ink-secondary hover:bg-surface-hover/50 hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
       >
         <ChevronRight className="h-3.5 w-3.5 shrink-0" />
         <span
@@ -344,7 +352,7 @@ function CollapsedColumn(props: {
           style={{ backgroundColor: status.color }}
         />
         <ColumnCount status={status} loaded={items.length} total={total} compact />
-        <span className="flex-1 text-xs font-semibold [writing-mode:vertical-rl]">
+        <span className="b4-bidi flex-1 text-xs font-semibold [writing-mode:vertical-rl]">
           {status.name}
         </span>
       </button>
@@ -362,9 +370,22 @@ function Column(props: {
   const { status, items, total } = props;
   const { setNodeRef, isTarget } = useDropGroup(status.id, items);
   const [isAdding, setIsAdding] = useState(false);
+  const addButtonRef = useRef<HTMLButtonElement | null>(null);
+  const itemIds = useMemo(() => items.map((i) => i.id), [items]);
+  const rowFocus = useListRowFocus({
+    itemIds,
+    emptyFallbackRef: addButtonRef,
+    resetKey: status.id,
+  });
   const missing = Math.max(0, total - items.length);
   const groupKey = `status:${status.id}`;
   const isLoadingGroup = props.card.view.loadingGroupKeys?.has(groupKey) ?? false;
+
+  function closeAddForm(): void {
+    flushSync(() => setIsAdding(false));
+    addButtonRef.current?.focus();
+  }
+
   return (
     <section
       ref={setNodeRef}
@@ -379,7 +400,7 @@ function Column(props: {
           className="h-2.5 w-2.5 shrink-0 rounded-full"
           style={{ backgroundColor: status.color }}
         />
-        <h2 className="truncate text-xs font-semibold text-ink-primary">{status.name}</h2>
+        <h2 className="b4-bidi truncate text-xs font-semibold text-ink-primary">{status.name}</h2>
         <ColumnCount status={status} loaded={items.length} total={total} />
         <div className="ml-auto flex shrink-0 text-ink-secondary">
           <button
@@ -388,29 +409,32 @@ function Column(props: {
             aria-label={`Collapse ${status.name} column`}
             title={`Collapse ${status.name}`}
             onClick={props.onCollapse}
-            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
           <button
+            ref={addButtonRef}
             type="button"
             aria-label={`Add card to ${status.name}`}
             title={`Add card to ${status.name}`}
             aria-expanded={isAdding}
             onClick={() => setIsAdding((v) => !v)}
-            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+            className="rounded p-1.5 hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
       </header>
 
-      {isAdding && (
-        <AddCardForm view={props.card.view} status={status} onClose={() => setIsAdding(false)} />
-      )}
+      {isAdding && <AddCardForm view={props.card.view} status={status} onClose={closeAddForm} />}
 
-      <SortableContext items={items.map((i) => i.id)} strategy={verticalListSortingStrategy}>
-        <div className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-0.5 pb-6">
+      <SortableContext items={itemIds} strategy={verticalListSortingStrategy}>
+        <div
+          ref={rowFocus.containerRef}
+          onFocusCapture={rowFocus.onFocusCapture}
+          className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-0.5 pb-6"
+        >
           {items.map((item) => (
             <CardPlace key={item.id} item={item} card={props.card} />
           ))}
@@ -456,6 +480,7 @@ function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () 
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
+        dir="auto"
         aria-label={`New card in ${status.name}`}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
@@ -466,7 +491,7 @@ function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () 
           }
         }}
         placeholder="Card title..."
-        className="w-full rounded border border-border-subtle bg-surface-card px-2.5 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+        className="w-full rounded border border-border-subtle bg-surface-card px-2.5 py-1.5 text-sm text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
       />
       <div className="flex justify-end gap-1.5">
         <button type="button" onClick={props.onClose} className={QUIET_BUTTON}>
@@ -480,25 +505,24 @@ function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () 
   );
 }
 
-function CardPlace(props: { item: Item; card: CardContext }) {
-  const { item, card } = props;
-  const { ref, isNear, style } = useNearScreen(card.places.get(item.id));
-  return (
-    <div ref={ref} style={style} data-card-id={item.id} className="shrink-0">
-      {isNear ? (
-        <SortableCard item={item} card={card} />
-      ) : (
-        <p className={`rounded-lg border border-border-subtle p-2.5 pl-9 ${CARD_TITLE}`}>
-          {item.title}
-        </p>
-      )}
-    </div>
-  );
+interface SortableHandle {
+  setNodeRef: (node: HTMLElement | null) => void;
+  setActivatorNodeRef: (node: HTMLElement | null) => void;
+  attributes: ReturnType<typeof useSortable>["attributes"];
+  listeners: ReturnType<typeof useSortable>["listeners"];
+  transform: string | undefined;
+  transition: string | undefined;
+  isDragging: boolean;
 }
 
-function SortableCard(props: { item: Item; card: CardContext }) {
-  const { item, card } = props;
-  const { selection } = card;
+/** Registers a card with dnd-kit only while it is near the screen, keeping the title button mounted. */
+function SortableBridge(props: {
+  id: string;
+  cardElRef: RefObject<HTMLDivElement | null>;
+  handleElRef: RefObject<HTMLButtonElement | null>;
+  onChange: (handle: SortableHandle | null) => void;
+}) {
+  const { id, cardElRef, handleElRef, onChange } = props;
   const {
     attributes,
     listeners,
@@ -507,41 +531,155 @@ function SortableCard(props: { item: Item; card: CardContext }) {
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: item.id });
+  } = useSortable({ id });
+  const transformCss = CSS.Transform.toString(transform);
+
+  useLayoutEffect(() => {
+    setNodeRef(cardElRef.current);
+    setActivatorNodeRef(handleElRef.current);
+    onChange({
+      setNodeRef,
+      setActivatorNodeRef,
+      attributes,
+      listeners,
+      transform: transformCss,
+      transition,
+      isDragging,
+    });
+  }, [
+    cardElRef,
+    handleElRef,
+    onChange,
+    setNodeRef,
+    setActivatorNodeRef,
+    attributes,
+    listeners,
+    transformCss,
+    transition,
+    isDragging,
+  ]);
+
+  useLayoutEffect(
+    () => () => {
+      setNodeRef(null);
+      setActivatorNodeRef(null);
+      onChange(null);
+    },
+    [onChange, setNodeRef, setActivatorNodeRef],
+  );
+
+  return null;
+}
+
+function CardPlace(props: { item: Item; card: CardContext }) {
+  const { item, card } = props;
+  const { ref, isNear, style } = useNearScreen(card.places.get(item.id));
+  const cardElRef = useRef<HTMLDivElement | null>(null);
+  const handleElRef = useRef<HTMLButtonElement | null>(null);
+  const [sortable, setSortable] = useState<SortableHandle | null>(null);
+  const { view, selection } = card;
+  const canceled = view.space.statuses.find((st) => st.id === item.statusId)?.group === "canceled";
+  const isClosed = Boolean(item.completedAt) || canceled;
+  const isSelected = selection.isSelected(item.id);
+  const activeSortable = isNear ? sortable : null;
+
   return (
-    // The mouse and a finger can take the card anywhere. The keyboard needs the handle for it.
-    <div
-      ref={setNodeRef}
-      style={{ transform: CSS.Transform.toString(transform), transition }}
-      {...listeners}
-      className={`group relative touch-manipulation rounded-lg border p-2.5 ${
-        selection.isSelected(item.id)
-          ? "border-accent bg-accent/10"
-          : "border-border-subtle bg-surface-card hover:border-border-strong"
-      } ${isDragging ? "opacity-40" : ""}`}
-    >
-      <CardContent item={item} card={card} onOpen={() => card.view.onOpenItem(item.id)} />
-      <div
-        className={`absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded bg-surface-card p-1 ${
-          selection.isSelecting ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
-        }`}
-      >
-        <SelectBox
-          title={item.title}
-          checked={selection.isSelected(item.id)}
-          selecting={selection.isSelecting}
-          onToggle={(shiftKey) => selection.toggleItem(item.id, shiftKey)}
+    <div ref={ref} style={style} data-card-id={item.id} data-row-id={item.id} className="shrink-0">
+      {isNear && (
+        <SortableBridge
+          id={item.id}
+          cardElRef={cardElRef}
+          handleElRef={handleElRef}
+          onChange={setSortable}
         />
-        <button
-          ref={setActivatorNodeRef}
-          type="button"
-          {...attributes}
-          aria-label={`Drag "${item.title}"`}
-          title="Drag, or press Space and use the arrow keys"
-          className="cursor-grab rounded p-0.5 text-ink-muted outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden"
-        >
-          <GripVertical className="h-3.5 w-3.5" />
-        </button>
+      )}
+      {/* The mouse and a finger can take the card anywhere. The keyboard needs the handle for it.
+          Even far from the screen, the title stays a real button in the same tree position so Tab
+          and Shift+Tab never skip cards or drop focus when a card scrolls into view. */}
+      <div
+        ref={(el) => {
+          cardElRef.current = el;
+          activeSortable?.setNodeRef(el);
+        }}
+        style={
+          activeSortable
+            ? { transform: activeSortable.transform, transition: activeSortable.transition }
+            : undefined
+        }
+        {...activeSortable?.listeners}
+        className={`group relative touch-manipulation rounded-lg border p-2.5 ${
+          isSelected
+            ? "border-accent bg-accent/10 forced-colors:border-2 forced-colors:border-[Highlight]"
+            : "border-border-subtle bg-surface-card hover:border-border-strong"
+        } ${activeSortable?.isDragging ? "opacity-40" : ""}`}
+      >
+        <div className={`flex items-start gap-2 ${isNear ? "" : "pl-6.5"}`}>
+          {isNear && (
+            <CompleteButton
+              title={item.title}
+              done={Boolean(item.completedAt)}
+              canceled={canceled}
+              onToggle={() => card.actions.toggleDone(item)}
+            />
+          )}
+          <button
+            type="button"
+            data-row-action="open"
+            data-item-trigger={item.id}
+            aria-label={item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined}
+            onClick={() => view.onOpenItem(item.id)}
+            className={`min-w-0 flex-1 ${CARD_TITLE} focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
+              isClosed ? "text-ink-muted line-through" : "text-ink-primary"
+            } ${isNear && selection.isSelecting ? "pr-6" : ""}`}
+          >
+            {item.title}
+          </button>
+        </div>
+        {isNear && (
+          <>
+            <div className="mt-2 flex flex-wrap gap-1.5 empty:hidden">
+              <ItemBadges
+                item={item}
+                closed={isClosed}
+                todayKey={card.todayKey}
+                labelById={card.labelById}
+                compactWaiting
+                blockerCount={view.activeBlockerCounts?.[item.id]}
+                blockingCount={view.activeBlockingCounts?.[item.id]}
+                subtaskCount={view.subtaskCounts[item.id]}
+                fields={card.fields}
+              />
+            </div>
+            <div
+              className={`absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded bg-surface-card p-1 ${
+                selection.isSelecting
+                  ? ""
+                  : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+              }`}
+            >
+              <SelectBox
+                title={item.title}
+                checked={isSelected}
+                selecting={selection.isSelecting}
+                onToggle={(shiftKey) => selection.toggleItem(item.id, shiftKey)}
+              />
+              <button
+                ref={(el) => {
+                  handleElRef.current = el;
+                  activeSortable?.setActivatorNodeRef(el);
+                }}
+                type="button"
+                {...activeSortable?.attributes}
+                aria-roledescription={undefined}
+                aria-label={`Drag "${item.title}"`}
+                title="Drag, or press Space and use the arrow keys"
+                className="cursor-grab rounded p-0.5 text-ink-muted focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden"
+              >
+                <GripVertical className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
@@ -565,7 +703,7 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
           type="button"
           aria-label={item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined}
           onClick={props.onOpen}
-          className={`min-w-0 flex-1 ${CARD_TITLE} outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
+          className={`min-w-0 flex-1 ${CARD_TITLE} focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
           } ${card.selection.isSelecting ? "pr-6" : ""}`}
         >

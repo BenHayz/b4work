@@ -29,6 +29,7 @@ import {
   isModalOrDialogOpen,
   isTextEditableElement,
 } from "../../lib/shortcutState.ts";
+import { matchesShortcut } from "../../lib/shortcuts.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
@@ -207,12 +208,12 @@ export function Calendar(props: {
   const step = (by: -1 | 1) => goTo((day) => stepTo(range, day, by, todayKey));
   const goToToday = () => goTo(() => todayKey);
   const toggleList = () => setIsListOpen(!isListOpen);
-  useCalendarKeys({
-    "[": () => step(-1),
-    "]": () => step(1),
-    t: goToToday,
-    p: isNarrow ? undefined : toggleList,
-  });
+  useCalendarKeys([
+    { keys: ["[", "PageUp"], run: () => step(-1), allowRepeat: true },
+    { keys: ["]", "PageDown"], run: () => step(1), allowRepeat: true },
+    { keys: ["T"], run: goToToday, allowRepeat: true },
+    ...(isNarrow ? [] : [{ keys: ["P"], run: toggleList, allowRepeat: false }]),
+  ]);
 
   const context: CalendarContext = {
     todayKey,
@@ -243,7 +244,7 @@ export function Calendar(props: {
           aria-label="Show items from"
           value={shownSpaceId === null ? NO_SPACE : (shownSpaceId ?? EVERYWHERE)}
           onChange={(e) => setPlaceId(e.target.value)}
-          className="max-w-48 rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary outline-hidden focus-visible:border-accent"
+          className="max-w-48 rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary focus-visible:outline-hidden focus-visible:border-accent"
         >
           <option value={EVERYWHERE}>All Spaces</option>
           {places.map((each) => (
@@ -467,12 +468,16 @@ function PeriodHeading(props: {
       <div ref={rootRef} className="relative -ml-1.5 flex items-center gap-0.5">
         <StepButton
           label={`Previous ${period.range}`}
-          shortcut="["
+          shortcut="[ or PgUp"
           onClick={() => props.onStep(-1)}
         >
           <ChevronLeft className="h-4 w-4" />
         </StepButton>
-        <StepButton label={`Next ${period.range}`} shortcut="]" onClick={() => props.onStep(1)}>
+        <StepButton
+          label={`Next ${period.range}`}
+          shortcut="] or PgDn"
+          onClick={() => props.onStep(1)}
+        >
           <ChevronRight className="h-4 w-4" />
         </StepButton>
         <Name
@@ -486,7 +491,7 @@ function PeriodHeading(props: {
             aria-haspopup="dialog"
             title="Pick a month or day"
             onClick={toggleJump}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 focus-visible:outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
           >
             {period.name}
             <ChevronDown
@@ -517,7 +522,7 @@ function PeriodHeading(props: {
                 type="button"
                 aria-label="Previous year"
                 onClick={() => setPickerYear((y) => Math.max(1900, y - 1))}
-                className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                className="rounded p-1 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -528,7 +533,7 @@ function PeriodHeading(props: {
                 type="button"
                 aria-label="Next year"
                 onClick={() => setPickerYear((y) => Math.min(2100, y + 1))}
-                className="rounded p-1 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                className="rounded p-1 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -550,11 +555,11 @@ function PeriodHeading(props: {
                     title={fullLabel}
                     aria-pressed={isSelected}
                     onClick={() => pickMonth(monthIndex)}
-                    className={`rounded-md px-2 py-1.5 text-xs font-medium outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`rounded-md px-2 py-1.5 text-xs font-medium focus-visible:outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
                       isSelected
-                        ? "bg-accent text-white"
+                        ? "bg-accent text-white forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
                         : isCurrentMonth
-                          ? "border border-accent/60 bg-accent/10 text-ink-primary hover:bg-accent/20"
+                          ? "border border-accent/60 bg-accent/10 text-ink-primary hover:bg-accent/20 forced-colors:border-2 forced-colors:border-[Highlight]"
                           : "text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
                     }`}
                   >
@@ -574,7 +579,7 @@ function PeriodHeading(props: {
                       setOpen(false);
                       triggerRef.current?.focus();
                     }}
-                    className="text-[11px] text-link outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                    className="text-[11px] text-link focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     Today
                   </button>
@@ -615,7 +620,7 @@ function StepButton(props: {
       aria-label={props.label}
       title={`${props.label} (${props.shortcut})`}
       onClick={props.onClick}
-      className="rounded p-1.5 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+      className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
     >
       {props.children}
     </button>
@@ -623,20 +628,24 @@ function StepButton(props: {
 }
 
 /** The keys of the calendar. They wait while someone writes, and behind a dialog or an open item. */
-function useCalendarKeys(keys: Record<string, (() => void) | undefined>): void {
-  const latest = useRef(keys);
-  latest.current = keys;
+function useCalendarKeys(
+  bindings: readonly { keys: readonly string[]; run: () => void; allowRepeat?: boolean }[],
+): void {
+  const latest = useRef(bindings);
+  latest.current = bindings;
   useEffect(() => {
     const releaseGuard = acquireShortcutFieldGuard();
     function onKeyDown(e: KeyboardEvent) {
-      const run = latest.current[e.key.toLowerCase()];
-      if (!run || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.repeat && e.key.toLowerCase() === "p") return;
+      if (e.defaultPrevented || e.isComposing) return;
+      const hit = latest.current.find((binding) =>
+        binding.keys.some((shortcut) => matchesShortcut(e, shortcut)),
+      );
+      if (!hit || (e.repeat && !hit.allowRepeat)) return;
       if (isGChordActive() || isChordEventConsumed(e) || isFieldGoneSuppressed(e)) return;
       // The choice between a month and a week keeps the focus after a click, and has no use for them
       if (isTextEditableElement(e.target) || isModalOrDialogOpen() || isItemPanelOpen()) return;
       e.preventDefault();
-      run();
+      hit.run();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => {

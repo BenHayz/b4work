@@ -9,6 +9,7 @@ import {
   type LogManualFocusSessionInput,
   type StartFocusSessionInput,
 } from "@b4work/contracts";
+import { MAX_FOCUS_MINUTES, planFocusExtension } from "@b4work/contracts/focus";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
@@ -293,7 +294,12 @@ export function completeFocusSession(
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
     }
     if (existing.status !== "running") {
-      throw new B4WorkError("CONFLICT", `Focus session is already ${existing.status}`);
+      throw new B4WorkError(
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
+      );
     }
 
     const now = ctx.nowIso();
@@ -350,7 +356,12 @@ export function cancelFocusSession(
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
     }
     if (existing.status !== "running") {
-      throw new B4WorkError("CONFLICT", `Focus session is already ${existing.status}`);
+      throw new B4WorkError(
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
+      );
     }
 
     const now = ctx.nowIso();
@@ -397,26 +408,36 @@ export function extendFocusSession(
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
     }
     if (existing.status !== "running") {
-      throw new B4WorkError("CONFLICT", `Focus session is already ${existing.status}`);
-    }
-    if (!Number.isInteger(input.addMinutes) || input.addMinutes < 1 || input.addMinutes > 120) {
-      throw new B4WorkError("VALIDATION", "addMinutes must be an integer between 1 and 120");
-    }
-    const addMinutes = input.addMinutes;
-    if (existing.plannedMinutes >= 240) {
       throw new B4WorkError(
-        "VALIDATION",
-        "Focus session is already at the 240-minute maximum duration",
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
       );
     }
+    if (!Number.isInteger(input.addMinutes) || input.addMinutes < 1 || input.addMinutes > 120) {
+      throw new B4WorkError("VALIDATION", "Choose between 1 and 120 minutes to add.");
+    }
+    const addMinutes = input.addMinutes;
+    const nowMs = Date.parse(ctx.nowIso());
+    const { baseMinutes, nextPlannedMinutes, addedMinutes } = planFocusExtension(
+      existing,
+      addMinutes,
+      nowMs,
+    );
+    if (baseMinutes >= MAX_FOCUS_MINUTES) {
+      throw new B4WorkError("VALIDATION", "A focus timer can be at most 4 hours long.");
+    }
 
-    const nextPlanned = Math.min(240, existing.plannedMinutes + addMinutes);
-    const appliedDelta = nextPlanned - existing.plannedMinutes;
+    if (options.focusExtendEffects) {
+      options.focusExtendEffects.addedMinutes = addedMinutes;
+    }
+
     const patchBefore: Record<string, unknown> = {
       plannedMinutes: existing.plannedMinutes,
     };
     const patchAfter: Record<string, unknown> = {
-      plannedMinutes: nextPlanned,
+      plannedMinutes: nextPlannedMinutes,
     };
 
     const updated = applyFocusSessionFieldMap(ctx, existing, patchAfter);
@@ -426,7 +447,7 @@ export function extendFocusSession(
       action: "focus.extended",
       entityType: "focus_session",
       entityId: existing.id,
-      summary: `Extended focus "${existing.label}" by +${appliedDelta}m (${nextPlanned}m total)`,
+      summary: `Extended focus "${existing.label}" by +${addedMinutes}m (${nextPlannedMinutes}m total)`,
       patchBefore,
       patchAfter,
     });

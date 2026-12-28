@@ -1,4 +1,5 @@
 import type { Item, SpaceWithMeta } from "@b4work/contracts";
+import { Bidi } from "./BidiText.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
 import { Dialog } from "./Dialog.tsx";
 
@@ -38,8 +39,16 @@ export function PageOrItemDialog(props: {
       }
     >
       <p>
-        There is no page called “{choice.title}”, but there is an item with that title
-        {spaceName ? ` in ${spaceName}` : ""}.
+        There is no page called “<Bidi>{choice.title}</Bidi>”, but there is an item with that title
+        {spaceName ? (
+          <>
+            {" "}
+            in <Bidi>{spaceName}</Bidi>
+          </>
+        ) : (
+          ""
+        )}
+        .
       </p>
     </Dialog>
   );

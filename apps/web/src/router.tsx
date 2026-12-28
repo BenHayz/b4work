@@ -13,7 +13,6 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { Lock } from "lucide-react";
 import {
   createContext,
   Suspense,
@@ -24,7 +23,7 @@ import {
   useState,
 } from "react";
 import { LazyPageEditor } from "./editor/lazyPageEditor.ts";
-import { ApiError, api } from "./lib/api.ts";
+import { ApiError, api, isNoAnswerError } from "./lib/api.ts";
 import { useTodayDateKey } from "./lib/date.ts";
 import { lazyRetry } from "./lib/lazyRetry.tsx";
 import { isModuleOn } from "./lib/modules.ts";
@@ -268,10 +267,12 @@ function RootLayout() {
     });
   }, [navigate]);
 
-  /** The desktop app can also start it. */
+  /** The desktop app can also start it when no daemon answered. */
   const retry = useMutation({
     mutationFn: async () => {
-      await window.b4workDesktop?.start();
+      if (!bootstrap.error || isNoAnswerError(bootstrap.error)) {
+        await window.b4workDesktop?.start();
+      }
       reconnectLiveSync();
       await bootstrap.refetch();
     },
@@ -307,6 +308,32 @@ function RootLayout() {
           retrying={retry.isPending}
           onRetry={() => retry.mutate()}
         />
+      );
+    }
+
+    if (!isNoAnswerError(bootstrap.error)) {
+      const errorMessage =
+        bootstrap.error instanceof ApiError && bootstrap.error.message
+          ? bootstrap.error.message
+          : "Something went wrong while opening B4Work.";
+      return (
+        <div className="b4-moves-window flex h-dvh flex-col items-center justify-center bg-surface-base p-6">
+          <div
+            role="alert"
+            className="w-full max-w-md space-y-3 rounded-xl border border-warning/40 bg-surface-elevated p-6 text-left shadow-xl"
+          >
+            <h1 className="text-base font-semibold text-ink-primary">B4Work couldn't open</h1>
+            <p className="text-sm leading-relaxed text-ink-secondary">{errorMessage}</p>
+            <button
+              type="button"
+              disabled={retry.isPending}
+              onClick={() => retry.mutate()}
+              className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
       );
     }
 
@@ -355,7 +382,7 @@ function RootLayout() {
   );
 }
 
-function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
+export function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
   const [token, setToken] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -366,7 +393,11 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
       props.onUnlocked();
     },
     onError: (err) => {
-      setErrorMsg(err instanceof Error ? err.message : "Invalid token");
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "That isn't the right token. Check ~/.b4work/daemon.token (or B4WORK_TOKEN) and try again.",
+      );
     },
   });
 
@@ -383,21 +414,17 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
         onSubmit={handleSubmit}
         className="w-full max-w-sm space-y-4 rounded-xl border border-border-strong bg-surface-elevated p-6 shadow-2xl"
       >
-        <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-indigo-300">
-          <Lock className="h-3.5 w-3.5" />
-          Protected Daemon
-        </div>
         <div>
-          <h1 className="text-lg font-semibold text-ink-primary">Unlock B4Work</h1>
+          <h1 className="text-lg font-semibold text-ink-primary">Open B4Work</h1>
           <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-            Enter your daemon access token (<code>B4WORK_TOKEN</code> or <code>daemon.token</code>)
-            to start a secure session on this device.
+            Enter the token to open B4Work in this browser. On the computer running B4Work, it is in{" "}
+            <code>~/.b4work/daemon.token</code> (or set with <code>B4WORK_TOKEN</code>).
           </p>
         </div>
 
         <div className="space-y-1.5">
           <label htmlFor="b4work-auth-token" className="block text-xs text-ink-secondary">
-            Access token
+            Token
           </label>
           <input
             id="b4work-auth-token"
@@ -405,8 +432,8 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
             autoComplete="current-password"
             value={token}
             onChange={(e) => setToken(e.target.value)}
-            placeholder="Paste daemon token..."
-            className="w-full rounded-md border border-border-subtle bg-surface-card px-3 py-2 font-mono text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+            placeholder="Paste token"
+            className="w-full rounded-md border border-border-subtle bg-surface-card px-3 py-2 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40"
           />
           {errorMsg && <p className="text-xs text-red-300">{errorMsg}</p>}
         </div>
@@ -414,9 +441,9 @@ function RemoteUnlockScreen(props: { onUnlocked: () => void }) {
         <button
           type="submit"
           disabled={!token.trim() || login.isPending}
-          className="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
+          className="w-full rounded-md bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50 forced-colors:border forced-colors:border-[ButtonBorder]"
         >
-          {login.isPending ? "Unlocking..." : "Unlock Workspace"}
+          {login.isPending ? "Opening…" : "Open"}
         </button>
       </form>
     </div>
@@ -484,7 +511,7 @@ function ModuleRouteHost(props: { moduleId: ModuleId }) {
 
   const Component = webMod.routeComponent;
   return (
-    <ErrorBoundary label={moduleState.manifest.name}>
+    <ErrorBoundary key={props.moduleId} label={moduleState.manifest.name}>
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading module...</p>}>
         <Component
           bootstrap={bootstrap}
@@ -552,9 +579,9 @@ function SpaceRoutePage() {
     });
   };
 
-  // Keyed by space.id so switching Spaces never leaks local draft state
+  // Keyed by space.id so switching Spaces never leaks local draft state or error screens
   return (
-    <ErrorBoundary label={entry.space.name}>
+    <ErrorBoundary key={entry.space.id} label={entry.space.name}>
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading Space...</p>}>
         <LazySpaceView
           key={entry.space.id}
@@ -629,7 +656,7 @@ function HistoryRoutePage() {
   const { openPage } = useOpenPage({ bootstrap, spaceId: null });
   const search = useSearch({ from: "__root__" });
   return (
-    <ErrorBoundary label="History">
+    <ErrorBoundary resetKey={search.section ?? "all"} label="History">
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading history...</p>}>
         <LazyHistoryView
           modules={bootstrap.modules}
@@ -647,7 +674,7 @@ function ViewsRoutePage() {
   const search = useSearch({ from: "__root__" });
   const navigate = useNavigate();
   return (
-    <ErrorBoundary label="Views">
+    <ErrorBoundary resetKey={search.view ?? "default"} label="Views">
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading views...</p>}>
         <LazyViewsPage
           bootstrap={bootstrap}
@@ -676,12 +703,13 @@ function ReviewRoutePage() {
     return <Navigate to="/settings/$section" params={{ section: "modules" }} replace />;
   }
   const picked = REVIEWED_WEEKS.find((week) => search.view === `${week}-week`);
+  const activeWeek = picked ?? weekToReview(todayKey);
   return (
-    <ErrorBoundary label="Weekly review">
+    <ErrorBoundary resetKey={activeWeek} label="Weekly review">
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading the review...</p>}>
         <LazyWeeklyReviewPage
           bootstrap={bootstrap}
-          week={picked ?? weekToReview(todayKey)}
+          week={activeWeek}
           onChangeWeek={(week) => {
             void navigate({
               to: ".",

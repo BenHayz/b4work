@@ -1,5 +1,5 @@
 import type { Item } from "@b4work/contracts";
-import { readHandedIn, readSuggestedAnswers } from "@b4work/contracts/agents";
+import { type OpenQuestion, readHandedIn, readSuggestedAnswers } from "@b4work/contracts/agents";
 import type { MouseEvent } from "react";
 import { mainHandback, useIsWriting, useReply } from "../lib/useReply.ts";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
@@ -49,8 +49,43 @@ export function AnswerButtons(props: {
       )}
       className={`${isRecommended ? PRIMARY_BUTTON : SECONDARY_BUTTON} max-w-full text-left`}
     >
-      <span className="min-w-0 break-words">{text}</span>
+      <span className="b4-bidi min-w-0 break-words">{text}</span>
       {isRecommended && <span className="font-normal opacity-80">Recommended</span>}
     </button>
   ));
+}
+
+/** Quick-answer buttons for one question when an agent has asked several in a row. */
+export function QuestionAnswerButtons(props: {
+  item: Item;
+  question: OpenQuestion;
+  agentsOn: boolean;
+  isInList?: boolean;
+}) {
+  const { item, question, agentsOn, isInList } = props;
+  const { isWriting } = useIsWriting(item);
+  const reply = useReply(item, { letsUndo: true });
+
+  return question.answers.map(({ text, isRecommended }) => {
+    const name = isRecommended ? `${text}, recommended` : text;
+    const label = isInList
+      ? `${name}: "${question.question}" — "${item.title}"`
+      : `${name}: "${question.question}"`;
+    return (
+      <button
+        key={text}
+        type="button"
+        aria-label={label}
+        disabled={isWriting}
+        onClick={(event: MouseEvent) => {
+          // Answering one question moves the next one up, right under a double click
+          if (event.detail < 2) reply(text, mainHandback(agentsOn), question.id);
+        }}
+        className={`${isRecommended ? PRIMARY_BUTTON : SECONDARY_BUTTON} max-w-full text-left`}
+      >
+        <span className="b4-bidi min-w-0 break-words">{text}</span>
+        {isRecommended && <span className="font-normal opacity-80">Recommended</span>}
+      </button>
+    );
+  });
 }

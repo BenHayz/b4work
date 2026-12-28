@@ -18,7 +18,7 @@ const GMAIL_HOST = "imap.gmail.com";
 const GOOGLE_APP_PASSWORDS_URL = "https://myaccount.google.com/apppasswords";
 const PORT_RANGE = { min: 1, max: 65535 };
 const INPUT_CLASS =
-  "w-full rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted outline-hidden focus-visible:border-accent aria-invalid:border-danger";
+  "w-full rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent aria-invalid:border-danger";
 
 /** Connects the optional mailbox whose mail becomes items, and shows how it's doing. */
 export function EmailCard(props: { spaces: SpaceWithMeta[] }) {

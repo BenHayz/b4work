@@ -328,6 +328,11 @@ dialog,
   app-region: none;
 }
 
+/* User-written text resolves its own reading direction per line while the app stays in English */
+.b4-bidi {
+  unicode-bidi: plaintext;
+}
+
 /* The hidden copy of the text is as tall as the text itself, and stretches the text box with it */
 .b4-autogrow {
   display: grid;
@@ -344,6 +349,7 @@ dialog,
 .b4-autogrow::after {
   content: attr(data-value) " ";
   visibility: hidden;
+  unicode-bidi: plaintext;
 }
 .b4-autogrow > textarea {
   resize: none;
@@ -386,4 +392,16 @@ dialog,
   border-radius: 0.2rem;
   background-color: color-mix(in srgb, var(--color-warning) 35%, transparent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-warning) 35%, transparent);
+}
+
+@media (forced-colors: active) {
+  .b4-autogrow > textarea:focus-visible {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+  }
+
+  .b4-search-hit {
+    background-color: Mark;
+    color: MarkText;
+  }
 }

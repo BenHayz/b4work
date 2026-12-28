@@ -4,13 +4,14 @@ import { CodeBlock } from "@tiptap/extension-code-block";
 import { Placeholder } from "@tiptap/extensions";
 import { isInTable } from "@tiptap/pm/tables";
 import { StarterKit } from "@tiptap/starter-kit";
+import { AutoDirection } from "./bidi.ts";
 import { Callout } from "./callouts.ts";
 import { Clipboard } from "./clipboard.ts";
 import { Files } from "./files.ts";
 import { FindHighlight } from "./findHighlight.ts";
 import { HostExtension } from "./host.ts";
 import { ItemMention } from "./items.tsx";
-import { LastKeys } from "./keys.ts";
+import { LastKeys, TabEscape } from "./keys.ts";
 import { PageLink, WebLink } from "./links.ts";
 import { Bullets, Checklist, ChecklistLine, Numbers } from "./lists.ts";
 import { MissingPages } from "./missingPages.ts";
@@ -86,9 +87,11 @@ export function pageExtensions(): AnyExtension[] {
     SummaryMark,
     MissingPages,
     FindHighlight,
+    AutoDirection,
     Files,
     Clipboard,
     Suggest,
+    TabEscape,
     LastKeys,
     HostExtension,
     Placeholder.configure({

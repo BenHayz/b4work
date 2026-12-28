@@ -34,7 +34,7 @@ export function FocusWindow(props: {
   const { session, onClose } = props;
   const { itemId, plannedMinutes } = session;
   const timer = useFocusTimer();
-  const { elapsedSec, plannedSec, remainingSec, isDone } = useFocusCountdown(session);
+  const { elapsedSec, plannedSec, remainingSec, isDone, canExtend } = useFocusCountdown(session);
   const [note, setNote] = useFocusNote(session.id);
   const noteLength = note.trim().length;
   const isNoteTooLong = noteLength > MAX_NOTE_LENGTH;
@@ -140,7 +140,7 @@ export function FocusWindow(props: {
             <button
               key={more}
               type="button"
-              disabled={timer.isBusy || plannedMinutes >= MAX_FOCUS_MINUTES}
+              disabled={timer.isBusy || !canExtend}
               onClick={() => void timer.extend(session, more)}
               className={SECONDARY_BUTTON}
             >
@@ -172,7 +172,7 @@ export function FocusWindow(props: {
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              className="block truncate text-xs text-link hover:underline"
+              className="b4-bidi block truncate text-xs text-link hover:underline"
             >
               {title ?? url}
             </a>
@@ -199,6 +199,7 @@ export function FocusWindow(props: {
           <label className="grid min-w-0 flex-1 gap-1">
             <span>What did you get done? (optional)</span>
             <input
+              dir="auto"
               aria-invalid={isNoteTooLong || undefined}
               value={note}
               onChange={(e) => setNote(e.target.value)}

@@ -13,9 +13,9 @@ export function Pill(props: {
       aria-pressed={props.pressed}
       disabled={props.disabled}
       onClick={props.onClick}
-      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${
+      className={`inline-flex max-w-full shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 ${
         props.pressed
-          ? "border-accent/60 bg-accent/12 text-ink-primary"
+          ? "border-accent/60 bg-accent/12 text-ink-primary forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
           : "border-border-subtle text-ink-secondary hover:border-border-strong hover:bg-surface-hover hover:text-ink-primary"
       }`}
     >

@@ -219,23 +219,62 @@ export function isModuleEnabled(
   return mod.globalMode !== "disabled";
 }
 
+export interface ModuleDisabledMessageOptions {
+  /** Space name when the module is turned off in a specific Space. */
+  spaceName?: string | null;
+  /** True when the module is in Per Space mode and was used without a Space. */
+  perSpace?: boolean;
+  /** Optional CLI flag hint for Per Space mode, such as `--space <name>`. */
+  perSpaceFlagHint?: string;
+  /** True when Per Space mode refused an action targeting No Space. */
+  forNoSpace?: boolean;
+}
+
+/** One plain sentence whenever a module is off, matching the names in Settings → Modules. */
+export function formatModuleDisabledMessage(
+  moduleId: ModuleId,
+  options: ModuleDisabledMessageOptions = {},
+): string {
+  const name = MODULE_MAP.get(moduleId)?.name ?? moduleId;
+  if (options.perSpace) {
+    if (options.perSpaceFlagHint) {
+      return `${name} is only on for chosen Spaces. Pass ${options.perSpaceFlagHint}, or turn ${name} on everywhere in the app, under Settings → Modules.`;
+    }
+    if (options.forNoSpace) {
+      return `${name} is only on for chosen Spaces, not for items in No Space. Turn ${name} on everywhere in the app, under Settings → Modules.`;
+    }
+    return `${name} is only on for chosen Spaces. Pick a Space where it is on, or turn ${name} on everywhere in the app, under Settings → Modules.`;
+  }
+  if (options.spaceName) {
+    return `${name} is off in ${options.spaceName}. Turn it on in the app, under ${options.spaceName} → Space settings → Modules.`;
+  }
+  return `${name} is off. Turn it on in the app, under Settings → Modules.`;
+}
+
 export function assertModuleEnabled(
   ctx: CoreContext,
   moduleId: ModuleId,
   spaceId?: string | null,
 ): void {
-  const enabled = spaceId
-    ? (listEffectiveModules(ctx, spaceId).find((m) => m.manifest.id === moduleId)
-        ?.effectiveEnabled ?? false)
-    : listEffectiveModules(ctx).find((m) => m.manifest.id === moduleId)?.globalMode !== "disabled";
-
-  if (!enabled) {
-    const name = MODULE_MAP.get(moduleId)?.name ?? moduleId;
-    throw new B4WorkError(
-      "MODULE_DISABLED",
-      `Module "${name}" is currently disabled${spaceId ? " in this Space" : ""}`,
-      { moduleId, spaceId: spaceId ?? null },
-    );
+  const globalState = listEffectiveModules(ctx).find((m) => m.manifest.id === moduleId);
+  if (!globalState || globalState.globalMode === "disabled") {
+    throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage(moduleId), {
+      moduleId,
+      spaceId: spaceId ?? null,
+    });
+  }
+  if (spaceId) {
+    const enabled =
+      listEffectiveModules(ctx, spaceId).find((m) => m.manifest.id === moduleId)
+        ?.effectiveEnabled ?? false;
+    if (!enabled) {
+      const spaceName = ctx.getSpace(spaceId)?.name ?? null;
+      throw new B4WorkError(
+        "MODULE_DISABLED",
+        formatModuleDisabledMessage(moduleId, { spaceName }),
+        { moduleId, spaceId },
+      );
+    }
   }
 }
 
@@ -255,7 +294,7 @@ export function setModuleConfig(
     if (manifest.scope === "global") {
       throw new B4WorkError(
         "VALIDATION",
-        `Module "${moduleId}" is global-only and does not support Space overrides`,
+        `${manifest.name} applies to all of B4Work and can't be switched per Space.`,
       );
     }
     if (!ctx.getSpace(spaceId)) {
@@ -292,13 +331,13 @@ export function setModuleConfig(
         if (manifest.scope === "global" && input.globalMode === "per_space") {
           throw new B4WorkError(
             "VALIDATION",
-            `Global-only module "${moduleId}" cannot use "per_space" mode`,
+            `${manifest.name} applies to all of B4Work and can't be set to Per Space.`,
           );
         }
         nextGlobalMode = input.globalMode;
       } else if (input.enabled !== undefined) {
         if (input.enabled === null) {
-          throw new B4WorkError("VALIDATION", "Global module enabled state cannot be null");
+          throw new B4WorkError("VALIDATION", "Choose whether this module is on or off.");
         }
         nextGlobalMode = input.enabled ? "enabled" : "disabled";
       }
@@ -400,7 +439,10 @@ export function applyModulePatchReverse(
   patchAfter?: Record<string, unknown> | null,
 ): void {
   if (!patchBefore) {
-    throw new B4WorkError("VALIDATION", "Missing before patch for module undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous module setting wasn't saved.",
+    );
   }
   const spaceId = (patchBefore.spaceId as string | null | undefined) ?? null;
   const globalMode = (patchBefore.globalMode as GlobalModuleMode | null | undefined) ?? null;
@@ -420,9 +462,10 @@ export function applyModulePatchReverse(
     };
     for (const [key, expectedVal] of Object.entries(patchAfter)) {
       if (!deepEqual(currentState[key], expectedVal)) {
+        const modName = MODULE_MAP.get(moduleId)?.name ?? moduleId;
         throw new B4WorkError(
           "CONFLICT",
-          `Cannot undo: module "${moduleId}" field "${key}" was modified by a later edit`,
+          `Can't undo this: ${modName} was changed again later. Undo that first.`,
           { field: key },
         );
       }
@@ -458,7 +501,10 @@ export function applyPresetPatchReverse(
 ): void {
   const prevModes = patchBefore?.globalModes as Record<string, GlobalModuleMode | null> | undefined;
   if (!prevModes) {
-    throw new B4WorkError("VALIDATION", "Missing before modes for preset undo");
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous module settings weren't saved.",
+    );
   }
   const expectedAfterModes = patchAfter?.globalModes as
     | Record<string, GlobalModuleMode | null>
@@ -468,9 +514,10 @@ export function applyPresetPatchReverse(
       const existing = getRawModuleConfigRow(ctx, modId as ModuleId, null);
       const actualMode = existing ? (existing.global_mode as GlobalModuleMode | null) : null;
       if (actualMode !== expectedMode) {
+        const modName = MODULE_MAP.get(modId as ModuleId)?.name ?? modId;
         throw new B4WorkError(
           "CONFLICT",
-          `Cannot undo preset: module "${modId}" was modified by a later edit`,
+          `Can't undo this: ${modName} was changed again later. Undo that first.`,
           { field: modId },
         );
       }

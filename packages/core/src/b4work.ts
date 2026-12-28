@@ -203,7 +203,13 @@ import {
   updateScheduledRoutine,
 } from "./routines.ts";
 import * as sampleDomain from "./sample.ts";
-import { listSearchResults, type SearchOptions, search } from "./search.ts";
+import {
+  countTrashSearchMatches,
+  listSearchResults,
+  type SearchOptions,
+  search,
+  type TrashSearchCountOptions,
+} from "./search.ts";
 import { returnSilentAgentItems } from "./silentAgents.ts";
 import * as smartViewsDomain from "./smartViews.ts";
 import { getSpaceOverview } from "./spaceOverview.ts";
@@ -1889,6 +1895,10 @@ export class B4WorkCore {
 
   search(typed: string, options: SearchOptions = {}): SearchResult[] {
     return search(this.ctx, typed, options);
+  }
+
+  countTrashSearchMatches(typed: string, options: TrashSearchCountOptions = {}): number {
+    return countTrashSearchMatches(this.ctx, typed, options);
   }
 
   /** What a search would say about these items and pages. Leaves out what can't be opened any more. */

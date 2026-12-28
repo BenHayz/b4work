@@ -7,6 +7,7 @@ import { api } from "../lib/api.ts";
 import { pickLabelColor } from "../lib/labels.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
+import { Bidi, BidiSentence } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ColorChoice } from "../ui/ColorChoice.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
@@ -282,6 +283,7 @@ function LabelDialog(props: {
         Name
         <input
           required
+          dir="auto"
           maxLength={48}
           value={name}
           onChange={(event) => setName(event.target.value)}
@@ -309,8 +311,8 @@ function LabelDialog(props: {
         newOtherSpaceMatches.length > 0 && (
           <div className="space-y-2 rounded-md border border-border-strong bg-surface-card p-2.5 text-xs">
             <p className="text-ink-primary">
-              There is already a “{trimmed}” in {formatSpaceNames(newOtherSpaceMatches)}. Use one
-              for all Spaces instead?
+              There is already a “<Bidi>{trimmed}</Bidi>” in{" "}
+              <Bidi>{formatSpaceNames(newOtherSpaceMatches)}</Bidi>. Use one for all Spaces instead?
             </p>
             <button
               type="button"
@@ -324,23 +326,24 @@ function LabelDialog(props: {
         )}
       {!label && !isEverywhere && !newSameSpaceMatch && newGlobalMatch && (
         <p className="text-xs text-ink-secondary">
-          There is already a “{newGlobalMatch.name}” in all Spaces.
+          There is already a “<Bidi>{newGlobalMatch.name}</Bidi>” in all Spaces.
         </p>
       )}
       {!label && isEverywhere && !newGlobalMatch && newAllSpaceMatches.length > 0 && (
         <p className="rounded-md border border-border-strong bg-surface-card p-2.5 text-xs text-ink-primary">
-          There is already a “{trimmed}” in {formatSpaceNames(newAllSpaceMatches)}. Adding it for
-          all Spaces will combine {newAllSpaceMatches.length === 1 ? "it" : "them"} into one label.
+          There is already a “<Bidi>{trimmed}</Bidi>” in{" "}
+          <Bidi>{formatSpaceNames(newAllSpaceMatches)}</Bidi>. Adding it for all Spaces will combine{" "}
+          {newAllSpaceMatches.length === 1 ? "it" : "them"} into one label.
         </p>
       )}
       {promoteMessage && (
         <p className="rounded-md border border-border-strong bg-surface-card p-2.5 text-xs text-ink-primary">
-          {promoteMessage}
+          <BidiSentence text={promoteMessage} />
         </p>
       )}
       {mergeMessage && (
         <p className="rounded-md border border-border-strong bg-surface-card p-2.5 text-xs text-ink-primary">
-          {mergeMessage}
+          <BidiSentence text={mergeMessage} />
         </p>
       )}
     </FormDialog>

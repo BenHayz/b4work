@@ -11,6 +11,7 @@ import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { getItemRaw } from "./items.ts";
 import { safeJsonParse } from "./mappers.ts";
+import { formatModuleDisabledMessage } from "./modules.ts";
 import { getPageRaw } from "./pages.ts";
 import { getSmartView, listSmartViews } from "./smartViews.ts";
 import { listSpaces } from "./spaces.ts";
@@ -266,14 +267,26 @@ export function togglePin(
           throw new B4WorkError("NOT_FOUND", `Page not found: ${input.id}`);
         }
         if (!isPageVisibleForPin(ctx, page.spaceId)) {
-          throw new B4WorkError("MODULE_DISABLED", 'Module "pages" is not enabled for this scope');
+          const pagesMode =
+            ctx.listEffectiveModules().find((m) => m.manifest.id === "pages")?.globalMode ??
+            "disabled";
+          throw new B4WorkError(
+            "MODULE_DISABLED",
+            formatModuleDisabledMessage("pages", {
+              spaceName: page.spaceId ? (ctx.getSpace(page.spaceId)?.name ?? null) : null,
+              perSpace: page.spaceId === null && pagesMode === "per_space",
+            }),
+            { moduleId: "pages", spaceId: page.spaceId },
+          );
         }
         targetTitle = page.title;
       } else {
         const builtin = BUILTIN_SMART_VIEW_BY_ID.get(input.id);
         if (builtin) {
           if (builtin.requiresAgents && !isAgentsVisibleForPins(ctx)) {
-            throw new B4WorkError("MODULE_DISABLED", 'Module "agents" is disabled');
+            throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage("agents"), {
+              moduleId: "agents",
+            });
           }
           targetTitle = builtin.name;
         } else {
@@ -288,17 +301,19 @@ export function togglePin(
             );
           }
           if (!isSmartViewVisibleForPin(ctx, sv)) {
-            throw new B4WorkError("MODULE_DISABLED", 'Module "agents" is disabled');
+            throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage("agents"), {
+              moduleId: "agents",
+            });
           }
           targetTitle = sv.name;
         }
       }
 
-      // Prune permanently deleted/archived refs before enforcing the 12-pin cap,
-      // while preserving non-deleted pages and agent views even when a module is temporarily disabled!
-      const cleaned = pruneDeadPinRefs(ctx, refs);
+      // Enforce the 12-pin cap against live entries while keeping soft-deleted/archived refs intact
+      // so undoing a delete or archive still restores the item's pin cleanly.
+      const liveRefs = pruneDeadPinRefs(ctx, refs);
 
-      if (cleaned.length >= MAX_PINNED_ENTRIES) {
+      if (liveRefs.length >= MAX_PINNED_ENTRIES) {
         throw new B4WorkError(
           "VALIDATION",
           `Maximum of ${MAX_PINNED_ENTRIES} pinned entries reached. Unpin one first.`,
@@ -307,7 +322,7 @@ export function togglePin(
 
       const pinnedAt = ctx.nowIso();
       nextRefs = [
-        ...cleaned,
+        ...refs,
         {
           entityType: input.entityType,
           id: input.id,
@@ -407,13 +422,24 @@ export function applyPinPatchReverse(
       throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: it is in the Trash.`);
     }
     if (!isPageVisibleForPin(ctx, page.spaceId)) {
-      throw new B4WorkError("MODULE_DISABLED", 'Module "pages" is not enabled for this scope');
+      const pagesMode =
+        ctx.listEffectiveModules().find((m) => m.manifest.id === "pages")?.globalMode ?? "disabled";
+      throw new B4WorkError(
+        "MODULE_DISABLED",
+        formatModuleDisabledMessage("pages", {
+          spaceName: page.spaceId ? (ctx.getSpace(page.spaceId)?.name ?? null) : null,
+          perSpace: page.spaceId === null && pagesMode === "per_space",
+        }),
+        { moduleId: "pages", spaceId: page.spaceId },
+      );
     }
   } else {
     const builtin = BUILTIN_SMART_VIEW_BY_ID.get(id);
     if (builtin) {
       if (builtin.requiresAgents && !isAgentsVisibleForPins(ctx)) {
-        throw new B4WorkError("MODULE_DISABLED", 'Module "agents" is disabled');
+        throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage("agents"), {
+          moduleId: "agents",
+        });
       }
     } else {
       const sv = getSmartView(ctx, id);
@@ -427,13 +453,15 @@ export function applyPinPatchReverse(
         );
       }
       if (!isSmartViewVisibleForPin(ctx, sv)) {
-        throw new B4WorkError("MODULE_DISABLED", 'Module "agents" is disabled');
+        throw new B4WorkError("MODULE_DISABLED", formatModuleDisabledMessage("agents"), {
+          moduleId: "agents",
+        });
       }
     }
   }
 
-  const cleaned = pruneDeadPinRefs(ctx, refs);
-  if (cleaned.length >= MAX_PINNED_ENTRIES) {
+  const liveRefs = pruneDeadPinRefs(ctx, refs);
+  if (liveRefs.length >= MAX_PINNED_ENTRIES) {
     throw new B4WorkError(
       "CONFLICT",
       `Can't pin "${title}" back: there are already ${MAX_PINNED_ENTRIES} pinned items in the sidebar. Unpin one first.`,
@@ -442,14 +470,14 @@ export function applyPinPatchReverse(
 
   const desiredIndex =
     typeof patchBefore.index === "number" && Number.isInteger(patchBefore.index)
-      ? Math.max(0, Math.min(patchBefore.index, cleaned.length))
-      : cleaned.length;
+      ? Math.max(0, Math.min(patchBefore.index, refs.length))
+      : refs.length;
   const pinnedAt =
     typeof patchBefore.pinnedAt === "string" && patchBefore.pinnedAt
       ? patchBefore.pinnedAt
       : ctx.nowIso();
 
-  const nextRefs = [...cleaned];
+  const nextRefs = [...refs];
   nextRefs.splice(desiredIndex, 0, { entityType, id, pinnedAt });
   saveRawPinRefs(ctx, nextRefs);
 }

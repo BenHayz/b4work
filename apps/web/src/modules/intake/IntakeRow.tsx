@@ -69,6 +69,7 @@ export function IntakeRow(props: {
       {isTodayOn && (
         <button
           type="button"
+          data-row-action="today"
           onClick={() => actions.scheduleToday(item)}
           className={SECONDARY_BUTTON}
         >

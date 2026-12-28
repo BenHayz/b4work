@@ -21,14 +21,14 @@ export function LabelPill(props: {
       }}
     >
       <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: hex }} />
-      <span className="max-w-28 truncate">{name}</span>
+      <span className="b4-bidi max-w-28 truncate">{name}</span>
       {props.onRemove && (
         <button
           type="button"
           aria-label={`Remove the label "${name}"`}
           title="Remove"
           onClick={props.onRemove}
-          className="-my-0.5 -mr-1.5 rounded-full p-1 text-ink-secondary outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2"
+          className="-my-0.5 -mr-1.5 rounded-full p-1 text-ink-secondary focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:p-2"
         >
           <X className="h-3 w-3" />
         </button>

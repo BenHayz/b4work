@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { isFindBarOpen, isModalOrDialogOpen } from "./shortcutState.ts";
 
 export interface OpenItemPanel {
   itemId: string;
@@ -11,9 +12,16 @@ interface PanelEntry {
   panel: OpenItemPanel;
 }
 
+interface PanelFocusOrigin {
+  element: HTMLElement | null;
+  itemId: string;
+  pathname: string;
+}
+
 const panelEntries: PanelEntry[] = [];
 const panelListeners = new Set<() => void>();
 let currentPanel: OpenItemPanel | null = null;
+let focusOrigin: PanelFocusOrigin | null = null;
 
 /** Enabled keyboard-navigable lists, so an open item knows whether a list owns its keys. */
 const activeListItems = new Map<symbol, ReadonlySet<string>>();
@@ -123,4 +131,87 @@ export function isItemPanelOpen(): boolean {
 export function getOpenItemId(): string | null {
   if (currentPanel) return currentPanel.itemId;
   return document.querySelector("[data-item-panel]")?.getAttribute("data-item-panel-id") || null;
+}
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+
+function isUsableFocusTarget(el: Element | null | undefined): el is HTMLElement {
+  return (
+    el instanceof HTMLElement &&
+    el.isConnected &&
+    !el.hasAttribute("disabled") &&
+    !el.closest("[data-item-panel], [hidden]")
+  );
+}
+
+function firstUsable(selector: string): HTMLElement | null {
+  for (const el of document.querySelectorAll(selector)) {
+    if (isUsableFocusTarget(el)) return el;
+  }
+  return null;
+}
+
+/** Finds an interactive trigger for `itemId` outside the item panel (list row, card, calendar, subtask). */
+export function findItemTriggerInPage(itemId: string): HTMLElement | null {
+  const escaped = escapeAttrValue(itemId);
+  return (
+    firstUsable(`[data-kb-item-id="${escaped}"] [data-kb-item-trigger]`) ??
+    firstUsable(`[data-item-trigger="${escaped}"]`) ??
+    firstUsable(`[data-card-id="${escaped}"] [data-row-action="open"]`) ??
+    firstUsable(`[data-row-id="${escaped}"] [data-kb-row-title]`)
+  );
+}
+
+/**
+ * Remembers the outside-panel control that opened an item so closing the panel returns focus there.
+ * Switching items from inside the panel (such as opening a subtask) preserves the original opener.
+ */
+export function capturePanelFocusOrigin(itemId: string): void {
+  const active = document.activeElement;
+  const outsideTrigger =
+    active instanceof HTMLElement &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    !active.closest("[data-item-panel]")
+      ? active
+      : null;
+  if (outsideTrigger || focusOrigin === null) {
+    focusOrigin = {
+      element: outsideTrigger,
+      itemId,
+      pathname: window.location.pathname,
+    };
+  }
+}
+
+/**
+ * Restores focus cleanly to the closed item's row/card or original opener once no item panel is open.
+ */
+export function restorePanelFocus(closedItemId: string): void {
+  if (isItemPanelOpen()) return;
+  const origin = focusOrigin;
+  focusOrigin = null;
+  if (isModalOrDialogOpen() || isFindBarOpen()) return;
+  if (origin && origin.pathname !== window.location.pathname) return;
+  const active = document.activeElement;
+  const needsRestore =
+    !active ||
+    active === document.body ||
+    active === document.documentElement ||
+    !active.isConnected ||
+    Boolean(active.closest("[data-item-panel]"));
+  if (!needsRestore) return;
+
+  const target =
+    findItemTriggerInPage(closedItemId) ??
+    (isUsableFocusTarget(origin?.element) ? origin.element : null) ??
+    (origin && origin.itemId !== closedItemId ? findItemTriggerInPage(origin.itemId) : null) ??
+    firstUsable('[data-kb-focused="true"] [data-kb-item-trigger]') ??
+    firstUsable("main [data-kb-item-trigger], main [data-item-trigger]");
+  target?.focus({ preventScroll: true });
 }

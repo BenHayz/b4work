@@ -37,6 +37,7 @@ import {
   isModalOrDialogOpen,
   isTextEditableElement,
 } from "../lib/shortcutState.ts";
+import { plainShortcutKey } from "../lib/shortcuts.ts";
 import { useT3 } from "../lib/t3.ts";
 import { timeOfDay } from "../lib/timeOfDay.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
@@ -50,6 +51,7 @@ import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { PendingProposalsNotice } from "../modules/agents/PendingProposalsNotice.tsx";
 import { PageMentions } from "../modules/pages/PageMentions.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
+import { Bidi } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { CompleteButton } from "../ui/CompleteButton.tsx";
 import { DraftProblem } from "../ui/DraftProblem.tsx";
@@ -194,7 +196,8 @@ export function OpenItem(props: {
     const releaseGuard = acquireShortcutFieldGuard();
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.defaultPrevented || e.repeat || e.isComposing) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = plainShortcutKey(e);
+      if (!key) return;
       if (isChordEventConsumed(e) || isGChordActive() || isFieldGoneSuppressed(e)) return;
       if (isTextEditableElement(e.target) || isModalOrDialogOpen() || isFindBarOpen()) return;
 
@@ -205,8 +208,6 @@ export function OpenItem(props: {
         hasActiveFocus,
       } = shortcutContextRef.current;
       if (isItemInActiveList(current.id)) return;
-
-      const key = e.key.toLowerCase();
 
       if (key === "x") {
         e.preventDefault();
@@ -389,7 +390,9 @@ export function OpenItem(props: {
     if (event.key !== "Escape" && event.key !== "Enter") return;
     event.preventDefault();
     if (event.key === "Enter" && isTitleTooLong) return;
-    event.currentTarget.blur();
+    const panel = event.currentTarget.closest<HTMLElement>("[data-item-panel]");
+    if (panel) panel.focus({ preventScroll: true });
+    else event.currentTarget.blur();
   }
 
   const group = entry?.statuses.find(({ id }) => id === item.statusId)?.group;
@@ -416,10 +419,10 @@ export function OpenItem(props: {
                 // On a phone the item would cover the Space
                 search={isWide ? { item: item.id } : {}}
                 title={`Go to ${entry.space.name}`}
-                className="-ml-1 inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                className="-ml-1 inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 focus-visible:outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <PlaceIcon color={entry.space.color} />
-                <span className="truncate">{entry.space.name}</span>
+                <span className="b4-bidi truncate">{entry.space.name}</span>
               </Link>
             )}
             {isSaving && <span className="b4-appear-late shrink-0 text-ink-muted">Saving…</span>}
@@ -553,10 +556,12 @@ export function OpenItem(props: {
             <button
               type="button"
               onClick={() => onOpenItem(parent.id)}
-              className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded text-xs text-ink-secondary outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+              className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded text-xs text-ink-secondary focus-visible:outline-hidden hover:text-ink-primary hover:underline focus-visible:ring-2 focus-visible:ring-accent"
             >
               <CornerLeftUp className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">Part of {parent.title}</span>
+              <span className="truncate">
+                Part of <Bidi className="b4-bidi">{parent.title}</Bidi>
+              </span>
             </button>
           )}
           <div className="flex items-start gap-2.5">

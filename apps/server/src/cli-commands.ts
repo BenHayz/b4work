@@ -29,6 +29,7 @@ import {
   type Cycle,
   type CycleWithProgress,
   DateKeySchema,
+  describeValidationError,
   type EventLogEntry,
   type FocusSession,
   formatBulkEndedRepeatNote,
@@ -47,6 +48,7 @@ import {
   type Label,
   type LatestUserAnswer,
   type LinkedPageSummary,
+  type ModuleId,
   type Page,
   type Proposal,
   type ProposalDiffSummary,
@@ -59,6 +61,7 @@ import {
   type ReplyToItemResult,
   type RestoreTrashResult,
   readItemLinks,
+  readOpenQuestions,
   readSuggestedAnswers,
   type SearchEntityFilter,
   type SearchResult,
@@ -66,6 +69,7 @@ import {
   type SearchWaitingFilter,
   type SpaceWithMeta,
   type StatusGroup,
+  type T3Delivery,
   type TodaySummary,
   type TrashEntityType,
   TrashEntityTypeSchema,
@@ -76,8 +80,11 @@ import { countOf } from "@b4work/contracts/words";
 import {
   B4WorkCore,
   CommandRegistry,
+  classifyStorageError,
+  createItemUpdateEffects,
   evaluateLocalBackupHealth,
   evaluateOffsiteBackupHealth,
+  formatModuleDisabledMessage,
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
   isPreRestoreBackupFilename,
@@ -101,7 +108,8 @@ function openCoreForCli(dbPath: string, io: CliIo): B4WorkCore | null {
   try {
     return new B4WorkCore(dbPath, { allowMigrate: false });
   } catch (err) {
-    io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
+    const storage = classifyStorageError(err, { dbPath, operation: "open" });
+    io.stderr(`${storage ? storage.message : err instanceof Error ? err.message : String(err)}\n`);
     return null;
   }
 }
@@ -124,6 +132,68 @@ function normalizePriorityArg(raw: string): ItemPriority | null {
   if (lower === "p4") return "low";
   const parsed = ItemPrioritySchema.safeParse(lower);
   return parsed.success ? parsed.data : null;
+}
+
+function formatSpaceNotFound(
+  given: string,
+  spaces: ReadonlyArray<{ name: string }>,
+  options: { allowNone?: boolean } = {},
+): string {
+  const names = spaces.map((s) => s.name).join(", ");
+  const noneHint = options.allowNone ? ' (or "none")' : "";
+  if (!names) {
+    return options.allowNone
+      ? `There is no Space called "${given}". There are no Spaces yet (or use "none").`
+      : `There is no Space called "${given}". There are no Spaces yet.`;
+  }
+  return `There is no Space called "${given}". Available Spaces: ${names}${noneHint}.`;
+}
+
+function formatWaitingLabel(waitingOn: NonNullable<Item["waitingOn"]>): string {
+  switch (waitingOn) {
+    case "me":
+      return "Needs me";
+    case "agent":
+      return "With an agent";
+    case "other":
+      return "Someone else";
+    case "date":
+      return "Later";
+  }
+}
+
+/** Finds unquoted `#word` tags from quick capture that didn't match any Space or label. */
+function findUnmatchedHashTags(rawText: string, finalTitle: string): string[] {
+  const titleWords = new Set(finalTitle.split(/\s+/).filter(Boolean));
+  const unmatched: string[] = [];
+  const seen = new Set<string>();
+  let inQuotes = false;
+  let tokenStart = -1;
+  const flush = (end: number) => {
+    if (tokenStart < 0) return;
+    const tok = rawText.slice(tokenStart, end);
+    tokenStart = -1;
+    if (/^#[\p{L}][\p{L}\p{N}_-]*$/u.test(tok) && titleWords.has(tok) && !seen.has(tok)) {
+      seen.add(tok);
+      unmatched.push(tok);
+    }
+  };
+  for (let i = 0; i < rawText.length; i += 1) {
+    const ch = rawText[i] ?? "";
+    if (ch === '"') {
+      flush(i);
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (inQuotes) continue;
+    if (/\s/.test(ch)) {
+      flush(i);
+    } else if (tokenStart < 0) {
+      tokenStart = i;
+    }
+  }
+  if (!inQuotes) flush(rawText.length);
+  return unmatched;
 }
 
 // ---------------------------------------------------------------------------
@@ -253,7 +323,24 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
       lines.push(
         `  - [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}`,
       );
-      if (it.waitingNote) lines.push(`      ↳ ${it.waitingNote}`);
+      const openQuestions = readOpenQuestions(it);
+      if (openQuestions.length > 1) {
+        for (const q of openQuestions) {
+          lines.push(`      ↳ ${q.question}`);
+          if (q.answers.length > 0) {
+            const formatted = q.answers.map(
+              ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
+            );
+            lines.push(`        Answers: ${formatted.join(", ")}`);
+          }
+        }
+      } else {
+        if (it.waitingNote) lines.push(`      ↳ ${it.waitingNote}`);
+        const answers = readSuggestedAnswers(it).map(
+          ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
+        );
+        if (answers.length > 0) lines.push(`      Answers: ${answers.join(", ")}`);
+      }
       if (it.agentRef) lines.push(`      ${agentRefName(it.agentRef)}`);
       for (const link of readItemLinks(it.meta).filter(({ url }) => url !== it.agentRef)) {
         lines.push(link.title ? `      ↗ ${link.title}: ${link.url}` : `      ↗ ${link.url}`);
@@ -295,8 +382,12 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
   const minutesToDo = summary.scheduledItems
     .filter((it) => !it.completedAt)
     .reduce((sum, it) => sum + (it.estimatedMinutes ?? 0), 0);
+  const planHeading =
+    dateKey === getLocalDateKey(new Date())
+      ? "Plan for today"
+      : `Plan for ${formatHumanDateKey(dateKey)}`;
   lines.push(
-    `Plan for today (${fmtCount(summary.scheduledItems.length, summary.scheduledTotal)})${
+    `${planHeading} (${fmtCount(summary.scheduledItems.length, summary.scheduledTotal)})${
       minutesToDo > 0 ? `, ~${formatDuration(minutesToDo)} to do` : ""
     }`,
   );
@@ -307,7 +398,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
       const mark = it.completedAt ? "x" : " ";
       const estTag = it.estimatedMinutes !== null ? ` [~${it.estimatedMinutes}m]` : "";
       const slotTag = it.daySlot ? ` [${it.daySlot}]` : "";
-      const waitTag = it.waitingOn ? ` [waiting: ${it.waitingOn}]` : "";
+      const waitTag = it.waitingOn ? ` [${formatWaitingLabel(it.waitingOn)}]` : "";
       lines.push(
         `  - [${mark}] [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}${estTag}${slotTag}${waitTag}`,
       );
@@ -323,7 +414,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
     for (const prop of pendingProposals) {
       const outsideTag = prop.tainted ? " [based on text from outside]" : "";
       const who = agentName(prop.requestedBy);
-      lines.push(`  - ${prop.title} [${prop.commandId} by ${who}]${outsideTag}`);
+      lines.push(`  - [${prop.id.slice(0, 6)}] ${prop.title} · ${who}${outsideTag}`);
     }
   }
 
@@ -443,10 +534,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       } else if (needle === "none") {
         explicitNoSpace = true;
       } else {
-        const available = spaces.map((s) => s.slug).join(", ") || "(no Spaces yet)";
-        io.stderr(
-          `Space "${args.spaceFlag}" not found. Available Spaces: ${available} (or "none").\n`,
-        );
+        io.stderr(`${formatSpaceNotFound(args.spaceFlag, spaces, { allowNone: true })}\n`);
         return 1;
       }
     }
@@ -504,7 +592,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     };
     const checked = CreateItemInputSchema.safeParse(payload);
     if (!checked.success) {
-      const msg = checked.error.issues.map((i) => i.message).join("; ");
+      const msg = describeValidationError("Invalid item.", checked.error.issues);
       io.stderr(`Invalid item: ${msg}\n`);
       return 1;
     }
@@ -545,12 +633,12 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
           : `@${item.waitingOn}`,
       );
     }
-    const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
-    io.stdout(
-      `Added [${item.id.slice(0, 6)}] "${item.title}" [${extras.join(" · ")}] (${modeLabel})\n`,
-    );
+    io.stdout(`Added [${item.id.slice(0, 6)}] "${item.title}" [${extras.join(" · ")}]\n`);
     for (const warning of parsed.warnings) {
       io.stderr(`Note: ${warning.reason}\n`);
+    }
+    for (const tag of findUnmatchedHashTags(rawText, item.title)) {
+      io.stderr(`Note: ${tag} didn't match any Space or label, so it stayed in the title.\n`);
     }
     return 0;
   };
@@ -608,8 +696,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
 
 async function assertHttpModuleEnabled(
   conn: CliConnectionInfo,
-  moduleId: string,
-  label: string,
+  moduleId: ModuleId,
   options: { perSpaceFlagHint?: string } = {},
 ): Promise<void> {
   if (Array.isArray(conn.enabledModules)) {
@@ -620,10 +707,13 @@ async function assertHttpModuleEnabled(
         conn.nonDisabledModules.includes(moduleId)
       ) {
         throw new Error(
-          `Module "${label}" is in per-Space mode; pass ${options.perSpaceFlagHint}.`,
+          formatModuleDisabledMessage(moduleId, {
+            perSpace: true,
+            perSpaceFlagHint: options.perSpaceFlagHint,
+          }),
         );
       }
-      throw new Error(`Module "${label}" is currently disabled`);
+      throw new Error(formatModuleDisabledMessage(moduleId));
     }
     return;
   }
@@ -633,9 +723,14 @@ async function assertHttpModuleEnabled(
   const mod = modRes.modules.find((m) => m.manifest.id === moduleId);
   if (mod && !mod.effectiveEnabled) {
     if (options.perSpaceFlagHint && mod.globalMode === "per_space") {
-      throw new Error(`Module "${label}" is in per-Space mode; pass ${options.perSpaceFlagHint}.`);
+      throw new Error(
+        formatModuleDisabledMessage(moduleId, {
+          perSpace: true,
+          perSpaceFlagHint: options.perSpaceFlagHint,
+        }),
+      );
     }
-    throw new Error(`Module "${label}" is currently disabled`);
+    throw new Error(formatModuleDisabledMessage(moduleId));
   }
 }
 
@@ -646,11 +741,14 @@ async function resolveItemByIdOrPrefix(
   openCore?: B4WorkCore,
   options: { includeArchived?: boolean } = {},
 ): Promise<Item | null> {
-  const parsed = ItemIdPrefixSchema.safeParse(rawIdOrPrefix);
+  const trimmed = rawIdOrPrefix.trim();
+  if (trimmed.length < 6) {
+    io.stderr("Give at least the first 6 characters of an item's ID.\n");
+    return null;
+  }
+  const parsed = ItemIdPrefixSchema.safeParse(trimmed);
   if (!parsed.success) {
-    io.stderr(
-      `Invalid item ID or prefix "${rawIdOrPrefix}". Provide a full UUID or at least 6 hex characters.\n`,
-    );
+    io.stderr(`No item starts with "${rawIdOrPrefix}".\n`);
     return null;
   }
   const needle = parsed.data;
@@ -668,7 +766,7 @@ async function resolveItemByIdOrPrefix(
     const hasNonMatchingRow = res.items.some((it) => !it.id.toLowerCase().startsWith(needleLower));
     if (hasNonMatchingRow) {
       io.stderr(
-        "Connected B4Work daemon appears older than this CLI (ignored idPrefix filter); restart the daemon and retry.\n",
+        "The running B4Work server is older than this CLI. Restart B4Work and try again.\n",
       );
       return null;
     }
@@ -691,7 +789,7 @@ async function resolveItemByIdOrPrefix(
   }
 
   if (matches.length === 0) {
-    io.stderr(`No ${includeArchived ? "" : "active "}item found matching "${rawIdOrPrefix}".\n`);
+    io.stderr(`No ${includeArchived ? "" : "active "}item starts with "${rawIdOrPrefix}".\n`);
     return null;
   }
 
@@ -699,13 +797,13 @@ async function resolveItemByIdOrPrefix(
   if (exact) return exact;
   if (matches.length === 1) return matches[0] ?? null;
 
-  io.stderr(`Ambiguous item prefix "${rawIdOrPrefix}" (${total} matching items):\n`);
+  io.stderr(`${total} items start with "${rawIdOrPrefix}":\n`);
   for (const it of matches) {
     const mark = it.completedAt ? "x" : " ";
     io.stderr(`  - [${mark}] ${it.id}  ${it.title}\n`);
   }
   if (total > matches.length) {
-    io.stderr(`  ...and ${total - matches.length} more. Pass a longer UUID prefix.\n`);
+    io.stderr(`  …and ${total - matches.length} more. Give more of the ID.\n`);
   }
   return null;
 }
@@ -859,8 +957,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
     if (needle === "none" || needle === "intake" || needle === "personal") {
       return { ok: true, spaceId: null };
     }
-    const available = spaces.map((s) => s.slug).join(", ") || "(no Spaces yet)";
-    io.stderr(`Space "${args.spaceFlag}" not found. Available Spaces: ${available} (or "none").\n`);
+    io.stderr(`${formatSpaceNotFound(args.spaceFlag, spaces, { allowNone: true })}\n`);
     return { ok: false };
   };
 
@@ -1075,7 +1172,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
       if (r.entityType === "item") {
         const mark = r.completed ? "x" : " ";
         const prioTag = r.priority && r.priority !== "none" ? ` [${r.priority}]` : "";
-        const waitTag = r.waitingOn ? ` [waiting: ${r.waitingOn}]` : "";
+        const waitTag = r.waitingOn ? ` [${formatWaitingLabel(r.waitingOn)}]` : "";
         const titleWithParent = r.parentTitle ? `${r.title} · ${r.parentTitle}` : r.title;
         lines.push(
           `  - [${mark}] [${r.id.slice(0, 6)}] [item]${prioTag} ${titleWithParent}${fmtSpace(r.spaceId)}${waitTag}`,
@@ -1133,7 +1230,7 @@ export async function runInboxCommand(args: InboxCommandArgs): Promise<number> {
 
   if (conn.mode === "http") {
     try {
-      await assertHttpModuleEnabled(conn, "intake", "Intake");
+      await assertHttpModuleEnabled(conn, "intake");
       if (!later) {
         const res = await httpJson<{ items: Item[] }>(
           conn,
@@ -1251,7 +1348,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
   const action = reopen ? "reopen" : "done";
 
   if (!args.idOrPrefix.trim()) {
-    io.stderr("Usage: b4work done <id-or-prefix> [--reopen] [--json]\n");
+    io.stderr("Usage: b4work done <id> [--reopen] [--json]\n");
     return 1;
   }
 
@@ -1280,6 +1377,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
 
   let updatedItem: Item;
   let changed = true;
+  let nextOccurrence: { id: string; scheduledFor: string | null; dueAt: string | null } | undefined;
 
   if (conn.mode === "http") {
     try {
@@ -1315,19 +1413,19 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         updatedItem = target;
         changed = false;
       } else {
-        const res = await httpJson<{ item: Item }>(
-          conn,
-          `/api/items/${encodeURIComponent(target.id)}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({
-              completedAt: reopen ? null : new Date().toISOString(),
-              ...(reopenStatusId ? { statusId: reopenStatusId } : {}),
-              expectedVersion: target.version,
-            }),
-          },
-        );
+        const res = await httpJson<{
+          item: Item;
+          nextOccurrence?: { id: string; scheduledFor: string | null; dueAt: string | null };
+        }>(conn, `/api/items/${encodeURIComponent(target.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            completedAt: reopen ? null : new Date().toISOString(),
+            ...(reopenStatusId ? { statusId: reopenStatusId } : {}),
+            expectedVersion: target.version,
+          }),
+        });
         updatedItem = res.item;
+        nextOccurrence = res.nextOccurrence;
       }
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -1366,6 +1464,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         updatedItem = target;
         changed = false;
       } else {
+        const itemEffects = createItemUpdateEffects();
         updatedItem = core.updateItem(
           target.id,
           {
@@ -1373,8 +1472,9 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
             ...(reopenStatusId ? { statusId: reopenStatusId } : {}),
             expectedVersion: target.version,
           },
-          { actor: { type: "user", id: "cli" } },
+          { actor: { type: "user", id: "cli" }, itemEffects },
         );
+        nextOccurrence = itemEffects.nextOccurrence;
       }
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -1385,19 +1485,32 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
   }
 
   if (args.json) {
-    io.json({ action, changed, source: conn.mode, item: updatedItem });
+    io.json({
+      action,
+      changed,
+      source: conn.mode,
+      item: updatedItem,
+      ...(nextOccurrence ? { nextOccurrence } : {}),
+    });
     return 0;
   }
 
-  const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
   if (!changed) {
     io.stdout(
       `[${updatedItem.id.slice(0, 6)}] "${updatedItem.title}" is already ${reopen ? "open" : "complete"}.\n`,
     );
     return 0;
   }
+  if (!reopen && nextOccurrence) {
+    const nextDay = nextOccurrence.scheduledFor ?? nextOccurrence.dueAt?.slice(0, 10) ?? null;
+    const when = nextDay ? `for ${formatHumanDateKey(nextDay)}` : "ready";
+    io.stdout(
+      `Completed [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}". Next one is ${when} [${nextOccurrence.id.slice(0, 6)}].\n`,
+    );
+    return 0;
+  }
   io.stdout(
-    `${reopen ? "Reopened" : "Completed"} [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}" (${modeLabel})\n`,
+    `${reopen ? "Reopened" : "Completed"} [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}".\n`,
   );
   return 0;
 }
@@ -1476,11 +1589,9 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
     return 1;
   }
 
-  const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
-
   if (conn.mode === "http") {
     try {
-      await assertHttpModuleEnabled(conn, "today", "Today");
+      await assertHttpModuleEnabled(conn, "today");
 
       if (subcommand === "status") {
         const data = await httpJson<{
@@ -1509,13 +1620,13 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
           );
           const remaining = Math.max(0, data.active.plannedMinutes - elapsedMin);
           io.stdout(
-            `Focus RUNNING: "${data.active.label}" (${elapsedMin}m elapsed · ${remaining}m left of ${data.active.plannedMinutes}m)\n`,
+            `Focus timer running: "${data.active.label}" (${formatDuration(elapsedMin)} done · ${formatDuration(remaining)} left of ${formatDuration(data.active.plannedMinutes)})\n`,
           );
         } else {
-          io.stdout("Focus IDLE: no active session running.\n");
+          io.stdout("No focus timer is running.\n");
         }
         io.stdout(
-          `Today (${dateKey}): ${data.todayMinutes}m focused across ${completedCount} completed session(s).\n`,
+          `Today (${formatHumanDateKey(dateKey)}): ${formatDuration(data.todayMinutes)} focused across ${countOf(completedCount, "focus session")}.\n`,
         );
         return 0;
       }
@@ -1541,7 +1652,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
           return 0;
         }
         io.stdout(
-          `Started ${res.session.plannedMinutes}m focus: "${res.session.label}" (${modeLabel})\n`,
+          `Started ${formatDuration(res.session.plannedMinutes)} focus timer: "${res.session.label}".\n`,
         );
         return 0;
       }
@@ -1552,7 +1663,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
         `/api/focus?date=${encodeURIComponent(dateKey)}`,
       );
       if (!statusData.active) {
-        io.stderr("No active focus session is running.\n");
+        io.stderr("No focus timer is running.\n");
         return 1;
       }
       if (subcommand === "extend") {
@@ -1567,7 +1678,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
           return 0;
         }
         io.stdout(
-          `Extended focus "${res.session.label}" to ${res.session.plannedMinutes}m (${modeLabel})\n`,
+          `Extended "${res.session.label}" to ${formatDuration(res.session.plannedMinutes)}.\n`,
         );
         return 0;
       }
@@ -1582,8 +1693,8 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
       }
       io.stdout(
         subcommand === "complete"
-          ? `Completed focus "${res.session.label}" (${res.session.actualMinutes}m logged, ${modeLabel})\n`
-          : `Canceled focus "${res.session.label}" (${modeLabel})\n`,
+          ? `Finished focus timer "${res.session.label}" (${formatDuration(res.session.actualMinutes)} logged).\n`
+          : `Canceled focus timer "${res.session.label}".\n`,
       );
       return 0;
     } catch (err) {
@@ -1620,13 +1731,13 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
         );
         const remaining = Math.max(0, active.plannedMinutes - elapsedMin);
         io.stdout(
-          `Focus RUNNING: "${active.label}" (${elapsedMin}m elapsed · ${remaining}m left of ${active.plannedMinutes}m)\n`,
+          `Focus timer running: "${active.label}" (${formatDuration(elapsedMin)} done · ${formatDuration(remaining)} left of ${formatDuration(active.plannedMinutes)})\n`,
         );
       } else {
-        io.stdout("Focus IDLE: no active session running.\n");
+        io.stdout("No focus timer is running.\n");
       }
       io.stdout(
-        `Today (${dateKey}): ${summary.totalMinutes}m focused across ${summary.sessionCount} completed session(s).\n`,
+        `Today (${formatHumanDateKey(dateKey)}): ${formatDuration(summary.totalMinutes)} focused across ${countOf(summary.sessionCount, "focus session")}.\n`,
       );
       return 0;
     }
@@ -1650,13 +1761,15 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
         io.json({ action: "start", source: conn.mode, session });
         return 0;
       }
-      io.stdout(`Started ${session.plannedMinutes}m focus: "${session.label}" (${modeLabel})\n`);
+      io.stdout(
+        `Started ${formatDuration(session.plannedMinutes)} focus timer: "${session.label}".\n`,
+      );
       return 0;
     }
 
     const active = core.getActiveFocusSession();
     if (!active) {
-      io.stderr("No active focus session is running.\n");
+      io.stderr("No focus timer is running.\n");
       return 1;
     }
     if (subcommand === "extend") {
@@ -1669,7 +1782,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
         io.json({ action: "extend", source: conn.mode, session });
         return 0;
       }
-      io.stdout(`Extended focus "${session.label}" to ${session.plannedMinutes}m (${modeLabel})\n`);
+      io.stdout(`Extended "${session.label}" to ${formatDuration(session.plannedMinutes)}.\n`);
       return 0;
     }
     const session =
@@ -1682,8 +1795,8 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
     }
     io.stdout(
       subcommand === "complete"
-        ? `Completed focus "${session.label}" (${session.actualMinutes}m logged, ${modeLabel})\n`
-        : `Canceled focus "${session.label}" (${modeLabel})\n`,
+        ? `Finished focus timer "${session.label}" (${formatDuration(session.actualMinutes)} logged).\n`
+        : `Canceled focus timer "${session.label}".\n`,
     );
     return 0;
   } catch (err) {
@@ -1732,8 +1845,8 @@ function checkTokenFile(tokenPath: string, id: string, label: string): DoctorChe
     return {
       id,
       label,
-      status: "warn",
-      detail: "Not created yet (generated with 0600 on daemon start)",
+      status: "ok",
+      detail: "Will be created when B4Work starts",
     };
   }
   try {
@@ -1742,8 +1855,8 @@ function checkTokenFile(tokenPath: string, id: string, label: string): DoctorChe
         id,
         label,
         status: "warn",
-        detail: "Token file is a symlink",
-        remediation: `Replace ${tokenPath} with a regular 0600 file`,
+        detail: "Key file is a symbolic link",
+        remediation: `Replace ${tokenPath} with a regular private file (chmod 600)`,
       };
     }
     if (process.platform !== "win32") {
@@ -1753,7 +1866,7 @@ function checkTokenFile(tokenPath: string, id: string, label: string): DoctorChe
           id,
           label,
           status: "warn",
-          detail: `Permissions are 0${mode.toString(8)} (expected 0600)`,
+          detail: `File permissions are 0${mode.toString(8)} (should be private: 0600)`,
           remediation: `chmod 600 ${tokenPath}`,
         };
       }
@@ -1764,17 +1877,17 @@ function checkTokenFile(tokenPath: string, id: string, label: string): DoctorChe
         id,
         label,
         status: "warn",
-        detail: "Token file is empty or shorter than 16 characters",
-        remediation: `Remove ${tokenPath} and restart daemon to regenerate`,
+        detail: "Key file is empty or too short",
+        remediation: `Delete ${tokenPath} and restart B4Work to create a new one`,
       };
     }
-    return { id, label, status: "ok", detail: "Present (0600)" };
+    return { id, label, status: "ok", detail: "Present and private" };
   } catch (err) {
     return {
       id,
       label,
       status: "warn",
-      detail: `Could not inspect token file: ${err instanceof Error ? err.message : String(err)}`,
+      detail: `Could not check key file: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
 }
@@ -1791,9 +1904,9 @@ export function inspectWorkspaceHealth(
   if (!existsSync(absDb)) {
     checks.push({
       id: "db_exists",
-      label: "SQLite database",
+      label: "Data file",
       status: "fail",
-      detail: `Database file does not exist at ${absDb}`,
+      detail: `Data file not found at ${absDb}`,
       remediation: "Run `b4work start`, which creates it",
     });
   } else {
@@ -1839,17 +1952,17 @@ export function inspectWorkspaceHealth(
         if (intRows.length === 1 && intRows[0]?.integrity_check === "ok") {
           copyChecks.push({
             id: "sqlite_integrity",
-            label: "SQLite integrity_check",
+            label: "Data file",
             status: "ok",
-            detail: "ok",
+            detail: "The data file is whole",
           });
         } else {
           copyChecks.push({
             id: "sqlite_integrity",
-            label: "SQLite integrity_check",
+            label: "Data file",
             status: "fail",
-            detail: intRows.map((r) => r.integrity_check).join("; ") || "Unknown integrity failure",
-            remediation: "Restore from the latest snapshot in backups/",
+            detail: intRows.map((r) => r.integrity_check).join("; ") || "The data file is damaged",
+            remediation: "Go back to a backup in backups/ with `b4work backup restore <file>`",
           });
         }
 
@@ -1858,16 +1971,16 @@ export function inspectWorkspaceHealth(
         if (fkRows.length === 0) {
           copyChecks.push({
             id: "sqlite_foreign_keys",
-            label: "Foreign key integrity",
+            label: "Data links",
             status: "ok",
-            detail: "0 violations",
+            detail: "The links in the data file are intact",
           });
         } else {
           copyChecks.push({
             id: "sqlite_foreign_keys",
-            label: "Foreign key integrity",
+            label: "Data links",
             status: "fail",
-            detail: `${fkRows.length} foreign key violation(s)`,
+            detail: `${countOf(fkRows.length, "broken link")} in the data file`,
           });
         }
 
@@ -1879,13 +1992,18 @@ export function inspectWorkspaceHealth(
             }>
           ).map((r) => r.name),
         );
+        const ftsLabels: Record<"items_fts" | "pages_fts", string> = {
+          items_fts: "Search index (items)",
+          pages_fts: "Search index (pages)",
+        };
         for (const ftsTable of ["items_fts", "pages_fts"] as const) {
+          const ftsLabel = ftsLabels[ftsTable];
           if (!existingTables.has(ftsTable)) {
             copyChecks.push({
               id: `fts5_${ftsTable}`,
-              label: `FTS5 index (${ftsTable})`,
+              label: ftsLabel,
               status: "fail",
-              detail: `Missing virtual table ${ftsTable}`,
+              detail: `Missing search index (${ftsTable})`,
             });
             continue;
           }
@@ -1893,17 +2011,17 @@ export function inspectWorkspaceHealth(
             db.exec(`INSERT INTO ${ftsTable}(${ftsTable}, rank) VALUES('integrity-check', 1);`);
             copyChecks.push({
               id: `fts5_${ftsTable}`,
-              label: `FTS5 index (${ftsTable})`,
+              label: ftsLabel,
               status: "ok",
-              detail: "In sync with content table",
+              detail: "The search index is up to date",
             });
           } catch (err) {
             copyChecks.push({
               id: `fts5_${ftsTable}`,
-              label: `FTS5 index (${ftsTable})`,
+              label: ftsLabel,
               status: "fail",
               detail: err instanceof Error ? err.message : String(err),
-              remediation: `Run: INSERT INTO ${ftsTable}(${ftsTable}) VALUES('rebuild');`,
+              remediation: `Rebuild the search index: INSERT INTO ${ftsTable}(${ftsTable}) VALUES('rebuild');`,
             });
           }
         }
@@ -1921,26 +2039,26 @@ export function inspectWorkspaceHealth(
             );
             copyChecks.push({
               id: "fts5_item_comments_fts",
-              label: "FTS5 index (item_comments_fts)",
+              label: "Search index (comments)",
               status: "ok",
-              detail: "In sync with content table",
+              detail: "The search index is up to date",
             });
           } catch (err) {
             copyChecks.push({
               id: "fts5_item_comments_fts",
-              label: "FTS5 index (item_comments_fts)",
+              label: "Search index (comments)",
               status: "fail",
               detail: err instanceof Error ? err.message : String(err),
               remediation:
-                "Run: INSERT INTO item_comments_fts(item_comments_fts) VALUES('rebuild');",
+                "Rebuild the search index: INSERT INTO item_comments_fts(item_comments_fts) VALUES('rebuild');",
             });
           }
         } else if (hasCore7) {
           copyChecks.push({
             id: "fts5_item_comments_fts",
-            label: "FTS5 index (item_comments_fts)",
+            label: "Search index (comments)",
             status: "fail",
-            detail: "Missing virtual table item_comments_fts",
+            detail: "Missing search index (item_comments_fts)",
           });
         }
 
@@ -1955,10 +2073,11 @@ export function inspectWorkspaceHealth(
       } catch (err) {
         copyChecks.push({
           id: "sqlite_integrity",
-          label: "SQLite integrity_check",
+          label: "Data file",
           status: "fail",
           detail: err instanceof Error ? err.message : String(err),
-          remediation: "Verify the file is a valid SQLite database or restore from backups/",
+          remediation:
+            "Check that the file is a valid B4Work data file, or go back to a backup in backups/",
         });
       } finally {
         try {
@@ -1996,8 +2115,8 @@ export function inspectWorkspaceHealth(
 
   // 4. Token permissions (daemon.token, agent.token, and optional calendar.token)
   const dataDir = dirname(absDb);
-  checks.push(checkTokenFile(join(dataDir, "daemon.token"), "token_daemon", "Daemon token"));
-  checks.push(checkTokenFile(join(dataDir, "agent.token"), "token_agent", "Scoped agent token"));
+  checks.push(checkTokenFile(join(dataDir, "daemon.token"), "token_daemon", "Sign-in key"));
+  checks.push(checkTokenFile(join(dataDir, "agent.token"), "token_agent", "Agent key"));
   const calendarTokenPath = join(dataDir, "calendar.token");
   let hasCalendarTokenEntry = false;
   try {
@@ -2007,7 +2126,7 @@ export function inspectWorkspaceHealth(
     hasCalendarTokenEntry = false;
   }
   if (hasCalendarTokenEntry) {
-    checks.push(checkTokenFile(calendarTokenPath, "token_calendar", "Calendar feed token"));
+    checks.push(checkTokenFile(calendarTokenPath, "token_calendar", "Calendar feed key"));
   }
 
   // 5. Latest backup freshness (only valid snapshots; prefer regular over pre-restore/pre-upgrade)
@@ -2029,12 +2148,12 @@ export function inspectWorkspaceHealth(
   if (!latest) {
     checks.push({
       id: "backup_age",
-      label: "Backup freshness",
+      label: "Backups",
       status: "warn",
       detail:
         invalidBackupFiles.length > 0
-          ? `No valid SQLite backup snapshots found (${invalidBackupFiles.length} empty or invalid file${invalidBackupFiles.length === 1 ? "" : "s"} in backups/)`
-          : "No SQLite backup snapshots found",
+          ? `No valid backups found (${countOf(invalidBackupFiles.length, "empty or invalid file")} in backups/)`
+          : "No backups found yet",
       remediation: "Run `b4work backup`",
     });
   } else {
@@ -2042,16 +2161,16 @@ export function inspectWorkspaceHealth(
     if (ageHours <= 48) {
       checks.push({
         id: "backup_age",
-        label: "Backup freshness",
+        label: "Backups",
         status: "ok",
-        detail: `${latest.filename} (${formatAgeHours(ageHours)} ago, ${validCount} snapshot${validCount === 1 ? "" : "s"})`,
+        detail: `${latest.filename} (${formatAgeHours(ageHours)} ago, ${countOf(validCount, "backup")})`,
       });
     } else {
       checks.push({
         id: "backup_age",
-        label: "Backup freshness",
+        label: "Backups",
         status: "warn",
-        detail: `${latest.filename} is ${formatAgeHours(ageHours)} old (> 48h)`,
+        detail: `${latest.filename} is ${formatAgeHours(ageHours)} old (more than 48 hours)`,
         remediation: "Run `b4work backup`",
       });
     }
@@ -2167,7 +2286,7 @@ export function runDoctorCommand(args: {
       io.stdout(`       ↳ ${check.remediation}\n`);
     }
   }
-  io.stdout(`\nOverall: ${report.ok ? "HEALTHY" : "ISSUES FOUND"}\n`);
+  io.stdout(`\nOverall: ${report.ok ? "Everything looks good" : "Problems found"}\n`);
   return report.ok ? 0 : 1;
 }
 
@@ -2209,8 +2328,6 @@ export async function runUndoCommand(args: UndoCommandArgs): Promise<number> {
     io.stderr(`Database file not found: ${conn.dbPath}\n`);
     return 1;
   }
-
-  const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
 
   if (args.batchId) {
     const batchId = args.batchId.trim();
@@ -2287,7 +2404,7 @@ export async function runUndoCommand(args: UndoCommandArgs): Promise<number> {
     const verb = redo ? "Redid" : "Undid";
     const ofTotal = !redo && totalCount > events.length ? ` of ${totalCount}` : "";
     io.stdout(
-      `${verb} batch ${batchId} (${events.length}${ofTotal} change${events.length === 1 && !ofTotal ? "" : "s"}) (${modeLabel})\n`,
+      `${verb} batch ${batchId} (${events.length}${ofTotal} change${events.length === 1 && !ofTotal ? "" : "s"}).\n`,
     );
     for (const item of [...skipped, ...keptCreated]) {
       io.stdout(`  Kept: ${item.reason}\n`);
@@ -2348,7 +2465,7 @@ export async function runUndoCommand(args: UndoCommandArgs): Promise<number> {
     return 0;
   }
   const verb = redo ? "Redid" : "Undid";
-  io.stdout(`${verb}: ${result.summary} (${modeLabel})\n`);
+  io.stdout(`${verb}: ${result.summary}\n`);
   for (const item of [...(result.skipped ?? []), ...(result.keptCreated ?? [])]) {
     io.stdout(`  Kept: ${item.reason}\n`);
   }
@@ -2356,7 +2473,7 @@ export async function runUndoCommand(args: UndoCommandArgs): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
-// `b4work log ["<text>"] [--date YYYY-MM-DD] [--space <slug>] [--json]`
+// `b4work log ["<text>"] [--date YYYY-MM-DD] [--space <name>] [--json]`
 // ---------------------------------------------------------------------------
 
 export interface LogCommandArgs extends CliConnectionArgs {
@@ -2398,8 +2515,6 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
     return 1;
   }
 
-  const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
-
   const resolveSpaceId = (
     spaces: Array<{ id: string; slug: string; name: string }>,
   ): { ok: true; spaceId: string | null; spaceName: string | null } | { ok: false } => {
@@ -2409,8 +2524,7 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
       (s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle,
     );
     if (!matched) {
-      const available = spaces.map((s) => s.slug).join(", ") || "(no Spaces yet)";
-      io.stderr(`Space "${args.spaceFlag}" not found. Available Spaces: ${available}\n`);
+      io.stderr(`${formatSpaceNotFound(args.spaceFlag, spaces)}\n`);
       return { ok: false };
     }
     return { ok: true, spaceId: matched.id, spaceName: matched.name };
@@ -2429,8 +2543,8 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
         spaceId = resolved.spaceId;
         spaceName = resolved.spaceName;
       } else {
-        await assertHttpModuleEnabled(conn, "pages", "Pages & Daily Logs", {
-          perSpaceFlagHint: "--space <slug>",
+        await assertHttpModuleEnabled(conn, "pages", {
+          perSpaceFlagHint: "--space <name>",
         });
       }
 
@@ -2449,10 +2563,12 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
           return 0;
         }
         if (!page) {
-          io.stdout(`No Daily Log for ${dateKey}${spaceName ? ` (${spaceName})` : ""} yet.\n`);
+          io.stdout(
+            `No daily log for ${formatHumanDateKey(dateKey)}${spaceName ? ` (${spaceName})` : ""} yet.\n`,
+          );
           return 0;
         }
-        io.stdout(`${page.title} [v${page.version}]\n\n${page.contentMd.trimEnd()}\n`);
+        io.stdout(`${page.title}\n\n${page.contentMd.trimEnd()}\n`);
         return 0;
       }
 
@@ -2470,7 +2586,7 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
         return 0;
       }
       io.stdout(
-        `Appended to "${page.title}" (${dateKey}${spaceName ? ` · ${spaceName}` : ""}, v${page.version}) (${modeLabel})\n`,
+        `Added to "${page.title}" (${formatHumanDateKey(dateKey)}${spaceName ? ` · ${spaceName}` : ""}).\n`,
       );
       return 0;
     } catch (err) {
@@ -2494,9 +2610,10 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
         "disabled";
       if (pagesMode !== "enabled") {
         io.stderr(
-          pagesMode === "per_space"
-            ? 'Module "Pages & Daily Logs" is in per-Space mode; pass --space <slug>.\n'
-            : 'Module "Pages & Daily Logs" is currently disabled\n',
+          `${formatModuleDisabledMessage("pages", {
+            perSpace: pagesMode === "per_space",
+            perSpaceFlagHint: "--space <name>",
+          })}\n`,
         );
         return 1;
       }
@@ -2511,10 +2628,12 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
         return 0;
       }
       if (!page) {
-        io.stdout(`No Daily Log for ${dateKey}${spaceName ? ` (${spaceName})` : ""} yet.\n`);
+        io.stdout(
+          `No daily log for ${formatHumanDateKey(dateKey)}${spaceName ? ` (${spaceName})` : ""} yet.\n`,
+        );
         return 0;
       }
-      io.stdout(`${page.title} [v${page.version}]\n\n${page.contentMd.trimEnd()}\n`);
+      io.stdout(`${page.title}\n\n${page.contentMd.trimEnd()}\n`);
       return 0;
     }
 
@@ -2527,7 +2646,7 @@ export async function runLogCommand(args: LogCommandArgs): Promise<number> {
       return 0;
     }
     io.stdout(
-      `Appended to "${page.title}" (${dateKey}${spaceName ? ` · ${spaceName}` : ""}, v${page.version}) (${modeLabel})\n`,
+      `Added to "${page.title}" (${formatHumanDateKey(dateKey)}${spaceName ? ` · ${spaceName}` : ""}).\n`,
     );
     return 0;
   } catch (err) {
@@ -2608,7 +2727,6 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     return 1;
   }
 
-  const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
   const FULL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const PENDING_WINDOW_LIMIT = 200;
   const APPROVE_SAFE_CHUNK = 50;
@@ -2622,12 +2740,17 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
       io.json({ source: conn.mode, status, proposals, diffs });
       return 0;
     }
-    io.line(`Approvals (${status}: ${proposals.length})`);
+    io.line(
+      status === "pending"
+        ? `Approvals waiting (${proposals.length})`
+        : `Approvals (${status}: ${proposals.length})`,
+    );
     if (proposals.length === 0) io.line("  (none)");
     for (const p of proposals) {
       const outsideTag = p.tainted ? " [based on text from outside]" : "";
+      const statusTag = status === "pending" ? "" : ` [${p.status}]`;
       io.line(
-        `  - [${p.id.slice(0, 6)}] [${p.status}]${outsideTag} ${p.title} (${p.commandId} by ${agentName(p.requestedBy)})`,
+        `  - [${p.id.slice(0, 6)}]${statusTag} ${p.title} · ${agentName(p.requestedBy)}${outsideTag}`,
       );
       const diff = diffs[p.id];
       if (diff) describeProposalDiff(diff).forEach(io.line);
@@ -2656,7 +2779,7 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     if (matches.length === 1) return matches[0] ?? null;
     io.stderr(`${matches.length} requests start with "${args.idOrPrefix}":\n`);
     for (const p of matches) {
-      io.stderr(`  - ${p.id}  ${p.title} [${p.commandId}]\n`);
+      io.stderr(`  - ${p.id}  ${p.title}\n`);
     }
     return null;
   };
@@ -2678,12 +2801,12 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     }
     if (failed) {
       io.stderr(
-        `Approved [${res.proposal.id.slice(0, 6)}] "${res.proposal.title}", but it failed: ${res.proposal.error ?? res.proposal.status} (${modeLabel})\n`,
+        `Approved [${res.proposal.id.slice(0, 6)}] "${res.proposal.title}", but it failed: ${res.proposal.error ?? res.proposal.status}\n`,
       );
       return 1;
     }
     io.stdout(
-      `Approved [${res.proposal.id.slice(0, 6)}] "${res.proposal.title}" (batch ${res.batchId}) (${modeLabel})\n`,
+      `Approved [${res.proposal.id.slice(0, 6)}] "${res.proposal.title}" (batch ${res.batchId}).\n`,
     );
     const isBulkCommand =
       res.proposal.commandId === "items.bulk_update" ||
@@ -2720,12 +2843,12 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     }
     const batchNote =
       batchIds.length > 1
-        ? ` (${batchIds.length} batches: ${batchIds.join(", ")})`
+        ? ` (${countOf(batchIds.length, "batch")}: ${batchIds.join(", ")})`
         : res.batchId
           ? ` (batch ${res.batchId})`
           : "";
     io.stdout(
-      `Approved ${res.executed.length} harmless request(s), skipped ${res.skipped.length}, failed ${res.failed.length}${batchNote} (${modeLabel})\n`,
+      `Approved ${countOf(res.executed.length, "harmless request")}, skipped ${res.skipped.length}, failed ${res.failed.length}${batchNote}.\n`,
     );
     if (hasFailed) {
       for (const f of res.failed) {
@@ -2751,8 +2874,7 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
       (s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle,
     );
     if (!matched) {
-      const available = spaces.map((s) => s.slug).join(", ") || "(no Spaces yet)";
-      io.stderr(`Space "${args.spaceFlag}" not found. Available Spaces: ${available}\n`);
+      io.stderr(`${formatSpaceNotFound(args.spaceFlag, spaces)}\n`);
       return { ok: false };
     }
     return { ok: true, spaceId: matched.id };
@@ -2892,9 +3014,7 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
         io.json({ source: conn.mode, ...res });
         return 0;
       }
-      io.stdout(
-        `Rejected [${res.proposal.id.slice(0, 6)}] "${res.proposal.title}" (${modeLabel})\n`,
-      );
+      io.stdout(`Rejected [${res.proposal.id.slice(0, 6)}] "${res.proposal.title}".\n`);
       return 0;
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -3002,7 +3122,7 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
       io.json({ source: conn.mode, proposal });
       return 0;
     }
-    io.stdout(`Rejected [${proposal.id.slice(0, 6)}] "${proposal.title}" (${modeLabel})\n`);
+    io.stdout(`Rejected [${proposal.id.slice(0, 6)}] "${proposal.title}".\n`);
     return 0;
   } catch (err) {
     io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -3024,7 +3144,7 @@ export interface ShowCommandArgs extends CliConnectionArgs {
 export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
   const io = createTerminalIo(args.io);
   if (!args.idOrPrefix.trim()) {
-    io.stderr("Usage: b4work show <id-or-prefix> [--json]\n");
+    io.stderr("Usage: b4work show <id> [--json]\n");
     return 1;
   }
 
@@ -3138,7 +3258,7 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
       if (!target) return 1;
       const loaded = core.getItem(target.id);
       if (!loaded) {
-        io.stderr(`No active item found matching "${args.idOrPrefix}".\n`);
+        io.stderr(`No item starts with "${args.idOrPrefix}".\n`);
         return 1;
       }
       item = loaded;
@@ -3204,7 +3324,6 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
         : "open";
   const lines: string[] = [];
   lines.push(`[${item.id.slice(0, 6)}] ${item.title}  (${stateTag})`);
-  lines.push(`  ID:        ${item.id} (v${item.version})`);
   if (spaceName || statusName) {
     const parts = [
       spaceName ? `Space: ${spaceName}` : null,
@@ -3213,17 +3332,32 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
     lines.push(`  ${parts.join(" · ")}`);
   }
   if (item.priority !== "none") lines.push(`  Priority:  ${item.priority}`);
-  if (item.scheduledFor) lines.push(`  Scheduled: ${item.scheduledFor}`);
-  if (item.dueAt) lines.push(`  Due:       ${item.dueAt}`);
+  if (item.scheduledFor) lines.push(`  Scheduled: ${formatHumanDateKey(item.scheduledFor)}`);
+  if (item.dueAt) lines.push(`  Due:       ${formatHumanDateKey(item.dueAt.slice(0, 10))}`);
   if (item.estimatedMinutes !== null) lines.push(`  Estimate:  ~${item.estimatedMinutes}m`);
   if (item.daySlot) lines.push(`  Time:      ${item.daySlot}`);
   if (item.waitingOn) {
-    const note = item.waitingNote ? ` — ${item.waitingNote}` : "";
-    lines.push(`  Waiting:   ${item.waitingOn}${note}`);
-    const answers = readSuggestedAnswers(item).map(
-      ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
-    );
-    if (answers.length > 0) lines.push(`  Answers:   ${answers.join(", ")}`);
+    const waitingLabel = formatWaitingLabel(item.waitingOn);
+    const openQuestions = readOpenQuestions(item);
+    if (openQuestions.length > 1) {
+      lines.push(`  Waiting:   ${waitingLabel} (${openQuestions.length} open questions)`);
+      for (const q of openQuestions) {
+        lines.push(`             - ${q.question}`);
+        if (q.answers.length > 0) {
+          const formatted = q.answers.map(
+            ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
+          );
+          lines.push(`               Answers: ${formatted.join(", ")}`);
+        }
+      }
+    } else {
+      const note = item.waitingNote ? ` — ${item.waitingNote}` : "";
+      lines.push(`  Waiting:   ${waitingLabel}${note}`);
+      const answers = readSuggestedAnswers(item).map(
+        ({ text, isRecommended }) => `"${text}"${isRecommended ? " (recommended)" : ""}`,
+      );
+      if (answers.length > 0) lines.push(`  Answers:   ${answers.join(", ")}`);
+    }
   }
   if (item.repeatRule) {
     const fromSuffix = item.repeatRule.from === "completion" ? " (from completion)" : "";
@@ -3311,7 +3445,7 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
-// `b4work reply <id-or-prefix> "<text>" [--to-agent|--done] [--note "..."] [--json]`
+// `b4work reply <id> "<answer>" [--keep|--done] [--note "..."] [--json]`
 // ---------------------------------------------------------------------------
 
 export interface ReplyCommandArgs extends CliConnectionArgs {
@@ -3325,12 +3459,9 @@ export interface ReplyCommandArgs extends CliConnectionArgs {
 export async function runReplyCommand(args: ReplyCommandArgs): Promise<number> {
   const io = createTerminalIo(args.io);
   const body = args.body.trim();
-  const handback: ReplyHandbackMode = args.handback ?? "clear";
 
   if (!args.idOrPrefix.trim() || !body) {
-    io.stderr(
-      'Usage: b4work reply <id-or-prefix> "<text>" [--to-agent|--done] [--note "..."] [--json]\n',
-    );
+    io.stderr('Usage: b4work reply <id> "<answer>" [--keep|--done] [--note "..."] [--json]\n');
     return 1;
   }
   if (body.length > 4000) {
@@ -3365,13 +3496,46 @@ export async function runReplyCommand(args: ReplyCommandArgs): Promise<number> {
     return 1;
   }
 
-  let result: ReplyToItemResult;
+  let handback: ReplyHandbackMode = args.handback ?? "agent";
+  let result: ReplyToItemResult & { delivery?: T3Delivery };
 
   if (conn.mode === "http") {
     try {
       const target = await resolveItemByIdOrPrefix(conn, args.idOrPrefix, io);
       if (!target) return 1;
-      result = await httpJson<ReplyToItemResult>(
+      if (target.waitingOn !== "me" || target.completedAt !== null) {
+        io.stderr(`[${target.id.slice(0, 6)}] "${target.title}" isn't waiting for an answer.\n`);
+        return 1;
+      }
+      if (args.handback === undefined) {
+        let agentsOn = true;
+        try {
+          if (target.spaceId) {
+            const spacesRes = await httpJson<{ spaces: SpaceWithMeta[] }>(conn, "/api/spaces");
+            const sp = spacesRes.spaces.find((s) => s.space.id === target.spaceId);
+            if (sp) {
+              agentsOn = sp.modules.some((m) => m.manifest.id === "agents" && m.effectiveEnabled);
+            }
+          } else if (conn.enabledModules) {
+            agentsOn = conn.enabledModules.includes("agents");
+          } else {
+            const modsRes = await httpJson<{
+              modules: Array<{ manifest: { id: string }; effectiveEnabled: boolean }>;
+            }>(conn, "/api/modules");
+            agentsOn = Boolean(
+              modsRes.modules.find((m) => m.manifest.id === "agents")?.effectiveEnabled,
+            );
+          }
+        } catch {
+          agentsOn = true;
+        }
+        handback = agentsOn ? "agent" : "clear";
+      }
+      if (args.waitingNote !== undefined && handback !== "agent") {
+        io.stderr("--note can only be used when handing the item back to an agent.\n");
+        return 1;
+      }
+      result = await httpJson<ReplyToItemResult & { delivery?: T3Delivery }>(
         conn,
         `/api/items/${encodeURIComponent(target.id)}/reply`,
         {
@@ -3394,6 +3558,17 @@ export async function runReplyCommand(args: ReplyCommandArgs): Promise<number> {
     try {
       const target = await resolveItemByIdOrPrefix(conn, args.idOrPrefix, io, core);
       if (!target) return 1;
+      if (target.waitingOn !== "me" || target.completedAt !== null) {
+        io.stderr(`[${target.id.slice(0, 6)}] "${target.title}" isn't waiting for an answer.\n`);
+        return 1;
+      }
+      if (args.handback === undefined) {
+        handback = core.isModuleEnabled("agents", target.spaceId) ? "agent" : "clear";
+      }
+      if (args.waitingNote !== undefined && handback !== "agent") {
+        io.stderr("--note can only be used when handing the item back to an agent.\n");
+        return 1;
+      }
       result = core.replyToItem(
         {
           itemId: target.id,
@@ -3417,10 +3592,43 @@ export async function runReplyCommand(args: ReplyCommandArgs): Promise<number> {
     return 0;
   }
 
-  const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
-  io.stdout(
-    `Replied to [${result.item.id.slice(0, 6)}] "${result.item.title}" (handback: ${handback}, batch ${result.batchId}) (${modeLabel})\n`,
-  );
+  if (result.remainingQuestions && result.remainingQuestions > 0) {
+    io.stdout(
+      `Answered "${body}" on "${result.item.title}". ${countOf(result.remainingQuestions, "question")} left.\n`,
+    );
+    return 0;
+  }
+  if (result.delivery) {
+    switch (result.delivery.status) {
+      case "sent":
+        io.stdout(`Sent to the agent that works on "${result.item.title}".\n`);
+        return 0;
+      case "soon":
+        io.stdout(`Answered "${body}" on "${result.item.title}".\n`);
+        return 0;
+      case "waits":
+        io.stdout("T3 Code doesn't answer right now. The agent gets this once it does.\n");
+        return 0;
+      case "refused":
+        io.stdout(`Replied, and "${result.item.title}" is with the agent again.\n`);
+        io.stderr(`${result.delivery.problem}\n`);
+        return 0;
+    }
+  }
+  if (handback === "agent") {
+    io.stdout(`Replied, and "${result.item.title}" is with the agent again.\n`);
+    return 0;
+  }
+  if (handback === "complete") {
+    io.stdout(`Replied, and completed "${result.item.title}".\n`);
+    if (result.openSubtaskIds && result.openSubtaskIds.length > 0) {
+      io.stdout(
+        `  ${countOf(result.openSubtaskIds.length, "subtask")} ${result.openSubtaskIds.length === 1 ? "is" : "are"} still open.\n`,
+      );
+    }
+    return 0;
+  }
+  io.stdout(`Replied to "${result.item.title}".\n`);
   return 0;
 }
 
@@ -3615,7 +3823,7 @@ export async function runHandoffCommand(args: HandoffCommandArgs): Promise<numbe
 
   if (!args.idOrPrefix.trim() || !instructions) {
     io.stderr(
-      'Usage: b4work handoff <id-or-prefix> "<instructions>" [--ref "..."] [--in-progress] [--prompt] [--json]\n',
+      'Usage: b4work handoff <id> "<instructions>" [--ref "..."] [--in-progress] [--prompt] [--json]\n',
     );
     return 1;
   }
@@ -3717,18 +3925,15 @@ export async function runHandoffCommand(args: HandoffCommandArgs): Promise<numbe
     return 0;
   }
 
-  const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
   if (args.prompt && promptText !== undefined) {
     io.stdout(`${promptText}\n`);
-    io.stderr(
-      `Handed off [${result.item.id.slice(0, 6)}] "${result.item.title}" to agent (batch ${result.batchId}, ${modeLabel})\n`,
-    );
+    io.stderr(`Handed off [${result.item.id.slice(0, 6)}] "${result.item.title}" to an agent.\n`);
     return 0;
   }
 
   const refSuffix = result.item.agentRef ? ` · ${agentRefName(result.item.agentRef)}` : "";
   io.stdout(
-    `Handed off [${result.item.id.slice(0, 6)}] "${result.item.title}" to an agent${refSuffix} (batch ${result.batchId}) (${modeLabel})\n`,
+    `Handed off [${result.item.id.slice(0, 6)}] "${result.item.title}" to an agent${refSuffix}.\n`,
   );
   return 0;
 }
@@ -3746,7 +3951,7 @@ export interface PromptCommandArgs extends CliConnectionArgs {
 export async function runPromptCommand(args: PromptCommandArgs): Promise<number> {
   const io = createTerminalIo(args.io);
   if (!args.idOrPrefix.trim()) {
-    io.stderr("Usage: b4work prompt <id-or-prefix> [--raw] [--json]\n");
+    io.stderr("Usage: b4work prompt <id> [--raw] [--json]\n");
     return 1;
   }
   if (args.raw && args.json) {
@@ -3822,10 +4027,7 @@ export async function runPromptCommand(args: PromptCommandArgs): Promise<number>
 
   io.stdout(`${prompt}\n`);
   if (!args.raw) {
-    const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
-    io.stderr(
-      `B4Work prompt for [${item.id.slice(0, 6)}] (${prompt.length} chars, ${modeLabel})\n`,
-    );
+    io.stderr(`B4Work prompt for [${item.id.slice(0, 6)}] (${prompt.length} chars)\n`);
   }
   return 0;
 }
@@ -3914,9 +4116,12 @@ export async function runCalendarExportCommand(args: CalendarExportCommandArgs):
           (s) => s.space.slug.toLowerCase() === needle || s.space.name.toLowerCase() === needle,
         );
         if (!matched) {
-          const available =
-            spacesRes.spaces.map((s) => s.space.slug).join(", ") || "(no Spaces yet)";
-          io.stderr(`Space "${args.spaceFlag}" not found. Available Spaces: ${available}\n`);
+          io.stderr(
+            `${formatSpaceNotFound(
+              args.spaceFlag,
+              spacesRes.spaces.map((s) => s.space),
+            )}\n`,
+          );
           return 1;
         }
         spaceId = matched.space.id;
@@ -3963,8 +4168,7 @@ export async function runCalendarExportCommand(args: CalendarExportCommandArgs):
           (s) => s.slug.toLowerCase() === needle || s.name.toLowerCase() === needle,
         );
         if (!matched) {
-          const available = spaces.map((s) => s.slug).join(", ") || "(no Spaces yet)";
-          io.stderr(`Space "${args.spaceFlag}" not found. Available Spaces: ${available}\n`);
+          io.stderr(`${formatSpaceNotFound(args.spaceFlag, spaces)}\n`);
           return 1;
         }
         spaceId = matched.id;
@@ -3988,10 +4192,7 @@ export async function runCalendarExportCommand(args: CalendarExportCommandArgs):
     try {
       const savedPath = writeIcsFileAtomicSafe(args.outPath, icsText);
       const eventCount = (icsText.match(/^BEGIN:VEVENT\r?$/gm) ?? []).length;
-      const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
-      io.stdout(
-        `Exported calendar (.ics) to ${savedPath} (${eventCount} event${eventCount === 1 ? "" : "s"}, ${modeLabel})\n`,
-      );
+      io.stdout(`Exported calendar (.ics) to ${savedPath} (${countOf(eventCount, "event")}).\n`);
       return 0;
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -4048,8 +4249,6 @@ export async function runTrashCommand(args: TrashCommandArgs): Promise<number> {
     return 1;
   }
 
-  const modeLabel = conn.mode === "http" ? "live daemon" : "direct SQLite";
-
   if (sub === "list") {
     let entries: TrashEntry[] = [];
     if (conn.mode === "http") {
@@ -4093,7 +4292,7 @@ export async function runTrashCommand(args: TrashCommandArgs): Promise<number> {
       return 0;
     }
 
-    io.stdout(`Trash (${entries.length}, ${modeLabel}):\n`);
+    io.stdout(`Trash (${entries.length}):\n`);
     if (entries.length === 0) {
       io.stdout("  (empty)\n");
       return 0;
@@ -4108,18 +4307,14 @@ export async function runTrashCommand(args: TrashCommandArgs): Promise<number> {
     return 0;
   }
 
-  // restore <type> <id-or-prefix>
+  // restore <type> <id>
   if (!args.entityType || !args.idOrPrefix?.trim()) {
-    io.stderr(
-      "Usage: b4work trash restore <item|page|space|habit|cycle> <id-or-prefix> [--json]\n",
-    );
+    io.stderr("Usage: b4work trash restore <item|page|space|habit|cycle> <id> [--json]\n");
     return 1;
   }
   const needle = args.idOrPrefix.trim().toLowerCase();
   if (!/^[0-9a-f-]{6,36}$/.test(needle)) {
-    io.stderr(
-      `Invalid ID or prefix "${args.idOrPrefix}". Expected 6-36 hex/hyphen UUID characters.\n`,
-    );
+    io.stderr(`No deleted ${args.entityType} starts with "${args.idOrPrefix}".\n`);
     return 1;
   }
 
@@ -4135,20 +4330,18 @@ export async function runTrashCommand(args: TrashCommandArgs): Promise<number> {
         );
         if (listRes.entries.some((e) => !e.id.toLowerCase().startsWith(needle))) {
           io.stderr(
-            "Connected daemon is older than this CLI (missing trash idPrefix support); restart the daemon or pass the full UUID.\n",
+            "The running B4Work is older than this command. Restart B4Work or pass the full ID.\n",
           );
           return 1;
         }
         const matches = listRes.entries;
         if (matches.length === 0) {
-          io.stderr(
-            `No deleted ${args.entityType} matching "${args.idOrPrefix}" found in Trash.\n`,
-          );
+          io.stderr(`No deleted ${args.entityType} starts with "${args.idOrPrefix}".\n`);
           return 1;
         }
         if (matches.length > 1) {
           io.stderr(
-            `Ambiguous ${args.entityType} prefix "${args.idOrPrefix}" (${matches.length >= 10 ? "10+" : matches.length} matches):\n`,
+            `${matches.length >= 10 ? "10+" : matches.length} deleted ${args.entityType}s start with "${args.idOrPrefix}". Write more of the ID:\n`,
           );
           for (const m of matches.slice(0, 5)) {
             io.stderr(`  - [${m.id.slice(0, 8)}] ${m.title}\n`);
@@ -4168,7 +4361,7 @@ export async function runTrashCommand(args: TrashCommandArgs): Promise<number> {
         return 0;
       }
       io.stdout(
-        `Restored ${res.restored.entityType} [${res.restored.id.slice(0, 6)}] "${res.restored.title}" (${modeLabel})\n`,
+        `Restored ${res.restored.entityType} [${res.restored.id.slice(0, 6)}] "${res.restored.title}".\n`,
       );
       for (const w of res.restored.warnings) io.stdout(`  Note: ${w}\n`);
       return 0;
@@ -4193,12 +4386,12 @@ export async function runTrashCommand(args: TrashCommandArgs): Promise<number> {
         limit: 10,
       });
       if (matches.length === 0) {
-        io.stderr(`No deleted ${args.entityType} matching "${args.idOrPrefix}" found in Trash.\n`);
+        io.stderr(`No deleted ${args.entityType} starts with "${args.idOrPrefix}".\n`);
         return 1;
       }
       if (matches.length > 1) {
         io.stderr(
-          `Ambiguous ${args.entityType} prefix "${args.idOrPrefix}" (${matches.length >= 10 ? "10+" : matches.length} matches):\n`,
+          `${matches.length >= 10 ? "10+" : matches.length} deleted ${args.entityType}s start with "${args.idOrPrefix}". Write more of the ID:\n`,
         );
         for (const m of matches.slice(0, 5)) {
           io.stderr(`  - [${m.id.slice(0, 8)}] ${m.title}\n`);
@@ -4218,7 +4411,7 @@ export async function runTrashCommand(args: TrashCommandArgs): Promise<number> {
       return 0;
     }
     io.stdout(
-      `Restored ${restored.entityType} [${restored.id.slice(0, 6)}] "${restored.title}" (${modeLabel})\n`,
+      `Restored ${restored.entityType} [${restored.id.slice(0, 6)}] "${restored.title}".\n`,
     );
     for (const w of restored.warnings) io.stdout(`  Note: ${w}\n`);
     return 0;
@@ -4443,7 +4636,7 @@ export interface WaitCommandArgs extends CliConnectionArgs {
 export async function runWaitCommand(args: WaitCommandArgs): Promise<number> {
   const io = createTerminalIo(args.io);
   if (!args.idOrPrefix.trim()) {
-    io.stderr("Usage: b4work wait <id-or-prefix> [--timeout <seconds|duration>] [--json]\n");
+    io.stderr("Usage: b4work wait <id> [--timeout <seconds|duration>] [--json]\n");
     return 1;
   }
 

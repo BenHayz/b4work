@@ -198,11 +198,14 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
           parentId: parent.id,
           title: "Live Sub",
         });
+        // Simulate a legacy pre-1.7.1 cross-Space subtask row directly in SQLite
         const strandedSub = core.createItem({
           spaceId: spB.space.id,
-          parentId: parent.id,
           title: "Stranded Sub",
         });
+        core.conn.db
+          .prepare("UPDATE items SET parent_id = ? WHERE id = ?")
+          .run(parent.id, strandedSub.id);
         core.deleteSpace(spB.space.id);
 
         expect(core.listSubtasks(parent.id).map((s) => s.id)).toEqual([liveSub.id]);
@@ -228,19 +231,21 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
         color: "#f97316",
       });
       const parent = core1.createItem({ spaceId: garden.space.id, title: "Parent in Garden" });
+      // Simulate legacy pre-1.7.1 stranded subtasks in Kitchen pointing to a parent in Garden
       const subOpen = core1.createItem({
         spaceId: kitchen.space.id,
-        parentId: parent.id,
         title: "Stranded open sub",
         statusId: kitchenDoing?.id,
         labelIds: [kitchenLabel.id],
       });
       const subCanceled = core1.createItem({
         spaceId: kitchen.space.id,
-        parentId: parent.id,
         title: "Stranded canceled sub",
         statusId: kitchenCanceled?.id,
       });
+      core1.conn.db
+        .prepare("UPDATE items SET parent_id = ? WHERE id IN (?, ?)")
+        .run(parent.id, subOpen.id, subCanceled.id);
       core1.close();
 
       // Simulate upgrading from schema core:12 -> core:13

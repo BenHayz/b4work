@@ -64,6 +64,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
   ~30m             how long it takes
   p1 to p4         the priority
   @morning         the part of the day
+  waiting for Kim  who you are waiting on
   @me, @other      who has to do something first
   "tomorrow"       keep a word as part of the title`,
     },
@@ -75,11 +76,11 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       summary: "Find items, comments and pages",
       usage: ['["<text>"]'],
       options: {
-        "--space <name|none>": 'Only this Space, or "none" for items in no Space',
+        "--space <name|none>": 'Only this Space, or "none" for items in No Space',
         "--type item|page": "Only items or only pages",
         "--open, --done": "Only what is open, or only what is done",
         "--priority <level>": "urgent, high, medium, low or none",
-        "--waiting <who>": "me, agent, other, date, any or none",
+        "--waiting <who>": "me (Needs me), agent, other, date (Later), any or none",
         "--limit <number>": "At most this many",
         ...JSON_OUTPUT,
       },
@@ -95,7 +96,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       options: { "--reopen": "Open it again", ...JSON_OUTPUT },
     },
     log: {
-      summary: "Read the log of today, or add to it",
+      summary: "Read the daily log of today, or add to it",
       usage: ["", '"<text>"'],
       options: { ...DATE, "--space <name>": "The log of this Space", ...JSON_OUTPUT },
     },
@@ -176,11 +177,12 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       summary: "Answer what an agent asked you",
       usage: [`${ID} "<answer>"`],
       options: {
-        "--to-agent": "Hand the item back to the agent",
-        '--note "<text>"': "What the agent has to do now, with --to-agent",
+        "--keep": "Take the item back yourself instead of handing it back to the agent",
         "--done": "Complete the item",
+        '--note "<text>"': "What the agent has to do now",
         ...JSON_OUTPUT,
       },
+      more: "By default, your answer hands the item back to the agent that asked.",
     },
     wait: {
       summary: "Wait until an item is answered, approved, or no longer waiting",
@@ -207,8 +209,30 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
     },
     email: {
       summary: "Optional: a mailbox whose mail becomes items",
-      usage: ["", "setup", "check", "on", "off", "remove", "agent -- <program>"],
-      options: JSON_OUTPUT,
+      usage: [
+        "",
+        "setup",
+        "check",
+        "on",
+        "off",
+        "remove",
+        "agent",
+        "agent off",
+        "agent -- <program>",
+      ],
+      options: {
+        "--address <email>": "The mailbox's email address (with setup)",
+        "--password-file <file>": "A file with the mailbox's app password (with setup)",
+        "--from <addresses>": "Approved senders, separated by commas (with setup)",
+        "--folder <name>": "Where finished threads move (with setup)",
+        "--space <name|intake>": "Where new items go (with setup)",
+        "--since YYYY-MM-DD": "Only mail from this day on (with setup)",
+        "--imap-host <host>": "Mail server, if not Gmail (with setup)",
+        "--imap-port <number>": "Mail server port, default 993 (with setup)",
+        "--auth-server <name>": "Server named in Authentication-Results, if not Gmail (with setup)",
+        "--max-per-hour <number>": "At most this many agents started per hour (with agent)",
+        ...JSON_OUTPUT,
+      },
       more: "The README explains how to set it up.",
     },
   },
@@ -238,7 +262,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       },
     },
     mirror: {
-      summary: "Keep a folder of Markdown files, for example for Obsidian",
+      summary: "Keep a Markdown folder of your items and pages, for example for Obsidian",
       usage: ["export <folder>", "import <folder>"],
       options: {
         "--dry-run": "Only show what it would do",
@@ -270,7 +294,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       },
     },
     doctor: {
-      summary: "Check the database, the tokens and the backups",
+      summary: "Check the data file, keys and backups",
       options: JSON_OUTPUT,
     },
   },
