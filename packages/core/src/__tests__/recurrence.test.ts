@@ -3,8 +3,10 @@ import { formatHumanDateKey, readItemLinks } from "@b4work/contracts";
 import { comingDates, nextOccurrenceForItem } from "@b4work/contracts/recurrence";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
+import { buildWorkspaceJsonExport } from "../backup.ts";
 import { CommandRegistry } from "../commands.ts";
 import { B4WorkError } from "../errors.ts";
+import { commitWorkspaceImport, previewWorkspaceImport } from "../importer.ts";
 import { createItemUpdateEffects } from "../items.ts";
 
 const START = "2026-12-22";
@@ -1839,6 +1841,253 @@ describe("Items that repeat", () => {
       core.undoBatch("agent-tick-stretch2", { actor: agentOpts.actor });
       expect(core.getItem(stretchNext.id)).toMatchObject({ completedAt: null, position: "a0" });
       expect(core.getTodaySummary("2026-12-24").scheduledItems).toEqual([]);
+    });
+  });
+
+  describe("Richer repeat rules, ends, breaks, core validation, and compatibility (#100)", () => {
+    it("spawns the exact calendar dates for weekdays, monthly ordinals, last day, yearly, ends, and breaks", () => {
+      const richRules: RepeatRule[] = [
+        { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["mon", "thu"] },
+        { frequency: "weekly", interval: 2, from: "scheduled", weekdays: ["mon", "thu"] },
+        { frequency: "weekly", interval: 2, from: "scheduled", weekdays: ["mon", "sun"] },
+        {
+          frequency: "monthly",
+          interval: 1,
+          from: "scheduled",
+          monthWeekday: { week: 1, weekday: "tue" },
+        },
+        {
+          frequency: "monthly",
+          interval: 1,
+          from: "scheduled",
+          monthWeekday: { week: -1, weekday: "fri" },
+        },
+        { frequency: "monthly", interval: 1, from: "scheduled", monthLastDay: true },
+        {
+          frequency: "weekly",
+          interval: 1,
+          from: "scheduled",
+          weekdays: ["tue"],
+          breaks: [{ from: "2027-03-08", to: "2027-03-14" }],
+          until: "2027-04-20",
+        },
+        { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["mon", "thu"], count: 5 },
+      ];
+
+      for (const rule of richRules) {
+        today = START;
+        const first = core.createItem({
+          title: "Rich repeat",
+          type: "task",
+          scheduledFor: "2026-12-23", // Wednesday (mid-week)
+          repeatRule: rule,
+        });
+        const expected = comingDates(first, { from: START, to: END, todayKey: START });
+        const actual: string[] = [];
+        let cur: Item | undefined = first;
+        while (cur) {
+          if (cur.scheduledFor && cur.scheduledFor > today) today = cur.scheduledFor;
+          core.updateItem(cur.id, { completedAt: new Date(`${today}T10:00:00`).toISOString() });
+          const open = core.listItems({ repeating: true, includeCompleted: false });
+          expect(open.length).toBeLessThanOrEqual(1);
+          const next = open[0];
+          if (!next?.scheduledFor || next.scheduledFor > END) break;
+          actual.push(next.scheduledFor);
+          cur = next;
+        }
+        expect(actual).toEqual(expected);
+        for (const { id } of core.listItems({ repeating: true })) core.deleteItem(id);
+      }
+    });
+
+    it("stops cleanly on count and until, signals lastOccurrence, preserves count on skip, and supports Undo", () => {
+      today = "2027-01-04";
+      const first = core.createItem({
+        title: "Physio session",
+        type: "task",
+        scheduledFor: "2027-01-04",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", count: 3 },
+      });
+
+      // Complete #1 (count 3 -> spawns #2 with count 2)
+      const eff1 = createItemUpdateEffects();
+      core.updateItem(
+        first.id,
+        { completedAt: new Date("2027-01-04T10:00:00").toISOString() },
+        { itemEffects: eff1 },
+      );
+      expect(eff1.lastOccurrence).toBeUndefined();
+      expect(eff1.nextOccurrence?.scheduledFor).toBe("2027-01-11");
+      const second = eff1.nextOccurrence ? core.getItem(eff1.nextOccurrence.id) : null;
+      if (!second) throw new Error("Expected second occurrence");
+      expect(second.repeatRule?.count).toBe(2);
+
+      // Skip #2 -> moves to Jan 18 and does NOT consume a count!
+      today = "2027-01-11";
+      const skipped = core.skipRecurringOccurrence(second.id);
+      expect(skipped.scheduledFor).toBe("2027-01-18");
+      expect(skipped.repeatRule?.count).toBe(2);
+
+      // Complete #2 -> spawns #3 with count 1
+      today = "2027-01-18";
+      const eff2 = createItemUpdateEffects();
+      core.updateItem(
+        skipped.id,
+        { completedAt: new Date("2027-01-18T10:00:00").toISOString() },
+        { itemEffects: eff2 },
+      );
+      const third = eff2.nextOccurrence ? core.getItem(eff2.nextOccurrence.id) : null;
+      if (!third) throw new Error("Expected third occurrence");
+      expect(third.repeatRule?.count).toBe(1);
+
+      // Skipping the final occurrence still works (count stays 1)
+      today = "2027-01-25";
+      const skippedLast = core.skipRecurringOccurrence(third.id);
+      expect(skippedLast.scheduledFor).toBe("2027-02-01");
+      expect(skippedLast.repeatRule?.count).toBe(1);
+
+      // Completing the final occurrence spawns nothing and marks lastOccurrence: true
+      today = "2027-02-01";
+      const eff3 = createItemUpdateEffects();
+      core.updateItem(
+        skippedLast.id,
+        { completedAt: new Date("2027-02-01T10:00:00").toISOString() },
+        { batchId: "done-last", itemEffects: eff3 },
+      );
+      expect(eff3.nextOccurrence).toBeUndefined();
+      expect(eff3.lastOccurrence).toBe(true);
+      expect(core.listItems({ repeating: true, includeCompleted: false })).toEqual([]);
+
+      // Undo reopens the final occurrence with count: 1 intact
+      core.undoBatch("done-last");
+      const reopened = core.getItem(skippedLast.id);
+      if (!reopened) throw new Error("Expected reopened item");
+      expect(reopened.completedAt).toBeNull();
+      expect(reopened.repeatRule?.count).toBe(1);
+
+      // End date reached: skip is refused and complete ends with lastOccurrence: true
+      today = "2027-01-10";
+      const medicine = core.createItem({
+        title: "Take medicine",
+        type: "task",
+        scheduledFor: "2027-01-10",
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2027-01-10" },
+      });
+      expect(() => core.skipRecurringOccurrence(medicine.id)).toThrow(B4WorkError);
+      const medEff = createItemUpdateEffects();
+      core.updateItem(
+        medicine.id,
+        { completedAt: new Date("2027-01-10T10:00:00").toISOString() },
+        { itemEffects: medEff },
+      );
+      expect(medEff.lastOccurrence).toBe(true);
+      expect(medEff.nextOccurrence).toBeUndefined();
+    });
+
+    it("rejects invalid repeat rules directly in core and preserves day for unknown future frequencies", () => {
+      expect(() =>
+        core.createItem({
+          title: "Bad repeat",
+          scheduledFor: START,
+          repeatRule: {
+            frequency: "weekly",
+            interval: 1,
+            from: "completion",
+            weekdays: ["mon", "thu"],
+          },
+        }),
+      ).toThrow(/can't be counted from the day an item is done/);
+
+      const item = core.createItem({ title: "Plain item", scheduledFor: START });
+      expect(() =>
+        core.updateItem(item.id, {
+          repeatRule: {
+            frequency: "monthly",
+            interval: 1,
+            from: "completion",
+            monthWeekday: { week: 1, weekday: "tue" },
+          },
+        }),
+      ).toThrow(/can't be counted from the day an item is done/);
+
+      // Simulate a database written by a newer B4Work with an unknown frequency
+      const futureItem = core.createItem({ title: "Future repeat", scheduledFor: "2027-01-10" });
+      core.conn.db
+        .prepare("UPDATE items SET repeat_rule_json = ? WHERE id = ?")
+        .run(
+          JSON.stringify({ frequency: "quarterly", interval: 1, from: "scheduled" }),
+          futureItem.id,
+        );
+      today = "2027-01-10";
+      const eff = createItemUpdateEffects();
+      core.updateItem(
+        futureItem.id,
+        { completedAt: new Date("2027-01-10T10:00:00").toISOString() },
+        { itemEffects: eff },
+      );
+      expect(eff.nextOccurrence?.scheduledFor).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    });
+
+    it("projects richer rules and respects breaks/ends in .ics export and round-trips JSON export/import", () => {
+      today = "2027-03-01";
+      core.setModuleConfig("calendar", { globalMode: "enabled" });
+      const choir = core.createItem({
+        title: "Choir practice",
+        type: "task",
+        scheduledFor: "2027-03-02",
+        repeatRule: {
+          frequency: "weekly",
+          interval: 1,
+          from: "scheduled",
+          weekdays: ["tue", "thu"],
+          until: "2027-03-20",
+          breaks: [{ from: "2027-03-08", to: "2027-03-14" }],
+        },
+      });
+      const bookClub = core.createItem({
+        title: "Book club",
+        type: "task",
+        scheduledFor: "2027-03-02",
+        repeatRule: {
+          frequency: "monthly",
+          interval: 1,
+          from: "scheduled",
+          monthWeekday: { week: 1, weekday: "tue" },
+        },
+      });
+
+      const ics = core
+        .exportCalendarIcs({ now: new Date("2027-03-01T10:00:00") })
+        .replaceAll("\r\n ", "");
+      expect(ics).toContain("DTSTART;VALUE=DATE:20270304"); // Thu Mar 4
+      expect(ics).not.toContain(`b4work-item-${choir.id}-repeat-2027-03-09@local`); // In break!
+      expect(ics).not.toContain(`b4work-item-${choir.id}-repeat-2027-03-11@local`); // In break!
+      expect(ics).toContain(`b4work-item-${choir.id}-repeat-2027-03-16@local`); // After break
+      expect(ics).toContain(`b4work-item-${choir.id}-repeat-2027-03-18@local`); // Before until
+      expect(ics).not.toContain(`b4work-item-${choir.id}-repeat-2027-03-23@local`); // Past until
+      expect(ics).toContain(`b4work-item-${bookClub.id}-repeat-2027-04-06@local`); // First Tue of Apr
+      expect(ics).toContain(`b4work-item-${bookClub.id}-repeat-2027-05-04@local`); // First Tue of May
+
+      // JSON export/import round-trips all richer repeat fields cleanly
+      const exportedJson = JSON.stringify(buildWorkspaceJsonExport(core));
+      const dest = new B4WorkCore(":memory:", { clock: () => new Date("2027-03-01T10:00:00") });
+      try {
+        const preview = previewWorkspaceImport(dest, {
+          format: "b4work_json",
+          content: exportedJson,
+        });
+        expect(preview.warnings).toEqual([]);
+        commitWorkspaceImport(dest, { format: "b4work_json", content: exportedJson });
+        const imported = dest.listItems({ includeCompleted: true });
+        expect(imported.find((i) => i.title === "Choir practice")?.repeatRule).toEqual(
+          choir.repeatRule,
+        );
+        expect(imported.find((i) => i.title === "Book club")?.repeatRule).toEqual(
+          bookClub.repeatRule,
+        );
+      } finally {
+        dest.close();
+      }
     });
   });
 });

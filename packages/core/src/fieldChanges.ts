@@ -9,7 +9,7 @@ import {
   type StatusGroup,
 } from "@b4work/contracts";
 import { COLORS } from "@b4work/contracts/labels";
-import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
+import { formatRepeatRuleDescription } from "@b4work/contracts/recurrence";
 import { STATUS_KINDS, subtaskStatusName } from "@b4work/contracts/statuses";
 import {
   computeLineDiff,
@@ -200,8 +200,7 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
     const rec = val as Record<string, unknown>;
     if (key === "repeatRule") {
       const rule = val as RepeatRule;
-      const label = formatRepeatRuleLabel({ ...rule, interval: rule.interval ?? 1 });
-      return rule.from === "completion" ? `${label}, counted from the day it is done` : label;
+      return formatRepeatRuleDescription({ ...rule, interval: rule.interval ?? 1 });
     }
     if (key === "requests") return "Chosen";
     if (key === "meta" && Array.isArray(rec.links)) {

@@ -1378,6 +1378,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
   let updatedItem: Item;
   let changed = true;
   let nextOccurrence: { id: string; scheduledFor: string | null; dueAt: string | null } | undefined;
+  let lastOccurrence = false;
 
   if (conn.mode === "http") {
     try {
@@ -1416,6 +1417,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         const res = await httpJson<{
           item: Item;
           nextOccurrence?: { id: string; scheduledFor: string | null; dueAt: string | null };
+          lastOccurrence?: boolean;
         }>(conn, `/api/items/${encodeURIComponent(target.id)}`, {
           method: "PATCH",
           body: JSON.stringify({
@@ -1426,6 +1428,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
         });
         updatedItem = res.item;
         nextOccurrence = res.nextOccurrence;
+        lastOccurrence = Boolean(res.lastOccurrence);
       }
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -1475,6 +1478,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
           { actor: { type: "user", id: "cli" }, itemEffects },
         );
         nextOccurrence = itemEffects.nextOccurrence;
+        lastOccurrence = Boolean(itemEffects.lastOccurrence);
       }
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -1491,6 +1495,7 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
       source: conn.mode,
       item: updatedItem,
       ...(nextOccurrence ? { nextOccurrence } : {}),
+      ...(lastOccurrence ? { lastOccurrence: true } : {}),
     });
     return 0;
   }
@@ -1506,6 +1511,12 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
     const when = nextDay ? `for ${formatHumanDateKey(nextDay)}` : "ready";
     io.stdout(
       `Completed [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}". Next one is ${when} [${nextOccurrence.id.slice(0, 6)}].\n`,
+    );
+    return 0;
+  }
+  if (!reopen && lastOccurrence) {
+    io.stdout(
+      `Completed [${updatedItem.id.slice(0, 6)}] "${updatedItem.title}". That was the last time.\n`,
     );
     return 0;
   }

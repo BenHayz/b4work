@@ -1556,6 +1556,7 @@ export class B4WorkCore {
     batchId: string;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
+    lastOccurrence?: boolean;
   } {
     return proposalsDomain.approveProposal(this.ctx, id, executor, options);
   }

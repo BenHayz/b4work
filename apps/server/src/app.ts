@@ -1285,7 +1285,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       itemEffects &&
       (itemEffects.endedRepeat ||
         (itemEffects.endedRepeatCount ?? 0) > 0 ||
-        itemEffects.archivedBecauseNoCanceledStatus)
+        itemEffects.archivedBecauseNoCanceledStatus ||
+        itemEffects.lastOccurrence)
         ? {
             ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
             ...((itemEffects.endedRepeatCount ?? 0) > 0
@@ -1294,6 +1295,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             ...(itemEffects.archivedBecauseNoCanceledStatus
               ? { archivedBecauseNoCanceledStatus: true }
               : {}),
+            ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
           }
         : undefined;
     return c.json({ commandId, result, ...(effects ? { effects } : {}) });
@@ -2112,6 +2114,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
       ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
+      ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
     });
   });
 
@@ -2171,6 +2174,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
       ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
+      ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
     });
   });
 

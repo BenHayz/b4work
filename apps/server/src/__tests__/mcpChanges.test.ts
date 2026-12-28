@@ -68,7 +68,7 @@ describe("What agents change in B4Work", () => {
         daySlot: "morning",
         dueOn: "2026-12-24",
         estimatedMinutes: 45,
-        repeatRule: { frequency: "weekly", interval: 2 },
+        repeatRule: { inWords: "Every 2 weeks", frequency: "weekly", interval: 2 },
         fields: { Page: "Home" },
         hasDescription: true,
       });
@@ -1098,6 +1098,81 @@ describe("What agents change in B4Work", () => {
             { question: "And the climbing rose on the shed?" },
           ],
         }),
+      );
+    });
+
+    it("lets agents set and read richer repeat rules in words and rejects completion-based weekdays (#100)", async () => {
+      const bins = await agent.use("create_item", {
+        title: "Take out the bins",
+        space: "website",
+        scheduledFor: "2027-01-04",
+        repeatRule: {
+          frequency: "weekly",
+          interval: 2,
+          weekdays: ["thu", "mon"],
+          until: "2027-06-30",
+          breaks: [{ from: "2027-03-08", to: "2027-03-14" }],
+        },
+      });
+      expect(bins.repeatRule).toEqual({
+        inWords: "Every 2 weeks on Mon and Thu, until Jun 30, 2027, not Mar 8–14, 2027",
+        frequency: "weekly",
+        interval: 2,
+        weekdays: ["mon", "thu"],
+        until: "2027-06-30",
+        breaks: [{ from: "2027-03-08", to: "2027-03-14" }],
+      });
+
+      const bookClub = await agent.use("create_item", {
+        title: "Book club",
+        space: "website",
+        scheduledFor: "2027-01-05",
+        repeatRule: {
+          frequency: "monthly",
+          monthWeekday: { week: 1, weekday: "tue" },
+        },
+      });
+      expect(bookClub.repeatRule).toEqual({
+        inWords: "Monthly on the first Tuesday",
+        frequency: "monthly",
+        monthWeekday: { week: 1, weekday: "tue" },
+      });
+
+      const birthday = await agent.use("create_item", {
+        title: "Birthday",
+        space: "website",
+        scheduledFor: "2027-05-01",
+        repeatRule: { frequency: "yearly", count: 1 },
+      });
+      expect(birthday.repeatRule).toEqual({
+        inWords: "Yearly, last time",
+        frequency: "yearly",
+        count: 1,
+      });
+
+      // Completing the last occurrence reports lastOccurrence and "That was the last time."
+      const finished = await agent.use("update_item", {
+        itemIds: [birthday.id],
+        completed: true,
+      });
+      expect(finished).toMatchObject({
+        lastOccurrence: true,
+        note: "That was the last time.",
+      });
+
+      // Specific weekdays counted from completion is refused with a plain sentence
+      expect(
+        await agent.fail("create_item", {
+          title: "Invalid rule",
+          space: "website",
+          repeatRule: {
+            frequency: "weekly",
+            weekdays: ["mon", "thu"],
+            from: "completion",
+          },
+        }),
+      ).toBe(
+        "Error: Specific days of the week can't be counted from the day an item is done. Count them from the planned day instead.",
       );
     });
   });
