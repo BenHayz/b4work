@@ -122,12 +122,21 @@ export function Calendar(props: {
       ),
     [spaces],
   );
+  const statusGroupById = useMemo(
+    () => new Map(spaces.flatMap(({ statuses }) => statuses).map(({ id, group }) => [id, group])),
+    [spaces],
+  );
   const filters = filtering?.filters;
   const isShown = (item: Item, activeBlockerCounts: Record<string, number>) =>
     item.archivedAt === null &&
     shows(item.spaceId) &&
     (filters
-      ? matchesFilters(item, filters, { todayKey, closedStatusIds, activeBlockerCounts })
+      ? matchesFilters(item, filters, {
+          todayKey,
+          statusGroupById,
+          closedStatusIds,
+          activeBlockerCounts,
+        })
       : !hidesDone || !isClosed(item));
 
   const found = useCalendarItems(shownSpaceId, period);
@@ -228,7 +237,7 @@ export function Calendar(props: {
   };
   /** Where the items without a day come from. */
   const params = {
-    ...(filters ? toListParams(filters, todayKey) : {}),
+    ...(filters ? toListParams(filters, todayKey, closedStatusIds) : {}),
     spaceId: shownSpaceId,
   };
 

@@ -126,6 +126,7 @@ import type {
   UpdateCycleInput,
   UpdateFieldDefinitionInput,
   UpdateFirstStepsInput,
+  UpdateFocusSessionInput,
   UpdateHabitInput,
   UpdateItemCommentInput,
   UpdateItemInput,
@@ -186,7 +187,7 @@ import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import * as itemsDomain from "./items.ts";
 import * as labelsDomain from "./labels.ts";
 import { buildSafeFtsQuery, type ItemRow, mapItemRow } from "./mappers.ts";
-import { summarizeDays } from "./metrics.ts";
+import { exportFocusSessionsCsv, summarizeDays, summarizeRange } from "./metrics.ts";
 import { resolveSafeMirrorDir } from "./mirrorPaths.ts";
 import * as modulesDomain from "./modules.ts";
 import * as pagesDomain from "./pages.ts";
@@ -1034,6 +1035,7 @@ export class B4WorkCore {
       fromDateKey?: string;
       toDateKey?: string;
       itemId?: string;
+      spaceId?: string | null;
       limit?: number;
     } = {},
   ): FocusSession[] {
@@ -1339,6 +1341,14 @@ export class B4WorkCore {
 
   deleteFocusSession(id: string, options: MutationOptions = {}): void {
     focusDomain.deleteFocusSession(this.ctx, id, options);
+  }
+
+  updateFocusSession(
+    id: string,
+    input: UpdateFocusSessionInput,
+    options: MutationOptions = {},
+  ): FocusSession {
+    return focusDomain.updateFocusSession(this.ctx, id, input, options);
   }
 
   logManualFocusSession(
@@ -1906,12 +1916,42 @@ export class B4WorkCore {
     return listSearchResults(this.ctx, ids);
   }
 
-  getMetricsSummary(options: { days?: number; dateKey?: string } = {}): MetricsSummary {
+  getMetricsSummary(
+    options: {
+      days?: number;
+      dateKey?: string;
+      from?: string;
+      to?: string;
+      spaceId?: string | null;
+      agentSpaceScope?: AgentSpaceScope;
+    } = {},
+  ): MetricsSummary {
     this.assertModuleEnabled("metrics");
+    if (options.from || options.to) {
+      const to = options.to ?? options.dateKey ?? this.todayDateKey();
+      const from = options.from ?? to;
+      return summarizeRange(this.ctx, {
+        from,
+        to,
+        spaceId: options.spaceId,
+        agentSpaceScope: options.agentSpaceScope,
+      });
+    }
     return summarizeDays(this.ctx, {
       days: options.days ?? 14,
       dateKey: options.dateKey ?? this.todayDateKey(),
+      spaceId: options.spaceId,
+      agentSpaceScope: options.agentSpaceScope,
     });
+  }
+
+  exportFocusSessionsCsv(options: {
+    from: string;
+    to: string;
+    spaceId?: string | null;
+    agentSpaceScope?: AgentSpaceScope;
+  }): string {
+    return exportFocusSessionsCsv(this.ctx, options);
   }
 
   exportCalendarIcs(options?: CalendarIcsExportOptions): string {

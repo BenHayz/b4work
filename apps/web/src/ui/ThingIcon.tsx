@@ -2,6 +2,7 @@ import {
   Archive,
   Bot,
   Calendar,
+  CalendarOff,
   CheckCircle2,
   Circle,
   Clock,
@@ -11,16 +12,19 @@ import {
   Hourglass,
   Lock,
   type LucideIcon,
+  Play,
 } from "lucide-react";
 
 const VIEW_ICONS: Record<string, LucideIcon> = {
   archive: Archive,
   bot: Bot,
   calendar: Calendar,
+  "calendar-off": CalendarOff,
   clock: Clock,
   flame: Flame,
   hourglass: Hourglass,
   lock: Lock,
+  play: Play,
 };
 
 export const viewIcon = (name?: string): LucideIcon => VIEW_ICONS[name ?? ""] ?? Filter;

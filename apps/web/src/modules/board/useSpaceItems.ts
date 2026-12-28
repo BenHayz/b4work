@@ -1,3 +1,4 @@
+import type { StatusGroup } from "@b4work/contracts";
 import { useMemo, useRef } from "react";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
@@ -18,9 +19,10 @@ export function useSpaceItems(
   enabled: boolean,
   closedStatusIds?: ReadonlySet<string>,
   sort?: SpaceSort,
-  options?: { allowSubtasks?: boolean },
+  options?: { allowSubtasks?: boolean; statusGroupById?: ReadonlyMap<string, StatusGroup> },
 ) {
   const allowSubtasks = options?.allowSubtasks ?? false;
+  const statusGroupById = options?.statusGroupById;
   const todayKey = useTodayDateKey();
   const typedText = filters.filterText.trim();
   const settledText = useSettled(typedText);
@@ -29,14 +31,14 @@ export function useSpaceItems(
   const wantsSubtasks = allowSubtasks && includesSubtasks(filters);
   const params = useMemo(
     () => ({
-      ...toListParams({ ...filters, filterText }, todayKey),
+      ...toListParams({ ...filters, filterText }, todayKey, closedStatusIds),
       spaceId,
       topLevelOnly: !queryIncludesSubtasks,
       ...(sort
         ? { sortBy: sort.key, sortDir: (sort.ascending ? "asc" : "desc") as "asc" | "desc" }
         : { openFirst: true, includeCounts: true, date: todayKey }),
     }),
-    [filters, filterText, todayKey, spaceId, sort, queryIncludesSubtasks],
+    [filters, filterText, todayKey, spaceId, sort, queryIncludesSubtasks, closedStatusIds],
   );
   const found = useItemPages({ queryKey: queryKeys.spaceItems(spaceId), params, enabled });
 
@@ -51,11 +53,20 @@ export function useSpaceItems(
           (wantsSubtasks || item.parentId === null) &&
           matchesFilters(item, filters, {
             todayKey,
+            statusGroupById,
             closedStatusIds,
             activeBlockerCounts: shown.activeBlockerCounts,
           }),
       ),
-    [shown.items, shown.activeBlockerCounts, filters, todayKey, closedStatusIds, wantsSubtasks],
+    [
+      shown.items,
+      shown.activeBlockerCounts,
+      filters,
+      todayKey,
+      statusGroupById,
+      closedStatusIds,
+      wantsSubtasks,
+    ],
   );
   const isCurrent = found.isLoaded && filterText === typedText;
   const remaining = isCurrent ? found.remaining : 0;

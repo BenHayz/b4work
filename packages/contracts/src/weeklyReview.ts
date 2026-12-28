@@ -11,6 +11,12 @@ export function daysOfWeek(week: ReviewedWeek, todayKey: string): { from: string
   return { from, to: shiftDateKey(from, 6) };
 }
 
+/** Monday–Sunday week containing `dateKey` (such as any past week in Weekly review). */
+export function daysOfWeekContaining(dateKey: string): { from: string; to: string } {
+  const from = mondayOf(dateKey);
+  return { from, to: shiftDateKey(from, 6) };
+}
+
 /** Until Wednesday there is little to say about the new week, so it is the one before. */
 export function weekToReview(todayKey: string): ReviewedWeek {
   return diffDateKeys(mondayOf(todayKey), todayKey) < 3 ? "last" : "this";

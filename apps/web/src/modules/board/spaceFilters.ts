@@ -4,12 +4,22 @@ import type {
   Label,
   SpaceSavedView,
   Status,
+  StatusGroup,
   TableSortKey,
-  WaitingOnFilter,
 } from "@b4work/contracts";
-import { dueDatesOf } from "@b4work/contracts/smartViews";
+import {
+  ACTIVITY_WINDOWS,
+  BLOCKED_STATES,
+  DUE_WINDOWS,
+  ESTIMATE_FILTERS,
+  matchesItemFilter,
+  PLANNED_WINDOWS,
+  resolveItemFilterToListQuery,
+  type UnifiedItemFilter,
+  UPDATED_WINDOWS,
+} from "@b4work/contracts/itemFilters";
+import { STATUS_KINDS } from "@b4work/contracts/statuses";
 import type { ListItemsParams } from "../../lib/api.ts";
-import { BLOCKED_STATES, DUE_WINDOWS } from "../../lib/filterChoices.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
 
@@ -24,10 +34,17 @@ export interface SpaceSort {
 export const NO_FILTERS: SpaceFilters = {
   filterText: "",
   statusIds: [],
+  statusGroups: [],
   priorities: [],
   waitingOn: [],
   labelIds: [],
-  dueWindow: "any",
+  noLabel: false,
+  planned: [],
+  dueWindows: [],
+  estimates: [],
+  createdWindow: "any",
+  updatedWindow: "any",
+  completedWindow: "any",
   blockedState: "all",
   showCompleted: true,
 };
@@ -58,71 +75,92 @@ export function sameFilters(a: SpaceFilters, b: SpaceFilters): boolean {
   );
 }
 
-/** Nothing that is completed is still due or blocked, so these filters are about open items only. */
-const showsClosed = ({ showCompleted, dueWindow, blockedState }: SpaceFilters) =>
-  showCompleted && dueWindow === "any" && blockedState !== "blocked";
+/** Whether any of the secondary filters inside "More filters" are active. */
+export function hasMoreFilters(filters: SpaceFilters): boolean {
+  return (
+    filters.planned.length > 0 ||
+    filters.estimates.length > 0 ||
+    filters.createdWindow !== "any" ||
+    filters.updatedWindow !== "any" ||
+    filters.completedWindow !== "any"
+  );
+}
+
+function toUnifiedFilter(filters: SpaceFilters): UnifiedItemFilter {
+  return {
+    filterText: filters.filterText,
+    statusIds: filters.statusIds,
+    statusGroups: filters.statusGroups,
+    priorities: filters.priorities,
+    waitingOn: filters.waitingOn,
+    labelIds: filters.labelIds,
+    noLabel: filters.noLabel,
+    planned: filters.planned,
+    dueWindows: filters.dueWindows,
+    estimates: filters.estimates,
+    createdWindow: filters.createdWindow,
+    updatedWindow: filters.updatedWindow,
+    completedWindow: filters.completedWindow,
+    blockedState: filters.blockedState,
+    includeCompleted: filters.showCompleted,
+  };
+}
 
 /**
  * Whether Space filters should also include matching subtasks (in List and Table views).
- * Text search, labels, priority, waiting-on, blocked, and due-date filters bring in matching
- * subtasks — unless a Space workflow stage status filter is active (subtasks don't use stages).
- * A status filter alone, hiding completed items alone, or no filters stay top-level only.
+ * Non-status filters and text search bring in matching subtasks — unless a Space workflow
+ * stage status filter is active (subtasks don't use Space stages).
  */
 export function includesSubtasks(filters: SpaceFilters): boolean {
   if (filters.statusIds.length > 0) return false;
   return (
     filters.filterText.trim() !== "" ||
+    filters.statusGroups.length > 0 ||
     filters.labelIds.length > 0 ||
+    filters.noLabel ||
     filters.priorities.length > 0 ||
     filters.waitingOn.length > 0 ||
-    filters.blockedState !== "all" ||
-    filters.dueWindow !== "any"
+    filters.planned.length > 0 ||
+    filters.dueWindows.length > 0 ||
+    filters.estimates.length > 0 ||
+    filters.createdWindow !== "any" ||
+    filters.updatedWindow !== "any" ||
+    filters.completedWindow !== "any" ||
+    filters.blockedState !== "all"
   );
 }
 
-/** Whether filters let an item through, as far as the app can tell without asking the server. */
+/** Whether filters let an item through, using the shared filter rules. */
 export function matchesFilters(
   item: Item,
   filters: SpaceFilters,
   known: {
     todayKey: string;
+    statusGroupById?: ReadonlyMap<string, StatusGroup>;
     closedStatusIds?: ReadonlySet<string>;
     activeBlockerCounts?: Record<string, number>;
   },
 ): boolean {
-  const isAnyOf = <T>(chosen: readonly T[], value: T) =>
-    chosen.length === 0 || chosen.includes(value);
-  const isClosed =
-    item.completedAt !== null || Boolean(known.closedStatusIds?.has(item.statusId ?? ""));
-  const isBlocked = !isClosed && (known.activeBlockerCounts?.[item.id] ?? 0) > 0;
-  const { dueAfter, dueBefore } = dueDatesOf(filters.dueWindow, known.todayKey);
-  const dueKey = item.dueAt?.slice(0, 10);
-  return (
-    item.title.toLowerCase().includes(filters.filterText.trim().toLowerCase()) &&
-    (filters.statusIds.length === 0 ||
-      (item.parentId === null && filters.statusIds.includes(item.statusId ?? ""))) &&
-    isAnyOf(filters.priorities, item.priority) &&
-    isAnyOf<WaitingOnFilter>(filters.waitingOn, item.waitingOn ?? "none") &&
-    (filters.labelIds.length === 0 || item.labelIds.some((id) => filters.labelIds.includes(id))) &&
-    (showsClosed(filters) || !isClosed) &&
-    (!dueAfter || (dueKey !== undefined && dueKey >= dueAfter)) &&
-    (!dueBefore || (dueKey !== undefined && dueKey <= dueBefore)) &&
-    (filters.blockedState === "all" || isBlocked === (filters.blockedState === "blocked"))
-  );
+  return matchesItemFilter(item, toUnifiedFilter(filters), known);
 }
 
-export function toListParams(filters: SpaceFilters, todayKey: string): ListItemsParams {
+export function toListParams(
+  filters: SpaceFilters,
+  todayKey: string,
+  closedStatusIds?: ReadonlySet<string>,
+): ListItemsParams {
+  const resolved = resolveItemFilterToListQuery(toUnifiedFilter(filters), todayKey, {
+    closedStatusIds,
+  });
   return {
     titleContains: filters.filterText.trim(),
     statusId: filters.statusIds,
-    ...(filters.statusIds.length > 0 ? { topLevelOnly: true } : {}),
     priority: filters.priorities,
     waitingOn: filters.waitingOn,
     labelId: filters.labelIds,
-    ...dueDatesOf(filters.dueWindow, todayKey),
-    includeCompleted: showsClosed(filters),
     blockedOnly: filters.blockedState === "blocked",
     unblockedOnly: filters.blockedState === "unblocked",
+    ...resolved,
   };
 }
 
@@ -140,7 +178,7 @@ export function newItemDefaults(
     ...(status ? { statusId: status.id } : {}),
     ...(priority ? { priority } : {}),
     ...(waitingOn && waitingOn !== "none" ? { waitingOn } : {}),
-    ...(filters.labelIds.length === 1 ? { labelIds: filters.labelIds } : {}),
+    ...(!filters.noLabel && filters.labelIds.length === 1 ? { labelIds: filters.labelIds } : {}),
   };
 }
 
@@ -171,17 +209,30 @@ export function describeFilters(
     statuses.filter((st) => filters.statusIds.includes(st.id)).map((st) => st.name),
     { statusIds: [] },
   );
+  add(
+    "How far",
+    STATUS_KINDS.filter((kind) => filters.statusGroups.includes(kind.group)).map(
+      (kind) => kind.name,
+    ),
+    { statusGroups: [] },
+  );
   add("Priority", namesOf(PRIORITIES, filters.priorities), { priorities: [] });
   add("Waiting on", namesOf(waitingOnChoices(true), filters.waitingOn), { waitingOn: [] });
-  add(
-    "Label",
-    labels.filter((label) => filters.labelIds.includes(label.id)).map((label) => label.name),
-    { labelIds: [] },
-  );
-  add("Due", namesOf(DUE_WINDOWS, [filters.dueWindow]), { dueWindow: "any" });
+  const labelNames = labels
+    .filter((label) => filters.labelIds.includes(label.id))
+    .map((label) => label.name);
+  if (filters.noLabel) labelNames.push("No label");
+  add("Label", labelNames, { labelIds: [], noLabel: false });
+  add("Due", namesOf(DUE_WINDOWS, filters.dueWindows), { dueWindows: [] });
+  add("Planned", namesOf(PLANNED_WINDOWS, filters.planned), { planned: [] });
+  add("Estimate", namesOf(ESTIMATE_FILTERS, filters.estimates), { estimates: [] });
+  add("Added", namesOf(ACTIVITY_WINDOWS, [filters.createdWindow]), { createdWindow: "any" });
+  add("Changed", namesOf(UPDATED_WINDOWS, [filters.updatedWindow]), { updatedWindow: "any" });
+  add("Finished", namesOf(ACTIVITY_WINDOWS, [filters.completedWindow]), { completedWindow: "any" });
   const blocked = BLOCKED_STATES.find(({ value }) => value === filters.blockedState);
   if (blocked) active.push({ field: blocked.label, off: { blockedState: "all" } });
-  if (!filters.showCompleted)
+  if (!filters.showCompleted) {
     active.push({ field: "Without completed", off: { showCompleted: true } });
+  }
   return active;
 }

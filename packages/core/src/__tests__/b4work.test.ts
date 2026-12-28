@@ -3422,9 +3422,9 @@ describe("B4WorkCore (hardened)", () => {
         }),
       ).toThrow(B4WorkError);
 
-      // Deleting the label gracefully clears labelId on read without crashing!
+      // Deleting the label gracefully clears labelIds on read without crashing!
       core.deleteLabel(lbl.id);
-      expect(core.getSmartView(sv.id)?.filter.labelId).toBeUndefined();
+      expect(core.getSmartView(sv.id)?.filter.labelIds).toEqual([]);
       core.deleteSmartView(sv.id);
       expect(core.listSmartViews()).toEqual([]);
     } finally {
@@ -3888,17 +3888,17 @@ describe("B4WorkCore (hardened)", () => {
         });
         const importedSv = freshCore.listSmartViews().find((v) => v.name === "Alpha Slice");
         expect(importedSv).toBeTruthy();
-        expect(importedSv?.filter.spaceId).toBeTruthy();
-        expect(importedSv?.filter.labelId).toBeTruthy();
+        expect(importedSv?.filter.spaceIds).toHaveLength(1);
+        expect(importedSv?.filter.labelIds).toHaveLength(1);
       } finally {
         freshCore.close();
       }
 
-      // Delete Space -> missingSpace: true, filter.spaceId preserved, rename succeeds, delete -> Undo restores!
+      // Delete Space -> missingSpace: true, filter.spaceIds preserved, rename succeeds, delete -> Undo restores!
       core.deleteSpace(spA.space.id);
       const staleSv = core.getSmartView(svSpace.id);
       expect(staleSv?.missingSpace).toBe(true);
-      expect(staleSv?.filter.spaceId).toBe(spA.space.id);
+      expect(staleSv?.filter.spaceIds).toEqual([spA.space.id]);
       expect(core.updateSmartView(svSpace.id, { name: "Alpha Renamed" }).name).toBe(
         "Alpha Renamed",
       );

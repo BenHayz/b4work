@@ -300,6 +300,7 @@ export const REVERSIBLE_ACTIONS = new Set([
   "focus.extended",
   "focus.completed",
   "focus.canceled",
+  "focus.updated",
   "focus.deleted",
   "focus.logged_manual",
   "focus.imported",

@@ -18,10 +18,12 @@ export function WeekNotes(props: {
   week: ReviewedWeek;
   /** The Monday of the week. */
   from: string;
+  /** Explicit Monday when reviewing an older week. */
+  weekStart?: string;
   todayKey: string;
   page: WeeklyReview["page"];
 }) {
-  const { week, from, todayKey, page } = props;
+  const { week, from, weekStart, todayKey, page } = props;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const buttonNoteId = useId();
@@ -33,7 +35,13 @@ export function WeekNotes(props: {
   const notesLength = notes?.length ?? 0;
   const isTooLong = notesLength > MAX_WEEK_NOTES_LENGTH;
   const save = useMutation({
-    mutationFn: () => api.writeWeeklyPage({ date: todayKey, week, notes }),
+    mutationFn: () =>
+      api.writeWeeklyPage({
+        date: todayKey,
+        week,
+        ...(weekStart ? { weekStart } : {}),
+        notes,
+      }),
     onSuccess: ({ page: saved }) => {
       setDraft(null);
       void queryClient.invalidateQueries({ queryKey: queryKeys.pagesPrefix });

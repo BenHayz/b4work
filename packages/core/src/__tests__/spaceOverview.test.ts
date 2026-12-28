@@ -40,7 +40,7 @@ describe("The overview of a Space", () => {
   it("counts what the list of the Space shows", () => {
     const soil = add("Order soil", { statusId: statusOf("in_progress") });
     add("Plant peas", { blockedByIds: [soil.id], dueAt: due("2026-12-20") });
-    add("Fix the fence", { dueAt: due("2026-12-29") });
+    add("Fix the fence", { dueAt: due("2026-12-28") });
     add("Ask the neighbor", { waitingOn: "other", dueAt: due(TODAY) });
     add("Design the beds", { waitingOn: "agent" });
     add("New shed", { waitingOn: "date" });

@@ -36,7 +36,7 @@ export function SearchFilters(props: {
           onChange={(type) => change({ type })}
         />
       )}
-      {!isInText("status") && filters.type !== "page" && (
+      {!isInText("status") && !isInText("statusGroup") && filters.type !== "page" && (
         <Pill
           pressed={filters.isOpenOnly}
           onClick={() => change({ isOpenOnly: !filters.isOpenOnly })}

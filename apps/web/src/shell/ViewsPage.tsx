@@ -1,6 +1,8 @@
-import type { BootstrapPayload, Item, SmartView, SmartViewFilter } from "@b4work/contracts";
+import type { BootstrapPayload, Item, SmartView } from "@b4work/contracts";
 import {
   BUILTIN_SMART_VIEWS,
+  EMPTY_SMART_VIEW_FILTER,
+  normalizeSmartViewFilter,
   resolveSmartViewFilterToListQuery,
 } from "@b4work/contracts/smartViews";
 import { formatWaitingDuration } from "@b4work/contracts/waiting";
@@ -50,12 +52,6 @@ import { UniversalBulkBar } from "./UniversalBulkBar.tsx";
 
 const FIRST_VIEW_ID = "builtin:high_priority";
 
-const NO_FILTER: SmartViewFilter = {
-  blockedState: "all",
-  dueWindow: "any",
-  includeCompleted: false,
-};
-
 const GROUPINGS = {
   none: "None",
   space: "Space",
@@ -82,10 +78,36 @@ const SORT_KEYS = {
 } as const satisfies Partial<Record<ItemSort["key"], string>>;
 type SortKey = keyof typeof SORT_KEYS;
 
+type ViewSort = (ItemSort & { key: SortKey }) | null;
+
+interface BuiltinViewPrefs {
+  groupBy?: Grouping;
+  sort?: ViewSort;
+}
+
 function readGrouping(stored: unknown): Grouping {
   // Older versions called it "court"
   const grouping = stored === "court" ? "waitingOn" : String(stored);
   return grouping in WAITING_OTHER_GROUPINGS ? (grouping as Grouping) : "none";
+}
+
+function readSort(stored: unknown): ViewSort {
+  const { key, ascending } = (stored ?? {}) as Partial<ItemSort>;
+  return key && key in SORT_KEYS ? { key: key as SortKey, ascending: ascending !== false } : null;
+}
+
+function readPrefsMap(stored: unknown): Record<string, BuiltinViewPrefs> {
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+  const result: Record<string, BuiltinViewPrefs> = {};
+  for (const [id, raw] of Object.entries(stored as Record<string, unknown>)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const entry = raw as Record<string, unknown>;
+    result[id] = {
+      groupBy: readGrouping(entry.groupBy),
+      sort: readSort(entry.sort),
+    };
+  }
+  return result;
 }
 
 function formatWaitingDetails(item: Item, todayKey: string): ReactNode | null {
@@ -103,12 +125,6 @@ function formatWaitingDetails(item: Item, todayKey: string): ReactNode | null {
   if (note) return <Bidi className="b4-bidi">{note}</Bidi>;
   if (duration) return `Waiting ${duration}`;
   return null;
-}
-
-/** Without a sort, the items stay in the order of their Space. */
-function readSort(stored: unknown): (ItemSort & { key: SortKey }) | null {
-  const { key, ascending } = (stored ?? {}) as Partial<ItemSort>;
-  return key && key in SORT_KEYS ? { key: key as SortKey, ascending: ascending !== false } : null;
 }
 
 export function ViewsPage(props: {
@@ -173,9 +189,16 @@ export function ViewsPage(props: {
   const savedView = savedViews.find((view) => view.id === viewId);
   const builtinView = builtinViews.find((view) => view.id === viewId);
   const title = savedView?.name ?? builtinView?.name ?? "";
-  const filter = savedView?.filter ?? builtinView?.filter ?? NO_FILTER;
+  const filter = useMemo(
+    () =>
+      savedView
+        ? normalizeSmartViewFilter(savedView.filter)
+        : (builtinView?.filter ?? EMPTY_SMART_VIEW_FILTER),
+    [savedView, builtinView],
+  );
   const isArchive = Boolean(builtinView?.archivedOnly);
-  const isWaitingOtherView = !isArchive && filter.waitingOn === "other";
+  const isWaitingOtherView =
+    !isArchive && filter.waitingOn.length === 1 && filter.waitingOn[0] === "other";
   const isSpaceDeleted = Boolean(savedView?.missingSpace);
 
   // While the editor is open, its view is null for a new one
@@ -204,8 +227,91 @@ export function ViewsPage(props: {
     },
   });
 
-  const [grouping, setGrouping] = useStoredState("b4work-views-groupby", readGrouping);
-  const [sort, setSort] = useStoredState("b4work-views-sort", readSort);
+  // Each built-in view keeps its own order and grouping locally; each saved view stores them on the view.
+  const [builtinPrefs, setBuiltinPrefs] = useStoredState("b4work-views-prefs", readPrefsMap);
+  const saveOrderMutation = useMutation({
+    mutationFn: ({
+      id,
+      patch,
+    }: {
+      id: string;
+      patch: { groupBy?: Grouping; sortBy?: SortKey | null; sortDir?: "asc" | "desc" };
+    }) => api.updateSmartView(id, patch),
+    onMutate: ({ id, patch }) => {
+      const previous = queryClient.getQueryData<{ smartViews: SmartView[] }>(
+        queryKeys.smartViews(),
+      );
+      queryClient.setQueryData(
+        queryKeys.smartViews(),
+        (prev: { smartViews: SmartView[] } | undefined) => {
+          if (!prev) return prev;
+          return {
+            smartViews: prev.smartViews.map((entry) =>
+              entry.id === id ? { ...entry, ...patch } : entry,
+            ),
+          };
+        },
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(queryKeys.smartViews(), context.previous);
+      }
+    },
+    onSuccess: ({ smartView }) => {
+      queryClient.setQueryData(
+        queryKeys.smartViews(),
+        (prev: { smartViews: SmartView[] } | undefined) =>
+          prev
+            ? {
+                smartViews: prev.smartViews.map((entry) =>
+                  entry.id === smartView.id ? smartView : entry,
+                ),
+              }
+            : prev,
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    },
+  });
+
+  const grouping: Grouping = savedView
+    ? readGrouping(savedView.groupBy)
+    : (builtinPrefs[viewId]?.groupBy ?? "none");
+  const sort: ViewSort = savedView
+    ? savedView.sortBy && savedView.sortBy in SORT_KEYS
+      ? { key: savedView.sortBy as SortKey, ascending: savedView.sortDir !== "desc" }
+      : null
+    : (builtinPrefs[viewId]?.sort ?? null);
+
+  function setGrouping(next: Grouping): void {
+    if (savedView) {
+      saveOrderMutation.mutate({ id: savedView.id, patch: { groupBy: next } });
+      return;
+    }
+    setBuiltinPrefs({
+      ...builtinPrefs,
+      [viewId]: { ...builtinPrefs[viewId], groupBy: next },
+    });
+  }
+
+  function setSort(next: ViewSort): void {
+    if (savedView) {
+      saveOrderMutation.mutate({
+        id: savedView.id,
+        patch: {
+          sortBy: next ? next.key : null,
+          sortDir: next ? (next.ascending ? "asc" : "desc") : "asc",
+        },
+      });
+      return;
+    }
+    setBuiltinPrefs({
+      ...builtinPrefs,
+      [viewId]: { ...builtinPrefs[viewId], sort: next },
+    });
+  }
+
   const [searchText, setSearchText] = useState("");
 
   const found = useItemPages({
@@ -286,6 +392,9 @@ export function ViewsPage(props: {
     ...(todayEnabled ? {} : { onScheduleToday: undefined, onScheduleTomorrow: undefined }),
     ...(canFocus ? {} : { onStartFocus: undefined }),
   });
+
+  const showsLastChange =
+    !isArchive && (filter.untouchedDays !== undefined || filter.updatedWindow === "not_30d");
 
   return (
     <div
@@ -505,7 +614,7 @@ export function ViewsPage(props: {
                                 {formatHumanDateKey(getLocalDateKey(new Date(item.archivedAt)))}
                               </span>
                             )}
-                            {!isArchive && filter.untouchedDays !== undefined && (
+                            {showsLastChange && (
                               <span className="text-2xs text-ink-muted">
                                 Last change{" "}
                                 {formatSinceDate(

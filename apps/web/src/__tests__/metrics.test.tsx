@@ -259,6 +259,76 @@ describe("focus time", () => {
     await waitFor(() => expect(number("Focus time")[1]).toBe("0m"));
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() => expect(number("Focus time")[1]).toBe("50m"));
+
+    // Clicking the duration opens the edit dialog and Undo reverts the edit
+    fireEvent.click(await screen.findByRole("button", { name: /^Edit 50m of focus/ }));
+    const editDialog = within(screen.getByRole("dialog", { name: "Edit focus session" }));
+    fireEvent.change(editDialog.getByLabelText("Minutes"), { target: { value: "65" } });
+    fireEvent.change(editDialog.getByLabelText("Note (optional)"), {
+      target: { value: "Deep pass" },
+    });
+    fireEvent.click(editDialog.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(number("Focus time")[1]).toBe("1h 5m"));
+    await screen.findByText("Deep pass");
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(number("Focus time")[1]).toBe("50m"));
+  });
+
+  it("supports past months, stepping arrows, yearly charts, Space click filter, By item, and CSV export (#99)", async () => {
+    const kitchen = await addSpace("Kitchen");
+    const garden = await addSpace("Garden");
+    const novTile = await finish("Tile backsplash", "2026-11-14", { spaceId: kitchen.id });
+    const novPaint = await finish("Paint trim", "2026-11-18", { spaceId: kitchen.id });
+    await finish("Prune roses", "2026-11-20", { spaceId: garden.id });
+    await finish("October prep", "2026-10-12", { spaceId: kitchen.id });
+    await api.logManualFocus({ actualMinutes: 90, dateKey: "2026-11-14", itemId: novTile.id });
+    await api.logManualFocus({ actualMinutes: 30, dateKey: "2026-11-18", itemId: novPaint.id });
+    await api.logManualFocus({
+      actualMinutes: 20,
+      dateKey: "2026-11-20",
+      label: "Weeding",
+      spaceId: garden.id,
+    });
+
+    await open();
+
+    // Last month shows November 2026 (3 items done, 1 in October before)
+    pick("Last month");
+    await waitFor(() =>
+      expect(number("Items done")).toEqual(["Items done", "3", "1 in the month before"]),
+    );
+    expect(bars("By Space")).toEqual({ Kitchen: "2", Garden: "1" });
+
+    // Clicking Kitchen under By Space filters Metrics to Kitchen only
+    fireEvent.click(section("By Space").getByRole("button", { name: "Kitchen" }));
+    await waitFor(() => expect(number("Items done")[1]).toBe("2"));
+    expect(screen.queryByRole("region", { name: "By Space" })).toBeNull();
+
+    // Focus time shows By item longest first and exports CSV
+    pick("Focus time");
+    await waitFor(() => expect(number("Focus time")[1]).toBe("2h"));
+    const byItemSection = section("By item");
+    const byItemRows = byItemSection
+      .getAllByRole("listitem")
+      .map((row) => textsIn(row, "span, button").slice(0, 2));
+    expect(byItemRows).toEqual([
+      ["1h 30m", "Tile backsplash"],
+      ["30m", "Paint trim"],
+    ]);
+
+    // Show all Spaces returns to all Spaces
+    fireEvent.click(screen.getByRole("button", { name: "Show all Spaces" }));
+    await waitFor(() => expect(number("Focus time")[1]).toBe("2h 20m"));
+
+    // Previous period arrow steps from November to October
+    pick("Items done");
+    fireEvent.click(screen.getByRole("button", { name: "Previous period" }));
+    await waitFor(() => expect(number("Items done")[1]).toBe("1"));
+
+    // This year groups the chart by month
+    pick("This year");
+    await screen.findByRole("heading", { name: "Each month" });
+    await waitFor(() => expect(number("Items done")[1]).toBe("4"));
   });
 });
 
@@ -354,5 +424,22 @@ describe("the figures", () => {
     expect(pickLines(60, true)).toEqual([0, 15, 30, 45, 60]);
     expect(pickLines(135, true)).toEqual([0, 60, 120, 180]);
     expect(pickLines(20_001, false).length).toBeLessThan(7);
+  });
+
+  it("groups full-year spans by month and handles short custom ranges in weekday averages", () => {
+    const yearCols = toColumns(
+      makeDays(365, () => 1),
+      series,
+      TODAY,
+    );
+    expect(yearCols.length).toBeGreaterThanOrEqual(12);
+    expect(yearCols.length).toBeLessThanOrEqual(13);
+
+    const shortAverages = averageByWeekday(
+      makeDays(3, () => 2),
+      series,
+    );
+    expect(shortAverages).toHaveLength(7);
+    expect(shortAverages.every(({ values }) => !Number.isNaN(values[0]))).toBe(true);
   });
 });

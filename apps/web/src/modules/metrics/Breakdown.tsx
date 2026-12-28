@@ -54,13 +54,14 @@ export function EachHabit(props: {
   );
 }
 
-/** What a Monday, a Tuesday and so on come to. */
+/** What a Monday, a Tuesday and so on come to. Omitted for ranges shorter than a week. */
 export function WeekdayAverages(props: {
   days: readonly MetricsDay[];
   series: readonly Series[];
   wording: Wording;
 }) {
   const { series, wording } = props;
+  if (props.days.length < 7) return null;
   return (
     <BarSection
       title="Average by weekday"
@@ -74,13 +75,16 @@ export function WeekdayAverages(props: {
   );
 }
 
-/** What each Space has of it. Says nothing when that is only one. */
+/** What each Space has of it. Clicking a Space filters Metrics to that Space. */
 export function BySpace(props: {
   spaces: readonly MetricsSpace[];
   series: ReadonlyArray<Series<MetricsTotals>>;
   wording: Wording;
+  hide?: boolean;
+  onSelectSpace?: (spaceId: string | null) => void;
 }) {
-  const { series, wording } = props;
+  const { series, wording, hide, onSelectSpace } = props;
+  if (hide) return null;
   const rows = props.spaces
     .map(({ space, ...totals }) => {
       const values = series.map(({ of }) => of(totals));
@@ -97,6 +101,7 @@ export function BySpace(props: {
         name: space ? <WithDot color={space.color} name={space.name} /> : "No Space",
         parts: toParts(series, values),
         text: wording.short(total),
+        onClick: onSelectSpace ? () => onSelectSpace(space?.id ?? null) : undefined,
       }))}
     />
   );

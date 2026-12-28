@@ -19,17 +19,21 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  type ActivityWindow,
   type ApproveSafeProposalsResult,
   actorName,
   agentName,
   agentRefName,
   type BackupOffsiteConfig,
+  type BlockedState,
   buildItemHandoffPrompt,
   CreateItemInputSchema,
   type Cycle,
   type CycleWithProgress,
   DateKeySchema,
+  type DueWindow,
   describeValidationError,
+  type EstimateFilter,
   type EventLogEntry,
   type FocusSession,
   formatBulkEndedRepeatNote,
@@ -50,6 +54,7 @@ import {
   type LinkedPageSummary,
   type ModuleId,
   type Page,
+  type PlannedWindow,
   type Proposal,
   type ProposalDiffSummary,
   type ProposalStatus,
@@ -74,6 +79,7 @@ import {
   type TrashEntityType,
   TrashEntityTypeSchema,
   type TrashEntry,
+  type UpdatedWindow,
 } from "@b4work/contracts";
 import { itemStatusName, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
@@ -964,12 +970,24 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
   let results: SearchResult[];
   let textQuery = rawQuery;
   let finalSpaceId: string | null | undefined;
+  let finalSpaceIds: Array<string | null> | undefined;
   let finalEntityType: SearchEntityFilter | undefined;
   let finalStatus: SearchStatusFilter | undefined;
+  let finalStatusGroups: StatusGroup[] | undefined;
   let finalPriority: ItemPriority | undefined;
+  let finalPriorities: ItemPriority[] | undefined;
   let finalWaitingOn: SearchWaitingFilter | undefined;
+  let finalWaitingOnList: SearchWaitingFilter[] | undefined;
   let finalLabelId: string | undefined;
   let finalLabelIds: string[] | undefined;
+  let finalNoLabel = false;
+  let finalPlanned: PlannedWindow[] | undefined;
+  let finalDueWindows: DueWindow[] | undefined;
+  let finalEstimates: EstimateFilter[] | undefined;
+  let finalCreatedWindow: Exclude<ActivityWindow, "any"> | undefined;
+  let finalUpdatedWindow: Exclude<UpdatedWindow, "any"> | undefined;
+  let finalCompletedWindow: Exclude<ActivityWindow, "any"> | undefined;
+  let finalBlockedState: Exclude<BlockedState, "all"> | undefined;
   const spaceNameById = new Map<string, string>();
   const labelNameById = new Map<string, string>();
 
@@ -998,16 +1016,28 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
 
     textQuery = parsed.textQuery;
     finalSpaceId = explicitSpaceId !== undefined ? explicitSpaceId : parsed.spaceId;
+    finalSpaceIds = explicitSpaceId !== undefined ? [explicitSpaceId] : parsed.spaceIds;
     finalEntityType =
       explicitEntityType !== undefined && explicitEntityType !== "all"
         ? explicitEntityType
         : parsed.entityType;
     finalStatus =
       explicitStatus !== undefined && explicitStatus !== "all" ? explicitStatus : parsed.status;
+    finalStatusGroups = parsed.statusGroups;
     finalPriority = explicitPriority ?? parsed.priority;
+    finalPriorities = explicitPriority ? [explicitPriority] : parsed.priorities;
     finalWaitingOn = explicitWaitingOn ?? parsed.waitingOn;
+    finalWaitingOnList = explicitWaitingOn ? [explicitWaitingOn] : parsed.waitingOnList;
     finalLabelId = parsed.labelId;
     finalLabelIds = parsed.labelIds;
+    finalNoLabel = Boolean(parsed.noLabel);
+    finalPlanned = parsed.planned;
+    finalDueWindows = parsed.dueWindows;
+    finalEstimates = parsed.estimates;
+    finalCreatedWindow = parsed.createdWindow;
+    finalUpdatedWindow = parsed.updatedWindow;
+    finalCompletedWindow = parsed.completedWindow;
+    finalBlockedState = parsed.blockedState;
     return true;
   };
 
@@ -1045,8 +1075,8 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
       const qs = new URLSearchParams();
       qs.set("q", textQuery);
       qs.set("limit", String(limit));
-      if (finalSpaceId !== undefined) {
-        qs.set("spaceId", finalSpaceId === null ? "null" : finalSpaceId);
+      if (finalSpaceIds && finalSpaceIds.length > 0) {
+        qs.set("spaceId", finalSpaceIds.map((s) => (s === null ? "null" : s)).join(","));
       }
       if (finalEntityType && finalEntityType !== "all") {
         qs.set("entityType", finalEntityType);
@@ -1054,13 +1084,30 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
       if (finalStatus && finalStatus !== "all") {
         qs.set("status", finalStatus);
       }
-      if (finalPriority) qs.set("priority", finalPriority);
-      if (finalWaitingOn) qs.set("waitingOn", finalWaitingOn);
+      if (finalStatusGroups && finalStatusGroups.length > 0) {
+        qs.set("statusGroup", finalStatusGroups.join(","));
+      }
+      if (finalPriorities && finalPriorities.length > 0) {
+        qs.set("priority", finalPriorities.join(","));
+      }
+      if (finalWaitingOnList && finalWaitingOnList.length > 0) {
+        qs.set("waitingOn", finalWaitingOnList.join(","));
+      }
       if (finalLabelIds && finalLabelIds.length > 1) {
         qs.set("labelIds", finalLabelIds.join(","));
       } else if (finalLabelId) {
         qs.set("labelId", finalLabelId);
       }
+      if (finalNoLabel) qs.set("noLabel", "true");
+      if (finalPlanned && finalPlanned.length > 0) qs.set("planned", finalPlanned.join(","));
+      if (finalDueWindows && finalDueWindows.length > 0) {
+        qs.set("dueWindow", finalDueWindows.join(","));
+      }
+      if (finalEstimates && finalEstimates.length > 0) qs.set("estimate", finalEstimates.join(","));
+      if (finalCreatedWindow) qs.set("createdWindow", finalCreatedWindow);
+      if (finalUpdatedWindow) qs.set("updatedWindow", finalUpdatedWindow);
+      if (finalCompletedWindow) qs.set("completedWindow", finalCompletedWindow);
+      if (finalBlockedState) qs.set("blockedState", finalBlockedState);
 
       const res = await httpJson<{ query?: string; results: SearchResult[] }>(
         conn,
@@ -1093,16 +1140,29 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
 
       results = core.search(textQuery, {
         limit,
-        ...(finalSpaceId !== undefined ? { spaceId: finalSpaceId } : {}),
+        ...(finalSpaceIds && finalSpaceIds.length > 0 ? { spaceIds: finalSpaceIds } : {}),
         ...(finalEntityType ? { entityType: finalEntityType } : {}),
         ...(finalStatus ? { status: finalStatus } : {}),
-        ...(finalPriority ? { priority: finalPriority } : {}),
-        ...(finalWaitingOn ? { waitingOn: finalWaitingOn } : {}),
+        ...(finalStatusGroups && finalStatusGroups.length > 0
+          ? { statusGroups: finalStatusGroups }
+          : {}),
+        ...(finalPriorities && finalPriorities.length > 0 ? { priorities: finalPriorities } : {}),
+        ...(finalWaitingOnList && finalWaitingOnList.length > 0
+          ? { waitingOnList: finalWaitingOnList }
+          : {}),
         ...(finalLabelIds && finalLabelIds.length > 0
           ? { labelIds: finalLabelIds }
           : finalLabelId
             ? { labelId: finalLabelId }
             : {}),
+        ...(finalNoLabel ? { noLabel: true } : {}),
+        ...(finalPlanned && finalPlanned.length > 0 ? { planned: finalPlanned } : {}),
+        ...(finalDueWindows && finalDueWindows.length > 0 ? { dueWindows: finalDueWindows } : {}),
+        ...(finalEstimates && finalEstimates.length > 0 ? { estimates: finalEstimates } : {}),
+        ...(finalCreatedWindow ? { createdWindow: finalCreatedWindow } : {}),
+        ...(finalUpdatedWindow ? { updatedWindow: finalUpdatedWindow } : {}),
+        ...(finalCompletedWindow ? { completedWindow: finalCompletedWindow } : {}),
+        ...(finalBlockedState ? { blockedState: finalBlockedState } : {}),
       });
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);

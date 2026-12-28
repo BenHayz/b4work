@@ -6,6 +6,7 @@ import {
   resolveSmartViewFilterToListQuery,
   type SmartView,
   type SmartViewFilter,
+  SmartViewFilterSchema,
   SmartViewSchema,
   type UpdateSmartViewInput,
 } from "@b4work/contracts";
@@ -74,26 +75,31 @@ export function listSmartViews(ctx: CoreContext): SmartView[] {
     ).map((r) => r.id),
   );
 
-  // Flag deleted spaceId via `missingSpace: true` (never silently widen to all Spaces!),
-  // while gracefully pruning deleted labelId references on read.
+  // Flag deleted spaceIds via `missingSpace: true` when no active Space remains (never silently widen
+  // to all Spaces!), while gracefully pruning deleted labelIds on read.
   return raw.map((v) => {
-    const isMissingSpace =
-      v.filter.spaceId !== undefined &&
-      v.filter.spaceId !== null &&
-      !activeSpaceIds.has(v.filter.spaceId);
-    const dropLabel = Boolean(v.filter.labelId && !activeLabelIds.has(v.filter.labelId));
-    if (!isMissingSpace && !dropLabel) {
+    const requestedSpaces = v.filter.spaceIds;
+    const activeSpaces = requestedSpaces.filter((sid) => sid === null || activeSpaceIds.has(sid));
+    const isMissingSpace = requestedSpaces.length > 0 && activeSpaces.length === 0;
+    const prunedSpaces =
+      requestedSpaces.length > 0 &&
+      activeSpaces.length > 0 &&
+      activeSpaces.length < requestedSpaces.length;
+    const activeLabels = v.filter.labelIds.filter((lid) => activeLabelIds.has(lid));
+    const droppedLabels = activeLabels.length !== v.filter.labelIds.length;
+
+    if (!isMissingSpace && !prunedSpaces && !droppedLabels) {
       if (!v.missingSpace) return v;
       const { missingSpace: _m, ...clean } = v;
       return clean;
     }
-    const { labelId: _l, ...restFilter } = v.filter;
     return {
       ...v,
       ...(isMissingSpace ? { missingSpace: true } : {}),
       filter: {
-        ...restFilter,
-        ...(!dropLabel && v.filter.labelId ? { labelId: v.filter.labelId } : {}),
+        ...v.filter,
+        ...(prunedSpaces ? { spaceIds: activeSpaces } : {}),
+        ...(droppedLabels ? { labelIds: activeLabels } : {}),
       },
     };
   });
@@ -135,7 +141,9 @@ export function runSmartView(
   const agentsMode =
     ctx.listEffectiveModules().find((m) => m.manifest.id === "agents")?.globalMode ?? "disabled";
   const isAboutAgents =
-    Boolean(builtin?.requiresAgents) || filter.waitingOn === "agent" || filter.hasAgentRef === true;
+    Boolean(builtin?.requiresAgents) ||
+    filter.waitingOn.includes("agent") ||
+    filter.hasAgentRef === true;
 
   if (isAboutAgents) {
     if (agentsMode === "disabled") {
@@ -143,19 +151,29 @@ export function runSmartView(
         moduleId: "agents",
       });
     }
-    if (filter.spaceId !== undefined && filter.spaceId !== null && !missingSpace) {
-      ctx.assertModuleEnabled("agents", filter.spaceId);
-    } else if (filter.spaceId === null && agentsMode !== "enabled") {
-      throw new B4WorkError(
-        "MODULE_DISABLED",
-        formatModuleDisabledMessage("agents", { perSpace: true, forNoSpace: true }),
-        { moduleId: "agents", spaceId: null },
+    if (!missingSpace && filter.spaceIds.length > 0) {
+      const anyAllowed = filter.spaceIds.some((sid) =>
+        sid === null ? agentsMode === "enabled" : ctx.isModuleEnabled("agents", sid),
       );
+      if (!anyAllowed) {
+        const firstSpace = filter.spaceIds[0];
+        if (firstSpace !== null && firstSpace !== undefined) {
+          ctx.assertModuleEnabled("agents", firstSpace);
+        } else {
+          throw new B4WorkError(
+            "MODULE_DISABLED",
+            formatModuleDisabledMessage("agents", { perSpace: true, forNoSpace: true }),
+            { moduleId: "agents", spaceId: null },
+          );
+        }
+      }
     }
   }
 
-  if (options.agentSpaceScope && filter.spaceId !== undefined && !missingSpace) {
-    ctx.assertAgentsAllowedForAgent(filter.spaceId);
+  if (options.agentSpaceScope && !missingSpace && filter.spaceIds.length > 0) {
+    for (const sid of filter.spaceIds) {
+      ctx.assertAgentsAllowedForAgent(sid);
+    }
   }
 
   if (missingSpace) {
@@ -172,8 +190,14 @@ export function runSmartView(
     };
   }
 
+  const resolvedQuery = resolveSmartViewFilterToListQuery(filter, todayKey, archivedOnly, {
+    sortBy: saved?.sortBy,
+    sortDir: saved?.sortDir,
+  });
+  const { date: resolvedDate, ...restQuery } = resolvedQuery;
   const listQuery = {
-    ...resolveSmartViewFilterToListQuery(filter, todayKey, archivedOnly),
+    ...restQuery,
+    dateKey: resolvedDate ?? todayKey,
     ...(options.agentSpaceScope ? { agentSpaceScope: options.agentSpaceScope } : {}),
   };
   const filterArgs = { ...listQuery, limit, offset };
@@ -192,7 +216,7 @@ export function runSmartView(
   };
 
   // Enforce per-Space Agents visibility (including Spaces explicitly overriding agents=false under global enabled)
-  if (isAboutAgents && filter.spaceId === undefined) {
+  if (isAboutAgents) {
     const allMatching = listItems(ctx, { ...listQuery, limit: 1000, offset: 0 }).filter((it) =>
       isAgentsAllowedForSpace(it.spaceId),
     );
@@ -240,12 +264,11 @@ export function createSmartView(
     if (existing.some((v) => v.name.trim().toLowerCase() === normName)) {
       throw new B4WorkError("CONFLICT", `There already is a view "${input.name.trim()}"`);
     }
-    if (
-      input.filter.spaceId !== undefined &&
-      input.filter.spaceId !== null &&
-      !ctx.getSpace(input.filter.spaceId)
-    ) {
-      throw new B4WorkError("NOT_FOUND", `Space not found: ${input.filter.spaceId}`);
+    const parsedFilter = SmartViewFilterSchema.parse(input.filter);
+    for (const sid of parsedFilter.spaceIds) {
+      if (sid !== null && !ctx.getSpace(sid)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${sid}`);
+      }
     }
 
     const now = ctx.nowIso();
@@ -254,7 +277,10 @@ export function createSmartView(
       name: input.name.trim(),
       icon: input.icon ?? "filter",
       color: input.color ?? "#6366f1",
-      filter: input.filter,
+      filter: parsedFilter,
+      ...(input.groupBy !== undefined ? { groupBy: input.groupBy } : {}),
+      ...(input.sortBy !== undefined ? { sortBy: input.sortBy } : {}),
+      ...(input.sortDir !== undefined ? { sortDir: input.sortDir } : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -295,15 +321,15 @@ export function updateSmartView(
     if (existing.some((v) => v.id !== id && v.name.trim().toLowerCase() === normName)) {
       throw new B4WorkError("CONFLICT", `There already is a view "${nextName}"`);
     }
-    const nextFilter = patch.filter ?? current.filter;
-    // A view whose Space was deleted can still get another name
-    if (
-      patch.filter !== undefined &&
-      nextFilter.spaceId !== undefined &&
-      nextFilter.spaceId !== null &&
-      !ctx.getSpace(nextFilter.spaceId)
-    ) {
-      throw new B4WorkError("NOT_FOUND", `Space not found: ${nextFilter.spaceId}`);
+    const nextFilter =
+      patch.filter !== undefined ? SmartViewFilterSchema.parse(patch.filter) : current.filter;
+    // A view whose Space was deleted can still get another name or sort/group
+    if (patch.filter !== undefined) {
+      for (const sid of nextFilter.spaceIds) {
+        if (sid !== null && !ctx.getSpace(sid)) {
+          throw new B4WorkError("NOT_FOUND", `Space not found: ${sid}`);
+        }
+      }
     }
 
     const updated: SmartView = SmartViewSchema.parse({
@@ -312,6 +338,9 @@ export function updateSmartView(
       icon: patch.icon ?? current.icon,
       color: patch.color ?? current.color,
       filter: nextFilter,
+      groupBy: patch.groupBy !== undefined ? patch.groupBy : current.groupBy,
+      sortBy: patch.sortBy !== undefined ? patch.sortBy : current.sortBy,
+      sortDir: patch.sortDir !== undefined ? patch.sortDir : current.sortDir,
       updatedAt: ctx.nowIso(),
     });
 
@@ -358,7 +387,7 @@ export function deleteSmartView(ctx: CoreContext, id: string, options: MutationO
 }
 
 /**
- * Remaps Smart Views whose `filter.labelId` matches one of `sourceIdSet` to `targetId`
+ * Remaps Smart Views whose `filter.labelIds` includes any of `sourceIdSet` to `targetId`
  * inside an existing transaction/batch (including views whose Space is currently in Trash).
  */
 export function remapSmartViewsLabelIds(
@@ -378,10 +407,13 @@ export function remapSmartViewsLabelIds(
 
   for (let i = 0; i < nextViews.length; i += 1) {
     const view = nextViews[i] as SmartView;
-    if (!view.filter.labelId || !sourceIdSet.has(view.filter.labelId)) continue;
+    if (!view.filter.labelIds.some((lid) => sourceIdSet.has(lid))) continue;
+    const nextLabelIds = Array.from(
+      new Set(view.filter.labelIds.map((lid) => (sourceIdSet.has(lid) ? targetId : lid))),
+    );
     const updated: SmartView = SmartViewSchema.parse({
       ...view,
-      filter: { ...view.filter, labelId: targetId },
+      filter: { ...view.filter, labelIds: nextLabelIds },
       updatedAt: now,
     });
     nextViews[i] = updated;
@@ -401,12 +433,26 @@ export function remapSmartViewsLabelIds(
   return updatedCount;
 }
 
+/** Upgrades a raw event patch (including pre-#98 single-value filters) to canonical SmartView fields. */
+export function normalizeSmartViewPatch(raw: Record<string, unknown>): Record<string, unknown> {
+  const full = SmartViewSchema.safeParse(raw);
+  if (full.success) return full.data as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...raw };
+  if ("filter" in out && out.filter && typeof out.filter === "object") {
+    const parsedFilter = SmartViewFilterSchema.safeParse(out.filter);
+    if (parsedFilter.success) out.filter = parsedFilter.data;
+  }
+  return out;
+}
+
 function assertSmartViewMatchesExpected(
   current: SmartView,
   expected: Record<string, unknown>,
 ): void {
-  for (const key of ["name", "icon", "color", "filter"] as const) {
-    if (key in expected && !deepEqual(current[key], expected[key])) {
+  const normalizedExpected = normalizeSmartViewPatch(expected);
+  const keys = ["name", "icon", "color", "filter", "groupBy", "sortBy", "sortDir"] as const;
+  for (const key of keys) {
+    if (key in normalizedExpected && !deepEqual(current[key], normalizedExpected[key])) {
       throw new B4WorkError(
         "CONFLICT",
         `Can't undo this: the view "${current.name}" was changed again later. Undo that first.`,

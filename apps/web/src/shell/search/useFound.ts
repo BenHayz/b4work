@@ -3,6 +3,7 @@ import { parseSearchQuery } from "@b4work/contracts/searchQuery";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { api } from "../../lib/api.ts";
+import { useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOnAnywhere } from "../../lib/modules.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useSettled } from "../../lib/useSettled.ts";
@@ -45,6 +46,7 @@ export function useFound(props: {
   limit: number;
 }) {
   const { filters, limit } = props;
+  const todayKey = useTodayDateKey();
   const readSearch = useReadSearch(props.bootstrap);
   const settled = useSettled(props.typed, 120);
   const {
@@ -56,6 +58,7 @@ export function useFound(props: {
   const options = {
     limit,
     includeArchived: true,
+    date: todayKey,
     entityType: filters.type === "all" ? undefined : filters.type,
     status: filters.isOpenOnly ? ("open" as const) : undefined,
     spaceId: filters.isHereOnly ? props.spaceId : undefined,

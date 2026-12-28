@@ -2,7 +2,7 @@ import type { MetricsSummary } from "@b4work/contracts";
 import { Link } from "@tanstack/react-router";
 import { EachHabit, SideBySide, WeekdayAverages } from "./Breakdown.tsx";
 import { DayChart } from "./DayChart.tsx";
-import { isByWeek, type Series, type Wording } from "./figures.ts";
+import { bucketDays, type Series, type Wording } from "./figures.ts";
 
 const SERIES: Series[] = [
   { name: "Habits done", color: "bg-accent", of: ({ habitsDone }) => habitsDone },
@@ -17,12 +17,13 @@ export function HabitDays(props: {
   todayKey: string;
   /** Without the page for all habits, they are only on in some Spaces. */
   hasPage: boolean;
+  isSpaceFiltered?: boolean;
 }) {
   const { days, habits } = props.summary;
   if (habits.length === 0) {
     return (
       <p className="text-sm text-ink-secondary">
-        You have no habits yet.{" "}
+        {props.isSpaceFiltered ? "No habits in this Space yet." : "You have no habits yet."}{" "}
         {props.hasPage && (
           <Link to="/habits" className="text-link">
             Start one
@@ -38,7 +39,7 @@ export function HabitDays(props: {
         series={SERIES}
         wording={WORDING}
         todayKey={props.todayKey}
-        atLeast={habits.length * (isByWeek(days) ? 7 : 1)}
+        atLeast={habits.length * bucketDays(days)}
       />
       <SideBySide>
         <EachHabit title="Each habit" habits={habits} hasPage={props.hasPage} />

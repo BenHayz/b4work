@@ -1,18 +1,31 @@
-import type {
-  ItemPriority,
-  ModuleId,
-  PageKind,
-  SearchEntityFilter,
-  SearchResult,
-  SearchStatusFilter,
-  SearchWaitingFilter,
-  WaitingOn,
+import {
+  type ActivityWindow,
+  activityDatesOf,
+  type BlockedState,
+  type DueWindow,
+  dueDatesOf,
+  type EstimateFilter,
+  type ItemPriority,
+  type ModuleId,
+  type PageKind,
+  type PlannedWindow,
+  plannedBoundsOf,
+  type SearchEntityFilter,
+  type SearchResult,
+  type SearchStatusFilter,
+  type SearchWaitingFilter,
+  type StatusGroup,
+  shiftDateKey,
+  type UpdatedWindow,
+  updatedDatesOf,
+  type WaitingOn,
 } from "@b4work/contracts";
 import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import type { AgentSpaceScope, CoreContext } from "./context.ts";
 import { excerptAroundWords } from "./excerpts.ts";
 import { createItemTitleResolver } from "./itemBacklinks.ts";
-import { IS_OPEN_SQL, ITEM_PARENT_TITLE_SQL } from "./itemSql.ts";
+import { IS_BLOCKED_SQL, IS_OPEN_SQL, ITEM_PARENT_TITLE_SQL } from "./itemSql.ts";
+import { startOfDay } from "./items.ts";
 import { buildSafeFtsQuery, toIdRange } from "./mappers.ts";
 import { listSpaces } from "./spaces.ts";
 
@@ -20,13 +33,27 @@ export interface SearchOptions {
   limit?: number;
   /** `null` only finds what is in no Space. */
   spaceId?: string | null;
+  /** Multi-Space filter (takes precedence over `spaceId` when non-empty). */
+  spaceIds?: ReadonlyArray<string | null>;
   agentSpaceScope?: AgentSpaceScope;
   entityType?: SearchEntityFilter;
   status?: SearchStatusFilter;
+  statusGroups?: readonly StatusGroup[];
   priority?: ItemPriority;
+  priorities?: readonly ItemPriority[];
   waitingOn?: SearchWaitingFilter;
+  waitingOnList?: readonly SearchWaitingFilter[];
   labelId?: string;
   labelIds?: readonly string[];
+  noLabel?: boolean;
+  planned?: readonly PlannedWindow[];
+  dueWindows?: readonly DueWindow[];
+  estimates?: readonly EstimateFilter[];
+  createdWindow?: ActivityWindow;
+  updatedWindow?: UpdatedWindow;
+  completedWindow?: ActivityWindow;
+  blockedState?: BlockedState;
+  dateKey?: string;
   /** Also finds archived items, after the others that fit as well. */
   includeArchived?: boolean;
 }
@@ -36,9 +63,29 @@ export interface TrashSearchCountOptions extends SearchOptions {
   includeHabits?: boolean;
 }
 
+function resolveSpaceIds(options: SearchOptions): Array<string | null> | undefined {
+  if (options.spaceIds && options.spaceIds.length > 0) {
+    return Array.from(new Set(options.spaceIds));
+  }
+  if (options.spaceId !== undefined) return [options.spaceId];
+  return undefined;
+}
+
 function resolveLabelIds(options: SearchOptions): string[] {
   return Array.from(
     new Set([...(options.labelIds ?? []), ...(options.labelId ? [options.labelId] : [])]),
+  );
+}
+
+function resolvePriorities(options: SearchOptions): ItemPriority[] {
+  return Array.from(
+    new Set([...(options.priorities ?? []), ...(options.priority ? [options.priority] : [])]),
+  );
+}
+
+function resolveWaitingList(options: SearchOptions): SearchWaitingFilter[] {
+  return Array.from(
+    new Set([...(options.waitingOnList ?? []), ...(options.waitingOn ? [options.waitingOn] : [])]),
   );
 }
 
@@ -94,12 +141,9 @@ export function search(
 ): SearchResult[] {
   const query = buildSafeFtsQuery(typed);
   const isFiltered =
-    options.spaceId !== undefined ||
+    resolveSpaceIds(options) !== undefined ||
     (options.entityType ?? "all") !== "all" ||
-    (options.status ?? "all") !== "all" ||
-    options.priority !== undefined ||
-    options.waitingOn !== undefined ||
-    resolveLabelIds(options).length > 0;
+    asksForItems(options);
   if (!query && !isFiltered) return [];
 
   const limit = Math.max(1, Math.min(options.limit ?? 20, 100));
@@ -189,15 +233,24 @@ export function countTrashSearchMatches(
   return total;
 }
 
-/** Pages have no status, priority, label, and nobody they wait for. */
+/** Pages have no status, priority, label, schedule, due date, estimate, or waiting-on state. */
 function asksForItems(options: SearchOptions): boolean {
   if (options.entityType === "page") return false;
   return (
     options.entityType === "item" ||
     (options.status ?? "all") !== "all" ||
-    options.priority !== undefined ||
-    options.waitingOn !== undefined ||
-    resolveLabelIds(options).length > 0
+    (options.statusGroups?.length ?? 0) > 0 ||
+    resolvePriorities(options).length > 0 ||
+    resolveWaitingList(options).length > 0 ||
+    resolveLabelIds(options).length > 0 ||
+    Boolean(options.noLabel) ||
+    (options.planned?.length ?? 0) > 0 ||
+    (options.dueWindows?.length ?? 0) > 0 ||
+    (options.estimates?.length ?? 0) > 0 ||
+    (options.createdWindow !== undefined && options.createdWindow !== "any") ||
+    (options.updatedWindow !== undefined && options.updatedWindow !== "any") ||
+    (options.completedWindow !== undefined && options.completedWindow !== "any") ||
+    (options.blockedState !== undefined && options.blockedState !== "all")
   );
 }
 
@@ -444,6 +497,19 @@ function countTrashedPages(
   return row.cnt;
 }
 
+function spaceListCondition(column: string, spaceIds: ReadonlyArray<string | null>): Condition {
+  const hasNull = spaceIds.includes(null);
+  const nonNull = spaceIds.filter((s): s is string => typeof s === "string");
+  if (hasNull && nonNull.length > 0) {
+    const ph = nonNull.map(() => "?").join(", ");
+    return { sql: `${column} IS NULL OR ${column} IN (${ph})`, values: nonNull };
+  }
+  if (hasNull) return { sql: `${column} IS NULL`, values: [] };
+  if (nonNull.length === 1) return { sql: `${column} = ?`, values: [nonNull[0] as string] };
+  const ph = nonNull.map(() => "?").join(", ");
+  return { sql: `${column} IN (${ph})`, values: nonNull };
+}
+
 function countTrashedHabits(
   ctx: CoreContext,
   options: SearchOptions,
@@ -451,8 +517,11 @@ function countTrashedHabits(
   words: readonly string[],
 ): number {
   const scope = scopeOf(ctx, "habits");
-  const { spaceId, agentSpaceScope } = options;
-  if (spaceId === undefined ? scope.isEmpty : !scope.includes(spaceId)) return 0;
+  const spaceIds = resolveSpaceIds(options);
+  const { agentSpaceScope } = options;
+  if (spaceIds === undefined ? scope.isEmpty : !spaceIds.some((sid) => scope.includes(sid))) {
+    return 0;
+  }
   const conditions: Condition[] = [
     { sql: "h.deleted_at IS NOT NULL", values: [] },
     scope.where("h.space_id"),
@@ -462,8 +531,7 @@ function countTrashedHabits(
     if (!scoped) return 0;
     conditions.push(scoped);
   }
-  if (spaceId === null) conditions.push({ sql: "h.space_id IS NULL", values: [] });
-  else if (spaceId !== undefined) conditions.push({ sql: "h.space_id = ?", values: [spaceId] });
+  if (spaceIds !== undefined) conditions.push(spaceListCondition("h.space_id", spaceIds));
   const filter = all(conditions);
   const rows = ctx.conn.db
     .prepare(`SELECT h.id, h.title, h.description FROM habits h WHERE ${filter.sql}`)
@@ -522,9 +590,15 @@ function whereItems(
       values: [],
     },
   ];
-  const add = (sql: string, ...values: string[]) => conditions.push({ sql, values });
-  const { spaceId, agentSpaceScope, status, priority, waitingOn } = options;
+  const add = (sql: string, ...values: Array<string | number>) => conditions.push({ sql, values });
+  const todayKey = options.dateKey ?? ctx.todayDateKey();
+  const spaceIds = resolveSpaceIds(options);
+  const priorities = resolvePriorities(options);
+  const waitingList = resolveWaitingList(options);
   const labelIds = resolveLabelIds(options);
+  const { agentSpaceScope, status, statusGroups, noLabel, planned, dueWindows, estimates } =
+    options;
+
   if (agentSpaceScope !== undefined) {
     const scoped = agentScopeCondition("i.space_id", agentSpaceScope);
     if (!scoped) return null;
@@ -532,44 +606,177 @@ function whereItems(
   }
   if (!options.includeArchived) add("i.archived_at IS NULL");
   if (!ctx.isModuleEnabled("intake")) add("i.space_id IS NOT NULL OR i.type != 'intake'");
-  if (spaceId === null) add("i.space_id IS NULL");
-  else if (spaceId !== undefined) add("i.space_id = ?", spaceId);
+  if (spaceIds !== undefined) conditions.push(spaceListCondition("i.space_id", spaceIds));
+
   if (status === "open") add(`${IS_OPEN_SQL} AND i.archived_at IS NULL`);
-  if (status === "done") add(`NOT ${IS_OPEN_SQL}`);
-  if (priority !== undefined) add("i.priority = ?", priority);
-  if (labelIds.length === 1) {
+  // `is:done` finds completed/done items only — never canceled items (#98).
+  if (status === "done")
+    add(
+      `(i.completed_at IS NOT NULL OR st."group" = 'done') AND COALESCE(st."group", '') != 'canceled'`,
+    );
+
+  if (statusGroups && statusGroups.length > 0) {
+    const ph = statusGroups.map(() => "?").join(", ");
+    const parts: string[] = [`st."group" IN (${ph})`];
+    const vals: string[] = [...statusGroups];
+    if (statusGroups.includes("done")) {
+      parts.push("(i.status_id IS NULL AND i.completed_at IS NOT NULL)");
+    }
+    if (statusGroups.includes("todo")) {
+      parts.push("(i.status_id IS NULL AND i.completed_at IS NULL)");
+    }
+    add(parts.join(" OR "), ...vals);
+  }
+
+  if (priorities.length === 1) {
+    add("i.priority = ?", priorities[0] as string);
+  } else if (priorities.length > 1) {
+    add(`i.priority IN (${priorities.map(() => "?").join(", ")})`, ...priorities);
+  }
+
+  if (labelIds.length > 0 && noLabel) {
+    const ph = labelIds.map(() => "?").join(", ");
+    add(
+      `i.label_ids_json = '[]' OR EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value IN (${ph}))`,
+      ...labelIds,
+    );
+  } else if (noLabel) {
+    add("i.label_ids_json = '[]'");
+  } else if (labelIds.length === 1) {
     add(
       "EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)",
       labelIds[0] as string,
     );
   } else if (labelIds.length > 1) {
-    const placeholders = labelIds.map(() => "?").join(", ");
-    add(
-      `EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value IN (${placeholders}))`,
-      ...labelIds,
-    );
+    const ph = labelIds.map(() => "?").join(", ");
+    add(`EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value IN (${ph}))`, ...labelIds);
   }
-  if (waitingOn !== undefined) {
+
+  if (waitingList.length > 0) {
     // Where agents are off, nothing shows that something waits for one
-    const { sql: withAgents, values } = scopeOf(ctx, "agents").where("i.space_id");
+    const { sql: withAgents, values: agentValues } = scopeOf(ctx, "agents").where("i.space_id");
     const showsAgents = `(i.waiting_on = 'agent' AND ${withAgents})`;
-    if (waitingOn === "agent") add(showsAgents, ...values);
-    else if (waitingOn === "any") add(`i.waiting_on != 'agent' OR ${showsAgents}`, ...values);
-    else if (waitingOn === "none") {
-      add(`i.waiting_on IS NULL OR (i.waiting_on = 'agent' AND NOT ${showsAgents})`, ...values);
-    } else add("i.waiting_on = ?", waitingOn);
+    const parts: string[] = [];
+    const vals: Array<string | number> = [];
+    const plain = waitingList.filter((w) => w !== "agent" && w !== "any" && w !== "none");
+    if (waitingList.includes("agent")) {
+      parts.push(showsAgents);
+      vals.push(...agentValues);
+    }
+    if (waitingList.includes("any")) {
+      parts.push(`(i.waiting_on != 'agent' OR ${showsAgents})`);
+      vals.push(...agentValues);
+    }
+    if (waitingList.includes("none")) {
+      parts.push(`(i.waiting_on IS NULL OR (i.waiting_on = 'agent' AND NOT ${showsAgents}))`);
+      vals.push(...agentValues);
+    }
+    if (plain.length > 0) {
+      parts.push(`i.waiting_on IN (${plain.map(() => "?").join(", ")})`);
+      vals.push(...plain);
+    }
+    if (parts.length > 0) add(parts.join(" OR "), ...vals);
   }
+
+  if (planned && planned.length > 0) {
+    const { weekStart, weekEnd } = plannedBoundsOf(todayKey);
+    const parts: string[] = [];
+    const vals: string[] = [];
+    for (const w of planned) {
+      if (w === "none") parts.push("i.scheduled_for IS NULL");
+      else if (w === "today_or_before") {
+        parts.push("(i.scheduled_for IS NOT NULL AND i.scheduled_for <= ?)");
+        vals.push(todayKey);
+      } else if (w === "this_week") {
+        parts.push(
+          "(i.scheduled_for IS NOT NULL AND i.scheduled_for >= ? AND i.scheduled_for <= ?)",
+        );
+        vals.push(weekStart, weekEnd);
+      } else if (w === "after_this_week") {
+        parts.push("(i.scheduled_for IS NOT NULL AND i.scheduled_for > ?)");
+        vals.push(weekEnd);
+      }
+    }
+    if (parts.length > 0) add(parts.join(" OR "), ...vals);
+  }
+
+  if (dueWindows && dueWindows.length > 0) {
+    const parts: string[] = [];
+    const vals: string[] = [];
+    for (const w of dueWindows) {
+      if (w === "none") parts.push("i.due_at IS NULL");
+      else if (w === "has_due") parts.push("i.due_at IS NOT NULL");
+      else {
+        const { dueAfter, dueBefore } = dueDatesOf(w, todayKey);
+        if (dueAfter && dueBefore) {
+          parts.push(
+            "(i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) >= ? AND substr(i.due_at, 1, 10) <= ?)",
+          );
+          vals.push(dueAfter, dueBefore);
+        } else if (dueBefore) {
+          parts.push("(i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) <= ?)");
+          vals.push(dueBefore);
+        } else if (dueAfter) {
+          parts.push("(i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) >= ?)");
+          vals.push(dueAfter);
+        }
+      }
+    }
+    if (parts.length > 0) add(parts.join(" OR "), ...vals);
+  }
+
+  if (estimates && estimates.length > 0) {
+    const parts: string[] = [];
+    for (const est of estimates) {
+      if (est === "up_to_15m")
+        parts.push("(i.estimated_minutes IS NOT NULL AND i.estimated_minutes <= 15)");
+      else if (est === "up_to_60m")
+        parts.push("(i.estimated_minutes IS NOT NULL AND i.estimated_minutes <= 60)");
+      else if (est === "none") parts.push("i.estimated_minutes IS NULL");
+    }
+    if (parts.length > 0) add(parts.join(" OR "));
+  }
+
+  if (options.createdWindow && options.createdWindow !== "any") {
+    const { from, to } = activityDatesOf(options.createdWindow, todayKey);
+    if (from) add("i.created_at >= ?", startOfDay(from));
+    if (to) add("i.created_at < ?", startOfDay(shiftDateKey(to, 1)));
+  }
+
+  if (options.updatedWindow && options.updatedWindow !== "any") {
+    const { updatedFrom, updatedTo, updatedBefore } = updatedDatesOf(
+      options.updatedWindow,
+      todayKey,
+    );
+    if (updatedFrom) add("i.updated_at >= ?", startOfDay(updatedFrom));
+    if (updatedTo) add("i.updated_at < ?", startOfDay(shiftDateKey(updatedTo, 1)));
+    if (updatedBefore) add("i.updated_at < ?", startOfDay(shiftDateKey(updatedBefore, 1)));
+  }
+
+  if (options.completedWindow && options.completedWindow !== "any") {
+    const { from, to } = activityDatesOf(options.completedWindow, todayKey);
+    if (from) add("i.completed_at >= ?", startOfDay(from));
+    if (to) add("i.completed_at < ?", startOfDay(shiftDateKey(to, 1)));
+  }
+
+  if (options.blockedState === "blocked") add(IS_BLOCKED_SQL);
+  if (options.blockedState === "unblocked") add(`NOT ${IS_BLOCKED_SQL}`);
+
   return all(conditions);
 }
 
 /** Null when no page can be shown. */
 function wherePages(
   ctx: CoreContext,
-  { spaceId, agentSpaceScope }: SearchOptions,
+  options: SearchOptions,
   deleted: "active" | "trashed" = "active",
 ): Condition | null {
   const scope = scopeOf(ctx, "pages");
-  if (spaceId === undefined ? scope.isEmpty : !scope.includes(spaceId)) return null;
+  const spaceIds = resolveSpaceIds(options);
+  const { agentSpaceScope } = options;
+  if (spaceIds === undefined ? scope.isEmpty : !spaceIds.some((sid) => scope.includes(sid))) {
+    return null;
+  }
   const conditions: Condition[] = [
     {
       sql: deleted === "trashed" ? "p.deleted_at IS NOT NULL" : "p.deleted_at IS NULL",
@@ -582,8 +789,7 @@ function wherePages(
     if (!scoped) return null;
     conditions.push(scoped);
   }
-  if (spaceId === null) conditions.push({ sql: "p.space_id IS NULL", values: [] });
-  else if (spaceId !== undefined) conditions.push({ sql: "p.space_id = ?", values: [spaceId] });
+  if (spaceIds !== undefined) conditions.push(spaceListCondition("p.space_id", spaceIds));
   return all(conditions);
 }
 

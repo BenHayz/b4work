@@ -1,10 +1,16 @@
 import type { BootstrapPayload } from "@b4work/contracts";
-import { formatDateRange } from "@b4work/contracts/date";
+import { formatDateRange, mondayOf, shiftDateKey } from "@b4work/contracts/date";
 import { describeWork } from "@b4work/contracts/metrics";
-import { daysOfWeek, type ReviewedWeek } from "@b4work/contracts/weeklyReview";
+import {
+  daysOfWeek,
+  daysOfWeekContaining,
+  type ReviewedWeek,
+} from "@b4work/contracts/weeklyReview";
 import { countOf } from "@b4work/contracts/words";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useState } from "react";
 import { api } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
@@ -34,29 +40,107 @@ const WEEKS = [
 export function WeeklyReviewPage(props: {
   bootstrap: BootstrapPayload;
   week: ReviewedWeek;
+  /** Optional Monday YYYY-MM-DD when stepping to an older week beyond Last week / This week. */
+  weekStart?: string;
   onChangeWeek: (week: ReviewedWeek) => void;
+  onChangeWeekStart?: (monday: string | undefined) => void;
   onOpenItem: (itemId: string) => void;
 }) {
-  const { bootstrap, week, onOpenItem } = props;
+  const { bootstrap, week, weekStart, onChangeWeek, onChangeWeekStart, onOpenItem } = props;
   const todayKey = useTodayDateKey();
-  const { from, to } = daysOfWeek(week, todayKey);
+  const thisMonday = daysOfWeek("this", todayKey).from;
+  const lastMonday = daysOfWeek("last", todayKey).from;
+  const [localWeek, setLocalWeek] = useState<{ forWeek: ReviewedWeek; monday: string } | null>(
+    null,
+  );
+
+  const effectiveWeekStart =
+    weekStart ?? (localWeek?.forWeek === week ? localWeek.monday : undefined);
+  const activeMonday = (() => {
+    if (effectiveWeekStart) {
+      const m = mondayOf(effectiveWeekStart);
+      return m > thisMonday ? thisMonday : m;
+    }
+    return daysOfWeek(week, todayKey).from;
+  })();
+  const { from, to } = daysOfWeekContaining(activeMonday);
+  const isThisWeek = activeMonday === thisMonday;
+  const isLastWeek = activeMonday === lastMonday;
+  const isOlderWeek = !isThisWeek && !isLastWeek;
+
+  function goToMonday(targetMonday: string) {
+    const clamped = targetMonday > thisMonday ? thisMonday : targetMonday;
+    if (clamped === thisMonday) {
+      setLocalWeek(null);
+      onChangeWeekStart?.(undefined);
+      onChangeWeek("this");
+    } else if (clamped === lastMonday) {
+      setLocalWeek(null);
+      onChangeWeekStart?.(undefined);
+      onChangeWeek("last");
+    } else if (onChangeWeekStart) {
+      onChangeWeekStart(clamped);
+    } else {
+      setLocalWeek({ forWeek: week, monday: clamped });
+    }
+  }
+
+  function pickPreset(next: ReviewedWeek) {
+    setLocalWeek(null);
+    onChangeWeekStart?.(undefined);
+    onChangeWeek(next);
+  }
+
   const index = useWorkspaceIndex(bootstrap);
   const actions = useItemActions();
   const { data, isError, refetch } = useQuery({
-    queryKey: queryKeys.weeklyReview(todayKey, week),
-    queryFn: () => api.getWeeklyReview({ date: todayKey, week }),
+    queryKey: queryKeys.weeklyReview(
+      todayKey,
+      isThisWeek ? "this" : isLastWeek ? "last" : "custom",
+      isOlderWeek ? activeMonday : undefined,
+    ),
+    queryFn: () =>
+      isOlderWeek
+        ? api.getWeeklyReview({ date: todayKey, weekStart: activeMonday })
+        : api.getWeeklyReview({ date: todayKey, week: isThisWeek ? "this" : "last" }),
     placeholderData: keepPreviousData,
   });
 
   const head = (
     <div className="flex flex-wrap items-start justify-between gap-3">
-      <div>
+      <div className="min-w-0">
         <h1 className="mb-1 text-xl font-semibold text-ink-primary">Weekly review</h1>
         <p className="text-sm text-ink-secondary">
           {formatDateRange(from, to)}: what got done, what needs a decision, and what comes next.
         </p>
       </div>
-      <SegmentedControl label="Week" value={week} options={WEEKS} onChange={props.onChangeWeek} />
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          aria-label="Previous week"
+          title="Previous week"
+          onClick={() => goToMonday(shiftDateKey(activeMonday, -7))}
+          className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+        <SegmentedControl
+          label="Week"
+          value={(isThisWeek ? "this" : isLastWeek ? "last" : "") as ReviewedWeek}
+          options={WEEKS}
+          onChange={pickPreset}
+        />
+        <button
+          type="button"
+          aria-label="Next week"
+          title="Next week"
+          disabled={isThisWeek}
+          onClick={() => goToMonday(shiftDateKey(activeMonday, 7))}
+          className="rounded p-1.5 text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-35"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      </div>
     </div>
   );
   const review = data?.review;
@@ -85,7 +169,14 @@ export function WeeklyReviewPage(props: {
     cycles,
   } = review;
   // Until the other week has loaded, everything below the head is still about the one before
-  const shownWeek = review.from === daysOfWeek("this", todayKey).from ? "this" : "last";
+  const shownIsThisWeek = review.from === thisMonday;
+  const shownIsLastWeek = review.from === lastMonday;
+  const shownWeek: ReviewedWeek = shownIsThisWeek ? "this" : "last";
+  const doneTitle = shownIsThisWeek
+    ? "Done this week"
+    : shownIsLastWeek
+      ? "Done last week"
+      : "Done that week";
   const isOnEverywhere = (id: "habits" | "pages" | "metrics" | "intake") =>
     isModuleOn(bootstrap, id);
   const needsDecision =
@@ -103,7 +194,7 @@ export function WeeklyReviewPage(props: {
       >
         <div className="min-w-0 space-y-6">
           <Section
-            title={shownWeek === "this" ? "Done this week" : "Done last week"}
+            title={doneTitle}
             action={
               isOnEverywhere("metrics") && (
                 <Link to="/metrics" className="text-link text-xs">
@@ -114,7 +205,7 @@ export function WeeklyReviewPage(props: {
           >
             <p className="text-sm text-ink-secondary">
               {describeWork(done.total).join(" · ") ||
-                (shownWeek === "this" ? "Nothing yet." : "Nothing.")}
+                (shownIsThisWeek ? "Nothing yet." : "Nothing.")}
             </p>
             {done.doneItems.length > 0 && (
               <DoneItems
@@ -230,6 +321,7 @@ export function WeeklyReviewPage(props: {
                 key={review.from}
                 week={shownWeek}
                 from={review.from}
+                weekStart={!shownIsThisWeek && !shownIsLastWeek ? review.from : undefined}
                 todayKey={todayKey}
                 page={review.page}
               />

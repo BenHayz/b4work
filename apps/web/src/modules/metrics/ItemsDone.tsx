@@ -26,15 +26,17 @@ export function ItemsDone(props: {
   summary: MetricsSummary;
   todayKey: string;
   withAgents: boolean;
+  emptyPeriodPhrase: string;
+  isSpaceFiltered?: boolean;
+  onSelectSpace?: (spaceId: string | null) => void;
   onOpenItem: (itemId: string) => void;
 }) {
-  const { summary, todayKey } = props;
+  const { summary, todayKey, emptyPeriodPhrase, isSpaceFiltered, onSelectSpace } = props;
   const { days, total, spaces, doneItems } = summary;
   if (total.itemsDone === 0) {
     return (
       <p className="text-sm text-ink-secondary">
-        Nothing was finished in the last {countOf(days.length / 7, "week")}. What you check off
-        shows up here.
+        Nothing was finished {emptyPeriodPhrase}. What you check off shows up here.
       </p>
     );
   }
@@ -44,7 +46,13 @@ export function ItemsDone(props: {
     <>
       <DayChart days={days} series={series} wording={WORDING} todayKey={todayKey} atLeast={4} />
       <SideBySide>
-        <BySpace spaces={spaces} series={series} wording={WORDING} />
+        <BySpace
+          spaces={spaces}
+          series={series}
+          wording={WORDING}
+          hide={isSpaceFiltered}
+          onSelectSpace={onSelectSpace}
+        />
         <WeekdayAverages days={days} series={series} wording={WORDING} />
       </SideBySide>
       <Section title="Items" count={total.itemsDone}>
@@ -53,7 +61,11 @@ export function ItemsDone(props: {
           total={total.itemsDone}
           todayKey={todayKey}
           hidesAgents={!withAgents}
-          nameOfSpace={(id) => spaces.find(({ space }) => space?.id === id)?.space?.name}
+          nameOfSpace={
+            isSpaceFiltered
+              ? undefined
+              : (id) => spaces.find(({ space }) => space?.id === id)?.space?.name
+          }
           onOpenItem={props.onOpenItem}
         />
       </Section>

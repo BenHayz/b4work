@@ -1,7 +1,9 @@
 import type {
   Actor,
   Cycle,
+  DueWindow,
   EffectiveModuleState,
+  EstimateFilter,
   EventLogEntry,
   Item,
   ItemPriority,
@@ -11,6 +13,7 @@ import type {
   Page,
   PageKind,
   PageSort,
+  PlannedWindow,
   SortDir,
   Space,
   StatusGroup,
@@ -34,11 +37,13 @@ export interface AgentSpaceScope {
 
 export interface ListItemsFilter {
   idPrefix?: string;
-  spaceId?: string | null;
+  spaceId?: string | null | ReadonlyArray<string | null>;
   agentSpaceScope?: AgentSpaceScope;
   cycleId?: string | null;
   /** A filter with several values asks for items with any of them. */
   labelId?: string | readonly string[];
+  /** Include items with no labels (ORed with `labelId` when both are set). */
+  noLabel?: boolean;
   statusId?: string | readonly string[];
   statusGroup?: StatusGroup | readonly StatusGroup[];
   titleContains?: string;
@@ -49,8 +54,16 @@ export interface ListItemsFilter {
   scheduledFor?: string;
   scheduledFrom?: string;
   scheduledTo?: string;
+  planned?: PlannedWindow | readonly PlannedWindow[];
+  dueWindow?: DueWindow | readonly DueWindow[];
   dueBefore?: string;
   dueAfter?: string;
+  estimate?: EstimateFilter | readonly EstimateFilter[];
+  /** Local days, both ends included. */
+  createdFrom?: string;
+  createdTo?: string;
+  updatedFrom?: string;
+  updatedTo?: string;
   /** Local day (inclusive): matches items whose `updated_at` falls on or before this day. */
   updatedBefore?: string;
   /** Local days, the last one included. */
@@ -66,6 +79,8 @@ export interface ListItemsFilter {
   unblockedOnly?: boolean;
   blockedOnly?: boolean;
   hasAgentRef?: boolean;
+  /** Local day (YYYY-MM-DD) for evaluating relative `planned` and `dueWindow` filters. */
+  dateKey?: string;
   /** Puts done and canceled items last, so that the first page has what is still to do. */
   openFirst?: boolean;
   /** Puts what has the highest priority first. */

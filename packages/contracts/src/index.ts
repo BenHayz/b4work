@@ -61,6 +61,39 @@ export {
   planFocusExtension,
 } from "./focus.ts";
 export {
+  ACTIVITY_WINDOW_VALUES,
+  ACTIVITY_WINDOWS,
+  type ActivityWindow,
+  activityDatesOf,
+  BLOCKED_STATES,
+  DUE_WINDOW_VALUES,
+  DUE_WINDOWS,
+  type DueWindow,
+  dueDatesOf,
+  ESTIMATE_FILTER_VALUES,
+  ESTIMATE_FILTERS,
+  type EstimateFilter,
+  filterExplicitlyAsksForClosed,
+  filterIncludesClosed,
+  type LegacyDueWindow,
+  matchesDueWindow,
+  matchesEstimateFilter,
+  matchesItemFilter,
+  matchesPlannedWindow,
+  PLANNED_WINDOW_VALUES,
+  PLANNED_WINDOWS,
+  type PlannedWindow,
+  plannedBoundsOf,
+  type ResolvedItemListQuery,
+  resolveItemFilterToListQuery,
+  type UnifiedItemFilter,
+  UPDATED_WINDOW_VALUES,
+  UPDATED_WINDOWS,
+  type UpdatedWindow,
+  updatedDatesOf,
+  type WaitingOnQueryValue,
+} from "./itemFilters.ts";
+export {
   HUMAN_ITEM_LINK_SCHEMES,
   ITEM_LINK_KINDS,
   type ItemLink,
@@ -172,6 +205,7 @@ export {
   BUILTIN_SMART_VIEW_BY_ID,
   BUILTIN_SMART_VIEWS,
   type BuiltinSmartViewDef,
+  EMPTY_SMART_VIEW_FILTER,
 } from "./smartViews.ts";
 export {
   STANDING_ORDER_ALLOWED_COMMANDS,
@@ -1319,6 +1353,16 @@ export const LogManualFocusSessionInputSchema = z.object({
 });
 export type LogManualFocusSessionInput = z.infer<typeof LogManualFocusSessionInputSchema>;
 
+export const UpdateFocusSessionInputSchema = z.object({
+  actualMinutes: z.number().int().min(1).max(240).optional(),
+  dateKey: DateKeySchema.optional(),
+  itemId: z.string().min(1).nullable().optional(),
+  spaceId: z.string().min(1).nullable().optional(),
+  label: z.string().trim().max(200).optional(),
+  note: z.string().max(500).optional(),
+});
+export type UpdateFocusSessionInput = z.infer<typeof UpdateFocusSessionInputSchema>;
+
 export const ItemFocusSummarySchema = z.object({
   itemId: z.string(),
   totalMinutes: z.number().int().min(0),
@@ -2042,11 +2086,30 @@ export const ItemGroupCountsSchema = z.object({
 });
 export type ItemGroupCounts = z.infer<typeof ItemGroupCountsSchema>;
 
+export const PlannedWindowSchema = z.enum([
+  "none",
+  "today_or_before",
+  "this_week",
+  "after_this_week",
+]);
+export const DueWindowSchema = z.enum([
+  "overdue",
+  "today",
+  "next_7d",
+  "next_30d",
+  "has_due",
+  "none",
+]);
+export const EstimateFilterSchema = z.enum(["up_to_15m", "up_to_60m", "none"]);
+export const ActivityWindowSchema = z.enum(["any", "today", "last_7d", "last_30d"]);
+export const UpdatedWindowSchema = z.enum(["any", "today", "last_7d", "last_30d", "not_30d"]);
+
 export const ListItemsQuerySchema = z.object({
   idPrefix: ItemIdPrefixSchema.optional(),
-  spaceId: z.string().optional(),
+  spaceId: commaList(z.string(), 100).optional(),
   cycleId: z.string().optional(),
   labelId: commaList(z.string(), 100).optional(),
+  noLabel: z.enum(["true", "false"]).optional(),
   statusId: commaList(z.string(), 100).optional(),
   statusGroup: commaList(StatusGroupSchema, 5).optional(),
   parentId: z.string().optional(),
@@ -2057,8 +2120,15 @@ export const ListItemsQuerySchema = z.object({
   scheduledFor: DateKeySchema.optional(),
   scheduledFrom: DateKeySchema.optional(),
   scheduledTo: DateKeySchema.optional(),
+  planned: commaList(PlannedWindowSchema, 4).optional(),
+  dueWindow: commaList(DueWindowSchema, 6).optional(),
   dueBefore: DateKeySchema.optional(),
   dueAfter: DateKeySchema.optional(),
+  estimate: commaList(EstimateFilterSchema, 3).optional(),
+  createdFrom: DateKeySchema.optional(),
+  createdTo: DateKeySchema.optional(),
+  updatedFrom: DateKeySchema.optional(),
+  updatedTo: DateKeySchema.optional(),
   updatedBefore: DateKeySchema.optional(),
   completedFrom: DateKeySchema.optional(),
   completedTo: DateKeySchema.optional(),
@@ -2076,7 +2146,7 @@ export const ListItemsQuerySchema = z.object({
   sortBy: ItemSortBySchema.optional(),
   sortDir: SortDirSchema.optional(),
   includeCounts: z.enum(["true", "false"]).optional(),
-  /** Local day (YYYY-MM-DD) used to bucket schedule group counts when `includeCounts=true`. */
+  /** Local day (YYYY-MM-DD) used for schedule/due windows and schedule group counts. */
   date: DateKeySchema.optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
@@ -2151,13 +2221,23 @@ export type ListHistoryQuery = z.infer<typeof ListHistoryQuerySchema>;
 export const SearchQuerySchema = z.object({
   q: z.string().max(200).default(""),
   limit: z.coerce.number().int().min(1).max(100).optional(),
-  spaceId: z.string().optional(),
+  spaceId: commaList(z.string(), 100).optional(),
   entityType: z.enum(["all", "item", "page"]).optional(),
   status: z.enum(["all", "open", "done"]).optional(),
-  priority: ItemPrioritySchema.optional(),
-  waitingOn: z.union([WaitingOnSchema, z.literal("any"), z.literal("none")]).optional(),
+  statusGroup: commaList(StatusGroupSchema, 5).optional(),
+  priority: commaList(ItemPrioritySchema, 5).optional(),
+  waitingOn: commaList(z.union([WaitingOnFilterSchema, z.literal("any")]), 6).optional(),
   labelId: commaList(z.string(), 100).optional(),
   labelIds: commaList(z.string(), 100).optional(),
+  noLabel: z.enum(["true", "false"]).optional(),
+  planned: commaList(PlannedWindowSchema, 4).optional(),
+  dueWindow: commaList(DueWindowSchema, 6).optional(),
+  estimate: commaList(EstimateFilterSchema, 3).optional(),
+  createdWindow: ActivityWindowSchema.optional(),
+  updatedWindow: UpdatedWindowSchema.optional(),
+  completedWindow: ActivityWindowSchema.optional(),
+  blockedState: z.enum(["all", "blocked", "unblocked"]).optional(),
+  date: DateKeySchema.optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
   includeTrashCount: z.enum(["true", "false"]).optional(),
 });
@@ -2269,22 +2349,63 @@ export const TableSortKeySchema = z.enum([
 ]);
 export type TableSortKey = z.infer<typeof TableSortKeySchema>;
 
-export const SmartViewDueWindowSchema = z.enum(["any", "overdue", "today", "next_7d"]);
+export const SmartViewDueWindowSchema = z.enum([
+  "any",
+  "overdue",
+  "today",
+  "next_7d",
+  "next_30d",
+  "has_due",
+  "none",
+]);
 export type SmartViewDueWindow = z.infer<typeof SmartViewDueWindowSchema>;
 
 export const BlockedStateSchema = z.enum(["all", "blocked", "unblocked"]);
 export type BlockedState = z.infer<typeof BlockedStateSchema>;
 
+export const SmartViewGroupBySchema = z.enum([
+  "none",
+  "person",
+  "space",
+  "priority",
+  "waitingOn",
+  "due",
+]);
+export type SmartViewGroupBy = z.infer<typeof SmartViewGroupBySchema>;
+
+export const SmartViewSortBySchema = z.enum([
+  "priority",
+  "dueAt",
+  "scheduledFor",
+  "title",
+  "updatedAt",
+]);
+export type SmartViewSortBy = z.infer<typeof SmartViewSortBySchema>;
+
 /**
  * Views saved before a filter could have several values have one value each, or "all". Before there
- * was a filter for blocked items, they could only be hidden.
+ * was a filter for blocked items, they could only be hidden. Before multi-choice Due windows, there
+ * was a single `dueWindow`.
  */
 function upgradeSavedView(raw: unknown): unknown {
   if (!raw || typeof raw !== "object") return raw;
-  const { statusFilter, priorityFilter, waitingFilter, labelFilter, hideBlocked, ...view } =
-    raw as Record<string, unknown>;
+  const {
+    statusFilter,
+    priorityFilter,
+    waitingFilter,
+    labelFilter,
+    hideBlocked,
+    dueWindow,
+    ...view
+  } = raw as Record<string, unknown>;
   const toList = (value: unknown) =>
     typeof value === "string" && value !== "" && value !== "all" ? [value] : [];
+  const upgradedDueWindows =
+    view.dueWindows !== undefined
+      ? view.dueWindows
+      : typeof dueWindow === "string" && dueWindow !== "" && dueWindow !== "any"
+        ? [dueWindow]
+        : [];
   return {
     statusIds: toList(statusFilter),
     priorities: toList(priorityFilter),
@@ -2292,6 +2413,7 @@ function upgradeSavedView(raw: unknown): unknown {
     labelIds: toList(labelFilter),
     blockedState: hideBlocked === true ? "unblocked" : "all",
     ...view,
+    dueWindows: upgradedDueWindows,
   };
 }
 
@@ -2307,10 +2429,17 @@ export const SpaceSavedViewSchema = z.preprocess(
     name: z.string().trim().min(1).max(60),
     filterText: z.string().max(200).default(""),
     statusIds: FilterIdsSchema.default([]),
+    statusGroups: z.array(StatusGroupSchema).max(5).default([]),
     priorities: z.array(ItemPrioritySchema).max(5).default([]),
     waitingOn: z.array(WaitingOnFilterSchema).max(5).default([]),
     labelIds: FilterIdsSchema.default([]),
-    dueWindow: SmartViewDueWindowSchema.default("any"),
+    noLabel: z.boolean().default(false),
+    planned: z.array(PlannedWindowSchema).max(4).default([]),
+    dueWindows: z.array(DueWindowSchema).max(6).default([]),
+    estimates: z.array(EstimateFilterSchema).max(3).default([]),
+    createdWindow: ActivityWindowSchema.default("any"),
+    updatedWindow: UpdatedWindowSchema.default("any"),
+    completedWindow: ActivityWindowSchema.default("any"),
     blockedState: BlockedStateSchema.default("all"),
     showCompleted: z.boolean().default(true),
     sortKey: TableSortKeySchema.catch("status"),
@@ -2341,22 +2470,84 @@ export function readSavedViews(settings: Record<string, unknown>): SpaceSavedVie
   return views;
 }
 
-export const SmartViewFilterSchema = z.object({
-  spaceId: z.string().min(1).nullable().optional(),
-  labelId: z.string().min(1).optional(),
-  statusGroups: z.array(StatusGroupSchema).max(5).optional(),
-  priorities: z.array(ItemPrioritySchema).max(5).optional(),
-  waitingOn: z.union([WaitingOnSchema, z.literal("any"), z.literal("none")]).optional(),
-  blockedState: BlockedStateSchema.default("all"),
-  dueWindow: SmartViewDueWindowSchema.default("any"),
-  dueBefore: DateKeySchema.optional(),
-  dueAfter: DateKeySchema.optional(),
-  untouchedDays: z.number().int().min(1).max(3650).optional(),
-  unscheduled: z.boolean().optional(),
-  hasAgentRef: z.boolean().optional(),
-  includeCompleted: z.boolean().default(false),
-});
+/**
+ * Upgrades pre-#98 Smart View filters (`spaceId`, `labelId`, single `waitingOn`, single `dueWindow`,
+ * `unscheduled: true`) into the unified multi-value filter shape when read or undone.
+ */
+function upgradeSmartViewFilter(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const { spaceId, labelId, waitingOn, dueWindow, unscheduled, ...rest } = raw as Record<
+    string,
+    unknown
+  >;
+
+  const spaceIds =
+    rest.spaceIds !== undefined ? rest.spaceIds : spaceId !== undefined ? [spaceId] : [];
+  const labelIds =
+    rest.labelIds !== undefined
+      ? rest.labelIds
+      : typeof labelId === "string" && labelId.length > 0
+        ? [labelId]
+        : [];
+  const waitingOnList = Array.isArray(waitingOn)
+    ? waitingOn
+    : typeof waitingOn === "string" && waitingOn.length > 0
+      ? [waitingOn]
+      : [];
+  const dueWindows =
+    rest.dueWindows !== undefined
+      ? rest.dueWindows
+      : typeof dueWindow === "string" && dueWindow !== "" && dueWindow !== "any"
+        ? [dueWindow]
+        : [];
+  const planned = rest.planned !== undefined ? rest.planned : unscheduled === true ? ["none"] : [];
+
+  return {
+    ...rest,
+    spaceIds,
+    labelIds,
+    waitingOn: waitingOnList,
+    dueWindows,
+    planned,
+    ...(unscheduled === false ? { unscheduled: false } : {}),
+  };
+}
+
+export const SmartViewFilterSchema = z.preprocess(
+  upgradeSmartViewFilter,
+  z.object({
+    spaceIds: z.array(z.string().min(1).nullable()).max(100).default([]),
+    statusGroups: z.array(StatusGroupSchema).max(5).default([]),
+    priorities: z.array(ItemPrioritySchema).max(5).default([]),
+    waitingOn: z
+      .array(z.union([WaitingOnFilterSchema, z.literal("any")]))
+      .max(6)
+      .default([]),
+    labelIds: FilterIdsSchema.default([]),
+    noLabel: z.boolean().default(false),
+    planned: z.array(PlannedWindowSchema).max(4).default([]),
+    dueWindows: z.array(DueWindowSchema).max(6).default([]),
+    dueBefore: DateKeySchema.optional(),
+    dueAfter: DateKeySchema.optional(),
+    estimates: z.array(EstimateFilterSchema).max(3).default([]),
+    createdWindow: ActivityWindowSchema.default("any"),
+    updatedWindow: UpdatedWindowSchema.default("any"),
+    completedWindow: ActivityWindowSchema.default("any"),
+    untouchedDays: z.number().int().min(1).max(3650).optional(),
+    unscheduled: z.boolean().optional(),
+    hasAgentRef: z.boolean().optional(),
+    blockedState: BlockedStateSchema.default("all"),
+    includeCompleted: z.boolean().default(false),
+  }),
+);
 export type SmartViewFilter = z.infer<typeof SmartViewFilterSchema>;
+export type SmartViewFilterInput = Partial<Omit<SmartViewFilter, "waitingOn">> & {
+  waitingOn?: SmartViewFilter["waitingOn"] | WaitingOnFilter | "any";
+  /** Legacy single-value fields upgraded automatically when read or parsed. */
+  spaceId?: string | null;
+  labelId?: string;
+  dueWindow?: SmartViewDueWindow;
+};
 
 export const SmartViewSchema = z.object({
   id: z.string().min(1).max(64),
@@ -2367,6 +2558,9 @@ export const SmartViewSchema = z.object({
     .regex(/^#[0-9a-fA-F]{6}$/)
     .default("#6366f1"),
   filter: SmartViewFilterSchema,
+  groupBy: SmartViewGroupBySchema.default("none"),
+  sortBy: SmartViewSortBySchema.nullable().default(null),
+  sortDir: SortDirSchema.default("asc"),
   missingSpace: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -2381,8 +2575,19 @@ export const CreateSmartViewInputSchema = z.object({
     .regex(/^#[0-9a-fA-F]{6}$/)
     .optional(),
   filter: SmartViewFilterSchema,
+  groupBy: SmartViewGroupBySchema.optional(),
+  sortBy: SmartViewSortBySchema.nullable().optional(),
+  sortDir: SortDirSchema.optional(),
 });
-export type CreateSmartViewInput = z.infer<typeof CreateSmartViewInputSchema>;
+export interface CreateSmartViewInput {
+  name: string;
+  icon?: string;
+  color?: string;
+  filter: SmartViewFilterInput;
+  groupBy?: SmartViewGroupBy;
+  sortBy?: SmartViewSortBy | null;
+  sortDir?: SortDir;
+}
 
 export const UpdateSmartViewInputSchema = z.object({
   name: z.string().trim().min(1).max(60).optional(),
@@ -2392,8 +2597,19 @@ export const UpdateSmartViewInputSchema = z.object({
     .regex(/^#[0-9a-fA-F]{6}$/)
     .optional(),
   filter: SmartViewFilterSchema.optional(),
+  groupBy: SmartViewGroupBySchema.optional(),
+  sortBy: SmartViewSortBySchema.nullable().optional(),
+  sortDir: SortDirSchema.optional(),
 });
-export type UpdateSmartViewInput = z.infer<typeof UpdateSmartViewInputSchema>;
+export interface UpdateSmartViewInput {
+  name?: string;
+  icon?: string;
+  color?: string;
+  filter?: SmartViewFilterInput;
+  groupBy?: SmartViewGroupBy;
+  sortBy?: SmartViewSortBy | null;
+  sortDir?: SortDir;
+}
 
 export const CalendarFeedTokenResponseSchema = z.object({
   token: z.string().min(32),
@@ -2582,18 +2798,31 @@ export const DoneItemSchema = z.object({
 });
 export type DoneItem = z.infer<typeof DoneItemSchema>;
 
+export const MetricsFocusItemSchema = z.object({
+  /** Null when sessions weren't linked to a specific item (grouped by Space and label). */
+  itemId: z.string().nullable(),
+  title: z.string(),
+  spaceId: z.string().nullable(),
+  parentTitle: z.string().nullable().optional(),
+  minutes: CountSchema,
+  sessions: CountSchema,
+});
+export type MetricsFocusItem = z.infer<typeof MetricsFocusItemSchema>;
+
 /** What got done in a number of days. */
 export const MetricsSummarySchema = z.object({
   /** Every one of the days, the last one at the end. */
   days: z.array(MetricsDaySchema),
   total: MetricsTotalsSchema,
-  /** The same number of days before that. */
+  /** The preceding period of comparison. */
   before: MetricsTotalsSchema,
   /** Only those where something got done. */
   spaces: z.array(MetricsSpaceSchema),
   habits: z.array(MetricsHabitSchema),
   /** What was finished, the latest first. Long lists end after a few hundred. */
   doneItems: z.array(DoneItemSchema),
+  /** Focus time grouped by item (longest first). */
+  focusByItem: z.array(MetricsFocusItemSchema).optional(),
   /** Finished items with an estimate and focus time. Null when there are none. */
   estimates: z
     .object({ items: CountSchema, estimatedMinutes: CountSchema, focusMinutes: CountSchema })
@@ -2645,6 +2874,8 @@ export const WeeklyReviewQuerySchema = z.object({
   /** The day it is where someone reads the review. */
   date: DateKeySchema.optional(),
   week: z.enum(REVIEWED_WEEKS).default("this"),
+  /** Any day in a specific week to review (overrides `week` with that Monday–Sunday week). */
+  weekStart: DateKeySchema.optional(),
 });
 export type WeeklyReviewQuery = z.input<typeof WeeklyReviewQuerySchema>;
 
@@ -3290,7 +3521,7 @@ export * from "./agents.ts";
 export * from "./files.ts";
 export * from "./searchQuery.ts";
 export type { SmartViewListQueryParams } from "./smartViews.ts";
-export { dueDatesOf, resolveSmartViewFilterToListQuery } from "./smartViews.ts";
+export { normalizeSmartViewFilter, resolveSmartViewFilterToListQuery } from "./smartViews.ts";
 export * from "./t3.ts";
 export { cleanLine, cleanText, stripTerminalControlChars } from "./text.ts";
 

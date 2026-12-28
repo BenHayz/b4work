@@ -96,6 +96,10 @@ export function SpaceView(props: {
       ),
     [statuses],
   );
+  const statusGroupById = useMemo(
+    () => new Map(statuses.map((st) => [st.id, st.group])),
+    [statuses],
+  );
 
   const filtering = useSpaceFilters(props.entry, labels);
   const found = useSpaceItems(
@@ -104,7 +108,7 @@ export function SpaceView(props: {
     showsItems,
     closedStatusIds,
     activeViewId === "table" ? filtering.sort : undefined,
-    { allowSubtasks: activeViewId === "list" || activeViewId === "table" },
+    { allowSubtasks: activeViewId === "list" || activeViewId === "table", statusGroupById },
   );
   const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
 
