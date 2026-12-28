@@ -1068,4 +1068,91 @@ describe("email watcher", () => {
       expect(existsSync(join(dataDir, "email.password"))).toBe(false);
     });
   });
+
+  it("separates Gmail, Apple Mail, and Outlook forwarded emails (with and without top note) and cleans HTML/invitations (#143, #75)", async () => {
+    watcher.update(SETUP);
+    const cases = [
+      {
+        thread: "gmail-note",
+        subject: "Fwd: School flyer invoice",
+        text: "for the school website, they pay it back\r\n\r\n---------- Forwarded message ---------\r\nFrom: Print shop <print@example.org>\r\nDate: Mon, Dec 21, 2026 at 2:15 PM\r\nSubject: School flyer invoice\r\n\r\nPlease pay 120 EUR.",
+        wrote: "for the school website, they pay it back",
+        forwardedStarts: "From: Print shop",
+      },
+      {
+        thread: "gmail-plain",
+        subject: "Fwd: Newsletter",
+        text: "---------- Forwarded message ---------\r\nFrom: News <news@example.org>\r\nDate: Mon, Dec 21, 2026 at 2:15 PM\r\nSubject: Newsletter\r\n\r\nMonthly update.",
+        wrote: undefined,
+        forwardedStarts: "From: News",
+      },
+      {
+        thread: "apple-note",
+        subject: "Fwd: Carpenter appointment",
+        text: "Move to Thursday\r\n\r\nBegin forwarded message:\r\n\r\n> From: Carpenter <wood@example.org>\r\n> Subject: Appointment\r\n> Date: December 21, 2026 at 3:00:00 PM EST\r\n>\r\n> Can we move to Thursday?",
+        wrote: "Move to Thursday",
+        forwardedStarts: "From: Carpenter",
+      },
+      {
+        thread: "apple-plain",
+        subject: "Fwd: Catalog",
+        text: "Begin forwarded message:\r\n\r\nFrom: Shop <shop@example.org>\r\nSubject: Catalog\r\n\r\nSpring catalog attached.",
+        wrote: undefined,
+        forwardedStarts: "From: Shop",
+      },
+      {
+        thread: "outlook-note",
+        subject: "FW: Subscription renewal",
+        text: "Cancel before Friday\r\n\r\n________________________________\r\nFrom: Billing <billing@example.org>\r\nSent: Monday, December 21, 2026 4:00 PM\r\nTo: Alex Doe <alex@example.com>\r\nSubject: Subscription renewal\r\n\r\nRenews next week.",
+        wrote: "Cancel before Friday",
+        forwardedStarts: "From: Billing",
+      },
+      {
+        thread: "outlook-plain",
+        subject: "WG: Rechnung",
+        text: "________________________________\r\nVon: Druckerei <print@example.org>\r\nGesendet: Montag, 21. Dezember 2026 16:00\r\nBetreff: Rechnung\r\n\r\nBitte zahlen.",
+        wrote: undefined,
+        forwardedStarts: "Von: Druckerei",
+      },
+    ];
+    for (const c of cases) {
+      mailbox.receive({ thread: c.thread, subject: c.subject, text: c.text });
+    }
+    // HTML-only email with accented entities and Win-1252 apostrophe
+    mailbox.receive({
+      thread: "html-entities",
+      subject: "",
+      headers: ["Content-Type: text/html; charset=utf-8"],
+      text: "<p>Caf&eacute; for M&uuml;ller &#151; don&#146;t forget &frac12; cake</p>",
+    });
+    // Calendar invitation email
+    mailbox.receive({
+      thread: "cal-invite",
+      subject: "Planning call",
+      headers: ["Content-Type: text/calendar; charset=utf-8; method=REQUEST"],
+      text: "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20270105T150000\r\nEND:VEVENT\r\nEND:VCALENDAR",
+    });
+
+    expect(await watcher.checkNow()).toMatchObject({ created: cases.length + 2 });
+    const all = items();
+    for (const c of cases) {
+      const match = all.find((it) => it.meta.threadId === c.thread);
+      expect(match?.meta.email, c.thread).toMatchObject({
+        from: "alex@example.com",
+        approvedSender: true,
+        ...(c.wrote ? { wrote: c.wrote } : {}),
+      });
+      const emailMeta = match?.meta.email as { wrote?: string; forwarded?: string } | undefined;
+      if (!c.wrote) expect(emailMeta?.wrote, c.thread).toBeUndefined();
+      expect(emailMeta?.forwarded?.startsWith(c.forwardedStarts), c.thread).toBe(true);
+    }
+
+    const htmlItem = all.find((it) => it.meta.threadId === "html-entities");
+    expect(htmlItem?.title).toBe("Café for Müller — don’t forget ½ cake");
+
+    const inviteItem = all.find((it) => it.meta.threadId === "cal-invite");
+    expect(inviteItem?.description).toContain("Invitation: Tue, Jan 5, 3:00 PM");
+    expect(inviteItem?.description).not.toContain("unnamed file");
+    expect(inviteItem?.scheduledFor).toBeNull();
+  });
 });
