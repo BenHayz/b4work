@@ -377,7 +377,16 @@ export function OpenItem(props: {
           }))
       : []),
     ...(isOpen && branch && !parts.has("agent")
-      ? [{ label: branch, icon: GitBranch, add: () => void part.save({ agentRef: branch }) }]
+      ? [
+          {
+            key: "branch",
+            label: `Link to ${branch}`,
+            ariaLabel: `Link to ${branch}`,
+            title: `Save branch “${branch}” in this item's Agent field`,
+            icon: GitBranch,
+            add: () => void part.save({ agentRef: branch }),
+          },
+        ]
       : []),
   ];
 

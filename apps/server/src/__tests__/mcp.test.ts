@@ -125,6 +125,13 @@ describe("How agents connect to B4Work", () => {
     const effects = Object.fromEntries(tools.map(({ name, annotations }) => [name, annotations]));
     expect(effects.b4work_update_item).toMatchObject({ destructiveHint: true });
     expect(effects.b4work_create_item).toMatchObject({ destructiveHint: false });
+
+    const startWorkTool = tools.find(({ name }) => name === "b4work_start_work");
+    const agentRefDesc = (
+      startWorkTool?.inputSchema.properties as Record<string, { description?: string }> | undefined
+    )?.agentRef?.description;
+    expect(agentRefDesc).toContain("bare branch name is enough");
+    expect(agentRefDesc).toContain("new-header");
   });
 
   it("offers nothing that is switched off", async () => {

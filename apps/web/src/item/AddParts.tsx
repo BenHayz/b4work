@@ -5,6 +5,10 @@ export interface Addition {
   key?: string;
   /** What it is called, such as "Time of day". */
   label: string;
+  /** Explicit accessible name when the label already names the action. */
+  ariaLabel?: string;
+  /** Optional tooltip explaining what the action does. */
+  title?: string;
   icon?: LucideIcon;
   disabled?: boolean;
   add: () => void;
@@ -21,11 +25,12 @@ export function AddParts(props: { additions: readonly Addition[] }) {
   if (props.additions.length === 0) return null;
   return (
     <fieldset aria-label="Add to this item" className="-mx-1.5 mt-1 flex flex-wrap">
-      {props.additions.map(({ key, label, icon: Icon = Plus, disabled, add }) => (
+      {props.additions.map(({ key, label, ariaLabel, title, icon: Icon = Plus, disabled, add }) => (
         <button
           key={key ?? label}
           type="button"
-          aria-label={addAriaLabel(label)}
+          aria-label={ariaLabel ?? addAriaLabel(label)}
+          title={title}
           disabled={disabled}
           onClick={add}
           className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-1 text-xs text-ink-muted focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 pointer-coarse:py-2"

@@ -51,7 +51,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       summary: 'Add an item, as in: b4work add "Call the bank tomorrow #home"',
       usage: ['"<text>"'],
       options: {
-        "--space <name>": "Put it in this Space",
+        "--space <name|none>": 'Put it in this Space, or "none" for no Space',
         "--today": "Plan it for today",
         "--priority <level>": "urgent, high, medium or low",
         ...JSON_OUTPUT,
