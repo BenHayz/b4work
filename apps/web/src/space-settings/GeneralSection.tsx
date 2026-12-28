@@ -77,7 +77,7 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
         </div>
       </SettingsCard>
       <ProjectFolder space={space} />
-      {space.archivedAt === null ? (
+      {!space.archivedAt ? (
         <SettingsCard
           title="Archive this Space"
           description="Take it out of the sidebar and Space pickers while keeping its completed items, focus time, and pages in Metrics, Weekly review, and search."
@@ -125,7 +125,7 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
         <DeleteSpaceDialog
           space={space}
           onArchive={
-            space.archivedAt === null
+            !space.archivedAt
               ? () => {
                   setIsDeleting(false);
                   archiveSpace().catch(() => {});

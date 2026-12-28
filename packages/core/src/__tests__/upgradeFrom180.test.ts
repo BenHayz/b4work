@@ -76,7 +76,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(32);
+      expect(liveMigs).toBe(33);
 
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-28" });
       expect(bootstrap.spaces.map((s) => s.space.name)).toEqual(
@@ -215,6 +215,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
     const dir = makeTempDir();
     const dbPath = load180FixtureDb(dir);
 
+    // v1.8.0 baseline (30 migrations) now has pending upgrades (core:23, today:2, core:24)
     const hashBefore = sha256(dbPath);
     expect(() => new B4WorkCore(dbPath)).toThrow(OLDER_SCHEMA_ERROR_MESSAGE);
     expect(sha256(dbPath)).toBe(hashBefore);
@@ -237,7 +238,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(32);
+      expect(liveMigs).toBe(33);
     } finally {
       core.close();
     }

@@ -360,7 +360,7 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
   for (const r of db
     .prepare(
       `SELECT f.id, f.space_id, f.item_id, f.label, f.planned_minutes, f.actual_minutes, f.status,
-              f.date_key, f.started_at, f.ended_at, f.note
+              f.date_key, f.started_at, f.ended_at, f.paused_at, f.paused_ms, f.checked_in_at, f.note
        FROM focus_sessions f
        LEFT JOIN spaces s ON s.id = f.space_id
        WHERE f.deleted_at IS NULL AND (f.space_id IS NULL OR s.deleted_at IS NULL)
@@ -378,6 +378,9 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
       dateKey: r.date_key,
       startedAt: r.started_at,
       endedAt: r.ended_at,
+      pausedAt: r.paused_at,
+      pausedMs: r.paused_ms,
+      checkedInAt: r.checked_in_at,
       note: r.note,
     };
   }

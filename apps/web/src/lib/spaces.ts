@@ -2,17 +2,17 @@ import type { Space, SpaceWithMeta } from "@b4work/contracts";
 
 export function isSpaceArchived(entry: SpaceWithMeta | Space): boolean {
   const space = "space" in entry ? entry.space : entry;
-  return space.archivedAt !== null;
+  return Boolean(space.archivedAt);
 }
 
 /** Active Spaces only, preserving their configured order. */
 export function activeSpaces(spaces: readonly SpaceWithMeta[]): SpaceWithMeta[] {
-  return spaces.filter((entry) => entry.space.archivedAt === null);
+  return spaces.filter((entry) => !entry.space.archivedAt);
 }
 
 /** Archived Spaces only, preserving their configured order. */
 export function archivedSpaces(spaces: readonly SpaceWithMeta[]): SpaceWithMeta[] {
-  return spaces.filter((entry) => entry.space.archivedAt !== null);
+  return spaces.filter((entry) => Boolean(entry.space.archivedAt));
 }
 
 /**
@@ -23,7 +23,5 @@ export function pickableSpaces(
   spaces: readonly SpaceWithMeta[],
   currentSpaceId?: string | null,
 ): SpaceWithMeta[] {
-  return spaces.filter(
-    (entry) => entry.space.archivedAt === null || entry.space.id === currentSpaceId,
-  );
+  return spaces.filter((entry) => !entry.space.archivedAt || entry.space.id === currentSpaceId);
 }

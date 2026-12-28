@@ -330,11 +330,11 @@ function SidebarSpacesList(props: {
       (loaded) => {
         if (!loaded) return loaded;
         const activeById = new Map(
-          loaded.spaces.filter((s) => s.space.archivedAt === null).map((s) => [s.space.id, s]),
+          loaded.spaces.filter((s) => !s.space.archivedAt).map((s) => [s.space.id, s]),
         );
         let cursor = 0;
         const reordered = loaded.spaces.map((entry) => {
-          if (entry.space.archivedAt !== null) return entry;
+          if (entry.space.archivedAt) return entry;
           const id = nextIds[cursor];
           cursor += 1;
           return (id ? activeById.get(id) : undefined) ?? entry;

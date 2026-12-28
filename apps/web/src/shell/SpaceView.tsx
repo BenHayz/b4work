@@ -123,7 +123,7 @@ export function SpaceView(props: {
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <header className="space-y-3">
-        {space.archivedAt !== null && (
+        {Boolean(space.archivedAt) && (
           <div
             role="note"
             className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 text-xs text-ink-secondary"
