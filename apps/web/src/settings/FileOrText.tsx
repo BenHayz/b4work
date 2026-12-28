@@ -15,6 +15,8 @@ export function FileOrText(props: {
   placeholder: string;
   text: string;
   onChange: (text: string) => void;
+  /** Called with the chosen file's name, or "" when text is pasted or cleared. */
+  onFileNameChange?: (fileName: string) => void;
 }) {
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [fileName, setFileName] = useState("");
@@ -36,6 +38,7 @@ export function FileOrText(props: {
     setProblem("");
     setFileName(file.name);
     setPasting(false);
+    props.onFileNameChange?.(file.name);
     props.onChange(text);
   }
 
@@ -83,7 +86,13 @@ export function FileOrText(props: {
           aria-label="Text to import"
           rows={5}
           value={props.text}
-          onChange={(e) => props.onChange(e.target.value)}
+          onChange={(e) => {
+            if (fileName) {
+              setFileName("");
+              props.onFileNameChange?.("");
+            }
+            props.onChange(e.target.value);
+          }}
           placeholder={props.placeholder}
           className="w-full resize-y rounded-md border border-border-subtle bg-surface-base p-2.5 font-mono text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
         />
