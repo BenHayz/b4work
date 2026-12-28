@@ -22,6 +22,7 @@ import type {
   BulkUpdateItemsInput,
   BulkUpdateItemsResult,
   CalendarFeedTokenResponse,
+  CleanupUnusedFilesResult,
   CompleteOnboardingInput,
   CreateCycleInput,
   CreateFieldDefinitionInput,
@@ -52,6 +53,7 @@ import type {
   EveningDraft,
   EventLogEntry,
   FieldDefinition,
+  FileStorageSummary,
   FinishCycleInput,
   FinishCycleResult,
   FirstSteps,
@@ -512,6 +514,14 @@ export const api = {
       { method: "POST", headers: { "content-type": "application/octet-stream" }, body: content },
       { waitForRestart: true },
     ),
+
+  getFileStorage: () => apiFetch<{ storage: FileStorageSummary }>("/api/files/storage"),
+
+  cleanupUnusedFiles: () =>
+    apiFetch<CleanupUnusedFilesResult>("/api/files/cleanup", {
+      method: "POST",
+      body: "{}",
+    }),
 
   addSample: () => apiFetch<AddSampleResult>("/api/sample", { method: "POST", body: "{}" }),
 

@@ -3,6 +3,7 @@ import type {
   BackupVerifyResult,
   BootstrapPayload,
   BrowserAccessSettings,
+  FileStorageSummary,
   ScheduledRoutine,
   WorkspaceImportPreview,
 } from "@b4work/contracts";
@@ -84,10 +85,28 @@ const verified = (overrides: Partial<BackupVerifyResult> = {}): BackupVerifyResu
   ...overrides,
 });
 
+const fileStorage = (overrides: Partial<FileStorageSummary> = {}): FileStorageSummary => ({
+  databaseSizeBytes: 12 * 1024 * 1024,
+  fileCount: 0,
+  totalBytes: 0,
+  unusedCount: 0,
+  unusedBytes: 0,
+  recentUnusedCount: 0,
+  recentUnusedBytes: 0,
+  unusedMinAgeDays: 30,
+  offsiteBackupDir: null,
+  files: [],
+  ...overrides,
+});
+
 function openSettings(
   sectionId: SettingsSectionId,
   modules = resolveEffectiveModules([]),
   overrides: Partial<BootstrapPayload> = {},
+  handlers: {
+    onOpenItem?: (itemId: string) => void;
+    onOpenPage?: (pageId: string, spaceId?: string | null) => void;
+  } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const bootstrap = {
@@ -99,7 +118,12 @@ function openSettings(
   render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <SettingsView bootstrap={bootstrap} sectionId={sectionId} />
+        <SettingsView
+          bootstrap={bootstrap}
+          sectionId={sectionId}
+          onOpenItem={handlers.onOpenItem}
+          onOpenPage={handlers.onOpenPage}
+        />
       </ToastProvider>
     </QueryClientProvider>,
   );
@@ -123,6 +147,7 @@ describe("Settings", () => {
   describe("Backups", () => {
     beforeEach(() => {
       vi.spyOn(api, "getBackupOffsite").mockResolvedValue({ offsite: offsite() });
+      vi.spyOn(api, "getFileStorage").mockResolvedValue({ storage: fileStorage() });
       vi.spyOn(api, "listBackups").mockResolvedValue({
         backups: [
           { filename: "today.sqlite", sizeBytes: 480_000, createdAt: at(22, 8) },
@@ -589,6 +614,136 @@ describe("Settings", () => {
         }),
       );
       expect(syncOffsite).not.toHaveBeenCalled();
+    });
+
+    it("shows data and file sizes, lists files largest-first with clickable items/pages, and cleans up unused files after confirmation", async () => {
+      const onOpenItem = vi.fn();
+      const onOpenPage = vi.fn();
+      const initialStorage = fileStorage({
+        databaseSizeBytes: 12 * 1024 * 1024,
+        fileCount: 3,
+        totalBytes: 1_932_735_283, // ~1.8 GB
+        unusedCount: 1,
+        unusedBytes: 629_145_600, // 600.0 MB
+        recentUnusedCount: 1,
+        recentUnusedBytes: 2_097_152, // 2.0 MB
+        offsiteBackupDir: DRIVE,
+        files: [
+          {
+            storedName: `${"1".repeat(32)}.pdf`,
+            name: "lease-contract.pdf",
+            address: `/files/${"1".repeat(32)}/lease-contract.pdf`,
+            sizeBytes: 1_301_492_531,
+            addedAt: "2026-03-14T10:00:00.000Z",
+            status: "used",
+            usages: [
+              {
+                kind: "item",
+                id: "item-lease",
+                title: "Sign apartment lease",
+                spaceId: "home",
+                spaceName: "Home",
+              },
+              {
+                kind: "page",
+                id: "page-lease",
+                title: "Apartment notes",
+                spaceId: "home",
+                spaceName: "Home",
+              },
+            ],
+          },
+          {
+            storedName: `${"2".repeat(32)}.png`,
+            name: "old-screenshot.png",
+            address: `/files/${"2".repeat(32)}/old-screenshot.png`,
+            sizeBytes: 629_145_600,
+            addedAt: "2026-02-01T10:00:00.000Z",
+            status: "unused",
+            usages: [],
+          },
+          {
+            storedName: `${"3".repeat(32)}.png`,
+            name: null,
+            address: `/files/${"3".repeat(32)}/file.png`,
+            sizeBytes: 2_097_152,
+            addedAt: at(21, 10),
+            status: "recent_unused",
+            usages: [],
+          },
+        ],
+      });
+      vi.mocked(api.getBackupOffsite).mockResolvedValue({
+        offsite: offsite({ totalFiles: 3, totalFilesBytes: 1_932_735_283 }),
+      });
+      vi.mocked(api.getFileStorage).mockResolvedValue({ storage: initialStorage });
+      const cleanup = vi.spyOn(api, "cleanupUnusedFiles").mockResolvedValue({
+        deletedCount: 1,
+        freedBytes: 629_145_600,
+        storage: fileStorage({
+          databaseSizeBytes: 12 * 1024 * 1024,
+          fileCount: 2,
+          totalBytes: 1_303_589_683,
+          unusedCount: 0,
+          unusedBytes: 0,
+          recentUnusedCount: 1,
+          recentUnusedBytes: 2_097_152,
+          offsiteBackupDir: DRIVE,
+          files: initialStorage.files.filter((f) => f.status !== "unused"),
+        }),
+      });
+
+      openSettings("backups", undefined, {}, { onOpenItem, onOpenPage });
+
+      // Both sizes appear in Space used, and pictures/files size appears in Copies in another folder
+      const sizeSummary = await screen.findByText(/Your items and pages:/);
+      expect(sizeSummary.textContent).toBe(
+        "Your items and pages: 12.0 MB. Pictures and files: 1.8 GB, 3 files.",
+      );
+      expect(
+        screen.getByText(
+          /Pictures and files: 1\.8 GB, 3 files\. They are copied into this folder too\./,
+        ),
+      ).toBeTruthy();
+
+      // Clicking item and page usages opens them directly
+      fireEvent.click(screen.getByRole("button", { name: "Sign apartment lease (Home)" }));
+      expect(onOpenItem).toHaveBeenCalledWith("item-lease");
+      fireEvent.click(screen.getByRole("button", { name: "Apartment notes (Home)" }));
+      expect(onOpenPage).toHaveBeenCalledWith("page-lease", "home");
+
+      // Filtering by month ("March") finds the March attachment
+      fireEvent.change(screen.getByRole("searchbox", { name: "Filter files" }), {
+        target: { value: "March" },
+      });
+      expect(screen.getByText("lease-contract.pdf")).toBeTruthy();
+      expect(screen.queryByText("old-screenshot.png")).toBeNull();
+      fireEvent.change(screen.getByRole("searchbox", { name: "Filter files" }), {
+        target: { value: "" },
+      });
+
+      // Quiet notice for recently added (<30d) unreferenced file
+      expect(
+        screen.getByText(/1 other unused file \(2\.0 MB\) was added in the last 30 days/),
+      ).toBeTruthy();
+
+      // Unused cleanup banner + confirmation dialog warning about older backups
+      expect(screen.getByText(/Not used any more: 1 file, 600\.0 MB/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Delete unused files…" }));
+      const dialog = within(screen.getByRole("dialog", { name: "Delete 1 unused file?" }));
+      expect(
+        dialog.getByText(/restoring an older backup will miss these pictures and files\./),
+      ).toBeTruthy();
+      expect(
+        dialog.getByText(/Copies already in your other backup folder stay there\./),
+      ).toBeTruthy();
+      expect(cleanup).not.toHaveBeenCalled();
+
+      fireEvent.click(dialog.getByRole("button", { name: "Delete 1 file" }));
+      await waitFor(() => expect(cleanup).toHaveBeenCalledOnce());
+      await screen.findByText("Deleted 1 unused file (600.0 MB)");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText("old-screenshot.png")).toBeNull();
     });
   });
 
