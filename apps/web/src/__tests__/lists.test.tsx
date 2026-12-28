@@ -262,9 +262,9 @@ describe("Lists and boards", () => {
       });
       await screen.findByText("Quick unscheduled");
 
-      // No label filter
+      // No label filter (table defaults to status sort: open todo before done)
       chooseFilters("No label");
-      expect(shownItems()).toEqual(["Finished today", "Quick unscheduled"]);
+      expect(shownItems()).toEqual(["Quick unscheduled", "Finished today"]);
       fireEvent.click(button("Remove filter: Label"));
 
       // More filters: Estimate <= 15m and Planned: No day
