@@ -12,6 +12,14 @@ export function UndoneTag() {
   );
 }
 
+export function NewTag() {
+  return (
+    <span className="ml-2 rounded bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent forced-colors:border forced-colors:border-[Highlight] forced-colors:text-[Highlight]">
+      New
+    </span>
+  );
+}
+
 export function RedactedTag() {
   return <span className="ml-1.5 text-xs text-ink-muted">(removed from history)</span>;
 }

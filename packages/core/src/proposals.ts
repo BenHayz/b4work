@@ -404,6 +404,50 @@ function derivesTaintFromSource(ctx: CoreContext, basedOnItemId: string | null):
   return false;
 }
 
+function buildPendingProposal(
+  ctx: CoreContext,
+  input: CreateProposalInput,
+  options: MutationOptions = {},
+): Proposal {
+  const spaceId = input.spaceId ?? null;
+  if (spaceId !== null && !ctx.getSpace(spaceId)) {
+    throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+  }
+
+  const basedOnItemId = input.basedOnItemId ?? null;
+  if (basedOnItemId !== null && !ctx.getItem(basedOnItemId)) {
+    throw new B4WorkError("NOT_FOUND", `Item not found: ${basedOnItemId}`);
+  }
+
+  const now = ctx.nowIso();
+  const requestedBy = input.requestedBy ?? options.actor?.id ?? "agent";
+  const payload = input.payload ?? {};
+  const derivedTainted =
+    Boolean(input.tainted) ||
+    derivesTaintFromPayload(ctx, payload) ||
+    derivesTaintFromSource(ctx, basedOnItemId);
+
+  return {
+    id: randomUUID(),
+    spaceId,
+    threadId: input.threadId ?? options.threadId ?? null,
+    kind: input.kind ?? "command",
+    commandId: input.commandId,
+    title: input.title,
+    payload,
+    status: "pending",
+    requestedBy,
+    resolvedBy: null,
+    idempotencyKey: input.idempotencyKey ?? null,
+    tainted: derivedTainted,
+    basedOnItemId,
+    result: null,
+    error: null,
+    createdAt: now,
+    resolvedAt: null,
+  };
+}
+
 export function createProposal(
   ctx: CoreContext,
   input: CreateProposalInput,
@@ -434,41 +478,7 @@ export function createProposal(
       }
     }
 
-    if (spaceId !== null && !ctx.getSpace(spaceId)) {
-      throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
-    }
-
-    const basedOnItemId = input.basedOnItemId ?? null;
-    if (basedOnItemId !== null && !ctx.getItem(basedOnItemId)) {
-      throw new B4WorkError("NOT_FOUND", `Item not found: ${basedOnItemId}`);
-    }
-
-    const now = ctx.nowIso();
-    const requestedBy = input.requestedBy ?? options.actor?.id ?? "agent";
-    const payload = input.payload ?? {};
-    const derivedTainted =
-      Boolean(input.tainted) ||
-      derivesTaintFromPayload(ctx, payload) ||
-      derivesTaintFromSource(ctx, basedOnItemId);
-    const proposal: Proposal = {
-      id: randomUUID(),
-      spaceId,
-      threadId: input.threadId ?? options.threadId ?? null,
-      kind: input.kind ?? "command",
-      commandId: input.commandId,
-      title: input.title,
-      payload,
-      status: "pending",
-      requestedBy,
-      resolvedBy: null,
-      idempotencyKey: input.idempotencyKey ?? null,
-      tainted: derivedTainted,
-      basedOnItemId,
-      result: null,
-      error: null,
-      createdAt: now,
-      resolvedAt: null,
-    };
+    const proposal = buildPendingProposal(ctx, input, options);
 
     ctx.conn.db
       .prepare(
@@ -494,7 +504,7 @@ export function createProposal(
       );
 
     ctx.recordEvent({
-      options: { ...options, actor: options.actor ?? { type: "agent", id: requestedBy } },
+      options: { ...options, actor: options.actor ?? { type: "agent", id: proposal.requestedBy } },
       action: "proposal.created",
       entityType: "proposal",
       entityId: proposal.id,
@@ -539,6 +549,14 @@ function findWaitingRequest(
   return same && (same.tainted || !input.tainted) ? same : null;
 }
 
+export interface SubmitProposalOptions extends MutationOptions {
+  /**
+   * Tries the command inside a rolled-back SQLite savepoint before queueing a new proposal so
+   * broken requests fail immediately with the exact same message as approval (#18). Defaults to true.
+   */
+  prevalidate?: boolean;
+}
+
 export interface SubmitProposalResult {
   proposal: Proposal;
   autoApproved: boolean;
@@ -547,15 +565,16 @@ export interface SubmitProposalResult {
 }
 
 /**
- * Creates a proposal and, if it is non-tainted and matches an enabled human-authored Standing Order
- * within its rolling hourly rate cap, immediately executes it under an undoable agent `batchId`.
+ * Validates that a new proposal can execute right now (via rolled-back dry-run), queues it, and
+ * if it is non-tainted and matches an enabled human-authored Standing Order within its rolling
+ * hourly rate cap, immediately executes it under an undoable agent `batchId`.
  * If rate-limited or unmatched, cleanly leaves the proposal `pending` for human approval.
  */
 export function submitProposal(
   ctx: CoreContext,
   input: CreateProposalInput,
   executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
-  options: MutationOptions = {},
+  options: SubmitProposalOptions = {},
 ): SubmitProposalResult {
   return ctx.conn.transaction(() => {
     const spaceId = input.spaceId ?? null;
@@ -608,9 +627,32 @@ export function submitProposal(
       return { proposal: waiting, autoApproved: false, standingOrderId: null, batchId: null };
     }
 
+    const { prevalidate = true, ...mutationOptions } = options;
+
+    if (prevalidate) {
+      const candidate = buildPendingProposal(ctx, input, mutationOptions);
+      const preMatchedOrder = findMatchingStandingOrder(ctx, candidate);
+      const willAutoApprove = Boolean(
+        preMatchedOrder && isStandingOrderWithinHourlyLimit(ctx, preMatchedOrder, ctx.nowIso()),
+      );
+      const dryRunExecOptions: MutationOptions = {
+        actor: { type: "agent", id: candidate.requestedBy },
+        batchId: randomUUID(),
+        threadId: candidate.threadId,
+        ...(willAutoApprove ? {} : { humanApproved: true }),
+        itemEffects: createItemUpdateEffects(),
+      };
+      // Run the real command against the live database inside a rolled-back savepoint so any
+      // precondition error (bad cycle dates, duplicate label/field, invalid status, etc.) fails
+      // immediately with the exact same message as approval while changing nothing (#18).
+      ctx.conn.dryRun(() => {
+        executor(candidate, dryRunExecOptions);
+      });
+    }
+
     // Create proposal without attaching options.batchId to proposal.created so pending proposals
     // don't produce empty 0-undoable batches
-    const proposal = createProposal(ctx, input, { ...options, batchId: null });
+    const proposal = createProposal(ctx, input, { ...mutationOptions, batchId: null });
 
     const matchedOrder = findMatchingStandingOrder(ctx, proposal);
     if (!matchedOrder) {

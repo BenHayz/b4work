@@ -236,7 +236,13 @@ describe("The history", () => {
 
     const pay = ask("Pay the bill", "items.create", { title: "Pay the bill" });
     const tidy = ask("Tidy up", "items.create", { title: "Old notes" });
-    const lost = ask("Raise it", "items.update", { id: "no-such-item", priority: "high" });
+    const lost = core.createProposal({
+      kind: "command",
+      commandId: "items.update",
+      title: "Raise it",
+      payload: { id: "no-such-item", priority: "high" },
+      requestedBy: "codex",
+    });
     core.approveProposal(pay.id, execute);
     core.rejectProposal(tidy.id);
     core.approveProposal(lost.id, execute);
@@ -402,6 +408,263 @@ describe("The history", () => {
       expect(core.getItem(item.id)?.description).toBe("See [[Shed]].");
       // Someone wrote more here in the meantime, and that may not get lost
       expect(core.getPage(ideas?.id ?? "")?.contentMd).toContain("then a pond");
+    });
+  });
+
+  describe("plain-language item summaries, batch rollups, enriched batch events, and History chat filters (#144)", () => {
+    it("writes plain-language summaries for item updates and sums up multi-change agent chats disappearance-first", () => {
+      const fixedCore = new B4WorkCore(":memory:", {
+        clock: () => new Date("2026-12-22T10:00:00.000Z"),
+      });
+      try {
+        const { space: shop, statuses } = fixedCore.createSpace({
+          name: "Shop",
+          template: "project",
+        });
+        const done = statuses.find((s) => s.group === "done");
+        const canceled = statuses.find((s) => s.group === "canceled");
+        const orderBags = fixedCore.createItem({ title: "Order bags" });
+        const coffee = fixedCore.createItem({
+          spaceId: shop.id,
+          title: "Clean the coffee machine",
+        });
+        const shelf = fixedCore.createItem({ spaceId: shop.id, title: "Paint the shelf" });
+        const stock = fixedCore.createItem({ spaceId: shop.id, title: "Count the stock" });
+        const lamp = fixedCore.createItem({ spaceId: shop.id, title: "Return the wrong lamp" });
+        const present = fixedCore.createItem({
+          spaceId: shop.id,
+          title: "Birthday present for Robin",
+        });
+
+        const chatOpts: MutationOptions = {
+          actor: { type: "agent", id: "claude-code" },
+          batchId: "chat-batch-9",
+          threadId: "chat-thread-9",
+        };
+
+        // Recreate the exact 9-change chat from #144
+        fixedCore.updateItem(
+          orderBags.id,
+          { spaceId: shop.id, scheduledFor: "2026-12-29" },
+          chatOpts,
+        );
+        fixedCore.updateItem(coffee.id, { archivedAt: "2026-12-22T10:00:00.000Z" }, chatOpts);
+        fixedCore.updateItem(
+          shelf.id,
+          { title: "Paint the shelf in the hall", description: "Two coats of white satin." },
+          chatOpts,
+        );
+        fixedCore.createItem({ spaceId: shop.id, title: "Buy a brush" }, chatOpts);
+        fixedCore.createItem({ spaceId: shop.id, title: "Measure the shelf" }, chatOpts);
+        fixedCore.updateItem(stock.id, { statusId: done?.id }, chatOpts);
+        fixedCore.createItemComment(
+          { itemId: lamp.id, body: "Receipt is in the drawer.", kind: "note" },
+          chatOpts,
+        );
+        fixedCore.updateItem(present.id, { scheduledFor: "2027-01-05" }, chatOpts);
+        const shelfPlan = fixedCore.createPage(
+          { spaceId: shop.id, title: "Shelf plan", contentMd: "Measurements" },
+          chatOpts,
+        );
+
+        const batches = fixedCore.listBatches({ actorType: "agent", limit: 10 });
+        const batch = batches.find((b) => b.batchId === "chat-batch-9");
+        expect(batch?.summary).toBe("Finished 1, archived 1, added 3, changed 3, commented on 1");
+        expect(batch?.threadId).toBe("chat-thread-9");
+        expect(batch?.events.map((e) => e.summary)).toEqual([
+          'Moved "Order bags" to Shop',
+          'Archived "Clean the coffee machine"',
+          'Renamed "Paint the shelf in the hall"',
+          'Created task "Buy a brush"',
+          'Created task "Measure the shelf"',
+          'Finished "Count the stock"',
+          'Commented on "Return the wrong lamp": Receipt is in the drawer.',
+          'Planned "Birthday present for Robin" for Tue, Jan 5, 2027',
+          'Created page "Shelf plan"',
+        ]);
+
+        // Enriched events carry History-style FieldChanges and live page spaceId
+        const orderEvent = batch?.events[0];
+        expect(orderEvent?.changes).toEqual(
+          expect.arrayContaining([
+            { field: "spaceId", label: "Space", before: null, after: "Shop" },
+            { field: "scheduledFor", label: "Scheduled", before: null, after: "2026-12-29" },
+          ]),
+        );
+        const shelfEvent = batch?.events[2];
+        expect(shelfEvent?.changes).toEqual(
+          expect.arrayContaining([
+            {
+              field: "title",
+              label: "Title",
+              before: "Paint the shelf",
+              after: "Paint the shelf in the hall",
+            },
+            {
+              field: "description",
+              label: "Notes",
+              before: null,
+              after: "Two coats of white satin.",
+            },
+          ]),
+        );
+        const pageEvent = batch?.events[8];
+        expect(pageEvent).toMatchObject({
+          entityType: "page",
+          entityId: shelfPlan.id,
+          spaceId: shop.id,
+        });
+
+        // Undoing one wrong change leaves the other 8 intact and exposes undoEventId for Redo
+        const coffeeEvent = batch?.events[1];
+        fixedCore.undoChange(coffeeEvent?.id ?? "");
+        expect(fixedCore.getItem(coffee.id)?.archivedAt).toBeNull();
+        expect(fixedCore.getItem(stock.id)?.completedAt).not.toBeNull();
+        const refreshed = fixedCore
+          .listBatches({ actorType: "agent", limit: 10 })
+          .find((b) => b.batchId === "chat-batch-9");
+        expect(refreshed?.undoableCount).toBe(8);
+        expect(refreshed?.redoableCount).toBe(1);
+        expect(refreshed?.events[1]).toMatchObject({
+          isUndone: true,
+          undoable: false,
+          undoEventId: expect.any(String),
+        });
+
+        // Additional individual summary verbs: restore, reopen, cancel, put off, notes-only, and generic change
+        fixedCore.updateItem(coffee.id, { archivedAt: "2026-12-22T10:01:00.000Z" });
+        fixedCore.updateItem(coffee.id, { archivedAt: null });
+        fixedCore.updateItem(stock.id, { completedAt: null });
+        fixedCore.updateItem(lamp.id, { statusId: canceled?.id });
+        fixedCore.updateItem(orderBags.id, { waitingOn: "date" });
+        fixedCore.updateItem(orderBags.id, { description: "Paper bags only." });
+        fixedCore.updateItem(orderBags.id, { priority: "high" });
+        expect(fixedCore.listHistory({ limit: 6 }).map((e) => e.summary)).toEqual([
+          'Changed "Order bags"',
+          'Changed the notes of "Order bags"',
+          'Put off "Order bags" to Later',
+          'Canceled "Return the wrong lamp"',
+          'Reopened "Count the stock"',
+          'Brought "Clean the coffee machine" back from the archive',
+        ]);
+
+        // Filtering History by threadId returns only that chat; batchId returns only that batch
+        const otherOpts: MutationOptions = {
+          actor: { type: "agent", id: "codex" },
+          batchId: "other-batch",
+          threadId: "other-thread",
+        };
+        fixedCore.createItem({ spaceId: shop.id, title: "Unrelated item" }, otherOpts);
+        expect(fixedCore.listHistory({ threadId: "chat-thread-9", limit: 50 })).toHaveLength(9);
+        expect(
+          fixedCore.listHistory({ batchId: "other-batch", limit: 50 }).map((e) => e.summary),
+        ).toEqual(['Created task "Unrelated item"']);
+
+        // Space isolation in listBatches (#236): Space B's agent batch never leaks into Space A
+        const { space: garden } = fixedCore.createSpace({ name: "Garden", template: "project" });
+        fixedCore.createItem(
+          { spaceId: garden.id, title: "Buy compost" },
+          { actor: { type: "agent", id: "codex" }, batchId: "garden-only" },
+        );
+        expect(
+          fixedCore.listBatches({ actorType: "agent", spaceId: shop.id }).map((b) => b.batchId),
+        ).not.toContain("garden-only");
+        expect(
+          fixedCore.listBatches({ actorType: "agent", spaceId: garden.id }).map((b) => b.batchId),
+        ).toEqual(["garden-only"]);
+      } finally {
+        fixedCore.close();
+      }
+    });
+
+    it("refuses broken proposals upfront via rolled-back dry-run while still allowing failure if state changes later (#18)", () => {
+      const commands = new CommandRegistry(core);
+      const execute = (request: Proposal, options: MutationOptions) =>
+        commands.execute(request.commandId, request.payload, options);
+      const { space } = core.createSpace({ name: "Shop", template: "project" });
+      core.createLabel({ spaceId: space.id, name: "Bug", color: "#ef4444" });
+      core.createFieldDefinition({ spaceId: space.id, label: "Effort", type: "number" });
+
+      const seqBefore = core.listEvents({ limit: 1 })[0]?.seq ?? 0;
+      const eventsReceived: string[] = [];
+      const stopListening = core.onEvent((ev) => eventsReceived.push(ev.summary));
+
+      // 1. Invalid cycle dates refused upfront
+      expect(() =>
+        core.submitProposal(
+          {
+            kind: "command",
+            commandId: "cycles.create",
+            spaceId: space.id,
+            title: "Add bad cycle",
+            payload: {
+              spaceId: space.id,
+              name: "Backwards",
+              startDate: "2026-12-28",
+              endDate: "2026-12-21",
+            },
+            requestedBy: "claude-code",
+          },
+          execute,
+        ),
+      ).toThrow("A cycle can't end before it starts");
+
+      // 2. Duplicate label refused upfront
+      expect(() =>
+        core.submitProposal(
+          {
+            kind: "command",
+            commandId: "labels.create",
+            spaceId: space.id,
+            title: "Add Bug label",
+            payload: { spaceId: space.id, name: "Bug" },
+            requestedBy: "claude-code",
+          },
+          execute,
+        ),
+      ).toThrow('There is already a label "Bug"');
+
+      // 3. Duplicate custom field refused upfront
+      expect(() =>
+        core.submitProposal(
+          {
+            kind: "command",
+            commandId: "fields.create_definition",
+            spaceId: space.id,
+            title: "Add Effort field",
+            payload: { spaceId: space.id, label: "Effort", type: "number" },
+            requestedBy: "claude-code",
+          },
+          execute,
+        ),
+      ).toThrow('There is already a field "Effort"');
+
+      // Zero proposals created, zero event_log changes, zero SSE events fired!
+      expect(core.listProposals()).toEqual([]);
+      expect(core.listEvents({ limit: 1 })[0]?.seq ?? 0).toBe(seqBefore);
+      expect(eventsReceived).toEqual([]);
+
+      // 4. Valid proposal succeeds dry-run without mutating the Space yet, and can still fail later if state changes
+      const { proposal: pending } = core.submitProposal(
+        {
+          kind: "command",
+          commandId: "labels.create",
+          spaceId: space.id,
+          title: "Add Urgent label",
+          payload: { spaceId: space.id, name: "Urgent" },
+          requestedBy: "claude-code",
+        },
+        execute,
+      );
+      expect(pending.status).toBe("pending");
+      expect(core.listLabels({ spaceId: space.id }).map((l) => l.name)).toEqual(["Bug"]);
+
+      // Human creates "Urgent" before approving -> approval now fails cleanly with the same reason
+      core.createLabel({ spaceId: space.id, name: "Urgent" });
+      const outcome = core.approveProposal(pending.id, execute);
+      expect(outcome.proposal.status).toBe("failed");
+      expect(outcome.proposal.error).toBe('There is already a label "Urgent"');
+      stopListening();
     });
   });
 });
