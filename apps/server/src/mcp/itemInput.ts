@@ -103,7 +103,20 @@ export function updateItemInput(maxItems: number) {
     space: name().nullable().optional(),
     description: markdown()
       .optional()
-      .describe("Replaces the old one. Markdown. [Title](b4work://item/<id>) links to an item"),
+      .describe(
+        "Replaces the whole description (needs expectedVersion when it already has text). Markdown. [Title](b4work://item/<id>) links to an item",
+      ),
+    find: markdown()
+      .refine((v) => v.length > 0, "This is empty")
+      .optional()
+      .describe("Exact text to replace in the description, instead of sending the whole thing"),
+    replaceWith: markdown()
+      .optional()
+      .describe("What replaces find (use an empty string to remove it)"),
+    everywhere: z
+      .boolean()
+      .optional()
+      .describe("true replaces every match of find; otherwise find must match only once"),
     status: name().optional(),
     priority: priority().optional(),
     addLabels: listOf(name(), 20).optional(),
@@ -373,6 +386,9 @@ function toLinkInputs(given: ReadonlyArray<{ url: string; title?: string }>): It
 const ONLY_FOR_ONE_ITEM = [
   "title",
   "description",
+  "find",
+  "replaceWith",
+  "everywhere",
   "labels",
   "repeatRule",
   "agentRef",
@@ -410,6 +426,22 @@ export async function toUpdateCommands(
     throw new Error("Say what to change.");
   }
 
+  const hasFind = changes.find !== undefined;
+  const hasReplaceWith = changes.replaceWith !== undefined;
+  const hasTargeted = hasFind || hasReplaceWith || changes.everywhere !== undefined;
+  if (hasFind && !hasReplaceWith) {
+    throw new Error("Give replaceWith alongside find (use an empty string to remove it).");
+  }
+  if (!hasFind && hasReplaceWith) {
+    throw new Error("Give find alongside replaceWith.");
+  }
+  if (changes.everywhere !== undefined && !hasFind) {
+    throw new Error("everywhere only works together with find and replaceWith.");
+  }
+  if (hasTargeted && changes.description !== undefined) {
+    throw new Error("Use either find and replaceWith, or description, not both.");
+  }
+
   const now = new Date().toISOString();
   const target =
     changes.space === undefined || changes.space === null
@@ -426,6 +458,15 @@ export async function toUpdateCommands(
   const { addLabels = [], removeLabels = [] } = changes;
 
   if (items.length === 1) {
+    if (
+      changes.description !== undefined &&
+      first.description.trim().length > 0 &&
+      input.expectedVersion === undefined
+    ) {
+      throw new Error(
+        "To replace the description, read the item and give its version as expectedVersion. Someone may have written there.",
+      );
+    }
     if (changes.parentId !== undefined && changes.parentId !== null) {
       const nextParent = await findItem(api, changes.parentId);
       const effectiveSpaceId = spaceId === undefined ? first.spaceId : spaceId;

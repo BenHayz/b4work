@@ -1,5 +1,6 @@
 import type { BootstrapPayload, Item, SpaceWithMeta } from "@b4work/contracts";
 import { findWords, searchWords } from "@b4work/contracts/searchWords";
+import { findMarkdownHeading } from "@b4work/contracts/wikiLinks";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { EditorContent, useEditorState } from "@tiptap/react";
 import {
@@ -19,6 +20,7 @@ import { mentionedItemQuery } from "../lib/mentions.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { consumeBufferedInput } from "../lib/shortcutState.ts";
 import { resolveShortcutKey } from "../lib/shortcuts.ts";
+import { pushToast } from "../lib/toast.tsx";
 import { useAddFiles } from "../lib/useAddFiles.ts";
 import { useUpdateItem } from "../lib/useItemMutations.ts";
 import { useStoredState } from "../lib/useStoredState.ts";
@@ -76,6 +78,10 @@ export interface PageEditorProps {
   find?: string;
   /** Called once `find` has been applied so the URL can drop the one-shot query param. */
   onFindConsumed?: () => void;
+  /** Heading text or slug to scroll to when opened via `[[Page#Heading]]`. */
+  heading?: string;
+  /** Called once `heading` has been applied so the URL can drop the one-shot query param. */
+  onHeadingConsumed?: () => void;
   onSave?: () => void;
   /** Without it, links to pages do nothing and are not suggested */
   onOpenPage?: (title: string) => void;
@@ -106,6 +112,8 @@ interface ModeProps extends PageEditorProps {
   onSwitch: (cursor: Cursor) => void;
   /** Tracks which `find` value was already applied so toggling Markdown never re-jumps. */
   consumedFindRef: RefObject<string | null>;
+  /** Tracks which `heading` value was already applied so toggling Markdown never re-jumps. */
+  consumedHeadingRef: RefObject<string | null>;
 }
 
 /** Edits a page the way it looks, or as Markdown for those who prefer that. */
@@ -116,12 +124,14 @@ export function PageEditor(props: PageEditorProps) {
   );
   const [cursor, setCursor] = useState<Cursor | null>(null);
   const consumedFindRef = useRef<string | null>(null);
+  const consumedHeadingRef = useRef<string | null>(null);
   const Text = isMarkdown ? MarkdownText : FormattedText;
   return (
     <Text
       {...props}
       cursor={cursor}
       consumedFindRef={consumedFindRef}
+      consumedHeadingRef={consumedHeadingRef}
       onSwitch={(cursor) => {
         setCursor(cursor);
         setIsMarkdown(!isMarkdown);
@@ -230,12 +240,30 @@ function LiveText(props: ModeProps & { live: LivePage }) {
 
   const linkedItemsRef = useRef(linkedItems);
   linkedItemsRef.current = linkedItems;
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
   useLayoutEffect(() => {
     editor.storage.host.current = {
       placeholder: props.placeholder,
       onChange: props.onChange,
       onOpenPage: props.onOpenPage,
+      onJumpHeading: (rawHeading) => {
+        const matched = findMarkdownHeading(valueRef.current, rawHeading);
+        if (matched) {
+          live.goToLine(matched.line);
+          return true;
+        }
+        const stripped = rawHeading.replace(/^#/, "").trim();
+        let decoded = stripped;
+        try {
+          decoded = decodeURIComponent(stripped);
+        } catch {
+          // keep stripped
+        }
+        pushToast({ tone: "info", message: `No heading “${decoded}” here.` });
+        return true;
+      },
       onOpenItem: props.onOpenItem,
       onToggleLinkedItem: (mentionId, checked) => {
         const item = linkedItemsRef.current.get(mentionId);
@@ -266,6 +294,8 @@ function LiveText(props: ModeProps & { live: LivePage }) {
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onFindConsumedRef = useRef(props.onFindConsumed);
   onFindConsumedRef.current = props.onFindConsumed;
+  const onHeadingConsumedRef = useRef(props.onHeadingConsumed);
+  onHeadingConsumedRef.current = props.onHeadingConsumed;
   useEffect(
     () => () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
@@ -289,6 +319,20 @@ function LiveText(props: ModeProps & { live: LivePage }) {
       live.clearFind();
     }, 6_000);
   }, [live, props.find, props.consumedFindRef]);
+  useEffect(() => {
+    const targetHeading = props.heading?.trim();
+    if (!targetHeading) {
+      props.consumedHeadingRef.current = null;
+      return;
+    }
+    if (props.consumedHeadingRef.current === targetHeading) return;
+    props.consumedHeadingRef.current = targetHeading;
+    const matched = findMarkdownHeading(valueRef.current, targetHeading);
+    if (matched) {
+      live.goToLine(matched.line);
+    }
+    onHeadingConsumedRef.current?.();
+  }, [live, props.heading, props.consumedHeadingRef]);
 
   // Only when the editor appears, so that it does not take the keyboard later
   const firstRef = useRef(props);
@@ -435,13 +479,18 @@ function MarkdownText(props: ModeProps) {
 
   const onFindConsumedRef = useRef(props.onFindConsumed);
   onFindConsumedRef.current = props.onFindConsumed;
+  const onHeadingConsumedRef = useRef(props.onHeadingConsumed);
+  onHeadingConsumedRef.current = props.onHeadingConsumed;
+  const valueRef = useRef(value);
+  valueRef.current = value;
   const didAutoFocusRef = useRef(false);
   const pendingCursorRef = useRef<number | null>(null);
 
   useLayoutEffect(() => {
-    const { cursor, autoFocus, find, openingToken } = firstRef.current;
+    const { cursor, autoFocus, find, heading, openingToken } = firstRef.current;
     const text = textRef.current;
     if (find?.trim() && props.consumedFindRef.current !== find.trim()) return;
+    if (heading?.trim() && props.consumedHeadingRef.current !== heading.trim()) return;
     if (cursor) {
       putCursor(text, cursor.place, { preventScroll: !cursor.hadFocus });
       return;
@@ -461,7 +510,7 @@ function MarkdownText(props: ModeProps) {
     } else {
       text?.focus();
     }
-  }, [props.consumedFindRef]);
+  }, [props.consumedFindRef, props.consumedHeadingRef]);
   useLayoutEffect(() => {
     const at = pendingCursorRef.current;
     if (at === null || value.length < at) return;
@@ -483,6 +532,22 @@ function MarkdownText(props: ModeProps) {
     selectMatchInTextarea(textRef.current, query);
     onFindConsumedRef.current?.();
   }, [props.find, props.consumedFindRef]);
+  useEffect(() => {
+    const targetHeading = props.heading?.trim();
+    if (!targetHeading) {
+      props.consumedHeadingRef.current = null;
+      return;
+    }
+    if (props.consumedHeadingRef.current === targetHeading) return;
+    props.consumedHeadingRef.current = targetHeading;
+    const matched = findMarkdownHeading(valueRef.current, targetHeading);
+    if (matched) {
+      const before = valueRef.current.split("\n").slice(0, Math.max(0, matched.line - 1));
+      const offset = before.length === 0 ? 0 : before.join("\n").length + 1;
+      putCursor(textRef.current, offset);
+    }
+    onHeadingConsumedRef.current?.();
+  }, [props.heading, props.consumedHeadingRef]);
   useImperativeHandle(props.ref, () => ({
     focus: () => putCursor(textRef.current, 0),
     goToLine: (line) =>

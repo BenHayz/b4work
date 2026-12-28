@@ -346,7 +346,7 @@ describe("text that people read", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Recipes#Bread" }));
-    expect(onOpenPage).toHaveBeenCalledExactlyOnceWith("Recipes");
+    expect(onOpenPage).toHaveBeenCalledExactlyOnceWith("Recipes#Bread");
     fireEvent.click(screen.getByRole("link", { name: "this" }));
     expect(onClickText).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText(/See/));

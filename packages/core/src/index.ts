@@ -13,6 +13,9 @@ export type {
   ListItemsFilter,
   ListPagesFilter,
   MutationOptions,
+  PageUpdateEffects,
+  SearchPageResult,
+  TextEditEffect,
 } from "./b4work.ts";
 export { B4WorkCore, buildSafeFtsQuery, DEFAULT_ACTOR } from "./b4work.ts";
 export type {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   type ApproveSafeProposalsInput,
   type ApproveSafeProposalsResult,
+  applyFindReplace,
   type CreateProposalInput,
   computeLineDiff,
   extractPureAppend,
@@ -934,6 +935,32 @@ function countTextLines(text: string): number {
   return text ? text.replaceAll("\r\n", "\n").split("\n").length : 0;
 }
 
+function sliceChangedLineWindow(
+  before: string,
+  after: string,
+  contextLines = 3,
+): { before: string; after: string } {
+  const beforeLines = before.replaceAll("\r\n", "\n").split("\n");
+  const afterLines = after.replaceAll("\r\n", "\n").split("\n");
+  const minLen = Math.min(beforeLines.length, afterLines.length);
+  let prefix = 0;
+  while (prefix < minLen && beforeLines[prefix] === afterLines[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const start = Math.max(0, prefix - contextLines);
+  const endBefore = Math.min(beforeLines.length, beforeLines.length - suffix + contextLines);
+  const endAfter = Math.min(afterLines.length, afterLines.length - suffix + contextLines);
+  return {
+    before: beforeLines.slice(start, endBefore).join("\n"),
+    after: afterLines.slice(start, endAfter).join("\n"),
+  };
+}
+
 function pushTextDiff(
   textDiffs: ProposalTextDiff[],
   entry: {
@@ -963,11 +990,12 @@ function recordProposalTextChange(
     before: string;
     after: string;
     appendMode?: boolean;
+    compactWindow?: boolean;
     includeTextDiffs: boolean;
     nameOf: NameOf;
   },
 ): void {
-  const { field, before, after, appendMode, includeTextDiffs, nameOf } = opts;
+  const { field, before, after, appendMode, compactWindow, includeTextDiffs, nameOf } = opts;
   const label = FIELD_LABELS[field] ?? field;
 
   if (appendMode) {
@@ -1005,10 +1033,20 @@ function recordProposalTextChange(
 
     pushChangedField(fields, field, before, after, nameOf);
     if (includeTextDiffs) {
-      const lineDiff = computeLineDiff(before, after);
+      const diffInput =
+        compactWindow && (exceedsTextDiffCap(before) || exceedsTextDiffCap(after))
+          ? sliceChangedLineWindow(before, after)
+          : { before, after };
+      const lineDiff = computeLineDiff(diffInput.before, diffInput.after);
       const summary = formatLineDiffSummary(lineDiff);
       if (summary) {
-        pushTextDiff(textDiffs, { field, label, summary, before, after });
+        pushTextDiff(textDiffs, {
+          field,
+          label,
+          summary,
+          before: diffInput.before,
+          after: diffInput.after,
+        });
       }
     }
     return;
@@ -1670,6 +1708,44 @@ function computeSingleProposalDiff(
     }
 
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
+    if (
+      cmd === "items.update" &&
+      typeof payload.find === "string" &&
+      typeof payload.replaceWith === "string"
+    ) {
+      if (existing) {
+        const res = applyFindReplace(existing.description, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "item",
+            entityId: id,
+            entityTitle: existing.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "description",
+          before: existing.description,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      } else {
+        fields.push({
+          field: "description",
+          label: FIELD_LABELS.description ?? "Notes",
+          before: clipText(payload.find, LONG_TEXT_CLIP),
+          after: clipText(payload.replaceWith, LONG_TEXT_CLIP) || "Nothing",
+        });
+      }
+    }
     const existingLabelSet = new Set(existing?.labelIds ?? []);
     const addLabelSet = new Set(
       Array.isArray(effectivePatch.addLabelIds)
@@ -1686,7 +1762,10 @@ function computeSingleProposalDiff(
         k === "patch" ||
         k === "addLinks" ||
         k === "removeLinkUrls" ||
-        k === "clearLinks"
+        k === "clearLinks" ||
+        k === "find" ||
+        k === "replaceWith" ||
+        k === "everywhere"
       ) {
         continue;
       }
@@ -2120,6 +2199,31 @@ function computeSingleProposalDiff(
       if (typeof payload.title === "string") {
         pushChangedField(fields, "title", existingLog.title, payload.title, nameOf);
       }
+      if (typeof payload.find === "string" && typeof payload.replaceWith === "string") {
+        const res = applyFindReplace(existingLog.content_md, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "page",
+            entityId: existingLog.id,
+            entityTitle: existingLog.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "contentMd",
+          before: existingLog.content_md,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      }
       if (typeof payload.contentMd === "string") {
         recordProposalTextChange(fields, textDiffs, {
           field: "contentMd",
@@ -2133,7 +2237,16 @@ function computeSingleProposalDiff(
       appendUnhandledPayloadFields(
         fields,
         payload,
-        new Set(["dateKey", "spaceId", "mode", "title", "contentMd"]),
+        new Set([
+          "dateKey",
+          "spaceId",
+          "mode",
+          "title",
+          "contentMd",
+          "find",
+          "replaceWith",
+          "everywhere",
+        ]),
         nameOf,
       );
       return {
@@ -2150,8 +2263,8 @@ function computeSingleProposalDiff(
     if (
       cmd === "pages.upsert_daily_log" &&
       !existingLog &&
-      typeof payload.expectedVersion === "number" &&
-      payload.expectedVersion !== 0
+      ((typeof payload.expectedVersion === "number" && payload.expectedVersion !== 0) ||
+        typeof payload.find === "string")
     ) {
       return {
         entityType: "page",
@@ -2209,7 +2322,50 @@ function computeSingleProposalDiff(
       };
     }
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
-    const handledKeys = new Set<string>(["id", "expectedVersion", "patch", "mode"]);
+    const handledKeys = new Set<string>([
+      "id",
+      "expectedVersion",
+      "patch",
+      "mode",
+      "find",
+      "replaceWith",
+      "everywhere",
+      "refactorWikiLinks",
+    ]);
+    if (typeof payload.find === "string" && typeof payload.replaceWith === "string") {
+      if (existing) {
+        const res = applyFindReplace(existing.contentMd, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "page",
+            entityId: id,
+            entityTitle: existing.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "contentMd",
+          before: existing.contentMd,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      } else {
+        fields.push({
+          field: "contentMd",
+          label: FIELD_LABELS.contentMd ?? "Content",
+          before: clipText(payload.find, LONG_TEXT_CLIP),
+          after: clipText(payload.replaceWith, LONG_TEXT_CLIP) || "Nothing",
+        });
+      }
+    }
     if (typeof payload.contentMd === "string") {
       if (existing) {
         recordProposalTextChange(fields, textDiffs, {

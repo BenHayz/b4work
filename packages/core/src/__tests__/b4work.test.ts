@@ -5341,14 +5341,40 @@ describe("B4WorkCore (hardened)", () => {
       kind: "note",
     });
 
-    // Agents are strictly blocked from triggering workspace-wide wiki-link refactor
+    // Agents can refactor [[wiki-links]] in Spaces they can access, while closed Spaces stay untouched (#139)
+    const spClosed = core.createSpace({ name: "PrivateDocs", template: "project" });
+    core.setModuleConfig("agents", { spaceId: spClosed.space.id, enabled: false });
+    const closedPage = core.createPage({
+      spaceId: spClosed.space.id,
+      title: "Private Ref",
+      contentMd: "Secret ref to [[Agent Guide]]",
+    });
+    const agentTarget = core.createPage({
+      spaceId: spA.space.id,
+      title: "Agent Guide",
+      contentMd: "Guide body",
+    });
+    const agentCitingA = core.createPage({
+      spaceId: spA.space.id,
+      title: "Agent Index",
+      contentMd: "See [[Agent Guide]]",
+    });
     expect(() =>
       core.updatePageWithRefactor(
-        targetA.id,
-        { title: "System Architecture", refactorWikiLinks: true },
+        closedPage.id,
+        { title: "Hijacked Private", refactorWikiLinks: true },
         { actor: { type: "agent", id: "bot" } },
       ),
     ).toThrow(B4WorkError);
+    const agentRefRes = core.updatePageWithRefactor(
+      agentTarget.id,
+      { title: "Agent Handbook", refactorWikiLinks: true },
+      { actor: { type: "agent", id: "bot" } },
+    );
+    expect(agentRefRes.refactoredPages).toBe(1);
+    expect(agentRefRes.skippedClosedSpaceLinks).toBe(1);
+    expect(core.getPage(agentCitingA.id)?.contentMd).toBe("See [[Agent Handbook]]");
+    expect(core.getPage(closedPage.id)?.contentMd).toBe("Secret ref to [[Agent Guide]]");
 
     const refRes = core.updatePageWithRefactor(targetA.id, {
       title: "System Architecture",
