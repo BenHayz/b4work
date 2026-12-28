@@ -82,6 +82,7 @@ import type {
   PagesGraphResponse,
   PinnedEntry,
   PresetId,
+  ProjectSummary,
   PromoteLabelInput,
   Proposal,
   ProposalDiffSummary,
@@ -192,6 +193,7 @@ import * as modulesDomain from "./modules.ts";
 import * as pagesDomain from "./pages.ts";
 import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pinsDomain from "./pins.ts";
+import { listProjectsOverview } from "./projects.ts";
 import * as proposalsDomain from "./proposals.ts";
 import { getReminderSettings, updateReminderSettings } from "./reminders.ts";
 import { restoreSqliteBackup } from "./restore.ts";
@@ -627,6 +629,16 @@ export class B4WorkCore {
     options: { dateKey?: string } = {},
   ): SpaceOverview | null {
     return getSpaceOverview(this.ctx, spaceIdOrSlug, options);
+  }
+
+  listProjectsOverview(
+    options: {
+      dateKey?: string;
+      includeAllSpaces?: boolean;
+      agentSpaceScope?: AgentSpaceScope;
+    } = {},
+  ): ProjectSummary[] {
+    return listProjectsOverview(this.ctx, options);
   }
 
   createSpace(input: CreateSpaceInput, options: MutationOptions = {}): SpaceWithMeta {

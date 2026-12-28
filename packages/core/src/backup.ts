@@ -46,10 +46,12 @@ import {
   type DetectedBackupDestination,
   type FocusSession,
   type ItemComment,
+  isProjectSpace,
   type Label,
   type Proposal,
   readItemLinks,
   readSpaceAgentInstructions,
+  readSpaceTargetDate,
   type ScheduledRoutine,
   type SmartView,
   type StandingOrder,
@@ -1682,6 +1684,10 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
     for (const entry of data.spaces) {
       lines.push(`### ${entry.space.name} (${entry.space.template})`);
       if (entry.space.description) lines.push(entry.space.description);
+      const targetDate = isProjectSpace(entry.space)
+        ? readSpaceTargetDate(entry.space.settings)
+        : null;
+      if (targetDate) lines.push(`- Target date: ${targetDate}`);
       if (entry.space.repoPath) lines.push(`- Repo: \`${entry.space.repoPath}\``);
       const instr = readSpaceAgentInstructions(entry.space.settings);
       if (instr) {

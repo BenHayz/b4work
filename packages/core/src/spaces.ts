@@ -3,9 +3,11 @@ import {
   type CreateFieldDefinitionInput,
   type CreateSpaceInput,
   type CreateSpaceItemTemplateInput,
+  DateKeySchema,
   type DeletedFieldDefinitionSummary,
   type FieldDefinition,
   type FieldType,
+  isProjectSpace,
   MAX_SPACE_ITEM_TEMPLATES,
   type ModuleConfigRecord,
   RequestFieldsSchema,
@@ -105,19 +107,22 @@ export function listSpacesWithMeta(ctx: CoreContext): SpaceWithMeta[] {
 
   const itemCountsRows = ctx.conn.db
     .prepare(
-      `SELECT i.space_id, COUNT(*) AS cnt
+      `SELECT i.space_id,
+              COALESCE(SUM(CASE WHEN i.archived_at IS NULL AND ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS open_cnt,
+              COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 1 ELSE 0 END), 0) AS done_cnt
        FROM items i
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN items parent ON parent.id = i.parent_id
        WHERE i.deleted_at IS NULL
-         AND i.archived_at IS NULL
+         AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
+         AND (st."group" IS NULL OR st."group" != 'canceled')
          AND i.space_id IS NOT NULL
-         AND ${IS_OPEN_SQL}
          AND ${IS_TOP_LEVEL_SQL}
        GROUP BY i.space_id`,
     )
-    .all() as Array<{ space_id: string; cnt: number }>;
-  const countBySpace = new Map(itemCountsRows.map((r) => [r.space_id, r.cnt]));
+    .all() as Array<{ space_id: string; open_cnt: number; done_cnt: number }>;
+  const openCountBySpace = new Map(itemCountsRows.map((r) => [r.space_id, Number(r.open_cnt)]));
+  const doneCountBySpace = new Map(itemCountsRows.map((r) => [r.space_id, Number(r.done_cnt)]));
 
   return spaces.map((space) => ({
     space,
@@ -127,7 +132,8 @@ export function listSpacesWithMeta(ctx: CoreContext): SpaceWithMeta[] {
       spaceConfigs: configsBySpace.get(space.id) ?? [],
     }),
     fieldDefinitions: fieldDefsBySpace.get(space.id) ?? [],
-    itemCount: countBySpace.get(space.id) ?? 0,
+    itemCount: openCountBySpace.get(space.id) ?? 0,
+    doneItemCount: doneCountBySpace.get(space.id) ?? 0,
   }));
 }
 
@@ -160,6 +166,10 @@ export function createSpace(
   }
   const templateKey: SpaceTemplate = input.template ?? "project";
   const templateSpec = SPACE_TEMPLATES[templateKey];
+  const targetDate = input.targetDate ?? null;
+  if (targetDate !== null && !isProjectSpace({ template: templateKey })) {
+    throw new B4WorkError("VALIDATION", "Only project Spaces can have a target date.");
+  }
 
   return ctx.conn.transaction(() => {
     const id = resolveEntityId(
@@ -173,14 +183,27 @@ export function createSpace(
     const icon = input.icon ?? templateSpec.icon;
     const color = input.color ?? templateSpec.color;
     const repoPath = input.repoPath ?? null;
+    const initialSettings: Record<string, unknown> = targetDate !== null ? { targetDate } : {};
 
     ctx.conn.db
       .prepare(
         `INSERT INTO spaces
           (id, slug, name, description, icon, color, template, repo_path, settings_json, version, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', 1, NULL, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`,
       )
-      .run(id, slug, input.name, description, icon, color, templateKey, repoPath, now, now);
+      .run(
+        id,
+        slug,
+        input.name,
+        description,
+        icon,
+        color,
+        templateKey,
+        repoPath,
+        JSON.stringify(initialSettings),
+        now,
+        now,
+      );
 
     const statuses: Status[] = templateSpec.statuses.map((spec, idx) => {
       const statusId = randomUUID();
@@ -212,7 +235,7 @@ export function createSpace(
       color,
       template: templateKey,
       repoPath,
-      settings: {},
+      settings: initialSettings,
       version: 1,
       deletedAt: null,
       createdAt: now,
@@ -235,6 +258,7 @@ export function createSpace(
       modules: ctx.listEffectiveModules(id),
       fieldDefinitions: [],
       itemCount: 0,
+      doneItemCount: 0,
     };
   });
 }
@@ -258,6 +282,8 @@ function readSetting(key: string, value: unknown): unknown {
   if (key === "itemTemplates") return parseSetting(SpaceItemTemplatesArraySchema);
   if (key === "requests") return parseSetting(RequestFieldsSchema);
   if (key === "savedViews") return parseSetting(SpaceSavedViewsArraySchema);
+  if (key === "targetDate") return parseSetting(DateKeySchema);
+  if (key === "leftAsItIsOn") return parseSetting(DateKeySchema);
   return value;
 }
 
@@ -319,13 +345,34 @@ export function updateSpace(
         patchAfter.repoPath = patch.repoPath;
       }
     }
-    if (patch.settings !== undefined) {
-      if (options.actor?.type === "agent") {
+    if (patch.settings !== undefined || patch.targetDate !== undefined) {
+      if (patch.settings !== undefined && options.actor?.type === "agent") {
         throw new B4WorkError("FORBIDDEN", "Agents cannot modify Space settings or item templates");
       }
-      const next = Object.entries(SpaceSettingsPatchSchema.parse(patch.settings)).map(
-        ([key, value]) => [key, readSetting(key, value)],
-      );
+      if (
+        patch.targetDate !== undefined &&
+        options.actor?.type === "agent" &&
+        !options.humanApproved
+      ) {
+        throw new B4WorkError("FORBIDDEN", "Agents cannot change Space target dates directly");
+      }
+      const mergedSettingsInput: Record<string, unknown> = {
+        ...(patch.settings ?? {}),
+        ...(patch.targetDate !== undefined ? { targetDate: patch.targetDate } : {}),
+      };
+      const parsedSettingsPatch = SpaceSettingsPatchSchema.parse(mergedSettingsInput);
+      if (
+        Object.hasOwn(parsedSettingsPatch, "targetDate") &&
+        parsedSettingsPatch.targetDate !== null &&
+        parsedSettingsPatch.targetDate !== undefined &&
+        !isProjectSpace(existing)
+      ) {
+        throw new B4WorkError("VALIDATION", "Only project Spaces can have a target date.");
+      }
+      const next = Object.entries(parsedSettingsPatch).map(([key, value]) => [
+        key,
+        readSetting(key, value),
+      ]);
       const changes = changedSettings(existing.settings, {
         ...existing.settings,
         ...Object.fromEntries(next),
@@ -342,12 +389,27 @@ export function updateSpace(
 
     const updated = applySpaceFieldMap(ctx, existing, patchAfter);
 
+    const changedKeys = Object.keys(patchAfter);
+    const settingsAfterRec =
+      changedKeys.length === 1 &&
+      changedKeys[0] === "settings" &&
+      patchAfter.settings &&
+      typeof patchAfter.settings === "object"
+        ? (patchAfter.settings as Record<string, unknown>)
+        : null;
+    const onlyLeftAsItIs =
+      settingsAfterRec !== null &&
+      Object.keys(settingsAfterRec).length === 1 &&
+      typeof settingsAfterRec.leftAsItIsOn === "string";
+
     ctx.recordEvent({
       options,
       action: "space.updated",
       entityType: "space",
       entityId: id,
-      summary: `Updated the Space "${updated.name}"`,
+      summary: onlyLeftAsItIs
+        ? `Left "${updated.name}" as it is`
+        : `Updated the Space "${updated.name}"`,
       patchBefore,
       patchAfter,
     });

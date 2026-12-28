@@ -33,6 +33,7 @@ import { DayPlan } from "./DayPlan.tsx";
 import { FocusLog } from "./FocusLog.tsx";
 import { FocusMenu } from "./FocusMenu.tsx";
 import { ItemsToPlan, LeftoversMenu } from "./ItemsToPlan.tsx";
+import { ProjectsComingUp } from "./ProjectsComingUp.tsx";
 import { TodayHeader } from "./TodayHeader.tsx";
 
 /** One day: what needs a decision first, then the plan, then habits and the daily log. */
@@ -286,6 +287,11 @@ export default function TodayView(props: ModuleRouteProps) {
                 onOpenItem={onOpenItem}
               />
               <CyclesToFinish bootstrap={bootstrap} />
+              <ProjectsComingUp
+                projects={summary.upcomingProjects ?? []}
+                dateKey={dateKey}
+                isToday
+              />
               <ItemsToPlan
                 title="Due soon"
                 items={summary.dueItems ?? []}
@@ -319,6 +325,13 @@ export default function TodayView(props: ModuleRouteProps) {
                 onOpenItem={onOpenItem}
               />
             </>
+          )}
+          {!isToday && (
+            <ProjectsComingUp
+              projects={summary.upcomingProjects ?? []}
+              dateKey={dateKey}
+              isToday={false}
+            />
           )}
           <DayPlan
             bootstrap={bootstrap}

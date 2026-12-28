@@ -29,6 +29,9 @@ import {
   type Cycle,
   type CycleWithProgress,
   DateKeySchema,
+  describeItemsDueAfterTarget,
+  describeProjectProgress,
+  describeTargetDate,
   describeValidationError,
   type EventLogEntry,
   type FocusSession,
@@ -347,6 +350,23 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
       }
     }
     pushMore(summary.needsMeItems.length, summary.needsMeTotal);
+  }
+
+  const upcomingProjects = summary.upcomingProjects ?? [];
+  if (upcomingProjects.length > 0) {
+    lines.push("");
+    lines.push(`Projects (${upcomingProjects.length})`);
+    for (const project of upcomingProjects) {
+      const target = describeTargetDate(project.targetDate, dateKey, { style: "short" });
+      const parts = [
+        target.label,
+        describeProjectProgress(project.doneItems, project.totalItems),
+        project.dueAfterTargetCount > 0
+          ? describeItemsDueAfterTarget(project.dueAfterTargetCount)
+          : null,
+      ].filter((part): part is string => Boolean(part));
+      lines.push(`  - ${project.spaceName} · ${parts.join(" · ")}`);
+    }
   }
 
   const dueItems = summary.dueItems ?? [];

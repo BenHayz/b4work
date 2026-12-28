@@ -1,17 +1,14 @@
-import type { Space } from "@b4work/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { isProjectSpace, readSpaceTargetDate } from "@b4work/contracts/projects";
 import { useId, useState } from "react";
-import { api } from "../lib/api.ts";
-import { formatExternalLinkedPagesWarning } from "../lib/moveToast.ts";
-import { queryKeys } from "../lib/queryKeys.ts";
+import { formatHumanDateKey } from "../lib/date.ts";
 import { useSaveSpace } from "../lib/useSaveSpace.ts";
-import { useUndoableChange } from "../lib/useUndoableChange.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
-import { BidiSentence } from "../ui/BidiText.tsx";
-import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ColorChoice } from "../ui/ColorChoice.tsx";
-import { FormDialog } from "../ui/FormDialog.tsx";
+import { DateField } from "../ui/DateField.tsx";
+import { FIELD } from "../ui/fieldStyles.ts";
 import { SavedInput } from "../ui/SavedInput.tsx";
+import { DeleteSpaceDialog } from "./DeleteSpaceDialog.tsx";
 import { ProjectFolder } from "./ProjectFolder.tsx";
 import type { SectionProps } from "./sections.ts";
 
@@ -20,6 +17,8 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
   const id = useId();
   const { save } = useSaveSpace(space);
   const [isDeleting, setIsDeleting] = useState(false);
+  const targetDate = readSpaceTargetDate(space.settings);
+  const showTargetDate = isProjectSpace(space) || targetDate !== null;
   return (
     <>
       <SettingsCard title="About this Space">
@@ -56,6 +55,46 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
               }
             />
           </div>
+          {showTargetDate && (
+            <div className="space-y-1">
+              <label htmlFor={`${id}-target-date`} className="block">
+                Done by
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="w-48 max-w-full">
+                  <DateField
+                    id={`${id}-target-date`}
+                    value={targetDate ?? ""}
+                    onCommit={(nextDate) => {
+                      const label = nextDate
+                        ? `Set target date of “${space.name}” to ${formatHumanDateKey(nextDate)}`
+                        : `Cleared target date of “${space.name}”`;
+                      save({ settings: { targetDate: nextDate } }, label).catch(() => {});
+                    }}
+                    className={FIELD}
+                  />
+                </div>
+                {targetDate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      save(
+                        { settings: { targetDate: null } },
+                        `Cleared target date of “${space.name}”`,
+                      ).catch(() => {});
+                    }}
+                    className={QUIET_BUTTON}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <p className="text-ink-muted">
+                Optional. Shows on this project's Overview, in the calendar, and on Today in the
+                last week before it.
+              </p>
+            </div>
+          )}
           <ColorChoice
             value={space.color}
             onChange={(color) => {
@@ -83,51 +122,5 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
         />
       )}
     </>
-  );
-}
-
-function DeleteSpaceDialog(props: { space: Space; onDeleted: () => void; onClose: () => void }) {
-  const { space } = props;
-  const change = useUndoableChange({ showsOwnError: true });
-  const deleteInfo = useQuery({
-    queryKey: queryKeys.spaceDeleteInfo(space.id),
-    queryFn: () => api.getSpaceDeleteInfo(space.id),
-    staleTime: 0,
-  });
-  const externalLinkedPages = deleteInfo.data?.externalLinkedPages ?? [];
-  return (
-    <FormDialog
-      title={`Delete “${space.name}”?`}
-      submitLabel="Delete"
-      isComplete
-      change={change}
-      onClose={props.onClose}
-      onSubmit={() =>
-        change.mutate({
-          run: async (options) => {
-            await api.deleteSpace(space.id, options);
-            props.onDeleted();
-            return `Deleted the Space “${space.name}”`;
-          },
-        })
-      }
-    >
-      <p>
-        Its items, pages, habits and cycles go along. You can undo this right away, and restore the
-        Space from the trash later.
-      </p>
-      {externalLinkedPages.length > 0 && (
-        <div
-          role="note"
-          className="space-y-1 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-ink-primary"
-        >
-          {externalLinkedPages.map((group) => (
-            <p key={group.spaceId ?? "__no_space__"}>
-              <BidiSentence text={formatExternalLinkedPagesWarning(group)} />
-            </p>
-          ))}
-        </div>
-      )}
-    </FormDialog>
   );
 }

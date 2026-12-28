@@ -363,11 +363,20 @@ const ACTIONS: Record<string, Action> = {
       name: line(80),
       description: text(500).optional(),
       template: z.enum(["project", "life_area", "habits", "blank"]).optional(),
+      targetDate: day().optional().describe("Optional target date for a project Space, YYYY-MM-DD"),
     },
     (payload) => ({ commandId: "spaces.create", payload }),
   ),
   update_space: action(
-    { space: name(), name: line(80).optional(), description: text(500).optional() },
+    {
+      space: name(),
+      name: line(80).optional(),
+      description: text(500).optional(),
+      targetDate: day()
+        .nullable()
+        .optional()
+        .describe("Optional target date for a project Space (YYYY-MM-DD), or null to clear"),
+    },
     async ({ space, ...values }, names) => ({
       commandId: "spaces.update",
       payload: { ...values, id: await spaceIdOf(names, space) },

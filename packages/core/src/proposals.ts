@@ -18,6 +18,7 @@ import {
   type ProposalStatus,
   type ProposalTextDiff,
   readItemLinks,
+  readSpaceTargetDate,
   reconcileScheduleAndWaiting,
   STANDING_ORDER_ALLOWED_COMMANDS,
   type WaitingOn,
@@ -2118,7 +2119,15 @@ function computeSingleProposalDiff(
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
     for (const [k, v] of Object.entries(payload)) {
       if (v === undefined || k === "id" || k === "expectedVersion" || k === "patch") continue;
-      pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
+      const beforeVal =
+        k === "targetDate"
+          ? existing
+            ? readSpaceTargetDate(existing.settings)
+            : null
+          : existingRec
+            ? existingRec[k]
+            : null;
+      pushChangedField(fields, k, beforeVal, v, nameOf);
     }
     return {
       entityType: "space",

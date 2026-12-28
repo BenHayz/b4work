@@ -2,6 +2,7 @@ import {
   agentName,
   cleanLine,
   cleanText,
+  describeProjectProgress,
   extractItemMentions,
   type FieldChange,
   formatItemMention,
@@ -10,11 +11,13 @@ import {
   type ItemBacklink,
   type ItemComment,
   type ItemTimelineEntry,
+  isProjectSpace,
   type LinkedPageSummary,
   type RepeatRule,
   readItemLinks,
   readOpenQuestions,
   readSpaceAgentInstructions,
+  readSpaceTargetDate,
   rewriteItemMentions,
   type SpaceWithMeta,
   type SubtaskCount,
@@ -366,10 +369,19 @@ export function describeHistory(entries: readonly ItemTimelineEntry[]) {
 /** What an agent has to know about a Space to work in it. */
 export function describeSpace(entry: SpaceWithMeta, names: Names) {
   const { space, statuses } = entry;
+  const targetDate = isProjectSpace(space) ? readSpaceTargetDate(space.settings) : null;
+  const doneItems = entry.doneItemCount ?? 0;
+  const totalItems = entry.itemCount + doneItems;
+  const progress =
+    targetDate !== null || doneItems > 0
+      ? (describeProjectProgress(doneItems, totalItems) ?? undefined)
+      : undefined;
   return {
     name: cleanOptionalLine(names.spaceName(space.id)),
     description: cleanText(space.description),
     instructions: isOn(entry, "agents") ? readSpaceAgentInstructions(space.settings) : null,
+    targetDate: targetDate ?? undefined,
+    progress,
     openItems: entry.itemCount,
     statuses: statuses.map(({ name }) => cleanLine(name)),
     labels: names.labels

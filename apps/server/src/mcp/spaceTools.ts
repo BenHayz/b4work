@@ -3,6 +3,8 @@ import {
   type BootstrapPayload,
   cleanLine,
   cleanText,
+  describeProjectProgress,
+  describeQuietProject,
   type HabitWithProgress,
   type Item,
   isSameItemAgent,
@@ -133,6 +135,15 @@ function describeWeeklyReview(review: WeeklyReview, names: Names) {
       })),
       review.stuck.total,
     ),
+    quietProjects: review.quietProjects.map((project) => ({
+      space: cleanLine(project.spaceName),
+      openItems: project.openItems,
+      progress: describeProjectProgress(project.doneItems, project.totalItems) ?? undefined,
+      targetDate: project.targetDate ?? undefined,
+      lastDoneAt: toLocalTime(project.lastDoneAt),
+      lastActivityAt: toLocalTime(project.lastActivityAt),
+      status: cleanLine(describeQuietProject(project, review.to)),
+    })),
     later: atMost(
       MAX_IN_BRIEFING,
       review.later.items.map(({ item, since }) => ({
@@ -266,6 +277,13 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
     today: list(summary.scheduledItems, summary.scheduledTotal),
     fromEarlier: list(summary.rolloverItems, summary.rolloverTotal),
     withAgents: listWithAgents(summary.waitingOnAgentItems, summary.waitingOnAgentTotal),
+    upcomingProjects: (summary.upcomingProjects ?? []).map((project) => ({
+      space: cleanLine(project.spaceName),
+      targetDate: project.targetDate,
+      progress: describeProjectProgress(project.doneItems, project.totalItems) ?? undefined,
+      openItems: project.openItems,
+      dueAfterTarget: project.dueAfterTargetCount || undefined,
+    })),
     weeklyReview: weekly && describeWeeklyReview(weekly.review, names),
     rejectedOrFailedRequests: atMost(MAX_RECENT_DECLINED_REQUESTS, recentDeclined),
     focus: focus && {
@@ -300,7 +318,7 @@ export const getBriefing = defineTool({
   name: "b4work_get_briefing",
   title: "See what is going on",
   about:
-    "What matters today, unread user answers/change requests/approvals (answeredByUser), any requests that were rejected or failed recently, every Space with its instructions, statuses, labels, templates and cycles, and optionally a Monday–Sunday weekly review (done items, focus time by Space, and habits).",
+    "What matters today, upcoming project target dates, unread user answers/change requests/approvals (answeredByUser), any requests that were rejected or failed recently, every Space with its instructions, target date, progress, statuses, labels, templates and cycles, and optionally a Monday–Sunday weekly review (done items, focus time by Space, habits, and projects standing still).",
   effect: "reads",
   input: {
     week: z
@@ -349,6 +367,9 @@ export async function readSpace(api: AgentApi, given: string, agentId?: string) 
   const started = overview.statuses.filter(({ group }) => group === "in_progress");
   return {
     ...describeSpace(entry, names),
+    targetDate: overview.targetDate ?? undefined,
+    progress: describeProjectProgress(overview.progress.done, overview.progress.total) ?? undefined,
+    dueAfterTarget: overview.dueAfterTargetCount || undefined,
     labels: names.labelsFor(entry).map((label) => cleanLine(label.name)),
     statuses: overview.statuses.map(({ name, group, items }) => ({
       name: cleanLine(name),
@@ -421,7 +442,7 @@ export const getSpaceContext = defineTool({
   name: "b4work_get_space_context",
   title: "Read about a Space",
   about:
-    "Everything to know before you work in a Space: the user's instructions, its statuses, labels, fields, templates and cycles, its open items, pages and repository.",
+    "Everything to know before you work in a Space: the user's instructions, its target date and progress, statuses, labels, fields, templates and cycles, its open items, pages and repository.",
   effect: "reads",
   input: { space: name() },
   run: ({ space }, { api, getAgentId }) => readSpace(api, space, getAgentId()),

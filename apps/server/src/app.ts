@@ -1425,6 +1425,17 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({ overview });
   });
 
+  app.get("/api/projects", (c) => {
+    const rawDate = c.req.query("date");
+    const dateKey = rawDate ? DateKeySchema.parse(rawDate) : core.todayDateKey();
+    const includeAll = c.req.query("includeAll") === "true";
+    const projects = core.listProjectsOverview({
+      dateKey,
+      includeAllSpaces: includeAll,
+    });
+    return c.json({ dateKey, projects });
+  });
+
   app.post("/api/spaces", async (c) => {
     const body = await readJsonBody(c.req.raw);
     const created = commands.execute("spaces.create", body, resolveMutationOptions(c.req.raw));
