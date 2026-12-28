@@ -1400,6 +1400,16 @@ const MIGRATIONS: readonly Migration[] = [
     `,
   },
   {
+    id: 23,
+    namespace: "core",
+    name: "proposal_based_on_item_id",
+    // Records which source item (such as an email) prompted an agent proposal so approval cards
+    // can show its title, sender, and excerpt with a link instead of a raw UUID.
+    sql: `
+      ALTER TABLE proposals ADD COLUMN based_on_item_id TEXT REFERENCES items(id) ON DELETE SET NULL;
+    `,
+  },
+  {
     id: 2,
     namespace: "today",
     name: "focus_sessions_pause_and_open_ended",

@@ -83,8 +83,10 @@ import {
   type GithubQueryRunner,
   getBackupOffsiteStatusAsync,
   getBackupsDir,
+  getDatabaseSizeBytes,
   getItemChats,
   getLatestValidBackup,
+  getStoredFilesTotals,
   importVaultMirror,
   inspectSpaceGitRepo,
   isB4WorkError,
@@ -321,7 +323,7 @@ function redactProposalDiffsForAgent(
 ): Record<string, ProposalDiffSummary> {
   const out: Record<string, ProposalDiffSummary> = {};
   for (const [id, summary] of Object.entries(diffs)) {
-    const { textDiffs: _omitTextDiffs, ...rest } = summary;
+    const { textDiffs: _omitTextDiffs, basedOn: _omitBasedOn, ...rest } = summary;
     out[id] = {
       ...rest,
       fields: rest.fields.map((f) =>
@@ -1752,6 +1754,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       parentId: rawParentId,
       topLevelOnly: c.req.query("topLevelOnly") || undefined,
       type: c.req.query("type") || undefined,
+      excludeType: c.req.query("excludeType") || undefined,
       priority: c.req.query("priority"),
       scheduledFor: c.req.query("scheduledFor") || undefined,
       scheduledFrom: c.req.query("scheduledFrom") || undefined,
@@ -1820,6 +1823,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       parentId,
       topLevelOnly: parsed.topLevelOnly === "true",
       type: parsed.type,
+      excludeType: parsed.excludeType,
       priority: parsed.priority,
       scheduledFor: parsed.scheduledFor,
       scheduledFrom: parsed.scheduledFrom,
@@ -2941,6 +2945,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       parsed.spaceId,
       { checkAgentAccess: isAgent },
     );
+    if (parsed.basedOnItemId) {
+      const sourceItem = core.getItem(parsed.basedOnItemId);
+      if (!sourceItem) {
+        throw new B4WorkError("NOT_FOUND", `Item not found: ${parsed.basedOnItemId}`);
+      }
+      if (isAgent) {
+        core.assertAgentsAllowedForAgent(sourceItem.spaceId);
+      }
+    }
     // When using scoped agentToken, ALWAYS bind requestedBy to resolveActor().id (X-B4Work-Actor-Id
     // or "mcp-agent") so an agent can never spoof another actorId in the JSON body!
     const requestedBy = isAgent ? (mutationOpts.actor?.id ?? "mcp-agent") : parsed.requestedBy;
@@ -3683,9 +3696,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     options.updateChecker ?? createUpdateChecker(core, { shutdownSignal: options.shutdownSignal });
 
   app.get("/api/about", (c) => {
+    const dataDir = core.dbPath === ":memory:" ? null : dirname(resolve(core.dbPath));
+    const storage =
+      dataDir !== null || core.filesDir !== null
+        ? {
+            databaseSizeBytes: getDatabaseSizeBytes(core.dbPath),
+            ...getStoredFilesTotals(core.filesDir),
+          }
+        : null;
     return c.json({
       version: B4WORK_VERSION,
-      dataDir: core.dbPath === ":memory:" ? null : dirname(resolve(core.dbPath)),
+      dataDir,
+      storage,
       changelog: updates.getChangelog(),
       update: updates.getStatus(),
     });
@@ -3744,6 +3766,20 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // -------------------------------------------------------------------------
   // Files that are part of a text
   // -------------------------------------------------------------------------
+
+  app.get("/api/files/storage", (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user can inspect file storage.");
+    }
+    return c.json({ storage: core.getFileStorage(resolveMutationOptions(c.req.raw)) });
+  });
+
+  app.post("/api/files/cleanup", (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user can delete unused files.");
+    }
+    return c.json(core.deleteUnusedFiles(resolveMutationOptions(c.req.raw)));
+  });
 
   app.post(FILES_PATH, async (c) => {
     if (requestPrincipal.get(c.req.raw) === "agent") {

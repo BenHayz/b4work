@@ -135,9 +135,20 @@ export class TextDraft {
         if (this.isSaved && this.#saved.version === version) this.#accept(now, now.contentMd);
         return;
       }
-      if (now.version <= (this.#theirs ?? this.#saved).version) return;
+      const wasNotFound = this.#state.error instanceof ApiError && this.#state.error.status === 404;
+      if (now.version <= (this.#theirs ?? this.#saved).version) {
+        if (wasNotFound && !this.isSaved && !this.#theirs) {
+          void this.save({ autosave: true }).catch(() => {});
+        }
+        return;
+      }
       this.#take(now);
-      this.#saveSoon();
+      if (wasNotFound && !this.isSaved && !this.#theirs) {
+        // Came back from the trash: save kept notes and title right away.
+        void this.save({ autosave: true }).catch(() => {});
+      } else {
+        this.#saveSoon();
+      }
     });
   };
 
@@ -276,6 +287,6 @@ export class TextDraft {
     const title = this.#state.title === sentTitle ? now.title : this.#state.title;
     this.#saved = now;
     this.#theirs = null;
-    this.#set({ title, contentMd, clashes: [], isChoosing: false });
+    this.#set({ title, contentMd, error: null, clashes: [], isChoosing: false });
   }
 }

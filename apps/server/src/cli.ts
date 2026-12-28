@@ -21,6 +21,7 @@ import {
   describeImportDueTimeNote,
   describeImportInFileLines,
   describeImportSpaceRouting,
+  describeImportUndatedCompletedNote,
 } from "@b4work/contracts/importPreview";
 import {
   B4WorkCore,
@@ -1471,9 +1472,12 @@ async function main(): Promise<void> {
             extras.push(`Comments: +${preview.counts.comments}`);
           }
           const extraSuffix = extras.length > 0 ? `, ${extras.join(", ")}` : "";
+          const skippedLabel = preview.skippedSummary
+            ? preview.skippedSummary
+            : String(preview.counts.skipped);
           print(`Dry run (${preview.detectedFormat}):`);
           print(
-            `  Spaces: +${preview.counts.spacesToCreate}, Labels: +${preview.counts.labelsToCreate}, Items: +${preview.counts.items}, Subtasks: +${preview.counts.subtasks}, Pages: +${preview.counts.pages}, Habits: +${preview.counts.habits}${extraSuffix}, Skipped: ${preview.counts.skipped}`,
+            `  Spaces: +${preview.counts.spacesToCreate}, Labels: +${preview.counts.labelsToCreate}, Items: +${preview.counts.items}, Subtasks: +${preview.counts.subtasks}, Pages: +${preview.counts.pages}, Habits: +${preview.counts.habits}${extraSuffix}, Skipped: ${skippedLabel}`,
           );
           for (const line of describeImportInFileLines(preview)) {
             print(`  ${line}`);
@@ -1481,6 +1485,10 @@ async function main(): Promise<void> {
           const dueTimeNote = describeImportDueTimeNote(preview.dueTimesNormalized);
           if (dueTimeNote) {
             print(`  ${dueTimeNote}`);
+          }
+          const undatedDoneNote = describeImportUndatedCompletedNote(preview.undatedCompletedCount);
+          if (undatedDoneNote) {
+            print(`  ${undatedDoneNote}`);
           }
           const routing = describeImportSpaceRouting(preview.spaceDestinations);
           for (const line of routing.existingLines) {

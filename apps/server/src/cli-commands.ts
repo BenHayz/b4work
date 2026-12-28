@@ -78,7 +78,7 @@ import {
   type TrashEntry,
 } from "@b4work/contracts";
 import { itemStatusName, subtaskStatusChoices } from "@b4work/contracts/statuses";
-import { countOf } from "@b4work/contracts/words";
+import { countOf, formatByteSize } from "@b4work/contracts/words";
 import {
   B4WorkCore,
   CommandRegistry,
@@ -86,7 +86,10 @@ import {
   createItemUpdateEffects,
   evaluateLocalBackupHealth,
   evaluateOffsiteBackupHealth,
+  type FilesHealthReport,
   formatModuleDisabledMessage,
+  getFilesDir,
+  inspectFilesHealth,
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
   isPreRestoreBackupFilename,
@@ -2007,8 +2010,10 @@ export function inspectWorkspaceHealth(
   options: { homeDir?: string } = {},
 ): DoctorReport {
   const absDb = resolve(dbPath);
+  const filesDir = getFilesDir(absDb);
   const checks: DoctorCheck[] = [];
   let offsiteConfig: BackupOffsiteConfig | null = null;
+  let filesHealth: FilesHealthReport | null = null;
 
   if (!existsSync(absDb)) {
     checks.push({
@@ -2025,9 +2030,11 @@ export function inspectWorkspaceHealth(
     const inspectCopyOnce = (): {
       checks: DoctorCheck[];
       offsiteConfig: BackupOffsiteConfig | null;
+      filesHealth: FilesHealthReport | null;
     } => {
       const copyChecks: DoctorCheck[] = [];
       let readOffsiteConfig: BackupOffsiteConfig | null = null;
+      let readFilesHealth: FilesHealthReport | null = null;
       let db: DatabaseSync | null = null;
       let tempInspectDir: string | null = null;
       try {
@@ -2179,6 +2186,8 @@ export function inspectWorkspaceHealth(
             readOffsiteConfig = parseBackupOffsiteConfig(offsiteRow.value_json);
           }
         }
+
+        readFilesHealth = inspectFilesHealth(db, existingTables, filesDir);
       } catch (err) {
         copyChecks.push({
           id: "sqlite_integrity",
@@ -2202,7 +2211,11 @@ export function inspectWorkspaceHealth(
           }
         }
       }
-      return { checks: copyChecks, offsiteConfig: readOffsiteConfig };
+      return {
+        checks: copyChecks,
+        offsiteConfig: readOffsiteConfig,
+        filesHealth: readFilesHealth,
+      };
     };
 
     let inspected = inspectCopyOnce();
@@ -2220,6 +2233,7 @@ export function inspectWorkspaceHealth(
     }
     checks.push(...inspected.checks);
     offsiteConfig = inspected.offsiteConfig;
+    filesHealth = inspected.filesHealth;
   }
 
   // 4. Token permissions (daemon.token, agent.token, and optional calendar.token)
@@ -2236,6 +2250,34 @@ export function inspectWorkspaceHealth(
   }
   if (hasCalendarTokenEntry) {
     checks.push(checkTokenFile(calendarTokenPath, "token_calendar", "Calendar feed key"));
+  }
+
+  // 4b. Pictures and files (count, total size, and missing references in active/archived texts)
+  const resolvedFilesHealth = filesHealth ?? inspectFilesHealth(null, null, filesDir);
+  const filesSummary = `${countOf(resolvedFilesHealth.fileCount, "file")} (${formatByteSize(resolvedFilesHealth.totalBytes)})`;
+  if (resolvedFilesHealth.missingFiles.length === 0) {
+    checks.push({
+      id: "files",
+      label: "Pictures and files",
+      status: "ok",
+      detail: filesSummary,
+    });
+  } else {
+    const missing = resolvedFilesHealth.missingFiles;
+    const sampleNames = missing
+      .slice(0, 3)
+      .map((m) => m.name)
+      .join(", ");
+    const more = missing.length > 3 ? ", ..." : "";
+    checks.push({
+      id: "files",
+      label: "Pictures and files",
+      status: "warn",
+      detail: `${filesSummary}; ${countOf(missing.length, "file")} mentioned in your texts ${missing.length === 1 ? "is" : "are"} missing (${sampleNames}${more})`,
+      remediation: offsiteConfig?.dir
+        ? "Copy the missing files back into files/ from your other backup folder, or restore a backup from there"
+        : "Copy the missing files back into files/ from another backup if you have one",
+    });
   }
 
   // 5. Latest backup freshness (only valid snapshots; prefer regular over pre-restore/pre-upgrade)

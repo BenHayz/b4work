@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { clearInputOpening, markInputOpening } from "../lib/shortcutState.ts";
+import { abortInputOpening, clearInputOpening, markInputOpening } from "../lib/shortcutState.ts";
 import { useAddFiles } from "../lib/useAddFiles.ts";
 import { AddFilesButton } from "../ui/AddFilesButton.tsx";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
@@ -73,7 +73,7 @@ export function useEditableText(options: EditableTextOptions): {
     return () => {
       isMountedRef.current = false;
       if (openingTokenRef.current !== null) {
-        clearInputOpening(openingTokenRef.current);
+        abortInputOpening(openingTokenRef.current);
         openingTokenRef.current = null;
       }
     };

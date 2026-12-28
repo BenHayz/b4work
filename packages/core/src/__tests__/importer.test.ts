@@ -50,8 +50,8 @@ describe("Wave 12D: Universal Local Importer", () => {
       expect(res.created.labels).toBe(3);
 
       const allItems = core.listItems({ spaceId: work.space.id, includeCompleted: true });
-      const parent = allItems.find((i) => i.title === "Build v0.5 Importer");
-      const sub = allItems.find((i) => i.title === "Add CSV test suite");
+      const parent = allItems.find((i) => i.title === "ENG-1 Build v0.5 Importer");
+      const sub = allItems.find((i) => i.title === "ENG-2 Add CSV test suite");
       const formulaItem = allItems.find((i) => i.title.includes("HYPERLINK"));
       expect(parent?.priority).toBe("high");
       expect(parent?.labelIds).toHaveLength(2);
@@ -103,7 +103,8 @@ describe("Wave 12D: Universal Local Importer", () => {
       expect(deploy?.priority).toBe("urgent");
       expect(deploy?.scheduledFor).toBe("2026-12-24");
       expect(deploy?.description).toContain("Section: Launch Prep");
-      expect(deploy?.description).toContain("Check WAL mode first");
+      const deployComments = deploy ? core.listItemComments(deploy.id) : [];
+      expect(deployComments.map((c) => c.body)).toContain("Check WAL mode first");
       expect(deploy?.labelIds).toHaveLength(1);
       expect(verify?.parentId).toBe(deploy?.id);
       expect(verify?.priority).toBe("high");

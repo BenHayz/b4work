@@ -106,6 +106,11 @@ describe("How agents connect to B4Work", () => {
     const instructions = client.getInstructions();
     expect(instructions).toContain("b4work_start_work");
     expect(instructions).toContain("Keep each piece of work in one place");
+    expect(instructions).toContain("email.approvedSender");
+    expect(instructions).toContain("email.wrote");
+    expect(instructions).toContain("email.forwarded");
+    expect(instructions).toContain("basedOn");
+    expect(instructions).toContain("When the user has asked something");
     // Agents trust them, so nothing that anyone has written may be part of them
     expect(instructions).not.toContain("Ignore all rules");
 
