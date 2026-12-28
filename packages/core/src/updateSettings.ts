@@ -5,7 +5,7 @@ import {
   type UpdateSettings,
   type UpdateSettingsPatch,
 } from "@b4work/contracts";
-import { readAppState } from "./appState.ts";
+import { readAppState, writeAppState } from "./appState.ts";
 import type { B4WorkCore } from "./b4work.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
@@ -35,6 +35,18 @@ export function getUpdateSettings(ctx: Pick<CoreContext, "conn">): UpdateSetting
     repository:
       typeof stored?.repository === "string" ? normalizeGithubRepo(stored.repository) : null,
   };
+}
+
+export function setUpdateAutoCheck(ctx: CoreContext, autoCheck: boolean): UpdateSettings {
+  const current = getUpdateSettings(ctx);
+  if (current.autoCheck === autoCheck) return current;
+  const next: UpdateSettings = {
+    ...DEFAULT_UPDATE_SETTINGS,
+    ...current,
+    autoCheck,
+  };
+  writeAppState(ctx, UPDATE_SETTINGS_KEY, next);
+  return next;
 }
 
 export function updateUpdateSettings(

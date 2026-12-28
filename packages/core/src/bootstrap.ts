@@ -36,6 +36,7 @@ import { addSample, getSample } from "./sample.ts";
 import { listSmartViews } from "./smartViews.ts";
 import { createSpace, listSpaces, listSpacesWithMeta } from "./spaces.ts";
 import { getT3Settings, listSpaceIdsWithProject } from "./t3Settings.ts";
+import { setUpdateAutoCheck } from "./updateSettings.ts";
 import { countOldLaterItems, countUntouchedBacklogItems } from "./weeklyReview.ts";
 
 const ONBOARDED_KEY = "onboarding_completed";
@@ -97,6 +98,9 @@ export function completeOnboarding(
     }
 
     if (input.addSample && !getSample(ctx)) addSample(ctx, options);
+    if (typeof input.autoCheckUpdates === "boolean") {
+      setUpdateAutoCheck(ctx, input.autoCheckUpdates);
+    }
     startFirstSteps(ctx);
 
     return getBootstrap(ctx);
