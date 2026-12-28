@@ -115,7 +115,7 @@ test("a phone shows titles in full, and the filters at the bottom", async (t) =>
   await filters.getByRole("button", { name: "High", exact: true }).click();
   await filters.getByRole("button", { name: "Close" }).click();
   await page.getByText("Buy screws").waitFor({ state: "detached" });
-  await page.getByText("1 item", { exact: true }).waitFor();
+  await page.getByText("1 open", { exact: true }).waitFor();
 
   await chooseFilters(page, "Low");
   await page.getByText("High or Low").waitFor();

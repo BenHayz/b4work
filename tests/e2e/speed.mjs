@@ -122,6 +122,16 @@ test("two years of work and 10,000 items don't slow B4Work down", async (t) => {
         );
       }
 
+      // Clicking "N more" at the bottom of the Done column scrolls that column down; reset to top
+      // so the virtualization assertions below measure from the start of the board.
+      if (view === "kanban") {
+        await page.getByRole("region", { name: "Done column" }).evaluate((section) => {
+          for (const el of section.querySelectorAll("*")) {
+            if (el.scrollTop > 0) el.scrollTop = 0;
+          }
+        });
+      }
+
       // Every item is there, but only those near the screen have more than their title
       assert.ok((await rows.count()) > 900); // Canceled work is closed
       await waitUntil(
