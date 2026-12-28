@@ -16,6 +16,7 @@ import { useOpenPage } from "../../lib/useOpenPage.ts";
 import { useTextDraft } from "../../lib/useTextDraft.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { ChoosePageDialog } from "../../ui/ChoosePageDialog.tsx";
 import { DraftProblem } from "../../ui/DraftProblem.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
 import { PageOrItemDialog } from "../../ui/PageOrItemDialog.tsx";
@@ -113,6 +114,9 @@ function DailyLog(props: TodaySectionProps & { log: Page | undefined }) {
     confirmMakePage,
     confirmLinkItem,
     closePageOrItem,
+    ambiguousPages,
+    chooseAmbiguousPage,
+    closeAmbiguousPages,
   } = useOpenPage({
     bootstrap,
     spaceId: null,
@@ -158,6 +162,12 @@ function DailyLog(props: TodaySectionProps & { log: Page | undefined }) {
         onMakePage={confirmMakePage}
         onLinkItem={confirmLinkItem}
         onClose={closePageOrItem}
+      />
+      <ChoosePageDialog
+        choice={ambiguousPages}
+        spaces={bootstrap.spaces}
+        onPick={chooseAmbiguousPage}
+        onClose={closeAmbiguousPages}
       />
       <DraftProblem
         draft={draft}

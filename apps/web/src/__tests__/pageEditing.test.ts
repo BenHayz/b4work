@@ -547,7 +547,7 @@ describe("links", () => {
     };
 
     expect(click(view.dom.querySelector("a[data-page]"))).toBe(true);
-    expect(onOpenPage).toHaveBeenCalledExactlyOnceWith("Recipes");
+    expect(onOpenPage).toHaveBeenCalledExactlyOnceWith("Recipes#Bread");
     expect(click(view.dom.querySelector("a[href]"))).toBe(true);
     expect(openWindow).toHaveBeenCalledWith("https://example.com", "_blank", "noopener,noreferrer");
     openWindow.mockRestore();

@@ -21,6 +21,7 @@ import {
 const NAMED_LISTS = new Set(["ids", "itemIds", "moves"]);
 /** Structured Space-creation keys that are rendered explicitly on the card. */
 const SPACE_SETUP_KEYS = new Set(["statuses", "fields", "labels", "templates", "instructions"]);
+const TARGETED_EDIT_KEYS = new Set(["find", "replaceWith", "everywhere"]);
 
 const URL_RE = /^https?:\/\//i;
 
@@ -38,6 +39,11 @@ function hasMore(payload: Record<string, unknown>, diff: ProposalDiffSummary): b
   const pureAppendFields = new Set(
     summary.rows.filter((row) => row.label === "Adds").map((row) => row.field),
   );
+  const targetedTextCovered =
+    coveredTextFields.has("contentMd") ||
+    coveredTextFields.has("description") ||
+    pureAppendFields.has("contentMd") ||
+    pureAppendFields.has("description");
   const shown = [
     summary.headline.text,
     summary.consequence,
@@ -69,6 +75,8 @@ function hasMore(payload: Record<string, unknown>, diff: ProposalDiffSummary): b
   };
   return Object.entries(payload).some(([key, value]) => {
     if (diff.affected && NAMED_LISTS.has(key)) return false;
+    if (targetedTextCovered && TARGETED_EDIT_KEYS.has(key)) return false;
+    if (key === "refactorWikiLinks") return false;
     if (diff.plan && key === "items") return containsUnshownUrl(value);
     if (diff.entityType === "space" && diff.action === "create" && SPACE_SETUP_KEYS.has(key)) {
       return containsUnshownUrl(value);

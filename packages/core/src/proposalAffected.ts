@@ -1020,6 +1020,20 @@ export function describeProposalNotes(
     return notes;
   }
 
+  if (commandId === "pages.update" && payload.refactorWikiLinks === true) {
+    const id = typeof payload.id === "string" ? payload.id : "";
+    const existing = id ? ctx.getPage(id) : null;
+    if (
+      existing &&
+      typeof payload.title === "string" &&
+      payload.title.trim().length > 0 &&
+      payload.title.trim() !== existing.title.trim()
+    ) {
+      notes.push("Updates links to this page too");
+    }
+    return notes;
+  }
+
   if (commandId === "spaces.create") {
     const rawTemplate = typeof payload.template === "string" ? payload.template : "project";
     const template: SpaceTemplate =

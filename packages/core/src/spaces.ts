@@ -154,10 +154,17 @@ export function getSpaceBySlug(ctx: CoreContext, slug: string): Space | null {
   return row ? mapSpaceRow(row) : null;
 }
 
+export interface InitialSpaceStatusSpec {
+  group: Status["group"];
+  name: string;
+  color?: string;
+  isDefault?: boolean;
+}
+
 export function createSpace(
   ctx: CoreContext,
   input: CreateSpaceInput,
-  options: MutationOptions = {},
+  options: MutationOptions & { initialStatuses?: readonly InitialSpaceStatusSpec[] } = {},
 ): SpaceWithMeta {
   if (options.actor?.type === "agent" && input.repoPath !== undefined) {
     throw new B4WorkError("FORBIDDEN", "Agents can't choose the project folder of a Space");
@@ -241,12 +248,49 @@ export function createSpace(
         color: spec.color ?? statusKind(spec.group).color,
         isDefault: Boolean(spec.isDefault) || idx === autoDefaultIndex,
       }));
+    } else if (options.initialStatuses && options.initialStatuses.length > 0) {
+      statusSpecs = options.initialStatuses.map((spec) => ({
+        group: spec.group,
+        name: spec.name,
+        color: spec.color ?? statusKind(spec.group).color,
+        isDefault: Boolean(spec.isDefault),
+      }));
+      if (!statusSpecs.some((spec) => isOpenGroup(spec.group))) {
+        statusSpecs.unshift({
+          group: "todo",
+          name: "To do",
+          color: statusKind("todo").color,
+          isDefault: true,
+        });
+      }
+      const defaultOpenIdx = statusSpecs.findIndex(
+        (spec) => spec.isDefault && isOpenGroup(spec.group),
+      );
+      const effectiveDefaultIdx =
+        defaultOpenIdx !== -1
+          ? defaultOpenIdx
+          : statusSpecs.findIndex((spec) => isOpenGroup(spec.group));
+      statusSpecs = statusSpecs.map((spec, idx) => ({
+        ...spec,
+        isDefault: idx === effectiveDefaultIdx,
+      }));
     } else {
       statusSpecs = templateSpec.statuses.map((spec) => ({
         group: spec.group,
         name: spec.name,
         color: spec.color,
         isDefault: Boolean(spec.isDefault),
+      }));
+      const defaultOpenIdx = statusSpecs.findIndex(
+        (spec) => spec.isDefault && isOpenGroup(spec.group),
+      );
+      const effectiveDefaultIdx =
+        defaultOpenIdx !== -1
+          ? defaultOpenIdx
+          : statusSpecs.findIndex((spec) => isOpenGroup(spec.group));
+      statusSpecs = statusSpecs.map((spec, idx) => ({
+        ...spec,
+        isDefault: idx === effectiveDefaultIdx,
       }));
     }
 

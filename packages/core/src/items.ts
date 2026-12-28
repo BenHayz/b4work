@@ -103,7 +103,9 @@ import {
   shiftIsoByDays,
 } from "./recurrence.ts";
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
+import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 import { carryRecurringTodayOrder } from "./todayOrder.ts";
+import { restoreConnectorCanceledItem } from "./trash.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -1267,6 +1269,20 @@ function updateItemInternal(
 
     assertStillVersion(existing, patch.expectedVersion);
 
+    let nextDescription = patch.description ?? existing.description;
+    const isTargetedDescriptionEdit = assertValidTargetedEditPatch(
+      patch,
+      patch.description !== undefined,
+      "description",
+    );
+    if (isTargetedDescriptionEdit) {
+      const applied = applyTargetedTextEdit(existing.description, existing.title, patch);
+      nextDescription = applied.content;
+      if (options.itemEffects) {
+        options.itemEffects.textEdit = applied.effect;
+      }
+    }
+
     if (nextSpaceId !== null && nextSpaceId !== existing.spaceId && !ctx.getSpace(nextSpaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${nextSpaceId}`);
     }
@@ -1679,6 +1695,14 @@ function updateItemInternal(
         nextMeta = restMeta;
       }
     }
+    if (
+      nextCompletedAt !== existing.completedAt &&
+      "undatedCompletion" in nextMeta &&
+      !(patch.meta && "undatedCompletion" in patch.meta)
+    ) {
+      const { undatedCompletion: _omitUndatedCompletion, ...restMeta } = nextMeta;
+      nextMeta = restMeta;
+    }
 
     // Changing Repeat always forgets any remembered monthly anchor day; moving a date keeps it
     // only while the item still sits on the last day of a shorter month (e.g. Feb 28 for the 31st).
@@ -1735,7 +1759,7 @@ function updateItemInternal(
       spaceId: nextSpaceId,
       type: nextType,
       title: patch.title ?? existing.title,
-      description: patch.description ?? existing.description,
+      description: nextDescription,
       statusId: nextStatusId,
       priority: patch.priority ?? existing.priority,
       waitingOn: nextWaitingOn,
@@ -3701,10 +3725,28 @@ export function upsertExternalItem(
       return { item: created, action: "created" };
     }
 
-    const existing = mapItemRow(existingRow);
-    // Never resurrect deleted, completed, archived items, or items in archived Spaces!
+    let existing = mapItemRow(existingRow);
+    let restoredFromConnectorCancel = false;
+    if (existing.deletedAt !== null) {
+      if (
+        existing.meta._canceledByConnector === true &&
+        existing.completedAt === null &&
+        existing.archivedAt === null &&
+        (existing.spaceId === null || ctx.getSpace(existing.spaceId) !== null)
+      ) {
+        const restored = restoreConnectorCanceledItem(ctx, existing.id, options);
+        if (!restored) {
+          return { item: existing, action: "skipped" };
+        }
+        existing = restored;
+        restoredFromConnectorCancel = true;
+      } else {
+        return { item: existing, action: "skipped" };
+      }
+    }
+
+    // Never resurrect completed, archived items, or items in archived Spaces!
     if (
-      existing.deletedAt !== null ||
       existing.completedAt !== null ||
       existing.archivedAt !== null ||
       (existing.spaceId !== null && !ctx.getSpace(existing.spaceId))
@@ -3783,7 +3825,7 @@ export function upsertExternalItem(
     }
 
     if (!changed) {
-      return { item: existing, action: "skipped" };
+      return { item: existing, action: restoredFromConnectorCancel ? "updated" : "skipped" };
     }
 
     const updated = updateItem(ctx, existing.id, patch, options);
@@ -3814,12 +3856,25 @@ export function cancelExternalItem(
   externalRef: string,
   options: MutationOptions = {},
 ): boolean {
-  const existing = getActiveExternalItem(ctx, source, externalRef);
-  if (!existing || existing.completedAt !== null || existing.archivedAt !== null) {
-    return false;
-  }
-  deleteItem(ctx, existing.id, options);
-  return true;
+  return ctx.conn.transaction(() => {
+    const existing = getActiveExternalItem(ctx, source, externalRef);
+    if (
+      !existing ||
+      existing.completedAt !== null ||
+      existing.archivedAt !== null ||
+      (existing.spaceId !== null && !ctx.getSpace(existing.spaceId))
+    ) {
+      return false;
+    }
+    updateItem(
+      ctx,
+      existing.id,
+      { meta: { ...existing.meta, _canceledByConnector: true } },
+      options,
+    );
+    deleteItem(ctx, existing.id, options);
+    return true;
+  });
 }
 
 // ---------------------------------------------------------------------------

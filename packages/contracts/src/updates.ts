@@ -1,3 +1,5 @@
+import type { AboutStorageSummary } from "./files.ts";
+
 /** One section of CHANGELOG.md, such as "Unreleased" or "1.7.0 - 2026-12-23". */
 export interface ChangelogEntry {
   /** Version label such as "1.7.0" or "Unreleased". */
@@ -82,6 +84,7 @@ export interface UpdateStatus {
 export interface AboutPayload {
   version: string;
   dataDir: string | null;
+  storage?: AboutStorageSummary | null;
   changelog: ChangelogEntry[];
   update: UpdateStatus;
 }

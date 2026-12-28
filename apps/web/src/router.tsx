@@ -159,6 +159,7 @@ interface RootSearch {
   itemFind?: string;
   page?: string;
   find?: string;
+  heading?: string;
   view?: string;
   cycle?: string;
   date?: string;
@@ -640,7 +641,8 @@ function SpaceSettingsRedirect() {
 }
 
 function SettingsRoutePage() {
-  const { bootstrap } = useShell();
+  const { bootstrap, openItem } = useShell();
+  const { openPage } = useOpenPage({ bootstrap, spaceId: null });
   const { section } = useParams({ from: "/settings/$section" });
   const found = findSettingsSection(section);
   useFirstStepOpened(bootstrap, "open_settings", found !== undefined);
@@ -648,7 +650,12 @@ function SettingsRoutePage() {
   return (
     <ErrorBoundary key={found.id} label={`Settings: ${found.label}`}>
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading settings...</p>}>
-        <LazySettingsView bootstrap={bootstrap} sectionId={found.id} />
+        <LazySettingsView
+          bootstrap={bootstrap}
+          sectionId={found.id}
+          onOpenItem={openItem}
+          onOpenPage={(id, spaceId) => openPage({ id, spaceId: spaceId ?? null })}
+        />
       </Suspense>
     </ErrorBoundary>
   );
@@ -767,6 +774,8 @@ const rootRoute = createRootRoute({
         : undefined,
     page: typeof search.page === "string" && search.page.length > 0 ? search.page : undefined,
     find: typeof search.find === "string" && search.find.length > 0 ? search.find : undefined,
+    heading:
+      typeof search.heading === "string" && search.heading.length > 0 ? search.heading : undefined,
     view: typeof search.view === "string" && search.view.length > 0 ? search.view : undefined,
     cycle: typeof search.cycle === "string" && search.cycle.length > 0 ? search.cycle : undefined,
     date:

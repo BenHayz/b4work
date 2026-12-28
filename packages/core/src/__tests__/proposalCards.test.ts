@@ -1087,6 +1087,7 @@ describe("what an approval card tells the reviewer", () => {
       const base = core.createItem({
         spaceId: w.space.id,
         title: "Base task",
+        description: "Original line one\nOriginal line two",
         statusId: w.status("todo").id,
         priority: "low",
         labelIds: [w.label.id],
@@ -1107,6 +1108,9 @@ describe("what an approval card tells the reviewer", () => {
         type: { type: "goal" },
         title: { title: "Renamed task" },
         description: { description: "Updated notes" },
+        find: { find: "Original line one", replaceWith: "Edited line one" },
+        replaceWith: { find: "Original line two", replaceWith: "Edited line two" },
+        everywhere: { find: "Original", replaceWith: "Revised", everywhere: true },
         statusId: { statusId: w.status("in_progress").id },
         priority: { priority: "high" },
         waitingOn: { waitingOn: "me" },

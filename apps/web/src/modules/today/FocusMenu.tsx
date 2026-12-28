@@ -1,5 +1,5 @@
 import type { BootstrapPayload, FocusSession } from "@b4work/contracts";
-import { Plus, Timer } from "lucide-react";
+import { Pause, Play, Plus, Timer } from "lucide-react";
 import { useState } from "react";
 import { useFocusTimer } from "../../lib/useFocusTimer.ts";
 import { AddFocusDialog, StartFocusDialog } from "../../ui/FocusDialogs.tsx";
@@ -16,6 +16,8 @@ export function FocusMenu(props: {
   const timer = useFocusTimer();
   const [dialog, setDialog] = useState<"start" | "add" | null>(null);
   const close = () => setDialog(null);
+  const active = props.running;
+  const isPaused = active?.status === "paused";
   return (
     <>
       <Menu
@@ -23,8 +25,16 @@ export function FocusMenu(props: {
         icon={Timer}
         groups={[
           {
-            entries: props.running
-              ? [{ label: "Open the timer", icon: Timer, onSelect: props.onOpenTimer }]
+            entries: active
+              ? [
+                  { label: "Open the timer", icon: Timer, onSelect: props.onOpenTimer },
+                  {
+                    label: isPaused ? "Resume" : "Pause",
+                    icon: isPaused ? Play : Pause,
+                    disabled: timer.isBusy,
+                    onSelect: () => void (isPaused ? timer.resume(active) : timer.pause(active)),
+                  },
+                ]
               : [
                   ...[25, 50].map((plannedMinutes) => ({
                     label: `For ${plannedMinutes} minutes`,
@@ -32,6 +42,12 @@ export function FocusMenu(props: {
                     disabled: timer.isBusy,
                     onSelect: () => void timer.start({ plannedMinutes }),
                   })),
+                  {
+                    label: "Until I stop",
+                    icon: Timer,
+                    disabled: timer.isBusy,
+                    onSelect: () => void timer.start({ plannedMinutes: null }),
+                  },
                   { label: "Another length…", icon: Timer, onSelect: () => setDialog("start") },
                 ],
           },
