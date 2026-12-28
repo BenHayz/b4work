@@ -433,7 +433,9 @@ describe("the comments about an item", () => {
     await screen.findByText(/plum-tart-4821/);
 
     fireEvent.click(
-      screen.getByRole("button", { name: /Remove details from history: Updated "Buy ovens"/ }),
+      screen.getByRole("button", {
+        name: /Remove details from history: Changed the notes of "Buy ovens"/,
+      }),
     );
     const confirm = within(screen.getByRole("dialog", { name: "Remove details from history?" }));
     fireEvent.click(confirm.getByRole("button", { name: "Remove details from history" }));

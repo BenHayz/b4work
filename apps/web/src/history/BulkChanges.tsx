@@ -8,7 +8,7 @@ import { actorName } from "@b4work/contracts/agents";
 import { countOf } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { RotateCcw, RotateCw } from "lucide-react";
+import { ChevronDown, ChevronRight, RotateCcw, RotateCw } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
 import {
@@ -75,6 +75,7 @@ export function BulkChangeList(props: {
   const toast = useToast();
   const safeUndo = useSafeUndo();
   const [confirmPreviews, setConfirmPreviews] = useState<Record<string, UndoBatchPreview>>({});
+  const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [expandedAll, setExpandedAll] = useState<Record<string, boolean>>({});
 
   const openEntity = (item: BatchUndoSkippedItem): (() => void) | undefined => {
@@ -232,6 +233,7 @@ export function BulkChangeList(props: {
                 ? "Redo"
                 : "Redo all";
 
+          const isDetailsOpen = Boolean(expandedDetails[batch.batchId]);
           const showAll = Boolean(expandedAll[batch.batchId]);
           const visibleEvents = showAll ? displayEvents : displayEvents.slice(0, MAX_LISTED);
 
@@ -393,94 +395,113 @@ export function BulkChangeList(props: {
               )}
 
               {displayEvents.length > 1 && (
-                <details className="text-xs text-ink-secondary">
-                  <summary className="w-fit cursor-pointer hover:text-ink-primary">
-                    Show the changes
-                  </summary>
-                  <ul className="mt-2 divide-y divide-border-subtle rounded-md border border-border-subtle bg-surface-base/40">
-                    {visibleEvents.map((event) => {
-                      const canUndoEvent = event.undoable && !event.isUndone && !event.redacted;
-                      const canRedoEvent = Boolean(
-                        event.isUndone && event.undoEventId && !event.redacted,
-                      );
-                      return (
-                        <li
-                          key={event.id}
-                          className="flex items-start justify-between gap-3 px-3 py-2"
-                        >
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <p
-                              className={`text-xs break-words ${
-                                event.redacted ? "text-ink-secondary" : "text-ink-primary"
-                              }`}
+                <div className="text-xs text-ink-secondary">
+                  <button
+                    type="button"
+                    aria-expanded={isDetailsOpen}
+                    onClick={() =>
+                      setExpandedDetails((prev) => ({
+                        ...prev,
+                        [batch.batchId]: !prev[batch.batchId],
+                      }))
+                    }
+                    className="inline-flex w-fit cursor-pointer items-center gap-1 rounded hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    {isDetailsOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>Show the changes</span>
+                  </button>
+                  {isDetailsOpen && (
+                    <>
+                      <ul className="mt-2 divide-y divide-border-subtle rounded-md border border-border-subtle bg-surface-base/40">
+                        {visibleEvents.map((event) => {
+                          const canUndoEvent = event.undoable && !event.isUndone && !event.redacted;
+                          const canRedoEvent = Boolean(
+                            event.isUndone && event.undoEventId && !event.redacted,
+                          );
+                          return (
+                            <li
+                              key={event.id}
+                              className="flex items-start justify-between gap-3 px-3 py-2"
                             >
-                              <ChangeText
-                                event={event}
-                                text={event.summary}
-                                onOpenItem={props.onOpenItem}
-                                onOpenPage={props.onOpenPage}
-                              />
-                              {event.parentTitle && (
-                                <span className="text-ink-secondary">
-                                  {" "}
-                                  · <Bidi className="b4-bidi">{event.parentTitle}</Bidi>
-                                </span>
-                              )}
-                              {event.isUndone && <UndoneTag />}
-                              {event.redacted && <RedactedTag />}
-                            </p>
-                            {event.changes && event.changes.length > 0 && (
-                              <FieldChanges changes={event.changes} max={MAX_FIELDS} />
-                            )}
-                          </div>
-                          {(canUndoEvent || canRedoEvent) && (
-                            <div className="shrink-0">
-                              {canUndoEvent ? (
-                                <button
-                                  type="button"
-                                  aria-label={`Undo: ${event.summary}`}
-                                  disabled={busy}
-                                  onClick={() => undoSingle.mutate(event.id)}
-                                  className={QUIET_BUTTON}
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <p
+                                  className={`text-xs break-words ${
+                                    event.redacted ? "text-ink-secondary" : "text-ink-primary"
+                                  }`}
                                 >
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                  Undo
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  aria-label={`Redo: ${event.summary}`}
-                                  disabled={busy}
-                                  onClick={() => undoSingle.mutate(event.undoEventId as string)}
-                                  className={QUIET_BUTTON}
-                                >
-                                  <RotateCw className="h-3.5 w-3.5" />
-                                  Redo
-                                </button>
+                                  <ChangeText
+                                    event={event}
+                                    text={event.summary}
+                                    onOpenItem={props.onOpenItem}
+                                    onOpenPage={props.onOpenPage}
+                                  />
+                                  {event.parentTitle && (
+                                    <span className="text-ink-secondary">
+                                      {" "}
+                                      · <Bidi className="b4-bidi">{event.parentTitle}</Bidi>
+                                    </span>
+                                  )}
+                                  {event.isUndone && <UndoneTag />}
+                                  {event.redacted && <RedactedTag />}
+                                </p>
+                                {event.changes && event.changes.length > 0 && (
+                                  <FieldChanges changes={event.changes} max={MAX_FIELDS} />
+                                )}
+                              </div>
+                              {(canUndoEvent || canRedoEvent) && (
+                                <div className="shrink-0">
+                                  {canUndoEvent ? (
+                                    <button
+                                      type="button"
+                                      aria-label={`Undo: ${event.summary}`}
+                                      disabled={busy}
+                                      onClick={() => undoSingle.mutate(event.id)}
+                                      className={QUIET_BUTTON}
+                                    >
+                                      <RotateCcw className="h-3.5 w-3.5" />
+                                      Undo
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      aria-label={`Redo: ${event.summary}`}
+                                      disabled={busy}
+                                      onClick={() => undoSingle.mutate(event.undoEventId as string)}
+                                      className={QUIET_BUTTON}
+                                    >
+                                      <RotateCw className="h-3.5 w-3.5" />
+                                      Redo
+                                    </button>
+                                  )}
+                                </div>
                               )}
-                            </div>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {displayEvents.length > MAX_LISTED && (
-                    <div className="mt-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedAll((prev) => ({
-                            ...prev,
-                            [batch.batchId]: !prev[batch.batchId],
-                          }))
-                        }
-                        className={QUIET_BUTTON}
-                      >
-                        {showAll ? "Show fewer" : `Show all ${displayEvents.length} changes`}
-                      </button>
-                    </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      {displayEvents.length > MAX_LISTED && (
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedAll((prev) => ({
+                                ...prev,
+                                [batch.batchId]: !prev[batch.batchId],
+                              }))
+                            }
+                            className={QUIET_BUTTON}
+                          >
+                            {showAll ? "Show fewer" : `Show all ${displayEvents.length} changes`}
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )}
-                </details>
+                </div>
               )}
             </li>
           );

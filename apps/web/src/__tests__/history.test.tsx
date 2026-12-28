@@ -213,6 +213,8 @@ describe("History", () => {
     showHistory("bulk");
 
     await screen.findByText('Created task "One" (+2 more)');
+    expect(screen.queryByText('Created task "Three"')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show the changes" }));
     expect(screen.getByText('Created task "Three"')).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Undo all/ }));
     await screen.findByText("Undid 3 changes");
@@ -639,7 +641,8 @@ describe("History", () => {
       "/activity?thread=chat-99",
     ]);
 
-    // 4. Multi-change row opens Show the changes with FieldChanges, clickable pages, per-change Undo/Redo, and 21st+ reveal
+    // 4. Multi-change row keeps details unmounted until expanded, then shows FieldChanges, clickable pages, per-change Undo/Redo, and 21st+ reveal
+    expect(screen.queryByText('Moved "Order bags" to Shop')).toBeNull();
     fireEvent.click(screen.getByText("Show the changes"));
     const orderRow = screen.getByText('Moved "Order bags" to Shop').closest("li");
     expect(orderRow?.textContent).toContain("Space: Shop");

@@ -81,7 +81,7 @@ test("a person answers what agents want to do, and undoes what they did", async 
   await tidyUp.getByRole("button", { name: "Reject: Tidy up" }).click();
   await page.getByText("Nothing needs you right now.").waitFor();
 
-  await page.getByRole("button", { name: 'Undo all: Created task "Paint the gate"' }).click();
+  await page.getByRole("button", { name: 'Undo: Created task "Paint the gate"' }).click();
   await page.getByText("Undid 1 change").waitFor();
   assert.deepEqual(await titles(), ["Paint the fence", "Pay the invoice"]);
 });
