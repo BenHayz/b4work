@@ -25,7 +25,6 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 - **Time, repeats and habits (`#97`, `#100`, `#122`, `#126`):** clock times on items (`Dentist tomorrow 14:30`); richer repeat rules (*every Monday and Thursday*, *first Tuesday of the month*, end dates); and habit breaks/holidays, custom ordering and numeric targets
 - **Live calendar sync (opt-in):** automatic read-only `.ics` URL, CalDAV or Apple Calendar subscriptions so meetings stay current on Today and Calendar without manual file imports
 - **First-class custom fields, filters and Metrics (`#46`, `#57`, `#98`, `#99`):** filter, sort, group and bulk-edit by custom fields; richer everyday filters (in progress, unscheduled, added this week, quick tasks); and custom date ranges and yearly views in Metrics
-- **Encrypted off-site backups (`#110`):** optional password-encrypted copies for cloud-drive backup folders (including encrypted files and names)
 - **Mac menu bar and quick capture (`#108`, `#119`):** a richer menu bar showing waiting items by name, today's next items and live focus timer controls, plus native `b4work://` links and quick browser capture
 - **Mail page and email upgrades (`#11`):** an optional Mail module showing everything that arrives at the B4Work mailbox, what happened to it and expiring links, plus saving attachments, Google sign-in instead of an app password and testing non-Gmail mail services ([how email works now](ARCHITECTURE.md#email-optional))
 

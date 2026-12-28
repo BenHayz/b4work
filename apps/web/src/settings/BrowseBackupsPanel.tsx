@@ -108,6 +108,7 @@ export function BrowseBackupsPanel(props: {
     }
     return [
       backup.computerName && `From ${backup.computerName}`,
+      backup.encrypted && "Encrypted",
       isFromBeforeRestore(backup)
         ? "Before a restore"
         : isFromBeforeUpgrade(backup) && "Before an upgrade",
