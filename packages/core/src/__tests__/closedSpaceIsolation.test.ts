@@ -423,6 +423,14 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     title: "Cross-space priority bump",
     payload: { ids: [openItem.id, closedItem.id], patch: { priority: "high" } },
   });
+  const basedOnClosedProposal = core.createProposal({
+    spaceId: open.id,
+    kind: "action",
+    commandId: "items.delete",
+    title: "Delete open item based on closed source",
+    payload: { id: openItem.id },
+    basedOnItemId: closedItem.id,
+  });
   const personalProposal = core.createProposal({
     spaceId: null,
     kind: "action",
@@ -503,6 +511,7 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     crossSpaceView,
     closedProposal,
     multiSpaceProposal,
+    basedOnClosedProposal,
     personalProposal,
     closedBatchId,
     personalBatchId,
@@ -776,6 +785,23 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
         "deletePage closed",
       );
 
+      // Proposals with closed-Space basedOnItemId
+      expectClosedRefusal(
+        () =>
+          env.core.createProposal(
+            {
+              spaceId: env.open.id,
+              kind: "action",
+              commandId: "items.delete",
+              title: "Based on closed",
+              payload: { id: env.openItem.id },
+              basedOnItemId: env.closedItem.id,
+            },
+            AGENT_OPTS,
+          ),
+        "createProposal basedOnItemId closed",
+      );
+
       // Habits
       expectClosedRefusal(
         () => env.core.createHabit({ spaceId: env.closed.id, title: "Sneaky habit" }, AGENT_OPTS),
@@ -985,6 +1011,9 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       // Proposals space resolution
       expect(env.core.resolveProposalSpaceIds(env.closedProposal)).toContain(env.closed.id);
       expect(env.core.resolveProposalSpaceIds(env.multiSpaceProposal).sort()).toEqual(
+        [env.closed.id, env.open.id].sort(),
+      );
+      expect(env.core.resolveProposalSpaceIds(env.basedOnClosedProposal).sort()).toEqual(
         [env.closed.id, env.open.id].sort(),
       );
 

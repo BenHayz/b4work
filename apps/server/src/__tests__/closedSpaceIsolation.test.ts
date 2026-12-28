@@ -673,6 +673,14 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     title: `Multi-space ${CANARY} bulk proposal`,
     payload: { ids: [openItem.id, closedItem.id], patch: { priority: "high" } },
   });
+  const basedOnClosedProposal = core.createProposal({
+    spaceId: open.id,
+    kind: "action",
+    commandId: "items.delete",
+    title: `Based-on ${CANARY} proposal`,
+    payload: { id: openItem.id },
+    basedOnItemId: closedItem.id,
+  });
   const personalProposal = core.createProposal({
     spaceId: null,
     kind: "action",
@@ -792,6 +800,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     closedProposal,
     closedRejectedProposal,
     multiSpaceProposal,
+    basedOnClosedProposal,
     personalProposal,
     personalRejectedProposal,
     closedAgentBatchId,
@@ -1120,6 +1129,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               env.closedLabelView.id,
               env.closedProposal.id,
               env.multiSpaceProposal.id,
+              env.basedOnClosedProposal.id,
             ]) {
               expect(body, `${mode} ${probe.path} leaked ${hiddenId}`).not.toContain(hiddenId);
             }
@@ -1190,6 +1200,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         `/api/search/results?ids=${env.closedItem.id}`,
         "/api/export?format=json",
         "/api/export?format=markdown",
+        "/api/files/storage",
         "/api/calendar.ics?summaryOnly=false",
         "/api/stream",
       ];
@@ -1641,6 +1652,20 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
             commandId: "spaces.delete",
             title: "Delete space",
             payload: { id: env.closed.id },
+          },
+          expectedError: closedErr,
+        },
+        {
+          name: "propose open action with basedOnItemId in Closed",
+          method: "POST",
+          path: "/api/proposals",
+          routeKey: "POST /api/proposals",
+          body: {
+            spaceId: env.open.id,
+            commandId: "items.delete",
+            title: "Delete open item based on closed",
+            payload: { id: env.openItem.id },
+            basedOnItemId: env.closedItem.id,
           },
           expectedError: closedErr,
         },
@@ -2134,6 +2159,14 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               title: "Delete Closed",
             }),
           ).toContain("Agents are switched off in Closed.");
+          expect(
+            await fail("propose_action", {
+              action: "delete_items",
+              input: { itemIds: [env.openItem.id] },
+              title: "Delete open based on closed",
+              basedOn: env.closedItem.id,
+            }),
+          ).toContain("There is no item");
           expect(
             await fail("propose_action", {
               action: "log_habit",

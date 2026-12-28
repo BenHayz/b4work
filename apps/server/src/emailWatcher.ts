@@ -36,7 +36,12 @@ import {
   type OpenMailbox,
   openImapMailbox,
 } from "./emailMailbox.ts";
-import { dropQuotedHistory, type EmailContent, readEmail } from "./emailMessage.ts";
+import {
+  dropQuotedHistory,
+  type EmailContent,
+  readEmail,
+  splitForwardedEmail,
+} from "./emailMessage.ts";
 import { checkSender } from "./emailSender.ts";
 import { programName } from "./programs.ts";
 import { readPrivateFile, writePrivateFile } from "./security.ts";
@@ -224,6 +229,13 @@ export function createEmailWatcher(
     if (source === "later") return;
     const content = await readContent(source, { ...summary, text: UNREADABLE.text });
     signal.throwIfAborted();
+    const isUnreadable = content.text === UNREADABLE.text;
+    const split = isUnreadable
+      ? { wrote: "", forwarded: content.text }
+      : splitForwardedEmail(content.text, {
+          subject: content.subject,
+          hasRfc822Attachment: content.hasRfc822Attachment,
+        });
     try {
       const { action } = addEmail(
         core,
@@ -232,10 +244,16 @@ export function createEmailWatcher(
           threadKey: email.threadKey,
           messageId: sender.messageId,
           from: formatSender(content.fromName, sender.address),
+          fromAddress: sender.address,
+          approvedSender: true,
           subject: content.subject,
           receivedAt,
           text: content.text,
           replyText: dropQuotedHistory(content.text),
+          wrote: split.wrote,
+          forwarded: split.forwarded,
+          invitation: content.invitation ?? null,
+          hasRfc822Attachment: content.hasRfc822Attachment,
           attachments: content.attachments,
           url: getThreadUrl(settings.host, settings.address, email.threadKey),
         },
