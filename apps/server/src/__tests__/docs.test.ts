@@ -27,6 +27,7 @@ const CLI_CHECKED_DOCS = [
 const BUILTIN_CLI_COMMANDS = new Set(["help", "version"]);
 const VAULT_FRONTMATTER_KEYS = new Set(["b4work_id", "b4work_labels", "b4work_links"]);
 const RUNTIME_DATA_FILENAMES = new Set([
+  "apps/web/dist",
   "backup-status.json",
   ".b4work-mirror.json",
   "email-agent.json",
