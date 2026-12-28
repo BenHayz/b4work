@@ -48,6 +48,120 @@ describe("Wave 22A (v1.5.0) Focus Extend, Recently Deleted (Trash) & Event Log F
     }
   });
 
+  it("extendFocusSession counts from now when the timer's time is already up, caps at 240m, and preserves Undo (#37)", () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const core = new B4WorkCore(":memory:", { clock: () => now });
+    try {
+      // 1) Active timer (01:59 left) keeps adding directly to plannedMinutes
+      const active = core.startFocusSession({ plannedMinutes: 25, label: "Draft the letter" });
+      now = new Date("2026-12-22T10:23:01.000Z");
+      const activeEffects = { addedMinutes: 0 };
+      const extendedActive = core.extendFocusSession(
+        { id: active.id, addMinutes: 5 },
+        { focusExtendEffects: activeEffects },
+      );
+      expect(extendedActive.plannedMinutes).toBe(30);
+      expect(activeEffects.addedMinutes).toBe(5);
+      core.cancelFocusSession(active.id);
+
+      // 2) Expired 25m timer returned to 32m after start (7m overdue): +5m -> 37m total
+      now = new Date("2026-12-22T11:00:00.000Z");
+      const expired = core.startFocusSession({ plannedMinutes: 25, label: "Draft the letter" });
+      now = new Date("2026-12-22T11:32:00.000Z");
+      const expiredEffects = { addedMinutes: 0 };
+      const extendedExpired = core.extendFocusSession(
+        { id: expired.id, addMinutes: 5 },
+        { focusExtendEffects: expiredEffects },
+      );
+      expect(extendedExpired.plannedMinutes).toBe(37);
+      expect(expiredEffects.addedMinutes).toBe(5);
+
+      const extEv = core.listEvents({ limit: 5 }).find((e) => e.action === "focus.extended");
+      expect(extEv?.summary).toBe('Extended focus "Draft the letter" by +5m (37m total)');
+
+      // One Undo restores the original 25m planned duration; Redo brings 37m back
+      const undoEv = core.undoEvent(extEv?.id ?? "");
+      expect(core.getActiveFocusSession()?.plannedMinutes).toBe(25);
+      core.undoEvent(undoEv.id);
+      expect(core.getActiveFocusSession()?.plannedMinutes).toBe(37);
+
+      // Five minutes later, stopping without explicit minutes logs 37m (matching the updated plan)
+      now = new Date("2026-12-22T11:37:00.000Z");
+      const completed = core.completeFocusSession({ id: expired.id });
+      expect(completed.actualMinutes).toBe(37);
+
+      // 3) Fractional seconds (32m 15s -> 37, 32m 45s -> 38) and 5m later completion matches plan
+      now = new Date("2026-12-22T12:00:00.000Z");
+      const fracLow = core.startFocusSession({ plannedMinutes: 25, label: "Low frac" });
+      now = new Date("2026-12-22T12:32:15.000Z");
+      expect(core.extendFocusSession({ id: fracLow.id, addMinutes: 5 }).plannedMinutes).toBe(37);
+      now = new Date("2026-12-22T12:37:15.000Z");
+      expect(core.completeFocusSession({ id: fracLow.id }).actualMinutes).toBe(37);
+
+      now = new Date("2026-12-22T13:00:00.000Z");
+      const fracHigh = core.startFocusSession({ plannedMinutes: 25, label: "High frac" });
+      now = new Date("2026-12-22T13:32:45.000Z");
+      expect(core.extendFocusSession({ id: fracHigh.id, addMinutes: 5 }).plannedMinutes).toBe(38);
+      now = new Date("2026-12-22T13:37:45.000Z");
+      expect(core.completeFocusSession({ id: fracHigh.id }).actualMinutes).toBe(38);
+
+      // 4) Forgotten timer started 60m ago + 15m -> 75m (15:00 remaining immediately)
+      now = new Date("2026-12-22T14:00:00.000Z");
+      const forgotten = core.startFocusSession({ plannedMinutes: 25, label: "Forgotten" });
+      now = new Date("2026-12-22T15:00:00.000Z");
+      const forgottenEffects = { addedMinutes: 0 };
+      const extendedForgotten = core.extendFocusSession(
+        { id: forgotten.id, addMinutes: 15 },
+        { focusExtendEffects: forgottenEffects },
+      );
+      expect(extendedForgotten.plannedMinutes).toBe(75);
+      expect(forgottenEffects.addedMinutes).toBe(15);
+      core.cancelFocusSession(forgotten.id);
+
+      // 5) 240-minute cap: active at 230m + 15m -> 240m (+10m), expired at 235m + 15m -> 240m (+5m),
+      //    and expired at >= 240m refuses cleanly without changing plannedMinutes
+      now = new Date("2026-12-22T16:00:00.000Z");
+      const nearCapActive = core.startFocusSession({ plannedMinutes: 230, label: "Long active" });
+      const activeCapEffects = { addedMinutes: 0 };
+      expect(
+        core.extendFocusSession(
+          { id: nearCapActive.id, addMinutes: 15 },
+          { focusExtendEffects: activeCapEffects },
+        ).plannedMinutes,
+      ).toBe(240);
+      expect(activeCapEffects.addedMinutes).toBe(10);
+      core.cancelFocusSession(nearCapActive.id);
+
+      now = new Date("2026-12-22T16:00:00.000Z");
+      const nearCapExpired = core.startFocusSession({ plannedMinutes: 25, label: "Near cap" });
+      now = new Date("2026-12-22T19:55:00.000Z"); // 235m elapsed
+      const expiredCapEffects = { addedMinutes: 0 };
+      expect(
+        core.extendFocusSession(
+          { id: nearCapExpired.id, addMinutes: 15 },
+          { focusExtendEffects: expiredCapEffects },
+        ).plannedMinutes,
+      ).toBe(240);
+      expect(expiredCapEffects.addedMinutes).toBe(5);
+      core.cancelFocusSession(nearCapExpired.id);
+
+      now = new Date("2026-12-22T16:00:00.000Z");
+      const pastCapExpired = core.startFocusSession({ plannedMinutes: 25, label: "Overnight" });
+      now = new Date("2026-12-22T20:00:00.000Z"); // 240m elapsed
+      expect(() => core.extendFocusSession({ id: pastCapExpired.id, addMinutes: 5 })).toThrow(
+        /4 hours long/i,
+      );
+      expect(core.getActiveFocusSession()?.plannedMinutes).toBe(25);
+      now = new Date("2026-12-22T21:00:00.000Z"); // 300m elapsed
+      expect(() => core.extendFocusSession({ id: pastCapExpired.id, addMinutes: 15 })).toThrow(
+        /4 hours long/i,
+      );
+      expect(core.getActiveFocusSession()?.plannedMinutes).toBe(25);
+    } finally {
+      core.close();
+    }
+  });
+
   it("listTrash and restoreFromTrash enforce module gating, parentSpaceDeleted, healing invariants, and Undo/Redo", () => {
     const core = new B4WorkCore(":memory:");
     try {

@@ -1499,11 +1499,14 @@ export const api = {
     }),
 
   extendFocus: (id: string, addMinutes: number, options?: { batchId?: string }) =>
-    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/extend`, {
-      method: "POST",
-      headers: batchHeaders(options),
-      body: JSON.stringify({ addMinutes }),
-    }),
+    apiFetch<{ session: FocusSession; addedMinutes?: number }>(
+      `/api/focus/${encodeURIComponent(id)}/extend`,
+      {
+        method: "POST",
+        headers: batchHeaders(options),
+        body: JSON.stringify({ addMinutes }),
+      },
+    ),
 
   cancelFocus: (id: string, options?: { batchId?: string }) =>
     apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/cancel`, {
