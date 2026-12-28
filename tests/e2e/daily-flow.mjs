@@ -256,7 +256,7 @@ async function run() {
     await page.getByRole("dialog").getByLabel("Name").fill("20m walk");
     await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "20m walk, today" }).click();
-    await page.getByText(/^1 of 7 days this week/).waitFor();
+    await page.getByText(/^1 of 6 days this week/).waitFor();
 
     await page.getByRole("link", { name: /^Today/ }).click();
     await page.waitForURL("**/today");

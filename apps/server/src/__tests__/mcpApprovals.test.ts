@@ -545,4 +545,42 @@ describe("What agents ask approval for", () => {
     expect(core.getHabit(bandPractice.id)).not.toBeNull();
     expect(core.getHabit(secondBandPractice.id)).toBeNull();
   });
+
+  it("proposes numeric habit creation, updates, and logging amounts with automatic goal completion (#126)", async () => {
+    await ask(
+      "create_habit",
+      { title: "Push-ups", daysPerWeek: 5, dailyTarget: 30, unit: "push-ups" },
+      "Create push-ups habit",
+    );
+    approveAll();
+
+    const created = core.listHabits({ dateKey: TODAY }).find((h) => h.habit.title === "Push-ups");
+    expect(created?.habit).toMatchObject({ dailyTarget: 30, unit: "push-ups" });
+
+    // Log partial amount without passing `done`: kept as partial (not completed)
+    await ask("log_habit", { habitId: "Push-ups", date: TODAY, amount: 25 }, "Log 25 push-ups");
+    approveAll();
+    expect(
+      core.listHabits({ dateKey: TODAY }).find((h) => h.habit.title === "Push-ups"),
+    ).toMatchObject({ completedToday: false, valueToday: 25 });
+
+    // Log amount reaching target: automatically marks the day completed
+    await ask("log_habit", { habitId: "Push-ups", date: TODAY, amount: 30 }, "Log 30 push-ups");
+    approveAll();
+    expect(
+      core.listHabits({ dateKey: TODAY }).find((h) => h.habit.title === "Push-ups"),
+    ).toMatchObject({ completedToday: true, valueToday: 30 });
+
+    // Update numeric goal and unit
+    await ask(
+      "update_habit",
+      { habitId: "Push-ups", dailyTarget: 40, unit: "reps" },
+      "Raise push-up target",
+    );
+    approveAll();
+    expect(core.getHabit(created?.habit.id ?? "")).toMatchObject({
+      dailyTarget: 40,
+      unit: "reps",
+    });
+  });
 });

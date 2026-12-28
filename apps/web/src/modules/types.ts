@@ -22,6 +22,8 @@ export interface ModuleRouteProps {
   selectedDateKey?: string;
   onChangeDateKey?: (dateKey: string | undefined) => void;
   selectedView?: string;
+  selectedHabitId?: string;
+  selectedHabitDate?: string;
 }
 
 export interface SpaceViewProps {
@@ -47,6 +49,8 @@ export interface SpaceViewProps {
   dailyCapacityMinutes?: number | null;
   agentsEnabled?: boolean;
   initialCycleId?: string;
+  initialHabitId?: string;
+  initialHabitDate?: string;
   /** The page's filters. `items` are already filtered: only views that load their own need these. */
   filtering?: SpaceFiltersController;
   /** Where the page wants the view's own controls. Without a page, they show above the view. */

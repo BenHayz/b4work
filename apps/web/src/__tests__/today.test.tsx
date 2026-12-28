@@ -737,6 +737,67 @@ describe("Today", () => {
       fireEvent.click(button("Try again"));
       await screen.findByText(/No habits yet/);
     });
+
+    it("hides paused habits and logs numeric amounts with + and text input (#97, #126)", async () => {
+      const pushups = {
+        habit: {
+          id: "pushups",
+          title: "Push-ups",
+          color: "#10b981",
+          targetPerWeek: 5,
+          dailyTarget: 30,
+          unit: "push-ups",
+          breaks: [],
+        },
+        completedToday: false,
+        valueToday: 10,
+        completedThisWeek: 1,
+        targetThisWeek: 4,
+        daysToSpare: 2,
+        weeksInARow: 0,
+        onBreak: false,
+      };
+      const paused = {
+        habit: {
+          id: "meditate",
+          title: "Meditate",
+          color: "#6366f1",
+          targetPerWeek: 7,
+          dailyTarget: null,
+          unit: "",
+          breaks: [{ from: TODAY, to: null }],
+        },
+        completedToday: false,
+        completedThisWeek: 0,
+        targetThisWeek: 0,
+        daysToSpare: null,
+        weeksInARow: 4,
+        onBreak: true,
+        activeBreak: { from: TODAY, to: null },
+      };
+      vi.mocked(api.listHabits).mockResolvedValue({ habits: [pushups, paused] } as never);
+      const log = vi.spyOn(api, "logHabit").mockResolvedValue({ entry: {} } as never);
+      showToday();
+
+      // Paused habit is hidden on Today; numeric habit shows "10 of 30 push-ups"
+      await screen.findByText("10 of 30 push-ups");
+      expect(screen.queryByText("Meditate")).toBeNull();
+
+      // Typing 20 into the input and clicking "+" logs 30 (completing the goal!)
+      const input = screen.getByRole<HTMLInputElement>("spinbutton", {
+        name: "Amount to add for Push-ups",
+      });
+      fireEvent.change(input, { target: { value: "20" } });
+      fireEvent.click(button("Add to Push-ups"));
+      await waitFor(() =>
+        expect(log).toHaveBeenCalledWith({
+          habitId: "pushups",
+          dateKey: TODAY,
+          value: 30,
+          completed: true,
+        }),
+      );
+    });
   });
 
   describe("backup copy problems", () => {

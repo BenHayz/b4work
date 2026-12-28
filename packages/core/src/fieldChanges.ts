@@ -70,6 +70,10 @@ export const FIELD_LABELS: Record<string, string> = {
   cadence: "Cadence",
   targetPerWeek: "Days per week",
   targetHistory: "Days per week",
+  breaks: "Breaks",
+  dailyTarget: "Daily goal",
+  unit: "Unit",
+  value: "Amount",
   externalRef: "External ref",
   meta: "Metadata",
   linkedItemId: "Linked item",
@@ -175,6 +179,18 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
   if (Array.isArray(val)) {
     if (val.length === 0) return "None";
     if (key === "options") return clipText(val.join(", "));
+    if (key === "breaks") {
+      const parts = val
+        .filter((v): v is { from?: unknown; to?: unknown } => Boolean(v && typeof v === "object"))
+        .map((b) => {
+          const from = typeof b.from === "string" ? b.from : "";
+          const to = typeof b.to === "string" ? b.to : null;
+          if (!from) return "";
+          return to ? `${from} – ${to}` : `from ${from}`;
+        })
+        .filter(Boolean);
+      return parts.length > 0 ? clipText(parts.join(", ")) : "None";
+    }
     if (key === "itemTemplates" || key === "savedViews") {
       return clipText(val.map((each) => String(asRecord(each).name)).join(", "));
     }

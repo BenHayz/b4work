@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { mondayOf } from "../date.ts";
 import {
+  describeHabitAmounts,
+  describeHabitBreak,
   describeHabitWeek,
   describeHowOften,
+  effectiveHabitBreaks,
+  endHabitBreak,
+  findActiveBreak,
+  formatHabitAmount,
+  formatHabitDailyProgress,
+  habitActiveDaysInWeek,
+  habitEffectiveWeekGoal,
   habitTargetForWeek,
+  normalizeHabitBreaks,
   normalizeHabitTargetHistory,
   recordHabitTargetChange,
+  startHabitBreak,
 } from "../habits.ts";
 import type { Habit } from "../index.ts";
 
@@ -115,5 +126,98 @@ describe("the week of a habit", () => {
     ]);
     expect(week(5, 3, 2, 1)).toEqual(["3 of 5 days this week", "2 days to spare"]);
     expect(week(5, 3, 0, 0)).toEqual(["3 of 5 days this week"]);
+  });
+
+  it("includes break status, fair weekly goal, and weekly amounts", () => {
+    expect(
+      describeHabitWeek({
+        habit: { targetPerWeek: 5, dailyTarget: 30, unit: "push-ups" } as Habit,
+        completedThisWeek: 3,
+        targetThisWeek: 3,
+        daysToSpare: null,
+        weeksInARow: 4,
+        totalThisWeek: 97,
+        totalLastWeek: 80,
+      }),
+    ).toEqual([
+      "3 of 3 days this week",
+      "97 push-ups this week, 80 the week before",
+      "4 weeks in a row",
+    ]);
+
+    expect(
+      describeHabitWeek({
+        habit: { targetPerWeek: 5 } as Habit,
+        completedThisWeek: 0,
+        targetThisWeek: 0,
+        onBreak: true,
+        activeBreak: { from: "2026-12-21", to: "2027-01-03" },
+        daysToSpare: null,
+        weeksInARow: 9,
+      }),
+    ).toEqual(["On break until Sun, Jan 3", "9 weeks in a row"]);
+  });
+});
+
+describe("habit breaks, first-week fairness, and numeric formatting (#97, #126)", () => {
+  it("normalizes, merges adjacent/overlapping breaks, starts, and ends breaks cleanly", () => {
+    expect(
+      normalizeHabitBreaks([
+        { from: "2026-12-28", to: "2027-01-03" },
+        { from: "2026-12-21", to: "2026-12-27" },
+        { from: "2026-12-10", to: "2026-12-05" }, // invalid inverted range dropped
+      ]),
+    ).toEqual([{ from: "2026-12-21", to: "2027-01-03" }]);
+
+    const started = startHabitBreak([], "2026-12-23", null);
+    expect(started).toEqual([{ from: "2026-12-23", to: null }]);
+    expect(findActiveBreak(started, "2026-12-22")).toBeNull();
+    expect(findActiveBreak(started, "2026-12-23")).toEqual({ from: "2026-12-23", to: null });
+
+    // Ending on Dec 28 closes the break on Dec 27 (preserving past break days)
+    expect(endHabitBreak(started, "2026-12-28")).toEqual([
+      { from: "2026-12-23", to: "2026-12-27" },
+    ]);
+    // Ending on the same day it started removes it altogether
+    expect(endHabitBreak(started, "2026-12-23")).toEqual([]);
+
+    // Archiving adds an implicit open break starting on the archive date
+    expect(
+      effectiveHabitBreaks({ archivedAt: "2026-12-24T12:00:00.000Z", breaks: [] }, "2026-12-24"),
+    ).toEqual([{ from: "2026-12-24", to: null }]);
+    expect(describeHabitBreak({ from: "2026-12-21", to: null })).toBe("On break");
+    expect(describeHabitBreak({ from: "2026-12-21", to: "2027-01-03" })).toBe(
+      "On break until Sun, Jan 3",
+    );
+  });
+
+  it("computes fair partial-week goals for mid-week starts and breaks", () => {
+    // Habit started on Thursday (4 active days Thu–Sun) with 5/wk -> round(20/7) = 3
+    expect(habitActiveDaysInWeek("2026-12-21", "2026-12-24", [])).toBe(4);
+    expect(habitEffectiveWeekGoal(5, 4)).toEqual({ goal: 3, isNeutral: false });
+
+    // Break starting Wednesday (2 active days Mon–Tue) with 5/wk -> round(10/7) = 1
+    expect(
+      habitActiveDaysInWeek("2026-12-21", "2026-10-01", [{ from: "2026-12-23", to: "2026-12-27" }]),
+    ).toBe(2);
+    expect(habitEffectiveWeekGoal(5, 2)).toEqual({ goal: 1, isNeutral: false });
+
+    // Full-break week (0 active days) -> neutral
+    expect(habitEffectiveWeekGoal(5, 0)).toEqual({ goal: 0, isNeutral: true });
+
+    // 1 active day with 2/wk -> rounds to 0, stays neutral while 1+ day still counts
+    expect(habitEffectiveWeekGoal(2, 1)).toEqual({ goal: 1, isNeutral: true });
+  });
+
+  it("formats numeric amounts and weekly comparisons cleanly", () => {
+    expect(formatHabitAmount(30, "push-ups")).toBe("30 push-ups");
+    expect(formatHabitAmount(1.5, "km")).toBe("1.5 km");
+    expect(formatHabitAmount(20, "")).toBe("20");
+    expect(formatHabitDailyProgress(10, 30, "push-ups")).toBe("10 of 30 push-ups");
+    expect(describeHabitAmounts(97, 80, "push-ups")).toBe(
+      "97 push-ups this week, 80 the week before",
+    );
+    expect(describeHabitAmounts(40, 0, "pages")).toBe("40 pages this week");
+    expect(describeHabitAmounts(0, 0, "pages")).toBeNull();
   });
 });

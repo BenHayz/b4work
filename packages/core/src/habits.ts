@@ -2,16 +2,21 @@ import { randomUUID } from "node:crypto";
 import type {
   CreateHabitInput,
   Habit,
+  HabitBreak,
   HabitDayCell,
   HabitEntry,
   HabitWithProgress,
   LogHabitInput,
+  ReorderHabitsInput,
+  SetHabitsBreakInput,
   UpdateHabitInput,
 } from "@b4work/contracts";
 import {
   DateKeySchema,
   diffDateKeys,
   formatHumanDateKey,
+  generateOrderKeyBetween,
+  generateOrderKeysBetween,
   getLocalDateKey,
   MAX_HABIT_HISTORY_DAYS,
   mondayOf,
@@ -19,9 +24,20 @@ import {
   shiftDateKey,
 } from "@b4work/contracts";
 import {
+  countAvailableDaysLeftInWeek,
+  effectiveHabitBreaks,
+  endHabitBreak,
+  findActiveBreak,
+  formatHabitAmount,
+  habitActiveDaysInWeek,
+  habitEffectiveWeekGoal,
   habitTargetForWeek,
+  isDateOnBreak,
+  normalizeHabitBreaks,
   normalizeHabitTargetHistory,
   recordHabitTargetChange,
+  roundHabitValue,
+  startHabitBreak,
 } from "@b4work/contracts/habits";
 import { countOf } from "@b4work/contracts/words";
 import type { CoreContext, MutationOptions } from "./context.ts";
@@ -56,47 +72,119 @@ export function assertHabitsEnabledForScope(ctx: CoreContext, spaceId: string | 
   }
 }
 
-/** How a habit is going, from the days it was done in each week. A week is named by its Monday. */
-function describeWeeks(
-  daysByWeek: ReadonlyMap<string, number>,
-  habit: Pick<Habit, "targetPerWeek" | "targetHistory">,
-  today: string,
-) {
-  const thisWeek = mondayOf(today);
-  let weeksInARow = 0;
-  let mostWeeksInARow = 0;
-  let previous: string | null = null;
-  for (const week of [...daysByWeek.keys()].sort()) {
-    const goal = habitTargetForWeek(habit, week);
-    if ((daysByWeek.get(week) ?? 0) < goal) continue;
-    weeksInARow = previous && shiftDateKey(previous, 7) === week ? weeksInARow + 1 : 1;
-    mostWeeksInARow = Math.max(mostWeeksInARow, weeksInARow);
-    previous = week;
-  }
-  // This week is not over, so it doesn't end the row when it has yet to meet the goal
-  if (previous !== thisWeek && previous !== shiftDateKey(thisWeek, -7)) weeksInARow = 0;
-  return { completedThisWeek: daysByWeek.get(thisWeek) ?? 0, weeksInARow, mostWeeksInARow };
+function breaksForHabit(habit: Pick<Habit, "archivedAt" | "breaks">): HabitBreak[] {
+  const archiveDay = habit.archivedAt ? getLocalDateKey(new Date(habit.archivedAt)) : null;
+  return effectiveHabitBreaks(habit, archiveDay);
 }
 
-/** How many days of this week can go by without it, or null once the goal is met or out of reach. */
+/** Earliest day the habit existed (either when created or its first completed entry if backfilled). */
+export function habitStartDateKey(
+  habit: Pick<Habit, "createdAt">,
+  firstDoneDateKey?: string | null,
+): string {
+  const createdDay = getLocalDateKey(new Date(habit.createdAt));
+  return firstDoneDateKey && firstDoneDateKey < createdDay ? firstDoneDateKey : createdDay;
+}
+
+/**
+ * How a habit is going, from the days it was done in each week (Monday to Sunday), accounting for:
+ * - historical weekly targets (`targetHistory`)
+ * - first-week fair share (`began` date)
+ * - breaks and archived periods (`breaks` / `archivedAt`): full-break weeks neither add to nor end
+ *   the streak, and partial-break weeks ask for their rounded share of the remaining active days.
+ */
+function describeWeeks(
+  daysByWeek: ReadonlyMap<string, number>,
+  habit: Pick<Habit, "targetPerWeek" | "targetHistory" | "createdAt" | "archivedAt" | "breaks">,
+  today: string,
+  firstDoneDateKey: string | null,
+) {
+  const thisWeek = mondayOf(today);
+  const breaks = breaksForHabit(habit);
+  const began = habitStartDateKey(habit, firstDoneDateKey);
+  const firstWeek = mondayOf(began);
+
+  const completedThisWeek = daysByWeek.get(thisWeek) ?? 0;
+  const thisWeekActive = habitActiveDaysInWeek(thisWeek, began, breaks);
+  const thisWeekBaseGoal = habitTargetForWeek(habit, thisWeek);
+  const { goal: targetThisWeek } = habitEffectiveWeekGoal(thisWeekBaseGoal, thisWeekActive);
+
+  let weeksInARow = 0;
+  let mostWeeksInARow = 0;
+
+  if (firstWeek <= thisWeek) {
+    let week = firstWeek;
+    while (week <= thisWeek) {
+      const done = daysByWeek.get(week) ?? 0;
+      const activeDays = habitActiveDaysInWeek(week, began, breaks);
+      const baseGoal = habitTargetForWeek(habit, week);
+      const { goal, isNeutral } = habitEffectiveWeekGoal(baseGoal, activeDays);
+      const isCurrentWeek = week === thisWeek;
+
+      if (activeDays === 0) {
+        // Full break week: neither adds to the streak nor ends it
+      } else if (done >= goal) {
+        weeksInARow += 1;
+        mostWeeksInARow = Math.max(mostWeeksInARow, weeksInARow);
+      } else if (isCurrentWeek || isNeutral) {
+        // Current week is not over yet; a break-reduced week whose rounded share is 0 also stays neutral
+      } else {
+        weeksInARow = 0;
+      }
+
+      week = shiftDateKey(week, 7);
+    }
+  }
+
+  return { completedThisWeek, targetThisWeek, weeksInARow, mostWeeksInARow };
+}
+
+/** How many active days of this week can go by without it, or null once the goal is met or out of reach. */
 function countDaysToSpare(
   goal: number,
   completedThisWeek: number,
   today: string,
   completedToday: boolean,
+  breaks: readonly HabitBreak[],
 ): number | null {
+  if (goal <= 0) return null;
   const stillNeeded = goal - completedThisWeek;
-  const lastDay = shiftDateKey(mondayOf(today), 6);
-  const daysLeft = diffDateKeys(today, lastDay) + (completedToday ? 0 : 1);
-  return stillNeeded > 0 && daysLeft >= stillNeeded ? daysLeft - stillNeeded : null;
+  if (stillNeeded <= 0) return null;
+  const daysLeft = countAvailableDaysLeftInWeek(today, completedToday, breaks);
+  return daysLeft >= stillNeeded ? daysLeft - stillNeeded : null;
 }
 
-/** Whether a habit was done on each of these days, with the notes, for every one of these habits. */
+function toDayCell(
+  dateKey: string,
+  entry: HabitEntryRow | undefined,
+  breaks?: readonly HabitBreak[],
+): HabitDayCell {
+  const cell: HabitDayCell = {
+    dateKey,
+    completed: Boolean(entry?.completed),
+  };
+  if (typeof entry?.value === "number" && Number.isFinite(entry.value)) {
+    cell.value = roundHabitValue(entry.value);
+  }
+  if (entry?.note) {
+    cell.note = entry.note;
+  }
+  if (breaks && isDateOnBreak(breaks, dateKey)) {
+    cell.onBreak = true;
+  }
+  return cell;
+}
+
+/** Whether a habit was done on each of these days, with values, notes, and break markers. */
 export function readHabitDays(
   ctx: CoreContext,
   habitIds: string[],
   dateKeys: string[],
+  breaksByHabit?: ReadonlyMap<string, readonly HabitBreak[]>,
 ): Map<string, HabitDayCell[]> {
+  if (habitIds.length === 0 || dateKeys.length === 0) {
+    return new Map(habitIds.map((id) => [id, []]));
+  }
   const rows = ctx.conn.db
     .prepare(
       `SELECT * FROM habit_entries
@@ -110,14 +198,13 @@ export function readHabitDays(
     ) as unknown as HabitEntryRow[];
   const entries = new Map(rows.map((row) => [`${row.habit_id} ${row.date_key}`, row]));
   return new Map(
-    habitIds.map((id) => [
-      id,
-      dateKeys.map((dateKey) => {
-        const entry = entries.get(`${id} ${dateKey}`);
-        const day = { dateKey, completed: Boolean(entry?.completed) };
-        return entry?.note ? { ...day, note: entry.note } : day;
-      }),
-    ]),
+    habitIds.map((id) => {
+      const breaks = breaksByHabit?.get(id);
+      return [
+        id,
+        dateKeys.map((dateKey) => toDayCell(dateKey, entries.get(`${id} ${dateKey}`), breaks)),
+      ];
+    }),
   );
 }
 
@@ -126,10 +213,16 @@ function countHabitDaysByWeek(
   ctx: CoreContext,
   habitIds: string[],
   today: string,
-): Map<string, Map<string, number>> {
+): {
+  byWeek: Map<string, Map<string, number>>;
+  firstDone: Map<string, string>;
+} {
   const rows = ctx.conn.db
     .prepare(
-      `SELECT habit_id, date(date_key, 'weekday 0', '-6 days') AS monday, COUNT(*) AS days
+      `SELECT habit_id,
+              date(date_key, 'weekday 0', '-6 days') AS monday,
+              COUNT(*) AS days,
+              MIN(date_key) AS earliest
        FROM habit_entries
        WHERE habit_id IN (SELECT value FROM json_each(?))
          AND completed = 1
@@ -140,10 +233,58 @@ function countHabitDaysByWeek(
     habit_id: string;
     monday: string;
     days: number;
+    earliest: string;
   }>;
-  const counts = new Map(habitIds.map((id) => [id, new Map<string, number>()]));
-  for (const row of rows) counts.get(row.habit_id)?.set(row.monday, row.days);
-  return counts;
+  const byWeek = new Map(habitIds.map((id) => [id, new Map<string, number>()]));
+  const firstDone = new Map<string, string>();
+  for (const row of rows) {
+    byWeek.get(row.habit_id)?.set(row.monday, row.days);
+    const prev = firstDone.get(row.habit_id);
+    if (!prev || row.earliest < prev) firstDone.set(row.habit_id, row.earliest);
+  }
+  return { byWeek, firstDone };
+}
+
+/** Sums numeric entry values for this week, last week, and all time up to `today`. */
+function sumHabitValues(
+  ctx: CoreContext,
+  habitIds: string[],
+  today: string,
+): Map<string, { totalThisWeek: number; totalLastWeek: number; totalValue: number }> {
+  if (habitIds.length === 0) return new Map();
+  const thisWeek = mondayOf(today);
+  const lastWeekStart = shiftDateKey(thisWeek, -7);
+  const lastWeekEnd = shiftDateKey(thisWeek, -1);
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT habit_id,
+              COALESCE(SUM(CASE WHEN date_key >= ? AND date_key <= ? THEN value ELSE 0 END), 0) AS this_week,
+              COALESCE(SUM(CASE WHEN date_key >= ? AND date_key <= ? THEN value ELSE 0 END), 0) AS last_week,
+              COALESCE(SUM(value), 0) AS all_time
+       FROM habit_entries
+       WHERE habit_id IN (SELECT value FROM json_each(?))
+         AND value IS NOT NULL
+         AND date_key <= ?
+       GROUP BY habit_id`,
+    )
+    .all(thisWeek, today, lastWeekStart, lastWeekEnd, JSON.stringify(habitIds), today) as Array<{
+    habit_id: string;
+    this_week: number;
+    last_week: number;
+    all_time: number;
+  }>;
+  const result = new Map<
+    string,
+    { totalThisWeek: number; totalLastWeek: number; totalValue: number }
+  >();
+  for (const row of rows) {
+    result.set(row.habit_id, {
+      totalThisWeek: roundHabitValue(row.this_week),
+      totalLastWeek: roundHabitValue(row.last_week),
+      totalValue: roundHabitValue(row.all_time),
+    });
+  }
+  return result;
 }
 
 export function getHabitRaw(ctx: CoreContext, id: string): Habit | null {
@@ -160,31 +301,27 @@ export function getHabit(ctx: CoreContext, id: string): Habit | null {
   return habit;
 }
 
-/** Logged entries (completed or with a note) for these habits between `from` and `to`, inclusive. */
+/** Logged entries (completed, valued, or with a note) for these habits between `from` and `to`, inclusive. */
 function readHabitRangeEntries(
   ctx: CoreContext,
   habitIds: string[],
   from: string,
   to: string,
+  breaksByHabit?: ReadonlyMap<string, readonly HabitBreak[]>,
 ): Map<string, HabitDayCell[]> {
   const rows = ctx.conn.db
     .prepare(
-      `SELECT habit_id, date_key, completed, note
+      `SELECT habit_id, date_key, completed, value, note
        FROM habit_entries
        WHERE habit_id IN (SELECT value FROM json_each(?))
          AND date_key >= ? AND date_key <= ?
-         AND (completed = 1 OR note != '')
+         AND (completed = 1 OR value IS NOT NULL OR note != '')
        ORDER BY date_key ASC`,
     )
     .all(JSON.stringify(habitIds), from, to) as unknown as HabitEntryRow[];
   const byHabit = new Map<string, HabitDayCell[]>(habitIds.map((id) => [id, []]));
   for (const row of rows) {
-    const cell: HabitDayCell = {
-      dateKey: row.date_key,
-      completed: Boolean(row.completed),
-      ...(row.note ? { note: row.note } : {}),
-    };
-    byHabit.get(row.habit_id)?.push(cell);
+    byHabit.get(row.habit_id)?.push(toDayCell(row.date_key, row, breaksByHabit?.get(row.habit_id)));
   }
   return byHabit;
 }
@@ -251,7 +388,7 @@ export function listHabits(
        FROM habits h
        LEFT JOIN spaces s ON s.id = h.space_id
        WHERE ${clauses.join(" AND ")}
-       ORDER BY h.created_at, h.rowid`,
+       ORDER BY CASE WHEN h.position = '' THEN 1 ELSE 0 END, h.position ASC, h.created_at ASC, h.rowid ASC`,
     )
     .all(...params) as unknown as HabitRow[];
 
@@ -268,22 +405,45 @@ export function listHabits(
   if (habits.length === 0) return [];
 
   const ids = habits.map((habit) => habit.id);
-  const recentDays = readHabitDays(ctx, ids, recentDateKeys(today, 14));
-  const daysByWeek = countHabitDaysByWeek(ctx, ids, today);
-  const rangeEntries = range ? readHabitRangeEntries(ctx, ids, range.from, range.to) : null;
+  const breaksByHabit = new Map(habits.map((h) => [h.id, breaksForHabit(h)] as const));
+  const recentDays = readHabitDays(ctx, ids, recentDateKeys(today, 14), breaksByHabit);
+  const { byWeek: daysByWeek, firstDone } = countHabitDaysByWeek(ctx, ids, today);
+  const numericIds = habits.filter((h) => h.dailyTarget !== null).map((h) => h.id);
+  const valueSums = sumHabitValues(ctx, numericIds, today);
+  const rangeEntries = range
+    ? readHabitRangeEntries(ctx, ids, range.from, range.to, breaksByHabit)
+    : null;
 
   return habits.map((habit) => {
     const days = recentDays.get(habit.id) ?? [];
     const weeks = daysByWeek.get(habit.id) ?? new Map<string, number>();
-    const completedToday = days.at(-1)?.completed ?? false;
-    const progress = describeWeeks(weeks, habit, today);
-    const weekGoal = habitTargetForWeek(habit, today);
+    const breaks = breaksByHabit.get(habit.id) ?? [];
+    const todayCell = days.at(-1);
+    const completedToday = todayCell?.completed ?? false;
+    const activeBreak = findActiveBreak(breaks, today);
+    const progress = describeWeeks(weeks, habit, today, firstDone.get(habit.id) ?? null);
+    const sums = habit.dailyTarget !== null ? valueSums.get(habit.id) : undefined;
     return {
       habit,
       completedToday,
       ...progress,
-      daysToSpare: countDaysToSpare(weekGoal, progress.completedThisWeek, today, completedToday),
+      daysToSpare: countDaysToSpare(
+        progress.targetThisWeek,
+        progress.completedThisWeek,
+        today,
+        completedToday,
+        breaks,
+      ),
       totalCompletions: [...weeks.values()].reduce((sum, count) => sum + count, 0),
+      ...(activeBreak ? { onBreak: true, activeBreak } : { onBreak: false, activeBreak: null }),
+      ...(habit.dailyTarget !== null
+        ? {
+            valueToday: todayCell?.value ?? 0,
+            totalThisWeek: sums?.totalThisWeek ?? 0,
+            totalLastWeek: sums?.totalLastWeek ?? 0,
+            totalValue: sums?.totalValue ?? 0,
+          }
+        : {}),
       recentDays: days,
       ...(rangeEntries ? { rangeDays: rangeEntries.get(habit.id) ?? [] } : {}),
     };
@@ -305,19 +465,39 @@ export function getHabitHistory(
   const lastDay = options.dateKey ?? ctx.todayDateKey();
   assertValidDateKey(lastDay);
   const dateKeys = recentDateKeys(lastDay, options.days ?? 84);
-  return readHabitDays(ctx, [habitId], dateKeys).get(habitId) ?? [];
+  const breaksByHabit = new Map([[habitId, breaksForHabit(habit)]]);
+  return readHabitDays(ctx, [habitId], dateKeys, breaksByHabit).get(habitId) ?? [];
+}
+
+/** Every note written on a habit, newest first, all the way back to the first one. */
+export function listHabitNotes(ctx: CoreContext, habitId: string): HabitDayCell[] {
+  const habit = getHabit(ctx, habitId);
+  if (!habit) {
+    throw new B4WorkError("NOT_FOUND", `Habit not found: ${habitId}`);
+  }
+  assertHabitsEnabledForScope(ctx, habit.spaceId);
+  const breaks = breaksForHabit(habit);
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT id, habit_id, date_key, completed, value, note, created_at, updated_at
+       FROM habit_entries
+       WHERE habit_id = ? AND note != ''
+       ORDER BY date_key DESC`,
+    )
+    .all(habitId) as unknown as HabitEntryRow[];
+  return rows.map((row) => toDayCell(row.date_key, row, breaks));
 }
 
 export function listAllHabitsForExport(ctx: CoreContext): Array<{
   habit: Habit;
-  entries: Array<{ dateKey: string; completed: boolean; note: string }>;
+  entries: Array<{ dateKey: string; completed: boolean; value?: number | null; note: string }>;
 }> {
   const habitRows = ctx.conn.db
     .prepare(
       `SELECT h.* FROM habits h
        LEFT JOIN spaces s ON s.id = h.space_id
        WHERE h.deleted_at IS NULL AND (h.space_id IS NULL OR s.deleted_at IS NULL)
-       ORDER BY h.created_at ASC`,
+       ORDER BY CASE WHEN h.position = '' THEN 1 ELSE 0 END, h.position ASC, h.created_at ASC, h.rowid ASC`,
     )
     .all() as unknown as HabitRow[];
   const habits = habitRows.map(mapHabitRow);
@@ -326,10 +506,20 @@ export function listAllHabitsForExport(ctx: CoreContext): Array<{
   const entryRows = ctx.conn.db
     .prepare("SELECT * FROM habit_entries ORDER BY date_key ASC")
     .all() as unknown as HabitEntryRow[];
-  const byHabit = new Map<string, Array<{ dateKey: string; completed: boolean; note: string }>>();
+  const byHabit = new Map<
+    string,
+    Array<{ dateKey: string; completed: boolean; value?: number | null; note: string }>
+  >();
   for (const row of entryRows) {
     const list = byHabit.get(row.habit_id) ?? [];
-    list.push({ dateKey: row.date_key, completed: Boolean(row.completed), note: row.note });
+    list.push({
+      dateKey: row.date_key,
+      completed: Boolean(row.completed),
+      ...(typeof row.value === "number" && Number.isFinite(row.value)
+        ? { value: roundHabitValue(row.value) }
+        : {}),
+      note: row.note,
+    });
     byHabit.set(row.habit_id, list);
   }
 
@@ -337,6 +527,18 @@ export function listAllHabitsForExport(ctx: CoreContext): Array<{
     habit,
     entries: byHabit.get(habit.id) ?? [],
   }));
+}
+
+function nextHabitPosition(ctx: CoreContext): string {
+  const lastRow = ctx.conn.db
+    .prepare(
+      `SELECT position FROM habits
+       WHERE position != ''
+       ORDER BY position DESC
+       LIMIT 1`,
+    )
+    .get() as { position: string } | undefined;
+  return generateOrderKeyBetween(lastRow?.position ?? null, null);
 }
 
 export function createHabit(
@@ -364,6 +566,13 @@ export function createHabit(
 
     const targetPerWeek = input.targetPerWeek ?? 7;
     const targetHistory = normalizeHabitTargetHistory(input.targetHistory, targetPerWeek);
+    const breaks = normalizeHabitBreaks(input.breaks);
+    const dailyTarget =
+      typeof input.dailyTarget === "number" && Number.isFinite(input.dailyTarget)
+        ? roundHabitValue(input.dailyTarget)
+        : null;
+    const unit = dailyTarget !== null ? (input.unit ?? "").trim() : "";
+    const position = input.position || nextHabitPosition(ctx);
     const habit: Habit = {
       id,
       spaceId,
@@ -371,6 +580,10 @@ export function createHabit(
       description: input.description ?? "",
       targetPerWeek,
       targetHistory,
+      position,
+      breaks,
+      dailyTarget,
+      unit,
       color: input.color ?? "#10b981",
       archivedAt: null,
       deletedAt: null,
@@ -381,8 +594,9 @@ export function createHabit(
     ctx.conn.db
       .prepare(
         `INSERT INTO habits
-          (id, space_id, title, description, target_per_week, target_history_json, color, archived_at, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+          (id, space_id, title, description, target_per_week, target_history_json,
+           position, breaks_json, daily_target, unit, color, archived_at, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
       )
       .run(
         habit.id,
@@ -391,6 +605,10 @@ export function createHabit(
         habit.description,
         habit.targetPerWeek,
         JSON.stringify(habit.targetHistory),
+        habit.position,
+        JSON.stringify(habit.breaks),
+        habit.dailyTarget,
+        habit.unit,
         habit.color,
         habit.createdAt,
         habit.updatedAt,
@@ -435,10 +653,10 @@ export function updateHabit(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${nextSpaceId}`);
     }
 
+    const today = ctx.todayDateKey();
     const nextTargetPerWeek = patch.targetPerWeek ?? existing.targetPerWeek;
     let nextTargetHistory = existing.targetHistory;
     if (nextTargetPerWeek !== existing.targetPerWeek) {
-      const today = ctx.todayDateKey();
       const thisWeek = mondayOf(today);
       const createdDay = getLocalDateKey(new Date(existing.createdAt));
       const hasPriorWeeks =
@@ -462,14 +680,38 @@ export function updateHabit(
       );
     }
 
+    const nextArchivedAt = patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt;
+    let nextBreaks =
+      patch.breaks !== undefined ? normalizeHabitBreaks(patch.breaks) : existing.breaks;
+    // The time in which a habit was archived counts as a break once restored.
+    if (existing.archivedAt !== null && nextArchivedAt === null && patch.breaks === undefined) {
+      const archiveDay = getLocalDateKey(new Date(existing.archivedAt));
+      if (archiveDay < today) {
+        nextBreaks = startHabitBreak(nextBreaks, archiveDay, shiftDateKey(today, -1));
+      }
+    }
+
+    const nextDailyTarget =
+      patch.dailyTarget !== undefined
+        ? patch.dailyTarget === null
+          ? null
+          : roundHabitValue(patch.dailyTarget)
+        : existing.dailyTarget;
+    const nextUnit =
+      nextDailyTarget === null ? "" : patch.unit !== undefined ? patch.unit.trim() : existing.unit;
+
     const candidate: Record<string, unknown> = {
       spaceId: nextSpaceId,
       title: patch.title ?? existing.title,
       description: patch.description ?? existing.description,
       targetPerWeek: nextTargetPerWeek,
       targetHistory: nextTargetHistory,
+      position: patch.position !== undefined ? patch.position : existing.position,
+      breaks: nextBreaks,
+      dailyTarget: nextDailyTarget,
+      unit: nextUnit,
       color: patch.color ?? existing.color,
-      archivedAt: patch.archivedAt !== undefined ? patch.archivedAt : existing.archivedAt,
+      archivedAt: nextArchivedAt,
     };
 
     const patchBefore: Record<string, unknown> = {};
@@ -500,8 +742,199 @@ export function updateHabit(
 }
 
 function describeUpdate(changes: Record<string, unknown>): string {
-  if (Object.keys(changes).join() !== "archivedAt") return "Updated";
-  return changes.archivedAt ? "Archived" : "Restored";
+  const keys = Object.keys(changes).filter((k) => k !== "breaks" || !("archivedAt" in changes));
+  if (keys.join() === "archivedAt") {
+    return changes.archivedAt ? "Archived" : "Restored";
+  }
+  return "Updated";
+}
+
+/**
+ * Atomically reorders active habits (globally or within one Space) while keeping other Spaces'
+ * relative slots untouched. Records one reversible `habit.reordered` event. Human-only.
+ */
+export function reorderHabits(
+  ctx: CoreContext,
+  input: ReorderHabitsInput,
+  options: MutationOptions = {},
+): Habit[] {
+  if (options.actor?.type === "agent") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may reorder habits");
+  }
+  ctx.assertModuleEnabled("habits", input.spaceId ?? null);
+
+  return ctx.conn.transaction(() => {
+    const habits: Habit[] = [];
+    for (const id of input.ids) {
+      const habit = getHabit(ctx, id);
+      if (!habit) throw new B4WorkError("NOT_FOUND", `Habit not found: ${id}`);
+      if (habit.archivedAt !== null) {
+        throw new B4WorkError("VALIDATION", `Cannot reorder archived habit "${habit.title}"`);
+      }
+      if (input.spaceId !== undefined && habit.spaceId !== input.spaceId) {
+        throw new B4WorkError("VALIDATION", `Habit "${habit.title}" does not belong to that Space`);
+      }
+      assertHabitsEnabledForScope(ctx, habit.spaceId);
+      habits.push(habit);
+    }
+
+    // Reuse the sorted set of existing order keys held by these habits so Space-scoped reorders
+    // never scramble habits from other Spaces. If any keys are missing or collided, generate fresh ones.
+    const existingPositions = habits.map((h) => h.position).filter(Boolean);
+    const uniqueSorted = [...new Set(existingPositions)].sort();
+    const targetSlots =
+      uniqueSorted.length === habits.length
+        ? uniqueSorted
+        : generateOrderKeysBetween(null, null, habits.length);
+
+    const positionsBefore: Record<string, string> = {};
+    const positionsAfter: Record<string, string> = {};
+    const now = ctx.nowIso();
+    const updateStmt = ctx.conn.db.prepare(
+      "UPDATE habits SET position = ?, updated_at = ? WHERE id = ?",
+    );
+
+    const updated: Habit[] = [];
+    for (let i = 0; i < habits.length; i += 1) {
+      const habit = habits[i] as Habit;
+      const nextPos = targetSlots[i] as string;
+      if (habit.position !== nextPos) {
+        positionsBefore[habit.id] = habit.position;
+        positionsAfter[habit.id] = nextPos;
+        updateStmt.run(nextPos, now, habit.id);
+        updated.push({ ...habit, position: nextPos, updatedAt: now });
+      } else {
+        updated.push(habit);
+      }
+    }
+
+    const changedCount = Object.keys(positionsAfter).length;
+    if (changedCount === 0) return updated;
+
+    ctx.recordEvent({
+      options,
+      action: "habit.reordered",
+      entityType: "habits",
+      entityId: input.spaceId ?? "all",
+      summary: `Reordered ${countOf(habits.length, "habit")}`,
+      patchBefore: { positions: positionsBefore },
+      patchAfter: { positions: positionsAfter },
+    });
+
+    return updated;
+  });
+}
+
+/** Reverses a `habit.reordered` event (used by Undo and Redo). */
+export function applyHabitsReorderReverse(
+  ctx: CoreContext,
+  patchBefore: Record<string, unknown> | null,
+  patchAfter: Record<string, unknown> | null,
+): void {
+  const beforePos =
+    patchBefore?.positions && typeof patchBefore.positions === "object"
+      ? (patchBefore.positions as Record<string, unknown>)
+      : null;
+  const afterPos =
+    patchAfter?.positions && typeof patchAfter.positions === "object"
+      ? (patchAfter.positions as Record<string, unknown>)
+      : null;
+  if (!beforePos || !afterPos) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous habit order wasn't saved.",
+    );
+  }
+  const now = ctx.nowIso();
+  const updateStmt = ctx.conn.db.prepare(
+    "UPDATE habits SET position = ?, updated_at = ? WHERE id = ?",
+  );
+  for (const [habitId, expectedAfter] of Object.entries(afterPos)) {
+    const habit = getHabitRaw(ctx, habitId);
+    if (!habit || habit.deletedAt !== null) {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't undo this habit order because one of the habits is in the Trash. Restore it first.",
+      );
+    }
+    if (typeof expectedAfter === "string" && habit.position !== expectedAfter) {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Can't undo this habit order because “${habit.title}” was moved again later.`,
+      );
+    }
+  }
+  for (const [habitId, prevPos] of Object.entries(beforePos)) {
+    if (typeof prevPos === "string") {
+      updateStmt.run(prevPos, now, habitId);
+    }
+  }
+}
+
+/**
+ * Starts or ends a break across one, several, or all active habits (globally or within a Space)
+ * in a single transaction under one undoable batch. Human-only.
+ */
+export function setHabitsBreak(
+  ctx: CoreContext,
+  input: SetHabitsBreakInput,
+  options: MutationOptions = {},
+): { habits: Habit[]; batchId: string } {
+  if (options.actor?.type === "agent") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may pause or resume habits");
+  }
+  ctx.assertModuleEnabled("habits", input.spaceId ?? null);
+
+  return ctx.conn.transaction(() => {
+    const today = ctx.todayDateKey();
+    const from = input.from ?? today;
+    assertValidDateKey(from);
+    const to = input.to ?? null;
+    if (to !== null) {
+      assertValidDateKey(to);
+      if (to < from) {
+        throw new B4WorkError("VALIDATION", "Break end date must be on or after its start date.");
+      }
+    }
+
+    let targets: Habit[];
+    if (input.habitIds && input.habitIds.length > 0) {
+      targets = [];
+      for (const id of new Set(input.habitIds)) {
+        const habit = getHabit(ctx, id);
+        if (!habit) throw new B4WorkError("NOT_FOUND", `Habit not found: ${id}`);
+        if (habit.archivedAt !== null) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `The habit "${habit.title}" is archived. Restore it first.`,
+          );
+        }
+        assertHabitsEnabledForScope(ctx, habit.spaceId);
+        targets.push(habit);
+      }
+    } else {
+      targets = listHabits(ctx, {
+        dateKey: today,
+        spaceId: input.spaceId,
+      }).map((entry) => entry.habit);
+    }
+
+    const batchId = options.batchId ?? randomUUID();
+    const batchOpts: MutationOptions = { ...options, batchId };
+    const updated: Habit[] = [];
+
+    for (const habit of targets) {
+      const nextBreaks =
+        input.action === "start"
+          ? startHabitBreak(habit.breaks, from, to)
+          : endHabitBreak(habit.breaks, today);
+      if (!deepEqual(habit.breaks, nextBreaks)) {
+        updated.push(updateHabit(ctx, habit.id, { breaks: nextBreaks }, batchOpts));
+      }
+    }
+
+    return { habits: updated, batchId };
+  });
 }
 
 export function deleteHabit(ctx: CoreContext, id: string, options: MutationOptions = {}): void {
@@ -525,9 +958,21 @@ export function deleteHabit(ctx: CoreContext, id: string, options: MutationOptio
   });
 }
 
-function describeLog(isDone: boolean, wasDone: boolean): string {
-  if (isDone === wasDone) return "Changed the note of";
-  return isDone ? "Checked off" : "Unchecked";
+function describeLog(
+  habit: Pick<Habit, "title" | "dailyTarget" | "unit">,
+  isDone: boolean,
+  wasDone: boolean,
+  nextValue: number | null,
+  prevValue: number | null,
+): string {
+  if (habit.dailyTarget !== null && nextValue !== prevValue) {
+    if (nextValue === null) {
+      return `Cleared "${habit.title}"`;
+    }
+    return `Logged ${formatHabitAmount(nextValue, habit.unit)} for "${habit.title}"`;
+  }
+  if (isDone === wasDone) return `Changed the note of "${habit.title}"`;
+  return isDone ? `Checked off "${habit.title}"` : `Unchecked "${habit.title}"`;
 }
 
 export function logHabit(
@@ -555,19 +1000,65 @@ export function logHabit(
     }
     assertHabitsEnabledForScope(ctx, habit.spaceId);
 
+    if (input.value !== undefined && input.value !== null && habit.dailyTarget === null) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `"${habit.title}" doesn't track a daily amount. Set a daily amount on the habit first, or log it as done/not done.`,
+      );
+    }
+
     const now = ctx.nowIso();
     const existing = ctx.conn.db
       .prepare("SELECT * FROM habit_entries WHERE habit_id = ? AND date_key = ?")
       .get(input.habitId, input.dateKey) as unknown as HabitEntryRow | undefined;
 
-    const note = input.note !== undefined ? input.note.trim() : (existing?.note ?? "");
-    if (existing && Boolean(existing.completed) === input.completed && existing.note === note) {
+    const prevCompleted = Boolean(existing?.completed);
+    const prevValue =
+      typeof existing?.value === "number" && Number.isFinite(existing.value)
+        ? roundHabitValue(existing.value)
+        : null;
+    const prevNote = existing?.note ?? "";
+
+    let nextValue = prevValue;
+    let nextCompleted = prevCompleted;
+
+    if (input.value !== undefined) {
+      nextValue = input.value === null || input.value <= 0 ? null : roundHabitValue(input.value);
+      if (habit.dailyTarget !== null) {
+        nextCompleted =
+          input.completed !== undefined
+            ? input.completed
+            : nextValue !== null && nextValue >= habit.dailyTarget;
+      } else {
+        nextCompleted = input.completed ?? prevCompleted;
+      }
+    } else if (input.completed !== undefined) {
+      nextCompleted = input.completed;
+      if (habit.dailyTarget !== null && nextCompleted !== prevCompleted) {
+        if (nextCompleted) {
+          nextValue =
+            prevValue !== null && prevValue >= habit.dailyTarget ? prevValue : habit.dailyTarget;
+        } else {
+          nextValue = null;
+        }
+      }
+    }
+
+    const note = input.note !== undefined ? input.note.trim() : prevNote;
+
+    if (
+      existing &&
+      prevCompleted === nextCompleted &&
+      prevValue === nextValue &&
+      prevNote === note
+    ) {
       return {
         id: existing.id,
         habitId: existing.habit_id,
         dateKey: existing.date_key,
-        completed: Boolean(existing.completed),
-        note: existing.note,
+        completed: prevCompleted,
+        value: prevValue,
+        note: prevNote,
         createdAt: existing.created_at,
         updatedAt: existing.updated_at,
       };
@@ -577,13 +1068,16 @@ export function logHabit(
 
     if (existing) {
       ctx.conn.db
-        .prepare("UPDATE habit_entries SET completed = ?, note = ?, updated_at = ? WHERE id = ?")
-        .run(input.completed ? 1 : 0, note, now, existing.id);
+        .prepare(
+          "UPDATE habit_entries SET completed = ?, value = ?, note = ?, updated_at = ? WHERE id = ?",
+        )
+        .run(nextCompleted ? 1 : 0, nextValue, note, now, existing.id);
       entry = {
         id: existing.id,
         habitId: existing.habit_id,
         dateKey: existing.date_key,
-        completed: input.completed,
+        completed: nextCompleted,
+        value: nextValue,
         note,
         createdAt: existing.created_at,
         updatedAt: now,
@@ -592,39 +1086,44 @@ export function logHabit(
       const id = randomUUID();
       ctx.conn.db
         .prepare(
-          `INSERT INTO habit_entries (id, habit_id, date_key, completed, note, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO habit_entries (id, habit_id, date_key, completed, value, note, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(id, input.habitId, input.dateKey, input.completed ? 1 : 0, note, now, now);
+        .run(id, input.habitId, input.dateKey, nextCompleted ? 1 : 0, nextValue, note, now, now);
       entry = {
         id,
         habitId: input.habitId,
         dateKey: input.dateKey,
-        completed: input.completed,
+        completed: nextCompleted,
+        value: nextValue,
         note,
         createdAt: now,
         updatedAt: now,
       };
     }
 
+    const daySuffix =
+      input.dateKey === ctx.todayDateKey() ? "" : ` for ${formatHumanDateKey(input.dateKey)}`;
+    const includeValueInPatch =
+      habit.dailyTarget !== null || prevValue !== null || nextValue !== null;
     ctx.recordEvent({
       options,
       action: "habit.logged",
       entityType: "habit",
       entityId: habit.id,
-      summary: `${describeLog(input.completed, Boolean(existing?.completed))} "${habit.title}"${
-        input.dateKey === ctx.todayDateKey() ? "" : ` for ${formatHumanDateKey(input.dateKey)}`
-      }`,
+      summary: `${describeLog(habit, nextCompleted, prevCompleted, nextValue, prevValue)}${daySuffix}`,
       patchBefore: {
         dateKey: input.dateKey,
         existed: Boolean(existing),
-        completed: existing ? Boolean(existing.completed) : false,
-        note: existing?.note ?? "",
+        completed: prevCompleted,
+        ...(includeValueInPatch ? { value: prevValue } : {}),
+        note: prevNote,
       },
       patchAfter: {
         dateKey: input.dateKey,
         existed: true,
-        completed: input.completed,
+        completed: nextCompleted,
+        ...(includeValueInPatch ? { value: nextValue } : {}),
         note,
       },
     });
@@ -640,7 +1139,12 @@ export function logHabit(
 export function insertImportedHabitEntries(
   ctx: CoreContext,
   habitId: string,
-  entries: ReadonlyArray<{ dateKey: string; completed: boolean; note: string }>,
+  entries: ReadonlyArray<{
+    dateKey: string;
+    completed: boolean;
+    value?: number | null;
+    note: string;
+  }>,
   options: MutationOptions = {},
 ): number {
   if (entries.length === 0) return 0;
@@ -671,18 +1175,43 @@ export function insertImportedHabitEntries(
     );
 
     const now = ctx.nowIso();
-    const inserted: Array<{ id: string; dateKey: string; completed: boolean; note: string }> = [];
+    const inserted: Array<{
+      id: string;
+      dateKey: string;
+      completed: boolean;
+      value: number | null;
+      note: string;
+    }> = [];
     const stmt = ctx.conn.db.prepare(
-      `INSERT INTO habit_entries (id, habit_id, date_key, completed, note, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO habit_entries (id, habit_id, date_key, completed, value, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const entry of entries) {
       if (existingDates.has(entry.dateKey)) continue;
       existingDates.add(entry.dateKey);
       const id = randomUUID();
       const cleanNote = entry.note.trim().slice(0, 300);
-      stmt.run(id, habitId, entry.dateKey, entry.completed ? 1 : 0, cleanNote, now, now);
-      inserted.push({ id, dateKey: entry.dateKey, completed: entry.completed, note: cleanNote });
+      const cleanValue =
+        typeof entry.value === "number" && Number.isFinite(entry.value) && entry.value > 0
+          ? roundHabitValue(entry.value)
+          : null;
+      stmt.run(
+        id,
+        habitId,
+        entry.dateKey,
+        entry.completed ? 1 : 0,
+        cleanValue,
+        cleanNote,
+        now,
+        now,
+      );
+      inserted.push({
+        id,
+        dateKey: entry.dateKey,
+        completed: entry.completed,
+        value: cleanValue,
+        note: cleanNote,
+      });
     }
 
     if (inserted.length > 0) {
@@ -711,12 +1240,21 @@ export function applyHabitFieldMap(
     updatedAt: ctx.nowIso(),
   };
   updated.targetHistory = normalizeHabitTargetHistory(updated.targetHistory, updated.targetPerWeek);
+  updated.breaks = normalizeHabitBreaks(updated.breaks);
+  updated.dailyTarget =
+    typeof updated.dailyTarget === "number" &&
+    Number.isFinite(updated.dailyTarget) &&
+    updated.dailyTarget > 0
+      ? roundHabitValue(updated.dailyTarget)
+      : null;
+  updated.unit = updated.dailyTarget !== null ? (updated.unit ?? "").trim() : "";
 
   ctx.conn.db
     .prepare(
       `UPDATE habits
        SET space_id = ?, title = ?, description = ?, target_per_week = ?,
-           target_history_json = ?, color = ?, archived_at = ?, deleted_at = ?, updated_at = ?
+           target_history_json = ?, position = ?, breaks_json = ?,
+           daily_target = ?, unit = ?, color = ?, archived_at = ?, deleted_at = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -725,6 +1263,10 @@ export function applyHabitFieldMap(
       updated.description,
       updated.targetPerWeek,
       JSON.stringify(updated.targetHistory),
+      updated.position,
+      JSON.stringify(updated.breaks),
+      updated.dailyTarget,
+      updated.unit,
       updated.color,
       updated.archivedAt,
       updated.deletedAt,

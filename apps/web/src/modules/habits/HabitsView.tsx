@@ -1,18 +1,25 @@
-import type { HabitWithProgress, SpaceWithMeta } from "@b4work/contracts";
+import type { Habit, HabitWithProgress, SpaceWithMeta } from "@b4work/contracts";
 import { LABEL_COLOR_PALETTE } from "@b4work/contracts/labels";
 import { countOf } from "@b4work/contracts/words";
-import { useQuery } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
-import { useState } from "react";
+import { DndContext, DragOverlay } from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PauseCircle, PlayCircle, Plus } from "lucide-react";
+import { useMemo, useState } from "react";
 import { api } from "../../lib/api.ts";
+import { createClientBatchId } from "../../lib/batchId.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
-import { useUndoableChange } from "../../lib/useUndoableChange.ts";
+import { useToast } from "../../lib/toast.tsx";
+import { useGroupDrag } from "../../lib/useGroupDrag.ts";
+import { invalidateUndoableQueries } from "../../lib/useItemMutations.ts";
+import { useOfferUndo, useUndoableChange } from "../../lib/useUndoableChange.ts";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { LoadError } from "../../ui/LoadError.tsx";
 import { LIST_CARD } from "../../ui/listStyles.ts";
 import type { ModuleRouteProps } from "../types.ts";
+import { BreakDialog } from "./BreakDialog.tsx";
 import { HabitDialog, type HabitDraft } from "./HabitDialog.tsx";
 import { HabitRow } from "./HabitRow.tsx";
 
@@ -25,13 +32,22 @@ const IDEAS = [
   { title: "Call a friend", targetPerWeek: 1 },
 ];
 
-export default function HabitsView({ bootstrap, moduleState }: ModuleRouteProps) {
+const HABIT_LIST_GROUP = "habits";
+
+export default function HabitsView({
+  bootstrap,
+  moduleState,
+  selectedHabitId,
+  selectedHabitDate,
+}: ModuleRouteProps) {
   return (
     <div className="mx-auto max-w-4xl">
       <HabitsScreen
         heading="Habits"
         spaces={bootstrap.spaces}
         isOnWithoutSpace={moduleState.globalMode === "enabled"}
+        initialHabitId={selectedHabitId}
+        initialHabitDate={selectedHabitDate}
       />
     </div>
   );
@@ -44,24 +60,118 @@ export function HabitsScreen(props: {
   spaces: readonly SpaceWithMeta[];
   /** Whether habits can belong to no Space. */
   isOnWithoutSpace: boolean;
+  /** Opens this habit expanded (and at this date if given) when linked from search. */
+  initialHabitId?: string;
+  initialHabitDate?: string;
 }) {
-  const { spaceId } = props;
+  const { spaceId, initialHabitId, initialHabitDate } = props;
   const todayKey = useTodayDateKey();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const offerUndo = useOfferUndo();
+  const change = useUndoableChange();
   const [dialog, setDialog] = useState<{ id?: string; start: HabitDraft } | null>(null);
+  const [breakModal, setBreakModal] = useState<{
+    habit?: Habit;
+    initialUntil?: string | null;
+  } | null>(null);
+  const pageKey = queryKeys.habitsPage(todayKey, spaceId);
   const { data, isError, refetch } = useQuery({
-    queryKey: queryKeys.habitsPage(todayKey, spaceId),
+    queryKey: pageKey,
     queryFn: () => api.listHabits({ dateKey: todayKey, spaceId, includeArchived: true }),
   });
-  const habits = data?.habits.filter(({ habit }) => !habit.archivedAt) ?? [];
-  const archived = data?.habits.filter(({ habit }) => habit.archivedAt) ?? [];
+  const habits = useMemo(() => data?.habits.filter(({ habit }) => !habit.archivedAt) ?? [], [data]);
+  const archived = useMemo(
+    () => data?.habits.filter(({ habit }) => habit.archivedAt) ?? [],
+    [data],
+  );
   const spaces = props.spaces.filter((entry) => isModuleOn(entry, "habits"));
+  const allOnBreak = habits.length > 0 && habits.every((entry) => entry.onBreak);
+
+  const reorder = useMutation({
+    mutationFn: ({
+      nextOrder,
+      batchId,
+    }: {
+      nextOrder: HabitWithProgress[];
+      batchId: string;
+      movedTitle: string;
+    }) => api.reorderHabits({ spaceId, ids: nextOrder.map(({ habit }) => habit.id) }, { batchId }),
+    meta: { showsOwnError: true },
+    onMutate: async ({ nextOrder }) => {
+      await queryClient.cancelQueries({ queryKey: pageKey });
+      const before = queryClient.getQueryData<{ habits: HabitWithProgress[] }>(pageKey);
+      if (before) {
+        queryClient.setQueryData(pageKey, { habits: [...nextOrder, ...archived] });
+      }
+      return { before };
+    },
+    onError: (_err, _vars, context) => {
+      if (context?.before) queryClient.setQueryData(pageKey, context.before);
+      toast.push({ tone: "error", message: "The order couldn't be saved" });
+    },
+    onSuccess: (_res, { batchId, movedTitle }) => {
+      offerUndo(`Moved “${movedTitle}”`, batchId, { topic: "habits-order" });
+    },
+    onSettled: () => invalidateUndoableQueries(queryClient),
+  });
+
+  function moveHabit(fromIndex: number, toIndex: number): void {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= habits.length) return;
+    const nextOrder = [...habits];
+    const [moved] = nextOrder.splice(fromIndex, 1);
+    if (!moved) return;
+    nextOrder.splice(toIndex, 0, moved);
+    reorder.mutate({
+      nextOrder,
+      batchId: createClientBatchId(),
+      movedTitle: moved.habit.title,
+    });
+  }
+
+  const dragGroups = useMemo(
+    () =>
+      new Map([
+        [HABIT_LIST_GROUP, habits.map(({ habit }) => ({ id: habit.id, title: habit.title }))],
+      ]),
+    [habits],
+  );
+  const dragGroupNames = useMemo(() => new Map([[HABIT_LIST_GROUP, "Habits"]]), []);
+  const { draggedId, dndProps } = useGroupDrag({
+    groups: dragGroups,
+    groupNames: dragGroupNames,
+    onDrop: (habitId, _group, toIndex) => {
+      const fromIndex = habits.findIndex(({ habit }) => habit.id === habitId);
+      if (fromIndex !== -1) moveHabit(fromIndex, toIndex);
+    },
+  });
+  const draggedHabit = habits.find(({ habit }) => habit.id === draggedId)?.habit;
+
+  function endBreak(habit?: Habit): void {
+    change.mutate({
+      run: async (options) => {
+        await api.setHabitsBreak(
+          {
+            action: "end",
+            ...(habit ? { habitIds: [habit.id] } : spaceId ? { spaceId } : {}),
+          },
+          options,
+        );
+        return habit ? `Ended break for “${habit.title}”` : "Ended break for all habits";
+      },
+    });
+  }
 
   function startNew(idea = { title: "", targetPerWeek: 7 }) {
     const used = new Set(habits.map(({ habit }) => habit.color));
     const color = LABEL_COLOR_PALETTE.find((value) => !used.has(value)) ?? LABEL_COLOR_PALETTE[0];
     const home = props.isOnWithoutSpace ? null : (spaces[0]?.space.id ?? null);
-    setDialog({ start: { ...idea, color, spaceId: spaceId ?? home } });
+    setDialog({
+      start: { ...idea, color, spaceId: spaceId ?? home, dailyTarget: null, unit: "" },
+    });
   }
+
+  const habitIds = useMemo(() => habits.map(({ habit }) => habit.id), [habits]);
 
   return (
     <div className="space-y-6">
@@ -74,10 +184,24 @@ export function HabitsScreen(props: {
             What you want to do regularly. Missing a day is fine: the week is what counts.
           </p>
         </div>
-        <button type="button" onClick={() => startNew()} className={PRIMARY_BUTTON}>
-          <Plus className="h-3.5 w-3.5" />
-          New habit
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {habits.length > 0 &&
+            (allOnBreak ? (
+              <button type="button" onClick={() => endBreak()} className={SECONDARY_BUTTON}>
+                <PlayCircle className="h-3.5 w-3.5" />
+                End break
+              </button>
+            ) : (
+              <button type="button" onClick={() => setBreakModal({})} className={SECONDARY_BUTTON}>
+                <PauseCircle className="h-3.5 w-3.5" />
+                Take a break
+              </button>
+            ))}
+          <button type="button" onClick={() => startNew()} className={PRIMARY_BUTTON}>
+            <Plus className="h-3.5 w-3.5" />
+            New habit
+          </button>
+        </div>
       </div>
 
       {!data ? (
@@ -103,24 +227,52 @@ export function HabitsScreen(props: {
           </div>
         </div>
       ) : (
-        <ul className={LIST_CARD}>
-          {habits.map((entry) => (
-            <HabitRow
-              key={entry.habit.id}
-              entry={entry}
-              todayKey={todayKey}
-              spaceName={
-                spaceId
-                  ? undefined
-                  : spaces.find(({ space }) => space.id === entry.habit.spaceId)?.space.name
-              }
-              onEdit={() => setDialog({ id: entry.habit.id, start: toDraft(entry) })}
-            />
-          ))}
-        </ul>
+        <DndContext {...dndProps}>
+          <SortableContext items={habitIds} strategy={verticalListSortingStrategy}>
+            <ul className={LIST_CARD}>
+              {habits.map((entry, idx) => (
+                <HabitRow
+                  key={entry.habit.id}
+                  entry={entry}
+                  todayKey={todayKey}
+                  index={idx}
+                  total={habits.length}
+                  onMove={(nextIdx) => moveHabit(idx, nextIdx)}
+                  spaceName={
+                    spaceId
+                      ? undefined
+                      : spaces.find(({ space }) => space.id === entry.habit.spaceId)?.space.name
+                  }
+                  onEdit={() => setDialog({ id: entry.habit.id, start: toDraft(entry) })}
+                  onTakeBreak={() =>
+                    setBreakModal({
+                      habit: entry.habit,
+                      initialUntil: entry.activeBreak?.to ?? null,
+                    })
+                  }
+                  onEndBreak={() => endBreak(entry.habit)}
+                  initialOpen={initialHabitId === entry.habit.id}
+                  initialDateKey={initialHabitId === entry.habit.id ? initialHabitDate : undefined}
+                />
+              ))}
+            </ul>
+          </SortableContext>
+          <DragOverlay>
+            {draggedHabit && (
+              <div className="b4-bidi truncate rounded-lg border border-accent bg-surface-card px-3 py-2 text-sm text-ink-primary shadow-2xl">
+                {draggedHabit.title}
+              </div>
+            )}
+          </DragOverlay>
+        </DndContext>
       )}
 
-      {archived.length > 0 && <ArchivedHabits entries={archived} />}
+      {archived.length > 0 && (
+        <ArchivedHabits
+          entries={archived}
+          defaultOpen={archived.some(({ habit }) => habit.id === initialHabitId)}
+        />
+      )}
 
       {dialog && (
         <HabitDialog
@@ -130,19 +282,30 @@ export function HabitsScreen(props: {
           onClose={() => setDialog(null)}
         />
       )}
+
+      {breakModal && (
+        <BreakDialog
+          todayKey={todayKey}
+          habit={breakModal.habit}
+          spaceId={spaceId}
+          habitCount={habits.length}
+          initialUntil={breakModal.initialUntil}
+          onClose={() => setBreakModal(null)}
+        />
+      )}
     </div>
   );
 }
 
 function toDraft({ habit }: HabitWithProgress): HabitDraft {
-  const { title, targetPerWeek, spaceId, color } = habit;
-  return { title, targetPerWeek, spaceId, color };
+  const { title, targetPerWeek, spaceId, color, dailyTarget, unit } = habit;
+  return { title, targetPerWeek, spaceId, color, dailyTarget, unit };
 }
 
-function ArchivedHabits(props: { entries: readonly HabitWithProgress[] }) {
+function ArchivedHabits(props: { entries: readonly HabitWithProgress[]; defaultOpen?: boolean }) {
   const change = useUndoableChange();
   return (
-    <details className="text-xs text-ink-secondary">
+    <details open={props.defaultOpen} className="text-xs text-ink-secondary">
       <summary className="w-fit cursor-pointer hover:text-ink-primary">
         Archived ({props.entries.length})
       </summary>

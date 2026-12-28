@@ -41,7 +41,7 @@ import {
   subtaskStatusLookup,
 } from "./fieldChanges.ts";
 import { createItemUpdateEffects } from "./items.ts";
-import { deepEqual, mapProposalRow, type ProposalRow } from "./mappers.ts";
+import { deepEqual, mapProposalRow, type ProposalRow, safeJsonParse } from "./mappers.ts";
 import {
   classifyItemUpdateAction,
   describeAffectedItems,
@@ -2213,7 +2213,7 @@ function computeSingleProposalDiff(
     const existing = id
       ? (ctx.conn.db
           .prepare(
-            "SELECT id, title, description, target_per_week, color, space_id, archived_at FROM habits WHERE id = ? AND deleted_at IS NULL",
+            "SELECT id, title, description, target_per_week, daily_target, unit, breaks_json, color, space_id, archived_at FROM habits WHERE id = ? AND deleted_at IS NULL",
           )
           .get(id) as
           | {
@@ -2221,6 +2221,9 @@ function computeSingleProposalDiff(
               title: string;
               description: string;
               target_per_week: number;
+              daily_target: number | null;
+              unit: string;
+              breaks_json: string;
               color: string;
               space_id: string | null;
               archived_at: string | null;
@@ -2252,6 +2255,15 @@ function computeSingleProposalDiff(
     if (cmd === "habits.log") {
       const dateKey = getStringProp(payload, "dateKey");
       if (dateKey) fields.push({ field: "dateKey", label: "Date", before: null, after: dateKey });
+      if (typeof payload.value === "number" && Number.isFinite(payload.value)) {
+        const unit = existing?.unit?.trim();
+        fields.push({
+          field: "value",
+          label: "Amount",
+          before: null,
+          after: unit ? `${payload.value} ${unit}` : String(payload.value),
+        });
+      }
       if (typeof payload.completed === "boolean") {
         fields.push({
           field: "completed",
@@ -2271,7 +2283,7 @@ function computeSingleProposalDiff(
       appendUnhandledPayloadFields(
         fields,
         payload,
-        new Set(["dateKey", "completed", "note"]),
+        new Set(["dateKey", "completed", "value", "note"]),
         nameOf,
       );
       return {
@@ -2288,6 +2300,9 @@ function computeSingleProposalDiff(
           title: existing.title,
           description: existing.description,
           targetPerWeek: existing.target_per_week,
+          dailyTarget: existing.daily_target,
+          unit: existing.unit,
+          breaks: safeJsonParse(existing.breaks_json, []),
           color: existing.color,
           spaceId: existing.space_id,
           archivedAt: existing.archived_at,
@@ -2308,6 +2323,9 @@ function computeSingleProposalDiff(
       "title",
       "description",
       "targetPerWeek",
+      "dailyTarget",
+      "unit",
+      "breaks",
       "color",
       "spaceId",
     ];

@@ -436,6 +436,24 @@ function describeHabit(entry: HabitWithProgress, names: Names, includeRange = fa
     title: cleanLine(habit.title),
     space: spaceName ? cleanLine(spaceName) : undefined,
     daysPerWeek: habit.targetPerWeek,
+    ...(entry.targetThisWeek !== undefined && entry.targetThisWeek !== habit.targetPerWeek
+      ? { daysThisWeekGoal: entry.targetThisWeek }
+      : {}),
+    ...(habit.dailyTarget !== null
+      ? {
+          dailyTarget: habit.dailyTarget,
+          ...(habit.unit ? { unit: cleanLine(habit.unit) } : {}),
+          amountToday: entry.valueToday ?? 0,
+          amountThisWeek: entry.totalThisWeek ?? 0,
+          amountLastWeek: entry.totalLastWeek ?? 0,
+        }
+      : {}),
+    ...(entry.onBreak
+      ? {
+          onBreak: true,
+          ...(entry.activeBreak?.to ? { breakUntil: entry.activeBreak.to } : {}),
+        }
+      : {}),
     doneToday: entry.completedToday,
     doneThisWeek: entry.completedThisWeek,
     weeksInARow: entry.weeksInARow || undefined,
@@ -445,6 +463,7 @@ function describeHabit(entry: HabitWithProgress, names: Names, includeRange = fa
           days: rangeDays.map((day) => ({
             date: day.dateKey,
             ...(day.completed ? {} : { done: false }),
+            ...(day.value != null ? { amount: day.value } : {}),
             ...(day.note ? { note: cleanText(day.note) } : {}),
           })),
         }

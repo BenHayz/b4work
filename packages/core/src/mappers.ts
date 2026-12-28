@@ -9,6 +9,7 @@ import {
   type FieldType,
   type GlobalModuleMode,
   type Habit,
+  type HabitBreak,
   type HabitTargetHistoryEntry,
   type Item,
   type ItemComment,
@@ -34,7 +35,7 @@ import {
   type StatusGroup,
   type WaitingOn,
 } from "@b4work/contracts";
-import { normalizeHabitTargetHistory } from "@b4work/contracts/habits";
+import { normalizeHabitBreaks, normalizeHabitTargetHistory } from "@b4work/contracts/habits";
 import { B4WorkError } from "./errors.ts";
 import { isTextEdit } from "./textEdit.ts";
 
@@ -88,6 +89,10 @@ export interface HabitRow {
   description: string;
   target_per_week: number;
   target_history_json?: string;
+  position?: string;
+  breaks_json?: string;
+  daily_target?: number | null;
+  unit?: string;
   color: string;
   archived_at: string | null;
   deleted_at: string | null;
@@ -100,6 +105,7 @@ export interface HabitEntryRow {
   habit_id: string;
   date_key: string;
   completed: number;
+  value?: number | null;
   note: string;
   created_at: string;
   updated_at: string;
@@ -287,6 +293,7 @@ export const REVERSIBLE_ACTIONS = new Set([
   "habit.updated",
   "habit.deleted",
   "habit.restored",
+  "habit.reordered",
   "habit.logged",
   "habit_entries.imported",
   "cycle.created",
@@ -678,6 +685,12 @@ export function mapStandingOrderRow(row: StandingOrderRow): StandingOrder {
 }
 
 export function mapHabitRow(row: HabitRow): Habit {
+  const dailyTarget =
+    typeof row.daily_target === "number" &&
+    Number.isFinite(row.daily_target) &&
+    row.daily_target > 0
+      ? row.daily_target
+      : null;
   return {
     id: row.id,
     spaceId: row.space_id,
@@ -690,6 +703,12 @@ export function mapHabitRow(row: HabitRow): Habit {
         : [],
       row.target_per_week,
     ),
+    position: row.position ?? "",
+    breaks: normalizeHabitBreaks(
+      row.breaks_json ? safeJsonParse<HabitBreak[]>(row.breaks_json, []) : [],
+    ),
+    dailyTarget,
+    unit: dailyTarget !== null ? (row.unit ?? "").trim() : "",
     color: row.color,
     archivedAt: row.archived_at,
     deletedAt: row.deleted_at,

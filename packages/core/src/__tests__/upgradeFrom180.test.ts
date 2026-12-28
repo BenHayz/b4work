@@ -101,9 +101,20 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
       expect(must(subCounts, "paintCounter subtask counts").completed).toBe(2);
       expect(must(subCounts, "paintCounter subtask counts").total).toBe(4);
 
-      // Habit weekly target history (core:22) preserves past weeks' streaks after raising target
+      // Habit weekly target history (core:22) and core:23 columns (position, breaks, dailyTarget, unit)
+      const upgradedHabits = core.listHabits({ dateKey: "2026-12-28" });
+      expect(new Set(upgradedHabits.map((h) => h.habit.position)).size).toBe(upgradedHabits.length);
+      expect(
+        upgradedHabits.every(
+          (h) =>
+            h.habit.position.length > 0 &&
+            h.habit.breaks.length === 0 &&
+            h.habit.dailyTarget === null &&
+            h.habit.unit === "",
+        ),
+      ).toBe(true);
       const walkHabit = must(
-        core.listHabits({ dateKey: "2026-12-28" }).find((h) => h.habit.title === "Morning walk"),
+        upgradedHabits.find((h) => h.habit.title === "Morning walk"),
         "Morning walk habit",
       );
       expect(walkHabit.habit.targetPerWeek).toBe(5);
@@ -203,15 +214,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
     const dir = makeTempDir();
     const dbPath = load180FixtureDb(dir);
 
-    // Simulate a pending upgrade from the v1.8.0 baseline by stepping back core:22 cleanly
-    const raw = new DatabaseSync(dbPath);
-    try {
-      raw.exec("ALTER TABLE habits DROP COLUMN target_history_json;");
-      raw.exec("DELETE FROM schema_migrations WHERE namespace = 'core' AND id = 22;");
-    } finally {
-      raw.close();
-    }
-
+    // v1.8.0 fixture holds 30 migrations; core:23 (habit breaks, custom order, numeric targets) is pending
     const hashBefore = sha256(dbPath);
     expect(() => new B4WorkCore(dbPath)).toThrow(OLDER_SCHEMA_ERROR_MESSAGE);
     expect(sha256(dbPath)).toBe(hashBefore);
@@ -222,12 +225,22 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
     try {
       const backupPath = must(core.conn.preUpgradeBackupPath, "preUpgradeBackupPath");
       expect(verifySqliteBackup(backupPath).ok).toBe(true);
+      const backupRaw = new DatabaseSync(backupPath, { readOnly: true });
+      const backupMigs = (
+        backupRaw.prepare("SELECT COUNT(*) AS cnt FROM schema_migrations").get() as { cnt: number }
+      ).cnt;
+      backupRaw.close();
+      expect(backupMigs).toBe(30);
+
       const liveMigs = (
         core.conn.db.prepare("SELECT COUNT(*) AS cnt FROM schema_migrations").get() as {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(30);
+      expect(liveMigs).toBe(31);
+      const habits = core.listHabits({ dateKey: "2026-12-28", includeArchived: true });
+      expect(habits.length).toBeGreaterThanOrEqual(2);
+      expect(new Set(habits.map((h) => h.habit.position)).size).toBe(habits.length);
     } finally {
       core.close();
     }

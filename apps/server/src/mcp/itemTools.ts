@@ -4,7 +4,6 @@ import {
   cleanText,
   formatBulkEndedRepeatNote,
   formatSingleEndedRepeatNote,
-  type HabitWithProgress,
   type Item,
   type ItemBacklinksResponse,
   type ItemFocusSummary,
@@ -13,7 +12,6 @@ import {
   type SearchResult,
   type SmartView,
 } from "@b4work/contracts";
-import { fitOf, hasWords, searchWords } from "@b4work/contracts/searchWords";
 import { z } from "zod";
 import { type AgentApi, orIfOff, path, type Query } from "./api.ts";
 import {
@@ -35,7 +33,7 @@ import {
   updateItemInput,
   waitingOn,
 } from "./itemInput.ts";
-import { isNamed, isOn, Names, notFound } from "./names.ts";
+import { isNamed, Names, notFound } from "./names.ts";
 import {
   day,
   defineTool,
@@ -229,6 +227,7 @@ interface SearchHit {
   parentId?: string;
   partOf?: string;
   space?: string;
+  date?: string;
   done?: boolean;
   archived?: boolean;
   text?: string;
@@ -241,7 +240,7 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
     name: "b4work_search",
     title: "Search",
     about: withHabits
-      ? "Finds items (including archived ones, listed last), comments, pages and habits by the words in them."
+      ? "Finds items (including archived ones, listed last), comments, pages, habits and habit daily notes by the words in them."
       : "Finds items (including archived ones, listed last), comments and pages by the words in them.",
     effect: "reads",
     input: {
@@ -255,108 +254,50 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
       const names = await Names.load(api);
       const spaceEntry = space ? await names.findSpace(space) : undefined;
       const spaceId = spaceEntry ? spaceEntry.space.id : space;
-      const wantsSearch = kind !== "habit";
-      const wantsHabits =
-        withHabits &&
-        (kind === "habit" || (kind === undefined && !onlyOpen)) &&
-        !(spaceEntry && !isOn(spaceEntry, "habits") && kind !== "habit");
       const searchLimit = onlyOpen ? limit : Math.min(100, Math.max(limit, 50));
 
-      const [searchRes, habitsRes] = await Promise.all([
-        wantsSearch
-          ? api.get<{ results: SearchResult[]; inTrash?: number }>("/api/search", {
-              q: query,
-              spaceId,
-              entityType: kind === "item" || kind === "page" ? kind : undefined,
-              status: onlyOpen ? "open" : undefined,
-              includeArchived: true,
-              includeTrashCount: true,
-              limit: searchLimit,
-            })
-          : Promise.resolve({ results: [] as SearchResult[], inTrash: undefined }),
-        wantsHabits
-          ? api
-              .get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId })
-              .catch(orIfOff<{ habits: HabitWithProgress[] }>({ habits: [] }, "habits"))
-          : Promise.resolve({ habits: [] as HabitWithProgress[] }),
-      ]);
+      const searchRes = await api.get<{ results: SearchResult[]; inTrash?: number }>(
+        "/api/search",
+        {
+          q: query,
+          spaceId,
+          entityType: kind,
+          status: onlyOpen ? "open" : undefined,
+          includeArchived: !onlyOpen,
+          includeTrashCount: true,
+          limit: searchLimit,
+        },
+      );
 
-      const itemAndPageEntries = searchRes.results.map((result) => {
-        const spaceName = names.spaceName(result.spaceId);
-        const hit: SearchHit = {
-          kind: result.entityType,
-          id: shortId(result.id),
-          title: cleanLine(result.title),
-          parentId: result.parentId ? shortId(result.parentId) : undefined,
-          partOf: result.parentTitle ? cleanLine(result.parentTitle) : undefined,
-          space: spaceName ? cleanLine(spaceName) : undefined,
-          done: result.completed || undefined,
-          archived: result.archived || undefined,
-          text: result.snippet ? cleanText(result.snippet) : undefined,
-        };
-        return { hit, exactId: isId(result.id, query) };
-      });
-
-      const words = searchWords(query);
-      const habitEntries = habitsRes.habits
-        .filter(({ habit }) => {
-          if (isId(habit.id, query)) return true;
-          if (words.length === 0) return false;
-          return hasWords(`${habit.title} ${habit.description}`, words);
-        })
-        .map(({ habit }) => {
-          const spaceName = names.spaceName(habit.spaceId);
+      const results = searchRes.results
+        .map((result, index) => {
+          const spaceName = names.spaceName(result.spaceId);
           const hit: SearchHit = {
-            kind: "habit",
-            id: shortId(habit.id),
-            title: cleanLine(habit.title),
+            kind: result.entityType,
+            id: shortId(result.id),
+            title: cleanLine(result.title),
+            parentId: result.parentId ? shortId(result.parentId) : undefined,
+            partOf: result.parentTitle ? cleanLine(result.parentTitle) : undefined,
             space: spaceName ? cleanLine(spaceName) : undefined,
-            text:
-              habit.description && !hasWords(habit.title, words)
-                ? cleanText(habit.description)
-                : undefined,
+            date: result.dateKey ?? undefined,
+            done: result.completed || undefined,
+            archived: result.archived || undefined,
+            text: result.snippet ? cleanText(result.snippet) : undefined,
           };
-          return { hit, exactId: isId(habit.id, query) };
-        });
-
-      const combined =
-        habitEntries.length === 0
-          ? itemAndPageEntries
-              .map((entry, index) => ({
-                ...entry,
-                index,
-                archived: entry.hit.archived ? 1 : 0,
-              }))
-              .sort(
-                (a, b) =>
-                  Number(b.exactId) - Number(a.exactId) ||
-                  a.archived - b.archived ||
-                  a.index - b.index,
-              )
-              .map(({ hit }) => hit)
-              .slice(0, limit)
-          : [...itemAndPageEntries, ...habitEntries]
-              .map((entry, index) => ({
-                ...entry,
-                index,
-                archived: entry.hit.archived ? 1 : 0,
-                rank: entry.exactId ? -1 : fitOf(entry.hit.title, query),
-              }))
-              .sort(
-                (a, b) =>
-                  Number(b.exactId) - Number(a.exactId) ||
-                  a.archived - b.archived ||
-                  a.rank - b.rank ||
-                  a.index - b.index,
-              )
-              .map(({ hit }) => hit)
-              .slice(0, limit);
+          return { hit, exactId: isId(result.id, query), archived: result.archived ? 1 : 0, index };
+        })
+        .sort(
+          (a, b) =>
+            Number(b.exactId) - Number(a.exactId) || a.archived - b.archived || a.index - b.index,
+        )
+        .map(({ hit }) => hit)
+        .slice(0, limit);
 
       const inTrash = searchRes.inTrash ?? 0;
       return {
-        found: combined.length,
-        results: combined,
-        ...(combined.length === 0 && inTrash > 0 ? { inTrash } : {}),
+        found: results.length,
+        results,
+        ...(results.length === 0 && inTrash > 0 ? { inTrash } : {}),
       };
     },
   });

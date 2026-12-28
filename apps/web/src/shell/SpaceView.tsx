@@ -36,6 +36,8 @@ export function SpaceView(props: {
   dailyCapacityMinutes?: number | null;
   initialView?: string;
   initialCycleId?: string;
+  initialHabitId?: string;
+  initialHabitDate?: string;
   onChangeView?: (viewId: string, options?: { replace: boolean }) => void;
   onSpaceDeleted?: () => void;
   onOpenItem: (itemId: string) => void;
@@ -279,6 +281,8 @@ export function SpaceView(props: {
               filtering={filtering}
               optionsSlot={optionsSlot}
               initialCycleId={props.initialCycleId}
+              initialHabitId={props.initialHabitId}
+              initialHabitDate={props.initialHabitDate}
               onOpenItem={props.onOpenItem}
             />
           </Suspense>

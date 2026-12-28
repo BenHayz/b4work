@@ -83,7 +83,7 @@ test("the search leaves everything as it was when someone closes it", async (t) 
   await page.keyboard.press("End");
   await open();
   await page.keyboard.type("nothing like this");
-  await search.getByText("No items or pages with these words.").waitFor();
+  await search.getByText("No items, pages or habits with these words.").waitFor();
   await page.keyboard.press("Escape");
   await search.waitFor({ state: "detached" });
   // The cursor is back in the text

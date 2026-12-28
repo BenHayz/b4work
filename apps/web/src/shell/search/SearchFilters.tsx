@@ -14,29 +14,32 @@ export function SearchFilters(props: {
   /** The Space whose page is open. */
   spaceName?: string;
   hasPages: boolean;
+  hasHabits: boolean;
 }) {
-  const { filters, chips, spaceName } = props;
+  const { filters, chips, spaceName, hasPages, hasHabits } = props;
   const isInText = (key: SearchFilterChip["key"]) => chips.some((chip) => chip.key === key);
   const change = (next: Partial<Filters>) => props.onChange({ ...filters, ...next });
+  const typeOptions: Array<{ value: Filters["type"]; label: string }> = [
+    { value: "all", label: "All" },
+    { value: "item", label: "Items" },
+    ...(hasPages ? [{ value: "page" as const, label: "Pages" }] : []),
+    ...(hasHabits ? [{ value: "habit" as const, label: "Habits" }] : []),
+  ];
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: prevents toolbar chrome clicks from taking focus out of the search input
     <div
       onMouseDown={(event) => event.preventDefault()}
       className="flex flex-wrap items-center gap-2 border-b border-border-subtle px-3.5 py-2"
     >
-      {props.hasPages && !isInText("entityType") && (
+      {(hasPages || hasHabits) && !isInText("entityType") && (
         <SegmentedControl
           label="What to look for"
           value={filters.type}
-          options={[
-            { value: "all", label: "All" },
-            { value: "item", label: "Items" },
-            { value: "page", label: "Pages" },
-          ]}
+          options={typeOptions}
           onChange={(type) => change({ type })}
         />
       )}
-      {!isInText("status") && filters.type !== "page" && (
+      {!isInText("status") && filters.type !== "page" && filters.type !== "habit" && (
         <Pill
           pressed={filters.isOpenOnly}
           onClick={() => change({ isOpenOnly: !filters.isOpenOnly })}
