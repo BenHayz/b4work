@@ -159,6 +159,7 @@ async function buildPackage() {
       cli: "apps/server/src/cli.ts",
       daemon: "apps/server/src/index.ts",
       mcp: "apps/server/src/mcp-entry.ts",
+      offsiteWorker: "packages/core/src/offsiteWorker.ts",
     },
     outdir: join(out, "lib"),
     bundle: true,
