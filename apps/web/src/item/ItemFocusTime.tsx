@@ -8,8 +8,8 @@ import { FocusSessions } from "../ui/FocusSessions.tsx";
 import { LIST_CARD } from "../ui/listStyles.ts";
 
 /** How long someone has focused on an item, and when. */
-export function ItemFocusTime(props: { itemId: string; isRunning: boolean }) {
-  const { itemId, isRunning } = props;
+export function ItemFocusTime(props: { itemId: string; isRunning: boolean; isPaused?: boolean }) {
+  const { itemId, isRunning, isPaused = false } = props;
   const { data } = useQuery({
     queryKey: queryKeys.itemFocus(itemId),
     queryFn: () => api.getItemFocus(itemId),
@@ -17,7 +17,11 @@ export function ItemFocusTime(props: { itemId: string; isRunning: boolean }) {
   if (!data?.summary.completedCount) {
     return (
       isRunning && (
-        <p className="text-xs text-ink-secondary">The focus timer is running for this.</p>
+        <p className="text-xs text-ink-secondary">
+          {isPaused
+            ? "The focus timer is paused for this."
+            : "The focus timer is running for this."}
+        </p>
       )
     );
   }
@@ -26,7 +30,7 @@ export function ItemFocusTime(props: { itemId: string; isRunning: boolean }) {
     <details className="text-xs text-ink-secondary">
       <summary className="w-fit cursor-pointer hover:text-ink-primary">
         Focused for {formatDuration(totalMinutes)} in {countOf(completedCount, "session")}
-        {isRunning && ", and the timer is running"}
+        {isRunning && (isPaused ? ", and the timer is paused" : ", and the timer is running")}
       </summary>
       <div className={`${LIST_CARD} mt-2`}>
         <FocusSessions

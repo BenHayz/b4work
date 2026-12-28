@@ -1,11 +1,18 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AddedFile } from "@b4work/contracts";
+import type {
+  AboutPayload,
+  AddedFile,
+  BackupOffsiteStatus,
+  CleanupUnusedFilesResult,
+  FileStorageSummary,
+} from "@b4work/contracts";
 import { MAX_FILE_BYTES } from "@b4work/contracts";
-import { B4WorkCore } from "@b4work/core";
+import { B4WorkCore, findFile } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
+import { inspectWorkspaceHealth, runDoctorCommand } from "../cli-commands.ts";
 
 const HOST = "127.0.0.1:4310";
 const TOKENS = {
@@ -156,5 +163,120 @@ describe("Files over HTTP", () => {
     });
     const { file } = (await response.json()) as { file: AddedFile };
     expect(await (await get(file.address, asAgent)).text()).toBe("a picture");
+  });
+
+  it("exposes storage usage and unused cleanup strictly to humans (never agents) and includes sizes in about/offsite", async () => {
+    const used = await add("contract.pdf", "P".repeat(2048));
+    const oldUnused = await add("old-unused.png", "U".repeat(3072));
+    const item = core.createItem({
+      title: "Review contract",
+      description: `[contract.pdf](${used.address})`,
+    });
+
+    const oldDate = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    const oldPath = findFile(core.filesDir, oldUnused.address);
+    expect(oldPath).not.toBeNull();
+    if (oldPath) utimesSync(oldPath, oldDate, oldDate);
+
+    // Scoped agent token is refused on both storage inspection and cleanup
+    const asAgent = {
+      host: HOST,
+      authorization: `Bearer ${TOKENS.agentToken}`,
+      "content-type": "application/json",
+    };
+    const agentStorage = await app.request("/api/files/storage", { headers: asAgent });
+    expect(agentStorage.status).toBe(403);
+    expect(await agentStorage.json()).toMatchObject({ code: "FORBIDDEN" });
+
+    const agentCleanup = await app.request("/api/files/cleanup", {
+      method: "POST",
+      headers: asAgent,
+      body: "{}",
+    });
+    expect(agentCleanup.status).toBe(403);
+    expect(findFile(core.filesDir, oldUnused.address)).not.toBeNull();
+
+    // Human token sees full storage summary sorted largest-first
+    const storageRes = await app.request("/api/files/storage", { headers: signedIn });
+    expect(storageRes.status).toBe(200);
+    const { storage } = (await storageRes.json()) as { storage: FileStorageSummary };
+    expect(storage.databaseSizeBytes).toBeGreaterThan(0);
+    expect(storage.fileCount).toBe(2);
+    expect(storage.totalBytes).toBe(2048 + 3072);
+    expect(storage.unusedCount).toBe(1);
+    expect(storage.unusedBytes).toBe(3072);
+    expect(storage.files[0]?.status).toBe("unused");
+    expect(storage.files[1]?.usages).toMatchObject([{ kind: "item", id: item.id }]);
+
+    // About & backup offsite report totalFilesBytes too
+    const aboutRes = await app.request("/api/about", { headers: signedIn });
+    expect(aboutRes.status).toBe(200);
+    const about = (await aboutRes.json()) as AboutPayload;
+    expect(about.storage).toMatchObject({
+      fileCount: 2,
+      totalFilesBytes: 2048 + 3072,
+    });
+    expect(about.storage?.databaseSizeBytes).toBeGreaterThan(0);
+
+    const offsiteRes = await app.request("/api/backups/offsite", { headers: signedIn });
+    expect(offsiteRes.status).toBe(200);
+    const { offsite } = (await offsiteRes.json()) as { offsite: BackupOffsiteStatus };
+    expect(offsite.totalFiles).toBe(2);
+    expect(offsite.totalFilesBytes).toBe(2048 + 3072);
+
+    // Human cleanup deletes only the >30d unused file and leaves the used file intact
+    const cleanupRes = await app.request("/api/files/cleanup", {
+      method: "POST",
+      headers: { ...signedIn, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(cleanupRes.status).toBe(200);
+    const cleaned = (await cleanupRes.json()) as CleanupUnusedFilesResult;
+    expect(cleaned.deletedCount).toBe(1);
+    expect(cleaned.freedBytes).toBe(3072);
+    expect(cleaned.storage.fileCount).toBe(1);
+    expect(cleaned.storage.unusedCount).toBe(0);
+    expect(findFile(core.filesDir, oldUnused.address)).toBeNull();
+    expect(findFile(core.filesDir, used.address)).not.toBeNull();
+  });
+
+  it("reports file counts, total size, and missing text references in b4work doctor", async () => {
+    const dbPath = join(dir, "state.sqlite");
+    const kept = await add("invoice.pdf", "Z".repeat(4096));
+    core.createItem({
+      title: "Check invoice",
+      description: `[invoice.pdf](${kept.address})`,
+    });
+
+    const okReport = inspectWorkspaceHealth(dbPath);
+    const okFilesCheck = okReport.checks.find((c) => c.id === "files");
+    expect(okFilesCheck).toEqual({
+      id: "files",
+      label: "Pictures and files",
+      status: "ok",
+      detail: "1 file (4 KB)",
+    });
+
+    // Add a reference to a missing file and verify doctor warns cleanly
+    core.createItem({
+      title: "Broken reference",
+      description: `Missing [contract.pdf](/files/${"d".repeat(32)}/contract.pdf)`,
+    });
+    const warnReport = inspectWorkspaceHealth(dbPath);
+    expect(warnReport.ok).toBe(true);
+    const warnFilesCheck = warnReport.checks.find((c) => c.id === "files");
+    expect(warnFilesCheck?.status).toBe("warn");
+    expect(warnFilesCheck?.detail).toContain("1 file (4 KB)");
+    expect(warnFilesCheck?.detail).toContain("1 file mentioned in your texts is missing");
+    expect(warnFilesCheck?.detail).toContain("contract.pdf");
+
+    let stdout = "";
+    const exitCode = runDoctorCommand({
+      dbPath,
+      io: { stdout: (s) => (stdout += s), stderr: () => {} },
+    });
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain("[WARN] Pictures and files: 1 file (4 KB)");
+    expect(stdout).toContain("contract.pdf");
   });
 });

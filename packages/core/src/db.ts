@@ -1399,6 +1399,69 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE habits ADD COLUMN target_history_json TEXT NOT NULL DEFAULT '[]';
     `,
   },
+  {
+    id: 23,
+    namespace: "core",
+    name: "proposal_based_on_item_id",
+    // Records which source item (such as an email) prompted an agent proposal so approval cards
+    // can show its title, sender, and excerpt with a link instead of a raw UUID.
+    sql: `
+      ALTER TABLE proposals ADD COLUMN based_on_item_id TEXT REFERENCES items(id) ON DELETE SET NULL;
+    `,
+  },
+  {
+    id: 2,
+    namespace: "today",
+    name: "focus_sessions_pause_and_open_ended",
+    // Rebuild focus_sessions so:
+    // 1. planned_minutes is nullable for open-ended ("Until I stop") count-up sessions.
+    // 2. status allows 'paused', with paused_at, paused_ms, and checked_in_at persisted server-side.
+    // 3. idx_focus_one_active guarantees at most one active ('running' or 'paused') session at a time.
+    disableForeignKeys: true,
+    sql: `
+      CREATE TABLE focus_sessions_new (
+        id TEXT PRIMARY KEY,
+        space_id TEXT REFERENCES spaces(id) ON DELETE SET NULL,
+        item_id TEXT REFERENCES items(id) ON DELETE SET NULL,
+        label TEXT NOT NULL DEFAULT '',
+        planned_minutes INTEGER CHECK (planned_minutes IS NULL OR planned_minutes BETWEEN 1 AND 240),
+        actual_minutes INTEGER NOT NULL DEFAULT 0 CHECK (actual_minutes >= 0),
+        status TEXT NOT NULL DEFAULT 'running'
+          CHECK (status IN ('running', 'paused', 'completed', 'canceled')),
+        date_key TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        paused_at TEXT,
+        paused_ms INTEGER NOT NULL DEFAULT 0 CHECK (paused_ms >= 0),
+        checked_in_at TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO focus_sessions_new (
+        id, space_id, item_id, label, planned_minutes, actual_minutes, status,
+        date_key, started_at, ended_at, paused_at, paused_ms, checked_in_at,
+        note, deleted_at, created_at, updated_at
+      )
+      SELECT
+        id, space_id, item_id, label, planned_minutes, actual_minutes, status,
+        date_key, started_at, ended_at, NULL, 0, NULL,
+        note, deleted_at, created_at, updated_at
+      FROM focus_sessions;
+
+      DROP TABLE focus_sessions;
+      ALTER TABLE focus_sessions_new RENAME TO focus_sessions;
+
+      CREATE UNIQUE INDEX idx_focus_one_active
+        ON focus_sessions((1)) WHERE status IN ('running', 'paused') AND deleted_at IS NULL;
+      CREATE INDEX idx_focus_date
+        ON focus_sessions(date_key, status) WHERE deleted_at IS NULL;
+      CREATE INDEX idx_focus_item
+        ON focus_sessions(item_id) WHERE item_id IS NOT NULL AND deleted_at IS NULL;
+    `,
+  },
 ];
 
 export class SqliteConnection {

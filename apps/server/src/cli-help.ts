@@ -113,10 +113,21 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
     },
     focus: {
       summary: "The focus timer",
-      usage: ["", "start [minutes]", "extend [minutes]", "complete", "cancel"],
+      usage: [
+        "",
+        "start [minutes | --open]",
+        "pause",
+        "resume",
+        "extend [minutes]",
+        "complete [--minutes <n>]",
+        "cancel",
+      ],
       options: {
+        "--open": "Start without an end time (counts up until you stop)",
         "--item <id>": "What you work on",
         '--label "<text>"': "What you work on, in your own words",
+        "--minutes <n>": "Save this many minutes when completing (1 to 240)",
+        '--note "<text>"': "What you got done, when completing",
         ...JSON_OUTPUT,
       },
     },
@@ -305,7 +316,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       },
     },
     doctor: {
-      summary: "Check the data file, keys and backups",
+      summary: "Check the data file, keys, files and backups",
       options: JSON_OUTPUT,
     },
   },

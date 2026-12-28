@@ -1,7 +1,14 @@
 import { cleanLine, cleanText } from "@b4work/contracts";
-import PostalMime, { type Header } from "postal-mime";
+import {
+  dropQuotedHistory,
+  type EmailInvitation,
+  parseIcsInvitation,
+  splitForwardedEmail,
+} from "@b4work/core";
+import PostalMime, { type Attachment, type Header } from "postal-mime";
+import { HTML_NAMED_ENTITIES } from "./htmlEntities.ts";
 
-export { cleanLine };
+export { cleanLine, dropQuotedHistory, splitForwardedEmail };
 
 export interface EmailContent {
   /** What the From line says, which anyone can write. */
@@ -10,14 +17,18 @@ export interface EmailContent {
   subject: string;
   text: string;
   attachments: Array<{ name: string; sizeBytes: number }>;
+  /** Parsed calendar invitation when the email carries a `text/calendar` / `.ics` part. */
+  invitation?: EmailInvitation | null;
+  /** True when a nested `message/rfc822` attachment hit parser limits (signals forwarded content). */
+  hasRfc822Attachment?: boolean;
   /** Whether a machine wrote it in reply to another email, such as an out-of-office notice. */
   autoReply: "yes" | "maybe" | "no";
 }
 
 /** More than an item keeps. What lies beyond isn't worth reading. */
 const MAX_TEXT_LEN = 100_000;
-/** "On Tuesday at 10:00, Alex wrote:" is shorter than this, also with a long name and address. */
-const MAX_QUOTE_INTRO_LEN = 500;
+/** Caps calendar invitation decoding so hostile `.ics` parts cannot burn CPU/memory. */
+const MAX_INVITATION_BYTES = 200 * 1024;
 
 /** Enough for any real email, so a hostile one can't use up the computer's memory or time. */
 const PARSER_LIMITS = {
@@ -31,17 +42,79 @@ const PARSER_LIMITS = {
 /** Reads an email, or only its header lines. */
 export async function readEmail(source: Uint8Array): Promise<EmailContent> {
   const email = await PostalMime.parse(source, PARSER_LIMITS);
+  let invitation: EmailInvitation | null = null;
+  let hasRfc822Attachment = false;
+  const attachments: Array<{ name: string; sizeBytes: number }> = [];
+
+  for (const file of email.attachments) {
+    if (file.rfc822DepthExceeded || file.mimeType === "message/rfc822") {
+      hasRfc822Attachment = true;
+    }
+    const sizeBytes =
+      typeof file.content === "string" ? file.content.length : file.content.byteLength;
+    const rawName = cleanLine(file.filename ?? "");
+    const isCalendarPart =
+      file.mimeType === "text/calendar" ||
+      file.mimeType === "application/ics" ||
+      rawName.toLowerCase().endsWith(".ics");
+
+    if (isCalendarPart) {
+      const parsed = readCalendarPart(file, sizeBytes);
+      if (parsed) {
+        if (!invitation) invitation = parsed;
+        // Drop unnamed inline calendar invitation parts so they never show up as "unnamed file"
+        if (!rawName || file.disposition !== "attachment") {
+          continue;
+        }
+      }
+      attachments.push({
+        name: rawName || "calendar invitation",
+        sizeBytes,
+      });
+      continue;
+    }
+
+    attachments.push({
+      name: rawName || "unnamed file",
+      sizeBytes,
+    });
+  }
+
   return {
     fromName: cleanLine(email.from?.name ?? ""),
     fromAddress: cleanLine(email.from?.address ?? ""),
     subject: cleanLine(email.subject ?? ""),
     text: email.text?.trim() ? cleanEmailText(email.text) : htmlToText(email.html ?? ""),
-    attachments: email.attachments.map((file) => ({
-      name: cleanLine(file.filename ?? "") || "unnamed file",
-      sizeBytes: typeof file.content === "string" ? file.content.length : file.content.byteLength,
-    })),
+    attachments,
+    ...(invitation ? { invitation } : {}),
+    ...(hasRfc822Attachment ? { hasRfc822Attachment: true } : {}),
     autoReply: readAutoReply(email.headers),
   };
+}
+
+function readCalendarPart(file: Attachment, sizeBytes: number): EmailInvitation | null {
+  if (sizeBytes <= 0 || sizeBytes > MAX_INVITATION_BYTES) return null;
+  try {
+    const rawText =
+      typeof file.content === "string"
+        ? file.content
+        : new TextDecoder("utf-8", { fatal: false }).decode(file.content);
+    const parsed = parseIcsInvitation(rawText);
+    if (!parsed) return null;
+    const canceled = parsed.canceled || file.method === "CANCEL";
+    return {
+      dateKey: parsed.dateKey,
+      ...(parsed.endDateKey ? { endDateKey: parsed.endDateKey } : {}),
+      startTimeLabel: parsed.startTimeLabel,
+      ...(parsed.endTimeLabel ? { endTimeLabel: parsed.endTimeLabel } : {}),
+      allDay: parsed.allDay,
+      ...(parsed.summary ? { summary: parsed.summary } : {}),
+      ...(parsed.location ? { location: parsed.location } : {}),
+      ...(canceled ? { canceled: true } : {}),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function readAutoReply(headers: readonly Header[]): EmailContent["autoReply"] {
@@ -60,26 +133,6 @@ function cleanEmailText(value: string): string {
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-}
-
-/**
- * Leaves out the copy of earlier emails that mail apps put under a reply. Only when it's introduced
- * by a line with a time, "On Tuesday at 10:00, Alex wrote:", so text quoted on purpose stays. A note
- * takes its place, because that's a guess.
- */
-export function dropQuotedHistory(text: string): string {
-  const lines = text.split("\n");
-  let end = lines.length;
-  while (end > 0 && /^\s*(?:>.*)?$/.test(lines[end - 1] ?? "")) end -= 1;
-  const hasQuote = lines.slice(end).some((line) => line.trimStart().startsWith(">"));
-  // Mail apps often wrap that line onto two
-  const introLength = [1, 2].find((count) => {
-    const intro = lines.slice(Math.max(0, end - count), end).join(" ");
-    return intro.length <= MAX_QUOTE_INTRO_LEN && /\d[:.h]\d\d\b.*:$/.test(intro);
-  });
-  const isAllQuote = !lines.slice(0, end - (introLength ?? 0)).some(Boolean);
-  if (!hasQuote || !introLength || isAllQuote) return text;
-  return [...lines.slice(0, end), "[Quoted text left out here. It's in the email.]"].join("\n");
 }
 
 const BLOCK_TAGS = new Set(
@@ -171,40 +224,56 @@ function readHref(tag: string): string | null {
   return /^https?:\/\/\S+$/i.test(url) ? url : null;
 }
 
-const NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  amp: "&",
-  apos: "'",
-  bull: "•",
-  cent: "¢",
-  copy: "©",
-  euro: "€",
-  gt: ">",
-  hellip: "…",
-  laquo: "«",
-  ldquo: "“",
-  lsquo: "‘",
-  lt: "<",
-  mdash: "—",
-  middot: "·",
-  nbsp: " ",
-  ndash: "–",
-  pound: "£",
-  quot: '"',
-  raquo: "»",
-  rdquo: "”",
-  reg: "®",
-  rsquo: "’",
-  shy: "",
-  trade: "™",
-  zwnj: "",
+/** WHATWG HTML5 Windows-1252 mappings for numeric character references 128–159 (e.g. `&#146;` -> `’`). */
+const WINDOWS_1252_ENTITIES: Readonly<Record<number, number>> = {
+  128: 0x20ac,
+  130: 0x201a,
+  131: 0x0192,
+  132: 0x201e,
+  133: 0x2026,
+  134: 0x2020,
+  135: 0x2021,
+  136: 0x02c6,
+  137: 0x2030,
+  138: 0x0160,
+  139: 0x2039,
+  140: 0x0152,
+  142: 0x017d,
+  145: 0x2018,
+  146: 0x2019,
+  147: 0x201c,
+  148: 0x201d,
+  149: 0x2022,
+  150: 0x2013,
+  151: 0x2014,
+  152: 0x02dc,
+  153: 0x2122,
+  154: 0x0161,
+  155: 0x203a,
+  156: 0x0153,
+  158: 0x017e,
+  159: 0x0178,
 };
 
 function decodeEntities(text: string): string {
   return text.replace(
-    /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi,
+    /&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z][a-z0-9]{1,31}));/gi,
     (entity, dec, hex, name) => {
-      if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? entity;
+      if (name) {
+        const exact = HTML_NAMED_ENTITIES[name];
+        if (exact !== undefined) return exact;
+        if (name === name.toUpperCase()) {
+          const lower = HTML_NAMED_ENTITIES[name.toLowerCase()];
+          if (lower !== undefined) return lower;
+        }
+        return entity;
+      }
       const code = dec ? Number.parseInt(dec, 10) : Number.parseInt(hex, 16);
+      if (code >= 0x80 && code <= 0x9f) {
+        const mapped = WINDOWS_1252_ENTITIES[code];
+        return mapped !== undefined ? String.fromCodePoint(mapped) : "";
+      }
+      if (code >= 0xd800 && code <= 0xdfff) return "";
       return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
     },
   );
