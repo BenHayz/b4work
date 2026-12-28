@@ -6,14 +6,28 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { type AddedFile, fileEnding, MAX_FILE_BYTES, readFileAddress } from "@b4work/contracts";
+import {
+  type AddedFile,
+  type CleanupUnusedFilesResult,
+  type FileStorageSummary,
+  type FileUsageRef,
+  fileEnding,
+  MAX_FILE_BYTES,
+  readFileAddress,
+  type StoredFileEntry,
+  type StoredFileStatus,
+  UNUSED_FILE_MIN_AGE_DAYS,
+} from "@b4work/contracts";
 import type { B4WorkCore } from "./b4work.ts";
+import type { MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
+import { isReversibleEvent, safeJsonParse } from "./mappers.ts";
 import { describeFolderFsError, translateFolderFsError } from "./mirrorPaths.ts";
 
 /*
@@ -24,6 +38,7 @@ import { describeFolderFsError, translateFolderFsError } from "./mirrorPaths.ts"
 
 const STORED_NAME_RE = /^[0-9a-f]{32}(?:\.[a-z0-9]{1,10})?$/;
 const EMBEDDED_FILE_ADDRESS_RE = /\/files\/([0-9a-f]{32})\/([^\s/\\?#"'<>()[\]{}]+)/g;
+const UNUSED_FILE_MIN_AGE_MS = UNUSED_FILE_MIN_AGE_DAYS * 24 * 60 * 60 * 1000;
 
 const FILE_REFERENCE_TABLES: ReadonlyArray<{ table: string; columns: readonly string[] }> = [
   { table: "items", columns: ["title", "description", "waiting_note", "fields_json", "meta_json"] },
@@ -145,7 +160,15 @@ export function addFile(
   const address = addressFor(id, givenName);
   const path = join(dir, id + fileEnding(address));
   // One that was cut short, such as by a full disk, is written again
-  if (sizeOf(path) !== content.byteLength) writeWhole(path, content);
+  if (sizeOf(path) !== content.byteLength) {
+    writeWhole(path, content);
+  }
+  const now = new Date(core.nowIso());
+  try {
+    utimesSync(path, now, now);
+  } catch {
+    // Non-fatal if the filesystem forbids updating timestamps
+  }
   return { address, name: givenName, sizeBytes: content.byteLength };
 }
 
@@ -270,4 +293,874 @@ function writeWhole(path: string, content: Uint8Array): void {
   } finally {
     rmSync(part, { force: true });
   }
+}
+
+interface DiskStoredFile {
+  storedName: string;
+  sizeBytes: number;
+  mtimeMs: number;
+}
+
+/** Lists validated regular files in `filesDir` with their sizes and modification times. */
+function statStoredFiles(filesDir: string | null): DiskStoredFile[] {
+  if (!filesDir || !existsSync(filesDir)) return [];
+  const entries = readdirSync(filesDir);
+  const files: DiskStoredFile[] = [];
+  for (const name of entries) {
+    if (!STORED_NAME_RE.test(name)) continue;
+    const lst = lstatSync(join(filesDir, name), { throwIfNoEntry: false });
+    if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+    files.push({ storedName: name, sizeBytes: lst.size, mtimeMs: lst.mtimeMs });
+  }
+  return files;
+}
+
+/** Size of the SQLite database file (including any active `-wal` sidecar) on disk. */
+export function getDatabaseSizeBytes(dbPath: string): number {
+  if (dbPath === ":memory:") return 0;
+  const resolved = resolve(dbPath);
+  return (sizeOf(resolved) ?? 0) + (sizeOf(`${resolved}-wal`) ?? 0);
+}
+
+/** Count and combined byte size of stored files in `filesDir` without scanning SQLite. */
+export function getStoredFilesTotals(filesDir: string | null): {
+  fileCount: number;
+  totalFilesBytes: number;
+} {
+  const files = statStoredFiles(filesDir);
+  let totalFilesBytes = 0;
+  for (const file of files) totalFilesBytes += file.sizeBytes;
+  return { fileCount: files.length, totalFilesBytes };
+}
+
+interface FileMention {
+  storedName: string;
+  name: string;
+}
+
+/**
+ * Extracts `/files/<id>/<name>` mentions from a text, matching against `diskSet` when provided so
+ * trailing sentence punctuation (such as `See /files/<id>/report.pdf.`) resolves cleanly.
+ */
+function extractFileMentions(
+  text: string | null | undefined,
+  diskSet?: ReadonlySet<string>,
+): FileMention[] {
+  if (!text?.includes("/files/")) return [];
+  const out: FileMention[] = [];
+  for (const match of text.matchAll(EMBEDDED_FILE_ADDRESS_RE)) {
+    const id = match[1];
+    const rawName = match[2];
+    if (!id || !rawName) continue;
+    const stripped = rawName.replace(/[,.;:!?]+$/, "");
+    const candidates = stripped && stripped !== rawName ? [stripped, rawName] : [rawName];
+    const parsedCandidates: FileMention[] = [];
+    for (const candidateName of candidates) {
+      const parsed = readFileAddress(`/files/${id}/${candidateName}`);
+      if (!parsed) continue;
+      const storedName = `${parsed.id}${fileEnding(parsed.name)}`;
+      if (!STORED_NAME_RE.test(storedName)) continue;
+      parsedCandidates.push({ storedName, name: parsed.name });
+    }
+    if (parsedCandidates.length === 0) continue;
+    if (diskSet) {
+      const onDisk = parsedCandidates.find((c) => diskSet.has(c.storedName));
+      if (onDisk) out.push(onDisk);
+    } else {
+      // Without a disk set, prefer the punctuation-stripped candidate (index 0)
+      const first = parsedCandidates[0];
+      if (first) out.push(first);
+    }
+  }
+  return out;
+}
+
+/** Computes active undone event sequences matching `undoState.ts` without importing `CoreContext`. */
+function readActiveUndoneSeqs(db: DatabaseSync): Set<number> {
+  const undoRows = db
+    .prepare("SELECT seq, undoes_seq FROM event_log WHERE undoes_seq IS NOT NULL ORDER BY seq DESC")
+    .all() as Array<{ seq: number; undoes_seq: number }>;
+  const undoneSeqs = new Set<number>();
+  for (const row of undoRows) {
+    if (!undoneSeqs.has(row.seq)) {
+      undoneSeqs.add(row.undoes_seq);
+    }
+  }
+  return undoneSeqs;
+}
+
+/**
+ * Inspects disk storage for the database and `<dbDir>/files/`, mapping each stored file to every
+ * item, comment, page, older page version, template, Space, Trash record, pending proposal, and
+ * undoable history change that references it.
+ */
+export function inspectFileStorage(
+  db: DatabaseSync,
+  dbPath: string,
+  filesDir: string | null,
+  options: { now?: Date; offsiteBackupDir?: string | null } = {},
+): FileStorageSummary {
+  const databaseSizeBytes = getDatabaseSizeBytes(dbPath);
+  const diskFiles = statStoredFiles(filesDir);
+  const nowMs = (options.now ?? new Date()).getTime();
+  const offsiteBackupDir = options.offsiteBackupDir ?? null;
+
+  if (diskFiles.length === 0) {
+    return {
+      databaseSizeBytes,
+      fileCount: 0,
+      totalBytes: 0,
+      unusedCount: 0,
+      unusedBytes: 0,
+      recentUnusedCount: 0,
+      recentUnusedBytes: 0,
+      unusedMinAgeDays: UNUSED_FILE_MIN_AGE_DAYS,
+      offsiteBackupDir,
+      files: [],
+    };
+  }
+
+  const diskSet = new Set(diskFiles.map((f) => f.storedName));
+  const usagesByFile = new Map<string, FileUsageRef[]>();
+  const seenUsageKey = new Set<string>();
+  const bestNameByFile = new Map<string, string>();
+  const referencedInContent = new Set<string>();
+  const referencedInUndoableEvent = new Set<string>();
+
+  const spacesById = new Map<string, { name: string; slug: string; deleted: boolean }>();
+  const spaceRows = db.prepare("SELECT id, name, slug, deleted_at FROM spaces").all() as Array<{
+    id: string;
+    name: string;
+    slug: string;
+    deleted_at: string | null;
+  }>;
+  for (const s of spaceRows) {
+    spacesById.set(s.id, { name: s.name, slug: s.slug, deleted: s.deleted_at !== null });
+  }
+
+  const spaceMeta = (spaceId: string | null) => {
+    const found = spaceId ? spacesById.get(spaceId) : undefined;
+    return {
+      spaceName: found?.name ?? null,
+      spaceSlug: found?.slug ?? null,
+    };
+  };
+
+  const rememberName = (mention: FileMention) => {
+    if (!bestNameByFile.has(mention.storedName)) {
+      bestNameByFile.set(mention.storedName, mention.name);
+    }
+  };
+
+  const addUsage = (storedName: string, usage: FileUsageRef) => {
+    const key = `${storedName}:${usage.kind}:${usage.id}`;
+    if (seenUsageKey.has(key)) return;
+    seenUsageKey.add(key);
+    let list = usagesByFile.get(storedName);
+    if (!list) {
+      list = [];
+      usagesByFile.set(storedName, list);
+    }
+    list.push(usage);
+  };
+
+  const scanTexts = (texts: ReadonlyArray<string | null | undefined>): Set<string> => {
+    const matched = new Set<string>();
+    for (const text of texts) {
+      for (const mention of extractFileMentions(text, diskSet)) {
+        rememberName(mention);
+        matched.add(mention.storedName);
+      }
+    }
+    return matched;
+  };
+
+  // 1. Items (active, archived, and Trash)
+  const itemRows = db
+    .prepare(
+      `SELECT id, space_id, title, description, waiting_note, fields_json, meta_json, archived_at, deleted_at
+       FROM items
+       WHERE title LIKE '%/files/%' OR description LIKE '%/files/%' OR waiting_note LIKE '%/files/%'
+          OR fields_json LIKE '%/files/%' OR meta_json LIKE '%/files/%'
+       ORDER BY deleted_at IS NOT NULL ASC, archived_at IS NOT NULL ASC, updated_at DESC`,
+    )
+    .all() as Array<{
+    id: string;
+    space_id: string | null;
+    title: string;
+    description: string;
+    waiting_note: string | null;
+    fields_json: string;
+    meta_json: string;
+    archived_at: string | null;
+    deleted_at: string | null;
+  }>;
+  for (const row of itemRows) {
+    const matched = scanTexts([
+      row.title,
+      row.description,
+      row.waiting_note,
+      row.fields_json,
+      row.meta_json,
+    ]);
+    const sm = spaceMeta(row.space_id);
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      addUsage(storedName, {
+        kind: "item",
+        id: row.id,
+        title: row.title || "Untitled item",
+        spaceId: row.space_id,
+        spaceName: sm.spaceName,
+        spaceSlug: sm.spaceSlug,
+        ...(row.archived_at ? { archived: true } : {}),
+        ...(row.deleted_at ? { inTrash: true } : {}),
+      });
+    }
+  }
+
+  // 2. Item comments (active and deleted)
+  const commentRows = db
+    .prepare(
+      `SELECT c.id, c.item_id, c.body, c.deleted_at,
+              i.id AS existing_item_id, i.title AS item_title, i.space_id,
+              i.archived_at, i.deleted_at AS item_deleted_at
+       FROM item_comments c
+       LEFT JOIN items i ON i.id = c.item_id
+       WHERE c.body LIKE '%/files/%'
+       ORDER BY c.deleted_at IS NOT NULL ASC, c.created_at DESC`,
+    )
+    .all() as Array<{
+    id: string;
+    item_id: string;
+    body: string;
+    deleted_at: string | null;
+    existing_item_id: string | null;
+    item_title: string | null;
+    space_id: string | null;
+    archived_at: string | null;
+    item_deleted_at: string | null;
+  }>;
+  for (const row of commentRows) {
+    const matched = scanTexts([row.body]);
+    const sm = spaceMeta(row.space_id);
+    const inTrash = row.deleted_at !== null || row.item_deleted_at !== null;
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      if (row.existing_item_id) {
+        addUsage(storedName, {
+          kind: "item",
+          id: row.item_id,
+          title: row.item_title || "Untitled item",
+          spaceId: row.space_id,
+          spaceName: sm.spaceName,
+          spaceSlug: sm.spaceSlug,
+          inComment: true,
+          ...(row.archived_at ? { archived: true } : {}),
+          ...(inTrash ? { inTrash: true } : {}),
+        });
+      }
+    }
+  }
+
+  // 3. Pages (active and Trash, including daily logs)
+  const pageRows = db
+    .prepare(
+      `SELECT id, space_id, kind, date_key, title, content_md, deleted_at
+       FROM pages
+       WHERE title LIKE '%/files/%' OR content_md LIKE '%/files/%'
+       ORDER BY deleted_at IS NOT NULL ASC, updated_at DESC`,
+    )
+    .all() as Array<{
+    id: string;
+    space_id: string | null;
+    kind: "doc" | "daily_log";
+    date_key: string | null;
+    title: string;
+    content_md: string;
+    deleted_at: string | null;
+  }>;
+  for (const row of pageRows) {
+    const matched = scanTexts([row.title, row.content_md]);
+    const sm = spaceMeta(row.space_id);
+    const title =
+      row.title ||
+      (row.kind === "daily_log" && row.date_key ? `Daily log (${row.date_key})` : "Untitled page");
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      addUsage(storedName, {
+        kind: "page",
+        id: row.id,
+        title,
+        spaceId: row.space_id,
+        spaceName: sm.spaceName,
+        spaceSlug: sm.spaceSlug,
+        pageKind: row.kind,
+        dateKey: row.date_key,
+        ...(row.deleted_at ? { inTrash: true } : {}),
+      });
+    }
+  }
+
+  // 4. Page revisions (older versions)
+  const revisionRows = db
+    .prepare(
+      `SELECT r.page_id, r.title, r.content_md,
+              p.id AS existing_page_id, p.title AS page_title, p.space_id, p.kind, p.date_key, p.deleted_at
+       FROM page_revisions r
+       LEFT JOIN pages p ON p.id = r.page_id
+       WHERE r.title LIKE '%/files/%' OR r.content_md LIKE '%/files/%'
+       ORDER BY r.version DESC`,
+    )
+    .all() as Array<{
+    page_id: string;
+    title: string;
+    content_md: string;
+    existing_page_id: string | null;
+    page_title: string | null;
+    space_id: string | null;
+    kind: "doc" | "daily_log" | null;
+    date_key: string | null;
+    deleted_at: string | null;
+  }>;
+  for (const row of revisionRows) {
+    const matched = scanTexts([row.title, row.content_md]);
+    const sm = spaceMeta(row.space_id);
+    const title =
+      row.page_title ||
+      row.title ||
+      (row.kind === "daily_log" && row.date_key ? `Daily log (${row.date_key})` : "Untitled page");
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      if (row.existing_page_id && !seenUsageKey.has(`${storedName}:page:${row.page_id}`)) {
+        addUsage(storedName, {
+          kind: "page_revision",
+          id: row.page_id,
+          title,
+          spaceId: row.space_id,
+          spaceName: sm.spaceName,
+          spaceSlug: sm.spaceSlug,
+          ...(row.kind ? { pageKind: row.kind } : {}),
+          dateKey: row.date_key,
+          ...(row.deleted_at ? { inTrash: true } : {}),
+        });
+      }
+    }
+  }
+
+  // 5. Spaces and Space item templates
+  const spaceFileRows = db
+    .prepare(
+      `SELECT id, name, slug, description, settings_json, deleted_at
+       FROM spaces
+       WHERE description LIKE '%/files/%' OR settings_json LIKE '%/files/%'`,
+    )
+    .all() as Array<{
+    id: string;
+    name: string;
+    slug: string;
+    description: string;
+    settings_json: string;
+    deleted_at: string | null;
+  }>;
+  for (const row of spaceFileRows) {
+    const allMatched = scanTexts([row.description, row.settings_json]);
+    for (const storedName of allMatched) referencedInContent.add(storedName);
+
+    const parsedSettings = safeJsonParse<Record<string, unknown>>(row.settings_json, {});
+    const rawTemplates = Array.isArray(parsedSettings.itemTemplates)
+      ? parsedSettings.itemTemplates
+      : [];
+    const matchedInTemplates = new Set<string>();
+    for (const tpl of rawTemplates) {
+      if (!tpl || typeof tpl !== "object") continue;
+      const rec = tpl as Record<string, unknown>;
+      const tplMatched = scanTexts([JSON.stringify(rec)]);
+      const tplId = typeof rec.id === "string" ? rec.id : `${row.id}:template`;
+      const tplName =
+        typeof rec.name === "string" && rec.name.trim() ? rec.name : "Untitled template";
+      for (const storedName of tplMatched) {
+        matchedInTemplates.add(storedName);
+        addUsage(storedName, {
+          kind: "item_template",
+          id: tplId,
+          title: tplName,
+          spaceId: row.id,
+          spaceName: row.name,
+          spaceSlug: row.slug,
+          ...(row.deleted_at ? { inTrash: true } : {}),
+        });
+      }
+    }
+
+    const { itemTemplates: _omitTemplates, ...otherSettings } = parsedSettings;
+    const otherMatched = scanTexts([row.description, JSON.stringify(otherSettings)]);
+    for (const storedName of allMatched) {
+      if (otherMatched.has(storedName) || !matchedInTemplates.has(storedName)) {
+        addUsage(storedName, {
+          kind: "space",
+          id: row.id,
+          title: row.name,
+          spaceId: row.id,
+          spaceName: row.name,
+          spaceSlug: row.slug,
+          ...(row.deleted_at ? { inTrash: true } : {}),
+        });
+      }
+    }
+  }
+
+  // 6. App state (including user page templates)
+  const appStateRows = db
+    .prepare("SELECT key, value_json FROM app_state WHERE value_json LIKE '%/files/%'")
+    .all() as Array<{ key: string; value_json: string }>;
+  for (const row of appStateRows) {
+    const allMatched = scanTexts([row.value_json]);
+    for (const storedName of allMatched) referencedInContent.add(storedName);
+
+    if (row.key === "page_templates") {
+      const parsed = safeJsonParse<unknown>(row.value_json, []);
+      if (Array.isArray(parsed)) {
+        for (const tpl of parsed) {
+          if (!tpl || typeof tpl !== "object") continue;
+          const rec = tpl as Record<string, unknown>;
+          const tplMatched = scanTexts([JSON.stringify(rec)]);
+          const tplId = typeof rec.id === "string" ? rec.id : "page_template";
+          const tplName =
+            typeof rec.name === "string" && rec.name.trim() ? rec.name : "Untitled template";
+          for (const storedName of tplMatched) {
+            addUsage(storedName, {
+              kind: "page_template",
+              id: tplId,
+              title: tplName,
+              spaceId: null,
+              spaceName: null,
+              spaceSlug: null,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 7. Habits & habit entries
+  const habitRows = db
+    .prepare(
+      `SELECT id, space_id, title, description, deleted_at
+       FROM habits
+       WHERE title LIKE '%/files/%' OR description LIKE '%/files/%'`,
+    )
+    .all() as Array<{
+    id: string;
+    space_id: string | null;
+    title: string;
+    description: string;
+    deleted_at: string | null;
+  }>;
+  for (const row of habitRows) {
+    const matched = scanTexts([row.title, row.description]);
+    const sm = spaceMeta(row.space_id);
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      addUsage(storedName, {
+        kind: "habit",
+        id: row.id,
+        title: row.title || "Untitled habit",
+        spaceId: row.space_id,
+        spaceName: sm.spaceName,
+        spaceSlug: sm.spaceSlug,
+        ...(row.deleted_at ? { inTrash: true } : {}),
+      });
+    }
+  }
+
+  const habitEntryRows = db
+    .prepare(
+      `SELECT e.habit_id, e.note, h.id AS existing_habit_id, h.title, h.space_id, h.deleted_at
+       FROM habit_entries e
+       LEFT JOIN habits h ON h.id = e.habit_id
+       WHERE e.note LIKE '%/files/%'`,
+    )
+    .all() as Array<{
+    habit_id: string;
+    note: string;
+    existing_habit_id: string | null;
+    title: string | null;
+    space_id: string | null;
+    deleted_at: string | null;
+  }>;
+  for (const row of habitEntryRows) {
+    const matched = scanTexts([row.note]);
+    const sm = spaceMeta(row.space_id);
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      if (row.existing_habit_id) {
+        addUsage(storedName, {
+          kind: "habit",
+          id: row.habit_id,
+          title: row.title || "Untitled habit",
+          spaceId: row.space_id,
+          spaceName: sm.spaceName,
+          spaceSlug: sm.spaceSlug,
+          ...(row.deleted_at ? { inTrash: true } : {}),
+        });
+      }
+    }
+  }
+
+  // 8. Cycles
+  const cycleRows = db
+    .prepare(
+      `SELECT id, space_id, name, description, deleted_at
+       FROM cycles
+       WHERE name LIKE '%/files/%' OR description LIKE '%/files/%'`,
+    )
+    .all() as Array<{
+    id: string;
+    space_id: string;
+    name: string;
+    description: string;
+    deleted_at: string | null;
+  }>;
+  for (const row of cycleRows) {
+    const matched = scanTexts([row.name, row.description]);
+    const sm = spaceMeta(row.space_id);
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      addUsage(storedName, {
+        kind: "cycle",
+        id: row.id,
+        title: row.name || "Untitled cycle",
+        spaceId: row.space_id,
+        spaceName: sm.spaceName,
+        spaceSlug: sm.spaceSlug,
+        ...(row.deleted_at ? { inTrash: true } : {}),
+      });
+    }
+  }
+
+  // 9. Focus sessions
+  const focusRows = db
+    .prepare(
+      `SELECT id, space_id, label, note, deleted_at
+       FROM focus_sessions
+       WHERE label LIKE '%/files/%' OR note LIKE '%/files/%'`,
+    )
+    .all() as Array<{
+    id: string;
+    space_id: string | null;
+    label: string;
+    note: string;
+    deleted_at: string | null;
+  }>;
+  for (const row of focusRows) {
+    const matched = scanTexts([row.label, row.note]);
+    const sm = spaceMeta(row.space_id);
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      addUsage(storedName, {
+        kind: "focus",
+        id: row.id,
+        title: row.label || "Focus session",
+        spaceId: row.space_id,
+        spaceName: sm.spaceName,
+        spaceSlug: sm.spaceSlug,
+        ...(row.deleted_at ? { inTrash: true } : {}),
+      });
+    }
+  }
+
+  // 10. Pending / in-flight approvals
+  const proposalRows = db
+    .prepare(
+      `SELECT id, space_id, title, payload_json, result_json
+       FROM proposals
+       WHERE status IN ('pending', 'approved')
+         AND (title LIKE '%/files/%' OR payload_json LIKE '%/files/%' OR result_json LIKE '%/files/%')`,
+    )
+    .all() as Array<{
+    id: string;
+    space_id: string | null;
+    title: string;
+    payload_json: string;
+    result_json: string | null;
+  }>;
+  for (const row of proposalRows) {
+    const matched = scanTexts([row.title, row.payload_json, row.result_json]);
+    const sm = spaceMeta(row.space_id);
+    for (const storedName of matched) {
+      referencedInContent.add(storedName);
+      addUsage(storedName, {
+        kind: "proposal",
+        id: row.id,
+        title: row.title || "Pending approval",
+        spaceId: row.space_id,
+        spaceName: sm.spaceName,
+        spaceSlug: sm.spaceSlug,
+      });
+    }
+  }
+
+  // 11. Undoable changes in event_log (never pin files for redacted, non-reversible, or already-undone events)
+  const undoneSeqs = readActiveUndoneSeqs(db);
+  const eventRows = db
+    .prepare(
+      `SELECT seq, action, patch_before_json, patch_after_json
+       FROM event_log
+       WHERE redacted_at IS NULL
+         AND (patch_before_json LIKE '%/files/%' OR patch_after_json LIKE '%/files/%')
+       ORDER BY seq DESC`,
+    )
+    .all() as Array<{
+    seq: number;
+    action: string;
+    patch_before_json: string | null;
+    patch_after_json: string | null;
+  }>;
+  for (const row of eventRows) {
+    // Remember display names from unredacted history so even unused files keep a readable name
+    scanTexts([row.patch_before_json, row.patch_after_json]);
+    if (
+      row.patch_before_json?.includes("/files/") &&
+      isReversibleEvent(row.action, row.patch_before_json) &&
+      !undoneSeqs.has(row.seq)
+    ) {
+      for (const mention of extractFileMentions(row.patch_before_json, diskSet)) {
+        referencedInUndoableEvent.add(mention.storedName);
+      }
+    }
+  }
+
+  let totalBytes = 0;
+  let unusedCount = 0;
+  let unusedBytes = 0;
+  let recentUnusedCount = 0;
+  let recentUnusedBytes = 0;
+
+  const files: StoredFileEntry[] = diskFiles.map((disk) => {
+    totalBytes += disk.sizeBytes;
+    const id = disk.storedName.slice(0, 32);
+    const ending = disk.storedName.slice(32);
+    const displayName = bestNameByFile.get(disk.storedName) ?? null;
+    const safeAddressName =
+      displayName && fileEnding(toAddressName(displayName)) === ending
+        ? toAddressName(displayName)
+        : `file${ending}`;
+    const address = `/files/${id}/${encodeURIComponent(safeAddressName)}`;
+    const usages = usagesByFile.get(disk.storedName) ?? [];
+
+    let status: StoredFileStatus;
+    if (referencedInContent.has(disk.storedName)) {
+      status = "used";
+    } else if (referencedInUndoableEvent.has(disk.storedName)) {
+      status = "undo_history";
+    } else if (nowMs - disk.mtimeMs > UNUSED_FILE_MIN_AGE_MS) {
+      status = "unused";
+      unusedCount += 1;
+      unusedBytes += disk.sizeBytes;
+    } else {
+      status = "recent_unused";
+      recentUnusedCount += 1;
+      recentUnusedBytes += disk.sizeBytes;
+    }
+
+    return {
+      storedName: disk.storedName,
+      name: displayName,
+      address,
+      sizeBytes: disk.sizeBytes,
+      addedAt: new Date(disk.mtimeMs).toISOString(),
+      usages,
+      status,
+    };
+  });
+
+  files.sort(
+    (a, b) =>
+      b.sizeBytes - a.sizeBytes ||
+      b.addedAt.localeCompare(a.addedAt) ||
+      a.storedName.localeCompare(b.storedName),
+  );
+
+  return {
+    databaseSizeBytes,
+    fileCount: files.length,
+    totalBytes,
+    unusedCount,
+    unusedBytes,
+    recentUnusedCount,
+    recentUnusedBytes,
+    unusedMinAgeDays: UNUSED_FILE_MIN_AGE_DAYS,
+    offsiteBackupDir,
+    files,
+  };
+}
+
+/**
+ * Deletes only files that are genuinely unreferenced across all live/archived texts, comments,
+ * templates, older page versions, Trash, pending approvals, and undoable changes, and were added
+ * more than 30 days ago. Strictly human-only.
+ */
+export function deleteUnusedFiles(
+  core: B4WorkCore,
+  options: MutationOptions = {},
+): CleanupUnusedFilesResult {
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can delete unused files.");
+  }
+  const before = core.getFileStorage(options);
+  const eligible = before.files.filter((f) => f.status === "unused");
+  if (eligible.length === 0) {
+    return { deletedCount: 0, freedBytes: 0, storage: before };
+  }
+  const sizeByName = new Map(eligible.map((f) => [f.storedName, f.sizeBytes]));
+  const deleted = deleteStoredFiles(
+    core.filesDir,
+    eligible.map((f) => f.storedName),
+  );
+  let freedBytes = 0;
+  for (const name of deleted) freedBytes += sizeByName.get(name) ?? 0;
+  const storage = core.getFileStorage(options);
+  return {
+    deletedCount: deleted.length,
+    freedBytes,
+    storage,
+  };
+}
+
+export interface MissingFileReference {
+  storedName: string;
+  name: string;
+}
+
+export interface FilesHealthReport {
+  fileCount: number;
+  totalBytes: number;
+  missingFiles: MissingFileReference[];
+}
+
+/**
+ * Read-only, non-mutating check for `b4work doctor`: counts files and combined size in `filesDir`,
+ * and checks whether any live or archived text mentions a file that is missing on disk.
+ */
+export function inspectFilesHealth(
+  db: DatabaseSync | null,
+  existingTables: ReadonlySet<string> | null,
+  filesDir: string | null,
+): FilesHealthReport {
+  const diskFiles = statStoredFiles(filesDir);
+  let totalBytes = 0;
+  const diskSet = new Set<string>();
+  for (const f of diskFiles) {
+    totalBytes += f.sizeBytes;
+    diskSet.add(f.storedName);
+  }
+
+  const missingByStored = new Map<string, MissingFileReference>();
+  if (db && existingTables) {
+    const checkText = (text: string | null | undefined) => {
+      if (!text?.includes("/files/")) return;
+      for (const match of text.matchAll(EMBEDDED_FILE_ADDRESS_RE)) {
+        const id = match[1];
+        const rawName = match[2];
+        if (!id || !rawName) continue;
+        const stripped = rawName.replace(/[,.;:!?]+$/, "");
+        const candidates = stripped && stripped !== rawName ? [rawName, stripped] : [rawName];
+        const parsedCandidates: FileMention[] = [];
+        for (const candidateName of candidates) {
+          const parsed = readFileAddress(`/files/${id}/${candidateName}`);
+          if (!parsed) continue;
+          const storedName = `${parsed.id}${fileEnding(parsed.name)}`;
+          if (!STORED_NAME_RE.test(storedName)) continue;
+          parsedCandidates.push({ storedName, name: parsed.name });
+        }
+        if (parsedCandidates.length === 0) continue;
+        if (parsedCandidates.some((c) => diskSet.has(c.storedName))) continue;
+        const preferred = parsedCandidates.at(-1);
+        if (preferred && !missingByStored.has(preferred.storedName)) {
+          missingByStored.set(preferred.storedName, preferred);
+        }
+      }
+    };
+
+    const queries: ReadonlyArray<{ table: string; sql: string; cols: readonly string[] }> = [
+      {
+        table: "items",
+        sql: `SELECT title, description, waiting_note, fields_json, meta_json FROM items
+              WHERE deleted_at IS NULL
+                AND (title LIKE '%/files/%' OR description LIKE '%/files/%'
+                     OR waiting_note LIKE '%/files/%' OR fields_json LIKE '%/files/%'
+                     OR meta_json LIKE '%/files/%')`,
+        cols: ["title", "description", "waiting_note", "fields_json", "meta_json"],
+      },
+      {
+        table: "item_comments",
+        sql: `SELECT c.body FROM item_comments c
+              JOIN items i ON i.id = c.item_id
+              WHERE c.deleted_at IS NULL AND i.deleted_at IS NULL AND c.body LIKE '%/files/%'`,
+        cols: ["body"],
+      },
+      {
+        table: "pages",
+        sql: `SELECT title, content_md FROM pages
+              WHERE deleted_at IS NULL AND (title LIKE '%/files/%' OR content_md LIKE '%/files/%')`,
+        cols: ["title", "content_md"],
+      },
+      {
+        table: "spaces",
+        sql: `SELECT description, settings_json FROM spaces
+              WHERE deleted_at IS NULL AND (description LIKE '%/files/%' OR settings_json LIKE '%/files/%')`,
+        cols: ["description", "settings_json"],
+      },
+      {
+        table: "habits",
+        sql: `SELECT title, description FROM habits
+              WHERE deleted_at IS NULL AND (title LIKE '%/files/%' OR description LIKE '%/files/%')`,
+        cols: ["title", "description"],
+      },
+      {
+        table: "habit_entries",
+        sql: `SELECT e.note FROM habit_entries e
+              JOIN habits h ON h.id = e.habit_id
+              WHERE h.deleted_at IS NULL AND e.note LIKE '%/files/%'`,
+        cols: ["note"],
+      },
+      {
+        table: "cycles",
+        sql: `SELECT name, description FROM cycles
+              WHERE deleted_at IS NULL AND (name LIKE '%/files/%' OR description LIKE '%/files/%')`,
+        cols: ["name", "description"],
+      },
+      {
+        table: "focus_sessions",
+        sql: `SELECT label, note FROM focus_sessions
+              WHERE deleted_at IS NULL AND (label LIKE '%/files/%' OR note LIKE '%/files/%')`,
+        cols: ["label", "note"],
+      },
+      {
+        table: "app_state",
+        sql: `SELECT value_json FROM app_state WHERE key = 'page_templates' AND value_json LIKE '%/files/%'`,
+        cols: ["value_json"],
+      },
+    ];
+
+    for (const q of queries) {
+      if (!existingTables.has(q.table)) continue;
+      if (q.table === "item_comments" && !existingTables.has("items")) continue;
+      if (q.table === "habit_entries" && !existingTables.has("habits")) continue;
+      const rows = db.prepare(q.sql).all() as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        for (const col of q.cols) {
+          const val = row[col];
+          if (typeof val === "string") checkText(val);
+        }
+      }
+    }
+  }
+
+  return {
+    fileCount: diskFiles.length,
+    totalBytes,
+    missingFiles: [...missingByStored.values()].sort((a, b) => a.name.localeCompare(b.name)),
+  };
 }
