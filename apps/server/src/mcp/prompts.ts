@@ -17,8 +17,10 @@ export function registerPrompts(
   isOn: (moduleId: ModuleId) => boolean,
   timezoneSync: TimezoneSync = getDefaultTimezoneSync(),
   clock: () => Date = () => new Date(),
+  agentsScope?: { allowsGlobal: boolean; partial: boolean },
 ): void {
   if (!isOn("agents")) return;
+  const allowsGlobal = agentsScope?.allowsGlobal ?? true;
   if (isOn("today")) {
     server.registerPrompt(
       "daily_briefing",
@@ -39,7 +41,7 @@ export function registerPrompts(
     );
   }
 
-  if (isOn("intake")) {
+  if (isOn("intake") && allowsGlobal) {
     server.registerPrompt(
       "triage_intake",
       { title: "Sort Intake", description: "Decide what happens with new items" },
@@ -82,6 +84,48 @@ export function registerPrompts(
   }
 
   server.registerPrompt(
+    "setup_b4work",
+    {
+      title: "Set up B4Work",
+      description: "Set up your Spaces, workflows, templates, habits, and rules together",
+    },
+    () => {
+      timezoneSync.syncIfDue();
+      return say(
+        "Help me set up B4Work. Read b4work_get_briefing first so you see what is already there, then ask me about my projects, areas of life, repeating routines, and any rules for agents before proposing changes.",
+        "",
+        "What B4Work has and what each part is for:",
+        "- Spaces: top-level containers for a project or life area (templates: project, life_area, habits, blank). Each Space has its own statuses (workflow stages with kinds backlog, todo, in_progress, done, canceled), labels, reusable item templates (with subtask checklists), and instructions for agents (rules every agent follows in that Space — put agent rules in `instructions`, never in the Space's description).",
+        isOn("custom_fields") &&
+          "- Custom fields: structured details per Space (`text`, `number`, `select`, `date`, `checkbox`, `url`, `rating`), such as a price, client, or location.",
+        "- Global labels: omit `space` in `create_label` when a label belongs to all Spaces.",
+        "- Views: saved filters across Spaces or inside one Space (such as all calls or urgent work).",
+        '- Repeating items: daily, weekdays, weekly, or monthly (yearly is `{ frequency: "monthly", interval: 12 }`), with a first planned or due day.',
+        isOn("habits") &&
+          "- Habits: things to do a target number of days each week, in a Space or outside of Spaces.",
+        isOn("cycles") &&
+          "- Cycles: one- or two-week stretches to finish a group of items in a Space.",
+        isOn("pages") && "- Pages: Markdown notes, docs, and daily logs.",
+        "- Agents per Space: the user can turn Agents off for private Spaces, or only turn Agents on in chosen Spaces.",
+        "",
+        "How to propose everything at once (without multiple rounds of approval):",
+        `- Propose each new Space in one \`b4work_propose_action\` (\`create_space\`) call that already includes its \`statuses\`, ${isOn("custom_fields") ? "`fields`, " : ""}\`labels\`, \`templates\`, and \`instructions\`.`,
+        isOn("habits")
+          ? "- Propose global labels (`create_label` without `space`) and habits (`create_habit`) in the same round."
+          : "- Propose global labels (`create_label` without `space`) in the same round.",
+        "- For starter plans or groups of items (once their Spaces exist, or outside Spaces), propose them together in one `b4work_propose_action` (`create_item` with `items`, `key`, `blockedBy`, and `subtasks`).",
+        "",
+        "What your tools can't do (tell the user where to do it in B4Work — never say B4Work lacks it):",
+        "- Saved cross-Space Views: **Views → New view** (or **Save view** inside a Space's filter bar).",
+        "- Turning modules on/off, or turning Agents off in specific Spaces: **Settings → Modules** (or **Space settings → Modules** for one Space).",
+        "- Linking a Git project folder or changing a Space's appearance: **Space settings**.",
+        "- Connecting email, T3 Code, calendars, or backups: **Settings → Connections**, **Settings → Import & export**, and **Settings → Backups**.",
+        "- Auto-approval rules for harmless requests: **Agents → Approved for you**.",
+      );
+    },
+  );
+
+  server.registerPrompt(
     "weekly_review",
     { title: "Weekly review", description: "Look back on a week, and plan the next" },
     () => {
@@ -97,7 +141,9 @@ export function registerPrompts(
         "- One to three results for next week, no more than fits.",
         isOn("pages") && "",
         isOn("pages") &&
-          `Then offer to save the review with b4work_write_page, on the page "${weeklyPageTitle(from)}". It may be there already.`,
+          (allowsGlobal
+            ? `Then offer to save the review with b4work_write_page, on the page "${weeklyPageTitle(from)}". It may be there already.`
+            : `Then offer to save the review with b4work_write_page inside one of the open Spaces, on the page "${weeklyPageTitle(from)}". It may be there already.`),
       );
     },
   );

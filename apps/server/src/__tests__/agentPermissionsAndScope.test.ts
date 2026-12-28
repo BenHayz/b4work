@@ -1,0 +1,510 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ASK_FIRST_SPACE_ACCESS_MESSAGE } from "@b4work/contracts";
+import { addFile, B4WorkCore, CommandRegistry } from "@b4work/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../app.ts";
+import { connectToDaemon } from "../mcp/api.ts";
+import { type Agent, connectAgent } from "./agent.ts";
+
+const HUMAN_TOKEN = "perm-scope-human-token-1234567890";
+const AGENT_TOKEN = "perm-scope-agent-token-0987654321";
+const BASE_URL = "http://127.0.0.1:1";
+const TODAY = "2026-12-28";
+
+describe("per-Space agent permission tiers (#117) and partial-workspace notices (#62)", () => {
+  let tempDir: string;
+  let filesDir: string;
+  let core: B4WorkCore;
+  let app: ReturnType<typeof createApp>;
+  let fetchSpy: ReturnType<typeof vi.spyOn>;
+  const openAgents: Agent[] = [];
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "b4work-perm-scope-"));
+    filesDir = join(tempDir, "files");
+    core = new B4WorkCore(":memory:", {
+      filesDir,
+      clock: () => new Date(2026, 11, 28, 12, 0, 0),
+    });
+    app = createApp(core, { authToken: HUMAN_TOKEN, agentToken: AGENT_TOKEN });
+    fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+        const rawUrl =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const url = new URL(rawUrl);
+        return app.request(`${url.pathname}${url.search}`, init);
+      });
+  });
+
+  afterEach(async () => {
+    for (const agent of openAgents.splice(0)) {
+      await agent.close();
+    }
+    fetchSpy.mockRestore();
+    core.close();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  async function spawnAgent(name = "claude-code") {
+    const api = connectToDaemon(BASE_URL, AGENT_TOKEN);
+    const agent = await connectAgent(api, { name, filesDir });
+    openAgents.push(agent);
+    return agent;
+  }
+
+  function approveProposal(proposalId: string) {
+    const registry = new CommandRegistry(core);
+    return core.approveProposal(proposalId, (p, opts) =>
+      registry.execute(p.commandId, p.payload, opts),
+    );
+  }
+
+  describe("three-tier agent permissions & ask-first mode (#117)", () => {
+    it("preserves upgrade defaults and separates global per_space from global ask", () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      const health = core.createSpace({ name: "Health", template: "project" }).space;
+
+      // Default enabled with empty settings = "change"
+      let access = core.getAgentAccess();
+      expect(access.globalLevel).toBe("change");
+      expect(access.accessLevelFor(workshop.id)).toBe("change");
+      expect(access.requiresApprovalFor(workshop.id)).toBe(false);
+
+      // Global ask-first applies everywhere unless overridden per Space
+      core.setModuleConfig("agents", { globalMode: "enabled", settings: { access: "ask" } });
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "change" },
+      });
+      core.setModuleConfig("agents", { spaceId: health.id, enabled: false });
+      access = core.getAgentAccess();
+      expect(access.globalLevel).toBe("ask");
+      expect(access.accessLevelFor(null)).toBe("ask");
+      expect(access.accessLevelFor(workshop.id)).toBe("change");
+      expect(access.accessLevelFor(health.id)).toBe("none");
+
+      // Switching global mode to per_space must NOT inherit stale global "ask" into an enabled Space
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", { spaceId: health.id, enabled: true });
+      access = core.getAgentAccess();
+      expect(access.allowsGlobal).toBe(false);
+      expect(access.accessLevelFor(health.id)).toBe("change");
+    });
+
+    it("transparently turns writes into proposals in ask-first Spaces while keeping reads, comments, and work handoffs free", async () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      const openSpace = core.createSpace({ name: "Garden", template: "project" }).space;
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      core.setModuleConfig("habits", { spaceId: workshop.id, enabled: true });
+      core.setModuleConfig("pages", { globalMode: "enabled" });
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "ask" },
+      });
+      const existing = core.createItem({ spaceId: workshop.id, title: "Order parts" });
+      core.createHabit({ spaceId: workshop.id, title: "Clean bench", targetPerWeek: 5 });
+
+      const agent = await spawnAgent("codex");
+
+      // Space context and start_work tell the agent changes wait for the user
+      const askCtx = await agent.use("get_space_context", { space: "Workshop" });
+      expect(askCtx.access).toBe(ASK_FIRST_SPACE_ACCESS_MESSAGE);
+      const openCtx = await agent.use("get_space_context", { space: "Garden" });
+      expect(openCtx.access).toBeUndefined();
+
+      // Free actions: start_work, add_comment, ask_human, finish_work (needsReview: true)
+      const started = await agent.use("start_work", {
+        itemId: existing.id,
+        note: "Looking into it",
+      });
+      expect(started.access).toBe(ASK_FIRST_SPACE_ACCESS_MESSAGE);
+      expect(started.batchId).toBeTruthy();
+
+      const commented = await agent.use("add_comment", {
+        itemId: existing.id,
+        text: "Found the part number.",
+      });
+      expect(commented.added).toBe(true);
+
+      const asked = await agent.use("ask_human", {
+        itemId: existing.id,
+        question: "Order steel or brass?",
+      });
+      expect(asked.waitingOn).toBe("user");
+
+      const handedIn = await agent.use("finish_work", {
+        itemId: existing.id,
+        summary: "Drafted the order list",
+      });
+      expect(handedIn.waitingOn).toBe("user");
+      expect(core.listProposals({ status: "pending" })).toHaveLength(0);
+
+      // Write tools transparently become pending proposals
+      const created = await agent.use("create_item", { space: "Workshop", title: "Buy screws" });
+      expect(created).toMatchObject({ status: "waiting", message: "Waits for approval." });
+      expect(core.listItems({ spaceId: workshop.id })).toHaveLength(1);
+
+      const updated = await agent.use("update_item", {
+        itemIds: [existing.id],
+        priority: "high",
+      });
+      expect(updated).toMatchObject({ status: "waiting", message: "Waits for approval." });
+      expect(core.getItem(existing.id)?.priority).toBe("none");
+
+      const paged = await agent.use("write_page", {
+        space: "Workshop",
+        title: "Suppliers",
+        text: "Local hardware store",
+      });
+      expect(paged).toMatchObject({ status: "waiting", message: "Waits for approval." });
+      expect(core.listPages({ spaceId: workshop.id })).toHaveLength(0);
+
+      const ticked = await agent.use("log_habit", {
+        habitId: "Clean bench",
+        space: "Workshop",
+        date: TODAY,
+        done: true,
+      });
+      expect(ticked).toMatchObject({ status: "waiting", message: "Waits for approval." });
+
+      // Closing an item directly (needsReview: false) also waits for approval in ask-first mode
+      const closed = await agent.use("finish_work", {
+        itemId: existing.id,
+        summary: "Done without review",
+        needsReview: false,
+      });
+      expect(closed).toMatchObject({ status: "waiting", message: "Waits for approval." });
+
+      const pending = core.listProposals({ status: "pending" });
+      expect(pending.map((p) => p.commandId).sort()).toEqual([
+        "agents.finish_work",
+        "habits.log",
+        "items.create",
+        "items.update",
+        "pages.create",
+      ]);
+
+      // Approving one applies the change cleanly
+      const createProp = pending.find((p) => p.commandId === "items.create");
+      if (!createProp) throw new Error("Expected items.create proposal");
+      approveProposal(createProp.id);
+      expect(core.listItems({ spaceId: workshop.id }).map((i) => i.title)).toContain("Buy screws");
+
+      // Normal "change" Space still executes directly
+      const directGarden = await agent.use("create_item", {
+        space: "Garden",
+        title: "Plant bulbs",
+      });
+      expect(directGarden.title).toBe("Plant bulbs");
+      expect(directGarden.batchId).toBeTruthy();
+      expect(openSpace.id).toBeTruthy();
+    });
+
+    it("honors Standing Orders in ask-first Spaces and rejects the 6 removed dead commands", async () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      core.setModuleConfig("habits", { spaceId: workshop.id, enabled: true });
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "ask" },
+      });
+      core.createHabit({ spaceId: workshop.id, title: "Stretch", targetPerWeek: 5 });
+
+      // Dead standing order commands are rejected
+      for (const dead of [
+        "intake.capture",
+        "intake.triage",
+        "today.schedule_item",
+        "today.rollover",
+        "agents.ask_human",
+        "agents.finish_work",
+      ]) {
+        expect(() =>
+          core.createStandingOrder({
+            name: `Dead ${dead}`,
+            commandId: dead as never,
+            spaceId: null,
+            maxPerHour: 10,
+            enabled: true,
+          }),
+        ).toThrow();
+      }
+
+      // Standing orders for items.create and habits.log auto-approve direct calls in an ask-first Space
+      core.createStandingOrder({
+        name: "Agents may add items in Workshop without asking",
+        commandId: "items.create",
+        spaceId: workshop.id,
+        maxPerHour: 10,
+        enabled: true,
+      });
+      core.createStandingOrder({
+        name: "Agents may check off habits in Workshop without asking",
+        commandId: "habits.log",
+        spaceId: workshop.id,
+        maxPerHour: 10,
+        enabled: true,
+      });
+
+      const agent = await spawnAgent("codex");
+
+      const item = await agent.use("create_item", { space: "Workshop", title: "Auto item" });
+      expect(item.title).toBe("Auto item");
+      expect(item.batchId).toBeTruthy();
+      expect(core.listItems({ spaceId: workshop.id }).map((i) => i.title)).toContain("Auto item");
+
+      const ticked = await agent.use("log_habit", {
+        habitId: "Stretch",
+        space: "Workshop",
+        date: TODAY,
+        done: true,
+      });
+      expect(ticked.done).toBe(true);
+      expect(ticked.batchId).toBeTruthy();
+
+      // Undo works on auto-approved direct writes
+      const undone = await agent.use("undo_batch", { batchId: ticked.batchId });
+      expect(undone.undone.length).toBeGreaterThan(0);
+
+      // Pages without a standing order still wait for approval
+      const page = await agent.use("write_page", {
+        space: "Workshop",
+        title: "Needs OK",
+        text: "Hello",
+      });
+      expect(page).toMatchObject({ status: "waiting" });
+    });
+  });
+
+  describe("direct multi-day habit ticking, batch bulk limits, and uniform batch summaries (#117)", () => {
+    it("lets agents tick habits directly for one or multiple days with Undo and summarizes clearly", async () => {
+      const health = core.createSpace({ name: "Health", template: "habits" }).space;
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      core.createHabit({ spaceId: health.id, title: "Stretch", targetPerWeek: 5 });
+
+      const agent = await spawnAgent("claude-code");
+
+      // Multi-day direct tick
+      const multi = await agent.use("log_habit", {
+        habitId: "Stretch",
+        dates: ["2026-12-26", "2026-12-27", "2026-12-28"],
+        done: true,
+        note: "15 minutes",
+      });
+      expect(multi.dates).toEqual(["2026-12-26", "2026-12-27", "2026-12-28"]);
+      expect(multi.done).toBe(true);
+      expect(multi.batchId).toBeTruthy();
+
+      // Batch summary names the habit and day count
+      const batches = core.listBatches({ actorType: "agent" });
+      expect(batches[0]?.summary).toBe('Checked off "Stretch" for 3 days');
+
+      // Undo reverses all 3 days in one go
+      await agent.use("undo_batch", { batchId: multi.batchId });
+      const afterUndo = await agent.use("list_habits", {
+        space: "Health",
+        from: "2026-12-26",
+        to: "2026-12-28",
+      });
+      expect(afterUndo.habits[0].doneInRange).toBe(0);
+
+      // Multi-day proposal also works cleanly in one request
+      const prop = await agent.use("propose_action", {
+        action: "log_habit",
+        input: {
+          habitId: "Stretch",
+          dates: ["2026-12-26", "2026-12-27"],
+          done: true,
+        },
+        title: "Tick Stretch for weekend",
+      });
+      expect(prop.status).toBe("waiting");
+      const [pending] = core.listProposals({ status: "pending" });
+      if (!pending) throw new Error("Expected pending habit proposal");
+      const diffs = core.computeProposalDiffs([pending]);
+      expect(diffs[pending.id]?.fields.find((f) => f.field === "dateKeys")?.after).toBe(
+        "2026-12-26, 2026-12-27",
+      );
+    });
+
+    it("enforces the 25-item direct update limit across consecutive calls in the same batch", async () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      const items = Array.from({ length: 45 }, (_, i) =>
+        core.createItem({ spaceId: workshop.id, title: `Order part ${i + 1}` }),
+      );
+
+      const agent = await spawnAgent("claude-code");
+
+      // First call of 20 items succeeds
+      const first = await agent.use("update_item", {
+        itemIds: items.slice(0, 20).map((i) => i.id),
+        archived: true,
+      });
+      expect(first.updated).toBe(20);
+
+      // Second call of 20 items in the same chat batch (40 total > 25) is refused
+      const refused = await agent.fail("update_item", {
+        itemIds: items.slice(20, 40).map((i) => i.id),
+        archived: true,
+      });
+      expect(refused).toContain("at most 25 items");
+      expect(refused).toContain("b4work_propose_action");
+
+      // The second 20 items remained unarchived
+      for (const item of items.slice(20, 40)) {
+        expect(core.getItem(item.id)?.archivedAt).toBeNull();
+      }
+    });
+
+    it("summarizes uniform agent batches by action and Space instead of (+N more)", async () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      const items = Array.from({ length: 60 }, (_, i) =>
+        core.createItem({ spaceId: workshop.id, title: `Order part ${i + 1}` }),
+      );
+
+      const agent = await spawnAgent("claude-code");
+      const prop = await agent.use("propose_action", {
+        action: "update_item",
+        input: { itemIds: items.map((i) => i.id), archived: true },
+        title: "Archive all 60 workshop items",
+      });
+      expect(prop.status).toBe("waiting");
+      const [pending] = core.listProposals({ status: "pending" });
+      if (!pending) throw new Error("Expected pending bulk archive proposal");
+      approveProposal(pending.id);
+
+      const batches = core.listBatches({ actorType: "agent" });
+      expect(batches[0]?.summary).toBe("Archived 60 items in Workshop");
+
+      // Direct finishing batch also summarizes cleanly
+      const more = Array.from({ length: 4 }, (_, i) =>
+        core.createItem({ spaceId: workshop.id, title: `Check ${i + 1}` }),
+      );
+      await agent.use("update_item", {
+        itemIds: more.map((i) => i.id),
+        status: "done",
+      });
+      const updatedBatches = core.listBatches({ actorType: "agent" });
+      expect(updatedBatches[0]?.summary).toBe("Finished 4 items in Workshop");
+    });
+  });
+
+  describe("partial-workspace notices, honest refusals, and closed-Space leaks (#62)", () => {
+    it("tells agents when they see only part of the workspace without leaking closed Space names and closes blocker/file leaks", async () => {
+      core.setModuleConfig("pages", { globalMode: "enabled" });
+      core.setModuleConfig("intake", { globalMode: "enabled" });
+      const garden = core.createSpace({ name: "Garden", template: "project" }).space;
+      const books = core.createSpace({ name: "Books", template: "project" }).space;
+
+      // Save two files: one referenced in Garden, one referenced ONLY in Books
+      const gardenFile = addFile(core, {
+        name: "garden-plan.txt",
+        content: new TextEncoder().encode("Tulip beds"),
+      });
+      const booksFile = addFile(core, {
+        name: "secret-draft.txt",
+        content: new TextEncoder().encode("Unpublished chapter"),
+      });
+
+      const bookBlocker = core.createItem({
+        spaceId: books.id,
+        title: "Zebra cover",
+        description: `Draft: [secret-draft.txt](${booksFile.address})`,
+      });
+      const bookPage = core.createPage({
+        spaceId: books.id,
+        title: "Reading list",
+        contentMd: "Private notes",
+      });
+      const gardenTask = core.createItem({
+        spaceId: garden.id,
+        title: "Tulip bulbs",
+        description: `Plan: [garden-plan.txt](${gardenFile.address})`,
+        blockedByIds: [bookBlocker.id],
+      });
+      core.createItem({ spaceId: null, type: "intake", title: "Buy milk" });
+      core.upsertDailyLog({ dateKey: TODAY, contentMd: "Morning thoughts" });
+
+      // Restrict Agents to Per Space with only Garden open
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", { spaceId: garden.id, enabled: true });
+
+      const agent = await spawnAgent("claude-code");
+
+      // 1. Instructions say the agent sees only part of the workspace and never mention "Books"
+      const instructions = agent.client.getInstructions() ?? "";
+      expect(instructions).toContain("only part of this workspace");
+      expect(instructions).toContain("not outside of Spaces");
+      expect(instructions).not.toContain("Books");
+
+      // 2. Briefing includes visibility note and never leaks "Books"
+      const briefing = await agent.use("get_briefing");
+      expect(briefing.visibility).toContain("only part of this workspace");
+      expect(briefing.visibility).toContain("1 Space");
+      expect(briefing.visibility).toContain("outside of Spaces");
+      expect(JSON.stringify(briefing)).not.toContain("Books");
+
+      // 3. Prompts needing closed scopes ("triage_intake") are omitted
+      const { prompts } = await agent.client.listPrompts();
+      expect(prompts.map((p) => p.name)).not.toContain("triage_intake");
+      const weekly = await agent.client.getPrompt({ name: "weekly_review" });
+      const weeklyText = weekly.messages
+        .map((m) => (m.content as { text: string }).text)
+        .join("\n");
+      expect(weeklyText).toContain("open Spaces");
+
+      // 4. Honest refusals for Intake, daily log, hidden IDs, and unknown Space names
+      expect(await agent.fail("list_items", { intake: true })).toContain(
+        "Agents are only turned on in chosen Spaces, not outside of Spaces.",
+      );
+      expect(await agent.fail("get_page", { dailyLog: TODAY })).toContain(
+        "Agents are only turned on in chosen Spaces, not outside of Spaces.",
+      );
+
+      const hiddenItemErr = await agent.fail("get_item", { itemId: bookBlocker.id.slice(0, 8) });
+      expect(hiddenItemErr).toContain("Agents are switched off");
+      expect(hiddenItemErr).not.toContain("Books");
+      expect(hiddenItemErr).not.toContain("Zebra cover");
+
+      const hiddenPageErr = await agent.fail("get_page", { pageId: bookPage.id.slice(0, 8) });
+      expect(hiddenPageErr).toContain("Agents are switched off");
+      expect(hiddenPageErr).not.toContain("Books");
+      expect(hiddenPageErr).not.toContain("Reading list");
+
+      const missingSpaceErr = await agent.fail("get_space_context", { space: "Missing" });
+      expect(missingSpaceErr).toContain('There is no Space called "Missing" that agents can use.');
+      expect(missingSpaceErr).not.toContain("Books");
+
+      // 5. Leak 1 closed: closed-Space blocker is indicated without naming title or ID
+      const itemDetail = await agent.use("get_item", { itemId: gardenTask.id });
+      expect(itemDetail.blockedByHiddenItems).toBe("Blocked by an item that agents can't see");
+      expect(JSON.stringify(itemDetail)).not.toContain("Zebra cover");
+      expect(JSON.stringify(itemDetail)).not.toContain(bookBlocker.id.slice(0, 8));
+
+      const startErr = await agent.fail("start_work", { itemId: gardenTask.id });
+      expect(startErr).toContain("an item that agents can't see");
+      expect(startErr).not.toContain("Zebra cover");
+      expect(startErr).not.toContain(bookBlocker.id.slice(0, 8));
+
+      // 6. Leak 2 closed: file only referenced in closed Space is refused; file in Garden succeeds
+      const okFile = await agent.use("get_file", { address: gardenFile.address });
+      expect(okFile.text).toBe("Tulip beds");
+
+      const blockedFileErr = await agent.fail("get_file", { address: booksFile.address });
+      expect(blockedFileErr).not.toContain("Unpublished chapter");
+      expect(blockedFileErr).not.toContain("Books");
+
+      const rawFileRes = await app.request(booksFile.address, {
+        headers: { authorization: `Bearer ${AGENT_TOKEN}` },
+      });
+      expect(rawFileRes.status).toBe(403);
+      expect(await rawFileRes.text()).not.toContain("Unpublished chapter");
+    });
+  });
+});

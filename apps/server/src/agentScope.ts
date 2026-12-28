@@ -159,6 +159,15 @@ export function filterBootstrapForAgent(
     agentSpaceScope: access.scope,
   });
 
+  const agentScope =
+    !isUnrestricted || access.globalLevel === "ask"
+      ? {
+          allowsGlobal: access.allowsGlobal,
+          closedSpaceCount: access.closedSpaceCount,
+          globalLevel: access.globalLevel,
+        }
+      : undefined;
+
   return {
     ...publicPayload,
     backupProblem: null,
@@ -175,6 +184,7 @@ export function filterBootstrapForAgent(
     activeFocusSession,
     ...(t3 !== undefined ? { t3 } : {}),
     ...(answeredByUser.length > 0 ? { answeredByUser } : {}),
+    ...(agentScope ? { agentScope } : {}),
     counts,
   };
 }

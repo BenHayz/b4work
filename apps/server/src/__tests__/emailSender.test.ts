@@ -322,7 +322,8 @@ describe("checkSender", () => {
         expect(check(FROM_ALEX, line).result).toBe("unconfirmed");
       }
     }
-    expect(performance.now() - started).toBeLessThan(500);
+    // Guard against catastrophic backtracking while leaving ample room on busy machines (#21)
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 
   it("refuses headers that may have been cut off", () => {

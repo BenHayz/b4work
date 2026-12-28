@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -22,9 +23,22 @@ import {
   verifyPartialBackupFile,
   verifySqliteBackup,
 } from "./backup.ts";
+import {
+  type BackupEncryptionKeyRecord,
+  computeKeyId,
+  decryptAttachmentIntoDirAsync,
+  decryptBackupFileToPathSync,
+  deriveBackupMasterKeyAsync,
+  ENCRYPTED_ATTACHMENT_FILE_RE,
+  type EncryptedFileHeader,
+  inspectEncryptedHeaderSync,
+  keyIdsMatch,
+  readBackupKeyFile,
+} from "./backupCrypto.ts";
 import { EMAIL_SETTINGS_KEY } from "./email.ts";
 import { B4WorkError } from "./errors.ts";
 import { type CopiedFiles, copyNewFiles } from "./files.ts";
+import { isEncryptedBackupFilename } from "./offsiteCommon.ts";
 import { classifyStorageError } from "./storageErrors.ts";
 import { dropWaitingReplies } from "./t3.ts";
 import { T3_SETTINGS_KEY } from "./t3Settings.ts";
@@ -69,6 +83,8 @@ export async function restoreSqliteBackup(options: {
   now?: Date;
   /** Subfolder name identifying which computer the backup came from, if known. */
   backupComputerName?: string | null;
+  /** Password for restoring an encrypted off-site backup copy when the local key does not match. */
+  password?: string;
 }): Promise<BackupRestoreResult> {
   if (options.targetDbPath === ":memory:") {
     throw new B4WorkError("VALIDATION", "Cannot restore backup into an in-memory database");
@@ -83,16 +99,43 @@ export async function restoreSqliteBackup(options: {
     throw new B4WorkError("VALIDATION", "Backup source and target database are the same file");
   }
 
-  checkBackup(backupPath);
+  const encInspect = inspectEncryptedHeaderSync(backupPath);
+  const isEncrypted = encInspect.isEncrypted || isEncryptedBackupFilename(basename(backupPath));
+  const localKey = readBackupKeyFile(targetPath);
+
+  if (!isEncrypted) {
+    checkBackup(backupPath);
+  }
 
   const workDir = mkdtempSync(join(tmpdir(), "b4work-restore-"));
   const restoredPath = join(workDir, "restored.sqlite");
   let restored: B4WorkCore | null = null;
   try {
-    copyDatabaseFiles(backupPath, restoredPath);
+    const knownKeysByKeyId = new Map<string, Buffer>();
+    if (localKey) {
+      knownKeysByKeyId.set(localKey.keyId, Buffer.from(localKey.key, "base64"));
+    }
+
+    if (isEncrypted) {
+      const decryptedPath = join(workDir, "decrypted.sqlite");
+      const { header, masterKey } = decryptBackupFileToPathSync(backupPath, decryptedPath, {
+        password: options.password,
+        keyRecord: localKey,
+      });
+      knownKeysByKeyId.set(header.keyId, masterKey);
+      checkBackup(decryptedPath);
+      copyDatabaseFiles(decryptedPath, restoredPath);
+    } else {
+      copyDatabaseFiles(backupPath, restoredPath);
+    }
     restored = openAndUpgrade(restoredPath);
 
-    const files = await copyBackupFiles(backupPath, join(dirname(targetPath), "files"));
+    const files = await copyBackupFiles(backupPath, join(dirname(targetPath), "files"), {
+      isEncryptedBackup: isEncrypted,
+      password: options.password,
+      localKey,
+      knownKeysByKeyId,
+    });
     const current = setAsideCurrentData(targetPath, options.now);
     const backupComputerSettings = readComputerSettings(restored.conn.db);
     const notBroughtAlong = current.computerSettings
@@ -177,7 +220,16 @@ function resolveRealOrParent(targetPath: string): string {
   }
 }
 
-async function copyBackupFiles(backupPath: string, targetFilesDir: string): Promise<CopiedFiles> {
+async function copyBackupFiles(
+  backupPath: string,
+  targetFilesDir: string,
+  options: {
+    isEncryptedBackup: boolean;
+    password?: string;
+    localKey: BackupEncryptionKeyRecord | null;
+    knownKeysByKeyId: Map<string, Buffer>;
+  },
+): Promise<CopiedFiles> {
   const resolvedTarget = resolveRealOrParent(targetFilesDir);
   const candidates = [
     join(dirname(backupPath), "files"),
@@ -192,7 +244,71 @@ async function copyBackupFiles(backupPath: string, targetFilesDir: string): Prom
       continue;
     }
     if (resolveRealOrParent(candidate) === resolvedTarget) continue;
-    return copyNewFiles(candidate, targetFilesDir);
+
+    // 1. Copy any unencrypted content-addressed files
+    const plainResult = await copyNewFiles(candidate, targetFilesDir);
+    let copied = plainResult.copied;
+    const failed = [...plainResult.failed];
+
+    // 2. Decrypt any encrypted attachment files (`<32-hex>.enc`) back to their exact stored names
+    let encryptedNames: string[] = [];
+    try {
+      encryptedNames = readdirSync(candidate).filter((name) =>
+        ENCRYPTED_ATTACHMENT_FILE_RE.test(name),
+      );
+    } catch {
+      encryptedNames = [];
+    }
+
+    const canDecryptAny =
+      options.isEncryptedBackup || options.password !== undefined || options.localKey !== null;
+    if (encryptedNames.length > 0 && canDecryptAny) {
+      const derivedByParams = new Map<string, Buffer>();
+      const resolveKey = async (header: EncryptedFileHeader): Promise<Buffer | null> => {
+        const cached = options.knownKeysByKeyId.get(header.keyId);
+        if (cached) return cached;
+        if (options.localKey && keyIdsMatch(options.localKey.keyId, header.keyId)) {
+          const buf = Buffer.from(options.localKey.key, "base64");
+          options.knownKeysByKeyId.set(header.keyId, buf);
+          return buf;
+        }
+        if (options.password !== undefined) {
+          const paramKey = `${header.salt}:${header.n}:${header.r}:${header.p}`;
+          let derived = derivedByParams.get(paramKey);
+          if (!derived) {
+            derived = await deriveBackupMasterKeyAsync(options.password, {
+              salt: Buffer.from(header.salt, "base64"),
+              n: header.n,
+              r: header.r,
+              p: header.p,
+            });
+            derivedByParams.set(paramKey, derived);
+          }
+          if (keyIdsMatch(computeKeyId(derived), header.keyId)) {
+            options.knownKeysByKeyId.set(header.keyId, derived);
+            return derived;
+          }
+        }
+        return null;
+      };
+
+      for (const name of encryptedNames) {
+        const fullPath = join(candidate, name);
+        try {
+          const lst = lstatSync(fullPath);
+          if (lst.isSymbolicLink() || !lst.isFile()) continue;
+          const res = await decryptAttachmentIntoDirAsync(fullPath, targetFilesDir, resolveKey);
+          if (res.status === "copied") copied += 1;
+        } catch (err) {
+          failed.push({
+            filename: name,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    return { copied, failed };
   }
   return { copied: 0, failed: [] };
 }

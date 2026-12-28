@@ -378,8 +378,16 @@ export function resolveEffectiveModules(
       effectiveEnabled = spaceOverride !== null ? spaceOverride : (tplDefault ?? true);
     }
 
+    const globalSettings =
+      options?.spaceTemplate && manifest.id === "agents" && globalMode === "per_space"
+        ? (() => {
+            const { access: _omitAccess, ...rest } = globalCfg?.settings ?? {};
+            return rest;
+          })()
+        : (globalCfg?.settings ?? {});
+
     const settings: Record<string, unknown> = {
-      ...(globalCfg?.settings ?? {}),
+      ...globalSettings,
       ...(spaceCfg?.settings ?? {}),
     };
 

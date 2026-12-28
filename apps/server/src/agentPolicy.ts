@@ -46,8 +46,9 @@ export const AGENT_COMMAND_IDS: ReadonlySet<string> = new Set([
   "agents.finish_work",
   "events.undo_batch",
   "items.create",
+  "items.create_plan", // 25 items at most including subtasks (`enforceAgentPlanLimits`)
   "items.update",
-  "items.bulk_update", // 25 items at most (`enforceAgentBulkLimits`)
+  "items.bulk_update", // 25 items at most across a batch (`enforceAgentBulkLimits`)
   "items.duplicate",
   "items.skip_occurrence",
   "items.instantiate_template",
@@ -55,4 +56,25 @@ export const AGENT_COMMAND_IDS: ReadonlySet<string> = new Set([
   "pages.create",
   "pages.update",
   "pages.upsert_daily_log",
+  "habits.log",
 ]);
+
+/**
+ * Commands that remain directly executable even when a Space (or global scope) is set to
+ * "Look, and ask before changing" (`access: "ask"`). Everything else transparently becomes a
+ * proposal waiting for approval (unless auto-approved by an enabled Standing Order).
+ */
+export function isAgentAskFreeCommand(commandId: string, parsed: Record<string, unknown>): boolean {
+  switch (commandId) {
+    case "agents.start_work":
+    case "agents.ask_human":
+    case "items.add_comment":
+    case "events.undo_batch":
+      return true;
+    case "agents.finish_work":
+      // Handing work in for human review stays free; closing directly (`needsReview: false`) asks first
+      return parsed.needsReview !== false;
+    default:
+      return false;
+  }
+}
