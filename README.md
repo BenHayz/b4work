@@ -1,12 +1,48 @@
 # B4Work
 
-A modular, local-first, agent-native **project manager, daily life tracker, and MCP control plane** — uniting work, daily life, external senses, and coding agents in one calm **"Needs Me"** attention queue.
+B4Work keeps your tasks, projects, notes, and daily plan in one calm workspace on your own computer. AI agents can work alongside you in your Spaces, bring their questions to one **Needs me** queue, and wait for your approval before making risky changes.
 
-## Documentation
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/today-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/today-light.png">
+  <img alt="B4Work Today view showing Needs me, Due soon, and the day's plan" src="docs/screenshots/today-light.png">
+</picture>
 
-- [Architecture & Design SSOT](docs/ARCHITECTURE.md) — Core primitives, 10-module slot system, SQLite + FTS5 storage, scoped-token security model, MCP control plane & Standing Orders, Vault Mirror, and daemon scheduler.
-- [Changelog](CHANGELOG.md) — What each version brings.
-- [Roadmap](docs/ROADMAP.md) — What comes next.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/board-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/board-light.png">
+  <img alt="B4Work Space board view with columns, priorities, labels, and subtasks" src="docs/screenshots/board-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/agent-question-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/agent-question-light.png">
+  <img alt="B4Work open item panel showing an AI agent's question and quick-answer buttons" src="docs/screenshots/agent-question-light.png">
+</picture>
+
+## What sets B4Work apart
+
+- **On your computer:** runs locally on your own machine with no cloud service to depend on.
+- **No account:** open it and start working; nothing is tracked.
+- **Agents that ask:** connected agents work in the Spaces you allow, ask questions in *Needs me*, and wait for your approval before deleting or overwriting things.
+- **Undo for everything:** `⌘Z` (`Ctrl+Z`) and *History* take back your edits, bulk changes, imports, and what agents did.
+- **Your data as files:** one SQLite database, daily backups, JSON and Markdown exports, and an optional two-way Markdown folder for tools like Obsidian.
+
+## What leaves your computer
+
+**Nothing leaves your computer until you switch it on.** There is no account, no telemetry, and B4Work does not check for updates automatically unless you turn update checks on under *Settings → About*.
+
+When you choose to switch optional features on, here is what talks to the outside:
+
+- **Connected AI agents:** **What a connected agent reads goes to the company behind that agent.** You decide which Spaces agents can see under *Settings → Modules* and each Space's settings.
+- **GitHub:** reads issues assigned to you and pull requests waiting for your review through the `gh` command (nothing is changed on GitHub).
+- **Email:** checks an optional mailbox of its own over IMAP for tasks from approved senders (B4Work cannot send or delete mail).
+- **Remote pictures in pages:** pictures hosted on other websites stay hidden behind a button until you allow that site; in notes and comments they always stay as links.
+- **Update checks (optional):** checks GitHub Releases only when you click *Check for updates* or enable automatic checks under *Settings → About*.
+
+## Bringing tasks along
+
+Open *Settings → Import & export* (or run `b4work import <file>`) to bring in existing work from **Todoist** (CSV), **Trello** (JSON), **Linear** (CSV), **Plane** (CSV), any **CSV** file, **`.ics` calendars**, or a B4Work JSON export. You always see a preview of what will be added first, and every import can be undone in one click.
 
 ## Install
 
@@ -29,7 +65,7 @@ B4Work then runs at `http://127.0.0.1:4310` and starts whenever you log in. On a
 - **Shared computers:** anyone who uses this computer can open B4Work, from other accounts too. If you share a computer with other accounts, turn on *Ask for the key in a new browser* under *Settings → Connections* — new browsers will ask for your key once, while the Mac app and `b4work open` still sign you in
 - **From another computer:** run `b4work serve --host <address>` to reach B4Work from another computer on your network. A browser there shows the **Open B4Work** page and asks for the token from `~/.b4work/daemon.token` (or `B4WORK_TOKEN`). Terminal commands from another computer use `--host <address>` (or `B4WORK_URL`) with `B4WORK_TOKEN`
 - **Another port:** `b4work install --port 4400`
-- **Trouble starting:** `b4work status` says whether it runs, and `~/.b4work/daemon.log` says what went wrong
+- **Trouble starting:** `b4work status` says whether it runs, `b4work doctor` checks the database and backups, and `~/.b4work/daemon.log` says what went wrong
 - **Remove it:** `b4work uninstall`, and on a Mac also move the app to the Trash. Your data stays until you delete `~/.b4work`
 
 On a Linux without systemd, B4Work can't start by itself: run `b4work start` after you log in. On a server, `loginctl enable-linger` keeps it running while you are logged out.
@@ -45,7 +81,7 @@ B4Work is for one computer at a time: sharing a backup folder does not sync two 
 
 ## AI agents
 
-Claude Code, Codex, Cursor and other agents can work in B4Work: they read your lists, take items, ask what they need to know, and report back. *Settings → Connections* shows the agents on your computer, each with a **Connect** button. In a terminal, `b4work connect` does the same:
+Claude Code, Codex, Cursor, and other MCP agents can work in B4Work: they read your lists, take items, ask what they need to know, and report back. *Settings → Connections* shows the agents on your computer, each with a **Connect** button. In a terminal, `b4work connect` does the same:
 
 ```bash
 b4work connect              # Shows the agents on this computer, and how to connect any other
@@ -53,9 +89,9 @@ b4work connect claude-code
 b4work disconnect claude-code
 ```
 
-B4Work adds itself to the agent's own settings and changes nothing else in them. Before anything risky the agent has to ask you, and the **Agents** page shows and undoes what it did.
+B4Work adds itself to the agent's own settings and changes nothing else in them. Before anything risky the agent has to ask you, and the **Agents** page shows and undoes what it did. Remember that what a connected agent reads goes to the company behind that agent.
 
-**Starting them from B4Work:** if you use [T3 Code](https://t3.codes), switch it on under *Settings → Connections*. Items then have a button **Work on it**, which starts an agent in the background. What you reply on the item goes to its chat. [How that works](docs/ARCHITECTURE.md#agents-in-t3-code-optional).
+**Starting them from B4Work:** if you use [T3 Code](https://t3.codes), switch it on under *Settings → Connections*. Items then have a button **Work on it**, which starts an agent in the background. What you reply on the item goes to its chat. See [how that works](docs/ARCHITECTURE.md#agents-in-t3-code-optional).
 
 ## The command line
 
@@ -65,47 +101,21 @@ b4work add "Ship the release #work ~45m due:tomorrow"
 b4work help                                   # Everything else
 ```
 
-## GitHub and calendars (optional)
+## GitHub, calendars, and email (optional)
 
-*Settings → Connections* brings in GitHub issues and pull requests through the `gh` command, and shows your plan in other calendar apps. *Settings → Import & export* reads `.ics` calendar files.
+- **GitHub:** *Settings → Connections* brings in GitHub issues and pull requests through the `gh` command.
+- **Calendars:** *Settings → Connections* gives your calendar app a read-only feed of your plan and deadlines, and *Settings → Import & export* reads `.ics` calendar files.
+- **Email:** give B4Work a dedicated mailbox so mail from approved senders becomes items. See [Email setup](docs/EMAIL.md).
 
-## Email (optional)
+## Documentation
 
-Give B4Work a mailbox of its own, and mail from people you approve becomes items. Once an item is done, its thread moves out of the Inbox. B4Work can't send or delete mail.
-
-1. Make a mailbox for this, such as a new Gmail account. Switch on 2-Step Verification, then create an [app password](https://myaccount.google.com/apppasswords).
-2. In B4Work, open *Settings → Connections* and enter the address, the app password and the senders you approve. Or use the CLI, with the password in a file that you delete afterwards:
-
-   ```bash
-   b4work email setup --address tasks@example.com --from alex@example.com --password-file ~/app-password.txt
-   ```
-
-   For another mail provider, add `--imap-host <host>` (and `--imap-port <port>` or `--auth-server <name>` if needed).
-
-3. Send it a task, with its address in To or Cc. B4Work checks every 5 minutes. *Check now* looks right away.
-
-New mail can also start an agent, such as Claude Code. The command gets its task as input and has to reach B4Work over MCP:
-
-```bash
-b4work email agent -- claude --print --allowedTools "mcp__b4work__*"
-b4work email agent off
-```
-
-B4Work only trusts an address when the mailbox's own mail server confirms it. Mail that names an approved sender but isn't confirmed stays in the Inbox, and the settings say why. [How that works, and its limits](docs/ARCHITECTURE.md#email-optional).
-
-## Development
-
-```bash
-pnpm install
-pnpm dev           # Web app at http://localhost:5173, with data of its own in .b4work/dev.sqlite
-pnpm b4work help   # The b4work command from source (uses .b4work/dev.sqlite, never ~/.b4work unless --installed)
-pnpm verify        # Full local check: private-info, lint, build and tests (GitHub Actions runs this on PRs)
-pnpm test:e2e      # Builds the release in dist/b4work and tests it in a browser
-pnpm test:package  # Installs the release with npm and tries it out
-pnpm test:desktop  # Builds the Mac app in dist/desktop and tests it, without showing it
-```
-
-Keep your real data in the installed app, not in `pnpm dev`. [AGENTS.md](AGENTS.md) has the rules for changes.
+- [Guide](docs/guide/README.md) — Plain-language guide to spaces, dates, quick typing, agents, your data, and troubleshooting (also built into B4Work under **Help**).
+- [Email setup](docs/EMAIL.md) — Connecting an optional mailbox and starting an agent on new mail.
+- [Contributing](CONTRIBUTING.md) — Running from source, tests, screenshots, and pull requests.
+- [Security policy](SECURITY.md) — Reporting a security issue privately, threat model, and supported versions.
+- [Architecture](docs/ARCHITECTURE.md) — Core primitives, module system, storage, security model, and MCP control plane.
+- [Roadmap](docs/ROADMAP.md) — What comes next.
+- [Changelog](CHANGELOG.md) — What each version brings.
 
 ## License
 

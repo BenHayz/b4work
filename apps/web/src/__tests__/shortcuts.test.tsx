@@ -306,7 +306,14 @@ describe("the window with all shortcuts", () => {
       />,
     );
     expect(Object.keys(groups())).toEqual(["Anywhere", "In a list, or with an item open", "Go to"]);
-    expect(groups()["Go to"]).toEqual(["Intake", "Views", "Settings", "History", "Modules"]);
+    expect(groups()["Go to"]).toEqual([
+      "Intake",
+      "Views",
+      "Settings",
+      "History",
+      "Help",
+      "Modules",
+    ]);
     expect(groups()["In a list, or with an item open"]).not.toContain("Focus on it for 25 minutes");
 
     cleanup();

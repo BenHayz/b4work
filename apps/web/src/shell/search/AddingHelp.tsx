@@ -1,4 +1,5 @@
 import type { BootstrapPayload } from "@b4work/contracts";
+import { QUICK_CAPTURE_SYNTAX } from "@b4work/contracts/quickParse";
 import { isModuleOn, isModuleOnAnywhere } from "../../lib/modules.ts";
 
 /** What someone can write in the line besides the title. */
@@ -9,22 +10,24 @@ export function AddingHelp(props: {
 }) {
   const { bootstrap, place } = props;
   const slug = bootstrap.spaces[0]?.space.slug;
-  const details: [examples: string[], meaning: string][] = [
-    [["tomorrow", "next fri", "+3d"], "The day you plan to do it"],
-    [["due:fri", "due:+2w"], "The day it has to be done by"],
-    [["!urgent", "!high", "!low"], "How important it is"],
-    [[slug ? `#${slug}` : "#home"], "The Space it belongs to, or a label"],
-    [["~30m", "~2h"], "How long it takes"],
-    ...(isModuleOn(bootstrap, "today")
-      ? ([[["@morning", "@evening"], "The part of the day"]] satisfies typeof details)
-      : []),
-    [["every day", "every 2 weeks"], "How often it repeats"],
-    [
-      ["@me", "@other", ...(isModuleOnAnywhere(bootstrap, "agents") ? ["@agent"] : [])],
-      "Who has to do the next step",
-    ],
-    [['"tomorrow"', '"P1"'], "Keep a word as part of the title"],
-  ];
+  const todayOn = isModuleOn(bootstrap, "today");
+  const agentsOn = isModuleOnAnywhere(bootstrap, "agents");
+
+  const details: [examples: readonly string[], meaning: string][] = QUICK_CAPTURE_SYNTAX.flatMap(
+    (entry): [examples: readonly string[], meaning: string][] => {
+      if (entry.id === "day_slot" && !todayOn) return [];
+      if (entry.id === "space_or_label") {
+        return [[slug ? [`#${slug}`] : entry.shortExamples, entry.meaning]];
+      }
+      if (entry.id === "waiting_on") {
+        return [
+          [agentsOn ? [...entry.shortExamples, "@agent"] : entry.shortExamples, entry.meaning],
+        ];
+      }
+      return [[entry.shortExamples, entry.meaning]];
+    },
+  );
+
   return (
     <div className="space-y-3 p-2 text-ink-secondary">
       <p>

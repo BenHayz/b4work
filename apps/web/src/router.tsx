@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 import { LazyPageEditor } from "./editor/lazyPageEditor.ts";
+import { findHelpTopic, HELP_TOPICS } from "./help/sections.ts";
 import { ApiError, api, isNoAnswerError } from "./lib/api.ts";
 import { useTodayDateKey } from "./lib/date.ts";
 import { lazyRetry } from "./lib/lazyRetry.tsx";
@@ -49,6 +50,9 @@ import { ErrorBoundary } from "./ui/ErrorBoundary.tsx";
 const LazyHistoryView = lazyRetry(() =>
   import("./history/HistoryView.tsx").then((m) => ({ default: m.HistoryView })),
 );
+const LazyHelpView = lazyRetry(() =>
+  import("./help/HelpView.tsx").then((m) => ({ default: m.HelpView })),
+);
 const LazySettingsView = lazyRetry(() =>
   import("./settings/SettingsView.tsx").then((m) => ({ default: m.SettingsView })),
 );
@@ -74,6 +78,7 @@ const INITIAL_PRELOAD_TIMEOUT_MS = 1_000;
 export function preloadRouteViews(): void {
   void Promise.allSettled([
     LazyHistoryView.preload(),
+    LazyHelpView.preload(),
     LazySettingsView.preload(),
     LazySpaceView.preload(),
     LazySpaceSettingsPage.preload(),
@@ -104,6 +109,8 @@ export async function preloadInitialRoute(
       tasks.push(preloadGlobalModulePath("/today") ?? Promise.resolve());
     } else if (pathname === "/activity") {
       tasks.push(LazyHistoryView.preload());
+    } else if (pathname === "/help" || pathname.startsWith("/help/")) {
+      tasks.push(LazyHelpView.preload());
     } else if (pathname === "/views") {
       tasks.push(LazyViewsPage.preload());
     } else if (pathname === "/review") {
@@ -651,6 +658,23 @@ function SettingsRedirect() {
   return <Navigate to="/settings/$section" params={{ section: SETTINGS_SECTIONS[0].id }} replace />;
 }
 
+function HelpRoutePage() {
+  const { topic } = useParams({ from: "/help/$topic" });
+  const found = findHelpTopic(topic);
+  if (!found) return <HelpRedirect />;
+  return (
+    <ErrorBoundary resetKey={found.id} label={`Help: ${found.label}`}>
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading guide...</p>}>
+        <LazyHelpView topicId={found.id} />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function HelpRedirect() {
+  return <Navigate to="/help/$topic" params={{ topic: HELP_TOPICS[0].id }} replace />;
+}
+
 function HistoryRoutePage() {
   const { bootstrap, openItem } = useShell();
   const { openPage } = useOpenPage({ bootstrap, spaceId: null });
@@ -781,6 +805,18 @@ const settingsSectionRoute = createRoute({
   component: SettingsRoutePage,
 });
 
+const helpRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/help",
+  component: HelpRedirect,
+});
+
+const helpTopicRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/help/$topic",
+  component: HelpRoutePage,
+});
+
 const historyRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/activity",
@@ -834,6 +870,8 @@ const routeTree = rootRoute.addChildren([
   addRoute,
   settingsRoute,
   settingsSectionRoute,
+  helpRoute,
+  helpTopicRoute,
   historyRoute,
   viewsRoute,
   reviewRoute,

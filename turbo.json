@@ -9,6 +9,7 @@
     },
     "@b4work/web#build": {
       "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "../../docs/guide/**"],
       "outputs": ["dist/**"]
     },
     "typecheck": {
