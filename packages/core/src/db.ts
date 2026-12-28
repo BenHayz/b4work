@@ -1400,6 +1400,16 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE habits ADD COLUMN target_history_json TEXT NOT NULL DEFAULT '[]';
     `,
   },
+  {
+    id: 23,
+    namespace: "core",
+    name: "proposal_based_on_item_id",
+    // Records which source item (such as an email) prompted an agent proposal so approval cards
+    // can show its title, sender, and excerpt with a link instead of a raw UUID.
+    sql: `
+      ALTER TABLE proposals ADD COLUMN based_on_item_id TEXT REFERENCES items(id) ON DELETE SET NULL;
+    `,
+  },
 ];
 
 export class SqliteConnection {

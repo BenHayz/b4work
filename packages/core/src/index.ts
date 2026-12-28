@@ -82,12 +82,14 @@ export type {
   GithubQueryRunner,
   GithubSearchEntry,
   ParsedIcsEvent,
+  ParsedIcsInvitation,
 } from "./connectors.ts";
 export {
   checkGithubCliStatus,
   expandIcsEventOccurrences,
   formatGithubSyncError,
   parseIcsEvents,
+  parseIcsInvitation,
   syncGithubToCore,
   syncIcsToCore,
 } from "./connectors.ts";
@@ -111,6 +113,17 @@ export {
   takeEmailAgentStarts,
   updateEmailSettings,
 } from "./email.ts";
+export type { EmailInvitation, StoredEmailMeta } from "./emailText.ts";
+export {
+  dropQuotedHistory,
+  extractEmailAddress,
+  firstMeaningfulEmailLine,
+  formatInvitationLine,
+  isForwardSubject,
+  readItemEmailMeta,
+  splitForwardedEmail,
+  stripEmailSubjectPrefixes,
+} from "./emailText.ts";
 export type { CoreErrorCode } from "./errors.ts";
 export { B4WorkError, isB4WorkError } from "./errors.ts";
 export type {

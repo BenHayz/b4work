@@ -39,7 +39,7 @@ export class Changes {
   /** Asks the user first. Some changes they allow without being asked: those are made at once. */
   async propose(
     command: Command,
-    request: { title: string; fromOutside?: boolean },
+    request: { title: string; fromOutside?: boolean; basedOnItemId?: string },
   ): Promise<RequestOutcome> {
     const outcome = await this.#api.propose(command, request, this.#by(this.#next()));
     if (outcome.autoApproved && outcome.batchId) this.#remember(outcome.batchId);

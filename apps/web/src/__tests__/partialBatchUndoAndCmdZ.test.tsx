@@ -226,4 +226,42 @@ describe("Partial batch undo UI (#260) and non-undoable ⌘Z toast (#201)", () =
     fireEvent.click(openAgents);
     expect(onNavigate).toHaveBeenCalledWith("/agents");
   });
+
+  it("shows closing agent comments with their text under What agents did (#143)", async () => {
+    const batch: AgentBatchSummary = {
+      batchId: "agent-answer-batch",
+      actorType: "agent",
+      actorId: "claude-code",
+      threadId: null,
+      eventCount: 2,
+      undoableCount: 2,
+      redoableCount: 0,
+      isFullyUndone: false,
+      summary: 'Updated "What is still open?" (+1 more)',
+      firstCreatedAt: new Date(2026, 11, 26, 9, 0).toISOString(),
+      lastCreatedAt: new Date(2026, 11, 26, 9, 0).toISOString(),
+      events: [makeEvent({ entityId: "q-1", summary: 'Updated "What is still open?"' })],
+      comments: [
+        {
+          commentId: "c-1",
+          itemId: "q-1",
+          itemTitle: "What is still open for the school website?",
+          body: "Still open:\n- Update the contact page\n- Add the spring calendar",
+        },
+      ],
+    };
+
+    vi.spyOn(api, "listBatches").mockResolvedValue({ batches: [batch] });
+    const onOpenItem = vi.fn();
+    renderWithProviders(<BulkHarness onOpenItem={onOpenItem} />);
+
+    // Full comment text is visible without expanding "Show the changes"
+    await screen.findByText("Update the contact page");
+    expect(screen.getByText("Add the spring calendar")).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "What is still open for the school website?" }),
+    );
+    expect(onOpenItem).toHaveBeenCalledWith("q-1");
+  });
 });
