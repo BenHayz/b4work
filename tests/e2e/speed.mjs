@@ -85,14 +85,42 @@ test("two years of work and 10,000 items don't slow B4Work down", async (t) => {
       const doneButton = 'button[aria-label^="Mark "]'; // Only in a row that is complete
       await page.goto(`${baseUrl}/s/website?view=${view}`);
       await rows.first().waitFor();
-      const more = page.getByRole("button", { name: /^Load more/ });
-      for (let pages = 1; pages < 5; pages += 1) {
-        const remaining = Number((await more.innerText()).match(/\d+/)?.[0]);
-        await more.click();
-        await page.getByText(`Load more (${remaining - 200} remaining)`).waitFor();
-      }
-
       if (view === "list") await page.getByRole("button", { name: /^Done/ }).click();
+      const showOlder = page.getByRole("button", { name: "Show", exact: true });
+      if ((await showOlder.count()) > 0) {
+        await showOlder.first().click();
+        await showOlder.first().waitFor({ state: "hidden" });
+      }
+      await page
+        .getByRole("button", { name: "Loading..." })
+        .waitFor({ state: "hidden" })
+        .catch(() => {});
+
+      while ((await rows.count()) < 950) {
+        const before = await rows.count();
+        const topMore = page.getByRole("button", { name: /^Load more/ });
+        const sectionMore =
+          view === "list"
+            ? page
+                .getByRole("region", { name: "Done" })
+                .getByRole("button", { name: /^Load \d+ more$/ })
+            : view === "kanban"
+              ? page
+                  .getByRole("region", { name: "Done column" })
+                  .getByRole("button", { name: /^\d+ more$/ })
+              : page.getByRole("button", { name: /^Load next \d+$/ });
+        if ((await topMore.count()) > 0) {
+          await topMore.click();
+        } else if ((await sectionMore.count()) > 0) {
+          await sectionMore.click();
+        } else {
+          break;
+        }
+        await waitUntil(
+          () => rows.count(),
+          (count) => count > before,
+        );
+      }
 
       // Every item is there, but only those near the screen have more than their title
       assert.ok((await rows.count()) > 900); // Canceled work is closed

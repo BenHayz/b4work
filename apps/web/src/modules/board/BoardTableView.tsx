@@ -10,7 +10,7 @@ import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contra
 import { capitalize } from "@b4work/contracts/words";
 import { ArrowDown, ArrowUp, Columns3 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { dayInWords, useTodayDateKey } from "../../lib/date.ts";
+import { dayInWords, formatDoneDate, formatDoneTooltip, useTodayDateKey } from "../../lib/date.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { sortItems } from "../../lib/sortItems.ts";
 import { useUpdateItem } from "../../lib/useItemMutations.ts";
@@ -29,6 +29,7 @@ import { usePopover } from "../../ui/usePopover.ts";
 import { FieldValue } from "../custom-fields/FieldValue.tsx";
 import type { SpaceViewProps } from "../types.ts";
 import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
+import { OlderDoneLine } from "./OlderDoneLine.tsx";
 import { DEFAULT_SORT } from "./spaceFilters.ts";
 import { type SpaceList, useSpaceList } from "./useSpaceList.ts";
 import { ViewOptions } from "./ViewOptions.tsx";
@@ -211,7 +212,9 @@ export default function BoardTableView(props: SpaceViewProps) {
                 >
                   {props.filtering?.isFiltering
                     ? "No items match these filters."
-                    : "No items yet. Add the first one above."}
+                    : (props.hiddenCompletedCount ?? 0) > 0
+                      ? "Nothing open or done in the last two weeks."
+                      : "No items yet. Add the first one above."}
                 </td>
               </tr>
             )}
@@ -220,6 +223,15 @@ export default function BoardTableView(props: SpaceViewProps) {
             ))}
           </tbody>
         </table>
+        {(props.hiddenCompletedCount ?? 0) > 0 && props.recentCompletedCutoff && (
+          <OlderDoneLine
+            count={props.hiddenCompletedCount ?? 0}
+            cutoffDateKey={props.recentCompletedCutoff}
+            todayKey={todayKey}
+            onShow={props.onShowOlderCompleted}
+            className="border-t border-border-subtle px-3 py-2"
+          />
+        )}
       </div>
 
       <BulkSelectionBar view={props} selection={selection} />
@@ -246,6 +258,8 @@ function TableRow(props: { item: Item; table: Table }) {
   const isFocused = list.focusedId === item.id;
   const isCanceled = statuses.find((st) => st.id === item.statusId)?.group === "canceled";
   const isClosed = Boolean(item.completedAt) || isCanceled;
+  const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, todayKey) : null;
+  const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
   // Cells that stay in place cover the others, so they can't be see-through
   const stickyCell = `sticky ${
     isSelected || isFocused ? "bg-surface-card" : "bg-surface-elevated group-hover:bg-surface-card"
@@ -309,7 +323,7 @@ function TableRow(props: { item: Item; table: Table }) {
               {item.title}
             </button>
             {isNear && (
-              <div className="mt-1 flex flex-wrap gap-1 empty:hidden">
+              <div className="mt-1 flex flex-wrap items-center gap-1 empty:hidden">
                 <ItemBadges
                   // The rest has a column of its own
                   item={{
@@ -326,6 +340,11 @@ function TableRow(props: { item: Item; table: Table }) {
                   blockingCount={view.activeBlockingCounts?.[item.id]}
                   subtaskCount={view.subtaskCounts[item.id]}
                 />
+                {doneLabel && (
+                  <span title={doneTooltip} className="text-2xs text-ink-muted">
+                    {doneLabel}
+                  </span>
+                )}
               </div>
             )}
           </div>

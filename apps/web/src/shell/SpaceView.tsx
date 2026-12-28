@@ -1,4 +1,10 @@
-import type { BootstrapPayload, Label, PinnedEntry, SpaceWithMeta } from "@b4work/contracts";
+import type {
+  BootstrapPayload,
+  Label,
+  PinnedEntry,
+  SpaceWithMeta,
+  Status,
+} from "@b4work/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Settings2 } from "lucide-react";
@@ -9,6 +15,7 @@ import { readItemTemplates } from "../lib/itemTemplates.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { readStored, writeStored } from "../lib/useStoredState.ts";
 import { AddItemForm } from "../modules/board/AddItemForm.tsx";
+import { ArchiveDoneDialog } from "../modules/board/ArchiveDoneDialog.tsx";
 import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
 import { NO_FILTERS } from "../modules/board/spaceFilters.ts";
 import { useSpaceFilters } from "../modules/board/useSpaceFilters.ts";
@@ -96,6 +103,14 @@ export function SpaceView(props: {
       ),
     [statuses],
   );
+  const doneStatusIds = useMemo(
+    () => new Set(statuses.filter((st) => st.group === "done").map((st) => st.id)),
+    [statuses],
+  );
+
+  const [showOlderForSpaceId, setShowOlderForSpaceId] = useState<string | null>(null);
+  const showOlderCompleted = showOlderForSpaceId === space.id;
+  const [archiveStatus, setArchiveStatus] = useState<Status | null>(null);
 
   const filtering = useSpaceFilters(props.entry, labels);
   const found = useSpaceItems(
@@ -104,7 +119,11 @@ export function SpaceView(props: {
     showsItems,
     closedStatusIds,
     activeViewId === "table" ? filtering.sort : undefined,
-    { allowSubtasks: activeViewId === "list" || activeViewId === "table" },
+    {
+      allowSubtasks: activeViewId === "list" || activeViewId === "table",
+      doneStatusIds,
+      showOlderCompleted,
+    },
   );
   const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
 
@@ -195,12 +214,12 @@ export function SpaceView(props: {
           statuses={statuses}
           labels={labels}
           showAgent={agentsEnabled}
-          count={showsItems && found.isLoaded ? found.count : undefined}
+          counts={showsItems && found.isLoaded ? found.counts : undefined}
           optionsRef={setOptionsSlot}
         />
       )}
 
-      {showsItems && found.isLoaded && (found.remaining > 0 || found.retry) && (
+      {showsItems && found.isLoaded && (found.hasMissingOpenItems || found.retry) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink-secondary">
           <span>
             Showing {found.items.length} of {found.count} items
@@ -265,6 +284,13 @@ export function SpaceView(props: {
               pins={props.pins}
               items={found.items}
               groupCounts={found.groupCounts}
+              hiddenCompletedCount={found.hiddenCompletedCount}
+              hiddenCompletedByStatus={found.hiddenCompletedByStatus}
+              recentCompletedCutoff={found.recentCompletedCutoff}
+              showOlderCompleted={showOlderCompleted}
+              onShowOlderCompleted={() => setShowOlderForSpaceId(space.id)}
+              onArchiveDone={setArchiveStatus}
+              hasLoadError={Boolean(found.retry)}
               onLoadGroupMore={found.loadGroupMore}
               isLoadingMore={found.isLoadingMore}
               loadingGroupKeys={found.loadingGroupKeys}
@@ -296,6 +322,14 @@ export function SpaceView(props: {
             {found.isLoadingMore ? "Loading..." : `Load next ${Math.min(200, found.remaining)}`}
           </button>
         </div>
+      )}
+
+      {archiveStatus && (
+        <ArchiveDoneDialog
+          entry={props.entry}
+          status={archiveStatus}
+          onClose={() => setArchiveStatus(null)}
+        />
       )}
     </div>
   );

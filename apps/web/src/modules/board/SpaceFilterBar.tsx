@@ -1,6 +1,5 @@
 import type { Label, SpaceSavedView, Status } from "@b4work/contracts";
 import { sanitizeLabelColor } from "@b4work/contracts/labels";
-import { countOf } from "@b4work/contracts/words";
 import { ListFilter, X } from "lucide-react";
 import { useState } from "react";
 import { BLOCKED_STATES, DUE_WINDOWS } from "../../lib/filterChoices.ts";
@@ -15,6 +14,15 @@ import { Switch } from "../../ui/Switch.tsx";
 import { usePopover } from "../../ui/usePopover.ts";
 import { type ActiveFilter, describeFilters } from "./spaceFilters.ts";
 import type { SpaceFiltersController } from "./useSpaceFilters.ts";
+import type { SpaceItemCounts } from "./useSpaceItems.ts";
+
+export function formatSpaceItemCounts(counts: SpaceItemCounts): string {
+  const parts: string[] = [];
+  if (counts.open > 0) parts.push(`${counts.open} open`);
+  if (counts.done > 0) parts.push(`${counts.done} done`);
+  if (counts.canceled > 0) parts.push(`${counts.canceled} canceled`);
+  return parts.length > 0 ? parts.join(" · ") : "0 items";
+}
 
 /** What shows on the page of a Space: a search, filters, saved views, and the view's own controls. */
 export function SpaceFilterBar(props: {
@@ -22,8 +30,8 @@ export function SpaceFilterBar(props: {
   statuses: readonly Status[];
   labels: readonly Label[];
   showAgent: boolean;
-  /** How many items match. Views that load their own items don't say. */
-  count?: number;
+  /** How many open and finished items match. Views that load their own items don't say. */
+  counts?: SpaceItemCounts;
   optionsRef: (element: HTMLElement | null) => void;
 }) {
   const { filtering } = props;
@@ -45,9 +53,9 @@ export function SpaceFilterBar(props: {
         />
         <SavedViews filtering={filtering} />
         <div className="ml-auto flex items-center gap-2">
-          {props.count !== undefined && (
-            <span aria-live="polite" className="shrink-0 text-xs text-ink-muted">
-              {countOf(props.count, "item")}
+          {props.counts !== undefined && (
+            <span aria-live="polite" className="shrink-0 text-xs text-ink-muted tabular-nums">
+              {formatSpaceItemCounts(props.counts)}
             </span>
           )}
           <div ref={props.optionsRef} className="contents" />

@@ -6,6 +6,9 @@ import type {
   AnsweredByUserItem,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  ArchiveDoneItemsInput,
+  ArchiveDoneItemsPreview,
+  ArchiveDoneItemsResult,
   AskHumanInput,
   BackupOffsiteConfig,
   BackupRestoreResult,
@@ -799,11 +802,21 @@ export class B4WorkCore {
     return itemsDomain.countItems(this.ctx, filter);
   }
 
+  countItemTotals(filter: ListItemsFilter = {}): itemsDomain.ItemStateTotals {
+    return itemsDomain.countItemTotals(this.ctx, filter);
+  }
+
+  countHiddenCompleted(filter: ListItemsFilter = {}): {
+    count: number;
+    byStatus: Record<string, number>;
+  } {
+    return itemsDomain.countHiddenCompleted(this.ctx, filter);
+  }
+
   countItemGroups(
     filter: ListItemsFilter = {},
     options: { dateKey?: string } = {},
-  ): {
-    total: number;
+  ): itemsDomain.ItemStateTotals & {
     groupCounts: ItemGroupCounts;
   } {
     return itemsDomain.countItemGroups(this.ctx, filter, options);
@@ -876,6 +889,21 @@ export class B4WorkCore {
     options: MutationOptions = {},
   ): BulkDeleteItemsResult {
     return itemsDomain.bulkDeleteItems(this.ctx, input, options);
+  }
+
+  previewArchiveDoneItems(input: {
+    spaceId: string;
+    statusId: string;
+    dateKey?: string;
+  }): ArchiveDoneItemsPreview {
+    return itemsDomain.previewArchiveDoneItems(this.ctx, input);
+  }
+
+  archiveDoneItems(
+    input: ArchiveDoneItemsInput,
+    options: MutationOptions = {},
+  ): ArchiveDoneItemsResult {
+    return itemsDomain.archiveDoneItems(this.ctx, input, options);
   }
 
   duplicateItem(input: DuplicateItemInput, options: MutationOptions = {}): DuplicateItemResult {

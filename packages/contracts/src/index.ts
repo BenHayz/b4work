@@ -1014,6 +1014,44 @@ export const BulkDeleteItemsResultSchema = z.object({
 });
 export type BulkDeleteItemsResult = z.infer<typeof BulkDeleteItemsResultSchema>;
 
+export const ArchiveDoneAgeSchema = z.enum(["week", "month", "three_months", "all"]);
+export type ArchiveDoneAge = z.infer<typeof ArchiveDoneAgeSchema>;
+
+export const ArchiveDoneItemsInputSchema = z.object({
+  spaceId: z.string().min(1),
+  statusId: z.string().min(1),
+  olderThan: ArchiveDoneAgeSchema,
+  dateKey: DateKeySchema.optional(),
+});
+export type ArchiveDoneItemsInput = z.infer<typeof ArchiveDoneItemsInputSchema>;
+
+export const ArchiveDoneItemsPreviewSchema = z.object({
+  spaceId: z.string(),
+  statusId: z.string(),
+  statusName: z.string(),
+  dateKey: DateKeySchema,
+  counts: z.object({
+    week: z.number().int().min(0),
+    month: z.number().int().min(0),
+    three_months: z.number().int().min(0),
+    all: z.number().int().min(0),
+  }),
+  cutoffs: z.object({
+    week: DateKeySchema,
+    month: DateKeySchema,
+    three_months: DateKeySchema,
+  }),
+  hasMarkdownFolder: z.boolean(),
+});
+export type ArchiveDoneItemsPreview = z.infer<typeof ArchiveDoneItemsPreviewSchema>;
+
+export const ArchiveDoneItemsResultSchema = z.object({
+  batchId: z.string(),
+  archivedCount: z.number().int().min(0),
+  affectedSubtasks: z.number().int().min(0).optional(),
+});
+export type ArchiveDoneItemsResult = z.infer<typeof ArchiveDoneItemsResultSchema>;
+
 // ---------------------------------------------------------------------------
 // Reusable Space Item Templates (with Atomic Subtask Checklists)
 // ---------------------------------------------------------------------------
@@ -2062,6 +2100,8 @@ export const ListItemsQuerySchema = z.object({
   updatedBefore: DateKeySchema.optional(),
   completedFrom: DateKeySchema.optional(),
   completedTo: DateKeySchema.optional(),
+  /** Local day (YYYY-MM-DD): keeps open items and completed items finished on or after this day. */
+  recentCompletedFrom: DateKeySchema.optional(),
   waitingOn: commaList(z.union([WaitingOnFilterSchema, z.literal("any")]), 6).optional(),
   unscheduled: z.enum(["true", "false"]).optional(),
   repeating: z.enum(["true", "false"]).optional(),

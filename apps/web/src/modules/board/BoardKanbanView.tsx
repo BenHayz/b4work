@@ -6,12 +6,12 @@ import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
-import { type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Archive, ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
-import { useTodayDateKey } from "../../lib/date.ts";
+import { formatDoneDate, formatDoneTooltip, useTodayDateKey } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useToast } from "../../lib/toast.tsx";
 import { useCompleteOpenSubtasks } from "../../lib/useCompleteOpenSubtasks.ts";
@@ -26,10 +26,12 @@ import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
 import { CompleteButton } from "../../ui/CompleteButton.tsx";
 import { ItemBadges } from "../../ui/ItemBadges.tsx";
+import { Menu } from "../../ui/Menu.tsx";
 import { SelectBox } from "../../ui/SelectBox.tsx";
 import { SelectToggle } from "../../ui/SelectToggle.tsx";
 import type { SpaceViewProps } from "../types.ts";
 import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
+import { OlderDoneLine } from "./OlderDoneLine.tsx";
 import { useAddItem } from "./useAddItem.ts";
 import { ViewOptions } from "./ViewOptions.tsx";
 
@@ -99,7 +101,10 @@ export default function BoardKanbanView(props: SpaceViewProps) {
     if (!props.groupCounts) return loaded;
     return Math.max(loaded, props.groupCounts.status[statusId] ?? 0);
   };
-  const emptyIds = statuses.filter((st) => columnTotal(st.id) === 0).map((st) => st.id);
+  const columnHidden = (statusId: string) => props.hiddenCompletedByStatus?.[statusId] ?? 0;
+  const emptyIds = statuses
+    .filter((st) => columnTotal(st.id) + columnHidden(st.id) === 0)
+    .map((st) => st.id);
 
   const openColumns = statuses
     .filter((st) => !isCollapsed(st.id))
@@ -236,12 +241,14 @@ export default function BoardKanbanView(props: SpaceViewProps) {
           {statuses.map((status) => {
             const colItems = columns.get(status.id) ?? [];
             const total = columnTotal(status.id);
+            const hidden = columnHidden(status.id);
             return isCollapsed(status.id) ? (
               <CollapsedColumn
                 key={status.id}
                 status={status}
                 items={colItems}
                 total={total}
+                hidden={hidden}
                 onExpand={() => setCollapsed(status.id, false)}
               />
             ) : (
@@ -250,6 +257,7 @@ export default function BoardKanbanView(props: SpaceViewProps) {
                 status={status}
                 items={colItems}
                 total={total}
+                hidden={hidden}
                 card={card}
                 onCollapse={() => setCollapsed(status.id, true)}
               />
@@ -298,20 +306,29 @@ function placeBetween(item: Item, statusId: string, others: Item[], index: numbe
   return [{ id: item.id, statusId, position }];
 }
 
-function ColumnCount(props: { status: Status; loaded: number; total: number; compact?: boolean }) {
-  const { status, loaded, total, compact } = props;
-  const isMany = status.group === "in_progress" && total > MANY_IN_PROGRESS;
+function ColumnCount(props: {
+  status: Status;
+  loaded: number;
+  total: number;
+  hidden: number;
+  compact?: boolean;
+}) {
+  const { status, loaded, total, hidden, compact } = props;
+  const displayTotal = total + hidden;
+  const isMany = status.group === "in_progress" && displayTotal > MANY_IN_PROGRESS;
   const partial = loaded < total;
-  const label = !compact && partial ? `${loaded} of ${total}` : String(total);
+  const label = !compact && partial ? `${loaded} of ${displayTotal}` : String(displayTotal);
   const title = isMany
     ? "That is a lot to have in progress at once"
     : partial
-      ? `${loaded} of ${total} loaded`
-      : undefined;
+      ? `${loaded} of ${displayTotal} loaded`
+      : hidden > 0
+        ? `${loaded} from the last two weeks, ${hidden} older`
+        : undefined;
   return (
     <span
       title={title}
-      className={`shrink-0 rounded px-1.5 py-0.5 text-2xs ${
+      className={`shrink-0 rounded px-1.5 py-0.5 text-2xs tabular-nums ${
         isMany ? "bg-amber-500/15 font-medium text-amber-200" : "text-ink-muted"
       }`}
     >
@@ -324,9 +341,10 @@ function CollapsedColumn(props: {
   status: Status;
   items: Item[];
   total: number;
+  hidden: number;
   onExpand: () => void;
 }) {
-  const { status, items, total } = props;
+  const { status, items, total, hidden } = props;
   const { setNodeRef, isTarget } = useDropGroup(status.id, items);
   return (
     <section
@@ -351,7 +369,7 @@ function CollapsedColumn(props: {
           className="h-2.5 w-2.5 shrink-0 rounded-full"
           style={{ backgroundColor: status.color }}
         />
-        <ColumnCount status={status} loaded={items.length} total={total} compact />
+        <ColumnCount status={status} loaded={items.length} total={total} hidden={hidden} compact />
         <span className="b4-bidi flex-1 text-xs font-semibold [writing-mode:vertical-rl]">
           {status.name}
         </span>
@@ -364,10 +382,12 @@ function Column(props: {
   status: Status;
   items: Item[];
   total: number;
+  hidden: number;
   card: CardContext;
   onCollapse: () => void;
 }) {
-  const { status, items, total } = props;
+  const { status, items, total, hidden } = props;
+  const { view } = props.card;
   const { setNodeRef, isTarget } = useDropGroup(status.id, items);
   const [isAdding, setIsAdding] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -379,7 +399,30 @@ function Column(props: {
   });
   const missing = Math.max(0, total - items.length);
   const groupKey = `status:${status.id}`;
-  const isLoadingGroup = props.card.view.loadingGroupKeys?.has(groupKey) ?? false;
+  const isLoadingGroup = view.loadingGroupKeys?.has(groupKey) ?? false;
+
+  useEffect(() => {
+    if (
+      view.showOlderCompleted &&
+      status.group === "done" &&
+      items.length === 0 &&
+      missing > 0 &&
+      !isLoadingGroup &&
+      !view.hasLoadError
+    ) {
+      view.onLoadGroupMore?.({ key: groupKey, filter: { statusId: [status.id] } });
+    }
+  }, [
+    view.showOlderCompleted,
+    status.group,
+    status.id,
+    items.length,
+    missing,
+    isLoadingGroup,
+    view.hasLoadError,
+    view.onLoadGroupMore,
+    groupKey,
+  ]);
 
   function closeAddForm(): void {
     flushSync(() => setIsAdding(false));
@@ -401,8 +444,24 @@ function Column(props: {
           style={{ backgroundColor: status.color }}
         />
         <h2 className="b4-bidi truncate text-xs font-semibold text-ink-primary">{status.name}</h2>
-        <ColumnCount status={status} loaded={items.length} total={total} />
-        <div className="ml-auto flex shrink-0 text-ink-secondary">
+        <ColumnCount status={status} loaded={items.length} total={total} hidden={hidden} />
+        <div className="ml-auto flex shrink-0 items-center text-ink-secondary">
+          {status.group === "done" && view.onArchiveDone && (
+            <Menu
+              label={`Actions for ${status.name}`}
+              groups={[
+                {
+                  entries: [
+                    {
+                      label: "Archive what is done…",
+                      icon: Archive,
+                      onSelect: () => view.onArchiveDone?.(status),
+                    },
+                  ],
+                },
+              ]}
+            />
+          )}
           <button
             type="button"
             aria-expanded={true}
@@ -427,7 +486,7 @@ function Column(props: {
         </div>
       </header>
 
-      {isAdding && <AddCardForm view={props.card.view} status={status} onClose={closeAddForm} />}
+      {isAdding && <AddCardForm view={view} status={status} onClose={closeAddForm} />}
 
       <SortableContext items={itemIds} strategy={verticalListSortingStrategy}>
         <div
@@ -438,12 +497,12 @@ function Column(props: {
           {items.map((item) => (
             <CardPlace key={item.id} item={item} card={props.card} />
           ))}
-          {missing > 0 && props.card.view.onLoadGroupMore && (
+          {missing > 0 && view.onLoadGroupMore && (
             <button
               type="button"
               disabled={isLoadingGroup}
               onClick={() =>
-                props.card.view.onLoadGroupMore?.({
+                view.onLoadGroupMore?.({
                   key: groupKey,
                   filter: { statusId: [status.id] },
                 })
@@ -452,6 +511,15 @@ function Column(props: {
             >
               {isLoadingGroup ? "Loading..." : `${missing} more`}
             </button>
+          )}
+          {hidden > 0 && view.recentCompletedCutoff && (
+            <OlderDoneLine
+              count={hidden}
+              cutoffDateKey={view.recentCompletedCutoff}
+              todayKey={props.card.todayKey}
+              onShow={view.onShowOlderCompleted}
+              className="rounded-md border border-border-subtle bg-surface-card px-2.5 py-2"
+            />
           )}
         </div>
       </SortableContext>
@@ -580,6 +648,8 @@ function CardPlace(props: { item: Item; card: CardContext }) {
   const { view, selection } = card;
   const canceled = view.space.statuses.find((st) => st.id === item.statusId)?.group === "canceled";
   const isClosed = Boolean(item.completedAt) || canceled;
+  const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, card.todayKey) : null;
+  const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
   const isSelected = selection.isSelected(item.id);
   const activeSortable = isNear ? sortable : null;
 
@@ -637,7 +707,7 @@ function CardPlace(props: { item: Item; card: CardContext }) {
         </div>
         {isNear && (
           <>
-            <div className="mt-2 flex flex-wrap gap-1.5 empty:hidden">
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 empty:hidden">
               <ItemBadges
                 item={item}
                 closed={isClosed}
@@ -649,6 +719,11 @@ function CardPlace(props: { item: Item; card: CardContext }) {
                 subtaskCount={view.subtaskCounts[item.id]}
                 fields={card.fields}
               />
+              {doneLabel && (
+                <span title={doneTooltip} className="text-2xs text-ink-muted">
+                  {doneLabel}
+                </span>
+              )}
             </div>
             <div
               className={`absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded bg-surface-card p-1 ${
@@ -690,6 +765,8 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
   const { view } = card;
   const canceled = view.space.statuses.find((st) => st.id === item.statusId)?.group === "canceled";
   const isClosed = Boolean(item.completedAt) || canceled;
+  const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, card.todayKey) : null;
+  const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
   return (
     <>
       <div className="flex items-start gap-2">
@@ -710,7 +787,7 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
           {item.title}
         </button>
       </div>
-      <div className="mt-2 flex flex-wrap gap-1.5 empty:hidden">
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 empty:hidden">
         <ItemBadges
           item={item}
           closed={isClosed}
@@ -722,6 +799,11 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
           subtaskCount={view.subtaskCounts[item.id]}
           fields={card.fields}
         />
+        {doneLabel && (
+          <span title={doneTooltip} className="text-2xs text-ink-muted">
+            {doneLabel}
+          </span>
+        )}
       </div>
     </>
   );

@@ -1547,6 +1547,28 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json(result);
   });
 
+  app.get("/api/spaces/:spaceId/archive-done/preview", (c) => {
+    const spaceId = c.req.param("spaceId");
+    const statusId = z
+      .string()
+      .min(1)
+      .parse(c.req.query("statusId") ?? "");
+    const rawDate = c.req.query("date");
+    const dateKey = rawDate ? DateKeySchema.parse(rawDate) : undefined;
+    return c.json(core.previewArchiveDoneItems({ spaceId, statusId, dateKey }));
+  });
+
+  app.post("/api/spaces/:spaceId/archive-done", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const result = commands.execute(
+      "items.archive_done",
+      { ...body, spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
   app.get("/api/spaces/:spaceId/fields/deleted", (c) => {
     const spaceId = c.req.param("spaceId");
     core.assertModuleEnabled("custom_fields", spaceId);
@@ -1755,6 +1777,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       updatedBefore: c.req.query("updatedBefore") || undefined,
       completedFrom: c.req.query("completedFrom") || undefined,
       completedTo: c.req.query("completedTo") || undefined,
+      recentCompletedFrom: c.req.query("recentCompletedFrom") || undefined,
       waitingOn: c.req.query("waitingOn"),
       unscheduled: c.req.query("unscheduled") || undefined,
       repeating: c.req.query("repeating") || undefined,
@@ -1823,6 +1846,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       updatedBefore: parsed.updatedBefore,
       completedFrom: parsed.completedFrom,
       completedTo: parsed.completedTo,
+      recentCompletedFrom: parsed.recentCompletedFrom,
       waitingOn: parsed.waitingOn,
       unscheduled: parsed.unscheduled === undefined ? undefined : parsed.unscheduled === "true",
       repeating: parsed.repeating === "true",
@@ -1845,9 +1869,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const counted =
       parsed.includeCounts === "true"
         ? core.countItemGroups(filter, { dateKey: parsed.date })
-        : { total: core.countItems(filter), groupCounts: undefined };
+        : { ...core.countItemTotals(filter), groupCounts: undefined };
     const total = counted.total;
     const hasMore = filter.offset + items.length < total;
+    const hiddenCompleted =
+      filter.recentCompletedFrom && filter.offset === 0
+        ? core.countHiddenCompleted(filter)
+        : undefined;
     const subtaskTotal =
       filter.offset === 0 && !hasMore
         ? items.filter((i) => i.parentId !== null).length
@@ -1867,6 +1895,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       items,
       total,
+      openCount: counted.openCount,
+      doneCount: counted.doneCount,
+      canceledCount: counted.canceledCount,
+      ...(hiddenCompleted !== undefined
+        ? {
+            hiddenCompletedCount: hiddenCompleted.count,
+            hiddenCompletedByStatus: hiddenCompleted.byStatus,
+          }
+        : {}),
       subtaskTotal,
       hasMore,
       ...(counted.groupCounts ? { groupCounts: counted.groupCounts } : {}),

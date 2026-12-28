@@ -1320,6 +1320,17 @@ function summarizeBatch(
       ? `Completed "${updatedMatch[1]}" and its next occurrence (${countOf(extraSubtasks, "subtask")})`
       : `Completed "${updatedMatch[1]}" and its next occurrence`;
   }
+  if (
+    rows.length > 1 &&
+    first.summary.startsWith('Archived "') &&
+    rows.every((r) => r.summary.startsWith('Archived "') || r.summary.startsWith('Updated "'))
+  ) {
+    const archivedTop = rows.filter((r) => r.summary.startsWith('Archived "')).length;
+    const extra = rows.length - archivedTop;
+    return extra > 0
+      ? `Archived ${countOf(archivedTop, "item")} and ${countOf(extra, "subtask")}`
+      : `Archived ${countOf(archivedTop, "item")}`;
+  }
   return rows.length === 1 ? first.summary : `${first.summary} (+${rows.length - 1} more)`;
 }
 
