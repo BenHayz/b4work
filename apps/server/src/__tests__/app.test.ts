@@ -2611,7 +2611,8 @@ describe("B4Work daemon HTTP API & security", () => {
       ).status,
     ).toBe(403);
 
-    // Agent CANNOT trigger wiki-link rename refactor via PATCH /api/pages/:id OR via proposals!
+    // Agent CANNOT trigger wiki-link rename refactor via human-only PATCH /api/pages/:id,
+    // and proposals with refactorWikiLinks stay pending for explicit human approval (never auto-approved).
     const pTarget = core.createPage({
       spaceId: spU.space.id,
       title: "Refactor Guard Target",
@@ -2631,19 +2632,23 @@ describe("B4Work daemon HTTP API & security", () => {
         })
       ).status,
     ).toBe(403);
-    expect(
-      (
-        await app.request("/api/proposals", {
-          method: "POST",
-          headers: agentHeaders,
-          body: JSON.stringify({
-            commandId: "pages.update",
-            title: "Propose refactor",
-            payload: { id: pTarget.id, title: "Hijacked", refactorWikiLinks: true },
-          }),
-        })
-      ).status,
-    ).toBe(422);
+    const proposeRefactorRes = await app.request("/api/proposals", {
+      method: "POST",
+      headers: agentHeaders,
+      body: JSON.stringify({
+        commandId: "pages.update",
+        title: "Propose refactor",
+        payload: { id: pTarget.id, title: "Proposed Refactor Name", refactorWikiLinks: true },
+      }),
+    });
+    expect(proposeRefactorRes.status).toBe(201);
+    const proposeRefactorJson = (await proposeRefactorRes.json()) as {
+      proposal: { id: string; status: string };
+      autoApproved: boolean;
+    };
+    expect(proposeRefactorJson.autoApproved).toBe(false);
+    expect(proposeRefactorJson.proposal.status).toBe("pending");
+    core.rejectProposal(proposeRefactorJson.proposal.id, "Not needed");
 
     // Human PATCH /api/pages/:id with refactorWikiLinks returns refactor counts & batchId
     const humanRefRes = await app.request(`/api/pages/${pTarget.id}`, {

@@ -188,7 +188,7 @@ export function updateUserPageTemplate(
       action: "page_template.updated",
       entityType: "page_template",
       entityId: updated.id,
-      summary: `Updated page template "${updated.name}"`,
+      summary: options.eventSummary ?? `Updated page template "${updated.name}"`,
       patchBefore: current as unknown as Record<string, unknown>,
       patchAfter: updated as unknown as Record<string, unknown>,
     });
