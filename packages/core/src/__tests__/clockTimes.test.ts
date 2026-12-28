@@ -309,6 +309,39 @@ describe("Clock times on items (#122)", () => {
         startTimeLabel: null,
         allDay: true,
       });
+
+      // Re-syncing timed and all-day ICS events is idempotent, and timed -> all-day clears startTime
+      const allDayIcs = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:ext-sync-1@example.com",
+        "DTSTART;VALUE=DATE:20261228",
+        "SUMMARY:Imported Meeting",
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n");
+      const toAllDay = syncIcsToCore(core, {
+        icsText: allDayIcs,
+        spaceId: space.id,
+        fromDateKey: "2026-12-27",
+        toDateKey: "2027-01-05",
+      });
+      expect(toAllDay.created).toBe(0);
+      expect(toAllDay.updated).toBe(1);
+      const syncedMeeting = core
+        .listItems({ spaceId: space.id })
+        .find((it) => it.externalRef === "ics:ext-sync-1@example.com");
+      expect(syncedMeeting?.meta.startTime).toBeUndefined();
+      const unchangedAllDay = syncIcsToCore(core, {
+        icsText: allDayIcs,
+        spaceId: space.id,
+        fromDateKey: "2026-12-27",
+        toDateKey: "2027-01-05",
+      });
+      expect(unchangedAllDay.created).toBe(0);
+      expect(unchangedAllDay.updated).toBe(0);
+      expect(unchangedAllDay.skipped).toBe(1);
     } finally {
       core.close();
     }

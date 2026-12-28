@@ -3782,9 +3782,17 @@ export function upsertExternalItem(
 
     const hasEstimatedMinutes =
       Object.hasOwn(input, "estimatedMinutes") && input.estimatedMinutes !== undefined;
+    const parsedIncomingSchedule =
+      input.scheduledFor !== undefined && input.scheduledFor !== null
+        ? parseScheduledForInput(input.scheduledFor)
+        : null;
+    const incomingScheduledFor =
+      input.scheduledFor === undefined || input.scheduledFor === null
+        ? null
+        : (parsedIncomingSchedule?.dateKey ?? input.scheduledFor);
     const reconciledIncoming = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
-      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+      { scheduledFor: incomingScheduledFor, waitingOn: input.waitingOn ?? null },
     );
     const incomingSnapshot: Record<string, unknown> = {
       title: input.title,
@@ -3873,7 +3881,7 @@ export function upsertExternalItem(
       input.scheduledFor !== undefined &&
       shouldSyncField("scheduledFor", existing.scheduledFor)
     ) {
-      patch.scheduledFor = input.scheduledFor;
+      patch.scheduledFor = incomingScheduledFor;
       changed = true;
     }
     if (input.waitingOn !== undefined && shouldSyncField("waitingOn", existing.waitingOn)) {
@@ -3905,7 +3913,18 @@ export function upsertExternalItem(
         if (v !== undefined) incomingMetaClean[k] = v;
       }
     }
-    const nextMeta = { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot };
+    if (input.startTime !== undefined) {
+      incomingMetaClean.startTime = input.startTime;
+    } else if (parsedIncomingSchedule?.startTime) {
+      incomingMetaClean.startTime = parsedIncomingSchedule.startTime;
+    }
+    const nextMeta = normalizeItemMeta(
+      { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot },
+      {
+        allowAppSchemes: (options.actor?.type ?? "user") === "user",
+        existingLinks: readItemLinks(existing.meta),
+      },
+    );
     if (!deepEqual(nextMeta, existing.meta)) {
       patch.meta = nextMeta;
       changed = true;
