@@ -176,7 +176,7 @@ export default function BoardTableView(props: SpaceViewProps) {
                       onClick={() =>
                         setSort({ key: column.key, ascending: !isSorted || !sort.ascending })
                       }
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-1.5 whitespace-nowrap outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-1.5 whitespace-nowrap focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
                     >
                       {column.label}
                       {isSorted && <Arrow className="h-3 w-3 text-accent" />}
@@ -188,7 +188,7 @@ export default function BoardTableView(props: SpaceViewProps) {
                 <th
                   key={field.id}
                   scope="col"
-                  className={`truncate px-3.5 font-medium ${
+                  className={`b4-bidi truncate px-3.5 font-medium ${
                     field.type === "number" ? "text-right" : ""
                   }`}
                 >
@@ -259,7 +259,7 @@ function TableRow(props: { item: Item; table: Table }) {
       data-kb-focused={isFocused ? "true" : undefined}
       className={`group ${
         isFocused
-          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset"
+          ? "bg-accent/10 ring-1 ring-accent/70 ring-inset forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
           : isSelected
             ? "bg-accent/10"
             : "hover:bg-surface-hover/30"
@@ -302,7 +302,7 @@ function TableRow(props: { item: Item; table: Table }) {
                 item.parentTitle ? `${item.title}, part of ${item.parentTitle}` : undefined
               }
               onClick={() => view.onOpenItem(item.id)}
-              className={`block max-w-full rounded text-left text-sm outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`b4-bidi block max-w-full rounded text-left text-sm focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent ${
                 isNear ? "truncate" : ""
               } ${isClosed ? "text-ink-muted line-through" : "text-ink-primary"}`}
             >
@@ -407,7 +407,7 @@ function TableFields(props: { item: Item; table: Table }) {
         {item.waitingOn === "other" && item.waitingNote?.trim() && (
           <p
             title={item.waitingNote.trim()}
-            className="max-w-44 truncate px-1.5 text-[11px] leading-4 text-ink-muted"
+            className="b4-bidi max-w-44 truncate px-1.5 text-[11px] leading-4 text-ink-muted"
           >
             {item.waitingNote.trim()}
           </p>
@@ -499,7 +499,7 @@ function FieldColumns(props: {
                     }
                     className="h-3.5 w-3.5 accent-accent"
                   />
-                  <span className="truncate">{field.label}</span>
+                  <span className="b4-bidi truncate">{field.label}</span>
                 </label>
               );
             })}

@@ -6,6 +6,11 @@
 .b4-document {
   line-height: 1.625;
   overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+
+.b4-document :where(p, h1, h2, h3, h4, h5, h6, li, th, td, dt, dd, summary, [data-callout-title]) {
+  unicode-bidi: plaintext;
 }
 
 .b4-document :where(p, ul, ol, dl, blockquote, pre, details, .tableWrapper, [data-callout]) {
@@ -41,7 +46,7 @@
 
 /* Lists. A checkbox takes the place of the bullet, whether a list came from the editor or not. */
 .b4-document :where(ul, ol) {
-  padding-left: 1.6em;
+  padding-inline-start: 1.6em;
 }
 .b4-document ul {
   list-style: disc;
@@ -68,12 +73,12 @@
 .b4-document :where(li > input, li > label, li > p:first-child > input) {
   position: absolute;
   top: 0.325em;
-  left: -1.5em;
+  inset-inline-start: -1.5em;
 }
 .b4-document li > label {
   /* Easier to hit than the box itself */
   top: 0.025em;
-  left: -1.8em;
+  inset-inline-start: -1.8em;
   padding: 0.3em;
 }
 .b4-document input[type="checkbox"] {
@@ -88,8 +93,8 @@
 }
 
 .b4-document blockquote {
-  padding-left: 1em;
-  border-left: 3px solid var(--color-border-strong);
+  padding-inline-start: 1em;
+  border-inline-start: 3px solid var(--color-border-strong);
   color: var(--color-ink-secondary);
 }
 .b4-document hr {
@@ -113,6 +118,9 @@
 }
 .b4-document pre {
   position: relative;
+  direction: ltr;
+  text-align: left;
+  unicode-bidi: isolate;
   overflow-x: auto;
   padding: 0.8em 1em;
   border: 1px solid var(--color-border-subtle);
@@ -126,6 +134,14 @@
   padding: 0;
   background: none;
   font-size: inherit;
+}
+.b4-document [data-format-fallback-notice] {
+  font-size: 0.85em;
+  color: var(--color-ink-secondary);
+}
+.b4-document pre[data-format-fallback] {
+  text-align: start;
+  unicode-bidi: plaintext;
 }
 .b4-document mark {
   padding: 0.05em 0.2em;
@@ -177,8 +193,11 @@
   border: 1px solid var(--color-border-strong);
   /* A table without enough room scrolls, rather than breaking words in two */
   overflow-wrap: break-word;
-  text-align: left;
+  text-align: start;
   vertical-align: top;
+}
+.b4-document :where(th, td)[align="left"] {
+  text-align: left;
 }
 .b4-document :where(th, td)[align="center"] {
   text-align: center;
@@ -241,7 +260,7 @@
   display: inline-block;
   width: 0.95em;
   height: 0.95em;
-  margin-right: 0.25em;
+  margin-inline-end: 0.25em;
   vertical-align: -0.12em;
   background: currentColor;
   content: "";
@@ -254,6 +273,7 @@
   background: color-mix(in srgb, var(--color-link) 12%, transparent);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+  unicode-bidi: plaintext;
 }
 .b4-document :is([data-page], [data-item]:enabled):hover {
   background: color-mix(in srgb, var(--color-link) 22%, transparent);
@@ -269,7 +289,7 @@
 .b4-document [data-item] {
   color: inherit;
   line-height: 1.35;
-  text-align: left;
+  text-align: start;
 }
 .b4-document [data-item]:enabled {
   cursor: pointer;
@@ -279,7 +299,7 @@
   display: inline-block;
   width: 0.95em;
   height: 0.95em;
-  margin-right: 0.3em;
+  margin-inline-end: 0.3em;
   vertical-align: -0.12em;
   background: var(--color-ink-muted);
   content: "";
@@ -295,7 +315,8 @@
   --callout: #3b82f6;
   --icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>');
   position: relative;
-  padding: 0.7em 1em 0.7em 2.75em;
+  padding-block: 0.7em;
+  padding-inline: 2.75em 1em;
   border: 1px solid color-mix(in srgb, var(--callout) 22%, transparent);
   border-radius: 0.625rem;
   background: color-mix(in srgb, var(--callout) 10%, transparent);
@@ -319,7 +340,7 @@
 .b4-document [data-callout]::before {
   position: absolute;
   top: 0.92em;
-  left: 1em;
+  inset-inline-start: 1em;
   width: 1.15em;
   height: 1.15em;
   background: color-mix(in srgb, var(--callout) 80%, var(--color-ink-primary));
@@ -429,5 +450,26 @@
 @keyframes b4-gapcursor {
   to {
     visibility: hidden;
+  }
+}
+
+@media (forced-colors: active) {
+  .b4-document mark {
+    background-color: Mark;
+    color: MarkText;
+  }
+
+  .b4-document a[href^="/files/"]::before {
+    background-color: LinkText;
+  }
+
+  .b4-document [data-item]::before,
+  .b4-document [data-callout]::before {
+    background-color: CanvasText;
+  }
+
+  .ProseMirror .selectedCell::after {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

@@ -292,6 +292,24 @@ export function isUnreachableError(error: unknown): boolean {
   return error instanceof Error && NETWORK_ERROR_RE.test(error.message);
 }
 
+/**
+ * Whether a failed request means B4Work did not answer at all (network error, or an empty
+ * 502/503/504 from a local proxy such as Vite when the daemon is stopped), as opposed to a
+ * structured error returned by a running B4Work server.
+ */
+export function isNoAnswerError(error: unknown): boolean {
+  if (!error) return false;
+  if (!(error instanceof ApiError)) return true;
+  return (
+    (error.status === 502 || error.status === 503 || error.status === 504) && error.code === "ERROR"
+  );
+}
+
+/** Whether a failed request was rejected because this computer's disk is full. */
+export function isDiskFullApiError(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === "DISK_FULL" || error.status === 507);
+}
+
 /** Turns any failed request into a plain-language message instead of browser jargon. */
 export function explainError(error: unknown, fallback = "Something went wrong."): string {
   if (error instanceof ApiError) return error.message;
@@ -1481,11 +1499,14 @@ export const api = {
     }),
 
   extendFocus: (id: string, addMinutes: number, options?: { batchId?: string }) =>
-    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/extend`, {
-      method: "POST",
-      headers: batchHeaders(options),
-      body: JSON.stringify({ addMinutes }),
-    }),
+    apiFetch<{ session: FocusSession; addedMinutes?: number }>(
+      `/api/focus/${encodeURIComponent(id)}/extend`,
+      {
+        method: "POST",
+        headers: batchHeaders(options),
+        body: JSON.stringify({ addMinutes }),
+      },
+    ),
 
   cancelFocus: (id: string, options?: { batchId?: string }) =>
     apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/cancel`, {

@@ -590,10 +590,15 @@ describe("A tab left open while the app restarts", () => {
       expect(await screen.findByRole("heading", { name: "Intake is open" })).toBeTruthy();
     });
 
-    it("offers another try for any other error", () => {
-      renderBroken(new Error("Something odd"));
-      expect(screen.getByRole("heading", { name: "Habits encountered an error" })).toBeTruthy();
-      expect(screen.getByText("Something odd")).toBeTruthy();
+    it("offers another try with plain-language copy for any other error", () => {
+      renderBroken(
+        new RangeError(
+          "Maximum call stack size exceeded. Please report this to https://github.com/markedjs/marked.",
+        ),
+      );
+      expect(screen.getByRole("heading", { name: "Could not show Habits" })).toBeTruthy();
+      expect(screen.getByText("Something went wrong while showing Habits.")).toBeTruthy();
+      expect(screen.queryByText(/Maximum call stack|markedjs|github\.com/i)).toBeNull();
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     });
 

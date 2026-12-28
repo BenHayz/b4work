@@ -54,4 +54,60 @@ describe("the routes of the search", () => {
       400,
     );
   });
+
+  it("reports inTrash only on empty searches when requested, strictly within agent Space scope", async () => {
+    const allowed = core.createSpace({ name: "Website", template: "project" }).space;
+    const closed = core.createSpace({ name: "Private", template: "project" }).space;
+    core.setModuleConfig("agents", { globalMode: "per_space" });
+    core.setModuleConfig("agents", { spaceId: allowed.id, enabled: true });
+    core.setModuleConfig("agents", { spaceId: closed.id, enabled: false });
+
+    const allowedItem = core.createItem({
+      spaceId: allowed.id,
+      title: "Replace boiler valve",
+      description: "Old valve details",
+    });
+    const closedItem = core.createItem({
+      spaceId: closed.id,
+      title: "Secret boiler notes",
+    });
+    const personalItem = core.createItem({ title: "Personal boiler bill" });
+    core.deleteItem(allowedItem.id);
+    core.deleteItem(closedItem.id);
+    core.deleteItem(personalItem.id);
+
+    // Without includeTrashCount=true, inTrash is omitted
+    const plain = await get("/api/search?q=boiler", AGENT_TOKEN);
+    expect(plain.status).toBe(200);
+    expect(await plain.json()).toEqual({ query: "boiler", results: [] });
+
+    // With includeTrashCount=true, agent sees only the 1 allowed Space match — never closed or personal
+    const scoped = await get(
+      "/api/search?q=boiler&includeArchived=true&includeTrashCount=true",
+      AGENT_TOKEN,
+    );
+    expect(scoped.status).toBe(200);
+    const scopedBody = await scoped.text();
+    expect(JSON.parse(scopedBody)).toEqual({ query: "boiler", results: [], inTrash: 1 });
+    expect(scopedBody).not.toContain("Replace boiler valve");
+    expect(scopedBody).not.toContain("Secret");
+    expect(scopedBody).not.toContain("Personal");
+    expect(scopedBody).not.toContain(allowedItem.id.slice(0, 8));
+
+    // Closed Space query alone returns 0 (omitted) for agent, while human sees all 3
+    const closedOnly = await get(
+      "/api/search?q=Secret&includeArchived=true&includeTrashCount=true",
+      AGENT_TOKEN,
+    );
+    expect(await closedOnly.json()).toEqual({ query: "Secret", results: [] });
+
+    const human = await get(
+      "/api/search?q=boiler&includeArchived=true&includeTrashCount=true",
+      HUMAN_TOKEN,
+    );
+    expect(await human.json()).toEqual({ query: "boiler", results: [], inTrash: 3 });
+
+    // Invalid query param value is rejected
+    expect((await get("/api/search?q=boiler&includeTrashCount=maybe")).status).toBe(400);
+  });
 });

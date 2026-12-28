@@ -1,4 +1,4 @@
-# Weekly, grouped dependency updates so each PR can be verified locally with `pnpm verify:all`
+# Weekly, grouped dependency updates verified automatically by GitHub Actions CI
 # without flooding open pull requests.
 version: 2
 updates:

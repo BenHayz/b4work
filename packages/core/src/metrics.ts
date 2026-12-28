@@ -9,6 +9,7 @@ import {
   recentDateKeys,
   shiftDateKey,
 } from "@b4work/contracts";
+import { habitTargetForWeek } from "@b4work/contracts/habits";
 import { type AgentSpaceScope, type CoreContext, SAMPLE_ACTOR } from "./context.ts";
 import { listHabits, readHabitDays } from "./habits.ts";
 import { ITEM_PARENT_TITLE_SQL } from "./itemSql.ts";
@@ -38,7 +39,7 @@ interface FocusTime {
  * What was finished on these days, the latest first. That includes what is in the archive by now,
  * but not the finished examples of the sample project: they were never work.
  */
-function listDoneItems(ctx: CoreContext, { from, to, spaceId }: Period): DoneItem[] {
+export function listDoneItems(ctx: CoreContext, { from, to, spaceId }: Period): DoneItem[] {
   const rows = ctx.conn.db
     .prepare(
       // An item was finished by whoever first gave it this time. Undo and redo can repeat that.
@@ -160,19 +161,22 @@ function countHabitDays(ctx: CoreContext, dateKeys: string[], agentSpaceScope?: 
     .all(JSON.stringify(ids)) as Array<{ id: string; dateKey: string }>;
   return {
     done,
-    habits: habits.map(({ id, title, color, spaceId, targetPerWeek, createdAt }): MetricsHabit => {
+    habits: habits.map((habit): MetricsHabit => {
+      const { id, title, color, spaceId, createdAt } = habit;
       // It is only expected since it began, which can be before someone wrote it down here
       const added = getLocalDateKey(new Date(createdAt));
       const firstDone = firstDays.find((first) => first.id === id)?.dateKey ?? added;
       const began = firstDone < added ? firstDone : added;
-      const days = dateKeys.filter((dateKey) => dateKey >= began).length;
+      const plannedSum = dateKeys
+        .filter((dateKey) => dateKey >= began)
+        .reduce((sum, dateKey) => sum + habitTargetForWeek(habit, dateKey), 0);
       return {
         id,
         title,
         color,
         spaceId,
         daysDone: done.filter((day) => day.id === id).length,
-        daysPlanned: Math.max(1, Math.round((targetPerWeek / 7) * days)),
+        daysPlanned: Math.max(1, Math.round(plannedSum / 7)),
       };
     }),
   };

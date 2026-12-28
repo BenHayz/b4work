@@ -24,12 +24,14 @@ import {
 import { type KeyboardEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { LazyPageEditor } from "../../editor/lazyPageEditor.ts";
 import type { PageEditorHandle } from "../../editor/PageEditor.tsx";
+import { RawMarkdownRecovery } from "../../editor/RawMarkdownRecovery.tsx";
 import { areAgentsOn } from "../../lib/agents.ts";
 import { ApiError, api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { momentInWords, useTodayDateKey } from "../../lib/date.ts";
 import { keepPage, lastEditQuery, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { resolveShortcutKey } from "../../lib/shortcuts.ts";
 import type { DraftState } from "../../lib/textDraft.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
@@ -37,8 +39,10 @@ import { useOpenPage } from "../../lib/useOpenPage.ts";
 import { useTextDraft } from "../../lib/useTextDraft.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { AutoGrowTextarea } from "../../ui/AutoGrowTextarea.tsx";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../../ui/buttonStyles.ts";
 import { DraftProblem } from "../../ui/DraftProblem.tsx";
+import { ErrorBoundary } from "../../ui/ErrorBoundary.tsx";
 import { LengthNotice } from "../../ui/LengthNotice.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
 import { MarkdownPreview } from "../../ui/MarkdownPreview.tsx";
@@ -152,6 +156,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   const titleRef = useRef<HTMLTextAreaElement | null>(null);
   const editorRef = useRef<PageEditorHandle | null>(null);
   const [dialog, setDialog] = useState<"versions" | "template" | "item" | null>(null);
+  const [editorResetCount, setEditorResetCount] = useState(0);
 
   // What someone types next is the title of a new page, or its text if it has a title already
   const [start] = useState(() => {
@@ -253,6 +258,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     draft.writeTitle(version.title);
     draft.writeText(version.contentMd);
     await draft.save({ batchId });
+    setEditorResetCount((count) => count + 1);
     offerUndo("Went back to an earlier version", batchId);
   }
 
@@ -276,14 +282,19 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
         headerActionsRef.current?.querySelector<HTMLElement>("button:not(:disabled)");
       if (nextControl) nextControl.focus({ preventScroll: true });
       else rootRef.current?.focus({ preventScroll: true });
-    } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+    } else if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      resolveShortcutKey(event) === "s"
+    ) {
       event.preventDefault();
       if (!isTitleTooLong) save();
     }
   }
 
   return (
-    <article ref={rootRef} tabIndex={-1} aria-label={title} className="space-y-3 outline-hidden">
+    <article ref={rootRef} tabIndex={-1} aria-label={title} className="space-y-3 outline-none">
       <header>
         <div className="flex items-start gap-2">
           <AutoGrowTextarea
@@ -385,29 +396,48 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
         globalAgentsOn={globalAgentsOn}
       />
 
-      <Suspense fallback={<TextWithoutEditor markdown={contentMd} />}>
-        <LazyPageEditor
-          ref={editorRef}
-          label={title.trim() || "Page"}
-          value={contentMd}
-          onChange={draft.writeText}
-          placeholder="Write something, or type / to insert"
-          autoFocus={start === "text"}
-          todayKey={todayKey}
-          pageId={page.id}
-          spaceId={page.spaceId}
-          spaces={spaces}
-          templates={templates}
-          missingPages={missingPages}
-          find={props.find}
-          onFindConsumed={props.onFindConsumed}
-          onSave={save}
-          onOpenPage={openPageByTitle.mutate}
-          onOpenItem={onOpenItem}
-          onToggleItem={actions.toggleDone}
-          onMakeItem={(text, addMention) => makeItem.mutateAsync({ text, addMention })}
-        />
-      </Suspense>
+      <ErrorBoundary
+        key={page.id}
+        resetKey={editorResetCount}
+        label="this page"
+        fallback={({ retry }) => (
+          <RawMarkdownRecovery
+            label={title.trim() || "Page"}
+            value={contentMd}
+            title="This page can't be shown with its formatting"
+            message="Something went wrong while showing the formatted page. You can repair or clear the Markdown below and save, or choose another page."
+            onSave={async (nextMarkdown) => {
+              draft.writeText(nextMarkdown);
+              await draft.save();
+            }}
+            onRetry={retry}
+          />
+        )}
+      >
+        <Suspense fallback={<TextWithoutEditor markdown={contentMd} />}>
+          <LazyPageEditor
+            ref={editorRef}
+            label={title.trim() || "Page"}
+            value={contentMd}
+            onChange={draft.writeText}
+            placeholder="Write something, or type / to insert"
+            autoFocus={start === "text"}
+            todayKey={todayKey}
+            pageId={page.id}
+            spaceId={page.spaceId}
+            spaces={spaces}
+            templates={templates}
+            missingPages={missingPages}
+            find={props.find}
+            onFindConsumed={props.onFindConsumed}
+            onSave={save}
+            onOpenPage={openPageByTitle.mutate}
+            onOpenItem={onOpenItem}
+            onToggleItem={actions.toggleDone}
+            onMakeItem={(text, addMention) => makeItem.mutateAsync({ text, addMention })}
+          />
+        </Suspense>
+      </ErrorBoundary>
 
       <DraftProblem
         draft={draft}
@@ -586,7 +616,9 @@ function LinkedItem(props: { itemId: string; onOpen: (itemId: string) => void })
       className={`${TOOL_BUTTON} min-w-0 max-w-full shrink`}
     >
       <Link2 className="h-3.5 w-3.5 shrink-0" />
-      <span className="truncate">Belongs to {data.item.title}</span>
+      <span className="truncate">
+        Belongs to <Bidi className="b4-bidi">{data.item.title}</Bidi>
+      </span>
     </button>
   );
 }

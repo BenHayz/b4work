@@ -85,9 +85,9 @@ export function CycleRow(props: {
             aria-expanded={isOpen}
             aria-controls={isOpen ? itemsId : undefined}
             onClick={props.onToggle}
-            className="group flex max-w-full items-center gap-1 rounded text-left text-sm text-ink-primary outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+            className="group flex max-w-full items-center gap-1 rounded text-left text-sm text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <span className="truncate">{name}</span>
+            <span className="b4-bidi truncate">{name}</span>
             <ChevronRight
               className={`h-3.5 w-3.5 shrink-0 text-ink-muted group-hover:text-ink-primary ${
                 isOpen ? "rotate-90" : ""

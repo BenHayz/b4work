@@ -27,7 +27,7 @@
     "@tiptap/pm": "^3.35.3",
     "@tiptap/react": "^3.35.3",
     "@tiptap/starter-kit": "^3.35.3",
-    "lucide-react": "^0.483.0",
+    "lucide-react": "^1.96.0",
     "marked": "^18.4.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

@@ -298,7 +298,7 @@ function TabButton(props: {
       type="button"
       aria-pressed={props.pressed}
       onClick={props.onClick}
-      className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium text-ink-secondary outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent aria-pressed:bg-accent aria-pressed:text-white"
+      className="inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium text-ink-secondary focus-visible:outline-hidden hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent aria-pressed:bg-accent aria-pressed:text-white forced-colors:aria-pressed:border forced-colors:aria-pressed:border-[Highlight] forced-colors:aria-pressed:bg-[Highlight] forced-colors:aria-pressed:text-[HighlightText]"
     >
       <props.icon className="h-3.5 w-3.5" />
       {props.children}

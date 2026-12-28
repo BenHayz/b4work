@@ -52,7 +52,9 @@ export function StuckItems(props: {
               details={
                 <>
                   {item.waitingNote && (
-                    <p className="text-sm break-words text-ink-secondary">{item.waitingNote}</p>
+                    <p className="b4-bidi text-sm break-words text-ink-secondary">
+                      {item.waitingNote}
+                    </p>
                   )}
                   <p className="text-ink-muted">
                     {item.waitingOn === "agent" && readAgentStartedAt(item.meta) !== null

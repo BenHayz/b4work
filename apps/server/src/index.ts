@@ -1,7 +1,14 @@
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { B4WORK_VERSION, DEFAULT_DAEMON_PORT } from "@b4work/contracts";
-import { B4WorkCore, ensureDailyBackup, syncBackupsToOffsiteDir } from "@b4work/core";
+import {
+  B4WorkCore,
+  classifyStorageError,
+  ensureDailyBackup,
+  isB4WorkError,
+  recordBackupFailure,
+  syncBackupsToOffsiteDir,
+} from "@b4work/core";
 import { serve } from "@hono/node-server";
 import { agentConnections, agentServerFor } from "./agentConnections.ts";
 import { createApp } from "./app.ts";
@@ -37,11 +44,45 @@ try {
   process.exit(1);
 }
 
-assertSafeBind(host, explicitToken);
-const { token, tokenPath: daemonTokenPath } = loadOrCreateDaemonToken(dbPath, explicitToken);
-const { token: agentToken } = loadOrCreateAgentToken(dbPath, process.env.B4WORK_AGENT_TOKEN);
-const { token: calendarToken } = loadOrCreateCalendarToken(dbPath, explicitCalendarToken);
-assertDistinctTokens({ daemonToken: token, agentToken, calendarToken });
+function failStartup(err: unknown): never {
+  const storage = classifyStorageError(err, { dbPath, operation: "start" });
+  if (storage) {
+    if (storage.corrupt) {
+      recordBackupFailure(dbPath, {
+        reason: "the database is damaged",
+        message: "Your B4Work database is damaged.",
+        corrupt: true,
+        at: new Date().toISOString(),
+      });
+    }
+    console.error(storage.message);
+    process.exit(1);
+  }
+  if (isB4WorkError(err)) {
+    console.error(err.message);
+    process.exit(1);
+  }
+  if (process.env.B4WORK_DEBUG === "1") {
+    console.error(err);
+  } else {
+    console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  process.exit(1);
+}
+
+let token: string;
+let daemonTokenPath: string | null;
+let agentToken: string;
+let calendarToken: string;
+try {
+  assertSafeBind(host, explicitToken);
+  ({ token, tokenPath: daemonTokenPath } = loadOrCreateDaemonToken(dbPath, explicitToken));
+  ({ token: agentToken } = loadOrCreateAgentToken(dbPath, process.env.B4WORK_AGENT_TOKEN));
+  ({ token: calendarToken } = loadOrCreateCalendarToken(dbPath, explicitCalendarToken));
+  assertDistinctTokens({ daemonToken: token, agentToken, calendarToken });
+} catch (err) {
+  failStartup(err);
+}
 
 const allowedHosts = (process.env.B4WORK_ALLOWED_HOSTS ?? "")
   .split(",")
@@ -58,7 +99,20 @@ if (!isLoopbackHost(host) && host !== "0.0.0.0" && host !== "::" && host !== "[:
 const webDistDir = existsSync(WEB_DIR) ? WEB_DIR : undefined;
 
 const shutdownController = new AbortController();
-const core = new B4WorkCore(dbPath, { allowMigrate: true });
+let core!: B4WorkCore;
+try {
+  core = new B4WorkCore(dbPath, { allowMigrate: true });
+  // Verify the database and its folder are writable right at startup (without changing a byte)
+  // so read-only files or a full disk fail immediately with a plain-language message.
+  core.conn.db.exec("BEGIN IMMEDIATE; DELETE FROM app_state WHERE 0; ROLLBACK;");
+} catch (err) {
+  try {
+    core?.close();
+  } catch {
+    // Ignore close errors after a failed open
+  }
+  failStartup(err);
+}
 if (core.conn.preUpgradeBackupPath) {
   console.log(
     `[b4work-daemon] saved pre-upgrade backup: ${basename(core.conn.preUpgradeBackupPath)}`,
@@ -72,7 +126,10 @@ try {
     console.log(`[b4work-daemon] daily backup ready: ${backup.filename}`);
   }
 } catch (err) {
-  console.warn("[b4work-daemon] daily backup skipped:", err);
+  console.warn(
+    "[b4work-daemon] daily backup skipped:",
+    err instanceof Error ? err.message : String(err),
+  );
 }
 
 async function copyBackups(): Promise<void> {
@@ -142,9 +199,19 @@ const server = serve({ fetch: app.fetch, port, hostname: host }, () => {
     console.log(`${new Date().toISOString()} B4Work ${B4WORK_VERSION} is running at ${url}`);
   }
   // Not before: a daemon that finds its port in use must leave these to the other one
-  emailWatcher.start();
-  t3Work.start();
-  updateChecker.start();
+  try {
+    emailWatcher.start();
+    t3Work.start();
+    updateChecker.start();
+  } catch (err) {
+    try {
+      server.close();
+      core.close();
+    } catch {
+      // Ignore cleanup errors during startup failure
+    }
+    failStartup(err);
+  }
   // Nobody has to wait for this, which can take a while with many files or slow cloud drives
   setImmediate(() => {
     if (!shutdownController.signal.aborted) void copyBackups();

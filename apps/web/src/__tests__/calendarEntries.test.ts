@@ -1,6 +1,8 @@
 import type { BootstrapActiveCycle, Item } from "@b4work/contracts";
+import { shiftDateKey } from "@b4work/contracts/date";
 import { describe, expect, it } from "vitest";
 import { formatEffortToDo } from "../lib/dayEffort.ts";
+import { periodOf } from "../modules/calendar/days.ts";
 import {
   effortOfEntries,
   entriesByDay,
@@ -9,6 +11,9 @@ import {
   previewDayEffort,
 } from "../modules/calendar/entries.ts";
 import { makeItem, TODAY } from "./fixtures.tsx";
+
+// Loaded by path so the web bundle never depends on core directly
+const CORE = "../../../../packages/core/src/index.ts";
 
 const due = (dateKey: string) => `${dateKey}T23:59:59.000Z`;
 const isClosed = (item: Item) => item.completedAt !== null;
@@ -188,5 +193,81 @@ describe("calendar entries, effort totals, drag preview, and cycle lanes", () =>
     expect(lanes[1]).toMatchObject([
       { cycle: { id: "c3" }, startCol: 2, endCol: 6, startsThisWeek: true, endsThisWeek: true },
     ]);
+  });
+
+  it("matches the outbound .ics feed on every day of January and February 2027 (#79)", async () => {
+    const coreMod = (await import(/* @vite-ignore */ CORE)) as {
+      B4WorkCore: new (
+        dbPath: string,
+        opts?: { clock?: () => Date },
+      ) => {
+        createSpace: (input: { name: string; template: "life_area" }) => { space: { id: string } };
+        createItem: (input: Record<string, unknown>) => Item;
+        exportCalendarIcs: (opts?: { now?: Date }) => string;
+        close: () => void;
+      };
+      parseIcsEvents: (ics: string) => Array<{ uid: string; summary: string; dateKey: string }>;
+    };
+
+    const refNow = new Date(2026, 11, 27, 12, 0, 0);
+    const todayKey = "2026-12-27";
+    const core = new coreMod.B4WorkCore(":memory:", { clock: () => refNow });
+    try {
+      const { space: home } = core.createSpace({ name: "Home", template: "life_area" });
+      const water = core.createItem({
+        spaceId: home.id,
+        title: "Water the plants",
+        scheduledFor: "2026-12-28",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      });
+      const stretch = core.createItem({
+        spaceId: home.id,
+        title: "Stretch",
+        scheduledFor: "2026-12-26",
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      });
+      const rent = core.createItem({
+        spaceId: home.id,
+        title: "Pay the rent",
+        dueAt: due("2027-01-01"),
+        repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+      });
+      const dentist = core.createItem({
+        spaceId: home.id,
+        title: "Dentist",
+        scheduledFor: "2027-01-05",
+      });
+
+      const allItems = [water, stretch, rent, dentist];
+      const repeating = allItems.filter((item) => item.repeatRule !== null);
+      const icsEvents = coreMod.parseIcsEvents(core.exportCalendarIcs({ now: refNow }));
+
+      for (const monthStart of ["2027-01-01", "2027-02-01"]) {
+        const period = periodOf("month", monthStart);
+        const calendarDays = entriesByDay({
+          items: allItems,
+          repeating,
+          time: { from: period.from, to: period.to, todayKey },
+          isClosed,
+        });
+
+        const icsByDay = new Map<string, string[]>();
+        for (const ev of icsEvents) {
+          if (ev.dateKey < period.from || ev.dateKey > period.to) continue;
+          const title = ev.summary.replace(/^↻ /, "").replace(/^\[Due\] /, "");
+          const list = icsByDay.get(ev.dateKey) ?? [];
+          list.push(title);
+          icsByDay.set(ev.dateKey, list);
+        }
+
+        for (let day = period.from; day <= period.to; day = shiftDateKey(day, 1)) {
+          const calTitles = (calendarDays.get(day) ?? []).map((e) => e.item.title).sort();
+          const icsTitles = (icsByDay.get(day) ?? []).sort();
+          expect(icsTitles, `month ${monthStart}, day ${day}`).toEqual(calTitles);
+        }
+      }
+    } finally {
+      core.close();
+    }
   });
 });

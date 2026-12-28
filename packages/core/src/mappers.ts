@@ -9,6 +9,7 @@ import {
   type FieldType,
   type GlobalModuleMode,
   type Habit,
+  type HabitTargetHistoryEntry,
   type Item,
   type ItemComment,
   type ItemCommentKind,
@@ -33,6 +34,7 @@ import {
   type StatusGroup,
   type WaitingOn,
 } from "@b4work/contracts";
+import { normalizeHabitTargetHistory } from "@b4work/contracts/habits";
 import { B4WorkError } from "./errors.ts";
 import { isTextEdit } from "./textEdit.ts";
 
@@ -85,6 +87,7 @@ export interface HabitRow {
   title: string;
   description: string;
   target_per_week: number;
+  target_history_json?: string;
   color: string;
   archived_at: string | null;
   deleted_at: string | null;
@@ -399,7 +402,7 @@ export const NON_UNDOABLE_USER_ACTIONS: Readonly<Record<string, NonUndoableActio
 export function toIdRange(idPrefix: string): [from: string, before: string] {
   const from = idPrefix.trim().toLowerCase();
   if (!/^[0-9a-f-]{6,36}$/.test(from)) {
-    throw new B4WorkError("VALIDATION", "idPrefix must be 6-36 lowercase hex or hyphen characters");
+    throw new B4WorkError("VALIDATION", "Give at least the first 6 characters of the ID.");
   }
   return [from, from.slice(0, -1) + String.fromCharCode(from.charCodeAt(from.length - 1) + 1)];
 }
@@ -681,6 +684,12 @@ export function mapHabitRow(row: HabitRow): Habit {
     title: row.title,
     description: row.description,
     targetPerWeek: row.target_per_week,
+    targetHistory: normalizeHabitTargetHistory(
+      row.target_history_json
+        ? safeJsonParse<HabitTargetHistoryEntry[]>(row.target_history_json, [])
+        : [],
+      row.target_per_week,
+    ),
     color: row.color,
     archivedAt: row.archived_at,
     deletedAt: row.deleted_at,

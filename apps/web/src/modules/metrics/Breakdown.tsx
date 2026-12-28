@@ -2,6 +2,7 @@ import type { MetricsDay, MetricsHabit, MetricsSpace, MetricsTotals } from "@b4w
 import { countOf } from "@b4work/contracts/words";
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { Section } from "../../ui/Section.tsx";
 import { type Bar, BarList } from "./BarList.tsx";
 import { averageByWeekday, type Series, type Wording } from "./figures.ts";
@@ -109,7 +110,7 @@ export function WithDot(props: { color: string; name: string }) {
         className="mr-1.5 inline-block h-2 w-2 rounded-full"
         style={{ backgroundColor: props.color }}
       />
-      {props.name}
+      <Bidi className="b4-bidi">{props.name}</Bidi>
     </>
   );
 }

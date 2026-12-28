@@ -51,7 +51,7 @@ const NO_ITEMS: ItemCounts = {
   percentComplete: 0,
 };
 
-/** How much is in each of these cycles. Canceled and archived items don't count. */
+/** How much is in each of these cycles. Canceled items and archived open items don't count; completed items still do. */
 function countItems(ctx: CoreContext, cycleIds: readonly string[]): Map<string, ItemCounts> {
   const rows = ctx.conn.db
     .prepare(
@@ -63,7 +63,7 @@ function countItems(ctx: CoreContext, cycleIds: readonly string[]): Map<string, 
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.cycle_id IN (SELECT value FROM json_each(?))
          AND i.deleted_at IS NULL
-         AND i.archived_at IS NULL
+         AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
          AND st."group" IS NOT 'canceled'
        GROUP BY i.cycle_id`,
     )

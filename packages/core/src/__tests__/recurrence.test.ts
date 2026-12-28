@@ -910,6 +910,16 @@ describe("Items that repeat", () => {
     const restoredCompleted = core.restoreFromTrash({ entityType: "item", id: replacement.id });
     expect(restoredCompleted.id).toBe(replacement.id);
     expect(core.getItem(replacement.id)?.completedAt).not.toBeNull();
+
+    // 3) Reopening an earlier occurrence while its successor is already open, deleting it, and
+    // immediately pressing Undo (or restoring from Trash) still succeeds because no replacement
+    // occurrence was created after the deletion
+    core.updateItem(replacement.id, { completedAt: null });
+    core.deleteItem(replacement.id);
+    const undone = core.undoLatestUserAction();
+    expect(undone?.status).toBe("undone");
+    expect(core.getItem(replacement.id)?.completedAt).toBeNull();
+    expect(core.getItem(jan11.id)?.completedAt).toBeNull();
   });
 
   it("shifts nested open subtasks on Skip this time and supports History undoChange on the skip event", () => {
@@ -1228,5 +1238,607 @@ describe("Items that repeat", () => {
     const dropped = core.welcomeBackClear({ action: "drop_all", dateKey: "2026-12-22" });
     expect(dropped.count).toBe(3);
     expect(dropped.endedRepeatCount).toBe(2);
+  });
+
+  describe("Preserving Space and Today order across rounds (#150)", () => {
+    it("keeps Today order and Space order across multiple days when 5 daily routines are ticked out of order", () => {
+      today = "2026-12-22";
+      const { space, statuses } = core.createSpace({ name: "Routines", template: "life_area" });
+      const todo = statuses.find((s) => s.isDefault) ?? statuses.find((s) => s.group === "todo");
+      const done = statuses.find((s) => s.group === "done");
+      if (!todo || !done) throw new Error("Expected statuses");
+
+      const daily: RepeatRule = { frequency: "daily", interval: 1, from: "scheduled" };
+      const created = [
+        "Read 20 pages",
+        "Lock the shed",
+        "Feed the cat",
+        "Water the plants",
+        "Stretch",
+      ].map((title) =>
+        core.createItem({
+          spaceId: space.id,
+          statusId: todo.id,
+          title,
+          scheduledFor: "2026-12-22",
+          repeatRule: daily,
+        }),
+      );
+      const byTitle = new Map(created.map((it) => [it.title, it]));
+      const idOf = (title: string) => {
+        const it = byTitle.get(title);
+        if (!it) throw new Error(`Missing ${title}`);
+        return it.id;
+      };
+
+      // Put the Space in a distinct order from Today (Lock the shed first)
+      const spaceOrder = [
+        "Lock the shed",
+        "Stretch",
+        "Feed the cat",
+        "Water the plants",
+        "Read 20 pages",
+      ];
+      core.reorderItems({
+        spaceId: space.id,
+        moves: spaceOrder.map((title, idx) => ({
+          id: idOf(title),
+          statusId: todo.id,
+          position: `a${idx}`,
+        })),
+      });
+
+      // Put Day 1 on Today in the routine order (Stretch first)
+      const routineOrder = [
+        "Stretch",
+        "Feed the cat",
+        "Water the plants",
+        "Read 20 pages",
+        "Lock the shed",
+      ];
+      core.reorderTodayItems({
+        dateKey: "2026-12-22",
+        moves: routineOrder.map((title, idx) => ({ id: idOf(title), position: `a${idx}` })),
+      });
+
+      // Today order never changes the Space order
+      expect(
+        core
+          .listItems({ spaceId: space.id, statusId: todo.id, includeCompleted: false })
+          .map((i) => i.title),
+      ).toEqual(spaceOrder);
+      expect(core.getTodaySummary("2026-12-22").scheduledItems.map((i) => i.title)).toEqual(
+        routineOrder,
+      );
+
+      // A one-off item already planned for Day 2 stays after the carried routines
+      core.createItem({
+        spaceId: space.id,
+        title: "Buy milk",
+        scheduledFor: "2026-12-23",
+      });
+
+      // Tick all 5 daily items on Day 1 in scrambled order
+      const scrambledDay1 = [
+        "Read 20 pages",
+        "Lock the shed",
+        "Feed the cat",
+        "Water the plants",
+        "Stretch",
+      ];
+      for (const title of scrambledDay1) {
+        core.updateItem(idOf(title), { statusId: done.id });
+      }
+
+      // Another one-off item added later on Day 2 also goes after the routines
+      core.createItem({
+        spaceId: space.id,
+        title: "Call the bank",
+        scheduledFor: "2026-12-23",
+      });
+
+      // Day 2 Today starts in the exact Day 1 routine order, with new Day 2 items after them
+      const day2Items = core.getTodaySummary("2026-12-23").scheduledItems;
+      expect(day2Items.map((i) => i.title)).toEqual([...routineOrder, "Buy milk", "Call the bank"]);
+
+      // Space list preserves the exact Space order (not Today's order and not tick order!)
+      expect(
+        core
+          .listItems({ spaceId: space.id, statusId: todo.id, includeCompleted: false })
+          .filter((i) => i.repeatRule !== null)
+          .map((i) => i.title),
+      ).toEqual(spaceOrder);
+
+      // Day 2 -> Day 3: without reordering Day 2, tick in another scrambled order -> Day 3 keeps it too!
+      today = "2026-12-23";
+      const day2ByTitle = new Map(day2Items.map((i) => [i.title, i]));
+      for (const title of [
+        "Water the plants",
+        "Stretch",
+        "Lock the shed",
+        "Read 20 pages",
+        "Feed the cat",
+      ]) {
+        const item = day2ByTitle.get(title);
+        if (!item) throw new Error(`Missing Day 2 ${title}`);
+        core.updateItem(item.id, { statusId: done.id });
+      }
+
+      expect(core.getTodaySummary("2026-12-24").scheduledItems.map((i) => i.title)).toEqual(
+        routineOrder,
+      );
+      expect(
+        core
+          .listItems({ spaceId: space.id, statusId: todo.id, includeCompleted: false })
+          .filter((i) => i.repeatRule !== null)
+          .map((i) => i.title),
+      ).toEqual(spaceOrder);
+    });
+
+    it("preserves Time of day slot order, Space top position for weekly/monthly/no-Space items, manual Day 2 items, and weekly+daily merges", () => {
+      today = "2026-12-22";
+      const { space, statuses } = core.createSpace({ name: "Home", template: "project" });
+      const backlog = statuses.find((s) => s.isDefault) ?? statuses[0];
+      const inProgress = statuses.find((s) => s.group === "in_progress");
+      const done = statuses.find((s) => s.group === "done");
+      if (!backlog || !inProgress || !done) throw new Error("Expected statuses");
+
+      const daily: RepeatRule = { frequency: "daily", interval: 1, from: "scheduled" };
+      const weekly: RepeatRule = { frequency: "weekly", interval: 1, from: "scheduled" };
+      const monthly: RepeatRule = { frequency: "monthly", interval: 1, from: "scheduled" };
+
+      // Time-of-day routines across morning, afternoon, evening
+      const m2 = core.createItem({
+        spaceId: space.id,
+        title: "Feed the cat",
+        scheduledFor: "2026-12-22",
+        daySlot: "morning",
+        repeatRule: daily,
+      });
+      const m1 = core.createItem({
+        spaceId: space.id,
+        title: "Stretch",
+        scheduledFor: "2026-12-22",
+        daySlot: "morning",
+        repeatRule: daily,
+      });
+      const a2 = core.createItem({
+        spaceId: space.id,
+        title: "Water the plants",
+        scheduledFor: "2026-12-22",
+        daySlot: "afternoon",
+        repeatRule: daily,
+      });
+      const a1 = core.createItem({
+        spaceId: space.id,
+        title: "Walk",
+        scheduledFor: "2026-12-22",
+        daySlot: "afternoon",
+        repeatRule: daily,
+      });
+      const e2 = core.createItem({
+        spaceId: space.id,
+        title: "Lock the shed",
+        scheduledFor: "2026-12-22",
+        daySlot: "evening",
+        repeatRule: daily,
+      });
+      const e1 = core.createItem({
+        spaceId: space.id,
+        title: "Read 20 pages",
+        scheduledFor: "2026-12-22",
+        daySlot: "evening",
+        repeatRule: daily,
+      });
+
+      // Reorder Day 1 across all three Time-of-day slots
+      core.reorderTodayItems({
+        dateKey: "2026-12-22",
+        moves: [
+          { id: m1.id, position: "aV" },
+          { id: m2.id, position: "aW" },
+          { id: a1.id, position: "aX" },
+          { id: a2.id, position: "aY" },
+          { id: e1.id, position: "aZ" },
+          { id: e2.id, position: "b00" },
+        ],
+      });
+
+      // Tick in scrambled order across slots
+      for (const item of [e2, a2, m2, e1, a1, m1]) {
+        core.updateItem(item.id, { statusId: done.id });
+      }
+
+      // New items added to Morning and Evening on Day 2 come after carried routines in their slots
+      core.createItem({
+        spaceId: space.id,
+        title: "Dentist call",
+        scheduledFor: "2026-12-23",
+        daySlot: "morning",
+      });
+      core.createItem({
+        spaceId: space.id,
+        title: "Pack suitcase",
+        scheduledFor: "2026-12-23",
+        daySlot: "evening",
+      });
+
+      const day2 = core.getTodaySummary("2026-12-23").scheduledItems;
+      expect(day2.filter((i) => i.daySlot === "morning").map((i) => i.title)).toEqual([
+        "Stretch",
+        "Feed the cat",
+        "Dentist call",
+      ]);
+      expect(day2.filter((i) => i.daySlot === "afternoon").map((i) => i.title)).toEqual([
+        "Walk",
+        "Water the plants",
+      ]);
+      expect(day2.filter((i) => i.daySlot === "evening").map((i) => i.title)).toEqual([
+        "Read 20 pages",
+        "Lock the shed",
+        "Pack suitcase",
+      ]);
+
+      // Weekly and monthly items dragged to the top of their Space stay at the top when completed
+      const topSpace = core.createSpace({ name: "Admin", template: "project" });
+      const topDefault = topSpace.statuses.find((s) => s.isDefault) ?? topSpace.statuses[0];
+      const topInProg = topSpace.statuses.find((s) => s.group === "in_progress");
+      const topDone = topSpace.statuses.find((s) => s.group === "done");
+      if (!topDefault || !topInProg || !topDone) throw new Error("Expected statuses");
+
+      const regular1 = core.createItem({
+        spaceId: topSpace.space.id,
+        statusId: topDefault.id,
+        title: "Regular 1",
+      });
+      const regular2 = core.createItem({
+        spaceId: topSpace.space.id,
+        statusId: topDefault.id,
+        title: "Regular 2",
+      });
+      const weeklyItem = core.createItem({
+        spaceId: topSpace.space.id,
+        statusId: topDefault.id,
+        title: "Weekly review",
+        scheduledFor: "2026-12-22",
+        repeatRule: weekly,
+      });
+      const monthlyItem = core.createItem({
+        spaceId: topSpace.space.id,
+        statusId: topDefault.id,
+        title: "Pay rent",
+        scheduledFor: "2026-12-22",
+        repeatRule: monthly,
+      });
+      core.reorderItems({
+        spaceId: topSpace.space.id,
+        moves: [
+          { id: weeklyItem.id, statusId: topDefault.id, position: "a0" },
+          { id: monthlyItem.id, statusId: topDefault.id, position: "a1" },
+        ],
+      });
+
+      core.updateItem(weeklyItem.id, { statusId: topDone.id });
+      core.updateItem(monthlyItem.id, { statusId: topDone.id });
+
+      expect(
+        core
+          .listItems({
+            spaceId: topSpace.space.id,
+            statusId: topDefault.id,
+            includeCompleted: false,
+          })
+          .map((i) => i.title),
+      ).toEqual(["Weekly review", "Pay rent", regular1.title, regular2.title]);
+
+      // Completing an item from In Progress whose position matches a key already in Backlog avoids collision
+      const inProgRepeat = core.createItem({
+        spaceId: topSpace.space.id,
+        statusId: topInProg.id,
+        title: "In-progress repeat",
+        scheduledFor: "2026-12-22",
+        repeatRule: weekly,
+        position: regular1.position,
+      });
+      core.updateItem(inProgRepeat.id, { statusId: topDone.id });
+      const spawnedFromInProg = core
+        .listItems({ spaceId: topSpace.space.id, statusId: topDefault.id, includeCompleted: false })
+        .find((i) => i.title === "In-progress repeat");
+      expect(spawnedFromInProg).toBeDefined();
+      expect(spawnedFromInProg?.position).not.toBe(regular1.position);
+      expect(
+        (spawnedFromInProg?.position ?? "") > regular1.position &&
+          (spawnedFromInProg?.position ?? "") < regular2.position,
+      ).toBe(true);
+
+      // No-Space repeating items also preserve exact position and never collide on completion
+      const personal1 = core.createItem({
+        title: "Personal first",
+        scheduledFor: "2026-12-22",
+        repeatRule: daily,
+        position: "a0",
+      });
+      core.createItem({
+        title: "Personal second",
+        scheduledFor: "2026-12-22",
+        position: "a1",
+      });
+      core.updateItem(personal1.id, { completedAt: core.nowIso() });
+      const personalOpen = core.listItems({ spaceId: null, includeCompleted: false });
+      expect(personalOpen.map((i) => i.title)).toEqual(["Personal first", "Personal second"]);
+      expect(personalOpen[0]?.position).toBe("a0");
+
+      // Day 2 already has manually ordered items -> carried routines keep their relative order after them
+      const dayA = "2027-01-04";
+      const dayB = "2027-01-05";
+      today = dayA;
+      const rA = core.createItem({
+        spaceId: space.id,
+        title: "Routine A",
+        scheduledFor: dayA,
+        repeatRule: daily,
+      });
+      const rB = core.createItem({
+        spaceId: space.id,
+        title: "Routine B",
+        scheduledFor: dayA,
+        repeatRule: daily,
+      });
+      const rC = core.createItem({
+        spaceId: space.id,
+        title: "Routine C",
+        scheduledFor: dayA,
+        repeatRule: daily,
+      });
+      core.reorderTodayItems({
+        dateKey: dayA,
+        moves: [
+          { id: rA.id, position: "aV" },
+          { id: rB.id, position: "aW" },
+          { id: rC.id, position: "aX" },
+        ],
+      });
+      const manual1 = core.createItem({
+        spaceId: space.id,
+        title: "Manual 1",
+        scheduledFor: dayB,
+      });
+      const manual2 = core.createItem({
+        spaceId: space.id,
+        title: "Manual 2",
+        scheduledFor: dayB,
+      });
+      core.reorderTodayItems({
+        dateKey: dayB,
+        moves: [
+          { id: manual1.id, position: "aV" },
+          { id: manual2.id, position: "aW" },
+        ],
+      });
+      // Tick in reverse order: C, A, B
+      core.updateItem(rC.id, { statusId: done.id });
+      core.updateItem(rA.id, { statusId: done.id });
+      core.updateItem(rB.id, { statusId: done.id });
+      expect(core.getTodaySummary(dayB).scheduledItems.map((i) => i.title)).toEqual([
+        "Manual 1",
+        "Manual 2",
+        "Routine A",
+        "Routine B",
+        "Routine C",
+      ]);
+
+      // Weekly + daily routines ordered together on Monday reunite in the same order next Monday
+      const mon1 = "2027-01-11";
+      const mon2 = "2027-01-18";
+      today = mon1;
+      const wDaily1 = core.createItem({
+        spaceId: space.id,
+        title: "Morning stretch",
+        scheduledFor: mon1,
+        repeatRule: daily,
+      });
+      const wWeekly = core.createItem({
+        spaceId: space.id,
+        title: "Take out bins",
+        scheduledFor: mon1,
+        repeatRule: weekly,
+      });
+      const wDaily2 = core.createItem({
+        spaceId: space.id,
+        title: "Evening read",
+        scheduledFor: mon1,
+        repeatRule: daily,
+      });
+      core.reorderTodayItems({
+        dateKey: mon1,
+        moves: [
+          { id: wDaily1.id, position: "aV" },
+          { id: wWeekly.id, position: "aW" },
+          { id: wDaily2.id, position: "aX" },
+        ],
+      });
+      core.updateItem(wWeekly.id, { statusId: done.id });
+      let curD1 = wDaily1;
+      let curD2 = wDaily2;
+      for (const day of [
+        "2027-01-11",
+        "2027-01-12",
+        "2027-01-13",
+        "2027-01-14",
+        "2027-01-15",
+        "2027-01-16",
+        "2027-01-17",
+      ]) {
+        curD2 = completeOn(curD2, day);
+        curD1 = completeOn(curD1, day);
+      }
+      expect(core.getTodaySummary(mon2).scheduledItems.map((i) => i.title)).toEqual([
+        "Morning stretch",
+        "Take out bins",
+        "Evening read",
+      ]);
+    });
+
+    it("restores both items and their exact Space and Today places on Undo and Redo (⌘Z, out-of-order batch undo, History undoChange, and per_space agent undo)", () => {
+      today = "2026-12-22";
+      const { space, statuses } = core.createSpace({ name: "Daily", template: "life_area" });
+      const todo = statuses.find((s) => s.isDefault) ?? statuses.find((s) => s.group === "todo");
+      const done = statuses.find((s) => s.group === "done");
+      if (!todo || !done) throw new Error("Expected statuses");
+
+      const daily: RepeatRule = { frequency: "daily", interval: 1, from: "scheduled" };
+      const anchor = core.createItem({
+        spaceId: space.id,
+        statusId: todo.id,
+        title: "Anchor item",
+      });
+      const read = core.createItem({
+        spaceId: space.id,
+        statusId: todo.id,
+        title: "Read 20 pages",
+        scheduledFor: "2026-12-22",
+        repeatRule: daily,
+      });
+      const stretch = core.createItem({
+        spaceId: space.id,
+        statusId: todo.id,
+        title: "Stretch",
+        scheduledFor: "2026-12-22",
+        repeatRule: daily,
+      });
+
+      // Drag Stretch to the very top of Space (before Anchor item and Read 20 pages)
+      core.reorderItems({
+        spaceId: space.id,
+        moves: [
+          { id: stretch.id, statusId: todo.id, position: "a0" },
+          { id: anchor.id, statusId: todo.id, position: "a1" },
+          { id: read.id, statusId: todo.id, position: "a2" },
+        ],
+      });
+      // Order Day 1 Today as [Stretch, Read 20 pages]
+      core.reorderTodayItems({
+        dateKey: "2026-12-22",
+        moves: [
+          { id: stretch.id, position: "aV" },
+          { id: read.id, position: "aW" },
+        ],
+      });
+
+      // Tick Read 20 pages first, then Stretch
+      core.updateItem(read.id, { statusId: done.id }, { batchId: "tick-read" });
+      core.updateItem(stretch.id, { statusId: done.id }, { batchId: "tick-stretch" });
+
+      const stretchNext = core
+        .listItems({ spaceId: space.id, statusId: todo.id, includeCompleted: false })
+        .find((i) => i.title === "Stretch");
+      const readNext = core
+        .listItems({ spaceId: space.id, statusId: todo.id, includeCompleted: false })
+        .find((i) => i.title === "Read 20 pages");
+      if (!stretchNext || !readNext) throw new Error("Expected spawned items");
+
+      expect(stretchNext.position).toBe("a0");
+      expect(readNext.position).toBe("a2");
+      expect(core.getTodaySummary("2026-12-23").scheduledItems.map((i) => i.title)).toEqual([
+        "Stretch",
+        "Read 20 pages",
+      ]);
+
+      // 1. ⌘Z undoes ticking Stretch: removes Stretch2 from Space & Day 2 todayOrder, restores Stretch at "a0" and Day 1 #1
+      const undone = core.undoLatestUserAction();
+      expect(undone?.status).toBe("undone");
+      expect(core.getItem(stretchNext.id)).toBeNull();
+      expect(core.getItem(stretch.id)).toMatchObject({
+        statusId: todo.id,
+        completedAt: null,
+        position: "a0",
+      });
+      expect(
+        core
+          .listItems({ spaceId: space.id, statusId: todo.id, includeCompleted: false })
+          .map((i) => i.title),
+      ).toEqual(["Stretch", "Anchor item", "Read 20 pages"]);
+      expect(core.getTodaySummary("2026-12-22").scheduledItems.map((i) => i.title)).toEqual([
+        "Stretch",
+        "Read 20 pages",
+      ]);
+      expect(core.getTodaySummary("2026-12-23").scheduledItems.map((i) => i.title)).toEqual([
+        "Read 20 pages",
+      ]);
+      const day2BucketAfterUndo = JSON.parse(
+        (
+          core.conn.db
+            .prepare("SELECT value_json FROM app_state WHERE key = 'today_order'")
+            .get() as { value_json: string }
+        ).value_json,
+      )["2026-12-23"] as Record<string, string>;
+      expect(day2BucketAfterUndo[stretchNext.id]).toBeUndefined();
+      expect(day2BucketAfterUndo[readNext.id]).toBeDefined();
+
+      // 2. ⇧⌘Z redoes ticking Stretch: puts BOTH items back at their exact places!
+      const redone = core.redoLatestUserAction();
+      expect(redone?.status).toBe("redone");
+      expect(core.getItem(stretch.id)?.completedAt).not.toBeNull();
+      expect(core.getItem(stretchNext.id)).toMatchObject({
+        statusId: todo.id,
+        completedAt: null,
+        position: "a0",
+      });
+      expect(core.getTodaySummary("2026-12-23").scheduledItems.map((i) => i.title)).toEqual([
+        "Stretch",
+        "Read 20 pages",
+      ]);
+
+      // 3. Out-of-order batch undo of Read 20 pages succeeds cleanly without disturbing Stretch!
+      core.undoBatch("tick-read");
+      expect(core.getItem(readNext.id)).toBeNull();
+      expect(core.getItem(read.id)).toMatchObject({
+        statusId: todo.id,
+        completedAt: null,
+        position: "a2",
+      });
+      expect(core.getTodaySummary("2026-12-23").scheduledItems.map((i) => i.title)).toEqual([
+        "Stretch",
+      ]);
+      core.redoBatch("tick-read");
+      expect(core.getTodaySummary("2026-12-23").scheduledItems.map((i) => i.title)).toEqual([
+        "Stretch",
+        "Read 20 pages",
+      ]);
+
+      // 4. History single-event undoChange on Updated "Stretch" brings along Stretch2 + Today order, and redoes cleanly!
+      const stretchUpdateEv = core
+        .listEvents({ limit: 50 })
+        .find((e) => e.action === "item.updated" && e.entityId === stretch.id && !e.isUndone);
+      if (!stretchUpdateEv) throw new Error("Expected Stretch update event");
+      const { event: histUndone } = core.undoChange(stretchUpdateEv.id);
+      expect(core.getItem(stretchNext.id)).toBeNull();
+      expect(core.getItem(stretch.id)).toMatchObject({ completedAt: null, position: "a0" });
+      expect(core.getTodaySummary("2026-12-23").scheduledItems.map((i) => i.title)).toEqual([
+        "Read 20 pages",
+      ]);
+      core.undoChange(histUndone.id);
+      expect(core.getItem(stretchNext.id)).toMatchObject({ completedAt: null, position: "a0" });
+      expect(core.getTodaySummary("2026-12-23").scheduledItems.map((i) => i.title)).toEqual([
+        "Stretch",
+        "Read 20 pages",
+      ]);
+
+      // 5. Agent in per_space mode completing a Space repeating item can undo its own batch cleanly
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", { spaceId: space.id, enabled: true });
+      const agentOpts = {
+        actor: { type: "agent", id: "claude-code" } as const,
+        batchId: "agent-tick-stretch2",
+      };
+      today = "2026-12-23";
+      core.updateItem(stretchNext.id, { statusId: done.id }, agentOpts);
+      expect(core.getTodaySummary("2026-12-24").scheduledItems.map((i) => i.title)).toEqual([
+        "Stretch",
+      ]);
+      core.undoBatch("agent-tick-stretch2", { actor: agentOpts.actor });
+      expect(core.getItem(stretchNext.id)).toMatchObject({ completedAt: null, position: "a0" });
+      expect(core.getTodaySummary("2026-12-24").scheduledItems).toEqual([]);
+    });
   });
 });

@@ -258,7 +258,7 @@ describe("Server backup integrity, corrupt DB recovery, status counting, and doc
     const report = inspectWorkspaceHealth(dbPath, new Date(2026, 11, 22, 10, 0, 0));
     const ageCheck = report.checks.find((c) => c.id === "backup_age");
     expect(ageCheck?.status).toBe("warn");
-    expect(ageCheck?.detail).toMatch(/No valid SQLite backup snapshots found/i);
+    expect(ageCheck?.detail).toMatch(/No valid backups found/i);
 
     const invalidCheck = report.checks.find((c) => c.id === "backup_invalid_files");
     expect(invalidCheck?.status).toBe("warn");

@@ -5,6 +5,7 @@ import { ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import { FieldChanges } from "../../history/parts.tsx";
 import { formatMoment } from "../../lib/date.ts";
+import { Bidi, BidiSentence } from "../../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { TextChanges } from "../pages/TextChanges.tsx";
 import { AffectedItems } from "./AffectedItems.tsx";
@@ -83,7 +84,7 @@ export function ApprovalCard(props: {
       <ShieldAlert className="mt-px h-4.5 w-4.5 shrink-0 text-amber-300" />
       <div className="min-w-0 flex-1 space-y-2">
         <div>
-          <p className="text-sm break-words text-ink-primary">{request.title}</p>
+          <p className="b4-bidi text-sm break-words text-ink-primary">{request.title}</p>
           <p className="text-xs break-words text-ink-muted">
             {agentName(request.requestedBy)} · {formatMoment(request.createdAt)}
           </p>
@@ -207,7 +208,11 @@ function Effect(props: {
   const { diff } = props;
   const summary = describeProposalSummary(diff);
   if (summary.missing) {
-    return <p className="text-sm text-amber-200">{summary.missingMessage}.</p>;
+    return (
+      <p className="text-sm text-amber-200">
+        <BidiSentence text={`${summary.missingMessage}.`} />
+      </p>
+    );
   }
 
   const { action, affected, entityId, entityType } = diff;
@@ -228,12 +233,12 @@ function Effect(props: {
               onClick={() => open(entityId)}
               className="text-left underline decoration-dotted underline-offset-2 hover:decoration-solid"
             >
-              {diff.entityTitle}
+              <Bidi className="b4-bidi">{diff.entityTitle}</Bidi>
             </button>{" "}
             has changed since the agent read it, so approving will fail.
           </>
         ) : (
-          `${summary.staleMessage}.`
+          <BidiSentence text={`${summary.staleMessage}.`} />
         )}
       </p>
     );
@@ -249,7 +254,7 @@ function Effect(props: {
         className={`text-sm break-words ${action === "delete" ? "text-danger" : "text-ink-primary"}`}
       >
         {summary.isBulk ? (
-          summary.headline.text
+          <BidiSentence text={summary.headline.text} />
         ) : (
           <>
             {summary.headline.prefix}
@@ -259,12 +264,14 @@ function Effect(props: {
                 onClick={() => open(entityId)}
                 className="text-left underline decoration-dotted underline-offset-2 hover:decoration-solid"
               >
-                {summary.headline.target}
+                <Bidi className="b4-bidi">{summary.headline.target}</Bidi>
               </button>
             ) : (
-              `"${summary.headline.target ?? ""}"`
+              <>
+                "<Bidi>{summary.headline.target ?? ""}</Bidi>"
+              </>
             )}
-            {summary.headline.suffix}
+            <BidiSentence text={summary.headline.suffix} />
           </>
         )}
       </p>
@@ -290,7 +297,9 @@ function Effect(props: {
         </div>
       ))}
       {summary.consequence && (
-        <p className="text-xs break-words text-ink-primary">{summary.consequence}</p>
+        <p className="text-xs break-words text-ink-primary">
+          <BidiSentence text={summary.consequence} />
+        </p>
       )}
       {summary.isEmpty && <p className="text-xs text-ink-secondary">Nothing would change.</p>}
       {affected && (

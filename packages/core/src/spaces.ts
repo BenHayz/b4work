@@ -26,6 +26,7 @@ import {
 } from "@b4work/contracts";
 import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import { ZodError, ZodRealError } from "zod";
+import { compareNames } from "./collation.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
@@ -375,7 +376,7 @@ export function getSpaceDeleteInfo(ctx: CoreContext, id: string): SpaceDeleteInf
          AND i.space_id IS NOT p.space_id
          AND (i.space_id IS NULL OR dest.deleted_at IS NULL)
        GROUP BY i.space_id, dest.name
-       ORDER BY page_count DESC, COALESCE(dest.name, '') COLLATE NOCASE ASC`,
+       ORDER BY page_count DESC`,
     )
     .all(id) as Array<{
     item_space_id: string | null;
@@ -385,12 +386,23 @@ export function getSpaceDeleteInfo(ctx: CoreContext, id: string): SpaceDeleteInf
   }>;
 
   return {
-    externalLinkedPages: rows.map((row) => ({
-      spaceId: row.item_space_id,
-      spaceName: row.item_space_name,
-      pageCount: Number(row.page_count),
-      itemCount: Number(row.item_count),
-    })),
+    externalLinkedPages: rows
+      .map((row) => ({
+        spaceId: row.item_space_id,
+        spaceName: row.item_space_name,
+        pageCount: Number(row.page_count),
+        itemCount: Number(row.item_count),
+      }))
+      .sort(
+        (a, b) =>
+          b.pageCount - a.pageCount ||
+          compareNames(a.spaceName ?? "", b.spaceName ?? "") ||
+          ((a.spaceId ?? "") < (b.spaceId ?? "")
+            ? -1
+            : (a.spaceId ?? "") > (b.spaceId ?? "")
+              ? 1
+              : 0),
+      ),
   };
 }
 

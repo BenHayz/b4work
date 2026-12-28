@@ -12,6 +12,7 @@ import type {
   TrashEntry,
 } from "@b4work/contracts";
 import { describeHowOften } from "@b4work/contracts/habits";
+import { foldText } from "@b4work/contracts/searchWords";
 import { countOf } from "@b4work/contracts/words";
 import { resolveEffectiveModules } from "@b4work/modules";
 import { readBackupAwareness } from "./backup.ts";
@@ -72,7 +73,8 @@ export function listTrash(
   } = {},
 ): TrashEntry[] {
   const limit = Math.max(1, Math.min(filter.limit ?? 50, 200));
-  const q = filter.q?.trim().toLowerCase() ?? "";
+  const rawQ = filter.q?.trim() ?? "";
+  const q = rawQ ? foldText(rawQ) || rawQ.toLowerCase() : "";
   const likeParam = q ? `%${escapeLikePattern(q)}%` : null;
 
   let prefixLike: string | null = null;
@@ -168,7 +170,7 @@ export function listTrash(
     }
     if (likeParam) {
       where.push(
-        `(LOWER(i.id) LIKE ? ESCAPE '\\' OR LOWER(i.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR LOWER(i.type) LIKE ? ESCAPE '\\' OR LOWER(i.priority) LIKE ? ESCAPE '\\' OR 'item' LIKE ? ESCAPE '\\')`,
+        `(fold_search(i.id) LIKE ? ESCAPE '\\' OR fold_search(i.title) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(i.type) LIKE ? ESCAPE '\\' OR fold_search(i.priority) LIKE ? ESCAPE '\\' OR 'item' LIKE ? ESCAPE '\\')`,
       );
       params.push(likeParam, likeParam, likeParam, likeParam, likeParam, likeParam);
     }
@@ -233,7 +235,7 @@ export function listTrash(
       }
       if (likeParam) {
         where.push(
-          `(LOWER(p.id) LIKE ? ESCAPE '\\' OR LOWER(p.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR LOWER(CASE WHEN p.kind = 'daily_log' THEN 'daily log ' || COALESCE(p.date_key, '') ELSE 'doc' END) LIKE ? ESCAPE '\\' OR 'page' LIKE ? ESCAPE '\\')`,
+          `(fold_search(p.id) LIKE ? ESCAPE '\\' OR fold_search(p.title) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(CASE WHEN p.kind = 'daily_log' THEN 'daily log ' || COALESCE(p.date_key, '') ELSE 'doc' END) LIKE ? ESCAPE '\\' OR 'page' LIKE ? ESCAPE '\\')`,
         );
         params.push(likeParam, likeParam, likeParam, likeParam, likeParam);
       }
@@ -287,7 +289,7 @@ export function listTrash(
     }
     if (likeParam) {
       where.push(
-        `(LOWER(id) LIKE ? ESCAPE '\\' OR LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(slug) LIKE ? ESCAPE '\\' OR LOWER(template) LIKE ? ESCAPE '\\' OR 'space' LIKE ? ESCAPE '\\')`,
+        `(fold_search(id) LIKE ? ESCAPE '\\' OR fold_search(name) LIKE ? ESCAPE '\\' OR fold_search(slug) LIKE ? ESCAPE '\\' OR fold_search(template) LIKE ? ESCAPE '\\' OR 'space' LIKE ? ESCAPE '\\')`,
       );
       params.push(likeParam, likeParam, likeParam, likeParam, likeParam);
     }
@@ -331,7 +333,7 @@ export function listTrash(
       }
       if (likeParam) {
         where.push(
-          `(LOWER(h.id) LIKE ? ESCAPE '\\' OR LOWER(h.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR 'habit' LIKE ? ESCAPE '\\')`,
+          `(fold_search(h.id) LIKE ? ESCAPE '\\' OR fold_search(h.title) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR 'habit' LIKE ? ESCAPE '\\')`,
         );
         params.push(likeParam, likeParam, likeParam, likeParam);
       }
@@ -384,7 +386,7 @@ export function listTrash(
       }
       if (likeParam) {
         where.push(
-          `(LOWER(c.id) LIKE ? ESCAPE '\\' OR LOWER(c.name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR LOWER(c.start_date || ' → ' || c.end_date) LIKE ? ESCAPE '\\' OR 'cycle' LIKE ? ESCAPE '\\')`,
+          `(fold_search(c.id) LIKE ? ESCAPE '\\' OR fold_search(c.name) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(c.start_date || ' → ' || c.end_date) LIKE ? ESCAPE '\\' OR 'cycle' LIKE ? ESCAPE '\\')`,
         );
         params.push(likeParam, likeParam, likeParam, likeParam, likeParam);
       }
@@ -449,7 +451,10 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Space not found: ${input.id}`);
           }
           if (space.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Space "${space.name}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${space.name}" is already active, not in the Trash.`,
+            );
           }
           const slugCollision = ctx.conn.db
             .prepare(
@@ -459,14 +464,39 @@ export function restoreFromTrash(
           if (slugCollision) {
             throw new B4WorkError(
               "CONFLICT",
-              `Cannot restore Space "${space.name}": another active Space already uses slug "${space.slug}"`,
+              `Can't restore "${space.name}": another Space already uses that address ("${space.slug}"). Rename or delete the other Space first.`,
             );
           }
+          const itemsToPruneLabels = (
+            ctx.conn.db
+              .prepare(
+                `SELECT id, label_ids_json FROM items
+                 WHERE space_id = ? AND deleted_at IS NULL AND label_ids_json != '[]'`,
+              )
+              .all(space.id) as Array<{ id: string; label_ids_json: string }>
+          )
+            .map((row) => {
+              const currentLabels = safeJsonParse<string[]>(row.label_ids_json, []);
+              const validLabels = filterValidLabelsForSpaceMove(ctx, currentLabels, space.id);
+              return validLabels.length !== currentLabels.length
+                ? { id: row.id, nextLabelIds: validLabels }
+                : null;
+            })
+            .filter((entry): entry is { id: string; nextLabelIds: string[] } => entry !== null);
+
+          const effectiveBatchId =
+            itemsToPruneLabels.length > 0
+              ? (options.batchId ?? randomUUID())
+              : (options.batchId ?? null);
+          const effectiveOpts: MutationOptions = effectiveBatchId
+            ? { ...options, batchId: effectiveBatchId }
+            : options;
+
           const patchBefore = { deletedAt: space.deletedAt };
           const patchAfter = { deletedAt: null };
           applySpaceFieldMap(ctx, space, patchAfter);
           ctx.recordEvent({
-            options,
+            options: effectiveOpts,
             action: "space.restored",
             entityType: "space",
             entityId: space.id,
@@ -474,7 +504,18 @@ export function restoreFromTrash(
             patchBefore,
             patchAfter,
           });
-          return { entityType: "space", id: space.id, title: space.name, warnings: [] };
+          for (const entry of itemsToPruneLabels) {
+            ctx.updateItem(entry.id, { labelIds: entry.nextLabelIds }, effectiveOpts);
+          }
+          return {
+            entityType: "space",
+            id: space.id,
+            title: space.name,
+            warnings: [],
+            ...(itemsToPruneLabels.length > 0 && effectiveBatchId
+              ? { batchId: effectiveBatchId }
+              : {}),
+          };
         }
 
         case "item": {
@@ -483,7 +524,10 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Item not found: ${input.id}`);
           }
           if (requestedItem.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Item "${requestedItem.title}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${requestedItem.title}" is already active, not in the Trash.`,
+            );
           }
 
           // When restoring a subtask with `includeParent`, walk up soft-deleted ancestors to restore the root first
@@ -569,12 +613,15 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Page not found: ${input.id}`);
           }
           if (page.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Page "${page.title}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${page.title}" is already active, not in the Trash.`,
+            );
           }
           if (page.spaceId !== null && !ctx.getSpace(page.spaceId)) {
             throw new B4WorkError(
               "CONFLICT",
-              `Cannot restore page "${page.title}": restore its Space first`,
+              `Can't restore "${page.title}" while its Space is in the Trash. Restore its Space first.`,
             );
           }
           assertPagesEnabledForScope(ctx, page.spaceId);
@@ -594,7 +641,7 @@ export function restoreFromTrash(
             if (existingLog) {
               throw new B4WorkError(
                 "CONFLICT",
-                `Cannot restore daily log: another active daily log already exists for ${page.dateKey}`,
+                `Can't restore this daily log because there is already a daily log for ${page.dateKey}.`,
               );
             }
           }
@@ -602,21 +649,12 @@ export function restoreFromTrash(
           const warnings: string[] = [];
           const patchBefore: Record<string, unknown> = { deletedAt: page.deletedAt };
           const patchAfter: Record<string, unknown> = { deletedAt: null };
-          if (page.linkedItemId && !ctx.getItem(page.linkedItemId)) {
-            const linkedRaw = getItemRaw(ctx, page.linkedItemId);
+          // Keep the link when the item is in Trash (just as an active page keeps its link when
+          // its item is deleted); only clear it if the item record is gone completely.
+          if (page.linkedItemId && !getItemRaw(ctx, page.linkedItemId)) {
             patchBefore.linkedItemId = page.linkedItemId;
             patchAfter.linkedItemId = null;
-            if (linkedRaw && linkedRaw.deletedAt !== null) {
-              warnings.push(
-                `It belonged to the item "${linkedRaw.title}", which is in the trash. It belongs to no item now.`,
-              );
-            } else if (linkedRaw) {
-              warnings.push(
-                `It belonged to the item "${linkedRaw.title}", which isn't available. It belongs to no item now.`,
-              );
-            } else {
-              warnings.push("It belonged to a deleted item. It belongs to no item now.");
-            }
+            warnings.push("It belonged to a deleted item. It belongs to no item now.");
           }
 
           applyPageFieldMap(ctx, page, patchAfter);
@@ -638,12 +676,15 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Habit not found: ${input.id}`);
           }
           if (habit.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Habit "${habit.title}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${habit.title}" is already active, not in the Trash.`,
+            );
           }
           if (habit.spaceId !== null && !ctx.getSpace(habit.spaceId)) {
             throw new B4WorkError(
               "CONFLICT",
-              `Cannot restore habit "${habit.title}": restore its Space first`,
+              `Can't restore "${habit.title}" while its Space is in the Trash. Restore its Space first.`,
             );
           }
           assertHabitsEnabledForScope(ctx, habit.spaceId);
@@ -669,12 +710,15 @@ export function restoreFromTrash(
             throw new B4WorkError("NOT_FOUND", `Cycle not found: ${input.id}`);
           }
           if (cycle.deletedAt === null) {
-            throw new B4WorkError("CONFLICT", `Cycle "${cycle.name}" is already active`);
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${cycle.name}" is already active, not in the Trash.`,
+            );
           }
           if (!ctx.getSpace(cycle.spaceId)) {
             throw new B4WorkError(
               "CONFLICT",
-              `Cannot restore cycle "${cycle.name}": restore its Space first`,
+              `Can't restore "${cycle.name}" while its Space is in the Trash. Restore its Space first.`,
             );
           }
           ctx.assertModuleEnabled("cycles", cycle.spaceId);
@@ -727,7 +771,7 @@ export function restoreFromTrash(
       if (msg.includes("UNIQUE constraint failed")) {
         throw new B4WorkError(
           "CONFLICT",
-          `Cannot restore ${input.entityType}: another active record already uses the same unique key`,
+          "Can't put this back: something else with the same name or date is already there.",
         );
       }
       throw err;
@@ -838,7 +882,10 @@ function restoreSingleItemRecord(
     ctx.assertModuleEnabled("intake");
   }
   if (item.spaceId !== null && !ctx.getSpace(item.spaceId)) {
-    throw new B4WorkError("CONFLICT", `Cannot restore "${item.title}": restore its Space first`);
+    throw new B4WorkError(
+      "CONFLICT",
+      `Can't restore "${item.title}" while its Space is in the Trash. Restore its Space first.`,
+    );
   }
   if (item.externalRef !== null) {
     const extCollision = ctx.conn.db
@@ -849,7 +896,7 @@ function restoreSingleItemRecord(
     if (extCollision) {
       throw new B4WorkError(
         "CONFLICT",
-        `Cannot restore "${item.title}": another active item already uses external reference "${item.externalRef}"`,
+        `Can't put "${item.title}" back because another active item already came from the same source (${item.externalRef}).`,
       );
     }
   }
@@ -891,6 +938,11 @@ function restoreSingleItemRecord(
       if (item.waitingNote !== null) {
         patchBefore.waitingNote = item.waitingNote;
         patchAfter.waitingNote = null;
+      }
+      if ("waitingSince" in item.meta) {
+        const { waitingSince: _omitWaitingSince, ...cleanedMeta } = item.meta;
+        patchBefore.meta = item.meta;
+        patchAfter.meta = cleanedMeta;
       }
     }
   }

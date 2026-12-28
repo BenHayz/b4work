@@ -1,4 +1,5 @@
 import type { FocusSession } from "@b4work/contracts";
+import { canExtendFocusSession } from "@b4work/contracts/focus";
 
 export function formatCountdownMmSs(remainingSeconds: number): string {
   const safe = Math.max(0, Math.floor(remainingSeconds));
@@ -19,5 +20,6 @@ export function computeFocusCountdown(session: FocusSession, nowMs: number) {
   const plannedSec = session.plannedMinutes * 60;
   const remainingSec = Math.max(0, plannedSec - elapsedSec);
   const isDone = remainingSec === 0;
-  return { elapsedSec, plannedSec, remainingSec, isDone };
+  const canExtend = canExtendFocusSession(session, nowMs);
+  return { elapsedSec, plannedSec, remainingSec, isDone, canExtend };
 }

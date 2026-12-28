@@ -6,6 +6,7 @@ import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { BidiSentence } from "../ui/BidiText.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
@@ -112,7 +113,11 @@ export function DeleteStatusDialog(props: {
           </select>
         </label>
       )}
-      {count !== undefined && effects.length > 0 && <p>{effects.join(" ")}</p>}
+      {count !== undefined && effects.length > 0 && (
+        <p>
+          <BidiSentence text={effects.join(" ")} />
+        </p>
+      )}
     </FormDialog>
   );
 }

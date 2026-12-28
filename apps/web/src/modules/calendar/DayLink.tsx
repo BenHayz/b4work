@@ -17,7 +17,7 @@ export function DayLink(props: {
   const text = number === 1 && props.isQuiet ? formatMonthDay(dateKey) : number;
   const look = `inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-xs ${
     isToday
-      ? "bg-accent font-medium text-white"
+      ? "bg-accent font-medium text-white forced-colors:border-2 forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:font-bold forced-colors:text-[HighlightText]"
       : props.isQuiet
         ? "text-ink-muted"
         : "text-ink-primary"
@@ -34,9 +34,10 @@ export function DayLink(props: {
     <Link
       to="/today"
       search={isToday ? {} : { date: dateKey }}
+      aria-current={current}
       aria-label={`Open ${dayInWords(dateKey, todayKey)}`}
       title="Open this day"
-      className={`${look} outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`${look} focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
         isToday ? "hover:bg-accent-hover" : "hover:bg-surface-hover"
       }`}
     >

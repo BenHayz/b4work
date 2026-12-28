@@ -387,4 +387,81 @@ describe("Wave 22A (v1.5.0) HTTP Security Boundaries, Shared Batch Undo & Dual-M
     expect(JSON.parse(stdout).restored.id).toBe(oldTarget.id);
     expect(stderr).toBe("");
   });
+
+  it("POST /api/focus/:id/extend returns addedMinutes accurately for active, expired, and capped sessions (#37)", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const core = new B4WorkCore(":memory:", { clock: () => now });
+    try {
+      const app = createApp(core, { authToken: HUMAN_TOKEN });
+      const headers = {
+        authorization: `Bearer ${HUMAN_TOKEN}`,
+        "content-type": "application/json",
+      };
+
+      const session = core.startFocusSession({ plannedMinutes: 25, label: "Draft the letter" });
+
+      // Active timer (10m elapsed) + 5m -> plannedMinutes 30, addedMinutes 5
+      now = new Date("2026-12-22T10:10:00.000Z");
+      const activeRes = await app.request(`/api/focus/${session.id}/extend`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ addMinutes: 5 }),
+      });
+      expect(activeRes.status).toBe(200);
+      expect(await activeRes.json()).toMatchObject({
+        session: { plannedMinutes: 30 },
+        addedMinutes: 5,
+      });
+
+      // Expired timer (37m elapsed, 7m past 30m) + 5m -> plannedMinutes 42, addedMinutes 5
+      now = new Date("2026-12-22T10:37:00.000Z");
+      const expiredRes = await app.request(`/api/focus/${session.id}/extend`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ addMinutes: 5 }),
+      });
+      expect(expiredRes.status).toBe(200);
+      expect(await expiredRes.json()).toMatchObject({
+        session: { plannedMinutes: 42 },
+        addedMinutes: 5,
+      });
+
+      // Expired near 240m cap (235m elapsed) + 15m -> plannedMinutes 240, addedMinutes 5
+      now = new Date("2026-12-22T13:55:00.000Z");
+      const cappedRes = await app.request(`/api/focus/${session.id}/extend`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ addMinutes: 15 }),
+      });
+      expect(cappedRes.status).toBe(200);
+      expect(await cappedRes.json()).toMatchObject({
+        session: { plannedMinutes: 240 },
+        addedMinutes: 5,
+      });
+
+      // Already at 240m cap -> 422 validation error
+      const overCapRes = await app.request(`/api/focus/${session.id}/extend`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ addMinutes: 5 }),
+      });
+      expect(overCapRes.status).toBe(422);
+      expect(await overCapRes.text()).toMatch(/4 hours long/i);
+
+      // Forgotten 25m session past 240m elapsed -> 422 validation error without altering plan
+      core.cancelFocusSession(session.id);
+      now = new Date("2026-12-22T15:00:00.000Z");
+      const forgotten = core.startFocusSession({ plannedMinutes: 25, label: "Overnight" });
+      now = new Date("2026-12-22T20:00:00.000Z"); // 300m elapsed
+      const forgottenOverCapRes = await app.request(`/api/focus/${forgotten.id}/extend`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ addMinutes: 5 }),
+      });
+      expect(forgottenOverCapRes.status).toBe(422);
+      expect(core.getActiveFocusSession()?.plannedMinutes).toBe(25);
+    } finally {
+      core.close();
+    }
+  });
 });

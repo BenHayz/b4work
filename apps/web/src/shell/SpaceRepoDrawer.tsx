@@ -275,14 +275,14 @@ export function SpaceRepoBar(props: {
           <button
             type="button"
             onClick={() => void repoQuery.refetch()}
-            className="text-xs font-medium text-ink-primary outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+            className="text-xs font-medium text-ink-primary hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
           >
             Try again
           </button>
         )}
         <Link
           to={props.settingsPath}
-          className="text-xs text-link outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+          className="text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
         >
           Change the folder
         </Link>
@@ -307,7 +307,7 @@ export function SpaceRepoBar(props: {
           type="button"
           aria-expanded={expanded}
           onClick={toggleExpanded}
-          className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-1 text-xs text-ink-primary transition outline-hidden hover:border-border-strong hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+          className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-1 text-xs text-ink-primary transition hover:border-border-strong hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
         >
           {expanded ? (
             <ChevronDown className="h-3.5 w-3.5 text-ink-muted" />
@@ -362,7 +362,7 @@ export function SpaceRepoBar(props: {
           title="Check folder again"
           disabled={repoQuery.isFetching}
           onClick={() => void repoQuery.refetch()}
-          className="rounded-full border border-border-subtle bg-surface-elevated p-1.5 text-ink-secondary outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+          className="rounded-full border border-border-subtle bg-surface-elevated p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
         >
           <RefreshCw className={`h-3 w-3 ${repoQuery.isFetching ? "animate-spin" : ""}`} />
         </button>
@@ -480,7 +480,7 @@ export function SpaceRepoBar(props: {
                                     ? `Copy branch “${copyValue}”`
                                     : `Copy commit ${copyValue}`
                                 }
-                                className="inline-flex shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-card p-1 text-ink-secondary outline-hidden hover:border-accent hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                                className="inline-flex shrink-0 items-center justify-center rounded border border-border-subtle bg-surface-card p-1 text-ink-secondary hover:border-accent hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
                               >
                                 <Copy className="h-3 w-3" />
                               </button>
@@ -491,7 +491,7 @@ export function SpaceRepoBar(props: {
                                 disabled={createBranchTask.isPending}
                                 onClick={() => createBranchTask.mutate(wt)}
                                 aria-label={`Track ${wt.branch}`}
-                                className="inline-flex shrink-0 items-center gap-1 rounded border border-border-subtle bg-surface-card px-2 py-0.5 text-xs font-medium text-ink-secondary outline-hidden hover:border-accent hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                                className="inline-flex shrink-0 items-center gap-1 rounded border border-border-subtle bg-surface-card px-2 py-0.5 text-xs font-medium text-ink-secondary hover:border-accent hover:text-ink-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
                               >
                                 <Plus className="h-3 w-3" />
                                 Track
@@ -507,7 +507,7 @@ export function SpaceRepoBar(props: {
                                 type="button"
                                 title={it.title}
                                 onClick={() => props.onOpenItem(it.id)}
-                                className="inline-flex max-w-56 items-center gap-1.5 rounded-full border border-border-subtle bg-surface-card px-2 py-0.5 text-xs text-ink-primary outline-hidden hover:border-accent hover:text-indigo-200 focus-visible:ring-2 focus-visible:ring-accent"
+                                className="inline-flex max-w-56 items-center gap-1.5 rounded-full border border-border-subtle bg-surface-card px-2 py-0.5 text-xs text-ink-primary hover:border-accent hover:text-indigo-200 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
                               >
                                 {it.waitingOn === "me" && (
                                   <span
@@ -573,7 +573,7 @@ export function SpaceRepoBar(props: {
                   aria-label="Changed files"
                   // biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region with no focusable children must be keyboard-focusable (axe scrollable-region-focusable)
                   tabIndex={0}
-                  className="max-h-40 space-y-1.5 overflow-y-auto rounded-md border border-border-subtle bg-surface-base/50 p-2 outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+                  className="max-h-40 space-y-1.5 overflow-y-auto rounded-md border border-border-subtle bg-surface-base/50 p-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   {repo.changedFiles.map((f) => {
                     const diffStat = fileDiffMap.get(f.path);

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { BidiSentence } from "../ui/BidiText.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
 import { FIELD } from "../ui/fieldStyles.ts";
 import { FIELD_TYPES } from "./fieldTypes.ts";
@@ -112,6 +113,7 @@ export function FieldDialog(props: {
         Name
         <input
           required
+          dir="auto"
           maxLength={60}
           value={name}
           onChange={(event) => setName(event.target.value)}
@@ -135,12 +137,17 @@ export function FieldDialog(props: {
           </select>
         </label>
         {field && <p>This stays as it is, so that the items can keep what they have.</p>}
-        {deletedNotice && <p className="text-ink-secondary">{deletedNotice}</p>}
+        {deletedNotice && (
+          <p className="text-ink-secondary">
+            <BidiSentence text={deletedNotice} />
+          </p>
+        )}
       </div>
       {type === "select" && (
         <label className="block space-y-1 text-xs">
           Choices, one per line
           <textarea
+            dir="auto"
             rows={5}
             value={choices}
             onChange={(event) => setChoices(event.target.value)}
