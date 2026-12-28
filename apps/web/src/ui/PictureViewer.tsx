@@ -37,7 +37,7 @@ export function PictureViewer(props: { picture: ShownPicture; onClose: () => voi
           src={address}
           alt={description}
           referrerPolicy="no-referrer"
-          className="mx-auto max-h-[62dvh] max-w-full rounded-md"
+          className="mx-auto max-h-[62dvh] max-w-full rounded-md not-forced-colors:bg-picture-backdrop forced-colors:bg-transparent"
         />
       ) : (
         <p className="text-sm text-ink-secondary">{missingPicture("", description)}</p>

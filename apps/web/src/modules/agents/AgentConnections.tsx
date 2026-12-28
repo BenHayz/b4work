@@ -65,6 +65,11 @@ export function AgentConnections(
 
   return (
     <div className="space-y-3">
+      {!disconnectOnly && (
+        <p className="text-xs text-ink-secondary">
+          What a connected agent reads goes to the company behind that agent.
+        </p>
+      )}
       {!disconnectOnly && agents.length === 0 && (
         <p className="text-xs text-ink-secondary">
           B4Work didn't find an agent on this computer. It looks for {formatList(others, "and")}.

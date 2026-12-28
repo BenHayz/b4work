@@ -22,6 +22,8 @@
   --color-success: #10b981;
   --color-warning: #fe9a00;
   --color-danger: #fb414a;
+  /* Neutral light ground behind transparent drawings/logos in dark mode (opaque photos cover it) */
+  --color-picture-backdrop: #d4d4d8;
 
   /* Scalable text sizes (all in rem, never below 0.6875rem / 11px at default 16px root) */
   --text-2xs: 0.6875rem;
@@ -55,6 +57,7 @@
   --color-success: #047857;
   --color-warning: #b74b00;
   --color-danger: #c10007;
+  --color-picture-backdrop: transparent;
 }
 
 /* Built-in color presets (Default lives on @theme and :root[data-theme="light"] above). */
@@ -403,6 +406,10 @@ dialog,
 }
 
 @media (forced-colors: active) {
+  :root {
+    --color-picture-backdrop: transparent;
+  }
+
   .b4-autogrow > textarea:focus-visible {
     outline: 2px solid transparent;
     outline-offset: 2px;

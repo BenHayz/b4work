@@ -312,3 +312,82 @@ test("app HTML serves a strict Content-Security-Policy that blocks injected scri
   // Clear the intentionally triggered probe violations so teardown verifies no others occurred
   cspViolations.length = 0;
 });
+
+test("transparent drawings get a neutral light gray backdrop in dark mode across notes, comments, pages, and lightbox", async (t) => {
+  const { api, baseUrl, page } = await startApp(t, { preset: "builder_pm" });
+  await page.goto(`${baseUrl}/today`, { waitUntil: "networkidle" });
+
+  const address = await page.evaluate(async () => {
+    const response = await fetch("/api/files?name=plan.svg", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><path d="M10 40H110" stroke="#000" stroke-width="4"/></svg>',
+    });
+    const { file } = await response.json();
+    return file.address;
+  });
+
+  const { item } = await api("POST", "/api/items", {
+    title: "Review transparent drawing",
+    description: `![Note plan](${address})`,
+  });
+  await api("POST", `/api/items/${item.id}/comments`, {
+    body: `![Comment plan](${address})`,
+  });
+  const { page: docPage } = await api("POST", "/api/pages", {
+    title: "Drawing page",
+    contentMd: `![Page plan](${address})`,
+  });
+
+  const bgOf = (locator) => locator.evaluate((el) => getComputedStyle(el).backgroundColor);
+
+  // Dark mode: neutral light gray (#d4d4d8 = rgb(212, 212, 216)) behind pictures everywhere
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+
+  await page.goto(`${baseUrl}/intake?item=${item.id}`, { waitUntil: "networkidle" });
+  const panel = page.getByRole("complementary", { name: "Item", exact: true });
+  const noteImg = panel.getByRole("img", { name: "Note plan" });
+  const commentImg = panel.getByRole("img", { name: "Comment plan" });
+  await sizeOf(noteImg);
+  await sizeOf(commentImg);
+  assert.equal(await bgOf(noteImg), "rgb(212, 212, 216)");
+  assert.equal(await bgOf(commentImg), "rgb(212, 212, 216)");
+
+  await noteImg.click();
+  const viewer = page.getByRole("dialog", { name: "Note plan" });
+  const viewerImg = viewer.getByRole("img", { name: "Note plan" });
+  await sizeOf(viewerImg);
+  assert.equal(await bgOf(viewerImg), "rgb(212, 212, 216)");
+
+  // Forced colors clears the custom backdrop so system high-contrast colors stay clean
+  await page.emulateMedia({ colorScheme: "dark", forcedColors: "active" });
+  assert.notEqual(await bgOf(viewerImg), "rgb(212, 212, 216)");
+  await page.keyboard.press("Escape");
+  await viewer.waitFor({ state: "detached" });
+  assert.notEqual(await bgOf(noteImg), "rgb(212, 212, 216)");
+
+  // Light mode: transparent background
+  await page.emulateMedia({ colorScheme: "light", forcedColors: "none" });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  assert.equal(await bgOf(noteImg), "rgba(0, 0, 0, 0)");
+
+  await noteImg.click();
+  const lightViewer = page.getByRole("dialog", { name: "Note plan" });
+  const lightViewerImg = lightViewer.getByRole("img", { name: "Note plan" });
+  await sizeOf(lightViewerImg);
+  assert.equal(await bgOf(lightViewerImg), "rgba(0, 0, 0, 0)");
+  await page.keyboard.press("Escape");
+  await lightViewer.waitFor({ state: "detached" });
+
+  // Page editor: dark vs light
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(`${baseUrl}/pages?page=${docPage.id}`, { waitUntil: "networkidle" });
+  const pageImg = page.locator(".ProseMirror .picture img");
+  await sizeOf(pageImg);
+  assert.equal(await bgOf(pageImg), "rgb(212, 212, 216)");
+
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  assert.equal(await bgOf(pageImg), "rgba(0, 0, 0, 0)");
+});
