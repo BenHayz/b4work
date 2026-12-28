@@ -499,12 +499,16 @@ describe("adding an item", () => {
     expect(await listItems()).toHaveLength(1);
   });
 
-  it("starts with the text of a link, and waits for Enter", async () => {
+  it("starts with the text of a link, waits for Enter, and closes once confirmed", async () => {
     await openFrame("/today", { linkedCapture: "Buy milk tomorrow" });
     expect(
       (await screen.findByRole<HTMLInputElement>("combobox", { name: "Add an item" })).value,
     ).toBe("Buy milk tomorrow");
     expect(await listItems()).toEqual([]);
+    press("Enter");
+    await message('Added "Buy milk" for tomorrow');
+    await isClosed();
+    expect(await listItems()).toMatchObject([{ title: "Buy milk", scheduledFor: "2026-12-23" }]);
   });
 
   it("explains what can be in the line, and where the item goes", async () => {

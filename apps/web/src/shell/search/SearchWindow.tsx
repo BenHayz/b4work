@@ -74,7 +74,8 @@ export function SearchWindow(props: {
   const [lastAdded, setLastAdded] = useState<AddedItemNotice | null>(null);
   const safeUndo = useSafeUndo();
   const pendingCursorRef = useRef<number | null>(null);
-  const stayOpenOnAdd = isAdding && !props.isWholeWindow;
+  // Pre-filled link captures (/?capture=...) and the floating /add window confirm one item and close.
+  const stayOpenOnAdd = isAdding && !props.isWholeWindow && !props.text?.trim();
 
   useLayoutEffect(() => {
     if (props.openingToken === undefined) return;
