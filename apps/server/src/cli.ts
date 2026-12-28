@@ -66,6 +66,7 @@ import { EMAIL_VALUE_FLAGS, runEmailCommand } from "./cli-email.ts";
 import { runHabitsCommand } from "./cli-habits.ts";
 import { helpText } from "./cli-help.ts";
 import { runSpaceCommand } from "./cli-space.ts";
+import { runUpdateCommand } from "./cli-update.ts";
 import { createTerminalIo } from "./cliApi.ts";
 import { findOwnDaemon } from "./daemonDiscovery.ts";
 
@@ -324,6 +325,54 @@ async function main(): Promise<void> {
 
   if (Object.hasOwn(APP_FLAGS, command)) {
     await runAppCommand(command as keyof typeof APP_FLAGS, args);
+    return;
+  }
+
+  if (command === "update") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "update",
+      new Set(["--db"]),
+      new Set(["--check", "--json"]),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(1, `Unexpected arguments for update: ${parsed.positionals.join(" ")}`);
+    }
+    const checkOnly = parsed.bools.has("--check");
+    const json = parsed.bools.has("--json");
+    if (!checkOnly && !RELEASE_DIR) {
+      const msg =
+        "This is the source code. Update it with git pull and pnpm install:app, or check for releases with: b4work update --check";
+      if (json) {
+        cliIo.json({
+          status: "blocked",
+          reason: "source_checkout",
+          currentVersion: B4WORK_VERSION,
+          error: msg,
+        });
+        process.exit(1);
+      }
+      throw new CliExitError(1, msg);
+    }
+    const conn = buildCliConnArgs(parsed.flags);
+    const cancel = new AbortController();
+    const onAbort = () => cancel.abort(new Error("Cancelled."));
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+      process.on(sig, onAbort);
+    }
+    try {
+      const code = await runUpdateCommand({
+        dbPath: conn.dbPath,
+        checkOnly,
+        json,
+        signal: cancel.signal,
+      });
+      if (code !== 0) process.exit(code);
+    } finally {
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+        process.off(sig, onAbort);
+      }
+    }
     return;
   }
 

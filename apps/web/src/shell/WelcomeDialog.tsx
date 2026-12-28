@@ -22,6 +22,7 @@ export function WelcomeDialog(props: {
   const [presetId, setPresetId] = useState<PresetId>("custom");
   const [addSpaces, setAddSpaces] = useState(true);
   const [addSample, setAddSample] = useState(false);
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState(false);
   const [mode, setMode] = useState<"setup" | "browse" | "restored">("setup");
   const [restoring, setRestoring] = useState<{
     backup: BackupInfo;
@@ -50,7 +51,13 @@ export function WelcomeDialog(props: {
   const offsite = offsiteQuery.data?.offsite;
 
   const setUp = useMutation({
-    mutationFn: () => api.completeOnboarding({ presetId, seedStarterSpaces: addSpaces, addSample }),
+    mutationFn: () =>
+      api.completeOnboarding({
+        presetId,
+        seedStarterSpaces: addSpaces,
+        addSample,
+        autoCheckUpdates,
+      }),
     meta: { showsOwnError: true },
     onSuccess: ({ bootstrap }) => {
       props.onDone(bootstrap);
@@ -182,6 +189,12 @@ export function WelcomeDialog(props: {
                 description="Examples to look around in. You can remove them all with one click."
                 checked={addSample}
                 onChange={setAddSample}
+              />
+              <Extra
+                title="Check for updates automatically"
+                description="Asks GitHub for new versions of B4Work from time to time. Off by default; you can change this in Settings → About."
+                checked={autoCheckUpdates}
+                onChange={setAutoCheckUpdates}
               />
             </div>
 

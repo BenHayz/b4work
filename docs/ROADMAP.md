@@ -12,6 +12,7 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 - [x] **One plain language across the CLI and errors (`#12`):** match the app's plain wording across `b4work` commands, help text, and error messages
 - [x] **Newcomer docs and security policy (`#13`):** a README with screenshots and plain explanations, an in-app guide, a security policy, and a contributor guide
 - [x] **Accessibility and international layouts (`#83`, `#109`, `#112`):** larger browser text scaling, right-to-left text (Arabic/Hebrew), and non-US keyboard shortcuts
+- [x] **Opt-in update checks, one-command `b4work update`, and release upkeep (`#15`):** off-by-default automatic update checks (toggle in *Settings → About* and opt-in choice on first start), in-app and CLI (`b4work update`) updates, strict Content-Security-Policy, current GitHub Actions, and dead-file cleanup
 - [ ] **npm install (`#15`):** `v1.8.0` is published on GitHub Releases and `release.yml` is wired to publish `b4work.tgz` to npm on release; enable npm Trusted Publishing (or `NPM_TOKEN`), publish `b4work`, and switch the README install command to `npx b4work install`
 
 ---
