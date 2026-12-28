@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Client } from "../../apps/server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
@@ -222,7 +232,7 @@ test("ICS import, Linear CSV import with Undo, theme persistence, and weekly rev
   await page.getByText("Undid 3 changes").waitFor();
   await shows(async () => {
     const { items } = await api("GET", "/api/items?limit=500");
-    return items.filter((i) => i.title.startsWith("Imported Linear")).length;
+    return items.filter((i) => i.title.includes("Imported Linear")).length;
   }, 0);
 
   // Light/Dark theme persistence + weekly review page routine toggle
@@ -241,8 +251,10 @@ test("ICS import, Linear CSV import with Undo, theme persistence, and weekly rev
 });
 
 test("Vault Mirror dry-run preview, persisted folder, conflict protection, and opt-in new pages", async (t) => {
-  const { api, baseUrl, dataDir, page } = await startApp(t, { preset: "life_os" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
+  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "b4work-e2e-vault-")));
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
   const { item: conflictItem } = await api("POST", "/api/items", {
     spaceId: workSpace.space.id,
     title: "Conflict Guard Item",
@@ -256,7 +268,7 @@ test("Vault Mirror dry-run preview, persisted folder, conflict protection, and o
   });
 
   // Dry-run preview writes nothing
-  const dryVaultPath = join(dataDir, "e2e-dry-vault");
+  const dryVaultPath = join(outsideDir, "e2e-dry-vault");
   await page.goto(`${baseUrl}/settings/data`, { waitUntil: "networkidle" });
   const folderInput = page.getByRole("textbox", { name: "Markdown folder" });
   await folderInput.fill(dryVaultPath);
@@ -265,7 +277,7 @@ test("Vault Mirror dry-run preview, persisted folder, conflict protection, and o
   assert.equal(existsSync(dryVaultPath), false, "A preview must not create the folder");
 
   // Real export preserves Obsidian edits even if manifest is deleted
-  const e2eVaultDir = join(dataDir, "e2e-vault");
+  const e2eVaultDir = join(outsideDir, "e2e-vault");
   await folderInput.fill(e2eVaultDir);
   await page.getByRole("button", { name: "Write files" }).click();
   await page.getByText(/^Wrote \d+ page/).waitFor();

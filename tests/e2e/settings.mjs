@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { startApp } from "./support/app.mjs";
@@ -183,8 +184,10 @@ test("Settings About shows the bundled changelog, 1-click update flow, and keeps
 });
 
 test("backup copies go to another folder with a typed path and never open an OS dialog (#34)", async (t) => {
-  const { api, baseUrl, dataDir, page } = await startApp(t, { preset: "custom" });
-  const copiesDir = join(dataDir, "offsite-copies");
+  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), "b4work-e2e-offsite-")));
+  t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
+  const copiesDir = join(outsideDir, "offsite-copies");
 
   await page.goto(`${baseUrl}/settings/backups`);
   await page.getByRole("heading", { name: "Copies in another folder" }).waitFor();
