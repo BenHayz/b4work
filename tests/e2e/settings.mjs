@@ -100,18 +100,18 @@ test("Settings About shows the bundled changelog, 1-click update flow, and keeps
   // Mock a newer release and 1-click install start to verify the UI flow end-to-end without touching GitHub
   const mockRelease = {
     state: "update_available",
-    currentVersion: "1.7.0",
+    currentVersion: "1.8.0",
     repository: "example/b4work",
     repositorySource: "package",
     autoCheck: true,
     checkedAt: "2027-01-12T15:00:00.000Z",
-    latestVersion: "1.8.0",
-    tag: "v1.8.0",
-    releaseUrl: "https://github.com/example/b4work/releases/tag/v1.8.0",
+    latestVersion: "1.9.0",
+    tag: "v1.9.0",
+    releaseUrl: "https://github.com/example/b4work/releases/tag/v1.9.0",
     publishedAt: "2027-01-12T15:00:00.000Z",
     notesMd: "- **One-click updates:** update B4Work right from Settings",
     installCommand:
-      "npx --yes https://github.com/example/b4work/releases/download/v1.8.0/b4work.tgz install",
+      "npx --yes https://github.com/example/b4work/releases/download/v1.9.0/b4work.tgz install",
     message: null,
     install: {
       supported: true,
@@ -143,7 +143,7 @@ test("Settings About shows the bundled changelog, 1-click update flow, and keeps
             supported: true,
             unsupportedReason: null,
             phase: "downloading",
-            targetVersion: "1.8.0",
+            targetVersion: "1.9.0",
             progressPercent: 64,
             error: null,
             updatedAt: "2027-01-12T15:00:05.000Z",
@@ -162,7 +162,7 @@ test("Settings About shows the bundled changelog, 1-click update flow, and keeps
         supported: true,
         unsupportedReason: null,
         phase: "downloading",
-        targetVersion: "1.8.0",
+        targetVersion: "1.9.0",
         progressPercent: 64,
         error: null,
         updatedAt: "2027-01-12T15:00:05.000Z",
@@ -176,8 +176,8 @@ test("Settings About shows the bundled changelog, 1-click update flow, and keeps
   });
 
   await page.getByRole("button", { name: "Check for updates" }).click();
-  await page.getByText("B4Work 1.8.0 is available").waitFor();
+  await page.getByText("B4Work 1.9.0 is available").waitFor();
   await page.getByText("update B4Work right from Settings").waitFor();
-  await page.getByRole("button", { name: "Update to v1.8.0" }).click();
-  await page.getByText("Downloading v1.8.0 (64%)…").first().waitFor();
+  await page.getByRole("button", { name: "Update to v1.9.0" }).click();
+  await page.getByText("Downloading v1.9.0 (64%)…").first().waitFor();
 });
