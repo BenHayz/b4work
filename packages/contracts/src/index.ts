@@ -221,7 +221,7 @@ export {
 } from "./wikiLinks.ts";
 export { capitalize, countOf, describeCounts, formatByteSize } from "./words.ts";
 
-export const B4WORK_VERSION = "1.7.0";
+export const B4WORK_VERSION = "1.8.0";
 
 export const DateKeySchema = z
   .string()

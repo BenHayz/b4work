@@ -655,7 +655,11 @@ describe("what an item waits for", () => {
     await api.updateSpace(space.id, { repoPath: "/Users/alex/bakery" });
     const item = await addItem("Buy ovens", { spaceId: space.id });
     await openPanel(item.id);
-    fireEvent.click(await screen.findByRole("button", { name: "Add feat/ovens" }));
+    const linkBranch = await screen.findByRole("button", { name: "Link to feat/ovens" });
+    expect(linkBranch.getAttribute("title")).toBe(
+      "Save branch “feat/ovens” in this item's Agent field",
+    );
+    fireEvent.click(linkBranch);
     await expectSaved(item, { agentRef: "feat/ovens" });
     await waitFor(() => expect(textbox("Agent").value).toBe("feat/ovens"));
     expect(screen.queryByRole("button", { name: "Use feat/ovens" })).toBeNull();

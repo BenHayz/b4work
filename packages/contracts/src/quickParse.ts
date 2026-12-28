@@ -373,6 +373,11 @@ interface RawToken {
   raw: string;
   text: string;
   quoted: boolean;
+  prefix?: string;
+  inner?: string;
+  suffix?: string;
+  /** True when quotes actually prevented a recognized keyword, phrase, or warning from parsing. */
+  protectsKeyword?: boolean;
 }
 
 const QUOTE_BEFORE_RE = /[([{]/;
@@ -413,6 +418,9 @@ function tokenizeQuickCapture(trimmed: string): RawToken[] {
             raw: trimmed.slice(start, end),
             text: `${prefix}${inner}${suffix}`,
             quoted: true,
+            prefix,
+            inner,
+            suffix,
           });
           i = end;
           continue;
@@ -426,6 +434,179 @@ function tokenizeQuickCapture(trimmed: string): RawToken[] {
   }
 
   return tokens;
+}
+
+function splitWhitespaceTokens(text: string): string[] {
+  const trimmed = text.trim();
+  return trimmed ? trimmed.split(/\s+/) : [];
+}
+
+function matchPass1MultiWordAt(
+  tokens: ReadonlyArray<{ raw: string; quoted: boolean }>,
+  i: number,
+): { length: number } | null {
+  const tok = tokens[i];
+  if (!tok || tok.quoted) return null;
+  const lower = tok.raw.toLowerCase();
+
+  if (lower === "every") {
+    const t1 = tokens[i + 1];
+    const t2 = tokens[i + 2];
+    if (
+      t1 &&
+      t2 &&
+      !t1.quoted &&
+      !t2.quoted &&
+      /^\d+$/.test(t1.raw) &&
+      REPEAT_UNIT_MAP[t2.raw.toLowerCase()]
+    ) {
+      return { length: 3 };
+    }
+    if (t1 && !t1.quoted && /^(?:day|weekday|week|month)$/i.test(t1.raw)) {
+      return { length: 2 };
+    }
+  }
+
+  if (lower === "next") {
+    const t1 = tokens[i + 1];
+    if (t1 && !t1.quoted && WEEKDAY_MAP[t1.raw.toLowerCase()] !== undefined) {
+      return { length: 2 };
+    }
+  }
+
+  return null;
+}
+
+function isSingleTokenKeywordOrWarning(
+  rawTok: string,
+  todayKey: string,
+  normalizedSpaces: readonly QuickParseSpaceLike[],
+  eligibleLabels: readonly QuickParseLabelLike[],
+  effectiveLabelSpaceId: string | null,
+  allowAgent: boolean,
+): boolean {
+  const lower = rawTok.toLowerCase();
+
+  const estDiag = diagnoseEstimateToken(rawTok, lower);
+  if (estDiag.minutes !== undefined || estDiag.warning) return true;
+
+  const dueDiag = diagnoseDueToken(rawTok, lower, todayKey);
+  if (dueDiag.dueDateKey || dueDiag.warning) return true;
+
+  if (
+    lower === "today" ||
+    lower === "@today" ||
+    lower === "tomorrow" ||
+    lower === "tmrw" ||
+    lower === "@tomorrow"
+  ) {
+    return true;
+  }
+
+  if (/^\+\d+[dw]$/.test(lower)) return true;
+
+  if (
+    lower === "p1" ||
+    lower === "!urgent" ||
+    lower === "p2" ||
+    lower === "!high" ||
+    lower === "p3" ||
+    lower === "!med" ||
+    lower === "!medium" ||
+    lower === "p4" ||
+    lower === "!low"
+  ) {
+    return true;
+  }
+
+  if (lower === "@me" || lower === "@other") return true;
+  if (allowAgent && lower === "@agent") return true;
+  if (lower === "@morning" || lower === "@afternoon" || lower === "@evening") return true;
+
+  if (rawTok.startsWith("#") && rawTok.length > 1) {
+    const needle = exactNameKey(rawTok.slice(1));
+    if (
+      normalizedSpaces.some(
+        (s) => exactNameKey(s.slug) === needle || exactNameKey(s.name) === needle,
+      )
+    ) {
+      return true;
+    }
+    if (
+      eligibleLabels.length > 0 &&
+      matchQuickLabel(rawTok.slice(1), eligibleLabels, effectiveLabelSpaceId)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function innerContainsKeywordOrWarning(
+  inner: string,
+  todayKey: string,
+  normalizedSpaces: readonly QuickParseSpaceLike[],
+  eligibleLabels: readonly QuickParseLabelLike[],
+  effectiveLabelSpaceId: string | null,
+  allowAgent: boolean,
+): boolean {
+  const words = splitWhitespaceTokens(inner);
+  if (words.length === 0) return false;
+
+  for (const word of words) {
+    if (
+      isSingleTokenKeywordOrWarning(
+        word,
+        todayKey,
+        normalizedSpaces,
+        eligibleLabels,
+        effectiveLabelSpaceId,
+        allowAgent,
+      )
+    ) {
+      return true;
+    }
+  }
+
+  const wordTokens = words.map((raw) => ({ raw, quoted: false }));
+  for (let i = 0; i < wordTokens.length; i += 1) {
+    if (matchPass1MultiWordAt(wordTokens, i) !== null) return true;
+    if (
+      i + 2 < words.length &&
+      words[i]?.toLowerCase() === "waiting" &&
+      words[i + 1]?.toLowerCase() === "for"
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function hasNonEmptyTitleBeforeIndex(
+  tokens: ReadonlyArray<{ raw: string; text: string; quoted: boolean }>,
+  idx: number,
+): boolean {
+  let end = idx;
+  while (end > 0) {
+    const last = tokens[end - 1];
+    if (last && !last.quoted && /^[,;\-–—]+$/.test(last.raw)) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  if (end === 0) return false;
+  if (end > 1) return true;
+  const only = tokens[0];
+  if (!only) return false;
+  const cleaned = !only.quoted ? only.text.replace(/[,;]+$/, "") : only.text;
+  return cleaned.trim().length > 0;
+}
+
+function renderToken(tok: RawToken): string {
+  return tok.quoted && !tok.protectsKeyword ? tok.raw : tok.text;
 }
 
 function diagnoseEstimateToken(
@@ -528,7 +709,7 @@ function diagnoseDueToken(
  * - Priority: `p1`/`!urgent`..`p4`/`!low`
  * - Space & labels: `#space` (slug or lowercase name), `#label` (matching Space or global)
  * - Waiting on & day slot: `@me`, `@agent` (when `allowAgent`), `@other`, trailing `waiting for <person>`, `@morning`, `@afternoon`, `@evening`
- * - Escaping: wrap literal words or phrases in `"..."` to keep them in the title
+ * - Escaping: wrap literal keywords or phrases in `"..."` to keep them in the title (quotes around ordinary words stay as typed)
  */
 export interface ParseQuickCaptureOptions {
   /** When false (Agents module disabled), leave `@agent` as literal text instead of stripping/parsing it. */
@@ -567,6 +748,31 @@ export function parseQuickCapture(
   };
 
   const rawTokens = tokenizeQuickCapture(trimmed);
+
+  // Mark quoted tokens that prevented a multi-word schedule/repeat phrase across neighboring tokens
+  for (let idx = 0; idx < rawTokens.length; idx += 1) {
+    const tok = rawTokens[idx];
+    if (!tok?.quoted) continue;
+    const unquotedParts = splitWhitespaceTokens(tok.text);
+    if (unquotedParts.length === 0) continue;
+    const leftStart = Math.max(0, idx - 2);
+    const left = rawTokens.slice(leftStart, idx);
+    const right = rawTokens.slice(idx + 1, idx + 3);
+    const virtual = [
+      ...left,
+      ...unquotedParts.map((part) => ({ raw: part, quoted: false })),
+      ...right,
+    ];
+    const spanStart = left.length;
+    const spanEnd = spanStart + unquotedParts.length - 1;
+    for (let v = 0; v < virtual.length; v += 1) {
+      const m = matchPass1MultiWordAt(virtual, v);
+      if (m && v <= spanEnd && v + m.length - 1 >= spanStart) {
+        tok.protectsKeyword = true;
+        break;
+      }
+    }
+  }
 
   // 1. Multi-word phrases across whole unquoted tokens only (never matches before `'`, `’`, or `-`)
   const afterMultiWord: RawToken[] = [];
@@ -796,6 +1002,64 @@ export function parseQuickCapture(
     keptTokens.push(tok);
   }
 
+  // Mark quoted tokens that protected a keyword/warning inside the quotes or a trailing "waiting for" phrase
+  for (let idx = 0; idx < keptTokens.length; idx += 1) {
+    const tok = keptTokens[idx];
+    if (!tok?.quoted || tok.protectsKeyword) continue;
+
+    if (
+      innerContainsKeywordOrWarning(
+        tok.inner ?? tok.text,
+        todayKey,
+        normalizedSpaces,
+        eligibleLabels,
+        effectiveLabelSpaceId,
+        allowAgent,
+      )
+    ) {
+      tok.protectsKeyword = true;
+      continue;
+    }
+
+    if (!waitingOn || waitingOn === "other") {
+      const unquotedParts = splitWhitespaceTokens(tok.text);
+      if (unquotedParts.length > 0) {
+        const virtual = [
+          ...keptTokens.slice(0, idx),
+          ...unquotedParts.map((part) => ({ raw: part, text: part, quoted: false })),
+          ...keptTokens.slice(idx + 1),
+        ];
+        const spanStart = idx;
+        const spanEnd = idx + unquotedParts.length - 1;
+        for (
+          let w = Math.max(1, spanStart - 1);
+          w <= Math.min(spanEnd, virtual.length - 3);
+          w += 1
+        ) {
+          const wTok = virtual[w];
+          const fTok = virtual[w + 1];
+          if (
+            wTok &&
+            fTok &&
+            !wTok.quoted &&
+            !fTok.quoted &&
+            wTok.raw.toLowerCase() === "waiting" &&
+            fTok.raw.toLowerCase() === "for" &&
+            hasNonEmptyTitleBeforeIndex(virtual, w) &&
+            virtual
+              .slice(w + 2)
+              .map((t) => t.text)
+              .join(" ")
+              .trim().length > 0
+          ) {
+            tok.protectsKeyword = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   // 4. Trailing unquoted "waiting for <person/detail>" (only when not already waiting on me/agent)
   let titleTokens = keptTokens;
   if (!waitingOn || waitingOn === "other") {
@@ -812,7 +1076,7 @@ export function parseQuickCapture(
       ) {
         const candidateNote = keptTokens
           .slice(idx + 2)
-          .map((t) => t.text)
+          .map(renderToken)
           .join(" ")
           .trim();
         const candidateTitleTokens = keptTokens.slice(0, idx);
@@ -835,11 +1099,16 @@ export function parseQuickCapture(
           } else {
             candidateTitleTokens.pop();
           }
+        } else if (lastTitle?.quoted && lastTitle.suffix && /[,;]+$/.test(lastTitle.suffix)) {
+          const strippedSuffix = lastTitle.suffix.replace(/[,;]+$/, "");
+          candidateTitleTokens[candidateTitleTokens.length - 1] = {
+            ...lastTitle,
+            raw: `${lastTitle.prefix ?? ""}"${lastTitle.inner ?? ""}"${strippedSuffix}`,
+            text: `${lastTitle.prefix ?? ""}${lastTitle.inner ?? ""}${strippedSuffix}`,
+            suffix: strippedSuffix,
+          };
         }
-        const candidateTitle = candidateTitleTokens
-          .map((t) => t.text)
-          .join(" ")
-          .trim();
+        const candidateTitle = candidateTitleTokens.map(renderToken).join(" ").trim();
         if (candidateTitle && candidateNote) {
           waitingOn = "other";
           waitingNote = candidateNote;
@@ -850,10 +1119,7 @@ export function parseQuickCapture(
     }
   }
 
-  const cleanedTitle = titleTokens
-    .map((t) => t.text)
-    .join(" ")
-    .trim();
+  const cleanedTitle = titleTokens.map(renderToken).join(" ").trim();
   const hasMetadata = Boolean(
     scheduledFor ||
       dueAt ||

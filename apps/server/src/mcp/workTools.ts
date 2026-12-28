@@ -13,7 +13,11 @@ import { Names } from "./names.ts";
 import { defineTool, itemId, line, listOf, name, text } from "./tool.ts";
 
 const agentRef = () =>
-  line(500).optional().describe("Where to find you: the address of your chat, a branch");
+  line(500)
+    .optional()
+    .describe(
+      "Where to find you: the address of your chat, or a branch (the bare branch name is enough, such as new-header)",
+    );
 const details = (about: string) => text(3400).optional().describe(about);
 const links = (about: string) =>
   z
