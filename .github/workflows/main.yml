@@ -47,3 +47,22 @@ jobs:
     needs: compare
     if: ${{ !cancelled() && needs.compare.outputs.passed != 'true' }}
     uses: ./.github/workflows/ci.yml
+
+  timezone-locale:
+    # Verify unit tests stay portable in an eastern time zone and a non-US locale (issue #58).
+    runs-on: ${{ vars.VERIFY_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run unit tests in Asia/Tokyo and de_DE.UTF-8
+        env:
+          TZ: Asia/Tokyo
+          LANG: de_DE.UTF-8
+          LC_ALL: de_DE.UTF-8
+        run: pnpm test

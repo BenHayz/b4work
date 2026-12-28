@@ -12,7 +12,9 @@ describe("What got done", () => {
 
   beforeEach(() => {
     process.env.TZ = "America/New_York"; // An evening there is already the next day in UTC
-    core = new B4WorkCore(":memory:");
+    const startedAt = Date.now();
+    const nyNoon = new Date(`${TODAY}T12:00:00`).getTime();
+    core = new B4WorkCore(":memory:", { clock: () => new Date(nyNoon + (Date.now() - startedAt)) });
   });
 
   afterEach(() => {

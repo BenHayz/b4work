@@ -3048,7 +3048,7 @@ async function filterOnlyOffsiteAsync(
 
 export function getBackupOffsiteStatus(
   core: B4WorkCore,
-  options: { homeDir?: string; platform?: NodeJS.Platform } = {},
+  options: { homeDir?: string; platform?: NodeJS.Platform; noDialogs?: boolean } = {},
 ): BackupOffsiteStatus {
   let config: BackupOffsiteConfig;
   try {
@@ -3065,6 +3065,7 @@ export function getBackupOffsiteStatus(
   const localByName = new Map(localBackups.map((b) => [b.filename, b]));
   const files = core.filesDir ? listFiles(core.filesDir) : [];
   const platform = options.platform ?? process.platform;
+  const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
 
   let destinationAccessible = false;
   let syncedFiles = 0;
@@ -3115,7 +3116,7 @@ export function getBackupOffsiteStatus(
     totalFiles: files.length,
     syncedFiles,
     destinationAccessible,
-    canPickFolder: platform === "darwin",
+    canPickFolder: platform === "darwin" && !dialogsDisabled,
   };
 }
 
@@ -3125,7 +3126,12 @@ export function getBackupOffsiteStatus(
  */
 export async function getBackupOffsiteStatusAsync(
   core: B4WorkCore,
-  options: { homeDir?: string; platform?: NodeJS.Platform; timeoutMs?: number } = {},
+  options: {
+    homeDir?: string;
+    platform?: NodeJS.Platform;
+    timeoutMs?: number;
+    noDialogs?: boolean;
+  } = {},
 ): Promise<BackupOffsiteStatus> {
   let config: BackupOffsiteConfig;
   try {
@@ -3142,6 +3148,7 @@ export async function getBackupOffsiteStatusAsync(
   const localByName = new Map(localBackups.map((b) => [b.filename, b]));
   const files = core.filesDir ? listFiles(core.filesDir) : [];
   const platform = options.platform ?? process.platform;
+  const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
   const timeoutMs = options.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS;
 
   let destinationAccessible = false;
@@ -3212,6 +3219,6 @@ export async function getBackupOffsiteStatusAsync(
     totalFiles: files.length,
     syncedFiles,
     destinationAccessible,
-    canPickFolder: platform === "darwin",
+    canPickFolder: platform === "darwin" && !dialogsDisabled,
   };
 }

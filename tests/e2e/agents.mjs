@@ -6,6 +6,7 @@ import { Client } from "../../apps/server/node_modules/@modelcontextprotocol/sdk
 import { StdioClientTransport } from "../../apps/server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
 import { asAgent } from "./support/agents.mjs";
 import { startApp } from "./support/app.mjs";
+import { shows } from "./support/lists.mjs";
 
 test("an agent that is connected in the settings can work in B4Work", async (t) => {
   const { baseUrl, home, page } = await startApp(t, { preset: "builder_pm" });
@@ -69,21 +70,22 @@ test("a person answers what agents want to do, and undoes what they did", async 
   assert.deepEqual(await titles(), ["Paint the fence", "Paint the gate"]);
   await email.getByRole("button", { name: "Yes, approve: From an email" }).click();
   await email.waitFor({ state: "detached" });
-  assert.deepEqual(await titles(), ["Paint the fence", "Paint the gate", "Pay the invoice"]);
+  await shows(titles, ["Paint the fence", "Paint the gate", "Pay the invoice"]);
 
   // Whatever the agent calls it, the card says what it does
   const tidyUp = page.getByRole("article", { name: "Tidy up" });
   await tidyUp.getByText("Deletes the item").waitFor();
   await tidyUp.getByRole("button", { name: "Paint the fence" }).click();
-  await page.getByRole("complementary", { name: "Item", exact: true }).waitFor();
+  const itemPanel = page.getByRole("complementary", { name: "Item", exact: true });
+  await itemPanel.waitFor();
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(800);
+  await itemPanel.waitFor({ state: "detached" });
   await tidyUp.getByRole("button", { name: "Reject: Tidy up" }).click();
   await page.getByText("Nothing needs you right now.").waitFor();
 
   await page.getByRole("button", { name: 'Undo all: Created task "Paint the gate"' }).click();
   await page.getByText("Undid 1 change").waitFor();
-  assert.deepEqual(await titles(), ["Paint the fence", "Pay the invoice"]);
+  await shows(titles, ["Paint the fence", "Pay the invoice"]);
 });
 
 test("a request can be auto-approved once a rule is saved", async (t) => {

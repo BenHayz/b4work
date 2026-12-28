@@ -103,6 +103,8 @@ export async function createMcpServer(
     threadId?: string;
     filesDir?: string | null;
     startedIn?: string;
+    /** Temporary folders an agent may also add files from (defaults to the OS temp folders). */
+    tempFolders?: readonly string[];
     timezoneSync?: TimezoneSync;
     clock?: () => Date;
   } = {},
@@ -131,7 +133,8 @@ export async function createMcpServer(
     changes: new Changes(identifiedApi, getAgentId, threadId),
     getAgentId,
     filesDir: options.filesDir ?? null,
-    findWorkFolders: () => findWorkFolders(server, options.startedIn ?? process.cwd()),
+    findWorkFolders: () =>
+      findWorkFolders(server, options.startedIn ?? process.cwd(), options.tempFolders),
   };
 
   for (const { name, title, about, annotations, input, run } of chooseTools(isOn)) {

@@ -183,7 +183,8 @@ describe("htmlToText", () => {
     }
     htmlToText(`<a ${"href ".repeat(200_000)}>`);
     htmlToText(" ".repeat(2_000_000));
-    expect(performance.now() - started).toBeLessThan(3_000);
+    // Guard against quadratic parsing while leaving ample room on busy machines (#21)
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
 

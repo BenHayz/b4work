@@ -196,8 +196,15 @@ function ChooseFolder(props: { offsite: BackupOffsiteStatus; onDone: () => void 
   const [dir, setDir] = useState(config.dir ?? "");
   const [computerName, setComputerName] = useState(config.computerName ?? "");
   const copyNow = useCopyNow();
+  const canPick = typeof window.b4workDesktop?.pickFolder === "function" || canPickFolder;
   const pickFolder = useMutation({
-    mutationFn: () => api.pickBackupOffsiteFolder("copy"),
+    mutationFn: async () => {
+      if (window.b4workDesktop?.pickFolder) {
+        const picked = await window.b4workDesktop.pickFolder("copy");
+        return { canceled: !picked, dir: picked };
+      }
+      return api.pickBackupOffsiteFolder("copy");
+    },
     onSuccess: (picked) => {
       if (picked.dir) setDir(picked.dir);
     },
@@ -242,7 +249,7 @@ function ChooseFolder(props: { offsite: BackupOffsiteStatus; onDone: () => void 
           placeholder="Path to a folder"
           className="min-w-0 flex-1 basis-56 rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:font-sans placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
         />
-        {canPickFolder && (
+        {canPick && (
           <button
             type="button"
             disabled={pickFolder.isPending}
