@@ -914,6 +914,7 @@ export function approveProposal(
   batchId: string;
   endedRepeat?: boolean;
   endedRepeatCount?: number;
+  lastOccurrence?: boolean;
   changesNote?: string;
   addedCount?: number;
   proposedCount?: number;
@@ -1009,12 +1010,14 @@ export function approveProposal(
         typeof resultObj.endedRepeatCount === "number" ? resultObj.endedRepeatCount : 0;
       const endedRepeatCount = Math.max(itemEffects.endedRepeatCount ?? 0, resultEndedRepeatCount);
       const endedRepeat = Boolean(itemEffects.endedRepeat);
+      const lastOccurrence = Boolean(itemEffects.lastOccurrence);
       return {
         proposal: updated,
         result,
         batchId,
         ...(endedRepeat ? { endedRepeat: true } : {}),
         ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
+        ...(lastOccurrence ? { lastOccurrence: true } : {}),
         ...(planApproval?.changesNote ? { changesNote: planApproval.changesNote } : {}),
         ...(planApproval ? { addedCount: planApproval.addedCount } : {}),
         ...(planApproval ? { proposedCount: planApproval.proposedCount } : {}),
@@ -2168,7 +2171,7 @@ function computeSingleProposalDiff(
         field: "scheduledFor",
         label: "Scheduled",
         before: existing.scheduledFor ?? "Unscheduled",
-        after: nextDateKey,
+        after: nextDateKey ?? "No later date before repeat ends",
       });
     } else {
       fields.push({

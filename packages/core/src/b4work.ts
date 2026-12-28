@@ -1615,6 +1615,7 @@ export class B4WorkCore {
     batchId: string;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
+    lastOccurrence?: boolean;
     changesNote?: string;
     addedCount?: number;
     proposedCount?: number;

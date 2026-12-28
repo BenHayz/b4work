@@ -36,6 +36,7 @@ export interface CommandEffects {
   endedRepeat?: boolean;
   endedRepeatCount?: number;
   archivedBecauseNoCanceledStatus?: boolean;
+  lastOccurrence?: boolean;
   textEdit?: { replacements: number; lines: string[] };
   refactoredPages?: number;
   refactoredItems?: number;

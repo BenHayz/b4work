@@ -103,6 +103,7 @@ import {
   nextOccurrenceForItem,
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
+  validateRepeatRule,
 } from "./recurrence.ts";
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
 import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
@@ -852,10 +853,28 @@ export function getItem(ctx: CoreContext, id: string): Item | null {
 // Mutations
 // ---------------------------------------------------------------------------
 
+function validateAndNormalizeRepeatRule(rule: RepeatRule | null | undefined): RepeatRule | null {
+  if (rule === null || rule === undefined) return null;
+  const checked = validateRepeatRule(rule);
+  if (!checked.ok) {
+    throw new B4WorkError("VALIDATION", checked.error);
+  }
+  return checked.value;
+}
+
 export function createItem(
   ctx: CoreContext,
   input: CreateItemInput,
   options: MutationOptions = {},
+): Item {
+  return createItemInternal(ctx, input, options);
+}
+
+function createItemInternal(
+  ctx: CoreContext,
+  input: CreateItemInput,
+  options: MutationOptions = {},
+  internal: { preserveExistingRepeatRule?: boolean } = {},
 ): Item {
   return ctx.conn.transaction(() => {
     const id = resolveEntityId(
@@ -986,7 +1005,10 @@ export function createItem(
       waitingOn,
       waitingNote,
       agentRef: input.agentRef ?? null,
-      repeatRule: input.repeatRule ?? null,
+      repeatRule:
+        internal.preserveExistingRepeatRule && input.repeatRule
+          ? input.repeatRule
+          : validateAndNormalizeRepeatRule(input.repeatRule),
       cycleId,
       labelIds,
       blockedByIds,
@@ -1562,7 +1584,10 @@ function updateItemInternal(
     const wantedType = patch.type ?? existing.type;
     const nextType: ItemType = wantedType === "intake" && isDecided ? "task" : wantedType;
 
-    const nextRepeatRule = patch.repeatRule !== undefined ? patch.repeatRule : existing.repeatRule;
+    const nextRepeatRule =
+      patch.repeatRule !== undefined
+        ? validateAndNormalizeRepeatRule(patch.repeatRule)
+        : existing.repeatRule;
 
     // Allocate a fresh trailing fractional key whenever moving across status columns or Spaces
     // without an explicit position (or completing a repeating item in place, such as No Space, so
@@ -2189,16 +2214,18 @@ function updateItemInternal(
     }
 
     if (willSpawnNext && nextRepeatRule) {
-      const nextOccurrence = spawnNextRecurringOccurrence(ctx, updated, effectiveOptions, {
+      const spawned = spawnNextRecurringOccurrence(ctx, updated, effectiveOptions, {
         previousPosition: existing.position,
         previousScheduledFor: existing.scheduledFor,
       });
-      if (nextOccurrence && options.itemEffects) {
+      if (spawned.nextOccurrence && options.itemEffects) {
         options.itemEffects.nextOccurrence = {
-          id: nextOccurrence.id,
-          scheduledFor: nextOccurrence.scheduledFor,
-          dueAt: nextOccurrence.dueAt,
+          id: spawned.nextOccurrence.id,
+          scheduledFor: spawned.nextOccurrence.scheduledFor,
+          dueAt: spawned.nextOccurrence.dueAt,
         };
+      } else if (spawned.lastOccurrence && options.itemEffects) {
+        options.itemEffects.lastOccurrence = true;
       }
     } else if (arrivalCorrected) {
       const next = getNextOccurrence(ctx, id);
@@ -2225,7 +2252,14 @@ function getRequestFields(
   ctx: CoreContext,
   item: Pick<Item, "spaceId" | "repeatRule">,
 ): RequestFields | null {
-  if (item.repeatRule?.frequency !== "monthly" || item.spaceId === null) return null;
+  if (
+    item.repeatRule?.frequency !== "monthly" ||
+    item.repeatRule.monthWeekday !== undefined ||
+    item.repeatRule.monthLastDay === true ||
+    item.spaceId === null
+  ) {
+    return null;
+  }
   const space = ctx.getSpace(item.spaceId);
   if (!space?.settings.requests || !ctx.isModuleEnabled("custom_fields", space.id)) return null;
   return readRequestFields(space.settings, listFieldDefinitions(ctx, space.id));
@@ -2671,9 +2705,9 @@ function spawnNextRecurringOccurrence(
   completedItem: Item,
   options: MutationOptions,
   prior: { previousPosition: string; previousScheduledFor: string | null },
-): Item | null {
+): { nextOccurrence: Item | null; lastOccurrence: boolean } {
   const rule = completedItem.repeatRule;
-  if (!rule) return null;
+  if (!rule) return { nextOccurrence: null, lastOccurrence: false };
   const requests = getRequestFields(ctx, completedItem);
   const { itemEffects: _omitEffects, ...spawnOpts } = options;
 
@@ -2681,16 +2715,35 @@ function spawnNextRecurringOccurrence(
   const existingSuccessor = getNextOccurrence(ctx, completedItem.id);
   if (existingSuccessor) {
     if (requests) followArrival(ctx, completedItem, existingSuccessor, requests, spawnOpts);
-    return null;
+    return { nextOccurrence: null, lastOccurrence: false };
   }
 
   const todayKey = ctx.todayDateKey();
   const dueDateKey = completedItem.dueAt ? completedItem.dueAt.slice(0, 10) : null;
-  const { dateKey: nextDateKey, recurrenceAnchorDay: nextAnchorDay } = nextOccurrenceForItem(
+  const nextOcc = nextOccurrenceForItem(
     { ...completedItem, repeatRule: rule },
     todayKey,
     "complete",
   );
+
+  if (!requests && nextOcc.dateKey === null) {
+    return { nextOccurrence: null, lastOccurrence: Boolean(nextOcc.ended) };
+  }
+
+  const hasCount = typeof rule.count === "number" && Number.isInteger(rule.count);
+  if (requests && hasCount && (rule.count as number) <= 1) {
+    return { nextOccurrence: null, lastOccurrence: true };
+  }
+
+  const nextRule: RepeatRule =
+    nextOcc.nextCount !== undefined
+      ? { ...rule, count: nextOcc.nextCount }
+      : requests && hasCount
+        ? { ...rule, count: (rule.count as number) - 1 }
+        : rule;
+
+  const nextDateKey = nextOcc.dateKey ?? shiftDateKey(todayKey, 1);
+  const nextAnchorDay = nextOcc.recurrenceAnchorDay;
   const seriesId =
     typeof completedItem.meta.recurrenceSeriesId === "string"
       ? completedItem.meta.recurrenceSeriesId
@@ -2725,7 +2778,7 @@ function spawnNextRecurringOccurrence(
     title: completedItem.title,
     description: uncheckChecklistBoxes(completedItem.description),
     priority: completedItem.priority,
-    repeatRule: rule,
+    repeatRule: nextRule,
     labelIds: filterValidLabelsForSpaceMove(ctx, completedItem.labelIds, completedItem.spaceId),
     scheduledFor: nextDateKey,
     dueAt: nextDueAt,
@@ -2746,6 +2799,9 @@ function spawnNextRecurringOccurrence(
   // backlog unless it is time to ask already.
   if (requests && completedItem.spaceId !== null) {
     const next = nextRequest(ctx, completedItem, requests);
+    if (rule.until && next.requestOn > rule.until) {
+      return { nextOccurrence: null, lastOccurrence: true };
+    }
     const { [requests.arrived]: _arrived, ...fields } = completedItem.fields;
     const { recurrenceAnchorDay: _anchorDay, ...meta } = nextInput.meta ?? {};
     if (next.requestOn > todayKey) {
@@ -2782,7 +2838,9 @@ function spawnNextRecurringOccurrence(
     prior.previousPosition,
   );
 
-  const nextParent = createItem(ctx, nextInput, spawnOpts);
+  const nextParent = createItemInternal(ctx, nextInput, spawnOpts, {
+    preserveExistingRepeatRule: true,
+  });
 
   // Clone the entire eligible subtask tree (including nested sub-subtasks and done+archived subtasks)
   // in one atomic undoable batch, preserving order, daySlot, relative dates, and internal dependencies.
@@ -2888,7 +2946,7 @@ function spawnNextRecurringOccurrence(
 
   carryRecurringTodayOrder(ctx, completedItem, nextParent, spawnOpts, prior.previousScheduledFor);
 
-  return nextParent;
+  return { nextOccurrence: nextParent, lastOccurrence: false };
 }
 
 /** The item and its repeat rule, if its current occurrence can be skipped. Throws if not. */
@@ -2952,6 +3010,12 @@ export function skipRecurringOccurrence(
       todayKey,
       "skip",
     );
+    if (nextDateKey === null) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "This is the last occurrence — there is no later date before the repeat ends.",
+      );
+    }
 
     let nextDueAt: string | undefined;
     if (existing.dueAt && dueDateKey) {
@@ -3048,6 +3112,7 @@ export function reorderItems(
       if (parentEffects && moveEffects) {
         parentEffects.affectedSubtasks += moveEffects.affectedSubtasks;
         if (moveEffects.endedRepeat) parentEffects.endedRepeat = true;
+        if (moveEffects.lastOccurrence) parentEffects.lastOccurrence = true;
         parentEffects.endedRepeatCount = endedRepeatIds.size;
         for (const sid of moveEffects.openSubtaskIds) openSubtaskIdSet.add(sid);
       }
@@ -3671,7 +3736,7 @@ export function duplicateItem(
     const parentSource = source.source === "sense" ? "sense" : defaultSource;
 
     // 1. Create parent FIRST
-    const duplicatedParent = createItem(
+    const duplicatedParent = createItemInternal(
       ctx,
       {
         spaceId: source.spaceId,
@@ -3700,6 +3765,7 @@ export function duplicateItem(
         source: parentSource,
       },
       batchOpts,
+      { preserveExistingRepeatRule: true },
     );
 
     // 2. Create up to MAX_DUPLICATE_SUBTASKS (25) active non-archived direct subtasks SECOND

@@ -131,6 +131,8 @@ export interface ItemUpdateEffects {
     scheduledFor: string | null;
     dueAt: string | null;
   };
+  /** True when completing a repeating item reached its end (`count` or `until`) so no next occurrence was made. */
+  lastOccurrence?: boolean;
   /** Populated when a targeted find/replaceWith edit updated an item's description. */
   textEdit?: TextEditEffect;
 }

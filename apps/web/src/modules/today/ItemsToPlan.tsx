@@ -101,7 +101,7 @@ export function ItemsToPlan(props: {
           withLabel
           onSelectDate={(dateKey) => actions.schedule(item, dateKey)}
           onSelectLater={() => actions.moveToLater(item)}
-          onSkipOccurrence={canSkip(item, entry) ? () => actions.skip(item) : undefined}
+          onSkipOccurrence={canSkip(item, entry, todayKey) ? () => actions.skip(item) : undefined}
         />
       </ItemRow>
     );

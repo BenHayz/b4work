@@ -929,6 +929,7 @@ export const api = {
       endedRepeat?: boolean;
       endedRepeatCount?: number;
       openSubtaskIds?: string[];
+      lastOccurrence?: boolean;
     }>(
       `/api/items/${id}`,
       {
@@ -947,6 +948,7 @@ export const api = {
       endedRepeat?: boolean;
       endedRepeatCount?: number;
       openSubtaskIds?: string[];
+      lastOccurrence?: boolean;
     }>("/api/items/reorder", {
       method: "POST",
       headers: batchHeaders(options),
