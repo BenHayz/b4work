@@ -237,7 +237,7 @@ describe("Wave 12A: Colored Labels & Quick Capture", () => {
     expect(screen.getByText("src/app.ts")).toBeTruthy();
     expect(screen.getByText("feat: wire worktree drawer")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Create task for branch fix/auth" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Track fix/auth" }));
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledWith(
         expect.objectContaining({

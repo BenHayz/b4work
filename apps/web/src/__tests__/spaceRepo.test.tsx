@@ -78,6 +78,6 @@ describe("the folder of a Space", () => {
     // Browsers only have it at secure addresses
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
     copy();
-    await screen.findByText("Clipboard unavailable in this browser");
+    await screen.findByText('Could not copy the branch "feat/overview". It is feat/overview.');
   });
 });
