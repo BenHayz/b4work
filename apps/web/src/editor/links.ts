@@ -57,14 +57,18 @@ export const WebLink = Link.extend({
             if (event.button !== 0 || event.shiftKey || !link) return false;
             const page = link.dataset.page;
             if (page) return openPage(editor, page);
+            const href = link.getAttribute("href") ?? "";
+            if (href.startsWith("#")) return openHref(editor, href);
             // In a page that cannot be changed, the browser opens links itself
-            return editor.isEditable && openAddress(link.getAttribute("href") ?? "");
+            return editor.isEditable && openHref(editor, href);
           },
           handleDOMEvents: {
             // Some browsers open a link in a text with ⌘ or Ctrl too, which would open it twice
             click(view, event) {
               const link = (event.target as Element).closest("a");
-              if (view.editable && link) event.preventDefault();
+              if (!link) return false;
+              const href = link.getAttribute("href") ?? "";
+              if (view.editable || href.startsWith("#")) event.preventDefault();
               return false;
             },
           },
@@ -136,10 +140,19 @@ function wordsOf(link: PageNode): string {
 
 function openPage(editor: Editor, target: string): boolean {
   const { onOpenPage } = editor.storage.host.current;
-  const [title] = target.split("#");
-  if (!onOpenPage || !title) return false;
-  onOpenPage(title.trim());
+  const trimmed = target.trim();
+  if (!onOpenPage || !trimmed) return false;
+  onOpenPage(trimmed);
   return true;
+}
+
+function openHref(editor: Editor, address: string): boolean {
+  if (address.startsWith("#")) {
+    const { onJumpHeading } = editor.storage.host.current;
+    if (!onJumpHeading || address.trim().length <= 1) return false;
+    return onJumpHeading(address);
+  }
+  return openAddress(address);
 }
 
 export interface LinkAtCursor {
@@ -174,7 +187,7 @@ export function linkAtCursor(editor: Editor): LinkAtCursor | null {
 export function openLinkAtCursor(editor: Editor): boolean {
   const link = linkAtCursor(editor);
   if (!link) return false;
-  return link.kind === "page" ? openPage(editor, link.target) : openAddress(link.target);
+  return link.kind === "page" ? openPage(editor, link.target) : openHref(editor, link.target);
 }
 
 /**
@@ -182,7 +195,8 @@ export function openLinkAtCursor(editor: Editor): boolean {
  * words, a new link shows its address. Addresses that run scripts are not possible.
  */
 export function saveWebLink(editor: Editor, address: string, words: string): boolean {
-  if (!address || !isAllowedUri(address)) return false;
+  const isAnchor = address.startsWith("#") && address.trim().length > 1;
+  if (!address || (!isAnchor && !isAllowedUri(address))) return false;
   const { from, to } = linkAtCursor(editor)?.range ?? editor.state.selection;
   const text = words || (from === to ? address.replace(/^(?:https?:\/\/|mailto:)/i, "") : "");
   const chain = editor.chain().focus().setTextSelection({ from, to });

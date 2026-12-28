@@ -1,5 +1,9 @@
 import type { BootstrapPayload, SpaceWithMeta } from "@b4work/contracts";
-import { normalizeWikiTarget } from "@b4work/contracts/wikiLinks";
+import {
+  extractMarkdownHeadings,
+  githubHeadingSlug,
+  normalizeWikiTarget,
+} from "@b4work/contracts/wikiLinks";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api.ts";
 import { queryKeys } from "./queryKeys.ts";
@@ -15,6 +19,14 @@ export type LinkSuggestion =
       id: string;
       title: string;
       spaceName?: string;
+    }
+  | {
+      kind: "heading";
+      key: string;
+      pageTitle: string;
+      heading: string;
+      target: string;
+      level: number;
     }
   | {
       kind: "item";
@@ -52,22 +64,44 @@ export function useSpaceNameMap(spaces?: readonly SpaceWithMeta[]): ReadonlyMap<
 }
 
 /**
- * Searches both pages and items for an active `[[` query, ranking closer title matches,
- * same-Space matches, and open items first.
+ * Searches pages, page headings (`[[Page#Heading]]`), and items for an active `[[` query,
+ * ranking closer title matches, same-Space matches, and open items first.
  */
 export function useLinkSuggestions(
   rawQuery: string,
   config: LinkSuggestionConfig,
 ): { suggestions: LinkSuggestion[]; empty?: string } {
   const { canLinkPages, canLinkItems, currentPageId, currentItemId, spaceId, spaces } = config;
-  const title = rawQuery.trim();
+  const hashIdx = rawQuery.indexOf("#");
+  const isHeadingMode = canLinkPages && hashIdx > 0;
+  const pageTitlePart = isHeadingMode ? rawQuery.slice(0, hashIdx).trim() : "";
+  const headingQuery = isHeadingMode ? rawQuery.slice(hashIdx + 1).trim() : "";
+  const title = isHeadingMode ? "" : rawQuery.trim();
   const settled = useSettled(title, 120);
+  const settledPageTitle = useSettled(pageTitlePart, 120);
   const spaceNames = useSpaceNameMap(spaces);
 
   const pageQuery = useQuery({
-    queryKey: queryKeys.pagesList(`suggest:${settled}`),
-    queryFn: () => api.listPages({ q: settled, limit: 12 }),
-    enabled: canLinkPages,
+    queryKey: queryKeys.pagesList(`suggest:${spaceId ?? ""}:${settled}`),
+    queryFn: () =>
+      api.listPages({
+        ...(settled ? { titleContains: settled } : {}),
+        preferSpaceId: spaceId,
+        limit: 20,
+      }),
+    enabled: canLinkPages && !isHeadingMode,
+  });
+
+  const headingPageQuery = useQuery({
+    queryKey: queryKeys.pagesList(`heading:${spaceId ?? ""}:${settledPageTitle}`),
+    queryFn: () =>
+      api.listPages({
+        titleExact: settledPageTitle,
+        preferSpaceId: spaceId,
+        includeContent: true,
+        limit: 5,
+      }),
+    enabled: isHeadingMode && settledPageTitle.length > 0,
   });
 
   const itemQuery = useQuery({
@@ -79,8 +113,62 @@ export function useLinkSuggestions(
         openFirst: true,
         limit: 12,
       }),
-    enabled: canLinkItems,
+    enabled: canLinkItems && !isHeadingMode,
   });
+
+  if (isHeadingMode) {
+    if (!pageTitlePart || settledPageTitle !== pageTitlePart) {
+      return { suggestions: [] };
+    }
+    const wantedPage = normalizeWikiTarget(pageTitlePart);
+    const matchedPage = (headingPageQuery.data?.pages ?? []).find(
+      (page) => normalizeWikiTarget(page.title) === wantedPage,
+    );
+    if (!matchedPage) {
+      return {
+        suggestions: [],
+        empty: headingPageQuery.isSuccess ? "No page with that title" : undefined,
+      };
+    }
+    const allHeadings = extractMarkdownHeadings(matchedPage.contentMd);
+    const wantedHeading = normalizeWikiTarget(headingQuery);
+    const wantedSlug = githubHeadingSlug(headingQuery);
+    const headingDistance = (text: string): number => {
+      if (!wantedHeading) return 0;
+      const norm = normalizeWikiTarget(text);
+      if (norm === wantedHeading) return 0;
+      if (norm.startsWith(wantedHeading)) return 1;
+      if (norm.includes(wantedHeading)) return 2;
+      const slug = githubHeadingSlug(text);
+      if (wantedSlug && slug === wantedSlug) return 1;
+      if (wantedSlug && slug.includes(wantedSlug)) return 2;
+      return 3;
+    };
+    const matchedHeadings = allHeadings
+      .map((heading, order) => ({ heading, dist: headingDistance(heading.text), order }))
+      .filter(({ dist }) => dist < 3)
+      .sort((a, b) => a.dist - b.dist || a.order - b.order)
+      .slice(0, 12);
+
+    const suggestions: LinkSuggestion[] = matchedHeadings.map(({ heading }) => ({
+      kind: "heading",
+      key: `heading:${matchedPage.id}:${heading.line}`,
+      pageTitle: matchedPage.title,
+      heading: heading.text,
+      target: `${matchedPage.title}#${heading.text}`,
+      level: heading.level,
+    }));
+
+    return {
+      suggestions,
+      empty:
+        suggestions.length === 0
+          ? allHeadings.length === 0
+            ? "This page has no headings"
+            : "No matching heading"
+          : undefined,
+    };
+  }
 
   const wanted = normalizeWikiTarget(title);
   /** How well a title fits: it is the same, it starts the same, it has the words in it. */
@@ -103,6 +191,16 @@ export function useLinkSuggestions(
         Number(b.spaceId === spaceId) - Number(a.spaceId === spaceId),
     );
 
+  const pageTitleCounts = new Map<string, number>();
+  for (const page of linkablePages) {
+    const norm = normalizeWikiTarget(page.title);
+    pageTitleCounts.set(norm, (pageTitleCounts.get(norm) ?? 0) + 1);
+  }
+  const spaceNameForPage = (page: { title: string; spaceId: string | null }) => {
+    if (page.spaceId) return spaceNames.get(page.spaceId);
+    return (pageTitleCounts.get(normalizeWikiTarget(page.title)) ?? 0) > 1 ? "No Space" : undefined;
+  };
+
   const linkableItems = foundItems
     .filter((item) => item.id !== currentItemId)
     .sort(
@@ -121,6 +219,7 @@ export function useLinkSuggestions(
         key: page.id,
         id: page.id,
         title: page.title,
+        spaceName: spaceNameForPage(page),
       });
     }
   } else {
@@ -130,7 +229,7 @@ export function useLinkSuggestions(
         key: `page:${page.id}`,
         id: page.id,
         title: page.title,
-        spaceName: page.spaceId ? spaceNames.get(page.spaceId) : undefined,
+        spaceName: spaceNameForPage(page),
       },
       dist: distance(page.title),
       sameSpace: page.spaceId === spaceId,
