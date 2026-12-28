@@ -255,6 +255,7 @@ function BackupListCard(props: {
     }
     return [
       fromOther,
+      backup.encrypted && "Encrypted",
       isFromBeforeRestore(backup)
         ? "Before a restore"
         : isFromBeforeUpgrade(backup) && "Before an upgrade",

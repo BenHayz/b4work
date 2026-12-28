@@ -9,6 +9,8 @@ import type {
   ApproveProposalInput,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  BackupEncryptionMigrationResult,
+  BackupExistingCopiesAction,
   BackupInfo,
   BackupOffsiteStatus,
   BackupOffsiteSyncResult,
@@ -143,6 +145,7 @@ import type {
   TrashEntityType,
   TrashEntry,
   UndoBatchPreview,
+  UnencryptedOffsiteSummary,
   UpdateBrowserAccessSettingsInput,
   UpdateCycleInput,
   UpdateFieldDefinitionInput,
@@ -1392,8 +1395,22 @@ export const api = {
 
   verifyBackup: (
     filename: string,
-    locator?: { source?: BackupSource; computerName?: string | null; dir?: string },
+    locator?: {
+      source?: BackupSource;
+      computerName?: string | null;
+      dir?: string;
+      password?: string;
+    },
   ) => {
+    if (locator?.password !== undefined) {
+      return apiFetch<{ verification: BackupVerifyResult }>(
+        `/api/backups/${encodeURIComponent(filename)}/verify`,
+        {
+          method: "POST",
+          body: JSON.stringify(locator),
+        },
+      );
+    }
     const qs = new URLSearchParams();
     if (locator?.source) qs.set("source", locator.source);
     if (locator?.computerName !== undefined) qs.set("computer", locator.computerName ?? "");
@@ -1406,7 +1423,12 @@ export const api = {
 
   restoreBackup: (
     filename: string,
-    locator?: { source?: BackupSource; computerName?: string | null; dir?: string },
+    locator?: {
+      source?: BackupSource;
+      computerName?: string | null;
+      dir?: string;
+      password?: string;
+    },
   ) =>
     apiFetch<{
       restore: LastRestore;
@@ -1454,6 +1476,33 @@ export const api = {
     apiFetch<{ canceled: boolean; dir: string | null }>("/api/backups/offsite/pick-folder", {
       method: "POST",
       body: JSON.stringify(mode ? { mode } : {}),
+    }),
+
+  inspectUnencryptedOffsite: (input?: { dir?: string }) =>
+    apiFetch<UnencryptedOffsiteSummary>("/api/backups/offsite/encryption/inspect", {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    }),
+
+  enableBackupEncryption: (input: {
+    password: string;
+    existingCopies?: BackupExistingCopiesAction;
+    dir?: string;
+    computerName?: string;
+    autoCopy?: boolean;
+  }) =>
+    apiFetch<{
+      offsite: BackupOffsiteStatus;
+      migration: BackupEncryptionMigrationResult | null;
+      result: BackupOffsiteSyncResult | null;
+    }>("/api/backups/offsite/encryption", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  disableBackupEncryption: () =>
+    apiFetch<{ offsite: BackupOffsiteStatus }>("/api/backups/offsite/encryption", {
+      method: "DELETE",
     }),
 
   // Focus timer

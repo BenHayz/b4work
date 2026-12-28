@@ -34,10 +34,13 @@ import {
   getBackupsDir,
   getFilesDir,
   importVaultMirror,
+  inspectEncryptedHeaderSync,
   isB4WorkError,
   isValidBackupFilename,
+  keyIdsMatch,
   listBackups,
   previewWorkspaceImport,
+  readBackupKeyFile,
   restoreSqliteBackup,
   verifySqliteBackup,
 } from "@b4work/core";
@@ -124,6 +127,103 @@ function withDryRunCore<T>(dbPath: string, explicitDb: boolean, fn: (core: B4Wor
   } finally {
     rmSync(snapDir, { recursive: true, force: true });
   }
+}
+
+async function readStdinText(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * Reads a backup encryption password safely without leaking it into `argv` or echoing it in a TTY.
+ * Supports `--password-file <path>` (`-` for stdin), `--password-stdin`, piped stdin, or a raw-mode
+ * non-echoing terminal prompt.
+ */
+async function readBackupPasswordForCli(options: {
+  passwordFile?: string;
+  passwordStdin?: boolean;
+}): Promise<string> {
+  if (options.passwordFile !== undefined) {
+    const raw =
+      options.passwordFile === "-"
+        ? await readStdinText()
+        : readFileSync(resolve(options.passwordFile), "utf8");
+    const password = raw.replace(/\r?\n$/, "");
+    if (!password) {
+      throw new CliExitError(1, "The password file is empty.");
+    }
+    return password;
+  }
+
+  if (options.passwordStdin || !process.stdin.isTTY) {
+    const raw = await readStdinText();
+    const firstLine = raw.split(/\r?\n/)[0] ?? "";
+    if (!firstLine) {
+      throw new CliExitError(
+        1,
+        "This backup is encrypted. Run in a terminal to enter the password, or pass --password-file <file>.",
+      );
+    }
+    return firstLine;
+  }
+
+  // Interactive TTY: read without echoing characters
+  return new Promise<string>((resolvePassword, rejectPassword) => {
+    const stdin = process.stdin;
+    process.stderr.write("Backup password: ");
+    const hadRawMode = typeof stdin.setRawMode === "function";
+    if (hadRawMode) stdin.setRawMode(true);
+    stdin.resume();
+    let chars = "";
+
+    const cleanup = () => {
+      stdin.removeListener("data", onData);
+      if (hadRawMode) {
+        try {
+          stdin.setRawMode(false);
+        } catch {
+          // ignore
+        }
+      }
+      stdin.pause();
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      for (const ch of text) {
+        if (ch === "\u0003") {
+          cleanup();
+          process.stderr.write("\n");
+          rejectPassword(new CliExitError(130, "Canceled."));
+          return;
+        }
+        if (ch === "\r" || ch === "\n") {
+          cleanup();
+          process.stderr.write("\n");
+          if (!chars) {
+            rejectPassword(new CliExitError(1, "No password entered."));
+          } else {
+            resolvePassword(chars);
+          }
+          return;
+        }
+        if (ch === "\u007f" || ch === "\b") {
+          if (chars.length > 0) {
+            chars = chars.slice(0, -1);
+          }
+          continue;
+        }
+        if (ch >= " ") {
+          chars += ch;
+        }
+      }
+    };
+
+    stdin.on("data", onData);
+  });
 }
 
 function parseFlagsAndPositionals(
@@ -1098,13 +1198,15 @@ async function main(): Promise<void> {
     const parsed = parseFlagsAndPositionals(
       args,
       "backup",
-      new Set(["--db", "--port", "--host"]),
-      new Set(["--json", "--force"]),
+      new Set(["--db", "--port", "--host", "--password-file"]),
+      new Set(["--json", "--force", "--password-stdin"]),
     );
     const connArgs = buildCliConnArgs(parsed.flags);
     const dbPath = connArgs.dbPath;
     const jsonOut = parsed.bools.has("--json");
     const positionals = parsed.positionals;
+    const passwordFile = parsed.flags.get("--password-file");
+    const passwordStdin = parsed.bools.has("--password-stdin");
 
     const sub = positionals[0] ?? "create";
     if (sub !== "create" && sub !== "list" && sub !== "verify" && sub !== "restore") {
@@ -1121,6 +1223,14 @@ async function main(): Promise<void> {
         throw new CliExitError(1, "--port and --host are only valid with `b4work backup restore`");
       }
     }
+    if (sub !== "verify" && sub !== "restore") {
+      if (passwordFile !== undefined || passwordStdin) {
+        throw new CliExitError(
+          1,
+          "--password-file and --password-stdin are only valid with `b4work backup verify` or `b4work backup restore`",
+        );
+      }
+    }
     if ((sub === "create" || sub === "list") && positionals.length > 1) {
       throw new CliExitError(
         1,
@@ -1131,8 +1241,8 @@ async function main(): Promise<void> {
       throw new CliExitError(
         1,
         sub === "verify"
-          ? "Usage: b4work backup verify <file-or-filename> [--json] [--db <path>]"
-          : "Usage: b4work backup restore <file-or-filename> [--force] [--json] [--db <path>]",
+          ? "Usage: b4work backup verify <file-or-filename> [--password-file <file>] [--json] [--db <path>]"
+          : "Usage: b4work backup restore <file-or-filename> [--password-file <file>] [--force] [--json] [--db <path>]",
       );
     }
 
@@ -1175,7 +1285,9 @@ async function main(): Promise<void> {
               ? "  [empty file, not a backup]"
               : b.invalidReason === "invalid"
                 ? "  [invalid file, not a backup]"
-                : "";
+                : b.encrypted
+                  ? "  [encrypted]"
+                  : "";
           print(
             `${b.filename}  ${formatByteSize(b.sizeBytes)}  ${formatLocalMoment(b.createdAt)}${note}`,
           );
@@ -1186,12 +1298,22 @@ async function main(): Promise<void> {
 
     if (sub === "verify") {
       const rawTarget = positionals[1] ?? "";
-      const report = verifySqliteBackup(resolveBackupTarget(rawTarget));
+      const targetPath = resolveBackupTarget(rawTarget);
+      let password: string | undefined;
+      if (passwordFile !== undefined || passwordStdin) {
+        password = await readBackupPasswordForCli({ passwordFile, passwordStdin });
+      }
+      let report = verifySqliteBackup(targetPath, { password, dbPath });
+      if (report.passwordRequired && password === undefined) {
+        password = await readBackupPasswordForCli({});
+        report = verifySqliteBackup(targetPath, { password, dbPath });
+      }
       if (jsonOut) {
         cliIo.json(report);
       } else if (report.ok) {
+        const label = report.encrypted ? "Encrypted backup valid" : "Backup valid";
         print(
-          `[OK] Backup valid: ${report.filePath} (${report.counts.spaces} spaces, ${report.counts.items} items, ${report.counts.pages} pages, ${report.counts.events} events)`,
+          `[OK] ${label}: ${report.filePath} (${report.counts.spaces} spaces, ${report.counts.items} items, ${report.counts.pages} pages, ${report.counts.events} events)`,
         );
       } else {
         printErr(`[FAIL] Backup invalid: ${report.errors.join("; ")}`);
@@ -1298,9 +1420,24 @@ async function main(): Promise<void> {
         }
       }
 
+      const targetBackupPath = resolveBackupTarget(rawTarget);
+      let restorePassword: string | undefined;
+      if (passwordFile !== undefined || passwordStdin) {
+        restorePassword = await readBackupPasswordForCli({ passwordFile, passwordStdin });
+      } else {
+        const encHeader = inspectEncryptedHeaderSync(targetBackupPath);
+        if (encHeader.isEncrypted && encHeader.valid) {
+          const localKey = readBackupKeyFile(dbPath);
+          if (!localKey || !keyIdsMatch(localKey.keyId, encHeader.header.keyId)) {
+            restorePassword = await readBackupPasswordForCli({});
+          }
+        }
+      }
+
       const result = await restoreSqliteBackup({
-        backupPath: resolveBackupTarget(rawTarget),
+        backupPath: targetBackupPath,
         targetDbPath: dbPath,
+        password: restorePassword,
       });
       if (jsonOut) {
         cliIo.json(result);
