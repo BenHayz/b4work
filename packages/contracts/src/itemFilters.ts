@@ -5,7 +5,9 @@ import type {
   ItemPriority,
   ItemSortBy,
   SortDir,
+  SpaceSavedView,
   StatusGroup,
+  TableSortKey,
   WaitingOnFilter,
 } from "./index.ts";
 
@@ -551,4 +553,131 @@ export function matchesItemFilter(
   }
 
   return true;
+}
+
+const VALID_SAVED_STATUS_GROUPS = new Set<string>([
+  "backlog",
+  "todo",
+  "in_progress",
+  "done",
+  "canceled",
+]);
+const VALID_SAVED_PRIORITIES = new Set<string>(["urgent", "high", "medium", "low", "none"]);
+const VALID_SAVED_WAITING = new Set<string>(["me", "agent", "other", "date", "none"]);
+const VALID_SAVED_PLANNED = new Set<string>(PLANNED_WINDOW_VALUES);
+const VALID_SAVED_DUE = new Set<string>(DUE_WINDOW_VALUES);
+const VALID_SAVED_ESTIMATES = new Set<string>(ESTIMATE_FILTER_VALUES);
+const VALID_SAVED_ACTIVITY = new Set<string>(ACTIVITY_WINDOW_VALUES);
+const VALID_SAVED_UPDATED = new Set<string>(UPDATED_WINDOW_VALUES);
+const VALID_SAVED_BLOCKED = new Set<string>(["all", "blocked", "unblocked"]);
+const VALID_SAVED_SORT_KEYS = new Set<string>([
+  "title",
+  "status",
+  "priority",
+  "waitingOn",
+  "scheduledFor",
+  "dueAt",
+]);
+
+function readValidArray<T extends string>(raw: unknown, allowed?: ReadonlySet<string>): T[] {
+  if (!Array.isArray(raw)) return [];
+  const out: T[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry.length > 0 && (!allowed || allowed.has(entry))) {
+      out.push(entry as T);
+    }
+  }
+  return out;
+}
+
+function legacySingleToList<T extends string>(raw: unknown, allowed?: ReadonlySet<string>): T[] {
+  if (typeof raw !== "string" || raw.length === 0 || raw === "all") return [];
+  return !allowed || allowed.has(raw) ? [raw as T] : [];
+}
+
+/**
+ * Pure Zod-free reader for `Space.settings.savedViews` (safe for browser bundles under strict CSP).
+ * Upgrades legacy pre-#98 saved views (`dueWindow`, `hideBlocked`, single-value `*Filter` keys)
+ * to the canonical `SpaceSavedView` shape.
+ */
+export function readSpaceSavedViews(settings: Record<string, unknown>): SpaceSavedView[] {
+  if (!Array.isArray(settings.savedViews)) return [];
+  const seenIds = new Set<string>();
+  const views: SpaceSavedView[] = [];
+  for (const entry of settings.savedViews) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const raw = entry as Record<string, unknown>;
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    if (!id || id.length > 64 || !name || name.length > 60 || seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const statusIds =
+      raw.statusIds !== undefined
+        ? readValidArray<string>(raw.statusIds)
+        : legacySingleToList<string>(raw.statusFilter);
+    const priorities =
+      raw.priorities !== undefined
+        ? readValidArray<ItemPriority>(raw.priorities, VALID_SAVED_PRIORITIES)
+        : legacySingleToList<ItemPriority>(raw.priorityFilter, VALID_SAVED_PRIORITIES);
+    const waitingOn =
+      raw.waitingOn !== undefined
+        ? readValidArray<WaitingOnFilter>(raw.waitingOn, VALID_SAVED_WAITING)
+        : legacySingleToList<WaitingOnFilter>(raw.waitingFilter, VALID_SAVED_WAITING);
+    const labelIds =
+      raw.labelIds !== undefined
+        ? readValidArray<string>(raw.labelIds)
+        : legacySingleToList<string>(raw.labelFilter);
+    const dueWindows =
+      raw.dueWindows !== undefined
+        ? readValidArray<DueWindow>(raw.dueWindows, VALID_SAVED_DUE)
+        : typeof raw.dueWindow === "string" &&
+            raw.dueWindow !== "any" &&
+            VALID_SAVED_DUE.has(raw.dueWindow)
+          ? [raw.dueWindow as DueWindow]
+          : [];
+    const blockedState: BlockedState =
+      typeof raw.blockedState === "string" && VALID_SAVED_BLOCKED.has(raw.blockedState)
+        ? (raw.blockedState as BlockedState)
+        : raw.hideBlocked === true
+          ? "unblocked"
+          : "all";
+    const sortKey: TableSortKey =
+      typeof raw.sortKey === "string" && VALID_SAVED_SORT_KEYS.has(raw.sortKey)
+        ? (raw.sortKey as TableSortKey)
+        : "status";
+
+    views.push({
+      id,
+      name,
+      filterText: typeof raw.filterText === "string" ? raw.filterText.slice(0, 200) : "",
+      statusIds,
+      statusGroups: readValidArray<StatusGroup>(raw.statusGroups, VALID_SAVED_STATUS_GROUPS),
+      priorities,
+      waitingOn,
+      labelIds,
+      noLabel: raw.noLabel === true,
+      planned: readValidArray<PlannedWindow>(raw.planned, VALID_SAVED_PLANNED),
+      dueWindows,
+      estimates: readValidArray<EstimateFilter>(raw.estimates, VALID_SAVED_ESTIMATES),
+      createdWindow:
+        typeof raw.createdWindow === "string" && VALID_SAVED_ACTIVITY.has(raw.createdWindow)
+          ? (raw.createdWindow as ActivityWindow)
+          : "any",
+      updatedWindow:
+        typeof raw.updatedWindow === "string" && VALID_SAVED_UPDATED.has(raw.updatedWindow)
+          ? (raw.updatedWindow as UpdatedWindow)
+          : "any",
+      completedWindow:
+        typeof raw.completedWindow === "string" && VALID_SAVED_ACTIVITY.has(raw.completedWindow)
+          ? (raw.completedWindow as ActivityWindow)
+          : "any",
+      blockedState,
+      showCompleted: typeof raw.showCompleted === "boolean" ? raw.showCompleted : true,
+      sortKey,
+      sortAsc: typeof raw.sortAsc === "boolean" ? raw.sortAsc : true,
+    });
+    if (views.length >= 20) break;
+  }
+  return views;
 }

@@ -27,6 +27,16 @@ describe("Saved views of a Space", () => {
     sortAsc: false,
   };
 
+  const newDefaults = {
+    statusGroups: [],
+    noLabel: false,
+    planned: [],
+    estimates: [],
+    createdWindow: "any",
+    updatedWindow: "any",
+    completedWindow: "any",
+  };
+
   it("upgrades views from before a filter could have several values", () => {
     const old = {
       id: "view-0",
@@ -51,17 +61,18 @@ describe("Saved views of a Space", () => {
         name: "Urgent",
         filterText: "peas",
         statusIds: [],
+        ...newDefaults,
         priorities: ["urgent"],
         waitingOn: ["me"],
         labelIds: ["label-1"],
-        dueWindow: "any",
+        dueWindows: [],
         blockedState: "all",
         showCompleted: true,
         sortKey: "priority",
         sortAsc: false,
       },
-      { ...before, id: "view-2", dueWindow: "any", blockedState: "unblocked" },
-      view,
+      { ...before, ...newDefaults, id: "view-2", dueWindows: [], blockedState: "unblocked" },
+      { ...before, ...newDefaults, dueWindows: ["next_7d"], blockedState: "blocked" },
     ]);
   });
 

@@ -16,7 +16,30 @@ describe("the views everyone has", () => {
     }
   });
 
-  it("includes Untouched for a long time and resolves untouchedDays filters", () => {
+  it("includes Started, No day yet, and Untouched for a long time and resolves untouchedDays filters", () => {
+    const started = BUILTIN_SMART_VIEW_BY_ID.get("builtin:started");
+    expect(started).toMatchObject({
+      name: "Started",
+      requiresAgents: false,
+      filter: { statusGroups: ["in_progress"], includeCompleted: false },
+    });
+    expect(resolveSmartViewFilterToListQuery(started?.filter ?? {}, "2026-12-22")).toEqual({
+      statusGroup: ["in_progress"],
+      includeCompleted: false,
+    });
+
+    const noDay = BUILTIN_SMART_VIEW_BY_ID.get("builtin:no_day");
+    expect(noDay).toMatchObject({
+      name: "No day yet",
+      requiresAgents: false,
+      filter: { planned: ["none"], includeCompleted: false },
+    });
+    expect(resolveSmartViewFilterToListQuery(noDay?.filter ?? {}, "2026-12-22")).toEqual({
+      planned: ["none"],
+      date: "2026-12-22",
+      includeCompleted: false,
+    });
+
     const untouched = BUILTIN_SMART_VIEW_BY_ID.get("builtin:untouched");
     if (!untouched) throw new Error("Expected builtin:untouched view");
     expect(untouched).toMatchObject({
@@ -24,14 +47,14 @@ describe("the views everyone has", () => {
       requiresAgents: false,
       filter: {
         statusGroups: ["backlog", "todo"],
-        waitingOn: "none",
+        waitingOn: ["none"],
         untouchedDays: 90,
         includeCompleted: false,
       },
     });
     expect(resolveSmartViewFilterToListQuery(untouched.filter, "2026-12-22")).toEqual({
       statusGroup: ["backlog", "todo"],
-      waitingOn: "none",
+      waitingOn: ["none"],
       updatedBefore: "2026-09-23",
       sortBy: "updatedAt",
       sortDir: "asc",

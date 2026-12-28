@@ -532,7 +532,6 @@ export function getEveningDraft(ctx: CoreContext, dateKey?: string): EveningDraf
   const completedItemsWithParent = listDoneItems(ctx, {
     from: targetDate,
     to: targetDate,
-    spaceId: null,
   }).map((item) => ({
     id: item.id,
     title: item.title,

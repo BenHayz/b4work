@@ -1,16 +1,16 @@
-import {
-  type DueWindow,
-  type EstimateFilter,
-  type ItemPriority,
-  type Label,
-  type PlannedWindow,
-  readSavedViews,
-  type SpaceSavedView,
-  type SpaceWithMeta,
-  type StatusGroup,
-  type TableSortKey,
-  type WaitingOnFilter,
+import type {
+  DueWindow,
+  EstimateFilter,
+  ItemPriority,
+  Label,
+  PlannedWindow,
+  SpaceSavedView,
+  SpaceWithMeta,
+  StatusGroup,
+  TableSortKey,
+  WaitingOnFilter,
 } from "@b4work/contracts";
+import { readSpaceSavedViews } from "@b4work/contracts/itemFilters";
 import { STATUS_KINDS } from "@b4work/contracts/statuses";
 import { useEffect, useMemo, useState } from "react";
 import { createClientBatchId } from "../../lib/batchId.ts";
@@ -152,8 +152,8 @@ export function useSpaceFilters({ space, statuses }: SpaceWithMeta, labels: read
     () => withoutDeleted(shown.filters, statuses, labels),
     [shown.filters, statuses, labels],
   );
-  // Upgrades any pre-#98 saved views on read too
-  const savedViews = useMemo(() => readSavedViews(space.settings), [space.settings]);
+  // Upgrades any pre-#98 saved views on read too (Zod-free for strict web CSP)
+  const savedViews = useMemo(() => readSpaceSavedViews(space.settings), [space.settings]);
   const activeView = savedViews.find((view) => view.id === shown.viewId) ?? null;
   const starting = activeView ? toShown(activeView) : EVERYTHING;
   const isChanged =
