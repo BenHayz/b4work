@@ -19,7 +19,7 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 
 ## Near-term — daily driver & agent depth
 
-- **Agent permissions (`#117`):** per-Space and per-agent permission levels (*read-only* and *ask before changing*) with broader auto-approval rules
+- **Per-agent permissions:** per-agent keys and permission levels (building on per-Space *Change things* / *Look, and ask before changing* / *Nothing* tiers)
 - **Agents without T3 Code:** starting a local CLI agent (`claude`, `codex`, and others) directly from an item ([how it works with T3 Code](ARCHITECTURE.md#agents-in-t3-code-optional)). B4Work gets no chat of its own
 - **Projects and planning (`#59`, `#120`, `#137`, `#145`):** optional target dates on Spaces, archiving finished Spaces without losing Metrics or search history, an all-projects overview (surfacing quiet projects in Weekly review), shifting a late plan forward together with its subtasks and deadlines, and taming old completed items in long-lived Spaces
 - **Time, repeats and habits (`#97`, `#100`, `#122`, `#126`):** clock times on items (`Dentist tomorrow 14:30`); richer repeat rules (*every Monday and Thursday*, *first Tuesday of the month*, end dates); and habit breaks/holidays, custom ordering and numeric targets

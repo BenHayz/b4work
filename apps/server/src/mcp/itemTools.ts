@@ -445,9 +445,15 @@ export const createItem = defineTool({
   async run(input, { api, changes }) {
     const names = await Names.load(api);
     const command = await toCreateCommand(input, names, api, 25);
-    const { result, batchId } = await changes.run<Item | WithSubtasks | CreateItemsPlanResult>(
-      command,
-    );
+    const change = await changes.run<Item | WithSubtasks | CreateItemsPlanResult>(command);
+    if (change.queued) {
+      return {
+        id: change.requestId,
+        status: change.status,
+        message: "Waits for approval.",
+      };
+    }
+    const { result, batchId } = change;
     if ("id" in result) return { ...describeItem(result, names), batchId };
     if ("totalCount" in result) {
       if (input.items === undefined && result.items.length === 1 && result.items[0]) {
@@ -520,10 +526,15 @@ export const updateItem = defineTool({
     let batchId: string | undefined;
     let updated = 0;
     let endedRepeatCount = 0;
+    const queuedRequestIds: string[] = [];
     for (const command of commands) {
       const change = await changes.run<Item | { updatedCount: number; endedRepeatCount?: number }>(
         command,
       );
+      if (change.queued) {
+        queuedRequestIds.push(change.requestId);
+        continue;
+      }
       batchId = change.batchId;
       if ("id" in change.result) {
         const effects = change.effects;
@@ -548,11 +559,19 @@ export const updateItem = defineTool({
       updated += change.result.updatedCount;
       endedRepeatCount += change.result.endedRepeatCount ?? 0;
     }
+    if (updated === 0 && queuedRequestIds.length > 0) {
+      return queuedRequestIds.length === 1
+        ? { id: queuedRequestIds[0], status: "waiting", message: "Waits for approval." }
+        : { requestIds: queuedRequestIds, status: "waiting", message: "Waits for approval." };
+    }
     const bulkNote = formatBulkEndedRepeatNote(endedRepeatCount, updated);
     return {
       updated,
       ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
       ...(bulkNote ? { note: `${bulkNote.replace(/\.$/, "")}; no next occurrence was made.` } : {}),
+      ...(queuedRequestIds.length > 0
+        ? { waitingApproval: queuedRequestIds, status: "waiting" }
+        : {}),
       batchId,
     };
   },
@@ -569,8 +588,11 @@ export const addComment = defineTool({
   },
   async run(input, { api, changes }) {
     const payload = { itemId: await findItemId(api, input.itemId), body: input.text };
-    const { batchId } = await changes.run({ commandId: "items.add_comment", payload });
-    return { added: true, batchId };
+    const change = await changes.run({ commandId: "items.add_comment", payload });
+    if (change.queued) {
+      return { id: change.requestId, status: change.status, message: "Waits for approval." };
+    }
+    return { added: true, batchId: change.batchId };
   },
 });
 

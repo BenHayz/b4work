@@ -19,7 +19,7 @@ From a terminal, `b4work connect` lists installed agents and connects them (`b4w
 
 You stay in control of what is visible to connected agents:
 
-- **Per-Space access:** Turn *Agents* off globally under *Settings → Modules*, set it to *Per Space*, or turn it off in a specific Space's settings. Any Space where *Agents* is off is completely hidden from agents — its items, pages, habits, cycles, and search results are never returned.
+- **Per-Space access:** Under *Settings → Modules* and each Space's *Modules* settings, choose **Change things** (read and change with Undo), **Look, and ask before changing** (read, comment, start work, ask questions, and hand in, while other changes wait for your approval), or **Nothing** (completely hidden from agents — its items, pages, habits, cycles, attached files, blockers, and search results are never exposed). Globally you can also choose **Per Space** so agents see only chosen Spaces and nothing outside of Spaces; when an agent sees only part of your workspace, B4Work tells it so without revealing closed Space names.
 - **No secrets or local repo paths:** Passwords, tokens, and where your Git repositories live on disk are never sent to agents.
 - **Outside text is marked:** Items that came from email or GitHub are clearly marked as coming from outside so agents do not mistake a stranger's email for your instructions.
 - **Archived items and Trash:** Agents can find archived items when searching or checking completed work, and can see if a search found matches in Trash (count only, never titles or contents).
@@ -31,7 +31,7 @@ Agents do not silently take over your workspace:
 - **Questions (*Needs me*):** When an agent hits a decision, it moves the item to **Needs me** with its question — often with short suggested answer buttons you can click in one go. When you reply, the item hands back to the agent (without T3 Code, B4Work reminds you to tell the agent to continue and gives you a **Copy** button; in a terminal you can also use `b4work reply` and agents can wait with `b4work wait`).
 - **Ready to check:** When an agent finishes an item for your review, it lands in **Needs me** with **Looks good** (completes the item and logs your approval) and **Ask for changes** (sends it back with your note).
 - **Approvals:** Before deleting anything, overwriting existing notes or pages, or taking other risky actions, an agent submits an **Approval** request under *Agents → Approvals* (and `b4work approvals`). Requests based on outside text such as email require a second confirmation click.
-- **Approved for you:** If you trust an agent with harmless additions or small updates in a Space, you can add a rule under *Agents → Approved for you* with an hourly cap. Deleting and outside-text requests still always wait for you.
+- **Approved for you:** In an ask-first Space (or for requests an agent submits), you can click **Auto-approve…** on harmless additions, updates, daily-log appends, or habit ticks to let agents make them without asking (up to an hourly cap), managed under *Agents → Approved for you*. Deleting, finishing or archiving items, overwriting descriptions or pages, new or changed labels, habits, cycles, custom fields and Spaces, changes to more than 25 items, and outside-text requests still always wait for you.
 - **Silent agents:** If an interactive agent starts work on an item and goes quiet for 24 hours without updating or commenting, B4Work brings the item back to **Needs me** so it never gets forgotten.
 
 ## Taking something back

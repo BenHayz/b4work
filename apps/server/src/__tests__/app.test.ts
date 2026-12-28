@@ -2103,7 +2103,7 @@ describe("B4Work daemon HTTP API & security", () => {
 
     const telemetryOrder = core.createStandingOrder({
       name: "HTTP Telemetry Rule",
-      commandId: "intake.capture",
+      commandId: "items.create",
       spaceId: null,
       maxPerHour: 10,
       enabled: true,
