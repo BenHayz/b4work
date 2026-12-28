@@ -356,9 +356,12 @@ describe("the list for [[", () => {
   const onOpenPage = vi.fn();
 
   beforeEach(() => {
-    vi.spyOn(api, "listPages").mockImplementation(async (filter) => ({
-      pages: pages.filter((page) => page.title.toLowerCase().includes(filter?.q ?? "")),
-    }));
+    vi.spyOn(api, "listPages").mockImplementation(async (filter) => {
+      const term = (filter?.titleContains ?? filter?.q ?? "").toLowerCase();
+      return {
+        pages: pages.filter((page) => page.title.toLowerCase().includes(term)),
+      };
+    });
   });
 
   it("offers pages, the best one first, and links the one that someone picks", async () => {
