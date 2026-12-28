@@ -445,10 +445,27 @@ function describeWeek(ctx: CoreContext, week: Week): string[] {
     ),
     ...section(
       "Cycles",
-      cycles.map(({ spaceName, name, completedItems, totalItems }) => {
-        const progress = totalItems === 0 ? "no items" : `${completedItems} of ${totalItems} done`;
-        return `- **${toMarkdown(`${spaceName} · ${name}`)}:** ${progress}`;
-      }),
+      cycles.map(
+        ({ spaceName, name, completedItems, totalItems, canceledItems, finishedSummary }) => {
+          const parts: string[] = [];
+          if (totalItems === 0 && !(canceledItems && canceledItems > 0)) {
+            parts.push("no items");
+          } else {
+            if (totalItems > 0) parts.push(`${completedItems} of ${totalItems} done`);
+            if (canceledItems && canceledItems > 0) parts.push(`${canceledItems} canceled`);
+            if (finishedSummary && finishedSummary.movedItems > 0) {
+              parts.push(
+                finishedSummary.movedToCycleName
+                  ? `${finishedSummary.movedItems} moved to ${finishedSummary.movedToCycleName}`
+                  : finishedSummary.tookOut
+                    ? `${finishedSummary.movedItems} taken out`
+                    : `${finishedSummary.movedItems} moved on`,
+              );
+            }
+          }
+          return `- **${toMarkdown(`${spaceName} · ${name}`)}:** ${parts.join(" · ")}`;
+        },
+      ),
     ),
   ];
 }

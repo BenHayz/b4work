@@ -3044,7 +3044,8 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     const isBulkCommand =
       res.proposal.commandId === "items.bulk_update" ||
       res.proposal.commandId === "today.welcome_back_clear" ||
-      res.proposal.commandId === "board.reorder_items";
+      res.proposal.commandId === "board.reorder_items" ||
+      res.proposal.commandId === "items.reorder_subtasks";
     const resultObj =
       res.result && typeof res.result === "object" ? (res.result as Record<string, unknown>) : null;
     const bulkTotal =

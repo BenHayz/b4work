@@ -217,10 +217,13 @@ export function getItemTimeline(
                e.action = 'item.updated'
                AND e.patch_after_json IS NOT NULL
                AND json_type(e.patch_after_json) = 'object'
-               AND json_type(e.patch_after_json, '$.position') IS NOT NULL
+               AND (
+                 json_type(e.patch_after_json, '$.position') IS NOT NULL
+                 OR json_type(e.patch_after_json, '$.siblingPosition') IS NOT NULL
+               )
                AND NOT EXISTS (
                  SELECT 1 FROM json_each(e.patch_after_json)
-                 WHERE key NOT IN ('position', 'updatedAt', 'version')
+                 WHERE key NOT IN ('position', 'siblingPosition', 'updatedAt', 'version')
                )
              )
            UNION ALL

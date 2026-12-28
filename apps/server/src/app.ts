@@ -1457,6 +1457,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const tracksItemEffects =
       commandId === "items.update" ||
       commandId === "board.reorder_items" ||
+      commandId === "items.reorder_subtasks" ||
       commandId === "today.rollover";
     const itemEffects = tracksItemEffects ? createItemUpdateEffects() : undefined;
     const tracksPageEffects =
@@ -2081,8 +2082,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
     const spaceId =
       parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
-    const cycleId =
-      parsed.cycleId === undefined ? undefined : parsed.cycleId === "null" ? null : parsed.cycleId;
+    const cycleId: string | null | string[] | undefined =
+      parsed.cycleId === undefined
+        ? undefined
+        : parsed.cycleId.length === 1 && parsed.cycleId[0] === "null"
+          ? null
+          : parsed.cycleId.length === 1
+            ? parsed.cycleId[0]
+            : parsed.cycleId;
     const parentId =
       parsed.parentId === undefined
         ? undefined
@@ -2103,9 +2110,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         const parent = core.getItem(parentId);
         if (parent) core.assertAgentsAllowedForAgent(parent.spaceId);
       }
-      if (typeof cycleId === "string") {
-        const cycle = core.getCycle(cycleId);
-        if (cycle) core.assertAgentsAllowedForAgent(cycle.spaceId);
+      if (parsed.cycleId) {
+        for (const cid of parsed.cycleId) {
+          if (cid === "null" || cid === "none" || cid === "active") continue;
+          const cycle = core.getCycle(cid);
+          if (cycle) core.assertAgentsAllowedForAgent(cycle.spaceId);
+        }
       }
       agentSpaceScope = core.getAgentAccess().scope;
     }
@@ -2220,6 +2230,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const filterItems = <T extends { spaceId: string | null }>(list: T[]) =>
       access ? list.filter((entry) => access.canAccessSpace(entry.spaceId)) : list;
     const subtasks = filterItems(core.listSubtasks(item.id));
+    const subtaskCounts = core.getSubtaskCounts(subtasks.map((s) => s.id));
     const rawParent = item.parentId ? core.getItem(item.parentId) : null;
     const parent =
       rawParent && (!access || access.canAccessSpace(rawParent.spaceId)) ? rawParent : null;
@@ -2255,6 +2266,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       item,
       subtasks,
+      subtaskCounts,
       parent,
       blockedBy,
       ...(hiddenOpenBlockers > 0 ? { hiddenOpenBlockers } : {}),
@@ -2438,10 +2450,28 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/items/reorder", async (c) => {
     const body = await readJsonBody(c.req.raw);
     const itemEffects = createItemUpdateEffects();
-    const items = commands.execute("board.reorder_items", body, {
-      ...resolveMutationOptions(c.req.raw),
-      itemEffects,
-    });
+    const rawMoves =
+      body && typeof body === "object" && Array.isArray((body as { moves?: unknown }).moves)
+        ? ((body as { moves: unknown[] }).moves as Array<Record<string, unknown>>)
+        : [];
+    const isSubtaskReorder =
+      rawMoves.length > 0 &&
+      rawMoves.every(
+        (move) =>
+          move &&
+          typeof move === "object" &&
+          move.siblingPosition !== undefined &&
+          move.position === undefined &&
+          move.statusId === undefined,
+      );
+    const items = commands.execute(
+      isSubtaskReorder ? "items.reorder_subtasks" : "board.reorder_items",
+      body,
+      {
+        ...resolveMutationOptions(c.req.raw),
+        itemEffects,
+      },
+    );
     return c.json({
       items,
       ...(itemEffects.affectedSubtasks > 0

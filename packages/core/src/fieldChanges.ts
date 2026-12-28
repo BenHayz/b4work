@@ -554,6 +554,7 @@ export const NOT_IN_HISTORY = new Set([
   "kind",
   "externalRef",
   "targetHistory",
+  "finishedSummary",
   "pausedAt",
   "checkedInAt",
 ]);

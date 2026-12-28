@@ -2279,10 +2279,17 @@ function computeSingleProposalDiff(
     };
   }
 
-  if (cmd === "items.bulk_update" || cmd === "items.bulk_delete" || cmd === "board.reorder_items") {
+  if (
+    cmd === "items.bulk_update" ||
+    cmd === "items.bulk_delete" ||
+    cmd === "board.reorder_items" ||
+    cmd === "items.reorder_subtasks"
+  ) {
     const moves = Array.isArray(payload.moves) ? (payload.moves as Array<{ id?: unknown }>) : [];
     const ids = readPayloadIds(
-      cmd === "board.reorder_items" ? moves.map((move) => move.id) : payload.ids,
+      cmd === "board.reorder_items" || cmd === "items.reorder_subtasks"
+        ? moves.map((move) => move.id)
+        : payload.ids,
     );
     const total = ids.length;
     const patch =
