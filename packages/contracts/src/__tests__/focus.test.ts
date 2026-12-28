@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   canExtendFocusSession,
+  computeFocusState,
+  focusActiveElapsedMs,
   focusExtendBaseMinutes,
+  focusPausedMinutes,
+  isPausedFocusExpired,
   MAX_FOCUS_MINUTES,
+  OPEN_ENDED_CHECKIN_MINUTES,
+  PAUSED_AUTO_END_HOURS,
   planFocusExtension,
 } from "../focus.ts";
 
@@ -135,5 +141,168 @@ describe("focus extension math", () => {
         START,
       ),
     ).toBe(25);
+  });
+});
+
+describe("pause, overtime, and open-ended focus timing math (#115)", () => {
+  it("freezes elapsed time while paused and shifts the end back after one or two pauses", () => {
+    const pausedAfter10m = {
+      startedAt: new Date(START).toISOString(),
+      plannedMinutes: 25,
+      status: "paused" as const,
+      pausedAt: new Date(at(10)).toISOString(),
+      pausedMs: 0,
+    };
+
+    // 15m into the phone call: still only 10m focused, 15m left
+    const duringPause = computeFocusState(pausedAfter10m, at(25));
+    expect(duringPause).toMatchObject({
+      isPaused: true,
+      elapsedSec: 600,
+      remainingSec: 900,
+      currentPauseSec: 900,
+      isDone: false,
+      defaultSaveMinutes: 10,
+    });
+
+    // Resumed after 10m break, then worked 15m more (wall clock 35m = 25m focus + 10m break)
+    const afterOnePause = {
+      startedAt: new Date(START).toISOString(),
+      plannedMinutes: 25,
+      status: "running" as const,
+      pausedAt: null,
+      pausedMs: 10 * 60_000,
+    };
+    expect(computeFocusState(afterOnePause, at(25))).toMatchObject({
+      isPaused: false,
+      elapsedSec: 900,
+      remainingSec: 600,
+      isDone: false,
+      defaultSaveMinutes: 15,
+    });
+    expect(computeFocusState(afterOnePause, at(35))).toMatchObject({
+      elapsedSec: 1500,
+      remainingSec: 0,
+      isDone: true,
+      isOvertime: false,
+      defaultSaveMinutes: 25,
+    });
+
+    // Two pauses totaling 25m: 60m wall clock -> 35m focused
+    const afterTwoPauses = {
+      startedAt: new Date(START).toISOString(),
+      plannedMinutes: 50,
+      status: "running" as const,
+      pausedAt: null,
+      pausedMs: 25 * 60_000,
+    };
+    expect(focusActiveElapsedMs(afterTwoPauses, at(60))).toBe(35 * 60_000);
+    expect(computeFocusState(afterTwoPauses, at(60))).toMatchObject({
+      elapsedMinutes: 35,
+      remainingSec: 15 * 60,
+      defaultSaveMinutes: 35,
+    });
+  });
+
+  it("handles a pause spanning midnight accurately", () => {
+    const startLate = Date.parse("2026-12-22T23:50:00.000Z");
+    const resumedAfterMidnight = {
+      startedAt: new Date(startLate).toISOString(),
+      plannedMinutes: 25,
+      status: "running" as const,
+      pausedAt: null,
+      pausedMs: 15 * 60_000, // paused 23:55 -> 00:10
+    };
+    const at0025 = Date.parse("2026-12-23T00:25:00.000Z");
+    expect(computeFocusState(resumedAfterMidnight, at0025)).toMatchObject({
+      elapsedMinutes: 20,
+      remainingSec: 5 * 60,
+      isDone: false,
+      defaultSaveMinutes: 20,
+    });
+  });
+
+  it("detects expired paused timers at the 4-hour threshold and rounds break minutes cleanly", () => {
+    const paused = {
+      startedAt: new Date(START).toISOString(),
+      plannedMinutes: 25,
+      status: "paused" as const,
+      pausedAt: new Date(at(10)).toISOString(),
+      pausedMs: 0,
+    };
+    expect(isPausedFocusExpired(paused, at(10 + PAUSED_AUTO_END_HOURS * 60 - 1))).toBe(false);
+    expect(isPausedFocusExpired(paused, at(10 + PAUSED_AUTO_END_HOURS * 60))).toBe(true);
+    expect(focusPausedMinutes(20_000)).toBe(0);
+    expect(focusPausedMinutes(30_000)).toBe(1);
+    expect(focusPausedMinutes(10 * 60_000)).toBe(10);
+  });
+
+  it("reports overtime truthfully while keeping default save capped at plannedMinutes", () => {
+    const timed = { startedAt: new Date(START).toISOString(), plannedMinutes: 25 };
+
+    // 70 minutes worked on a 25-minute timer
+    expect(computeFocusState(timed, at(70))).toMatchObject({
+      isDone: true,
+      isOvertime: true,
+      elapsedMinutes: 70,
+      overtimeSuggestedMinutes: 70,
+      defaultSaveMinutes: 25,
+    });
+
+    // Forgotten overnight (8 hours = 480m): still reports elapsed, omits unsafe quick-save above 240m
+    expect(computeFocusState(timed, at(480))).toMatchObject({
+      isDone: true,
+      isOvertime: true,
+      elapsedMinutes: 480,
+      overtimeSuggestedMinutes: null,
+      defaultSaveMinutes: 25,
+      canExtend: false,
+    });
+  });
+
+  it("counts up open-ended timers, asks after 3 hours, and guards overnight sessions", () => {
+    const open = {
+      startedAt: new Date(START).toISOString(),
+      plannedMinutes: null,
+      status: "running" as const,
+      pausedAt: null,
+      pausedMs: 0,
+      checkedInAt: null,
+    };
+    expect(canExtendFocusSession(open, at(30))).toBe(false);
+    expect(computeFocusState(open, at(42))).toMatchObject({
+      isOpenEnded: true,
+      elapsedMinutes: 42,
+      remainingSec: null,
+      isDone: false,
+      needsCheckIn: false,
+      msUntilCheckIn: (OPEN_ENDED_CHECKIN_MINUTES - 42) * 60_000,
+      defaultSaveMinutes: 42,
+    });
+
+    // At 3 hours: check-in activates, default save caps at 180m if forgotten overnight
+    expect(computeFocusState(open, at(180))).toMatchObject({
+      needsCheckIn: true,
+      msUntilCheckIn: 0,
+      defaultSaveMinutes: 180,
+    });
+    expect(computeFocusState(open, at(600))).toMatchObject({
+      needsCheckIn: true,
+      isOverMax: true,
+      defaultSaveMinutes: 180,
+    });
+
+    // After confirming "Still here": check-in clears, can save up to 240m max
+    const checkedIn = { ...open, checkedInAt: new Date(at(180)).toISOString() };
+    expect(computeFocusState(checkedIn, at(210))).toMatchObject({
+      needsCheckIn: false,
+      isOverMax: false,
+      defaultSaveMinutes: 210,
+    });
+    expect(computeFocusState(checkedIn, at(600))).toMatchObject({
+      needsCheckIn: false,
+      isOverMax: true,
+      defaultSaveMinutes: MAX_FOCUS_MINUTES,
+    });
   });
 });

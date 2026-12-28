@@ -24,6 +24,7 @@ import { Bidi, BidiSentence } from "../ui/BidiText.tsx";
 import { QUIET_BUTTON } from "../ui/buttonStyles.ts";
 import { LoadError } from "../ui/LoadError.tsx";
 import { LIST_CARD } from "../ui/listStyles.ts";
+import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
 import { UndoneTag } from "./parts.tsx";
 
 const MAX_LISTED = 20;
@@ -277,6 +278,40 @@ export function BulkChangeList(props: {
               </div>
             )}
 
+            {batch.comments && batch.comments.length > 0 && (
+              <div className="space-y-2">
+                {batch.comments.map((comment) => (
+                  <div
+                    key={comment.commentId}
+                    className="space-y-1 rounded-md border border-border-subtle bg-surface-base/60 px-3 py-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-baseline gap-x-1.5 text-ink-muted">
+                      <span>Note on</span>
+                      {props.onOpenItem ? (
+                        <button
+                          type="button"
+                          onClick={() => props.onOpenItem?.(comment.itemId)}
+                          className="min-w-0 text-left font-medium break-words text-ink-primary underline decoration-dotted underline-offset-2 hover:decoration-solid"
+                        >
+                          <Bidi className="b4-bidi">{comment.itemTitle}</Bidi>
+                        </button>
+                      ) : (
+                        <span className="min-w-0 font-medium break-words text-ink-primary">
+                          <Bidi className="b4-bidi">{comment.itemTitle}</Bidi>
+                        </span>
+                      )}
+                    </div>
+                    <MarkdownPreview
+                      markdown={comment.body}
+                      linkRemoteImages
+                      onOpenItem={props.onOpenItem}
+                      className="text-xs text-ink-primary"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
             {batch.events.length > 1 && (
               <details className="text-xs text-ink-secondary">
                 <summary className="w-fit cursor-pointer hover:text-ink-primary">
@@ -355,13 +390,21 @@ function ChangeText(props: {
   onOpenItem?: (itemId: string) => void;
 }) {
   const { event, text, onOpenItem } = props;
-  if (!onOpenItem || event?.entityType !== "item" || event.action.endsWith(".deleted")) {
+  const targetItemId =
+    event?.entityType === "item" && !event.action.endsWith(".deleted")
+      ? event.entityId
+      : event?.entityType === "comment" &&
+          !event.action.endsWith(".deleted") &&
+          typeof event.patchAfter?.itemId === "string"
+        ? event.patchAfter.itemId
+        : null;
+  if (!onOpenItem || !targetItemId) {
     return <BidiSentence text={text} />;
   }
   return (
     <button
       type="button"
-      onClick={() => onOpenItem(event.entityId)}
+      onClick={() => onOpenItem(targetItemId)}
       className="text-left break-words hover:underline"
     >
       <BidiSentence text={text} />

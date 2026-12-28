@@ -57,8 +57,23 @@ export {
 } from "./email.ts";
 export {
   canExtendFocusSession,
+  computeFocusState,
+  type FocusComputedState,
+  type FocusTiming,
+  focusActiveElapsedMs,
+  focusCurrentPauseMs,
   focusExtendBaseMinutes,
+  focusPausedMinutes,
+  focusTotalPausedMs,
+  isFocusSessionActive,
+  isFocusSessionOpenEnded,
+  isFocusSessionPaused,
+  isPausedFocusExpired,
   MAX_FOCUS_MINUTES,
+  OPEN_ENDED_CHECKIN_MINUTES,
+  OPEN_ENDED_CHECKIN_MS,
+  PAUSED_AUTO_END_HOURS,
+  PAUSED_AUTO_END_MS,
   planFocusExtension,
 } from "./focus.ts";
 export {
@@ -1295,7 +1310,7 @@ export const TodaySummarySchema = z.object({
 });
 export type TodaySummary = z.infer<typeof TodaySummarySchema>;
 
-export const FocusSessionStatusSchema = z.enum(["running", "completed", "canceled"]);
+export const FocusSessionStatusSchema = z.enum(["running", "paused", "completed", "canceled"]);
 export type FocusSessionStatus = z.infer<typeof FocusSessionStatusSchema>;
 
 export const FocusSessionSchema = z.object({
@@ -1303,12 +1318,15 @@ export const FocusSessionSchema = z.object({
   spaceId: z.string().nullable(),
   itemId: z.string().nullable(),
   label: z.string(),
-  plannedMinutes: z.number().int().min(1).max(240),
+  plannedMinutes: z.number().int().min(1).max(240).nullable(),
   actualMinutes: z.number().int().min(0),
   status: FocusSessionStatusSchema,
   dateKey: DateKeySchema,
   startedAt: z.string(),
   endedAt: z.string().nullable(),
+  pausedAt: z.string().nullable(),
+  pausedMs: z.number().int().min(0),
+  checkedInAt: z.string().nullable(),
   note: z.string(),
   deletedAt: IsoTimestampSchema.nullable(),
   createdAt: z.string(),
@@ -1320,7 +1338,7 @@ export const StartFocusSessionInputSchema = z.object({
   itemId: z.string().min(1).nullable().optional(),
   spaceId: z.string().min(1).nullable().optional(),
   label: z.string().trim().max(200).optional(),
-  plannedMinutes: z.number().int().min(1).max(240).default(25),
+  plannedMinutes: z.number().int().min(1).max(240).nullable().default(25),
 });
 export type StartFocusSessionInput = z.infer<typeof StartFocusSessionInputSchema>;
 
@@ -1615,6 +1633,7 @@ export const CreateProposalInputSchema = z.object({
   requestedBy: z.string().trim().min(1).max(80).optional(),
   idempotencyKey: z.string().trim().min(1).max(160).nullable().optional(),
   tainted: z.boolean().optional(),
+  basedOnItemId: z.string().trim().min(1).max(120).nullable().optional(),
 });
 export type CreateProposalInput = z.infer<typeof CreateProposalInputSchema>;
 
@@ -1631,6 +1650,7 @@ export const ProposalSchema = z.object({
   resolvedBy: z.string().nullable(),
   idempotencyKey: z.string().nullable(),
   tainted: z.boolean(),
+  basedOnItemId: z.string().nullable().optional(),
   result: z.record(z.string(), z.unknown()).nullable(),
   error: z.string().nullable(),
   createdAt: z.string(),
@@ -1669,6 +1689,17 @@ export const ProposalTextDiffSchema = z.object({
 });
 export type ProposalTextDiff = z.infer<typeof ProposalTextDiffSchema>;
 
+export const ProposalBasedOnSchema = z.object({
+  itemId: z.string(),
+  /** Null when the source item no longer exists. */
+  title: z.string().nullable(),
+  /** Sender display or address when the source item came from email. */
+  sender: z.string().nullable().optional(),
+  /** Short plain-text excerpt of what the source item or email says. */
+  snippet: z.string().nullable().optional(),
+});
+export type ProposalBasedOn = z.infer<typeof ProposalBasedOnSchema>;
+
 export const ProposalDiffSummarySchema = z.object({
   entityType: z.enum(["item", "page", "space", "label", "cycle", "habit", "field", "workspace"]),
   entityId: z.string().nullable(),
@@ -1682,6 +1713,8 @@ export const ProposalDiffSummarySchema = z.object({
   notes: z.array(z.string()).optional(),
   /** Full before/after text diffs for human approval cards (omitted from agent responses). */
   textDiffs: z.array(ProposalTextDiffSchema).optional(),
+  /** Source item (such as an email) that prompted the proposal (omitted from agent responses). */
+  basedOn: ProposalBasedOnSchema.optional(),
   /** True when the target changed since the agent read it (expectedVersion mismatch). */
   stale: z.boolean().optional(),
 });
@@ -1797,6 +1830,14 @@ export const UndoBatchResultSchema = UndoBatchPreviewSchema.extend({
 });
 export type UndoBatchResult = z.infer<typeof UndoBatchResultSchema>;
 
+export const BatchCommentSummarySchema = z.object({
+  commentId: z.string(),
+  itemId: z.string(),
+  itemTitle: z.string(),
+  body: z.string(),
+});
+export type BatchCommentSummary = z.infer<typeof BatchCommentSummarySchema>;
+
 export const AgentBatchSummarySchema = z.object({
   batchId: z.string(),
   actorType: ActorTypeSchema,
@@ -1811,6 +1852,8 @@ export const AgentBatchSummarySchema = z.object({
   lastCreatedAt: z.string(),
   events: z.array(EventLogEntrySchema),
   undoPreview: UndoBatchPreviewSchema.optional(),
+  /** Comments written by an agent on items it finished in the same batch, shown under What agents did. */
+  comments: z.array(BatchCommentSummarySchema).optional(),
 });
 export type AgentBatchSummary = z.infer<typeof AgentBatchSummarySchema>;
 
@@ -1955,6 +1998,7 @@ export const BackupOffsiteStatusSchema = z.object({
   syncedCount: z.number().int().min(0),
   /** Pictures and other files that belong to texts, and how many of them are in that folder too */
   totalFiles: z.number().int().min(0),
+  totalFilesBytes: z.number().int().min(0).optional(),
   syncedFiles: z.number().int().min(0),
   destinationAccessible: z.boolean(),
   canPickFolder: z.boolean(),
@@ -2074,6 +2118,7 @@ export const ListItemsQuerySchema = z.object({
   parentId: z.string().optional(),
   topLevelOnly: z.enum(["true", "false"]).optional(),
   type: ItemTypeSchema.optional(),
+  excludeType: ItemTypeSchema.optional(),
   priority: commaList(ItemPrioritySchema, 5).optional(),
   titleContains: z.string().max(200).optional(),
   scheduledFor: DateKeySchema.optional(),
@@ -2991,6 +3036,9 @@ export const WorkspaceImportPreviewSchema = z.object({
   truncated: z.boolean().optional(),
   unresolvedItemMentions: z.number().int().min(0).optional(),
   dueTimesNormalized: z.number().int().min(0).optional(),
+  undatedCompletedCount: z.number().int().min(0).optional(),
+  skippedSummary: z.string().optional(),
+  suggestedSpaceName: z.string().optional(),
   spaceNames: z.array(z.string()),
   labelNames: z.array(z.string()),
   fieldNames: z.array(z.string()).optional(),

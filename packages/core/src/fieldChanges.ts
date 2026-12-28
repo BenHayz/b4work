@@ -86,6 +86,11 @@ export const FIELD_LABELS: Record<string, string> = {
   key: "Key",
   label: "Name",
   options: "Options",
+  plannedMinutes: "Planned length",
+  actualMinutes: "Focus time",
+  pausedAt: "Paused",
+  pausedMs: "Break time",
+  checkedInAt: "Check-in",
 };
 
 export const GONE = "(deleted)";
@@ -143,7 +148,10 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
   if (val === null || val === undefined) return null;
   if (typeof val === "boolean") return val ? "Yes" : "No";
   if (typeof val === "number") {
-    return key === "estimatedMinutes" ? `~${formatDuration(val)}` : String(val);
+    if (key === "estimatedMinutes") return `~${formatDuration(val)}`;
+    if (key === "plannedMinutes" || key === "actualMinutes") return formatDuration(val);
+    if (key === "pausedMs") return formatDuration(Math.round(val / 60_000));
+    return String(val);
   }
   if (typeof val === "string") {
     const trimmed = val.trim();
@@ -530,7 +538,14 @@ export function pushCustomFieldChanges(
 }
 
 /** Fields with a name that people never see or change themselves. */
-export const NOT_IN_HISTORY = new Set(["key", "kind", "externalRef", "targetHistory"]);
+export const NOT_IN_HISTORY = new Set([
+  "key",
+  "kind",
+  "externalRef",
+  "targetHistory",
+  "pausedAt",
+  "checkedInAt",
+]);
 
 /**
  * What a change did to each field. Only fields with a name count: the rest are for B4Work itself,

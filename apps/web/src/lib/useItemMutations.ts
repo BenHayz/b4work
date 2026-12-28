@@ -20,9 +20,14 @@ export type ItemChange = UpdateItemInput | ((item: Item) => UpdateItemInput);
 /** Somebody else can change an item between the moment that it is loaded and the one it is saved. */
 const MOST_TRIES = 3;
 
+interface QueuedChange {
+  change: ItemChange;
+  optimistic: boolean;
+}
+
 interface Queue {
   /** What is still on its way, in this order. */
-  changes: ItemChange[];
+  changes: QueuedChange[];
   last: Promise<unknown>;
 }
 
@@ -54,29 +59,36 @@ const TODAY_ITEM_LISTS = [
   "waitingOnAgentItems",
 ] as const;
 
+/** Never overwrite a 404 query with cached data, or a deleted item would reappear on screen. */
+const isNotMissingQuery = (query: { state: { error: unknown } }) =>
+  !(query.state.error instanceof ApiError && query.state.error.status === 404);
+
 /** Changes an item wherever it is loaded: in lists, on Today, and in the panel, also as a subtask there. */
 function changeLoaded(queryClient: QueryClient, id: string, change: (item: Item) => Item): void {
-  queryClient.setQueriesData<LoadedItems>({ queryKey: queryKeys.itemsPrefix }, (loaded) => {
-    if (!loaded) return loaded;
-    const next = { ...loaded };
-    let isIn = false;
-    for (const key of ["items", "subtasks", "blockedBy", "blocking"] as const) {
-      const list = loaded[key];
-      if (!Array.isArray(list) || !list.some((item) => item.id === id)) continue;
-      next[key] = list.map((item) => (item.id === id ? change(item) : item));
-      isIn = true;
-    }
-    for (const key of ["item", "parent"] as const) {
-      const item = loaded[key];
-      if (item?.id !== id) continue;
-      next[key] = change(item);
-      isIn = true;
-    }
-    return isIn ? next : loaded;
-  });
+  queryClient.setQueriesData<LoadedItems>(
+    { queryKey: queryKeys.itemsPrefix, predicate: isNotMissingQuery },
+    (loaded) => {
+      if (!loaded) return loaded;
+      const next = { ...loaded };
+      let isIn = false;
+      for (const key of ["items", "subtasks", "blockedBy", "blocking"] as const) {
+        const list = loaded[key];
+        if (!Array.isArray(list) || !list.some((item) => item.id === id)) continue;
+        next[key] = list.map((item) => (item.id === id ? change(item) : item));
+        isIn = true;
+      }
+      for (const key of ["item", "parent"] as const) {
+        const item = loaded[key];
+        if (item?.id !== id) continue;
+        next[key] = change(item);
+        isIn = true;
+      }
+      return isIn ? next : loaded;
+    },
+  );
 
   queryClient.setQueriesData<{ summary: TodaySummary }>(
-    { queryKey: queryKeys.todayPrefix },
+    { queryKey: queryKeys.todayPrefix, predicate: isNotMissingQuery },
     (loaded) => {
       if (!loaded?.summary) return loaded;
       const nextSummary = { ...loaded.summary };
@@ -210,16 +222,20 @@ function inQueue<T extends { item: Item }>(
   id: string,
   change: ItemChange,
   save: () => Promise<T>,
+  options: { optimistic?: boolean } = {},
 ): Promise<T> {
-  captureBaseline(queryClient, id);
+  const optimistic = options.optimistic ?? true;
+  if (optimistic) captureBaseline(queryClient, id);
   const queue = queues.get(id) ?? { changes: [], last: Promise.resolve() };
   queues.set(id, queue);
-  queue.changes.push(change);
+  queue.changes.push({ change, optimistic });
   const saving = queue.last.then(save).then(
     (saved) => {
       queue.changes.shift();
       baselines.set(id, saved.item);
-      changeLoaded(queryClient, id, () => queue.changes.reduce(withChange, saved.item));
+      changeLoaded(queryClient, id, () =>
+        queue.changes.reduce((acc, entry) => withChange(acc, entry.change), saved.item),
+      );
       if (queue.changes.length === 0) {
         queues.delete(id);
         baselines.delete(id);
@@ -227,10 +243,21 @@ function inQueue<T extends { item: Item }>(
       return saved;
     },
     (error) => {
-      queue.changes.shift();
-      const base = baselines.get(id);
-      if (base) {
-        changeLoaded(queryClient, id, () => queue.changes.reduce(withChange, base));
+      const failed = queue.changes.shift();
+      const isNotFound = error instanceof ApiError && error.status === 404;
+      if (isNotFound) {
+        baselines.delete(id);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.item(id) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.itemsPrefix });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.todayPrefix });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.trashPrefix });
+      } else {
+        const base = baselines.get(id);
+        if (base && (failed?.optimistic || queue.changes.some((entry) => entry.optimistic))) {
+          changeLoaded(queryClient, id, () =>
+            queue.changes.reduce((acc, entry) => withChange(acc, entry.change), base),
+          );
+        }
       }
       if (queue.changes.length === 0) {
         queues.delete(id);
@@ -273,7 +300,9 @@ export function queueItemText(
   options?: { batchId?: string },
 ): Promise<{ item: Item }> {
   // It doesn't show before it is saved, because it may have to be brought together with another one
-  return inQueue(queryClient, id, {}, () => api.updateItem(id, text, options));
+  return inQueue(queryClient, id, {}, () => api.updateItem(id, text, options), {
+    optimistic: false,
+  });
 }
 
 /** Goes on to the next day that an item repeats. */
@@ -282,7 +311,9 @@ export function queueItemSkip(
   id: string,
   options?: { batchId?: string },
 ): Promise<{ item: Item }> {
-  return inQueue(queryClient, id, {}, () => api.skipItemOccurrence(id, options));
+  return inQueue(queryClient, id, {}, () => api.skipItemOccurrence(id, options), {
+    optimistic: false,
+  });
 }
 
 export function invalidateWorkspaceItemQueries(queryClient: QueryClient): void {

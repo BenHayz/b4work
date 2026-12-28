@@ -23,7 +23,7 @@ import {
   type WaitingOn,
 } from "@b4work/contracts";
 import { itemStatusName } from "@b4work/contracts/statuses";
-import { parseSpaceItemTemplates } from "@b4work/core";
+import { formatInvitationLine, parseSpaceItemTemplates, readItemEmailMeta } from "@b4work/core";
 import { getDefaultTimezoneSync, type TimezoneSync } from "../timezone.ts";
 import type { AgentApi } from "./api.ts";
 import { shortId } from "./ids.ts";
@@ -193,8 +193,36 @@ export interface ItemCounts {
   focusMinutes?: number;
 }
 
+function describeEmailProvenance(item: Item, includeText: boolean) {
+  const email = readItemEmailMeta(item);
+  if (!email) return undefined;
+  if (!includeText) {
+    return {
+      from: cleanLine(email.from),
+      approvedSender: email.approvedSender,
+    };
+  }
+  return {
+    from: cleanLine(email.from),
+    approvedSender: email.approvedSender,
+    wrote: email.wrote ? cleanText(email.wrote) : undefined,
+    forwarded: email.forwarded ? cleanText(email.forwarded) : undefined,
+    invitation: email.invitation
+      ? {
+          date: email.invitation.dateKey,
+          text: cleanLine(formatInvitationLine(email.invitation)),
+        }
+      : undefined,
+  };
+}
+
 /** An item in a list. */
-export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) {
+export function describeItem(
+  item: Item,
+  names: Names,
+  counts: ItemCounts = {},
+  options: { includeEmailText?: boolean } = {},
+) {
   const subtasks = counts.subtaskCounts?.[item.id];
   const openQuestions = readOpenQuestions(item);
   const startTime = readItemStartTime(item.meta);
@@ -202,8 +230,9 @@ export function describeItem(item: Item, names: Names, counts: ItemCounts = {}) 
     id: shortId(item.id),
     title: cleanLine(item.title),
     intake: item.type === "intake" || undefined,
-    // From an email or another service. Someone else wrote it
+    // From an email or another service. Someone else may have written part or all of it
     fromOutside: item.source === "sense" || undefined,
+    email: describeEmailProvenance(item, Boolean(options.includeEmailText)),
     space: cleanOptionalLine(names.spaceName(item.spaceId)),
     status: cleanOptionalLine(itemStatusName(item, names.status(item.statusId))),
     priority: item.priority === "none" ? undefined : item.priority,
@@ -273,7 +302,7 @@ export function describeItemDetail(
     parentId: __,
     partOf: ___,
     ...facts
-  } = describeItem(item, names, { focusMinutes: options.focusMinutes });
+  } = describeItem(item, names, { focusMinutes: options.focusMinutes }, { includeEmailText: true });
   const expand = (text: string) =>
     options.mentionedItems ? expandItemMentionsForAgent(text, options.mentionedItems) : text;
 

@@ -85,12 +85,14 @@ export type {
   GithubQueryRunner,
   GithubSearchEntry,
   ParsedIcsEvent,
+  ParsedIcsInvitation,
 } from "./connectors.ts";
 export {
   checkGithubCliStatus,
   expandIcsEventOccurrences,
   formatGithubSyncError,
   parseIcsEvents,
+  parseIcsInvitation,
   syncGithubToCore,
   syncIcsToCore,
 } from "./connectors.ts";
@@ -114,6 +116,17 @@ export {
   takeEmailAgentStarts,
   updateEmailSettings,
 } from "./email.ts";
+export type { EmailInvitation, StoredEmailMeta } from "./emailText.ts";
+export {
+  dropQuotedHistory,
+  extractEmailAddress,
+  firstMeaningfulEmailLine,
+  formatInvitationLine,
+  isForwardSubject,
+  readItemEmailMeta,
+  splitForwardedEmail,
+  stripEmailSubjectPrefixes,
+} from "./emailText.ts";
 export type { CoreErrorCode } from "./errors.ts";
 export { B4WorkError, isB4WorkError } from "./errors.ts";
 export type {
@@ -121,7 +134,18 @@ export type {
   GlobalUndoRedoResult,
   UndoBatchOptions,
 } from "./events.ts";
-export { addFile, findFile, getFilesDir, tooLarge } from "./files.ts";
+export type { FilesHealthReport, MissingFileReference } from "./files.ts";
+export {
+  addFile,
+  deleteUnusedFiles,
+  findFile,
+  getDatabaseSizeBytes,
+  getFilesDir,
+  getStoredFilesTotals,
+  inspectFileStorage,
+  inspectFilesHealth,
+  tooLarge,
+} from "./files.ts";
 export type { GitCommandResult, GitCommandRunner, ParsedPorcelainV2 } from "./gitRepo.ts";
 export {
   defaultGitRunner,

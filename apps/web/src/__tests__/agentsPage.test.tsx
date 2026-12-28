@@ -693,6 +693,49 @@ describe("the Agents page", () => {
       await screen.findByText('Added "Pay now"');
     });
 
+    it("shows the basedOn source email title link, sender, and snippet in place of a raw UUID (#143)", async () => {
+      const targetId = "ba155202-09f6-43d4-a160-a6012fa02863";
+      const sourceEmailId = "email-source-1";
+      requests = [
+        makeRequest("Delete old offer", {
+          commandId: "items.delete",
+          tainted: true,
+          basedOnItemId: sourceEmailId,
+          payload: { id: targetId },
+        }),
+      ];
+      diffs = {
+        "Delete old offer": {
+          entityType: "item",
+          entityId: targetId,
+          entityTitle: "Old offer for the school",
+          action: "delete",
+          fields: [{ field: "deletedAt", label: "State", before: "Active", after: "Deleted" }],
+          basedOn: {
+            itemId: sourceEmailId,
+            title: "Clean up old school offer",
+            sender: "Alex Doe <alex@example.com>",
+            snippet: "You can delete the old offer for the school.",
+          },
+        },
+      };
+      const { onOpenItem } = showPage();
+
+      const request = await card("Delete old offer");
+      expect(request.getByText("Old offer for the school")).toBeTruthy();
+      expect(request.getByText(/From Alex Doe <alex@example\.com>/)).toBeTruthy();
+      expect(request.getByText("You can delete the old offer for the school.")).toBeTruthy();
+      // Raw target UUID is NOT dumped on the card by default when basedOn explains the request
+      expect(request.queryByText(targetId)).toBeNull();
+
+      fireEvent.click(request.getByRole("button", { name: "Clean up old school offer" }));
+      expect(onOpenItem).toHaveBeenCalledWith(sourceEmailId);
+
+      // Raw payload remains available behind Show everything
+      fireEvent.click(request.getByRole("button", { name: "Show everything: Delete old offer" }));
+      expect(request.getByText(targetId)).toBeTruthy();
+    });
+
     it("says why something that was approved did not work", async () => {
       requests = [makeRequest("Remove it")];
       vi.mocked(api.approveProposal).mockResolvedValue({

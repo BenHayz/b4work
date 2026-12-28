@@ -104,18 +104,22 @@ export const finishWork = defineTool({
   name: "b4work_finish_work",
   title: "Finish work on an item",
   about:
-    "Hands in your work on an item, for the user to check. If you need their OK to go on, such as to send something, use b4work_ask_human instead.",
+    "Hands in your work or answers a question the user asked on an item, so it shows up under Needs me for them to read or check. If you need their decision before you can go on, such as before sending something, use b4work_ask_human instead.",
   effect: "adds",
   input: {
     itemId: itemId(),
-    summary: line(500).describe("What you did, in one line"),
-    details: details("What changed, and how you checked it. Markdown"),
+    summary: line(500).describe(
+      "What you did, or the short answer to what the user asked, in one line",
+    ),
+    details: details(
+      "What changed and how you checked it, or the full answer to the user's question. Markdown",
+    ),
     links: links("Such as the pull request"),
     needsReview: z
       .boolean()
       .optional()
       .describe(
-        "true unless there is nothing to check here, such as when the user checks a pull request. false marks the item as done",
+        "true unless there is nothing to check or read here (such as when the user checks a pull request). Keep true when answering a question so the user sees it under Needs me; false marks the item as done",
       ),
     agentRef: agentRef(),
   },

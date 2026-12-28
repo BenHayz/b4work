@@ -60,7 +60,7 @@ import { describeHowOften } from "@b4work/contracts/habits";
 import type { B4WorkCore } from "./b4work.ts";
 import { EMAIL_SETTINGS_KEY } from "./email.ts";
 import { B4WorkError, isB4WorkError } from "./errors.ts";
-import { copyNewFiles, listFiles, listFilesAsync } from "./files.ts";
+import { copyNewFiles, getStoredFilesTotals, listFiles, listFilesAsync } from "./files.ts";
 import {
   assertInsideRoot,
   DIR_READ_WRITE_MODE,
@@ -3072,6 +3072,7 @@ export function getBackupOffsiteStatus(
   const localBackupNames = localBackups.map((b) => b.filename);
   const localByName = new Map(localBackups.map((b) => [b.filename, b]));
   const files = core.filesDir ? listFiles(core.filesDir) : [];
+  const { totalFilesBytes } = getStoredFilesTotals(core.filesDir);
   const platform = options.platform ?? process.platform;
 
   let destinationAccessible = false;
@@ -3121,6 +3122,7 @@ export function getBackupOffsiteStatus(
     totalLocalCount: localBackups.length,
     syncedCount: syncedFilenames.length,
     totalFiles: files.length,
+    totalFilesBytes,
     syncedFiles,
     destinationAccessible,
     canPickFolder: platform === "darwin",
@@ -3149,6 +3151,7 @@ export async function getBackupOffsiteStatusAsync(
   const localBackupNames = localBackups.map((b) => b.filename);
   const localByName = new Map(localBackups.map((b) => [b.filename, b]));
   const files = core.filesDir ? listFiles(core.filesDir) : [];
+  const { totalFilesBytes } = getStoredFilesTotals(core.filesDir);
   const platform = options.platform ?? process.platform;
   const timeoutMs = options.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS;
 
@@ -3218,6 +3221,7 @@ export async function getBackupOffsiteStatusAsync(
     totalLocalCount: localBackups.length,
     syncedCount: syncedFilenames.length,
     totalFiles: files.length,
+    totalFilesBytes,
     syncedFiles,
     destinationAccessible,
     canPickFolder: platform === "darwin",
