@@ -27,6 +27,11 @@
    - To check whether a release is still an unpublished draft, look on the *Releases* page (unpublished drafts show a `Draft` badge and are visible only to repository writers) or run `gh release list` (which lists unpublished releases as `Draft`).
    - Do not treat or announce the version as released until the draft is published — even though `CHANGELOG.md` already has its version heading.
 
+8. **Automatic npm publish (optional):** once a draft release is published, the `publish-npm` job in [`.github/workflows/release.yml`](../.github/workflows/release.yml) downloads the exact `b4work.tgz` attached to that GitHub Release, verifies its `package.json` name and version match the tag, and publishes it to npm with provenance (`--access public --provenance`) when enabled:
+   - **Recommended (OIDC Trusted Publishing, no long-lived token):** configure this repository and `release.yml` as a Trusted Publisher for `b4work` on npmjs.com, then set the GitHub Actions repository variable `NPM_PUBLISH_ENABLED=true`.
+   - **Alternative (token):** add an automation/granular `NPM_TOKEN` repository secret in GitHub Actions.
+   - If neither is configured, the job skips cleanly without failing.
+
 ## If the Release workflow fails after pushing a tag
 
 - **While the release is still unpublished** (before any draft exists, or while it is still a `Draft` under *Releases*): fix the problem in a pull request merged to `main`, delete any unpublished draft if one exists, delete the tag remotely and locally, and tag the fixed commit on `main`:

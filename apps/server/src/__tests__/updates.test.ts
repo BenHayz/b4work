@@ -158,6 +158,7 @@ describe("version, repository, and changelog parsing", () => {
     expect(normalizeGithubRepo("example/b4work")).toBe("example/b4work");
     expect(normalizeGithubRepo("https://github.com/example/b4work")).toBe("example/b4work");
     expect(normalizeGithubRepo("https://github.com/example/b4work.git")).toBe("example/b4work");
+    expect(normalizeGithubRepo("git+https://github.com/example/b4work.git")).toBe("example/b4work");
     expect(normalizeGithubRepo("git@github.com:example/b4work.git")).toBe("example/b4work");
     expect(normalizeGithubRepo("ssh://git@github.com/example/b4work.git")).toBe("example/b4work");
 

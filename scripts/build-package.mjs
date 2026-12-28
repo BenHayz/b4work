@@ -117,6 +117,35 @@ function detectReleaseRepository() {
   }
 }
 
+/** Builds the published package.json manifest for `dist/b4work` (GitHub Release tarball and npm). */
+export function buildReleaseManifest({ version, engines, repository }) {
+  return {
+    name: "b4work",
+    version,
+    description: "A local-first project manager and daily tracker that AI agents can work in",
+    keywords: [
+      "project-management",
+      "tasks",
+      "daily-planner",
+      "local-first",
+      "sqlite",
+      "mcp",
+      "ai-agents",
+    ],
+    ...(repository
+      ? {
+          homepage: `https://github.com/${repository}#readme`,
+          bugs: { url: `https://github.com/${repository}/issues` },
+          repository: { type: "git", url: `https://github.com/${repository}.git` },
+        }
+      : {}),
+    license: "MIT",
+    type: "module",
+    bin: { b4work: "b4work.mjs" },
+    engines,
+  };
+}
+
 async function buildPackage() {
   if (!existsSync(join(root, "apps/web/dist/index.html"))) {
     throw new Error("The web app is not built yet. Use `pnpm package`, which does that first.");
@@ -155,16 +184,7 @@ async function buildPackage() {
 
   const { engines } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const repository = detectReleaseRepository();
-  const manifest = {
-    name: "b4work",
-    version: B4WORK_VERSION,
-    description: "A local-first project manager and daily tracker that AI agents can work in",
-    ...(repository ? { repository } : {}),
-    license: "MIT",
-    type: "module",
-    bin: { b4work: "b4work.mjs" },
-    engines,
-  };
+  const manifest = buildReleaseManifest({ version: B4WORK_VERSION, engines, repository });
   writeFileSync(join(out, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   console.log(`B4Work ${B4WORK_VERSION} is in ${out}`);
 }

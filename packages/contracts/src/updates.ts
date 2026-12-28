@@ -124,7 +124,7 @@ export function isNewerVersion(candidate: string, current: string): boolean {
  * `git@github.com:owner/repo.git`) to `owner/repo`, or returns null if invalid or non-GitHub.
  */
 export function normalizeGithubRepo(raw: string): string | null {
-  const trimmed = raw.trim();
+  const trimmed = raw.trim().replace(/^git\+(?=https?:\/\/)/i, "");
   if (!trimmed || /\s/.test(trimmed)) return null;
   let path = trimmed;
   if (/^https?:\/\//i.test(trimmed)) {
