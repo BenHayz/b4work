@@ -9,6 +9,7 @@ import {
 } from "./itemPanel.ts";
 import {
   acquireShortcutFieldGuard,
+  getFieldTypingEpoch,
   isChordEventConsumed,
   isFieldGoneSuppressed,
   isFindBarOpen,
@@ -47,6 +48,35 @@ function findRowElement(id: string): HTMLElement | null {
     if (el.getAttribute("data-kb-item-id") === id) return el;
   }
   return null;
+}
+
+/** Whether the row is currently visible on screen (so list shortcuts never mutate off-screen rows). */
+function isRowVisibleOnScreen(id: string): boolean {
+  const row = findRowElement(id);
+  if (!row) {
+    // Synthetic hook-only tests may mount useListKeyboardNav without rendering [data-kb-item-id] rows.
+    return document.querySelector("[data-kb-item-id]") === null;
+  }
+  const rect = row.getBoundingClientRect();
+  // Unmeasured DOM environments (happy-dom) report an all-zero DOMRect.
+  if (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.left === 0) {
+    return true;
+  }
+  const vw = window.innerWidth || document.documentElement.clientWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  if (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw) {
+    return false;
+  }
+  const scrollParent = row.closest<HTMLElement>("main");
+  if (scrollParent) {
+    const parentRect = scrollParent.getBoundingClientRect();
+    if (parentRect.width > 0 || parentRect.height > 0) {
+      if (rect.bottom <= parentRect.top || rect.top >= parentRect.bottom) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function scrollRowIntoView(id: string): void {
@@ -210,6 +240,10 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
   const prevOpenInListRef = useRef<string | null>(null);
   /** Tracks the last open item scrolled into view by this list. */
   const lastScrolledOpenIdRef = useRef<string | null>(null);
+  /** Field typing epoch confirmed by moving the list cursor (J/K/Arrows, click, or Tab). */
+  const confirmedEpochRef = useRef<number>(getFieldTypingEpoch());
+  /** Timestamp of the latest Tab keydown so Tab focusin confirms the cursor, unlike modal focus return. */
+  const lastTabKeyMsRef = useRef<number>(0);
 
   const openIdx = openItemId ? items.findIndex((it) => it.id === openItemId) : -1;
 
@@ -359,6 +393,10 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
   useEffect(() => {
     if (!enabled) return;
 
+    const trackTabKey = (event: KeyboardEvent) => {
+      if (event.key === "Tab") lastTabKeyMsRef.current = Date.now();
+    };
+
     const syncFromRowEvent = (event: Event) => {
       if (event.type === "pointerdown" || event.type === "click") {
         pendingAdvanceRef.current = null;
@@ -372,16 +410,25 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
       const idx = list.findIndex((it) => it.id === id);
       if (idx === -1) return;
       lastIndexRef.current = idx;
+      if (
+        event.type === "pointerdown" ||
+        event.type === "click" ||
+        (event.type === "focusin" && Date.now() - lastTabKeyMsRef.current < 100)
+      ) {
+        confirmedEpochRef.current = getFieldTypingEpoch();
+      }
       if (focusedIdRef.current !== id) {
         focusedIdRef.current = id;
         setFocusedId(id);
       }
     };
 
+    document.addEventListener("keydown", trackTabKey, true);
     document.addEventListener("focusin", syncFromRowEvent, true);
     document.addEventListener("pointerdown", syncFromRowEvent, true);
     document.addEventListener("click", syncFromRowEvent, true);
     return () => {
+      document.removeEventListener("keydown", trackTabKey, true);
       document.removeEventListener("focusin", syncFromRowEvent, true);
       document.removeEventListener("pointerdown", syncFromRowEvent, true);
       document.removeEventListener("click", syncFromRowEvent, true);
@@ -412,6 +459,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
 
         if (key === "j" || key === "k") {
           e.preventDefault();
+          confirmedEpochRef.current = getFieldTypingEpoch();
           pendingAdvanceRef.current = null;
           const nextIdx =
             key === "j"
@@ -455,6 +503,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
 
       if (key === "j" || key === "ArrowDown") {
         e.preventDefault();
+        confirmedEpochRef.current = getFieldTypingEpoch();
         let nextIdx: number;
         if (curIdx !== -1) {
           nextIdx = Math.min(list.length - 1, curIdx + 1);
@@ -476,6 +525,7 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
 
       if (key === "k" || key === "ArrowUp") {
         e.preventDefault();
+        confirmedEpochRef.current = getFieldTypingEpoch();
         let nextIdx: number;
         if (curIdx !== -1) {
           nextIdx = Math.max(0, curIdx - 1);
@@ -514,6 +564,16 @@ export function useListKeyboardNav(options: UseListKeyboardNavOptions) {
 
       const focused = curIdx !== -1 ? list[curIdx] : null;
       if (!focused) return;
+
+      // After typing in any field, the list cursor must move once (J/K/Arrows, click, or Tab)
+      // and the focused row must show on screen before triage shortcuts can act on it.
+      if (getFieldTypingEpoch() > confirmedEpochRef.current || !isRowVisibleOnScreen(focused.id)) {
+        if (key === " " && isFocusedRowTrigger(focused.id)) {
+          e.preventDefault();
+          suppressSpaceKeyUp = true;
+        }
+        return;
+      }
 
       if (
         key === " " &&
