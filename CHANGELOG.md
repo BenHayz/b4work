@@ -2,6 +2,10 @@
 
 What's new for people who use B4Work, newest version first.
 
+## Unreleased
+
+- **Attached text files and transparent drawings stay readable in dark mode (and file windows show their filename):** clicking an attached `.txt`, `.md`, `.log`, or transparent `.svg` file in the Mac app now opens it in a standalone window with a white background that stays light even in dark mode and across theme switches, instead of rendering black text or lines on B4Work's dark window background. File windows also show the decoded filename (such as `notes.txt` or `plan.svg`) as their window title whenever the file sets no title of its own, so the Window menu distinguishes open files instead of listing `"B4Work"` repeatedly. Across notes, comments, pages, and the full-size picture viewer in dark mode, embedded pictures now sit on a neutral light gray ground (`#d4d4d8`) so both dark-line transparent drawings and light-line logos remain visible while opaque photos and screenshots stay unchanged (keeping light mode and Windows high-contrast clean)
+
 ## 1.8.0 - 2026-12-28
 
 - **Keep ordinary quotation marks in item titles and support `b4work add --space none`:** quick capture (in Spaces, Today, Intake, `C`, `⌘K`, and `b4work add`) now keeps quotation marks as typed whenever they aren't protecting a quick-capture keyword (such as `Fix the "Save" button`, `Read "Dune" by Friday`, `Error "disk full" on start`, `He said "no", then left`, or `Reply "yes" to Sam tomorrow`), while still stripping outer quotes around escaped keywords and phrases like `"tomorrow"`, `"P1"`, `"@me"`, `"#home"`, `"due:fri"`, `"~30m"`, `"every week"`, and `"waiting for Godot"`. In the terminal, `b4work add "..." --space none` now places the item in No Space (matching `b4work search --space none`, while still preferring an actual Space named *None* if one exists)
