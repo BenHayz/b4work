@@ -1,3 +1,4 @@
+import type { CycleWithProgress } from "@b4work/contracts";
 import { useMemo, useRef } from "react";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
@@ -18,15 +19,29 @@ export function useSpaceItems(
   enabled: boolean,
   closedStatusIds?: ReadonlySet<string>,
   sort?: SpaceSort,
-  options?: { allowSubtasks?: boolean },
+  options?: { allowSubtasks?: boolean; cycles?: readonly CycleWithProgress[] },
 ) {
   const allowSubtasks = options?.allowSubtasks ?? false;
+  const cycles = options?.cycles;
   const todayKey = useTodayDateKey();
   const typedText = filters.filterText.trim();
   const settledText = useSettled(typedText);
   const filterText = typedText && settledText;
   const queryIncludesSubtasks = allowSubtasks && includesSubtasks({ ...filters, filterText });
   const wantsSubtasks = allowSubtasks && includesSubtasks(filters);
+  const activeCycleIds = useMemo(
+    () =>
+      cycles
+        ? new Set(
+            cycles.filter(({ cycle }) => cycle.status === "active").map(({ cycle }) => cycle.id),
+          )
+        : undefined,
+    [cycles],
+  );
+  const validCycleIds = useMemo(
+    () => (cycles ? new Set(cycles.map(({ cycle }) => cycle.id)) : undefined),
+    [cycles],
+  );
   const params = useMemo(
     () => ({
       ...toListParams({ ...filters, filterText }, todayKey),
@@ -53,9 +68,20 @@ export function useSpaceItems(
             todayKey,
             closedStatusIds,
             activeBlockerCounts: shown.activeBlockerCounts,
+            activeCycleIds,
+            validCycleIds,
           }),
       ),
-    [shown.items, shown.activeBlockerCounts, filters, todayKey, closedStatusIds, wantsSubtasks],
+    [
+      shown.items,
+      shown.activeBlockerCounts,
+      filters,
+      todayKey,
+      closedStatusIds,
+      wantsSubtasks,
+      activeCycleIds,
+      validCycleIds,
+    ],
   );
   const isCurrent = found.isLoaded && filterText === typedText;
   const remaining = isCurrent ? found.remaining : 0;

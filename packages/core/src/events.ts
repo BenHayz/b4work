@@ -959,7 +959,12 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         )
         .all(id) as Array<{ id: string }>;
       const ids = new Set(subtasks.map((subtask) => subtask.id));
-      return others.filter((row) => row.action === "item.deleted" && ids.has(row.entity_id));
+      return others.filter(
+        (row) =>
+          (row.action === "item.deleted" && ids.has(row.entity_id)) ||
+          (row.action === "cycle.updated" &&
+            Boolean(row.patch_after_json?.includes('"status":"completed"'))),
+      );
     }
     case "item.restored": {
       const subtasks = ctx.conn.db
@@ -979,11 +984,20 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       if (!parsedAfter) return [];
       const movedSpace = "spaceId" in parsedAfter;
       const changedArchive = "archivedAt" in parsedAfter;
+      const changedCycle = "cycleId" in parsedAfter;
       const nextStatusId = typeof parsedAfter.statusId === "string" ? parsedAfter.statusId : null;
       const canceled = Boolean(nextStatusId && getStatus(ctx, nextStatusId)?.group === "canceled");
       const shiftedDates = "scheduledFor" in parsedAfter || "dueAt" in parsedAfter;
       const completed = "completedAt" in parsedAfter && parsedAfter.completedAt !== null;
-      if (!movedSpace && !changedArchive && !canceled && !shiftedDates && !completed) return [];
+      if (
+        !movedSpace &&
+        !changedArchive &&
+        !changedCycle &&
+        !canceled &&
+        !shiftedDates &&
+        !completed
+      )
+        return [];
       const subtasks = ctx.conn.db
         .prepare(
           `WITH RECURSIVE below(id) AS (
@@ -1060,6 +1074,13 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
           row.action === "page.updated" &&
           linkedPageIds?.has(row.entity_id) &&
           row.patch_after_json?.includes('"spaceId":')
+        ) {
+          return true;
+        }
+        if (
+          (completed || canceled || changedArchive || changedCycle || movedSpace) &&
+          row.action === "cycle.updated" &&
+          row.patch_after_json?.includes('"status":"completed"')
         ) {
           return true;
         }

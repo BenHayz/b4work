@@ -1399,6 +1399,54 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE habits ADD COLUMN target_history_json TEXT NOT NULL DEFAULT '[]';
     `,
   },
+  {
+    id: 23,
+    namespace: "core",
+    name: "item_sibling_position",
+    // Subtasks keep their own checklist order (sibling_position), separate from board column
+    // position, so ticking, unticking, or changing a subtask's status never moves it in its
+    // checklist. Existing subtasks are ordered by the order in which they were added.
+    sql: `
+      ALTER TABLE items ADD COLUMN sibling_position TEXT;
+      CREATE INDEX IF NOT EXISTS idx_items_parent_sibling_pos
+        ON items(parent_id, sibling_position)
+        WHERE deleted_at IS NULL AND parent_id IS NOT NULL;
+    `,
+    run: (db) => {
+      const parentRows = db
+        .prepare("SELECT DISTINCT parent_id FROM items WHERE parent_id IS NOT NULL")
+        .all() as Array<{ parent_id: string }>;
+      const selectChildren = db.prepare(
+        `SELECT id
+         FROM items
+         WHERE parent_id = ?
+         ORDER BY created_at ASC, rowid ASC`,
+      );
+      const updateSiblingPos = db.prepare("UPDATE items SET sibling_position = ? WHERE id = ?");
+      for (const { parent_id } of parentRows) {
+        const children = selectChildren.all(parent_id) as Array<{ id: string }>;
+        if (children.length === 0) continue;
+        const keys = generateOrderKeysBetween(null, null, children.length);
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i];
+          const key = keys[i];
+          if (child && key) {
+            updateSiblingPos.run(key, child.id);
+          }
+        }
+      }
+    },
+  },
+  {
+    id: 24,
+    namespace: "core",
+    name: "cycle_finished_summary",
+    // Snapshot a finished cycle's item counts and carry-over destination so moving, archiving,
+    // deleting, or reopening items later never rewrites what the finished cycle achieved.
+    sql: `
+      ALTER TABLE cycles ADD COLUMN finished_summary_json TEXT;
+    `,
+  },
 ];
 
 export class SqliteConnection {

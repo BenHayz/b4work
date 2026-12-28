@@ -641,6 +641,22 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     execute: (core, input, options) => core.reorderItems(input, options),
   }),
   defineCommand({
+    id: "items.reorder_subtasks",
+    owner: "core",
+    title: "Reorder Subtasks",
+    description: "Batch-reorder subtasks within their parent checklist using sibling positions",
+    mutation: true,
+    undoable: true,
+    inputSchema: ReorderItemsInputSchema,
+    resolveSpaceId: (input, core) =>
+      resolveBulkSpaceId(
+        input.moves.map((move) => move.id),
+        core,
+        input.spaceId,
+      ),
+    execute: (core, input, options) => core.reorderItems(input, options),
+  }),
+  defineCommand({
     id: "statuses.create",
     owner: "core",
     title: "Create Status",
@@ -1269,7 +1285,8 @@ export class CommandRegistry {
     const isBulkItems =
       commandId === "items.bulk_update" ||
       commandId === "items.bulk_delete" ||
-      commandId === "board.reorder_items";
+      commandId === "board.reorder_items" ||
+      commandId === "items.reorder_subtasks";
     if (!isBulkItems) {
       if (def.resolveSpaceId) {
         touched.add(def.resolveSpaceId(parsed, this.core));

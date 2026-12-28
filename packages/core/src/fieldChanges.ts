@@ -528,7 +528,13 @@ export function pushCustomFieldChanges(
 }
 
 /** Fields with a name that people never see or change themselves. */
-export const NOT_IN_HISTORY = new Set(["key", "kind", "externalRef", "targetHistory"]);
+export const NOT_IN_HISTORY = new Set([
+  "key",
+  "kind",
+  "externalRef",
+  "targetHistory",
+  "finishedSummary",
+]);
 
 /**
  * What a change did to each field. Only fields with a name count: the rest are for B4Work itself,
