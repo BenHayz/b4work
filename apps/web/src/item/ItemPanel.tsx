@@ -11,6 +11,7 @@ import {
 import { queryKeys } from "../lib/queryKeys.ts";
 import { isFindBarOpen, isModalOrDialogOpen } from "../lib/shortcutState.ts";
 import { useRestore } from "../lib/useRestore.ts";
+import { useDeletedDraftView } from "../lib/useTextDraft.ts";
 import { Bidi } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { LoadError } from "../ui/LoadError.tsx";
@@ -115,7 +116,7 @@ export function ItemPanel(props: {
             <PanelHeader onClose={onClose} />
             <div className="p-5 text-sm text-ink-secondary">
               {isGone ? (
-                <DeletedItem itemId={itemId} />
+                <DeletedItem key={itemId} itemId={itemId} />
               ) : error ? (
                 <LoadError
                   message={error instanceof ApiError ? error.message : "Could not load this item."}
@@ -135,21 +136,64 @@ export function ItemPanel(props: {
 /** For an old link, or when someone else deletes the item that is open. */
 function DeletedItem({ itemId }: { itemId: string }) {
   const { restore, isBusy } = useRestore();
+  const { hasUnsaved } = useDeletedDraftView(itemId);
+  const messageRef = useRef<HTMLDivElement | null>(null);
   const { data, isPending } = useQuery({
     queryKey: queryKeys.trash("item", itemId),
     queryFn: () => api.listTrash({ entityType: "item", idPrefix: itemId }),
   });
+  const entry = data?.entries[0];
+
+  useEffect(() => {
+    if (isPending || isModalOrDialogOpen() || isFindBarOpen()) return;
+    messageRef.current?.focus({ preventScroll: true });
+  }, [isPending]);
+
   if (isPending) return null;
   // The server refuses to look for something that can't be an ID, such as the end of a broken link.
-  const entry = data?.entries[0];
-  if (!entry) return <p>There is no such item.</p>;
+  if (!entry) {
+    return (
+      <div
+        ref={messageRef}
+        tabIndex={-1}
+        role="status"
+        className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <p>There is no such item.</p>
+      </div>
+    );
+  }
   return (
-    <div className="space-y-3">
+    <div
+      ref={messageRef}
+      tabIndex={-1}
+      role="status"
+      className="space-y-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
       <p>
-        “<Bidi>{entry.title}</Bidi>” is in the trash.
+        {hasUnsaved ? (
+          entry.parentSpaceDeleted ? (
+            <>
+              “<Bidi>{entry.title}</Bidi>” was deleted while you were writing.
+            </>
+          ) : (
+            <>
+              “<Bidi>{entry.title}</Bidi>” was deleted while you were writing. Restore it, and your
+              text is saved.
+            </>
+          )
+        ) : (
+          <>
+            “<Bidi>{entry.title}</Bidi>” is in the trash.
+          </>
+        )}
       </p>
       {entry.parentSpaceDeleted ? (
-        <p>To get it back, restore its Space first.</p>
+        <p>
+          {hasUnsaved
+            ? "To get it back and save your text, restore its Space first."
+            : "To get it back, restore its Space first."}
+        </p>
       ) : (
         <button
           type="button"

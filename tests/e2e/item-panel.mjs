@@ -391,3 +391,70 @@ test("a phone shows the item instead of the list, and nothing sticks out", async
   await panel.waitFor({ state: "detached" });
   await page.getByRole("button", { name: item.title, exact: true }).waitFor();
 });
+
+test("typing on after an open item is deleted elsewhere runs no shortcuts, keeps it deleted, and Restore saves notes (#28)", async (t) => {
+  const {
+    api,
+    item: fence,
+    page,
+    panel,
+    readItem,
+  } = await openPanel(t, {
+    title: "Paint the fence",
+  });
+  const { spaces } = await api("GET", "/api/bootstrap");
+  const workId = spaces.find((s) => s.space.slug === "work").space.id;
+  const others = [];
+  for (const title of [
+    "Sweep the floor",
+    "Oil the hinges",
+    "Fix the latch",
+    "Stack the firewood",
+    "Check the gutters",
+    "Clear the drain",
+  ]) {
+    others.push(
+      (await api("POST", "/api/items", { title, spaceId: workId, scheduledFor: "2026-12-22" }))
+        .item,
+    );
+  }
+
+  await panel.getByRole("button", { name: "Add notes" }).click();
+  const notes = panel.getByRole("textbox", { name: "Notes" });
+  await notes.and(page.locator(":focus")).waitFor();
+  await page.keyboard.type("Start by sanding it do", { delay: 30 });
+
+  // Delete the item from outside while the user is still typing
+  await api("DELETE", `/api/items/${fence.id}`);
+  const deletedNotice = panel.getByText(
+    "“Paint the fence” was deleted while you were writing. Restore it, and your text is saved.",
+  );
+  await deletedNotice.waitFor();
+
+  // Keep typing prose containing "g t", "k", "e", "c", "x", "1", and spaces
+  await page.keyboard.type(
+    "wn. Then I think going to the timber yard for the next box makes sense.",
+    { delay: 80 },
+  );
+
+  // Wait past autosave/retry windows: panel must STAY deleted (never resurrected with "Item not found")
+  await page.waitForTimeout(1200);
+  assert.match(page.url(), /\/s\/work/);
+  assert.equal(await page.getByRole("dialog", { name: "Add an item" }).count(), 0);
+  await deletedNotice.waitFor();
+  assert.equal(await panel.getByText(/Item not found/).count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("role")), "status");
+
+  // None of the other items were archived, completed, or changed
+  for (const other of others) {
+    const fresh = (await api("GET", `/api/items/${other.id}`)).item;
+    assert.equal(fresh.archivedAt, null, `"${other.title}" should not be archived`);
+    assert.equal(fresh.completedAt, null, `"${other.title}" should not be completed`);
+    assert.equal(fresh.priority, "none", `"${other.title}" should not change priority`);
+  }
+
+  // Clicking Restore brings the item back and saves what the user wrote before deletion
+  await panel.getByRole("button", { name: "Restore" }).click();
+  await waitUntil(readItem, (item) => item.description.includes("Start by sanding it do"));
+  await panel.getByText("Start by sanding it do").waitFor();
+});

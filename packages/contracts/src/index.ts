@@ -454,6 +454,7 @@ export const CompleteOnboardingInputSchema = z.object({
   presetId: PresetIdSchema.optional(),
   seedStarterSpaces: z.boolean().optional(),
   addSample: z.boolean().optional(),
+  autoCheckUpdates: z.boolean().optional(),
 });
 export type CompleteOnboardingInput = z.infer<typeof CompleteOnboardingInputSchema>;
 

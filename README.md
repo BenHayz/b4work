@@ -38,7 +38,7 @@ When you choose to switch optional features on, here is what talks to the outsid
 - **GitHub:** reads issues assigned to you and pull requests waiting for your review through the `gh` command (nothing is changed on GitHub).
 - **Email:** checks an optional mailbox of its own over IMAP for tasks from approved senders (B4Work cannot send or delete mail).
 - **Remote pictures in pages:** pictures hosted on other websites stay hidden behind a button until you allow that site; in notes and comments they always stay as links.
-- **Update checks (optional):** checks GitHub Releases only when you click *Check for updates* or enable automatic checks under *Settings → About*.
+- **Update checks (optional):** checks GitHub Releases only when you click *Check for updates*, enable automatic checks on first start or under *Settings → About*, or run `b4work update`.
 
 ## Bringing tasks along
 
@@ -48,7 +48,7 @@ Open *Settings → Import & export* (or run `b4work import <file>`) to bring in 
 
 You need [Node.js](https://nodejs.org) 22.18 or newer, on macOS, Linux, or Windows.
 
-- **From a GitHub Release (recommended — no repository clone or `pnpm` needed):** open the latest release under **Releases** and run the one-line `npx` command under *Install or update*. To update later, use *Settings → About* or run the command for the newer release — your data stays as it is, a backup is made first, and if the new version doesn't start, the one you had comes back.
+- **From a GitHub Release (recommended — no repository clone or `pnpm` needed):** open the latest release under **Releases** and run the one-line `npx` command under *Install or update*. To update later, run `b4work update`, use *Settings → About*, or run the command for the newer release — your data stays as it is, a backup is made first, and if the new version doesn't start, the one you had comes back.
 - **From this repository (also builds the unsigned Mac app in your Applications folder):** needs [pnpm](https://pnpm.io) too:
 
 ```bash

@@ -204,7 +204,8 @@ test("quick capture, time-of-day drag with Undo, and planning tomorrow work clea
   const newItem = page.getByRole("combobox", { name: "Add an item" });
   await newItem.fill("Audit launch notes #work tomorrow p1 @me");
   await page.getByRole("option", { name: /^Add “Audit launch notes” to Work for/ }).click();
-  await page.getByText(/Added "Audit launch notes" to Work/).waitFor();
+  await page.getByText(/Added [“"]Audit launch notes[”"] to Work/).waitFor();
+  await page.keyboard.press("Escape");
   const smartList = await api("GET", `/api/items?spaceId=${workSpace.space.id}`);
   const smartItem = smartList.items.find((i) => i.title === "Audit launch notes");
   assert.ok(smartItem, "Expected smart-captured item in Work");

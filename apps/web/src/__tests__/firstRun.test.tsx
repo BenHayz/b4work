@@ -46,6 +46,10 @@ describe("The welcome dialog", () => {
     const dialog = screen.getByRole<HTMLDialogElement>("dialog", { name: "Welcome to B4Work" });
     expect(dialog.open).toBe(true);
     expect(screen.getByRole<HTMLInputElement>("radio", { name: /^Simple/ }).checked).toBe(true);
+    expect(
+      screen.getByRole<HTMLInputElement>("checkbox", { name: /Check for updates automatically/ })
+        .checked,
+    ).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Get started" }));
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(bootstrap));
@@ -53,6 +57,7 @@ describe("The welcome dialog", () => {
       presetId: "custom",
       seedStarterSpaces: true,
       addSample: false,
+      autoCheckUpdates: false,
     });
   });
 
@@ -64,6 +69,7 @@ describe("The welcome dialog", () => {
     fireEvent.click(screen.getByRole("radio", { name: /^Everything/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: /two Spaces/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: /sample project/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Check for updates automatically/ }));
     fireEvent.click(screen.getByRole("button", { name: "Get started" }));
 
     await screen.findByText(/The disk is full/);
@@ -71,6 +77,7 @@ describe("The welcome dialog", () => {
       presetId: "life_os",
       seedStarterSpaces: false,
       addSample: true,
+      autoCheckUpdates: true,
     });
   });
 
