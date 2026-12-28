@@ -56,8 +56,23 @@ export {
 } from "./email.ts";
 export {
   canExtendFocusSession,
+  computeFocusState,
+  type FocusComputedState,
+  type FocusTiming,
+  focusActiveElapsedMs,
+  focusCurrentPauseMs,
   focusExtendBaseMinutes,
+  focusPausedMinutes,
+  focusTotalPausedMs,
+  isFocusSessionActive,
+  isFocusSessionOpenEnded,
+  isFocusSessionPaused,
+  isPausedFocusExpired,
   MAX_FOCUS_MINUTES,
+  OPEN_ENDED_CHECKIN_MINUTES,
+  OPEN_ENDED_CHECKIN_MS,
+  PAUSED_AUTO_END_HOURS,
+  PAUSED_AUTO_END_MS,
   planFocusExtension,
 } from "./focus.ts";
 export {
@@ -1273,7 +1288,7 @@ export const TodaySummarySchema = z.object({
 });
 export type TodaySummary = z.infer<typeof TodaySummarySchema>;
 
-export const FocusSessionStatusSchema = z.enum(["running", "completed", "canceled"]);
+export const FocusSessionStatusSchema = z.enum(["running", "paused", "completed", "canceled"]);
 export type FocusSessionStatus = z.infer<typeof FocusSessionStatusSchema>;
 
 export const FocusSessionSchema = z.object({
@@ -1281,12 +1296,15 @@ export const FocusSessionSchema = z.object({
   spaceId: z.string().nullable(),
   itemId: z.string().nullable(),
   label: z.string(),
-  plannedMinutes: z.number().int().min(1).max(240),
+  plannedMinutes: z.number().int().min(1).max(240).nullable(),
   actualMinutes: z.number().int().min(0),
   status: FocusSessionStatusSchema,
   dateKey: DateKeySchema,
   startedAt: z.string(),
   endedAt: z.string().nullable(),
+  pausedAt: z.string().nullable(),
+  pausedMs: z.number().int().min(0),
+  checkedInAt: z.string().nullable(),
   note: z.string(),
   deletedAt: IsoTimestampSchema.nullable(),
   createdAt: z.string(),
@@ -1298,7 +1316,7 @@ export const StartFocusSessionInputSchema = z.object({
   itemId: z.string().min(1).nullable().optional(),
   spaceId: z.string().min(1).nullable().optional(),
   label: z.string().trim().max(200).optional(),
-  plannedMinutes: z.number().int().min(1).max(240).default(25),
+  plannedMinutes: z.number().int().min(1).max(240).nullable().default(25),
 });
 export type StartFocusSessionInput = z.infer<typeof StartFocusSessionInputSchema>;
 
@@ -1970,6 +1988,7 @@ export const BackupOffsiteStatusSchema = z.object({
   syncedCount: z.number().int().min(0),
   /** Pictures and other files that belong to texts, and how many of them are in that folder too */
   totalFiles: z.number().int().min(0),
+  totalFilesBytes: z.number().int().min(0).optional(),
   syncedFiles: z.number().int().min(0),
   destinationAccessible: z.boolean(),
   canPickFolder: z.boolean(),
@@ -3007,6 +3026,9 @@ export const WorkspaceImportPreviewSchema = z.object({
   truncated: z.boolean().optional(),
   unresolvedItemMentions: z.number().int().min(0).optional(),
   dueTimesNormalized: z.number().int().min(0).optional(),
+  undatedCompletedCount: z.number().int().min(0).optional(),
+  skippedSummary: z.string().optional(),
+  suggestedSpaceName: z.string().optional(),
   spaceNames: z.array(z.string()),
   labelNames: z.array(z.string()),
   fieldNames: z.array(z.string()).optional(),

@@ -2571,6 +2571,9 @@ const FIELD_PATCH_UPDATE_ACTIONS = new Set([
   "label.updated",
   "field_def.updated",
   "comment.updated",
+  "focus.paused",
+  "focus.resumed",
+  "focus.checked_in",
   "focus.extended",
   "focus.completed",
   "focus.canceled",
@@ -2642,7 +2645,11 @@ function planBatchEvent(
         throw err;
       }
     }
-    if (row.action === "focus.started" && current.status !== "running") {
+    if (
+      row.action === "focus.started" &&
+      current.status !== "running" &&
+      current.status !== "paused"
+    ) {
       const meta = resolveEventEntityMeta(ctx, row, current);
       return {
         kind: "skipped",
@@ -4563,7 +4570,7 @@ function applyFocusSessionPatchReverse(
     if (current.deletedAt !== null) {
       throw new B4WorkError("CONFLICT", "That focus session was already deleted.");
     }
-    if (action === "focus.started" && current.status !== "running") {
+    if (action === "focus.started" && current.status !== "running" && current.status !== "paused") {
       throw new B4WorkError(
         "CONFLICT",
         "Can't undo starting this focus timer because it has already ended. Undo finishing or stopping it first.",
@@ -4586,17 +4593,52 @@ function applyFocusSessionPatchReverse(
       "Can't undo or redo a change on a deleted focus session. Undo its deletion first.",
     );
   }
+  const isActiveStatus = current.status === "running" || current.status === "paused";
   const isFocusExtendUndoOrRedo =
     action === "focus.extended" ||
     (action === "event.undone" &&
       "plannedMinutes" in patchBefore &&
       !("status" in patchBefore) &&
       !("deletedAt" in patchBefore));
-  if (isFocusExtendUndoOrRedo && current.status !== "running") {
+  if (isFocusExtendUndoOrRedo && !isActiveStatus) {
     throw new B4WorkError(
       "CONFLICT",
       "Can't undo or redo extending this focus timer because it has already ended. Undo finishing or stopping it first.",
     );
+  }
+  const isActiveOnlyFocusTransition =
+    action === "focus.paused" ||
+    action === "focus.resumed" ||
+    action === "focus.checked_in" ||
+    (action === "event.undone" &&
+      !("deletedAt" in patchBefore) &&
+      ((patchBefore.status === "running" && patchAfter?.status === "paused") ||
+        (patchBefore.status === "paused" && patchAfter?.status === "running") ||
+        ("checkedInAt" in patchBefore && !("status" in patchBefore))));
+  if (isActiveOnlyFocusTransition && !isActiveStatus) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on this focus timer because it has already ended. Undo finishing or stopping it first.",
+    );
+  }
+  const targetStatus = typeof patchBefore.status === "string" ? patchBefore.status : current.status;
+  const targetWillBeActive =
+    (targetStatus === "running" || targetStatus === "paused") &&
+    (isRestoringDeleted || (current.deletedAt === null && !isActiveStatus));
+  if (targetWillBeActive) {
+    const otherActive = ctx.conn.db
+      .prepare(
+        `SELECT id FROM focus_sessions
+         WHERE status IN ('running', 'paused') AND deleted_at IS NULL AND id != ?
+         LIMIT 1`,
+      )
+      .get(current.id) as { id: string } | undefined;
+    if (otherActive) {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't reopen this focus timer because another focus timer is already active.",
+      );
+    }
   }
   if (isRestoringDeleted) {
     if (current.spaceId !== null && !ctx.getSpace(current.spaceId)) {

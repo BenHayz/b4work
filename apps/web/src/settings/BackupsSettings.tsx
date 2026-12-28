@@ -19,6 +19,7 @@ import { LoadError } from "../ui/LoadError.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { BackupCopiesCard } from "./BackupCopiesCard.tsx";
 import { BrowseBackupsPanel, backupLocationKey } from "./BrowseBackupsPanel.tsx";
+import { FilesStorageCard } from "./FilesStorageCard.tsx";
 import { RestoreBackupDialog } from "./RestoreBackupDialog.tsx";
 import { RestoreNotBroughtAlongNotice } from "./RestoreNotice.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
@@ -43,7 +44,11 @@ function minuteKeyOf(iso: string): string {
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}-${d.getHours()}-${d.getMinutes()}`;
 }
 
-export function BackupsSettings(props?: { bootstrap?: BootstrapPayload }) {
+export function BackupsSettings(props?: {
+  bootstrap?: BootstrapPayload;
+  onOpenItem?: (itemId: string) => void;
+  onOpenPage?: (pageId: string, spaceId?: string | null) => void;
+}) {
   const backupsQuery = useQuery({
     queryKey: queryKeys.backups(),
     queryFn: () => api.listBackups(),
@@ -52,7 +57,12 @@ export function BackupsSettings(props?: { bootstrap?: BootstrapPayload }) {
     queryKey: queryKeys.backupOffsite(),
     queryFn: () => api.getBackupOffsite(),
   });
+  const storageQuery = useQuery({
+    queryKey: queryKeys.fileStorage(),
+    queryFn: () => api.getFileStorage(),
+  });
   const offsite = offsiteQuery.data?.offsite;
+  const storage = storageQuery.data?.storage;
 
   if (backupsQuery.isError) {
     return (
@@ -76,7 +86,19 @@ export function BackupsSettings(props?: { bootstrap?: BootstrapPayload }) {
         )}
         backupProblem={props?.bootstrap?.backupProblem ?? null}
       />
-      {offsite && <BackupCopiesCard offsite={offsite} />}
+      {storage && (
+        <FilesStorageCard
+          storage={storage}
+          onOpenItem={props?.onOpenItem}
+          onOpenPage={props?.onOpenPage}
+        />
+      )}
+      {offsite && (
+        <BackupCopiesCard
+          offsite={offsite}
+          totalFilesBytes={storage?.totalBytes ?? offsite.totalFilesBytes}
+        />
+      )}
       <BackupListCard
         backups={backups}
         onlyInOtherFolder={offsite?.onlyOffsite ?? []}

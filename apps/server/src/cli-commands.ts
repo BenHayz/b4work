@@ -28,10 +28,12 @@ import {
   CreateItemInputSchema,
   type Cycle,
   type CycleWithProgress,
+  computeFocusState,
   DateKeySchema,
   describeValidationError,
   type EventLogEntry,
   type FocusSession,
+  focusPausedMinutes,
   formatBulkEndedRepeatNote,
   formatDuration,
   formatHumanDateKey,
@@ -76,7 +78,7 @@ import {
   type TrashEntry,
 } from "@b4work/contracts";
 import { itemStatusName, subtaskStatusChoices } from "@b4work/contracts/statuses";
-import { countOf } from "@b4work/contracts/words";
+import { countOf, formatByteSize } from "@b4work/contracts/words";
 import {
   B4WorkCore,
   CommandRegistry,
@@ -84,7 +86,10 @@ import {
   createItemUpdateEffects,
   evaluateLocalBackupHealth,
   evaluateOffsiteBackupHealth,
+  type FilesHealthReport,
   formatModuleDisabledMessage,
+  getFilesDir,
+  inspectFilesHealth,
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
   isPreRestoreBackupFilename,
@@ -1516,18 +1521,55 @@ export async function runDoneCommand(args: DoneCommandArgs): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
-// `b4work focus [status | start [mins=25] [--item <prefix>] [--label "..."] | complete | cancel] [--json]`
+// `b4work focus [status | start [mins=25 | --open] [--item <prefix>] [--label "..."] | pause | resume | extend [mins=10] | complete [--minutes <n>] [--note "..."] | cancel] [--json]`
 // ---------------------------------------------------------------------------
 
-export type FocusSubcommand = "status" | "start" | "extend" | "complete" | "cancel";
+export type FocusSubcommand =
+  "status" | "start" | "pause" | "resume" | "extend" | "complete" | "cancel";
 
 export interface FocusCommandArgs extends CliConnectionArgs {
   subcommand?: FocusSubcommand;
   minutes?: number;
+  openEnded?: boolean;
+  note?: string;
   itemIdOrPrefix?: string;
   label?: string;
   dateKey?: string;
   json?: boolean;
+}
+
+function formatActiveFocusStatusLine(active: FocusSession, nowMs: number): string {
+  const state = computeFocusState(active, nowMs);
+  const elapsedMin = Math.floor(state.elapsedSec / 60);
+  const priorBreakMin = focusPausedMinutes(state.priorPausedMs);
+  const breakSuffix = priorBreakMin > 0 ? ` · ${formatDuration(priorBreakMin)} break` : "";
+
+  if (state.isPaused) {
+    const pausedMin = Math.floor(state.currentPauseSec / 60);
+    if (active.plannedMinutes === null) {
+      return `Focus timer paused: "${active.label}" (${formatDuration(elapsedMin)} so far · until you stop · paused for ${formatDuration(pausedMin)})\n`;
+    }
+    const remainingMin = Math.max(0, active.plannedMinutes - elapsedMin);
+    const tail = state.isDone
+      ? "time is up"
+      : `${formatDuration(remainingMin)} left of ${formatDuration(active.plannedMinutes)}`;
+    return `Focus timer paused: "${active.label}" (${formatDuration(elapsedMin)} done · ${tail} · paused for ${formatDuration(pausedMin)})\n`;
+  }
+
+  if (active.plannedMinutes === null) {
+    const checkInSuffix = state.needsCheckIn ? " · still focusing?" : "";
+    return `Focus timer running: "${active.label}" (${formatDuration(elapsedMin)} so far · until you stop${breakSuffix}${checkInSuffix})\n`;
+  }
+
+  if (state.isDone) {
+    if (state.isOvertime) {
+      return `Focus timer running (time is up): "${active.label}" (${formatDuration(active.plannedMinutes)} planned · ${formatDuration(state.elapsedMinutes)} since you started${breakSuffix})\n`;
+    }
+    return `Focus timer running (time is up): "${active.label}" (${formatDuration(active.plannedMinutes)} planned${breakSuffix})\n`;
+  }
+
+  const remainingMin = Math.max(0, active.plannedMinutes - elapsedMin);
+  return `Focus timer running: "${active.label}" (${formatDuration(elapsedMin)} done · ${formatDuration(remainingMin)} left of ${formatDuration(active.plannedMinutes)}${breakSuffix})\n`;
 }
 
 export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
@@ -1540,12 +1582,18 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
   }
 
   if (subcommand === "start") {
-    const mins = args.minutes ?? 25;
-    if (!Number.isInteger(mins) || mins < 1 || mins > 240) {
-      io.stderr(
-        `Invalid focus duration "${mins}". Expected an integer between 1 and 240 minutes.\n`,
-      );
+    if (args.openEnded && args.minutes !== undefined) {
+      io.stderr("Choose either a number of minutes or --open, not both.\n");
       return 1;
+    }
+    if (!args.openEnded) {
+      const mins = args.minutes ?? 25;
+      if (!Number.isInteger(mins) || mins < 1 || mins > 240) {
+        io.stderr(
+          `Invalid focus duration "${mins}". Expected an integer between 1 and 240 minutes.\n`,
+        );
+        return 1;
+      }
     }
     if (args.label !== undefined && args.label.trim().length > 200) {
       io.stderr("Focus --label must be at most 200 characters.\n");
@@ -1557,6 +1605,19 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
       io.stderr(
         `Invalid extend duration "${addMins}". Expected an integer between 1 and 120 minutes.\n`,
       );
+      return 1;
+    }
+  } else if (subcommand === "complete") {
+    if (args.minutes !== undefined) {
+      if (!Number.isInteger(args.minutes) || args.minutes < 1 || args.minutes > 240) {
+        io.stderr(
+          `Invalid focus duration "${args.minutes}". Expected an integer between 1 and 240 minutes.\n`,
+        );
+        return 1;
+      }
+    }
+    if (args.note !== undefined && args.note.trim().length > 500) {
+      io.stderr("Focus --note must be at most 500 characters.\n");
       return 1;
     }
   }
@@ -1614,14 +1675,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
           return 0;
         }
         if (data.active) {
-          const elapsedMin = Math.max(
-            0,
-            Math.floor((Date.now() - Date.parse(data.active.startedAt)) / 60_000),
-          );
-          const remaining = Math.max(0, data.active.plannedMinutes - elapsedMin);
-          io.stdout(
-            `Focus timer running: "${data.active.label}" (${formatDuration(elapsedMin)} done · ${formatDuration(remaining)} left of ${formatDuration(data.active.plannedMinutes)})\n`,
-          );
+          io.stdout(formatActiveFocusStatusLine(data.active, Date.now()));
         } else {
           io.stdout("No focus timer is running.\n");
         }
@@ -1638,7 +1692,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
           if (!target) return 1;
           itemId = target.id;
         }
-        const plannedMinutes = args.minutes ?? 25;
+        const plannedMinutes = args.openEnded ? null : (args.minutes ?? 25);
         const res = await httpJson<{ session: FocusSession }>(conn, "/api/focus/start", {
           method: "POST",
           body: JSON.stringify({
@@ -1652,12 +1706,14 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
           return 0;
         }
         io.stdout(
-          `Started ${formatDuration(res.session.plannedMinutes)} focus timer: "${res.session.label}".\n`,
+          res.session.plannedMinutes === null
+            ? `Started open-ended focus timer: "${res.session.label}".\n`
+            : `Started ${formatDuration(res.session.plannedMinutes)} focus timer: "${res.session.label}".\n`,
         );
         return 0;
       }
 
-      // extend | complete | cancel
+      // pause | resume | extend | complete | cancel
       const statusData = await httpJson<{ active: FocusSession | null }>(
         conn,
         `/api/focus?date=${encodeURIComponent(dateKey)}`,
@@ -1665,6 +1721,33 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
       if (!statusData.active) {
         io.stderr("No focus timer is running.\n");
         return 1;
+      }
+      if (subcommand === "pause") {
+        const res = await httpJson<{ session: FocusSession }>(
+          conn,
+          `/api/focus/${encodeURIComponent(statusData.active.id)}/pause`,
+          { method: "POST", body: "{}" },
+        );
+        if (args.json) {
+          io.json({ action: "pause", source: conn.mode, session: res.session });
+          return 0;
+        }
+        const doneMin = Math.floor(computeFocusState(res.session, Date.now()).elapsedSec / 60);
+        io.stdout(`Paused focus timer "${res.session.label}" (${formatDuration(doneMin)} done).\n`);
+        return 0;
+      }
+      if (subcommand === "resume") {
+        const res = await httpJson<{ session: FocusSession }>(
+          conn,
+          `/api/focus/${encodeURIComponent(statusData.active.id)}/resume`,
+          { method: "POST", body: "{}" },
+        );
+        if (args.json) {
+          io.json({ action: "resume", source: conn.mode, session: res.session });
+          return 0;
+        }
+        io.stdout(`Resumed focus timer "${res.session.label}".\n`);
+        return 0;
       }
       if (subcommand === "extend") {
         const addMinutes = args.minutes ?? 10;
@@ -1678,14 +1761,21 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
           return 0;
         }
         io.stdout(
-          `Extended "${res.session.label}" to ${formatDuration(res.session.plannedMinutes)}.\n`,
+          `Extended "${res.session.label}" to ${formatDuration(res.session.plannedMinutes ?? 0)}.\n`,
         );
         return 0;
       }
+      const completeBody =
+        subcommand === "complete"
+          ? JSON.stringify({
+              ...(args.minutes !== undefined ? { actualMinutes: args.minutes } : {}),
+              ...(args.note !== undefined ? { note: args.note.trim() } : {}),
+            })
+          : "{}";
       const res = await httpJson<{ session: FocusSession }>(
         conn,
         `/api/focus/${encodeURIComponent(statusData.active.id)}/${subcommand}`,
-        { method: "POST", body: "{}" },
+        { method: "POST", body: completeBody },
       );
       if (args.json) {
         io.json({ action: subcommand, source: conn.mode, session: res.session });
@@ -1708,6 +1798,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
   if (!core) return 1;
   try {
     core.assertModuleEnabled("today");
+    core.checkFocusSession();
 
     if (subcommand === "status") {
       const active = core.getActiveFocusSession();
@@ -1725,14 +1816,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
         return 0;
       }
       if (active) {
-        const elapsedMin = Math.max(
-          0,
-          Math.floor((Date.now() - Date.parse(active.startedAt)) / 60_000),
-        );
-        const remaining = Math.max(0, active.plannedMinutes - elapsedMin);
-        io.stdout(
-          `Focus timer running: "${active.label}" (${formatDuration(elapsedMin)} done · ${formatDuration(remaining)} left of ${formatDuration(active.plannedMinutes)})\n`,
-        );
+        io.stdout(formatActiveFocusStatusLine(active, Date.now()));
       } else {
         io.stdout("No focus timer is running.\n");
       }
@@ -1751,7 +1835,7 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
       }
       const session = core.startFocusSession(
         {
-          plannedMinutes: args.minutes ?? 25,
+          plannedMinutes: args.openEnded ? null : (args.minutes ?? 25),
           ...(itemId ? { itemId } : {}),
           ...(args.label?.trim() ? { label: args.label.trim() } : {}),
         },
@@ -1762,7 +1846,9 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
         return 0;
       }
       io.stdout(
-        `Started ${formatDuration(session.plannedMinutes)} focus timer: "${session.label}".\n`,
+        session.plannedMinutes === null
+          ? `Started open-ended focus timer: "${session.label}".\n`
+          : `Started ${formatDuration(session.plannedMinutes)} focus timer: "${session.label}".\n`,
       );
       return 0;
     }
@@ -1771,6 +1857,25 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
     if (!active) {
       io.stderr("No focus timer is running.\n");
       return 1;
+    }
+    if (subcommand === "pause") {
+      const session = core.pauseFocusSession(active.id, { actor: { type: "user", id: "cli" } });
+      if (args.json) {
+        io.json({ action: "pause", source: conn.mode, session });
+        return 0;
+      }
+      const doneMin = Math.floor(computeFocusState(session, Date.now()).elapsedSec / 60);
+      io.stdout(`Paused focus timer "${session.label}" (${formatDuration(doneMin)} done).\n`);
+      return 0;
+    }
+    if (subcommand === "resume") {
+      const session = core.resumeFocusSession(active.id, { actor: { type: "user", id: "cli" } });
+      if (args.json) {
+        io.json({ action: "resume", source: conn.mode, session });
+        return 0;
+      }
+      io.stdout(`Resumed focus timer "${session.label}".\n`);
+      return 0;
     }
     if (subcommand === "extend") {
       const addMinutes = args.minutes ?? 10;
@@ -1782,12 +1887,19 @@ export async function runFocusCommand(args: FocusCommandArgs): Promise<number> {
         io.json({ action: "extend", source: conn.mode, session });
         return 0;
       }
-      io.stdout(`Extended "${session.label}" to ${formatDuration(session.plannedMinutes)}.\n`);
+      io.stdout(`Extended "${session.label}" to ${formatDuration(session.plannedMinutes ?? 0)}.\n`);
       return 0;
     }
     const session =
       subcommand === "complete"
-        ? core.completeFocusSession({ id: active.id }, { actor: { type: "user", id: "cli" } })
+        ? core.completeFocusSession(
+            {
+              id: active.id,
+              ...(args.minutes !== undefined ? { actualMinutes: args.minutes } : {}),
+              ...(args.note !== undefined ? { note: args.note.trim() } : {}),
+            },
+            { actor: { type: "user", id: "cli" } },
+          )
         : core.cancelFocusSession(active.id, { actor: { type: "user", id: "cli" } });
     if (args.json) {
       io.json({ action: subcommand, source: conn.mode, session });
@@ -1898,8 +2010,10 @@ export function inspectWorkspaceHealth(
   options: { homeDir?: string } = {},
 ): DoctorReport {
   const absDb = resolve(dbPath);
+  const filesDir = getFilesDir(absDb);
   const checks: DoctorCheck[] = [];
   let offsiteConfig: BackupOffsiteConfig | null = null;
+  let filesHealth: FilesHealthReport | null = null;
 
   if (!existsSync(absDb)) {
     checks.push({
@@ -1916,9 +2030,11 @@ export function inspectWorkspaceHealth(
     const inspectCopyOnce = (): {
       checks: DoctorCheck[];
       offsiteConfig: BackupOffsiteConfig | null;
+      filesHealth: FilesHealthReport | null;
     } => {
       const copyChecks: DoctorCheck[] = [];
       let readOffsiteConfig: BackupOffsiteConfig | null = null;
+      let readFilesHealth: FilesHealthReport | null = null;
       let db: DatabaseSync | null = null;
       let tempInspectDir: string | null = null;
       try {
@@ -2070,6 +2186,8 @@ export function inspectWorkspaceHealth(
             readOffsiteConfig = parseBackupOffsiteConfig(offsiteRow.value_json);
           }
         }
+
+        readFilesHealth = inspectFilesHealth(db, existingTables, filesDir);
       } catch (err) {
         copyChecks.push({
           id: "sqlite_integrity",
@@ -2093,7 +2211,11 @@ export function inspectWorkspaceHealth(
           }
         }
       }
-      return { checks: copyChecks, offsiteConfig: readOffsiteConfig };
+      return {
+        checks: copyChecks,
+        offsiteConfig: readOffsiteConfig,
+        filesHealth: readFilesHealth,
+      };
     };
 
     let inspected = inspectCopyOnce();
@@ -2111,6 +2233,7 @@ export function inspectWorkspaceHealth(
     }
     checks.push(...inspected.checks);
     offsiteConfig = inspected.offsiteConfig;
+    filesHealth = inspected.filesHealth;
   }
 
   // 4. Token permissions (daemon.token, agent.token, and optional calendar.token)
@@ -2127,6 +2250,34 @@ export function inspectWorkspaceHealth(
   }
   if (hasCalendarTokenEntry) {
     checks.push(checkTokenFile(calendarTokenPath, "token_calendar", "Calendar feed key"));
+  }
+
+  // 4b. Pictures and files (count, total size, and missing references in active/archived texts)
+  const resolvedFilesHealth = filesHealth ?? inspectFilesHealth(null, null, filesDir);
+  const filesSummary = `${countOf(resolvedFilesHealth.fileCount, "file")} (${formatByteSize(resolvedFilesHealth.totalBytes)})`;
+  if (resolvedFilesHealth.missingFiles.length === 0) {
+    checks.push({
+      id: "files",
+      label: "Pictures and files",
+      status: "ok",
+      detail: filesSummary,
+    });
+  } else {
+    const missing = resolvedFilesHealth.missingFiles;
+    const sampleNames = missing
+      .slice(0, 3)
+      .map((m) => m.name)
+      .join(", ");
+    const more = missing.length > 3 ? ", ..." : "";
+    checks.push({
+      id: "files",
+      label: "Pictures and files",
+      status: "warn",
+      detail: `${filesSummary}; ${countOf(missing.length, "file")} mentioned in your texts ${missing.length === 1 ? "is" : "are"} missing (${sampleNames}${more})`,
+      remediation: offsiteConfig?.dir
+        ? "Copy the missing files back into files/ from your other backup folder, or restore a backup from there"
+        : "Copy the missing files back into files/ from another backup if you have one",
+    });
   }
 
   // 5. Latest backup freshness (only valid snapshots; prefer regular over pre-restore/pre-upgrade)

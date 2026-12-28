@@ -1492,10 +1492,10 @@ describe("B4WorkCore (hardened)", () => {
         "2026-12-22",
       ]);
 
-      const unsupportedRule = expandIcsEventOccurrences(
+      const lastWeekdayRule = expandIcsEventOccurrences(
         {
           uid: "u-setpos",
-          summary: "Complex Rule",
+          summary: "Send the invoice",
           description: "",
           location: "",
           dateKey: "2026-12-01",
@@ -1506,7 +1506,23 @@ describe("B4WorkCore (hardened)", () => {
         "2026-12-15",
         "2027-01-31",
       );
-      // Unsupported BYSETPOS falls back safely to DTSTART (outside window -> 0 guessed wrong dates)
+      expect(lastWeekdayRule.map((o) => o.dateKey)).toEqual(["2026-12-31", "2027-01-29"]);
+
+      const unsupportedRule = expandIcsEventOccurrences(
+        {
+          uid: "u-weekno",
+          summary: "Week-Number Rule",
+          description: "",
+          location: "",
+          dateKey: "2026-12-01",
+          startTimeLabel: null,
+          allDay: true,
+          rrule: "FREQ=YEARLY;BYWEEKNO=1",
+        },
+        "2026-12-15",
+        "2027-01-31",
+      );
+      // Unsupported BYWEEKNO returns empty rather than guessing dates
       expect(unsupportedRule).toEqual([]);
 
       // In-place move after prior sync + STATUS:CANCELLED override suppression!
@@ -1558,9 +1574,10 @@ describe("B4WorkCore (hardened)", () => {
         fromDateKey: "2026-12-20",
         toDateKey: "2026-12-25",
       });
-      // Mon Dec 21 updated IN PLACE (0 duplicates created!) AND previously-synced cancelled Wed Dec 23 cleaned up!
+      // Mon Dec 21 updated IN PLACE (0 duplicates created!) AND previously-synced cancelled Wed Dec 23 moved to Trash!
       expect(secondSeriesSync.created).toBe(0);
-      expect(secondSeriesSync.updated).toBe(2);
+      expect(secondSeriesSync.updated).toBe(1);
+      expect(secondSeriesSync.removed).toBe(1);
       const movedItem = timedCore
         .listItems({ spaceId: work.space.id })
         .find((i) => i.externalRef === "ics:move-cancel-1:2026-12-21");
