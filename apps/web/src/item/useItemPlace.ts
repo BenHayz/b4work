@@ -31,10 +31,10 @@ export function useItemPlace(item: Item, bootstrap: BootstrapPayload): ItemPlace
     queryKey: queryKeys.spaceRepo(spaceId ?? "", entry?.space.repoPath ?? null),
     queryFn: () => api.getSpaceRepo(spaceId ?? ""),
     enabled: Boolean(entry?.space.repoPath),
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
+    staleTime: 10_000,
+    refetchOnWindowFocus: true,
   });
-  const branch = withRepo?.repo.available ? withRepo.repo.branch : null;
+  const branch = withRepo?.repo.available && !withRepo.repo.detached ? withRepo.repo.branch : null;
 
   return {
     entry,
