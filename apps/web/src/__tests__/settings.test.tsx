@@ -794,6 +794,237 @@ describe("Settings", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.queryByText("old-screenshot.png")).toBeNull();
     });
+
+    it("enables encryption with password confirmation, handles existing unencrypted copies with cloud-trash warning, and turns encryption off cleanly", async () => {
+      vi.mocked(api.getBackupOffsite).mockResolvedValue({
+        offsite: offsite({
+          config: {
+            dir: DRIVE,
+            autoCopy: true,
+            computerName: "Alex's laptop",
+            encrypt: false,
+            lastSyncedAt: at(22, 12),
+            lastError: null,
+          },
+          syncedFilenames: ["today.sqlite"],
+          syncedCount: 1,
+          totalLocalCount: 1,
+          totalFiles: 2,
+          syncedFiles: 2,
+          destinationAccessible: true,
+          encryptionKeyPresent: false,
+        }),
+      });
+      const inspect = vi
+        .spyOn(api, "inspectUnencryptedOffsite")
+        .mockResolvedValue({ unencryptedBackups: 2, unencryptedFiles: 3 });
+      const enable = vi.spyOn(api, "enableBackupEncryption").mockResolvedValue({
+        offsite: offsite({
+          config: {
+            dir: DRIVE,
+            autoCopy: true,
+            computerName: "Alex's laptop",
+            encrypt: true,
+            lastSyncedAt: at(22, 13),
+            lastError: null,
+          },
+          syncedFilenames: ["today.sqlite"],
+          syncedCount: 1,
+          totalLocalCount: 1,
+          totalFiles: 2,
+          syncedFiles: 2,
+          destinationAccessible: true,
+          encryptionKeyPresent: true,
+        }),
+        migration: {
+          encryptedBackups: 2,
+          encryptedFiles: 3,
+          deletedBackups: 0,
+          deletedFiles: 0,
+          failed: [],
+        },
+        result: {
+          targetDir: DRIVE,
+          copied: [],
+          skipped: ["today.sqlite.enc"],
+          copiedFiles: 0,
+          failed: [],
+          syncedAt: at(22, 13),
+        },
+      });
+      const disable = vi.spyOn(api, "disableBackupEncryption").mockResolvedValue({
+        offsite: offsite({
+          config: {
+            dir: DRIVE,
+            autoCopy: true,
+            computerName: "Alex's laptop",
+            encrypt: false,
+            lastSyncedAt: at(22, 13),
+            lastError: null,
+          },
+          destinationAccessible: true,
+          encryptionKeyPresent: false,
+        }),
+      });
+
+      openSettings("backups");
+
+      const toggle = await screen.findByRole<HTMLInputElement>("checkbox", {
+        name: "Encrypt the copies",
+      });
+      expect(toggle.checked).toBe(false);
+      fireEvent.click(toggle);
+
+      const dialog = within(await screen.findByRole("dialog", { name: "Encrypt the copies" }));
+      await waitFor(() => expect(inspect).toHaveBeenCalledOnce());
+      expect(dialog.getByText(/Without this password, there is no way back\./)).toBeTruthy();
+      expect(dialog.getByText(/write it down or save it in a password manager/i)).toBeTruthy();
+      expect(
+        dialog.getByText(/Existing unencrypted copies \(2 backups and 3 files\)/),
+      ).toBeTruthy();
+      expect(
+        dialog.getByText(/deleted files often stay in the drive's trash for a few weeks/i),
+      ).toBeTruthy();
+
+      const submitBtn = dialog.getByRole<HTMLButtonElement>("button", { name: "Encrypt copies" });
+      expect(submitBtn.disabled).toBe(true);
+
+      const pwInput = dialog.getByLabelText("Password");
+      const confirmInput = dialog.getByLabelText("Confirm password");
+      fireEvent.change(pwInput, { target: { value: "correct-horse-battery" } });
+      fireEvent.change(confirmInput, { target: { value: "different-password" } });
+      expect(dialog.getByText("The two passwords don't match.")).toBeTruthy();
+      expect(submitBtn.disabled).toBe(true);
+
+      fireEvent.change(confirmInput, { target: { value: "correct-horse-battery" } });
+      fireEvent.click(dialog.getByRole("radio", { name: /Delete the unencrypted copies/ }));
+      fireEvent.click(dialog.getByRole("radio", { name: /Encrypt the existing copies too/ }));
+      expect(submitBtn.disabled).toBe(false);
+
+      fireEvent.click(submitBtn);
+      await waitFor(() =>
+        expect(enable).toHaveBeenCalledWith({
+          password: "correct-horse-battery",
+          existingCopies: "encrypt",
+        }),
+      );
+      await screen.findByText(/Encryption is on\. Encrypted 2 backups and 3 files\./);
+      expect(screen.getByText(/Copies in this folder are encrypted\./)).toBeTruthy();
+
+      // Turn encryption off cleanly -> warns about existing encrypted copies staying password-protected
+      fireEvent.click(screen.getByRole("checkbox", { name: "Encrypt the copies" }));
+      const offDialog = within(
+        await screen.findByRole("dialog", { name: "Turn off backup encryption?" }),
+      );
+      expect(
+        offDialog.getByText(/You will still need your password to restore them\./),
+      ).toBeTruthy();
+      fireEvent.click(offDialog.getByRole("button", { name: "Turn off encryption" }));
+      await waitFor(() => expect(disable).toHaveBeenCalledOnce());
+    });
+
+    it("identifies encrypted backups clearly and prompts for the password before restoring", async () => {
+      const encTime = at(20, 9);
+      const encFilename = "b4work-2026-12-20-090000.sqlite.enc";
+      vi.mocked(api.listBackups).mockResolvedValue({ backups: [], lastRestore: null });
+      vi.mocked(api.getBackupOffsite).mockResolvedValue({
+        offsite: offsite({
+          config: { dir: DRIVE, autoCopy: true, lastSyncedAt: encTime, lastError: null },
+          onlyOffsite: [
+            {
+              filename: encFilename,
+              sizeBytes: 512_000,
+              createdAt: encTime,
+              encrypted: true,
+              computerName: "Alex's old laptop",
+              source: "offsite",
+              locationKey: `offsite:Alex's old laptop/${encFilename}`,
+            },
+          ],
+          destinationAccessible: true,
+        }),
+      });
+      const verify = vi.spyOn(api, "verifyBackup").mockImplementation(async (_name, locator) => {
+        if (!locator?.password) {
+          return {
+            verification: verified({
+              ok: false,
+              encrypted: true,
+              passwordRequired: true,
+              errors: ["This backup is encrypted. Enter the password to check or restore it."],
+            }),
+          };
+        }
+        if (locator.password !== "right-password-123") {
+          return {
+            verification: verified({
+              ok: false,
+              encrypted: true,
+              passwordRequired: true,
+              wrongPassword: true,
+              errors: ["Wrong password."],
+            }),
+          };
+        }
+        return { verification: verified({ ok: true, encrypted: true }) };
+      });
+      const restore = vi.spyOn(api, "restoreBackup").mockResolvedValue({
+        restore: {
+          at: at(22, 12),
+          backupFilename: encFilename,
+          backupComputerName: "Alex's old laptop",
+          safetyCopyFilename: null,
+        },
+        counts: verified().counts,
+      });
+
+      openSettings("backups");
+
+      // Row shows Encrypted (not Invalid!) and offers Restore…
+      expect(await screen.findByText(/From Alex's old laptop · Encrypted ·/)).toBeTruthy();
+      expect(screen.queryByText(/Invalid file/i)).toBeNull();
+
+      const moment = formatMoment(encTime);
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: `Restore the backup from ${moment} (Alex's old laptop)`,
+        }),
+      );
+      const dialog = within(screen.getByRole("dialog", { name: `Go back to ${moment}?` }));
+      const pwInput = await dialog.findByLabelText("Backup password");
+      const restoreBtn = dialog.getByRole<HTMLButtonElement>("button", {
+        name: "Restore this backup",
+      });
+      expect(restoreBtn.disabled).toBe(true);
+
+      // Wrong password shows clear error
+      fireEvent.change(pwInput, { target: { value: "wrong-password" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Unlock backup" }));
+      expect((await dialog.findByRole("alert")).textContent).toContain("Wrong password.");
+      expect(restoreBtn.disabled).toBe(true);
+
+      // Right password unlocks and shows summary, then restores with password
+      fireEvent.change(pwInput, { target: { value: "right-password-123" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Unlock backup" }));
+      await dialog.findByText(
+        /Encrypted backup\. This backup has 1 Space, 14 items, and 5 pages\./,
+      );
+      expect(restoreBtn.disabled).toBe(false);
+
+      fireEvent.click(restoreBtn);
+      await waitFor(() =>
+        expect(restore).toHaveBeenCalledWith(encFilename, {
+          source: "offsite",
+          computerName: "Alex's old laptop",
+          password: "right-password-123",
+        }),
+      );
+      expect(verify).toHaveBeenCalledWith(encFilename, {
+        source: "offsite",
+        computerName: "Alex's old laptop",
+        password: "right-password-123",
+      });
+    });
   });
 
   it("turns a module on in some Spaces only, which you can undo", async () => {
@@ -904,6 +1135,9 @@ describe("Settings", () => {
     openSettings("data");
 
     const card = within(await screen.findByRole("region", { name: "Markdown folder" }));
+    expect(
+      card.getByText("These are plain files. Everyone who can open the folder can read them."),
+    ).toBeTruthy();
     fireEvent.click(await card.findByRole("button", { name: "Preview bringing in changes" }));
     await card.findByText("Nothing has changed yet. Would update 1 page. Would skip 1 file.");
     expect(card.queryByText("Pages/Shed.md")).toBeNull();

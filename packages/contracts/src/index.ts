@@ -1864,7 +1864,9 @@ export const BackupInfoSchema = z.object({
   filename: z.string(),
   sizeBytes: z.number().int(),
   createdAt: z.string(),
-  /** Set when the file is 0 bytes or does not have a valid SQLite 3 header. */
+  /** True when the backup file is password-encrypted (off-site encrypted copy). */
+  encrypted: z.boolean().optional(),
+  /** Set when the file is 0 bytes or does not have a valid SQLite 3 (or encrypted backup) header. */
   invalidReason: BackupInvalidReasonSchema.optional(),
   /** Subfolder name identifying which computer wrote this backup copy, when inside a computer folder. */
   computerName: z.string().nullable().optional(),
@@ -1926,8 +1928,54 @@ export const RestoreBackupInputSchema = z.object({
   source: BackupSourceSchema.optional(),
   computerName: z.string().max(128).nullable().optional(),
   dir: z.string().trim().max(500).optional(),
+  password: z.string().min(1).max(1024).optional(),
 });
 export type RestoreBackupInput = z.infer<typeof RestoreBackupInputSchema>;
+
+export const VerifyBackupInputSchema = z.object({
+  source: BackupSourceSchema.optional(),
+  computerName: z.string().max(128).nullable().optional(),
+  dir: z.string().trim().max(500).optional(),
+  password: z.string().min(1).max(1024).optional(),
+});
+export type VerifyBackupInput = z.infer<typeof VerifyBackupInputSchema>;
+
+export const BackupExistingCopiesActionSchema = z.enum(["encrypt", "delete", "leave"]);
+export type BackupExistingCopiesAction = z.infer<typeof BackupExistingCopiesActionSchema>;
+
+export const EnableBackupEncryptionInputSchema = z.object({
+  password: z.string().min(8).max(1024),
+  existingCopies: BackupExistingCopiesActionSchema.optional(),
+  dir: z.string().trim().min(1).max(500).optional(),
+  computerName: z.string().trim().min(1).max(64).optional(),
+  autoCopy: z.boolean().optional(),
+});
+export type EnableBackupEncryptionInput = z.infer<typeof EnableBackupEncryptionInputSchema>;
+
+export const InspectUnencryptedOffsiteInputSchema = z.object({
+  dir: z.string().trim().min(1).max(500).optional(),
+});
+export type InspectUnencryptedOffsiteInput = z.infer<typeof InspectUnencryptedOffsiteInputSchema>;
+
+export const UnencryptedOffsiteSummarySchema = z.object({
+  unencryptedBackups: z.number().int().min(0),
+  unencryptedFiles: z.number().int().min(0),
+});
+export type UnencryptedOffsiteSummary = z.infer<typeof UnencryptedOffsiteSummarySchema>;
+
+export const BackupEncryptionMigrationResultSchema = z.object({
+  encryptedBackups: z.number().int().min(0),
+  encryptedFiles: z.number().int().min(0),
+  deletedBackups: z.number().int().min(0),
+  deletedFiles: z.number().int().min(0),
+  failed: z.array(
+    z.object({
+      filename: z.string(),
+      error: z.string(),
+    }),
+  ),
+});
+export type BackupEncryptionMigrationResult = z.infer<typeof BackupEncryptionMigrationResultSchema>;
 
 export const BackupDestinationKindSchema = z.enum([
   "google_drive",
@@ -1951,6 +1999,8 @@ export const BackupOffsiteConfigSchema = z.object({
   dir: z.string().nullable(),
   autoCopy: z.boolean(),
   computerName: z.string().optional(),
+  /** Whether copies written to the off-site folder are password-encrypted (off by default). */
+  encrypt: z.boolean().optional(),
   lastSyncedAt: z.string().nullable(),
   lastError: z.string().nullable(),
   firstErrorAt: z.string().nullable().optional(),
@@ -2015,6 +2065,8 @@ export const BackupOffsiteStatusSchema = z.object({
   filesCountUnknown: z.boolean().optional(),
   /** Live progress when a copy into this folder is currently running. */
   copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
+  /** True when the local private 0600 `backup.key` file is present and valid on this computer. */
+  encryptionKeyPresent: z.boolean().optional(),
 });
 export type BackupOffsiteStatus = z.infer<typeof BackupOffsiteStatusSchema>;
 
@@ -2836,6 +2888,12 @@ export interface BackupVerifyResult {
   ok: boolean;
   filePath: string;
   sizeBytes: number;
+  /** True when the backup file is password-encrypted. */
+  encrypted?: boolean;
+  /** True when verifying this encrypted backup needs the user's password. */
+  passwordRequired?: boolean;
+  /** True when a supplied password did not match this encrypted backup. */
+  wrongPassword?: boolean;
   integrityOk: boolean;
   foreignKeysOk: boolean;
   fts5Ok: boolean;
