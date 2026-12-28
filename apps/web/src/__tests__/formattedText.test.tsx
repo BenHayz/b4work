@@ -5,6 +5,9 @@ import { markdownToSafePreviewHtml } from "../lib/markdown.ts";
 import { MarkdownPreview } from "../ui/MarkdownPreview.tsx";
 import { itemPage, makeItem, show } from "./fixtures.tsx";
 
+const FS = "node:fs";
+const PATH = "node:path";
+
 /** The formatted text, to look around in. */
 function formatted(markdown: string, options?: Parameters<typeof markdownToSafePreviewHtml>[1]) {
   const box = document.createElement("div");
@@ -241,6 +244,78 @@ describe("text that people read", () => {
     screen.getByText("This picture isn't on this computer: Gone");
     expect(screen.queryByRole("button", { name: "Gone" })).toBeNull();
     screen.getByAltText("Floor plan");
+  });
+
+  it("gives embedded pictures and the full-size picture viewer a neutral light gray backdrop only in dark mode", async () => {
+    const { existsSync, readFileSync } = (await import(/* @vite-ignore */ FS)) as {
+      existsSync: (path: string) => boolean;
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const { join, resolve } = (await import(/* @vite-ignore */ PATH)) as {
+      join: (...parts: string[]) => string;
+      resolve: (...parts: string[]) => string;
+    };
+    const webSrc = existsSync(resolve("apps/web/src/index.css"))
+      ? resolve("apps/web/src")
+      : resolve("src");
+    const indexCss = readFileSync(join(webSrc, "index.css"), "utf8");
+    const documentCss = readFileSync(join(webSrc, "ui/document.css"), "utf8");
+
+    expect(indexCss).toMatch(/--color-picture-backdrop:\s*#d4d4d8;/);
+    expect(indexCss).toMatch(
+      /:root\[data-theme="light"\][\s\S]*?--color-picture-backdrop:\s*transparent;/,
+    );
+    expect(indexCss).toMatch(
+      /@media\s*\(forced-colors:\s*active\)[\s\S]*?--color-picture-backdrop:\s*transparent;/,
+    );
+    expect(documentCss).toMatch(
+      /@media\s*\(forced-colors:\s*active\)[\s\S]*?\.b4-document\s+img:not\(\.ProseMirror-separator\)\s*\{\s*background-color:\s*transparent;/,
+    );
+
+    const id = "0".repeat(32);
+    const style = document.createElement("style");
+    style.textContent = documentCss;
+    document.head.append(style);
+    const prevTheme = document.documentElement.dataset.theme;
+    const prevClass = document.documentElement.className;
+
+    try {
+      // Dark mode: embedded pictures get the neutral #d4d4d8 backdrop; ProseMirror separators do not
+      document.documentElement.dataset.theme = "dark";
+      document.documentElement.className = "dark";
+      show(<MarkdownPreview markdown={`![Floor plan](/files/${id}/plan.svg)`} />);
+      const darkImg = screen.getByAltText("Floor plan");
+      const separator = document.createElement("img");
+      separator.className = "ProseMirror-separator";
+      darkImg.closest(".b4-document")?.append(separator);
+      expect(getComputedStyle(darkImg).backgroundColor).toMatch(
+        /^(#d4d4d8|rgb\(212,\s*212,\s*216\))$/i,
+      );
+      expect(getComputedStyle(separator).backgroundColor).not.toMatch(
+        /^(#d4d4d8|rgb\(212,\s*212,\s*216\))$/i,
+      );
+
+      // Full-size picture viewer shares the theme-scoped backdrop and clears it in forced-colors mode
+      fireEvent.click(screen.getByRole("button", { name: "Floor plan" }));
+      const viewerImg = screen.getByRole("dialog", { name: "Floor plan" }).querySelector("img");
+      expect(viewerImg?.className).toContain("not-forced-colors:bg-picture-backdrop");
+      expect(viewerImg?.className).toContain("forced-colors:bg-transparent");
+      cleanup();
+
+      // Light mode: no dark-mode backdrop is applied
+      document.documentElement.dataset.theme = "light";
+      document.documentElement.className = "light";
+      show(<MarkdownPreview markdown={`![Floor plan](/files/${id}/plan.svg)`} />);
+      const lightImg = screen.getByAltText("Floor plan");
+      expect(getComputedStyle(lightImg).backgroundColor).not.toMatch(
+        /^(#d4d4d8|rgb\(212,\s*212,\s*216\))$/i,
+      );
+    } finally {
+      style.remove();
+      if (prevTheme === undefined) delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = prevTheme;
+      document.documentElement.className = prevClass;
+    }
   });
 
   it("opens files beside the app, or saves those that browsers cannot show", () => {

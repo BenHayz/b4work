@@ -185,6 +185,49 @@ test("the menus lead to what they say", async (t) => {
   await until("the empty one is gone", () => app.windows().length === count + 1);
 });
 
+/** Parses `#rrggbb` or `rgb()/rgba()` CSS colors into 0..255 RGBA channels. */
+function parseColor(value) {
+  const hex = /^#([0-9a-f]{6})$/i.exec(value.trim());
+  if (hex) {
+    const n = Number.parseInt(hex[1], 16);
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 1 };
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)$/i.exec(
+    value.trim(),
+  );
+  assert.ok(rgb, `Could not parse color: ${value}`);
+  return {
+    r: Number(rgb[1]),
+    g: Number(rgb[2]),
+    b: Number(rgb[3]),
+    a: rgb[4] === undefined ? 1 : Number(rgb[4]),
+  };
+}
+
+/** Composites `top` over an opaque `base` color. */
+function compositeOver(base, top) {
+  const a = top.a;
+  return {
+    r: top.r * a + base.r * (1 - a),
+    g: top.g * a + base.g * (1 - a),
+    b: top.b * a + base.b * (1 - a),
+    a: 1,
+  };
+}
+
+/** WCAG 2.1 contrast ratio between two opaque RGB colors. */
+function contrastRatio(first, second) {
+  const luminance = ({ r, g, b }) => {
+    const linear = [r, g, b].map((c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  };
+  const [brighter, darker] = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  return (brighter + 0.05) / (darker + 0.05);
+}
+
 test("links open where they belong", async (t) => {
   const { app, baseUrl, main, opened } = await open(t);
   await main.evaluate(() => {
@@ -202,21 +245,107 @@ test("links open where they belong", async (t) => {
   ]);
   assert.match(main.url(), /\/today$/);
 
-  // Someone else may have made a file, so it doesn't get to use the app
-  const address = await main.evaluate(async () => {
-    const response = await fetch("/api/files?name=plan.svg", {
-      method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: "<svg xmlns='http://www.w3.org/2000/svg'/>",
-    });
-    const { file } = await response.json();
-    window.open(file.address);
-    return file.address;
+  // Switch to dark mode so standalone file windows prove they stay light and readable
+  await app.evaluate(({ nativeTheme }) => {
+    nativeTheme.themeSource = "dark";
   });
-  const file = await until("the file is open", () =>
-    app.windows().find((page) => page.url() === `${baseUrl}${address}`),
+  await until("the app uses dark colors", () =>
+    app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors),
   );
-  assert.equal(await file.evaluate(() => typeof window.b4workDesktop), "undefined");
+
+  // Someone else may have made a file, so it doesn't get to use the app
+  const openAttached = async (name, body) => {
+    const address = await main.evaluate(
+      async ([fileName, content]) => {
+        const response = await fetch(`/api/files?name=${encodeURIComponent(fileName)}`, {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: content,
+        });
+        const { file } = await response.json();
+        window.open(file.address);
+        return file.address;
+      },
+      [name, body],
+    );
+    const page = await until(`${name} is open`, () =>
+      app.windows().find((winPage) => winPage.url() === `${baseUrl}${address}`),
+    );
+    await page.waitForLoadState("load");
+    return page;
+  };
+
+  const svgFile = await openAttached(
+    "plan.svg",
+    "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'><path d='M0 30H120' stroke='#000'/></svg>",
+  );
+  assert.equal(await svgFile.evaluate(() => typeof window.b4workDesktop), "undefined");
+  const svgWindow = await app.browserWindow(svgFile);
+  await until(
+    "plan.svg has its filename as title",
+    async () => (await svgWindow.evaluate((win) => win.getTitle())) === "plan.svg",
+  );
+  assert.equal(
+    (await svgWindow.evaluate((win) => win.getBackgroundColor())).toLowerCase(),
+    "#ffffff",
+  );
+
+  const textFile = await openAttached("notes.txt", "Floor plan notes");
+  assert.equal(await textFile.evaluate(() => typeof window.b4workDesktop), "undefined");
+  await textFile.getByText("Floor plan notes").waitFor();
+  const textWindow = await app.browserWindow(textFile);
+  await until(
+    "notes.txt has its filename as title",
+    async () => (await textWindow.evaluate((win) => win.getTitle())) === "notes.txt",
+  );
+  const textWindowBg = (await textWindow.evaluate((win) => win.getBackgroundColor())).toLowerCase();
+  assert.equal(textWindowBg, "#ffffff");
+
+  // Compare text color against the effective background behind the text
+  const textColors = await textFile.evaluate(() => {
+    const target = document.querySelector("pre") ?? document.body;
+    return {
+      text: getComputedStyle(target).color,
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+      rootBg: getComputedStyle(document.documentElement).backgroundColor,
+    };
+  });
+  const fg = parseColor(textColors.text);
+  const bg = compositeOver(
+    compositeOver(parseColor(textWindowBg), parseColor(textColors.rootBg)),
+    parseColor(textColors.bodyBg),
+  );
+  assert.ok(
+    contrastRatio(fg, bg) >= 7,
+    `Expected high contrast for dark-mode text file, got text=${textColors.text}, bodyBg=${textColors.bodyBg}, rootBg=${textColors.rootBg}, windowBg=${textWindowBg}`,
+  );
+
+  // Toggling themes while file windows are open keeps them light while page windows still switch
+  const mainWindow = await app.browserWindow(main);
+  await app.evaluate(({ nativeTheme }) => {
+    nativeTheme.themeSource = "light";
+  });
+  await until(
+    "the main window switches to its light background",
+    async () =>
+      (await mainWindow.evaluate((win) => win.getBackgroundColor())).toLowerCase() === "#f5f7f8",
+  );
+  await app.evaluate(({ nativeTheme }) => {
+    nativeTheme.themeSource = "dark";
+  });
+  await until(
+    "the main window switches back to its dark background",
+    async () =>
+      (await mainWindow.evaluate((win) => win.getBackgroundColor())).toLowerCase() === "#0a0a0a",
+  );
+  assert.equal(
+    (await textWindow.evaluate((win) => win.getBackgroundColor())).toLowerCase(),
+    "#ffffff",
+  );
+  assert.equal(
+    (await svgWindow.evaluate((win) => win.getBackgroundColor())).toLowerCase(),
+    "#ffffff",
+  );
 });
 
 test("the app remembers what someone chooses in the settings", async (t) => {

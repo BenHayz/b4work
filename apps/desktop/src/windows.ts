@@ -10,13 +10,15 @@ import {
   shell,
   type WebContents,
 } from "electron";
-import { kindOf } from "./addresses.ts";
+import { fileTitleOf, kindOf, shouldUseExplicitPageTitle } from "./addresses.ts";
 import { addContextMenu } from "./contextMenu.ts";
 import { mayLoseChanges } from "./dialogs.ts";
 
 const ADD_WINDOW = { width: 620, height: 420 };
 
 const colorBehindPages = () => (nativeTheme.shouldUseDarkColors ? "#0a0a0a" : "#f5f7f8");
+/** Plain text files and transparent SVGs paint no background of their own, so file windows stay white. */
+const FILE_WINDOW_BACKGROUND = "#ffffff";
 
 /**
  * The windows of the app. The main one only hides when someone closes it: its page goes on, and
@@ -35,8 +37,12 @@ export function createWindows(options: {
   app.on("before-quit", () => {
     isQuitting = true;
   });
+  /** Standalone windows for attached files keep a light background across dark/light switches. */
+  const fileWindows = new WeakSet<BrowserWindow>();
   nativeTheme.on("updated", () => {
-    for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor(colorBehindPages());
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!fileWindows.has(win)) win.setBackgroundColor(colorBehindPages());
+    }
   });
 
   function createWindow(more: BrowserWindowConstructorOptions): BrowserWindow {
@@ -93,13 +99,46 @@ export function createWindows(options: {
     return win;
   };
 
+  /**
+   * A window for an attached file. Someone else may have made the file, so it has nothing of the
+   * app, stays on a white background so plain text and transparent drawings stay readable in dark
+   * mode, and keeps the file's name as its title when the file sets none of its own.
+   */
+  function createFileWindow(address: string): BrowserWindow {
+    const fileTitle = fileTitleOf(address);
+    const win = createWindow({
+      width: 960,
+      backgroundColor: FILE_WINDOW_BACKGROUND,
+      ...(fileTitle ? { title: fileTitle } : {}),
+    });
+    fileWindows.add(win);
+    if (fileTitle) {
+      let hasExplicitTitle = false;
+      win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) hasExplicitTitle = false;
+      });
+      win.on("page-title-updated", (event, title, explicitSet) => {
+        if (shouldUseExplicitPageTitle(title, explicitSet)) {
+          hasExplicitTitle = true;
+          return;
+        }
+        event.preventDefault();
+        if (!win.isDestroyed()) win.setTitle(fileTitle);
+      });
+      win.webContents.on("did-finish-load", () => {
+        if (!hasExplicitTitle && !win.isDestroyed()) win.setTitle(fileTitle);
+      });
+    }
+    return win;
+  }
+
   /** Opens an address where it belongs. */
   function open(address: string): void {
     const kind = kindOf(address, home);
     if (kind === "outside") void shell.openExternal(address);
     if (kind === "page") openIn(createPageWindow(), address);
     // Someone else may have made the file, so its window has nothing of the app
-    if (kind === "file") openIn(createWindow({ width: 960 }), address);
+    if (kind === "file") openIn(createFileWindow(address), address);
   }
 
   function openIn(win: BrowserWindow, address: string): void {

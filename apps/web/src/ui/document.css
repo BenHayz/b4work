@@ -217,6 +217,13 @@
   max-height: 32em;
   border-radius: 0.5em;
 }
+/* Drawings and logos with no background of their own need a light ground in dark mode; neutral
+   light gray keeps both dark-line drawings and light-line logos visible while opaque photos cover it. */
+:where(:root:not([data-theme="light"]), .dark:not([data-theme="light"]))
+  .b4-document
+  img:not(.ProseMirror-separator) {
+  background-color: var(--color-picture-backdrop, #d4d4d8);
+}
 .b4-document [data-picture] {
   max-width: 100%;
   border-radius: 0.5em;
@@ -457,6 +464,10 @@
   .b4-document mark {
     background-color: Mark;
     color: MarkText;
+  }
+
+  .b4-document img:not(.ProseMirror-separator) {
+    background-color: transparent;
   }
 
   .b4-document a[href^="/files/"]::before {

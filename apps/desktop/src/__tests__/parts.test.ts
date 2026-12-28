@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { USUAL_ADD_KEYS } from "@b4work/contracts/desktop";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { kindOf } from "../addresses.ts";
+import { fileTitleOf, kindOf, shouldUseExplicitPageTitle } from "../addresses.ts";
 import { authenticateDesktopSession } from "../session.ts";
 import { openStore } from "../store.ts";
 import { terminalPath } from "../terminalPath.ts";
@@ -55,6 +55,39 @@ describe("the desktop app", () => {
     for (const [address, kind] of Object.entries(kinds)) {
       expect(kindOf(address, home), address).toBe(kind);
     }
+  });
+
+  it("extracts decoded filenames from /files/ addresses for standalone file window titles", () => {
+    const id = "3fa9c2e17b04d8153fa9c2e17b04d815";
+    const cases: ReadonlyArray<readonly [string, string | null]> = [
+      [`http://127.0.0.1:4310/files/${id}/notes.txt`, "notes.txt"],
+      [`http://127.0.0.1:4310/files/${id}/plan.svg`, "plan.svg"],
+      [`http://127.0.0.1:4310/files/${id}/offer.pdf?download=1#page=2`, "offer.pdf"],
+      [`http://127.0.0.1:4310/files/${id}/Floor%20plan%20%28v2%29.svg`, "Floor plan (v2).svg"],
+      [`http://127.0.0.1:4310/files/${id}/%C3%9Cbersicht.md`, "Übersicht.md"],
+      [`http://127.0.0.1:4310/files/${id}/a+b.txt`, "a+b.txt"],
+      [`/files/${id}/plan.svg`, "plan.svg"],
+      ["http://127.0.0.1:4310/files/3fa9/plan.png", "plan.png"],
+      [`http://127.0.0.1:4310/files/${id}/%E0%A4%A.txt`, "%E0%A4%A.txt"],
+      [`http://127.0.0.1:4310/files/${id}/report%20%E2%80%AEfdp.txt`, "report fdp.txt"],
+      [`http://127.0.0.1:4310/files/${id}/`, null],
+      ["http://127.0.0.1:4310/files/", null],
+      [`http://127.0.0.1:4310/files/${id}/..`, null],
+      [`http://127.0.0.1:4310/files/${id}/..%2Fsecret.txt`, null],
+      [`http://127.0.0.1:4310/files/${id}/%20%20`, null],
+      ["http://127.0.0.1:4310/today", null],
+      ["https://example.com/notes.txt", null],
+      ["not a url", null],
+    ];
+    for (const [address, expected] of cases) {
+      expect(fileTitleOf(address), address).toBe(expected);
+    }
+
+    expect(shouldUseExplicitPageTitle("offer.pdf", true)).toBe(true);
+    expect(shouldUseExplicitPageTitle("photo.png (600×400)", true)).toBe(true);
+    expect(shouldUseExplicitPageTitle("127.0.0.1:4310/files/id/notes.txt", false)).toBe(false);
+    expect(shouldUseExplicitPageTitle("", true)).toBe(false);
+    expect(shouldUseExplicitPageTitle("   \u200b  ", true)).toBe(false);
   });
 
   it("remembers what someone has chosen, also after its file got damaged", () => {
