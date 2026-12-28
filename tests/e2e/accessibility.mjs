@@ -426,7 +426,7 @@ test("browser larger text (200%): badges scale proportionally, calendar entries 
   await page.getByRole("button", { name: "Expand sidebar" }).click();
   await page
     .getByRole("region", { name: "Today" })
-    .getByRole("button", { name: "Invite people to the autumn launch party" })
+    .getByRole("button", { name: "Invite people to the autumn launch party", exact: true })
     .waitFor();
   await assertNoPageOverflow("Calendar narrow layout with sidebar at 200%");
 
