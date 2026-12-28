@@ -15,6 +15,8 @@ export type {
   FindBackupOptions,
   LocalBackupHealth,
   OffsiteBackupHealth,
+  OffsiteBackupSyncSession,
+  StartOffsiteBackupSyncOptions,
   WorkspaceJsonExport,
 } from "./backup.ts";
 export {
@@ -58,8 +60,10 @@ export {
   readBackupAwareness,
   readBackupStatus,
   recordBackupFailure,
+  startOffsiteBackupSync,
   syncBackupsToOffsiteDir,
   validateBackupOffsiteSetupDir,
+  validateBackupOffsiteSetupDirAsync,
   validateComputerName,
   verifyPartialBackupFile,
   verifySqliteBackup,
@@ -156,6 +160,18 @@ export {
 } from "./mirrorPaths.ts";
 export type { ModuleDisabledMessageOptions } from "./modules.ts";
 export { formatModuleDisabledMessage } from "./modules.ts";
+export type {
+  BackupsDoneEvent,
+  FirstBackupLandedEvent,
+  OffsiteWorkerTestHooks,
+} from "./offsiteWorkerClient.ts";
+export {
+  cancelOffsiteWorkersForDb,
+  getActiveOffsiteSyncProgress,
+  isOffsiteFolderHanging,
+  setOffsiteWorkerTestHooks,
+  shutdownOffsiteWorkers,
+} from "./offsiteWorkerClient.ts";
 export type { MarkdownToPlainTextOptions } from "./plainText.ts";
 export { markdownToPlainText, toMarkdown } from "./plainText.ts";
 export {

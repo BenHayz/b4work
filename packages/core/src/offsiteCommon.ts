@@ -1,0 +1,286 @@
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, openSync, readSync } from "node:fs";
+import { lstat, open, rename, rm } from "node:fs/promises";
+import { B4WorkError } from "./errors.ts";
+
+/*
+ * Zero-external-dependency helpers shared between `@b4work/core` and the isolated
+ * `offsiteWorker` child process so the worker boots quickly without loading zod or SQLite
+ * unless actually needed.
+ */
+
+export const BACKUP_FILE_RE =
+  /^b4work-(?:pre-restore-(?:corrupt-)?|before-upgrade-)?\d{4}-\d{2}-\d{2}-\d{6}(?:-\d+)?\.sqlite$/;
+
+export const STORED_FILE_NAME_RE = /^[0-9a-f]{32}(?:\.[a-z0-9]{1,10})?$/;
+
+export const IGNORED_OS_METADATA = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
+
+export const SQLITE_HEADER = Buffer.from("SQLite format 3\0", "ascii");
+
+export const OFFSITE_IO_TIMEOUT_MS = 15_000;
+export const OFFSITE_STATUS_TIMEOUT_MS = 5_000;
+export const OFFSITE_TIMEOUT_MESSAGE =
+  "The folder for backup copies didn't respond in time. Check that the disk or cloud drive is connected.";
+export const OFFSITE_NOT_ANSWERING_MESSAGE =
+  "The folder for backup copies isn't answering right now. Check that the disk or cloud drive is connected.";
+
+export const DEFAULT_COPY_CHUNK_BYTES = 1024 * 1024;
+
+const CONTROL_CHARS_RE = /[\p{Cc}\p{Cf}]/u;
+
+export type OffsiteBackupInvalidReason = "empty" | "invalid";
+export type OffsiteBackupSource = "local" | "offsite" | "folder";
+
+export interface OffsiteBackupEntry {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+  invalidReason?: OffsiteBackupInvalidReason;
+  computerName?: string | null;
+  source?: OffsiteBackupSource;
+  locationKey?: string;
+}
+
+/** True when an existing subfolder inside a backup copies directory is safe to scan (1 level deep). */
+export function isSafeComputerSubdirName(name: string): boolean {
+  if (typeof name !== "string" || name.length === 0 || name.length > 128) return false;
+  if (name.startsWith(".")) return false;
+  if (name.includes("/") || name.includes("\\") || CONTROL_CHARS_RE.test(name)) return false;
+  if (name.toLowerCase() === "files") return false;
+  return true;
+}
+
+export function isValidBackupFilename(filename: string): boolean {
+  return BACKUP_FILE_RE.test(filename);
+}
+
+export function locationKeyForBackup(
+  source: OffsiteBackupSource,
+  filename: string,
+  computerName?: string | null,
+): string {
+  if (source === "local") return `local:${filename}`;
+  return computerName ? `${source}:${computerName}/${filename}` : `${source}:${filename}`;
+}
+
+/** When a backup was made, from its name: copying or syncing a file changes its own date. */
+export function backupTime(filename: string): Date | null {
+  const m = /(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+)?\.sqlite$/.exec(filename);
+  if (!m) return null;
+  const time = new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}`); // Without a zone, so local time
+  return Number.isNaN(time.getTime()) ? null : time;
+}
+
+export function backupChronologyKey(filename: string): { stamp: string; suffix: number } {
+  const m = /(\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.sqlite$/.exec(filename);
+  return {
+    stamp: m?.[1] ?? "",
+    suffix: m?.[2] ? Number(m[2]) : 0,
+  };
+}
+
+export function sortBackupEntries<T extends OffsiteBackupEntry>(
+  entries: Array<T & { mtimeMs: number }>,
+): T[] {
+  return entries
+    .sort((a, b) => {
+      const ka = backupChronologyKey(a.filename);
+      const kb = backupChronologyKey(b.filename);
+      if (ka.stamp !== kb.stamp) return ka.stamp > kb.stamp ? -1 : 1;
+      if (ka.suffix !== kb.suffix) return kb.suffix - ka.suffix;
+      if (a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs;
+      const ca = a.computerName ?? "";
+      const cb = b.computerName ?? "";
+      if (ca !== cb) return ca < cb ? -1 : 1;
+      return a.filename > b.filename ? -1 : a.filename < b.filename ? 1 : 0;
+    })
+    .map(({ mtimeMs: _mtimeMs, ...info }) => info as unknown as T);
+}
+
+export function hasSqliteMagicHeader(filePath: string): boolean {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, "r");
+    const buf = Buffer.alloc(16);
+    const bytesRead = readSync(fd, buf, 0, 16, 0);
+    return bytesRead === 16 && buf.equals(SQLITE_HEADER);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function inspectBackupFileValidity(
+  fullPath: string,
+  sizeBytes: number,
+): OffsiteBackupInvalidReason | undefined {
+  if (sizeBytes === 0) return "empty";
+  if (sizeBytes < 100 || !hasSqliteMagicHeader(fullPath)) return "invalid";
+  return undefined;
+}
+
+export function offsiteCollisionCandidates(filename: string, maxAttempts = 100): string[] {
+  const candidates = [filename];
+  const m =
+    /^(b4work-(?:pre-restore-(?:corrupt-)?|before-upgrade-)?\d{4}-\d{2}-\d{2}-\d{6})(?:-(\d+))?\.sqlite$/.exec(
+      filename,
+    );
+  if (!m?.[1]) return candidates;
+  const stem = m[1];
+  const start = m[2] ? Number(m[2]) + 1 : 1;
+  for (let i = start; i < start + maxAttempts; i += 1) {
+    candidates.push(`${stem}-${i}.sqlite`);
+  }
+  return candidates;
+}
+
+export function idOfBytes(content: Uint8Array): string {
+  return createHash("sha256").update(content).digest("hex").slice(0, 32);
+}
+
+export async function hashFileChunkedAsync(
+  filePath: string,
+  options: { chunkBytes?: number; onChunk?: () => void } = {},
+): Promise<string> {
+  const chunkSize = options.chunkBytes ?? DEFAULT_COPY_CHUNK_BYTES;
+  const hash = createHash("sha256");
+  const handle = await open(filePath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(chunkSize);
+    while (true) {
+      const { bytesRead } = await handle.read(buf, 0, chunkSize, null);
+      if (bytesRead === 0) break;
+      hash.update(bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead));
+      options.onChunk?.();
+    }
+    return hash.digest("hex");
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Copies a local file atomically into `dstPath` via a `.partial` file in chunks, calling
+ * `onChunk` after every written chunk so a slow disk resets the inactivity watchdog instead of
+ * timing out on large files.
+ */
+export async function copyFileChunkedAtomicAsync(
+  srcPath: string,
+  dstPath: string,
+  options: { chunkBytes?: number; onChunk?: () => void } = {},
+): Promise<void> {
+  const chunkSize = options.chunkBytes ?? DEFAULT_COPY_CHUNK_BYTES;
+  const partialPath = `${dstPath}.${randomUUID().slice(0, 8)}.partial`;
+  let srcHandle: Awaited<ReturnType<typeof open>> | null = null;
+  let dstHandle: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    srcHandle = await open(srcPath, "r");
+    dstHandle = await open(partialPath, "wx", 0o600);
+    const buf = Buffer.allocUnsafe(chunkSize);
+    while (true) {
+      const { bytesRead } = await srcHandle.read(buf, 0, chunkSize, null);
+      if (bytesRead === 0) break;
+      let written = 0;
+      while (written < bytesRead) {
+        const res = await dstHandle.write(buf, written, bytesRead - written);
+        written += res.bytesWritten;
+      }
+      options.onChunk?.();
+    }
+    await dstHandle.close();
+    dstHandle = null;
+    await srcHandle.close();
+    srcHandle = null;
+
+    try {
+      const targetLst = await lstat(dstPath);
+      if (targetLst.isSymbolicLink() || !targetLst.isFile()) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "Refusing to overwrite symlink or non-file in off-site folder",
+        );
+      }
+    } catch (err) {
+      if (err instanceof B4WorkError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+
+    await rename(partialPath, dstPath);
+  } finally {
+    if (dstHandle) {
+      try {
+        await dstHandle.close();
+      } catch {
+        // Ignore close errors during cleanup
+      }
+    }
+    if (srcHandle) {
+      try {
+        await srcHandle.close();
+      } catch {
+        // Ignore close errors during cleanup
+      }
+    }
+    try {
+      await rm(partialPath, { force: true });
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+/**
+ * Writes an in-memory buffer atomically into `dstPath` via a `.part` file in chunks, calling
+ * `onChunk` after every written chunk so progress-based inactivity timers stay fresh on slow disks.
+ */
+export async function writeBufferChunkedAtomicAsync(
+  dstPath: string,
+  content: Uint8Array,
+  options: { chunkBytes?: number; onChunk?: () => void; signal?: AbortSignal } = {},
+): Promise<void> {
+  const chunkSize = options.chunkBytes ?? DEFAULT_COPY_CHUNK_BYTES;
+  const partPath = `${dstPath}.${randomUUID()}.part`;
+  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    handle = await open(partPath, "wx", 0o600);
+    let offset = 0;
+    while (offset < content.byteLength) {
+      if (options.signal?.aborted) {
+        throw new Error("Copy canceled");
+      }
+      const end = Math.min(offset + chunkSize, content.byteLength);
+      let written = 0;
+      const sliceLen = end - offset;
+      while (written < sliceLen) {
+        const res = await handle.write(content, offset + written, sliceLen - written);
+        written += res.bytesWritten;
+      }
+      offset = end;
+      options.onChunk?.();
+    }
+    await handle.close();
+    handle = null;
+    await rename(partPath, dstPath);
+  } finally {
+    if (handle) {
+      try {
+        await handle.close();
+      } catch {
+        // Ignore close errors during cleanup
+      }
+    }
+    try {
+      await rm(partPath, { force: true });
+    } catch {
+      // Ignore cleanup errors on read-only/disconnected folders
+    }
+  }
+}

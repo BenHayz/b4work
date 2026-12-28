@@ -590,6 +590,55 @@ describe("Settings", () => {
       );
       expect(syncOffsite).not.toHaveBeenCalled();
     });
+
+    it("shows live file copy progress, disables duplicate copy clicks, and never shows bogus missing-file counts when a folder doesn't answer", async () => {
+      vi.mocked(api.getBackupOffsite).mockResolvedValue({
+        offsite: offsite({
+          config: { dir: DRIVE, autoCopy: true, lastSyncedAt: at(22, 12), lastError: null },
+          totalLocalCount: 2,
+          syncedCount: 2,
+          totalFiles: 40,
+          syncedFiles: 12,
+          destinationAccessible: true,
+          copyProgress: {
+            phase: "files",
+            copiedBackups: 2,
+            totalBackups: 2,
+            copiedFiles: 12,
+            totalFiles: 40,
+          },
+        }),
+      });
+      openSettings("backups");
+
+      expect(await screen.findByText("Copying files: 12 of 40 copied")).toBeTruthy();
+      const copyBtn = screen.getByRole<HTMLButtonElement>("button", { name: "Copying…" });
+      expect(copyBtn.disabled).toBe(true);
+      expect(screen.queryByText(/not copied yet/i)).toBeNull();
+
+      cleanup();
+
+      // When the folder isn't answering, show the live statusError and NEVER claim "41 files not copied yet".
+      vi.mocked(api.getBackupOffsite).mockResolvedValue({
+        offsite: offsite({
+          config: { dir: DRIVE, autoCopy: true, lastSyncedAt: at(22, 12), lastError: null },
+          totalLocalCount: 2,
+          syncedCount: 0,
+          totalFiles: 41,
+          syncedFiles: 0,
+          destinationAccessible: false,
+          filesCountUnknown: true,
+          statusError:
+            "The folder for backup copies isn't answering right now. Check that the disk or cloud drive is connected.",
+        }),
+      });
+      openSettings("backups");
+
+      expect(
+        await screen.findByText(/The folder for backup copies isn't answering right now/i),
+      ).toBeTruthy();
+      expect(screen.queryByText(/41 files not copied yet/i)).toBeNull();
+    });
   });
 
   it("turns a module on in some Spaces only, which you can undo", async () => {

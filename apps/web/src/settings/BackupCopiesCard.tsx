@@ -1,8 +1,8 @@
-import type { BackupOffsiteStatus } from "@b4work/contracts";
+import type { BackupOffsiteCopyProgress, BackupOffsiteStatus } from "@b4work/contracts";
 import { describeCounts } from "@b4work/contracts/words";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
@@ -35,6 +35,16 @@ const describeAmount = (backups: number, files: number) =>
     [files, "file"],
   ]);
 
+function describeCopyProgress(progress: BackupOffsiteCopyProgress): string {
+  if (progress.phase === "files" && progress.totalFiles > 0) {
+    return `Copying files: ${progress.copiedFiles} of ${progress.totalFiles} copied`;
+  }
+  if (progress.phase === "backups" && progress.totalBackups > 0) {
+    return `Copying backups: ${progress.copiedBackups} of ${progress.totalBackups} copied`;
+  }
+  return "Copying to this folder…";
+}
+
 function useCopyNow() {
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -43,8 +53,22 @@ function useCopyNow() {
     onSuccess: ({ result, offsite }) => {
       queryClient.setQueryData(queryKeys.backupOffsite(), { offsite });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
-      const amount = describeAmount(result.copied.length, result.copiedFiles);
       const [problem] = result.failed;
+      if (result.filesInProgress && !problem) {
+        const backupsAmount = describeCounts([[result.copied.length, "backup"]]);
+        toast.push({
+          tone: "success",
+          message: result.createdFolder
+            ? backupsAmount
+              ? `Created the folder and copied ${backupsAmount}. Copying your files…`
+              : "Created the folder. Copying your files…"
+            : backupsAmount
+              ? `Copied ${backupsAmount}. Copying your files…`
+              : "Copying your files…",
+        });
+        return;
+      }
+      const amount = describeAmount(result.copied.length, result.copiedFiles);
       toast.push(
         problem
           ? { tone: "error", message: `Copied ${amount || "nothing"}. Failed: ${problem.error}` }
@@ -69,14 +93,24 @@ function useCopyNow() {
 function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChange: () => void }) {
   const { offsite } = props;
   const { config, destinations, destinationAccessible, syncedCount, syncedFiles } = offsite;
+  const copyProgress = offsite.copyProgress ?? null;
   const queryClient = useQueryClient();
   const toast = useToast();
   const copyNow = useCopyNow();
   const nameId = useId();
   const [computerName, setComputerName] = useState(config.computerName ?? "");
+  const wasCopying = useRef(false);
   useEffect(() => {
     setComputerName(config.computerName ?? "");
   }, [config.computerName]);
+  useEffect(() => {
+    if (copyProgress !== null) {
+      wasCopying.current = true;
+    } else if (wasCopying.current) {
+      wasCopying.current = false;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    }
+  }, [copyProgress, queryClient]);
 
   const update = useMutation({
     mutationFn: (input: { dir?: null; autoCopy?: boolean; computerName?: string }) =>
@@ -92,11 +126,13 @@ function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChan
     },
   });
   const drive = destinations.find((d) => props.dir.toLowerCase().startsWith(d.path.toLowerCase()));
+  const missingBackups = describeCounts([[offsite.totalLocalCount - syncedCount, "backup"]]);
   const missing = describeAmount(
     offsite.totalLocalCount - syncedCount,
     offsite.totalFiles - syncedFiles,
   );
-  const busy = copyNow.isPending || update.isPending;
+  const isCopying = copyNow.isPending || copyProgress !== null;
+  const busy = isCopying || update.isPending;
   const trimmedName = computerName.trim();
   const nameChanged = trimmedName.length > 0 && trimmedName !== (config.computerName ?? "");
 
@@ -111,10 +147,23 @@ function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChan
             <span className="font-mono text-ink-primary">{config.computerName}</span>
           </p>
         )}
-        {!destinationAccessible ? (
+        {copyProgress ? (
+          <p role="status" aria-live="polite" className="mt-1.5 text-ink-secondary">
+            {describeCopyProgress(copyProgress)}
+          </p>
+        ) : !destinationAccessible ? (
           <p className="mt-1.5 text-warning">
-            {config.lastError ??
+            {offsite.statusError ??
+              config.lastError ??
               "This folder can't be found right now. Reconnect the disk or cloud drive, or choose another folder."}
+          </p>
+        ) : offsite.filesCountUnknown ? (
+          <p className="mt-1.5 text-ink-secondary">
+            {missingBackups
+              ? `${missingBackups} not copied yet`
+              : `${describeCounts([[syncedCount, "backup"]]) || "Nothing"} copied`}
+            {" · Couldn't check your files right now"}
+            {config.lastSyncedAt && ` · last copied: ${formatMoment(config.lastSyncedAt)}`}
           </p>
         ) : (
           <p className="mt-1.5 text-ink-secondary">
@@ -124,7 +173,7 @@ function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChan
             {config.lastSyncedAt && ` · last copied: ${formatMoment(config.lastSyncedAt)}`}
           </p>
         )}
-        {config.lastError && destinationAccessible && (
+        {config.lastError && destinationAccessible && !copyProgress && (
           <p className="mt-1 text-warning">Last time it failed: {config.lastError}</p>
         )}
       </div>
@@ -173,7 +222,7 @@ function ChosenFolder(props: { offsite: BackupOffsiteStatus; dir: string; onChan
           onClick={() => copyNow.mutate(undefined)}
           className={SECONDARY_BUTTON}
         >
-          {copyNow.isPending ? "Copying…" : "Copy now"}
+          {isCopying ? "Copying…" : "Copy now"}
         </button>
         <button type="button" disabled={busy} onClick={props.onChange} className={SECONDARY_BUTTON}>
           Change folder
