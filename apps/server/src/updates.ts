@@ -529,15 +529,10 @@ export function defaultLaunchInstaller(params: DetachedInstallerParams): void {
 
 let cachedDefaultRepository: { repository: string; source: "package" | "git" } | null | undefined;
 
-function detectDefaultRepositoryUncached(): {
+function detectDefaultRepositoryFromDisk(): {
   repository: string;
   source: "package" | "git";
 } | null {
-  const fromEnv = process.env.B4WORK_UPDATE_REPO;
-  if (fromEnv) {
-    const normalized = normalizeGithubRepo(fromEnv);
-    if (normalized) return { repository: normalized, source: "package" };
-  }
   if (RELEASE_MANIFEST_PATH && existsSync(RELEASE_MANIFEST_PATH)) {
     try {
       const manifest = JSON.parse(readFileSync(RELEASE_MANIFEST_PATH, "utf8")) as {
@@ -577,11 +572,114 @@ function detectDefaultRepositoryUncached(): {
   return null;
 }
 
-function detectDefaultRepository(): { repository: string; source: "package" | "git" } | null {
+/** Detects the default GitHub `owner/repo` from `B4WORK_UPDATE_REPO`, the release manifest, or git. */
+export function detectDefaultRepository(): {
+  repository: string;
+  source: "package" | "git";
+} | null {
+  const fromEnv = process.env.B4WORK_UPDATE_REPO;
+  if (fromEnv) {
+    const normalized = normalizeGithubRepo(fromEnv);
+    if (normalized) return { repository: normalized, source: "package" };
+  }
   if (cachedDefaultRepository === undefined) {
-    cachedDefaultRepository = detectDefaultRepositoryUncached();
+    cachedDefaultRepository = detectDefaultRepositoryFromDisk();
   }
   return cachedDefaultRepository;
+}
+
+/** Evaluates a raw GitHub Releases fetch result into a normalized update-check summary. */
+export function evaluateReleaseFetch(
+  result: ReleaseFetchResult,
+  params: { currentVersion: string; repository: string; checkedAt: string },
+): UpdateCheckCache {
+  const { currentVersion, repository, checkedAt } = params;
+  if (result.kind === "not_found") {
+    return {
+      state: "unavailable",
+      currentVersion,
+      repository,
+      checkedAt,
+      latestVersion: null,
+      tag: null,
+      releaseUrl: null,
+      publishedAt: null,
+      notesMd: null,
+      installCommand: null,
+      message: `No published releases found for ${repository} yet.`,
+    };
+  }
+  if (result.kind === "rate_limited") {
+    return {
+      state: "error",
+      currentVersion,
+      repository,
+      checkedAt,
+      latestVersion: null,
+      tag: null,
+      releaseUrl: null,
+      publishedAt: null,
+      notesMd: null,
+      installCommand: null,
+      message: "GitHub rate limit reached. Try again later.",
+    };
+  }
+  if (result.kind === "error") {
+    return {
+      state: "error",
+      currentVersion,
+      repository,
+      checkedAt,
+      latestVersion: null,
+      tag: null,
+      releaseUrl: null,
+      publishedAt: null,
+      notesMd: null,
+      installCommand: null,
+      message: result.message,
+    };
+  }
+  const { release } = result;
+  const semver = parseSemver(release.tagName);
+  if (release.draft || release.prerelease || !semver || semver.prerelease !== null) {
+    return {
+      state: "unavailable",
+      currentVersion,
+      repository,
+      checkedAt,
+      latestVersion: null,
+      tag: null,
+      releaseUrl: null,
+      publishedAt: null,
+      notesMd: null,
+      installCommand: null,
+      message: `No stable release found for ${repository} yet.`,
+    };
+  }
+  const latestVersion = `${semver.major}.${semver.minor}.${semver.patch}`;
+  const newer = isNewerVersion(latestVersion, currentVersion);
+  const notesTrimmed = release.body.trim();
+  const notesMd =
+    notesTrimmed.length > MAX_RELEASE_NOTES_CHARS
+      ? `${notesTrimmed.slice(0, MAX_RELEASE_NOTES_CHARS)}…`
+      : notesTrimmed || null;
+  const installCommand =
+    newer && release.hasTarballAsset
+      ? `npx --yes https://github.com/${repository}/releases/download/${encodeURIComponent(release.tagName)}/b4work.tgz install`
+      : null;
+  return {
+    state: newer ? "update_available" : "up_to_date",
+    currentVersion,
+    repository,
+    checkedAt,
+    latestVersion,
+    tag: release.tagName,
+    releaseUrl: release.htmlUrl,
+    publishedAt: release.publishedAt,
+    notesMd,
+    installCommand,
+    message: null,
+  };
 }
 
 function detectSelfInstallSupport(dbPath: string): SelfInstallSupport {
@@ -924,94 +1022,7 @@ export function createUpdateChecker(
     }
 
     const result = await fetcher(repository, signal);
-    let cache: UpdateCheckCache;
-
-    if (result.kind === "not_found") {
-      cache = {
-        state: "unavailable",
-        currentVersion,
-        repository,
-        checkedAt,
-        latestVersion: null,
-        tag: null,
-        releaseUrl: null,
-        publishedAt: null,
-        notesMd: null,
-        installCommand: null,
-        message: `No published releases found for ${repository} yet.`,
-      };
-    } else if (result.kind === "rate_limited") {
-      cache = {
-        state: "error",
-        currentVersion,
-        repository,
-        checkedAt,
-        latestVersion: null,
-        tag: null,
-        releaseUrl: null,
-        publishedAt: null,
-        notesMd: null,
-        installCommand: null,
-        message: "GitHub rate limit reached. Try again later.",
-      };
-    } else if (result.kind === "error") {
-      cache = {
-        state: "error",
-        currentVersion,
-        repository,
-        checkedAt,
-        latestVersion: null,
-        tag: null,
-        releaseUrl: null,
-        publishedAt: null,
-        notesMd: null,
-        installCommand: null,
-        message: result.message,
-      };
-    } else {
-      const { release } = result;
-      const semver = parseSemver(release.tagName);
-      if (release.draft || release.prerelease || !semver || semver.prerelease !== null) {
-        cache = {
-          state: "unavailable",
-          currentVersion,
-          repository,
-          checkedAt,
-          latestVersion: null,
-          tag: null,
-          releaseUrl: null,
-          publishedAt: null,
-          notesMd: null,
-          installCommand: null,
-          message: `No stable release found for ${repository} yet.`,
-        };
-      } else {
-        const latestVersion = `${semver.major}.${semver.minor}.${semver.patch}`;
-        const newer = isNewerVersion(latestVersion, currentVersion);
-        const notesTrimmed = release.body.trim();
-        const notesMd =
-          notesTrimmed.length > MAX_RELEASE_NOTES_CHARS
-            ? `${notesTrimmed.slice(0, MAX_RELEASE_NOTES_CHARS)}…`
-            : notesTrimmed || null;
-        const installCommand =
-          newer && release.hasTarballAsset
-            ? `npx --yes https://github.com/${repository}/releases/download/${encodeURIComponent(release.tagName)}/b4work.tgz install`
-            : null;
-        cache = {
-          state: newer ? "update_available" : "up_to_date",
-          currentVersion,
-          repository,
-          checkedAt,
-          latestVersion,
-          tag: release.tagName,
-          releaseUrl: release.htmlUrl,
-          publishedAt: release.publishedAt,
-          notesMd,
-          installCommand,
-          message: null,
-        };
-      }
-    }
+    const cache = evaluateReleaseFetch(result, { currentVersion, repository, checkedAt });
 
     saveUpdateCache(core, cache);
     if (cache.state !== "update_available" && !isInstallActive()) {

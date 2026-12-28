@@ -1,10 +1,10 @@
-import { describe, expect, it } from "vitest";
 import {
   computeLineDiff,
   extractPureAppend,
   formatLineDiffSummary,
   groupDiffParts,
-} from "../lib/lineDiff.ts";
+} from "@b4work/contracts/textDiff";
+import { describe, expect, it } from "vitest";
 
 describe("computeLineDiff", () => {
   it("reports zero changes for identical or empty strings", () => {

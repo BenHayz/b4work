@@ -1,6 +1,8 @@
+import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import {
   type AboutPayload,
@@ -10,15 +12,21 @@ import {
   parseSemver,
   type UpdateStatus,
 } from "@b4work/contracts";
-import { B4WorkCore, buildWorkspaceJsonExport } from "@b4work/core";
+import { B4WorkCore, buildWorkspaceJsonExport, updateUpdateSettings } from "@b4work/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
+import { helpText } from "../cli-help.ts";
+import { type CliUpdateInstallerParams, runUpdateCommand } from "../cli-update.ts";
+import { usualDbPath } from "../paths.ts";
 import {
   createUpdateChecker,
   type DetachedInstallerParams,
   type ReleaseFetchResult,
 } from "../updates.ts";
 import { extractReleaseTarball } from "../updateTarball.ts";
+
+const execFileAsync = promisify(execFile);
+const CLI_ENTRY = resolve(import.meta.dirname, "../cli.ts");
 
 const AUTH_TOKEN = "updates-test-human-token-0123456789";
 const AGENT_TOKEN = "updates-test-agent-token-0123456789";
@@ -675,5 +683,320 @@ describe("update checker and /api/about routes", () => {
     } finally {
       badDownload.core.close();
     }
+  });
+});
+
+describe("b4work update CLI command", () => {
+  function captureIo() {
+    let stdout = "";
+    let stderr = "";
+    return {
+      io: {
+        stdout: (text: string) => {
+          stdout += text;
+        },
+        stderr: (text: string) => {
+          stderr += text;
+        },
+      },
+      out: () => stdout,
+      err: () => stderr,
+    };
+  }
+
+  it("documents `b4work update` in plain language and blocks source checkouts without touching the network", async () => {
+    const help = helpText("update");
+    expect(help).toContain("Check for a newer version of B4Work and install it");
+    expect(help).toContain("--check");
+    expect(help).toContain("--json");
+    expect(help).toContain("GitHub Releases");
+
+    const fakeHome = makeTempDir();
+    const fetchCalls = vi.fn<() => Promise<ReleaseFetchResult>>();
+    const buf = captureIo();
+    const code = await runUpdateCommand({
+      dbPath: usualDbPath(fakeHome),
+      home: fakeHome,
+      releaseDir: null,
+      fetchLatestRelease: fetchCalls,
+      io: buf.io,
+    });
+    expect(code).toBe(1);
+    expect(fetchCalls).not.toHaveBeenCalled();
+    expect(buf.err()).toContain("This is the source code");
+    expect(buf.err()).toContain("pnpm install:app");
+    expect(buf.err()).toContain("b4work update --check");
+
+    // Also verify the real CLI entrypoint blocks `cli.ts update` in a source checkout
+    let exitCode = 0;
+    let stderr = "";
+    try {
+      await execFileAsync(process.execPath, [CLI_ENTRY, "update"], {
+        env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, B4WORK_DB_PATH: "" },
+      });
+    } catch (err) {
+      const e = err as { code?: number; stderr?: string };
+      exitCode = Number(e.code ?? 1);
+      stderr = e.stderr ?? "";
+    }
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("This is the source code");
+    expect(existsSync(join(fakeHome, ".b4work"))).toBe(false);
+  });
+
+  it("respects installed-app data boundaries and sudo checks before touching the network", async () => {
+    const fakeHome = makeTempDir();
+    const customDb = join(fakeHome, "other.sqlite");
+    const fetchCalls = vi.fn<() => Promise<ReleaseFetchResult>>();
+
+    const customBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath: customDb,
+        home: fakeHome,
+        releaseDir: join(fakeHome, "release"),
+        fetchLatestRelease: fetchCalls,
+        io: customBuf.io,
+      }),
+    ).toBe(1);
+    expect(fetchCalls).not.toHaveBeenCalled();
+    expect(customBuf.err()).toContain("B4WORK_DB_PATH or --db can't be set here");
+
+    const sudoBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath: usualDbPath(fakeHome),
+        home: fakeHome,
+        releaseDir: join(fakeHome, "release"),
+        sudoUser: "alex",
+        fetchLatestRelease: fetchCalls,
+        io: sudoBuf.io,
+      }),
+    ).toBe(1);
+    expect(fetchCalls).not.toHaveBeenCalled();
+    expect(sudoBuf.err()).toContain("without sudo");
+  });
+
+  it("checks for updates in `--check` mode (plain text and JSON) and handles offline/rate-limit errors", async () => {
+    const fakeHome = makeTempDir();
+    const customDb = join(fakeHome, "dev.sqlite");
+
+    const newerBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath: customDb,
+        home: fakeHome,
+        releaseDir: null,
+        checkOnly: true,
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "git" },
+        fetchLatestRelease: async () => ({
+          kind: "ok",
+          release: {
+            tagName: "v1.9.0",
+            htmlUrl: "https://github.com/example/b4work/releases/tag/v1.9.0",
+            publishedAt: "2027-01-15T10:00:00Z",
+            body: "- New things",
+            draft: false,
+            prerelease: false,
+            hasTarballAsset: true,
+          },
+        }),
+        io: newerBuf.io,
+      }),
+    ).toBe(0);
+    expect(newerBuf.out()).toContain("B4Work 1.9.0 is available (you have 1.8.0).");
+    expect(newerBuf.out()).toContain("pnpm install:app");
+
+    const jsonBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath: usualDbPath(fakeHome),
+        home: fakeHome,
+        releaseDir: join(fakeHome, "release"),
+        checkOnly: true,
+        json: true,
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        fetchLatestRelease: async () => ({
+          kind: "ok",
+          release: {
+            tagName: "v1.9.0",
+            htmlUrl: "https://github.com/example/b4work/releases/tag/v1.9.0",
+            publishedAt: "2027-01-15T10:00:00Z",
+            body: "",
+            draft: false,
+            prerelease: false,
+            hasTarballAsset: true,
+          },
+        }),
+        io: jsonBuf.io,
+      }),
+    ).toBe(0);
+    expect(JSON.parse(jsonBuf.out())).toMatchObject({
+      status: "update_available",
+      currentVersion: "1.8.0",
+      latestVersion: "1.9.0",
+      tag: "v1.9.0",
+      canInstall: true,
+    });
+
+    const rateBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath: customDb,
+        home: fakeHome,
+        releaseDir: null,
+        checkOnly: true,
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "git" },
+        fetchLatestRelease: async () => ({ kind: "rate_limited" }),
+        io: rateBuf.io,
+      }),
+    ).toBe(1);
+    expect(rateBuf.err()).toContain("rate limit");
+  });
+
+  it("downloads, verifies, installs, cleans up staging, and handles rollback/tampered/custom-repo failures", async () => {
+    const fakeHome = makeTempDir();
+    const dbPath = usualDbPath(fakeHome);
+    const releaseDir = join(fakeHome, "release");
+    const installedRelease = {
+      kind: "ok" as const,
+      release: {
+        tagName: "v1.9.0",
+        htmlUrl: "https://github.com/example/b4work/releases/tag/v1.9.0",
+        publishedAt: "2027-01-15T10:00:00Z",
+        body: "- CLI updater",
+        draft: false,
+        prerelease: false,
+        hasTarballAsset: true,
+      },
+    };
+
+    // 1. Already up to date -> exit 0 without downloading
+    const downloadSpy = vi.fn();
+    const upToDateBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath,
+        home: fakeHome,
+        releaseDir,
+        currentVersion: "1.9.0",
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        fetchLatestRelease: async () => installedRelease,
+        downloadReleaseTarball: downloadSpy,
+        io: upToDateBuf.io,
+      }),
+    ).toBe(0);
+    expect(downloadSpy).not.toHaveBeenCalled();
+    expect(upToDateBuf.out()).toBe("B4Work 1.9.0 is already up to date.\n");
+
+    // 2. Successful download -> verify -> install -> staging cleaned up
+    const seenInvocations: CliUpdateInstallerParams[] = [];
+    const okBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath,
+        home: fakeHome,
+        releaseDir,
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        fetchLatestRelease: async () => installedRelease,
+        downloadReleaseTarball: async () => buildValidReleaseTarball("1.9.0"),
+        runInstaller: async (params) => {
+          seenInvocations.push(params);
+          expect(existsSync(params.cliPath)).toBe(true);
+          return {
+            code: 0,
+            stdout: "B4Work 1.9.0 is running at http://127.0.0.1:4310\n",
+            stderr: "",
+          };
+        },
+        io: okBuf.io,
+      }),
+    ).toBe(0);
+    expect(seenInvocations).toHaveLength(1);
+    expect(existsSync(seenInvocations[0]?.stagingDir ?? "")).toBe(false);
+    expect(okBuf.out()).toContain("Updated B4Work from 1.8.0 to 1.9.0.");
+    expect(okBuf.out()).toContain("B4Work 1.9.0 is running at http://127.0.0.1:4310");
+
+    // 3. Corrupted tarball is rejected before running the installer
+    const installerSpy = vi.fn();
+    const badTarBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath,
+        home: fakeHome,
+        releaseDir,
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        fetchLatestRelease: async () => installedRelease,
+        downloadReleaseTarball: async () => Buffer.from("not-a-tarball"),
+        runInstaller: installerSpy,
+        io: badTarBuf.io,
+      }),
+    ).toBe(1);
+    expect(installerSpy).not.toHaveBeenCalled();
+    expect(badTarBuf.err()).toMatch(/corrupted/i);
+
+    // 4. Installer failure surfaces rollback message cleanly
+    const failInstallBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath,
+        home: fakeHome,
+        releaseDir,
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        fetchLatestRelease: async () => installedRelease,
+        downloadReleaseTarball: async () => buildValidReleaseTarball("1.9.0"),
+        runInstaller: async () => ({
+          code: 1,
+          stdout: "",
+          stderr: "Error: B4Work did not start.\nThe version you had is running again.\n",
+        }),
+        io: failInstallBuf.io,
+      }),
+    ).toBe(1);
+    expect(failInstallBuf.err()).toContain("The version you had is running again.");
+
+    // 5. Custom repository setting in SQLite is respected read-only and blocks auto-install
+    const core = new B4WorkCore(dbPath);
+    updateUpdateSettings(core, { repository: "alex/custom-fork" });
+    core.close();
+
+    const customRepoBuf = captureIo();
+    expect(
+      await runUpdateCommand({
+        dbPath,
+        home: fakeHome,
+        releaseDir,
+        currentVersion: "1.8.0",
+        defaultRepository: { repository: "example/b4work", source: "package" },
+        fetchLatestRelease: async (repo) => {
+          expect(repo).toBe("alex/custom-fork");
+          return {
+            kind: "ok",
+            release: {
+              tagName: "v1.9.0",
+              htmlUrl: "https://github.com/alex/custom-fork/releases/tag/v1.9.0",
+              publishedAt: null,
+              body: "",
+              draft: false,
+              prerelease: false,
+              hasTarballAsset: true,
+            },
+          };
+        },
+        downloadReleaseTarball: downloadSpy,
+        io: customRepoBuf.io,
+      }),
+    ).toBe(1);
+    expect(downloadSpy).not.toHaveBeenCalled();
+    expect(customRepoBuf.err()).toContain("built-in release source");
+    expect(customRepoBuf.err()).toContain(
+      "npx --yes https://github.com/alex/custom-fork/releases/download/v1.9.0/b4work.tgz install",
+    );
   });
 });
