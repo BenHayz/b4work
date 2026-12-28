@@ -2377,9 +2377,10 @@ describe("B4Work daemon HTTP API & security", () => {
       expect(r.status).toBe(403);
     }
 
-    // Opus v1.1.0 SF-1: agent token cannot queue status create/update/delete proposals (422)
+    // #147: agents may queue status create/update/delete proposals (201 pending, never auto-executed),
+    // while direct calls remain 403 and blocked commands like modules.set remain 422
     for (const [commandId, payload] of [
-      ["statuses.create", { spaceId: spU.space.id, name: "Rogue", group: "todo" }],
+      ["statuses.create", { spaceId: spU.space.id, name: "Review", group: "in_progress" }],
       ["statuses.update", { id: stTodo.id, name: "Renamed" }],
       ["statuses.delete", { id: stDone.id, fallbackStatusId: stTodo.id }],
     ] as const) {
@@ -2393,8 +2394,21 @@ describe("B4Work daemon HTTP API & security", () => {
           payload,
         }),
       });
-      expect(pRes.status).toBe(422);
+      expect(pRes.status).toBe(201);
+      const pJson = (await pRes.json()) as { proposal: { status: string }; autoApproved: boolean };
+      expect(pJson.proposal.status).toBe("pending");
+      expect(pJson.autoApproved).toBe(false);
     }
+    const blockedModProp = await app.request("/api/proposals", {
+      method: "POST",
+      headers: agentHeaders,
+      body: JSON.stringify({
+        commandId: "modules.set",
+        title: "Try modules.set",
+        payload: { moduleId: "agents", globalMode: "enabled" },
+      }),
+    });
+    expect(blockedModProp.status).toBe(422);
 
     // Wave 18A / 18.5 (Opus SF-2, SF-3, SF-4): 413 PAYLOAD_TOO_LARGE on oversized JSON & multibyte ICS, and never swallowed by optional-body routes!
     const hugeJson = JSON.stringify({ title: "x".repeat(2 * 1024 * 1024 + 512) });

@@ -1,4 +1,4 @@
-import type { Proposal, ProposalDiffSummary } from "@b4work/contracts";
+import type { ApproveProposalInput, Proposal, ProposalDiffSummary } from "@b4work/contracts";
 import { agentName } from "@b4work/contracts/agents";
 import { describeProposalSummary } from "@b4work/contracts/proposalSummary";
 import { ShieldAlert } from "lucide-react";
@@ -9,9 +9,18 @@ import { Bidi, BidiSentence } from "../../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { TextChanges } from "../pages/TextChanges.tsx";
 import { AffectedItems } from "./AffectedItems.tsx";
+import {
+  createInitialPlanDraft,
+  type PlanDraftEntry,
+  type PlanDraftMap,
+  PlanProposalEditor,
+  summarizePlanDraft,
+} from "./PlanProposalEditor.tsx";
 
 /** Lists of IDs that the card replaces with the items themselves. */
 const NAMED_LISTS = new Set(["ids", "itemIds", "moves"]);
+/** Structured Space-creation keys that are rendered explicitly on the card. */
+const SPACE_SETUP_KEYS = new Set(["statuses", "fields", "labels", "templates", "instructions"]);
 
 const URL_RE = /^https?:\/\//i;
 
@@ -22,7 +31,10 @@ const INITIAL_DIFF_LINES = 10;
 function hasMore(payload: Record<string, unknown>, diff: ProposalDiffSummary): boolean {
   const summary = describeProposalSummary(diff);
   if (summary.missing || summary.stale) return false;
-  const coveredTextFields = new Set((diff.textDiffs ?? []).map((td) => td.field));
+  const coveredTextFields = new Set([
+    ...(diff.textDiffs ?? []).map((td) => td.field),
+    ...(diff.fullTexts ?? []).map((ft) => ft.field),
+  ]);
   const pureAppendFields = new Set(
     summary.rows.filter((row) => row.label === "Adds").map((row) => row.field),
   );
@@ -30,6 +42,7 @@ function hasMore(payload: Record<string, unknown>, diff: ProposalDiffSummary): b
     summary.headline.text,
     summary.consequence,
     ...summary.rows.flatMap(({ before, after }) => [before, after]),
+    ...(diff.fullTexts ?? []).map((ft) => ft.text),
   ]
     .filter((part): part is string => Boolean(part))
     .join("\n");
@@ -44,13 +57,35 @@ function hasMore(payload: Record<string, unknown>, diff: ProposalDiffSummary): b
     if (Array.isArray(value)) return value.length <= 3 && value.every(isShown);
     return typeof value !== "object" || value === null || Object.values(value).every(isShown);
   };
-  return Object.entries(payload).some(
-    ([key, value]) =>
-      !(diff.affected && NAMED_LISTS.has(key)) &&
-      !coveredTextFields.has(key) &&
-      !pureAppendFields.has(key) &&
-      !isShown(value),
-  );
+  const containsUnshownUrl = (value: unknown): boolean => {
+    if (typeof value === "string") {
+      const normalized = value.replace(/\s+/g, " ").trim();
+      return URL_RE.test(normalized) && !shown.includes(normalized);
+    }
+    if (Array.isArray(value)) return value.some(containsUnshownUrl);
+    return (
+      typeof value === "object" && value !== null && Object.values(value).some(containsUnshownUrl)
+    );
+  };
+  return Object.entries(payload).some(([key, value]) => {
+    if (diff.affected && NAMED_LISTS.has(key)) return false;
+    if (diff.plan && key === "items") return containsUnshownUrl(value);
+    if (diff.entityType === "space" && diff.action === "create" && SPACE_SETUP_KEYS.has(key)) {
+      return containsUnshownUrl(value);
+    }
+    if (
+      diff.entityType === "space" &&
+      key === "settings" &&
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      Object.keys(value).every((k) => coveredTextFields.has(k))
+    ) {
+      return false;
+    }
+    if (coveredTextFields.has(key) || pureAppendFields.has(key)) return false;
+    return !isShown(value);
+  });
 }
 
 /** Whether the payload carries fields beyond target entity IDs already named on the card. */
@@ -68,7 +103,7 @@ export function ApprovalCard(props: {
   /** What approving does. Missing when B4Work has no words for it. */
   diff?: ProposalDiffSummary;
   disabled: boolean;
-  onApprove: () => void;
+  onApprove: (input?: ApproveProposalInput) => void;
   onReject: (reason?: string) => void;
   /** Missing when B4Work always has to ask about this. */
   onAlwaysAllow?: () => void;
@@ -86,6 +121,37 @@ export function ApprovalCard(props: {
       (request.tainted && !isStale && !diff.basedOn && hasNonIdPayload(request.payload, diff)),
   );
   const [asksAgain, setAsksAgain] = useState(false);
+  const [planDraft, setPlanDraft] = useState<PlanDraftMap>(() =>
+    diff?.plan ? createInitialPlanDraft(diff.plan) : {},
+  );
+
+  const planSummary = diff?.plan ? summarizePlanDraft(diff.plan, planDraft) : null;
+
+  function updatePlanDraft(key: string, patch: Partial<PlanDraftEntry>) {
+    setPlanDraft((prev) => {
+      const current = prev[key];
+      if (!current) return prev;
+      return { ...prev, [key]: { ...current, ...patch } };
+    });
+  }
+
+  function submitApproval() {
+    if (planSummary && planSummary.edits.length > 0) {
+      props.onApprove({ planEdits: planSummary.edits });
+    } else {
+      props.onApprove();
+    }
+  }
+
+  const approveButtonText = planSummary
+    ? planSummary.includedCount === planSummary.proposedCount
+      ? `Add ${planSummary.proposedCount} ${planSummary.proposedCount === 1 ? "item" : "items"}`
+      : `Add ${planSummary.includedCount} of ${planSummary.proposedCount} ${planSummary.proposedCount === 1 ? "item" : "items"}`
+    : "Approve";
+
+  const approveDisabled =
+    disabled ||
+    (planSummary !== null && (planSummary.includedCount === 0 || planSummary.hasEmptyTitle));
 
   const retryReason = diff?.entityTitle
     ? `${diff.entityTitle} has changed since you read it. Read it again, then make your change.`
@@ -106,6 +172,9 @@ export function ApprovalCard(props: {
           <Effect
             diff={diff}
             requestTitle={request.title}
+            planDraft={planDraft}
+            disabled={disabled}
+            onPlanDraftChange={updatePlanDraft}
             onOpenItem={props.onOpenItem}
             onOpenPage={props.onOpenPage}
           />
@@ -130,11 +199,11 @@ export function ApprovalCard(props: {
               <button
                 type="button"
                 aria-label={`Yes, approve: ${request.title}`}
-                disabled={disabled}
-                onClick={props.onApprove}
+                disabled={approveDisabled}
+                onClick={submitApproval}
                 className={PRIMARY_BUTTON}
               >
-                Yes, approve it
+                {planSummary ? `Yes, ${approveButtonText.toLowerCase()}` : "Yes, approve it"}
               </button>
               <button
                 type="button"
@@ -160,18 +229,18 @@ export function ApprovalCard(props: {
                 <button
                   type="button"
                   aria-label={`Approve: ${request.title}`}
-                  disabled={disabled}
+                  disabled={approveDisabled}
                   onClick={() => {
                     if (request.tainted) {
                       props.onAskAgain();
                       setAsksAgain(true);
                     } else {
-                      props.onApprove();
+                      submitApproval();
                     }
                   }}
                   className={PRIMARY_BUTTON}
                 >
-                  Approve
+                  {approveButtonText}
                 </button>
               )}
               <button
@@ -215,6 +284,9 @@ export function ApprovalCard(props: {
 function Effect(props: {
   diff: ProposalDiffSummary;
   requestTitle: string;
+  planDraft: PlanDraftMap;
+  disabled: boolean;
+  onPlanDraftChange: (key: string, patch: Partial<PlanDraftEntry>) => void;
   onOpenItem: (itemId: string) => void;
   onOpenPage: (pageId: string) => void;
 }) {
@@ -258,8 +330,12 @@ function Effect(props: {
   }
 
   const textDiffs = diff.textDiffs ?? [];
-  const textDiffFields = new Set(textDiffs.map((td) => td.field));
-  const nonTextRows = summary.rows.filter((row) => !textDiffFields.has(row.field));
+  const fullTexts = diff.fullTexts ?? [];
+  const richTextFields = new Set([
+    ...textDiffs.map((td) => td.field),
+    ...fullTexts.map((ft) => ft.field),
+  ]);
+  const nonTextRows = summary.rows.filter((row) => !richTextFields.has(row.field));
 
   return (
     <div className="space-y-1.5">
@@ -289,6 +365,14 @@ function Effect(props: {
         )}
       </p>
       <FieldChanges changes={nonTextRows} />
+      {diff.plan && (
+        <PlanProposalEditor
+          plan={diff.plan}
+          draft={props.planDraft}
+          disabled={props.disabled}
+          onChange={props.onPlanDraftChange}
+        />
+      )}
       {textDiffs.map((td) => (
         <div key={td.field} className="space-y-1">
           <p className="text-xs text-ink-secondary">
@@ -303,10 +387,19 @@ function Effect(props: {
               <TextChanges
                 before={td.before}
                 after={td.after}
-                maxInitialLines={INITIAL_DIFF_LINES}
+                maxInitialLines={td.field === "agentInstructions" ? undefined : INITIAL_DIFF_LINES}
               />
             </div>
           )}
+        </div>
+      ))}
+      {fullTexts.map((block) => (
+        <div key={`${block.field}-${block.label}`} className="space-y-1">
+          <p className="text-xs font-medium text-ink-secondary">{block.label}</p>
+          {block.caption && <p className="text-xs text-ink-muted">{block.caption}</p>}
+          <div className="b4-bidi rounded-md border border-border-subtle bg-surface-base px-3 py-2 text-xs break-words whitespace-pre-wrap text-ink-primary">
+            {block.text}
+          </div>
         </div>
       ))}
       {summary.consequence && (

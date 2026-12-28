@@ -3,9 +3,9 @@ export function capitalize(words: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** "1 page", "3 pages". Only for words that take an s. */
-export function countOf(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+/** "1 page", "3 pages", or "2 statuses" with an irregular plural. */
+export function countOf(count: number, noun: string, plural = `${noun}s`): string {
+  return `${count} ${count === 1 ? noun : plural}`;
 }
 
 /** "3 items, 2 pages, and 1 habit", without what there is none of. */

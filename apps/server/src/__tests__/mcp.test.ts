@@ -164,7 +164,11 @@ describe("How agents connect to B4Work", () => {
       "b4work_undo_batch",
     ]);
     const { prompts } = await agent.client.listPrompts();
-    expect(prompts.map(({ name }) => name)).toEqual(["weekly_review", "work_on_item"]);
+    expect(prompts.map(({ name }) => name)).toEqual([
+      "setup_b4work",
+      "weekly_review",
+      "work_on_item",
+    ]);
     expect(agent.client.getInstructions()).not.toMatch(/write_page/);
     expect(agent.client.getInstructions()).toContain("Keep each piece of work in one place");
     expect((await agent.use("list_items")).items).toMatchObject([{ title: "Buy milk" }]);
@@ -308,6 +312,7 @@ describe("How agents connect to B4Work", () => {
       "daily_briefing",
       "triage_intake",
       "plan_cycle",
+      "setup_b4work",
       "weekly_review",
       "work_on_item",
     ]);

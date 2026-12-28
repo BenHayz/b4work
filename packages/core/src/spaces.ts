@@ -8,8 +8,10 @@ import {
   type FieldType,
   MAX_SPACE_ITEM_TEMPLATES,
   type ModuleConfigRecord,
+  normalizeLabelName,
   RequestFieldsSchema,
   type Space,
+  SpaceAgentInstructionsSchema,
   type SpaceDeleteInfo,
   type SpaceItemTemplate,
   SpaceItemTemplateSchema,
@@ -24,6 +26,7 @@ import {
   type UpdateSpaceItemTemplateInput,
   uncheckChecklistBoxes,
 } from "@b4work/contracts";
+import { isOpenGroup, statusKind } from "@b4work/contracts/statuses";
 import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import { ZodError, ZodRealError } from "zod";
 import { compareNames } from "./collation.ts";
@@ -31,7 +34,7 @@ import type { CoreContext, MutationOptions } from "./context.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import { IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
-import { validateLabelIdsForSpace } from "./labels.ts";
+import { createLabel, listLabels, validateLabelIdsForSpace } from "./labels.ts";
 import { closeGaps, moveInList, placeInList } from "./listOrder.ts";
 import {
   deepEqual,
@@ -47,6 +50,7 @@ import {
   type SpaceRow,
   type StatusRow,
 } from "./mappers.ts";
+import { listEffectiveModules, setModuleConfig } from "./modules.ts";
 
 // ---------------------------------------------------------------------------
 // Spaces
@@ -158,6 +162,18 @@ export function createSpace(
   if (options.actor?.type === "agent" && input.repoPath !== undefined) {
     throw new B4WorkError("FORBIDDEN", "Agents can't choose the project folder of a Space");
   }
+  if (
+    options.actor?.type === "agent" &&
+    !options.humanApproved &&
+    (input.statuses !== undefined ||
+      input.templates !== undefined ||
+      input.instructions !== undefined)
+  ) {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      "Agents can only propose Space statuses, templates, or instructions for human approval",
+    );
+  }
   const templateKey: SpaceTemplate = input.template ?? "project";
   const templateSpec = SPACE_TEMPLATES[templateKey];
 
@@ -174,15 +190,184 @@ export function createSpace(
     const color = input.color ?? templateSpec.color;
     const repoPath = input.repoPath ?? null;
 
+    // Validate optional statuses before writing anything
+    let statusSpecs: Array<{
+      group: Status["group"];
+      name: string;
+      color: string;
+      isDefault: boolean;
+    }>;
+    if (input.statuses !== undefined) {
+      if (input.statuses.length === 0) {
+        throw new B4WorkError("VALIDATION", "A Space needs at least one open status.");
+      }
+      const seenStatusNames = new Set<string>();
+      let defaultCount = 0;
+      for (const spec of input.statuses) {
+        const norm = spec.name.trim().toLowerCase();
+        if (seenStatusNames.has(norm)) {
+          throw new B4WorkError("VALIDATION", `Duplicate status name "${spec.name.trim()}"`);
+        }
+        seenStatusNames.add(norm);
+        if (spec.isDefault) {
+          defaultCount += 1;
+          if (!isOpenGroup(spec.group)) {
+            throw new B4WorkError(
+              "VALIDATION",
+              "New items must start in an open status (backlog, todo, or in_progress).",
+            );
+          }
+        }
+      }
+      if (defaultCount > 1) {
+        throw new B4WorkError("VALIDATION", "Only one status can be the default for new items.");
+      }
+      const hasOpen = input.statuses.some((s) => isOpenGroup(s.group));
+      if (!hasOpen) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "A Space needs at least one open status (backlog, todo, or in_progress).",
+        );
+      }
+      const autoDefaultIndex =
+        defaultCount === 1
+          ? -1
+          : input.statuses.findIndex((s) => s.group === "todo") !== -1
+            ? input.statuses.findIndex((s) => s.group === "todo")
+            : input.statuses.findIndex((s) => isOpenGroup(s.group));
+      statusSpecs = input.statuses.map((spec, idx) => ({
+        group: spec.group,
+        name: spec.name.trim(),
+        color: spec.color ?? statusKind(spec.group).color,
+        isDefault: Boolean(spec.isDefault) || idx === autoDefaultIndex,
+      }));
+    } else {
+      statusSpecs = templateSpec.statuses.map((spec) => ({
+        group: spec.group,
+        name: spec.name,
+        color: spec.color,
+        isDefault: Boolean(spec.isDefault),
+      }));
+    }
+
+    // Validate optional Space labels and pre-allocate IDs so templates can reference them cleanly
+    const preparedLabels: Array<{ id: string; name: string; color?: string }> = [];
+    const newLabelIdByNorm = new Map<string, string>();
+    if (input.labels && input.labels.length > 0) {
+      for (const lbl of input.labels) {
+        const trimmed = lbl.name.trim();
+        const norm = normalizeLabelName(trimmed);
+        if (newLabelIdByNorm.has(norm)) {
+          throw new B4WorkError("VALIDATION", `Duplicate label name "${trimmed}"`);
+        }
+        const labelId = randomUUID();
+        newLabelIdByNorm.set(norm, labelId);
+        preparedLabels.push({ id: labelId, name: trimmed, color: lbl.color });
+      }
+    }
+
+    // Validate optional custom fields before creating anything
+    const preparedFields = input.fields ?? [];
+    if (preparedFields.length > 0) {
+      const globalFieldsMod = listEffectiveModules(ctx).find(
+        (m) => m.manifest.id === "custom_fields",
+      );
+      if (!globalFieldsMod || globalFieldsMod.globalMode === "disabled") {
+        ctx.assertModuleEnabled("custom_fields", null);
+      }
+      const seenFieldLabels = new Set<string>();
+      for (const field of preparedFields) {
+        const norm = field.label.trim().toLowerCase();
+        if (seenFieldLabels.has(norm)) {
+          throw new B4WorkError("VALIDATION", `Duplicate field name "${field.label.trim()}"`);
+        }
+        seenFieldLabels.add(norm);
+      }
+    }
+
+    // Validate optional templates (resolving labelNames against new Space labels + active global labels)
+    const builtTemplates: SpaceItemTemplate[] = [];
+    if (input.templates && input.templates.length > 0) {
+      if (input.templates.length > MAX_SPACE_ITEM_TEMPLATES) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `A Space can have at most ${MAX_SPACE_ITEM_TEMPLATES} item templates`,
+        );
+      }
+      const globalLabels = listLabels(ctx, { spaceId: null });
+      const globalLabelIdByNorm = new Map(
+        globalLabels.map((l) => [normalizeLabelName(l.name), l.id]),
+      );
+      const seenTemplateNames = new Set<string>();
+      for (const tpl of input.templates) {
+        const normName = tpl.name.trim().toLowerCase();
+        if (seenTemplateNames.has(normName)) {
+          throw new B4WorkError("VALIDATION", `Duplicate template name "${tpl.name.trim()}"`);
+        }
+        seenTemplateNames.add(normName);
+        const labelIds: string[] = [];
+        for (const rawName of tpl.labelNames ?? []) {
+          const norm = normalizeLabelName(rawName);
+          const resolvedId = newLabelIdByNorm.get(norm) ?? globalLabelIdByNorm.get(norm);
+          if (!resolvedId) {
+            throw new B4WorkError(
+              "VALIDATION",
+              `Template "${tpl.name}": there is no label called "${rawName}"`,
+            );
+          }
+          if (!labelIds.includes(resolvedId)) labelIds.push(resolvedId);
+        }
+        builtTemplates.push(
+          SpaceItemTemplateSchema.parse({
+            id: `tpl_${randomUUID().slice(0, 12)}`,
+            name: tpl.name,
+            title: tpl.title,
+            description: uncheckChecklistBoxes(tpl.description ?? ""),
+            priority: tpl.priority ?? "none",
+            labelIds,
+            subtasks: tpl.subtasks ?? [],
+          }),
+        );
+      }
+    }
+
+    // Validate optional agent instructions
+    const settings: Record<string, unknown> = {};
+    if (input.instructions !== undefined) {
+      const checked = SpaceAgentInstructionsSchema.parse(input.instructions);
+      const cleaned = checked.replace(/\r\n?/g, "\n").trim();
+      if (cleaned) settings.agentInstructions = cleaned;
+    }
+    if (builtTemplates.length > 0) {
+      settings.itemTemplates = builtTemplates;
+    }
+
+    const hasExtras = preparedLabels.length > 0 || preparedFields.length > 0;
+    const batchOpts: MutationOptions = hasExtras
+      ? { ...options, batchId: options.batchId ?? randomUUID() }
+      : options;
+
     ctx.conn.db
       .prepare(
         `INSERT INTO spaces
           (id, slug, name, description, icon, color, template, repo_path, settings_json, version, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', 1, NULL, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`,
       )
-      .run(id, slug, input.name, description, icon, color, templateKey, repoPath, now, now);
+      .run(
+        id,
+        slug,
+        input.name,
+        description,
+        icon,
+        color,
+        templateKey,
+        repoPath,
+        JSON.stringify(settings),
+        now,
+        now,
+      );
 
-    const statuses: Status[] = templateSpec.statuses.map((spec, idx) => {
+    const statuses: Status[] = statusSpecs.map((spec, idx) => {
       const statusId = randomUUID();
       ctx.conn.db
         .prepare(
@@ -197,7 +382,7 @@ export function createSpace(
         name: spec.name,
         color: spec.color,
         position: idx,
-        isDefault: Boolean(spec.isDefault),
+        isDefault: spec.isDefault,
       };
     });
 
@@ -212,7 +397,7 @@ export function createSpace(
       color,
       template: templateKey,
       repoPath,
-      settings: {},
+      settings,
       version: 1,
       deletedAt: null,
       createdAt: now,
@@ -220,7 +405,7 @@ export function createSpace(
     };
 
     ctx.recordEvent({
-      options,
+      options: batchOpts,
       action: "space.created",
       entityType: "space",
       entityId: id,
@@ -229,11 +414,35 @@ export function createSpace(
       patchAfter: space as unknown as Record<string, unknown>,
     });
 
+    for (const lbl of preparedLabels) {
+      createLabel(
+        ctx,
+        { spaceId: id, name: lbl.name, color: lbl.color },
+        { ...batchOpts, explicitId: lbl.id },
+      );
+    }
+
+    const fieldDefinitions: FieldDefinition[] = [];
+    if (preparedFields.length > 0) {
+      if (!ctx.isModuleEnabled("custom_fields", id)) {
+        setModuleConfig(ctx, "custom_fields", { spaceId: id, enabled: true }, batchOpts);
+      }
+      for (const field of preparedFields) {
+        fieldDefinitions.push(
+          createFieldDefinition(
+            ctx,
+            { spaceId: id, label: field.label, type: field.type, options: field.options },
+            batchOpts,
+          ),
+        );
+      }
+    }
+
     return {
       space,
       statuses,
       modules: ctx.listEffectiveModules(id),
-      fieldDefinitions: [],
+      fieldDefinitions,
       itemCount: 0,
     };
   });
@@ -321,7 +530,18 @@ export function updateSpace(
     }
     if (patch.settings !== undefined) {
       if (options.actor?.type === "agent") {
-        throw new B4WorkError("FORBIDDEN", "Agents cannot modify Space settings or item templates");
+        if (!options.humanApproved) {
+          throw new B4WorkError(
+            "FORBIDDEN",
+            "Agents cannot modify Space settings or item templates",
+          );
+        }
+        const disallowedKeys = Object.keys(patch.settings).filter(
+          (k) => k !== "agentInstructions" && k !== "itemTemplates",
+        );
+        if (disallowedKeys.length > 0) {
+          throw new B4WorkError("FORBIDDEN", "Agents cannot modify these Space settings");
+        }
       }
       const next = Object.entries(SpaceSettingsPatchSchema.parse(patch.settings)).map(
         ([key, value]) => [key, readSetting(key, value)],
@@ -498,7 +718,7 @@ export function createSpaceItemTemplate(
   input: CreateSpaceItemTemplateInput,
   options: MutationOptions = {},
 ): { template: SpaceItemTemplate; space: Space } {
-  if (options.actor?.type === "agent") {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
     throw new B4WorkError("FORBIDDEN", "Only a human user may create Space item templates");
   }
   return ctx.conn.transaction(() => {
@@ -535,7 +755,7 @@ export function updateSpaceItemTemplate(
   input: UpdateSpaceItemTemplateInput,
   options: MutationOptions = {},
 ): { template: SpaceItemTemplate; space: Space } {
-  if (options.actor?.type === "agent") {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
     throw new B4WorkError("FORBIDDEN", "Only a human user may update Space item templates");
   }
   return ctx.conn.transaction(() => {
@@ -574,7 +794,7 @@ export function deleteSpaceItemTemplate(
   templateId: string,
   options: MutationOptions = {},
 ): { deleted: true; space: Space } {
-  if (options.actor?.type === "agent") {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
     throw new B4WorkError("FORBIDDEN", "Only a human user may delete Space item templates");
   }
   return ctx.conn.transaction(() => {
