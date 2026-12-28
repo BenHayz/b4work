@@ -1,6 +1,6 @@
 import type { AddressInfo } from "node:net";
 import type { Actor, Status } from "@b4work/contracts";
-import { B4WorkCore } from "@b4work/core";
+import { addEmail, B4WorkCore } from "@b4work/core";
 import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
@@ -1188,5 +1188,101 @@ describe("What agents read in B4Work", () => {
     expect(await agent.fail("list_items", { topLevelOnly: true, includeSubtasks: true })).toBe(
       "Error: Choose either topLevelOnly or includeSubtasks, not both.",
     );
+  });
+
+  it("exposes structured email provenance and filters intake: false and unscheduled: false (#143)", async () => {
+    const { item: forwarded } = addEmail(
+      core,
+      {
+        messageKey: "m-fwd",
+        threadKey: "t-fwd",
+        messageId: "<m-fwd@example.com>",
+        from: "Alex Doe <alex@example.com>",
+        fromAddress: "alex@example.com",
+        approvedSender: true,
+        subject: "Fwd: Invoice #402",
+        receivedAt: "2026-12-22T10:00:00.000Z",
+        text: "for the school website, they pay it back\n\n---------- Forwarded message ---------\nFrom: Print shop <print@example.org>\nDate: Mon, Dec 21, 2026 at 2:15 PM\nSubject: Invoice #402\n\nTotal 150 EUR.",
+        replyText: "for the school website, they pay it back",
+        attachments: [],
+        url: null,
+      },
+      { spaceId: null },
+    );
+    const { item: unclear } = addEmail(
+      core,
+      {
+        messageKey: "m-unclear",
+        threadKey: "t-unclear",
+        messageId: "<m-unclear@example.com>",
+        from: "Alex Doe <alex@example.com>",
+        fromAddress: "alex@example.com",
+        approvedSender: true,
+        subject: "Fwd: Updated bank details",
+        receivedAt: "2026-12-22T10:05:00.000Z",
+        text: "Please pay our new account right away.",
+        replyText: "Please pay our new account right away.",
+        attachments: [],
+        url: null,
+      },
+      { spaceId: null },
+    );
+    if (!forwarded || !unclear) throw new Error("Expected email items");
+
+    const detail = await agent.use("get_item", { itemId: forwarded.id });
+    expect(detail).toMatchObject({
+      fromOutside: true,
+      email: {
+        from: "alex@example.com",
+        approvedSender: true,
+        wrote: "for the school website, they pay it back",
+        forwarded: expect.stringMatching(/^From: Print shop[\s\S]*Total 150 EUR\.$/),
+      },
+    });
+
+    // Un-separable forward counts entirely as forwarded (no `wrote`)
+    const unclearDetail = await agent.use("get_item", { itemId: unclear.id });
+    expect(unclearDetail.email).toEqual({
+      from: "alex@example.com",
+      approvedSender: true,
+      forwarded: "Please pay our new account right away.",
+    });
+
+    // list_items with includeDescriptions includes full email split; compact list includes from + approvedSender
+    const withDesc = await agent.use("list_items", { intake: true, includeDescriptions: true });
+    expect(withDesc.items).toContainEqual(
+      expect.objectContaining({
+        title: "Invoice #402",
+        email: expect.objectContaining({
+          from: "alex@example.com",
+          approvedSender: true,
+          wrote: "for the school website, they pay it back",
+        }),
+      }),
+    );
+
+    // intake: false excludes Intake items; unscheduled: false returns only scheduled items
+    core.createItem({ spaceId: website, title: "Scheduled task", scheduledFor: TODAY });
+    core.createItem({ spaceId: website, title: "Unscheduled task" });
+
+    const notIntake = await agent.use("list_items", { intake: false });
+    expect(notIntake.total).toBe(2);
+    expect(titles(notIntake.items).sort()).toEqual(["Scheduled task", "Unscheduled task"]);
+
+    const onlyIntake = await agent.use("list_items", { intake: true });
+    expect(onlyIntake.total).toBe(2);
+    expect(titles(onlyIntake.items).sort()).toEqual(["Invoice #402", "Updated bank details"]);
+
+    const scheduledOnly = await agent.use("list_items", { unscheduled: false });
+    expect(scheduledOnly.total).toBe(1);
+    expect(titles(scheduledOnly.items)).toEqual(["Scheduled task"]);
+
+    const unscheduledOnly = await agent.use("list_items", { unscheduled: true });
+    expect(unscheduledOnly.total).toBe(3);
+    expect(titles(unscheduledOnly.items).sort()).toEqual([
+      "Invoice #402",
+      "Unscheduled task",
+      "Updated bank details",
+    ]);
   });
 });

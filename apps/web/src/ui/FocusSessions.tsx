@@ -1,5 +1,6 @@
 import type { FocusSession } from "@b4work/contracts";
 import { formatDuration } from "@b4work/contracts/date";
+import { focusPausedMinutes } from "@b4work/contracts/focus";
 import { Trash2 } from "lucide-react";
 import { useFocusTimer } from "../lib/useFocusTimer.ts";
 
@@ -20,6 +21,7 @@ export function FocusSessions(props: {
       {sessions.map((session) => {
         const { itemId, note } = session;
         const duration = formatDuration(session.actualMinutes);
+        const breakMinutes = focusPausedMinutes(session.pausedMs ?? 0);
         const name = nameOf(session);
         return (
           <li key={session.id} className="flex items-start gap-3 px-3 py-1.5">
@@ -35,6 +37,9 @@ export function FocusSessions(props: {
                 </button>
               ) : (
                 <span className="b4-bidi break-words text-ink-primary">{name}</span>
+              )}
+              {breakMinutes > 0 && (
+                <p className="text-ink-muted">with a break of {formatDuration(breakMinutes)}</p>
               )}
               {note && <p className="b4-bidi break-words text-ink-secondary">{note}</p>}
             </div>

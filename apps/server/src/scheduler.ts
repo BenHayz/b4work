@@ -41,6 +41,16 @@ export function startRoutineScheduler(
       } catch (err) {
         console.warn("[b4work-routine] silent agent check failed:", err);
       }
+      try {
+        const settled = core.checkFocusSession();
+        if (settled) {
+          console.log(
+            `[b4work-routine] ended paused focus session "${settled.label}" (${settled.status})`,
+          );
+        }
+      } catch (err) {
+        console.warn("[b4work-routine] focus timer check failed:", err);
+      }
       const now = new Date();
       if (!options.onlyEmitMorningReminderWhenListening || core.hasAlertListeners()) {
         try {

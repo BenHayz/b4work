@@ -145,6 +145,33 @@ describe("HTTP & MCP endpoints for partial batch undo (#260) and non-undoable �
       expect(a.id).toBeTruthy();
       expect(b.id).toBeTruthy();
       expect(core.getItem(fullB.id)?.description).toBe("User notes");
+
+      // Single-item creation batch where the user wrote notes (#28): b4work_undo_batch keeps it active
+      const shed = await agent.use("create_item", {
+        title: "Measure the shed roof",
+        space: sp.space.slug,
+      });
+      const fullShed = core
+        .listItems({ spaceId: sp.space.id })
+        .find((i) => i.title === "Measure the shed roof");
+      expect(fullShed).toBeDefined();
+      if (!fullShed) return;
+      core.updateItem(fullShed.id, { description: "Check the eaves first" });
+
+      const shedUndo = await agent.use("undo_batch");
+      expect(shedUndo.undone ?? []).toEqual([]);
+      expect(shedUndo.keptCreated).toEqual([
+        expect.objectContaining({
+          title: "Measure the shed roof",
+          reason: "“Measure the shed roof” stays, because you have written on it",
+        }),
+      ]);
+      expect(shed.id).toBeTruthy();
+      expect(core.getItem(fullShed.id)).toMatchObject({
+        title: "Measure the shed roof",
+        description: "Check the eaves first",
+        deletedAt: null,
+      });
     } finally {
       await agent.close();
     }

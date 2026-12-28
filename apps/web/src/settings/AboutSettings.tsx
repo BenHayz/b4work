@@ -1,5 +1,7 @@
 import type { ChangelogEntry, UpdateStatus } from "@b4work/contracts";
+import { countOf, formatByteSize } from "@b4work/contracts/words";
 import { useMutation } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
   AlertCircle,
   ArrowUpCircle,
@@ -106,6 +108,23 @@ export function AboutSettings() {
             <>
               <dt className="text-ink-secondary">Data folder</dt>
               <dd className="break-all font-mono text-ink-primary">{data.dataDir}</dd>
+            </>
+          )}
+          {data.storage && (
+            <>
+              <dt className="text-ink-secondary">Space used</dt>
+              <dd className="text-ink-primary">
+                Your items and pages: {formatByteSize(data.storage.databaseSizeBytes)}. Pictures and
+                files: {formatByteSize(data.storage.totalFilesBytes)},{" "}
+                {countOf(data.storage.fileCount, "file")}.{" "}
+                <Link
+                  to="/settings/$section"
+                  params={{ section: "backups" }}
+                  className="text-link hover:underline"
+                >
+                  Manage in Backups
+                </Link>
+              </dd>
             </>
           )}
           {update.checkedAt && (

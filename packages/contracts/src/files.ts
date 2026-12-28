@@ -6,12 +6,93 @@
 /** Enough for a screenshot, a long document or a short recording. */
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
+/** Days an unreferenced file is kept before Settings offers to delete it (daily backups keep 14). */
+export const UNUSED_FILE_MIN_AGE_DAYS = 30;
+
 /** A file that is in B4Work now. */
 export interface AddedFile {
   address: string;
   /** What it was called, such as "Offer (final).pdf" */
   name: string;
   sizeBytes: number;
+}
+
+export type FileUsageKind =
+  | "item"
+  | "page"
+  | "page_revision"
+  | "item_template"
+  | "page_template"
+  | "space"
+  | "habit"
+  | "cycle"
+  | "focus"
+  | "proposal";
+
+export interface FileUsageRef {
+  kind: FileUsageKind;
+  id: string;
+  title: string;
+  spaceId: string | null;
+  spaceName: string | null;
+  spaceSlug?: string | null;
+  /** True when the file is mentioned in a comment on an item. */
+  inComment?: boolean;
+  /** True when the item is archived. */
+  archived?: boolean;
+  /** True when the record is currently in Trash. */
+  inTrash?: boolean;
+  /** For pages: "doc" or "daily_log". */
+  pageKind?: "doc" | "daily_log";
+  dateKey?: string | null;
+}
+
+export type StoredFileStatus = "used" | "undo_history" | "recent_unused" | "unused";
+
+export interface StoredFileEntry {
+  storedName: string;
+  /** Display filename found in texts mentioning this file, or null if never saved in any text. */
+  name: string | null;
+  /** Safe `/files/<id>/<name>` address for viewing or saving this file. */
+  address: string;
+  sizeBytes: number;
+  /** When the file was added on disk (ISO timestamp from file mtime). */
+  addedAt: string;
+  /** Where this file is used (items, pages, older versions, templates, Trash, etc.). */
+  usages: FileUsageRef[];
+  status: StoredFileStatus;
+}
+
+export interface FileStorageSummary {
+  /** Size of the SQLite data file (including WAL if present) on disk in bytes. */
+  databaseSizeBytes: number;
+  /** Number of stored files in `<dbDir>/files/`. */
+  fileCount: number;
+  /** Combined size of all stored files in `<dbDir>/files/` in bytes. */
+  totalBytes: number;
+  /** Unreferenced files older than 30 days that can safely be deleted. */
+  unusedCount: number;
+  unusedBytes: number;
+  /** Unreferenced files added within the last 30 days (kept for recent backups). */
+  recentUnusedCount: number;
+  recentUnusedBytes: number;
+  unusedMinAgeDays: number;
+  /** Off-site backup folder path if configured, so cleanup dialogs can mention copies stay there. */
+  offsiteBackupDir: string | null;
+  /** Stored files sorted largest first, then newest first. */
+  files: StoredFileEntry[];
+}
+
+export interface CleanupUnusedFilesResult {
+  deletedCount: number;
+  freedBytes: number;
+  storage: FileStorageSummary;
+}
+
+export interface AboutStorageSummary {
+  databaseSizeBytes: number;
+  fileCount: number;
+  totalFilesBytes: number;
 }
 
 export interface FileAddress {
