@@ -37,7 +37,7 @@ Open **Today** (`G` then `T`) to shape your day:
 
 Work through your list one item at a time:
 
-- Press `F` on an item (or open the timer from `⌘K`) to start a **Focus** session. The timer runs in the background so every open window shows the same countdown.
+- Press `F` on an item (or open the **Focus** menu on Today or `⌘K`) to start a **Focus** session — for a set length or **Until I stop**. You can pause and resume from the sidebar or focus window without counting breaks, and if work runs past a planned length, save either the planned time or the actual minutes worked. The timer runs in the background so every open window stays in sync.
 - Break larger items into subtasks inside the open item panel.
 - Tick items off with `X` (or click the circle). Repeating items automatically create their next occurrence with empty checkboxes and keep their spot in your Space and on Today.
 - Made a mistake? Press `⌘Z` (`Ctrl+Z`) anywhere to undo your last change, or open **History** (`G` then `U`) to undo or redo any earlier step.
