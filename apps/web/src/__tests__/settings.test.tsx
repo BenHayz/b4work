@@ -1164,6 +1164,46 @@ describe("Settings", () => {
     expect(disconnect).toHaveBeenCalledWith("claude-code", { replace: undefined });
   });
 
+  it("shows four Agents permission levels under Settings → Modules with clear descriptions (#117, #62)", async () => {
+    const defaultMod = resolveEffectiveModules([])[0];
+    if (!defaultMod) throw new Error("Expected a module");
+    const setModule = vi.spyOn(api, "setModule").mockResolvedValue({ module: defaultMod });
+    openSettings("modules");
+
+    const agentsGroup = screen.getByRole("group", { name: "Agents" });
+    expect(
+      within(agentsGroup).getByRole<HTMLInputElement>("radio", { name: "Change things" }).checked,
+    ).toBe(true);
+    expect(
+      screen.getByText(/Per Space: only chosen Spaces, and nothing outside of Spaces/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /To restrict only one Space, keep Agents on here and change that Space's settings\./,
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(agentsGroup).getByRole("radio", { name: "Look, and ask before changing" }),
+    );
+    await waitFor(() =>
+      expect(setModule).toHaveBeenCalledWith(
+        "agents",
+        { globalMode: "enabled", settings: { access: "ask" } },
+        expect.anything(),
+      ),
+    );
+
+    fireEvent.click(within(agentsGroup).getByRole("radio", { name: "Nothing" }));
+    await waitFor(() =>
+      expect(setModule).toHaveBeenCalledWith(
+        "agents",
+        { globalMode: "disabled" },
+        expect.anything(),
+      ),
+    );
+  });
+
   it("toggles Ask for the key in a new browser under Connections, updates the notice, and shows the key file path", async () => {
     const keyPath = "/Users/alex/.b4work/daemon.token";
     let settingsState: BrowserAccessSettings = {

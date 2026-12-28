@@ -145,6 +145,7 @@ export {
   getStoredFilesTotals,
   inspectFileStorage,
   inspectFilesHealth,
+  isFileReadableByAgent,
   tooLarge,
 } from "./files.ts";
 export type { GitCommandResult, GitCommandRunner, ParsedPorcelainV2 } from "./gitRepo.ts";

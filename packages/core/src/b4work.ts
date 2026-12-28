@@ -23,6 +23,8 @@ import type {
   CreateHabitInput,
   CreateItemCommentInput,
   CreateItemInput,
+  CreateItemsPlanInput,
+  CreateItemsPlanResult,
   CreateLabelInput,
   CreatePageInput,
   CreateProposalInput,
@@ -882,6 +884,13 @@ export class B4WorkCore {
     return itemsDomain.createItem(this.ctx, input, options);
   }
 
+  createItemsPlan(
+    input: CreateItemsPlanInput,
+    options: MutationOptions = {},
+  ): CreateItemsPlanResult {
+    return itemsDomain.createItemsPlan(this.ctx, input, options);
+  }
+
   updateItem(id: string, patch: UpdateItemInput, options: MutationOptions = {}): Item {
     return itemsDomain.updateItem(this.ctx, id, patch, options);
   }
@@ -1598,13 +1607,16 @@ export class B4WorkCore {
   approveProposal(
     id: string,
     executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
-    options: MutationOptions = {},
+    options: proposalsDomain.ApproveProposalOptions = {},
   ): {
     proposal: Proposal;
     result: unknown;
     batchId: string;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
+    changesNote?: string;
+    addedCount?: number;
+    proposedCount?: number;
   } {
     return proposalsDomain.approveProposal(this.ctx, id, executor, options);
   }

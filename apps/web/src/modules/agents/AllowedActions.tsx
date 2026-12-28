@@ -30,14 +30,16 @@ export function useRules(spaceId?: string, enabled = true) {
   });
 }
 
-/** "When Codex asks to add items in Website" */
+/** "Agents may add items in Workshop without asking" */
 function describeRule(rule: Rule, spaces: readonly SpaceWithMeta[]): string {
   const space = spaces.find((entry) => entry.space.id === rule.spaceId)?.space.name;
-  const who = rule.actorId === null ? "any agent" : agentName(rule.actorId);
-  const what = `When ${who} asks to ${STANDING_ORDER_LABELS[rule.commandId]}`;
-  if (rule.commandId === "intake.capture") return what;
-  if (rule.commandId === "intake.triage") return `${what} into ${space ?? "any Space"}`;
-  return `${what} ${space ? `in ${space}` : "anywhere"}`;
+  const who = rule.actorId === null ? "Agents" : agentName(rule.actorId);
+  const label = STANDING_ORDER_LABELS[rule.commandId];
+  if (rule.commandId === "pages.upsert_daily_log") {
+    return `${who} may ${label} without asking`;
+  }
+  const where = space ? `in ${space}` : "anywhere";
+  return `${who} may ${label} ${where} without asking`;
 }
 
 function describeUse(rule: Rule, stats?: StandingOrderStats): string {
@@ -190,7 +192,7 @@ export function RuleDialog(props: {
       }
     >
       <p className="text-ink-primary">
-        <BidiSentence text={`${sentence}, B4Work says yes for you.`} />
+        <BidiSentence text={`${sentence}.`} />
       </p>
       <div className="flex flex-wrap items-end gap-3">
         <LabeledSelect
@@ -203,7 +205,7 @@ export function RuleDialog(props: {
           )}
           <option value="">Any agent</option>
         </LabeledSelect>
-        {commandId !== "intake.capture" && (
+        {commandId !== "pages.upsert_daily_log" && (
           <LabeledSelect
             label="Where"
             value={spaceId ?? ""}
@@ -238,10 +240,11 @@ export function RuleDialog(props: {
           </p>
         )}
       </div>
-      <p className="text-xs">
-        Agents can add, change, finish and archive things without asking, and you can undo all of
-        that under What agents did. Deleting and requests based on text from outside, such as an
-        email, always need your approval.
+      <p className="text-xs leading-relaxed text-ink-secondary">
+        Everything agents do with this rule can be undone under What agents did. Deleting, finishing
+        or archiving items, overwriting existing descriptions or pages, new or changed labels,
+        habits, cycles, custom fields and Spaces, changes to more than 25 items, and requests based
+        on text from outside (such as an email) always need your approval.
       </p>
       {save.error && (
         <p role="alert" className="text-xs text-danger">
