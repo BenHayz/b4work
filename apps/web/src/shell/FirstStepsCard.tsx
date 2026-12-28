@@ -1,11 +1,19 @@
 import type { BootstrapPayload, FirstStepId } from "@b4work/contracts";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Check, Circle, X } from "lucide-react";
+import { Check, Circle, Copy, X } from "lucide-react";
 import type { ReactNode } from "react";
+import { api } from "../lib/api.ts";
+import { queryKeys } from "../lib/queryKeys.ts";
 import { useToast } from "../lib/toast.tsx";
+import { useCopyText } from "../lib/useCopyText.ts";
 import { useUpdateFirstSteps } from "../lib/useFirstSteps.ts";
-import { QUIET_BUTTON } from "../ui/buttonStyles.ts";
+import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { SampleButton } from "./SampleButton.tsx";
+
+/** Copyable starter sentence shown in First steps once an agent is connected (#147). */
+export const SETUP_AGENT_PROMPT =
+  "Set up B4Work for me: ask about my projects, routines, and rules for agents, then propose my Spaces, statuses, fields, templates, and habits.";
 
 const STEPS: Record<FirstStepId, { title: string; hint: string }> = {
   add_item: {
@@ -42,11 +50,24 @@ export function FirstStepsCard(props: { bootstrap: BootstrapPayload; onAddItem: 
   const { firstSteps, sample, spaces, counts } = props.bootstrap;
   const update = useUpdateFirstSteps();
   const toast = useToast();
+  const copy = useCopyText();
+  const visibleSteps = firstSteps && !firstSteps.hidden ? firstSteps.steps : [];
+  const connectStep = visibleSteps.find((step) => step.id === "connect_agent");
+  const { data: connections } = useQuery({
+    queryKey: queryKeys.agentConnections(),
+    queryFn: () => api.getAgentConnections(),
+    enabled: Boolean(connectStep && !connectStep.done),
+    retry: false,
+    staleTime: 60_000,
+  });
   if (!firstSteps || firstSteps.hidden) return null;
 
   const { steps } = firstSteps;
   const doneCount = steps.filter((step) => step.done).length;
   const space = (spaces.find((s) => s.space.id === sample?.spaceId) ?? spaces[0])?.space;
+  const agentConnected =
+    Boolean(connectStep?.done) ||
+    Boolean(connections?.agents.some((agent) => agent.status === "connected"));
 
   function hide() {
     update.mutate(
@@ -143,6 +164,23 @@ export function FirstStepsCard(props: { bootstrap: BootstrapPayload; onAddItem: 
           </li>
         ))}
       </ul>
+
+      {agentConnected && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 pl-2">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-xs font-medium text-ink-primary">Ask your agent to set B4Work up</p>
+            <p className="text-xs break-words text-ink-secondary">“{SETUP_AGENT_PROMPT}”</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void copy(SETUP_AGENT_PROMPT, "the setup sentence")}
+            className={SECONDARY_BUTTON}
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Copy
+          </button>
+        </div>
+      )}
 
       {(sample || counts.openItems === 0) && (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 pl-2 text-xs text-ink-secondary">

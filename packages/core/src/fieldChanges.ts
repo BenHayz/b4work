@@ -85,6 +85,13 @@ export const FIELD_LABELS: Record<string, string> = {
   key: "Key",
   label: "Name",
   options: "Options",
+  template: "Template",
+  statuses: "Statuses",
+  labels: "Labels",
+  templates: "Templates",
+  instructions: "Instructions for agents",
+  subtasks: "Subtasks",
+  isDefault: "New items start with",
   plannedMinutes: "Planned length",
   actualMinutes: "Focus time",
   pausedAt: "Paused",
@@ -159,6 +166,12 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
       if (trimmed === "morning") return "Morning";
       if (trimmed === "afternoon") return "Afternoon";
       if (trimmed === "evening") return "Evening";
+    }
+    if (key === "template") {
+      if (trimmed === "project") return "Project";
+      if (trimmed === "life_area") return "Life area";
+      if (trimmed === "habits") return "Routines and habits";
+      if (trimmed === "blank") return "Blank";
     }
     if (key === "spaceId") return nameOf("space", trimmed);
     if (key === "statusId" || key === "defaultStatusId") return nameOf("status", trimmed);
