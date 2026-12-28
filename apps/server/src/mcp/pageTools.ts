@@ -352,7 +352,11 @@ export const writePage = defineTool({
         delimiterSkippedLinks = links.backlinks.length;
       }
     }
-    const { result, batchId, effects } = await changes.run<Page>(command);
+    const change = await changes.run<Page>(command);
+    if (change.queued) {
+      return { id: change.requestId, status: change.status, message: "Waits for approval." };
+    }
+    const { result, batchId, effects } = change;
     const linksUpdated = {
       pages: effects?.refactoredPages || undefined,
       items: effects?.refactoredItems || undefined,

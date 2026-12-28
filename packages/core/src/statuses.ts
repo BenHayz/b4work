@@ -266,8 +266,8 @@ export function applyStatusPatchReverse(
   return {};
 }
 
-function assertPerson({ actor }: MutationOptions): void {
-  if (actor?.type === "agent") {
+function assertPerson({ actor, humanApproved }: MutationOptions): void {
+  if (actor?.type === "agent" && !humanApproved) {
     throw new B4WorkError("FORBIDDEN", "Agents can't change the statuses of a Space");
   }
 }

@@ -64,6 +64,7 @@ beforeEach(async () => {
     openItem: vi.fn(async () => {}),
     findInPage: vi.fn(async () => {}),
     stopFindInPage: vi.fn(async () => {}),
+    pickFolder: vi.fn(async () => null),
     onCommand: vi.fn((listener) => {
       choose = (command) => act(() => listener(command));
       return () => {};

@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
-import type {
-  EffectiveModuleState,
-  GlobalModuleMode,
-  ModuleConfigRecord,
-  ModuleId,
-  PresetId,
-  SetModuleConfigInput,
+import {
+  type AgentAccessLevel,
+  agentAccessLevel,
+  type EffectiveModuleState,
+  type GlobalModuleMode,
+  type ModuleConfigRecord,
+  type ModuleId,
+  type PresetId,
+  readAgentAccessSetting,
+  type SetModuleConfigInput,
 } from "@b4work/contracts";
 import {
   BUILTIN_MODULES,
@@ -20,9 +23,17 @@ import { deepEqual, type ModuleConfigRow, mapModuleConfigRow, safeJsonParse } fr
 export interface AgentAccess {
   globalMode: GlobalModuleMode;
   allowsGlobal: boolean;
+  /** Effective permission tier outside of Spaces (`spaceId === null`). */
+  globalLevel: AgentAccessLevel;
   allowedSpaceIds: Set<string>;
+  /** Effective permission tier (`"change" | "ask" | "none"`) for every active Space. */
+  spaceLevels: Map<string, AgentAccessLevel>;
+  /** Number of active Spaces where Agents is switched off (closed to agents). */
+  closedSpaceCount: number;
   scope: AgentSpaceScope;
   canAccessSpace(spaceId: string | null): boolean;
+  accessLevelFor(spaceId: string | null): AgentAccessLevel;
+  requiresApprovalFor(spaceId: string | null): boolean;
 }
 
 export function getAgentsGlobalMode(ctx: CoreContext): GlobalModuleMode {
@@ -31,30 +42,68 @@ export function getAgentsGlobalMode(ctx: CoreContext): GlobalModuleMode {
   );
 }
 
-/** Which Spaces (and whether personal/global items) an agent actor may access right now. */
+/** Which Spaces (and at what permission tier) an agent actor may access right now. */
 export function getAgentAccess(ctx: CoreContext): AgentAccess {
-  const globalMode = getAgentsGlobalMode(ctx);
+  const globalConfigs = listRawModuleConfigs(ctx, null);
+  const globalAgentsMod = resolveEffectiveModules(globalConfigs).find(
+    (m) => m.manifest.id === "agents",
+  );
+  const globalMode: GlobalModuleMode = globalAgentsMod?.globalMode ?? "disabled";
   const allowsGlobal = globalMode === "enabled";
+  const globalLevel: AgentAccessLevel = agentAccessLevel(globalAgentsMod);
   const allowedSpaceIds = new Set<string>();
-  if (globalMode !== "disabled") {
-    const spaces = ctx.conn.db
-      .prepare("SELECT id FROM spaces WHERE deleted_at IS NULL")
-      .all() as Array<{ id: string }>;
+  const spaceLevels = new Map<string, AgentAccessLevel>();
+  let closedSpaceCount = 0;
+
+  const spaces = ctx.conn.db
+    .prepare("SELECT id, template FROM spaces WHERE deleted_at IS NULL")
+    .all() as Array<{ id: string; template: string }>;
+
+  if (globalMode === "disabled") {
     for (const { id } of spaces) {
-      if (isModuleEnabled(ctx, "agents", id)) {
+      spaceLevels.set(id, "none");
+      closedSpaceCount += 1;
+    }
+  } else {
+    for (const { id, template } of spaces) {
+      const spaceMod = resolveEffectiveModules(globalConfigs, {
+        spaceTemplate: template as Parameters<typeof resolveEffectiveModules>[1] extends
+          | { spaceTemplate?: infer T }
+          | undefined
+          ? T
+          : never,
+        spaceConfigs: listRawModuleConfigs(ctx, id),
+      }).find((m) => m.manifest.id === "agents");
+      const level = agentAccessLevel(spaceMod);
+      spaceLevels.set(id, level);
+      if (level !== "none") {
         allowedSpaceIds.add(id);
+      } else {
+        closedSpaceCount += 1;
       }
     }
   }
+
+  const accessLevelFor = (spaceId: string | null): AgentAccessLevel => {
+    if (globalMode === "disabled") return "none";
+    if (spaceId === null) return globalLevel;
+    return spaceLevels.get(spaceId) ?? "none";
+  };
+
   return {
     globalMode,
     allowsGlobal,
+    globalLevel,
     allowedSpaceIds,
+    spaceLevels,
+    closedSpaceCount,
     scope: { allowsGlobal, allowedSpaceIds: Array.from(allowedSpaceIds) },
     canAccessSpace(spaceId: string | null): boolean {
-      if (globalMode === "disabled") return false;
-      if (spaceId === null) return allowsGlobal;
-      return allowedSpaceIds.has(spaceId);
+      return accessLevelFor(spaceId) !== "none";
+    },
+    accessLevelFor,
+    requiresApprovalFor(spaceId: string | null): boolean {
+      return accessLevelFor(spaceId) === "ask";
     },
   };
 }
@@ -317,6 +366,13 @@ export function setModuleConfig(
       settings: prevSettings,
     };
 
+    if (moduleId === "agents" && input.settings && "access" in input.settings) {
+      const rawAccess = input.settings.access;
+      if (rawAccess !== undefined && rawAccess !== "change" && rawAccess !== "ask") {
+        throw new B4WorkError("VALIDATION", 'Agents access must be "change" or "ask".');
+      }
+    }
+
     const nextSettings =
       input.settings !== undefined ? { ...prevSettings, ...input.settings } : prevSettings;
 
@@ -368,16 +424,41 @@ export function setModuleConfig(
       settings: nextSettings,
     };
 
+    const agentsAccessSummary = (): string | null => {
+      if (moduleId !== "agents") return null;
+      const accessSetting = readAgentAccessSetting(nextSettings);
+      if (spaceId) {
+        const spaceName = ctx.getSpace(spaceId)?.name;
+        if (nextSpaceEnabled === false) return `Turned off Agents in "${spaceName}"`;
+        if (nextSpaceEnabled === true && accessSetting === "ask") {
+          return `Set Agents in "${spaceName}" to ask before changing`;
+        }
+        if (nextSpaceEnabled === true && accessSetting === "change") {
+          return `Set Agents in "${spaceName}" to change things`;
+        }
+        return null;
+      }
+      if (nextGlobalMode === "enabled" && accessSetting === "ask") {
+        return "Set Agents to ask before changing";
+      }
+      if (nextGlobalMode === "enabled" && accessSetting === "change") {
+        return "Set Agents to change things";
+      }
+      return null;
+    };
+
     ctx.recordEvent({
       options,
       action: "module.updated",
       entityType: "module",
       entityId: moduleId,
-      summary: spaceId
-        ? `${describeSwitch(nextSpaceEnabled)} ${manifest.name} in "${ctx.getSpace(spaceId)?.name}"`
-        : nextGlobalMode === "per_space"
-          ? `Set ${manifest.name} to Per Space`
-          : `${describeSwitch(nextGlobalMode !== "disabled")} ${manifest.name}`,
+      summary:
+        agentsAccessSummary() ??
+        (spaceId
+          ? `${describeSwitch(nextSpaceEnabled)} ${manifest.name} in "${ctx.getSpace(spaceId)?.name}"`
+          : nextGlobalMode === "per_space"
+            ? `Set ${manifest.name} to Per Space`
+            : `${describeSwitch(nextGlobalMode !== "disabled")} ${manifest.name}`),
       patchBefore: beforePatch,
       patchAfter: afterPatch,
     });

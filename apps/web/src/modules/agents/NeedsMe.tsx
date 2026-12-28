@@ -108,7 +108,7 @@ export function NeedsMe(props: {
               request={request}
               diff={approvals.diffs[request.id]}
               disabled={approvals.isBusy}
-              onApprove={() => approvals.approve(request)}
+              onApprove={(input) => approvals.approve(request, input)}
               onReject={(reason) => approvals.reject(request, reason)}
               onAlwaysAllow={
                 approvals.harmlessIds.includes(request.id) && !isAllowed(request)
@@ -193,15 +193,24 @@ function EarlierApprovals(props: { requests: readonly Proposal[] }) {
     <details className="text-xs text-ink-secondary">
       <summary className="w-fit cursor-pointer hover:text-ink-primary">Earlier approvals</summary>
       <ul className={`mt-2 ${LIST_CARD}`}>
-        {props.requests.slice(0, MAX_EARLIER).map((request) => (
-          <li key={request.id} className="px-4 py-2.5">
-            <p className="text-sm break-words text-ink-primary">{request.title}</p>
-            <p className="break-words text-ink-muted">
-              {describeOutcome(request)} · {agentName(request.requestedBy)} ·{" "}
-              {formatMoment(request.resolvedAt ?? request.createdAt)}
-            </p>
-          </li>
-        ))}
+        {props.requests.slice(0, MAX_EARLIER).map((request) => {
+          const changesNote =
+            request.status === "executed" &&
+            request.result &&
+            typeof request.result.changesNote === "string"
+              ? request.result.changesNote
+              : null;
+          return (
+            <li key={request.id} className="px-4 py-2.5">
+              <p className="text-sm break-words text-ink-primary">{request.title}</p>
+              <p className="break-words text-ink-muted">
+                {describeOutcome(request)} · {agentName(request.requestedBy)} ·{" "}
+                {formatMoment(request.resolvedAt ?? request.createdAt)}
+              </p>
+              {changesNote && <p className="mt-1 break-words text-ink-secondary">{changesNote}</p>}
+            </li>
+          );
+        })}
       </ul>
     </details>
   );
