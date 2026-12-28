@@ -178,6 +178,8 @@ export interface CreateAppOptions {
    * Bearer token. Defaults to loopback-only daemons (`allowAutoCookie`); never for network binds.
    */
   allowDevViteOrigin?: boolean;
+  /** Local Vite dev server port to trust when `allowDevViteOrigin` is true (default 5173). */
+  devVitePort?: number | string;
   /** Aborted on daemon shutdown so open SSE connections close cleanly */
   shutdownSignal?: AbortSignal;
   /** Reads the user's mailbox, once they connect one */
@@ -203,6 +205,8 @@ export interface CreateAppOptions {
   gitRunner?: GitCommandRunner;
   /** Optional injectable native folder picker for testing off-site backup selection */
   pickBackupFolder?: () => Promise<string | null>;
+  /** Disables server-side OS dialogs (such as macOS `osascript` folder pickers). */
+  noDialogs?: boolean;
   /** Optional home directory override for testing off-site cloud folder detection */
   backupHomeDir?: string;
   /** Optional platform override for testing off-site cloud folder detection */
@@ -219,6 +223,12 @@ const execFileAsync = promisify(execFile);
 async function defaultMacOsPickBackupFolder(
   mode: "copy" | "browse" = "copy",
 ): Promise<string | null> {
+  if (process.env.B4WORK_NO_DIALOGS === "1" || process.env.VITEST === "true") {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Folder picker is turned off in this copy. Enter the path directly.",
+    );
+  }
   if (process.platform !== "darwin") {
     throw new B4WorkError("VALIDATION", "Native folder picker is only available on macOS");
   }
@@ -643,6 +653,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           hostHeader,
           allowedOrigins: options.allowedOrigins,
           allowDevViteOrigin,
+          devVitePort: options.devVitePort,
         })
       ) {
         return c.json({ error: "Forbidden origin", code: "FORBIDDEN" }, 403);
@@ -3804,10 +3815,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   });
 
   app.get("/api/backups/offsite", async (c) => {
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
     return c.json({
       offsite: await getBackupOffsiteStatusAsync(core, {
         homeDir: options.backupHomeDir,
         platform: options.backupPlatform,
+        noDialogs: dialogsDisabled,
       }),
     });
   });
@@ -3830,10 +3843,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         skipFsValidation,
       },
     );
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
     return c.json({
       offsite: await getBackupOffsiteStatusAsync(core, {
         homeDir: options.backupHomeDir,
         platform: options.backupPlatform,
+        noDialogs: dialogsDisabled,
       }),
     });
   });
@@ -3940,14 +3955,23 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
     }
 
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
     const offsite = await getBackupOffsiteStatusAsync(core, {
       homeDir: options.backupHomeDir,
       platform: options.backupPlatform,
+      noDialogs: dialogsDisabled,
     });
     return c.json({ result, offsite });
   });
 
   app.post("/api/backups/offsite/pick-folder", async (c) => {
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
+    if (options.noDialogs === true || (dialogsDisabled && !options.pickBackupFolder)) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Folder picker is turned off in this copy. Enter the path directly.",
+      );
+    }
     const rawBody = await readJsonBody(c.req.raw);
     const mode =
       rawBody && typeof rawBody === "object" && (rawBody as { mode?: unknown }).mode === "browse"

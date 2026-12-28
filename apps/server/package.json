@@ -4,7 +4,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "dev": "B4WORK_ALLOW_DEV_VITE=1 B4WORK_DB_PATH=../../.b4work/dev.sqlite node --watch src/index.ts",
+    "dev": "B4WORK_ALLOW_DEV_VITE=1 B4WORK_DB_PATH=${B4WORK_DB_PATH:-../../.b4work/dev.sqlite} node --watch src/index.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit"
   },

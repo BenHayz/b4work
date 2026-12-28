@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startApp } from "./support/app.mjs";
-import { chooseFilters, waitUntil } from "./support/lists.mjs";
+import { chooseFilters, shows, waitUntil } from "./support/lists.mjs";
 
 const TODAY = "2026-12-22";
 const TOMORROW = "2026-12-23";
@@ -127,13 +127,15 @@ test("the keyboard goes from day to day, and takes an item along", async (t) => 
   const focused = () => page.evaluate(() => document.activeElement?.textContent);
   await on(TODAY, "Call the bank").getByRole("button").last().focus();
   await page.keyboard.press("ArrowDown");
-  assert.equal(await focused(), "Pick up the parcel");
+  await shows(focused, "Pick up the parcel");
   await page.keyboard.press("ArrowUp");
-  assert.equal(await focused(), "Call the bank");
+  await shows(focused, "Call the bank");
   // An empty day has the button that adds something
   await page.keyboard.press("ArrowRight");
-  const label = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
-  assert.equal(label, "Add an item for tomorrow");
+  await shows(
+    () => page.evaluate(() => document.activeElement?.getAttribute("aria-label")),
+    "Add an item for tomorrow",
+  );
   await page.keyboard.press("ArrowLeft");
 
   // Two days and a week in one go, and undone in one go
@@ -145,10 +147,10 @@ test("the keyboard goes from day to day, and takes an item along", async (t) => 
     () => read("Call the bank"),
     ({ scheduledFor }) => scheduledFor === "2026-12-31",
   );
-  assert.equal(await focused(), "Call the bank");
+  await shows(focused, "Call the bank");
   await undo('Scheduled "Call the bank" for Thu, Dec 31');
   await on(TODAY, "Call the bank").waitFor();
-  assert.equal((await read("Call the bank")).scheduledFor, TODAY);
+  await shows(async () => (await read("Call the bank")).scheduledFor, TODAY);
 
   // Past the last week of the month, the calendar follows
   await page.keyboard.press("t");
@@ -173,7 +175,7 @@ test("a full day shows how much more there is, and new items go where someone cl
   await page.getByText("0 of 12 done").waitFor();
   assert.ok((await boxes.count()) < 12);
   await more.click();
-  assert.equal(await boxes.count(), 12);
+  await shows(() => boxes.count(), 12);
   await day(TODAY).getByRole("button", { name: "Show less for today" }).click();
   await more.waitFor();
 
@@ -201,10 +203,10 @@ test("a full day shows how much more there is, and new items go where someone cl
   await page.getByRole("heading", { name: /^Dec 28/ }).waitFor();
   await page.reload();
   await page.getByRole("heading", { name: /^Dec 28/ }).waitFor();
-  assert.equal(new URL(page.url()).search, "?date=2026-12-28");
+  await shows(() => new URL(page.url()).search, "?date=2026-12-28");
   await page.getByRole("button", { name: "Back to today" }).click();
   await page.getByRole("heading", { name: /^Dec 21/ }).waitFor();
-  assert.equal(new URL(page.url()).search, "");
+  await shows(() => new URL(page.url()).search, "");
 });
 
 test("a Space has a calendar of its own, which follows the filters of the Space", async (t) => {
@@ -219,7 +221,7 @@ test("a Space has a calendar of its own, which follows the filters of the Space"
   await page.getByRole("button", { name: "Calendar", exact: true }).click();
   await page.getByRole("heading", { name: "December 2026" }).waitFor();
   await on(TODAY, "Buy milk").waitFor();
-  assert.equal(await day(TODAY).getByRole("listitem").count(), 2);
+  await shows(() => day(TODAY).getByRole("listitem").count(), 2);
   await chooseFilters(page, "High");
   await on(TODAY, "Buy milk").waitFor({ state: "detached" });
   await page.getByText("0 of 1 done").waitFor();
@@ -228,7 +230,7 @@ test("a Space has a calendar of its own, which follows the filters of the Space"
   await page.getByRole("button", { name: "Plan items" }).click();
   const list = page.getByRole("complementary", { name: "Items without a day" });
   await list.getByText("Paint the hall").waitFor();
-  assert.equal(await list.getByRole("listitem").count(), 1);
+  await shows(() => list.getByRole("listitem").count(), 1);
   await day(THURSDAY)
     .getByRole("button", { name: /^Add an item/ })
     .click();

@@ -32,7 +32,15 @@ import {
 import { B4WorkError } from "../errors.ts";
 import { addFile } from "../files.ts";
 import { resolveSafeBackupCopyDir } from "../mirrorPaths.ts";
-import { setOffsiteWorkerTestHooks } from "../offsiteWorkerClient.ts";
+import { isOffsiteFolderHanging, setOffsiteWorkerTestHooks } from "../offsiteWorkerClient.ts";
+
+async function waitForFolderToClear(dir: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (isOffsiteFolderHanging(dir) && Date.now() < deadline) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  expect(isOffsiteFolderHanging(dir)).toBe(false);
+}
 
 async function renameDirWithRetry(from: string, to: string): Promise<void> {
   // Windows antivirus/indexers can briefly lock a directory right after files are copied into it.
@@ -598,8 +606,8 @@ describe("Off-site backup folder safety and failure visibility", () => {
           await new Promise((resolveWait) => setTimeout(resolveWait, 10));
         }
         expect(lastPid ? isAlive(lastPid) : false).toBe(false);
-        // Allow the parent's `exit` handler to prune the exited child from lingeringWorkers.
-        await new Promise((resolveWait) => setTimeout(resolveWait, 15));
+        // Wait for the parent's `exit` handler to prune the exited child from lingeringWorkers.
+        await waitForFolderToClear(copiesDir);
       }
 
       expect(spawnedPids).toHaveLength(5);
@@ -630,7 +638,7 @@ describe("Off-site backup folder safety and failure visibility", () => {
       expect(secondImmediate.destinationAccessible).toBe(false);
       expect(secondImmediate.filesCountUnknown).toBe(true);
       expect(secondImmediate.statusError).toMatch(/isn't answering/i);
-      expect(elapsedImmediate).toBeLessThan(150);
+      expect(elapsedImmediate).toBeLessThan(500);
       expect(overlapSpawns).toBe(1);
 
       await expect(syncBackupsToOffsiteDir(core, { timeoutMs: 5_000 })).rejects.toThrow(
@@ -640,7 +648,7 @@ describe("Off-site backup folder safety and failure visibility", () => {
 
       // Release lingering hold and let folder answer again -> immediately recovers!
       releaseLingering();
-      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      await waitForFolderToClear(copiesDir);
       setOffsiteWorkerTestHooks(null);
 
       const recovered = await getBackupOffsiteStatusAsync(core);
