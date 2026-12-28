@@ -7,11 +7,12 @@ import type {
 import { formatDuration } from "@b4work/contracts/date";
 import { focusExtendBaseMinutes, MAX_FOCUS_MINUTES } from "@b4work/contracts/focus";
 import { countOf } from "@b4work/contracts/words";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "./api.ts";
 import { prepareChime } from "./chime.ts";
 import { computeFocusCountdown, focusLabel } from "./focusFormat.ts";
+import { queryKeys } from "./queryKeys.ts";
 import { queueItemUpdate } from "./useItemMutations.ts";
 import { useStoredState } from "./useStoredState.ts";
 import { useUndoableChange } from "./useUndoableChange.ts";
@@ -25,6 +26,13 @@ export { MAX_FOCUS_MINUTES };
 export function useFocusTimer() {
   const queryClient = useQueryClient();
   const { mutateAsync, isPending, error } = useUndoableChange();
+  const checkInMutation = useMutation({
+    mutationFn: (id: string) => api.checkInFocus(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.focusPrefix });
+    },
+  });
   const change = (run: (options: { batchId: string }) => Promise<string>) =>
     mutateAsync({ run, topic: "focus" }).then(
       () => true,
@@ -33,18 +41,38 @@ export function useFocusTimer() {
     );
 
   return {
-    isBusy: isPending,
+    isBusy: isPending || checkInMutation.isPending,
     /** For a dialog, which covers the message about it. */
-    error,
+    error: error ?? checkInMutation.error,
 
-    start: (input: { plannedMinutes: number; itemId?: string; label?: string }) => {
+    start: (input: { plannedMinutes?: number | null; itemId?: string; label?: string }) => {
       prepareChime();
       return change(async (options) => {
         const { session } = await api.startFocus(input, options);
         const subject = input.itemId || input.label ? ` on "${focusLabel(session)}"` : "";
-        return `Focusing${subject} for ${countOf(session.plannedMinutes, "minute")}`;
+        return session.plannedMinutes === null
+          ? `Focusing${subject} until you stop`
+          : `Focusing${subject} for ${countOf(session.plannedMinutes, "minute")}`;
       });
     },
+
+    pause: (session: FocusSession) =>
+      change(async (options) => {
+        await api.pauseFocus(session.id, options);
+        return "Paused the focus timer";
+      }),
+
+    resume: (session: FocusSession) =>
+      change(async (options) => {
+        await api.resumeFocus(session.id, options);
+        return "Resumed the focus timer";
+      }),
+
+    checkIn: (session: FocusSession) =>
+      checkInMutation.mutateAsync(session.id).then(
+        () => true,
+        () => false,
+      ),
 
     extend: (session: FocusSession, minutes: number) =>
       change(async (options) => {
@@ -55,7 +83,7 @@ export function useFocusTimer() {
         );
         const added =
           addedMinutes ??
-          Math.max(0, longer.plannedMinutes - focusExtendBaseMinutes(session, Date.now()));
+          Math.max(0, (longer.plannedMinutes ?? 0) - focusExtendBaseMinutes(session, Date.now()));
         return `Added ${countOf(added, "minute")} to the timer`;
       }),
 
@@ -107,12 +135,12 @@ function readDraft(stored: unknown): { sessionId: string; note: string } {
   return { sessionId: String(sessionId ?? ""), note: String(note ?? "") };
 }
 
-/** How much of a running timer is left, every second anew. */
+/** Live focus timer state (countdown or count-up, pause-aware), refreshed every second. */
 export function useFocusCountdown(session: FocusSession) {
-  const [now, setNow] = useState(() => Date.now());
+  const [, setTick] = useState(0);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => setTick((t) => t + 1), 1000);
     return () => clearInterval(timer);
   }, []);
-  return computeFocusCountdown(session, now);
+  return computeFocusCountdown(session, Date.now());
 }

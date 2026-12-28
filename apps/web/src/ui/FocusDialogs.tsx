@@ -11,9 +11,10 @@ import { LengthNotice } from "./LengthNotice.tsx";
 const MAX_NOTE_LENGTH = 500;
 const MINUTES_RANGE = { min: 1, max: MAX_FOCUS_MINUTES };
 
-/** Starts the focus timer for as long as someone likes. */
+/** Starts the focus timer for as long as someone likes, or open-ended until stopped. */
 export function StartFocusDialog(props: { onClose: () => void }) {
   const timer = useFocusTimer();
+  const [openEnded, setOpenEnded] = useState(false);
   const [minutes, setMinutes] = useState("45");
   const [minutesError, setMinutesError] = useState<string | null>(null);
   const [label, setLabel] = useState("");
@@ -24,6 +25,12 @@ export function StartFocusDialog(props: { onClose: () => void }) {
       submitLabel="Start"
       timer={timer}
       onSubmit={() => {
+        if (openEnded) {
+          return timer.start({
+            plannedMinutes: null,
+            ...(label.trim() ? { label: label.trim() } : {}),
+          });
+        }
         const parsed = parseWholeNumber(minutes, MINUTES_RANGE);
         if (!parsed.ok) {
           setMinutesError(describeWholeNumberError(MINUTES_RANGE));
@@ -36,20 +43,36 @@ export function StartFocusDialog(props: { onClose: () => void }) {
       }}
       onClose={props.onClose}
     >
-      <div className="space-y-1">
-        <MinutesField
-          value={minutes}
-          errorId={minutesError ? minutesErrorId : undefined}
-          onChange={(next) => {
-            setMinutes(next);
-            setMinutesError(null);
-          }}
-        />
-        {minutesError && (
-          <p id={minutesErrorId} role="alert" className="text-danger">
-            {minutesError}
-          </p>
+      <div className="space-y-2">
+        {!openEnded && (
+          <div className="space-y-1">
+            <MinutesField
+              value={minutes}
+              errorId={minutesError ? minutesErrorId : undefined}
+              onChange={(next) => {
+                setMinutes(next);
+                setMinutesError(null);
+              }}
+            />
+            {minutesError && (
+              <p id={minutesErrorId} role="alert" className="text-danger">
+                {minutesError}
+              </p>
+            )}
+          </div>
         )}
+        <label className="flex w-fit cursor-pointer items-center gap-2 text-ink-secondary">
+          <input
+            type="checkbox"
+            checked={openEnded}
+            onChange={(e) => {
+              setOpenEnded(e.target.checked);
+              setMinutesError(null);
+            }}
+            className="h-3.5 w-3.5 rounded border-border-strong accent-accent"
+          />
+          <span>Until I stop (no end time)</span>
+        </label>
       </div>
       <TextField
         label="What do you want to focus on? (optional)"
