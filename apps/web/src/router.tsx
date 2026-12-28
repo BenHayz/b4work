@@ -658,7 +658,8 @@ function SpaceSettingsRedirect() {
 }
 
 function SettingsRoutePage() {
-  const { bootstrap } = useShell();
+  const { bootstrap, openItem } = useShell();
+  const { openPage } = useOpenPage({ bootstrap, spaceId: null });
   const { section } = useParams({ from: "/settings/$section" });
   const found = findSettingsSection(section);
   useFirstStepOpened(bootstrap, "open_settings", found !== undefined);
@@ -666,7 +667,12 @@ function SettingsRoutePage() {
   return (
     <ErrorBoundary key={found.id} label={`Settings: ${found.label}`}>
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading settings...</p>}>
-        <LazySettingsView bootstrap={bootstrap} sectionId={found.id} />
+        <LazySettingsView
+          bootstrap={bootstrap}
+          sectionId={found.id}
+          onOpenItem={openItem}
+          onOpenPage={(id, spaceId) => openPage({ id, spaceId: spaceId ?? null })}
+        />
       </Suspense>
     </ErrorBoundary>
   );

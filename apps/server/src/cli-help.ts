@@ -297,7 +297,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       },
     },
     doctor: {
-      summary: "Check the data file, keys and backups",
+      summary: "Check the data file, keys, files and backups",
       options: JSON_OUTPUT,
     },
   },
