@@ -203,15 +203,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
     const dir = makeTempDir();
     const dbPath = load180FixtureDb(dir);
 
-    // Simulate a pending upgrade from the v1.8.0 baseline by stepping back core:22 cleanly
-    const raw = new DatabaseSync(dbPath);
-    try {
-      raw.exec("ALTER TABLE habits DROP COLUMN target_history_json;");
-      raw.exec("DELETE FROM schema_migrations WHERE namespace = 'core' AND id = 22;");
-    } finally {
-      raw.close();
-    }
-
+    // v1.8.0 baseline (30 migrations) now has a pending upgrade (today:2 for focus pause/open-ended)
     const hashBefore = sha256(dbPath);
     expect(() => new B4WorkCore(dbPath)).toThrow(OLDER_SCHEMA_ERROR_MESSAGE);
     expect(sha256(dbPath)).toBe(hashBefore);
@@ -227,7 +219,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(30);
+      expect(liveMigs).toBe(31);
     } finally {
       core.close();
     }
