@@ -312,9 +312,11 @@ test("Vault Mirror dry-run preview, persisted folder, conflict protection, and o
   );
   await page.getByLabel("Also add new files as pages").check();
   await page.getByRole("button", { name: "Preview bringing in changes" }).click();
-  await page.getByText("Nothing has changed yet. Would add 1 new page.").waitFor();
+  await page
+    .getByText("Nothing has changed yet. Would update 1 item. Would add 1 new page.")
+    .waitFor();
   await page.getByRole("button", { name: "Bring in changes", exact: true }).click();
-  await page.getByText("Added 1 new page.").waitFor();
+  await page.getByText("Updated 1 item. Added 1 new page.").waitFor();
   await waitUntil(
     async () => (await api("GET", "/api/pages?limit=100")).pages,
     (pages) => pages.some((p) => p.title === "Obsidian Fresh Page"),
