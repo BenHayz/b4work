@@ -193,11 +193,14 @@ export {
   type StandingOrderCommandId,
 } from "./standingOrders.ts";
 export {
+  applyFindReplace,
   computeLineDiff,
   DIFF_CONTEXT_LINES,
   type DiffLine,
   type DiffPart,
   extractPureAppend,
+  type FindReplaceInput,
+  type FindReplaceResult,
   formatLineDiffSummary,
   groupDiffParts,
   type LineDiffResult,
@@ -224,12 +227,16 @@ export {
   type ExtractedWikiLink,
   extractMarkdownChecklists,
   extractMarkdownHeadings,
+  extractMarkdownSection,
   extractWikiLinks,
   findActiveSlashTrigger,
   findActiveWikiTrigger,
+  findMarkdownHeading,
+  githubHeadingSlug,
   type MarkdownChecklistItem,
   type MarkdownHeading,
   normalizeWikiTarget,
+  parseWikiTarget,
   rewriteWikiLinks,
   toggleMarkdownChecklistLine,
   uncheckChecklistBoxes,
@@ -911,6 +918,9 @@ export const UpdateItemInputSchema = z.object({
   type: ItemTypeSchema.optional(),
   title: z.string().trim().min(1).max(240).optional(),
   description: z.string().optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   statusId: z.string().nullable().optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
@@ -1159,7 +1169,10 @@ export type CreatePageInput = z.infer<typeof CreatePageInputSchema>;
 export const UpdatePageInputSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   contentMd: z.string().optional(),
-  mode: z.enum(["replace", "append"]).optional(),
+  mode: z.enum(["replace", "append", "patch"]).optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   spaceId: z.string().nullable().optional(),
   linkedItemId: z.string().nullable().optional(),
   expectedVersion: z.number().int().positive().optional(),
@@ -1182,7 +1195,10 @@ export const UpsertDailyLogInputSchema = z.object({
   /** Omit to open an existing daily log without overwriting its saved content. */
   contentMd: z.string().optional(),
   /** "append" safely appends below existing content instead of replacing it (required for Standing Order auto-approval). */
-  mode: z.enum(["replace", "append"]).optional(),
+  mode: z.enum(["replace", "append", "patch"]).optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   /** 0: only if there is no log for this day yet. */
   expectedVersion: z.number().int().nonnegative().optional(),
   /** As in `UpdatePageInputSchema`. */
@@ -1954,6 +1970,15 @@ export const BackupOffsiteSyncFailureSchema = z.object({
   error: z.string(),
 });
 
+export const BackupOffsiteCopyProgressSchema = z.object({
+  phase: z.enum(["preparing", "backups", "files"]),
+  copiedBackups: z.number().int().min(0),
+  totalBackups: z.number().int().min(0),
+  copiedFiles: z.number().int().min(0),
+  totalFiles: z.number().int().min(0),
+});
+export type BackupOffsiteCopyProgress = z.infer<typeof BackupOffsiteCopyProgressSchema>;
+
 export const BackupOffsiteSyncResultSchema = z.object({
   targetDir: z.string(),
   copied: z.array(z.string()),
@@ -1963,6 +1988,10 @@ export const BackupOffsiteSyncResultSchema = z.object({
   failed: z.array(BackupOffsiteSyncFailureSchema),
   syncedAt: z.string(),
   createdFolder: z.boolean().optional(),
+  /** True when backups landed and attached files continue copying in the background. */
+  filesInProgress: z.boolean().optional(),
+  /** Live progress snapshot when files continue copying in the background. */
+  copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
 });
 export type BackupOffsiteSyncResult = z.infer<typeof BackupOffsiteSyncResultSchema>;
 
@@ -1980,6 +2009,12 @@ export const BackupOffsiteStatusSchema = z.object({
   syncedFiles: z.number().int().min(0),
   destinationAccessible: z.boolean(),
   canPickFolder: z.boolean(),
+  /** Live reason when the folder isn't accessible or isn't answering right now. */
+  statusError: z.string().nullable().optional(),
+  /** True when attached file presence could not be verified, so missing file counts must not be shown. */
+  filesCountUnknown: z.boolean().optional(),
+  /** Live progress when a copy into this folder is currently running. */
+  copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
 });
 export type BackupOffsiteStatus = z.infer<typeof BackupOffsiteStatusSchema>;
 
@@ -2137,6 +2172,9 @@ export const ListPagesQuerySchema = z.object({
   dateKey: DateKeySchema.optional(),
   linkedItemId: z.string().optional(),
   q: z.string().max(200).optional(),
+  titleExact: z.string().max(200).optional(),
+  titleContains: z.string().max(200).optional(),
+  preferSpaceId: z.string().optional(),
   sort: PageSortSchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).optional(),
@@ -2196,6 +2234,7 @@ export type ListHistoryQuery = z.infer<typeof ListHistoryQuerySchema>;
 export const SearchQuerySchema = z.object({
   q: z.string().max(200).default(""),
   limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).max(10_000).optional(),
   spaceId: z.string().optional(),
   entityType: z.enum(["all", "item", "page"]).optional(),
   status: z.enum(["all", "open", "done"]).optional(),
@@ -2204,6 +2243,7 @@ export const SearchQuerySchema = z.object({
   labelId: commaList(z.string(), 100).optional(),
   labelIds: commaList(z.string(), 100).optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
+  archivedLast: z.enum(["true", "false"]).optional(),
   includeTrashCount: z.enum(["true", "false"]).optional(),
 });
 

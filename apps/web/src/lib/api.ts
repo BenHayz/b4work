@@ -1154,6 +1154,9 @@ export const api = {
     dateKey?: string;
     linkedItemId?: string;
     q?: string;
+    titleExact?: string;
+    titleContains?: string;
+    preferSpaceId?: string | null;
     sort?: PageSort;
     limit?: number;
     offset?: number;
@@ -1167,6 +1170,15 @@ export const api = {
     if (params?.dateKey) qs.set("dateKey", params.dateKey);
     if (params?.linkedItemId) qs.set("linkedItemId", params.linkedItemId);
     if (params?.q && params.q.trim().length > 0) qs.set("q", params.q.trim());
+    if (params?.titleExact && params.titleExact.trim().length > 0) {
+      qs.set("titleExact", params.titleExact.trim());
+    }
+    if (params?.titleContains && params.titleContains.trim().length > 0) {
+      qs.set("titleContains", params.titleContains.trim());
+    }
+    if (params?.preferSpaceId !== undefined) {
+      qs.set("preferSpaceId", params.preferSpaceId === null ? "null" : params.preferSpaceId);
+    }
     if (params?.sort) qs.set("sort", params.sort);
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
@@ -1196,6 +1208,9 @@ export const api = {
       refactoredPages?: number;
       refactoredItems?: number;
       refactoredComments?: number;
+      refactoredTemplates?: number;
+      refactoredInstructions?: number;
+      skippedClosedSpaceLinks?: number;
       batchId?: string | null;
     }>(
       `/api/pages/${id}`,

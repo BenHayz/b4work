@@ -1,6 +1,6 @@
 import { formatItemMention } from "@b4work/contracts/itemMentions";
 import { findActiveWikiTrigger } from "@b4work/contracts/wikiLinks";
-import { CheckCircle2, Circle, FilePlus2, FileText } from "lucide-react";
+import { CheckCircle2, Circle, FilePlus2, FileText, Hash } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, type RefObject, useId, useState } from "react";
 import {
   type LinkSuggestion,
@@ -59,7 +59,9 @@ export function useTextareaLinkSuggestions(options: {
     const inserted =
       suggestion.kind === "item"
         ? `${formatItemMention(suggestion.title, suggestion.id)} `
-        : `[[${suggestion.title}]] `;
+        : suggestion.kind === "heading"
+          ? `[[${suggestion.target}]] `
+          : `[[${suggestion.title}]] `;
     const nextValue = value.slice(0, visibleTrigger.startOffset) + inserted + value.slice(caret);
     const nextCaret = visibleTrigger.startOffset + inserted.length;
     onChange(nextValue);
@@ -177,21 +179,29 @@ function TextareaSuggestionsList(props: {
         const Icon =
           suggestion.kind === "new_page"
             ? FilePlus2
-            : suggestion.kind === "page"
-              ? FileText
-              : suggestion.done
-                ? CheckCircle2
-                : Circle;
+            : suggestion.kind === "heading"
+              ? Hash
+              : suggestion.kind === "page"
+                ? FileText
+                : suggestion.done
+                  ? CheckCircle2
+                  : Circle;
         const label =
           suggestion.kind === "new_page"
             ? `Link to a new page “${suggestion.title}”`
-            : suggestion.title;
+            : suggestion.kind === "heading"
+              ? suggestion.heading
+              : suggestion.title;
         const hint =
-          suggestion.kind === "item"
-            ? [suggestion.spaceName, suggestion.done ? "Done" : null].filter(Boolean).join(" · ")
-            : suggestion.kind === "page" && props.showKinds
-              ? [suggestion.spaceName, "Page"].filter(Boolean).join(" · ")
-              : "";
+          suggestion.kind === "heading"
+            ? suggestion.pageTitle
+            : suggestion.kind === "item"
+              ? [suggestion.spaceName, suggestion.done ? "Done" : null].filter(Boolean).join(" · ")
+              : suggestion.kind === "page"
+                ? [suggestion.spaceName, props.showKinds ? "Page" : null]
+                    .filter(Boolean)
+                    .join(" · ")
+                : "";
         return (
           // biome-ignore lint/a11y/useKeyWithClickEvents: arrow keys and Enter work from the textarea
           <div

@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
 import { foldText } from "@b4work/contracts/searchWords";
+import { normalizeWikiTarget } from "@b4work/contracts/wikiLinks";
 import { createPreUpgradeBackup } from "./backup.ts";
 
 export const OLDER_SCHEMA_ERROR_MESSAGE =
@@ -1502,6 +1503,10 @@ export class SqliteConnection {
     // Unicode case- and accent-folded search text matching ⌘K's `foldText`
     this.db.function("fold_search", { deterministic: true }, (text) =>
       foldText(String(text ?? "")),
+    );
+    // Exact wiki-link title normalization (trimmed, whitespace-collapsed, Unicode lowercased)
+    this.db.function("normalize_wiki_target", { deterministic: true }, (text) =>
+      normalizeWikiTarget(String(text ?? "")),
     );
 
     // Inspect schema state before touching journal mode or starting a write transaction so

@@ -173,6 +173,8 @@ import {
   type ListItemsFilter,
   type ListPagesFilter,
   type MutationOptions,
+  type PageUpdateEffects,
+  type TextEditEffect,
 } from "./context.ts";
 import * as cyclesDomain from "./cycles.ts";
 import { SqliteConnection } from "./db.ts";
@@ -191,6 +193,7 @@ import { buildSafeFtsQuery, type ItemRow, mapItemRow } from "./mappers.ts";
 import { summarizeDays } from "./metrics.ts";
 import { resolveSafeMirrorDir } from "./mirrorPaths.ts";
 import * as modulesDomain from "./modules.ts";
+import { cancelOffsiteWorkersForDb } from "./offsiteWorkerClient.ts";
 import * as pagesDomain from "./pages.ts";
 import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pinsDomain from "./pins.ts";
@@ -209,7 +212,9 @@ import {
   countTrashSearchMatches,
   listSearchResults,
   type SearchOptions,
+  type SearchPageResult,
   search,
+  searchWithTotal,
   type TrashSearchCountOptions,
 } from "./search.ts";
 import { returnSilentAgentItems } from "./silentAgents.ts";
@@ -236,6 +241,9 @@ export type {
   ListItemsFilter,
   ListPagesFilter,
   MutationOptions,
+  PageUpdateEffects,
+  SearchPageResult,
+  TextEditEffect,
 };
 export { buildSafeFtsQuery, DEFAULT_ACTOR };
 
@@ -283,6 +291,8 @@ export class B4WorkCore {
         modulesDomain.assertModuleEnabled(this.ctx, moduleId, spaceId),
       assertAgentsAllowedForAgent: (spaceId) =>
         modulesDomain.assertAgentsAllowedForAgent(this.ctx, spaceId),
+      canAgentAccessSpace: (spaceId) =>
+        modulesDomain.getAgentAccess(this.ctx).canAccessSpace(spaceId),
       listEffectiveModules: (spaceId) => modulesDomain.listEffectiveModules(this.ctx, spaceId),
       getSpace: (id) => spacesDomain.getSpace(this.ctx, id),
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
@@ -305,6 +315,7 @@ export class B4WorkCore {
   }
 
   close(): void {
+    cancelOffsiteWorkersForDb(this.dbPath);
     this.conn.close();
   }
 
@@ -425,6 +436,7 @@ export class B4WorkCore {
       dateKey?: string;
       activeCommands?: CommandDescriptor[];
       backupHomeDir?: string;
+      checkOffsiteFilesystem?: boolean;
     } = {},
   ): BootstrapPayload {
     return bootstrapDomain.getBootstrap(this.ctx, options);
@@ -1787,7 +1799,7 @@ export class B4WorkCore {
 
   setBackupOffsiteConfig(
     input: { dir?: string | null; autoCopy?: boolean; computerName?: string },
-    options: MutationOptions & { homeDir?: string } = {},
+    options: MutationOptions & { homeDir?: string; skipFsValidation?: boolean } = {},
   ): BackupOffsiteConfig {
     if (options.actor && options.actor.type !== "user") {
       throw new B4WorkError(
@@ -1803,9 +1815,11 @@ export class B4WorkCore {
         nextDir = null;
         dirChanged = current.dir !== null;
       } else {
-        const safeDir = validateBackupOffsiteSetupDir(input.dir, this.dbPath, {
-          homeDir: options.homeDir,
-        });
+        const safeDir = options.skipFsValidation
+          ? input.dir.trim()
+          : validateBackupOffsiteSetupDir(input.dir, this.dbPath, {
+              homeDir: options.homeDir,
+            });
         nextDir = safeDir;
         dirChanged = current.dir !== safeDir;
       }
@@ -1918,6 +1932,10 @@ export class B4WorkCore {
 
   search(typed: string, options: SearchOptions = {}): SearchResult[] {
     return search(this.ctx, typed, options);
+  }
+
+  searchWithTotal(typed: string, options: SearchOptions = {}): SearchPageResult {
+    return searchWithTotal(this.ctx, typed, options);
   }
 
   countTrashSearchMatches(typed: string, options: TrashSearchCountOptions = {}): number {

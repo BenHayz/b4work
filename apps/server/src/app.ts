@@ -62,6 +62,7 @@ import {
   addFile,
   type B4WorkCore,
   B4WorkError,
+  type BackupsDoneEvent,
   browseBackupsInFolderAsync,
   buildWorkspaceJsonExport,
   buildWorkspaceMarkdownExport,
@@ -94,14 +95,17 @@ import {
   isValidBackupFilename,
   listBackups,
   type MutationOptions,
+  type OffsiteBackupSyncSession,
+  type PageUpdateEffects,
   previewWorkspaceImport,
   readBackupStatus,
   recordBackupFailure,
   resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
-  syncBackupsToOffsiteDir,
+  startOffsiteBackupSync,
   syncIcsToCore,
   tooLarge,
+  validateBackupOffsiteSetupDirAsync,
   verifySqliteBackup,
 } from "@b4work/core";
 import { Hono, type MiddlewareHandler } from "hono";
@@ -203,6 +207,8 @@ export interface CreateAppOptions {
   backupHomeDir?: string;
   /** Optional platform override for testing off-site cloud folder detection */
   backupPlatform?: NodeJS.Platform;
+  /** How long HTTP sync waits for attached files before returning live background progress (default 1500ms). */
+  offsiteFilesWaitMs?: number;
 }
 
 /** How many come with an item. The newest say most. */
@@ -963,6 +969,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       dateKey: query.date,
       activeCommands: commands.listActiveCommands(),
       backupHomeDir: options.backupHomeDir,
+      checkOffsiteFilesystem: false,
     });
     if (principal === "agent") {
       return c.json(
@@ -1279,9 +1286,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       commandId === "board.reorder_items" ||
       commandId === "today.rollover";
     const itemEffects = tracksItemEffects ? createItemUpdateEffects() : undefined;
+    const tracksPageEffects =
+      commandId === "pages.update" || commandId === "pages.upsert_daily_log";
+    const pageEffects: PageUpdateEffects | undefined = tracksPageEffects ? {} : undefined;
     const result = commands.execute(commandId, body, {
       ...resolveMutationOptions(c.req.raw),
       ...(itemEffects ? { itemEffects } : {}),
+      ...(pageEffects ? { pageEffects } : {}),
     });
     if (
       principal === "agent" &&
@@ -1300,21 +1311,36 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         });
       }
     }
-    const effects =
-      itemEffects &&
-      (itemEffects.endedRepeat ||
-        (itemEffects.endedRepeatCount ?? 0) > 0 ||
-        itemEffects.archivedBecauseNoCanceledStatus)
-        ? {
-            ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
-            ...((itemEffects.endedRepeatCount ?? 0) > 0
-              ? { endedRepeatCount: itemEffects.endedRepeatCount }
-              : {}),
-            ...(itemEffects.archivedBecauseNoCanceledStatus
-              ? { archivedBecauseNoCanceledStatus: true }
-              : {}),
-          }
-        : undefined;
+    const rawEffects = {
+      ...(itemEffects?.endedRepeat ? { endedRepeat: true } : {}),
+      ...((itemEffects?.endedRepeatCount ?? 0) > 0
+        ? { endedRepeatCount: itemEffects?.endedRepeatCount }
+        : {}),
+      ...(itemEffects?.archivedBecauseNoCanceledStatus
+        ? { archivedBecauseNoCanceledStatus: true }
+        : {}),
+      ...(itemEffects?.textEdit ? { textEdit: itemEffects.textEdit } : {}),
+      ...(pageEffects?.textEdit ? { textEdit: pageEffects.textEdit } : {}),
+      ...((pageEffects?.refactoredPages ?? 0) > 0
+        ? { refactoredPages: pageEffects?.refactoredPages }
+        : {}),
+      ...((pageEffects?.refactoredItems ?? 0) > 0
+        ? { refactoredItems: pageEffects?.refactoredItems }
+        : {}),
+      ...((pageEffects?.refactoredComments ?? 0) > 0
+        ? { refactoredComments: pageEffects?.refactoredComments }
+        : {}),
+      ...((pageEffects?.refactoredTemplates ?? 0) > 0
+        ? { refactoredTemplates: pageEffects?.refactoredTemplates }
+        : {}),
+      ...((pageEffects?.refactoredInstructions ?? 0) > 0
+        ? { refactoredInstructions: pageEffects?.refactoredInstructions }
+        : {}),
+      ...((pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
+        ? { skippedClosedSpaceLinks: pageEffects?.skippedClosedSpaceLinks }
+        : {}),
+    };
+    const effects = Object.keys(rawEffects).length > 0 ? rawEffects : undefined;
     return c.json({ commandId, result, ...(effects ? { effects } : {}) });
   });
 
@@ -2455,6 +2481,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       dateKey: c.req.query("dateKey") || undefined,
       linkedItemId: c.req.query("linkedItemId") || undefined,
       q: c.req.query("q") || undefined,
+      titleExact: c.req.query("titleExact") || undefined,
+      titleContains: c.req.query("titleContains") || undefined,
+      preferSpaceId: c.req.query("preferSpaceId") || undefined,
       sort: c.req.query("sort") || undefined,
       limit: c.req.query("limit") || undefined,
       offset: c.req.query("offset") || undefined,
@@ -2462,6 +2491,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
     const spaceId =
       parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+    const preferSpaceId =
+      parsed.preferSpaceId === undefined
+        ? undefined
+        : parsed.preferSpaceId === "null"
+          ? null
+          : parsed.preferSpaceId;
 
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
     let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
@@ -2487,6 +2522,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       dateKey: parsed.dateKey,
       linkedItemId: parsed.linkedItemId,
       q: parsed.q,
+      titleExact: parsed.titleExact,
+      titleContains: parsed.titleContains,
+      preferSpaceId,
       sort: parsed.sort,
       limit: parsed.limit,
       offset: parsed.offset,
@@ -2679,6 +2717,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const parsed = SearchQuerySchema.parse({
       q: c.req.query("q") ?? "",
       limit: c.req.query("limit") || undefined,
+      offset: c.req.query("offset") || undefined,
       spaceId: rawSpaceId,
       entityType: c.req.query("entityType") || undefined,
       status: c.req.query("status") || undefined,
@@ -2687,6 +2726,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       labelId: rawLabelId,
       labelIds: joinedLabelIds,
       includeArchived: c.req.query("includeArchived") || undefined,
+      archivedLast: c.req.query("archivedLast") || undefined,
       includeTrashCount: c.req.query("includeTrashCount") || undefined,
     });
     const searchSpaceId = parsed.spaceId === "null" ? null : parsed.spaceId;
@@ -2703,6 +2743,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     }
     const searchOptions = {
       limit: parsed.limit,
+      offset: parsed.offset,
       spaceId: searchSpaceId,
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
       entityType: parsed.entityType,
@@ -2711,10 +2752,11 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       waitingOn: parsed.waitingOn,
       ...(searchLabelIds.length > 0 ? { labelIds: searchLabelIds } : {}),
       includeArchived: parsed.includeArchived === "true",
+      archivedLast: parsed.archivedLast === "true",
     };
-    const results = core.search(parsed.q, searchOptions);
+    const { results, total, hasMore } = core.searchWithTotal(parsed.q, searchOptions);
     const inTrash =
-      results.length === 0 && parsed.includeTrashCount === "true"
+      total === 0 && parsed.includeTrashCount === "true"
         ? core.countTrashSearchMatches(parsed.q, {
             ...searchOptions,
             includeHabits: parsed.entityType === undefined || parsed.entityType === "all",
@@ -2723,6 +2765,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       query: parsed.q,
       results,
+      total,
+      hasMore,
       ...(inTrash > 0 ? { inTrash } : {}),
     });
   });
@@ -3372,14 +3416,74 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json(found);
   });
 
+  const offsiteFilesWaitMs = options.offsiteFilesWaitMs ?? 1500;
+  const FILES_STILL_RUNNING = Symbol("files_still_running");
+
+  async function waitForSyncOrReturnProgress(
+    session: OffsiteBackupSyncSession,
+    backupsDone: BackupsDoneEvent,
+  ): Promise<BackupOffsiteSyncResult> {
+    if (backupsDone.totalFiles === 0) {
+      return session.completionPromise;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const outcome = await Promise.race([
+      session.completionPromise,
+      new Promise<typeof FILES_STILL_RUNNING>((resolveWait) => {
+        timer = setTimeout(() => resolveWait(FILES_STILL_RUNNING), Math.max(0, offsiteFilesWaitMs));
+        timer.unref();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (outcome !== FILES_STILL_RUNNING) {
+      return outcome;
+    }
+    const progress = session.getProgress();
+    return {
+      targetDir: backupsDone.targetDir,
+      copied: backupsDone.copied,
+      skipped: backupsDone.skipped,
+      copiedFiles: progress.copiedFiles,
+      failed: backupsDone.failed,
+      syncedAt: core.nowIso(),
+      createdFolder: backupsDone.createdFolder,
+      filesInProgress: true,
+      copyProgress: progress,
+    };
+  }
+
+  function attachBackgroundSyncErrorRecorder(
+    session: OffsiteBackupSyncSession,
+    targetDir: string,
+  ): void {
+    if (session.isJoined) return;
+    session.completionPromise.catch((err) => {
+      try {
+        const current = core.getBackupOffsiteConfig();
+        if (current.dir && current.dir === targetDir) {
+          const problem = err instanceof Error ? err.message : String(err);
+          core.recordBackupOffsiteSync({ error: problem });
+        }
+      } catch {
+        // Core may already be closed during daemon shutdown or test teardown.
+      }
+    });
+  }
+
   app.post("/api/backups", async (c) => {
     const backup = createSqliteBackup(core);
     const offsite = core.getBackupOffsiteConfig();
-    let offsiteSync = null;
+    let offsiteSync: BackupOffsiteSyncResult | null = null;
     let offsiteError: string | null = null;
     if (offsite.dir && offsite.autoCopy) {
       try {
-        offsiteSync = await syncBackupsToOffsiteDir(core, { homeDir: options.backupHomeDir });
+        const session = startOffsiteBackupSync(core, {
+          homeDir: options.backupHomeDir,
+          signal: options.shutdownSignal,
+        });
+        const backupsDone = await session.backupsDonePromise;
+        attachBackgroundSyncErrorRecorder(session, backupsDone.targetDir);
+        offsiteSync = await waitForSyncOrReturnProgress(session, backupsDone);
       } catch (err) {
         offsiteError = err instanceof Error ? err.message : String(err);
         core.recordBackupOffsiteSync({ error: offsiteError });
@@ -3401,10 +3505,22 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.put("/api/backups/offsite", async (c) => {
     const input = UpdateBackupOffsiteConfigInputSchema.parse(await readJsonBody(c.req.raw));
-    core.setBackupOffsiteConfig(input, {
-      ...resolveMutationOptions(c.req.raw),
-      homeDir: options.backupHomeDir,
-    });
+    let validatedDir: string | null | undefined = input.dir;
+    let skipFsValidation = false;
+    if (typeof input.dir === "string" && input.dir.trim().length > 0) {
+      validatedDir = await validateBackupOffsiteSetupDirAsync(input.dir, core.dbPath, {
+        homeDir: options.backupHomeDir,
+      });
+      skipFsValidation = true;
+    }
+    core.setBackupOffsiteConfig(
+      { ...input, dir: validatedDir },
+      {
+        ...resolveMutationOptions(c.req.raw),
+        homeDir: options.backupHomeDir,
+        skipFsValidation,
+      },
+    );
     const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
     return c.json({
       offsite: await getBackupOffsiteStatusAsync(core, {
@@ -3426,16 +3542,52 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     let result: BackupOffsiteSyncResult;
     if (parsed.dir !== undefined) {
       const currentDir = core.getBackupOffsiteConfig().dir;
-      // Test and copy to the new folder before saving so a bad path never replaces a working one.
-      result = await syncBackupsToOffsiteDir(core, {
+      const session = startOffsiteBackupSync(core, {
         targetDir: parsed.dir,
         computerName: parsed.computerName,
         homeDir: options.backupHomeDir,
         createIfMissing: true,
+        signal: options.shutdownSignal,
       });
-      const isNewDir = currentDir !== result.targetDir;
-      if (isNewDir && result.failed.length > 0) {
-        const firstProblem = result.failed[0]?.error;
+
+      let savedConfig = false;
+      const saveFolderConfig = (targetDir: string, hasCopies: boolean) => {
+        if (savedConfig) return;
+        savedConfig = true;
+        core.setBackupOffsiteConfig(
+          { dir: targetDir, autoCopy: parsed.autoCopy, computerName: parsed.computerName },
+          { ...mutationOpts, homeDir: options.backupHomeDir, skipFsValidation: true },
+        );
+        core.recordBackupOffsiteSync({
+          syncedAt: core.nowIso(),
+          error: null,
+          hasCopies,
+        });
+      };
+
+      // First-time setup: save the folder as soon as the first backup lands so slow picture
+      // copies or later hiccups never discard a working backup folder.
+      let unsubscribeFirstBackup = () => {};
+      if (currentDir === null) {
+        unsubscribeFirstBackup = session.onFirstBackupLanded((ev) => {
+          try {
+            saveFolderConfig(ev.targetDir, ev.filename !== null);
+          } catch {
+            // Core may have closed during shutdown.
+          }
+        });
+      }
+
+      let backupsDone: BackupsDoneEvent;
+      try {
+        backupsDone = await session.backupsDonePromise;
+      } finally {
+        unsubscribeFirstBackup();
+      }
+
+      const isReplacingWorkingDir = currentDir !== null && currentDir !== backupsDone.targetDir;
+      if (isReplacingWorkingDir && backupsDone.failed.length > 0) {
+        const firstProblem = backupsDone.failed[0]?.error;
         throw new B4WorkError(
           "VALIDATION",
           firstProblem
@@ -3445,19 +3597,20 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             : "Couldn't copy backups into that folder. Your current backup folder was kept.",
         );
       }
-      core.setBackupOffsiteConfig(
-        { dir: result.targetDir, autoCopy: parsed.autoCopy, computerName: parsed.computerName },
-        { ...mutationOpts, homeDir: options.backupHomeDir },
+
+      saveFolderConfig(
+        backupsDone.targetDir,
+        backupsDone.copied.length > 0 || backupsDone.skipped.length > 0,
       );
-      const hasCopies =
-        result.copied.length > 0 || result.skipped.length > 0 || result.copiedFiles > 0;
-      core.recordBackupOffsiteSync({
-        syncedAt: result.syncedAt,
-        error: result.failed[0]
-          ? `${result.failed.length} not copied. ${result.failed[0].error}`
-          : null,
-        hasCopies,
-      });
+      if (backupsDone.failed[0]) {
+        core.recordBackupOffsiteSync({
+          syncedAt: core.nowIso(),
+          error: `${backupsDone.failed.length} not copied. ${backupsDone.failed[0].error}`,
+          hasCopies: backupsDone.copied.length > 0 || backupsDone.skipped.length > 0,
+        });
+      }
+      attachBackgroundSyncErrorRecorder(session, backupsDone.targetDir);
+      result = await waitForSyncOrReturnProgress(session, backupsDone);
     } else {
       if (parsed.autoCopy !== undefined || parsed.computerName !== undefined) {
         core.setBackupOffsiteConfig(
@@ -3466,7 +3619,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         );
       }
       try {
-        result = await syncBackupsToOffsiteDir(core, { homeDir: options.backupHomeDir });
+        const session = startOffsiteBackupSync(core, {
+          homeDir: options.backupHomeDir,
+          signal: options.shutdownSignal,
+        });
+        const backupsDone = await session.backupsDonePromise;
+        attachBackgroundSyncErrorRecorder(session, backupsDone.targetDir);
+        result = await waitForSyncOrReturnProgress(session, backupsDone);
       } catch (err) {
         const problem = err instanceof Error ? err.message : String(err);
         core.recordBackupOffsiteSync({ error: problem });

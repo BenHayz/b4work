@@ -12,6 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,7 +30,9 @@ import {
   validateComputerName,
 } from "../backup.ts";
 import { B4WorkError } from "../errors.ts";
+import { addFile } from "../files.ts";
 import { resolveSafeBackupCopyDir } from "../mirrorPaths.ts";
+import { setOffsiteWorkerTestHooks } from "../offsiteWorkerClient.ts";
 
 async function renameDirWithRetry(from: string, to: string): Promise<void> {
   // Windows antivirus/indexers can briefly lock a directory right after files are copied into it.
@@ -57,6 +60,7 @@ describe("Off-site backup folder safety and failure visibility", () => {
   };
 
   afterEach(() => {
+    setOffsiteWorkerTestHooks(null);
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -525,6 +529,251 @@ describe("Off-site backup folder safety and failure visibility", () => {
     } finally {
       coreA.close();
       coreB.close();
+    }
+  });
+
+  it("isolates a hanging off-site folder in a killable worker, keeps parent fs I/O responsive, rejects overlapping hangs immediately, and recovers when the folder answers again", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data");
+    const copiesDir = join(root, "copies");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(copiesDir, { recursive: true });
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"));
+    try {
+      const snap = createSqliteBackup(core);
+      for (let i = 0; i < 4; i += 1) {
+        addFile(core, {
+          name: `photo-${i}.txt`,
+          content: new TextEncoder().encode(`picture-data-${i}`),
+        });
+      }
+      core.setBackupOffsiteConfig({ dir: copiesDir, autoCopy: true });
+      await syncBackupsToOffsiteDir(core);
+
+      const sampleLocalFile = join(dbDir, "sample.txt");
+      writeFileSync(sampleLocalFile, "local-image-bytes", "utf8");
+
+      const spawnedPids: number[] = [];
+      const killedPids: number[] = [];
+      setOffsiteWorkerTestHooks({
+        directives: { hangAccess: true },
+        onSpawn: ({ pid }) => {
+          if (pid) spawnedPids.push(pid);
+        },
+        onKill: ({ pid }) => {
+          if (pid) killedPids.push(pid);
+        },
+      });
+
+      const isAlive = (pid: number): boolean => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      // Repeat hanging checks MORE than Node's 4 libuv threads: local async fs/promises.readFile
+      // must keep completing promptly and every timed-out helper child process must be killed!
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const statusPromise = getBackupOffsiteStatusAsync(core, { timeoutMs: 200 });
+        const localReads = await Promise.all(
+          Array.from({ length: 6 }, () => readFile(sampleLocalFile, "utf8")),
+        );
+        expect(localReads.every((text) => text === "local-image-bytes")).toBe(true);
+
+        const status = await statusPromise;
+        expect(status.destinationAccessible).toBe(false);
+        expect(status.filesCountUnknown).toBe(true);
+        expect(status.statusError).toMatch(/didn't respond|isn't answering/i);
+
+        // Wait for the killed helper child to finish exiting before starting the next sequential
+        // check (otherwise the lingering-worker guard intentionally short-circuits immediately).
+        const lastPid = killedPids.at(-1);
+        expect(lastPid).toBeDefined();
+        const deadline = Date.now() + 2_000;
+        while (lastPid && isAlive(lastPid) && Date.now() < deadline) {
+          await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+        }
+        expect(lastPid ? isAlive(lastPid) : false).toBe(false);
+        // Allow the parent's `exit` handler to prune the exited child from lingeringWorkers.
+        await new Promise((resolveWait) => setTimeout(resolveWait, 15));
+      }
+
+      expect(spawnedPids).toHaveLength(5);
+      expect(killedPids).toHaveLength(5);
+
+      // When a timed-out call still hasn't exited (e.g. kernel D-state), subsequent calls report
+      // immediately without spawning overlapping workers.
+      let releaseLingering!: () => void;
+      const lingeringHold = new Promise<void>((res) => {
+        releaseLingering = res;
+      });
+      let overlapSpawns = 0;
+      setOffsiteWorkerTestHooks({
+        directives: { hangAccess: true },
+        holdLingeringUntil: () => lingeringHold,
+        onSpawn: () => {
+          overlapSpawns += 1;
+        },
+      });
+
+      const firstHung = await getBackupOffsiteStatusAsync(core, { timeoutMs: 200 });
+      expect(firstHung.destinationAccessible).toBe(false);
+      expect(overlapSpawns).toBe(1);
+
+      const startedImmediate = Date.now();
+      const secondImmediate = await getBackupOffsiteStatusAsync(core, { timeoutMs: 5_000 });
+      const elapsedImmediate = Date.now() - startedImmediate;
+      expect(secondImmediate.destinationAccessible).toBe(false);
+      expect(secondImmediate.filesCountUnknown).toBe(true);
+      expect(secondImmediate.statusError).toMatch(/isn't answering/i);
+      expect(elapsedImmediate).toBeLessThan(150);
+      expect(overlapSpawns).toBe(1);
+
+      await expect(syncBackupsToOffsiteDir(core, { timeoutMs: 5_000 })).rejects.toThrow(
+        /isn't answering/i,
+      );
+      expect(overlapSpawns).toBe(1);
+
+      // Release lingering hold and let folder answer again -> immediately recovers!
+      releaseLingering();
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+      setOffsiteWorkerTestHooks(null);
+
+      const recovered = await getBackupOffsiteStatusAsync(core);
+      expect(recovered.destinationAccessible).toBe(true);
+      expect(recovered.filesCountUnknown).toBeUndefined();
+      expect(recovered.syncedCount).toBe(1);
+      expect(recovered.syncedFilenames).toEqual([snap.filename]);
+      expect(recovered.totalFiles).toBe(4);
+      expect(recovered.syncedFiles).toBe(4);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("checks known backup and attachment filenames via lstat even when directory listing hangs", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data");
+    const copiesDir = join(root, "copies");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(copiesDir, { recursive: true });
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"));
+    try {
+      const snap = createSqliteBackup(core);
+      for (let i = 0; i < 5; i += 1) {
+        addFile(core, {
+          name: `doc-${i}.txt`,
+          content: new TextEncoder().encode(`attachment-content-${i}`),
+        });
+      }
+      core.setBackupOffsiteConfig({ dir: copiesDir, autoCopy: true });
+      await syncBackupsToOffsiteDir(core);
+
+      // Simulate a macOS FileProvider cloud mount where lstat on known paths works but readdir hangs.
+      setOffsiteWorkerTestHooks({ directives: { hangReaddir: true } });
+
+      const status = await getBackupOffsiteStatusAsync(core, { timeoutMs: 250 });
+      expect(status.destinationAccessible).toBe(true);
+      expect(status.filesCountUnknown).toBeUndefined();
+      expect(status.syncedCount).toBe(1);
+      expect(status.syncedFilenames).toEqual([snap.filename]);
+      expect(status.totalFiles).toBe(5);
+      expect(status.syncedFiles).toBe(5);
+      expect(status.onlyOffsite).toEqual([]);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("resets the copy inactivity timeout on each arriving file, enforces single-flight, and times out cleanly on a real stall", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data");
+    const slowCopiesDir = join(root, "slow-copies");
+    const stallCopiesDir = join(root, "stall-copies");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(slowCopiesDir, { recursive: true });
+    mkdirSync(stallCopiesDir, { recursive: true });
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"));
+    try {
+      const snap = createSqliteBackup(core);
+      for (let i = 0; i < 6; i += 1) {
+        addFile(core, {
+          name: `photo-${i}.bin`,
+          content: new TextEncoder().encode(`payload-${i}-${"x".repeat(512)}`),
+        });
+      }
+
+      // 1. Slow multi-file copy: 6 files × 90ms = ~540ms total (> 250ms timeoutMs!),
+      //    yet each file arrives within 90ms and resets the inactivity timer -> SUCCEEDS!
+      let spawnCount = 0;
+      const seenCopiedFiles: number[] = [];
+      let firstBackupDir: string | null = null;
+      setOffsiteWorkerTestHooks({
+        directives: { fileCopyDelayMs: 90 },
+        onSpawn: () => {
+          spawnCount += 1;
+        },
+      });
+
+      core.setBackupOffsiteConfig({ dir: slowCopiesDir, autoCopy: true });
+      // Also test single-flight: start two concurrent sync calls for the same folder!
+      const [firstRes, joinedRes] = await Promise.all([
+        syncBackupsToOffsiteDir(core, {
+          timeoutMs: 300,
+          onFirstBackupLanded: (ev) => {
+            firstBackupDir = ev.targetDir;
+          },
+          onProgress: (p) => {
+            if (p.phase === "files") seenCopiedFiles.push(p.copiedFiles);
+          },
+        }),
+        syncBackupsToOffsiteDir(core, { timeoutMs: 300 }),
+      ]);
+
+      expect(spawnCount).toBe(1);
+      expect(firstBackupDir).toBe(slowCopiesDir);
+      expect(firstRes.copied).toEqual([snap.filename]);
+      expect(firstRes.copiedFiles).toBe(6);
+      expect(firstRes.failed).toEqual([]);
+      expect(joinedRes).toEqual(firstRes);
+      expect(seenCopiedFiles).toContain(1);
+      expect(seenCopiedFiles).toContain(6);
+
+      // 2. True mid-copy stall: stalls on file index 2 (> 250ms inactivity) -> kills worker cleanly,
+      //    preserves already-copied backup and first 2 files with no `.part` leftovers.
+      let killedPid: number | undefined;
+      let landedBeforeStall = false;
+      setOffsiteWorkerTestHooks({
+        directives: { fileCopyDelayMs: 25, stallOnFileIndex: 2 },
+        onKill: ({ pid }) => {
+          killedPid = pid;
+        },
+      });
+
+      await expect(
+        syncBackupsToOffsiteDir(core, {
+          targetDir: stallCopiesDir,
+          createIfMissing: true,
+          timeoutMs: 250,
+          onFirstBackupLanded: () => {
+            landedBeforeStall = true;
+          },
+        }),
+      ).rejects.toThrow(/didn't respond in time/i);
+
+      expect(landedBeforeStall).toBe(true);
+      expect(killedPid).toBeDefined();
+      const copiedSoFar = readdirSync(join(stallCopiesDir, "files"));
+      expect(copiedSoFar).toHaveLength(2);
+      expect(copiedSoFar.some((name) => name.endsWith(".part"))).toBe(false);
+    } finally {
+      core.close();
     }
   });
 });

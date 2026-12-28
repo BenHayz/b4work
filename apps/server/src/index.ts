@@ -7,6 +7,7 @@ import {
   ensureDailyBackup,
   isB4WorkError,
   recordBackupFailure,
+  shutdownOffsiteWorkers,
   syncBackupsToOffsiteDir,
 } from "@b4work/core";
 import { serve } from "@hono/node-server";
@@ -133,18 +134,26 @@ try {
 }
 
 async function copyBackups(): Promise<void> {
+  if (shutdownController.signal.aborted) return;
   const { dir, autoCopy } = core.getBackupOffsiteConfig();
   if (!dir || !autoCopy) return;
   try {
-    const { copied, copiedFiles } = await syncBackupsToOffsiteDir(core);
+    const { copied, copiedFiles } = await syncBackupsToOffsiteDir(core, {
+      signal: shutdownController.signal,
+    });
     if (copied.length + copiedFiles > 0) {
       console.log(
         `[b4work-daemon] copied to the other folder: ${copied.length} backup(s), ${copiedFiles} file(s)`,
       );
     }
   } catch (err) {
+    if (shutdownController.signal.aborted) return;
     const problem = err instanceof Error ? err.message : String(err);
-    core.recordBackupOffsiteSync({ error: problem });
+    try {
+      core.recordBackupOffsiteSync({ error: problem });
+    } catch {
+      // Core may already be closed during shutdown
+    }
     console.warn("[b4work-daemon] backups not copied to the other folder:", problem);
   }
 }
@@ -247,19 +256,92 @@ const routineScheduler = startRoutineScheduler(core, {
   onlyEmitMorningReminderWhenListening: true,
 });
 
+const BLOCKING_LIBUV_RESOURCES = new Set([
+  "FSReqCallback",
+  "FSReqPromise",
+  "FSReqWrap",
+  "FileHandleCloseReq",
+  "GetAddrInfoReqWrap",
+  "GetNameInfoReqWrap",
+]);
+
+function hasPendingBlockingIo(): boolean {
+  try {
+    return process
+      .getActiveResourcesInfo()
+      .some((resource) => BLOCKING_LIBUV_RESOURCES.has(resource));
+  } catch {
+    return false;
+  }
+}
+
+let coreClosed = false;
+function closeCoreOnce(): void {
+  if (coreClosed) return;
+  coreClosed = true;
+  try {
+    core.close();
+  } catch {
+    // Ignore close errors during shutdown
+  }
+}
+
+const rawShutdownGraceMs = Number(process.env.B4WORK_SHUTDOWN_GRACE_MS);
+const shutdownGraceMs =
+  Number.isFinite(rawShutdownGraceMs) && rawShutdownGraceMs > 0 ? rawShutdownGraceMs : 2_000;
+
 let shuttingDown = false;
+let finishingShutdown = false;
+
+function finishShutdown(): void {
+  if (finishingShutdown) return;
+  finishingShutdown = true;
+
+  shutdownOffsiteWorkers();
+  closeCoreOnce();
+  removeOwnPidFile();
+
+  // Normal path: no libuv threadpool I/O call is blocked, so exit cleanly right away.
+  if (!hasPendingBlockingIo()) {
+    process.exit(0);
+  }
+
+  // If a libuv threadpool I/O call is still stuck, calling `process.exit(0)` would hang in
+  // libuv's threadpool join at exit. Wait a short grace period for it to finish cleanly, then
+  // force-exit so `b4work stop` and updates never hang after SQLite is already closed.
+  process.exitCode = 0;
+  const poll = setInterval(() => {
+    if (!hasPendingBlockingIo()) {
+      clearInterval(poll);
+      process.exit(0);
+    }
+  }, 100);
+  poll.unref();
+
+  const hardExit = setTimeout(() => {
+    clearInterval(poll);
+    process.kill(process.pid, "SIGKILL");
+  }, shutdownGraceMs);
+  hardExit.unref();
+}
+
 function shutdown(): void {
-  if (shuttingDown) return;
+  if (shuttingDown) {
+    shutdownOffsiteWorkers();
+    closeCoreOnce();
+    removeOwnPidFile();
+    process.kill(process.pid, "SIGKILL");
+    return;
+  }
   shuttingDown = true;
 
-  // Immediately end active SSE streams & background scheduler so HTTP server doesn't hang
+  // Immediately end active SSE streams, background scheduler, and any off-site worker processes.
   routineScheduler.stop();
   shutdownController.abort();
+  shutdownOffsiteWorkers();
 
   const forceTimer = setTimeout(() => {
-    core.close();
-    removeOwnPidFile();
-    process.exit(0);
+    finishShutdown();
   }, 3000);
   forceTimer.unref();
 
@@ -269,9 +351,7 @@ function shutdown(): void {
 
   server.close(() => {
     clearTimeout(forceTimer);
-    core.close();
-    removeOwnPidFile();
-    process.exit(0);
+    finishShutdown();
   });
 }
 

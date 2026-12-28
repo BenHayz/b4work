@@ -1,6 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
-import { CheckCircle2, Circle, FilePlus2, FileText, type LucideIcon } from "lucide-react";
+import { CheckCircle2, Circle, FilePlus2, FileText, Hash, type LucideIcon } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { type LinkSuggestionConfig, useLinkSuggestions } from "../lib/useLinkSuggestions.ts";
 import { BidiSentence } from "../ui/BidiText.tsx";
@@ -97,11 +97,22 @@ function LinkSuggestions(props: { editor: Editor; typed: Typed; config: LinkSugg
         pick: () => linkPage(suggestion.title),
       };
     }
+    if (suggestion.kind === "heading") {
+      return {
+        key: suggestion.key,
+        label: suggestion.heading,
+        hint: suggestion.pageTitle,
+        icon: Hash,
+        pick: () => linkPage(suggestion.target),
+      };
+    }
     if (suggestion.kind === "page") {
       return {
         key: suggestion.key,
         label: suggestion.title,
-        hint: showKinds ? [suggestion.spaceName, "Page"].filter(Boolean).join(" · ") : undefined,
+        hint:
+          [suggestion.spaceName, showKinds ? "Page" : null].filter(Boolean).join(" · ") ||
+          undefined,
         icon: FileText,
         pick: () => linkPage(suggestion.title),
       };
