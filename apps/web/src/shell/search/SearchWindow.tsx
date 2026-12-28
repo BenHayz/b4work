@@ -10,6 +10,8 @@ import type { Place } from "../../lib/places.ts";
 import { isApplePlatform, shortcutLabel } from "../../lib/platform.ts";
 import { consumeBufferedInput } from "../../lib/shortcutState.ts";
 import { hasMod, resolveShortcutKey } from "../../lib/shortcuts.ts";
+import { useSafeUndo } from "../../lib/useItemMutations.ts";
+import { Bidi } from "../../ui/BidiText.tsx";
 import { Key } from "../../ui/Key.tsx";
 import { LengthNotice } from "../../ui/LengthNotice.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
@@ -20,7 +22,7 @@ import { type Entry, type EntryGroup, pickByName, pickByWords, withoutRepeats } 
 import { listPlaceEntries } from "./listPlaceEntries.tsx";
 import { SearchFilters } from "./SearchFilters.tsx";
 import { type AppCommands, useActionEntries } from "./useActionEntries.tsx";
-import { useAddEntries } from "./useAddEntries.tsx";
+import { type AddedItemNotice, useAddEntries } from "./useAddEntries.tsx";
 import { hasFilters, NO_FILTERS, useFound, useReadSearch } from "./useFound.ts";
 import { useHere } from "./useHere.ts";
 import { useThingEntries } from "./useThingEntries.tsx";
@@ -69,7 +71,10 @@ export function SearchWindow(props: {
   const listId = useId();
   const [isAdding, setIsAdding] = useState(props.mode === "add");
   const [text, setText] = useState(props.text ?? "");
+  const [lastAdded, setLastAdded] = useState<AddedItemNotice | null>(null);
+  const safeUndo = useSafeUndo();
   const pendingCursorRef = useRef<number | null>(null);
+  const stayOpenOnAdd = isAdding && !props.isWholeWindow;
 
   useLayoutEffect(() => {
     if (props.openingToken === undefined) return;
@@ -118,11 +123,35 @@ export function SearchWindow(props: {
     close: onClose,
     onAddItem: () => {
       setIsAdding(true);
+      setLastAdded(null);
       setText("");
     },
   });
   const things = useThingEntries({ bootstrap, here, goTo, onOpenItem, close: onClose });
-  const adding = useAddEntries({ bootstrap, here, typed, onAdded: onClose, onOpenItem });
+  const adding = useAddEntries({
+    bootstrap,
+    here,
+    rawText: text,
+    typed,
+    stayOpen: stayOpenOnAdd,
+    onAdded: (added, { close }) => {
+      if (close) {
+        onClose();
+        return;
+      }
+      setLastAdded(added);
+      setText((current) => {
+        if (current === added.submittedText) return "";
+        if (current.startsWith(added.submittedText)) {
+          return current.slice(added.submittedText.length).replace(/^\s+/, "");
+        }
+        return current;
+      });
+      if (listRef.current) listRef.current.scrollTop = 0;
+      inputRef.current?.focus();
+    },
+    onOpenItem,
+  });
 
   const readSearch = useReadSearch(bootstrap);
   const { chips, textQuery, ...filtersInText } = readSearch(isAdding ? "" : typed);
@@ -259,6 +288,11 @@ export function SearchWindow(props: {
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>): void {
     if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      ref.current?.close();
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       if (event.repeat) return; // From the key that opened this window
@@ -298,6 +332,41 @@ export function SearchWindow(props: {
       }}
       className={props.isWholeWindow ? WHOLE_WINDOW : ON_TOP}
     >
+      {stayOpenOnAdd && lastAdded && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-card/70 px-3.5 py-2 text-xs text-ink-secondary"
+        >
+          <span className="min-w-0 flex-1 text-ink-primary">
+            Added “<Bidi>{lastAdded.title}</Bidi>” {lastAdded.place}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenItem(lastAdded.itemId);
+              }}
+              className="rounded px-1.5 py-0.5 font-medium text-accent focus-visible:outline-hidden hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Open
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const batchId = lastAdded.batchId;
+                setLastAdded(null);
+                safeUndo.undoBatch(batchId);
+                inputRef.current?.focus();
+              }}
+              className="rounded px-1.5 py-0.5 font-medium text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              Undo
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex items-center gap-2.5 border-b border-border-subtle pr-1.5 pl-3.5">
         <ModeIcon className="h-4 w-4 shrink-0 text-ink-secondary" />
         <input
@@ -395,19 +464,30 @@ export function SearchWindow(props: {
             ))}
           </div>
         </div>
-        {selected && (
+        {(selected || stayOpenOnAdd) && (
           <div className="flex items-center gap-4 border-t border-border-subtle px-3.5 py-2 text-xs text-ink-secondary pointer-coarse:hidden">
-            <span>
-              <Key>↵</Key> {ENTER_DOES[selected.kind]}
-            </span>
-            {selected.alternative && (
+            {selected && (
+              <>
+                <span>
+                  <Key>↵</Key> {ENTER_DOES[selected.kind]}
+                </span>
+                {selected.alternative && (
+                  <span>
+                    <Key>{shortcutLabel("↵")}</Key> {selected.alternative.name}
+                  </span>
+                )}
+              </>
+            )}
+            {stayOpenOnAdd && (
               <span>
-                <Key>{shortcutLabel("↵")}</Key> {selected.alternative.name}
+                <Key>Esc</Key> Close
               </span>
             )}
-            <span className="ml-auto max-sm:hidden">
-              <Key>↑</Key> <Key>↓</Key> Choose
-            </span>
+            {selected && (
+              <span className="ml-auto max-sm:hidden">
+                <Key>↑</Key> <Key>↓</Key> Choose
+              </span>
+            )}
           </div>
         )}
       </div>
