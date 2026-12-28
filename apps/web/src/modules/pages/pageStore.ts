@@ -65,8 +65,19 @@ export function pageStore(
         );
         // The sidebar has it too, if it is pinned
         void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
-        const { refactoredPages = 0, refactoredItems = 0, refactoredComments = 0 } = saved;
-        const places = refactoredPages + refactoredItems + refactoredComments;
+        const {
+          refactoredPages = 0,
+          refactoredItems = 0,
+          refactoredComments = 0,
+          refactoredTemplates = 0,
+          refactoredInstructions = 0,
+        } = saved;
+        const places =
+          refactoredPages +
+          refactoredItems +
+          refactoredComments +
+          refactoredTemplates +
+          refactoredInstructions;
         if (places > 0 && !batchId) {
           const where = places === 1 ? "one place" : `${places} places`;
           offerUndo(`Renamed, and updated the links to it in ${where}`, renaming, { topic: id });

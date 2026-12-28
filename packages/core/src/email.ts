@@ -12,6 +12,15 @@ import {
 } from "@b4work/contracts";
 import type { B4WorkCore } from "./b4work.ts";
 import type { MutationOptions } from "./context.ts";
+import {
+  type EmailInvitation,
+  extractEmailAddress,
+  firstMeaningfulEmailLine,
+  formatInvitationLine,
+  type StoredEmailMeta,
+  splitForwardedEmail,
+  stripEmailSubjectPrefixes,
+} from "./emailText.ts";
 import { B4WorkError } from "./errors.ts";
 import { getSetBy, getUndoneItemSeqs } from "./itemEvents.ts";
 import { toMarkdown } from "./plainText.ts";
@@ -127,11 +136,23 @@ export interface ApprovedEmail {
   /** The Message-ID from its headers, which a copy that somebody sends in again has too. */
   messageId: string;
   from: string;
+  /** Verified sender email address (e.g. `"alex@example.com"`), confirmed by the mail server. */
+  fromAddress?: string;
+  /** Always true for emails accepted through B4Work's approved-sender + DMARC check. */
+  approvedSender?: boolean;
   subject: string;
   receivedAt: string;
   text: string;
   /** The text without the earlier emails quoted below it, for when the item already has those. */
   replyText: string;
+  /** What the approved sender wrote themselves (optional; derived automatically if omitted). */
+  wrote?: string;
+  /** Forwarded or quoted text (optional; derived automatically if omitted). */
+  forwarded?: string;
+  /** Parsed calendar invitation part, when present. */
+  invitation?: EmailInvitation | null;
+  /** True when nested `message/rfc822` content was kept as an attachment. */
+  hasRfc822Attachment?: boolean;
   attachments: ReadonlyArray<{ name: string; sizeBytes: number }>;
   /** Opens the thread in the mailbox's web app, if B4Work knows how. */
   url: string | null;
@@ -210,18 +231,20 @@ function createItemFromEmail(
 ): Item {
   // A Space deleted since it was chosen must not hold up the mail
   const spaceId = wantedSpaceId !== null && core.getSpace(wantedSpaceId) ? wantedSpaceId : null;
-  const subject = email.subject
-    .replace(/^(?:\s*(?:re|fwd?)\s*:)+/i, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const subject = stripEmailSubjectPrefixes(email.subject);
   const keyHash = createHash("sha256").update(email.messageKey).digest("hex").slice(0, 32);
   const isLongSubject = subject.length > MAX_TITLE_LEN;
   const body = isLongSubject
     ? `Subject: ${subject}${email.text ? `\n\n${email.text}` : ""}`
     : email.text;
+  const fallbackTitle =
+    firstMeaningfulEmailLine(email.text) ||
+    (email.invitation?.summary ? cleanLine(email.invitation.summary) : "") ||
+    `Email from ${email.from}`;
   const title = isLongSubject
     ? `${sliceCodePoints(subject, MAX_TITLE_LEN - 1)}…`
-    : sliceCodePoints(subject || `Email from ${email.from}`, MAX_TITLE_LEN);
+    : clipLine(subject || fallbackTitle, MAX_TITLE_LEN);
+  const storedEmail = buildStoredEmailMeta(email);
   // Intake already has a sidebar count; items placed directly in a Space need Needs me so they don't hide there
   const surfaceToUser =
     spaceId !== null && !willAutoStartAgent(core, email, { spaceId }, agentSince);
@@ -242,6 +265,7 @@ function createItemFromEmail(
       meta: {
         connector: "email",
         threadId: email.threadKey,
+        email: storedEmail,
         ...(email.url
           ? { links: [{ id: "email", url: email.url, title: "Open the email", kind: "url" }] }
           : {}),
@@ -249,6 +273,31 @@ function createItemFromEmail(
     },
     options,
   );
+}
+
+function buildStoredEmailMeta(email: ApprovedEmail): StoredEmailMeta {
+  const verifiedAddress = email.fromAddress
+    ? cleanLine(email.fromAddress).toLowerCase()
+    : extractEmailAddress(email.from);
+  const fromDisplay = cleanLine(email.from);
+  const split =
+    email.wrote !== undefined || email.forwarded !== undefined
+      ? { wrote: (email.wrote ?? "").trim(), forwarded: (email.forwarded ?? "").trim() }
+      : splitForwardedEmail(email.text, {
+          subject: email.subject,
+          hasRfc822Attachment: email.hasRfc822Attachment,
+        });
+  const wrote = split.wrote ? clip(split.wrote, MAX_DESCRIPTION_LEN) : "";
+  const forwardedRoom = Math.max(0, MAX_DESCRIPTION_LEN - wrote.length);
+  const forwarded = split.forwarded ? clip(split.forwarded, forwardedRoom) : "";
+  return {
+    from: verifiedAddress || fromDisplay,
+    ...(fromDisplay && fromDisplay !== verifiedAddress ? { fromDisplay } : {}),
+    approvedSender: true,
+    ...(wrote ? { wrote } : {}),
+    ...(forwarded ? { forwarded } : {}),
+    ...(email.invitation ? { invitation: email.invitation } : {}),
+  };
 }
 
 function addToItem(
@@ -307,6 +356,7 @@ function buildEmailNote(email: ApprovedEmail, text: string, kind: "new" | "reope
   const summary =
     firstEmailLine(text) ||
     firstEmailLine(email.text) ||
+    (email.invitation ? formatInvitationLine(email.invitation) : "") ||
     describeAttachmentSummary(email.attachments);
   const prefix = kind === "reopened" ? "Reopened by email" : "New email";
   return summary ? `${prefix}: ${summary}` : `${prefix}.`;
@@ -343,7 +393,11 @@ function clipLine(text: string, maxUnits: number): string {
 function describeEmail(email: ApprovedEmail, text: string, maxLength: number): string {
   const received = new Date(email.receivedAt);
   const time = `${String(received.getHours()).padStart(2, "0")}:${String(received.getMinutes()).padStart(2, "0")}`;
-  const header = toMarkdown(`From ${email.from}, ${getLocalDateKey(received)} ${time}`);
+  const headerLines = [toMarkdown(`From ${email.from}, ${getLocalDateKey(received)} ${time}`)];
+  if (email.invitation) {
+    headerLines.push(toMarkdown(formatInvitationLine(email.invitation)));
+  }
+  const header = headerLines.join("\n");
   const files = email.attachments
     .slice(0, 20)
     .map((file) => `${file.name.slice(0, 100)} (${formatSize(file.sizeBytes)})`);
@@ -353,7 +407,8 @@ function describeEmail(email: ApprovedEmail, text: string, maxLength: number): s
   const footer =
     files.length > 0 ? toMarkdown(`\n\nAttachments, kept in the email: ${files.join(", ")}`) : "";
   const room = Math.max(0, maxLength - header.length - footer.length - 2);
-  return `${header}\n\n${clip(toMarkdown(text), room)}${footer}`.trim();
+  const bodyMd = text ? clip(toMarkdown(text), room) : "";
+  return [header, bodyMd].filter(Boolean).join("\n\n") + footer;
 }
 
 function clip(text: string, maxLength: number): string {

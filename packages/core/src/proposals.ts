@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   type ApproveSafeProposalsInput,
   type ApproveSafeProposalsResult,
+  applyFindReplace,
   type CreateProposalInput,
   computeLineDiff,
   extractPureAppend,
@@ -14,6 +15,7 @@ import {
   nextOccurrenceForItem,
   normalizeItemLinkKey,
   type Proposal,
+  type ProposalBasedOn,
   type ProposalDiffSummary,
   type ProposalStatus,
   type ProposalTextDiff,
@@ -26,6 +28,7 @@ import { countOf } from "@b4work/contracts/words";
 import { findInProgressTransitionStatusId } from "./agentWork.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { waitingOnAfterLater } from "./deadlines.ts";
+import { readItemEmailMeta } from "./emailText.ts";
 import { B4WorkError } from "./errors.ts";
 import {
   clipText,
@@ -42,6 +45,7 @@ import {
 } from "./fieldChanges.ts";
 import { createItemUpdateEffects } from "./items.ts";
 import { deepEqual, mapProposalRow, type ProposalRow } from "./mappers.ts";
+import { markdownToPlainText } from "./plainText.ts";
 import {
   classifyItemUpdateAction,
   describeAffectedItems,
@@ -348,6 +352,59 @@ function derivesTaintFromPayload(ctx: CoreContext, payload: Record<string, unkno
   return Boolean(senseHit);
 }
 
+function isItemDescriptionRewrittenByAgent(ctx: CoreContext, itemId: string): boolean {
+  return Boolean(
+    ctx.conn.db
+      .prepare(
+        `SELECT 1 FROM event_log
+         WHERE entity_type = 'item' AND entity_id = ? AND actor_type = 'agent'
+           AND json_type(patch_after_json, '$.description') IS NOT NULL
+         LIMIT 1`,
+      )
+      .get(itemId),
+  );
+}
+
+/**
+ * Auto-taints a proposal when its `basedOnItemId` points to an outside (`source = 'sense'`) item,
+ * EXCEPT when that item is a verified approved-sender email written solely by the approved sender
+ * (no forwarded/quoted text and not rewritten by an agent). That way, asking to delete an item
+ * because the user themselves emailed "you can delete the old offer" still requires approval, but
+ * only one click instead of two — while any forwarded, calendar, GitHub, or legacy outside item
+ * always forces two-step tainted approval.
+ */
+function derivesTaintFromSource(ctx: CoreContext, basedOnItemId: string | null): boolean {
+  if (!basedOnItemId) return false;
+  const sourceItem = ctx.getItem(basedOnItemId);
+  if (!sourceItem) return false;
+
+  const ancestorSense = ctx.conn.db
+    .prepare(
+      `WITH RECURSIVE ancestors(id, parent_id, source, depth) AS (
+         SELECT id, parent_id, source, 0 FROM items WHERE id = ?
+         UNION ALL
+         SELECT p.id, p.parent_id, p.source, a.depth + 1
+         FROM items p
+         JOIN ancestors a ON a.parent_id = p.id
+         WHERE a.depth < 32
+       )
+       SELECT id, depth FROM ancestors WHERE source = 'sense' ORDER BY depth ASC`,
+    )
+    .all(basedOnItemId) as Array<{ id: string; depth: number }>;
+
+  if (ancestorSense.length === 0) return false;
+  // If any ancestor above the source item itself is also from outside, fail closed
+  if (ancestorSense.some((row) => row.depth > 0)) return true;
+
+  if (sourceItem.meta?.connector !== "email") return true;
+  const emailMeta = readItemEmailMeta(sourceItem);
+  if (!emailMeta?.approvedSender) return true;
+  if (emailMeta.forwarded && emailMeta.forwarded.trim().length > 0) return true;
+  if (!emailMeta.wrote || emailMeta.wrote.trim().length === 0) return true;
+  if (isItemDescriptionRewrittenByAgent(ctx, sourceItem.id)) return true;
+  return false;
+}
+
 export function createProposal(
   ctx: CoreContext,
   input: CreateProposalInput,
@@ -382,10 +439,18 @@ export function createProposal(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
 
+    const basedOnItemId = input.basedOnItemId ?? null;
+    if (basedOnItemId !== null && !ctx.getItem(basedOnItemId)) {
+      throw new B4WorkError("NOT_FOUND", `Item not found: ${basedOnItemId}`);
+    }
+
     const now = ctx.nowIso();
     const requestedBy = input.requestedBy ?? options.actor?.id ?? "agent";
     const payload = input.payload ?? {};
-    const derivedTainted = Boolean(input.tainted) || derivesTaintFromPayload(ctx, payload);
+    const derivedTainted =
+      Boolean(input.tainted) ||
+      derivesTaintFromPayload(ctx, payload) ||
+      derivesTaintFromSource(ctx, basedOnItemId);
     const proposal: Proposal = {
       id: randomUUID(),
       spaceId,
@@ -399,6 +464,7 @@ export function createProposal(
       resolvedBy: null,
       idempotencyKey: input.idempotencyKey ?? null,
       tainted: derivedTainted,
+      basedOnItemId,
       result: null,
       error: null,
       createdAt: now,
@@ -409,9 +475,9 @@ export function createProposal(
       .prepare(
         `INSERT INTO proposals
           (id, space_id, thread_id, kind, command_id, title, payload_json, status,
-           requested_by, resolved_by, idempotency_key, tainted, result_json, error,
+           requested_by, resolved_by, idempotency_key, tainted, based_on_item_id, result_json, error,
            created_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, ?, ?, NULL, NULL, ?, NULL)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, ?, ?, ?, NULL, NULL, ?, NULL)`,
       )
       .run(
         proposal.id,
@@ -424,6 +490,7 @@ export function createProposal(
         proposal.requestedBy,
         proposal.idempotencyKey,
         proposal.tainted ? 1 : 0,
+        proposal.basedOnItemId ?? null,
         proposal.createdAt,
       );
 
@@ -434,7 +501,12 @@ export function createProposal(
       entityId: proposal.id,
       summary: `Requested "${proposal.title}"`,
       patchBefore: null,
-      patchAfter: { commandId: proposal.commandId, status: "pending", tainted: proposal.tainted },
+      patchAfter: {
+        commandId: proposal.commandId,
+        status: "pending",
+        tainted: proposal.tainted,
+        ...(proposal.basedOnItemId ? { basedOnItemId: proposal.basedOnItemId } : {}),
+      },
     });
 
     return proposal;
@@ -457,9 +529,13 @@ function findWaitingRequest(
       input.requestedBy ?? options.actor?.id ?? "agent",
       input.spaceId ?? null,
     ) as unknown as ProposalRow[];
+  const wantedBasedOn = input.basedOnItemId ?? null;
   const same = rows
     .map(mapProposalRow)
-    .find(({ payload }) => deepEqual(payload, input.payload ?? {}));
+    .find(
+      ({ payload, basedOnItemId }) =>
+        deepEqual(payload, input.payload ?? {}) && (basedOnItemId ?? null) === wantedBasedOn,
+    );
   // Now it is known to come from outside, which the user has to see
   return same && (same.tainted || !input.tainted) ? same : null;
 }
@@ -856,6 +932,32 @@ function countTextLines(text: string): number {
   return text ? text.replaceAll("\r\n", "\n").split("\n").length : 0;
 }
 
+function sliceChangedLineWindow(
+  before: string,
+  after: string,
+  contextLines = 3,
+): { before: string; after: string } {
+  const beforeLines = before.replaceAll("\r\n", "\n").split("\n");
+  const afterLines = after.replaceAll("\r\n", "\n").split("\n");
+  const minLen = Math.min(beforeLines.length, afterLines.length);
+  let prefix = 0;
+  while (prefix < minLen && beforeLines[prefix] === afterLines[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const start = Math.max(0, prefix - contextLines);
+  const endBefore = Math.min(beforeLines.length, beforeLines.length - suffix + contextLines);
+  const endAfter = Math.min(afterLines.length, afterLines.length - suffix + contextLines);
+  return {
+    before: beforeLines.slice(start, endBefore).join("\n"),
+    after: afterLines.slice(start, endAfter).join("\n"),
+  };
+}
+
 function pushTextDiff(
   textDiffs: ProposalTextDiff[],
   entry: {
@@ -885,11 +987,12 @@ function recordProposalTextChange(
     before: string;
     after: string;
     appendMode?: boolean;
+    compactWindow?: boolean;
     includeTextDiffs: boolean;
     nameOf: NameOf;
   },
 ): void {
-  const { field, before, after, appendMode, includeTextDiffs, nameOf } = opts;
+  const { field, before, after, appendMode, compactWindow, includeTextDiffs, nameOf } = opts;
   const label = FIELD_LABELS[field] ?? field;
 
   if (appendMode) {
@@ -927,10 +1030,20 @@ function recordProposalTextChange(
 
     pushChangedField(fields, field, before, after, nameOf);
     if (includeTextDiffs) {
-      const lineDiff = computeLineDiff(before, after);
+      const diffInput =
+        compactWindow && (exceedsTextDiffCap(before) || exceedsTextDiffCap(after))
+          ? sliceChangedLineWindow(before, after)
+          : { before, after };
+      const lineDiff = computeLineDiff(diffInput.before, diffInput.after);
       const summary = formatLineDiffSummary(lineDiff);
       if (summary) {
-        pushTextDiff(textDiffs, { field, label, summary, before, after });
+        pushTextDiff(textDiffs, {
+          field,
+          label,
+          summary,
+          before: diffInput.before,
+          after: diffInput.after,
+        });
       }
     }
     return;
@@ -1554,6 +1667,44 @@ function computeSingleProposalDiff(
     }
 
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
+    if (
+      cmd === "items.update" &&
+      typeof payload.find === "string" &&
+      typeof payload.replaceWith === "string"
+    ) {
+      if (existing) {
+        const res = applyFindReplace(existing.description, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "item",
+            entityId: id,
+            entityTitle: existing.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "description",
+          before: existing.description,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      } else {
+        fields.push({
+          field: "description",
+          label: FIELD_LABELS.description ?? "Notes",
+          before: clipText(payload.find, LONG_TEXT_CLIP),
+          after: clipText(payload.replaceWith, LONG_TEXT_CLIP) || "Nothing",
+        });
+      }
+    }
     const existingLabelSet = new Set(existing?.labelIds ?? []);
     const addLabelSet = new Set(
       Array.isArray(effectivePatch.addLabelIds)
@@ -1570,7 +1721,10 @@ function computeSingleProposalDiff(
         k === "patch" ||
         k === "addLinks" ||
         k === "removeLinkUrls" ||
-        k === "clearLinks"
+        k === "clearLinks" ||
+        k === "find" ||
+        k === "replaceWith" ||
+        k === "everywhere"
       ) {
         continue;
       }
@@ -1981,6 +2135,31 @@ function computeSingleProposalDiff(
       if (typeof payload.title === "string") {
         pushChangedField(fields, "title", existingLog.title, payload.title, nameOf);
       }
+      if (typeof payload.find === "string" && typeof payload.replaceWith === "string") {
+        const res = applyFindReplace(existingLog.content_md, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "page",
+            entityId: existingLog.id,
+            entityTitle: existingLog.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "contentMd",
+          before: existingLog.content_md,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      }
       if (typeof payload.contentMd === "string") {
         recordProposalTextChange(fields, textDiffs, {
           field: "contentMd",
@@ -1994,7 +2173,16 @@ function computeSingleProposalDiff(
       appendUnhandledPayloadFields(
         fields,
         payload,
-        new Set(["dateKey", "spaceId", "mode", "title", "contentMd"]),
+        new Set([
+          "dateKey",
+          "spaceId",
+          "mode",
+          "title",
+          "contentMd",
+          "find",
+          "replaceWith",
+          "everywhere",
+        ]),
         nameOf,
       );
       return {
@@ -2011,8 +2199,8 @@ function computeSingleProposalDiff(
     if (
       cmd === "pages.upsert_daily_log" &&
       !existingLog &&
-      typeof payload.expectedVersion === "number" &&
-      payload.expectedVersion !== 0
+      ((typeof payload.expectedVersion === "number" && payload.expectedVersion !== 0) ||
+        typeof payload.find === "string")
     ) {
       return {
         entityType: "page",
@@ -2070,7 +2258,50 @@ function computeSingleProposalDiff(
       };
     }
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
-    const handledKeys = new Set<string>(["id", "expectedVersion", "patch", "mode"]);
+    const handledKeys = new Set<string>([
+      "id",
+      "expectedVersion",
+      "patch",
+      "mode",
+      "find",
+      "replaceWith",
+      "everywhere",
+      "refactorWikiLinks",
+    ]);
+    if (typeof payload.find === "string" && typeof payload.replaceWith === "string") {
+      if (existing) {
+        const res = applyFindReplace(existing.contentMd, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "page",
+            entityId: id,
+            entityTitle: existing.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "contentMd",
+          before: existing.contentMd,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      } else {
+        fields.push({
+          field: "contentMd",
+          label: FIELD_LABELS.contentMd ?? "Content",
+          before: clipText(payload.find, LONG_TEXT_CLIP),
+          after: clipText(payload.replaceWith, LONG_TEXT_CLIP) || "Nothing",
+        });
+      }
+    }
     if (typeof payload.contentMd === "string") {
       if (existing) {
         recordProposalTextChange(fields, textDiffs, {
@@ -2371,6 +2602,44 @@ function computeSingleProposalDiff(
   return null;
 }
 
+function clipBasedOnSnippet(text: string, maxLen = 300): string {
+  const normalized = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (normalized.length <= maxLen) return normalized;
+  let out = "";
+  for (const ch of normalized) {
+    if (out.length + ch.length > maxLen - 1) break;
+    out += ch;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+function describeProposalBasedOn(ctx: CoreContext, basedOnItemId: string): ProposalBasedOn {
+  const item = ctx.getItem(basedOnItemId);
+  if (!item) return { itemId: basedOnItemId, title: null };
+  const emailMeta = readItemEmailMeta(item);
+  if (emailMeta) {
+    const snippetText = [emailMeta.wrote, emailMeta.forwarded]
+      .filter((part): part is string => Boolean(part?.trim()))
+      .join("\n\n");
+    return {
+      itemId: item.id,
+      title: item.title,
+      sender: emailMeta.fromDisplay || emailMeta.from,
+      snippet: snippetText ? clipBasedOnSnippet(snippetText, 300) : null,
+    };
+  }
+  const plain = markdownToPlainText(item.description, { maxLength: 320 }).trim();
+  return {
+    itemId: item.id,
+    title: item.title,
+    sender: null,
+    snippet: plain ? clipBasedOnSnippet(plain, 300) : null,
+  };
+}
+
 /**
  * Computes human-readable `before -> after` field diffs for pending proposals only.
  * Never mutates state; gracefully tolerates missing/deleted target entities.
@@ -2391,10 +2660,14 @@ export function computeProposalDiffs(
     if (summary) {
       const affected = summary.stale ? undefined : describeAffectedItems(ctx, proposal);
       const notes = summary.stale ? [] : describeProposalNotes(ctx, proposal, summary.action);
+      const basedOn = proposal.basedOnItemId
+        ? describeProposalBasedOn(ctx, proposal.basedOnItemId)
+        : undefined;
       out[proposal.id] = {
         ...summary,
         ...(affected ? { affected } : {}),
         ...(notes.length > 0 ? { notes } : {}),
+        ...(basedOn ? { basedOn } : {}),
       };
     }
   }

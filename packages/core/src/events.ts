@@ -3,6 +3,7 @@ import {
   type Actor,
   type ActorType,
   type AgentBatchSummary,
+  type BatchCommentSummary,
   type BatchUndoSkippedItem,
   BUILTIN_SMART_VIEW_BY_ID,
   type EventLogEntry,
@@ -380,6 +381,7 @@ export function listBatches(
   }
 
   const summaries: AgentBatchSummary[] = [];
+  const closingCommentRefs: Array<{ batchIndex: number; commentId: string; itemId: string }> = [];
 
   for (const bRow of batchIdRows) {
     if (summaries.length >= limit) break;
@@ -442,6 +444,44 @@ export function listBatches(
           undoPreview.skipped.length === 0 &&
           undoPreview.keptCreated.length === 0 &&
           redoableCount > 0));
+    const batchIndex = summaries.length;
+    if (first.actorType === "agent") {
+      const finishedItemIds = new Set<string>();
+      for (const ev of mapped) {
+        if (
+          ev.entityType === "item" &&
+          (ev.action === "item.updated" || ev.action === "item.created") &&
+          ev.patchAfter &&
+          typeof ev.patchAfter.completedAt === "string" &&
+          ev.patchAfter.completedAt.length > 0
+        ) {
+          finishedItemIds.add(ev.entityId);
+        }
+      }
+      if (finishedItemIds.size > 0) {
+        for (const ev of mapped) {
+          if (
+            ev.entityType !== "comment" ||
+            ev.action !== "comment.created" ||
+            ev.redacted ||
+            ev.actorType !== "agent" ||
+            !ev.patchAfter ||
+            typeof ev.patchAfter.itemId !== "string" ||
+            !finishedItemIds.has(ev.patchAfter.itemId)
+          ) {
+            continue;
+          }
+          if (ev.patchAfter.kind === "handoff" && ev.patchAfter.body === "Started work") {
+            continue;
+          }
+          closingCommentRefs.push({
+            batchIndex,
+            commentId: ev.entityId,
+            itemId: ev.patchAfter.itemId,
+          });
+        }
+      }
+    }
     summaries.push({
       batchId: bRow.batch_id,
       actorType: first.actorType,
@@ -479,6 +519,49 @@ export function listBatches(
     });
   }
 
+  if (closingCommentRefs.length > 0) {
+    const commentIds = Array.from(new Set(closingCommentRefs.map((ref) => ref.commentId)));
+    const itemIds = Array.from(new Set(closingCommentRefs.map((ref) => ref.itemId)));
+    const liveComments = new Map<string, { itemId: string; body: string }>();
+    for (let start = 0; start < commentIds.length; start += 400) {
+      const chunk = commentIds.slice(start, start + 400);
+      const rows = ctx.conn.db
+        .prepare(
+          `SELECT id, item_id, body FROM item_comments
+           WHERE id IN (${chunk.map(() => "?").join(", ")}) AND deleted_at IS NULL`,
+        )
+        .all(...chunk) as Array<{ id: string; item_id: string; body: string }>;
+      for (const row of rows) liveComments.set(row.id, { itemId: row.item_id, body: row.body });
+    }
+    const itemTitles = new Map<string, string>();
+    for (let start = 0; start < itemIds.length; start += 400) {
+      const chunk = itemIds.slice(start, start + 400);
+      const rows = ctx.conn.db
+        .prepare(`SELECT id, title FROM items WHERE id IN (${chunk.map(() => "?").join(", ")})`)
+        .all(...chunk) as Array<{ id: string; title: string }>;
+      for (const row of rows) itemTitles.set(row.id, row.title);
+    }
+    const byBatch = new Map<number, BatchCommentSummary[]>();
+    for (const ref of closingCommentRefs) {
+      const live = liveComments.get(ref.commentId);
+      if (!live?.body.trim()) continue;
+      const list = byBatch.get(ref.batchIndex) ?? [];
+      list.push({
+        commentId: ref.commentId,
+        itemId: live.itemId,
+        itemTitle: itemTitles.get(live.itemId) ?? "Item",
+        body: live.body,
+      });
+      byBatch.set(ref.batchIndex, list);
+    }
+    for (const [idx, comments] of byBatch) {
+      const batch = summaries[idx];
+      if (batch && comments.length > 0) {
+        batch.comments = comments;
+      }
+    }
+  }
+
   return summaries;
 }
 
@@ -511,6 +594,31 @@ function isUpgradeOriginEvent(ctx: CoreContext, row: EventRow): boolean {
       .get(cursor.undoes_seq) as
       | Pick<EventRow, "actor_type" | "actor_id" | "action" | "undoes_seq">
       | undefined;
+  }
+  return false;
+}
+
+/** Whether an event (or its root undo-chain event) is a wiki-link refactor that only rewrote text on a trashed item or page. */
+function isWikiLinkTextRefactorEvent(
+  ctx: CoreContext,
+  row: EventRow,
+  patchBefore: Record<string, unknown> | null,
+): boolean {
+  if (!patchBefore) return false;
+  const keys = Object.keys(patchBefore);
+  const allowedField =
+    row.entity_type === "item" ? "description" : row.entity_type === "page" ? "contentMd" : null;
+  if (!allowedField || keys.length !== 1 || keys[0] !== allowedField) return false;
+
+  let cursor: Pick<EventRow, "action" | "summary" | "undoes_seq"> | undefined = row;
+  for (let hops = 0; hops < 32 && cursor; hops += 1) {
+    if (cursor.action !== "event.undone") {
+      return cursor.summary.startsWith("Updated wiki-link in ");
+    }
+    if (cursor.undoes_seq === null) return false;
+    cursor = ctx.conn.db
+      .prepare("SELECT action, summary, undoes_seq FROM event_log WHERE seq = ?")
+      .get(cursor.undoes_seq) as Pick<EventRow, "action" | "summary" | "undoes_seq"> | undefined;
   }
   return false;
 }
@@ -626,6 +734,7 @@ function undoEventRow(
         assertUnsent(ctx, row);
         const allowLegacyCrossSpace =
           isUpgradeOriginEvent(ctx, row) || hasUndoneUpgradeRepairForItem(ctx, row.entity_id);
+        const allowDeletedWikiLinkRefactor = isWikiLinkTextRefactorEvent(ctx, row, patchBefore);
         const itemRev = applyItemPatchReverse(
           ctx,
           row.entity_id,
@@ -637,6 +746,7 @@ function undoEventRow(
           pendingDeletedSpaceIds,
           row.seq,
           options.batchId,
+          allowDeletedWikiLinkRefactor,
         );
         if (itemRev.deletedAt) {
           reverseBefore = { deletedAt: null };
@@ -685,12 +795,14 @@ function undoEventRow(
         break;
       }
       case "page": {
+        const allowDeletedWikiLinkRefactor = isWikiLinkTextRefactorEvent(ctx, row, patchBefore);
         const pageRev = applyPagePatchReverse(
           ctx,
           row.entity_id,
           row.action,
           patchBefore,
           patchAfter,
+          allowDeletedWikiLinkRefactor,
         );
         if (pageRev.deletedAt) {
           reverseBefore = { deletedAt: null };
@@ -1108,8 +1220,11 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       // Only people do this. Finishing its items can also have made the next one of those that repeat.
       return others;
     case "page.updated":
-      // Only people can rename a page together with the links to it
-      return change.actor_type === "user" && after?.includes('"title":') ? others : [];
+      // Renaming a page brings along the wiki-links updated with it. For agents, a batch can hold
+      // other unrelated work, so only pull in the wiki-link updates that accompanied this rename.
+      if (!after?.includes('"title":')) return [];
+      if (change.actor_type === "user") return others;
+      return others.filter((row) => row.summary.startsWith("Updated wiki-link in "));
     default:
       return [];
   }
@@ -2247,6 +2362,9 @@ const FIELD_PATCH_UPDATE_ACTIONS = new Set([
   "label.updated",
   "field_def.updated",
   "comment.updated",
+  "focus.paused",
+  "focus.resumed",
+  "focus.checked_in",
   "focus.extended",
   "focus.updated",
   "focus.completed",
@@ -2319,7 +2437,11 @@ function planBatchEvent(
         throw err;
       }
     }
-    if (row.action === "focus.started" && current.status !== "running") {
+    if (
+      row.action === "focus.started" &&
+      current.status !== "running" &&
+      current.status !== "paused"
+    ) {
       const meta = resolveEventEntityMeta(ctx, row, current);
       return {
         kind: "skipped",
@@ -2499,7 +2621,11 @@ function planBatchEvent(
 
     const isRestoringDeleted =
       current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
-    if (current.deletedAt !== null && !isRestoringDeleted) {
+    if (
+      current.deletedAt !== null &&
+      !isRestoringDeleted &&
+      !isWikiLinkTextRefactorEvent(ctx, row, patchBefore)
+    ) {
       return {
         kind: "skipped",
         item: {
@@ -3269,6 +3395,7 @@ function applyItemPatchReverse(
   pendingDeletedSpaceIds?: ReadonlySet<string>,
   eventSeq = Number.MAX_SAFE_INTEGER,
   undoBatchId?: string | null,
+  allowDeletedWikiLinkRefactor = false,
 ): {
   deletedAt: string | null;
   effectiveBefore?: Record<string, unknown>;
@@ -3299,7 +3426,7 @@ function applyItemPatchReverse(
 
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
-  if (current.deletedAt !== null && !isRestoringDeleted) {
+  if (current.deletedAt !== null && !isRestoringDeleted && !allowDeletedWikiLinkRefactor) {
     throw new B4WorkError(
       "CONFLICT",
       "Can't undo or redo a change on a deleted item. Restore it from Trash first.",
@@ -3673,6 +3800,7 @@ function applyPagePatchReverse(
   action: string,
   patchBefore: Record<string, unknown> | null,
   patchAfter: Record<string, unknown> | null,
+  allowDeletedWikiLinkRefactor = false,
 ): {
   deletedAt: string | null;
   effectiveBefore?: Record<string, unknown>;
@@ -3698,7 +3826,7 @@ function applyPagePatchReverse(
   }
   const isRestoringDeleted =
     current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
-  if (current.deletedAt !== null && !isRestoringDeleted) {
+  if (current.deletedAt !== null && !isRestoringDeleted && !allowDeletedWikiLinkRefactor) {
     throw new B4WorkError(
       "CONFLICT",
       "Can't undo or redo a change on a deleted page. Restore it from Trash first.",
@@ -4248,7 +4376,7 @@ function applyFocusSessionPatchReverse(
     if (current.deletedAt !== null) {
       throw new B4WorkError("CONFLICT", "That focus session was already deleted.");
     }
-    if (action === "focus.started" && current.status !== "running") {
+    if (action === "focus.started" && current.status !== "running" && current.status !== "paused") {
       throw new B4WorkError(
         "CONFLICT",
         "Can't undo starting this focus timer because it has already ended. Undo finishing or stopping it first.",
@@ -4271,16 +4399,51 @@ function applyFocusSessionPatchReverse(
       "Can't undo or redo a change on a deleted focus session. Undo its deletion first.",
     );
   }
+  const isActiveStatus = current.status === "running" || current.status === "paused";
   const isFocusExtendUndoOrRedo =
     action === "focus.extended" ||
     (action === "event.undone" &&
       Object.keys(patchBefore).length === 1 &&
       "plannedMinutes" in patchBefore);
-  if (isFocusExtendUndoOrRedo && current.status !== "running") {
+  if (isFocusExtendUndoOrRedo && !isActiveStatus) {
     throw new B4WorkError(
       "CONFLICT",
       "Can't undo or redo extending this focus timer because it has already ended. Undo finishing or stopping it first.",
     );
+  }
+  const isActiveOnlyFocusTransition =
+    action === "focus.paused" ||
+    action === "focus.resumed" ||
+    action === "focus.checked_in" ||
+    (action === "event.undone" &&
+      !("deletedAt" in patchBefore) &&
+      ((patchBefore.status === "running" && patchAfter?.status === "paused") ||
+        (patchBefore.status === "paused" && patchAfter?.status === "running") ||
+        ("checkedInAt" in patchBefore && !("status" in patchBefore))));
+  if (isActiveOnlyFocusTransition && !isActiveStatus) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on this focus timer because it has already ended. Undo finishing or stopping it first.",
+    );
+  }
+  const targetStatus = typeof patchBefore.status === "string" ? patchBefore.status : current.status;
+  const targetWillBeActive =
+    (targetStatus === "running" || targetStatus === "paused") &&
+    (isRestoringDeleted || (current.deletedAt === null && !isActiveStatus));
+  if (targetWillBeActive) {
+    const otherActive = ctx.conn.db
+      .prepare(
+        `SELECT id FROM focus_sessions
+         WHERE status IN ('running', 'paused') AND deleted_at IS NULL AND id != ?
+         LIMIT 1`,
+      )
+      .get(current.id) as { id: string } | undefined;
+    if (otherActive) {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't reopen this focus timer because another focus timer is already active.",
+      );
+    }
   }
   if (isRestoringDeleted) {
     if (current.spaceId !== null && !ctx.getSpace(current.spaceId)) {

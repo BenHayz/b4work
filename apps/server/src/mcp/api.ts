@@ -36,6 +36,13 @@ export interface CommandEffects {
   endedRepeat?: boolean;
   endedRepeatCount?: number;
   archivedBecauseNoCanceledStatus?: boolean;
+  textEdit?: { replacements: number; lines: string[] };
+  refactoredPages?: number;
+  refactoredItems?: number;
+  refactoredComments?: number;
+  refactoredTemplates?: number;
+  refactoredInstructions?: number;
+  skippedClosedSpaceLinks?: number;
 }
 
 export interface CommandRunOutcome<T> {
@@ -50,7 +57,7 @@ export interface AgentApi {
   /** Asks the user first. */
   propose(
     command: Command,
-    request: { title: string; fromOutside?: boolean },
+    request: { title: string; fromOutside?: boolean; basedOnItemId?: string },
     by: ChangeBy,
   ): Promise<RequestOutcome>;
   /** The content of a file that a text points to. */
@@ -158,8 +165,18 @@ function createApi(token: string, send: Send, getIdentity?: () => AgentIdentity)
         ...(response.effects ? { effects: response.effects } : {}),
       };
     },
-    propose: ({ commandId, payload }, { title, fromOutside }, by) =>
-      post("/api/proposals", { commandId, payload, title, tainted: fromOutside }, by),
+    propose: ({ commandId, payload }, { title, fromOutside, basedOnItemId }, by) =>
+      post(
+        "/api/proposals",
+        {
+          commandId,
+          payload,
+          title,
+          tainted: fromOutside,
+          ...(basedOnItemId ? { basedOnItemId } : {}),
+        },
+        by,
+      ),
     getFile: async (address) => new Uint8Array(await (await ask(address)).arrayBuffer()),
     addFile: async (name, content) => {
       const { file } = await request<{ file: AddedFile }>(path`/api/files?name=${name}`, {

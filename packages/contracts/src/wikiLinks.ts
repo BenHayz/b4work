@@ -43,6 +43,101 @@ export function normalizeWikiTarget(raw: string): string {
   return raw.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+/** Splits `[[Page#Heading]]` into its page title and optional heading fragment. */
+export function parseWikiTarget(rawTarget: string): { title: string; heading: string | null } {
+  const hashIdx = rawTarget.indexOf("#");
+  if (hashIdx === -1) {
+    return { title: rawTarget.trim(), heading: null };
+  }
+  const title = rawTarget.slice(0, hashIdx).trim();
+  const heading = rawTarget.slice(hashIdx + 1).trim();
+  return { title, heading: heading.length > 0 ? heading : null };
+}
+
+/** GitHub-compatible heading anchor slug (preserving Unicode letters/digits and underscores). */
+export function githubHeadingSlug(rawText: string): string {
+  return rawText
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]+/gu, "")
+    .replace(/ /g, "-");
+}
+
+function safeDecodeFragment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Finds the heading in `markdown` referenced by a `#Heading` or `#slug` anchor (matching exact
+ * heading text first, then ASCII and GitHub-style Unicode slugs, including duplicate suffixes).
+ */
+export function findMarkdownHeading(markdown: string, rawHeading: string): MarkdownHeading | null {
+  const cleaned = safeDecodeFragment(rawHeading).replace(/^#+/, "").trim();
+  if (!cleaned) return null;
+  const headings = extractMarkdownHeadings(markdown);
+  if (headings.length === 0) return null;
+
+  const wantedText = normalizeWikiTarget(cleaned);
+  const byText = headings.find((h) => normalizeWikiTarget(h.text) === wantedText);
+  if (byText) return byText;
+
+  const wantedAsciiSlug = cleaned.toLowerCase();
+  const byAsciiSlug = headings.find((h) => h.slug === wantedAsciiSlug);
+  if (byAsciiSlug) return byAsciiSlug;
+
+  const wantedGhSlug = githubHeadingSlug(cleaned);
+  if (!wantedGhSlug) return null;
+  const ghCounts = new Map<string, number>();
+  for (const h of headings) {
+    const base = githubHeadingSlug(h.text);
+    if (!base) continue;
+    const seen = ghCounts.get(base) ?? 0;
+    ghCounts.set(base, seen + 1);
+    const ghSlug = seen === 0 ? base : `${base}-${seen}`;
+    const oneBasedSlug = seen === 0 ? base : `${base}-${seen + 1}`;
+    if (ghSlug === wantedGhSlug || oneBasedSlug === wantedGhSlug) {
+      return h;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a heading and everything under it until the next heading of the same or higher level
+ * (or the end of the document). Returns 1-based inclusive line bounds.
+ */
+export function extractMarkdownSection(
+  markdown: string,
+  rawHeading: string,
+): { heading: MarkdownHeading; startLine: number; endLine: number; text: string } | null {
+  const headings = extractMarkdownHeadings(markdown);
+  const matched = findMarkdownHeading(markdown, rawHeading);
+  if (!matched) return null;
+  const rawLines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const startLine = matched.line;
+  let endLine = rawLines.length;
+  for (let i = matched.index + 1; i < headings.length; i += 1) {
+    const next = headings[i];
+    if (next && next.level <= matched.level) {
+      endLine = Math.max(startLine, next.line - 1);
+      break;
+    }
+  }
+  while (endLine > startLine && (rawLines[endLine - 1] ?? "").trim() === "") {
+    endLine -= 1;
+  }
+  return {
+    heading: matched,
+    startLine,
+    endLine,
+    text: rawLines.slice(startLine - 1, endLine).join("\n"),
+  };
+}
+
 /** Strictly O(n) scan of CommonMark blockquote prefixes (`[ ]{0,3}>[ ]?` repeated). */
 function scanBlockquotePrefixes(line: string): { count: number; end: number } {
   let idx = 0;
@@ -498,7 +593,9 @@ export function findActiveWikiTrigger(textBeforeCursor: string): ActiveWikiTrigg
 
   const after = textBeforeCursor.slice(openIdx + 2);
   if (after.length > 100) return null;
-  if (/[[\]\n|#]/.test(after)) return null;
+  if (/[[\]\n|]/.test(after)) return null;
+  const firstHash = after.indexOf("#");
+  if (firstHash !== -1 && after.indexOf("#", firstHash + 1) !== -1) return null;
 
   const prefix = textBeforeCursor.slice(0, openIdx);
   const { endedInFence } = stripFencedCodeBlocks(prefix);

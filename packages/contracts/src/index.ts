@@ -56,8 +56,23 @@ export {
 } from "./email.ts";
 export {
   canExtendFocusSession,
+  computeFocusState,
+  type FocusComputedState,
+  type FocusTiming,
+  focusActiveElapsedMs,
+  focusCurrentPauseMs,
   focusExtendBaseMinutes,
+  focusPausedMinutes,
+  focusTotalPausedMs,
+  isFocusSessionActive,
+  isFocusSessionOpenEnded,
+  isFocusSessionPaused,
+  isPausedFocusExpired,
   MAX_FOCUS_MINUTES,
+  OPEN_ENDED_CHECKIN_MINUTES,
+  OPEN_ENDED_CHECKIN_MS,
+  PAUSED_AUTO_END_HOURS,
+  PAUSED_AUTO_END_MS,
   planFocusExtension,
 } from "./focus.ts";
 export {
@@ -212,11 +227,14 @@ export {
   type StandingOrderCommandId,
 } from "./standingOrders.ts";
 export {
+  applyFindReplace,
   computeLineDiff,
   DIFF_CONTEXT_LINES,
   type DiffLine,
   type DiffPart,
   extractPureAppend,
+  type FindReplaceInput,
+  type FindReplaceResult,
   formatLineDiffSummary,
   groupDiffParts,
   type LineDiffResult,
@@ -243,12 +261,16 @@ export {
   type ExtractedWikiLink,
   extractMarkdownChecklists,
   extractMarkdownHeadings,
+  extractMarkdownSection,
   extractWikiLinks,
   findActiveSlashTrigger,
   findActiveWikiTrigger,
+  findMarkdownHeading,
+  githubHeadingSlug,
   type MarkdownChecklistItem,
   type MarkdownHeading,
   normalizeWikiTarget,
+  parseWikiTarget,
   rewriteWikiLinks,
   toggleMarkdownChecklistLine,
   uncheckChecklistBoxes,
@@ -930,6 +952,9 @@ export const UpdateItemInputSchema = z.object({
   type: ItemTypeSchema.optional(),
   title: z.string().trim().min(1).max(240).optional(),
   description: z.string().optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   statusId: z.string().nullable().optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
@@ -1178,7 +1203,10 @@ export type CreatePageInput = z.infer<typeof CreatePageInputSchema>;
 export const UpdatePageInputSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   contentMd: z.string().optional(),
-  mode: z.enum(["replace", "append"]).optional(),
+  mode: z.enum(["replace", "append", "patch"]).optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   spaceId: z.string().nullable().optional(),
   linkedItemId: z.string().nullable().optional(),
   expectedVersion: z.number().int().positive().optional(),
@@ -1201,7 +1229,10 @@ export const UpsertDailyLogInputSchema = z.object({
   /** Omit to open an existing daily log without overwriting its saved content. */
   contentMd: z.string().optional(),
   /** "append" safely appends below existing content instead of replacing it (required for Standing Order auto-approval). */
-  mode: z.enum(["replace", "append"]).optional(),
+  mode: z.enum(["replace", "append", "patch"]).optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   /** 0: only if there is no log for this day yet. */
   expectedVersion: z.number().int().nonnegative().optional(),
   /** As in `UpdatePageInputSchema`. */
@@ -1307,7 +1338,7 @@ export const TodaySummarySchema = z.object({
 });
 export type TodaySummary = z.infer<typeof TodaySummarySchema>;
 
-export const FocusSessionStatusSchema = z.enum(["running", "completed", "canceled"]);
+export const FocusSessionStatusSchema = z.enum(["running", "paused", "completed", "canceled"]);
 export type FocusSessionStatus = z.infer<typeof FocusSessionStatusSchema>;
 
 export const FocusSessionSchema = z.object({
@@ -1315,12 +1346,15 @@ export const FocusSessionSchema = z.object({
   spaceId: z.string().nullable(),
   itemId: z.string().nullable(),
   label: z.string(),
-  plannedMinutes: z.number().int().min(1).max(240),
+  plannedMinutes: z.number().int().min(1).max(240).nullable(),
   actualMinutes: z.number().int().min(0),
   status: FocusSessionStatusSchema,
   dateKey: DateKeySchema,
   startedAt: z.string(),
   endedAt: z.string().nullable(),
+  pausedAt: z.string().nullable(),
+  pausedMs: z.number().int().min(0),
+  checkedInAt: z.string().nullable(),
   note: z.string(),
   deletedAt: IsoTimestampSchema.nullable(),
   createdAt: z.string(),
@@ -1332,7 +1366,7 @@ export const StartFocusSessionInputSchema = z.object({
   itemId: z.string().min(1).nullable().optional(),
   spaceId: z.string().min(1).nullable().optional(),
   label: z.string().trim().max(200).optional(),
-  plannedMinutes: z.number().int().min(1).max(240).default(25),
+  plannedMinutes: z.number().int().min(1).max(240).nullable().default(25),
 });
 export type StartFocusSessionInput = z.infer<typeof StartFocusSessionInputSchema>;
 
@@ -1637,6 +1671,7 @@ export const CreateProposalInputSchema = z.object({
   requestedBy: z.string().trim().min(1).max(80).optional(),
   idempotencyKey: z.string().trim().min(1).max(160).nullable().optional(),
   tainted: z.boolean().optional(),
+  basedOnItemId: z.string().trim().min(1).max(120).nullable().optional(),
 });
 export type CreateProposalInput = z.infer<typeof CreateProposalInputSchema>;
 
@@ -1653,6 +1688,7 @@ export const ProposalSchema = z.object({
   resolvedBy: z.string().nullable(),
   idempotencyKey: z.string().nullable(),
   tainted: z.boolean(),
+  basedOnItemId: z.string().nullable().optional(),
   result: z.record(z.string(), z.unknown()).nullable(),
   error: z.string().nullable(),
   createdAt: z.string(),
@@ -1691,6 +1727,17 @@ export const ProposalTextDiffSchema = z.object({
 });
 export type ProposalTextDiff = z.infer<typeof ProposalTextDiffSchema>;
 
+export const ProposalBasedOnSchema = z.object({
+  itemId: z.string(),
+  /** Null when the source item no longer exists. */
+  title: z.string().nullable(),
+  /** Sender display or address when the source item came from email. */
+  sender: z.string().nullable().optional(),
+  /** Short plain-text excerpt of what the source item or email says. */
+  snippet: z.string().nullable().optional(),
+});
+export type ProposalBasedOn = z.infer<typeof ProposalBasedOnSchema>;
+
 export const ProposalDiffSummarySchema = z.object({
   entityType: z.enum(["item", "page", "space", "label", "cycle", "habit", "field", "workspace"]),
   entityId: z.string().nullable(),
@@ -1704,6 +1751,8 @@ export const ProposalDiffSummarySchema = z.object({
   notes: z.array(z.string()).optional(),
   /** Full before/after text diffs for human approval cards (omitted from agent responses). */
   textDiffs: z.array(ProposalTextDiffSchema).optional(),
+  /** Source item (such as an email) that prompted the proposal (omitted from agent responses). */
+  basedOn: ProposalBasedOnSchema.optional(),
   /** True when the target changed since the agent read it (expectedVersion mismatch). */
   stale: z.boolean().optional(),
 });
@@ -1819,6 +1868,14 @@ export const UndoBatchResultSchema = UndoBatchPreviewSchema.extend({
 });
 export type UndoBatchResult = z.infer<typeof UndoBatchResultSchema>;
 
+export const BatchCommentSummarySchema = z.object({
+  commentId: z.string(),
+  itemId: z.string(),
+  itemTitle: z.string(),
+  body: z.string(),
+});
+export type BatchCommentSummary = z.infer<typeof BatchCommentSummarySchema>;
+
 export const AgentBatchSummarySchema = z.object({
   batchId: z.string(),
   actorType: ActorTypeSchema,
@@ -1833,6 +1890,8 @@ export const AgentBatchSummarySchema = z.object({
   lastCreatedAt: z.string(),
   events: z.array(EventLogEntrySchema),
   undoPreview: UndoBatchPreviewSchema.optional(),
+  /** Comments written by an agent on items it finished in the same batch, shown under What agents did. */
+  comments: z.array(BatchCommentSummarySchema).optional(),
 });
 export type AgentBatchSummary = z.infer<typeof AgentBatchSummarySchema>;
 
@@ -1977,6 +2036,7 @@ export const BackupOffsiteStatusSchema = z.object({
   syncedCount: z.number().int().min(0),
   /** Pictures and other files that belong to texts, and how many of them are in that folder too */
   totalFiles: z.number().int().min(0),
+  totalFilesBytes: z.number().int().min(0).optional(),
   syncedFiles: z.number().int().min(0),
   destinationAccessible: z.boolean(),
   canPickFolder: z.boolean(),
@@ -2115,6 +2175,7 @@ export const ListItemsQuerySchema = z.object({
   parentId: z.string().optional(),
   topLevelOnly: z.enum(["true", "false"]).optional(),
   type: ItemTypeSchema.optional(),
+  excludeType: ItemTypeSchema.optional(),
   priority: commaList(ItemPrioritySchema, 5).optional(),
   titleContains: z.string().max(200).optional(),
   scheduledFor: DateKeySchema.optional(),
@@ -2162,6 +2223,9 @@ export const ListPagesQuerySchema = z.object({
   dateKey: DateKeySchema.optional(),
   linkedItemId: z.string().optional(),
   q: z.string().max(200).optional(),
+  titleExact: z.string().max(200).optional(),
+  titleContains: z.string().max(200).optional(),
+  preferSpaceId: z.string().optional(),
   sort: PageSortSchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).optional(),
@@ -2221,6 +2285,7 @@ export type ListHistoryQuery = z.infer<typeof ListHistoryQuerySchema>;
 export const SearchQuerySchema = z.object({
   q: z.string().max(200).default(""),
   limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).max(10_000).optional(),
   spaceId: commaList(z.string(), 100).optional(),
   entityType: z.enum(["all", "item", "page"]).optional(),
   status: z.enum(["all", "open", "done"]).optional(),
@@ -2239,6 +2304,7 @@ export const SearchQuerySchema = z.object({
   blockedState: z.enum(["all", "blocked", "unblocked"]).optional(),
   date: DateKeySchema.optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
+  archivedLast: z.enum(["true", "false"]).optional(),
   includeTrashCount: z.enum(["true", "false"]).optional(),
 });
 
@@ -3198,6 +3264,9 @@ export const WorkspaceImportPreviewSchema = z.object({
   truncated: z.boolean().optional(),
   unresolvedItemMentions: z.number().int().min(0).optional(),
   dueTimesNormalized: z.number().int().min(0).optional(),
+  undatedCompletedCount: z.number().int().min(0).optional(),
+  skippedSummary: z.string().optional(),
+  suggestedSpaceName: z.string().optional(),
   spaceNames: z.array(z.string()),
   labelNames: z.array(z.string()),
   fieldNames: z.array(z.string()).optional(),

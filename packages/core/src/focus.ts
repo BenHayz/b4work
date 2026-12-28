@@ -10,22 +10,35 @@ import {
   type StartFocusSessionInput,
   type UpdateFocusSessionInput,
 } from "@b4work/contracts";
-import { MAX_FOCUS_MINUTES, planFocusExtension } from "@b4work/contracts/focus";
+import {
+  computeFocusState,
+  focusActiveElapsedMs,
+  isFocusSessionActive,
+  isPausedFocusExpired,
+  MAX_FOCUS_MINUTES,
+  PAUSED_AUTO_END_HOURS,
+  planFocusExtension,
+} from "@b4work/contracts/focus";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
+
+const FOCUS_TIMER_SYSTEM_ACTOR = { type: "system" as const, id: "focus-timer" };
 
 interface FocusSessionRow {
   id: string;
   space_id: string | null;
   item_id: string | null;
   label: string;
-  planned_minutes: number;
+  planned_minutes: number | null;
   actual_minutes: number;
   status: string;
   date_key: string;
   started_at: string;
   ended_at: string | null;
+  paused_at: string | null;
+  paused_ms: number;
+  checked_in_at: string | null;
   note: string;
   deleted_at: string | null;
   created_at: string;
@@ -44,6 +57,9 @@ function mapFocusSessionRow(row: FocusSessionRow): FocusSession {
     dateKey: row.date_key,
     startedAt: row.started_at,
     endedAt: row.ended_at,
+    pausedAt: row.paused_at,
+    pausedMs: row.paused_ms ?? 0,
+    checkedInAt: row.checked_in_at,
     note: row.note,
     deletedAt: row.deleted_at,
     createdAt: row.created_at,
@@ -67,9 +83,85 @@ export function getFocusSession(ctx: CoreContext, id: string): FocusSession | nu
 export function getActiveFocusSession(ctx: CoreContext): FocusSession | null {
   if (!ctx.isModuleEnabled("today")) return null;
   const row = ctx.conn.db
-    .prepare("SELECT * FROM focus_sessions WHERE status = 'running' AND deleted_at IS NULL LIMIT 1")
+    .prepare(
+      "SELECT * FROM focus_sessions WHERE status IN ('running', 'paused') AND deleted_at IS NULL LIMIT 1",
+    )
     .get() as unknown as FocusSessionRow | undefined;
   return row ? mapFocusSessionRow(row) : null;
+}
+
+/**
+ * Ends a focus timer that has been paused for at least `PAUSED_AUTO_END_HOURS` (4 hours),
+ * logging only the focused time from before the pause (or stopping it if under 30 seconds).
+ * Returns the settled session, or `null` when nothing needed settling.
+ */
+export function settleExpiredPausedFocusSession(ctx: CoreContext): FocusSession | null {
+  const current = getActiveFocusSession(ctx);
+  if (current?.status !== "paused") return null;
+  const now = ctx.nowIso();
+  const nowMs = Date.parse(now);
+  if (!isPausedFocusExpired(current, nowMs)) return null;
+
+  return ctx.conn.transaction(() => {
+    const existing = getFocusSession(ctx, current.id);
+    if (existing?.status !== "paused") return null;
+    if (!isPausedFocusExpired(existing, nowMs)) return null;
+
+    const elapsedMs = focusActiveElapsedMs(existing, nowMs);
+    const roundedMinutes = Math.round(elapsedMs / 60_000);
+    const endedAt = existing.pausedAt ?? now;
+
+    if (roundedMinutes >= 1) {
+      const actualMinutes = computeFocusState(existing, nowMs).defaultSaveMinutes;
+      const patchBefore: Record<string, unknown> = {
+        status: existing.status,
+        actualMinutes: existing.actualMinutes,
+        endedAt: existing.endedAt,
+        pausedAt: existing.pausedAt,
+      };
+      const patchAfter: Record<string, unknown> = {
+        status: "completed",
+        actualMinutes,
+        endedAt,
+        pausedAt: null,
+      };
+      const updated = applyFocusSessionFieldMap(ctx, existing, patchAfter);
+      ctx.recordEvent({
+        options: { actor: FOCUS_TIMER_SYSTEM_ACTOR },
+        action: "focus.completed",
+        entityType: "focus_session",
+        entityId: existing.id,
+        summary: `Ended paused focus "${existing.label}" after ${PAUSED_AUTO_END_HOURS} hours (${actualMinutes}m logged)`,
+        patchBefore,
+        patchAfter,
+      });
+      return updated;
+    }
+
+    const patchBefore: Record<string, unknown> = {
+      status: existing.status,
+      actualMinutes: existing.actualMinutes,
+      endedAt: existing.endedAt,
+      pausedAt: existing.pausedAt,
+    };
+    const patchAfter: Record<string, unknown> = {
+      status: "canceled",
+      actualMinutes: 0,
+      endedAt,
+      pausedAt: null,
+    };
+    const updated = applyFocusSessionFieldMap(ctx, existing, patchAfter);
+    ctx.recordEvent({
+      options: { actor: FOCUS_TIMER_SYSTEM_ACTOR },
+      action: "focus.canceled",
+      entityType: "focus_session",
+      entityId: existing.id,
+      summary: `Stopped paused focus "${existing.label}" after ${PAUSED_AUTO_END_HOURS} hours`,
+      patchBefore,
+      patchAfter,
+    });
+    return updated;
+  });
 }
 
 export function listFocusSessions(
@@ -209,6 +301,17 @@ export function startFocusSession(
   ctx.assertModuleEnabled("today");
 
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
+    const active = getActiveFocusSession(ctx);
+    if (active) {
+      throw new B4WorkError(
+        "CONFLICT",
+        active.status === "paused"
+          ? "A focus session is paused. Resume, complete, or stop it before starting another."
+          : "A focus session is already running. Complete or stop it before starting another.",
+      );
+    }
+
     let spaceId = input.spaceId ?? null;
     const itemId = input.itemId ?? null;
     let label = input.label?.trim() ?? "";
@@ -233,17 +336,21 @@ export function startFocusSession(
     const id = randomUUID();
     const now = ctx.nowIso();
     const dateKey = ctx.todayDateKey();
+    const plannedMinutes = input.plannedMinutes === undefined ? 25 : input.plannedMinutes;
     const session: FocusSession = {
       id,
       spaceId,
       itemId,
       label: label.slice(0, 200),
-      plannedMinutes: input.plannedMinutes ?? 25,
+      plannedMinutes,
       actualMinutes: 0,
       status: "running",
       dateKey,
       startedAt: now,
       endedAt: null,
+      pausedAt: null,
+      pausedMs: 0,
+      checkedInAt: null,
       note: "",
       deletedAt: null,
       createdAt: now,
@@ -255,8 +362,9 @@ export function startFocusSession(
         .prepare(
           `INSERT INTO focus_sessions
             (id, space_id, item_id, label, planned_minutes, actual_minutes, status,
-             date_key, started_at, ended_at, note, deleted_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 0, 'running', ?, ?, NULL, '', NULL, ?, ?)`,
+             date_key, started_at, ended_at, paused_at, paused_ms, checked_in_at,
+             note, deleted_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, 'running', ?, ?, NULL, NULL, 0, NULL, '', NULL, ?, ?)`,
         )
         .run(
           session.id,
@@ -285,12 +393,178 @@ export function startFocusSession(
       action: "focus.started",
       entityType: "focus_session",
       entityId: id,
-      summary: `Started ${session.plannedMinutes}m focus: "${session.label}"`,
+      summary:
+        session.plannedMinutes === null
+          ? `Started open-ended focus: "${session.label}"`
+          : `Started ${session.plannedMinutes}m focus: "${session.label}"`,
       patchBefore: null,
       patchAfter: session as unknown as Record<string, unknown>,
     });
 
     return session;
+  });
+}
+
+export function pauseFocusSession(
+  ctx: CoreContext,
+  id: string,
+  options: MutationOptions = {},
+): FocusSession {
+  ctx.assertModuleEnabled("today");
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can pause focus sessions");
+  }
+
+  return ctx.conn.transaction(() => {
+    const existing = getFocusSession(ctx, id);
+    if (!existing) {
+      throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
+    }
+    if (existing.status === "paused") {
+      throw new B4WorkError("CONFLICT", "That focus timer is already paused.");
+    }
+    if (existing.status !== "running") {
+      throw new B4WorkError(
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
+      );
+    }
+
+    const now = ctx.nowIso();
+    const patchBefore: Record<string, unknown> = {
+      status: existing.status,
+      pausedAt: existing.pausedAt,
+    };
+    const patchAfter: Record<string, unknown> = {
+      status: "paused",
+      pausedAt: now,
+    };
+
+    const updated = applyFocusSessionFieldMap(ctx, existing, patchAfter);
+
+    ctx.recordEvent({
+      options,
+      action: "focus.paused",
+      entityType: "focus_session",
+      entityId: existing.id,
+      summary: `Paused focus "${existing.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+
+    return updated;
+  });
+}
+
+export function resumeFocusSession(
+  ctx: CoreContext,
+  id: string,
+  options: MutationOptions = {},
+): FocusSession {
+  ctx.assertModuleEnabled("today");
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can resume focus sessions");
+  }
+
+  return ctx.conn.transaction(() => {
+    const existing = getFocusSession(ctx, id);
+    if (!existing) {
+      throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
+    }
+    if (existing.status === "running") {
+      throw new B4WorkError("CONFLICT", "That focus timer is already running.");
+    }
+    if (existing.status !== "paused") {
+      throw new B4WorkError(
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
+      );
+    }
+
+    const now = ctx.nowIso();
+    const pausedAtMs = existing.pausedAt ? Date.parse(existing.pausedAt) : Number.NaN;
+    const addedPauseMs = Number.isNaN(pausedAtMs) ? 0 : Math.max(0, Date.parse(now) - pausedAtMs);
+    const nextPausedMs = existing.pausedMs + addedPauseMs;
+
+    const patchBefore: Record<string, unknown> = {
+      status: existing.status,
+      pausedAt: existing.pausedAt,
+      pausedMs: existing.pausedMs,
+    };
+    const patchAfter: Record<string, unknown> = {
+      status: "running",
+      pausedAt: null,
+      pausedMs: nextPausedMs,
+    };
+
+    const updated = applyFocusSessionFieldMap(ctx, existing, patchAfter);
+
+    ctx.recordEvent({
+      options,
+      action: "focus.resumed",
+      entityType: "focus_session",
+      entityId: existing.id,
+      summary: `Resumed focus "${existing.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+
+    return updated;
+  });
+}
+
+export function checkInFocusSession(
+  ctx: CoreContext,
+  id: string,
+  options: MutationOptions = {},
+): FocusSession {
+  ctx.assertModuleEnabled("today");
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can confirm a focus check-in");
+  }
+
+  return ctx.conn.transaction(() => {
+    const existing = getFocusSession(ctx, id);
+    if (!existing) {
+      throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
+    }
+    if (!isFocusSessionActive(existing)) {
+      throw new B4WorkError(
+        "CONFLICT",
+        existing.status === "completed"
+          ? "That focus timer is already finished."
+          : "That focus timer was already stopped.",
+      );
+    }
+    if (existing.plannedMinutes !== null) {
+      throw new B4WorkError("VALIDATION", "Only an open-ended focus timer asks for a check-in.");
+    }
+
+    const now = ctx.nowIso();
+    const patchBefore: Record<string, unknown> = {
+      checkedInAt: existing.checkedInAt,
+    };
+    const patchAfter: Record<string, unknown> = {
+      checkedInAt: now,
+    };
+
+    const updated = applyFocusSessionFieldMap(ctx, existing, patchAfter);
+
+    ctx.recordEvent({
+      options,
+      action: "focus.checked_in",
+      entityType: "focus_session",
+      entityId: existing.id,
+      summary: `Confirmed still focusing on "${existing.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+
+    return updated;
   });
 }
 
@@ -306,7 +580,7 @@ export function completeFocusSession(
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
     }
-    if (existing.status !== "running") {
+    if (!isFocusSessionActive(existing)) {
       throw new B4WorkError(
         "CONFLICT",
         existing.status === "completed"
@@ -318,25 +592,26 @@ export function completeFocusSession(
     const now = ctx.nowIso();
     let actualMinutes: number;
     if (input.actualMinutes !== undefined) {
-      actualMinutes = Math.max(1, Math.min(240, Math.round(input.actualMinutes)));
+      actualMinutes = Math.max(1, Math.min(MAX_FOCUS_MINUTES, Math.round(input.actualMinutes)));
     } else {
-      const elapsedMs = Math.max(0, Date.parse(now) - Date.parse(existing.startedAt));
-      const elapsedMin = Math.round(elapsedMs / 60_000);
-      // Clamp elapsed minutes to [1, plannedMinutes] so an overnight forgotten timer never logs bogus hours!
-      actualMinutes = Math.min(Math.max(1, elapsedMin), existing.plannedMinutes);
+      // Never more than planned (or the open-ended check-in cap), unless the user says so!
+      actualMinutes = computeFocusState(existing, Date.parse(now)).defaultSaveMinutes;
     }
 
+    const endedAt = existing.status === "paused" && existing.pausedAt ? existing.pausedAt : now;
     const nextNote = input.note !== undefined ? input.note.trim() : existing.note;
     const patchBefore: Record<string, unknown> = {
       status: existing.status,
       actualMinutes: existing.actualMinutes,
       endedAt: existing.endedAt,
+      pausedAt: existing.pausedAt,
       note: existing.note,
     };
     const patchAfter: Record<string, unknown> = {
       status: "completed",
       actualMinutes,
-      endedAt: now,
+      endedAt,
+      pausedAt: null,
       note: nextNote,
     };
 
@@ -368,7 +643,7 @@ export function cancelFocusSession(
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
     }
-    if (existing.status !== "running") {
+    if (!isFocusSessionActive(existing)) {
       throw new B4WorkError(
         "CONFLICT",
         existing.status === "completed"
@@ -382,11 +657,13 @@ export function cancelFocusSession(
       status: existing.status,
       actualMinutes: existing.actualMinutes,
       endedAt: existing.endedAt,
+      pausedAt: existing.pausedAt,
     };
     const patchAfter: Record<string, unknown> = {
       status: "canceled",
       actualMinutes: 0,
       endedAt: now,
+      pausedAt: null,
     };
 
     const updated = applyFocusSessionFieldMap(ctx, existing, patchAfter);
@@ -420,13 +697,16 @@ export function extendFocusSession(
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
     }
-    if (existing.status !== "running") {
+    if (!isFocusSessionActive(existing)) {
       throw new B4WorkError(
         "CONFLICT",
         existing.status === "completed"
           ? "That focus timer is already finished."
           : "That focus timer was already stopped.",
       );
+    }
+    if (existing.plannedMinutes === null) {
+      throw new B4WorkError("VALIDATION", "An open-ended focus timer has no end time to extend.");
     }
     if (!Number.isInteger(input.addMinutes) || input.addMinutes < 1 || input.addMinutes > 120) {
       throw new B4WorkError("VALIDATION", "Choose between 1 and 120 minutes to add.");
@@ -677,7 +957,7 @@ export function logManualFocusSession(
         `Invalid focus dateKey "${dateKey}" (expected valid YYYY-MM-DD)`,
       );
     }
-    const actualMinutes = Math.max(1, Math.min(240, Math.round(input.actualMinutes)));
+    const actualMinutes = Math.max(1, Math.min(MAX_FOCUS_MINUTES, Math.round(input.actualMinutes)));
     let startedAt: string;
     let endedAt: string;
     if (dateKey === todayKey) {
@@ -699,6 +979,9 @@ export function logManualFocusSession(
       dateKey,
       startedAt,
       endedAt,
+      pausedAt: null,
+      pausedMs: 0,
+      checkedInAt: null,
       note: input.note?.trim() ?? "",
       deletedAt: null,
       createdAt: now,
@@ -709,8 +992,9 @@ export function logManualFocusSession(
       .prepare(
         `INSERT INTO focus_sessions
           (id, space_id, item_id, label, planned_minutes, actual_minutes, status,
-           date_key, started_at, ended_at, note, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, NULL, ?, ?)`,
+           date_key, started_at, ended_at, paused_at, paused_ms, checked_in_at,
+           note, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, NULL, 0, NULL, ?, NULL, ?, ?)`,
       )
       .run(
         session.id,
@@ -748,8 +1032,9 @@ export function insertImportedFocusSession(
     spaceId: string | null;
     itemId: string | null;
     label: string;
-    plannedMinutes: number;
+    plannedMinutes: number | null;
     actualMinutes: number;
+    pausedMs?: number;
     status: "completed" | "canceled";
     dateKey: string;
     startedAt: string;
@@ -767,8 +1052,18 @@ export function insertImportedFocusSession(
     );
     const now = ctx.nowIso();
     const createdAt = params.createdAt ?? now;
-    const plannedMinutes = Math.max(1, Math.min(240, Math.round(params.plannedMinutes || 25)));
-    const actualMinutes = Math.max(0, Math.min(240, Math.round(params.actualMinutes || 0)));
+    const plannedMinutes =
+      params.plannedMinutes === null
+        ? null
+        : Math.max(1, Math.min(MAX_FOCUS_MINUTES, Math.round(params.plannedMinutes || 25)));
+    const actualMinutes = Math.max(
+      0,
+      Math.min(MAX_FOCUS_MINUTES, Math.round(params.actualMinutes || 0)),
+    );
+    const pausedMs =
+      typeof params.pausedMs === "number" && Number.isFinite(params.pausedMs) && params.pausedMs > 0
+        ? Math.round(params.pausedMs)
+        : 0;
     const session: FocusSession = {
       id,
       spaceId: params.spaceId,
@@ -780,6 +1075,9 @@ export function insertImportedFocusSession(
       dateKey: params.dateKey,
       startedAt: params.startedAt,
       endedAt: params.endedAt,
+      pausedAt: null,
+      pausedMs,
+      checkedInAt: null,
       note: params.note.slice(0, 500),
       deletedAt: null,
       createdAt,
@@ -790,8 +1088,9 @@ export function insertImportedFocusSession(
       .prepare(
         `INSERT INTO focus_sessions
           (id, space_id, item_id, label, planned_minutes, actual_minutes, status,
-           date_key, started_at, ended_at, note, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+           date_key, started_at, ended_at, paused_at, paused_ms, checked_in_at,
+           note, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, ?)`,
       )
       .run(
         session.id,
@@ -804,6 +1103,7 @@ export function insertImportedFocusSession(
         session.dateKey,
         session.startedAt,
         session.endedAt,
+        session.pausedMs,
         session.note,
         session.createdAt,
         session.updatedAt,
@@ -838,8 +1138,9 @@ export function applyFocusSessionFieldMap(
     .prepare(
       `UPDATE focus_sessions
        SET space_id = ?, item_id = ?, label = ?, planned_minutes = ?, actual_minutes = ?,
-           status = ?, date_key = ?, started_at = ?, ended_at = ?, note = ?, deleted_at = ?,
-           updated_at = ?
+           status = ?, date_key = ?, started_at = ?, ended_at = ?,
+           paused_at = ?, paused_ms = ?, checked_in_at = ?,
+           note = ?, deleted_at = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -852,6 +1153,9 @@ export function applyFocusSessionFieldMap(
       updated.dateKey,
       updated.startedAt,
       updated.endedAt,
+      updated.pausedAt,
+      updated.pausedMs,
+      updated.checkedInAt,
       updated.note,
       updated.deletedAt,
       updated.updatedAt,

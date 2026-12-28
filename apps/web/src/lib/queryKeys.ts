@@ -97,6 +97,7 @@ export const queryKeys = {
   backups: () => ["backups"] as const,
   backupOffsite: () => ["backups", "offsite"] as const,
   backupCheck: (key: string) => ["backups", "check", key] as const,
+  fileStorage: () => ["files", "storage"] as const,
   about: () => ["about"] as const,
   mirrorConfig: () => ["mirror", "config"] as const,
   agentConnections: () => ["agents", "connections"] as const,

@@ -80,6 +80,7 @@ export function listDoneItems(ctx: CoreContext, { from, to, spaceId }: Period): 
     WHERE i.deleted_at IS NULL
       AND ${archivedCond}
       AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+      AND COALESCE(json_extract(i.meta_json, '$.undatedCompletion'), 0) != 1
       AND i.completed_at IS NOT NULL
       AND i.completed_at >= ?
       AND i.completed_at < ?
