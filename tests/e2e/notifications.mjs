@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asAgent } from "./support/agents.mjs";
 import { startApp } from "./support/app.mjs";
+import { shows } from "./support/lists.mjs";
 
 test("notifications say what agents need, and a click on one leads there", async (t) => {
   const app = await startApp(t, { preset: "builder_pm" });
@@ -65,7 +66,9 @@ test("notifications say what agents need, and a click on one leads there", async
     });
   }
   await run("finish_work", { itemId: gate.id, summary: "The gate is green now." });
-  await page.waitForTimeout(1_500);
+  await shows(listShown, ["Notifications are on", 'Claude Code finished "Fix the gate"']);
+  // Give the second tab a brief moment to verify it did not fire a duplicate notification
+  await page.waitForTimeout(250);
   assert.deepEqual(await listShown(), [
     "Notifications are on",
     'Claude Code finished "Fix the gate"',
@@ -84,5 +87,5 @@ test("notifications say what agents need, and a click on one leads there", async
   });
   await click("Claude Code asks for your approval");
   await page.getByRole("button", { name: "Reject: Delete the gate" }).waitFor();
-  assert.equal(new URL(page.url()).pathname, "/agents");
+  await shows(() => new URL(page.url()).pathname, "/agents");
 });

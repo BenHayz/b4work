@@ -6,6 +6,7 @@ import type {
   AgentBatchSummary,
   AgentConnection,
   AgentConnections,
+  ApproveProposalInput,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
   BackupEncryptionMigrationResult,
@@ -1687,16 +1688,19 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  approveProposal: (id: string) =>
+  approveProposal: (id: string, input?: ApproveProposalInput) =>
     apiFetch<{
       proposal: Proposal;
       result: unknown;
       batchId: string;
       endedRepeat?: boolean;
       endedRepeatCount?: number;
+      changesNote?: string;
+      addedCount?: number;
+      proposedCount?: number;
     }>(`/api/proposals/${encodeURIComponent(id)}/approve`, {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify(input ?? {}),
     }),
 
   rejectProposal: (id: string, reason?: string) =>

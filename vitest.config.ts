@@ -10,9 +10,16 @@ const localMaxWorkers = rawLocalMaxWorkers
   : 2;
 const maxWorkers = process.env.CI ? undefined : localMaxWorkers;
 
+const TEST_ENV = {
+  TZ: "UTC",
+  LANG: "en_US.UTF-8",
+  LC_ALL: "en_US.UTF-8",
+};
+
 export default defineConfig({
   test: {
     ...(maxWorkers !== undefined ? { maxWorkers } : {}),
+    env: TEST_ENV,
     projects: [
       {
         test: {
@@ -24,9 +31,14 @@ export default defineConfig({
             "scripts/**/*.test.mjs",
           ],
           environment: "node",
+          env: TEST_ENV,
           // Many of these start real CLI, MCP and daemon processes, which is slow on a busy machine.
           testTimeout: 60_000,
-          setupFiles: ["tests/setup/clock.mts", "tests/setup/noInstalledPort.mts"],
+          setupFiles: [
+            "tests/setup/locale.mts",
+            "tests/setup/clock.mts",
+            "tests/setup/noInstalledPort.mts",
+          ],
         },
       },
       {
@@ -34,7 +46,9 @@ export default defineConfig({
           name: "web",
           include: ["apps/web/src/**/*.test.{ts,tsx}"],
           environment: "happy-dom",
+          env: TEST_ENV,
           setupFiles: [
+            "tests/setup/locale.mts",
             "tests/setup/clock.mts",
             "tests/setup/noNetwork.mts",
             "tests/setup/webPage.mts",

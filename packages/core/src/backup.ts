@@ -2708,7 +2708,7 @@ function filterOnlyOffsiteSync(
 
 export function getBackupOffsiteStatus(
   core: B4WorkCore,
-  options: { homeDir?: string; platform?: NodeJS.Platform } = {},
+  options: { homeDir?: string; platform?: NodeJS.Platform; noDialogs?: boolean } = {},
 ): BackupOffsiteStatus {
   let config: BackupOffsiteConfig;
   try {
@@ -2726,6 +2726,7 @@ export function getBackupOffsiteStatus(
   const files = core.filesDir ? listFilesWithSizes(core.filesDir) : [];
   const totalFilesBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   const platform = options.platform ?? process.platform;
+  const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
   const copyProgress = getActiveOffsiteSyncProgress(config.dir, options.homeDir);
   const encryptEnabled = Boolean(config.encrypt);
   const keyRecord = readBackupKeyFile(core.dbPath);
@@ -2810,7 +2811,7 @@ export function getBackupOffsiteStatus(
     totalFilesBytes,
     syncedFiles,
     destinationAccessible,
-    canPickFolder: platform === "darwin",
+    canPickFolder: platform === "darwin" && !dialogsDisabled,
     encryptionKeyPresent,
     ...(statusError ? { statusError } : {}),
     ...(copyProgress ? { copyProgress } : {}),
@@ -2824,7 +2825,12 @@ export function getBackupOffsiteStatus(
  */
 export async function getBackupOffsiteStatusAsync(
   core: B4WorkCore,
-  options: { homeDir?: string; platform?: NodeJS.Platform; timeoutMs?: number } = {},
+  options: {
+    homeDir?: string;
+    platform?: NodeJS.Platform;
+    timeoutMs?: number;
+    noDialogs?: boolean;
+  } = {},
 ): Promise<BackupOffsiteStatus> {
   let config: BackupOffsiteConfig;
   try {
@@ -2840,6 +2846,7 @@ export async function getBackupOffsiteStatusAsync(
   const files = core.filesDir ? listFilesWithSizes(core.filesDir) : [];
   const totalFilesBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   const platform = options.platform ?? process.platform;
+  const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
   const timeoutMs = options.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS;
   const encryptEnabled = Boolean(config.encrypt);
   const keyRecord = readBackupKeyFile(core.dbPath);
@@ -2890,7 +2897,7 @@ export async function getBackupOffsiteStatusAsync(
     totalFilesBytes,
     syncedFiles,
     destinationAccessible,
-    canPickFolder: platform === "darwin",
+    canPickFolder: platform === "darwin" && !dialogsDisabled,
     encryptionKeyPresent: hasBackupKeyFile(core.dbPath) && encryptionKeyPresent,
     ...(statusError ? { statusError } : {}),
     ...(filesCountUnknown ? { filesCountUnknown: true } : {}),

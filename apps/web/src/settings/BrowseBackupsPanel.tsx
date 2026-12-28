@@ -51,8 +51,15 @@ export function BrowseBackupsPanel(props: {
     mutationFn: (targetDir: string) => api.browseBackups(targetDir),
     meta: { showsOwnError: true },
   });
+  const canPick = typeof window.b4workDesktop?.pickFolder === "function" || props.canPickFolder;
   const pickFolder = useMutation({
-    mutationFn: () => api.pickBackupOffsiteFolder("browse"),
+    mutationFn: async () => {
+      if (window.b4workDesktop?.pickFolder) {
+        const picked = await window.b4workDesktop.pickFolder("browse");
+        return { canceled: !picked, dir: picked };
+      }
+      return api.pickBackupOffsiteFolder("browse");
+    },
     meta: { showsOwnError: true },
     onSuccess: (picked) => {
       if (picked.dir) {
@@ -162,7 +169,7 @@ export function BrowseBackupsPanel(props: {
           placeholder="Path to a folder"
           className="min-w-0 flex-1 basis-56 rounded-md border border-border-subtle bg-surface-base px-3 py-1.5 font-mono text-xs text-ink-primary placeholder:font-sans placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
         />
-        {props.canPickFolder && (
+        {canPick && (
           <button
             type="button"
             disabled={pickFolder.isPending || browse.isPending}
