@@ -76,13 +76,13 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(31);
+      expect(liveMigs).toBe(32);
 
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-28" });
       expect(bootstrap.spaces.map((s) => s.space.name)).toEqual(
         expect.arrayContaining(["House", "Shop", "Morning Routine"]),
       );
-      // core:23 backfills archived_at = null and sequential positions matching created_at order
+      // core:24 backfills archived_at = null and sequential positions matching created_at order
       expect(bootstrap.spaces.every((s) => s.space.archivedAt === null)).toBe(true);
       expect(bootstrap.spaces.map((s) => s.space.position)).toEqual(
         bootstrap.spaces.map((_, idx) => idx),
@@ -237,7 +237,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(31);
+      expect(liveMigs).toBe(32);
     } finally {
       core.close();
     }

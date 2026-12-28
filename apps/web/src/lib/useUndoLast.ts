@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { ApiError, api, type GlobalUndoRedoResult } from "./api.ts";
 import { describeBatchUndoOutcome, normalizeUndoBatchResponse } from "./batchUndoText.ts";
-import { isEditableElement, isModalOrDialogOpen } from "./shortcutState.ts";
+import { isEditableElement, isFieldGoneSuppressed, isModalOrDialogOpen } from "./shortcutState.ts";
 import { keyLabel } from "./shortcuts.ts";
 import { useToast } from "./toast.tsx";
 import { invalidateUndoableQueries } from "./useItemMutations.ts";
@@ -219,6 +219,7 @@ export function useUndoLast(
         event.altKey ||
         event.shiftKey ||
         event.defaultPrevented ||
+        isFieldGoneSuppressed(event) ||
         isModalOrDialogOpen() ||
         isEditableElement(event.target) ||
         isInteractiveTarget(event.target)

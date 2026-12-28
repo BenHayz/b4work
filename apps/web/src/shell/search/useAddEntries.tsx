@@ -17,6 +17,14 @@ import type { Here } from "./useHere.ts";
 /** Where a new item goes. Without a Space and a day, that is Intake. */
 type Target = Pick<Here, "space" | "dateKey">;
 
+export interface AddedItemNotice {
+  itemId: string;
+  title: string;
+  place: string;
+  batchId: string;
+  submittedText: string;
+}
+
 /**
  * Adds what someone typed: to what the page behind the window shows, unless the text itself says a
  * Space or a day. Otherwise it goes to Intake, where it waits for a decision.
@@ -24,35 +32,52 @@ type Target = Pick<Here, "space" | "dateKey">;
 export function useAddEntries(props: {
   bootstrap: BootstrapPayload;
   here: Here;
+  rawText: string;
   typed: string;
-  onAdded: () => void;
+  stayOpen?: boolean;
+  onAdded: (added: AddedItemNotice, options: { close: boolean }) => void;
   onOpenItem: (itemId: string) => void;
 }) {
-  const { bootstrap, here, typed } = props;
+  const { bootstrap, here, rawText, typed, stayOpen = false } = props;
   const queryClient = useQueryClient();
   const offerUndo = useOfferUndo();
   const todayKey = useTodayDateKey();
   const readCapture = useQuickCapture(bootstrap);
   const isBusy = useRef(false);
   const add = useMutation({
-    mutationFn: (vars: { item: CreateItemInput; place: string; batchId: string }) =>
-      api.createItem(vars.item, { batchId: vars.batchId }),
+    mutationFn: (vars: {
+      item: CreateItemInput;
+      place: string;
+      batchId: string;
+      close: boolean;
+      submittedText: string;
+    }) => api.createItem(vars.item, { batchId: vars.batchId }),
     // A message would be behind the window
     meta: { showsOwnError: true },
-    onSuccess: ({ item }, { place, batchId }) => {
+    onSuccess: ({ item }, { place, batchId, close, submittedText }) => {
+      isBusy.current = false;
       invalidateWorkspaceItemQueries(queryClient);
-      props.onAdded();
-      offerUndo(`Added "${item.title}" ${place}`, batchId, {
-        next: { label: "Open", run: () => props.onOpenItem(item.id) },
-      });
+      props.onAdded(
+        { itemId: item.id, title: item.title, place, batchId, submittedText },
+        { close },
+      );
+      if (close) {
+        offerUndo(`Added "${item.title}" ${place}`, batchId, {
+          next: { label: "Open", run: () => props.onOpenItem(item.id) },
+        });
+      }
     },
     onError: () => {
       isBusy.current = false;
     },
   });
 
+  const hereTarget: Target = {
+    space: here.space && !here.space.archivedAt ? here.space : undefined,
+    dateKey: here.dateKey,
+  };
   const usual: Target[] = [
-    ...(here.space || here.dateKey ? [here] : []),
+    ...(hereTarget.space || hereTarget.dateKey ? [hereTarget] : []),
     ...(isModuleOn(bootstrap, "intake") ? [{}] : []),
     ...(isModuleOn(bootstrap, "today") && here.dateKey !== todayKey ? [{ dateKey: todayKey }] : []),
   ];
@@ -80,6 +105,21 @@ export function useAddEntries(props: {
       : { space: inText ?? target.space, dateKey: scheduledFor };
     const place = describe(finalTarget);
     const fields = options.wordForWord ? { title: typed } : capturedFields(parsed);
+    const submit = (close: boolean) => {
+      if (isBusy.current) return; // A second Enter while this add is still in flight
+      isBusy.current = true;
+      add.mutate({
+        item: {
+          ...fields,
+          spaceId: finalTarget.space?.id ?? null,
+          scheduledFor: finalTarget.dateKey,
+        },
+        place,
+        batchId: createClientBatchId(),
+        close,
+        submittedText: rawText,
+      });
+    };
     return {
       id: `add:${options.wordForWord ? "word for word" : place}`,
       kind: "add",
@@ -97,19 +137,8 @@ export function useAddEntries(props: {
           }}
         />
       ),
-      run: () => {
-        if (isBusy.current) return; // A second Enter, before the window closes
-        isBusy.current = true;
-        add.mutate({
-          item: {
-            ...fields,
-            spaceId: finalTarget.space?.id ?? null,
-            scheduledFor: finalTarget.dateKey,
-          },
-          place,
-          batchId: createClientBatchId(),
-        });
-      },
+      run: () => submit(!stayOpen),
+      ...(stayOpen ? { alternative: { name: "Add and close", run: () => submit(true) } } : {}),
     };
   }
 

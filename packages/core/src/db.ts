@@ -1402,6 +1402,16 @@ const MIGRATIONS: readonly Migration[] = [
   {
     id: 23,
     namespace: "core",
+    name: "proposal_based_on_item_id",
+    // Records which source item (such as an email) prompted an agent proposal so approval cards
+    // can show its title, sender, and excerpt with a link instead of a raw UUID.
+    sql: `
+      ALTER TABLE proposals ADD COLUMN based_on_item_id TEXT REFERENCES items(id) ON DELETE SET NULL;
+    `,
+  },
+  {
+    id: 24,
+    namespace: "core",
     name: "space_archive_and_order",
     // First-class Space archiving (hides finished Spaces from active lists while keeping
     // completed work, focus time, and pages in Metrics, Weekly review, and search) and

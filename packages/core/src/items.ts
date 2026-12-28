@@ -105,6 +105,7 @@ import {
   listSpaceItemTemplates,
 } from "./spaces.ts";
 import { carryRecurringTodayOrder } from "./todayOrder.ts";
+import { restoreConnectorCanceledItem } from "./trash.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -376,6 +377,10 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
   if (filter.type) {
     clauses.push("i.type = ?");
     params.push(filter.type);
+  }
+  if (filter.excludeType) {
+    clauses.push("i.type != ?");
+    params.push(filter.excludeType);
   }
   const priorities = toDistinctList(filter.priority);
   if (priorities.length > 0) {
@@ -901,6 +906,13 @@ export function createItem(
 
     const waitingNote = waitingOn === null ? null : (input.waitingNote ?? null);
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
+    if (
+      options.actor?.type === "agent" &&
+      input.meta &&
+      (Object.hasOwn(input.meta, "email") || input.meta.connector === "email")
+    ) {
+      throw new B4WorkError("FORBIDDEN", "Agents cannot set verified email metadata.");
+    }
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
     if (waitingOn !== null && rawMeta.waitingSince === undefined) {
@@ -1586,6 +1598,14 @@ function updateItemInternal(
     const todayKey = ctx.todayDateKey();
     const actorType = options.actor?.type ?? "user";
     const allowAppSchemes = actorType === "user";
+    if (
+      actorType === "agent" &&
+      patch.meta !== undefined &&
+      (!deepEqual(patch.meta.email, existing.meta.email) ||
+        !deepEqual(patch.meta.connector, existing.meta.connector))
+    ) {
+      throw new B4WorkError("FORBIDDEN", "Agents cannot modify verified email metadata.");
+    }
     let nextMeta = applyIncrementalLinkOps(
       patch.meta !== undefined
         ? normalizeItemMeta(patch.meta, {
@@ -1677,6 +1697,14 @@ function updateItemInternal(
         const { archivedWithParentId: _omitArchivedParent, ...restMeta } = nextMeta;
         nextMeta = restMeta;
       }
+    }
+    if (
+      nextCompletedAt !== existing.completedAt &&
+      "undatedCompletion" in nextMeta &&
+      !(patch.meta && "undatedCompletion" in patch.meta)
+    ) {
+      const { undatedCompletion: _omitUndatedCompletion, ...restMeta } = nextMeta;
+      nextMeta = restMeta;
     }
 
     // Changing Repeat always forgets any remembered monthly anchor day; moving a date keeps it
@@ -3705,10 +3733,28 @@ export function upsertExternalItem(
       return { item: created, action: "created" };
     }
 
-    const existing = mapItemRow(existingRow);
-    // Never resurrect deleted, completed, archived items, or items in archived Spaces!
+    let existing = mapItemRow(existingRow);
+    let restoredFromConnectorCancel = false;
+    if (existing.deletedAt !== null) {
+      if (
+        existing.meta._canceledByConnector === true &&
+        existing.completedAt === null &&
+        existing.archivedAt === null &&
+        (existing.spaceId === null || ctx.getSpace(existing.spaceId) !== null)
+      ) {
+        const restored = restoreConnectorCanceledItem(ctx, existing.id, options);
+        if (!restored) {
+          return { item: existing, action: "skipped" };
+        }
+        existing = restored;
+        restoredFromConnectorCancel = true;
+      } else {
+        return { item: existing, action: "skipped" };
+      }
+    }
+
+    // Never resurrect completed, archived items, or items in archived Spaces!
     if (
-      existing.deletedAt !== null ||
       existing.completedAt !== null ||
       existing.archivedAt !== null ||
       (existing.spaceId !== null && !ctx.getSpace(existing.spaceId))
@@ -3787,7 +3833,7 @@ export function upsertExternalItem(
     }
 
     if (!changed) {
-      return { item: existing, action: "skipped" };
+      return { item: existing, action: restoredFromConnectorCancel ? "updated" : "skipped" };
     }
 
     const updated = updateItem(ctx, existing.id, patch, options);
@@ -3818,12 +3864,25 @@ export function cancelExternalItem(
   externalRef: string,
   options: MutationOptions = {},
 ): boolean {
-  const existing = getActiveExternalItem(ctx, source, externalRef);
-  if (!existing || existing.completedAt !== null || existing.archivedAt !== null) {
-    return false;
-  }
-  deleteItem(ctx, existing.id, options);
-  return true;
+  return ctx.conn.transaction(() => {
+    const existing = getActiveExternalItem(ctx, source, externalRef);
+    if (
+      !existing ||
+      existing.completedAt !== null ||
+      existing.archivedAt !== null ||
+      (existing.spaceId !== null && !ctx.getSpace(existing.spaceId))
+    ) {
+      return false;
+    }
+    updateItem(
+      ctx,
+      existing.id,
+      { meta: { ...existing.meta, _canceledByConnector: true } },
+      options,
+    );
+    deleteItem(ctx, existing.id, options);
+    return true;
+  });
 }
 
 // ---------------------------------------------------------------------------

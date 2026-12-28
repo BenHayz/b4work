@@ -19,6 +19,7 @@ import {
   LayoutTemplate,
   Link2,
   ListTree,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import { type KeyboardEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -31,13 +32,15 @@ import { createClientBatchId } from "../../lib/batchId.ts";
 import { momentInWords, useTodayDateKey } from "../../lib/date.ts";
 import { keepPage, lastEditQuery, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { isFindBarOpen, isModalOrDialogOpen } from "../../lib/shortcutState.ts";
 import { resolveShortcutKey } from "../../lib/shortcuts.ts";
 import { pickableSpaces } from "../../lib/spaces.ts";
 import type { DraftState } from "../../lib/textDraft.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
 import { useOpenPage } from "../../lib/useOpenPage.ts";
-import { useTextDraft } from "../../lib/useTextDraft.ts";
+import { useRestore } from "../../lib/useRestore.ts";
+import { useDeletedDraftView, useTextDraft } from "../../lib/useTextDraft.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { AutoGrowTextarea } from "../../ui/AutoGrowTextarea.tsx";
 import { Bidi } from "../../ui/BidiText.tsx";
@@ -86,15 +89,7 @@ export function PagePane(props: PagePaneProps) {
     queryFn: () => api.getPage(id),
   });
   if (isGone(error)) {
-    return (
-      <p className="rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary">
-        This page was deleted. As long as it is in the{" "}
-        <Link to="/activity" search={{ section: "trash" }} className="text-link underline">
-          trash
-        </Link>
-        , you can put it back.
-      </p>
-    );
+    return <DeletedPage key={id} id={id} />;
   }
   if (data) return <OpenPage key={id} {...props} page={data.page} />;
   if (!error) return <p className="text-sm text-ink-secondary">Loading...</p>;
@@ -103,6 +98,92 @@ export function PagePane(props: PagePaneProps) {
       message={error instanceof ApiError ? error.message : "Could not load this page."}
       onRetry={() => void refetch()}
     />
+  );
+}
+
+/** When a page was deleted elsewhere (including while someone was writing in it). */
+function DeletedPage({ id }: { id: string }) {
+  const { restore, isBusy } = useRestore();
+  const { hasUnsaved, title: draftTitle } = useDeletedDraftView(id);
+  const messageRef = useRef<HTMLDivElement | null>(null);
+  const { data, isPending } = useQuery({
+    queryKey: queryKeys.trash("page", id),
+    queryFn: () => api.listTrash({ entityType: "page", idPrefix: id }),
+  });
+  const entry = data?.entries[0];
+
+  useEffect(() => {
+    if (isPending || isModalOrDialogOpen() || isFindBarOpen()) return;
+    messageRef.current?.focus({ preventScroll: true });
+  }, [isPending]);
+
+  const title = entry?.title ?? draftTitle;
+  return (
+    <div
+      ref={messageRef}
+      tabIndex={-1}
+      role="status"
+      className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      {hasUnsaved && title ? (
+        <>
+          <p>
+            {entry?.parentSpaceDeleted ? (
+              <>
+                “<Bidi>{title}</Bidi>” was deleted while you were writing.
+              </>
+            ) : (
+              <>
+                “<Bidi>{title}</Bidi>” was deleted while you were writing. Restore it, and your text
+                is saved.
+              </>
+            )}
+          </p>
+          {entry && !entry.parentSpaceDeleted ? (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => restore(entry)}
+              className={SECONDARY_BUTTON}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Restore
+            </button>
+          ) : (
+            <p>
+              {entry?.parentSpaceDeleted
+                ? "To get it back and save your text, restore its Space first in the "
+                : "As long as it is in the "}
+              <Link to="/activity" search={{ section: "trash" }} className="text-link underline">
+                trash
+              </Link>
+              {entry?.parentSpaceDeleted ? "." : ", you can put it back."}
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          <p>
+            This page was deleted. As long as it is in the{" "}
+            <Link to="/activity" search={{ section: "trash" }} className="text-link underline">
+              trash
+            </Link>
+            , you can put it back.
+          </p>
+          {entry && !entry.parentSpaceDeleted && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => restore(entry)}
+              className={SECONDARY_BUTTON}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Restore
+            </button>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

@@ -97,8 +97,8 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(31);
-      // Verify core:23 backfilled archived_at and sequential Space positions cleanly
+      expect(liveMigs).toBe(32);
+      // Verify core:24 backfilled archived_at and sequential Space positions cleanly
       const upgradedSpaces = core.listSpaces();
       expect(upgradedSpaces.every((s) => s.archivedAt === null)).toBe(true);
       expect(upgradedSpaces.map((s) => s.position)).toEqual(upgradedSpaces.map((_, idx) => idx));

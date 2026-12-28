@@ -14,6 +14,7 @@ import {
   nextOccurrenceForItem,
   normalizeItemLinkKey,
   type Proposal,
+  type ProposalBasedOn,
   type ProposalDiffSummary,
   type ProposalStatus,
   type ProposalTextDiff,
@@ -26,6 +27,7 @@ import { countOf } from "@b4work/contracts/words";
 import { findInProgressTransitionStatusId } from "./agentWork.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { waitingOnAfterLater } from "./deadlines.ts";
+import { readItemEmailMeta } from "./emailText.ts";
 import { B4WorkError } from "./errors.ts";
 import {
   clipText,
@@ -42,6 +44,7 @@ import {
 } from "./fieldChanges.ts";
 import { createItemUpdateEffects } from "./items.ts";
 import { deepEqual, mapProposalRow, type ProposalRow } from "./mappers.ts";
+import { markdownToPlainText } from "./plainText.ts";
 import {
   classifyItemUpdateAction,
   describeAffectedItems,
@@ -348,6 +351,59 @@ function derivesTaintFromPayload(ctx: CoreContext, payload: Record<string, unkno
   return Boolean(senseHit);
 }
 
+function isItemDescriptionRewrittenByAgent(ctx: CoreContext, itemId: string): boolean {
+  return Boolean(
+    ctx.conn.db
+      .prepare(
+        `SELECT 1 FROM event_log
+         WHERE entity_type = 'item' AND entity_id = ? AND actor_type = 'agent'
+           AND json_type(patch_after_json, '$.description') IS NOT NULL
+         LIMIT 1`,
+      )
+      .get(itemId),
+  );
+}
+
+/**
+ * Auto-taints a proposal when its `basedOnItemId` points to an outside (`source = 'sense'`) item,
+ * EXCEPT when that item is a verified approved-sender email written solely by the approved sender
+ * (no forwarded/quoted text and not rewritten by an agent). That way, asking to delete an item
+ * because the user themselves emailed "you can delete the old offer" still requires approval, but
+ * only one click instead of two — while any forwarded, calendar, GitHub, or legacy outside item
+ * always forces two-step tainted approval.
+ */
+function derivesTaintFromSource(ctx: CoreContext, basedOnItemId: string | null): boolean {
+  if (!basedOnItemId) return false;
+  const sourceItem = ctx.getItem(basedOnItemId);
+  if (!sourceItem) return false;
+
+  const ancestorSense = ctx.conn.db
+    .prepare(
+      `WITH RECURSIVE ancestors(id, parent_id, source, depth) AS (
+         SELECT id, parent_id, source, 0 FROM items WHERE id = ?
+         UNION ALL
+         SELECT p.id, p.parent_id, p.source, a.depth + 1
+         FROM items p
+         JOIN ancestors a ON a.parent_id = p.id
+         WHERE a.depth < 32
+       )
+       SELECT id, depth FROM ancestors WHERE source = 'sense' ORDER BY depth ASC`,
+    )
+    .all(basedOnItemId) as Array<{ id: string; depth: number }>;
+
+  if (ancestorSense.length === 0) return false;
+  // If any ancestor above the source item itself is also from outside, fail closed
+  if (ancestorSense.some((row) => row.depth > 0)) return true;
+
+  if (sourceItem.meta?.connector !== "email") return true;
+  const emailMeta = readItemEmailMeta(sourceItem);
+  if (!emailMeta?.approvedSender) return true;
+  if (emailMeta.forwarded && emailMeta.forwarded.trim().length > 0) return true;
+  if (!emailMeta.wrote || emailMeta.wrote.trim().length === 0) return true;
+  if (isItemDescriptionRewrittenByAgent(ctx, sourceItem.id)) return true;
+  return false;
+}
+
 export function createProposal(
   ctx: CoreContext,
   input: CreateProposalInput,
@@ -382,10 +438,18 @@ export function createProposal(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
 
+    const basedOnItemId = input.basedOnItemId ?? null;
+    if (basedOnItemId !== null && !ctx.getItem(basedOnItemId)) {
+      throw new B4WorkError("NOT_FOUND", `Item not found: ${basedOnItemId}`);
+    }
+
     const now = ctx.nowIso();
     const requestedBy = input.requestedBy ?? options.actor?.id ?? "agent";
     const payload = input.payload ?? {};
-    const derivedTainted = Boolean(input.tainted) || derivesTaintFromPayload(ctx, payload);
+    const derivedTainted =
+      Boolean(input.tainted) ||
+      derivesTaintFromPayload(ctx, payload) ||
+      derivesTaintFromSource(ctx, basedOnItemId);
     const proposal: Proposal = {
       id: randomUUID(),
       spaceId,
@@ -399,6 +463,7 @@ export function createProposal(
       resolvedBy: null,
       idempotencyKey: input.idempotencyKey ?? null,
       tainted: derivedTainted,
+      basedOnItemId,
       result: null,
       error: null,
       createdAt: now,
@@ -409,9 +474,9 @@ export function createProposal(
       .prepare(
         `INSERT INTO proposals
           (id, space_id, thread_id, kind, command_id, title, payload_json, status,
-           requested_by, resolved_by, idempotency_key, tainted, result_json, error,
+           requested_by, resolved_by, idempotency_key, tainted, based_on_item_id, result_json, error,
            created_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, ?, ?, NULL, NULL, ?, NULL)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, ?, ?, ?, NULL, NULL, ?, NULL)`,
       )
       .run(
         proposal.id,
@@ -424,6 +489,7 @@ export function createProposal(
         proposal.requestedBy,
         proposal.idempotencyKey,
         proposal.tainted ? 1 : 0,
+        proposal.basedOnItemId ?? null,
         proposal.createdAt,
       );
 
@@ -434,7 +500,12 @@ export function createProposal(
       entityId: proposal.id,
       summary: `Requested "${proposal.title}"`,
       patchBefore: null,
-      patchAfter: { commandId: proposal.commandId, status: "pending", tainted: proposal.tainted },
+      patchAfter: {
+        commandId: proposal.commandId,
+        status: "pending",
+        tainted: proposal.tainted,
+        ...(proposal.basedOnItemId ? { basedOnItemId: proposal.basedOnItemId } : {}),
+      },
     });
 
     return proposal;
@@ -457,9 +528,13 @@ function findWaitingRequest(
       input.requestedBy ?? options.actor?.id ?? "agent",
       input.spaceId ?? null,
     ) as unknown as ProposalRow[];
+  const wantedBasedOn = input.basedOnItemId ?? null;
   const same = rows
     .map(mapProposalRow)
-    .find(({ payload }) => deepEqual(payload, input.payload ?? {}));
+    .find(
+      ({ payload, basedOnItemId }) =>
+        deepEqual(payload, input.payload ?? {}) && (basedOnItemId ?? null) === wantedBasedOn,
+    );
   // Now it is known to come from outside, which the user has to see
   return same && (same.tainted || !input.tainted) ? same : null;
 }
@@ -2379,6 +2454,44 @@ function computeSingleProposalDiff(
   return null;
 }
 
+function clipBasedOnSnippet(text: string, maxLen = 300): string {
+  const normalized = text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (normalized.length <= maxLen) return normalized;
+  let out = "";
+  for (const ch of normalized) {
+    if (out.length + ch.length > maxLen - 1) break;
+    out += ch;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+function describeProposalBasedOn(ctx: CoreContext, basedOnItemId: string): ProposalBasedOn {
+  const item = ctx.getItem(basedOnItemId);
+  if (!item) return { itemId: basedOnItemId, title: null };
+  const emailMeta = readItemEmailMeta(item);
+  if (emailMeta) {
+    const snippetText = [emailMeta.wrote, emailMeta.forwarded]
+      .filter((part): part is string => Boolean(part?.trim()))
+      .join("\n\n");
+    return {
+      itemId: item.id,
+      title: item.title,
+      sender: emailMeta.fromDisplay || emailMeta.from,
+      snippet: snippetText ? clipBasedOnSnippet(snippetText, 300) : null,
+    };
+  }
+  const plain = markdownToPlainText(item.description, { maxLength: 320 }).trim();
+  return {
+    itemId: item.id,
+    title: item.title,
+    sender: null,
+    snippet: plain ? clipBasedOnSnippet(plain, 300) : null,
+  };
+}
+
 /**
  * Computes human-readable `before -> after` field diffs for pending proposals only.
  * Never mutates state; gracefully tolerates missing/deleted target entities.
@@ -2399,10 +2512,14 @@ export function computeProposalDiffs(
     if (summary) {
       const affected = summary.stale ? undefined : describeAffectedItems(ctx, proposal);
       const notes = summary.stale ? [] : describeProposalNotes(ctx, proposal, summary.action);
+      const basedOn = proposal.basedOnItemId
+        ? describeProposalBasedOn(ctx, proposal.basedOnItemId)
+        : undefined;
       out[proposal.id] = {
         ...summary,
         ...(affected ? { affected } : {}),
         ...(notes.length > 0 ? { notes } : {}),
+        ...(basedOn ? { basedOn } : {}),
       };
     }
   }

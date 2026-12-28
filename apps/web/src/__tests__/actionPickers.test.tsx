@@ -472,8 +472,14 @@ describe("searchable action pickers and disappearing-field shortcut guard (#214)
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(onSearch).toHaveBeenCalledTimes(1);
 
-    // Once a full quiet second passes without keys, plain shortcuts work again immediately
+    // Once a full quiet second passes without keys, workspace shortcuts work again immediately,
+    // while list actions still wait until the list cursor moves once (J/K) after typing in a field
     vi.advanceTimersByTime(FIELD_GONE_QUIET_MS + 1);
+    fireEvent.keyDown(window, { key: "c" });
+    expect(onAdd).toHaveBeenCalledTimes(3);
+    fireEvent.keyDown(window, { key: "e" });
+    expect(onArchive).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "k" });
     fireEvent.keyDown(window, { key: "e" });
     expect(onArchive).toHaveBeenCalledTimes(1);
     expect(onArchive).toHaveBeenCalledWith(items[0]);
@@ -492,6 +498,9 @@ describe("searchable action pickers and disappearing-field shortcut guard (#214)
 
     vi.advanceTimersByTime(FIELD_GONE_QUIET_MS + 1);
     fireEvent.keyDown(window, { key: "t" });
+    expect(onScheduleToday).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "k" });
+    fireEvent.keyDown(window, { key: "t" });
     expect(onScheduleToday).toHaveBeenCalledTimes(1);
 
     // Intentionally closing a modal with a focused input (e.g. toggling Search closed) must NOT
@@ -506,6 +515,6 @@ describe("searchable action pickers and disappearing-field shortcut guard (#214)
       toggleModal?.();
     });
     fireEvent.keyDown(window, { key: "c" });
-    expect(onAdd).toHaveBeenCalledTimes(3);
+    expect(onAdd).toHaveBeenCalledTimes(4);
   });
 });

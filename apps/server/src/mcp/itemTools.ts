@@ -62,14 +62,17 @@ const filters = {
   label: listOf(name(), 20).optional(),
   cycle: name().nullable().optional(),
   waitingOn: listOf(z.enum([...waitingOn().options, "nobody"]), 5).optional(),
-  intake: z.boolean().optional().describe("Only what is in Intake"),
+  intake: z.boolean().optional().describe("true: only what is in Intake; false: leave out Intake"),
   from: day().optional().describe("Planned or due on this day or later"),
   to: day().optional().describe("Planned or due on this day or before"),
   dueFrom: day().optional(),
   dueTo: day().optional(),
   completedFrom: day().optional(),
   completedTo: day().optional(),
-  unscheduled: z.boolean().optional().describe("Only without a day"),
+  unscheduled: z
+    .boolean()
+    .optional()
+    .describe("true: only without a day; false: only with a planned day"),
   blocked: z.boolean().optional().describe("Whether other open items have to be done first"),
   parentId: name().optional().describe("Only subtasks of this item"),
   topLevelOnly: z.boolean().optional().describe("Without subtasks"),
@@ -119,7 +122,8 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
     labelId: input.label && names.labelIds(space, input.label),
     cycleId: input.cycle ? names.findCycle(space, input.cycle).id : input.cycle,
     waitingOn: input.waitingOn?.map((who) => (who === "nobody" ? "none" : toWaitingOn(who))),
-    type: input.intake ? "intake" : undefined,
+    type: input.intake === true ? "intake" : undefined,
+    excludeType: input.intake === false ? "intake" : undefined,
     // Only with both days does B4Work count the due date too
     scheduledFrom: from ?? (to && "1970-01-01"),
     scheduledTo: to ?? (from && "2999-12-31"),
@@ -127,7 +131,7 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
     dueBefore: input.dueTo,
     completedFrom: input.completedFrom,
     completedTo: input.completedTo,
-    unscheduled: input.unscheduled || undefined,
+    unscheduled: input.unscheduled,
     blockedOnly: input.blocked === true || undefined,
     unblockedOnly: input.blocked === false || undefined,
     parentId: input.parentId && (await findItemId(api, input.parentId)),
@@ -202,7 +206,9 @@ export const listItems = defineTool({
       alsoArchived: archivedCheck && archivedCheck.total > 0 ? archivedCheck.total : undefined,
       subtasks: subtaskCount || undefined,
       items: page.items.map((item) => {
-        const { space, hasDescription, ...rest } = describeItem(item, names, page);
+        const { space, hasDescription, ...rest } = describeItem(item, names, page, {
+          includeEmailText: Boolean(includeDescriptions),
+        });
         return {
           ...rest,
           space: input.space ? undefined : space,
