@@ -62,7 +62,10 @@ const repeatRule = () =>
       monthWeekday: z
         .object({
           week: z
-            .union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(-1)])
+            .number()
+            .int()
+            .min(-1)
+            .max(4)
             .describe("1 to 4 for first through fourth, or -1 for last"),
           weekday: repeatWeekday(),
         })
