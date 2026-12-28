@@ -56,6 +56,7 @@ export function BackupsSettings(props?: {
   const offsiteQuery = useQuery({
     queryKey: queryKeys.backupOffsite(),
     queryFn: () => api.getBackupOffsite(),
+    refetchInterval: (query) => (query.state.data?.offsite.copyProgress ? 1000 : false),
   });
   const storageQuery = useQuery({
     queryKey: queryKeys.fileStorage(),
