@@ -27,13 +27,28 @@ export function formatDocumentTitle(params: {
   const { pathname, bootstrap, nowMs = Date.now() } = params;
   const activeFocus = isModuleOn(bootstrap, "today") ? bootstrap.activeFocusSession : null;
   if (activeFocus) {
-    const { remainingSec, isDone } = computeFocusCountdown(activeFocus, nowMs);
-    if (isDone) {
-      return "✓ Focus time is over · B4Work";
-    }
+    const state = computeFocusCountdown(activeFocus, nowMs);
     const rawLabel = activeFocus.label.trim() || "Focus";
     const shortLabel = rawLabel.length > 28 ? `${rawLabel.slice(0, 27)}…` : rawLabel;
-    return `(${formatCountdownMmSs(remainingSec)}) ${shortLabel} · B4Work`;
+    if (state.isPaused) {
+      if (state.isOpenEnded) {
+        return `(Paused ${formatCountdownMmSs(state.elapsedSec)}) ${shortLabel} · B4Work`;
+      }
+      if (state.isDone) {
+        return `(Paused) ${shortLabel} · B4Work`;
+      }
+      return `(Paused ${formatCountdownMmSs(state.remainingSec ?? 0)}) ${shortLabel} · B4Work`;
+    }
+    if (state.isOpenEnded) {
+      if (state.needsCheckIn) {
+        return "Still focusing? · B4Work";
+      }
+      return `(${formatCountdownMmSs(state.elapsedSec)}) ${shortLabel} · B4Work`;
+    }
+    if (state.isDone) {
+      return "✓ Focus time is over · B4Work";
+    }
+    return `(${formatCountdownMmSs(state.remainingSec ?? 0)}) ${shortLabel} · B4Work`;
   }
 
   const name = nameOfPage(pathname, bootstrap);

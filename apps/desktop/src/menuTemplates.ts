@@ -2,6 +2,7 @@ import {
   type DesktopGoPlace,
   type DesktopMenuBarState,
   formatMenuBarFocusDisplay,
+  isFocusSessionPaused,
 } from "@b4work/contracts/desktop";
 import { cleanLine } from "@b4work/contracts/text";
 import type { MenuItemConstructorOptions } from "electron";
@@ -86,12 +87,14 @@ export interface TrayMenuCallbacks {
   onOpenApproval: (path: string, search?: Record<string, string>) => void;
   onOpenToday: () => void;
   onOpenFocus: () => void;
+  onPauseFocus: () => void;
+  onResumeFocus: () => void;
   onExtendFocus5: () => void;
   onStopFocus: () => void;
   onOpenSettings: () => void;
 }
 
-/** Builds the live menu bar tray menu: running focus timer, waiting items, today's plan, and core actions. */
+/** Builds the live menu bar tray menu: active focus timer, waiting items, today's plan, and core actions. */
 export function buildTrayMenuItems(
   state: DesktopMenuBarState,
   callbacks: TrayMenuCallbacks,
@@ -104,14 +107,18 @@ export function buildTrayMenuItems(
     const label = truncateMenuLabel(state.focus.label || "Focus session", 42);
     items.push(
       { label: `${label} · ${focusDisplay.menuLeft}`, click: callbacks.onOpenFocus },
-      {
+      focusDisplay.isPaused
+        ? { label: "Resume", click: callbacks.onResumeFocus }
+        : { label: "Pause", click: callbacks.onPauseFocus },
+    );
+    if (!focusDisplay.isOpenEnded) {
+      items.push({
         label: "+5 minutes",
         enabled: focusDisplay.canExtend,
         click: callbacks.onExtendFocus5,
-      },
-      { label: "Stop", click: callbacks.onStopFocus },
-      { type: "separator" },
-    );
+      });
+    }
+    items.push({ label: "Stop", click: callbacks.onStopFocus }, { type: "separator" });
   }
 
   const waiting = state.waitingItems.slice(0, MAX_WAITING_LINES);
@@ -182,12 +189,14 @@ export interface DockMenuCallbacks {
   onToggleAdd: () => void;
   onOpenToday: () => void;
   onStartFocus: () => void;
+  onPauseFocus: () => void;
+  onResumeFocus: () => void;
   onStopFocus: () => void;
 }
 
 /**
  * Builds the macOS Dock icon menu. "Add an Item…" stays first (index 0), followed by Today and
- * Start/Stop Focus whenever the Today module is enabled.
+ * focus controls whenever the Today module is enabled.
  */
 export function buildDockMenuItems(
   state: DesktopMenuBarState,
@@ -202,12 +211,17 @@ export function buildDockMenuItems(
     },
   ];
   if (state.todayEnabled) {
-    items.push(
-      { label: "Today", click: callbacks.onOpenToday },
-      state.focus
-        ? { label: "Stop Focus", click: callbacks.onStopFocus }
-        : { label: "Start Focus", click: callbacks.onStartFocus },
-    );
+    items.push({ label: "Today", click: callbacks.onOpenToday });
+    if (state.focus) {
+      items.push(
+        isFocusSessionPaused(state.focus)
+          ? { label: "Resume Focus", click: callbacks.onResumeFocus }
+          : { label: "Pause Focus", click: callbacks.onPauseFocus },
+        { label: "Stop Focus", click: callbacks.onStopFocus },
+      );
+    } else {
+      items.push({ label: "Start Focus", click: callbacks.onStartFocus });
+    }
   }
   return items;
 }

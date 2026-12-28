@@ -1,5 +1,5 @@
 import type { BackupInfo, BootstrapPayload } from "@b4work/contracts";
-import type { DesktopCaptureDraft } from "@b4work/contracts/desktop";
+import { type DesktopCaptureDraft, isFocusSessionPaused } from "@b4work/contracts/desktop";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Menu, PanelLeftOpen, Search } from "lucide-react";
 import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -272,8 +272,20 @@ function Frame(props: ShellProps) {
       }
       return;
     }
+    if (command === "focusPause") {
+      if (session && !isFocusSessionPaused(session) && !focusTimer.isBusy) {
+        void focusTimer.pause(session);
+      }
+      return;
+    }
+    if (command === "focusResume") {
+      if (session && isFocusSessionPaused(session) && !focusTimer.isBusy) {
+        void focusTimer.resume(session);
+      }
+      return;
+    }
     if (command === "focusExtend5") {
-      if (session && !focusTimer.isBusy) {
+      if (session && session.plannedMinutes !== null && !focusTimer.isBusy) {
         void focusTimer.extend(session, 5);
       }
       return;

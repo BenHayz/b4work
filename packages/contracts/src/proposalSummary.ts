@@ -42,6 +42,13 @@ export interface ProposalTextDiffLike {
   truncated?: boolean;
 }
 
+export interface ProposalBasedOnLike {
+  itemId: string;
+  title: string | null;
+  sender?: string | null;
+  snippet?: string | null;
+}
+
 export interface ProposalDiffSummaryLike {
   entityType: "item" | "page" | "space" | "label" | "cycle" | "habit" | "field" | "workspace";
   entityId: string | null;
@@ -53,6 +60,7 @@ export interface ProposalDiffSummaryLike {
   affected?: ProposalAffectedLike;
   notes?: readonly string[];
   textDiffs?: readonly ProposalTextDiffLike[];
+  basedOn?: ProposalBasedOnLike;
   stale?: boolean;
 }
 
@@ -298,6 +306,20 @@ export function formatProposalDiffLines(
     }
     if (diff.affected.total > maxListed) {
       lines.push(`        …and ${diff.affected.total - maxListed} more (see --json)`);
+    }
+  }
+
+  if (diff.basedOn) {
+    if (diff.basedOn.title === null) {
+      lines.push("      Based on: an item that no longer exists");
+    } else {
+      const parts = [`"${diff.basedOn.title}"`];
+      if (diff.basedOn.sender) parts.push(`(From ${diff.basedOn.sender})`);
+      const snippet = diff.basedOn.snippet?.replace(/\s+/g, " ").trim();
+      const detail = snippet
+        ? ` — ${snippet.length > 140 ? `${snippet.slice(0, 139)}…` : snippet}`
+        : "";
+      lines.push(`      Based on: ${parts.join(" ")}${detail}`);
     }
   }
 

@@ -1,7 +1,7 @@
 // What the desktop app and the pages in its windows tell each other. A page finds the app under
 // `window.b4workDesktop`, which isn't there in a browser.
 
-import { canExtendFocusSession } from "./focus.ts";
+import { computeFocusState, type FocusTiming, isFocusSessionPaused } from "./focus.ts";
 import { stripTrackingParams, validateItemLinkUrl } from "./itemLinks.ts";
 import { cleanLine, cleanText } from "./text.ts";
 
@@ -29,6 +29,8 @@ export type DesktopCommand =
   | "settings"
   | "focusOpen"
   | "focusStart"
+  | "focusPause"
+  | "focusResume"
   | "focusExtend5"
   | "focusStop"
   | { item: string }
@@ -84,7 +86,11 @@ export interface DesktopMenuBarFocus {
   id: string;
   label: string;
   startedAt: string;
-  plannedMinutes: number;
+  plannedMinutes: number | null;
+  status?: "running" | "paused";
+  pausedAt?: string | null;
+  pausedMs?: number;
+  checkedInAt?: string | null;
 }
 
 export interface DesktopGoPlace {
@@ -115,68 +121,148 @@ export function isMenuBarBadgeMode(value: unknown): value is MenuBarBadgeMode {
 }
 
 export interface MenuBarFocusDisplay {
-  /** Compact text shown beside the menu bar icon ("24 min", "0:45", or "Done"). */
+  /** Compact text shown beside the menu bar icon ("24 min", "0:45", "Paused", "Done", or "14 min"). */
   trayTitle: string;
-  /** Time portion shown inside the menu ("24 min left", "0:45 left", or "Time is up"). */
+  /** Status portion shown inside the menu ("24 min left", "Paused (14 min left)", "14 min so far", "Time is up"). */
   menuLeft: string;
-  /** Milliseconds until the displayed text next changes, or null when finished. */
+  /** Milliseconds until the displayed text next changes, or null when frozen/finished. */
   nextTickMs: number | null;
+  isPaused: boolean;
+  isOpenEnded: boolean;
   isDone: boolean;
+  isOvertime: boolean;
   canExtend: boolean;
-  remainingSec: number;
+  remainingSec: number | null;
+  elapsedSec: number;
+}
+
+function formatCompactSeconds(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  if (safe < 60) return `0:${String(safe).padStart(2, "0")}`;
+  return `${Math.ceil(safe / 60)} min`;
 }
 
 /**
- * Formats a running focus timer calmly for the Mac menu bar: minutes while more than a minute
- * remains ("24 min"), seconds only during the final minute ("0:45"), and "Done" when time is up.
+ * Formats an active focus session calmly for the Mac menu bar:
+ * - Timed running: minutes ("24 min"), seconds only during the final minute ("0:45"), and "Done" once time is up (reporting overtime in the menu).
+ * - Open-ended running ("Until I stop"): elapsed minutes ("<1 min", "14 min") without ticking every second, or "Still there?" when a 3-hour check-in is due.
+ * - Paused: frozen "Paused" in the bar with the paused remaining/elapsed time in the menu.
  */
-export function formatMenuBarFocusDisplay(
-  focus: Pick<DesktopMenuBarFocus, "startedAt" | "plannedMinutes">,
-  nowMs: number,
-): MenuBarFocusDisplay {
-  const startedMs = Date.parse(focus.startedAt);
-  const safeStarted = Number.isNaN(startedMs) ? nowMs : startedMs;
-  const elapsedSec = Math.max(0, Math.floor((nowMs - safeStarted) / 1000));
-  const plannedSec = Math.max(1, focus.plannedMinutes) * 60;
-  const remainingSec = Math.max(0, plannedSec - elapsedSec);
-  const canExtend = canExtendFocusSession(focus, nowMs);
+export function formatMenuBarFocusDisplay(focus: FocusTiming, nowMs: number): MenuBarFocusDisplay {
+  const state = computeFocusState(focus, nowMs);
+  const {
+    isPaused,
+    isOpenEnded,
+    isDone,
+    isOvertime,
+    canExtend,
+    remainingSec,
+    elapsedSec,
+    elapsedMinutes,
+    needsCheckIn,
+    msUntilCheckIn,
+  } = state;
 
-  if (remainingSec === 0) {
+  if (isPaused) {
+    let menuLeft: string;
+    if (isOpenEnded) {
+      const elapsedMins = Math.floor(elapsedSec / 60);
+      const soFar = elapsedMins === 0 ? "<1 min" : `${elapsedMins} min`;
+      menuLeft = `Paused · ${soFar} so far`;
+    } else if (isDone) {
+      menuLeft = "Paused · Time is up";
+    } else {
+      menuLeft = `Paused · ${formatCompactSeconds(remainingSec ?? 0)} left`;
+    }
     return {
-      trayTitle: "Done",
-      menuLeft: "Time is up",
+      trayTitle: "Paused",
+      menuLeft,
       nextTickMs: null,
-      isDone: true,
+      isPaused: true,
+      isOpenEnded,
+      isDone,
+      isOvertime,
       canExtend,
-      remainingSec: 0,
+      remainingSec,
+      elapsedSec,
     };
   }
 
-  if (remainingSec < 60) {
-    const formatted = `0:${String(remainingSec).padStart(2, "0")}`;
+  if (isOpenEnded) {
+    const elapsedMins = Math.floor(elapsedSec / 60);
+    const compact = elapsedMins === 0 ? "<1 min" : `${elapsedMins} min`;
+    const secUntilNextMinute = 60 - (elapsedSec % 60);
+    const minuteTickMs = secUntilNextMinute * 1_000;
+    const nextTickMs =
+      msUntilCheckIn !== null && msUntilCheckIn > 0
+        ? Math.min(minuteTickMs, msUntilCheckIn)
+        : minuteTickMs;
+    return {
+      trayTitle: needsCheckIn ? "Still there?" : compact,
+      menuLeft: needsCheckIn ? `${compact} · Still focusing?` : `${compact} so far`,
+      nextTickMs,
+      isPaused: false,
+      isOpenEnded: true,
+      isDone: false,
+      isOvertime: false,
+      canExtend: false,
+      remainingSec: null,
+      elapsedSec,
+    };
+  }
+
+  const leftSec = remainingSec ?? 0;
+  if (leftSec === 0) {
+    const secUntilNextMinute = 60 - (elapsedSec % 60);
+    return {
+      trayTitle: "Done",
+      menuLeft: isOvertime ? `Time is up (${elapsedMinutes} min elapsed)` : "Time is up",
+      nextTickMs: canExtend ? secUntilNextMinute * 1_000 : null,
+      isPaused: false,
+      isOpenEnded: false,
+      isDone: true,
+      isOvertime,
+      canExtend,
+      remainingSec: 0,
+      elapsedSec,
+    };
+  }
+
+  if (leftSec < 60) {
+    const formatted = `0:${String(leftSec).padStart(2, "0")}`;
     return {
       trayTitle: formatted,
       menuLeft: `${formatted} left`,
       nextTickMs: 1_000,
+      isPaused: false,
+      isOpenEnded: false,
       isDone: false,
+      isOvertime: false,
       canExtend,
-      remainingSec,
+      remainingSec: leftSec,
+      elapsedSec,
     };
   }
 
-  const mins = Math.ceil(remainingSec / 60);
+  const mins = Math.ceil(leftSec / 60);
   // At 60s ("1 min"), tick in 1s to enter the final-minute countdown ("0:59").
   // Above 60s, wake up right when the rounded-up minute drops by 1.
-  const secUntilChange = remainingSec === 60 ? 1 : ((remainingSec - 1) % 60) + 1;
+  const secUntilChange = leftSec === 60 ? 1 : ((leftSec - 1) % 60) + 1;
   return {
     trayTitle: `${mins} min`,
     menuLeft: `${mins} min left`,
     nextTickMs: secUntilChange * 1_000,
+    isPaused: false,
+    isOpenEnded: false,
     isDone: false,
+    isOvertime: false,
     canExtend,
-    remainingSec,
+    remainingSec: leftSec,
+    elapsedSec,
   };
 }
+
+export { isFocusSessionPaused };
 
 /** Text shown beside the menu bar icon (running focus timer takes priority over the count). */
 export function formatMenuBarTrayTitle(

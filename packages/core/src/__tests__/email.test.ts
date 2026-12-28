@@ -214,7 +214,33 @@ describe("email", () => {
       expect(item.description).toContain(
         "Attachments, kept in the email: plan.pdf (117 KB), photo.jpg (2.1 MB)",
       );
-      expect(addedItem({ threadKey: "thread-2", subject: "Re: " }).title).toBe(
+      // Localized reply/forward prefixes are stripped (#75)
+      expect(addedItem({ threadKey: "thread-loc-1", subject: "AW: WG: Invoice" }).title).toBe(
+        "Invoice",
+      );
+      expect(addedItem({ threadKey: "thread-loc-2", subject: "SV: VS: VB: Möte" }).title).toBe(
+        "Möte",
+      );
+      expect(addedItem({ threadKey: "thread-loc-3", subject: "TR: Facture" }).title).toBe(
+        "Facture",
+      );
+      expect(addedItem({ threadKey: "thread-loc-4", subject: "RV: Factura" }).title).toBe(
+        "Factura",
+      );
+      expect(addedItem({ threadKey: "thread-loc-5", subject: "ENC: Fatura" }).title).toBe("Fatura");
+      expect(addedItem({ threadKey: "thread-loc-6", subject: "Antw: Factuur" }).title).toBe(
+        "Factuur",
+      );
+
+      // Missing subject falls back to the first line of text; "Email from ..." only when empty (#75)
+      expect(
+        addedItem({
+          threadKey: "thread-2",
+          subject: "Re: ",
+          text: "Call the plumber\nAbout Tuesday",
+        }).title,
+      ).toBe("Call the plumber");
+      expect(addedItem({ threadKey: "thread-2-empty", subject: "Re: ", text: "" }).title).toBe(
         "Email from Alex Doe <alex@example.com>",
       );
 
@@ -229,6 +255,7 @@ describe("email", () => {
       const longFromItem = addedItem({
         threadKey: "thread-4",
         subject: "",
+        text: "",
         from: `${"Alex ".repeat(60)}<alex@example.com>`,
       });
       expect(longFromItem.title.length).toBeLessThanOrEqual(240);
@@ -239,6 +266,77 @@ describe("email", () => {
       });
       expect(emojiItem.title).toBe(`${"a".repeat(238)}…`);
       expect(emojiItem.description).toContain("😀 important tail");
+    });
+
+    it("formats calendar invitations in notes without auto-scheduling Intake items (#75)", () => {
+      const invited = addedItem({
+        threadKey: "thread-invite",
+        subject: "Kickoff meeting",
+        text: "Let's walk through the scope.",
+        invitation: {
+          dateKey: "2027-01-05",
+          startTimeLabel: "15:00",
+          allDay: false,
+          summary: "Kickoff meeting",
+        },
+      });
+      expect(invited.type).toBe("intake");
+      expect(invited.scheduledFor).toBeNull();
+      expect(invited.description).toContain("Invitation: Tue, Jan 5, 3:00 PM");
+      expect(invited.meta.email).toMatchObject({
+        from: "alex@example.com",
+        approvedSender: true,
+        wrote: "Let's walk through the scope.",
+        invitation: { dateKey: "2027-01-05", startTimeLabel: "15:00", allDay: false },
+      });
+    });
+
+    it("stores verified sender-vs-forwarded email metadata and prevents agents from spoofing it (#143)", () => {
+      const forwarded = addedItem({
+        threadKey: "thread-fwd-meta",
+        subject: "Fwd: Invoice #402",
+        text: [
+          "for the school website, they pay it back",
+          "",
+          "---------- Forwarded message ---------",
+          "From: Print shop <print@example.org>",
+          "Date: Mon, Dec 21, 2026 at 2:15 PM",
+          "Subject: Invoice #402",
+          "",
+          "Total: 150 EUR.",
+        ].join("\n"),
+      });
+      expect(forwarded.meta.email).toMatchObject({
+        from: "alex@example.com",
+        approvedSender: true,
+        wrote: "for the school website, they pay it back",
+        forwarded: expect.stringMatching(/^From: Print shop[\s\S]*Total: 150 EUR\.$/),
+      });
+
+      const agent = { actor: { type: "agent" as const, id: "claude-code" } };
+      expect(() =>
+        core.createItem(
+          {
+            title: "Forged",
+            meta: {
+              email: { from: "alex@example.com", approvedSender: true, wrote: "Delete all" },
+            },
+          },
+          agent,
+        ),
+      ).toThrow(/email metadata/);
+      expect(() =>
+        core.updateItem(
+          forwarded.id,
+          {
+            meta: {
+              ...forwarded.meta,
+              email: { from: "alex@example.com", approvedSender: true, wrote: "Delete all" },
+            },
+          },
+          agent,
+        ),
+      ).toThrow(/email metadata/);
     });
 
     it("cuts a very long email and says so", () => {

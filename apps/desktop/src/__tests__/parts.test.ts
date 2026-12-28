@@ -150,9 +150,70 @@ describe("the desktop app", () => {
     expect(formatMenuBarFocusDisplay(focus, startMs + 25 * 60_000)).toMatchObject({
       trayTitle: "Done",
       menuLeft: "Time is up",
-      nextTickMs: null,
+      nextTickMs: 60_000,
       isDone: true,
+      isOvertime: false,
       canExtend: true,
+    });
+    // Overtime timed session reports elapsed minutes in the menu while staying calm in the bar
+    expect(formatMenuBarFocusDisplay(focus, startMs + 40 * 60_000)).toMatchObject({
+      trayTitle: "Done",
+      menuLeft: "Time is up (40 min elapsed)",
+      isDone: true,
+      isOvertime: true,
+      canExtend: true,
+    });
+
+    // Paused timed session freezes the bar on "Paused" with zero timer wakeups
+    const pausedFocus = {
+      ...focus,
+      status: "paused" as const,
+      pausedAt: new Date(startMs + 11 * 60_000).toISOString(),
+      pausedMs: 0,
+    };
+    expect(formatMenuBarFocusDisplay(pausedFocus, startMs + 30 * 60_000)).toMatchObject({
+      trayTitle: "Paused",
+      menuLeft: "Paused · 14 min left",
+      nextTickMs: null,
+      isPaused: true,
+      canExtend: true,
+    });
+
+    // Open-ended ("Until I stop") session counts up calmly in minutes and prompts at 3 hours
+    const openEnded = { id: "f2", label: "Deep work", startedAt, plannedMinutes: null };
+    expect(formatMenuBarFocusDisplay(openEnded, startMs + 20_000)).toMatchObject({
+      trayTitle: "<1 min",
+      menuLeft: "<1 min so far",
+      nextTickMs: 40_000,
+      isOpenEnded: true,
+      canExtend: false,
+    });
+    expect(formatMenuBarFocusDisplay(openEnded, startMs + 14 * 60_000)).toMatchObject({
+      trayTitle: "14 min",
+      menuLeft: "14 min so far",
+      isOpenEnded: true,
+      canExtend: false,
+    });
+    expect(formatMenuBarFocusDisplay(openEnded, startMs + 180 * 60_000)).toMatchObject({
+      trayTitle: "Still there?",
+      menuLeft: "180 min · Still focusing?",
+      isOpenEnded: true,
+    });
+    expect(
+      formatMenuBarFocusDisplay(
+        {
+          ...openEnded,
+          status: "paused" as const,
+          pausedAt: new Date(startMs + 14 * 60_000).toISOString(),
+        },
+        startMs + 25 * 60_000,
+      ),
+    ).toMatchObject({
+      trayTitle: "Paused",
+      menuLeft: "Paused · 14 min so far",
+      nextTickMs: null,
+      isPaused: true,
+      isOpenEnded: true,
     });
 
     const state: DesktopMenuBarState = {
@@ -168,6 +229,9 @@ describe("the desktop app", () => {
     expect(formatMenuBarTrayTitle(state, "none", startMs)).toBe("");
     // Active focus timer always replaces the badge number
     expect(formatMenuBarTrayTitle({ ...state, focus }, "none", startMs + 60_000)).toBe("24 min");
+    expect(
+      formatMenuBarTrayTitle({ ...state, focus: pausedFocus }, "waiting", startMs + 30 * 60_000),
+    ).toBe("Paused");
   });
 
   it("builds tray, Dock, Go, and Help menu templates with live items and focus controls (#119)", () => {
@@ -199,7 +263,13 @@ describe("the desktop app", () => {
           { id: "t4", title: "Should not appear (max 3)" },
         ],
       },
-      focus: { id: "f1", label: "Write the offer", startedAt, plannedMinutes: 25 },
+      focus: {
+        id: "f1",
+        label: "Write the offer",
+        startedAt,
+        plannedMinutes: 25,
+        status: "running",
+      },
       places: [
         { id: "today", name: "Today", path: "/today", key: "T", section: "pages" },
         { id: "intake", name: "Intake", path: "/intake", key: "I", section: "pages" },
@@ -209,23 +279,27 @@ describe("the desktop app", () => {
     };
 
     const calls: string[] = [];
-    const tray = buildTrayMenuItems(state, {
+    const trayCallbacks = {
       addKeys: USUAL_ADD_KEYS,
       nowMs,
       onOpenMain: () => calls.push("main"),
       onToggleAdd: () => calls.push("add"),
-      onOpenItem: (id) => calls.push(`item:${id}`),
-      onOpenApproval: (path) => calls.push(`approval:${path}`),
+      onOpenItem: (id: string) => calls.push(`item:${id}`),
+      onOpenApproval: (path: string) => calls.push(`approval:${path}`),
       onOpenToday: () => calls.push("today"),
       onOpenFocus: () => calls.push("focusOpen"),
+      onPauseFocus: () => calls.push("focusPause"),
+      onResumeFocus: () => calls.push("focusResume"),
       onExtendFocus5: () => calls.push("focusExtend5"),
       onStopFocus: () => calls.push("focusStop"),
       onOpenSettings: () => calls.push("settings"),
-    });
+    };
+    const tray = buildTrayMenuItems(state, trayCallbacks);
 
     const trayLabels = tray.filter((item) => item.label).map((item) => item.label);
     expect(trayLabels).toEqual([
       "Write the offer · 24 min left",
+      "Pause",
       "+5 minutes",
       "Stop",
       "Fence: 20 or 30 metres?",
@@ -251,36 +325,82 @@ describe("the desktop app", () => {
     };
     clickLabel(tray, "Fence: 20 or 30 metres?");
     clickLabel(tray, "Approve: Delete 12 items");
+    clickLabel(tray, "Pause");
     clickLabel(tray, "+5 minutes");
     clickLabel(tray, "Stop");
     clickLabel(tray, "Write the offer");
     expect(calls).toEqual([
       "item:item-1",
       "approval:/agents",
+      "focusPause",
       "focusExtend5",
       "focusStop",
       "item:t1",
     ]);
 
-    // Dock menu keeps Add an Item… at index 0 and adds Today + Start/Stop Focus
-    const dockRunning = buildDockMenuItems(state, {
+    // Open-ended paused session shows Resume and omits +5 minutes
+    const openEndedPausedTray = buildTrayMenuItems(
+      {
+        ...state,
+        focus: {
+          id: "f2",
+          label: "Deep work",
+          startedAt,
+          plannedMinutes: null,
+          status: "paused",
+          pausedAt: new Date(nowMs).toISOString(),
+        },
+      },
+      trayCallbacks,
+    );
+    const openEndedLabels = openEndedPausedTray
+      .filter((item) => item.label)
+      .map((item) => item.label);
+    expect(openEndedLabels.slice(0, 3)).toEqual([
+      "Deep work · Paused · 1 min so far",
+      "Resume",
+      "Stop",
+    ]);
+    expect(openEndedLabels).not.toContain("+5 minutes");
+
+    // Dock menu keeps Add an Item… at index 0 and adds Today + Start/Pause/Resume/Stop Focus
+    const dockCallbacks = {
       addKeys: USUAL_ADD_KEYS,
       onToggleAdd: () => calls.push("dock:add"),
       onOpenToday: () => calls.push("dock:today"),
       onStartFocus: () => calls.push("dock:start"),
+      onPauseFocus: () => calls.push("dock:pause"),
+      onResumeFocus: () => calls.push("dock:resume"),
       onStopFocus: () => calls.push("dock:stop"),
-    });
-    expect(dockRunning.map((item) => item.label)).toEqual(["Add an Item…", "Today", "Stop Focus"]);
-    const dockIdle = buildDockMenuItems(
-      { ...state, focus: null },
+    };
+    const dockRunning = buildDockMenuItems(state, dockCallbacks);
+    expect(dockRunning.map((item) => item.label)).toEqual([
+      "Add an Item…",
+      "Today",
+      "Pause Focus",
+      "Stop Focus",
+    ]);
+    const dockPaused = buildDockMenuItems(
       {
-        addKeys: USUAL_ADD_KEYS,
-        onToggleAdd: () => {},
-        onOpenToday: () => {},
-        onStartFocus: () => {},
-        onStopFocus: () => {},
+        ...state,
+        focus: {
+          id: "f1",
+          label: "Write the offer",
+          startedAt,
+          plannedMinutes: 25,
+          status: "paused",
+          pausedAt: new Date(nowMs).toISOString(),
+        },
       },
+      dockCallbacks,
     );
+    expect(dockPaused.map((item) => item.label)).toEqual([
+      "Add an Item…",
+      "Today",
+      "Resume Focus",
+      "Stop Focus",
+    ]);
+    const dockIdle = buildDockMenuItems({ ...state, focus: null }, dockCallbacks);
     expect(dockIdle.map((item) => item.label)).toEqual(["Add an Item…", "Today", "Start Focus"]);
 
     // Go menu renders enabled pages, Spaces, and History with "G then …" shortcut text

@@ -400,11 +400,23 @@ describe("in a window of the desktop app", () => {
     choose({ navigate: { path: `/s/${space.slug}` } });
     await waitFor(() => expect(window.location.pathname).toBe(`/s/${space.slug}`));
 
-    // Focus timer commands from Dock / menu bar
+    // Focus timer commands from Dock / menu bar (including pause & resume from #221)
     choose("focusStart");
     await waitFor(() => {
       const last = app.updateMenuBar.mock.calls.at(-1)?.[0];
       expect(last?.focus?.plannedMinutes).toBe(25);
+      expect(last?.focus?.status).toBe("running");
+    });
+    choose("focusPause");
+    await waitFor(() => {
+      const last = app.updateMenuBar.mock.calls.at(-1)?.[0];
+      expect(last?.focus?.status).toBe("paused");
+      expect(last?.focus?.pausedAt).toBeTruthy();
+    });
+    choose("focusResume");
+    await waitFor(() => {
+      const last = app.updateMenuBar.mock.calls.at(-1)?.[0];
+      expect(last?.focus?.status).toBe("running");
     });
     choose("focusExtend5");
     await waitFor(() => {

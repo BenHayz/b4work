@@ -159,6 +159,10 @@ export function buildDesktopMenuBarState(params: {
         label: focusLabel(activeSession),
         startedAt: activeSession.startedAt,
         plannedMinutes: activeSession.plannedMinutes,
+        status: activeSession.status === "paused" ? ("paused" as const) : ("running" as const),
+        pausedAt: activeSession.pausedAt ?? null,
+        pausedMs: activeSession.pausedMs ?? 0,
+        checkedInAt: activeSession.checkedInAt ?? null,
       }
     : null;
 
