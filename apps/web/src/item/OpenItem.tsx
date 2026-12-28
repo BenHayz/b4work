@@ -55,6 +55,7 @@ import { PageMentions } from "../modules/pages/PageMentions.tsx";
 import { AutoGrowTextarea } from "../ui/AutoGrowTextarea.tsx";
 import { Bidi } from "../ui/BidiText.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../ui/buttonStyles.ts";
+import { ChoosePageDialog } from "../ui/ChoosePageDialog.tsx";
 import { CompleteButton } from "../ui/CompleteButton.tsx";
 import { DraftProblem } from "../ui/DraftProblem.tsx";
 import { LengthNotice } from "../ui/LengthNotice.tsx";
@@ -120,6 +121,9 @@ export function OpenItem(props: {
     confirmMakePage,
     confirmLinkItem,
     closePageOrItem,
+    ambiguousPages,
+    chooseAmbiguousPage,
+    closeAmbiguousPages,
   } = useOpenPage({
     bootstrap,
     spaceId: item.spaceId,
@@ -771,6 +775,12 @@ export function OpenItem(props: {
         onMakePage={confirmMakePage}
         onLinkItem={confirmLinkItem}
         onClose={closePageOrItem}
+      />
+      <ChoosePageDialog
+        choice={ambiguousPages}
+        spaces={bootstrap.spaces}
+        onPick={chooseAmbiguousPage}
+        onClose={closeAmbiguousPages}
       />
     </>
   );

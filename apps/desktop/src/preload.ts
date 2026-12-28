@@ -16,6 +16,7 @@ const b4workDesktop: DesktopApp = {
   openItem: (itemId) => ipcRenderer.invoke("openItem", itemId),
   findInPage: (text, options) => ipcRenderer.invoke("findInPage", text, options),
   stopFindInPage: () => ipcRenderer.invoke("stopFindInPage"),
+  pickFolder: (mode) => ipcRenderer.invoke("pickFolder", mode),
   onCommand: (listener) => {
     const onMessage = (_event: unknown, command: DesktopCommand) => listener(command);
     ipcRenderer.on("command", onMessage);

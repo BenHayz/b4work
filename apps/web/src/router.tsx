@@ -162,6 +162,7 @@ interface RootSearch {
   itemFind?: string;
   page?: string;
   find?: string;
+  heading?: string;
   view?: string;
   cycle?: string;
   date?: string;
@@ -803,6 +804,8 @@ const rootRoute = createRootRoute({
         : undefined,
     page: typeof search.page === "string" && search.page.length > 0 ? search.page : undefined,
     find: typeof search.find === "string" && search.find.length > 0 ? search.find : undefined,
+    heading:
+      typeof search.heading === "string" && search.heading.length > 0 ? search.heading : undefined,
     view: typeof search.view === "string" && search.view.length > 0 ? search.view : undefined,
     cycle: typeof search.cycle === "string" && search.cycle.length > 0 ? search.cycle : undefined,
     date:

@@ -1,5 +1,36 @@
 import { formatSilentSince } from "./date.ts";
 
+/** Per-Space and global permission tiers for connected AI agents (#117). */
+export const AGENT_ACCESS_LEVELS = ["change", "ask", "none"] as const;
+export type AgentAccessLevel = (typeof AGENT_ACCESS_LEVELS)[number];
+
+/** Stored in `module_configs.settings_json.access` when Agents is turned on. */
+export type AgentAccessSetting = "change" | "ask";
+
+/** Exact message shown to agents when a Space is in "Look, and ask before changing" mode. */
+export const ASK_FIRST_SPACE_ACCESS_MESSAGE = "You can read this Space. Changes wait for the user.";
+
+/** Reads the configured `"change" | "ask"` level from a module's `settings` map, or `null` if unset. */
+export function readAgentAccessSetting(
+  settings: Record<string, unknown> | null | undefined,
+): AgentAccessSetting | null {
+  const raw = settings?.access;
+  return raw === "change" || raw === "ask" ? raw : null;
+}
+
+/** Resolves the effective permission tier for an `agents` module state (preserving `"change"` default on upgrade). */
+export function agentAccessLevel(
+  mod:
+    | {
+        effectiveEnabled: boolean;
+        settings?: Record<string, unknown> | null;
+      }
+    | undefined,
+): AgentAccessLevel {
+  if (!mod?.effectiveEnabled) return "none";
+  return readAgentAccessSetting(mod.settings) ?? "change";
+}
+
 /** Interactive chat/MCP agents are treated as silent after one day without a sign. */
 export const SILENT_AGENT_AFTER_MS = 24 * 60 * 60 * 1000;
 

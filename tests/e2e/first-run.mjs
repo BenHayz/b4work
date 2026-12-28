@@ -3,7 +3,7 @@ import { cpSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { startApp } from "./support/app.mjs";
-import { waitUntil } from "./support/lists.mjs";
+import { shows, waitUntil } from "./support/lists.mjs";
 
 const welcome = (page) => page.getByRole("dialog", { name: "Welcome to B4Work" });
 const firstSteps = (page) => page.getByRole("region", { name: /^First steps/ });
@@ -82,7 +82,7 @@ test("someone with a new computer starts from the backup of the old one", async 
 
   await page.getByRole("link", { name: /^Today/ }).click();
   await page.getByRole("heading", { name: /^Today/ }).waitFor();
-  assert.equal(await welcome(page).count(), 0);
+  await shows(() => welcome(page).count(), 0);
   const { items } = await api("GET", "/api/items");
   assert.deepEqual(
     items.map((item) => item.title),

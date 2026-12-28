@@ -423,6 +423,8 @@ export interface DesktopApp {
   findInPage(text: string, options?: { forward?: boolean; isNew?: boolean }): Promise<void>;
   /** Clears find-in-page highlights in this window. */
   stopFindInPage(): Promise<void>;
+  /** Opens a folder dialog on this window, returning the chosen path or null when canceled. */
+  pickFolder(mode?: "copy" | "browse"): Promise<string | null>;
   /** Listens to what the app asks for. Returns how to stop. */
   onCommand(listener: (command: DesktopCommand) => void): () => void;
   /** Listens to match counts from `findInPage`. Returns how to stop. */

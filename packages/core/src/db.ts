@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { generateOrderKeyBetween, generateOrderKeysBetween } from "@b4work/contracts/order";
 import { foldText } from "@b4work/contracts/searchWords";
+import { normalizeWikiTarget } from "@b4work/contracts/wikiLinks";
 import { createPreUpgradeBackup } from "./backup.ts";
 
 export const OLDER_SCHEMA_ERROR_MESSAGE =
@@ -1462,6 +1463,57 @@ const MIGRATIONS: readonly Migration[] = [
         ON focus_sessions(item_id) WHERE item_id IS NOT NULL AND deleted_at IS NULL;
     `,
   },
+  {
+    id: 2,
+    namespace: "agents",
+    name: "standing_orders_active_commands",
+    // Keep only standing order commands that connected agents can actually propose (including
+    // habits.log for ask-first Spaces) and drop legacy dead command IDs.
+    disableForeignKeys: true,
+    sql: `
+      CREATE TABLE standing_orders_new (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        command_id TEXT NOT NULL CHECK (command_id IN (
+          'items.create',
+          'items.update',
+          'pages.create',
+          'pages.update',
+          'pages.upsert_daily_log',
+          'habits.log'
+        )),
+        space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+        actor_id TEXT,
+        max_per_hour INTEGER NOT NULL DEFAULT 20 CHECK (max_per_hour BETWEEN 1 AND 200),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO standing_orders_new (
+        id, name, enabled, command_id, space_id, actor_id, max_per_hour, created_at, updated_at
+      )
+      SELECT
+        id, name, enabled, command_id, space_id, actor_id, max_per_hour, created_at, updated_at
+      FROM standing_orders
+      WHERE command_id IN (
+        'items.create',
+        'items.update',
+        'pages.create',
+        'pages.update',
+        'pages.upsert_daily_log',
+        'habits.log'
+      );
+
+      DROP TABLE standing_orders;
+      ALTER TABLE standing_orders_new RENAME TO standing_orders;
+
+      CREATE UNIQUE INDEX idx_standing_orders_unique_scope
+        ON standing_orders(command_id, COALESCE(space_id, ''), COALESCE(actor_id, ''));
+      CREATE INDEX idx_standing_orders_match
+        ON standing_orders(enabled, command_id, space_id, actor_id);
+    `,
+  },
 ];
 
 export class SqliteConnection {
@@ -1502,6 +1554,10 @@ export class SqliteConnection {
     // Unicode case- and accent-folded search text matching ⌘K's `foldText`
     this.db.function("fold_search", { deterministic: true }, (text) =>
       foldText(String(text ?? "")),
+    );
+    // Exact wiki-link title normalization (trimmed, whitespace-collapsed, Unicode lowercased)
+    this.db.function("normalize_wiki_target", { deterministic: true }, (text) =>
+      normalizeWikiTarget(String(text ?? "")),
     );
 
     // Inspect schema state before touching journal mode or starting a write transaction so

@@ -7,7 +7,7 @@ import { Client } from "../../apps/server/node_modules/@modelcontextprotocol/sdk
 import { StdioClientTransport } from "../../apps/server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
 import { startFakeT3 } from "../setup/fakeT3.mts";
 import { environmentWithHome, releaseCommand, startApp } from "./support/app.mjs";
-import { waitUntil } from "./support/lists.mjs";
+import { shows, waitUntil } from "./support/lists.mjs";
 
 /** Puts stand-ins in front of T3 Code and of what opens it, so that nothing real starts. */
 async function addT3(t) {
@@ -54,10 +54,10 @@ test("a person has an agent in T3 Code work on an item, and answers it", async (
   const dialog = page.getByRole("dialog", { name: "Where should the agent work?" });
   await dialog.getByText("/Users/alex/code/shop").waitFor();
   const isFocused = (locator) => locator.evaluate((element) => element === document.activeElement);
-  assert.ok(await isFocused(dialog.getByRole("combobox", { name: "Project in T3 Code" })));
+  await shows(() => isFocused(dialog.getByRole("combobox", { name: "Project in T3 Code" })), true);
   await dialog.getByRole("button", { name: "Start" }).click();
   await page.getByText('Started an agent on "Fix the login of the shop" in Shop').waitFor();
-  assert.ok(await isFocused(panel.getByRole("button", { name: "Open in T3" })));
+  await shows(() => isFocused(panel.getByRole("button", { name: "Open in T3" })), true);
   const chat = t3.chats[1];
   assert.deepEqual(
     [chat.title, chat.projectId, chat.worktree, chat.model],
@@ -65,9 +65,8 @@ test("a person has an agent in T3 Code work on an item, and answers it", async (
   );
   assert.match(chat.messages[0].text, new RegExp(item.id));
   await panel.getByRole("button", { name: "Open in T3" }).click();
-  await page.waitForTimeout(500);
-  assert.equal(
-    readOpened(),
+  await shows(
+    readOpened,
     `t3code://threads/${t3.environment}/${encodeURIComponent(chat.threadId)}`,
   );
 

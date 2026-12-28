@@ -19,13 +19,12 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 
 ## Near-term — daily driver & agent depth
 
-- **Agent permissions and richer proposals (`#117`, `#138`, `#140`, `#147`):** per-Space and per-agent permission levels (*read-only* and *ask before changing*) with broader auto-approval rules; proposing a whole multi-step plan or Space setup (statuses, templates, views) in one editable approval card; and targeted page/note edits without full rewrites
+- **Per-agent permissions:** per-agent keys and permission levels (building on per-Space *Change things* / *Look, and ask before changing* / *Nothing* tiers)
 - **Agents without T3 Code:** starting a local CLI agent (`claude`, `codex`, and others) directly from an item ([how it works with T3 Code](ARCHITECTURE.md#agents-in-t3-code-optional)). B4Work gets no chat of its own
 - **Projects and planning (`#59`, `#120`, `#137`, `#145`):** optional target dates on Spaces, archiving finished Spaces without losing Metrics or search history, an all-projects overview (surfacing quiet projects in Weekly review), shifting a late plan forward together with its subtasks and deadlines, and taming old completed items in long-lived Spaces
 - **Time, repeats and habits (`#97`, `#100`, `#122`, `#126`):** clock times on items (`Dentist tomorrow 14:30`); richer repeat rules (*every Monday and Thursday*, *first Tuesday of the month*, end dates); and habit breaks/holidays, custom ordering and numeric targets
 - **Live calendar sync (opt-in):** automatic read-only `.ics` URL, CalDAV or Apple Calendar subscriptions so meetings stay current on Today and Calendar without manual file imports
 - **First-class custom fields, filters and Metrics (`#46`, `#57`, `#98`, `#99`):** filter, sort, group and bulk-edit by custom fields; richer everyday filters (in progress, unscheduled, added this week, quick tasks); and custom date ranges and yearly views in Metrics
-- **Encrypted off-site backups (`#110`):** optional password-encrypted copies for cloud-drive backup folders (including encrypted files and names)
 - **Pages craft and macOS Share / Services (`#149`):** find/replace, word counts and partial version restore in Pages, plus optional native macOS Share / Services menu integration (`Services → Add to B4Work`) alongside the existing `b4work://` capture links and menu bar controls
 - **Mail page and email upgrades (`#11`):** an optional Mail module showing everything that arrives at the B4Work mailbox, what happened to it and expiring links, plus saving attachments, Google sign-in instead of an app password and testing non-Gmail mail services ([how email works now](ARCHITECTURE.md#email-optional))
 

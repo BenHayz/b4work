@@ -68,6 +68,7 @@ function prepare({ dbPath, home, baseUrl, port }) {
       others.filter(([name]) => !name.startsWith("B4WORK_") && name !== "ELECTRON_RUN_AS_NODE"),
     ),
     B4WORK_DB_PATH: dbPath,
+    B4WORK_NO_DIALOGS: "1",
     ...(baseUrl ? { B4WORK_URL: baseUrl } : { B4WORK_PORT: String(port) }),
   };
 }
@@ -138,6 +139,11 @@ export async function startDesktop(folder) {
     asked: () => app.evaluate(() => global.asked),
     /** What the user says from now on, as the number of the button. The last one, 1, is to quit. */
     answerWith,
+    /** Folder path returned by the next native folder dialog, or null to simulate Cancel. */
+    pickFolderWith: (dir) =>
+      app.evaluate((_electron, dir) => {
+        global.pickedFolder = dir;
+      }, dir),
     /** What was opened in the browser or in the email app. */
     opened: () => app.evaluate(() => global.opened),
     /** Opens the app a second time, while it runs. */

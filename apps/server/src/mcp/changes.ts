@@ -5,6 +5,10 @@ import { isId, shortId } from "./ids.ts";
 /** Changes further apart than this don't belong together. */
 const PAUSE_MS = 2 * 60_000;
 
+export type ChangeRunResult<T> =
+  | { queued: true; requestId: string; status: "waiting" }
+  | { queued?: false; result: T; batchId: string; effects?: CommandEffects };
+
 /**
  * Makes the changes of one agent, and keeps the ones that it makes in one go together. The user can
  * then undo them at once, without the agent having to think of it.
@@ -26,14 +30,19 @@ export class Changes {
   }
 
   /** `apart` keeps a change out of what came before it. */
-  async run<T>(
-    command: Command,
-    { apart = false } = {},
-  ): Promise<{ result: T; batchId: string; effects?: CommandEffects }> {
+  async run<T>(command: Command, { apart = false } = {}): Promise<ChangeRunResult<T>> {
     const batchId = this.#next(apart);
-    const { result, effects } = await this.#api.run<T>(command, this.#by(batchId));
-    this.#remember(batchId);
-    return { result, batchId: shortId(batchId), ...(effects ? { effects } : {}) };
+    const outcome = await this.#api.run<T>(command, this.#by(batchId));
+    if (outcome.queued && outcome.proposal) {
+      return { queued: true, requestId: shortId(outcome.proposal.id), status: "waiting" };
+    }
+    const effectiveBatchId = outcome.autoApproved && outcome.batchId ? outcome.batchId : batchId;
+    this.#remember(effectiveBatchId);
+    return {
+      result: outcome.result,
+      batchId: shortId(effectiveBatchId),
+      ...(outcome.effects ? { effects: outcome.effects } : {}),
+    };
   }
 
   /** Asks the user first. Some changes they allow without being asked: those are made at once. */

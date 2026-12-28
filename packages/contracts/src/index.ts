@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
+import { AGENT_ACCESS_LEVELS, MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
 import { INVALID_DUE_DATE_MESSAGE, isValidIanaTimeZone, normalizeDueAtToDayIso } from "./date.ts";
 import {
   ITEM_LINK_KINDS,
@@ -133,12 +133,18 @@ export {
 } from "./promptBuilder.ts";
 export {
   describeProposalSummary,
+  formatPlanApprovalChangesNote,
   formatProposalDiffLines,
   formatProposalDoneMessage,
   IMPLIED_FIELDS_BY_ACTION,
+  type PlanApprovalEntrySnapshot,
   PROPOSAL_DIFF_ACTIONS,
   type ProposalDiffAction,
+  type ProposalFullTextLike,
   type ProposalHeadline,
+  type ProposalPlanItemLike,
+  type ProposalPlanLike,
+  type ProposalPlanSubtaskLike,
   type ProposalPresentation,
   type ProposalTextDiffLike,
 } from "./proposalSummary.ts";
@@ -200,11 +206,14 @@ export {
   type StandingOrderCommandId,
 } from "./standingOrders.ts";
 export {
+  applyFindReplace,
   computeLineDiff,
   DIFF_CONTEXT_LINES,
   type DiffLine,
   type DiffPart,
   extractPureAppend,
+  type FindReplaceInput,
+  type FindReplaceResult,
   formatLineDiffSummary,
   groupDiffParts,
   type LineDiffResult,
@@ -231,12 +240,16 @@ export {
   type ExtractedWikiLink,
   extractMarkdownChecklists,
   extractMarkdownHeadings,
+  extractMarkdownSection,
   extractWikiLinks,
   findActiveSlashTrigger,
   findActiveWikiTrigger,
+  findMarkdownHeading,
+  githubHeadingSlug,
   type MarkdownChecklistItem,
   type MarkdownHeading,
   normalizeWikiTarget,
+  parseWikiTarget,
   rewriteWikiLinks,
   toggleMarkdownChecklistLine,
   uncheckChecklistBoxes,
@@ -559,6 +572,48 @@ export const ExplicitEntityIdSchema = z
   .max(64)
   .regex(/^[A-Za-z0-9_-]+$/);
 
+export const SpaceAgentInstructionsSchema = z
+  .string()
+  .refine((s) => !s.includes("\0"), "Instructions for agents can only hold text")
+  .refine(
+    (s) => s.replace(/\r\n?/g, "\n").trim().length <= MAX_SPACE_AGENT_INSTRUCTIONS_LEN,
+    "Instructions for agents can have at most 4,000 letters",
+  );
+
+export const CreateSpaceStatusInputSchema = z.object({
+  name: z.string().trim().min(1).max(48),
+  group: StatusGroupSchema,
+  color: z.string().trim().min(1).max(32).optional(),
+  isDefault: z.boolean().optional(),
+});
+export type CreateSpaceStatusInput = z.infer<typeof CreateSpaceStatusInputSchema>;
+
+export const CreateSpaceFieldInputSchema = z.object({
+  label: z.string().trim().min(1).max(60),
+  type: FieldTypeSchema,
+  options: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+});
+export type CreateSpaceFieldInput = z.infer<typeof CreateSpaceFieldInputSchema>;
+
+export const CreateSpaceLabelInputSchema = z.object({
+  name: z.string().trim().min(1).max(48),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, "Expected hex color (#rrggbb)")
+    .optional(),
+});
+export type CreateSpaceLabelInput = z.infer<typeof CreateSpaceLabelInputSchema>;
+
+export const CreateSpaceTemplateInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(240),
+  description: z.string().max(20_000).optional(),
+  priority: z.enum(["none", "low", "medium", "high", "urgent"]).optional(),
+  labelNames: z.array(z.string().trim().min(1).max(48)).max(20).optional(),
+  subtasks: z.array(z.string().trim().min(1).max(240)).max(25).optional(),
+});
+export type CreateSpaceTemplateInput = z.infer<typeof CreateSpaceTemplateInputSchema>;
+
 export const CreateSpaceInputSchema = z.object({
   id: ExplicitEntityIdSchema.optional(),
   name: z.string().trim().min(1).max(80),
@@ -567,6 +622,11 @@ export const CreateSpaceInputSchema = z.object({
   color: z.string().max(32).optional(),
   template: SpaceTemplateSchema.optional(),
   repoPath: z.string().trim().min(1).nullable().optional(),
+  statuses: z.array(CreateSpaceStatusInputSchema).min(1).max(20).optional(),
+  fields: z.array(CreateSpaceFieldInputSchema).max(30).optional(),
+  labels: z.array(CreateSpaceLabelInputSchema).max(50).optional(),
+  templates: z.array(CreateSpaceTemplateInputSchema).max(30).optional(),
+  instructions: SpaceAgentInstructionsSchema.optional(),
 });
 export type CreateSpaceInput = z.infer<typeof CreateSpaceInputSchema>;
 
@@ -663,14 +723,6 @@ function createSafeRecordSchema(label: string) {
     })
     .pipe(z.record(z.string(), z.unknown()));
 }
-
-export const SpaceAgentInstructionsSchema = z
-  .string()
-  .refine((s) => !s.includes("\0"), "Instructions for agents can only hold text")
-  .refine(
-    (s) => s.replace(/\r\n?/g, "\n").trim().length <= MAX_SPACE_AGENT_INSTRUCTIONS_LEN,
-    "Instructions for agents can have at most 4,000 letters",
-  );
 
 /** Only the settings to change. A setting with the value null is removed. */
 export const SpaceSettingsPatchSchema = createSafeRecordSchema("settings").superRefine(
@@ -913,11 +965,114 @@ export const CreateItemInputSchema = z.object({
 });
 export type CreateItemInput = z.infer<typeof CreateItemInputSchema>;
 
+export const MAX_PLAN_ITEMS = 200;
+export const MAX_DIRECT_AGENT_PLAN_ITEMS = 25;
+
+export const PlanKeySchema = z.string().trim().min(1).max(64);
+
+export const PlanSubtaskInputSchema = z.object({
+  key: PlanKeySchema,
+  title: z.string().trim().min(1).max(240),
+  description: z.string().optional(),
+  statusId: z.string().nullable().optional(),
+  priority: ItemPrioritySchema.optional(),
+  waitingOn: WaitingOnSchema.nullable().optional(),
+  waitingNote: z.string().max(500).nullable().optional(),
+  agentRef: z.string().max(500).nullable().optional(),
+  repeatRule: RepeatRuleSchema.nullable().optional(),
+  cycleId: z.string().nullable().optional(),
+  labelIds: z.array(z.string().min(1)).max(20).optional(),
+  blockedByIds: z.array(z.string().min(1)).max(20).optional(),
+  blockedByKeys: z.array(PlanKeySchema).max(20).optional(),
+  scheduledFor: DateKeySchema.nullable().optional(),
+  dueAt: DueAtInputSchema.nullable().optional(),
+  estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
+  daySlot: DaySlotSchema.nullable().optional(),
+  fields: createSafeRecordSchema("fields").optional(),
+  meta: ItemMetaSchema.optional(),
+});
+export type PlanSubtaskInput = z.infer<typeof PlanSubtaskInputSchema>;
+
+export const PlanItemInputSchema = PlanSubtaskInputSchema.extend({
+  spaceId: z.string().nullable().optional(),
+  type: ItemTypeSchema.optional(),
+  parentId: z.string().nullable().optional(),
+  subtasks: z.array(PlanSubtaskInputSchema).max(MAX_PLAN_ITEMS).optional(),
+});
+export type PlanItemInput = z.infer<typeof PlanItemInputSchema>;
+
+export const CreateItemsPlanInputSchema = z
+  .object({
+    items: z.array(PlanItemInputSchema).min(1).max(MAX_PLAN_ITEMS),
+  })
+  .superRefine((val, ctx) => {
+    const seenKeys = new Set<string>();
+    let total = 0;
+    for (let i = 0; i < val.items.length; i += 1) {
+      const item = val.items[i];
+      if (!item) continue;
+      total += 1;
+      if (seenKeys.has(item.key)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["items", i, "key"],
+          message: `Duplicate plan key "${item.key}"`,
+        });
+      }
+      seenKeys.add(item.key);
+      for (let j = 0; j < (item.subtasks?.length ?? 0); j += 1) {
+        const sub = item.subtasks?.[j];
+        if (!sub) continue;
+        total += 1;
+        if (seenKeys.has(sub.key)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["items", i, "subtasks", j, "key"],
+            message: `Duplicate plan key "${sub.key}"`,
+          });
+        }
+        seenKeys.add(sub.key);
+      }
+    }
+    if (total > MAX_PLAN_ITEMS) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["items"],
+        message: `A plan can have at most ${MAX_PLAN_ITEMS} items including subtasks (got ${total})`,
+      });
+    }
+  });
+export type CreateItemsPlanInput = z.infer<typeof CreateItemsPlanInputSchema>;
+
+export interface CreateItemsPlanResult {
+  items: Item[];
+  subtasks: Item[];
+  totalCount: number;
+  batchId: string;
+  createdByKey: Record<string, string>;
+}
+
+export const PlanItemEditSchema = z.object({
+  key: PlanKeySchema,
+  included: z.boolean().optional(),
+  title: z.string().trim().min(1).max(240).optional(),
+  scheduledFor: DateKeySchema.nullable().optional(),
+});
+export type PlanItemEdit = z.infer<typeof PlanItemEditSchema>;
+
+export const ApproveProposalInputSchema = z.object({
+  planEdits: z.array(PlanItemEditSchema).max(MAX_PLAN_ITEMS).optional(),
+});
+export type ApproveProposalInput = z.infer<typeof ApproveProposalInputSchema>;
+
 export const UpdateItemInputSchema = z.object({
   spaceId: z.string().nullable().optional(),
   type: ItemTypeSchema.optional(),
   title: z.string().trim().min(1).max(240).optional(),
   description: z.string().optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   statusId: z.string().nullable().optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
@@ -1166,7 +1321,10 @@ export type CreatePageInput = z.infer<typeof CreatePageInputSchema>;
 export const UpdatePageInputSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   contentMd: z.string().optional(),
-  mode: z.enum(["replace", "append"]).optional(),
+  mode: z.enum(["replace", "append", "patch"]).optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   spaceId: z.string().nullable().optional(),
   linkedItemId: z.string().nullable().optional(),
   expectedVersion: z.number().int().positive().optional(),
@@ -1189,7 +1347,10 @@ export const UpsertDailyLogInputSchema = z.object({
   /** Omit to open an existing daily log without overwriting its saved content. */
   contentMd: z.string().optional(),
   /** "append" safely appends below existing content instead of replacing it (required for Standing Order auto-approval). */
-  mode: z.enum(["replace", "append"]).optional(),
+  mode: z.enum(["replace", "append", "patch"]).optional(),
+  find: z.string().min(1).optional(),
+  replaceWith: z.string().optional(),
+  everywhere: z.boolean().optional(),
   /** 0: only if there is no log for this day yet. */
   expectedVersion: z.number().int().nonnegative().optional(),
   /** As in `UpdatePageInputSchema`. */
@@ -1487,6 +1648,8 @@ export type UpdateHabitInput = z.infer<typeof UpdateHabitInputSchema>;
 export const LogHabitInputSchema = z.object({
   habitId: z.string().min(1),
   dateKey: DateKeySchema,
+  /** Optional list of dates (up to 31) to log together in one undoable batch. */
+  dateKeys: z.array(DateKeySchema).min(1).max(31).optional(),
   completed: z.boolean(),
   note: z.string().max(300).optional(),
 });
@@ -1685,8 +1848,61 @@ export const ProposalBasedOnSchema = z.object({
 });
 export type ProposalBasedOn = z.infer<typeof ProposalBasedOnSchema>;
 
+export const ProposalFullTextSchema = z.object({
+  field: z.string(),
+  label: z.string(),
+  caption: z.string().optional(),
+  text: z.string(),
+});
+export type ProposalFullText = z.infer<typeof ProposalFullTextSchema>;
+
+export const ProposalPlanSubtaskSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  description: z.string().nullable().optional(),
+  priority: z.string().nullable(),
+  scheduledFor: z.string().nullable(),
+  dueOn: z.string().nullable(),
+  blockedByKeys: z.array(z.string()),
+  existingBlockedByTitles: z.array(z.string()),
+});
+export type ProposalPlanSubtask = z.infer<typeof ProposalPlanSubtaskSchema>;
+
+export const ProposalPlanItemSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  spaceName: z.string().nullable(),
+  statusName: z.string().nullable(),
+  description: z.string().nullable().optional(),
+  priority: z.string().nullable(),
+  scheduledFor: z.string().nullable(),
+  dueOn: z.string().nullable(),
+  blockedByKeys: z.array(z.string()),
+  existingBlockedByTitles: z.array(z.string()),
+  subtasks: z.array(ProposalPlanSubtaskSchema),
+});
+export type ProposalPlanItem = z.infer<typeof ProposalPlanItemSchema>;
+
+export const ProposalPlanSchema = z.object({
+  spaceName: z.string().nullable(),
+  totalItems: z.number().int().min(0),
+  items: z.array(ProposalPlanItemSchema),
+});
+export type ProposalPlan = z.infer<typeof ProposalPlanSchema>;
+
 export const ProposalDiffSummarySchema = z.object({
-  entityType: z.enum(["item", "page", "space", "label", "cycle", "habit", "field", "workspace"]),
+  entityType: z.enum([
+    "item",
+    "page",
+    "space",
+    "status",
+    "template",
+    "label",
+    "cycle",
+    "habit",
+    "field",
+    "workspace",
+  ]),
   entityId: z.string().nullable(),
   /** Null with an `entityId` means the target no longer exists. */
   entityTitle: z.string().nullable(),
@@ -1698,6 +1914,10 @@ export const ProposalDiffSummarySchema = z.object({
   notes: z.array(z.string()).optional(),
   /** Full before/after text diffs for human approval cards (omitted from agent responses). */
   textDiffs: z.array(ProposalTextDiffSchema).optional(),
+  /** Full unclipped text blocks shown plainly on human approval cards (such as Space agent instructions). */
+  fullTexts: z.array(ProposalFullTextSchema).optional(),
+  /** Ordered editable plan preview for `items.create_plan` proposals. */
+  plan: ProposalPlanSchema.optional(),
   /** Source item (such as an email) that prompted the proposal (omitted from agent responses). */
   basedOn: ProposalBasedOnSchema.optional(),
   /** True when the target changed since the agent read it (expectedVersion mismatch). */
@@ -1855,7 +2075,9 @@ export const BackupInfoSchema = z.object({
   filename: z.string(),
   sizeBytes: z.number().int(),
   createdAt: z.string(),
-  /** Set when the file is 0 bytes or does not have a valid SQLite 3 header. */
+  /** True when the backup file is password-encrypted (off-site encrypted copy). */
+  encrypted: z.boolean().optional(),
+  /** Set when the file is 0 bytes or does not have a valid SQLite 3 (or encrypted backup) header. */
   invalidReason: BackupInvalidReasonSchema.optional(),
   /** Subfolder name identifying which computer wrote this backup copy, when inside a computer folder. */
   computerName: z.string().nullable().optional(),
@@ -1917,8 +2139,54 @@ export const RestoreBackupInputSchema = z.object({
   source: BackupSourceSchema.optional(),
   computerName: z.string().max(128).nullable().optional(),
   dir: z.string().trim().max(500).optional(),
+  password: z.string().min(1).max(1024).optional(),
 });
 export type RestoreBackupInput = z.infer<typeof RestoreBackupInputSchema>;
+
+export const VerifyBackupInputSchema = z.object({
+  source: BackupSourceSchema.optional(),
+  computerName: z.string().max(128).nullable().optional(),
+  dir: z.string().trim().max(500).optional(),
+  password: z.string().min(1).max(1024).optional(),
+});
+export type VerifyBackupInput = z.infer<typeof VerifyBackupInputSchema>;
+
+export const BackupExistingCopiesActionSchema = z.enum(["encrypt", "delete", "leave"]);
+export type BackupExistingCopiesAction = z.infer<typeof BackupExistingCopiesActionSchema>;
+
+export const EnableBackupEncryptionInputSchema = z.object({
+  password: z.string().min(8).max(1024),
+  existingCopies: BackupExistingCopiesActionSchema.optional(),
+  dir: z.string().trim().min(1).max(500).optional(),
+  computerName: z.string().trim().min(1).max(64).optional(),
+  autoCopy: z.boolean().optional(),
+});
+export type EnableBackupEncryptionInput = z.infer<typeof EnableBackupEncryptionInputSchema>;
+
+export const InspectUnencryptedOffsiteInputSchema = z.object({
+  dir: z.string().trim().min(1).max(500).optional(),
+});
+export type InspectUnencryptedOffsiteInput = z.infer<typeof InspectUnencryptedOffsiteInputSchema>;
+
+export const UnencryptedOffsiteSummarySchema = z.object({
+  unencryptedBackups: z.number().int().min(0),
+  unencryptedFiles: z.number().int().min(0),
+});
+export type UnencryptedOffsiteSummary = z.infer<typeof UnencryptedOffsiteSummarySchema>;
+
+export const BackupEncryptionMigrationResultSchema = z.object({
+  encryptedBackups: z.number().int().min(0),
+  encryptedFiles: z.number().int().min(0),
+  deletedBackups: z.number().int().min(0),
+  deletedFiles: z.number().int().min(0),
+  failed: z.array(
+    z.object({
+      filename: z.string(),
+      error: z.string(),
+    }),
+  ),
+});
+export type BackupEncryptionMigrationResult = z.infer<typeof BackupEncryptionMigrationResultSchema>;
 
 export const BackupDestinationKindSchema = z.enum([
   "google_drive",
@@ -1942,6 +2210,8 @@ export const BackupOffsiteConfigSchema = z.object({
   dir: z.string().nullable(),
   autoCopy: z.boolean(),
   computerName: z.string().optional(),
+  /** Whether copies written to the off-site folder are password-encrypted (off by default). */
+  encrypt: z.boolean().optional(),
   lastSyncedAt: z.string().nullable(),
   lastError: z.string().nullable(),
   firstErrorAt: z.string().nullable().optional(),
@@ -1961,6 +2231,15 @@ export const BackupOffsiteSyncFailureSchema = z.object({
   error: z.string(),
 });
 
+export const BackupOffsiteCopyProgressSchema = z.object({
+  phase: z.enum(["preparing", "backups", "files"]),
+  copiedBackups: z.number().int().min(0),
+  totalBackups: z.number().int().min(0),
+  copiedFiles: z.number().int().min(0),
+  totalFiles: z.number().int().min(0),
+});
+export type BackupOffsiteCopyProgress = z.infer<typeof BackupOffsiteCopyProgressSchema>;
+
 export const BackupOffsiteSyncResultSchema = z.object({
   targetDir: z.string(),
   copied: z.array(z.string()),
@@ -1970,6 +2249,10 @@ export const BackupOffsiteSyncResultSchema = z.object({
   failed: z.array(BackupOffsiteSyncFailureSchema),
   syncedAt: z.string(),
   createdFolder: z.boolean().optional(),
+  /** True when backups landed and attached files continue copying in the background. */
+  filesInProgress: z.boolean().optional(),
+  /** Live progress snapshot when files continue copying in the background. */
+  copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
 });
 export type BackupOffsiteSyncResult = z.infer<typeof BackupOffsiteSyncResultSchema>;
 
@@ -1987,6 +2270,14 @@ export const BackupOffsiteStatusSchema = z.object({
   syncedFiles: z.number().int().min(0),
   destinationAccessible: z.boolean(),
   canPickFolder: z.boolean(),
+  /** Live reason when the folder isn't accessible or isn't answering right now. */
+  statusError: z.string().nullable().optional(),
+  /** True when attached file presence could not be verified, so missing file counts must not be shown. */
+  filesCountUnknown: z.boolean().optional(),
+  /** Live progress when a copy into this folder is currently running. */
+  copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
+  /** True when the local private 0600 `backup.key` file is present and valid on this computer. */
+  encryptionKeyPresent: z.boolean().optional(),
 });
 export type BackupOffsiteStatus = z.infer<typeof BackupOffsiteStatusSchema>;
 
@@ -2144,6 +2435,9 @@ export const ListPagesQuerySchema = z.object({
   dateKey: DateKeySchema.optional(),
   linkedItemId: z.string().optional(),
   q: z.string().max(200).optional(),
+  titleExact: z.string().max(200).optional(),
+  titleContains: z.string().max(200).optional(),
+  preferSpaceId: z.string().optional(),
   sort: PageSortSchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).optional(),
@@ -2203,6 +2497,7 @@ export type ListHistoryQuery = z.infer<typeof ListHistoryQuerySchema>;
 export const SearchQuerySchema = z.object({
   q: z.string().max(200).default(""),
   limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).max(10_000).optional(),
   spaceId: z.string().optional(),
   entityType: z.enum(["all", "item", "page"]).optional(),
   status: z.enum(["all", "open", "done"]).optional(),
@@ -2211,6 +2506,7 @@ export const SearchQuerySchema = z.object({
   labelId: commaList(z.string(), 100).optional(),
   labelIds: commaList(z.string(), 100).optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
+  archivedLast: z.enum(["true", "false"]).optional(),
   includeTrashCount: z.enum(["true", "false"]).optional(),
 });
 
@@ -2567,6 +2863,14 @@ export const BootstrapPayloadSchema = z.object({
   dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   /** Agent-only: unread user answers, change requests, and recent Looks good approvals. */
   answeredByUser: z.array(AnsweredByUserItemSchema).optional(),
+  /** Agent-only: describes partial visibility and outside-of-Space access without naming closed Spaces. */
+  agentScope: z
+    .object({
+      allowsGlobal: z.boolean(),
+      closedSpaceCount: z.number().int().min(0),
+      globalLevel: z.enum(AGENT_ACCESS_LEVELS),
+    })
+    .optional(),
   counts: z.object({
     intake: z.number().int(),
     today: z.number().int(),
@@ -2803,6 +3107,12 @@ export interface BackupVerifyResult {
   ok: boolean;
   filePath: string;
   sizeBytes: number;
+  /** True when the backup file is password-encrypted. */
+  encrypted?: boolean;
+  /** True when verifying this encrypted backup needs the user's password. */
+  passwordRequired?: boolean;
+  /** True when a supplied password did not match this encrypted backup. */
+  wrongPassword?: boolean;
   integrityOk: boolean;
   foreignKeysOk: boolean;
   fts5Ok: boolean;
