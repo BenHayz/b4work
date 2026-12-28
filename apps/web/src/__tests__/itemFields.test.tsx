@@ -368,21 +368,50 @@ describe("the day of an item", () => {
     await expectSaved(item, { scheduledFor: TOMORROW, waitingOn: null });
   });
 
-  it("can have a time, and an event from a calendar keeps its own", async () => {
+  it("can have a time, set an exact clock time, and keep a calendar event's time", async () => {
     const item = await addItem("Buy ovens");
     await openPanel(item.id);
     click("Add time of day");
     expect(choices("Time of day")).toEqual([
       "Any time",
-      ["Morning", "Afternoon", "Evening", "Any time"],
+      ["Morning", "Afternoon", "Evening", "Any time", "At a time…"],
     ]);
     choose("Time of day", "Evening");
     await expectSaved(item, { daySlot: "evening" });
+
+    // Setting an exact clock time clears daySlot and stores meta.startTime
+    choose("Time of day", "At a time…");
+    const timeInput = await screen.findByLabelText<HTMLInputElement>("Start time");
+    expect(document.activeElement).toBe(timeInput);
+    fireEvent.change(timeInput, { target: { value: "14:30" } });
+    await waitFor(async () => {
+      const latest = await saved(item);
+      expect(latest.daySlot).toBeNull();
+      expect(latest.meta.startTime).toBe("14:30");
+    });
+    await waitFor(() => expect(choices("Time of day")[0]).toBe("At 14:30"));
+
+    // Editing the clock time updates it in place, and clearing removes it cleanly
+    fireEvent.change(screen.getByLabelText("Start time"), { target: { value: "09:15" } });
+    await waitFor(async () => expect((await saved(item)).meta.startTime).toBe("09:15"));
+    click("Clear the time");
+    await waitFor(async () => {
+      const latest = await saved(item);
+      expect(latest.daySlot).toBeNull();
+      expect(latest.meta.startTime).toBeUndefined();
+    });
+    expect(choices("Time of day")[0]).toBe("Any time");
     cleanup();
 
-    const event = await addItem("Meet the miller", { meta: { startTime: "10:30" } });
+    const event = await addItem("Meet the miller", {
+      meta: { connector: "ics", startTime: "10:30" },
+    });
     await openPanel(event.id);
-    expect(choices("Time of day")[0]).toBe("At 10:30");
+    expect(choices("Time of day")).toEqual([
+      "At 10:30",
+      ["Morning", "Afternoon", "Evening", "At 10:30"],
+    ]);
+    expect(screen.queryByLabelText("Start time")).toBeNull();
   });
 
   it("is something else than the day when it is due", async () => {

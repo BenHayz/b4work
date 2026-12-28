@@ -150,7 +150,7 @@ import type {
 import { getLocalDateKey } from "@b4work/contracts";
 import * as agentReadsDomain from "./agentReads.ts";
 import * as agentWorkDomain from "./agentWork.ts";
-import { checkMorningReminder, describeAlert } from "./alerts.ts";
+import { checkMorningReminder, checkTimedItemReminders, describeAlert } from "./alerts.ts";
 import { readAppState, writeAppState } from "./appState.ts";
 import {
   defaultComputerName,
@@ -488,6 +488,16 @@ export class B4WorkCore {
     const alert = checkMorningReminder(this.ctx, now);
     if (alert) this.emitAlert(alert);
     return alert;
+  }
+
+  /**
+   * Checks whether any opt-in 10-minute-before timed-item notifications should fire now,
+   * persisting emitted keys in `app_state` and broadcasting each alert to `onAlert` listeners.
+   */
+  checkTimedItemReminders(now?: Date): Alert[] {
+    const alerts = checkTimedItemReminders(this.ctx, now);
+    for (const alert of alerts) this.emitAlert(alert);
+    return alerts;
   }
 
   getReminderSettings(): ReminderSettings {

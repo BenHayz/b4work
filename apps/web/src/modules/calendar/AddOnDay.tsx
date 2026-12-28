@@ -15,7 +15,7 @@ export function AddOnDay(props: { dateKey: string; context: CalendarContext; sma
   const todayKey = useTodayDateKey();
   const text = draft?.text ?? "";
   const typed = text.trim();
-  const parsed = read(typed, entry?.space.id);
+  const parsed = read(typed, entry?.space.id, dateKey);
   const titleLength = parsed.title.length;
   const isTooLong = titleLength > MAX_TITLE_LENGTH;
   const addItem = useAddItem(entry, {

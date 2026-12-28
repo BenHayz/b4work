@@ -1,4 +1,4 @@
-/** Opt-in due-date reminder preferences (off by default, stored in `app_state`). */
+/** Opt-in due-date and timed-item reminder preferences (off by default, stored in `app_state`). */
 export interface ReminderSettings {
   /** Off by default: sends one morning summary alert per local day when something is due or left over. */
   morningReminderEnabled: boolean;
@@ -6,18 +6,22 @@ export interface ReminderSettings {
   morningReminderTime: string;
   /** Off by default: attaches morning `VALARM` reminders to open due-date events in the `.ics` feed. */
   calendarFeedReminders: boolean;
+  /** Off by default: sends a notification ten minutes before an open timed item starts. */
+  timedItemReminderEnabled: boolean;
 }
 
 export interface UpdateReminderSettingsInput {
   morningReminderEnabled?: boolean;
   morningReminderTime?: string;
   calendarFeedReminders?: boolean;
+  timedItemReminderEnabled?: boolean;
 }
 
 export const DEFAULT_REMINDER_SETTINGS: ReminderSettings = {
   morningReminderEnabled: false,
   morningReminderTime: "09:00",
   calendarFeedReminders: false,
+  timedItemReminderEnabled: false,
 };
 
 export const REMINDER_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;

@@ -9,18 +9,18 @@ import { type ParsedQuickCapture, parseQuickCapture } from "./quickParse.ts";
  */
 export function useQuickCapture(
   bootstrap: Pick<BootstrapPayload, "modules" | "spaces" | "labels">,
-): (text: string, forSpaceId?: string) => ParsedQuickCapture {
+): (text: string, forSpaceId?: string, defaultDateKey?: string) => ParsedQuickCapture {
   const { modules, spaces, labels } = bootstrap;
   const todayKey = useTodayDateKey();
   return useCallback(
-    (text, forSpaceId) => {
+    (text, forSpaceId, defaultDateKey) => {
       const parse = (allowAgent: boolean) =>
         parseQuickCapture(
           text,
           todayKey,
           spaces.map((s) => s.space),
           labels,
-          { allowAgent, defaultSpaceId: forSpaceId },
+          { allowAgent, defaultSpaceId: forSpaceId, defaultDateKey },
         );
       const parsed = parse(true);
       // "@agent" only means something where agents are switched on
@@ -41,6 +41,7 @@ export function capturedFields(
     title: parsed.title,
     priority: parsed.priority,
     scheduledFor: parsed.scheduledFor,
+    startTime: parsed.startTime,
     dueAt: parsed.dueAt,
     estimatedMinutes: parsed.estimatedMinutes,
     daySlot: parsed.daySlot,

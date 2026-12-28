@@ -7,6 +7,7 @@ When you add an item — using `C`, `⌘K` (`Ctrl+K`), the Mac quick-add window 
 | --- | --- | --- |
 | `#home`, `#design` | The Space it belongs to, or a label | Matches a Space by name or slug, or any label in that Space or in all Spaces. You can add more than one label. |
 | `today`, `@today`, `tomorrow`, `tmrw`, `@tomorrow`, `next mon..sun`, `+3d`, `+2w` | The day you plan to do it | `+1d` to `+365d` for days ahead, `+1w` to `+52w` for weeks ahead, or `next` followed by a weekday (such as `next fri`). |
+| `14:30`, `9:00`, `3pm`, `3 pm`, `2:30pm`, `at 9`, `at 3pm` | The clock time for the item | Put at the end of the line or next to a day (such as `Dentist tomorrow 14:30`). Alone, it schedules for today (or the open day). The time of day follows from it. |
 | `due:today`, `due:tomorrow`, `due:fri`, `due:+3d`, `due:+2w`, `due:2026-12-30` | The day it has to be done by | Accepts `today`, `tomorrow` (`tmrw`), a weekday, `+1d` to `+365d`, `+1w` to `+52w`, or `YYYY-MM-DD`. |
 | `every day`, `every weekday`, `every week`, `every month`, `every 3 days`, `every 2 weeks` | How often it repeats | Supports `day`, `weekday`, `week`, and `month`, or `every <N>` with `days`, `weekdays`, `weeks`, or `months` (1–365). |
 | `~30m`, `~1h`, `~1.5h`, `~2h30m`, `est:45m` | How long it takes | From 1 minute up to 8 hours (`~480m` or `~8h`). |
@@ -20,6 +21,8 @@ When you add an item — using `C`, `⌘K` (`Ctrl+K`), the Mac quick-add window 
 ## Examples
 
 ```text
+Dentist tomorrow 14:30
+Call the bank today at 3pm #home
 Write the text for the homepage #website #design today @morning ~45m !high
 Pay the electricity bill #home every month due:2026-12-30
 Ask about the new menus #website waiting for Kim: print quote

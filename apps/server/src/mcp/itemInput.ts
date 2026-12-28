@@ -19,7 +19,17 @@ import type { AgentApi, Command } from "./api.ts";
 import { WAITING_ON } from "./describe.ts";
 import { findItem, findItemId } from "./ids.ts";
 import { fieldsOf, findField, isNamed, type Names, notFound } from "./names.ts";
-import { day, type Input, line, listOf, markdown, name, version } from "./tool.ts";
+import {
+  clockTime,
+  day,
+  dayOrTime,
+  type Input,
+  line,
+  listOf,
+  markdown,
+  name,
+  version,
+} from "./tool.ts";
 
 const PRIORITIES = ["none", "low", "medium", "high", "urgent"] as const;
 const WAITING = Object.values(WAITING_ON) as [AgentWaitingOn, ...AgentWaitingOn[]];
@@ -59,7 +69,12 @@ export const createItemInput = {
   priority: priority().optional(),
   labels: listOf(name(), 20).optional(),
   cycle: name().optional(),
-  scheduledFor: day().optional().describe("Day to work on it, such as 2026-12-24"),
+  scheduledFor: dayOrTime()
+    .optional()
+    .describe(
+      "Day to work on it, such as 2026-12-24, or with a local time such as 2026-12-24T14:30",
+    ),
+  startTime: clockTime().optional().describe("Optional local 24-hour time, such as 14:30"),
   daySlot: daySlot().optional(),
   dueOn: day().optional().describe("Deadline"),
   estimatedMinutes: minutes().optional(),
@@ -95,7 +110,16 @@ export function updateItemInput(maxItems: number) {
     removeLabels: listOf(name(), 20).optional(),
     labels: listOf(name(), 20).optional().describe("Replaces all labels"),
     cycle: name().nullable().optional(),
-    scheduledFor: day().nullable().optional().describe("Day to work on it, such as 2026-12-24"),
+    scheduledFor: dayOrTime()
+      .nullable()
+      .optional()
+      .describe(
+        "Day to work on it, such as 2026-12-24, or with a local time such as 2026-12-24T14:30",
+      ),
+    startTime: clockTime()
+      .nullable()
+      .optional()
+      .describe("Optional local 24-hour time, such as 14:30, or null to clear"),
     daySlot: daySlot().nullable().optional(),
     dueOn: day().nullable().optional().describe("Deadline"),
     estimatedMinutes: minutes().nullable().optional(),

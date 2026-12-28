@@ -7,6 +7,7 @@ import type {
   SpaceWithMeta,
   WaitingOn,
 } from "./index.ts";
+import { normalizeStartTime } from "./schedule.ts";
 import { foldText } from "./searchWords.ts";
 
 export interface QuickParseSpaceLike {
@@ -30,6 +31,7 @@ export interface QuickCaptureSyntaxEntry {
   readonly id:
     | "space_or_label"
     | "scheduled"
+    | "start_time"
     | "due"
     | "repeat"
     | "estimate"
@@ -76,6 +78,16 @@ export const QUICK_CAPTURE_SYNTAX: readonly QuickCaptureSyntaxEntry[] = [
     meaning: "The day you plan to do it",
     details:
       "`+1d` to `+365d` for days ahead, `+1w` to `+52w` for weeks ahead, or `next` followed by a weekday (such as `next fri`).",
+  },
+  {
+    id: "start_time",
+    cliExample: "14:30, at 3pm",
+    cliMeaning: "the clock time",
+    shortExamples: ["14:30", "at 3pm"],
+    examples: ["14:30", "9:00", "3pm", "3 pm", "2:30pm", "at 9", "at 3pm"],
+    meaning: "The clock time for the item",
+    details:
+      "Put at the end of the line or next to a day (such as `Dentist tomorrow 14:30`). Alone, it schedules for today (or the open day). The time of day follows from it.",
   },
   {
     id: "due",
@@ -187,6 +199,7 @@ export function formatQuickCaptureMarkdownTable(): string {
 export interface ParsedQuickCapture {
   title: string;
   scheduledFor?: string;
+  startTime?: string;
   dueAt?: string;
   dueDateKey?: string;
   estimatedMinutes?: number;
@@ -370,6 +383,7 @@ function matchQuickLabel(
 }
 
 interface RawToken {
+  origIdx: number;
   raw: string;
   text: string;
   quoted: boolean;
@@ -378,6 +392,107 @@ interface RawToken {
   suffix?: string;
   /** True when quotes actually prevented a recognized keyword, phrase, or warning from parsing. */
   protectsKeyword?: boolean;
+}
+
+type ConsumedKind = "schedule" | "meta" | null;
+
+const ATTACHED_AMPM_RE = /^(\d{1,2})(?::(\d{2}))?(am|pm)$/i;
+const SPACED_HOUR_RE = /^(\d{1,2})(?::(\d{2}))?$/;
+const AMPM_ONLY_RE = /^(am|pm)$/i;
+const BARE_AT_HOUR_RE = /^(\d{1,2})$/;
+
+function to24HourClock(hour12: number, minute: number, meridiem: string): string | null {
+  if (hour12 < 1 || hour12 > 12 || minute < 0 || minute > 59) return null;
+  const lower = meridiem.toLowerCase();
+  const hour24 = lower === "am" ? (hour12 === 12 ? 0 : hour12) : hour12 === 12 ? 12 : hour12 + 12;
+  return `${String(hour24).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+function parseStandaloneClockTimeToken(raw: string): string | null {
+  const colon24 = normalizeStartTime(raw);
+  if (colon24) return colon24;
+  const ampm = ATTACHED_AMPM_RE.exec(raw);
+  if (ampm) {
+    return to24HourClock(Number(ampm[1]), ampm[2] ? Number(ampm[2]) : 0, ampm[3] as string);
+  }
+  return null;
+}
+
+function parseSpacedAmPmTokens(t0: string, t1: string): string | null {
+  if (!AMPM_ONLY_RE.test(t1)) return null;
+  const hMatch = SPACED_HOUR_RE.exec(t0);
+  if (!hMatch) return null;
+  return to24HourClock(Number(hMatch[1]), hMatch[2] ? Number(hMatch[2]) : 0, t1);
+}
+
+function parseBareAtHourToken(raw: string): string | null {
+  const m = BARE_AT_HOUR_RE.exec(raw);
+  if (!m) return null;
+  const hour = Number(m[1]);
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) return null;
+  return `${String(hour).padStart(2, "0")}:00`;
+}
+
+function matchClockTimeSpanAt(
+  tokens: ReadonlyArray<{ raw: string; quoted: boolean; origIdx?: number }>,
+  i: number,
+  requireContiguous = false,
+): { length: number; startTime: string } | null {
+  const t0 = tokens[i];
+  if (!t0 || t0.quoted) return null;
+  const contiguous = (count: number): boolean => {
+    if (!requireContiguous) return true;
+    const base = t0.origIdx;
+    if (base === undefined) return true;
+    for (let k = 1; k < count; k += 1) {
+      if (tokens[i + k]?.origIdx !== base + k) return false;
+    }
+    return true;
+  };
+
+  if (t0.raw.toLowerCase() === "at") {
+    const t1 = tokens[i + 1];
+    const t2 = tokens[i + 2];
+    if (t1 && t2 && !t1.quoted && !t2.quoted && contiguous(3)) {
+      const spaced = parseSpacedAmPmTokens(t1.raw, t2.raw);
+      if (spaced) return { length: 3, startTime: spaced };
+    }
+    if (t1 && !t1.quoted && contiguous(2)) {
+      const attached = parseStandaloneClockTimeToken(t1.raw) ?? parseBareAtHourToken(t1.raw);
+      if (attached) return { length: 2, startTime: attached };
+    }
+    return null;
+  }
+
+  const t1 = tokens[i + 1];
+  if (t1 && !t1.quoted && contiguous(2)) {
+    const spaced = parseSpacedAmPmTokens(t0.raw, t1.raw);
+    if (spaced) return { length: 2, startTime: spaced };
+  }
+  const single = parseStandaloneClockTimeToken(t0.raw);
+  if (single) return { length: 1, startTime: single };
+  return null;
+}
+
+function isClockTimePositionEligible(
+  origStart: number,
+  origEnd: number,
+  consumedKind: readonly ConsumedKind[],
+): boolean {
+  // Trailing position: at the end of the line, or followed only by other recognized metadata tokens
+  let allFollowingConsumed = true;
+  for (let k = origEnd + 1; k < consumedKind.length; k += 1) {
+    if (consumedKind[k] === null) {
+      allFollowingConsumed = false;
+      break;
+    }
+  }
+  if (allFollowingConsumed) return true;
+
+  // Or directly adjacent to a day/repeat/time-of-day token (e.g. "tomorrow at 9" or "14:30 tomorrow")
+  if (origStart > 0 && consumedKind[origStart - 1] === "schedule") return true;
+  if (origEnd + 1 < consumedKind.length && consumedKind[origEnd + 1] === "schedule") return true;
+  return false;
 }
 
 const QUOTE_BEFORE_RE = /[([{]/;
@@ -415,6 +530,7 @@ function tokenizeQuickCapture(trimmed: string): RawToken[] {
           while (end < n && !/\s/.test(trimmed[end] ?? "")) end += 1;
           const suffix = trimmed.slice(close + 1, end);
           tokens.push({
+            origIdx: tokens.length,
             raw: trimmed.slice(start, end),
             text: `${prefix}${inner}${suffix}`,
             quoted: true,
@@ -430,7 +546,7 @@ function tokenizeQuickCapture(trimmed: string): RawToken[] {
 
     while (i < n && !/\s/.test(trimmed[i] ?? "")) i += 1;
     const raw = trimmed.slice(start, i);
-    tokens.push({ raw, text: raw, quoted: false });
+    tokens.push({ origIdx: tokens.length, raw, text: raw, quoted: false });
   }
 
   return tokens;
@@ -716,6 +832,8 @@ export interface ParseQuickCaptureOptions {
   allowAgent?: boolean;
   /** Optional current Space context so Space-scoped `#label` beats a global label of the same name. */
   defaultSpaceId?: string | null;
+  /** Optional target calendar day when adding onto a specific day (used when a clock time is typed without a day). */
+  defaultDateKey?: string;
 }
 
 export function parseQuickCapture(
@@ -728,6 +846,7 @@ export function parseQuickCapture(
   const allowAgent = options.allowAgent !== false;
   const trimmed = raw.trim();
   let scheduledFor: string | undefined;
+  let startTime: string | undefined;
   let dueDateKey: string | undefined;
   let dueAt: string | undefined;
   let estimatedMinutes: number | undefined;
@@ -748,6 +867,10 @@ export function parseQuickCapture(
   };
 
   const rawTokens = tokenizeQuickCapture(trimmed);
+  const consumedKind: ConsumedKind[] = rawTokens.map(() => null);
+  const markConsumed = (tok: RawToken, kind: Exclude<ConsumedKind, null>) => {
+    consumedKind[tok.origIdx] = kind;
+  };
 
   // Mark quoted tokens that prevented a multi-word schedule/repeat phrase across neighboring tokens
   for (let idx = 0; idx < rawTokens.length; idx += 1) {
@@ -797,6 +920,9 @@ export function parseQuickCapture(
             ) {
               if (!repeatRule) {
                 repeatRule = { frequency, interval, from: "scheduled" };
+                markConsumed(tok, "schedule");
+                markConsumed(t1, "schedule");
+                markConsumed(t2, "schedule");
                 i += 2;
                 continue;
               }
@@ -817,6 +943,8 @@ export function parseQuickCapture(
           const frequency = REPEAT_UNIT_MAP[t1.raw.toLowerCase()];
           if (frequency && !repeatRule) {
             repeatRule = { frequency, interval: 1, from: "scheduled" };
+            markConsumed(tok, "schedule");
+            markConsumed(t1, "schedule");
             i += 1;
             continue;
           }
@@ -829,6 +957,8 @@ export function parseQuickCapture(
           const dow = WEEKDAY_MAP[t1.raw.toLowerCase()];
           if (dow !== undefined && !scheduledFor) {
             scheduledFor = nextWeekdayDateKey(todayKey, dow);
+            markConsumed(tok, "schedule");
+            markConsumed(t1, "schedule");
             i += 1;
             continue;
           }
@@ -860,6 +990,7 @@ export function parseQuickCapture(
     }
     if (estDiag.minutes !== undefined && estimatedMinutes === undefined) {
       estimatedMinutes = estDiag.minutes;
+      markConsumed(tok, "meta");
       continue;
     }
 
@@ -872,15 +1003,18 @@ export function parseQuickCapture(
     if (dueDiag.dueDateKey && !dueDateKey) {
       dueDateKey = dueDiag.dueDateKey;
       dueAt = `${dueDiag.dueDateKey}T23:59:59.000Z`;
+      markConsumed(tok, "meta");
       continue;
     }
 
     if (!scheduledFor && (lower === "today" || lower === "@today")) {
       scheduledFor = todayKey;
+      markConsumed(tok, "schedule");
       continue;
     }
     if (!scheduledFor && (lower === "tomorrow" || lower === "tmrw" || lower === "@tomorrow")) {
       scheduledFor = shiftDateKey(todayKey, 1);
+      markConsumed(tok, "schedule");
       continue;
     }
 
@@ -890,6 +1024,7 @@ export function parseQuickCapture(
       if (plusDays && n >= 1 && n <= 365) {
         if (!scheduledFor) {
           scheduledFor = shiftDateKey(todayKey, n);
+          markConsumed(tok, "schedule");
           continue;
         }
       } else {
@@ -908,6 +1043,7 @@ export function parseQuickCapture(
       if (plusWeeks && n >= 1 && n <= 52) {
         if (!scheduledFor) {
           scheduledFor = shiftDateKey(todayKey, n * 7);
+          markConsumed(tok, "schedule");
           continue;
         }
       } else {
@@ -922,36 +1058,44 @@ export function parseQuickCapture(
 
     if (!priority && (lower === "p1" || lower === "!urgent")) {
       priority = "urgent";
+      markConsumed(tok, "meta");
       continue;
     }
     if (!priority && (lower === "p2" || lower === "!high")) {
       priority = "high";
+      markConsumed(tok, "meta");
       continue;
     }
     if (!priority && (lower === "p3" || lower === "!med" || lower === "!medium")) {
       priority = "medium";
+      markConsumed(tok, "meta");
       continue;
     }
     if (!priority && (lower === "p4" || lower === "!low")) {
       priority = "low";
+      markConsumed(tok, "meta");
       continue;
     }
 
     if (!waitingOn && lower === "@me") {
       waitingOn = "me";
+      markConsumed(tok, "meta");
       continue;
     }
     if (!waitingOn && allowAgent && lower === "@agent") {
       waitingOn = "agent";
+      markConsumed(tok, "meta");
       continue;
     }
     if (!waitingOn && lower === "@other") {
       waitingOn = "other";
+      markConsumed(tok, "meta");
       continue;
     }
 
     if (!daySlot && (lower === "@morning" || lower === "@afternoon" || lower === "@evening")) {
       daySlot = lower.slice(1) as DaySlot;
+      markConsumed(tok, "schedule");
       continue;
     }
 
@@ -963,6 +1107,7 @@ export function parseQuickCapture(
       if (matched) {
         spaceId = matched.id;
         spaceName = matched.name;
+        markConsumed(tok, "meta");
         continue;
       }
     }
@@ -996,6 +1141,7 @@ export function parseQuickCapture(
           labelIds.push(matched.id);
           labelNames.push(matched.name);
         }
+        markConsumed(tok, "meta");
         continue;
       }
     }
@@ -1112,6 +1258,9 @@ export function parseQuickCapture(
         if (candidateTitle && candidateNote) {
           waitingOn = "other";
           waitingNote = candidateNote;
+          for (const consumedTok of keptTokens.slice(idx)) {
+            markConsumed(consumedTok, "meta");
+          }
           titleTokens = candidateTitleTokens;
         }
         break;
@@ -1119,9 +1268,102 @@ export function parseQuickCapture(
     }
   }
 
+  // 5. Clock time ("14:30", "9:00", "at 3pm", "3 pm", "2:30pm", "at 9") strictly at the trailing
+  // metadata edge or directly next to a day/repeat/time-of-day token so middle-of-title numbers stay intact.
+  const matchedClockIndices = new Set<number>();
+  for (let i = titleTokens.length - 1; i >= 0; i -= 1) {
+    const match = matchClockTimeSpanAt(titleTokens, i, true);
+    if (!match) continue;
+    const firstTok = titleTokens[i];
+    const lastTok = titleTokens[i + match.length - 1];
+    if (!firstTok || !lastTok) continue;
+    if (!isClockTimePositionEligible(firstTok.origIdx, lastTok.origIdx, consumedKind)) continue;
+    // Prefer the longest match ending at `lastTok` (e.g. "at 3 pm" over "3 pm" or "at 3pm" over "3pm")
+    let bestStart = i;
+    let bestMatch = match;
+    for (let earlier = Math.max(0, i - 2); earlier < i; earlier += 1) {
+      const candidate = matchClockTimeSpanAt(titleTokens, earlier, true);
+      if (
+        candidate &&
+        earlier + candidate.length === i + match.length &&
+        titleTokens[earlier] &&
+        isClockTimePositionEligible(
+          (titleTokens[earlier] as RawToken).origIdx,
+          lastTok.origIdx,
+          consumedKind,
+        )
+      ) {
+        bestStart = earlier;
+        bestMatch = candidate;
+        break;
+      }
+    }
+    startTime = bestMatch.startTime;
+    if (!scheduledFor) {
+      scheduledFor = options.defaultDateKey ?? todayKey;
+    }
+    for (let k = bestStart; k < bestStart + bestMatch.length; k += 1) {
+      matchedClockIndices.add(k);
+      const t = titleTokens[k];
+      if (t) markConsumed(t, "schedule");
+    }
+    break;
+  }
+  if (matchedClockIndices.size > 0) {
+    titleTokens = titleTokens.filter((_, idx) => !matchedClockIndices.has(idx));
+  }
+
+  // Mark remaining quoted tokens that prevented an eligible clock-time phrase from parsing
+  if (!startTime) {
+    for (let idx = 0; idx < titleTokens.length; idx += 1) {
+      const tok = titleTokens[idx];
+      if (!tok?.quoted || tok.protectsKeyword) continue;
+      const unquotedParts = splitWhitespaceTokens(tok.text);
+      if (unquotedParts.length === 0) continue;
+      const virtual = [
+        ...titleTokens.slice(0, idx),
+        ...unquotedParts.map((part) => ({
+          raw: part,
+          quoted: false,
+          origIdx: tok.origIdx,
+        })),
+        ...titleTokens.slice(idx + 1),
+      ];
+      const spanStart = idx;
+      const spanEnd = idx + unquotedParts.length - 1;
+      for (let v = Math.max(0, spanStart - 2); v <= spanEnd; v += 1) {
+        const m = matchClockTimeSpanAt(virtual, v, false);
+        if (!m || v + m.length - 1 < spanStart) continue;
+        // Require original tokens across the virtual span (outside the expanded quoted token) to be contiguous
+        let isContiguous = true;
+        for (let k = v; k < v + m.length - 1; k += 1) {
+          const curOrig = virtual[k]?.origIdx;
+          const nextOrig = virtual[k + 1]?.origIdx;
+          if (
+            curOrig !== undefined &&
+            nextOrig !== undefined &&
+            curOrig !== nextOrig &&
+            nextOrig !== curOrig + 1
+          ) {
+            isContiguous = false;
+            break;
+          }
+        }
+        if (!isContiguous) continue;
+        const firstOrig = virtual[v]?.origIdx ?? tok.origIdx;
+        const lastOrig = virtual[v + m.length - 1]?.origIdx ?? tok.origIdx;
+        if (isClockTimePositionEligible(firstOrig, lastOrig, consumedKind)) {
+          tok.protectsKeyword = true;
+          break;
+        }
+      }
+    }
+  }
+
   const cleanedTitle = titleTokens.map(renderToken).join(" ").trim();
   const hasMetadata = Boolean(
     scheduledFor ||
+      startTime ||
       dueAt ||
       estimatedMinutes !== undefined ||
       daySlot ||
@@ -1146,6 +1388,7 @@ export function parseQuickCapture(
   return {
     title: cleanedTitle,
     scheduledFor,
+    startTime,
     dueAt,
     dueDateKey,
     estimatedMinutes,

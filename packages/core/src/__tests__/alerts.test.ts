@@ -260,6 +260,7 @@ describe("opt-in morning summary notification", () => {
         morningReminderEnabled: false,
         morningReminderTime: "09:00",
         calendarFeedReminders: false,
+        timedItemReminderEnabled: false,
       });
 
       core.createItem({ title: "Pay the rent", dueAt: "2026-12-27T23:59:59.000Z" });
@@ -383,6 +384,114 @@ describe("opt-in morning summary notification", () => {
       expect(core.checkMorningReminder(local(29, 9, 0))).toBeNull();
     } finally {
       core.close();
+    }
+  });
+});
+
+describe("opt-in ten-minute-before notification for timed items (#122)", () => {
+  const local = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute);
+
+  it("stays off by default, fires ten minutes before start, deduplicates across restarts, and re-arms when rescheduled", () => {
+    const dir = mkdtempSync(join(tmpdir(), "b4work-timed-reminder-"));
+    const dbPath = join(dir, "state.sqlite");
+    const core1 = new B4WorkCore(dbPath);
+    try {
+      const dentist = core1.createItem({
+        title: "Dentist",
+        scheduledFor: "2026-12-27T14:30",
+      });
+      const calendarEvent = core1.createItem({
+        title: "14:35 Standup",
+        scheduledFor: "2026-12-27",
+        meta: { connector: "ics", startTime: "14:35" },
+      });
+      const doneItem = core1.createItem({
+        title: "Done call",
+        scheduledFor: "2026-12-27T14:30",
+      });
+      core1.updateItem(doneItem.id, { completedAt: local(27, 10, 0).toISOString() });
+
+      // Off by default
+      expect(core1.checkTimedItemReminders(local(27, 14, 20))).toEqual([]);
+
+      core1.updateReminderSettings({ timedItemReminderEnabled: true });
+      const emitted: Alert[] = [];
+      const stopListening = core1.onAlert((alert) => emitted.push(alert));
+
+      // Too early (11 minutes before): quiet
+      expect(core1.checkTimedItemReminders(local(27, 14, 19))).toEqual([]);
+      expect(emitted).toEqual([]);
+
+      // 10 minutes before Dentist (14:20): fires Dentist only
+      const first = core1.checkTimedItemReminders(local(27, 14, 20));
+      expect(first).toEqual([
+        {
+          id: `timed-item:${dentist.id}:2026-12-27T14:30`,
+          topic: `item:${dentist.id}`,
+          title: "At 14:30",
+          text: "Dentist",
+          itemId: dentist.id,
+          spaceId: null,
+        },
+      ]);
+      expect(emitted).toHaveLength(1);
+
+      // 14:25: Dentist doesn't fire again; 14:35 Standup fires with leading duplicate time stripped
+      const second = core1.checkTimedItemReminders(local(27, 14, 25));
+      expect(second).toEqual([
+        {
+          id: `timed-item:${calendarEvent.id}:2026-12-27T14:35`,
+          topic: `item:${calendarEvent.id}`,
+          title: "At 14:35",
+          text: "Standup",
+          itemId: calendarEvent.id,
+          spaceId: null,
+        },
+      ]);
+
+      stopListening();
+      core1.close();
+
+      // Restart: already-sent items stay silent; rescheduling Dentist to 16:00 re-arms it
+      const core2 = new B4WorkCore(dbPath);
+      try {
+        expect(core2.checkTimedItemReminders(local(27, 14, 28))).toEqual([]);
+        core2.updateItem(dentist.id, { startTime: "16:00" });
+        expect(core2.checkTimedItemReminders(local(27, 15, 49))).toEqual([]);
+        expect(core2.checkTimedItemReminders(local(27, 15, 50))).toMatchObject([
+          {
+            id: `timed-item:${dentist.id}:2026-12-27T16:00`,
+            title: "At 16:00",
+            text: "Dentist",
+            itemId: dentist.id,
+          },
+        ]);
+        // Past start time never fires retroactively
+        core2.createItem({ title: "Past call", scheduledFor: "2026-12-27T13:00" });
+        expect(core2.checkTimedItemReminders(local(27, 16, 5))).toEqual([]);
+        // Midnight crossing: 00:05 tomorrow checked at 23:55 today fires cleanly
+        const midnight = core2.createItem({
+          title: "Flight check-in",
+          scheduledFor: "2026-12-28T00:05",
+        });
+        expect(core2.checkTimedItemReminders(local(27, 23, 55))).toMatchObject([
+          {
+            id: `timed-item:${midnight.id}:2026-12-28T00:05`,
+            title: "At 00:05",
+            text: "Flight check-in",
+            itemId: midnight.id,
+          },
+        ]);
+      } finally {
+        core2.close();
+      }
+    } finally {
+      try {
+        core1.close();
+      } catch {
+        // already closed above
+      }
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

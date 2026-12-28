@@ -39,7 +39,7 @@ import {
 } from "../lib/shortcutState.ts";
 import { plainShortcutKey } from "../lib/shortcuts.ts";
 import { useT3 } from "../lib/t3.ts";
-import { timeOfDay } from "../lib/timeOfDay.ts";
+import { startTimeOf, timeOfDay } from "../lib/timeOfDay.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
 import { useIsWide } from "../lib/useIsWide.ts";
 import { useItemActions } from "../lib/useItemActions.ts";
@@ -277,7 +277,7 @@ export function OpenItem(props: {
     links: readItemLinks(item.meta).length > 0,
     labels: item.labelIds.length > 0,
     estimate: item.estimatedMinutes !== null,
-    time: timeOfDay(item) !== "any",
+    time: timeOfDay(item) !== "any" || startTimeOf(item) !== null,
     repeat: item.repeatRule !== null,
     cycle: item.cycleId !== null,
     note: (item.waitingOn !== null && item.waitingOn !== "date") || item.waitingNote !== null,

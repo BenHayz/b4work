@@ -14,6 +14,7 @@ import { Calendar, ListChecks, Lock, type LucideIcon, Repeat } from "lucide-reac
 import type { ReactNode } from "react";
 import { dayInWords, formatHumanDateKey } from "../lib/date.ts";
 import { formatNumberDisplay } from "../lib/numbers.ts";
+import { startTimeOf } from "../lib/timeOfDay.ts";
 import { Bidi } from "./BidiText.tsx";
 import { DueBadge } from "./DueBadge.tsx";
 import { LabelPill } from "./LabelPill.tsx";
@@ -201,6 +202,8 @@ export function ItemBadges(props: {
         }
       : props.status;
   const day = !props.hideDay && item.scheduledFor && dayInWords(item.scheduledFor, todayKey);
+  const rawStartTime = !props.hideDay ? startTimeOf(item) : null;
+  const visibleStartTime = rawStartTime && !item.title.includes(rawStartTime) ? rawStartTime : null;
   const labels = item.labelIds.flatMap((id) => props.labelById.get(id) ?? []);
   return (
     <>
@@ -255,7 +258,7 @@ export function ItemBadges(props: {
       {item.repeatRule && <Badge icon={Repeat}>{formatRepeatRuleLabel(item.repeatRule)}</Badge>}
       {day && !closed && (
         <Badge icon={Calendar} title={item.waitingOn === "other" ? "Ask again on" : "Scheduled"}>
-          {capitalize(day)}
+          {visibleStartTime ? `${capitalize(day)}, ${visibleStartTime}` : capitalize(day)}
         </Badge>
       )}
       {!closed && <DueBadge dueAt={item.dueAt} todayKey={todayKey} />}

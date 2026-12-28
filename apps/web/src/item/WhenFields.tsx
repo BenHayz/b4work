@@ -1,9 +1,16 @@
 import { formatDuration } from "@b4work/contracts/date";
+import { normalizeStartTime } from "@b4work/contracts/schedule";
 import { capitalize } from "@b4work/contracts/words";
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { dayInWords } from "../lib/date.ts";
 import { canSkip } from "../lib/requests.ts";
-import { type TimeOfDay, timeChoices, toDaySlot } from "../lib/timeOfDay.ts";
+import {
+  isCalendarEvent,
+  startTimeOf,
+  TIMES_OF_DAY,
+  type TimeOfDay,
+  toDaySlot,
+} from "../lib/timeOfDay.ts";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { DateField } from "../ui/DateField.tsx";
 import { QUIET_FIELD } from "../ui/fieldStyles.ts";
@@ -17,6 +24,8 @@ import type { Parts } from "./useParts.ts";
 /** In minutes. */
 const ESTIMATES = [5, 10, 15, 30, 45, 60, 90, 120, 180, 240, 360, 480];
 
+const AT_TIME = "at_time";
+
 /** The day and the time of an item, how often it comes back, and how long it takes. */
 export function WhenFields(props: PartProps & { parts: Parts }) {
   const { item, place, parts, actions, save } = props;
@@ -27,13 +36,31 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
   const isOverdue = isOpen && dueOn !== "" && dueOn < todayKey;
   const estimates = [...new Set([...ESTIMATES, estimatedMinutes ?? 5])].sort((a, b) => a - b);
 
+  const startTime = startTimeOf(item);
+  const isCalendar = isCalendarEvent(item);
+  const [isPickingTime, setIsPickingTime] = useState(false);
+  const [timeDraft, setTimeDraft] = useState(startTime ?? "");
+
   const isWaitingOther = item.waitingOn === "other";
   const scheduledRowRef = useRef<HTMLDivElement | null>(null);
   const clearDayRef = useRef<HTMLButtonElement | null>(null);
   const todayButtonRef = useRef<HTMLButtonElement | null>(null);
+  const timeInputRef = useRef<HTMLInputElement | null>(null);
   const scheduledIdRef = useRef<string>("");
+  const timeIdRef = useRef<string>("");
   const dueIdRef = useRef<string>("");
   const pendingFocusRef = useRef<"afterToday" | "afterClearDay" | "afterClearDue" | null>(null);
+
+  useEffect(() => {
+    setTimeDraft(startTime ?? "");
+    if (startTime) setIsPickingTime(false);
+  }, [startTime]);
+
+  useEffect(() => {
+    if (isPickingTime) {
+      timeInputRef.current?.focus();
+    }
+  }, [isPickingTime]);
 
   useLayoutEffect(() => {
     const pending = pendingFocusRef.current;
@@ -71,6 +98,16 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
       target?.focus();
     }
   }, [scheduledFor, todayKey, dueOn]);
+
+  const timeSelectValue = isPickingTime
+    ? AT_TIME
+    : item.daySlot
+      ? item.daySlot
+      : startTime
+        ? AT_TIME
+        : "any";
+  const showTimeInput =
+    isPickingTime || (startTime !== null && item.daySlot === null && !isCalendar);
 
   return (
     <>
@@ -144,21 +181,103 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
       </Field>
       {parts.has("time") && (
         <Field label="Time of day">
-          {(id) => (
-            <QuietSelect
-              id={id}
-              opensItself={parts.isNew("time")}
-              isEmpty={!item.daySlot}
-              value={item.daySlot ?? "any"}
-              onChange={(e) => void save({ daySlot: toDaySlot(e.target.value as TimeOfDay) })}
-            >
-              {timeChoices(item).map(({ value, label }) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </QuietSelect>
-          )}
+          {(id) => {
+            timeIdRef.current = id;
+            return (
+              <div className="flex flex-wrap items-center gap-1">
+                <div className="min-w-0 flex-1">
+                  <QuietSelect
+                    id={id}
+                    opensItself={parts.isNew("time")}
+                    isEmpty={!item.daySlot && !startTime && !isPickingTime}
+                    value={timeSelectValue}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (next === AT_TIME) {
+                        if (startTime) {
+                          if (item.daySlot !== null) void save({ daySlot: null });
+                          else if (!isCalendar) setIsPickingTime(true);
+                        } else {
+                          setIsPickingTime(true);
+                        }
+                        return;
+                      }
+                      setIsPickingTime(false);
+                      if (next === "any") {
+                        setTimeDraft("");
+                        void save({
+                          daySlot: null,
+                          ...(startTime && !isCalendar ? { startTime: null } : {}),
+                        });
+                        return;
+                      }
+                      const slot = toDaySlot(next as TimeOfDay);
+                      void save({
+                        daySlot: slot,
+                        ...(startTime && !isCalendar ? { startTime: null } : {}),
+                      });
+                    }}
+                  >
+                    {TIMES_OF_DAY.filter(({ value }) => !(isCalendar && value === "any")).map(
+                      ({ value, label }) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ),
+                    )}
+                    <option value={AT_TIME}>{startTime ? `At ${startTime}` : "At a time…"}</option>
+                  </QuietSelect>
+                </div>
+                {showTimeInput && (
+                  <>
+                    <input
+                      ref={timeInputRef}
+                      type="time"
+                      aria-label="Start time"
+                      value={timeDraft}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setTimeDraft(next);
+                        if (next === "") {
+                          if (startTime) void save({ startTime: null, daySlot: null });
+                          return;
+                        }
+                        const normalized = normalizeStartTime(next);
+                        if (normalized && normalized !== startTime) {
+                          setIsPickingTime(false);
+                          void save({ startTime: normalized, daySlot: null });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && !startTime) {
+                          e.preventDefault();
+                          setIsPickingTime(false);
+                          setTimeDraft("");
+                          const selectEl = timeIdRef.current
+                            ? document.getElementById(timeIdRef.current)
+                            : null;
+                          selectEl?.focus();
+                        }
+                      }}
+                      className={`${QUIET_FIELD} w-auto`}
+                    />
+                    <ClearButton
+                      label="Clear the time"
+                      onClick={() => {
+                        setIsPickingTime(false);
+                        setTimeDraft("");
+                        if (startTime) void save({ startTime: null, daySlot: null });
+                        const selectEl = timeIdRef.current
+                          ? document.getElementById(timeIdRef.current)
+                          : null;
+                        selectEl?.focus();
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+            );
+          }}
         </Field>
       )}
       {parts.has("repeat") && <RepeatField {...props} opensItself={parts.isNew("repeat")} />}

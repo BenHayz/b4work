@@ -30,7 +30,7 @@ export interface CalendarContext {
     /** Where new items go, if they don't say it themselves. */
     entry: SpaceWithMeta | null;
     filtering?: SpaceFiltersController;
-    read: (text: string, forSpaceId?: string) => ParsedQuickCapture;
+    read: (text: string, forSpaceId?: string, defaultDateKey?: string) => ParsedQuickCapture;
     /** Whether the calendar shows the items of this Space right now. */
     shows: (spaceId: string | null) => boolean;
   };

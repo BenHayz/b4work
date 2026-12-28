@@ -1,5 +1,9 @@
 import type { Item, TodaySummary, UpdateItemInput } from "@b4work/contracts";
-import { reconcileScheduleAndWaiting } from "@b4work/contracts/schedule";
+import {
+  normalizeStartTime,
+  parseScheduledForInput,
+  reconcileScheduleAndWaiting,
+} from "@b4work/contracts/schedule";
 import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, type UndoBatchResponse } from "./api.ts";
 import { describeBatchUndoOutcome, normalizeUndoBatchResponse } from "./batchUndoText.ts";
@@ -118,7 +122,7 @@ const patchFor = (item: Item, change: ItemChange): UpdateItemInput =>
 
 /** What a change makes of an item. The server can do more, such as ending what it waited for. */
 function withChange(item: Item, change: ItemChange): Item {
-  const { fields = {}, ...rest } = patchFor(item, change);
+  const { fields = {}, startTime: patchStartTime, ...rest } = patchFor(item, change);
   const values = Object.entries({ ...item.fields, ...fields }).filter(
     ([, value]) => value !== null,
   );
@@ -127,7 +131,31 @@ function withChange(item: Item, change: ItemChange): Item {
   const repeatChanged =
     rest.repeatRule !== undefined &&
     JSON.stringify(rest.repeatRule) !== JSON.stringify(item.repeatRule);
+  const parsedSchedule =
+    typeof rest.scheduledFor === "string" ? parseScheduledForInput(rest.scheduledFor) : null;
+  const resolvedScheduledFor =
+    rest.scheduledFor === undefined
+      ? undefined
+      : rest.scheduledFor === null
+        ? null
+        : (parsedSchedule?.dateKey ?? rest.scheduledFor);
+  const resolvedStartTime =
+    patchStartTime !== undefined
+      ? patchStartTime === null
+        ? null
+        : normalizeStartTime(patchStartTime)
+      : parsedSchedule?.startTime !== undefined && parsedSchedule.startTime !== null
+        ? parsedSchedule.startTime
+        : undefined;
   let nextMeta = rest.meta !== undefined ? rest.meta : item.meta;
+  if (resolvedStartTime !== undefined) {
+    if (resolvedStartTime === null) {
+      const { startTime: _omitStartTime, ...restMeta } = nextMeta;
+      nextMeta = restMeta;
+    } else {
+      nextMeta = { ...nextMeta, startTime: resolvedStartTime };
+    }
+  }
   if (repeatChanged && rest.meta === undefined && "recurrenceAnchorDay" in nextMeta) {
     const { recurrenceAnchorDay: _omitAnchorDay, ...restMeta } = nextMeta;
     nextMeta = restMeta;
@@ -135,7 +163,7 @@ function withChange(item: Item, change: ItemChange): Item {
   const scheduleWaiting = reconcileScheduleAndWaiting(
     { scheduledFor: item.scheduledFor, waitingOn: item.waitingOn },
     {
-      ...(rest.scheduledFor !== undefined ? { scheduledFor: rest.scheduledFor } : {}),
+      ...(resolvedScheduledFor !== undefined ? { scheduledFor: resolvedScheduledFor } : {}),
       ...(rest.waitingOn !== undefined ? { waitingOn: rest.waitingOn } : {}),
     },
   );
@@ -157,6 +185,9 @@ function withChange(item: Item, change: ItemChange): Item {
     ...(isMoving ? { statusId: null } : {}), // Every Space has its own
     ...(parentChanged ? { parentTitle: null } : {}),
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
+    ...(rest.daySlot === undefined && resolvedStartTime !== undefined && resolvedStartTime !== null
+      ? { daySlot: null }
+      : {}),
     ...scheduleWaiting,
     ...(clearedWaitingOptimistically ? { waitingNote: null } : {}),
     meta: nextMeta,

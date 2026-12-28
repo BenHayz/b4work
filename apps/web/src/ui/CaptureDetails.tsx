@@ -30,6 +30,9 @@ export function CaptureDetails(props: { parsed: ParsedQuickCapture }) {
       content: `Scheduled: ${dayInWords(parsed.scheduledFor, todayKey)}`,
     });
   }
+  if (parsed.startTime) {
+    details.push({ key: `time:${parsed.startTime}`, content: `At ${parsed.startTime}` });
+  }
   if (parsed.daySlot) {
     details.push({ key: `slot:${parsed.daySlot}`, content: `In the ${parsed.daySlot}` });
   }
