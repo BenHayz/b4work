@@ -336,7 +336,7 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
     return false;
   }
   if (proposal.commandId === "pages.upsert_daily_log") {
-    if (payload.mode !== "append" || payload.title !== undefined) {
+    if (payload.mode !== "append" || payload.title !== undefined || payload.find !== undefined) {
       return false;
     }
     if (typeof payload.expectedVersion === "number") {
@@ -375,6 +375,9 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
         return false;
       }
     }
+    if (proposal.commandId === "items.update" && payload.find !== undefined) {
+      return false;
+    }
     if (proposal.commandId === "items.update" && payload.description !== undefined) {
       const targetId = typeof payload.id === "string" ? payload.id : null;
       const existing = targetId ? ctx.getItem(targetId) : null;
@@ -400,7 +403,7 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
     }
   }
   if (proposal.commandId === "pages.update") {
-    if (payload.refactorWikiLinks) {
+    if (payload.refactorWikiLinks || payload.find !== undefined) {
       return false;
     }
     const targetId = typeof payload.id === "string" ? payload.id : null;

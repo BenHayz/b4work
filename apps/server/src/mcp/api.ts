@@ -37,6 +37,13 @@ export interface CommandEffects {
   endedRepeatCount?: number;
   archivedBecauseNoCanceledStatus?: boolean;
   lastOccurrence?: boolean;
+  textEdit?: { replacements: number; lines: string[] };
+  refactoredPages?: number;
+  refactoredItems?: number;
+  refactoredComments?: number;
+  refactoredTemplates?: number;
+  refactoredInstructions?: number;
+  skippedClosedSpaceLinks?: number;
 }
 
 export interface CommandRunOutcome<T> {

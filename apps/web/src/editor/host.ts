@@ -4,7 +4,8 @@ import { Extension } from "@tiptap/core";
 export interface EditorHost {
   placeholder?: string;
   onChange?: (markdown: string) => void;
-  onOpenPage?: (title: string) => void;
+  onOpenPage?: (target: string) => void;
+  onJumpHeading?: (heading: string) => boolean;
   onOpenItem?: (id: string) => void;
   /** Called when a user toggles a checklist box on a line linked to an item mention. */
   onToggleLinkedItem?: (mentionId: string, checked: boolean) => void;
