@@ -33,6 +33,17 @@ export interface ParsedIcsEvent {
   allDay: boolean;
 }
 
+export interface ParsedIcsInvitation {
+  dateKey: string;
+  endDateKey: string | null;
+  startTimeLabel: string | null;
+  endTimeLabel: string | null;
+  allDay: boolean;
+  summary: string | null;
+  location: string | null;
+  canceled: boolean;
+}
+
 function unfoldIcsLines(raw: string): string[] {
   const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const rawLines = normalized.split("\n");
@@ -504,6 +515,116 @@ function parseIcsCalendar(icsText: string): ParsedIcsCalendar {
 
 export function parseIcsEvents(icsText: string): ParsedIcsEvent[] {
   return parseIcsCalendar(icsText).events;
+}
+
+/**
+ * Parses the first calendar invitation (`VEVENT`) from an email's `text/calendar` part.
+ * Unlike `parseIcsEvents`, allows an empty `SUMMARY` (since the email subject often carries the
+ * meeting name) and preserves canceled invitations (`METHOD:CANCEL` or `STATUS:CANCELLED`).
+ */
+export function parseIcsInvitation(icsText: string): ParsedIcsInvitation | null {
+  const lines = unfoldIcsLines(icsText);
+  const componentStack: string[] = [];
+  let method = "";
+  let summary = "";
+  let location = "";
+  let dtstartRaw = "";
+  let dtstartTzid: string | undefined;
+  let dtendRaw = "";
+  let dtendTzid: string | undefined;
+  let durationRaw = "";
+  let status = "";
+
+  for (const line of lines) {
+    const upper = line.trim().toUpperCase();
+    if (upper.startsWith("BEGIN:")) {
+      const comp = upper.slice(6).trim();
+      componentStack.push(comp);
+      if (comp === "VEVENT" && componentStack.length <= 2) {
+        summary = "";
+        location = "";
+        dtstartRaw = "";
+        dtstartTzid = undefined;
+        dtendRaw = "";
+        dtendTzid = undefined;
+        durationRaw = "";
+        status = "";
+      }
+      continue;
+    }
+    if (upper.startsWith("END:")) {
+      const comp = upper.slice(4).trim();
+      const top = componentStack[componentStack.length - 1];
+      if (comp === "VEVENT" && top === "VEVENT") {
+        const parsedDate = parseIcsDatePoint(dtstartRaw, dtstartTzid);
+        if (parsedDate) {
+          const resolvedEnd = resolveIcsEndAndDuration(
+            parsedDate,
+            dtendRaw,
+            dtendTzid,
+            durationRaw,
+          );
+          return {
+            dateKey: parsedDate.dateKey,
+            endDateKey:
+              resolvedEnd.endDateKey && resolvedEnd.endDateKey > parsedDate.dateKey
+                ? resolvedEnd.endDateKey
+                : null,
+            startTimeLabel: parsedDate.startTimeLabel,
+            endTimeLabel: resolvedEnd.endTimeLabel,
+            allDay: parsedDate.allDay,
+            summary: summary || null,
+            location: location || null,
+            canceled: method === "CANCEL" || status.toUpperCase() === "CANCELLED",
+          };
+        }
+      }
+      if (top === comp) componentStack.pop();
+      continue;
+    }
+
+    const colonIdx = line.indexOf(":");
+    if (colonIdx === -1) continue;
+    const rawPropPart = line.slice(0, colonIdx);
+    const paramParts = rawPropPart.split(";");
+    const propName = (paramParts[0] ?? "").toUpperCase();
+    const value = line.slice(colonIdx + 1);
+
+    if (componentStack[componentStack.length - 1] === "VCALENDAR" && propName === "METHOD") {
+      method = value.trim().toUpperCase();
+      continue;
+    }
+    if (componentStack[componentStack.length - 1] !== "VEVENT") continue;
+
+    switch (propName) {
+      case "SUMMARY":
+        summary = cleanLine(unescapeIcsText(value));
+        break;
+      case "LOCATION":
+        location = cleanLine(unescapeIcsText(value));
+        break;
+      case "DTSTART": {
+        dtstartRaw = value.trim();
+        const tzParam = paramParts.slice(1).find((p) => p.toUpperCase().startsWith("TZID="));
+        dtstartTzid = tzParam ? tzParam.slice(5).replace(/^"|"$/g, "").trim() : undefined;
+        break;
+      }
+      case "DTEND": {
+        dtendRaw = value.trim();
+        const tzParam = paramParts.slice(1).find((p) => p.toUpperCase().startsWith("TZID="));
+        dtendTzid = tzParam ? tzParam.slice(5).replace(/^"|"$/g, "").trim() : undefined;
+        break;
+      }
+      case "DURATION":
+        durationRaw = value.trim();
+        break;
+      case "STATUS":
+        status = value.trim();
+        break;
+    }
+  }
+
+  return null;
 }
 
 const ICS_DAY_TO_JS: Record<string, number> = {

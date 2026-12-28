@@ -10,8 +10,8 @@ import {
   UpdateItemInputSchema,
 } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { B4WorkCore } from "../b4work.ts";
 import { CommandRegistry } from "../commands.ts";
+import { addEmail, B4WorkCore } from "../index.ts";
 
 const TODAY = "2026-12-22";
 const YESTERDAY = "2026-12-21";
@@ -1787,6 +1787,91 @@ describe("what an approval card tells the reviewer", () => {
       );
       expect(approvedDoneArchive.endedRepeat).toBeUndefined();
       expect(approvedDoneArchive.endedRepeatCount).toBeUndefined();
+    });
+
+    it("includes basedOn context in proposal diffs/CLI lines and surfaces closing agent comments in listBatches (#143)", () => {
+      const { space } = core.createSpace({ name: "School", template: "project" });
+      const oldOffer = core.createItem({ spaceId: space.id, title: "Old offer for the school" });
+      const { item: mail } = addEmail(
+        core,
+        {
+          messageKey: "m-card-1",
+          threadKey: "t-card-1",
+          messageId: "<m-card-1@example.com>",
+          from: "Alex Doe <alex@example.com>",
+          fromAddress: "alex@example.com",
+          approvedSender: true,
+          subject: "Old school offer",
+          receivedAt: `${TODAY}T10:00:00.000Z`,
+          text: "You can delete the old offer for the school.",
+          replyText: "You can delete the old offer for the school.",
+          attachments: [],
+          url: null,
+        },
+        { spaceId: null },
+      );
+      if (!mail) throw new Error("Expected email item");
+
+      const prop = core.createProposal({
+        kind: "command",
+        commandId: "items.delete",
+        title: "Delete old offer",
+        payload: { id: oldOffer.id },
+        spaceId: space.id,
+        basedOnItemId: mail.id,
+        requestedBy: "claude-code",
+      });
+      const card = cardFor(prop);
+      expect(card.basedOn).toEqual({
+        itemId: mail.id,
+        title: "Old school offer",
+        sender: "Alex Doe <alex@example.com>",
+        snippet: "You can delete the old offer for the school.",
+      });
+      expect(formatProposalDiffLines(card)).toContain(
+        '      Based on: "Old school offer" (From Alex Doe <alex@example.com>) — You can delete the old offer for the school.',
+      );
+
+      // Deleting the source item leaves a calm missing-source summary
+      core.deleteItem(mail.id);
+      expect(cardFor(prop).basedOn).toEqual({ itemId: mail.id, title: null });
+      expect(formatProposalDiffLines(cardFor(prop))).toContain(
+        "      Based on: an item that no longer exists",
+      );
+
+      // Agent commenting on an item and finishing it in the same batch exposes the full comment text
+      const question = core.createItem({
+        spaceId: space.id,
+        title: "What is still open for the school website?",
+      });
+      const batchId = "agent-answer-batch";
+      const agentOpts = { actor: { type: "agent" as const, id: "claude-code" }, batchId };
+      const answerBody =
+        "Still open for the school website:\n- Update the contact page\n- Add the spring calendar\n- Check mobile contrast";
+      core.createItemComment({ itemId: question.id, kind: "note", body: answerBody }, agentOpts);
+      core.updateItem(question.id, { completedAt: `${TODAY}T11:00:00.000Z` }, agentOpts);
+
+      const batches = core.listBatches({ actorType: "agent" });
+      const found = batches.find((b) => b.batchId === batchId);
+      expect(found?.comments).toEqual([
+        {
+          commentId: expect.any(String),
+          itemId: question.id,
+          itemTitle: "What is still open for the school website?",
+          body: answerBody,
+        },
+      ]);
+
+      // Bare "Started work" handoff without finishing does not attach comments
+      const other = core.createItem({ spaceId: space.id, title: "Another item" });
+      const started = core.startAgentWork(
+        { itemId: other.id },
+        { actor: { type: "agent", id: "claude-code" } },
+      );
+      const startBatch = core
+        .listBatches({ actorType: "agent" })
+        .find((b) => b.batchId === started.batchId);
+      expect(startBatch?.comments).toBeUndefined();
     });
   });
 });
