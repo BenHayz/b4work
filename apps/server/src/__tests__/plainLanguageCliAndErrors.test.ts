@@ -138,7 +138,7 @@ describe("Issue #12: Plain-language CLI help, output, reply behavior, and HTTP e
     expect(replyHelp).toMatch(/agent/i);
 
     const addHelp = helpText("add");
-    expect(addHelp).toContain("--space <name>");
+    expect(addHelp).toContain("--space <name|none>");
     expect(addHelp).toContain("waiting for");
 
     const searchHelp = helpText("search");

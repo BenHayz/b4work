@@ -171,6 +171,135 @@ describe("an item typed in one line", () => {
     });
   });
 
+  it("keeps quotation marks on ordinary text and only strips them around escaped keywords (#63)", () => {
+    // Every non-keyword example from #63 stays as typed
+    for (const title of [
+      'Fix the "Save" button',
+      'Read "Dune" by Friday',
+      'Error "disk full" on start',
+      'He said "no", then left',
+      'Print 4" x 6" photos',
+      'Say "hello',
+      "Fix the “Save” button",
+      "Fix the 'Save' button",
+      'Click the "Next" button',
+      'Check "every" option',
+      'Say "morning" to Sam',
+      'Fix ("Save") and {"Cancel"} and "Save"-button',
+      'Fix "#unknown" error',
+      'Ask what we are "waiting for"',
+      'Review "tomorrow\'s" notes and "p1-review" checklist',
+    ]) {
+      expect(parse(title), title).toMatchObject({
+        title,
+        scheduledFor: undefined,
+        dueDateKey: undefined,
+        estimatedMinutes: undefined,
+        daySlot: undefined,
+        repeatRule: undefined,
+        priority: undefined,
+        spaceId: undefined,
+        labelIds: [],
+        waitingOn: undefined,
+        waitingNote: undefined,
+        warnings: [],
+        hasMetadata: false,
+      });
+    }
+
+    // Ordinary quotes stay intact alongside real quick-capture settings
+    expect(parse('Reply "yes" to Sam tomorrow')).toMatchObject({
+      title: 'Reply "yes" to Sam',
+      scheduledFor: "2026-12-23",
+      warnings: [],
+      hasMetadata: true,
+    });
+    expect(parse('Fix the "Save" button and "P1" bug tomorrow')).toMatchObject({
+      title: 'Fix the "Save" button and P1 bug',
+      scheduledFor: "2026-12-23",
+      priority: undefined,
+      warnings: [],
+      hasMetadata: true,
+    });
+    expect(parse('Ask Sam waiting for "yes" from Alice')).toMatchObject({
+      title: "Ask Sam",
+      waitingOn: "other",
+      waitingNote: '"yes" from Alice',
+      hasMetadata: true,
+    });
+    expect(parse('He said "no", waiting for Sam')).toMatchObject({
+      title: 'He said "no"',
+      waitingOn: "other",
+      waitingNote: "Sam",
+      hasMetadata: true,
+    });
+
+    // Quotes protecting recognized keywords and phrases strip cleanly
+    const withHome = [...SPACES, { id: "home", slug: "home", name: "Home" }];
+    expect(
+      parseQuickCapture(
+        'Check "P1" "tomorrow" "@me" "#home" "due:fri" "~30m" "every week" "@morning" "waiting for Godot"',
+        TODAY,
+        withHome,
+        LABELS,
+      ),
+    ).toMatchObject({
+      title: "Check P1 tomorrow @me #home due:fri ~30m every week @morning waiting for Godot",
+      scheduledFor: undefined,
+      dueDateKey: undefined,
+      estimatedMinutes: undefined,
+      daySlot: undefined,
+      repeatRule: undefined,
+      priority: undefined,
+      spaceId: undefined,
+      waitingOn: undefined,
+      waitingNote: undefined,
+      warnings: [],
+      hasMetadata: false,
+    });
+
+    // Cross-token keyword protection ("next" Monday, every "2" weeks, "waiting" for ...) strips quotes
+    expect(parse('Plan "next" Monday and next "Friday"')).toMatchObject({
+      title: "Plan next Monday and next Friday",
+      scheduledFor: undefined,
+      hasMetadata: false,
+    });
+    expect(parse('Run "every" week and every "2" weeks')).toMatchObject({
+      title: "Run every week and every 2 weeks",
+      repeatRule: undefined,
+      hasMetadata: false,
+    });
+    expect(parse('Read waiting "for" Godot')).toMatchObject({
+      title: "Read waiting for Godot",
+      waitingOn: undefined,
+      waitingNote: undefined,
+      hasMetadata: false,
+    });
+
+    // Context-sensitive keywords (@agent off, Space-scoped label out of scope) keep quotes when unquoted wouldn't parse
+    expect(parse('Email "@agent" the report', { allowAgent: false })).toMatchObject({
+      title: 'Email "@agent" the report',
+      waitingOn: undefined,
+      hasMetadata: false,
+    });
+    expect(parse('Email "@agent" the report', { allowAgent: true })).toMatchObject({
+      title: "Email @agent the report",
+      waitingOn: undefined,
+      hasMetadata: false,
+    });
+    expect(parse('Keep "#ux-polish" literal')).toMatchObject({
+      title: 'Keep "#ux-polish" literal',
+      labelIds: [],
+      hasMetadata: false,
+    });
+    expect(parse('Keep "#ux-polish" literal #work')).toMatchObject({
+      title: "Keep #ux-polish literal",
+      spaceId: "work",
+      labelIds: [],
+      hasMetadata: true,
+    });
+  });
+
   it("warns when a date, offset, repeat, or time estimate wasn't understood", () => {
     const badCal = parse("Renew passport due:2027-02-30");
     expect(badCal).toMatchObject({
