@@ -1,8 +1,11 @@
 import type { BootstrapPayload, Item, SpaceWithMeta } from "@b4work/contracts";
 import { findWords, searchWords } from "@b4work/contracts/searchWords";
+import { countMarkdownWords, countWords, type TextLengthCount } from "@b4work/contracts/words";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditorState } from "@tiptap/react";
 import {
+  type KeyboardEvent,
   type ReactNode,
   type Ref,
   type RefObject,
@@ -16,9 +19,10 @@ import {
 } from "react";
 import { continueListOnEnter } from "../lib/markdownEditing.ts";
 import { mentionedItemQuery } from "../lib/mentions.ts";
+import { isApplePlatform } from "../lib/platform.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { consumeBufferedInput } from "../lib/shortcutState.ts";
-import { resolveShortcutKey } from "../lib/shortcuts.ts";
+import { hasMod, matchesShortcut, resolveShortcutKey } from "../lib/shortcuts.ts";
 import { useAddFiles } from "../lib/useAddFiles.ts";
 import { useUpdateItem } from "../lib/useItemMutations.ts";
 import { useStoredState } from "../lib/useStoredState.ts";
@@ -28,7 +32,10 @@ import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { PickItemDialog } from "../ui/PickItemDialog.tsx";
 import { PictureViewer } from "../ui/PictureViewer.tsx";
 import { useTextareaLinkSuggestions } from "../ui/TextareaLinkSuggestions.tsx";
+import { isModalOpen } from "../ui/useModal.ts";
 import { CALLOUTS, insertableBlocks, STYLES, templateBlocks } from "./blocks.ts";
+import { EditorFindBar } from "./EditorFindBar.tsx";
+import { registerEditorFind } from "./editorFindRegistry.ts";
 import { LinkDialog } from "./LinkDialog.tsx";
 import { type CurrentLine, linkedChecklistItemIds, linkedItemIdOfChecklistNode } from "./lists.ts";
 import { LivePage } from "./livePage.ts";
@@ -36,6 +43,16 @@ import { markMissingPages } from "./missingPages.ts";
 import { PictureDialog } from "./PictureDialog.tsx";
 import { selectedPicture } from "./pictures.ts";
 import { Suggestions } from "./Suggestions.tsx";
+import {
+  clearEditorSearch,
+  findTextRanges,
+  getEditorSearchState,
+  replaceAllMatches,
+  replaceCurrentMatch,
+  setEditorSearch,
+  stepEditorSearch,
+} from "./searchReplace.ts";
+import { typedText } from "./suggest.ts";
 import { Toolbar, ToolbarFrame } from "./Toolbar.tsx";
 
 export interface PageEditorHandle {
@@ -45,6 +62,8 @@ export interface PageEditorHandle {
   goToLine: (line: number) => void;
   /** Scrolls to and marks the matching words from a search */
   findText: (query: string) => void;
+  /** Opens the inline Find & replace bar and focuses its Find field */
+  openFind: () => void;
 }
 
 export interface PageEditorProps {
@@ -90,6 +109,8 @@ export interface PageEditorProps {
     text: string,
     addMention: (id: string, title?: string) => string,
   ) => Promise<unknown>;
+  /** Called when the non-empty text selection changes, or with `null` when collapsed. */
+  onSelectionChange?: (selection: TextLengthCount | null) => void;
   ref?: Ref<PageEditorHandle>;
 }
 
@@ -101,11 +122,27 @@ interface Cursor {
   hadFocus: boolean;
 }
 
+interface SharedFindState {
+  isOpen: boolean;
+  focusTick: number;
+  query: string;
+  replacement: string;
+  matchCase: boolean;
+  statusMessage: string | null;
+  open: (selectedText?: string) => void;
+  close: () => void;
+  setQuery: (query: string) => void;
+  setReplacement: (replacement: string) => void;
+  toggleMatchCase: () => void;
+  setStatusMessage: (message: string | null) => void;
+}
+
 interface ModeProps extends PageEditorProps {
   cursor: Cursor | null;
   onSwitch: (cursor: Cursor) => void;
   /** Tracks which `find` value was already applied so toggling Markdown never re-jumps. */
   consumedFindRef: RefObject<string | null>;
+  findState: SharedFindState;
 }
 
 /** Edits a page the way it looks, or as Markdown for those who prefer that. */
@@ -116,12 +153,80 @@ export function PageEditor(props: PageEditorProps) {
   );
   const [cursor, setCursor] = useState<Cursor | null>(null);
   const consumedFindRef = useRef<string | null>(null);
+  const [isFindOpen, setIsFindOpen] = useState(false);
+  const [findFocusTick, setFindFocusTick] = useState(0);
+  const [findQuery, setFindQuery] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [matchCase, setMatchCase] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const openFind = useCallback((selectedText?: string) => {
+    const picked = selectedText?.trim() ?? "";
+    if (picked && !picked.includes("\n") && picked.length <= 100) {
+      setFindQuery(picked);
+    }
+    setStatusMessage(null);
+    setIsFindOpen(true);
+    setFindFocusTick((tick) => tick + 1);
+  }, []);
+
+  const closeFind = useCallback(() => {
+    setIsFindOpen(false);
+    setStatusMessage(null);
+  }, []);
+
+  const setQuery = useCallback((query: string) => {
+    setFindQuery(query);
+    setStatusMessage(null);
+  }, []);
+
+  const setReplacement = useCallback((replacement: string) => {
+    setReplaceText(replacement);
+    setStatusMessage(null);
+  }, []);
+
+  const toggleMatchCase = useCallback(() => {
+    setMatchCase((prev) => !prev);
+    setStatusMessage(null);
+  }, []);
+
+  const findState = useMemo<SharedFindState>(
+    () => ({
+      isOpen: isFindOpen,
+      focusTick: findFocusTick,
+      query: findQuery,
+      replacement: replaceText,
+      matchCase,
+      statusMessage,
+      open: openFind,
+      close: closeFind,
+      setQuery,
+      setReplacement,
+      toggleMatchCase,
+      setStatusMessage,
+    }),
+    [
+      isFindOpen,
+      findFocusTick,
+      findQuery,
+      replaceText,
+      matchCase,
+      statusMessage,
+      openFind,
+      closeFind,
+      setQuery,
+      setReplacement,
+      toggleMatchCase,
+    ],
+  );
+
   const Text = isMarkdown ? MarkdownText : FormattedText;
   return (
     <Text
       {...props}
       cursor={cursor}
       consumedFindRef={consumedFindRef}
+      findState={findState}
       onSwitch={(cursor) => {
         setCursor(cursor);
         setIsMarkdown(!isMarkdown);
@@ -160,11 +265,23 @@ function FormattedText(props: ModeProps) {
 }
 
 function LiveText(props: ModeProps & { live: LivePage }) {
-  const { live, label, value, readOnly = false, todayKey, templates, onMakeItem } = props;
+  const {
+    live,
+    label,
+    value,
+    readOnly = false,
+    todayKey,
+    templates,
+    onMakeItem,
+    findState,
+  } = props;
   const { editor } = live;
   const queryClient = useQueryClient();
   const updateItem = useUpdateItem();
   const [dialog, setDialog] = useState<"link" | "picture" | "viewer" | "item" | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const onSelectionChangeRef = useRef(props.onSelectionChange);
+  onSelectionChangeRef.current = props.onSelectionChange;
 
   const resolvedSpaces =
     props.spaces ??
@@ -315,11 +432,133 @@ function LiveText(props: ModeProps & { live: LivePage }) {
     }
   }, [live]);
 
+  // Live selection word count for Pages
+  const selectionCount = useEditorState({
+    editor,
+    selector: ({ editor }): TextLengthCount | null => {
+      const { from, to, empty } = editor.state.selection;
+      if (empty) return null;
+      const selected = editor.state.doc.textBetween(from, to, "\n", (node) => {
+        if (node.type.name === "pageLink")
+          return String(node.attrs.label || node.attrs.target || "");
+        if (node.type.name === "itemMention") return String(node.attrs.label || "");
+        if (node.type.name === "hardBreak") return "\n";
+        return "";
+      });
+      const normalized = selected.replace(/\s+/g, " ").trim();
+      if (!normalized) return null;
+      return { words: countWords(selected), characters: normalized.length };
+    },
+    equalityFn: (a, b) => a?.words === b?.words && a?.characters === b?.characters,
+  });
+
+  useEffect(() => {
+    onSelectionChangeRef.current?.(selectionCount);
+  }, [selectionCount]);
+
+  useEffect(() => () => onSelectionChangeRef.current?.(null), []);
+
+  // Live Find & replace match counts from the EditorSearch ProseMirror plugin
+  const searchCounts = useEditorState({
+    editor,
+    selector: ({ editor }) => {
+      const search = getEditorSearchState(editor.state);
+      return {
+        activeMatch: search.currentIndex >= 0 ? search.currentIndex + 1 : 0,
+        totalMatches: search.matches.length,
+      };
+    },
+    equalityFn: (a, b) => a?.activeMatch === b?.activeMatch && a?.totalMatches === b?.totalMatches,
+  });
+
+  useEffect(() => {
+    if (findState.isOpen) {
+      live.clearFind();
+      setEditorSearch(editor, {
+        active: true,
+        query: findState.query,
+        matchCase: findState.matchCase,
+      });
+    } else {
+      clearEditorSearch(editor);
+    }
+  }, [editor, live, findState.isOpen, findState.query, findState.matchCase]);
+
+  const openFindFromEditor = useCallback(() => {
+    const { from, to, empty } = editor.state.selection;
+    const picked = empty ? "" : editor.state.doc.textBetween(from, to, "\n");
+    findState.open(picked);
+  }, [editor, findState]);
+
+  const closeFindToEditor = useCallback(() => {
+    const search = getEditorSearchState(editor.state);
+    const active = search.matches[search.currentIndex];
+    findState.close();
+    clearEditorSearch(editor);
+    if (!editor.isDestroyed) {
+      if (active) {
+        const { doc, tr } = editor.view.state;
+        const max = doc.content.size;
+        const from = Math.min(active.from, max);
+        const to = Math.min(active.to, max);
+        editor.view.dispatch(tr.setSelection(TextSelection.create(doc, from, to)).scrollIntoView());
+      }
+      editor.view.focus();
+    }
+  }, [editor, findState]);
+
+  const findOpenRef = useRef(findState.isOpen);
+  findOpenRef.current = findState.isOpen;
+  const openFindRef = useRef(openFindFromEditor);
+  openFindRef.current = openFindFromEditor;
+
+  useEffect(() => {
+    return registerEditorFind({
+      getContainer: () => frameRef.current,
+      open: () => openFindRef.current(),
+      step: (forward) => {
+        if (!findOpenRef.current) return false;
+        stepEditorSearch(editor, forward);
+        return true;
+      },
+      isOpen: () => findOpenRef.current,
+    });
+  }, [editor]);
+
   useImperativeHandle(props.ref, () => ({
     focus: () => live.goToPlace(0),
     goToLine: (line) => live.goToLine(line),
     findText: (query) => void live.findText(query),
+    openFind: () => openFindFromEditor(),
   }));
+
+  function onFrameKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (
+      findState.isOpen &&
+      event.key === "Escape" &&
+      !event.defaultPrevented &&
+      !isModalOpen() &&
+      !typedText(editor.state)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeFindToEditor();
+      return;
+    }
+    const key = resolveShortcutKey(event);
+    if (hasMod(event) && !event.altKey && !event.shiftKey && key === "f") {
+      event.preventDefault();
+      event.stopPropagation();
+      openFindFromEditor();
+      return;
+    }
+    if (findState.isOpen && hasMod(event) && !event.altKey && key === "g") {
+      event.preventDefault();
+      event.stopPropagation();
+      stepEditorSearch(editor, !event.shiftKey);
+    }
+  }
 
   async function makeItem(line: CurrentLine) {
     const mention = live.mentionAt(line);
@@ -345,7 +584,46 @@ function LiveText(props: ModeProps & { live: LivePage }) {
 
   return (
     <EditorFrame
+      frameRef={frameRef}
       compact={props.compact}
+      onKeyDown={onFrameKeyDown}
+      findBar={
+        findState.isOpen && (
+          <EditorFindBar
+            query={findState.query}
+            replacement={findState.replacement}
+            matchCase={findState.matchCase}
+            activeMatch={searchCounts.activeMatch}
+            totalMatches={searchCounts.totalMatches}
+            statusMessage={findState.statusMessage}
+            readOnly={readOnly}
+            focusTick={findState.focusTick}
+            onQueryChange={findState.setQuery}
+            onReplacementChange={findState.setReplacement}
+            onToggleMatchCase={findState.toggleMatchCase}
+            onNext={() => stepEditorSearch(editor, true)}
+            onPrevious={() => stepEditorSearch(editor, false)}
+            onReplace={() => {
+              if (replaceCurrentMatch(editor, findState.replacement)) {
+                findState.setStatusMessage("1 replaced");
+              }
+            }}
+            onReplaceAll={() => {
+              const count = replaceAllMatches(editor, findState.replacement);
+              if (count > 0) findState.setStatusMessage(`${count} replaced`);
+            }}
+            onUndo={() => {
+              editor.commands.undo();
+              findState.setStatusMessage(null);
+            }}
+            onRedo={() => {
+              editor.commands.redo();
+              findState.setStatusMessage(null);
+            }}
+            onClose={closeFindToEditor}
+          />
+        )
+      }
       toolbar={
         !readOnly && (
           <Toolbar
@@ -413,11 +691,26 @@ function LiveText(props: ModeProps & { live: LivePage }) {
   );
 }
 
+interface MarkdownUndoEntry {
+  before: string;
+  after: string;
+  beforeSel: readonly [number, number];
+  afterSel: readonly [number, number];
+}
+
 function MarkdownText(props: ModeProps) {
-  const { value } = props;
+  const { value, findState } = props;
   const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const files = useAddFiles({ value, onChange: props.onChange, boxRef: textRef });
   const firstRef = useRef(props);
+  const onSelectionChangeRef = useRef(props.onSelectionChange);
+  onSelectionChangeRef.current = props.onSelectionChange;
+  const lastSelectionRef = useRef<TextLengthCount | null>(null);
+  const replaceUndoRef = useRef<MarkdownUndoEntry[]>([]);
+  const replaceRedoRef = useRef<MarkdownUndoEntry[]>([]);
+  const preferFromRef = useRef<number | null>(null);
+
   const linkSuggestions = useTextareaLinkSuggestions({
     value,
     onChange: props.onChange,
@@ -437,6 +730,165 @@ function MarkdownText(props: ModeProps) {
   onFindConsumedRef.current = props.onFindConsumed;
   const didAutoFocusRef = useRef(false);
   const pendingCursorRef = useRef<number | null>(null);
+
+  const matches = useMemo(
+    () =>
+      findState.isOpen && findState.query
+        ? findTextRanges(value, findState.query, findState.matchCase)
+        : [],
+    [findState.isOpen, findState.query, findState.matchCase, value],
+  );
+  const [currentIndex, setCurrentIndex] = useState(-1);
+
+  useEffect(() => {
+    if (!findState.isOpen || matches.length === 0) {
+      setCurrentIndex(-1);
+      preferFromRef.current = null;
+      return;
+    }
+    const preferFrom = preferFromRef.current ?? textRef.current?.selectionStart ?? 0;
+    preferFromRef.current = null;
+    const atOrAfter = matches.findIndex((match) => match.from >= preferFrom);
+    setCurrentIndex(atOrAfter >= 0 ? atOrAfter : 0);
+  }, [findState.isOpen, matches]);
+
+  const activeIndex =
+    matches.length === 0
+      ? -1
+      : currentIndex >= 0 && currentIndex < matches.length
+        ? currentIndex
+        : 0;
+
+  const syncSelection = useCallback((el: HTMLTextAreaElement | null) => {
+    const start = el?.selectionStart ?? 0;
+    const end = el?.selectionEnd ?? 0;
+    let next: TextLengthCount | null = null;
+    if (el && start !== end) {
+      const slice = el.value.slice(start, end);
+      if (slice.trim()) next = countMarkdownWords(slice);
+    }
+    const prev = lastSelectionRef.current;
+    if (prev?.words === next?.words && prev?.characters === next?.characters) return;
+    lastSelectionRef.current = next;
+    onSelectionChangeRef.current?.(next);
+  }, []);
+
+  useEffect(() => () => onSelectionChangeRef.current?.(null), []);
+
+  const stepMatches = useCallback(
+    (forward: boolean) => {
+      if (matches.length === 0) return;
+      setCurrentIndex((prev) => {
+        const start = prev >= 0 && prev < matches.length ? prev : 0;
+        return (start + (forward ? 1 : -1) + matches.length) % matches.length;
+      });
+    },
+    [matches.length],
+  );
+
+  const openFindFromTextarea = useCallback(() => {
+    const text = textRef.current;
+    const picked =
+      text && text.selectionStart !== text.selectionEnd
+        ? text.value.slice(text.selectionStart, text.selectionEnd)
+        : "";
+    findState.open(picked);
+  }, [findState]);
+
+  const closeFindToTextarea = useCallback(() => {
+    const active = activeIndex >= 0 ? matches[activeIndex] : undefined;
+    findState.close();
+    const text = textRef.current;
+    if (!text) return;
+    if (active) {
+      text.setSelectionRange(active.from, active.to);
+    }
+    text.focus();
+  }, [activeIndex, findState, matches]);
+
+  const pushMarkdownReplace = useCallback(
+    (nextValue: string, afterSel: readonly [number, number]) => {
+      const text = textRef.current;
+      const beforeSel: readonly [number, number] = [
+        text?.selectionStart ?? 0,
+        text?.selectionEnd ?? 0,
+      ];
+      replaceUndoRef.current = [
+        ...replaceUndoRef.current.slice(-49),
+        { before: value, after: nextValue, beforeSel, afterSel },
+      ];
+      replaceRedoRef.current = [];
+      props.onChange(nextValue);
+    },
+    [props, value],
+  );
+
+  const undoMarkdownReplace = useCallback((): boolean => {
+    const top = replaceUndoRef.current.at(-1);
+    if (!top || top.after !== value) return false;
+    replaceUndoRef.current = replaceUndoRef.current.slice(0, -1);
+    replaceRedoRef.current = [...replaceRedoRef.current.slice(-49), top];
+    preferFromRef.current = top.beforeSel[0];
+    findState.setStatusMessage(null);
+    props.onChange(top.before);
+    return true;
+  }, [findState, props, value]);
+
+  const redoMarkdownReplace = useCallback((): boolean => {
+    const top = replaceRedoRef.current.at(-1);
+    if (!top || top.before !== value) return false;
+    replaceRedoRef.current = replaceRedoRef.current.slice(0, -1);
+    replaceUndoRef.current = [...replaceUndoRef.current.slice(-49), top];
+    preferFromRef.current = top.afterSel[0];
+    findState.setStatusMessage(null);
+    props.onChange(top.after);
+    return true;
+  }, [findState, props, value]);
+
+  const replaceCurrentInMarkdown = useCallback(() => {
+    if (props.readOnly) return;
+    const match = activeIndex >= 0 ? matches[activeIndex] : undefined;
+    if (!match) return;
+    const nextValue = value.slice(0, match.from) + findState.replacement + value.slice(match.to);
+    const afterPos = match.from + findState.replacement.length;
+    preferFromRef.current = afterPos;
+    pushMarkdownReplace(nextValue, [afterPos, afterPos]);
+    findState.setStatusMessage("1 replaced");
+  }, [activeIndex, findState, matches, props.readOnly, pushMarkdownReplace, value]);
+
+  const replaceAllInMarkdown = useCallback(() => {
+    if (props.readOnly || matches.length === 0) return;
+    let nextValue = "";
+    let cursorPos = 0;
+    for (const match of matches) {
+      nextValue += value.slice(cursorPos, match.from) + findState.replacement;
+      cursorPos = match.to;
+    }
+    nextValue += value.slice(cursorPos);
+    preferFromRef.current = 0;
+    pushMarkdownReplace(nextValue, [0, 0]);
+    findState.setStatusMessage(`${matches.length} replaced`);
+  }, [findState, matches, props.readOnly, pushMarkdownReplace, value]);
+
+  const findOpenRef = useRef(findState.isOpen);
+  findOpenRef.current = findState.isOpen;
+  const openFindRef = useRef(openFindFromTextarea);
+  openFindRef.current = openFindFromTextarea;
+  const stepMatchesRef = useRef(stepMatches);
+  stepMatchesRef.current = stepMatches;
+
+  useEffect(() => {
+    return registerEditorFind({
+      getContainer: () => frameRef.current,
+      open: () => openFindRef.current(),
+      step: (forward) => {
+        if (!findOpenRef.current) return false;
+        stepMatchesRef.current(forward);
+        return true;
+      },
+      isOpen: () => findOpenRef.current,
+    });
+  }, []);
 
   useLayoutEffect(() => {
     const { cursor, autoFocus, find, openingToken } = firstRef.current;
@@ -488,6 +940,7 @@ function MarkdownText(props: ModeProps) {
     goToLine: (line) =>
       putCursor(textRef.current, value.split("\n").slice(0, line).join("\n").length),
     findText: (query) => selectMatchInTextarea(textRef.current, query),
+    openFind: () => openFindFromTextarea(),
   }));
 
   function onSwitch() {
@@ -496,9 +949,61 @@ function MarkdownText(props: ModeProps) {
     props.onSwitch({ place, hadFocus: text !== null && text === document.activeElement });
   }
 
+  function onFrameKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (findState.isOpen && event.key === "Escape" && !event.defaultPrevented && !isModalOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeFindToTextarea();
+      return;
+    }
+    const key = resolveShortcutKey(event);
+    if (hasMod(event) && !event.altKey && !event.shiftKey && key === "f") {
+      event.preventDefault();
+      event.stopPropagation();
+      openFindFromTextarea();
+      return;
+    }
+    if (findState.isOpen && hasMod(event) && !event.altKey && key === "g") {
+      event.preventDefault();
+      event.stopPropagation();
+      stepMatches(!event.shiftKey);
+    }
+  }
+
   return (
     <EditorFrame
+      frameRef={frameRef}
       compact={props.compact}
+      onKeyDown={onFrameKeyDown}
+      findBar={
+        findState.isOpen && (
+          <EditorFindBar
+            query={findState.query}
+            replacement={findState.replacement}
+            matchCase={findState.matchCase}
+            activeMatch={activeIndex >= 0 ? activeIndex + 1 : 0}
+            totalMatches={matches.length}
+            statusMessage={findState.statusMessage}
+            readOnly={props.readOnly}
+            focusTick={findState.focusTick}
+            onQueryChange={findState.setQuery}
+            onReplacementChange={findState.setReplacement}
+            onToggleMatchCase={findState.toggleMatchCase}
+            onNext={() => stepMatches(true)}
+            onPrevious={() => stepMatches(false)}
+            onReplace={replaceCurrentInMarkdown}
+            onReplaceAll={replaceAllInMarkdown}
+            onUndo={() => {
+              void undoMarkdownReplace();
+            }}
+            onRedo={() => {
+              void redoMarkdownReplace();
+            }}
+            onClose={closeFindToTextarea}
+          />
+        )
+      }
       toolbar={
         <ToolbarFrame>
           <span className="mr-auto px-1.5 font-mono text-2xs text-ink-muted">
@@ -517,14 +1022,37 @@ function MarkdownText(props: ModeProps) {
         placeholder={props.placeholder}
         {...(props.readOnly ? {} : { ...files.dropZone, onPaste: files.onPaste })}
         onChange={(event) => {
+          replaceRedoRef.current = [];
           props.onChange(event.target.value);
           linkSuggestions.syncCaret(event.currentTarget);
+          syncSelection(event.currentTarget);
         }}
-        onSelect={(event) => linkSuggestions.syncCaret(event.currentTarget)}
-        onClick={(event) => linkSuggestions.syncCaret(event.currentTarget)}
+        onSelect={(event) => {
+          linkSuggestions.syncCaret(event.currentTarget);
+          syncSelection(event.currentTarget);
+        }}
+        onKeyUp={(event) => syncSelection(event.currentTarget)}
+        onMouseUp={(event) => syncSelection(event.currentTarget)}
+        onClick={(event) => {
+          linkSuggestions.syncCaret(event.currentTarget);
+          syncSelection(event.currentTarget);
+        }}
         onBlur={linkSuggestions.onBlur}
         onKeyDown={(event) => {
           if (linkSuggestions.onKeyDown(event)) return;
+          if (matchesShortcut(event, "mod+Z") && undoMarkdownReplace()) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+          const isRedo =
+            matchesShortcut(event, "mod+shift+Z") ||
+            (!isApplePlatform() && matchesShortcut(event, "mod+Y"));
+          if (isRedo && redoMarkdownReplace()) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
           if (
             (event.metaKey || event.ctrlKey) &&
             !event.altKey &&
@@ -566,21 +1094,35 @@ function selectMatchInTextarea(text: HTMLTextAreaElement | null, query: string):
   text.focus();
 }
 
-function EditorFrame(props: { compact?: boolean; toolbar: ReactNode; children: ReactNode }) {
-  const toolbar = props.toolbar && (
-    <div
-      className={`@container sticky z-20 border-border-subtle bg-surface-elevated p-1.5 ${
-        props.compact
-          ? "-bottom-(--page-space) rounded-b-lg border-t"
-          : "-top-(--page-space) rounded-t-lg border-b"
-      }`}
-    >
+function EditorFrame(props: {
+  frameRef?: RefObject<HTMLDivElement | null>;
+  compact?: boolean;
+  toolbar: ReactNode;
+  findBar?: ReactNode;
+  onKeyDown?: (event: KeyboardEvent<HTMLDivElement>) => void;
+  children: ReactNode;
+}) {
+  const bottomToolbar = props.compact && props.toolbar && (
+    <div className="@container sticky -bottom-(--page-space) z-20 rounded-b-lg border-t border-border-subtle bg-surface-elevated p-1.5">
       {props.toolbar}
     </div>
   );
   return (
-    <div className="rounded-lg border border-border-subtle bg-surface-elevated focus-within:border-border-strong">
-      {!props.compact && toolbar}
+    // biome-ignore lint/a11y/noStaticElementInteractions: catches editor shortcuts (⌘F, ⌘G, Esc) bubbling from the text area and toolbar
+    <div
+      ref={props.frameRef}
+      onKeyDown={props.onKeyDown}
+      className="rounded-lg border border-border-subtle bg-surface-elevated focus-within:border-border-strong"
+    >
+      {!props.compact && (props.toolbar || props.findBar) && (
+        <div className="@container sticky -top-(--page-space) z-20 rounded-t-lg bg-surface-elevated">
+          {props.toolbar && (
+            <div className="rounded-t-lg border-b border-border-subtle p-1.5">{props.toolbar}</div>
+          )}
+          {props.findBar}
+        </div>
+      )}
+      {props.compact && props.findBar && <div className="rounded-t-lg">{props.findBar}</div>}
       <div
         className={`relative ${
           props.compact
@@ -590,7 +1132,7 @@ function EditorFrame(props: { compact?: boolean; toolbar: ReactNode; children: R
       >
         {props.children}
       </div>
-      {props.compact && toolbar}
+      {bottomToolbar}
     </div>
   );
 }
