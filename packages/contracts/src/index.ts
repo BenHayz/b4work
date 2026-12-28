@@ -2172,6 +2172,15 @@ export const BackupOffsiteSyncFailureSchema = z.object({
   error: z.string(),
 });
 
+export const BackupOffsiteCopyProgressSchema = z.object({
+  phase: z.enum(["preparing", "backups", "files"]),
+  copiedBackups: z.number().int().min(0),
+  totalBackups: z.number().int().min(0),
+  copiedFiles: z.number().int().min(0),
+  totalFiles: z.number().int().min(0),
+});
+export type BackupOffsiteCopyProgress = z.infer<typeof BackupOffsiteCopyProgressSchema>;
+
 export const BackupOffsiteSyncResultSchema = z.object({
   targetDir: z.string(),
   copied: z.array(z.string()),
@@ -2181,6 +2190,10 @@ export const BackupOffsiteSyncResultSchema = z.object({
   failed: z.array(BackupOffsiteSyncFailureSchema),
   syncedAt: z.string(),
   createdFolder: z.boolean().optional(),
+  /** True when backups landed and attached files continue copying in the background. */
+  filesInProgress: z.boolean().optional(),
+  /** Live progress snapshot when files continue copying in the background. */
+  copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
 });
 export type BackupOffsiteSyncResult = z.infer<typeof BackupOffsiteSyncResultSchema>;
 
@@ -2198,6 +2211,12 @@ export const BackupOffsiteStatusSchema = z.object({
   syncedFiles: z.number().int().min(0),
   destinationAccessible: z.boolean(),
   canPickFolder: z.boolean(),
+  /** Live reason when the folder isn't accessible or isn't answering right now. */
+  statusError: z.string().nullable().optional(),
+  /** True when attached file presence could not be verified, so missing file counts must not be shown. */
+  filesCountUnknown: z.boolean().optional(),
+  /** Live progress when a copy into this folder is currently running. */
+  copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
 });
 export type BackupOffsiteStatus = z.infer<typeof BackupOffsiteStatusSchema>;
 

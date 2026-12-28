@@ -270,7 +270,9 @@ export async function runScheduledRoutine(
           const offsite = core.getBackupOffsiteConfig();
           if (backup && offsite.dir && offsite.autoCopy) {
             try {
-              const { copied, copiedFiles, failed } = await syncBackupsToOffsiteDir(core);
+              const { copied, copiedFiles, failed } = await syncBackupsToOffsiteDir(core, {
+                signal: options.signal,
+              });
               if (failed.length > 0) {
                 summary += `, but ${failed.length} could not be copied to your other folder`;
               } else if (created) {

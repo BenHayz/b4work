@@ -12,6 +12,7 @@ export function useBackupNow() {
     meta: { showsOwnError: true },
     onSuccess: ({ offsiteSync, offsiteError }) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.backups() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.backupOffsite() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.routines() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
       const copyProblem = offsiteError ?? offsiteSync?.failed[0]?.error;
@@ -19,6 +20,13 @@ export function useBackupNow() {
         toast.push({
           tone: "error",
           message: `Backup saved, but it could not be copied to your other folder: ${copyProblem}`,
+        });
+        return;
+      }
+      if (offsiteSync?.filesInProgress) {
+        toast.push({
+          tone: "success",
+          message: "Backup saved. Copying your files to your other folder…",
         });
         return;
       }

@@ -195,6 +195,7 @@ import { buildSafeFtsQuery, type ItemRow, mapItemRow } from "./mappers.ts";
 import { summarizeDays } from "./metrics.ts";
 import { resolveSafeMirrorDir } from "./mirrorPaths.ts";
 import * as modulesDomain from "./modules.ts";
+import { cancelOffsiteWorkersForDb } from "./offsiteWorkerClient.ts";
 import * as pagesDomain from "./pages.ts";
 import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pinsDomain from "./pins.ts";
@@ -316,6 +317,7 @@ export class B4WorkCore {
   }
 
   close(): void {
+    cancelOffsiteWorkersForDb(this.dbPath);
     this.conn.close();
   }
 
@@ -436,6 +438,7 @@ export class B4WorkCore {
       dateKey?: string;
       activeCommands?: CommandDescriptor[];
       backupHomeDir?: string;
+      checkOffsiteFilesystem?: boolean;
     } = {},
   ): BootstrapPayload {
     return bootstrapDomain.getBootstrap(this.ctx, options);
@@ -1808,7 +1811,7 @@ export class B4WorkCore {
 
   setBackupOffsiteConfig(
     input: { dir?: string | null; autoCopy?: boolean; computerName?: string },
-    options: MutationOptions & { homeDir?: string } = {},
+    options: MutationOptions & { homeDir?: string; skipFsValidation?: boolean } = {},
   ): BackupOffsiteConfig {
     if (options.actor && options.actor.type !== "user") {
       throw new B4WorkError(
@@ -1824,9 +1827,11 @@ export class B4WorkCore {
         nextDir = null;
         dirChanged = current.dir !== null;
       } else {
-        const safeDir = validateBackupOffsiteSetupDir(input.dir, this.dbPath, {
-          homeDir: options.homeDir,
-        });
+        const safeDir = options.skipFsValidation
+          ? input.dir.trim()
+          : validateBackupOffsiteSetupDir(input.dir, this.dbPath, {
+              homeDir: options.homeDir,
+            });
         nextDir = safeDir;
         dirChanged = current.dir !== safeDir;
       }
