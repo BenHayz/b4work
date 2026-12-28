@@ -1,9 +1,10 @@
 import type { Alert, BootstrapPayload, FocusSession } from "@b4work/contracts";
+import { OPEN_ENDED_CHECKIN_MINUTES } from "@b4work/contracts/focus";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { areAgentsOn } from "./agents.ts";
 import { playChime } from "./chime.ts";
-import { computeFocusCountdown } from "./focusFormat.ts";
+import { computeFocusCountdown, focusLabel } from "./focusFormat.ts";
 import { isListening } from "./listeningTab.ts";
 import { isModuleOn } from "./modules.ts";
 import { inOneWindow, takeBackNotification, tellUser } from "./notifications.ts";
@@ -38,16 +39,38 @@ export function useNotifications(
 }
 
 function useFocusEnd(session: FocusSession | null): void {
-  const { id, label, startedAt, plannedMinutes } = session ?? {};
+  const { id, label, startedAt, plannedMinutes, status, pausedAt, pausedMs, checkedInAt } =
+    session ?? {};
   // biome-ignore lint/correctness/useExhaustiveDependencies: the session is a new object each time
   useEffect(() => {
     if (!session) return;
-    const { remainingSec } = computeFocusCountdown(session, Date.now());
-    if (remainingSec === 0) return;
+    const state = computeFocusCountdown(session, Date.now());
+    if (state.isPaused) return;
+
+    if (state.isOpenEnded) {
+      if (state.msUntilCheckIn === null || state.msUntilCheckIn === 0) return;
+      const timer = setTimeout(() => {
+        if (!isListening()) return;
+        const hours = Math.round(OPEN_ENDED_CHECKIN_MINUTES / 60);
+        const checkIn = `focus-checkin:${id}:${pausedMs ?? 0}`;
+        void tellUser({
+          id: checkIn,
+          topic: "focus",
+          title: "Still focusing?",
+          text: `${focusLabel(session)} — ${hours} hours so far`,
+        });
+      }, state.msUntilCheckIn);
+      return () => {
+        clearTimeout(timer);
+        takeBackNotification("focus");
+      };
+    }
+
+    if (state.remainingMs === null || state.remainingMs === 0) return;
     const timer = setTimeout(() => {
-      // Someone may have stopped it in another tab
+      // Someone may have stopped or paused it in another tab
       if (!isListening()) return;
-      const end = `focus:${id}:${plannedMinutes}`;
+      const end = `focus:${id}:${plannedMinutes}:${pausedMs ?? 0}`;
       void inOneWindow(`chime:${end}`, playChime);
       void tellUser({
         id: end,
@@ -55,12 +78,12 @@ function useFocusEnd(session: FocusSession | null): void {
         title: "Focus time is over",
         text: label ?? "",
       });
-    }, remainingSec * 1000);
+    }, state.remainingMs);
     return () => {
       clearTimeout(timer);
       takeBackNotification("focus");
     };
-  }, [id, label, startedAt, plannedMinutes]);
+  }, [id, label, startedAt, plannedMinutes, status, pausedAt, pausedMs, checkedInAt]);
 }
 
 /** Where B4Work is an app, its icon says how much waits for the user. */

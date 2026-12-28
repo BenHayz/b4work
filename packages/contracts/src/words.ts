@@ -35,10 +35,12 @@ export function describeCounts(
   return new Intl.ListFormat("en").format(parts);
 }
 
-/** "552 KB" or "1.4 MB", matching Settings → Backups. */
+/** "552 KB", "1.4 MB", or "1.8 GB", matching Settings → Backups. */
 export function formatByteSize(bytes: number): string {
   const safe = Math.max(0, bytes);
   if (safe === 0) return "0 KB";
+  const gigabytes = safe / (1024 * 1024 * 1024);
+  if (gigabytes >= 1) return `${gigabytes.toFixed(1)} GB`;
   const megabytes = safe / (1024 * 1024);
   return megabytes < 1 ? `${Math.ceil(safe / 1024)} KB` : `${megabytes.toFixed(1)} MB`;
 }

@@ -22,6 +22,7 @@ import type {
   BulkUpdateItemsInput,
   BulkUpdateItemsResult,
   CalendarFeedTokenResponse,
+  CleanupUnusedFilesResult,
   CompleteOnboardingInput,
   CreateCycleInput,
   CreateFieldDefinitionInput,
@@ -52,6 +53,7 @@ import type {
   EveningDraft,
   EventLogEntry,
   FieldDefinition,
+  FileStorageSummary,
   FinishCycleInput,
   FinishCycleResult,
   FirstSteps,
@@ -512,6 +514,14 @@ export const api = {
       { method: "POST", headers: { "content-type": "application/octet-stream" }, body: content },
       { waitForRestart: true },
     ),
+
+  getFileStorage: () => apiFetch<{ storage: FileStorageSummary }>("/api/files/storage"),
+
+  cleanupUnusedFiles: () =>
+    apiFetch<CleanupUnusedFilesResult>("/api/files/cleanup", {
+      method: "POST",
+      body: "{}",
+    }),
 
   addSample: () => apiFetch<AddSampleResult>("/api/sample", { method: "POST", body: "{}" }),
 
@@ -1477,7 +1487,7 @@ export const api = {
       itemId?: string | null;
       spaceId?: string | null;
       label?: string;
-      plannedMinutes?: number;
+      plannedMinutes?: number | null;
     },
     options?: { batchId?: string },
   ) =>
@@ -1485,6 +1495,27 @@ export const api = {
       method: "POST",
       headers: batchHeaders(options),
       body: JSON.stringify(input),
+    }),
+
+  pauseFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/pause`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
+    }),
+
+  resumeFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/resume`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
+    }),
+
+  checkInFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/check-in`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
     }),
 
   completeFocus: (

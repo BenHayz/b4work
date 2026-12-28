@@ -6,10 +6,13 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { computeFocusCountdown, formatCountdownMmSs } from "../lib/focusFormat.ts";
+import { formatDocumentTitle } from "../lib/useDocumentTitle.ts";
 import { useNotifications } from "../lib/useNotifications.ts";
+import { FocusMenu } from "../modules/today/FocusMenu.tsx";
 import { FocusTimerButton } from "../shell/FocusTimerButton.tsx";
 import { FocusWindow } from "../shell/FocusWindow.tsx";
 import { AddFocusDialog, StartFocusDialog } from "../ui/FocusDialogs.tsx";
+import { FocusSessions } from "../ui/FocusSessions.tsx";
 import { makeBootstrap, makeFocusSession, makeItem, show } from "./fixtures.tsx";
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
@@ -452,6 +455,230 @@ describe("The focus timer", () => {
       vi.stubGlobal("navigator", Object.create(navigator, { locks }));
       await waitUntilTheEnd(3);
       expect(play).toHaveBeenCalledTimes(2);
+    });
+
+    it("follows a pause and moves the end chime back by the break duration (#115)", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-22T10:10:00.000Z"));
+      window.localStorage.setItem("b4work-focus-chime", "on");
+
+      // 25m timer started at 10:00, paused at 10:10 (15m remaining)
+      const running = makeFocusSession({
+        startedAt: "2026-12-22T10:00:00.000Z",
+        plannedMinutes: 25,
+      });
+      const paused = makeFocusSession({
+        startedAt: "2026-12-22T10:00:00.000Z",
+        plannedMinutes: 25,
+        status: "paused",
+        pausedAt: "2026-12-22T10:10:00.000Z",
+        pausedMs: 0,
+      });
+
+      const { rerender } = renderHook(
+        ({ session }: { session: FocusSession | null }) =>
+          useNotifications(makeBootstrap({ activeFocusSession: session }), vi.fn()),
+        { initialProps: { session: running as FocusSession | null } },
+      );
+
+      // Pause immediately; advancing 20 minutes (past the original 10:25 end) MUST NOT chime
+      rerender({ session: paused });
+      await act(() => vi.advanceTimersByTimeAsync(20 * 60_000));
+      expect(play).not.toHaveBeenCalled();
+
+      // Resume at 10:30 with 20m break -> new end is 10:45 (15m left)
+      const resumed = makeFocusSession({
+        startedAt: "2026-12-22T10:00:00.000Z",
+        plannedMinutes: 25,
+        status: "running",
+        pausedAt: null,
+        pausedMs: 20 * 60_000,
+      });
+      rerender({ session: resumed });
+      await act(() => vi.advanceTimersByTimeAsync(14 * 60_000));
+      expect(play).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(61_000));
+      expect(play).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("pause, overtime capture, and open-ended sessions (#115)", () => {
+    it("pauses and resumes from the sidebar button and freezes the displayed time", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-22T10:10:00.000Z"));
+      const running = makeFocusSession({
+        label: "Draft memo",
+        startedAt: "2026-12-22T10:00:00.000Z",
+        plannedMinutes: 25,
+      });
+      const paused: FocusSession = {
+        ...running,
+        status: "paused",
+        pausedAt: "2026-12-22T10:10:00.000Z",
+      };
+      const pauseSpy = vi.spyOn(api, "pauseFocus").mockResolvedValue({ session: paused });
+      const resumeSpy = vi
+        .spyOn(api, "resumeFocus")
+        .mockResolvedValue({ session: { ...running, pausedMs: 10 * 60_000 } });
+
+      const view = show(<FocusTimerButton session={running} onOpen={vi.fn()} />);
+      await act(async () => {
+        fireEvent.click(button("Pause focus timer"));
+        await Promise.resolve();
+      });
+      expect(pauseSpy).toHaveBeenCalledWith(running.id, BATCH);
+      view.unmount();
+
+      // While paused, advancing 10 minutes keeps the remaining time frozen at 15:00
+      show(<FocusTimerButton session={paused} onOpen={vi.fn()} />);
+      expect(button("Focus timer: Draft memo, paused, 15 minutes left").textContent).toContain(
+        "Paused · 15:00",
+      );
+      act(() => vi.advanceTimersByTime(10 * 60_000));
+      expect(button("Focus timer: Draft memo, paused, 15 minutes left").textContent).toContain(
+        "Paused · 15:00",
+      );
+      await act(async () => {
+        fireEvent.click(button("Resume focus timer"));
+        await Promise.resolve();
+      });
+      expect(resumeSpy).toHaveBeenCalledWith(paused.id, BATCH);
+    });
+
+    it("shows honest overtime choices when time is up and lets the user save either planned or elapsed minutes", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-22T11:10:00.000Z"));
+      const onClose = vi.fn();
+      const overtime = makeFocusSession({
+        label: "Write docs",
+        plannedMinutes: 25,
+        startedAt: "2026-12-22T10:00:00.000Z", // 70 minutes elapsed
+      });
+      const finish = vi.spyOn(api, "completeFocus").mockResolvedValue({
+        session: { ...overtime, status: "completed", actualMinutes: 70 },
+      });
+
+      const first = show(<FocusWindow session={overtime} onClose={onClose} onOpenItem={vi.fn()} />);
+      expect(screen.getByText("Time is up")).toBeTruthy();
+      expect(screen.getByText("25 minutes planned, 70 since you started.")).toBeTruthy();
+      expect(screen.getByLabelText("Minutes").getAttribute("placeholder")).toBe("25");
+      expect(button("Save 25 minutes")).toBeTruthy();
+      expect(button("Save 70 minutes")).toBeTruthy();
+
+      await act(async () => {
+        fireEvent.click(button("Save 70 minutes"));
+        await Promise.resolve();
+      });
+      expect(finish).toHaveBeenCalledWith(overtime.id, { actualMinutes: 70 }, BATCH);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      first.unmount();
+
+      // Forgotten 8-hour timer shows 8h elapsed, offers Save 25, never offers 480
+      const overnight = makeFocusSession({
+        label: "Overnight timer",
+        plannedMinutes: 25,
+        startedAt: "2026-12-22T03:10:00.000Z", // 8h = 480m
+      });
+      show(<FocusWindow session={overnight} onClose={vi.fn()} onOpenItem={vi.fn()} />);
+      expect(screen.getByText("25 minutes planned, 8h since you started.")).toBeTruthy();
+      expect(button("Save 25 minutes")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Save 480 minutes" })).toBeNull();
+    });
+
+    it("starts open-ended sessions from FocusMenu and counts up with a 3-hour check-in", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-22T13:05:00.000Z"));
+      const startSpy = vi.spyOn(api, "startFocus").mockResolvedValue({
+        session: makeFocusSession({ plannedMinutes: null, label: "Focus session" }),
+      });
+
+      const menuView = show(
+        <FocusMenu
+          bootstrap={makeBootstrap()}
+          dateKey="2026-12-22"
+          running={null}
+          onOpenTimer={vi.fn()}
+        />,
+      );
+      fireEvent.click(button("Focus"));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name: "Until I stop" }));
+        await Promise.resolve();
+      });
+      expect(startSpy).toHaveBeenCalledWith({ plannedMinutes: null }, BATCH);
+      menuView.unmount();
+
+      // Open-ended session running for 3h 05m shows count-up time and check-in prompt
+      const longOpen = makeFocusSession({
+        label: "Deep research",
+        plannedMinutes: null,
+        startedAt: "2026-12-22T10:00:00.000Z",
+      });
+      const checkInSpy = vi.spyOn(api, "checkInFocus").mockResolvedValue({
+        session: { ...longOpen, checkedInAt: "2026-12-22T13:05:00.000Z" },
+      });
+
+      show(<FocusWindow session={longOpen} onClose={vi.fn()} onOpenItem={vi.fn()} />);
+      expect(screen.getByRole("timer").textContent).toBe("185:00");
+      expect(screen.getByText("Still focusing?")).toBeTruthy();
+      expect(screen.getByText("It has been 3h 5m since you started.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "+5 minutes" })).toBeNull();
+      expect(screen.queryByRole("switch", { name: "Sound at the end" })).toBeNull();
+      expect(screen.getByLabelText("Minutes").getAttribute("placeholder")).toBe("180");
+
+      await act(async () => {
+        fireEvent.click(button("Still here"));
+        await Promise.resolve();
+      });
+      expect(checkInSpy).toHaveBeenCalledWith(longOpen.id);
+    });
+
+    it("shows break time inside a single completed session row and updates tab titles cleanly", () => {
+      const completedWithBreak = makeFocusSession({
+        label: "Write report",
+        status: "completed",
+        actualMinutes: 35,
+        pausedMs: 10 * 60_000,
+      });
+      show(<FocusSessions sessions={[completedWithBreak]} nameOf={(s) => s.label} />);
+      expect(screen.getByText("35m")).toBeTruthy();
+      expect(screen.getByText("Write report")).toBeTruthy();
+      expect(screen.getByText("with a break of 10m")).toBeTruthy();
+
+      const paused = makeFocusSession({
+        label: "Ship v1.9",
+        plannedMinutes: 25,
+        status: "paused",
+        startedAt: "2026-12-22T10:00:00.000Z",
+        pausedAt: "2026-12-22T10:10:00.000Z",
+      });
+      expect(
+        formatDocumentTitle({
+          pathname: "/today",
+          bootstrap: makeBootstrap({ activeFocusSession: paused }),
+          nowMs: Date.parse("2026-12-22T10:25:00.000Z"),
+        }),
+      ).toBe("(Paused 15:00) Ship v1.9 · B4Work");
+
+      const openEnded = makeFocusSession({
+        label: "Explore code",
+        plannedMinutes: null,
+        startedAt: "2026-12-22T10:00:00.000Z",
+      });
+      expect(
+        formatDocumentTitle({
+          pathname: "/today",
+          bootstrap: makeBootstrap({ activeFocusSession: openEnded }),
+          nowMs: Date.parse("2026-12-22T10:15:00.000Z"),
+        }),
+      ).toBe("(15:00) Explore code · B4Work");
+      expect(
+        formatDocumentTitle({
+          pathname: "/today",
+          bootstrap: makeBootstrap({ activeFocusSession: openEnded }),
+          nowMs: Date.parse("2026-12-22T13:05:00.000Z"),
+        }),
+      ).toBe("Still focusing? · B4Work");
     });
   });
 });
