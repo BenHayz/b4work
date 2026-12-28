@@ -1668,6 +1668,8 @@ export const api = {
         created: number;
         updated: number;
         skipped: number;
+        removed?: number;
+        unsupportedEvents?: string[];
         totalProcessed: number;
         batchId: string | null;
       };

@@ -1379,6 +1379,113 @@ describe("Settings", () => {
     expect(note.className).not.toContain("text-warning");
   });
 
+  it("offers a new Space named after the file or Linear team, keeps warnings readable after import, and shows removed/unsupported calendar events (#53, #54, #60, #40)", async () => {
+    const linearPreview: WorkspaceImportPreview = {
+      detectedFormat: "linear_csv",
+      counts: {
+        items: 3,
+        subtasks: 0,
+        spacesToCreate: 1,
+        labelsToCreate: 1,
+        pages: 0,
+        habits: 0,
+        skipped: 2,
+      },
+      skippedSummary: "2 archived cards",
+      undatedCompletedCount: 2,
+      suggestedSpaceName: "Website",
+      spaceNames: ["Website"],
+      labelNames: ["Relaunch"],
+      sampleItems: [],
+      warnings: [
+        '"Water the plants" gets no day, because "every 3rd Friday" isn\'t a date.',
+        "Left out from the file: Created dates (3 items).",
+      ],
+    };
+    const check = vi.spyOn(api, "previewImport").mockResolvedValue({ preview: linearPreview });
+    const commit = vi.spyOn(api, "commitImport").mockResolvedValue({
+      result: {
+        detectedFormat: "linear_csv",
+        batchId: "imp-lin",
+        created: { spaces: 1, labels: 1, items: 3, subtasks: 0, pages: 0, habits: 0 },
+        skipped: 0,
+        warnings: linearPreview.warnings,
+      },
+    });
+    const syncIcs = vi.spyOn(api, "syncIcs").mockResolvedValue({
+      result: {
+        connector: "ics",
+        created: 0,
+        updated: 1,
+        skipped: 2,
+        removed: 2,
+        unsupportedEvents: ["Hourly ping"],
+        totalProcessed: 3,
+        batchId: "ics-batch",
+      },
+    });
+    vi.spyOn(api, "getVaultMirrorConfig").mockResolvedValue({ dir: null });
+    openSettings("data");
+
+    // 1. Task import card: auto-selects New Space: Website for Linear CSV, shows warning count,
+    //    skippedSummary, undatedCompletedCount, and keeps warnings visible after import!
+    const importCard = within(screen.getByRole("region", { name: "Import tasks" }));
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"][accept*=".csv"]',
+    );
+    const linearFile = new File(["ID,Team,Title,Status\nWEB-1,Website,Test,Todo"], "Moving.csv", {
+      type: "text/csv",
+    });
+    fireEvent.change(fileInput as HTMLInputElement, { target: { files: [linearFile] } });
+
+    const previewRegion = within(
+      await importCard.findByRole("region", { name: "What would be added" }),
+    );
+    expect(previewRegion.getByText(/and skip 2 archived cards/)).toBeTruthy();
+    expect(
+      previewRegion.getByText("2 finished items have no date, so they aren't counted in Metrics."),
+    ).toBeTruthy();
+    expect(previewRegion.getByText("2 warnings")).toBeTruthy();
+
+    // Auto-switched Add to -> New Space: Website and re-checked with createSpaceName
+    await waitFor(() =>
+      expect(check).toHaveBeenLastCalledWith(
+        expect.objectContaining({ createSpaceName: "Website" }),
+      ),
+    );
+    expect((importCard.getByLabelText("New Space name") as HTMLInputElement).value).toBe("Website");
+
+    fireEvent.click(importCard.getByRole("button", { name: "Import" }));
+    await screen.findByText("Imported 3 items, 1 Space, and 1 label");
+    expect(commit).toHaveBeenCalledWith(expect.objectContaining({ createSpaceName: "Website" }));
+
+    // Warnings stay readable AFTER the import completes!
+    const afterWarnings = within(
+      await importCard.findByRole("region", { name: "Last import warnings" }),
+    );
+    expect(afterWarnings.getByText("2 warnings")).toBeTruthy();
+    expect(
+      afterWarnings.getByText(
+        '"Water the plants" gets no day, because "every 3rd Friday" isn\'t a date.',
+      ),
+    ).toBeTruthy();
+
+    // 2. Calendar import card: shows ", 2 removed" in toast and keeps unsupported RRULE notice visible!
+    const calCard = within(screen.getByRole("region", { name: "Import calendar events" }));
+    fireEvent.click(calCard.getByRole("button", { name: "Paste text" }));
+    fireEvent.change(calCard.getByLabelText("Text to import"), {
+      target: { value: "BEGIN:VCALENDAR\nEND:VCALENDAR" },
+    });
+    fireEvent.click(calCard.getByRole("button", { name: "Import events" }));
+    await screen.findByText("Calendar: 0 new, 1 updated, 2 unchanged, 2 removed");
+    expect(syncIcs).toHaveBeenCalled();
+    expect(
+      calCard.getByText(
+        "Left out 1 event that repeats in a way B4Work can't read yet: Hourly ping",
+      ),
+    ).toBeTruthy();
+  });
+
   it("configures Hours for a day under General using a text input with decimal validation and clear", async () => {
     const updateCapacity = vi
       .spyOn(api, "updateDailyCapacity")
