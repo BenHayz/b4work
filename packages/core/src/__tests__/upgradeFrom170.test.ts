@@ -97,7 +97,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(31);
+      expect(liveMigs).toBe(33);
 
       // Verify core:21 rebuilt item_comments cleanly (preserving foreign keys, rows, edited_at,
       // and allowing the new 'approved' kind) and created agent_item_reads.
@@ -109,7 +109,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           )
           .get(),
       ).toBeTruthy();
-      // Verify core:22 and core:23 added target_history_json, breaks, order positions, and daily targets cleanly
+      // Verify core:22 and core:24 added target_history_json, breaks, order positions, and daily targets cleanly
       const upgradedHabits = core.listHabits({ dateKey: "2026-12-26" });
       expect(
         upgradedHabits.every(

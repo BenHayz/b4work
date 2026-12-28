@@ -340,10 +340,8 @@ function DayForm(props: {
             <label className="flex items-center gap-1.5">
               <span>Amount</span>
               <input
-                type="number"
-                min="0"
-                max="1000000"
-                step="any"
+                type="text"
+                inputMode="decimal"
                 aria-label="Amount"
                 value={amountText}
                 onChange={(e) => setAmountDraft(e.target.value)}

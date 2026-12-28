@@ -368,7 +368,7 @@ describe("the search window", () => {
 });
 
 describe("adding an item", () => {
-  it("puts it where the page behind the window would show it", async () => {
+  it("puts it where the page behind the window would show it, stays open for more, and closes with Esc", async () => {
     const website = await addSpace("Website");
     await startAdding("/s/website");
     type("Draw a logo");
@@ -378,39 +378,49 @@ describe("adding an item", () => {
       "Add “Draw a logo” for today",
     ]);
     press("Enter");
-    const said = await message('Added "Draw a logo" to Website');
-    await isClosed();
+    const said = await message("Added “Draw a logo” to Website");
+    await waitFor(() => expect(field().value).toBe(""));
     const [logo] = await listItems();
     expect(logo).toMatchObject({ title: "Draw a logo", spaceId: website, scheduledFor: null });
     fireEvent.click(said.getByRole("button", { name: "Undo" }));
     await waitFor(async () => expect(await listItems()).toEqual([]));
+    press("Escape");
+    await isClosed();
     cleanup();
 
     await startAdding("/today");
     type("Buy milk");
     expect(names()).toEqual(["Add “Buy milk” for today", "Add “Buy milk” to Intake"]);
     press("Enter");
-    await message('Added "Buy milk" for today');
+    await message("Added “Buy milk” for today");
+    await waitFor(() => expect(field().value).toBe(""));
+    // Can add a second item right away without reopening C
+    type("Check the fuses");
+    press("Enter", { ctrlKey: true });
+    await message('Added "Check the fuses" for today');
+    await isClosed();
     cleanup();
 
     // Today shows other days as well
     await startAdding("/today?date=2026-12-24");
     type("Wrap the presents");
     press("Enter");
-    await message('Added "Wrap the presents" for Thu, Dec 24');
+    await message("Added “Wrap the presents” for Thu, Dec 24");
     cleanup();
 
     const { onOpenItem } = await startAdding("/pages");
     type("An idea");
     press("Enter");
-    const idea = await message('Added "An idea" to Intake');
+    const idea = await message("Added “An idea” to Intake");
     const items = await listItems();
     const added = (title: string) => items.find((each) => each.title === title);
     expect(added("Buy milk")).toMatchObject({ scheduledFor: TODAY, type: "task" });
+    expect(added("Check the fuses")).toMatchObject({ scheduledFor: TODAY, type: "task" });
     expect(added("Wrap the presents")).toMatchObject({ scheduledFor: "2026-12-24" });
     expect(added("An idea")).toMatchObject({ scheduledFor: null, type: "intake" });
     fireEvent.click(idea.getByRole("button", { name: "Open" }));
     expect(onOpenItem).toHaveBeenCalledWith(added("An idea")?.id);
+    await isClosed();
   });
 
   it("understands details in the text, and can take the text as it is", async () => {
@@ -423,13 +433,12 @@ describe("adding an item", () => {
     ]);
     screen.getByText("Priority: high");
     press("Enter");
-    await isClosed();
+    await message("Added “Call Sam” to Website for tomorrow");
+    await waitFor(() => expect(field().value).toBe(""));
     expect(await listItems()).toMatchObject([
       { title: "Call Sam", spaceId: website, scheduledFor: "2026-12-23", priority: "high" },
     ]);
 
-    fireEvent.keyDown(document.body, { key: "c" });
-    await screen.findByRole("combobox");
     type("Compare due:feb-3 vs due:feb-3");
     screen.getByText(/due:feb-3 wasn't understood as a date/i);
     type('Read "Dune"');
@@ -446,7 +455,7 @@ describe("adding an item", () => {
     type("Read “Tomorrow never dies” tomorrow");
     press("ArrowDown");
     press("Enter");
-    await isClosed();
+    await message("Added “Read “Tomorrow never dies” tomorrow” for today");
     expect((await listItems()).find(({ title }) => title.startsWith("Read"))).toMatchObject({
       title: "Read “Tomorrow never dies” tomorrow",
       scheduledFor: TODAY,
@@ -478,7 +487,8 @@ describe("adding an item", () => {
     expect(field().value).toBe("Buy milk");
     server.answerInstead = null;
     press("Enter");
-    await isClosed();
+    await message("Added “Buy milk” to Intake");
+    await waitFor(() => expect(field().value).toBe(""));
     expect((await listItems()).map(({ title }) => title)).toEqual(["Buy milk"]);
   });
 
@@ -487,16 +497,21 @@ describe("adding an item", () => {
     type("Buy milk");
     press("Enter");
     press("Enter");
-    await isClosed();
+    await message("Added “Buy milk” to Intake");
+    await waitFor(() => expect(field().value).toBe(""));
     expect(await listItems()).toHaveLength(1);
   });
 
-  it("starts with the text of a link, and waits for Enter", async () => {
+  it("starts with the text of a link, waits for Enter, and closes once confirmed", async () => {
     await openFrame("/today", { linkedCapture: "Buy milk tomorrow" });
     expect(
       (await screen.findByRole<HTMLInputElement>("combobox", { name: "Add an item" })).value,
     ).toBe("Buy milk tomorrow");
     expect(await listItems()).toEqual([]);
+    press("Enter");
+    await message('Added "Buy milk" for tomorrow');
+    await isClosed();
+    expect(await listItems()).toMatchObject([{ title: "Buy milk", scheduledFor: "2026-12-23" }]);
   });
 
   it("explains what can be in the line, and where the item goes", async () => {

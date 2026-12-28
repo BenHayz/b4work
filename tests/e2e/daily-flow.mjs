@@ -542,7 +542,8 @@ async function run() {
     const newItem = page.getByRole("combobox", { name: "Add an item" });
     await newItem.fill("Audit launch notes #work tomorrow p1 @me");
     await page.getByRole("option", { name: /^Add “Audit launch notes” to Work for/ }).click();
-    await page.getByText(/Added "Audit launch notes" to Work/).waitFor();
+    await page.getByText(/Added [“"]Audit launch notes[”"] to Work/).waitFor();
+    await page.keyboard.press("Escape");
     const smartList = await fetch(`${baseUrl}/api/items?spaceId=${workSpace.space.id}`, {
       headers: { authorization: `Bearer ${token}` },
     }).then((r) => r.json());

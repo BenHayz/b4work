@@ -112,6 +112,11 @@ test("C adds something to the page that is open", async (t) => {
     .getByRole("option", { name: /^Add “Draw the logo” to Website for tomorrow/ })
     .waitFor();
   await page.keyboard.press("Enter");
+  await window.getByText("Added “Draw the logo” to Website for tomorrow").waitFor();
+  await page.waitForFunction(
+    () => document.querySelector('dialog[open] input[role="combobox"]')?.value === "",
+  );
+  await page.keyboard.press("Escape");
   await window.waitFor({ state: "detached" });
   // It shows up on the page at once
   await page.getByRole("button", { name: "Draw the logo", exact: true }).waitFor();
@@ -120,6 +125,74 @@ test("C adds something to the page that is open", async (t) => {
     items.map((item) => [item.title, item.spaceId, item.priority, item.scheduledFor]),
     [["Draw the logo", space.id, "high", "2026-12-23"]],
   );
+});
+
+test("C takes a second title cleanly and closing C never runs list shortcuts before moving the cursor (#28)", async (t) => {
+  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { space } = await api("POST", "/api/spaces", { name: "Shed", template: "project" });
+  const existing = [];
+  for (const title of ["Wire the lamp", "Lay the boards", "Fit the hatch"]) {
+    existing.push((await api("POST", "/api/items", { title, spaceId: space.id })).item);
+  }
+  await page.goto(`${baseUrl}/s/shed?view=list`, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Fit the hatch", exact: true }).waitFor();
+
+  // Put cursor on the second item, press C, add a first title, pause, then type more titles
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await page.keyboard.press("c");
+  const dialog = page.getByRole("dialog", { name: "Add an item" });
+  const field = dialog.getByRole("combobox", { name: "Add an item" });
+  await field.and(page.locator(":focus")).waitFor();
+
+  await page.keyboard.type("Buy nails");
+  await page.keyboard.press("Enter");
+  await dialog.getByText("Added “Buy nails” to Shed").waitFor();
+  await page.waitForFunction(
+    () => document.querySelector('dialog[open] input[role="combobox"]')?.value === "",
+  );
+
+  // Pause like someone thinking of the next task, then type three more titles (including C-initial)
+  await page.waitForTimeout(1200);
+  for (const title of ["Get the extra timber", "Take the bins out", "Check the fuses"]) {
+    await page.keyboard.type(title);
+    await page.keyboard.press("Enter");
+    await dialog.getByText(`Added “${title}” to Shed`).waitFor();
+    await page.waitForFunction(
+      () => document.querySelector('dialog[open] input[role="combobox"]')?.value === "",
+    );
+  }
+
+  // Close with Escape, pause past the 1s disappearing-field window, then type without pressing J/K:
+  // list shortcuts must still stay quiet until the cursor moves
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.waitForTimeout(1200);
+  await page.keyboard.type("Get the extra timber");
+
+  assert.equal(await page.getByRole("complementary", { name: "Item" }).count(), 0);
+  const { items } = await api("GET", `/api/items?spaceId=${space.id}&includeCompleted=true`);
+  const titles = items.map((item) => item.title);
+  for (const expected of [
+    "Buy nails",
+    "Get the extra timber",
+    "Take the bins out",
+    "Check the fuses",
+  ]) {
+    assert.ok(
+      titles.includes(expected),
+      `Missing added item "${expected}" in ${JSON.stringify(titles)}`,
+    );
+  }
+  assert.ok(!titles.includes("heck the fuses"), "Leading C must not be eaten by shortcut");
+
+  for (const original of existing) {
+    const fresh = (await api("GET", `/api/items/${original.id}`)).item;
+    assert.equal(fresh.archivedAt, null, `"${original.title}" should not be archived`);
+    assert.equal(fresh.completedAt, null, `"${original.title}" should not be completed`);
+    assert.equal(fresh.scheduledFor, null, `"${original.title}" should not be scheduled`);
+    assert.equal(fresh.priority, "none", `"${original.title}" should not change priority`);
+  }
 });
 
 test("the keyboard leads to every place", async (t) => {

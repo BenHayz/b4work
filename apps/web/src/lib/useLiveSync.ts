@@ -304,6 +304,16 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
         reload(queryKeys.routines());
         reload(queryKeys.backups());
       }
+      if (
+        hasWildcard ||
+        types.has("item") ||
+        types.has("page") ||
+        types.has("comment") ||
+        types.has("space") ||
+        types.has("page_template")
+      ) {
+        reload(queryKeys.fileStorage());
+      }
       if (hasWildcard) {
         reload(queryKeys.mirrorConfig());
       }

@@ -101,7 +101,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
       expect(must(subCounts, "paintCounter subtask counts").completed).toBe(2);
       expect(must(subCounts, "paintCounter subtask counts").total).toBe(4);
 
-      // Habit weekly target history (core:22) and core:23 columns (position, breaks, dailyTarget, unit)
+      // Habit weekly target history (core:22) and core:24 columns (position, breaks, dailyTarget, unit)
       const upgradedHabits = core.listHabits({ dateKey: "2026-12-28" });
       expect(new Set(upgradedHabits.map((h) => h.habit.position)).size).toBe(upgradedHabits.length);
       expect(
@@ -214,7 +214,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
     const dir = makeTempDir();
     const dbPath = load180FixtureDb(dir);
 
-    // v1.8.0 fixture holds 30 migrations; core:23 (habit breaks, custom order, numeric targets) is pending
+    // v1.8.0 baseline (30 migrations) has pending upgrades (core:23, today:2, core:24)
     const hashBefore = sha256(dbPath);
     expect(() => new B4WorkCore(dbPath)).toThrow(OLDER_SCHEMA_ERROR_MESSAGE);
     expect(sha256(dbPath)).toBe(hashBefore);
@@ -237,7 +237,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(31);
+      expect(liveMigs).toBe(33);
       const habits = core.listHabits({ dateKey: "2026-12-28", includeArchived: true });
       expect(habits.length).toBeGreaterThanOrEqual(2);
       expect(new Set(habits.map((h) => h.habit.position)).size).toBe(habits.length);

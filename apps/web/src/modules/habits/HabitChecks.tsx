@@ -178,10 +178,8 @@ function NumericHabitCheck(props: {
         }}
       >
         <input
-          type="number"
-          min="0"
-          max="1000000"
-          step="any"
+          type="text"
+          inputMode="decimal"
           placeholder="Add"
           aria-label={`Add amount for ${habit.title}`}
           value={addText}

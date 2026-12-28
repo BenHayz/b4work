@@ -784,8 +784,8 @@ describe("Today", () => {
       expect(screen.queryByText("Meditate")).toBeNull();
 
       // Typing 20 into the input and clicking "+" logs 30 (completing the goal!)
-      const input = screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: "Amount to add for Push-ups",
+      const input = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Add amount for Push-ups",
       });
       fireEvent.change(input, { target: { value: "20" } });
       fireEvent.click(button("Add to Push-ups"));

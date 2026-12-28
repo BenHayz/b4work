@@ -148,6 +148,7 @@ export interface ProposalRow {
   resolved_by: string | null;
   idempotency_key: string | null;
   tainted: number;
+  based_on_item_id?: string | null;
   result_json: string | null;
   error: string | null;
   created_at: string;
@@ -304,6 +305,9 @@ export const REVERSIBLE_ACTIONS = new Set([
   "label.updated",
   "label.deleted",
   "focus.started",
+  "focus.paused",
+  "focus.resumed",
+  "focus.checked_in",
   "focus.extended",
   "focus.completed",
   "focus.canceled",
@@ -663,6 +667,7 @@ export function mapProposalRow(row: ProposalRow): Proposal {
     resolvedBy: row.resolved_by,
     idempotencyKey: row.idempotency_key,
     tainted: Boolean(row.tainted),
+    basedOnItemId: row.based_on_item_id ?? null,
     result: row.result_json ? safeJsonParse(row.result_json, null) : null,
     error: row.error,
     createdAt: row.created_at,

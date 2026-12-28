@@ -44,6 +44,7 @@ import {
   type SpaceTemplate,
   type Status,
   type StatusGroup,
+  shiftDateKey,
   validateItemLinkUrl,
   type WaitingOn,
   type WorkspaceImportCommitResult,
@@ -62,6 +63,7 @@ import {
   normalizeLabelName,
   sanitizeLabelColor,
 } from "@b4work/contracts/labels";
+import { isOpenGroup, statusKind, subtaskStatusName } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import { resolveEffectiveModules, SPACE_TEMPLATES } from "@b4work/modules";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
@@ -69,7 +71,7 @@ import { B4WorkError } from "./errors.ts";
 import { isValidExplicitEntityId } from "./ids.ts";
 import { isStashedFieldKey, randomFieldKey, toIdRange } from "./mappers.ts";
 import { MAX_SMART_VIEWS } from "./smartViews.ts";
-import { allocateFreeFieldKey } from "./spaces.ts";
+import { allocateFreeFieldKey, type InitialSpaceStatusSpec } from "./spaces.ts";
 
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024; // 2 MiB (third-party formats)
 export const MAX_B4WORK_JSON_IMPORT_BYTES = 100 * 1024 * 1024; // 100 MiB (B4Work JSON export)
@@ -249,21 +251,47 @@ function sliceToLimit(raw: string, maxLength: number): string {
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const TRELLO_COLOR_HEX: Record<string, string> = {
+  green: "#10b981",
+  green_dark: "#059669",
+  green_light: "#34d399",
+  yellow: "#eab308",
+  yellow_dark: "#ca8a04",
+  yellow_light: "#facc15",
+  orange: "#f97316",
+  orange_dark: "#ea580c",
+  orange_light: "#fb923c",
   red: "#ef4444",
   red_dark: "#dc2626",
   red_light: "#f87171",
-  orange: "#f97316",
-  orange_dark: "#ea580c",
-  yellow: "#eab308",
-  green: "#10b981",
-  green_dark: "#059669",
-  lime: "#84cc16",
-  blue: "#3b82f6",
-  sky: "#06b6d4",
   purple: "#8b5cf6",
+  purple_dark: "#7c3aed",
+  purple_light: "#a78bfa",
+  blue: "#3b82f6",
+  blue_dark: "#2563eb",
+  blue_light: "#60a5fa",
+  sky: "#06b6d4",
+  sky_dark: "#0891b2",
+  sky_light: "#22d3ee",
+  lime: "#84cc16",
+  lime_dark: "#65a30d",
+  lime_light: "#a3e635",
   pink: "#ec4899",
+  pink_dark: "#db2777",
+  pink_light: "#f472b6",
   black: "#64748b",
+  black_dark: "#475569",
+  black_light: "#94a3b8",
 };
+
+function resolveTrelloColorHex(rawColor: unknown): string | undefined {
+  if (typeof rawColor !== "string") return undefined;
+  const norm = rawColor.trim().toLowerCase();
+  if (!norm) return undefined;
+  const exact = TRELLO_COLOR_HEX[norm];
+  if (exact) return exact;
+  const base = norm.replace(/_(?:dark|light)$/, "");
+  return TRELLO_COLOR_HEX[base];
+}
 
 interface PlannedFieldDef {
   key: string;
@@ -289,8 +317,9 @@ interface PlannedFocusSession {
   spaceRefKey: string | null;
   itemRefKey: string | null;
   label: string;
-  plannedMinutes: number;
+  plannedMinutes: number | null;
   actualMinutes: number;
+  pausedMs: number;
   status: "completed" | "canceled";
   dateKey: string;
   startedAt: string;
@@ -320,6 +349,7 @@ interface PlannedSpace {
   rawItemTemplates?: unknown[];
   savedViews?: PlannedSavedView[];
   fieldDefinitions?: PlannedFieldDef[];
+  initialStatuses?: InitialSpaceStatusSpec[];
 }
 
 interface PlannedLabel {
@@ -348,6 +378,8 @@ interface PlannedItem {
   estimatedMinutes?: number | null;
   daySlot?: DaySlot | null;
   completedAt: string | null;
+  /** True when an imported item is marked done without a completion date (excluded from Metrics). */
+  undatedCompletion?: boolean;
   archivedAt: string | null;
   repeatRule: RepeatRule | null;
   fields: Record<string, unknown>;
@@ -442,6 +474,8 @@ interface NormalizedImportPlan {
   inFile: PlanInFileCounts;
   truncated: boolean;
   skipped: number;
+  skippedSummary?: string;
+  suggestedSpaceName?: string;
   /** Data-loss / limit truncation / skipped-Space warnings ordered first. */
   lossWarnings: string[];
   warnings: string[];
@@ -654,6 +688,15 @@ function extractDateKey(raw: string | null | undefined): string | null {
     if (mon) return formatValidDateKey(Number(dmyNamed[3]), mon, Number(dmyNamed[1]));
   }
 
+  // 5. JS / Linear Date.toString() format ("Mon Jan 04 2027 00:00:00 GMT+0000 (Coordinated Universal Time)")
+  const jsDateMatch = trimmed.match(
+    /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+([A-Za-z]+)\s+(\d{1,2})\s+(\d{4})(?:$|\s)/i,
+  );
+  if (jsDateMatch) {
+    const mon = MONTH_NAME_MAP[(jsDateMatch[1] ?? "").toLowerCase()];
+    if (mon) return formatValidDateKey(Number(jsDateMatch[3]), mon, Number(jsDateMatch[2]));
+  }
+
   return null;
 }
 
@@ -666,6 +709,29 @@ function extractDateKey(raw: string | null | undefined): string | null {
 function parseStrictIsoTimestamp(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
+  const jsTsMatch = trimmed.match(
+    /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)\s+([A-Za-z]+)\s+(\d{1,2})\s+(\d{4})\s+(\d{2}):(\d{2}):(\d{2})\s+GMT([+-]\d{4})(?:\s*\([^)]*\))?$/i,
+  );
+  if (jsTsMatch) {
+    const mon = MONTH_NAME_MAP[(jsTsMatch[1] ?? "").toLowerCase()];
+    const year = Number(jsTsMatch[3]);
+    const day = Number(jsTsMatch[2]);
+    const h = Number(jsTsMatch[4]);
+    const min = Number(jsTsMatch[5]);
+    const sec = Number(jsTsMatch[6]);
+    const off = jsTsMatch[7] ?? "+0000";
+    const offH = Number(off.slice(1, 3));
+    const offM = Number(off.slice(3, 5));
+    const dk = mon ? formatValidDateKey(year, mon, day) : null;
+    if (dk && h <= 23 && min <= 59 && sec <= 59 && offH <= 23 && offM <= 59) {
+      const parsed = new Date(
+        `${dk}T${jsTsMatch[4]}:${jsTsMatch[5]}:${jsTsMatch[6]}${off.slice(0, 3)}:${off.slice(3, 5)}`,
+      );
+      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+    }
+    return null;
+  }
+
   // Accept ISO `T` (2-digit hour) or whitespace `\s+` (1-2 digit hour, e.g. `2026-12-25 9:00` or `2026-12-25  09:00`)
   const m = trimmed.match(
     /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2})|\s+(\d{1,2})):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:\s*(Z|UTC|[+-]\d{2}:?\d{2}))?$/i,
@@ -774,6 +840,581 @@ function toDueIso(raw: string | null | undefined): { dueAt: string; hadTimeOfDay
   };
 }
 
+const TODOIST_WEEKDAY_MAP: Record<string, number> = {
+  sun: 0,
+  sunday: 0,
+  mon: 1,
+  monday: 1,
+  tue: 2,
+  tues: 2,
+  tuesday: 2,
+  wed: 3,
+  weds: 3,
+  wednesday: 3,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  thursday: 4,
+  fri: 5,
+  friday: 5,
+  sat: 6,
+  saturday: 6,
+};
+
+function hourToDaySlot(hour24: number): DaySlot {
+  if (hour24 < 12) return "morning";
+  if (hour24 < 17) return "afternoon";
+  return "evening";
+}
+
+function extractDaySlotFromExplicitDate(raw: string): DaySlot | null {
+  const trimmed = raw.trim();
+  const ampm = trimmed.match(/(?:^|[T\s])(\d{1,2}):(\d{2})(?::\d{2})?\s*([aApP][mM])(?:\s|$)/);
+  if (ampm) {
+    const h12 = Number(ampm[1]);
+    const min = Number(ampm[2]);
+    if (h12 >= 1 && h12 <= 12 && min <= 59) {
+      const h24 = (h12 % 12) + ((ampm[3] ?? "").toLowerCase() === "pm" ? 12 : 0);
+      return hourToDaySlot(h24);
+    }
+    return null;
+  }
+  const isoTz = trimmed.match(
+    /^\d{4}-\d{2}-\d{2}[T\s](\d{1,2}):(\d{2})(?::\d{2}(?:\.\d{1,9})?)?\s*(Z|UTC)$/i,
+  );
+  if (isoTz) {
+    const parsed = parseStrictIsoTimestamp(trimmed);
+    if (parsed) {
+      return hourToDaySlot(new Date(parsed).getHours());
+    }
+    return null;
+  }
+  const h24Match = trimmed.match(/(?:[T\s])(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*[+-]\d{2}:?\d{2})?$/);
+  if (h24Match) {
+    const h = Number(h24Match[1]);
+    const min = Number(h24Match[2]);
+    if (h >= 0 && h <= 23 && min <= 59) {
+      return hourToDaySlot(h);
+    }
+  }
+  return null;
+}
+
+function stripTodoistTimeClause(raw: string): {
+  text: string;
+  daySlot: DaySlot | null;
+  invalidTime: boolean;
+} {
+  // Match `at 11:00`, `@ 13:00`, `at 3pm`, `@ 9:30 am`, or trailing `11:00` / `3pm`
+  const explicitAt = raw.match(/(?:^|\s)(?:at|@)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?=\s|$)/i);
+  if (explicitAt && explicitAt.index !== undefined) {
+    const hRaw = Number(explicitAt[1]);
+    const min = explicitAt[2] !== undefined ? Number(explicitAt[2]) : 0;
+    const meridiem = explicitAt[3]?.toLowerCase();
+    if (meridiem) {
+      if (hRaw < 1 || hRaw > 12 || min > 59) return { text: raw, daySlot: null, invalidTime: true };
+      const h24 = (hRaw % 12) + (meridiem === "pm" ? 12 : 0);
+      const rest =
+        `${raw.slice(0, explicitAt.index)} ${raw.slice(explicitAt.index + explicitAt[0].length)}`
+          .replace(/\s+/g, " ")
+          .trim();
+      return { text: rest, daySlot: hourToDaySlot(h24), invalidTime: false };
+    }
+    if (explicitAt[2] === undefined) {
+      return { text: raw, daySlot: null, invalidTime: true };
+    }
+    if (hRaw > 23 || min > 59) return { text: raw, daySlot: null, invalidTime: true };
+    const rest =
+      `${raw.slice(0, explicitAt.index)} ${raw.slice(explicitAt.index + explicitAt[0].length)}`
+        .replace(/\s+/g, " ")
+        .trim();
+    return { text: rest, daySlot: hourToDaySlot(hRaw), invalidTime: false };
+  }
+
+  const trailingTime = raw.match(/\s+(\d{1,2}):(\d{2})(?:\s*(am|pm))?$/i);
+  if (trailingTime && trailingTime.index !== undefined) {
+    const hRaw = Number(trailingTime[1]);
+    const min = Number(trailingTime[2]);
+    const meridiem = trailingTime[3]?.toLowerCase();
+    if (meridiem) {
+      if (hRaw < 1 || hRaw > 12 || min > 59) return { text: raw, daySlot: null, invalidTime: true };
+      const h24 = (hRaw % 12) + (meridiem === "pm" ? 12 : 0);
+      return {
+        text: raw.slice(0, trailingTime.index).trim(),
+        daySlot: hourToDaySlot(h24),
+        invalidTime: false,
+      };
+    }
+    if (hRaw > 23 || min > 59) return { text: raw, daySlot: null, invalidTime: true };
+    return {
+      text: raw.slice(0, trailingTime.index).trim(),
+      daySlot: hourToDaySlot(hRaw),
+      invalidTime: false,
+    };
+  }
+
+  const trailingAmPm = raw.match(/\s+(\d{1,2})\s*(am|pm)$/i);
+  if (trailingAmPm && trailingAmPm.index !== undefined) {
+    const hRaw = Number(trailingAmPm[1]);
+    const meridiem = (trailingAmPm[2] ?? "").toLowerCase();
+    if (hRaw < 1 || hRaw > 12) return { text: raw, daySlot: null, invalidTime: true };
+    const h24 = (hRaw % 12) + (meridiem === "pm" ? 12 : 0);
+    return {
+      text: raw.slice(0, trailingAmPm.index).trim(),
+      daySlot: hourToDaySlot(h24),
+      invalidTime: false,
+    };
+  }
+
+  return { text: raw, daySlot: null, invalidTime: false };
+}
+
+function dateKeyDow(dateKey: string): number {
+  const [y = 2026, m = 1, d = 1] = dateKey.split("-").map(Number);
+  return new Date(y, m - 1, d).getDay();
+}
+
+function nextWeekdayOnOrAfter(todayKey: string, targetDow: number): string {
+  const delta = (targetDow - dateKeyDow(todayKey) + 7) % 7;
+  return shiftDateKey(todayKey, delta);
+}
+
+function nextWeekdayStrictlyAfter(todayKey: string, targetDow: number): string {
+  const delta = (targetDow - dateKeyDow(todayKey) + 7) % 7 || 7;
+  return shiftDateKey(todayKey, delta);
+}
+
+function nextWorkdayOnOrAfter(todayKey: string): string {
+  const dow = dateKeyDow(todayKey);
+  if (dow === 6) return shiftDateKey(todayKey, 2);
+  if (dow === 0) return shiftDateKey(todayKey, 1);
+  return todayKey;
+}
+
+function nextMonthDayOnOrAfter(todayKey: string, dayNum: number): string | null {
+  if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31) return null;
+  const [y = 2026, m = 1] = todayKey.split("-").map(Number);
+  const daysThisMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const thisMonthKey = formatValidDateKey(y, m, Math.min(dayNum, daysThisMonth));
+  if (thisMonthKey && thisMonthKey >= todayKey) return thisMonthKey;
+  const nextMonth0 = m % 12;
+  const nextYear = m === 12 ? y + 1 : y;
+  const daysNextMonth = new Date(Date.UTC(nextYear, nextMonth0 + 1, 0)).getUTCDate();
+  return formatValidDateKey(nextYear, nextMonth0 + 1, Math.min(dayNum, daysNextMonth));
+}
+
+function nextMonthAndDayOnOrAfter(todayKey: string, month1: number, dayNum: number): string | null {
+  const [startYear = 2026] = todayKey.split("-").map(Number);
+  for (let offset = 0; offset <= 8; offset += 1) {
+    const dk = formatValidDateKey(startYear + offset, month1, dayNum);
+    if (dk && dk >= todayKey) return dk;
+  }
+  return null;
+}
+
+function parseTodoistWordDateOnly(expr: string, todayKey: string): string | null {
+  const trimmed = expr.trim();
+  if (!trimmed) return null;
+  const explicit = extractDateKey(trimmed);
+  if (explicit) return explicit;
+
+  const lower = trimmed.toLowerCase().replace(/\s+/g, " ");
+  if (lower === "today" || lower === "tod") return todayKey;
+  if (lower === "tomorrow" || lower === "tom" || lower === "tmrw") {
+    return shiftDateKey(todayKey, 1);
+  }
+  if (lower === "yesterday") return shiftDateKey(todayKey, -1);
+  if (lower === "next week") {
+    return nextWeekdayStrictlyAfter(todayKey, 1);
+  }
+  const nextDowMatch = lower.match(/^next\s+([a-z]+)$/);
+  if (nextDowMatch) {
+    const dow = TODOIST_WEEKDAY_MAP[nextDowMatch[1] ?? ""];
+    if (dow !== undefined) return nextWeekdayStrictlyAfter(todayKey, dow);
+  }
+  const bareDow = TODOIST_WEEKDAY_MAP[lower];
+  if (bareDow !== undefined) return nextWeekdayOnOrAfter(todayKey, bareDow);
+
+  const mdyNoYear = lower.match(/^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?$/);
+  if (mdyNoYear) {
+    const mon = MONTH_NAME_MAP[mdyNoYear[1] ?? ""];
+    if (mon) return nextMonthAndDayOnOrAfter(todayKey, mon, Number(mdyNoYear[2]));
+  }
+  const dmyNoYear = lower.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)$/);
+  if (dmyNoYear) {
+    const mon = MONTH_NAME_MAP[dmyNoYear[2] ?? ""];
+    if (mon) return nextMonthAndDayOnOrAfter(todayKey, mon, Number(dmyNoYear[1]));
+  }
+  return null;
+}
+
+function parseTodoistDate(
+  raw: string,
+  todayKey: string,
+): {
+  scheduledFor: string | null;
+  repeatRule: RepeatRule | null;
+  daySlot: DaySlot | null;
+  parsed: boolean;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { scheduledFor: null, repeatRule: null, daySlot: null, parsed: false };
+  }
+
+  // 1. Standard explicit date/datetime (`2027-01-05`, `2027-01-08 09:30`, `5 Jan 2027`, `Jan 5 2027`)
+  const explicitKey = extractDateKey(trimmed);
+  if (explicitKey) {
+    return {
+      scheduledFor: explicitKey,
+      repeatRule: null,
+      daySlot: extractDaySlotFromExplicitDate(trimmed),
+      parsed: true,
+    };
+  }
+
+  // 2. Strip optional Todoist time-of-day clause (`today at 11:00`, `every month @ 13:00`)
+  const { text: stripped, daySlot, invalidTime } = stripTodoistTimeClause(trimmed);
+  if (invalidTime || !stripped) {
+    return { scheduledFor: null, repeatRule: null, daySlot: null, parsed: false };
+  }
+
+  // Handle optional `starting <date>` suffix on repeating rules
+  let ruleBody = stripped;
+  let explicitStartDate: string | null = null;
+  const startingMatch = stripped.match(/^(.*?)\s+starting\s+(.+)$/i);
+  if (startingMatch) {
+    ruleBody = (startingMatch[1] ?? "").trim();
+    explicitStartDate = parseTodoistWordDateOnly((startingMatch[2] ?? "").trim(), todayKey);
+    if (!explicitStartDate) {
+      return { scheduledFor: null, repeatRule: null, daySlot: null, parsed: false };
+    }
+  }
+
+  const lower = ruleBody.toLowerCase().replace(/\s+/g, " ");
+
+  // 3. Repeating rules
+  if (lower === "daily") {
+    return {
+      scheduledFor: explicitStartDate ?? todayKey,
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      daySlot,
+      parsed: true,
+    };
+  }
+  if (lower === "weekdays" || lower === "workdays") {
+    return {
+      scheduledFor: explicitStartDate ?? nextWorkdayOnOrAfter(todayKey),
+      repeatRule: { frequency: "weekdays", interval: 1, from: "scheduled" },
+      daySlot,
+      parsed: true,
+    };
+  }
+  if (lower === "weekly") {
+    return {
+      scheduledFor: explicitStartDate ?? todayKey,
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      daySlot,
+      parsed: true,
+    };
+  }
+  if (lower === "monthly") {
+    return {
+      scheduledFor: explicitStartDate ?? todayKey,
+      repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+      daySlot,
+      parsed: true,
+    };
+  }
+  if (lower === "yearly" || lower === "annually") {
+    return {
+      scheduledFor: explicitStartDate ?? todayKey,
+      repeatRule: { frequency: "monthly", interval: 12, from: "scheduled" },
+      daySlot,
+      parsed: true,
+    };
+  }
+
+  const everyPrefix = lower.match(/^ev(?:ery)?(!?)\s+(.+)$/);
+  if (everyPrefix) {
+    const from: RepeatRule["from"] = everyPrefix[1] === "!" ? "completion" : "scheduled";
+    const rest = (everyPrefix[2] ?? "").trim();
+
+    if (rest === "day") {
+      return {
+        scheduledFor: explicitStartDate ?? todayKey,
+        repeatRule: { frequency: "daily", interval: 1, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+    if (rest === "other day") {
+      return {
+        scheduledFor: explicitStartDate ?? todayKey,
+        repeatRule: { frequency: "daily", interval: 2, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+    if (
+      rest === "weekday" ||
+      rest === "workday" ||
+      rest === "work day" ||
+      rest === "mon-fri" ||
+      rest === "monday to friday"
+    ) {
+      return {
+        scheduledFor: explicitStartDate ?? nextWorkdayOnOrAfter(todayKey),
+        repeatRule: { frequency: "weekdays", interval: 1, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+    if (rest === "week") {
+      return {
+        scheduledFor: explicitStartDate ?? todayKey,
+        repeatRule: { frequency: "weekly", interval: 1, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+    if (rest === "other week") {
+      return {
+        scheduledFor: explicitStartDate ?? todayKey,
+        repeatRule: { frequency: "weekly", interval: 2, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+    if (rest === "month") {
+      return {
+        scheduledFor: explicitStartDate ?? todayKey,
+        repeatRule: { frequency: "monthly", interval: 1, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+    if (rest === "other month") {
+      return {
+        scheduledFor: explicitStartDate ?? todayKey,
+        repeatRule: { frequency: "monthly", interval: 2, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+    if (rest === "year") {
+      return {
+        scheduledFor: explicitStartDate ?? todayKey,
+        repeatRule: { frequency: "monthly", interval: 12, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+    if (rest === "other year") {
+      return {
+        scheduledFor: explicitStartDate ?? todayKey,
+        repeatRule: { frequency: "monthly", interval: 24, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+
+    const everyDow = TODOIST_WEEKDAY_MAP[rest];
+    if (everyDow !== undefined) {
+      return {
+        scheduledFor: explicitStartDate ?? nextWeekdayOnOrAfter(todayKey, everyDow),
+        repeatRule: { frequency: "weekly", interval: 1, from },
+        daySlot,
+        parsed: true,
+      };
+    }
+
+    const otherDowMatch = rest.match(/^other\s+([a-z]+)$/);
+    if (otherDowMatch) {
+      const dow = TODOIST_WEEKDAY_MAP[otherDowMatch[1] ?? ""];
+      if (dow !== undefined) {
+        return {
+          scheduledFor: explicitStartDate ?? nextWeekdayOnOrAfter(todayKey, dow),
+          repeatRule: { frequency: "weekly", interval: 2, from },
+          daySlot,
+          parsed: true,
+        };
+      }
+    }
+
+    const everyNUnit = rest.match(/^(\d+)\s+(days?|weekdays?|workdays?|weeks?|months?|years?)$/);
+    if (everyNUnit) {
+      const n = Number(everyNUnit[1]);
+      const unit = everyNUnit[2] ?? "";
+      if (Number.isInteger(n) && n >= 1) {
+        if (unit.startsWith("day") && n <= 365) {
+          return {
+            scheduledFor: explicitStartDate ?? todayKey,
+            repeatRule: { frequency: "daily", interval: n, from },
+            daySlot,
+            parsed: true,
+          };
+        }
+        if ((unit.startsWith("weekday") || unit.startsWith("workday")) && n <= 365) {
+          return {
+            scheduledFor: explicitStartDate ?? nextWorkdayOnOrAfter(todayKey),
+            repeatRule: { frequency: "weekdays", interval: n, from },
+            daySlot,
+            parsed: true,
+          };
+        }
+        if (unit.startsWith("week") && n <= 365) {
+          return {
+            scheduledFor: explicitStartDate ?? todayKey,
+            repeatRule: { frequency: "weekly", interval: n, from },
+            daySlot,
+            parsed: true,
+          };
+        }
+        if (unit.startsWith("month") && n <= 365) {
+          return {
+            scheduledFor: explicitStartDate ?? todayKey,
+            repeatRule: { frequency: "monthly", interval: n, from },
+            daySlot,
+            parsed: true,
+          };
+        }
+        if (unit.startsWith("year") && n * 12 <= 365) {
+          return {
+            scheduledFor: explicitStartDate ?? todayKey,
+            repeatRule: { frequency: "monthly", interval: n * 12, from },
+            daySlot,
+            parsed: true,
+          };
+        }
+      }
+      return { scheduledFor: null, repeatRule: null, daySlot: null, parsed: false };
+    }
+
+    const monthDayMatch = rest.match(
+      /^(?:month\s+(?:on\s+(?:the\s+)?)?)?(\d{1,2})(?:st|nd|rd|th)?$/,
+    );
+    if (monthDayMatch) {
+      const targetDay = nextMonthDayOnOrAfter(todayKey, Number(monthDayMatch[1]));
+      if (targetDay) {
+        return {
+          scheduledFor: explicitStartDate ?? targetDay,
+          repeatRule: { frequency: "monthly", interval: 1, from },
+          daySlot,
+          parsed: true,
+        };
+      }
+    }
+
+    const everyMonthDayNamed = rest.match(/^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?$/);
+    if (everyMonthDayNamed) {
+      const mon = MONTH_NAME_MAP[everyMonthDayNamed[1] ?? ""];
+      if (mon) {
+        const targetDay = nextMonthAndDayOnOrAfter(todayKey, mon, Number(everyMonthDayNamed[2]));
+        if (targetDay) {
+          return {
+            scheduledFor: explicitStartDate ?? targetDay,
+            repeatRule: { frequency: "monthly", interval: 12, from },
+            daySlot,
+            parsed: true,
+          };
+        }
+      }
+    }
+
+    const everyDayMonthNamed = rest.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)$/);
+    if (everyDayMonthNamed) {
+      const mon = MONTH_NAME_MAP[everyDayMonthNamed[2] ?? ""];
+      if (mon) {
+        const targetDay = nextMonthAndDayOnOrAfter(todayKey, mon, Number(everyDayMonthNamed[1]));
+        if (targetDay) {
+          return {
+            scheduledFor: explicitStartDate ?? targetDay,
+            repeatRule: { frequency: "monthly", interval: 12, from },
+            daySlot,
+            parsed: true,
+          };
+        }
+      }
+    }
+
+    // Anything else starting with `every` (e.g. "every 3rd Friday", "every Mon, Wed") is NOT guessed!
+    return { scheduledFor: null, repeatRule: null, daySlot: null, parsed: false };
+  }
+
+  // 4. Non-repeating word dates (`today at 11:00`, `tomorrow`, `next Friday`, `Jan 5`)
+  if (explicitStartDate) {
+    return { scheduledFor: null, repeatRule: null, daySlot: null, parsed: false };
+  }
+  const wordDate = parseTodoistWordDateOnly(stripped, todayKey);
+  if (wordDate) {
+    return { scheduledFor: wordDate, repeatRule: null, daySlot, parsed: true };
+  }
+
+  return { scheduledFor: null, repeatRule: null, daySlot: null, parsed: false };
+}
+
+function parseTodoistDuration(
+  rawDuration: string,
+  rawUnit: string,
+): { minutes: number | null; warningReason?: string; rawLabel: string } {
+  const dur = rawDuration.trim();
+  const unit = rawUnit.trim();
+  if (!dur) return { minutes: null, rawLabel: "" };
+  const rawLabel = unit ? `${dur} ${unit}` : dur;
+
+  const lowerDur = dur.toLowerCase();
+  let minutes: number | null = null;
+
+  const hm = lowerDur.match(/^(\d+)\s*h\s*(\d{1,2})\s*m$/);
+  if (hm) {
+    const h = Number(hm[1]);
+    const m = Number(hm[2]);
+    if (m <= 59) minutes = h * 60 + m;
+  } else {
+    const inline = lowerDur.match(
+      /^(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/,
+    );
+    if (inline) {
+      const n = Number(inline[1]);
+      const u = inline[2] ?? "";
+      if (Number.isFinite(n) && n > 0) {
+        if (u.startsWith("h")) minutes = Math.round(n * 60);
+        else if (u.startsWith("d")) minutes = Math.round(n * 480);
+        else minutes = Math.round(n);
+      }
+    } else if (/^\d+(?:\.\d+)?$/.test(lowerDur)) {
+      const n = Number(lowerDur);
+      const u = unit.toLowerCase();
+      if (Number.isFinite(n) && n > 0) {
+        if (!u || u === "m" || u === "min" || u === "mins" || u === "minute" || u === "minutes") {
+          minutes = Math.round(n);
+        } else if (u === "h" || u === "hr" || u === "hrs" || u === "hour" || u === "hours") {
+          minutes = Math.round(n * 60);
+        } else if (u === "d" || u === "day" || u === "days") {
+          minutes = Math.round(n * 480);
+        }
+      }
+    }
+  }
+
+  if (minutes === null || minutes < 1) {
+    return {
+      minutes: null,
+      warningReason: "isn't a length of time B4Work can use",
+      rawLabel,
+    };
+  }
+  if (minutes > 480) {
+    return {
+      minutes: null,
+      warningReason: "is longer than 8 hours",
+      rawLabel,
+    };
+  }
+  return { minutes, rawLabel };
+}
+
 function mapPriority(raw: string | null | undefined, todoistInverted = false): ItemPriority {
   if (!raw) return "none";
   const norm = raw.trim().toLowerCase();
@@ -840,6 +1481,18 @@ const EXACT_STATUS_GROUP: Record<string, StatusGroup> = {
   "not complete": "todo",
   unresolved: "todo",
 };
+
+function isExactKnownStatusName(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const norm = raw.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  if (!norm) return false;
+  if (norm in EXACT_STATUS_GROUP) return true;
+  const withoutEmoji = norm
+    .replace(/^(?:[\s✅✔✓🎉🚀]|☑️)+|(?:[\s!✅✔✓🎉🚀]|☑️)+$/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return Boolean(withoutEmoji && withoutEmoji !== norm && withoutEmoji in EXACT_STATUS_GROUP);
+}
 
 function mapStatusGroup(raw: string | null | undefined): StatusGroup | null {
   if (!raw) return null;
@@ -968,11 +1621,22 @@ function detectFormat(
   if (headers.has("type") && headers.has("content") && headers.has("indent")) {
     return { format: "todoist_csv", csvRows };
   }
-  if (
-    headers.has("identifier") &&
-    headers.has("title") &&
-    (headers.has("status") || headers.has("state"))
-  ) {
+  const hasLinearId =
+    headers.has("identifier") ||
+    (headers.has("id") &&
+      (headers.has("team") ||
+        headers.has("cycle_name") ||
+        headers.has("cycle_number") ||
+        headers.has("parent_issue") ||
+        headers.has("project") ||
+        headers.has("estimate") ||
+        headers.has("priority") ||
+        headers.has("labels") ||
+        headers.has("canceled") ||
+        headers.has("archived") ||
+        headers.has("due_date") ||
+        headers.has("completed")));
+  if (hasLinearId && headers.has("title") && (headers.has("status") || headers.has("state"))) {
     return { format: "linear_csv", csvRows };
   }
   if (
@@ -980,7 +1644,8 @@ function detectFormat(
     (headers.has("name") &&
       headers.has("state") &&
       headers.has("priority") &&
-      !headers.has("identifier"))
+      !headers.has("identifier") &&
+      !headers.has("id"))
   ) {
     return { format: "plane_csv", csvRows };
   }
@@ -1059,7 +1724,8 @@ function emptyInFileCounts(): PlanInFileCounts {
 function parseLinearOrPlaneOrGenericCsv(
   format: "linear_csv" | "plane_csv" | "generic_csv",
   csvRows: string[][],
-  spaceRefKey: string | null,
+  explicitTargetSpaceId: string | null | undefined,
+  createSpaceName: string | undefined,
   nowIso: string,
   limits: ResolvedImportLimits,
 ): NormalizedImportPlan {
@@ -1067,9 +1733,16 @@ function parseLinearOrPlaneOrGenericCsv(
   const get = buildRowReader(header);
   const lossWarnings: string[] = [];
   const warnings: string[] = [];
+  const spaces: PlannedSpace[] = [];
+  const spaceByLowerName = new Map<string, PlannedSpace>();
   const labelMap = new Map<string, PlannedLabel>();
   const droppedLabelKeys = new Set<string>();
   const labels: PlannedLabel[] = [];
+  const cycles: PlannedCycle[] = [];
+  const cycleByKey = new Map<string, PlannedCycle>();
+  let truncatedCycles = 0;
+  let cyclesWithoutSpace = 0;
+  const cyclesMissingDates = new Set<string>();
   const items: PlannedItem[] = [];
   const identifierToRefKey = new Map<string, string>();
   const pendingParents: Array<{ item: PlannedItem; parentIdentifier: string }> = [];
@@ -1077,12 +1750,55 @@ function parseLinearOrPlaneOrGenericCsv(
   let skipped = 0;
   let truncatedItems = 0;
 
+  const cleanCreateSpaceName = createSpaceName ? sanitizeImportedLine(createSpaceName) : "";
+  let fixedSpaceRefKey: string | null = null;
+  if (cleanCreateSpaceName && explicitTargetSpaceId === undefined) {
+    fixedSpaceRefKey = "new_space";
+    const sp: PlannedSpace = {
+      refKey: fixedSpaceRefKey,
+      name: cleanCreateSpaceName.slice(0, 80),
+      description: `Imported from ${format === "linear_csv" ? "Linear" : format === "plane_csv" ? "Plane" : "CSV"}`,
+      color: "#6366f1",
+      template: "project",
+    };
+    spaces.push(sp);
+    spaceByLowerName.set(sp.name.trim().toLowerCase(), sp);
+    inFile.spaces = 1;
+  }
+
+  // Track unique Linear Team names across the file (for Space creation and UI suggestedSpaceName)
+  const observedTeams = new Map<string, string>();
+  if (format === "linear_csv") {
+    for (let r = 1; r < csvRows.length; r += 1) {
+      const team = cleanLine(get(csvRows[r] ?? [], "team")).slice(0, 80);
+      if (team && !observedTeams.has(team.toLowerCase())) {
+        observedTeams.set(team.toLowerCase(), team);
+      }
+    }
+  }
+  const suggestedSpaceName =
+    format === "linear_csv" && observedTeams.size === 1
+      ? Array.from(observedTeams.values())[0]
+      : undefined;
+
+  // Track unknown custom states per planned Space so new Spaces preserve them as real statuses
+  const unknownStatesBySpaceRef = new Map<string, string[]>();
+  const spacesWithEstimate = new Set<string>();
+  let noSpaceEstimateCount = 0;
+  let hasAnyEstimate = false;
+
+  // Track populated Linear columns that B4Work leaves out so preview honestly reports them
+  const leftOutColumnCounts = new Map<string, number>();
+  const bumpLeftOut = (label: string) => {
+    leftOutColumnCounts.set(label, (leftOutColumnCounts.get(label) ?? 0) + 1);
+  };
+
   for (let r = 1; r < csvRows.length; r += 1) {
     const row = csvRows[r] ?? [];
-    const title = cleanLine(
+    const rawTitle = cleanLine(
       get(row, "title", "name", "task", "summary", "subject", "content", "item"),
-    ).slice(0, 240);
-    if (!title) {
+    );
+    if (!rawTitle) {
       skipped += 1;
       continue;
     }
@@ -1093,23 +1809,62 @@ function parseLinearOrPlaneOrGenericCsv(
       continue;
     }
 
+    const identifier = get(row, "identifier", "id", "sequence_id", "key");
+    const title =
+      format === "linear_csv" &&
+      identifier &&
+      !rawTitle.toLowerCase().startsWith(identifier.toLowerCase())
+        ? `${identifier} ${rawTitle}`.slice(0, 240)
+        : rawTitle.slice(0, 240);
+
+    // Resolve per-row Space: explicit targetSpaceId / createSpaceName wins; else Linear `Team` becomes a Space
+    let rowSpaceRefKey: string | null = fixedSpaceRefKey;
+    if (format === "linear_csv" && explicitTargetSpaceId === undefined && !fixedSpaceRefKey) {
+      const teamName = cleanLine(get(row, "team")).slice(0, 80);
+      if (teamName) {
+        const lowerTeam = teamName.toLowerCase();
+        let teamSpace = spaceByLowerName.get(lowerTeam);
+        if (!teamSpace && spaces.length < limits.maxSpaces) {
+          teamSpace = {
+            refKey: `lin_sp_${spaces.length + 1}`,
+            name: teamName,
+            description: "Imported from Linear",
+            color: "#6366f1",
+            template: "project",
+          };
+          spaces.push(teamSpace);
+          spaceByLowerName.set(lowerTeam, teamSpace);
+          inFile.spaces = spaces.length;
+        }
+        if (teamSpace) rowSpaceRefKey = teamSpace.refKey;
+      }
+    }
+
     const description = sliceToLimit(
       get(row, "description", "notes", "body", "details"),
       limits.maxDescriptionLength,
     );
     const statusRaw = get(row, "status", "state", "stage", "column");
     const statusGroup = mapStatusGroup(statusRaw);
+    if (statusRaw && !isExactKnownStatusName(statusRaw) && rowSpaceRefKey) {
+      const list = unknownStatesBySpaceRef.get(rowSpaceRefKey) ?? [];
+      if (!list.some((existing) => existing.toLowerCase() === statusRaw.toLowerCase())) {
+        list.push(statusRaw.slice(0, 50));
+      }
+      unknownStatesBySpaceRef.set(rowSpaceRefKey, list);
+    }
+
     const priority = mapPriority(get(row, "priority"), false);
     const rawSched = get(row, "scheduled_for", "scheduled", "start_date", "date");
     const scheduledFor = extractDateKey(rawSched);
     if (rawSched && !scheduledFor) {
-      warnings.push(`Skipped unparseable schedule date "${rawSched}" on "${title}".`);
+      warnings.push(`"${title}" gets no day, because "${rawSched}" isn't a date.`);
     }
     const rawDue = get(row, "due_date", "due_at", "due", "target_date");
     const dueRes = toDueIso(rawDue);
     const dueAt = dueRes?.dueAt ?? null;
     if (rawDue && !dueAt) {
-      warnings.push(`Skipped unparseable due date "${rawDue}" on "${title}".`);
+      warnings.push(`"${title}" gets no deadline, because "${rawDue}" isn't a date.`);
     }
     const completedRaw = get(row, "completed", "completed_at", "done");
     const completedBoolTrue = /^(true|yes|1|done|completed)$/i.test(completedRaw);
@@ -1117,12 +1872,39 @@ function parseLinearOrPlaneOrGenericCsv(
     const completedIso =
       completedBoolTrue || completedBoolFalse ? null : parseCsvCompletedTimestamp(completedRaw);
     if (completedRaw && !completedBoolTrue && !completedBoolFalse && !completedIso) {
-      warnings.push(`Skipped unparseable completed timestamp "${completedRaw}" on "${title}".`);
+      warnings.push(`"${title}" stays open, because "${completedRaw}" isn't a completion date.`);
     }
     const isCompleted = statusGroup === "done" || completedBoolTrue || Boolean(completedIso);
     const completedAt = isCompleted ? (completedIso ?? nowIso) : null;
+    const undatedCompletion = isCompleted && !completedIso;
 
+    // Archived issues (Linear `Archived` column or generic `archived_at`)
+    const archivedRaw = get(row, "archived", "archived_at");
+    let archivedAt: string | null = null;
+    if (archivedRaw) {
+      if (/^(true|yes|1)$/i.test(archivedRaw)) {
+        archivedAt = nowIso;
+      } else if (!/^(false|no|0)$/i.test(archivedRaw)) {
+        const parsedArch = parseCsvCompletedTimestamp(archivedRaw);
+        if (parsedArch) {
+          archivedAt = parsedArch;
+        } else {
+          warnings.push(`"${title}" wasn't archived, because "${archivedRaw}" isn't a date.`);
+        }
+      }
+    }
+
+    // Labels + Linear/Plane `Project` as a label
     const labelNames = parseLabelListCell(get(row, "labels", "label", "tags", "tag"));
+    if (format === "linear_csv" || format === "plane_csv") {
+      const projectName = sanitizeImportedLine(get(row, "project")).slice(0, 48);
+      if (
+        projectName &&
+        !labelNames.some((ln) => normalizeLabelName(ln) === normalizeLabelName(projectName))
+      ) {
+        labelNames.push(projectName);
+      }
+    }
     const labelRefKeys: string[] = [];
     for (const ln of labelNames) {
       if (labelRefKeys.length >= 20) {
@@ -1133,24 +1915,97 @@ function parseLinearOrPlaneOrGenericCsv(
         labelMap,
         labels,
         ln,
-        spaceRefKey,
+        rowSpaceRefKey,
         undefined,
         limits.maxLabels,
       );
       if (reg.truncated) {
-        droppedLabelKeys.add(`${spaceRefKey ?? "__global__"}::${normalizeLabelName(ln)}`);
+        droppedLabelKeys.add(`${rowSpaceRefKey ?? "__global__"}::${normalizeLabelName(ln)}`);
       }
       if (reg.refKey && !labelRefKeys.includes(reg.refKey)) labelRefKeys.push(reg.refKey);
     }
 
+    // Linear cycles (`Cycle Name` / `Cycle Number`, `Cycle Start`, `Cycle End`)
+    let cycleRefKey: string | null = null;
+    if (format === "linear_csv") {
+      const cycleNameRaw = cleanLine(get(row, "cycle_name"));
+      const cycleNumRaw = cleanLine(get(row, "cycle_number"));
+      const cycleName = (cycleNameRaw || (cycleNumRaw ? `Cycle ${cycleNumRaw}` : "")).slice(0, 100);
+      if (cycleName) {
+        const startDate = extractDateKey(get(row, "cycle_start", "cycle_start_date"));
+        const endDate = extractDateKey(get(row, "cycle_end", "cycle_end_date"));
+        if (!startDate || !endDate || startDate > endDate) {
+          cyclesMissingDates.add(cycleName);
+        } else if (
+          explicitTargetSpaceId === null ||
+          (explicitTargetSpaceId === undefined && !rowSpaceRefKey)
+        ) {
+          cyclesWithoutSpace += 1;
+        } else {
+          const dedupKey = `${rowSpaceRefKey ?? "__target__"}::${cycleName.toLowerCase()}::${startDate}::${endDate}`;
+          let existingCycle = cycleByKey.get(dedupKey);
+          if (!existingCycle) {
+            inFile.cycles += 1;
+            if (cycles.length < limits.maxCycles) {
+              existingCycle = {
+                refKey: `lin_cyc_${cycles.length + 1}`,
+                spaceRefKey: rowSpaceRefKey,
+                name: cycleName,
+                description: "",
+                startDate,
+                endDate,
+                status: undefined,
+              };
+              cycles.push(existingCycle);
+              cycleByKey.set(dedupKey, existingCycle);
+            } else {
+              truncatedCycles += 1;
+            }
+          }
+          if (existingCycle) cycleRefKey = existingCycle.refKey;
+        }
+      }
+    }
+
+    // Linear Estimate (story points -> Space custom number field "Estimate")
+    const fields: Record<string, unknown> = {};
+    let itemSourceSpaceKey: string | null | undefined;
+    if (format === "linear_csv") {
+      const rawEstimate = get(row, "estimate");
+      if (rawEstimate) {
+        const num = Number(rawEstimate);
+        if (Number.isFinite(num)) {
+          fields.estimate = num;
+          hasAnyEstimate = true;
+          const srcKey = rowSpaceRefKey ?? "lin_csv_src";
+          itemSourceSpaceKey = srcKey;
+          if (rowSpaceRefKey) {
+            spacesWithEstimate.add(rowSpaceRefKey);
+          } else if (explicitTargetSpaceId === undefined) {
+            noSpaceEstimateCount += 1;
+          }
+        } else {
+          warnings.push(`"${title}" gets no estimate, because "${rawEstimate}" isn't a number.`);
+        }
+      }
+
+      if (get(row, "created", "created_at")) bumpLeftOut("Created dates");
+      if (get(row, "assignee")) bumpLeftOut("Assignee");
+      if (get(row, "creator")) bumpLeftOut("Creator");
+      if (get(row, "updated", "updated_at")) bumpLeftOut("Updated dates");
+      if (get(row, "started", "started_at")) bumpLeftOut("Started dates");
+      if (get(row, "triaged")) bumpLeftOut("Triaged dates");
+    }
+
     const refKey = `item_${r}`;
-    const identifier = get(row, "identifier", "id", "sequence_id", "key");
     if (identifier) identifierToRefKey.set(identifier.toLowerCase(), refKey);
 
     const planned: PlannedItem = {
       refKey,
       parentRefKey: null,
-      spaceRefKey,
+      spaceRefKey: rowSpaceRefKey,
+      ...(itemSourceSpaceKey ? { sourceSpaceKey: itemSourceSpaceKey } : {}),
+      ...(cycleRefKey ? { cycleRefKey } : {}),
       title,
       description,
       statusName: statusRaw || null,
@@ -1160,9 +2015,10 @@ function parseLinearOrPlaneOrGenericCsv(
       dueAt,
       ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       completedAt,
-      archivedAt: null,
+      ...(undatedCompletion ? { undatedCompletion: true } : {}),
+      archivedAt,
       repeatRule: null,
-      fields: {},
+      fields,
       waitingOn: null,
       waitingNote: null,
       labelRefKeys,
@@ -1183,6 +2039,73 @@ function parseLinearOrPlaneOrGenericCsv(
     }
   }
 
+  // Attach unknown custom states & Estimate field definition to newly planned Spaces
+  const estimateFieldDef: PlannedFieldDef = {
+    key: "estimate",
+    label: "Estimate",
+    type: "number",
+    options: [],
+    position: 0,
+  };
+  const sourceFieldDefsBySpaceKey = new Map<string, PlannedFieldDef[]>();
+  for (const sp of spaces) {
+    const unknowns = unknownStatesBySpaceRef.get(sp.refKey);
+    if (unknowns && unknowns.length > 0) {
+      const baseStatuses: InitialSpaceStatusSpec[] = SPACE_TEMPLATES.project.statuses.map((st) => ({
+        group: st.group,
+        name: st.name,
+        color: st.color,
+        isDefault: Boolean(st.isDefault),
+      }));
+      const doneIdx = baseStatuses.findIndex((st) => st.group === "done");
+      const insertAt = doneIdx === -1 ? baseStatuses.length : doneIdx;
+      const customSpecs: InitialSpaceStatusSpec[] = unknowns
+        .filter((name) => !baseStatuses.some((st) => st.name.toLowerCase() === name.toLowerCase()))
+        .map((name) => ({
+          group: "todo",
+          name,
+          color: statusKind("todo").color,
+        }));
+      if (customSpecs.length > 0) {
+        baseStatuses.splice(insertAt, 0, ...customSpecs);
+        sp.initialStatuses = baseStatuses;
+      }
+    }
+    if (spacesWithEstimate.has(sp.refKey)) {
+      sp.fieldDefinitions = [estimateFieldDef];
+      sourceFieldDefsBySpaceKey.set(sp.refKey, [estimateFieldDef]);
+      inFile.fieldDefinitions += 1;
+    }
+  }
+  if (hasAnyEstimate && explicitTargetSpaceId !== undefined) {
+    sourceFieldDefsBySpaceKey.set("lin_csv_src", [estimateFieldDef]);
+    if (inFile.fieldDefinitions === 0) inFile.fieldDefinitions = 1;
+  }
+  if (noSpaceEstimateCount > 0) {
+    warnings.push(
+      `${countOf(noSpaceEstimateCount, "value")} of “Estimate”: items without a Space can't have custom fields`,
+    );
+  }
+  if (cyclesMissingDates.size > 0) {
+    const names = Array.from(cyclesMissingDates).slice(0, 4).join(", ");
+    warnings.push(
+      cyclesMissingDates.size === 1
+        ? `Cycle "${names}" was left out because it has no start and end dates.`
+        : `${fmtCountOf(cyclesMissingDates.size, "cycle")} were left out because they have no start and end dates (${names}).`,
+    );
+  }
+  if (cyclesWithoutSpace > 0) {
+    warnings.push(
+      "Cycles from the file need a Space and were left out. Choose a Space to keep them.",
+    );
+  }
+  if (leftOutColumnCounts.size > 0) {
+    const parts = Array.from(leftOutColumnCounts.entries()).map(
+      ([colLabel, cnt]) => `${colLabel} (${fmtCountOf(cnt, "item")})`,
+    );
+    warnings.push(`Left out from the file: ${parts.join(", ")}.`);
+  }
+
   inFile.labels = labels.length + droppedLabelKeys.size;
   if (truncatedItems > 0) {
     lossWarnings.push(formatLeftOutWarning(truncatedItems, "item", limits.maxItems));
@@ -1190,17 +2113,23 @@ function parseLinearOrPlaneOrGenericCsv(
   if (droppedLabelKeys.size > 0) {
     lossWarnings.push(formatLeftOutWarning(droppedLabelKeys.size, "label", limits.maxLabels));
   }
+  if (truncatedCycles > 0) {
+    lossWarnings.push(formatLeftOutWarning(truncatedCycles, "cycle", limits.maxCycles));
+  }
 
   return {
     detectedFormat: format,
-    spaces: [],
+    spaces,
+    ...(sourceFieldDefsBySpaceKey.size > 0 ? { sourceFieldDefsBySpaceKey } : {}),
     labels,
+    ...(cycles.length > 0 ? { cycles } : {}),
     items,
     pages: [],
     habits: [],
     inFile,
-    truncated: truncatedItems > 0 || droppedLabelKeys.size > 0,
+    truncated: truncatedItems > 0 || droppedLabelKeys.size > 0 || truncatedCycles > 0,
     skipped,
+    ...(suggestedSpaceName ? { suggestedSpaceName } : {}),
     lossWarnings,
     warnings,
   };
@@ -1209,6 +2138,7 @@ function parseLinearOrPlaneOrGenericCsv(
 function parseTodoistCsv(
   csvRows: string[][],
   spaceRefKey: string | null,
+  todayKey: string,
   limits: ResolvedImportLimits,
 ): NormalizedImportPlan {
   const header = csvRows[0] ?? [];
@@ -1219,9 +2149,11 @@ function parseTodoistCsv(
   const droppedLabelKeys = new Set<string>();
   const labels: PlannedLabel[] = [];
   const items: PlannedItem[] = [];
+  const comments: PlannedComment[] = [];
   const inFile = emptyInFileCounts();
   let skipped = 0;
   let truncatedItems = 0;
+  let truncatedComments = 0;
 
   let currentSection = "";
   const indentStack: Array<{ indent: number; refKey: string }> = [];
@@ -1240,11 +2172,32 @@ function parseTodoistCsv(
     }
     if (rowType === "note") {
       if (lastTask && content) {
-        lastTask.description = sliceToLimit(
-          lastTask.description ? `${lastTask.description}\n\n${content}` : content,
-          limits.maxDescriptionLength,
-        );
+        inFile.comments += 1;
+        if (comments.length < limits.maxComments) {
+          const rawAuthor = get(row, "author");
+          const authorName = cleanLine(rawAuthor.replace(/\s*\(\d+\)\s*$/, "")).slice(0, 64);
+          const rawNoteDate = get(row, "date");
+          const noteCreatedAt = rawNoteDate
+            ? (parseCsvCompletedTimestamp(rawNoteDate) ?? undefined)
+            : undefined;
+          comments.push({
+            itemRefKey: lastTask.refKey,
+            actorType: "user",
+            actorId: authorName || "import",
+            kind: "note",
+            body: sliceToLimit(content, 4000),
+            threadId: null,
+            ...(noteCreatedAt ? { createdAt: noteCreatedAt } : {}),
+            editedAt: null,
+          });
+        } else {
+          truncatedComments += 1;
+          skipped += 1;
+        }
       }
+      continue;
+    }
+    if (rowType === "meta") {
       continue;
     }
     if (rowType && rowType !== "task") {
@@ -1263,10 +2216,11 @@ function parseTodoistCsv(
       continue;
     }
 
-    // Extract inline @labels from Todoist content as well as any LABELS column
+    // Extract inline @labels from Todoist content up to the next space (full Unicode support,
+    // leaving email addresses like alex@example.com and "Lunch @ noon" untouched!)
     const labelRefKeys: string[] = [];
     const cleanedTitle = cleanLine(
-      content.replace(/(?:^|\s)@([A-Za-z0-9_-]{1,40})/g, (_m, tag: string) => {
+      content.replace(/(?:^|\s)@([^\s@]+)(?=\s|$)/g, (_m, tag: string) => {
         const reg = registerPlannedLabel(
           labelMap,
           labels,
@@ -1305,21 +2259,43 @@ function parseTodoistCsv(
     const parentRefKey =
       indentStack.length > 0 ? (indentStack[indentStack.length - 1]?.refKey ?? null) : null;
 
+    const itemTitle = cleanedTitle || cleanLine(content).slice(0, 240);
     const descriptionParts: string[] = [];
     const rawDesc = get(row, "description");
     if (currentSection) descriptionParts.push(`Section: ${currentSection}`);
     if (rawDesc) descriptionParts.push(rawDesc);
 
     const rawTodoistDate = get(row, "date");
-    const parsedTodoistDate = extractDateKey(rawTodoistDate);
-    if (rawTodoistDate && !parsedTodoistDate) {
+    const parsedDate = rawTodoistDate
+      ? parseTodoistDate(rawTodoistDate, todayKey)
+      : { scheduledFor: null, repeatRule: null, daySlot: null, parsed: false };
+    if (rawTodoistDate && !parsedDate.parsed) {
+      descriptionParts.push(`Date in Todoist: ${rawTodoistDate}`);
+      warnings.push(`"${itemTitle}" gets no day, because "${rawTodoistDate}" isn't a date.`);
+    }
+
+    // DEADLINE column -> item dueAt
+    const rawDeadline = get(row, "deadline", "deadline_date");
+    const deadlineRes = rawDeadline ? toDueIso(rawDeadline) : null;
+    if (rawDeadline && !deadlineRes) {
+      descriptionParts.push(`Deadline in Todoist: ${rawDeadline}`);
+      warnings.push(`"${itemTitle}" gets no deadline, because "${rawDeadline}" isn't a date.`);
+    }
+
+    // DURATION + optional DURATION_UNIT -> estimatedMinutes
+    const rawDuration = get(row, "duration");
+    const rawDurationUnit = get(row, "duration_unit");
+    const parsedDuration = parseTodoistDuration(rawDuration, rawDurationUnit);
+    if (rawDuration && parsedDuration.minutes === null && parsedDuration.warningReason) {
+      descriptionParts.push(`Duration in Todoist: ${parsedDuration.rawLabel}`);
       warnings.push(
-        `Skipped unparseable Todoist date "${rawTodoistDate}" on "${cleanedTitle || content.slice(0, 80)}".`,
+        `"${itemTitle}" gets no estimate, because "${parsedDuration.rawLabel}" ${parsedDuration.warningReason}.`,
       );
     }
+
     const cappedTodoistLabels = labelRefKeys.slice(0, 20);
     if (labelRefKeys.length > 20) {
-      warnings.push(`Truncated labels on "${cleanedTitle || content.slice(0, 80)}" to 20 maximum.`);
+      warnings.push(`Truncated labels on "${itemTitle}" to 20 maximum.`);
     }
 
     const refKey = `td_${r}`;
@@ -1327,16 +2303,19 @@ function parseTodoistCsv(
       refKey,
       parentRefKey,
       spaceRefKey,
-      title: cleanedTitle || cleanLine(content).slice(0, 240),
+      title: itemTitle,
       description: sliceToLimit(descriptionParts.join("\n\n"), limits.maxDescriptionLength),
       statusName: null,
       statusGroup: null,
       priority: mapPriority(get(row, "priority"), true),
-      scheduledFor: parsedTodoistDate,
-      dueAt: null,
+      scheduledFor: parsedDate.scheduledFor,
+      dueAt: deadlineRes?.dueAt ?? null,
+      ...(deadlineRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
+      estimatedMinutes: parsedDuration.minutes,
+      daySlot: parsedDate.daySlot,
       completedAt: null,
       archivedAt: null,
-      repeatRule: null,
+      repeatRule: parsedDate.repeatRule,
       fields: {},
       waitingOn: null,
       waitingNote: null,
@@ -1355,6 +2334,9 @@ function parseTodoistCsv(
   if (droppedLabelKeys.size > 0) {
     lossWarnings.push(formatLeftOutWarning(droppedLabelKeys.size, "label", limits.maxLabels));
   }
+  if (truncatedComments > 0) {
+    lossWarnings.push(formatLeftOutWarning(truncatedComments, "comment", limits.maxComments));
+  }
 
   return {
     detectedFormat: "todoist_csv",
@@ -1363,18 +2345,24 @@ function parseTodoistCsv(
     items,
     pages: [],
     habits: [],
+    ...(comments.length > 0 ? { comments } : {}),
     inFile,
-    truncated: truncatedItems > 0 || droppedLabelKeys.size > 0,
+    truncated: truncatedItems > 0 || droppedLabelKeys.size > 0 || truncatedComments > 0,
     skipped,
     lossWarnings,
     warnings,
   };
 }
 
+function numericPos(raw: unknown, fallback: number): number {
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+}
+
 function parseTrelloJson(
   obj: Record<string, unknown>,
   explicitTargetSpaceId: string | null | undefined,
   createSpaceName: string | undefined,
+  existingTargetStatuses: readonly Status[] | null,
   nowIso: string,
   limits: ResolvedImportLimits,
 ): NormalizedImportPlan {
@@ -1383,11 +2371,16 @@ function parseTrelloJson(
   const spaces: PlannedSpace[] = [];
   const labels: PlannedLabel[] = [];
   const items: PlannedItem[] = [];
+  const comments: PlannedComment[] = [];
   const inFile = emptyInFileCounts();
   let skipped = 0;
+  let skippedArchivedCards = 0;
+  let skippedOther = 0;
   let truncatedItems = 0;
+  let truncatedComments = 0;
 
   let spaceRefKey: string | null = null;
+  let plannedBoardSpace: PlannedSpace | null = null;
   if (explicitTargetSpaceId === undefined) {
     const boardName =
       (createSpaceName ? sanitizeImportedLine(createSpaceName) : "") ||
@@ -1395,30 +2388,49 @@ function parseTrelloJson(
         ? sanitizeImportedLine(obj.name)
         : "Trello Board");
     spaceRefKey = "trello_space";
-    spaces.push({
+    plannedBoardSpace = {
       refKey: spaceRefKey,
       name: boardName.slice(0, 80),
       description: typeof obj.desc === "string" ? sanitizeImportedCell(obj.desc).slice(0, 500) : "",
       color: "#3b82f6",
       template: "project",
-    });
+    };
+    spaces.push(plannedBoardSpace);
     inFile.spaces = 1;
   }
 
-  const listById = new Map<string, { name: string; closed: boolean }>();
+  interface ParsedTrelloList {
+    id: string;
+    name: string;
+    closed: boolean;
+    pos: number;
+    index: number;
+  }
+  const listById = new Map<string, ParsedTrelloList>();
+  const openLists: ParsedTrelloList[] = [];
   if (Array.isArray(obj.lists)) {
-    for (const rawList of obj.lists) {
+    for (let idx = 0; idx < obj.lists.length; idx += 1) {
+      const rawList = obj.lists[idx];
       if (!rawList || typeof rawList !== "object") continue;
       const l = rawList as Record<string, unknown>;
       if (typeof l.id === "string" && typeof l.name === "string") {
-        listById.set(l.id, { name: sanitizeImportedLine(l.name), closed: Boolean(l.closed) });
+        const entry: ParsedTrelloList = {
+          id: l.id,
+          name: sanitizeImportedLine(l.name),
+          closed: Boolean(l.closed),
+          pos: numericPos(l.pos, idx + 1),
+          index: idx,
+        };
+        listById.set(l.id, entry);
+        if (!entry.closed && entry.name) openLists.push(entry);
       }
     }
   }
+  openLists.sort((a, b) => a.pos - b.pos || a.index - b.index);
+  const listOrderById = new Map(openLists.map((l, idx) => [l.id, idx]));
 
-  const labelMap = new Map<string, PlannedLabel>();
-  const droppedLabelKeys = new Set<string>();
-  const trelloLabelIdToRef = new Map<string, string>();
+  // Index board label definitions (only labels actually referenced by imported cards will be added!)
+  const trelloLabelDefsById = new Map<string, { name: string; colorHex?: string }>();
   if (Array.isArray(obj.labels)) {
     for (const rawLabel of obj.labels) {
       if (!rawLabel || typeof rawLabel !== "object") continue;
@@ -1431,70 +2443,205 @@ function parseTrelloJson(
             ? lbl.color.trim()
             : "";
       if (!id || !rawName) continue;
-      const colorHex =
-        typeof lbl.color === "string" && TRELLO_COLOR_HEX[lbl.color.toLowerCase()]
-          ? TRELLO_COLOR_HEX[lbl.color.toLowerCase()]
-          : undefined;
-      const reg = registerPlannedLabel(
-        labelMap,
-        labels,
-        rawName,
-        spaceRefKey,
-        colorHex,
-        limits.maxLabels,
-      );
-      if (reg.truncated) {
-        droppedLabelKeys.add(`${spaceRefKey ?? "__global__"}::${normalizeLabelName(rawName)}`);
-      }
-      if (reg.refKey) trelloLabelIdToRef.set(id, reg.refKey);
+      trelloLabelDefsById.set(id, {
+        name: rawName,
+        colorHex: resolveTrelloColorHex(lbl.color),
+      });
     }
   }
 
-  // Group Trello checklists by cardId
-  const checklistsByCard = new Map<string, Array<{ name: string; completed: boolean }>>();
+  // Group Trello checklists by cardId, preserving checklist order (`pos`), item order (`pos`), names, and due dates
+  interface ParsedTrelloCheckItem {
+    name: string;
+    completed: boolean;
+    dueRaw: string;
+    checklistName: string;
+    pos: number;
+    index: number;
+  }
+  interface ParsedTrelloChecklist {
+    name: string;
+    pos: number;
+    index: number;
+    items: ParsedTrelloCheckItem[];
+  }
+  const checklistsByCard = new Map<string, ParsedTrelloChecklist[]>();
   if (Array.isArray(obj.checklists)) {
-    for (const rawCl of obj.checklists) {
+    for (let clIdx = 0; clIdx < obj.checklists.length; clIdx += 1) {
+      const rawCl = obj.checklists[clIdx];
       if (!rawCl || typeof rawCl !== "object") continue;
       const cl = rawCl as Record<string, unknown>;
       const cardId = typeof cl.idCard === "string" ? cl.idCard : "";
       if (!cardId || !Array.isArray(cl.checkItems)) continue;
-      const bucket = checklistsByCard.get(cardId) ?? [];
-      for (const rawCi of cl.checkItems) {
+      const checklistName =
+        typeof cl.name === "string" ? sanitizeImportedLine(cl.name).slice(0, 100) : "";
+      const itemsInList: ParsedTrelloCheckItem[] = [];
+      for (let ciIdx = 0; ciIdx < cl.checkItems.length; ciIdx += 1) {
+        const rawCi = cl.checkItems[ciIdx];
         if (!rawCi || typeof rawCi !== "object") continue;
         const ci = rawCi as Record<string, unknown>;
         const name = typeof ci.name === "string" ? sanitizeImportedLine(ci.name) : "";
         if (!name) continue;
-        bucket.push({ name: name.slice(0, 240), completed: ci.state === "complete" });
+        itemsInList.push({
+          name: name.slice(0, 240),
+          completed: ci.state === "complete",
+          dueRaw: typeof ci.due === "string" ? ci.due.trim() : "",
+          checklistName,
+          pos: numericPos(ci.pos, ciIdx + 1),
+          index: ciIdx,
+        });
       }
+      itemsInList.sort((a, b) => a.pos - b.pos || a.index - b.index);
+      const bucket = checklistsByCard.get(cardId) ?? [];
+      bucket.push({
+        name: checklistName,
+        pos: numericPos(cl.pos, clIdx + 1),
+        index: clIdx,
+        items: itemsInList,
+      });
       checklistsByCard.set(cardId, bucket);
+    }
+    for (const bucket of checklistsByCard.values()) {
+      bucket.sort((a, b) => a.pos - b.pos || a.index - b.index);
     }
   }
 
-  const cards = Array.isArray(obj.cards) ? obj.cards : [];
-  for (let i = 0; i < cards.length; i += 1) {
-    const rawCard = cards[i];
+  // Group Trello `commentCard` actions by cardId in chronological order
+  interface ParsedTrelloComment {
+    text: string;
+    createdAt?: string;
+    author: string;
+    index: number;
+  }
+  const commentsByCard = new Map<string, ParsedTrelloComment[]>();
+  if (Array.isArray(obj.actions)) {
+    for (let idx = 0; idx < obj.actions.length; idx += 1) {
+      const rawAct = obj.actions[idx];
+      if (!rawAct || typeof rawAct !== "object") continue;
+      const act = rawAct as Record<string, unknown>;
+      if (act.type !== "commentCard") continue;
+      const data =
+        act.data && typeof act.data === "object" ? (act.data as Record<string, unknown>) : null;
+      const cardObj =
+        data?.card && typeof data.card === "object" ? (data.card as Record<string, unknown>) : null;
+      const cardId = typeof cardObj?.id === "string" ? cardObj.id : "";
+      const text = typeof data?.text === "string" ? cleanText(data.text).trim() : "";
+      if (!cardId || !text) continue;
+      const createdAt =
+        typeof act.date === "string" ? (parseStrictIsoTimestamp(act.date) ?? undefined) : undefined;
+      const creator =
+        act.memberCreator && typeof act.memberCreator === "object"
+          ? (act.memberCreator as Record<string, unknown>)
+          : null;
+      const authorRaw =
+        typeof creator?.fullName === "string" && creator.fullName.trim()
+          ? creator.fullName
+          : typeof creator?.username === "string" && creator.username.trim()
+            ? creator.username
+            : "import";
+      const bucket = commentsByCard.get(cardId) ?? [];
+      bucket.push({
+        text: sliceToLimit(text, 4000),
+        createdAt,
+        author: sanitizeImportedLine(authorRaw).slice(0, 64) || "import",
+        index: idx,
+      });
+      commentsByCard.set(cardId, bucket);
+    }
+    for (const bucket of commentsByCard.values()) {
+      bucket.sort((a, b) => {
+        if (a.createdAt && b.createdAt && a.createdAt !== b.createdAt) {
+          return a.createdAt < b.createdAt ? -1 : 1;
+        }
+        return a.index - b.index;
+      });
+    }
+  }
+
+  // Filter & sort open cards by list order and Trello `pos` ascending
+  const rawCards = Array.isArray(obj.cards) ? obj.cards : [];
+  const activeCards: Array<{
+    card: Record<string, unknown>;
+    listInfo: ParsedTrelloList | undefined;
+    listOrder: number;
+    pos: number;
+    index: number;
+  }> = [];
+
+  for (let i = 0; i < rawCards.length; i += 1) {
+    const rawCard = rawCards[i];
     if (!rawCard || typeof rawCard !== "object") {
       skipped += 1;
+      skippedOther += 1;
       continue;
     }
     const card = rawCard as Record<string, unknown>;
     if (card.closed === true) {
       skipped += 1;
+      skippedArchivedCards += 1;
       continue;
     }
-    const listInfo = typeof card.idList === "string" ? listById.get(card.idList) : undefined;
+    const listId = typeof card.idList === "string" ? card.idList : "";
+    const listInfo = listId ? listById.get(listId) : undefined;
     if (listInfo?.closed) {
       skipped += 1;
+      skippedArchivedCards += 1;
       continue;
     }
     const title =
       typeof card.name === "string" ? sanitizeImportedLine(card.name).slice(0, 240) : "";
     if (!title) {
       skipped += 1;
+      skippedOther += 1;
       continue;
     }
+    activeCards.push({
+      card,
+      listInfo,
+      listOrder: listInfo
+        ? (listOrderById.get(listInfo.id) ?? Number.MAX_SAFE_INTEGER)
+        : Number.MAX_SAFE_INTEGER,
+      pos: numericPos(card.pos, i + 1),
+      index: i,
+    });
+  }
+  activeCards.sort((a, b) => a.listOrder - b.listOrder || a.pos - b.pos || a.index - b.index);
+
+  const labelMap = new Map<string, PlannedLabel>();
+  const droppedLabelKeys = new Set<string>();
+  const trelloLabelIdToRef = new Map<string, string>();
+  let anyCompletedItem = false;
+  let anyCanceledItem = false;
+
+  const ensureTrelloLabel = (id: string, name: string, colorHex?: string): string | null => {
+    const existingRef = id ? trelloLabelIdToRef.get(id) : undefined;
+    if (existingRef) return existingRef;
+    const reg = registerPlannedLabel(
+      labelMap,
+      labels,
+      name,
+      spaceRefKey,
+      colorHex,
+      limits.maxLabels,
+    );
+    if (reg.truncated) {
+      droppedLabelKeys.add(`${spaceRefKey ?? "__global__"}::${normalizeLabelName(name)}`);
+    }
+    if (reg.refKey && id) trelloLabelIdToRef.set(id, reg.refKey);
+    return reg.refKey;
+  };
+
+  for (let i = 0; i < activeCards.length; i += 1) {
+    const entry = activeCards[i];
+    if (!entry) continue;
+    const { card, listInfo } = entry;
+    const title = sanitizeImportedLine(String(card.name ?? "")).slice(0, 240);
     const cardId = typeof card.id === "string" ? card.id : "";
-    const checkItems = cardId ? (checklistsByCard.get(cardId) ?? []) : [];
+    const cardChecklists = cardId ? (checklistsByCard.get(cardId) ?? []) : [];
+    const showChecklistNames =
+      cardChecklists.length > 1 ||
+      cardChecklists.some((cl) => cl.name && cl.name.toLowerCase() !== "checklist");
+    const checkItems = cardChecklists.flatMap((cl) => cl.items);
 
     inFile.items += 1 + checkItems.length;
     if (items.length >= limits.maxItems) {
@@ -1506,24 +2653,121 @@ function parseTrelloJson(
     const labelRefKeys: string[] = [];
     if (Array.isArray(card.idLabels)) {
       for (const lid of card.idLabels) {
-        if (typeof lid === "string") {
-          const ref = trelloLabelIdToRef.get(lid);
-          if (ref && !labelRefKeys.includes(ref)) labelRefKeys.push(ref);
-        }
+        if (typeof lid !== "string") continue;
+        const def = trelloLabelDefsById.get(lid);
+        if (!def) continue;
+        const ref = ensureTrelloLabel(lid, def.name, def.colorHex);
+        if (ref && !labelRefKeys.includes(ref)) labelRefKeys.push(ref);
+      }
+    }
+    if (Array.isArray(card.labels)) {
+      for (const rawInlineLbl of card.labels) {
+        if (!rawInlineLbl || typeof rawInlineLbl !== "object") continue;
+        const il = rawInlineLbl as Record<string, unknown>;
+        const lid = typeof il.id === "string" ? il.id : "";
+        const rawName =
+          typeof il.name === "string" && il.name.trim()
+            ? il.name.trim()
+            : typeof il.color === "string" && il.color.trim()
+              ? il.color.trim()
+              : "";
+        if (!rawName) continue;
+        const ref = ensureTrelloLabel(lid, rawName, resolveTrelloColorHex(il.color));
+        if (ref && !labelRefKeys.includes(ref)) labelRefKeys.push(ref);
       }
     }
 
-    const statusName = listInfo?.name ?? null;
-    const statusGroup = mapStatusGroup(statusName);
+    const listName = listInfo?.name ?? null;
+    const listGroup = mapStatusGroup(listName);
+    const isCardDone = card.dueComplete === true || listGroup === "done";
+    const statusName = card.dueComplete === true && listGroup !== "done" ? null : listName;
+    const statusGroup: StatusGroup | null = isCardDone ? "done" : listGroup;
+    if (isCardDone) anyCompletedItem = true;
+    if (statusGroup === "canceled") anyCanceledItem = true;
+
+    // When importing into an existing Space that lacks a status for this Trello list (and the list
+    // isn't a recognized status keyword), keep the list name as a label so nothing is lost.
+    if (
+      existingTargetStatuses !== null &&
+      listName &&
+      !isExactKnownStatusName(listName) &&
+      !isCardDone &&
+      !existingTargetStatuses.some(
+        (s) => s.name.trim().toLowerCase() === listName.trim().toLowerCase(),
+      )
+    ) {
+      const reg = registerPlannedLabel(
+        labelMap,
+        labels,
+        listName,
+        spaceRefKey,
+        undefined,
+        limits.maxLabels,
+      );
+      if (reg.truncated) {
+        droppedLabelKeys.add(`${spaceRefKey ?? "__global__"}::${normalizeLabelName(listName)}`);
+      }
+      if (reg.refKey && !labelRefKeys.includes(reg.refKey)) labelRefKeys.push(reg.refKey);
+    }
+
+    // Start date (`start`) -> planned day (`scheduledFor`)
+    const rawCardStart = typeof card.start === "string" ? card.start.trim() : "";
+    const startRes = rawCardStart ? toDueIso(rawCardStart) : null;
+    const scheduledFor = startRes ? startRes.dueAt.slice(0, 10) : null;
+    if (rawCardStart && !scheduledFor) {
+      warnings.push(`"${title}" gets no day, because "${rawCardStart}" isn't a date.`);
+    }
+
+    // Due date (`due`) -> deadline (`dueAt`)
     const rawCardDue = typeof card.due === "string" ? card.due.trim() : "";
     const dueRes = rawCardDue ? toDueIso(rawCardDue) : null;
     const dueAt = dueRes?.dueAt ?? null;
     if (rawCardDue && !dueAt) {
-      warnings.push(`Skipped unparseable due date "${rawCardDue}" on "${title}".`);
+      warnings.push(`"${title}" gets no deadline, because "${rawCardDue}" isn't a date.`);
     }
-    const completedAt = card.dueComplete === true || statusGroup === "done" ? nowIso : null;
-    const cardRefKey = `tc_${i}`;
 
+    // Completion date: use `dateLastActivity` when present; otherwise mark undatedCompletion
+    const rawLastActivity =
+      typeof card.dateLastActivity === "string" ? card.dateLastActivity.trim() : "";
+    const lastActivityIso = rawLastActivity ? parseStrictIsoTimestamp(rawLastActivity) : null;
+    const completedAt = isCardDone ? (lastActivityIso ?? nowIso) : null;
+    const undatedCompletion = isCardDone && !lastActivityIso;
+
+    // Card attachments -> item links (`http:` / `https:` only)
+    const cardLinks: ItemLink[] = [];
+    const seenLinkUrls = new Set<string>();
+    let droppedExtraLinks = 0;
+    if (Array.isArray(card.attachments)) {
+      for (const rawAtt of card.attachments) {
+        if (!rawAtt || typeof rawAtt !== "object") continue;
+        const att = rawAtt as Record<string, unknown>;
+        const urlCheck = validateItemLinkUrl(att.url);
+        if (!urlCheck.ok) continue;
+        const normUrl = urlCheck.url.toLowerCase();
+        if (seenLinkUrls.has(normUrl)) continue;
+        if (cardLinks.length >= MAX_ITEM_LINKS) {
+          droppedExtraLinks += 1;
+          continue;
+        }
+        seenLinkUrls.add(normUrl);
+        const rawAttName =
+          typeof att.name === "string" ? cleanLine(att.name).slice(0, MAX_ITEM_LINK_TITLE_LEN) : "";
+        const linkTitle = rawAttName && rawAttName !== urlCheck.url ? rawAttName : undefined;
+        cardLinks.push({
+          id: randomUUID(),
+          url: urlCheck.url,
+          ...(linkTitle ? { title: linkTitle } : {}),
+          kind: inferItemLinkKind(urlCheck.url),
+        });
+      }
+    }
+    if (droppedExtraLinks > 0) {
+      warnings.push(
+        `Truncated links on "${title}" to ${MAX_ITEM_LINKS} maximum (${fmtCountOf(droppedExtraLinks, "link")} left out).`,
+      );
+    }
+
+    const cardRefKey = `tc_${i}`;
     items.push({
       refKey: cardRefKey,
       parentRefKey: null,
@@ -1536,17 +2780,40 @@ function parseTrelloJson(
       statusName,
       statusGroup,
       priority: "none",
-      scheduledFor: null,
+      scheduledFor,
       dueAt,
       ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       completedAt,
+      ...(undatedCompletion ? { undatedCompletion: true } : {}),
       archivedAt: null,
       repeatRule: null,
       fields: {},
+      ...(cardLinks.length > 0 ? { links: cardLinks } : {}),
       waitingOn: null,
       waitingNote: null,
       labelRefKeys: labelRefKeys.slice(0, 20),
     });
+
+    // Attach Trello card comments
+    const cardComments = cardId ? (commentsByCard.get(cardId) ?? []) : [];
+    for (const cmt of cardComments) {
+      inFile.comments += 1;
+      if (comments.length < limits.maxComments) {
+        comments.push({
+          itemRefKey: cardRefKey,
+          actorType: "user",
+          actorId: cmt.author,
+          kind: "note",
+          body: cmt.text,
+          threadId: null,
+          ...(cmt.createdAt ? { createdAt: cmt.createdAt } : {}),
+          editedAt: null,
+        });
+      } else {
+        truncatedComments += 1;
+        skipped += 1;
+      }
+    }
 
     for (let ci = 0; ci < checkItems.length; ci += 1) {
       if (items.length >= limits.maxItems) {
@@ -1557,18 +2824,28 @@ function parseTrelloJson(
       }
       const sub = checkItems[ci];
       if (!sub) continue;
+      const subDueRes = sub.dueRaw ? toDueIso(sub.dueRaw) : null;
+      if (sub.dueRaw && !subDueRes) {
+        warnings.push(`"${sub.name}" gets no deadline, because "${sub.dueRaw}" isn't a date.`);
+      }
+      if (sub.completed) anyCompletedItem = true;
+      const subCompletedAt = sub.completed ? (lastActivityIso ?? nowIso) : null;
+      const subUndatedCompletion = sub.completed && !lastActivityIso;
       items.push({
         refKey: `${cardRefKey}_sub_${ci}`,
         parentRefKey: cardRefKey,
         spaceRefKey,
         title: sub.name,
-        description: "",
+        description:
+          showChecklistNames && sub.checklistName ? `Checklist: ${sub.checklistName}` : "",
         statusName: sub.completed ? "Done" : null,
         statusGroup: sub.completed ? "done" : null,
         priority: "none",
         scheduledFor: null,
-        dueAt: null,
-        completedAt: sub.completed ? nowIso : null,
+        dueAt: subDueRes?.dueAt ?? null,
+        ...(subDueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
+        completedAt: subCompletedAt,
+        ...(subUndatedCompletion ? { undatedCompletion: true } : {}),
         archivedAt: null,
         repeatRule: null,
         fields: {},
@@ -1579,12 +2856,74 @@ function parseTrelloJson(
     }
   }
 
+  // For a brand-new Space, turn every open Trello list into a Space status in exact board order!
+  if (plannedBoardSpace && existingTargetStatuses === null && openLists.length > 0) {
+    const initialStatuses: InitialSpaceStatusSpec[] = [];
+    const seenStatusNames = new Set<string>();
+    for (const list of openLists) {
+      const lower = list.name.trim().toLowerCase();
+      if (!lower || seenStatusNames.has(lower)) continue;
+      seenStatusNames.add(lower);
+      const group: StatusGroup = mapStatusGroup(list.name) ?? "todo";
+      initialStatuses.push({
+        group,
+        name: list.name.slice(0, 50),
+        color: statusKind(group).color,
+      });
+    }
+    if (!initialStatuses.some((st) => isOpenGroup(st.group))) {
+      initialStatuses.unshift({
+        group: "todo",
+        name: "To do",
+        color: statusKind("todo").color,
+        isDefault: true,
+      });
+    }
+    const firstOpen = initialStatuses.find((st) => isOpenGroup(st.group));
+    if (firstOpen) firstOpen.isDefault = true;
+    if (anyCompletedItem && !initialStatuses.some((st) => st.group === "done")) {
+      initialStatuses.push({
+        group: "done",
+        name: "Done",
+        color: statusKind("done").color,
+      });
+    }
+    if (anyCanceledItem && !initialStatuses.some((st) => st.group === "canceled")) {
+      initialStatuses.push({
+        group: "canceled",
+        name: "Canceled",
+        color: statusKind("canceled").color,
+      });
+    }
+    plannedBoardSpace.initialStatuses = initialStatuses;
+  }
+
+  // Describe specifically what was skipped (e.g., "2 archived cards", not "2 rows")
+  let skippedSummary: string | undefined;
+  if (
+    skippedArchivedCards > 0 &&
+    skippedOther === 0 &&
+    truncatedItems === 0 &&
+    truncatedComments === 0
+  ) {
+    skippedSummary = countOf(skippedArchivedCards, "archived card");
+  } else if (skippedArchivedCards > 0) {
+    const otherCount = skipped - skippedArchivedCards;
+    skippedSummary =
+      otherCount > 0
+        ? `${countOf(skippedArchivedCards, "archived card")} and ${countOf(otherCount, "other entry")}`
+        : countOf(skippedArchivedCards, "archived card");
+  }
+
   inFile.labels = labels.length + droppedLabelKeys.size;
   if (truncatedItems > 0) {
     lossWarnings.push(formatLeftOutWarning(truncatedItems, "item", limits.maxItems));
   }
   if (droppedLabelKeys.size > 0) {
     lossWarnings.push(formatLeftOutWarning(droppedLabelKeys.size, "label", limits.maxLabels));
+  }
+  if (truncatedComments > 0) {
+    lossWarnings.push(formatLeftOutWarning(truncatedComments, "comment", limits.maxComments));
   }
 
   return {
@@ -1594,9 +2933,11 @@ function parseTrelloJson(
     items,
     pages: [],
     habits: [],
+    ...(comments.length > 0 ? { comments } : {}),
     inFile,
-    truncated: truncatedItems > 0 || droppedLabelKeys.size > 0,
+    truncated: truncatedItems > 0 || droppedLabelKeys.size > 0 || truncatedComments > 0,
     skipped,
+    ...(skippedSummary ? { skippedSummary } : {}),
     lossWarnings,
     warnings,
   };
@@ -2263,6 +3604,7 @@ function parseB4WorkJson(
       estimatedMinutes,
       daySlot,
       completedAt,
+      ...(rawMetaObj?.undatedCompletion === true ? { undatedCompletion: true } : {}),
       archivedAt,
       repeatRule,
       fields,
@@ -2470,7 +3812,7 @@ function parseB4WorkJson(
       if (!rawFs || typeof rawFs !== "object") continue;
       const fs = rawFs as Record<string, unknown>;
       if (fs.deletedAt) continue;
-      if (fs.status === "running") {
+      if (fs.status === "running" || fs.status === "paused") {
         runningFocusLabels.push(String(fs.label ?? "Focus session").slice(0, 60));
         skipped += 1;
         continue;
@@ -2513,15 +3855,21 @@ function parseB4WorkJson(
       const endedAt =
         typeof fs.endedAt === "string" ? (parseStrictIsoTimestamp(fs.endedAt) ?? null) : null;
       const plannedMinutes =
-        typeof fs.plannedMinutes === "number" && Number.isFinite(fs.plannedMinutes)
-          ? Math.max(1, Math.min(240, Math.round(fs.plannedMinutes)))
-          : 25;
+        fs.plannedMinutes === null
+          ? null
+          : typeof fs.plannedMinutes === "number" && Number.isFinite(fs.plannedMinutes)
+            ? Math.max(1, Math.min(240, Math.round(fs.plannedMinutes)))
+            : 25;
       const actualMinutes =
         typeof fs.actualMinutes === "number" && Number.isFinite(fs.actualMinutes)
           ? Math.max(0, Math.min(240, Math.round(fs.actualMinutes)))
           : fs.status === "completed"
-            ? plannedMinutes
+            ? (plannedMinutes ?? 1)
             : 0;
+      const pausedMs =
+        typeof fs.pausedMs === "number" && Number.isFinite(fs.pausedMs) && fs.pausedMs > 0
+          ? Math.round(fs.pausedMs)
+          : 0;
       const itemRefKey = rawItemId && seenOldIds.has(rawItemId) ? `bh_it_${rawItemId}` : null;
       const createdAt =
         typeof fs.createdAt === "string"
@@ -2537,6 +3885,7 @@ function parseB4WorkJson(
             : "Focus session",
         plannedMinutes,
         actualMinutes,
+        pausedMs,
         status: fs.status,
         dateKey,
         startedAt,
@@ -2877,17 +4226,33 @@ function buildPlan(
       limits,
     );
   } else if (detected.format === "trello_json") {
+    const obj = detected.jsonObj as Record<string, unknown>;
+    let existingTargetStatuses: Status[] | null = null;
+    if (typeof input.targetSpaceId === "string") {
+      existingTargetStatuses = core.listStatuses(input.targetSpaceId);
+    } else if (input.targetSpaceId === undefined) {
+      const boardName =
+        (input.createSpaceName ? sanitizeImportedLine(input.createSpaceName) : "") ||
+        (typeof obj.name === "string" && obj.name.trim()
+          ? sanitizeImportedLine(obj.name)
+          : "Trello Board");
+      const matched = core
+        .listSpaces()
+        .find((s) => s.name.trim().toLowerCase() === boardName.trim().toLowerCase());
+      if (matched) existingTargetStatuses = core.listStatuses(matched.id);
+    }
     plan = parseTrelloJson(
-      detected.jsonObj as Record<string, unknown>,
+      obj,
       input.targetSpaceId,
       input.createSpaceName,
+      existingTargetStatuses,
       nowIso,
       limits,
     );
   } else if (detected.format === "todoist_csv") {
     const cleanSpaceName = input.createSpaceName ? sanitizeImportedLine(input.createSpaceName) : "";
     const spaceRef = cleanSpaceName && !input.targetSpaceId ? "new_space" : null;
-    plan = parseTodoistCsv(detected.csvRows ?? [], spaceRef, limits);
+    plan = parseTodoistCsv(detected.csvRows ?? [], spaceRef, core.todayDateKey(), limits);
     if (spaceRef && cleanSpaceName) {
       plan.spaces.push({
         refKey: spaceRef,
@@ -2899,25 +4264,14 @@ function buildPlan(
       plan.inFile.spaces = 1;
     }
   } else {
-    const cleanSpaceName = input.createSpaceName ? sanitizeImportedLine(input.createSpaceName) : "";
-    const spaceRef = cleanSpaceName && !input.targetSpaceId ? "new_space" : null;
     plan = parseLinearOrPlaneOrGenericCsv(
       detected.format,
       detected.csvRows ?? [],
-      spaceRef,
+      input.targetSpaceId,
+      input.createSpaceName,
       nowIso,
       limits,
     );
-    if (spaceRef && cleanSpaceName) {
-      plan.spaces.push({
-        refKey: spaceRef,
-        name: cleanSpaceName.slice(0, 80),
-        description: `Imported from ${detected.format}`,
-        color: "#6366f1",
-        template: "project",
-      });
-      plan.inFile.spaces = 1;
-    }
   }
 
   plan.items = sortItemsParentFirst(plan.items, plan.warnings);
@@ -3702,7 +5056,12 @@ export function previewWorkspaceImport(
     string,
     { spaceRefKey: string | null; existingSpaceId?: string | null }
   >();
-  const previewItemsToAdd: Array<{ item: PlannedItem; isSubtask: boolean }> = [];
+  const previewItemsToAdd: Array<{
+    item: PlannedItem;
+    isSubtask: boolean;
+    effectiveSpaceRef: string | null;
+    overrideSpaceId?: string | null;
+  }> = [];
   const previewMentionTexts: string[] = [];
   const allPreviewItemsToAdd: Array<{
     item: PlannedItem;
@@ -3744,7 +5103,12 @@ export function previewWorkspaceImport(
       ...(overrideSpaceId !== undefined ? { overrideSpaceId } : {}),
     });
     if (previewItemsToAdd.length < 10) {
-      previewItemsToAdd.push({ item: it, isSubtask });
+      previewItemsToAdd.push({
+        item: it,
+        isSubtask,
+        effectiveSpaceRef,
+        ...(overrideSpaceId !== undefined ? { overrideSpaceId } : {}),
+      });
     }
   }
 
@@ -4235,6 +5599,165 @@ export function previewWorkspaceImport(
   const dueTimesNormalized = allPreviewItemsToAdd.filter(
     (entry) => entry.item.dueHadTimeOfDay,
   ).length;
+  const undatedCompletedCount = allPreviewItemsToAdd.filter(
+    (entry) => entry.item.undatedCompletion,
+  ).length;
+
+  // Resolve the actual statuses each destination Space will have so preview statusHint & canceled/state warnings match commit 1-for-1
+  const plannedSpaceByRef = new Map(plan.spaces.map((sp) => [sp.refKey, sp]));
+  const previewStatusesCache = new Map<string, Status[]>();
+  const getPreviewStatusesForScope = (
+    effectiveSpaceRef: string | null,
+    overrideSpaceId?: string | null,
+  ): { spaceId: string | null; isNewSpace: boolean; statuses: Status[] } => {
+    const existingSpaceId =
+      overrideSpaceId !== undefined ? overrideSpaceId : previewResolveSpaceId(effectiveSpaceRef);
+    if (existingSpaceId !== null) {
+      let cached = previewStatusesCache.get(existingSpaceId);
+      if (!cached) {
+        cached = core.listStatuses(existingSpaceId);
+        previewStatusesCache.set(existingSpaceId, cached);
+      }
+      return { spaceId: existingSpaceId, isNewSpace: false, statuses: cached };
+    }
+    if (input.targetSpaceId === undefined && effectiveSpaceRef) {
+      const sp = plannedSpaceByRef.get(effectiveSpaceRef);
+      if (sp) {
+        const cacheKey = `new:${sp.refKey}`;
+        let cached = previewStatusesCache.get(cacheKey);
+        if (!cached) {
+          const specs =
+            sp.initialStatuses && sp.initialStatuses.length > 0
+              ? sp.initialStatuses
+              : SPACE_TEMPLATES[sp.template ?? "project"].statuses;
+          cached = specs.map((st, idx) => ({
+            id: `preview:${sp.refKey}:${idx}`,
+            spaceId: cacheKey,
+            group: st.group,
+            name: st.name,
+            color: st.color ?? statusKind(st.group).color,
+            position: idx,
+            isDefault: Boolean(st.isDefault),
+          }));
+          if (!cached.some((st) => st.isDefault && isOpenGroup(st.group))) {
+            const firstOpen = cached.find((st) => isOpenGroup(st.group));
+            if (firstOpen) firstOpen.isDefault = true;
+          }
+          previewStatusesCache.set(cacheKey, cached);
+        }
+        return { spaceId: null, isNewSpace: true, statuses: cached };
+      }
+    }
+    return { spaceId: null, isNewSpace: false, statuses: [] };
+  };
+
+  const resolvePreviewStatusHint = (
+    it: PlannedItem,
+    isSubtask: boolean,
+    effectiveSpaceRef: string | null,
+    overrideSpaceId?: string | null,
+  ): string | null => {
+    const scope = getPreviewStatusesForScope(effectiveSpaceRef, overrideSpaceId);
+    if (scope.statuses.length === 0) {
+      if (it.completedAt) return "Done";
+      if (it.statusGroup === "canceled") return "Archived";
+      return null;
+    }
+    const matchedId = matchSpaceStatus(
+      scope.statuses,
+      it.statusName,
+      it.completedAt ? "done" : it.statusGroup,
+    );
+    const matched = matchedId ? scope.statuses.find((s) => s.id === matchedId) : undefined;
+    if (!it.completedAt && it.statusGroup === "canceled" && matched?.group !== "canceled") {
+      return "Archived";
+    }
+    const resolved =
+      matched ??
+      scope.statuses.find((s) => s.isDefault && isOpenGroup(s.group)) ??
+      scope.statuses.find((s) => isOpenGroup(s.group)) ??
+      scope.statuses[0];
+    if (!resolved) return null;
+    return isSubtask ? subtaskStatusName(resolved.group) : resolved.name;
+  };
+
+  // Warn when canceled items can't keep a Canceled status, or when statuses are lost without a Space
+  let canceledNoSpaceCount = 0;
+  let canceledNoStatusInSpaceCount = 0;
+  let lostOpenStatusCount = 0;
+  const lostOpenStatusNames: string[] = [];
+  for (const entry of allPreviewItemsToAdd) {
+    const scope = getPreviewStatusesForScope(entry.effectiveSpaceRef, entry.overrideSpaceId);
+    const it = entry.item;
+    if (scope.statuses.length === 0) {
+      if (!it.completedAt && it.statusGroup === "canceled") {
+        canceledNoSpaceCount += 1;
+      } else if (!it.completedAt && it.statusName) {
+        lostOpenStatusCount += 1;
+        if (
+          lostOpenStatusNames.length < 4 &&
+          !lostOpenStatusNames.some((n) => n.toLowerCase() === it.statusName?.toLowerCase())
+        ) {
+          lostOpenStatusNames.push(it.statusName);
+        }
+      }
+    } else if (!it.completedAt && it.statusGroup === "canceled") {
+      const matchedId = matchSpaceStatus(scope.statuses, it.statusName, "canceled");
+      const matched = matchedId ? scope.statuses.find((s) => s.id === matchedId) : undefined;
+      if (matched?.group !== "canceled") {
+        canceledNoStatusInSpaceCount += 1;
+      }
+    }
+  }
+  if (canceledNoSpaceCount > 0) {
+    previewWarnings.push(
+      canceledNoSpaceCount === 1
+        ? "1 canceled item can't stay Canceled without a Space, so it will be archived instead (choose a Space to keep it Canceled)."
+        : `${fmtCountOf(canceledNoSpaceCount, "canceled item")} can't stay Canceled without a Space, so they will be archived instead (choose a Space to keep them Canceled).`,
+    );
+  }
+  if (canceledNoStatusInSpaceCount > 0) {
+    previewWarnings.push(
+      canceledNoStatusInSpaceCount === 1
+        ? "1 canceled item will be archived because this Space has no Canceled status."
+        : `${fmtCountOf(canceledNoStatusInSpaceCount, "canceled item")} will be archived because this Space has no Canceled status.`,
+    );
+  }
+  if (lostOpenStatusCount > 0) {
+    const named = lostOpenStatusNames.join(", ");
+    previewWarnings.push(
+      `Without a Space, ${countOf(lostOpenStatusCount, "item")} can't keep ${lostOpenStatusCount === 1 ? "its" : "their"} status (${named}). Choose a Space to keep them.`,
+    );
+  }
+
+  // Warn when importing a Trello board whose name matches an existing Space (second copies!)
+  if (plan.detectedFormat === "trello_json" && input.targetSpaceId === undefined) {
+    for (const sp of plan.spaces) {
+      const r = spaceRes.byRef.get(sp.refKey);
+      if (r?.status !== "existing") continue;
+      const existingTitles = new Set(
+        core
+          .listItems({
+            spaceId: r.space.id,
+            includeCompleted: true,
+            includeArchived: true,
+            limit: 1000,
+          })
+          .map((item) => item.title.trim().toLowerCase()),
+      );
+      const matchingCards = allPreviewItemsToAdd.filter(
+        (entry) =>
+          !entry.item.parentRefKey &&
+          entry.effectiveSpaceRef === sp.refKey &&
+          existingTitles.has(entry.item.title.trim().toLowerCase()),
+      ).length;
+      previewWarnings.push(
+        matchingCards > 0
+          ? `A Space named "${r.space.name}" is already here, and ${fmtCountOf(matchingCards, "card")} already match items in it. Importing again will add second copies.`
+          : `A Space named "${r.space.name}" is already here. Importing the same board again will add second copies.`,
+      );
+    }
+  }
 
   return {
     detectedFormat: plan.detectedFormat,
@@ -4296,21 +5819,26 @@ export function previewWorkspaceImport(
     ...(plan.truncated ? { truncated: true } : {}),
     ...(unresolvedItemMentions > 0 ? { unresolvedItemMentions } : {}),
     ...(dueTimesNormalized > 0 ? { dueTimesNormalized } : {}),
+    ...(undatedCompletedCount > 0 ? { undatedCompletedCount } : {}),
+    ...(plan.skippedSummary ? { skippedSummary: plan.skippedSummary } : {}),
+    ...(plan.suggestedSpaceName ? { suggestedSpaceName: plan.suggestedSpaceName } : {}),
     spaceNames: spacesToCreate.map((s) => s.name),
     labelNames: labelsToCreate.map((l) => l.name),
     ...(previewFieldNames.length > 0 ? { fieldNames: previewFieldNames } : {}),
-    sampleItems: previewItemsToAdd.map(({ item: it, isSubtask }) => ({
-      title: it.title,
-      priority: it.priority,
-      statusHint: it.statusName ?? it.statusGroup,
-      scheduledFor: it.scheduledFor,
-      dueAt: it.dueAt,
-      completed: Boolean(it.completedAt),
-      labels: it.labelRefKeys
-        .map((rk) => labelNameByRef.get(rk))
-        .filter((n): n is string => Boolean(n)),
-      isSubtask,
-    })),
+    sampleItems: previewItemsToAdd.map(
+      ({ item: it, isSubtask, effectiveSpaceRef, overrideSpaceId }) => ({
+        title: it.title,
+        priority: it.priority,
+        statusHint: resolvePreviewStatusHint(it, isSubtask, effectiveSpaceRef, overrideSpaceId),
+        scheduledFor: it.scheduledFor,
+        dueAt: it.dueAt,
+        completed: Boolean(it.completedAt),
+        labels: it.labelRefKeys
+          .map((rk) => labelNameByRef.get(rk))
+          .filter((n): n is string => Boolean(n)),
+        isSubtask,
+      }),
+    ),
     warnings: [...plan.lossWarnings, ...previewWarnings],
   };
 }
@@ -4388,7 +5916,12 @@ export function commitWorkspaceImport(
             color: sp.color,
             template: sp.template,
           },
-          batchOpts,
+          {
+            ...batchOpts,
+            ...(sp.initialStatuses && sp.initialStatuses.length > 0
+              ? { initialStatuses: sp.initialStatuses }
+              : {}),
+          },
         );
         spaceRefToId.set(sp.refKey, res.space.id);
         spaceStatusesById.set(res.space.id, res.statuses);
@@ -4783,6 +6316,8 @@ export function commitWorkspaceImport(
     const itemRefToId = new Map<string, string>();
     const itemRefToSpaceId = new Map<string, string | null>();
     const createdItemRefs = new Set<string>();
+    let commitCanceledNoSpaceCount = 0;
+    let commitCanceledNoStatusInSpaceCount = 0;
 
     for (const it of plan.items) {
       const res = itemPlan.byRef.get(it.refKey);
@@ -4811,6 +6346,15 @@ export function commitWorkspaceImport(
         it.statusName,
         it.completedAt ? "done" : it.statusGroup,
       );
+      const matchedStatus = statusId ? statuses.find((s) => s.id === statusId) : undefined;
+      const needsCanceledFallbackArchive =
+        !it.completedAt && it.statusGroup === "canceled" && matchedStatus?.group !== "canceled";
+      if (needsCanceledFallbackArchive) {
+        if (spaceId === null) commitCanceledNoSpaceCount += 1;
+        else commitCanceledNoStatusInSpaceCount += 1;
+      }
+      const effectiveArchivedAt =
+        it.archivedAt ?? (needsCanceledFallbackArchive ? core.nowIso() : null);
 
       // Only attach labels that belong to this item's Space or Global
       const validLabelIds: string[] = [];
@@ -4835,6 +6379,11 @@ export function commitWorkspaceImport(
       if (it.description) importedMentionTexts.push(it.description);
 
       const remappedFields = customFieldPlan.remappedFieldsByItemRef.get(it.refKey);
+      const initialMeta: Record<string, unknown> = {};
+      if (it.links && it.links.length > 0) initialMeta.links = it.links;
+      if (it.undatedCompletion) initialMeta.undatedCompletion = true;
+      if (needsCanceledFallbackArchive) initialMeta.canceledStatusFallback = true;
+
       const created = core.createItem(
         {
           id: res.assignedId,
@@ -4842,7 +6391,11 @@ export function commitWorkspaceImport(
           parentId,
           cycleId: validCycleId,
           type:
-            spaceId === null && !it.scheduledFor && !parentId && !it.completedAt
+            spaceId === null &&
+            !it.scheduledFor &&
+            !parentId &&
+            !it.completedAt &&
+            !effectiveArchivedAt
               ? "intake"
               : "task",
           title: it.title,
@@ -4859,7 +6412,7 @@ export function commitWorkspaceImport(
           repeatRule: it.completedAt ? null : it.repeatRule,
           fields:
             remappedFields && Object.keys(remappedFields).length > 0 ? remappedFields : undefined,
-          meta: it.links && it.links.length > 0 ? { links: it.links } : undefined,
+          meta: Object.keys(initialMeta).length > 0 ? initialMeta : undefined,
           waitingOn: it.waitingOn,
           waitingNote: it.waitingNote,
           // Always strip externalRef & keep user source so imports never collide with synced connectors!
@@ -4877,15 +6430,19 @@ export function commitWorkspaceImport(
         statusId?: string | null;
         completedAt?: string;
         archivedAt?: string;
+        meta?: Record<string, unknown>;
       } = {};
       if (it.completedAt && created.completedAt !== it.completedAt) {
         postPatch.completedAt = it.completedAt;
         if (created.statusId !== null) {
           postPatch.statusId = created.statusId;
         }
+        if (it.undatedCompletion) {
+          postPatch.meta = { ...created.meta, undatedCompletion: true };
+        }
       }
-      if (it.archivedAt) {
-        postPatch.archivedAt = it.archivedAt;
+      if (effectiveArchivedAt) {
+        postPatch.archivedAt = effectiveArchivedAt;
       }
       if (Object.keys(postPatch).length > 0) {
         core.updateItem(created.id, postPatch, batchOpts);
@@ -4902,6 +6459,21 @@ export function commitWorkspaceImport(
       itemRefToSpaceId.set(it.refKey, spaceId);
       if (parentId) createdSubtasks += 1;
       else createdTopItems += 1;
+    }
+
+    if (commitCanceledNoSpaceCount > 0) {
+      warnings.push(
+        commitCanceledNoSpaceCount === 1
+          ? "1 canceled item couldn't stay Canceled without a Space, so it was archived instead."
+          : `${fmtCountOf(commitCanceledNoSpaceCount, "canceled item")} couldn't stay Canceled without a Space, so they were archived instead.`,
+      );
+    }
+    if (commitCanceledNoStatusInSpaceCount > 0) {
+      warnings.push(
+        commitCanceledNoStatusInSpaceCount === 1
+          ? "1 canceled item was archived because this Space has no Canceled status."
+          : `${fmtCountOf(commitCanceledNoStatusInSpaceCount, "canceled item")} were archived because this Space has no Canceled status.`,
+      );
     }
 
     // 4b. Wire remapped item dependencies (`blockedByIds`) ONLY for newly created items!
@@ -5186,6 +6758,7 @@ export function commitWorkspaceImport(
                 label: fs.label,
                 plannedMinutes: fs.plannedMinutes,
                 actualMinutes: fs.actualMinutes,
+                pausedMs: fs.pausedMs,
                 status: fs.status,
                 dateKey: fs.dateKey,
                 startedAt: fs.startedAt,

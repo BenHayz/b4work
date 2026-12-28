@@ -158,10 +158,8 @@ export function HabitDialog(props: {
           <label className="block space-y-1 text-xs">
             Daily amount (optional)
             <input
-              type="number"
-              min="0"
-              max="1000000"
-              step="any"
+              type="text"
+              inputMode="decimal"
               placeholder="e.g. 30"
               aria-invalid={hasInvalidTarget || undefined}
               value={targetText}
