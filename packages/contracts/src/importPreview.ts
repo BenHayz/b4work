@@ -213,3 +213,28 @@ export function describeImportDueTimeNote(dueTimesNormalized: number | undefined
   if (!dueTimesNormalized || dueTimesNormalized <= 0) return null;
   return `${formattedCountOf(dueTimesNormalized, "due date")} had a time of day; B4Work keeps the day.`;
 }
+
+/**
+ * Quiet informational note shown when imported finished items had no completion date
+ * and therefore will not be counted in Metrics or Weekly review.
+ */
+export function describeImportUndatedCompletedNote(
+  undatedCompletedCount: number | undefined,
+): string | null {
+  if (!undatedCompletedCount || undatedCompletedCount <= 0) return null;
+  return undatedCompletedCount === 1
+    ? "1 finished item has no date, so it isn't counted in Metrics."
+    : `${formatImportCount(undatedCompletedCount)} finished items have no date, so they aren't counted in Metrics.`;
+}
+
+/**
+ * Formats what an import preview skips, preferring specific labels (such as "2 archived cards")
+ * over the generic "2 rows" fallback.
+ */
+export function describeImportSkipped(
+  skippedCount: number,
+  skippedSummary?: string,
+): string | null {
+  if (skippedCount <= 0) return null;
+  return skippedSummary?.trim() ? skippedSummary.trim() : countOf(skippedCount, "row");
+}

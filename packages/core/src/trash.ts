@@ -1080,6 +1080,14 @@ function restoreSingleItemRecord(
     patchAfter.position = nextPositionInBucket(ctx, item.spaceId, restoredStatusId, item.id);
   }
 
+  const currentMeta =
+    "meta" in patchAfter ? (patchAfter.meta as Record<string, unknown>) : item.meta;
+  if ("_canceledByConnector" in currentMeta) {
+    const { _canceledByConnector: _omitCanceledByConnector, ...cleanedMeta } = currentMeta;
+    patchBefore.meta = item.meta;
+    patchAfter.meta = cleanedMeta;
+  }
+
   applyItemFieldMap(ctx, item, patchAfter);
   ctx.recordEvent({
     options,
@@ -1089,6 +1097,46 @@ function restoreSingleItemRecord(
     summary: `Restored ${item.type} "${item.title}"`,
     patchBefore,
     patchAfter,
+  });
+}
+
+/**
+ * Restores a soft-deleted external item (and any subtasks deleted in the same batch) ONLY when
+ * an external connector (such as `.ics` calendar import) put it into Trash (`_canceledByConnector`).
+ * Items deleted by a human always stay in the Trash.
+ */
+export function restoreConnectorCanceledItem(
+  ctx: CoreContext,
+  itemId: string,
+  options: MutationOptions = {},
+): Item | null {
+  return ctx.conn.transaction(() => {
+    const item = getItemRaw(ctx, itemId);
+    if (
+      !item ||
+      item.deletedAt === null ||
+      item.meta._canceledByConnector !== true ||
+      item.completedAt !== null ||
+      item.archivedAt !== null
+    ) {
+      return null;
+    }
+    if (item.spaceId !== null && !ctx.getSpace(item.spaceId)) {
+      return null;
+    }
+    const coDeletedSubtasks = findCoDeletedSubtasks(ctx, item.id);
+    const warnings: string[] = [];
+    restoreSingleItemRecord(ctx, item, options, warnings);
+    for (const sub of coDeletedSubtasks) {
+      const freshSub = getItemRaw(ctx, sub.id);
+      if (!freshSub || freshSub.deletedAt === null) continue;
+      try {
+        restoreSingleItemRecord(ctx, freshSub, options, warnings);
+      } catch {
+        // Leave any conflicted subtask in Trash rather than failing the calendar re-sync.
+      }
+    }
+    return ctx.getItem(item.id);
   });
 }
 
