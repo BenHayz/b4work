@@ -12,6 +12,7 @@ import {
   isFieldGoneSuppressed,
   isGChordActive,
   isModalOrDialogOpen,
+  isModifierKey,
   isTextEditableElement,
   markChordEventConsumed,
 } from "../lib/shortcutState.ts";
@@ -52,15 +53,20 @@ export function useWorkspaceShortcuts(options: {
 
       const plainKey = plainShortcutKey(event);
       // The second key after G. Lists have the same letters for other things.
-      if (plainKey && isGChordActive() && /^[a-z0-9]$/.test(plainKey) && !isModalOrDialogOpen()) {
-        clearGChord();
-        markChordEventConsumed(event);
-        const key = plainKey.toUpperCase();
-        const place = listPlaces(bootstrap).find((each) => each.key === key);
-        if (!place) return;
-        event.preventDefault();
-        void navigate({ to: place.path, search: place.search });
-        return;
+      if (isGChordActive()) {
+        if (plainKey && /^[a-z0-9]$/.test(plainKey) && !isModalOrDialogOpen()) {
+          clearGChord();
+          markChordEventConsumed(event);
+          const key = plainKey.toUpperCase();
+          const place = listPlaces(bootstrap).find((each) => each.key === key);
+          if (!place) return;
+          event.preventDefault();
+          void navigate({ to: place.path, search: place.search });
+          return;
+        }
+        if (!isModifierKey(event.key)) {
+          clearGChord();
+        }
       }
 
       const pressed = shortcutOf(event);

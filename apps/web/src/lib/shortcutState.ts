@@ -1,4 +1,4 @@
-import { isPlainShortcutEvent } from "./shortcuts.ts";
+import { isPlainShortcutEvent, plainShortcutKey } from "./shortcuts.ts";
 
 /** How long plain shortcuts wait after a focused field disappears, resetting while keys arrive. */
 export const FIELD_GONE_QUIET_MS = 1000;
@@ -8,18 +8,26 @@ const MODIFIER_KEYS = new Set([
   "Control",
   "Alt",
   "Meta",
+  "AltGraph",
   "CapsLock",
   "NumLock",
   "ScrollLock",
   "Dead",
   "Process",
+  "Unidentified",
 ]);
+
+/** Whether `key` is a modifier/IME key alone that should not cancel chords or count as typed text. */
+export function isModifierKey(key: string): boolean {
+  return MODIFIER_KEYS.has(key);
+}
 
 let gChordUntilMs = 0;
 const consumedChordEvents = new WeakSet<KeyboardEvent>();
 const suppressedFieldGoneEvents = new WeakSet<KeyboardEvent>();
 let trackedField: HTMLElement | null = null;
 let fieldGoneUntilMs = 0;
+let fieldTypingEpoch = 0;
 let fieldObserver: MutationObserver | null = null;
 let guardConsumers = 0;
 
@@ -65,6 +73,11 @@ export function isChordEventConsumed(e: KeyboardEvent): boolean {
 
 export function isFieldGoneSuppressed(e: KeyboardEvent): boolean {
   return suppressedFieldGoneEvents.has(e);
+}
+
+/** Monotonic counter bumped whenever a non-modifier key is typed into any editable field. */
+export function getFieldTypingEpoch(): number {
+  return fieldTypingEpoch;
 }
 
 /**
@@ -119,11 +132,13 @@ export function markInputOpening(options?: {
       }
       if (event.key === "Backspace") {
         event.preventDefault();
+        fieldTypingEpoch += 1;
         opening.buffer = opening.buffer.slice(0, -1);
         return;
       }
       if (event.key.length === 1) {
         event.preventDefault();
+        fieldTypingEpoch += 1;
         opening.buffer += event.key;
       }
     };
@@ -139,6 +154,18 @@ export function clearInputOpening(token?: number): void {
   if (!activeOpening) return;
   if (token !== undefined && activeOpening.token !== token) return;
   detachOpening();
+}
+
+/**
+ * Ends an opening editor that unmounted unexpectedly (e.g. its item was deleted before the editor
+ * finished loading). If keys had already been typed into it, arms the disappearing-field cooldown.
+ */
+export function abortInputOpening(token?: number): void {
+  if (!activeOpening) return;
+  if (token !== undefined && activeOpening.token !== token) return;
+  const hadTyped = activeOpening.buffer.length > 0;
+  detachOpening();
+  if (hadTyped) armFieldGoneCooldown();
 }
 
 /** Whether a target text input or dialog is currently mounting and about to take focus. */
@@ -196,7 +223,11 @@ function getEditableNode(node: EventTarget | null, allowNonTextInput = false): H
     }
     return el;
   }
-  if (el.isContentEditable) return el;
+  if (el.isContentEditable) {
+    let host = el;
+    while (host.parentElement?.isContentEditable) host = host.parentElement;
+    return host;
+  }
   return el.closest<HTMLElement>(
     `[contenteditable]:not([contenteditable='false']), ${EDITABLE_ROLES}`,
   );
@@ -305,8 +336,23 @@ function onGuardKeyDownCapture(e: KeyboardEvent): void {
       !e.altKey &&
       (e.key === "Enter" || e.key === "Escape" || e.key === "Tab")
     ) {
+      if (e.key === "Enter") fieldTypingEpoch += 1;
       clearTrackedEditableField();
+      // In multiline fields (notes, pages, comments), Enter inserts a newline and keeps focus in
+      // the same field; re-track it once the event finishes so a later deletion still arms the guard.
+      if (e.key === "Enter") {
+        queueMicrotask(() => {
+          if (
+            !trackedField &&
+            !isFieldGone(editable) &&
+            (document.activeElement === editable || editable.contains(document.activeElement))
+          ) {
+            trackField(editable);
+          }
+        });
+      }
     } else {
+      fieldTypingEpoch += 1;
       trackField(editable);
     }
     return;
@@ -333,6 +379,16 @@ function onGuardKeyDownCapture(e: KeyboardEvent): void {
     fieldGoneUntilMs = now + FIELD_GONE_QUIET_MS;
     suppressedFieldGoneEvents.add(e);
     clearGChord();
+    return;
+  }
+
+  // End an armed "G then ..." chord immediately on any non-modifier key that isn't a letter/digit
+  // (e.g. a space in "going to" must not leave G waiting for "t").
+  if (isGChordActive() && !MODIFIER_KEYS.has(e.key)) {
+    const plainKey = plainShortcutKey(e);
+    if (!plainKey || !/^[a-z0-9]$/.test(plainKey)) {
+      clearGChord();
+    }
   }
 }
 
@@ -373,6 +429,7 @@ export function resetShortcutStateForTests(): void {
   clearInputOpening();
   clearTrackedEditableField();
   fieldGoneUntilMs = 0;
+  fieldTypingEpoch = 0;
 }
 
 export function isEditableElement(target: EventTarget | null): boolean {
