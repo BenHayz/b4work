@@ -312,8 +312,9 @@ interface PlannedFocusSession {
   spaceRefKey: string | null;
   itemRefKey: string | null;
   label: string;
-  plannedMinutes: number;
+  plannedMinutes: number | null;
   actualMinutes: number;
+  pausedMs: number;
   status: "completed" | "canceled";
   dateKey: string;
   startedAt: string;
@@ -3765,7 +3766,7 @@ function parseB4WorkJson(
       if (!rawFs || typeof rawFs !== "object") continue;
       const fs = rawFs as Record<string, unknown>;
       if (fs.deletedAt) continue;
-      if (fs.status === "running") {
+      if (fs.status === "running" || fs.status === "paused") {
         runningFocusLabels.push(String(fs.label ?? "Focus session").slice(0, 60));
         skipped += 1;
         continue;
@@ -3808,15 +3809,21 @@ function parseB4WorkJson(
       const endedAt =
         typeof fs.endedAt === "string" ? (parseStrictIsoTimestamp(fs.endedAt) ?? null) : null;
       const plannedMinutes =
-        typeof fs.plannedMinutes === "number" && Number.isFinite(fs.plannedMinutes)
-          ? Math.max(1, Math.min(240, Math.round(fs.plannedMinutes)))
-          : 25;
+        fs.plannedMinutes === null
+          ? null
+          : typeof fs.plannedMinutes === "number" && Number.isFinite(fs.plannedMinutes)
+            ? Math.max(1, Math.min(240, Math.round(fs.plannedMinutes)))
+            : 25;
       const actualMinutes =
         typeof fs.actualMinutes === "number" && Number.isFinite(fs.actualMinutes)
           ? Math.max(0, Math.min(240, Math.round(fs.actualMinutes)))
           : fs.status === "completed"
-            ? plannedMinutes
+            ? (plannedMinutes ?? 1)
             : 0;
+      const pausedMs =
+        typeof fs.pausedMs === "number" && Number.isFinite(fs.pausedMs) && fs.pausedMs > 0
+          ? Math.round(fs.pausedMs)
+          : 0;
       const itemRefKey = rawItemId && seenOldIds.has(rawItemId) ? `bh_it_${rawItemId}` : null;
       const createdAt =
         typeof fs.createdAt === "string"
@@ -3832,6 +3839,7 @@ function parseB4WorkJson(
             : "Focus session",
         plannedMinutes,
         actualMinutes,
+        pausedMs,
         status: fs.status,
         dateKey,
         startedAt,
@@ -6702,6 +6710,7 @@ export function commitWorkspaceImport(
                 label: fs.label,
                 plannedMinutes: fs.plannedMinutes,
                 actualMinutes: fs.actualMinutes,
+                pausedMs: fs.pausedMs,
                 status: fs.status,
                 dateKey: fs.dateKey,
                 startedAt: fs.startedAt,

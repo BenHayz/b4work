@@ -943,6 +943,11 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         c.header("X-B4Work-Time-Zone", timezoneSync.getCurrentTimeZone());
       }
     }
+    try {
+      core.checkFocusSession();
+    } catch {
+      // Read-only or unavailable DB should still allow bootstrap error handling below
+    }
     const payload = core.getBootstrap({
       dateKey: query.date,
       activeCommands: commands.listActiveCommands(),
@@ -986,6 +991,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         externalEventTicks += 1;
         if (externalEventTicks % MORNING_REMINDER_CHECK_EVERY_TICKS === 0) {
           core.checkMorningReminder();
+          core.checkFocusSession();
         }
       } catch (err) {
         console.error("[b4work-daemon] could not check for outside changes:", err);
@@ -3228,6 +3234,11 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const fromDateKey = rawFrom ? DateKeySchema.parse(rawFrom) : undefined;
     const toDateKey = rawTo ? DateKeySchema.parse(rawTo) : undefined;
     const limit = rawLimit ? z.coerce.number().int().min(1).max(200).parse(rawLimit) : 50;
+    try {
+      core.checkFocusSession();
+    } catch {
+      // Ignore settlement errors on read path
+    }
     const active = core.getActiveFocusSession();
     const sessions =
       fromDateKey || toDateKey
@@ -3270,6 +3281,24 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const body = await readJsonBody(c.req.raw);
     const session = commands.execute("focus.log_manual", body, resolveMutationOptions(c.req.raw));
     return c.json({ session }, 201);
+  });
+
+  app.post("/api/focus/:id/pause", (c) => {
+    const id = c.req.param("id");
+    const session = commands.execute("focus.pause", { id }, resolveMutationOptions(c.req.raw));
+    return c.json({ session });
+  });
+
+  app.post("/api/focus/:id/resume", (c) => {
+    const id = c.req.param("id");
+    const session = commands.execute("focus.resume", { id }, resolveMutationOptions(c.req.raw));
+    return c.json({ session });
+  });
+
+  app.post("/api/focus/:id/check-in", (c) => {
+    const id = c.req.param("id");
+    const session = commands.execute("focus.check_in", { id }, resolveMutationOptions(c.req.raw));
+    return c.json({ session });
   });
 
   app.post("/api/focus/:id/complete", async (c) => {
