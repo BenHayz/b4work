@@ -7,14 +7,15 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_FILE_BYTES } from "@b4work/contracts";
+import { formatByteSize, MAX_FILE_BYTES } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
-import { addFile, copyNewFiles, findFile } from "../files.ts";
+import { addFile, copyNewFiles, findFile, inspectFilesHealth } from "../files.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
@@ -160,5 +161,303 @@ describe("Files that belong to texts", () => {
       { filename: damaged.split(/[/\\]/).at(-1), error: "The file is damaged" },
     ]);
     expect(readdirSync(copies)).toHaveLength(1);
+  });
+
+  it("formats byte sizes cleanly across KB, MB, and GB", () => {
+    expect(formatByteSize(0)).toBe("0 KB");
+    expect(formatByteSize(1_500)).toBe("2 KB");
+    expect(formatByteSize(12 * 1024 * 1024)).toBe("12.0 MB");
+    expect(formatByteSize(Math.round(1.8 * 1024 * 1024 * 1024))).toBe("1.8 GB");
+  });
+
+  it("reports database and file sizes, sorts largest first, maps usages across every surface, and protects undoable/recent files", () => {
+    const { space } = core.createSpace({ name: "Operations", template: "project" });
+    core.setModuleConfig("pages", { globalMode: "enabled" });
+
+    // 1. Large file used in an active item + comment (deduped to item once)
+    const contract = add("lease-contract.pdf", "A".repeat(4000));
+    const item = core.createItem({
+      spaceId: space.id,
+      title: "Renew office lease",
+      description: `Signed copy: [lease-contract.pdf](${contract.address})`,
+    });
+    core.createItemComment({ itemId: item.id, kind: "note", body: `Check ${contract.address}` });
+
+    // 2. Medium file used ONLY in a comment on an archived item
+    const receipt = add("receipt.png", "B".repeat(2500));
+    const archivedItem = core.createItem({
+      spaceId: space.id,
+      title: "Pay vendor invoice",
+    });
+    core.createItemComment({
+      itemId: archivedItem.id,
+      kind: "note",
+      body: `![receipt](${receipt.address})`,
+    });
+    core.updateItem(archivedItem.id, { archivedAt: core.nowIso() });
+
+    // 3. File used in an active page
+    const diagram = add("architecture.svg", "C".repeat(3000));
+    const page = core.createPage({
+      spaceId: space.id,
+      title: "System map",
+      contentMd: `![diagram](${diagram.address})`,
+    });
+
+    // 4. File used ONLY in an older page revision (removed from current page text)
+    const oldMockup = add("old-mockup.png", "D".repeat(2200));
+    const revPage = core.createPage({
+      spaceId: space.id,
+      title: "Homepage design",
+      contentMd: `![old](${oldMockup.address})`,
+    });
+    core.updatePage(revPage.id, { contentMd: "Replaced with final copy." });
+
+    // 5. File used in a trashed page (MUST stay protected!)
+    const trashedPic = add("trashed-photo.png", "E".repeat(1800));
+    const trashedPage = core.createPage({
+      spaceId: space.id,
+      title: "Deleted scratchpad",
+      contentMd: `![pic](${trashedPic.address})`,
+    });
+    core.deletePage(trashedPage.id);
+
+    // 6. File used in a Space item template and a user page template
+    const tplFile = add("checklist-guide.pdf", "F".repeat(1600));
+    core.createSpaceItemTemplate({
+      spaceId: space.id,
+      name: "Onboarding",
+      title: "New teammate",
+      description: `[guide](${tplFile.address})`,
+    });
+    const pageTplFile = add("meeting-banner.png", "G".repeat(1500));
+    core.createUserPageTemplate({
+      name: "Weekly sync",
+      contentMd: `![banner](${pageTplFile.address})`,
+    });
+
+    // 7. File removed from an item whose update event can STILL be undone
+    const undoablePic = add("undoable-shot.png", "H".repeat(1400));
+    const editedItem = core.createItem({
+      spaceId: space.id,
+      title: "Fix header spacing",
+      description: `![shot](${undoablePic.address})`,
+    });
+    core.updateItem(editedItem.id, { description: "No picture needed" });
+
+    // 8. File referenced ONLY in a rejected proposal (non-undoable) vs pending proposal
+    const pendingFile = add("pending-spec.pdf", "I".repeat(1300));
+    core.createProposal({
+      spaceId: space.id,
+      kind: "write",
+      commandId: "items.create",
+      title: "Add spec item",
+      payload: { title: "Spec", description: `[spec](${pendingFile.address})` },
+    });
+    const rejectedFile = add("rejected-draft.pdf", "J".repeat(1200));
+    const rejectedProposal = core.createProposal({
+      spaceId: space.id,
+      kind: "write",
+      commandId: "items.create",
+      title: "Add rejected draft",
+      payload: { title: "Draft", description: `[draft](${rejectedFile.address})` },
+    });
+    core.rejectProposal(rejectedProposal.id);
+
+    // 9. File pasted by mistake and never saved (one old >30d, one recent 5d)
+    const oldOrphan = add("accidental-paste.png", "K".repeat(3500));
+    const recentOrphan = add("recent-paste.png", "L".repeat(1100));
+
+    // Backdate everything to 40 days ago EXCEPT recentOrphan (5 days ago)
+    const now = new Date();
+    const fortyDaysAgo = new Date(now.getTime() - 40 * 24 * 60 * 60 * 1000);
+    const fiveDaysAgo = new Date(now.getTime() - 5 * 24 * 60 * 60 * 1000);
+    for (const addr of [
+      contract.address,
+      receipt.address,
+      diagram.address,
+      oldMockup.address,
+      trashedPic.address,
+      tplFile.address,
+      pageTplFile.address,
+      undoablePic.address,
+      pendingFile.address,
+      rejectedFile.address,
+      oldOrphan.address,
+    ]) {
+      const p = findFile(core.filesDir, addr);
+      if (p) utimesSync(p, fortyDaysAgo, fortyDaysAgo);
+    }
+    const recentPath = findFile(core.filesDir, recentOrphan.address);
+    if (recentPath) utimesSync(recentPath, fiveDaysAgo, fiveDaysAgo);
+
+    // Non-B4Work file and symlink in filesDir must be ignored
+    writeFileSync(join(filesDir, "README.txt"), "ignore me");
+    if (process.platform !== "win32") {
+      symlinkSync(join(dir, "data", "state.sqlite"), join(filesDir, `${"a".repeat(32)}.txt`));
+    }
+
+    const storage = core.getFileStorage();
+    expect(storage.databaseSizeBytes).toBeGreaterThan(0);
+    expect(storage.fileCount).toBe(12);
+    expect(storage.totalBytes).toBe(
+      4000 + 2500 + 3000 + 2200 + 1800 + 1600 + 1500 + 1400 + 1300 + 1200 + 3500 + 1100,
+    );
+    // Largest first!
+    expect(storage.files.map((f) => f.sizeBytes)).toEqual([
+      4000, 3500, 3000, 2500, 2200, 1800, 1600, 1500, 1400, 1300, 1200, 1100,
+    ]);
+
+    const byAddr = (addr: string) => {
+      const stored = findFile(core.filesDir, addr)?.split(/[/\\]/).at(-1);
+      return storage.files.find((f) => f.storedName === stored);
+    };
+
+    expect(byAddr(contract.address)).toMatchObject({
+      name: "lease-contract.pdf",
+      status: "used",
+      usages: [
+        {
+          kind: "item",
+          id: item.id,
+          title: "Renew office lease",
+          spaceName: "Operations",
+        },
+      ],
+    });
+    expect(byAddr(receipt.address)).toMatchObject({
+      name: "receipt.png",
+      status: "used",
+      usages: [
+        {
+          kind: "item",
+          id: archivedItem.id,
+          title: "Pay vendor invoice",
+          inComment: true,
+          archived: true,
+        },
+      ],
+    });
+    expect(byAddr(diagram.address)).toMatchObject({
+      name: "architecture.svg",
+      status: "used",
+      usages: [{ kind: "page", id: page.id, title: "System map", spaceName: "Operations" }],
+    });
+    expect(byAddr(oldMockup.address)).toMatchObject({
+      name: "old-mockup.png",
+      status: "used",
+      usages: [{ kind: "page_revision", id: revPage.id, title: "Homepage design" }],
+    });
+    expect(byAddr(trashedPic.address)).toMatchObject({
+      name: "trashed-photo.png",
+      status: "used",
+      usages: [{ kind: "page", id: trashedPage.id, title: "Deleted scratchpad", inTrash: true }],
+    });
+    expect(byAddr(tplFile.address)).toMatchObject({
+      status: "used",
+      usages: [{ kind: "item_template", title: "Onboarding", spaceName: "Operations" }],
+    });
+    expect(byAddr(pageTplFile.address)).toMatchObject({
+      status: "used",
+      usages: [{ kind: "page_template", title: "Weekly sync" }],
+    });
+    expect(byAddr(undoablePic.address)).toMatchObject({
+      name: "undoable-shot.png",
+      status: "undo_history",
+      usages: [],
+    });
+    expect(byAddr(pendingFile.address)).toMatchObject({
+      status: "used",
+      usages: [{ kind: "proposal", title: "Add spec item" }],
+    });
+    expect(byAddr(rejectedFile.address)).toMatchObject({
+      status: "unused",
+      usages: [],
+    });
+    expect(byAddr(oldOrphan.address)).toMatchObject({
+      name: null,
+      status: "unused",
+      usages: [],
+    });
+    expect(byAddr(recentOrphan.address)).toMatchObject({
+      status: "recent_unused",
+      usages: [],
+    });
+
+    expect(storage.unusedCount).toBe(2);
+    expect(storage.unusedBytes).toBe(3500 + 1200);
+    expect(storage.recentUnusedCount).toBe(1);
+    expect(storage.recentUnusedBytes).toBe(1100);
+
+    // Agent actors are blocked at the core layer
+    expect(() => core.getFileStorage({ actor: { type: "agent", id: "claude" } })).toThrow(
+      /Only a human user/,
+    );
+    expect(() => core.deleteUnusedFiles({ actor: { type: "agent", id: "claude" } })).toThrow(
+      /Only a human user/,
+    );
+
+    // Re-uploading an old orphan refreshes its mtime so it won't be deleted right away
+    add("re-added.png", "K".repeat(3500));
+    const afterReupload = core.getFileStorage();
+    expect(afterReupload.unusedCount).toBe(1);
+    expect(afterReupload.recentUnusedCount).toBe(2);
+
+    // Backdate oldOrphan again and run human cleanup
+    const oldPath = findFile(core.filesDir, oldOrphan.address);
+    if (oldPath) utimesSync(oldPath, fortyDaysAgo, fortyDaysAgo);
+
+    const cleaned = core.deleteUnusedFiles();
+    expect(cleaned.deletedCount).toBe(2);
+    expect(cleaned.freedBytes).toBe(3500 + 1200);
+    expect(cleaned.storage.fileCount).toBe(10);
+    expect(cleaned.storage.unusedCount).toBe(0);
+    expect(findFile(core.filesDir, oldOrphan.address)).toBeNull();
+    expect(findFile(core.filesDir, rejectedFile.address)).toBeNull();
+    // Every protected file is STILL on disk
+    for (const kept of [
+      contract.address,
+      receipt.address,
+      diagram.address,
+      oldMockup.address,
+      trashedPic.address,
+      tplFile.address,
+      pageTplFile.address,
+      undoablePic.address,
+      pendingFile.address,
+      recentOrphan.address,
+    ]) {
+      expect(findFile(core.filesDir, kept), kept).not.toBeNull();
+    }
+  });
+
+  it("inspectFilesHealth counts files and detects missing files mentioned in active/archived texts", () => {
+    const present = add("diagram.png", "X".repeat(2048));
+    const missingAddr = `/files/${"b".repeat(32)}/missing-contract.pdf`;
+    const trashedMissingAddr = `/files/${"c".repeat(32)}/trashed-missing.png`;
+
+    core.createItem({
+      title: "Check files",
+      description: `Has ${present.address}. Also see ${missingAddr}.`,
+    });
+    const trashed = core.createItem({
+      title: "Deleted item",
+      description: `Old ${trashedMissingAddr}`,
+    });
+    core.deleteItem(trashed.id);
+
+    const tables = new Set(
+      (
+        core.conn.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+          name: string;
+        }>
+      ).map((r) => r.name),
+    );
+    const health = inspectFilesHealth(core.conn.db, tables, core.filesDir);
+    expect(health.fileCount).toBe(1);
+    expect(health.totalBytes).toBe(2048);
+    expect(health.missingFiles).toEqual([
+      { storedName: `${"b".repeat(32)}.pdf`, name: "missing-contract.pdf" },
+    ]);
   });
 });

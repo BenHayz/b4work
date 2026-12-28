@@ -1976,6 +1976,7 @@ export const BackupOffsiteStatusSchema = z.object({
   syncedCount: z.number().int().min(0),
   /** Pictures and other files that belong to texts, and how many of them are in that folder too */
   totalFiles: z.number().int().min(0),
+  totalFilesBytes: z.number().int().min(0).optional(),
   syncedFiles: z.number().int().min(0),
   destinationAccessible: z.boolean(),
   canPickFolder: z.boolean(),

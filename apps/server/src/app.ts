@@ -83,8 +83,10 @@ import {
   type GithubQueryRunner,
   getBackupOffsiteStatusAsync,
   getBackupsDir,
+  getDatabaseSizeBytes,
   getItemChats,
   getLatestValidBackup,
+  getStoredFilesTotals,
   importVaultMirror,
   inspectSpaceGitRepo,
   isB4WorkError,
@@ -3694,9 +3696,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     options.updateChecker ?? createUpdateChecker(core, { shutdownSignal: options.shutdownSignal });
 
   app.get("/api/about", (c) => {
+    const dataDir = core.dbPath === ":memory:" ? null : dirname(resolve(core.dbPath));
+    const storage =
+      dataDir !== null || core.filesDir !== null
+        ? {
+            databaseSizeBytes: getDatabaseSizeBytes(core.dbPath),
+            ...getStoredFilesTotals(core.filesDir),
+          }
+        : null;
     return c.json({
       version: B4WORK_VERSION,
-      dataDir: core.dbPath === ":memory:" ? null : dirname(resolve(core.dbPath)),
+      dataDir,
+      storage,
       changelog: updates.getChangelog(),
       update: updates.getStatus(),
     });
@@ -3755,6 +3766,20 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // -------------------------------------------------------------------------
   // Files that are part of a text
   // -------------------------------------------------------------------------
+
+  app.get("/api/files/storage", (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user can inspect file storage.");
+    }
+    return c.json({ storage: core.getFileStorage(resolveMutationOptions(c.req.raw)) });
+  });
+
+  app.post("/api/files/cleanup", (c) => {
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      throw new B4WorkError("FORBIDDEN", "Only a human user can delete unused files.");
+    }
+    return c.json(core.deleteUnusedFiles(resolveMutationOptions(c.req.raw)));
+  });
 
   app.post(FILES_PATH, async (c) => {
     if (requestPrincipal.get(c.req.raw) === "agent") {
