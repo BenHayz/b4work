@@ -2367,6 +2367,7 @@ export function getBackupOffsiteStatus(
   const localBackupNames = localBackups.map((b) => b.filename);
   const localByName = new Map(localBackups.map((b) => [b.filename, b]));
   const files = core.filesDir ? listFilesWithSizes(core.filesDir) : [];
+  const totalFilesBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   const platform = options.platform ?? process.platform;
   const copyProgress = getActiveOffsiteSyncProgress(config.dir, options.homeDir);
 
@@ -2431,6 +2432,7 @@ export function getBackupOffsiteStatus(
     totalLocalCount: localBackups.length,
     syncedCount: syncedFilenames.length,
     totalFiles: files.length,
+    totalFilesBytes,
     syncedFiles,
     destinationAccessible,
     canPickFolder: platform === "darwin",
@@ -2460,6 +2462,7 @@ export async function getBackupOffsiteStatusAsync(
   const localDir = getBackupsDir(core.dbPath);
   const localBackups = listBackups(core.dbPath).filter(isEligibleOffsiteBackup);
   const files = core.filesDir ? listFilesWithSizes(core.filesDir) : [];
+  const totalFilesBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   const platform = options.platform ?? process.platform;
   const timeoutMs = options.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS;
 
@@ -2501,6 +2504,7 @@ export async function getBackupOffsiteStatusAsync(
     totalLocalCount: localBackups.length,
     syncedCount: syncedFilenames.length,
     totalFiles: files.length,
+    totalFilesBytes,
     syncedFiles,
     destinationAccessible,
     canPickFolder: platform === "darwin",
