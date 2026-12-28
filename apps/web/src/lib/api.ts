@@ -1487,7 +1487,7 @@ export const api = {
       itemId?: string | null;
       spaceId?: string | null;
       label?: string;
-      plannedMinutes?: number;
+      plannedMinutes?: number | null;
     },
     options?: { batchId?: string },
   ) =>
@@ -1495,6 +1495,27 @@ export const api = {
       method: "POST",
       headers: batchHeaders(options),
       body: JSON.stringify(input),
+    }),
+
+  pauseFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/pause`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
+    }),
+
+  resumeFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/resume`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
+    }),
+
+  checkInFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/check-in`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
     }),
 
   completeFocus: (

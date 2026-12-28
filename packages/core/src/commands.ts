@@ -962,11 +962,67 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     id: "focus.start",
     owner: "today",
     title: "Start Focus Session",
-    description: "Start a calm time-boxed focus session optionally linked to an item or Space",
+    description:
+      "Start a calm focus session (fixed length or open-ended) optionally linked to an item or Space",
     mutation: true,
     undoable: true,
     inputSchema: StartFocusSessionInputSchema,
+    resolveSpaceId: (input, core) =>
+      input.itemId
+        ? (core.getItem(input.itemId)?.spaceId ?? input.spaceId ?? null)
+        : (input.spaceId ?? null),
     execute: (core, input, options) => core.startFocusSession(input, options),
+  }),
+  defineCommand({
+    id: "focus.pause",
+    owner: "today",
+    title: "Pause Focus Session",
+    description: "Pause the running focus session so break time does not count",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
+    execute: (core, { id }, options) => core.pauseFocusSession(id, options),
+  }),
+  defineCommand({
+    id: "focus.resume",
+    owner: "today",
+    title: "Resume Focus Session",
+    description: "Resume the paused focus session",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
+    execute: (core, { id }, options) => core.resumeFocusSession(id, options),
+  }),
+  defineCommand({
+    id: "focus.check_in",
+    owner: "today",
+    title: "Confirm Open-Ended Focus Session",
+    description: "Confirm you are still working on an open-ended focus session",
+    mutation: true,
+    undoable: true,
+    inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
+    execute: (core, { id }, options) => core.checkInFocusSession(id, options),
   }),
   defineCommand({
     id: "focus.complete",
@@ -976,6 +1032,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: CompleteFocusSessionInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, input, options) => core.completeFocusSession(input, options),
   }),
   defineCommand({
@@ -986,6 +1049,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, { id }, options) => core.cancelFocusSession(id, options),
   }),
   defineCommand({
@@ -996,6 +1066,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: ExtendFocusSessionInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, input, options) => core.extendFocusSession(input, options),
   }),
   defineCommand({
@@ -1083,6 +1160,9 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "standing_orders.update",
   "standing_orders.delete",
   "focus.start",
+  "focus.pause",
+  "focus.resume",
+  "focus.check_in",
   "focus.extend",
   "focus.complete",
   "focus.cancel",

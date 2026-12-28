@@ -1336,8 +1336,28 @@ export class B4WorkCore {
     return focusDomain.getFocusSummaryForDate(this.ctx, dateKey ?? this.todayDateKey());
   }
 
+  getFocusSession(id: string): FocusSession | null {
+    return focusDomain.getFocusSession(this.ctx, id);
+  }
+
   startFocusSession(input: StartFocusSessionInput, options: MutationOptions = {}): FocusSession {
     return focusDomain.startFocusSession(this.ctx, input, options);
+  }
+
+  pauseFocusSession(id: string, options: MutationOptions = {}): FocusSession {
+    return focusDomain.pauseFocusSession(this.ctx, id, options);
+  }
+
+  resumeFocusSession(id: string, options: MutationOptions = {}): FocusSession {
+    return focusDomain.resumeFocusSession(this.ctx, id, options);
+  }
+
+  checkInFocusSession(id: string, options: MutationOptions = {}): FocusSession {
+    return focusDomain.checkInFocusSession(this.ctx, id, options);
+  }
+
+  checkFocusSession(): FocusSession | null {
+    return focusDomain.settleExpiredPausedFocusSession(this.ctx);
   }
 
   completeFocusSession(

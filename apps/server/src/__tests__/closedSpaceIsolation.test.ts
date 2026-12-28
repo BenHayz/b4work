@@ -447,7 +447,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     dateKey: "2026-12-24",
     note: `Completed ${CANARY} focus`,
   });
-  core.startFocusSession({
+  const closedActiveFocus = core.startFocusSession({
     itemId: closedItem.id,
     label: `Running ${CANARY} focus`,
     plannedMinutes: 25,
@@ -767,6 +767,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     openBlockedByClosed,
     closedBlockedByOpen,
     closedItem,
+    closedActiveFocus,
     closedSubtask,
     closedRepeating,
     closedRollover,
@@ -1924,6 +1925,32 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         }
       }
 
+      // Human-only focus timer routes & commands (including pause/resume/check-in from #115) MUST
+      // refuse with 403 and zero leakage or mutations.
+      for (const req of [
+        { path: `/api/focus/${env.closedActiveFocus.id}/pause`, body: {} },
+        { path: `/api/focus/${env.closedActiveFocus.id}/resume`, body: {} },
+        { path: `/api/focus/${env.closedActiveFocus.id}/check-in`, body: {} },
+        { path: "/api/commands/focus.pause", body: { id: env.closedActiveFocus.id } },
+        { path: "/api/commands/focus.resume", body: { id: env.closedActiveFocus.id } },
+        { path: "/api/commands/focus.check_in", body: { id: env.closedActiveFocus.id } },
+      ]) {
+        const res = await agentRequest(env, "POST", req.path, req.body);
+        const text = await res.text();
+        expect(res.status, `${mode} human-only ${req.path}`).toBe(403);
+        expect(text.toLowerCase(), `${mode} human-only ${req.path}`).not.toContain(CANARY);
+      }
+      for (const cmd of ["focus.pause", "focus.resume", "focus.check_in"] as const) {
+        const res = await agentRequest(env, "POST", "/api/proposals", {
+          commandId: cmd,
+          title: `Propose ${cmd}`,
+          payload: { id: env.closedActiveFocus.id },
+        });
+        const text = await res.text();
+        expect(res.status, `${mode} proposal ${cmd}`).toBe(mode === "disabled" ? 403 : 422);
+        expect(text.toLowerCase(), `${mode} proposal ${cmd}`).not.toContain(CANARY);
+      }
+
       // Starting work on an open item blocked by a closed item: 409 (or 403 when disabled), zero leakage!
       const blockedStartRes = await agentRequest(env, "POST", "/api/commands/agents.start_work", {
         itemId: env.openBlockedByClosed.id,
@@ -2288,7 +2315,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           }
         };
 
-        // Bootstrap
+        // Bootstrap (both running AND paused closed-Space active focus sessions stay hidden!)
         const rawBoot = env.core.getBootstrap({ dateKey: "2026-12-24" });
         expect(JSON.stringify(rawBoot).toLowerCase()).toContain(CANARY);
         const filteredBoot = filterBootstrapForAgent(env.core, rawBoot, access, "mcp-agent");
@@ -2298,6 +2325,22 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         expect(filteredBoot.sample).toBeNull();
         expect(filteredBoot.spaces.map((s) => s.space.id)).toEqual([env.open.id]);
         expect(filteredBoot.counts.pendingProposals).toBe(mode === "per_space" ? 1 : 2);
+
+        env.core.pauseFocusSession(env.closedActiveFocus.id);
+        try {
+          const pausedBoot = env.core.getBootstrap({ dateKey: "2026-12-24" });
+          expect(pausedBoot.activeFocusSession?.status).toBe("paused");
+          const filteredPausedBoot = filterBootstrapForAgent(
+            env.core,
+            pausedBoot,
+            access,
+            "mcp-agent",
+          );
+          assertClean(filteredPausedBoot, "filterBootstrapForAgent paused focus");
+          expect(filteredPausedBoot.activeFocusSession).toBeNull();
+        } finally {
+          env.core.resumeFocusSession(env.closedActiveFocus.id);
+        }
 
         // Today
         const rawToday = env.core.getTodaySummary("2026-12-24");

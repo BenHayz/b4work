@@ -249,6 +249,11 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     dateKey: "2026-12-24",
     note: `Focus ${CANARY}`,
   });
+  const closedActiveFocus = core.startFocusSession({
+    itemId: closedItem.id,
+    label: `Running ${CANARY} focus`,
+    plannedMinutes: 25,
+  });
   core.logManualFocusSession({
     itemId: openDone.id,
     actualMinutes: 20,
@@ -489,6 +494,7 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     openItem,
     openDone,
     closedItem,
+    closedActiveFocus,
     closedSubtask,
     closedRepeating,
     closedDone,
@@ -878,6 +884,44 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
 
       // CommandRegistry defense in depth (direct execute & validateProposalCommand)
       const registry = new CommandRegistry(env.core);
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "focus.start",
+            { itemId: env.closedItem.id, label: "Sneaky focus", plannedMinutes: 25 },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute focus.start closed item",
+      );
+      expectClosedRefusal(
+        () => registry.execute("focus.pause", { id: env.closedActiveFocus.id }, AGENT_OPTS),
+        "CommandRegistry.execute focus.pause closed session",
+      );
+      expectClosedRefusal(
+        () => registry.execute("focus.resume", { id: env.closedActiveFocus.id }, AGENT_OPTS),
+        "CommandRegistry.execute focus.resume closed session",
+      );
+      expectClosedRefusal(
+        () => registry.execute("focus.check_in", { id: env.closedActiveFocus.id }, AGENT_OPTS),
+        "CommandRegistry.execute focus.check_in closed session",
+      );
+      expectClosedRefusal(
+        () => registry.execute("focus.complete", { id: env.closedActiveFocus.id }, AGENT_OPTS),
+        "CommandRegistry.execute focus.complete closed session",
+      );
+      expectClosedRefusal(
+        () => registry.execute("focus.cancel", { id: env.closedActiveFocus.id }, AGENT_OPTS),
+        "CommandRegistry.execute focus.cancel closed session",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
+            "focus.extend",
+            { id: env.closedActiveFocus.id, addMinutes: 5 },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute focus.extend closed session",
+      );
       expectClosedRefusal(
         () =>
           registry.execute(
