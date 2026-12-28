@@ -53,6 +53,15 @@ function hasMore(payload: Record<string, unknown>, diff: ProposalDiffSummary): b
   );
 }
 
+/** Whether the payload carries fields beyond target entity IDs already named on the card. */
+function hasNonIdPayload(payload: Record<string, unknown>, diff: ProposalDiffSummary): boolean {
+  return Object.keys(payload).some((key) => {
+    if (diff.entityId && (key === "id" || key === "itemId")) return false;
+    if (diff.affected && NAMED_LISTS.has(key)) return false;
+    return true;
+  });
+}
+
 /** Something that an agent wants to do, and that waits for a yes or no. */
 export function ApprovalCard(props: {
   request: Proposal;
@@ -71,7 +80,10 @@ export function ApprovalCard(props: {
   const { request, diff, disabled } = props;
   const isStale = Boolean(diff?.stale);
   const [showsAll, setShowsAll] = useState(
-    () => (request.tainted && !isStale) || !diff || hasMore(request.payload, diff),
+    () =>
+      !diff ||
+      hasMore(request.payload, diff) ||
+      (request.tainted && !isStale && !diff.basedOn && hasNonIdPayload(request.payload, diff)),
   );
   const [asksAgain, setAsksAgain] = useState(false);
 
@@ -109,6 +121,7 @@ export function ApprovalCard(props: {
             approve it.
           </p>
         )}
+        {diff?.basedOn && <BasedOnSource basedOn={diff.basedOn} onOpenItem={props.onOpenItem} />}
         {showsAll && <Payload payload={request.payload} />}
 
         <div className="flex flex-wrap items-center gap-2">
@@ -309,6 +322,45 @@ function Effect(props: {
           requestTitle={props.requestTitle}
           onOpenItem={props.onOpenItem}
         />
+      )}
+    </div>
+  );
+}
+
+/** Source item (such as an email) that prompted this request, in place of a raw ID. */
+function BasedOnSource(props: {
+  basedOn: NonNullable<ProposalDiffSummary["basedOn"]>;
+  onOpenItem: (itemId: string) => void;
+}) {
+  const { basedOn, onOpenItem } = props;
+  if (basedOn.title === null) {
+    return (
+      <div className="rounded-md border border-border-subtle bg-surface-base/60 px-3 py-2 text-xs text-ink-muted">
+        Based on an item that no longer exists.
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-1 rounded-md border border-border-subtle bg-surface-base/60 px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="text-ink-muted">Based on</span>
+        <button
+          type="button"
+          onClick={() => onOpenItem(basedOn.itemId)}
+          className="min-w-0 text-left font-medium break-words text-ink-primary underline decoration-dotted underline-offset-2 hover:decoration-solid"
+        >
+          <Bidi className="b4-bidi">{basedOn.title}</Bidi>
+        </button>
+        {basedOn.sender && (
+          <span className="min-w-0 break-words text-ink-secondary">
+            · From <Bidi className="b4-bidi">{basedOn.sender}</Bidi>
+          </span>
+        )}
+      </div>
+      {basedOn.snippet && (
+        <p className="b4-bidi break-words whitespace-pre-wrap text-ink-secondary">
+          {basedOn.snippet}
+        </p>
       )}
     </div>
   );

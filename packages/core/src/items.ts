@@ -361,6 +361,10 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
     clauses.push("i.type = ?");
     params.push(filter.type);
   }
+  if (filter.excludeType) {
+    clauses.push("i.type != ?");
+    params.push(filter.excludeType);
+  }
   const priorities = toDistinctList(filter.priority);
   if (priorities.length > 0) {
     clauses.push(`i.priority IN (${placeholders(priorities)})`);
@@ -884,6 +888,13 @@ export function createItem(
 
     const waitingNote = waitingOn === null ? null : (input.waitingNote ?? null);
     const allowAppSchemes = (options.actor?.type ?? "user") === "user";
+    if (
+      options.actor?.type === "agent" &&
+      input.meta &&
+      (Object.hasOwn(input.meta, "email") || input.meta.connector === "email")
+    ) {
+      throw new B4WorkError("FORBIDDEN", "Agents cannot set verified email metadata.");
+    }
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
     if (waitingOn !== null && rawMeta.waitingSince === undefined) {
@@ -1565,6 +1576,14 @@ function updateItemInternal(
     const todayKey = ctx.todayDateKey();
     const actorType = options.actor?.type ?? "user";
     const allowAppSchemes = actorType === "user";
+    if (
+      actorType === "agent" &&
+      patch.meta !== undefined &&
+      (!deepEqual(patch.meta.email, existing.meta.email) ||
+        !deepEqual(patch.meta.connector, existing.meta.connector))
+    ) {
+      throw new B4WorkError("FORBIDDEN", "Agents cannot modify verified email metadata.");
+    }
     let nextMeta = applyIncrementalLinkOps(
       patch.meta !== undefined
         ? normalizeItemMeta(patch.meta, {

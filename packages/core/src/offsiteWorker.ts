@@ -50,8 +50,13 @@ process.emitWarning = ((warning: string | Error, ...details: unknown[]) => {
   }
 }) as typeof process.emitWarning;
 
+let shuttingDownCleanly = false;
 process.on("disconnect", () => {
-  process.exit(0);
+  // Only force-exit if the parent died/disconnected unexpectedly; a clean self-disconnect lets
+  // Node finish flushing any final IPC bytes on Windows named pipes before exiting naturally.
+  if (!shuttingDownCleanly) {
+    process.exit(0);
+  }
 });
 
 const REQUIRED_SCHEMA_TABLES = [
@@ -196,6 +201,19 @@ function send(message: OffsiteWorkerMessage): void {
   if (typeof process.send === "function" && process.connected) {
     process.send(message);
   }
+}
+
+/** Sends a final IPC message and waits until Node confirms it was handed to the IPC channel. */
+function sendAsync(message: OffsiteWorkerMessage): Promise<void> {
+  return new Promise((resolveSend) => {
+    if (typeof process.send !== "function" || !process.connected) {
+      resolveSend();
+      return;
+    }
+    process.send(message, undefined, undefined, () => {
+      resolveSend();
+    });
+  });
 }
 
 function hangForever(): Promise<never> {
@@ -1266,12 +1284,12 @@ async function runRequest(req: OffsiteWorkerRequest): Promise<void> {
       default:
         throw new B4WorkError("VALIDATION", "Unknown off-site backup worker operation");
     }
-    send({ type: "result", data });
+    await sendAsync({ type: "result", data });
   } catch (err) {
     if (isB4WorkError(err)) {
-      send({ type: "error", code: err.code, message: err.message, isB4WorkError: true });
+      await sendAsync({ type: "error", code: err.code, message: err.message, isB4WorkError: true });
     } else {
-      send({
+      await sendAsync({
         type: "error",
         code: "STORAGE_ERROR",
         message: err instanceof Error ? err.message : String(err),
@@ -1279,7 +1297,7 @@ async function runRequest(req: OffsiteWorkerRequest): Promise<void> {
       });
     }
   } finally {
-    // Allow IPC message flush before exiting cleanly.
+    shuttingDownCleanly = true;
     if (process.connected && typeof process.disconnect === "function") {
       process.disconnect();
     }

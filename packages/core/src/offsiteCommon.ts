@@ -167,6 +167,26 @@ export async function hashFileChunkedAsync(
   }
 }
 
+/** Retries transient Windows antivirus/indexer locks right after closing a newly written temp file. */
+async function renameAtomicAsync(from: string, to: string): Promise<void> {
+  const maxAttempts = process.platform === "win32" ? 6 : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (
+        attempt === maxAttempts - 1 ||
+        (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")
+      ) {
+        throw err;
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 40 * (attempt + 1)));
+    }
+  }
+}
+
 /**
  * Copies a local file atomically into `dstPath` via a `.partial` file in chunks, calling
  * `onChunk` after every written chunk so a slow disk resets the inactivity watchdog instead of
@@ -213,7 +233,7 @@ export async function copyFileChunkedAtomicAsync(
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
 
-    await rename(partialPath, dstPath);
+    await renameAtomicAsync(partialPath, dstPath);
   } finally {
     if (dstHandle) {
       try {
@@ -268,7 +288,7 @@ export async function writeBufferChunkedAtomicAsync(
     }
     await handle.close();
     handle = null;
-    await rename(partPath, dstPath);
+    await renameAtomicAsync(partPath, dstPath);
   } finally {
     if (handle) {
       try {

@@ -218,6 +218,14 @@ function spawnWorkerProcess(op: OffsiteWorkerRequest["op"]): ChildProcess {
   return child;
 }
 
+function disconnectWorkerSafely(worker: ChildProcess): void {
+  try {
+    if (worker.connected) worker.disconnect();
+  } catch {
+    // Ignore race if child already disconnected
+  }
+}
+
 function killWorkerProcess(
   child: ChildProcess,
   op: OffsiteWorkerRequest["op"],
@@ -562,10 +570,12 @@ export async function runOffsiteStatusInWorker(input: {
       return;
     }
     if (msg.type === "result") {
+      disconnectWorkerSafely(worker);
       finish(msg.data as OffsiteStatusWorkerResult);
       return;
     }
     if (msg.type === "error") {
+      disconnectWorkerSafely(worker);
       finish(unresponsiveStatusResult(msg.message));
     }
   });
@@ -574,7 +584,8 @@ export async function runOffsiteStatusInWorker(input: {
     finish(unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE));
   });
 
-  worker.once("exit", () => {
+  // Listen to `close` (not `exit`) so all buffered Windows named-pipe IPC messages arrive first.
+  worker.once("close", () => {
     if (!probe.settled) {
       finish(
         knownStatus
@@ -956,10 +967,12 @@ export function startOffsiteSyncInWorker(input: {
       return;
     }
     if (msg.type === "result") {
+      disconnectWorkerSafely(worker);
       finalize({ ok: true, data: msg.data as OffsiteSyncWorkerResult });
       return;
     }
     if (msg.type === "error") {
+      disconnectWorkerSafely(worker);
       finalize({ ok: false, err: reconstructWorkerError(msg) });
     }
   });
@@ -971,7 +984,8 @@ export function startOffsiteSyncInWorker(input: {
     });
   });
 
-  worker.once("exit", (code, signal) => {
+  // Listen to `close` (not `exit`) so all buffered Windows named-pipe IPC messages arrive first.
+  worker.once("close", (code, signal) => {
     if (!state.settled) {
       finalize({
         ok: false,
@@ -1088,10 +1102,12 @@ async function runSimpleProbeInWorker<T>(
       return;
     }
     if (msg.type === "result") {
+      disconnectWorkerSafely(worker);
       finish({ ok: true, value: msg.data as T });
       return;
     }
     if (msg.type === "error") {
+      disconnectWorkerSafely(worker);
       finish({ ok: false, err: reconstructWorkerError(msg) });
     }
   });
@@ -1103,7 +1119,8 @@ async function runSimpleProbeInWorker<T>(
     });
   });
 
-  worker.once("exit", () => {
+  // Listen to `close` (not `exit`) so all buffered Windows named-pipe IPC messages arrive first.
+  worker.once("close", () => {
     if (!probe.settled) {
       finish({ ok: false, err: new B4WorkError("VALIDATION", OFFSITE_NOT_ANSWERING_MESSAGE) });
     }
