@@ -117,6 +117,84 @@ describe("Web time zone hint and live SSE refresh", () => {
     });
   });
 
+  it("catches up on first SSE connect when events committed after initial bootstrap, without redundant refetches when already current (#21)", async () => {
+    FakeEventSource.opened = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const client = createQueryClient();
+
+    const loadBootstrap = vi.fn(async () => ({
+      todayDateKey: TODAY,
+      recentEvents: [{ seq: 5 }],
+    }));
+    const loadProposals = vi.fn(async () => ({ proposals: [] }));
+
+    renderHook(
+      () => {
+        useQuery({ queryKey: queryKeys.bootstrap(TODAY), queryFn: loadBootstrap });
+        useQuery({ queryKey: queryKeys.proposals("pending"), queryFn: loadProposals });
+        return useLiveSync(() => {});
+      },
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(loadBootstrap).toHaveBeenCalledTimes(1);
+      expect(loadProposals).toHaveBeenCalledTimes(1);
+    });
+
+    // Server already had 3 new proposals (seq 6..8) before EventSource finished subscribing
+    FakeEventSource.opened[0]?.emit("connected", {
+      latestSeq: 8,
+      restoredAt: null,
+      timeZone: "UTC",
+    });
+
+    await waitFor(() => {
+      expect(loadBootstrap).toHaveBeenCalledTimes(2);
+      expect(loadProposals).toHaveBeenCalledTimes(2);
+    });
+
+    // When latestSeq already matches bootstrap's latest event, no redundant refetch fires
+    FakeEventSource.opened = [];
+    const currentClient = createQueryClient();
+    const loadCurrentBootstrap = vi.fn(async () => ({
+      todayDateKey: TODAY,
+      recentEvents: [{ seq: 8 }],
+    }));
+    const loadCurrentProposals = vi.fn(async () => ({ proposals: [] }));
+
+    renderHook(
+      () => {
+        useQuery({ queryKey: queryKeys.bootstrap(TODAY), queryFn: loadCurrentBootstrap });
+        useQuery({ queryKey: queryKeys.proposals("pending"), queryFn: loadCurrentProposals });
+        return useLiveSync(() => {});
+      },
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={currentClient}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(loadCurrentBootstrap).toHaveBeenCalledTimes(1);
+      expect(loadCurrentProposals).toHaveBeenCalledTimes(1);
+    });
+
+    FakeEventSource.opened[0]?.emit("connected", {
+      latestSeq: 8,
+      restoredAt: null,
+      timeZone: "UTC",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(loadCurrentBootstrap).toHaveBeenCalledTimes(1);
+    expect(loadCurrentProposals).toHaveBeenCalledTimes(1);
+  });
+
   it("refetches bootstrap and day queries when an already-open tab wakes in a new browser time zone", async () => {
     FakeEventSource.opened = [];
     vi.stubGlobal("EventSource", FakeEventSource);

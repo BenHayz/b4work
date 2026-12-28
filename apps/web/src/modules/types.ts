@@ -1,5 +1,6 @@
 import type {
   BootstrapPayload,
+  CycleWithProgress,
   EffectiveModuleState,
   Item,
   ItemGroupCounts,
@@ -61,7 +62,11 @@ export interface SpaceViewProps {
   hasActiveFocus?: boolean;
   dailyCapacityMinutes?: number | null;
   agentsEnabled?: boolean;
+  cyclesEnabled?: boolean;
+  cycles?: readonly CycleWithProgress[];
   initialCycleId?: string;
+  /** Opens a Space's Board or List filtered to a specific cycle. */
+  onOpenCycleInView?: (cycleId: string, viewId: "kanban" | "list") => void;
   /** The page's filters. `items` are already filtered: only views that load their own need these. */
   filtering?: SpaceFiltersController;
   /** Where the page wants the view's own controls. Without a page, they show above the view. */

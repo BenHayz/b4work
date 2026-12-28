@@ -83,6 +83,30 @@ export interface DiffPart {
   isHidden: boolean;
 }
 
+/** One contiguous run of removed and/or added lines in a line diff. */
+export interface DiffHunk {
+  /** Stable key for this changed run within a diff. */
+  key: string;
+  /** Key of the first line (`${oldLine}-${newLine}`) for matching back to grouped parts. */
+  firstLineKey: string;
+  /** 0-based start line index in `oldText` (inclusive). */
+  oldStart: number;
+  /** 0-based end line index in `oldText` (exclusive). */
+  oldEnd: number;
+  /** 0-based start line index in `newText` (inclusive). */
+  newStart: number;
+  /** 0-based end line index in `newText` (exclusive). */
+  newEnd: number;
+  /** The contiguous removed and/or added lines in this hunk. */
+  lines: DiffLine[];
+  /** Replacement lines from `newText` to substitute for `oldText[oldStart..oldEnd]`. */
+  newLines: string[];
+}
+
+export type DiffPartSegment =
+  | { kind: "same"; key: string; lines: DiffLine[] }
+  | { kind: "hunk"; key: string; hunk: DiffHunk; lines: DiffLine[]; complete: boolean };
+
 function splitLines(text: string): string[] {
   return text ? text.replaceAll("\r\n", "\n").split("\n") : [];
 }
@@ -151,6 +175,124 @@ export function groupDiffParts(
     }
   });
   return parts;
+}
+
+const diffLineKey = (line: DiffLine) => `${line.oldLine}-${line.newLine}`;
+
+/** Extracts each contiguous changed run (hunk) from `computeLineDiff(oldText, newText).lines`. */
+export function extractDiffHunks(lines: readonly DiffLine[]): DiffHunk[] {
+  const hunks: DiffHunk[] = [];
+  let lastOldLine = 0;
+  let lastNewLine = 0;
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] as DiffLine;
+    if (line.kind === "same") {
+      if (line.oldLine !== null) lastOldLine = line.oldLine;
+      if (line.newLine !== null) lastNewLine = line.newLine;
+      i += 1;
+      continue;
+    }
+
+    const hunkLines: DiffLine[] = [];
+    const newLines: string[] = [];
+    let firstOld: number | null = null;
+    let endOld: number | null = null;
+    let firstNew: number | null = null;
+    let endNew: number | null = null;
+
+    while (i < lines.length && lines[i]?.kind !== "same") {
+      const cur = lines[i] as DiffLine;
+      hunkLines.push(cur);
+      if (cur.kind === "remove" && cur.oldLine !== null) {
+        if (firstOld === null) firstOld = cur.oldLine;
+        endOld = cur.oldLine;
+        lastOldLine = cur.oldLine;
+      } else if (cur.kind === "add" && cur.newLine !== null) {
+        if (firstNew === null) firstNew = cur.newLine;
+        endNew = cur.newLine;
+        lastNewLine = cur.newLine;
+        newLines.push(cur.text);
+      }
+      i += 1;
+    }
+
+    const oldStart = firstOld !== null ? firstOld - 1 : lastOldLine;
+    const oldEnd = endOld !== null ? endOld : oldStart;
+    const newStart = firstNew !== null ? firstNew - 1 : lastNewLine;
+    const newEnd = endNew !== null ? endNew : newStart;
+    const first = hunkLines[0] as DiffLine;
+
+    hunks.push({
+      key: `${oldStart}-${oldEnd}-${newStart}-${newEnd}`,
+      firstLineKey: diffLineKey(first),
+      oldStart,
+      oldEnd,
+      newStart,
+      newEnd,
+      lines: hunkLines,
+      newLines,
+    });
+  }
+
+  return hunks;
+}
+
+/**
+ * Applies a single `DiffHunk` (computed from `computeLineDiff(oldText, newText)`) onto `oldText`,
+ * leaving every other part of `oldText` untouched.
+ */
+export function applyDiffHunk(oldText: string, hunk: DiffHunk): string {
+  const lines = splitLines(oldText);
+  const start = Math.max(0, Math.min(hunk.oldStart, lines.length));
+  const end = Math.max(start, Math.min(hunk.oldEnd, lines.length));
+  return [...lines.slice(0, start), ...hunk.newLines, ...lines.slice(end)].join("\n");
+}
+
+/** Splits a visible `DiffPart` into alternating unchanged stretches and actionable `DiffHunk`s. */
+export function splitDiffPartSegments(
+  lines: readonly DiffLine[],
+  hunksByFirstLineKey: ReadonlyMap<string, DiffHunk>,
+): DiffPartSegment[] {
+  const segments: DiffPartSegment[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i] as DiffLine;
+    if (line.kind === "same") {
+      const sameLines: DiffLine[] = [];
+      while (i < lines.length && lines[i]?.kind === "same") {
+        sameLines.push(lines[i] as DiffLine);
+        i += 1;
+      }
+      const first = sameLines[0] as DiffLine;
+      segments.push({ kind: "same", key: `same-${diffLineKey(first)}`, lines: sameLines });
+      continue;
+    }
+
+    const changeLines: DiffLine[] = [];
+    while (i < lines.length && lines[i]?.kind !== "same") {
+      changeLines.push(lines[i] as DiffLine);
+      i += 1;
+    }
+    const first = changeLines[0] as DiffLine;
+    const firstKey = diffLineKey(first);
+    const hunk = hunksByFirstLineKey.get(firstKey);
+    if (hunk) {
+      segments.push({
+        kind: "hunk",
+        key: hunk.key,
+        hunk,
+        lines: changeLines,
+        complete: changeLines.length === hunk.lines.length,
+      });
+    } else {
+      segments.push({ kind: "same", key: `lines-${firstKey}`, lines: changeLines });
+    }
+  }
+
+  return segments;
 }
 
 /**

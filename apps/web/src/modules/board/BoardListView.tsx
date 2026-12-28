@@ -46,6 +46,8 @@ function sectionTotal(
     serverCount = groupCounts.waitingOn[section.key.slice("waiting:".length)] ?? 0;
   } else if (grouping === "schedule") {
     serverCount = groupCounts.schedule[section.key.slice("schedule:".length)] ?? 0;
+  } else if (grouping === "cycle") {
+    serverCount = groupCounts.cycle?.[section.key.slice("cycle:".length)] ?? 0;
   }
   return serverCount !== undefined ? Math.max(loaded, serverCount) : loaded;
 }
@@ -58,10 +60,19 @@ function sectionFilter(
     return section.key === "no-status" ? undefined : { statusId: [section.key] };
   }
   if (grouping === "priority") {
-    return { priority: [section.key.slice("priority:".length) as ItemPriority] };
+    const key = section.key.slice("priority:".length);
+    if (key === "done" || key === "canceled") return { statusGroup: [key] };
+    return { priority: [key as ItemPriority], includeCompleted: false };
   }
   if (grouping === "waitingOn") {
-    return { waitingOn: [section.key.slice("waiting:".length) as WaitingOnFilter] };
+    const key = section.key.slice("waiting:".length);
+    if (key === "done" || key === "canceled") return { statusGroup: [key] };
+    return { waitingOn: [key as WaitingOnFilter], includeCompleted: false };
+  }
+  if (grouping === "cycle") {
+    const key = section.key.slice("cycle:".length);
+    if (key === "done" || key === "canceled") return { statusGroup: [key] };
+    return { cycleId: key === "none" ? null : key, includeCompleted: false };
   }
   return undefined;
 }
@@ -69,7 +80,12 @@ function sectionFilter(
 export default function BoardListView(props: SpaceViewProps) {
   const { space, statuses } = props.space;
   const todayKey = useTodayDateKey();
-  const [grouping, setGrouping] = useStoredState(`b4work-list-groupby:${space.id}`, readGrouping);
+  const [storedGrouping, setGrouping] = useStoredState(
+    `b4work-list-groupby:${space.id}`,
+    readGrouping,
+  );
+  const grouping: ListGrouping =
+    storedGrouping === "cycle" && !props.cyclesEnabled ? "status" : storedGrouping;
   const [collapsed, setCollapsed] = useStoredState(
     `b4work-list-collapsed:${space.id}`,
     readCollapsed,
@@ -82,15 +98,20 @@ export default function BoardListView(props: SpaceViewProps) {
   const hiddenCount = props.hiddenCompletedCount ?? 0;
   const hiddenForSection = (section: ItemSection): number => {
     if (grouping === "status") return props.hiddenCompletedByStatus?.[section.key] ?? 0;
-    if (grouping === "schedule" && section.key === "schedule:done") return hiddenCount;
+    if (
+      section.key === "schedule:done" ||
+      section.key === "priority:done" ||
+      section.key === "waiting:done" ||
+      section.key === "cycle:done"
+    ) {
+      return hiddenCount;
+    }
     return 0;
   };
-  const showsFooterOlderLine =
-    hiddenCount > 0 && (grouping === "priority" || grouping === "waitingOn");
 
   const allSections = useMemo(
-    () => groupItems(props.items, grouping, statuses, todayKey),
-    [props.items, grouping, statuses, todayKey],
+    () => groupItems(props.items, grouping, statuses, todayKey, props.cycles ?? []),
+    [props.items, grouping, statuses, todayKey, props.cycles],
   );
   const sections = allSections
     .map((section) => ({
@@ -108,6 +129,10 @@ export default function BoardListView(props: SpaceViewProps) {
   const list = useSpaceList(props, visibleItems);
   const { selection } = list;
 
+  const groupingOptions = Object.entries(LIST_GROUPINGS).filter(
+    ([value]) => value !== "cycle" || Boolean(props.cyclesEnabled),
+  );
+
   return (
     <div className={`space-y-3 ${selection.selectedCount > 0 ? "pb-20" : ""}`}>
       <ViewOptions slot={props.optionsSlot}>
@@ -118,7 +143,7 @@ export default function BoardListView(props: SpaceViewProps) {
             onChange={(e) => setGrouping(e.target.value as ListGrouping)}
             className="rounded-md border border-border-subtle bg-surface-card px-2 py-1.5 text-xs text-ink-primary"
           >
-            {Object.entries(LIST_GROUPINGS).map(([value, label]) => (
+            {groupingOptions.map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
@@ -130,7 +155,11 @@ export default function BoardListView(props: SpaceViewProps) {
 
       {isFiltering && props.items.length === 0 && hiddenCount === 0 && (
         <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-center text-sm text-ink-secondary">
-          <p>No items match these filters.</p>
+          <p>
+            {props.filtering?.missingRefs.hasMissing
+              ? "No items match because a filter in this view was deleted."
+              : "No items match these filters."}
+          </p>
           <button
             type="button"
             onClick={props.filtering?.showEverything}
@@ -160,6 +189,11 @@ export default function BoardListView(props: SpaceViewProps) {
             groupKey={groupKey}
             groupFilter={filter}
             collapsed={isSectionCollapsed}
+            onExpand={() => {
+              if (isSectionCollapsed) {
+                setCollapsed({ ...collapsed, [section.key]: false });
+              }
+            }}
             onToggleCollapsed={() => {
               const nextCollapsed = !isSectionCollapsed;
               setCollapsed({ ...collapsed, [section.key]: nextCollapsed });
@@ -168,20 +202,11 @@ export default function BoardListView(props: SpaceViewProps) {
               }
             }}
             showsStatus={grouping !== "status"}
+            showsCycle={grouping !== "cycle"}
             list={list}
           />
         );
       })}
-
-      {showsFooterOlderLine && props.recentCompletedCutoff && (
-        <OlderDoneLine
-          count={hiddenCount}
-          cutoffDateKey={props.recentCompletedCutoff}
-          todayKey={todayKey}
-          onShow={props.onShowOlderCompleted}
-          className="rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2"
-        />
-      )}
 
       <BulkSelectionBar view={props} selection={selection} />
     </div>
@@ -198,9 +223,12 @@ function Section(props: {
   groupKey: string;
   groupFilter?: Partial<ListItemsParams>;
   collapsed: boolean;
+  onExpand: () => void;
   onToggleCollapsed: () => void;
   /** Grouped by status, the section says it already. */
   showsStatus: boolean;
+  /** Grouped by cycle, the section says it already. */
+  showsCycle: boolean;
   list: SpaceList;
 }) {
   const { view, section, total, hidden, doneStatus, todayKey, groupKey, groupFilter, collapsed } =
@@ -303,7 +331,14 @@ function Section(props: {
         )}
       </header>
 
-      {isAdding && <InlineAdd view={view} section={section} onClose={() => setIsAdding(false)} />}
+      {isAdding && (
+        <InlineAdd
+          view={view}
+          section={section}
+          onAdded={props.onExpand}
+          onClose={() => setIsAdding(false)}
+        />
+      )}
 
       {!collapsed && (loaded > 0 || missing > 0 || hidden > 0) && (
         <div
@@ -318,6 +353,7 @@ function Section(props: {
               list={props.list}
               item={item}
               showsStatus={props.showsStatus}
+              showsCycle={props.showsCycle}
             />
           ))}
           {missing > 0 && view.onLoadGroupMore && (
@@ -347,7 +383,12 @@ function Section(props: {
   );
 }
 
-function InlineAdd(props: { view: SpaceViewProps; section: ItemSection; onClose: () => void }) {
+function InlineAdd(props: {
+  view: SpaceViewProps;
+  section: ItemSection;
+  onAdded: () => void;
+  onClose: () => void;
+}) {
   const { section } = props;
   const addItem = useAddItem(props.view.space, { filtering: props.view.filtering });
   const [title, setTitle] = useState("");
@@ -358,6 +399,7 @@ function InlineAdd(props: { view: SpaceViewProps; section: ItemSection; onClose:
         const typed = title.trim();
         if (!typed || addItem.isPending) return;
         setTitle("");
+        props.onAdded();
         addItem.mutate(
           { title: typed, ...section.newItem },
           { onError: () => setTitle((now) => now || typed) },

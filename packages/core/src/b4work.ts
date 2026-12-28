@@ -26,6 +26,8 @@ import type {
   CreateHabitInput,
   CreateItemCommentInput,
   CreateItemInput,
+  CreateItemsPlanInput,
+  CreateItemsPlanResult,
   CreateLabelInput,
   CreatePageInput,
   CreateProposalInput,
@@ -164,6 +166,7 @@ import {
   validateBackupOffsiteSetupDir,
   validateComputerName,
 } from "./backup.ts";
+import { deleteBackupKeyFile } from "./backupCrypto.ts";
 import * as bootstrapDomain from "./bootstrap.ts";
 import { type CalendarIcsExportOptions, exportCalendarIcs } from "./calendarExport.ts";
 import * as commentsDomain from "./comments.ts";
@@ -196,6 +199,7 @@ import { buildSafeFtsQuery, type ItemRow, mapItemRow } from "./mappers.ts";
 import { summarizeDays } from "./metrics.ts";
 import { resolveSafeMirrorDir } from "./mirrorPaths.ts";
 import * as modulesDomain from "./modules.ts";
+import { cancelOffsiteWorkersForDb } from "./offsiteWorkerClient.ts";
 import * as pagesDomain from "./pages.ts";
 import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pinsDomain from "./pins.ts";
@@ -300,6 +304,9 @@ export class B4WorkCore {
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
       getPage: (id) => pagesDomain.getPage(this.ctx, id),
       getCycle: (id) => cyclesDomain.getCycle(this.ctx, id),
+      isAutoCompletedCycle: (cycleId) => cyclesDomain.isAutoCompletedCycle(this.ctx, cycleId),
+      freezeAutoCompletedCycleIfNeeded: (cycleId, opts) =>
+        cyclesDomain.freezeAutoCompletedCycleIfNeeded(this.ctx, cycleId, opts),
       updateItem: (id, patch, opts) => itemsDomain.updateItem(this.ctx, id, patch, opts),
     };
   }
@@ -317,6 +324,7 @@ export class B4WorkCore {
   }
 
   close(): void {
+    cancelOffsiteWorkersForDb(this.dbPath);
     this.conn.close();
   }
 
@@ -437,6 +445,7 @@ export class B4WorkCore {
       dateKey?: string;
       activeCommands?: CommandDescriptor[];
       backupHomeDir?: string;
+      checkOffsiteFilesystem?: boolean;
     } = {},
   ): BootstrapPayload {
     return bootstrapDomain.getBootstrap(this.ctx, options);
@@ -717,7 +726,12 @@ export class B4WorkCore {
     id: string,
     fallbackStatusId?: string | null,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return statusesDomain.deleteStatus(this.ctx, id, fallbackStatusId, options);
   }
 
@@ -794,7 +808,13 @@ export class B4WorkCore {
   deleteLabel(
     id: string,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string; affectedItemCount: number } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedItemCount: number;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return labelsDomain.deleteLabel(this.ctx, id, options);
   }
 
@@ -818,15 +838,21 @@ export class B4WorkCore {
     return itemsDomain.countItems(this.ctx, filter);
   }
 
-  countItemTotals(filter: ListItemsFilter = {}): itemsDomain.ItemStateTotals {
-    return itemsDomain.countItemTotals(this.ctx, filter);
+  countItemTotals(
+    filter: ListItemsFilter = {},
+    options: { dateKey?: string } = {},
+  ): itemsDomain.ItemStateTotals {
+    return itemsDomain.countItemTotals(this.ctx, filter, options);
   }
 
-  countHiddenCompleted(filter: ListItemsFilter = {}): {
+  countHiddenCompleted(
+    filter: ListItemsFilter = {},
+    options: { dateKey?: string } = {},
+  ): {
     count: number;
     byStatus: Record<string, number>;
   } {
-    return itemsDomain.countHiddenCompleted(this.ctx, filter);
+    return itemsDomain.countHiddenCompleted(this.ctx, filter, options);
   }
 
   countItemGroups(
@@ -876,6 +902,13 @@ export class B4WorkCore {
 
   createItem(input: CreateItemInput, options: MutationOptions = {}): Item {
     return itemsDomain.createItem(this.ctx, input, options);
+  }
+
+  createItemsPlan(
+    input: CreateItemsPlanInput,
+    options: MutationOptions = {},
+  ): CreateItemsPlanResult {
+    return itemsDomain.createItemsPlan(this.ctx, input, options);
   }
 
   updateItem(id: string, patch: UpdateItemInput, options: MutationOptions = {}): Item {
@@ -1609,13 +1642,16 @@ export class B4WorkCore {
   approveProposal(
     id: string,
     executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
-    options: MutationOptions = {},
+    options: proposalsDomain.ApproveProposalOptions = {},
   ): {
     proposal: Proposal;
     result: unknown;
     batchId: string;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
+    changesNote?: string;
+    addedCount?: number;
+    proposedCount?: number;
   } {
     return proposalsDomain.approveProposal(this.ctx, id, executor, options);
   }
@@ -1823,8 +1859,8 @@ export class B4WorkCore {
   }
 
   setBackupOffsiteConfig(
-    input: { dir?: string | null; autoCopy?: boolean; computerName?: string },
-    options: MutationOptions & { homeDir?: string } = {},
+    input: { dir?: string | null; autoCopy?: boolean; computerName?: string; encrypt?: boolean },
+    options: MutationOptions & { homeDir?: string; skipFsValidation?: boolean } = {},
   ): BackupOffsiteConfig {
     if (options.actor && options.actor.type !== "user") {
       throw new B4WorkError(
@@ -1840,14 +1876,22 @@ export class B4WorkCore {
         nextDir = null;
         dirChanged = current.dir !== null;
       } else {
-        const safeDir = validateBackupOffsiteSetupDir(input.dir, this.dbPath, {
-          homeDir: options.homeDir,
-        });
+        const safeDir = options.skipFsValidation
+          ? input.dir.trim()
+          : validateBackupOffsiteSetupDir(input.dir, this.dbPath, {
+              homeDir: options.homeDir,
+            });
         nextDir = safeDir;
         dirChanged = current.dir !== safeDir;
       }
     }
     const nextAutoCopy = input.autoCopy !== undefined ? input.autoCopy : current.autoCopy;
+    const nextEncrypt =
+      nextDir === null
+        ? false
+        : input.encrypt !== undefined
+          ? input.encrypt
+          : Boolean(current.encrypt);
     const nextComputerName =
       input.computerName !== undefined
         ? validateComputerName(input.computerName)
@@ -1856,6 +1900,7 @@ export class B4WorkCore {
       dir: nextDir,
       autoCopy: nextAutoCopy,
       computerName: nextComputerName,
+      encrypt: nextEncrypt,
       lastSyncedAt: nextDir === null ? null : dirChanged ? null : current.lastSyncedAt,
       lastError: nextDir === null || dirChanged ? null : current.lastError,
       firstErrorAt: nextDir === null || dirChanged ? null : (current.firstErrorAt ?? null),
@@ -1868,6 +1913,9 @@ export class B4WorkCore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
       .run(JSON.stringify(next), this.nowIso());
+    if (nextDir === null && current.encrypt) {
+      deleteBackupKeyFile(this.dbPath);
+    }
     return next;
   }
 
@@ -1909,7 +1957,7 @@ export class B4WorkCore {
    */
   async restoreBackup(
     backupPath: string,
-    options: { backupComputerName?: string | null } = {},
+    options: { backupComputerName?: string | null; password?: string } = {},
   ): Promise<BackupRestoreResult> {
     if (this.restoring) {
       throw new B4WorkError("CONFLICT", "A backup is already being restored");
@@ -1922,6 +1970,7 @@ export class B4WorkCore {
         isOpen: true,
         now: new Date(this.nowIso()),
         backupComputerName: options.backupComputerName,
+        password: options.password,
       });
       this.lastNotifiedSeq = eventsDomain.getLatestEventSeq(this.ctx);
       return result;

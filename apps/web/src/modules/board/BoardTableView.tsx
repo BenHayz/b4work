@@ -210,11 +210,13 @@ export default function BoardTableView(props: SpaceViewProps) {
                   colSpan={COLUMNS.length + 1 + fields.length}
                   className="px-4 py-8 text-center text-sm text-ink-secondary"
                 >
-                  {props.filtering?.isFiltering
-                    ? "No items match these filters."
-                    : (props.hiddenCompletedCount ?? 0) > 0
-                      ? "Nothing open or done in the last two weeks."
-                      : "No items yet. Add the first one above."}
+                  {props.filtering?.missingRefs.hasMissing
+                    ? "No items match because a filter in this view was deleted."
+                    : props.filtering?.isFiltering
+                      ? "No items match these filters."
+                      : (props.hiddenCompletedCount ?? 0) > 0
+                        ? "Nothing open or done in the last two weeks."
+                        : "No items yet. Add the first one above."}
                 </td>
               </tr>
             )}
@@ -336,6 +338,11 @@ function TableRow(props: { item: Item; table: Table }) {
                   closed={isClosed}
                   todayKey={todayKey}
                   labelById={list.labelById}
+                  cycleName={
+                    item.cycleId
+                      ? view.cycles?.find(({ cycle }) => cycle.id === item.cycleId)?.cycle.name
+                      : undefined
+                  }
                   blockerCount={view.activeBlockerCounts?.[item.id]}
                   blockingCount={view.activeBlockingCounts?.[item.id]}
                   subtaskCount={view.subtaskCounts[item.id]}

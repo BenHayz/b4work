@@ -64,6 +64,7 @@ beforeEach(async () => {
     openItem: vi.fn(async () => {}),
     findInPage: vi.fn(async () => {}),
     stopFindInPage: vi.fn(async () => {}),
+    pickFolder: vi.fn(async () => null),
     onCommand: vi.fn((listener) => {
       choose = (command) => act(() => listener(command));
       return () => {};
@@ -296,6 +297,40 @@ describe("in a window of the desktop app", () => {
     // Second Escape clears the selection
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByText("1 selected")).toBeNull();
+  });
+
+  it("asks the focused page editor first on Edit -> Find... before opening the app Find bar (#149)", async () => {
+    const { page } = await api.createPage({
+      title: "Bees",
+      contentMd: "One beekeeper and another beekeeper",
+    });
+    open(`/pages?page=${page.id}`);
+    const editorBox = await screen.findByRole("textbox", { name: "Bees" });
+    editorBox.focus();
+
+    // With focus inside the editor, Edit -> Find... opens the editor's Find & replace bar
+    choose("find");
+    const editorFind = await screen.findByRole("search", { name: "Find and replace" });
+    expect(screen.queryByRole("searchbox", { name: "Find on page" })).toBeNull();
+    expect(app.findInPage).not.toHaveBeenCalled();
+
+    const findInput = within(editorFind).getByRole("searchbox", { name: "Find" });
+    fireEvent.change(findInput, { target: { value: "beekeeper" } });
+    expect(within(editorFind).getByText("1 of 2")).toBeTruthy();
+
+    choose("findNext");
+    expect(within(editorFind).getByText("2 of 2")).toBeTruthy();
+    choose("findPrevious");
+    expect(within(editorFind).getByText("1 of 2")).toBeTruthy();
+    expect(app.findInPage).not.toHaveBeenCalled();
+
+    // Close the editor bar, move focus outside the editor, and Edit -> Find... opens the app Find bar
+    fireEvent.keyDown(findInput, { key: "Escape" });
+    expect(screen.queryByRole("search", { name: "Find and replace" })).toBeNull();
+    const titleField = screen.getByRole("textbox", { name: "Page title" });
+    titleField.focus();
+    choose("find");
+    expect(screen.getByRole("searchbox", { name: "Find on page" })).toBeTruthy();
   });
 
   it("the buttons of the window take the place of the name", async () => {

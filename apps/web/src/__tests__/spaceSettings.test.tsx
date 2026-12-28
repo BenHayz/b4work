@@ -622,3 +622,31 @@ describe("the instructions for agents in a Space", () => {
     expect(await saved()).toBe("Run the tests.");
   });
 });
+
+describe("Space agent permission levels", () => {
+  it("switches between Change things, Look and ask before changing, and Nothing with Undo", async () => {
+    await open("modules");
+    const group = screen.getByRole("group", { name: "Agents in Garden" });
+    const changeRadio = within(group).getByRole<HTMLInputElement>("radio", {
+      name: "Change things",
+    });
+    const askRadio = within(group).getByRole<HTMLInputElement>("radio", {
+      name: "Look, and ask before changing",
+    });
+    const noneRadio = within(group).getByRole<HTMLInputElement>("radio", { name: "Nothing" });
+
+    expect(changeRadio.checked).toBe(true);
+    expect(screen.getByText(/Nothing: agents can't read or change this Space\./)).toBeTruthy();
+
+    fireEvent.click(askRadio);
+    await screen.findByText("Set Agents in “Garden” to “Look, and ask before changing”");
+    await waitFor(() => expect(askRadio.checked).toBe(true));
+
+    fireEvent.click(noneRadio);
+    await screen.findByText("Turned off Agents in “Garden”");
+    await waitFor(() => expect(noneRadio.checked).toBe(true));
+
+    await undo("Turned off Agents in “Garden”");
+    await waitFor(() => expect(askRadio.checked).toBe(true));
+  });
+});

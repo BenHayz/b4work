@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { GeneralSettings } from "../settings/GeneralSettings.tsx";
-import { FirstStepsCard } from "../shell/FirstStepsCard.tsx";
+import { FirstStepsCard, SETUP_AGENT_PROMPT } from "../shell/FirstStepsCard.tsx";
 import { SampleButton } from "../shell/SampleButton.tsx";
 import { WelcomeDialog } from "../shell/WelcomeDialog.tsx";
 import { makeBootstrap, makeSpace, show } from "./fixtures.tsx";
@@ -243,6 +243,50 @@ describe("The first steps on Today", () => {
     const { counts } = makeBootstrap();
     showCard({ firstSteps: firstSteps(), counts: { ...counts, openItems: 3 } });
     expect(screen.queryByRole("button", { name: /sample project/ })).toBeNull();
+  });
+
+  it("offers the copyable setup sentence once an agent is connected (#147)", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    // Hidden when no agent is connected yet
+    vi.spyOn(api, "getAgentConnections").mockResolvedValue({
+      agents: [{ id: "claude-code", name: "Claude Code", isInstalled: true, status: "none" }],
+      server: { command: "node", args: ["b4work", "mcp"] },
+    });
+    showCard({
+      firstSteps: {
+        hidden: false,
+        steps: [
+          { id: "add_item", done: false },
+          { id: "connect_agent", done: false },
+        ],
+      },
+    });
+    await waitFor(() => expect(api.getAgentConnections).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText("Ask your agent to set B4Work up")).toBeNull();
+    cleanup();
+
+    // Shown once an agent connection is configured (even before its first write), with a working Copy button
+    vi.spyOn(api, "getAgentConnections").mockResolvedValue({
+      agents: [{ id: "claude-code", name: "Claude Code", isInstalled: true, status: "connected" }],
+      server: { command: "node", args: ["b4work", "mcp"] },
+    });
+    showCard({
+      firstSteps: {
+        hidden: false,
+        steps: [
+          { id: "add_item", done: false },
+          { id: "connect_agent", done: false },
+        ],
+      },
+    });
+    await screen.findByText("Ask your agent to set B4Work up");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(SETUP_AGENT_PROMPT));
   });
 
   it("can be hidden, with a way back", async () => {

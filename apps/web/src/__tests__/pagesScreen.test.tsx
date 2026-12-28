@@ -553,4 +553,107 @@ describe("a page", () => {
     await refresh();
     await waitFor(() => expect(screen.queryByRole("note")).toBeNull());
   });
+
+  it("shows a quiet word count that updates for selected text and opens Find and replace from the menu (#149)", async () => {
+    const page = await addPage("Article", "The wild bees gather honey before autumn.");
+    await open(page);
+
+    expect(screen.getByText("7 words")).toBeTruthy();
+
+    // Selecting part of the text counts the selection next to the total
+    const box = text();
+    const start = box.value.indexOf("wild bees gather");
+    box.setSelectionRange(start, start + "wild bees gather".length);
+    fireEvent.select(box);
+    expect(screen.getByText("3 of 7 words")).toBeTruthy();
+
+    // Collapsing selection returns to the whole page count
+    box.setSelectionRange(0, 0);
+    fireEvent.select(box);
+    expect(screen.getByText("7 words")).toBeTruthy();
+
+    // Emptying the page hides the word count quietly
+    write("");
+    expect(screen.queryByText(/\bwords?\b/)).toBeNull();
+
+    // More actions menu opens Find and replace directly
+    write("Beekeeper and beekeeper");
+    expect(screen.getByText("3 words")).toBeTruthy();
+    await pick("More actions", "Find and replace…");
+    expect(screen.getByRole("search", { name: "Find and replace" })).toBeTruthy();
+  });
+
+  it("compares an old version with now, takes back a single part with Undo, and shows the full old text (#149)", async () => {
+    const v1 = [
+      "## Intro",
+      "Original intro.",
+      "",
+      "## Second part",
+      "Yesterday's stronger paragraph.",
+      "",
+      "## Closing",
+      "See you in spring.",
+    ].join("\n");
+    const v2 = [
+      "## Intro",
+      "Updated intro today.",
+      "",
+      "## Second part",
+      "Today's rushed rewrite.",
+      "",
+      "## Closing",
+      "See you in spring.",
+    ].join("\n");
+
+    const article = await addPage("Bees v1", v1);
+    await api.updatePage(article.id, { title: "Bees v2", contentMd: v2 });
+    await open(await saved(article));
+
+    await pick("More actions", "Versions");
+    const dialog = within(await screen.findByRole("dialog", { name: "Versions" }));
+    const versionButtons = await dialog.findAllByRole("button", { name: /You/ });
+    // Pick the older version (v1)
+    fireEvent.click(versionButtons[1] as HTMLElement);
+
+    // Switch to "Full text" so the whole older version can be read and copied in parts
+    fireEvent.click(dialog.getByRole("radio", { name: "Full text" }));
+    const fullSection = dialog.getByRole("region", { name: "Full text of this version" });
+    expect(fullSection.textContent).toContain("Bees v1");
+    expect(fullSection.textContent).toContain("Yesterday's stronger paragraph.");
+    expect(fullSection.textContent).toContain("See you in spring.");
+
+    // Switch to "Different from now" to see what differs from today and take back ONLY part 2
+    fireEvent.click(dialog.getByRole("radio", { name: "Different from now" }));
+    const diffSection = dialog.getByRole("region", { name: "Different from now" });
+    expect(diffSection.textContent).toContain("Updated intro today.");
+    expect(diffSection.textContent).toContain("Yesterday's stronger paragraph.");
+
+    // Buttons: title (0), first section hunk (1), second section hunk (2)
+    const takeBackButtons = within(diffSection).getAllByRole("button", { name: "Take this back" });
+    expect(takeBackButtons).toHaveLength(3);
+    fireEvent.click(takeBackButtons[2] as HTMLElement);
+
+    await waitFor(() =>
+      expect(dialog.getByRole("status").textContent).toContain("Took that part back."),
+    );
+    const expectedMerged = [
+      "## Intro",
+      "Updated intro today.",
+      "",
+      "## Second part",
+      "Yesterday's stronger paragraph.",
+      "",
+      "## Closing",
+      "See you in spring.",
+    ].join("\n");
+    expect(text().value).toBe(expectedMerged);
+    expect((await saved(article)).contentMd).toBe(expectedMerged);
+    // Title and first section stayed as today's version
+    expect((await saved(article)).title).toBe("Bees v2");
+
+    // Inline Undo inside Versions reverts that partial restore cleanly
+    fireEvent.click(dialog.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(text().value).toBe(v2));
+    expect((await saved(article)).contentMd).toBe(v2);
+  });
 });

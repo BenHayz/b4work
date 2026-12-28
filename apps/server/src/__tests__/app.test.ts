@@ -1513,15 +1513,33 @@ describe("B4Work daemon HTTP API & security", () => {
         })
       ).status,
     ).toBe(403);
+    // #147: agents may propose template changes for explicit human approval (201 pending, never auto-approved),
+    // while direct template commands stay 403 and blocked commands like modules.set remain 422.
+    const delTplProp = await scopedApp.request("/api/proposals", {
+      method: "POST",
+      headers: agentHeaders(),
+      body: JSON.stringify({
+        commandId: "spaces.delete_item_template",
+        title: "Propose deleting template",
+        payload: { spaceId: spaceA.space.id, templateId: createdTpl.id },
+      }),
+    });
+    expect(delTplProp.status).toBe(201);
+    const delTplPropJson = (await delTplProp.json()) as {
+      proposal: { status: string };
+      autoApproved: boolean;
+    };
+    expect(delTplPropJson.proposal.status).toBe("pending");
+    expect(delTplPropJson.autoApproved).toBe(false);
     expect(
       (
         await scopedApp.request("/api/proposals", {
           method: "POST",
           headers: agentHeaders(),
           body: JSON.stringify({
-            commandId: "spaces.delete_item_template",
-            title: "Try deleting template via proposal",
-            payload: { spaceId: spaceA.space.id, templateId: createdTpl.id },
+            commandId: "modules.set",
+            title: "Try changing modules via proposal",
+            payload: { moduleId: "agents", globalMode: "enabled" },
           }),
         })
       ).status,
@@ -2085,7 +2103,7 @@ describe("B4Work daemon HTTP API & security", () => {
 
     const telemetryOrder = core.createStandingOrder({
       name: "HTTP Telemetry Rule",
-      commandId: "intake.capture",
+      commandId: "items.create",
       spaceId: null,
       maxPerHour: 10,
       enabled: true,
@@ -2377,9 +2395,10 @@ describe("B4Work daemon HTTP API & security", () => {
       expect(r.status).toBe(403);
     }
 
-    // Opus v1.1.0 SF-1: agent token cannot queue status create/update/delete proposals (422)
+    // #147: agents may queue status create/update/delete proposals (201 pending, never auto-executed),
+    // while direct calls remain 403 and blocked commands like modules.set remain 422
     for (const [commandId, payload] of [
-      ["statuses.create", { spaceId: spU.space.id, name: "Rogue", group: "todo" }],
+      ["statuses.create", { spaceId: spU.space.id, name: "Review", group: "in_progress" }],
       ["statuses.update", { id: stTodo.id, name: "Renamed" }],
       ["statuses.delete", { id: stDone.id, fallbackStatusId: stTodo.id }],
     ] as const) {
@@ -2393,8 +2412,21 @@ describe("B4Work daemon HTTP API & security", () => {
           payload,
         }),
       });
-      expect(pRes.status).toBe(422);
+      expect(pRes.status).toBe(201);
+      const pJson = (await pRes.json()) as { proposal: { status: string }; autoApproved: boolean };
+      expect(pJson.proposal.status).toBe("pending");
+      expect(pJson.autoApproved).toBe(false);
     }
+    const blockedModProp = await app.request("/api/proposals", {
+      method: "POST",
+      headers: agentHeaders,
+      body: JSON.stringify({
+        commandId: "modules.set",
+        title: "Try modules.set",
+        payload: { moduleId: "agents", globalMode: "enabled" },
+      }),
+    });
+    expect(blockedModProp.status).toBe(422);
 
     // Wave 18A / 18.5 (Opus SF-2, SF-3, SF-4): 413 PAYLOAD_TOO_LARGE on oversized JSON & multibyte ICS, and never swallowed by optional-body routes!
     const hugeJson = JSON.stringify({ title: "x".repeat(2 * 1024 * 1024 + 512) });
@@ -2808,6 +2840,31 @@ describe("B4Work daemon HTTP API & security", () => {
       });
       expect(cancelRes.status).toBe(200);
       expect(await cancelRes.json()).toEqual({ canceled: true, dir: null });
+
+      // With noDialogs enabled (e.g. B4WORK_NO_DIALOGS=1 in test copies), canPickFolder is false
+      // and pick-folder fails cleanly without spawning macOS osascript (#34)
+      const quietApp = createApp(fileCore, {
+        authToken: TEST_TOKEN,
+        backupHomeDir: fakeHome,
+        backupPlatform: "darwin",
+        noDialogs: true,
+      });
+      const quietStatusRes = await quietApp.request("/api/backups/offsite", {
+        headers: authHeaders(),
+      });
+      expect(quietStatusRes.status).toBe(200);
+      const quietStatus = (await quietStatusRes.json()) as { offsite: { canPickFolder: boolean } };
+      expect(quietStatus.offsite.canPickFolder).toBe(false);
+      const quietPickRes = await quietApp.request("/api/backups/offsite/pick-folder", {
+        method: "POST",
+        headers: authHeaders(),
+        body: "{}",
+      });
+      expect(quietPickRes.status).toBe(422);
+      expect(await quietPickRes.json()).toMatchObject({
+        code: "VALIDATION",
+        error: expect.stringMatching(/Enter the path directly/),
+      });
 
       // Save + sync copies backup created via POST /api/backups, and subsequent POST /api/backups auto-copies
       const create1 = await fileApp.request("/api/backups", {

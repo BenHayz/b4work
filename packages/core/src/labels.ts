@@ -308,7 +308,7 @@ function findActiveLabelConflictInScope(
 export function createLabel(
   ctx: CoreContext,
   input: CreateLabelInput,
-  options: MutationOptions = {},
+  options: MutationOptions & { explicitId?: string } = {},
 ): Label {
   return ctx.conn.transaction(() => {
     const spaceId = input.spaceId ?? null;
@@ -321,7 +321,7 @@ export function createLabel(
       throw new B4WorkError("CONFLICT", `There is already a label "${name}"`);
     }
     const color = sanitizeLabelColor(input.color);
-    const id = randomUUID();
+    const id = options.explicitId ?? randomUUID();
     const now = ctx.nowIso();
 
     try {
@@ -431,13 +431,37 @@ export function deleteLabel(
   ctx: CoreContext,
   id: string,
   options: MutationOptions = {},
-): { deleted: true; batchId: string; affectedItemCount: number } {
+): {
+  deleted: true;
+  batchId: string;
+  affectedItemCount: number;
+  affectedSavedViewCount: number;
+  affectedSavedViewNames: string[];
+} {
   return ctx.conn.transaction(() => {
     const existing = getLabel(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Label not found: ${id}`);
 
     const batchId = options.batchId ?? randomUUID();
     const batchOpts: MutationOptions = { ...options, batchId };
+
+    // Count saved views that reference this label (without stripping the ID from the view, so
+    // Undo of deleting the label makes those views work again automatically).
+    const candidateSpaces =
+      existing.spaceId !== null
+        ? (() => {
+            const sp = ctx.getSpace(existing.spaceId);
+            return sp ? [sp] : [];
+          })()
+        : listSpaces(ctx);
+    const affectedSavedViewNames: string[] = [];
+    for (const sp of candidateSpaces) {
+      for (const view of readSavedViews(sp.settings)) {
+        if (view.labelIds.includes(id)) {
+          affectedSavedViewNames.push(view.name);
+        }
+      }
+    }
 
     // Detach the label from every active item FIRST, then soft-delete the label LAST in one batchId.
     // This guarantees undoBatch (seq DESC) restores the label BEFORE re-attaching it to items,
@@ -472,7 +496,13 @@ export function deleteLabel(
       patchAfter: { deletedAt },
     });
 
-    return { deleted: true, batchId, affectedItemCount: taggedRows.length };
+    return {
+      deleted: true,
+      batchId,
+      affectedItemCount: taggedRows.length,
+      affectedSavedViewCount: affectedSavedViewNames.length,
+      affectedSavedViewNames,
+    };
   });
 }
 

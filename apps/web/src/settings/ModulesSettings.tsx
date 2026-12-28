@@ -1,4 +1,5 @@
 import type { BootstrapPayload, GlobalModuleMode, PresetId } from "@b4work/contracts";
+import { readAgentAccessSetting } from "@b4work/contracts/agents";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
@@ -13,6 +14,18 @@ const MODE_LABELS: Record<GlobalModuleMode, string> = {
   per_space: "Per Space",
   disabled: "Off",
 };
+
+type GlobalAgentChoice = "change" | "ask" | "per_space" | "none";
+
+const AGENT_CHOICE_OPTIONS: ReadonlyArray<{ value: GlobalAgentChoice; label: string }> = [
+  { value: "change", label: "Change things" },
+  { value: "ask", label: "Look, and ask before changing" },
+  { value: "per_space", label: "Per Space" },
+  { value: "none", label: "Nothing" },
+];
+
+const AGENTS_DESCRIPTION =
+  "AI agents such as Claude Code and Codex can work on your items. Change things: read and change work (with Undo). Look, and ask before changing: read, comment, and ask, while changes wait for approval. Per Space: only chosen Spaces, and nothing outside of Spaces (such as Intake or the daily log). Nothing: connected agents can't read or change anything. To restrict only one Space, keep Agents on here and change that Space's settings.";
 
 const describeMode: Record<GlobalModuleMode, (module: string) => string> = {
   enabled: (module) => `Turned on ${module}`,
@@ -37,7 +50,7 @@ export function ModulesSettings(props: { bootstrap: BootstrapPayload }) {
         }
       >
         <ul className="divide-y divide-border-subtle rounded-md border border-border-subtle">
-          {props.bootstrap.modules.map(({ manifest, globalMode }) => {
+          {props.bootstrap.modules.map(({ manifest, globalMode, settings }) => {
             const Icon = getWebModule(manifest.id).icon;
             const setMode = (next: GlobalModuleMode) =>
               change.mutate({
@@ -47,12 +60,40 @@ export function ModulesSettings(props: { bootstrap: BootstrapPayload }) {
                   return describeMode[next](manifest.name);
                 },
               });
+            const agentChoice: GlobalAgentChoice =
+              globalMode === "disabled"
+                ? "none"
+                : globalMode === "per_space"
+                  ? "per_space"
+                  : (readAgentAccessSetting(settings) ?? "change");
+            const setAgentChoice = (next: GlobalAgentChoice) =>
+              change.mutate({
+                topic: "module:agents",
+                run: async (options) => {
+                  if (next === "none") {
+                    await api.setModule("agents", { globalMode: "disabled" }, options);
+                    return "Turned off Agents";
+                  }
+                  if (next === "per_space") {
+                    await api.setModule("agents", { globalMode: "per_space" }, options);
+                    return "Set Agents to “Per Space”";
+                  }
+                  await api.setModule(
+                    "agents",
+                    { globalMode: "enabled", settings: { access: next } },
+                    options,
+                  );
+                  return next === "ask"
+                    ? "Set Agents to “Look, and ask before changing”"
+                    : "Set Agents to “Change things”";
+                },
+              });
             return (
               <li
                 key={manifest.id}
                 className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-3"
               >
-                <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
+                <div className="flex min-w-0 flex-1 basis-56 items-start gap-3">
                   <Icon
                     className={`mt-0.5 h-4 w-4 shrink-0 ${
                       globalMode === "disabled" ? "text-ink-muted" : "text-accent"
@@ -61,11 +102,18 @@ export function ModulesSettings(props: { bootstrap: BootstrapPayload }) {
                   <div className="min-w-0">
                     <div className="text-sm font-medium text-ink-primary">{manifest.name}</div>
                     <p className="mt-0.5 text-xs leading-relaxed text-ink-secondary">
-                      {manifest.shortDescription}
+                      {manifest.id === "agents" ? AGENTS_DESCRIPTION : manifest.shortDescription}
                     </p>
                   </div>
                 </div>
-                {manifest.scope === "global" ? (
+                {manifest.id === "agents" ? (
+                  <SegmentedControl
+                    label={manifest.name}
+                    value={agentChoice}
+                    onChange={setAgentChoice}
+                    options={AGENT_CHOICE_OPTIONS}
+                  />
+                ) : manifest.scope === "global" ? (
                   <Switch
                     checked={globalMode === "enabled"}
                     label={manifest.name}

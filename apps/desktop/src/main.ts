@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { DesktopApp, DesktopSettings } from "@b4work/contracts/desktop";
 import {
   app,
+  BrowserWindow,
   globalShortcut,
   type IpcMainInvokeEvent,
   ipcMain,
@@ -11,7 +12,7 @@ import {
 } from "electron";
 import { USUAL_DB_PATH } from "../../server/src/paths.ts";
 import { startDaemon } from "./daemon.ts";
-import { ask, tell } from "./dialogs.ts";
+import { ask, pickFolder, tell } from "./dialogs.ts";
 import { createAppMenu, createMenuBarIcon } from "./menus.ts";
 import { authenticateDesktopSession } from "./session.ts";
 import { openStore } from "./store.ts";
@@ -154,6 +155,9 @@ async function run(): Promise<void> {
   answer("openItem", (_event, item) => windows.send({ item }));
   answer("findInPage", windows.findInPage);
   answer("stopFindInPage", windows.stopFindInPage);
+  answer("pickFolder", (event, mode) =>
+    pickFolder(BrowserWindow.fromWebContents(event.sender), mode === "browse" ? "browse" : "copy"),
+  );
 
   await start({ isLogin });
 }

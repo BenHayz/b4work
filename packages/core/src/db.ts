@@ -1463,6 +1463,105 @@ const MIGRATIONS: readonly Migration[] = [
         ON focus_sessions(item_id) WHERE item_id IS NOT NULL AND deleted_at IS NULL;
     `,
   },
+  {
+    id: 2,
+    namespace: "agents",
+    name: "standing_orders_active_commands",
+    // Keep only standing order commands that connected agents can actually propose (including
+    // habits.log for ask-first Spaces) and drop legacy dead command IDs.
+    disableForeignKeys: true,
+    sql: `
+      CREATE TABLE standing_orders_new (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+        command_id TEXT NOT NULL CHECK (command_id IN (
+          'items.create',
+          'items.update',
+          'pages.create',
+          'pages.update',
+          'pages.upsert_daily_log',
+          'habits.log'
+        )),
+        space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+        actor_id TEXT,
+        max_per_hour INTEGER NOT NULL DEFAULT 20 CHECK (max_per_hour BETWEEN 1 AND 200),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO standing_orders_new (
+        id, name, enabled, command_id, space_id, actor_id, max_per_hour, created_at, updated_at
+      )
+      SELECT
+        id, name, enabled, command_id, space_id, actor_id, max_per_hour, created_at, updated_at
+      FROM standing_orders
+      WHERE command_id IN (
+        'items.create',
+        'items.update',
+        'pages.create',
+        'pages.update',
+        'pages.upsert_daily_log',
+        'habits.log'
+      );
+
+      DROP TABLE standing_orders;
+      ALTER TABLE standing_orders_new RENAME TO standing_orders;
+
+      CREATE UNIQUE INDEX idx_standing_orders_unique_scope
+        ON standing_orders(command_id, COALESCE(space_id, ''), COALESCE(actor_id, ''));
+      CREATE INDEX idx_standing_orders_match
+        ON standing_orders(enabled, command_id, space_id, actor_id);
+    `,
+  },
+  {
+    id: 24,
+    namespace: "core",
+    name: "item_sibling_position",
+    // Subtasks keep their own checklist order (sibling_position), separate from board column
+    // position, so ticking, unticking, or changing a subtask's status never moves it in its
+    // checklist. Existing subtasks are ordered by the order in which they were added.
+    sql: `
+      ALTER TABLE items ADD COLUMN sibling_position TEXT;
+      CREATE INDEX IF NOT EXISTS idx_items_parent_sibling_pos
+        ON items(parent_id, sibling_position)
+        WHERE deleted_at IS NULL AND parent_id IS NOT NULL;
+    `,
+    run: (db) => {
+      const parentRows = db
+        .prepare("SELECT DISTINCT parent_id FROM items WHERE parent_id IS NOT NULL")
+        .all() as Array<{ parent_id: string }>;
+      const selectChildren = db.prepare(
+        `SELECT id
+         FROM items
+         WHERE parent_id = ?
+         ORDER BY created_at ASC, rowid ASC`,
+      );
+      const updateSiblingPos = db.prepare("UPDATE items SET sibling_position = ? WHERE id = ?");
+      for (const { parent_id } of parentRows) {
+        const children = selectChildren.all(parent_id) as Array<{ id: string }>;
+        if (children.length === 0) continue;
+        const keys = generateOrderKeysBetween(null, null, children.length);
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i];
+          const key = keys[i];
+          if (child && key) {
+            updateSiblingPos.run(key, child.id);
+          }
+        }
+      }
+    },
+  },
+  {
+    id: 25,
+    namespace: "core",
+    name: "cycle_finished_summary",
+    // Snapshot a finished cycle's item counts and carry-over destination so moving, archiving,
+    // deleting, or reopening items later never rewrites what the finished cycle achieved.
+    sql: `
+      ALTER TABLE cycles ADD COLUMN finished_summary_json TEXT;
+    `,
+  },
 ];
 
 export class SqliteConnection {

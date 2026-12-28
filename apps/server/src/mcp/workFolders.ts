@@ -14,14 +14,18 @@ export function isInside(path: string, folder: string): boolean {
  * files. B4Work can read whatever the user can, but many agents can't, and it must not become a way
  * around their limits. An agent that can read a file elsewhere can also copy it here.
  */
-export async function findWorkFolders(server: McpServer, startedIn: string): Promise<string[]> {
+export async function findWorkFolders(
+  server: McpServer,
+  startedIn: string,
+  tempFolders: readonly string[] = [tmpdir(), "/tmp"],
+): Promise<string[]> {
   const home = await realFolder(homedir());
   const work = await realFolders([startedIn, ...(await readRoots(server))]);
   return [
     ...new Set([
       // Everything is in the home folder, also what an agent never works on
       ...work.filter((folder) => !home || !isInside(home, folder)),
-      ...(await realFolders([tmpdir(), "/tmp"])),
+      ...(await realFolders(tempFolders)),
     ]),
   ];
 }

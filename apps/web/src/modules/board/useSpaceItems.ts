@@ -1,3 +1,5 @@
+import type { CycleWithProgress } from "@b4work/contracts";
+import { NO_CYCLE_FILTER } from "@b4work/contracts/cycles";
 import { shiftDateKey } from "@b4work/contracts/date";
 import { useMemo, useRef } from "react";
 import { localDateKeyFromTimestamp, useTodayDateKey } from "../../lib/date.ts";
@@ -32,29 +34,52 @@ export function useSpaceItems(
     allowSubtasks?: boolean;
     doneStatusIds?: ReadonlySet<string>;
     showOlderCompleted?: boolean;
+    cycles?: readonly CycleWithProgress[];
   },
 ) {
   const allowSubtasks = options?.allowSubtasks ?? false;
   const doneStatusIds = options?.doneStatusIds;
   const showOlderCompleted = options?.showOlderCompleted ?? false;
+  const cycles = options?.cycles;
   const todayKey = useTodayDateKey();
   const typedText = filters.filterText.trim();
   const settledText = useSettled(typedText);
   const filterText = typedText && settledText;
   const queryIncludesSubtasks = allowSubtasks && includesSubtasks({ ...filters, filterText });
   const wantsSubtasks = allowSubtasks && includesSubtasks(filters);
-
   const wantsClosed =
     filters.showCompleted && filters.dueWindow === "any" && filters.blockedState !== "blocked";
   const asksForDoneStatus = filters.statusIds.some((id) => doneStatusIds?.has(id));
+  const asksForSpecificCycle = filters.cycleIds.some((id) => id !== NO_CYCLE_FILTER);
   const recentCompletedCutoff = shiftDateKey(todayKey, -RECENT_COMPLETED_DAYS);
   const usesRecentWindow =
-    wantsClosed && !showOlderCompleted && typedText === "" && !asksForDoneStatus;
+    wantsClosed &&
+    !showOlderCompleted &&
+    typedText === "" &&
+    !asksForDoneStatus &&
+    !asksForSpecificCycle;
   const queryRecentCompletedFrom =
-    wantsClosed && !showOlderCompleted && filterText === "" && !asksForDoneStatus
+    wantsClosed &&
+    !showOlderCompleted &&
+    filterText === "" &&
+    !asksForDoneStatus &&
+    !asksForSpecificCycle
       ? recentCompletedCutoff
       : undefined;
 
+  const activeCycleIds = useMemo(
+    () =>
+      cycles
+        ? new Set(
+            cycles.filter(({ cycle }) => cycle.status === "active").map(({ cycle }) => cycle.id),
+          )
+        : undefined,
+    [cycles],
+  );
+  const validCycleIds = useMemo(
+    () => (cycles ? new Set(cycles.map(({ cycle }) => cycle.id)) : undefined),
+    [cycles],
+  );
   const params = useMemo(
     () => ({
       ...toListParams({ ...filters, filterText }, todayKey),
@@ -73,7 +98,6 @@ export function useSpaceItems(
   const lastFound = useRef(found);
   if (found.isLoaded) lastFound.current = found;
   const shown = lastFound.current;
-
   const { items, clientHiddenCount, clientHiddenByStatus } = useMemo(() => {
     const kept: typeof shown.items = [];
     let omitted = 0;
@@ -85,6 +109,8 @@ export function useSpaceItems(
           todayKey,
           closedStatusIds,
           activeBlockerCounts: shown.activeBlockerCounts,
+          activeCycleIds,
+          validCycleIds,
         })
       ) {
         continue;
@@ -108,10 +134,11 @@ export function useSpaceItems(
     todayKey,
     closedStatusIds,
     wantsSubtasks,
+    activeCycleIds,
+    validCycleIds,
     usesRecentWindow,
     recentCompletedCutoff,
   ]);
-
   const isCurrent = found.isLoaded && filterText === typedText;
   const remaining = isCurrent ? found.remaining : 0;
 

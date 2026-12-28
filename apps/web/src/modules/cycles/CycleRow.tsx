@@ -1,6 +1,6 @@
 import type { CycleWithProgress } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
-import { Check, ChevronRight, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
+import { Check, ChevronRight, Columns3, List, Pencil, Play, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import { api } from "../../lib/api.ts";
 import { useUndoableChange } from "../../lib/useUndoableChange.ts";
@@ -59,8 +59,25 @@ export function CycleRow(props: {
     });
 
   const isRunning = status === "active" || status === "overdue";
+  const hasBoard = props.view.space.modules.some(
+    (m) => m.manifest.id === "board" && m.effectiveEnabled,
+  );
   const asks = totalItems > completedItems ? "..." : "";
   const entries: MenuEntry[] = [
+    ...(hasBoard && props.view.onOpenCycleInView
+      ? [
+          {
+            label: "Open as board",
+            icon: Columns3,
+            onSelect: () => props.view.onOpenCycleInView?.(id, "kanban"),
+          },
+          {
+            label: "Open as list",
+            icon: List,
+            onSelect: () => props.view.onOpenCycleInView?.(id, "list"),
+          },
+        ]
+      : []),
     { label: "Edit...", icon: Pencil, onSelect: props.onEdit },
     ...(status === "upcoming" ? [{ label: "Start today", icon: Play, onSelect: start }] : []),
     ...(isRunning ? [{ label: `Finish${asks}`, icon: Check, onSelect: props.onFinish }] : []),

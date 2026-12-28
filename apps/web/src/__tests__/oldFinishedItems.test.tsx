@@ -154,6 +154,19 @@ describe("Long-lived Space with 25 open and 500 finished items (#145)", () => {
     fireEvent.click(within(doneEarlier).getByRole("button", { name: /^Done earlier/ }));
     expect(within(doneEarlier).getByText("485 done before December 8")).toBeTruthy();
 
+    // Grouped by Priority and Waiting on (#45 + #145): older finished items stay inside the collapsed Done section
+    fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "priority" } });
+    const priorityDone = screen.getByRole("region", { name: "Done" });
+    expect(within(priorityDone).getByRole("heading", { level: 2 }).textContent).toBe("Done500");
+    fireEvent.click(within(priorityDone).getByRole("button", { name: /^Done/ }));
+    expect(within(priorityDone).getByText("485 done before December 8")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "waitingOn" } });
+    const waitingDone = screen.getByRole("region", { name: "Done" });
+    expect(within(waitingDone).getByRole("heading", { level: 2 }).textContent).toBe("Done500");
+    fireEvent.click(within(waitingDone).getByRole("button", { name: /^Done/ }));
+    expect(within(waitingDone).getByText("485 done before December 8")).toBeTruthy();
+
     // Switch back to Status and check Board view
     fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "status" } });
     fireEvent.click(screen.getByRole("button", { name: "Board" }));

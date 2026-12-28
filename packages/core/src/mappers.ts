@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   type Actor,
   type Cycle,
+  type CycleFinishedSummary,
   type CycleStatus,
   type DaySlot,
   type EventLogEntry,
@@ -124,6 +125,7 @@ export interface CycleRow {
   start_date: string;
   end_date: string;
   status: string;
+  finished_summary_json?: string | null;
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
@@ -193,6 +195,7 @@ export interface ItemRow {
   parent_id: string | null;
   parent_title?: string | null;
   position: string;
+  sibling_position?: string | null;
   fields_json: string;
   meta_json: string;
   source: string;
@@ -589,6 +592,7 @@ export function mapItemRow(row: ItemRow): Item {
     parentId: row.parent_id,
     parentTitle: row.parent_title ?? null,
     position: row.position,
+    siblingPosition: row.sibling_position ?? null,
     fields: safeJsonParse(row.fields_json, {}),
     meta: safeJsonParse(row.meta_json, {}),
     source: row.source as ItemSource,
@@ -640,6 +644,9 @@ export function mapCycleRow(row: CycleRow): Cycle {
     startDate: row.start_date,
     endDate: row.end_date,
     status: row.status as CycleStatus,
+    finishedSummary: row.finished_summary_json
+      ? safeJsonParse<CycleFinishedSummary | null>(row.finished_summary_json, null)
+      : null,
     deletedAt: row.deleted_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
