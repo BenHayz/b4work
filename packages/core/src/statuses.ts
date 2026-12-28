@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { CreateStatusInput, Status, UpdateStatusInput } from "@b4work/contracts";
+import {
+  type CreateStatusInput,
+  readSavedViews,
+  type Status,
+  type UpdateStatusInput,
+} from "@b4work/contracts";
 import { isOpenGroup, STATUS_KINDS, statusKind } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import type { CoreContext, MutationOptions } from "./context.ts";
@@ -148,10 +153,21 @@ export function deleteStatus(
   id: string,
   fallbackStatusId?: string | null,
   options: MutationOptions = {},
-): { deleted: true; batchId: string } {
+): {
+  deleted: true;
+  batchId: string;
+  affectedSavedViewCount: number;
+  affectedSavedViewNames: string[];
+} {
   assertPerson(options);
   return ctx.conn.transaction(() => {
     const existing = requireStatus(ctx, id);
+    const space = getSpace(ctx, existing.spaceId);
+    const affectedSavedViewNames = space
+      ? readSavedViews(space.settings)
+          .filter((view) => view.statusIds.includes(id))
+          .map((view) => view.name)
+      : [];
     const others = listStatuses(ctx, existing.spaceId).filter((other) => other.id !== id);
     const firstOpen = others.find((other) => isOpenGroup(other.group));
     if (!firstOpen) {
@@ -205,7 +221,12 @@ export function deleteStatus(
       patchBefore: removed,
       patchAfter: null,
     });
-    return { deleted: true, batchId: batch.batchId };
+    return {
+      deleted: true,
+      batchId: batch.batchId,
+      affectedSavedViewCount: affectedSavedViewNames.length,
+      affectedSavedViewNames,
+    };
   });
 }
 
@@ -266,8 +287,8 @@ export function applyStatusPatchReverse(
   return {};
 }
 
-function assertPerson({ actor }: MutationOptions): void {
-  if (actor?.type === "agent") {
+function assertPerson({ actor, humanApproved }: MutationOptions): void {
+  if (actor?.type === "agent" && !humanApproved) {
     throw new B4WorkError("FORBIDDEN", "Agents can't change the statuses of a Space");
   }
 }

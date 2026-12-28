@@ -3,17 +3,19 @@ import {
   type BootstrapActiveCycle,
   type CreateCycleInput,
   type Cycle,
+  type CycleFinishedSummary,
   type CycleStatus,
   type CycleWithProgress,
   DateKeySchema,
   type FinishCycleInput,
   type FinishCycleResult,
+  getLocalDateKey,
   type UpdateCycleInput,
 } from "@b4work/contracts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
-import { type CycleRow, mapCycleRow } from "./mappers.ts";
+import { type CycleRow, deepEqual, mapCycleRow } from "./mappers.ts";
 
 export function getCycleRaw(ctx: CoreContext, id: string): Cycle | null {
   const row = ctx.conn.db.prepare("SELECT * FROM cycles WHERE id = ?").get(id) as unknown as
@@ -42,48 +44,107 @@ export function listAllCyclesForExport(ctx: CoreContext): Cycle[] {
   return rows.map(mapCycleRow);
 }
 
-type ItemCounts = Omit<CycleWithProgress, "cycle">;
+interface LiveCycleCounts {
+  totalItems: number;
+  completedItems: number;
+  inProgressItems: number;
+  percentComplete: number;
+  canceledItems: number;
+  remainingMinutes: number;
+  unestimatedOpenItems: number;
+  addedAfterStart: number;
+}
 
-const NO_ITEMS: ItemCounts = {
+const NO_ITEMS: LiveCycleCounts = {
   totalItems: 0,
   completedItems: 0,
   inProgressItems: 0,
   percentComplete: 0,
+  canceledItems: 0,
+  remainingMinutes: 0,
+  unestimatedOpenItems: 0,
+  addedAfterStart: 0,
 };
 
-/** How much is in each of these cycles. Canceled items and archived open items don't count; completed items still do. */
-function countItems(ctx: CoreContext, cycleIds: readonly string[]): Map<string, ItemCounts> {
+function cycleBaselineDay(cycle: Pick<Cycle, "startDate" | "createdAt">): string {
+  const createdDay = getLocalDateKey(new Date(cycle.createdAt));
+  return cycle.startDate >= createdDay ? cycle.startDate : createdDay;
+}
+
+/**
+ * Live item counts for these cycles. Canceled items are tracked separately (not counted as open),
+ * archived open items and deleted items don't count, and archived completed items still count.
+ */
+function countItems(
+  ctx: CoreContext,
+  cycles: readonly Pick<Cycle, "id" | "startDate" | "createdAt">[],
+): Map<string, LiveCycleCounts> {
+  if (cycles.length === 0) return new Map();
+  const cycleIds = cycles.map(({ id }) => id);
+  const baselineByCycle = new Map(cycles.map((c) => [c.id, cycleBaselineDay(c)]));
   const rows = ctx.conn.db
     .prepare(
       `SELECT i.cycle_id,
-              COUNT(*) AS total,
-              SUM(i.completed_at IS NOT NULL OR st."group" IS 'done') AS completed,
-              SUM(i.completed_at IS NULL AND st."group" IS 'in_progress') AS in_progress
+              i.completed_at,
+              i.created_at,
+              st."group" AS status_group,
+              i.estimated_minutes,
+              json_extract(i.meta_json, '$.cycleAddedOn') AS cycle_added_on
        FROM items i
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.cycle_id IN (SELECT value FROM json_each(?))
          AND i.deleted_at IS NULL
-         AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
-         AND st."group" IS NOT 'canceled'
-       GROUP BY i.cycle_id`,
+         AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)`,
     )
     .all(JSON.stringify(cycleIds)) as Array<{
     cycle_id: string;
-    total: number;
-    completed: number;
-    in_progress: number;
+    completed_at: string | null;
+    created_at: string;
+    status_group: string | null;
+    estimated_minutes: number | null;
+    cycle_added_on: string | null;
   }>;
-  return new Map(
-    rows.map((row) => [
-      row.cycle_id,
-      {
-        totalItems: row.total,
-        completedItems: row.completed,
-        inProgressItems: row.in_progress,
-        percentComplete: Math.round((row.completed / row.total) * 100),
-      },
-    ]),
-  );
+
+  const acc = new Map<string, LiveCycleCounts>();
+  for (const row of rows) {
+    let counts = acc.get(row.cycle_id);
+    if (!counts) {
+      counts = { ...NO_ITEMS };
+      acc.set(row.cycle_id, counts);
+    }
+    if (row.status_group === "canceled") {
+      counts.canceledItems += 1;
+      continue;
+    }
+    counts.totalItems += 1;
+    const isDone = row.completed_at !== null || row.status_group === "done";
+    if (isDone) {
+      counts.completedItems += 1;
+    } else {
+      if (row.status_group === "in_progress") {
+        counts.inProgressItems += 1;
+      }
+      if (typeof row.estimated_minutes === "number" && row.estimated_minutes > 0) {
+        counts.remainingMinutes += row.estimated_minutes;
+      } else {
+        counts.unestimatedOpenItems += 1;
+      }
+    }
+    const baseline = baselineByCycle.get(row.cycle_id);
+    const addedDay =
+      typeof row.cycle_added_on === "string"
+        ? row.cycle_added_on
+        : getLocalDateKey(new Date(row.created_at));
+    if (baseline && addedDay > baseline) {
+      counts.addedAfterStart += 1;
+    }
+  }
+
+  for (const counts of acc.values()) {
+    counts.percentComplete =
+      counts.totalItems > 0 ? Math.round((counts.completedItems / counts.totalItems) * 100) : 0;
+  }
+  return acc;
 }
 
 /** Where a cycle is on a day. Its dates decide that until someone finishes it. */
@@ -113,15 +174,45 @@ function addProgress(
   cycles: readonly Cycle[],
   today: string,
 ): CycleWithProgress[] {
-  const counts = countItems(
-    ctx,
-    cycles.map(({ id }) => id),
+  const liveNeeded = cycles.filter(
+    (cycle) => !(cycle.status === "completed" && cycle.finishedSummary),
   );
+  const counts = countItems(ctx, liveNeeded);
   return cycles
     .map((cycle) => {
+      if (cycle.status === "completed" && cycle.finishedSummary) {
+        const snap = cycle.finishedSummary;
+        const percentComplete =
+          snap.totalItems > 0 ? Math.round((snap.completedItems / snap.totalItems) * 100) : 0;
+        return {
+          cycle,
+          totalItems: snap.totalItems,
+          completedItems: snap.completedItems,
+          inProgressItems: 0,
+          percentComplete,
+          ...(snap.canceledItems > 0 ? { canceledItems: snap.canceledItems } : {}),
+          ...(snap.addedAfterStart && snap.addedAfterStart > 0
+            ? { addedAfterStart: snap.addedAfterStart }
+            : {}),
+        };
+      }
       const items = counts.get(cycle.id) ?? NO_ITEMS;
       const status = statusOn(cycle, items.totalItems - items.completedItems, today);
-      return { cycle: { ...cycle, status }, ...items };
+      return {
+        cycle: { ...cycle, status },
+        totalItems: items.totalItems,
+        completedItems: items.completedItems,
+        inProgressItems: items.inProgressItems,
+        percentComplete: items.percentComplete,
+        ...(items.canceledItems > 0 ? { canceledItems: items.canceledItems } : {}),
+        ...(items.remainingMinutes > 0
+          ? {
+              remainingMinutes: items.remainingMinutes,
+              unestimatedOpenItems: items.unestimatedOpenItems,
+            }
+          : {}),
+        ...(items.addedAfterStart > 0 ? { addedAfterStart: items.addedAfterStart } : {}),
+      };
     })
     .sort((a, b) => compareCycles(a.cycle, b.cycle));
 }
@@ -173,7 +264,7 @@ export function listCycles(
 
   return addProgress(ctx, cycles, options.dateKey ?? ctx.todayDateKey()).flatMap(
     ({ cycle, ...items }) => {
-      const { id, spaceId, name, status, startDate, endDate } = cycle;
+      const { id, spaceId, name, status, startDate, endDate, finishedSummary } = cycle;
       const space = spaces.get(spaceId);
       if (!space || (status === "completed" && !options.includeCompleted)) return [];
       return {
@@ -186,6 +277,7 @@ export function listCycles(
         status,
         startDate,
         endDate,
+        ...(finishedSummary ? { finishedSummary } : {}),
         ...items,
       };
     },
@@ -225,6 +317,7 @@ export function createCycle(
       (candidate) => Boolean(getCycleRaw(ctx, candidate)),
       "cycle",
     );
+    const finishedSummary = input.finishedSummary ?? null;
     const cycle: Cycle = {
       id,
       spaceId: input.spaceId,
@@ -233,6 +326,7 @@ export function createCycle(
       startDate: input.startDate,
       endDate: input.endDate,
       status: input.status ?? status,
+      finishedSummary,
       deletedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -241,8 +335,8 @@ export function createCycle(
     ctx.conn.db
       .prepare(
         `INSERT INTO cycles
-          (id, space_id, name, description, start_date, end_date, status, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          (id, space_id, name, description, start_date, end_date, status, finished_summary_json, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       )
       .run(
         cycle.id,
@@ -252,6 +346,7 @@ export function createCycle(
         cycle.startDate,
         cycle.endDate,
         cycle.status,
+        cycle.finishedSummary ? JSON.stringify(cycle.finishedSummary) : null,
         cycle.createdAt,
         cycle.updatedAt,
       );
@@ -286,14 +381,88 @@ export function updateCycle(
       existing.status === "completed" &&
       endDate !== existing.endDate &&
       endDate >= ctx.todayDateKey();
-    const changes = goesOn ? { ...patch, status: patch.status ?? "active" } : patch;
+    const reopening =
+      existing.status === "completed" &&
+      (goesOn || (patch.status !== undefined && patch.status !== "completed"));
+    const changes: UpdateCycleInput = {
+      ...patch,
+      ...(goesOn ? { status: patch.status ?? "active" } : {}),
+      ...(reopening && patch.finishedSummary === undefined ? { finishedSummary: null } : {}),
+    };
     return saveCycle(ctx, existing, changes, options, (name) => `Updated cycle "${name}"`);
   });
 }
 
+function buildSnapshotFromLive(
+  ctx: CoreContext,
+  live: LiveCycleCounts,
+  move: {
+    movedItems: number;
+    movedToCycleId: string | null;
+    movedToCycleName: string | null;
+    tookOut?: boolean;
+  },
+): CycleFinishedSummary {
+  return {
+    totalItems: live.totalItems,
+    completedItems: live.completedItems,
+    canceledItems: live.canceledItems,
+    movedItems: move.movedItems,
+    movedToCycleId: move.movedToCycleId,
+    movedToCycleName: move.movedToCycleName,
+    ...(move.tookOut ? { tookOut: true } : {}),
+    ...(live.addedAfterStart > 0 ? { addedAfterStart: live.addedAfterStart } : {}),
+    finishedAt: ctx.nowIso(),
+  };
+}
+
+/**
+ * Returns true when a cycle has not been explicitly finished yet, its end date has passed,
+ * it has at least one finished or canceled item, and zero open items remain.
+ */
+export function isAutoCompletedCycle(ctx: CoreContext, cycleId: string): boolean {
+  const cycle = getCycle(ctx, cycleId);
+  if (!cycle || cycle.status === "completed" || cycle.finishedSummary) return false;
+  if (cycle.endDate >= ctx.todayDateKey()) return false;
+  const live = countItems(ctx, [cycle]).get(cycle.id) ?? NO_ITEMS;
+  if (live.totalItems - live.completedItems > 0) return false;
+  return live.totalItems > 0 || live.canceledItems > 0;
+}
+
+/**
+ * Before mutating or deleting an item in a cycle that ended on its own (endDate passed with
+ * nothing left open), record its completion snapshot via `saveCycle` in the same batch so later
+ * deletes, archives, moves, or reopens cannot rewrite what the cycle achieved — and Undo takes
+ * both the item change and the snapshot back cleanly.
+ */
+export function freezeAutoCompletedCycleIfNeeded(
+  ctx: CoreContext,
+  cycleId: string,
+  options: MutationOptions,
+): void {
+  const cycle = getCycle(ctx, cycleId);
+  if (!cycle || cycle.status === "completed" || cycle.finishedSummary) return;
+  if (cycle.endDate >= ctx.todayDateKey()) return;
+  const live = countItems(ctx, [cycle]).get(cycle.id) ?? NO_ITEMS;
+  if (live.totalItems - live.completedItems > 0) return;
+  if (live.totalItems === 0 && live.canceledItems === 0) return;
+  const finishedSummary = buildSnapshotFromLive(ctx, live, {
+    movedItems: 0,
+    movedToCycleId: null,
+    movedToCycleName: null,
+  });
+  saveCycle(
+    ctx,
+    cycle,
+    { status: "completed", finishedSummary },
+    options,
+    (name) => `Finished cycle "${name}"`,
+  );
+}
+
 /**
  * Ends a cycle, whether or not its time is up, and says what happens to the items in it that are
- * still open.
+ * still open. Records a permanent completion snapshot before moving open items out.
  */
 export function finishCycle(
   ctx: CoreContext,
@@ -306,23 +475,42 @@ export function finishCycle(
     const batchId = options.batchId ?? randomUUID();
     const inBatch: MutationOptions = { ...options, batchId };
 
+    let targetCycle: Cycle | null = null;
     if (moveOpenItemsTo) {
-      const next = requireCycle(ctx, moveOpenItemsTo);
-      const isOver = next.status === "completed" || next.endDate < ctx.todayDateKey();
-      if (next.id === id || next.spaceId !== existing.spaceId || isOver) {
+      targetCycle = requireCycle(ctx, moveOpenItemsTo);
+      const isOver = targetCycle.status === "completed" || targetCycle.endDate < ctx.todayDateKey();
+      if (targetCycle.id === id || targetCycle.spaceId !== existing.spaceId || isOver) {
         throw new B4WorkError(
           "VALIDATION",
-          `Items can't move to "${next.name}". Choose a cycle of the same Space that is running or still to come.`,
+          `Items can't move to "${targetCycle.name}". Choose a cycle of the same Space that is running or still to come.`,
         );
       }
     }
+
+    const liveBeforeMove = countItems(ctx, [existing]).get(existing.id) ?? NO_ITEMS;
     const openIds = moveOpenItemsTo === undefined ? [] : listOpenItemIds(ctx, id);
+    const finishedSummary = buildSnapshotFromLive(ctx, liveBeforeMove, {
+      movedItems: openIds.length,
+      movedToCycleId: targetCycle ? targetCycle.id : null,
+      movedToCycleName: targetCycle ? targetCycle.name : null,
+      tookOut: moveOpenItemsTo === null && openIds.length > 0,
+    });
+
     for (const itemId of openIds) {
-      ctx.updateItem(itemId, { cycleId: moveOpenItemsTo }, inBatch);
+      ctx.updateItem(
+        itemId,
+        { cycleId: moveOpenItemsTo },
+        { ...inBatch, skipAutoFinalizeCycle: true },
+      );
     }
 
-    const finished = { status: "completed" } as const;
-    const cycle = saveCycle(ctx, existing, finished, inBatch, (name) => `Finished cycle "${name}"`);
+    const cycle = saveCycle(
+      ctx,
+      existing,
+      { status: "completed", finishedSummary },
+      inBatch,
+      (name) => `Finished cycle "${name}"`,
+    );
     return { cycle, movedItems: openIds.length, batchId };
   });
 }
@@ -359,7 +547,9 @@ export function deleteCycle(
     const rows = ctx.conn.db
       .prepare("SELECT id FROM items WHERE cycle_id = ? AND deleted_at IS NULL")
       .all(id) as Array<{ id: string }>;
-    for (const row of rows) ctx.updateItem(row.id, { cycleId: null }, inBatch);
+    for (const row of rows) {
+      ctx.updateItem(row.id, { cycleId: null }, { ...inBatch, skipAutoFinalizeCycle: true });
+    }
 
     const deletedAt = ctx.nowIso();
     applyCycleFieldMap(ctx, existing, { deletedAt });
@@ -392,13 +582,14 @@ function saveCycle(
   summary: (name: string) => string,
 ): Cycle {
   const changes = Object.entries(patch).filter(
-    ([field, value]) => value !== undefined && value !== existing[field as keyof Cycle],
+    ([field, value]) =>
+      value !== undefined && !deepEqual(value, existing[field as keyof Cycle] ?? null),
   );
   if (changes.length === 0) return existing;
 
   const patchAfter = Object.fromEntries(changes);
   const patchBefore = Object.fromEntries(
-    changes.map(([field]) => [field, existing[field as keyof Cycle]]),
+    changes.map(([field]) => [field, existing[field as keyof Cycle] ?? null]),
   );
   const updated = applyCycleFieldMap(ctx, existing, patchAfter);
   ctx.recordEvent({
@@ -427,7 +618,8 @@ export function applyCycleFieldMap(
   ctx.conn.db
     .prepare(
       `UPDATE cycles
-       SET name = ?, description = ?, start_date = ?, end_date = ?, status = ?, deleted_at = ?, updated_at = ?
+       SET name = ?, description = ?, start_date = ?, end_date = ?, status = ?,
+           finished_summary_json = ?, deleted_at = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -436,6 +628,7 @@ export function applyCycleFieldMap(
       updated.startDate,
       updated.endDate,
       updated.status,
+      updated.finishedSummary ? JSON.stringify(updated.finishedSummary) : null,
       updated.deletedAt,
       updated.updatedAt,
       updated.id,

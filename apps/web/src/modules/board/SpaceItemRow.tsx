@@ -21,6 +21,8 @@ export function SpaceItemRow(props: {
   item: Item;
   /** Leave it out where the place in the list says it already. */
   showsStatus?: boolean;
+  /** Leave it out inside a cycle's own list or when grouped by Cycle. */
+  showsCycle?: boolean;
   /** What only this list can do with an item. */
   extra?: readonly MenuEntry[];
 }) {
@@ -34,6 +36,10 @@ export function SpaceItemRow(props: {
     item.parentId !== null
       ? (currentSubtaskStatusChoice(statuses, item.statusId)?.id ?? "")
       : (item.statusId ?? "");
+  const cycleName =
+    props.showsCycle !== false && item.cycleId
+      ? view.cycles?.find(({ cycle }) => cycle.id === item.cycleId)?.cycle.name
+      : undefined;
   return (
     <div>
       <ItemRow
@@ -57,6 +63,8 @@ export function SpaceItemRow(props: {
               closed={Boolean(item.completedAt) || isCanceled}
               todayKey={actions.todayKey}
               labelById={list.labelById}
+              cycleName={cycleName}
+              hideCycle={props.showsCycle === false}
               onOpenParent={view.onOpenItem}
               blockerCount={view.activeBlockerCounts?.[item.id]}
               blockingCount={view.activeBlockingCounts?.[item.id]}
@@ -94,7 +102,12 @@ export function SpaceItemRow(props: {
         )}
       </ItemRow>
       {showsSubtasks && (
-        <SubtaskChecklist belowRow parentItem={item} onOpenItem={view.onOpenItem} />
+        <SubtaskChecklist
+          belowRow
+          parentItem={item}
+          statuses={statuses}
+          onOpenItem={view.onOpenItem}
+        />
       )}
     </div>
   );

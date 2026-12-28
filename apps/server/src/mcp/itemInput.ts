@@ -46,12 +46,18 @@ const repeatRule = () =>
     })
     .strict();
 const itemIds = () => listOf(name(), 20).describe("IDs of the items that have to be done first");
+const planBlockerRefs = () =>
+  listOf(name(), 20).describe(
+    "Keys of other items in this list, or IDs of existing items that have to be done first",
+  );
 const customFields = () =>
   z.record(z.string(), z.unknown()).describe("Custom fields of the Space, by name");
 
-export const createItemInput = {
-  title: line(240).optional(),
-  space: name().optional(),
+const planSubtaskShape = {
+  key: line(64)
+    .optional()
+    .describe("Short local key so another item in this call can list it in blockedBy"),
+  title: line(240),
   description: markdown()
     .optional()
     .describe("Markdown. [Title](b4work://item/<id>) links to an item"),
@@ -74,12 +80,76 @@ export const createItemInput = {
     .max(10)
     .optional()
     .describe("Such as a pull request or page to look at"),
-  parentId: name().optional().describe("Makes it a subtask of this item"),
-  blockedBy: itemIds().optional(),
+  blockedBy: planBlockerRefs().optional(),
   fields: customFields().optional(),
-  template: name().optional().describe("Start from this template of the Space"),
-  copyOf: name().optional().describe("Copy this item, with its subtasks"),
 };
+
+const planSubtaskObject = z.object(planSubtaskShape).strict();
+const planSubtaskEntry = z.union([line(240), planSubtaskObject]);
+
+function planItemObject(maxPlanItems: number) {
+  return z
+    .object({
+      ...planSubtaskShape,
+      space: name().optional(),
+      parentId: name().optional().describe("Makes it a subtask of an existing item"),
+      subtasks: z
+        .array(planSubtaskEntry)
+        .max(maxPlanItems)
+        .optional()
+        .describe("Subtasks: titles as strings, or objects with their own fields"),
+    })
+    .strict();
+}
+
+export function createItemInput(maxPlanItems = 25) {
+  return {
+    title: line(240).optional(),
+    space: name().optional(),
+    description: markdown()
+      .optional()
+      .describe("Markdown. [Title](b4work://item/<id>) links to an item"),
+    status: name().optional(),
+    priority: priority().optional(),
+    labels: listOf(name(), 20).optional(),
+    cycle: name().optional(),
+    scheduledFor: day().optional().describe("Day to work on it, such as 2026-12-24"),
+    daySlot: daySlot().optional(),
+    dueOn: day().optional().describe("Deadline"),
+    estimatedMinutes: minutes().optional(),
+    repeatRule: repeatRule().optional(),
+    waitingOn: waitingOn().optional(),
+    waitingNote: line(500).optional().describe("What it waits for"),
+    agentRef: line(500)
+      .optional()
+      .describe("Agent, chat, branch (bare name, such as new-header), or pull request"),
+    links: z
+      .array(z.object({ url: line(2048), title: line(120).optional() }).strict())
+      .max(10)
+      .optional()
+      .describe("Such as a pull request or page to look at"),
+    parentId: name().optional().describe("Makes it a subtask of this item"),
+    blockedBy: itemIds().optional(),
+    fields: customFields().optional(),
+    subtasks: z
+      .array(planSubtaskEntry)
+      .max(maxPlanItems)
+      .optional()
+      .describe(
+        "Subtasks to add under this item: titles as strings, or objects with their own fields",
+      ),
+    items: z
+      .array(planItemObject(maxPlanItems))
+      .min(1)
+      .max(maxPlanItems)
+      .optional()
+      .describe(
+        `Ordered list of related items (up to ${maxPlanItems} total including subtasks). Give an item a \`key\` so other items in this call can reference it in \`blockedBy\`.`,
+      ),
+    template: name().optional().describe("Start from this template of the Space"),
+    copyOf: name().optional().describe("Copy this item, with its subtasks"),
+  };
+}
 
 export function updateItemInput(maxItems: number) {
   return {
@@ -88,7 +158,20 @@ export function updateItemInput(maxItems: number) {
     space: name().nullable().optional(),
     description: markdown()
       .optional()
-      .describe("Replaces the old one. Markdown. [Title](b4work://item/<id>) links to an item"),
+      .describe(
+        "Replaces the whole description (needs expectedVersion when it already has text). Markdown. [Title](b4work://item/<id>) links to an item",
+      ),
+    find: markdown()
+      .refine((v) => v.length > 0, "This is empty")
+      .optional()
+      .describe("Exact text to replace in the description, instead of sending the whole thing"),
+    replaceWith: markdown()
+      .optional()
+      .describe("What replaces find (use an empty string to remove it)"),
+    everywhere: z
+      .boolean()
+      .optional()
+      .describe("true replaces every match of find; otherwise find must match only once"),
     status: name().optional(),
     priority: priority().optional(),
     addLabels: listOf(name(), 20).optional(),
@@ -133,8 +216,10 @@ export function updateItemInput(maxItems: number) {
   };
 }
 
-export type CreateItemInput = Input<typeof createItemInput>;
+export type CreateItemInput = Input<ReturnType<typeof createItemInput>>;
 export type UpdateItemInput = Input<ReturnType<typeof updateItemInput>>;
+type PlanItemInputEntry = z.infer<ReturnType<typeof planItemObject>>;
+type PlanSubtaskInputEntry = z.infer<typeof planSubtaskObject>;
 
 /** The change of an item that these words ask for, with IDs in place of names. */
 async function toPayload(
@@ -242,12 +327,181 @@ function crossSpaceSubtaskMessage(parentSpaceId: string | null, names: Names): s
     : "A subtask has to stay in the same Space as its parent item.";
 }
 
+function normalizeSubtaskEntry(entry: string | PlanSubtaskInputEntry): PlanSubtaskInputEntry {
+  return typeof entry === "string" ? { title: entry } : entry;
+}
+
+async function resolvePlanBlockers(
+  refs: readonly string[] | undefined,
+  planKeys: ReadonlySet<string>,
+  api: AgentApi,
+): Promise<{ blockedByIds?: string[]; blockedByKeys?: string[] }> {
+  if (!refs || refs.length === 0) return {};
+  const blockedByKeys: string[] = [];
+  const blockedByIds: string[] = [];
+  for (const ref of refs) {
+    if (planKeys.has(ref)) {
+      if (!blockedByKeys.includes(ref)) blockedByKeys.push(ref);
+    } else {
+      const id = await findItemId(api, ref);
+      if (!blockedByIds.includes(id)) blockedByIds.push(id);
+    }
+  }
+  return {
+    ...(blockedByIds.length > 0 ? { blockedByIds } : {}),
+    ...(blockedByKeys.length > 0 ? { blockedByKeys } : {}),
+  };
+}
+
+async function toCreatePlanCommand(
+  rawEntries: readonly PlanItemInputEntry[],
+  defaultSpaceName: string | undefined,
+  names: Names,
+  api: AgentApi,
+  maxPlanItems: number,
+): Promise<Command> {
+  let totalCount = 0;
+  const explicitKeys = new Set<string>();
+  const usedKeys = new Set<string>();
+
+  for (let i = 0; i < rawEntries.length; i += 1) {
+    const entry = rawEntries[i];
+    if (!entry) continue;
+    totalCount += 1;
+    if (entry.key) {
+      if (explicitKeys.has(entry.key)) {
+        throw new Error(`Item ${i + 1} ("${entry.title}"): duplicate key "${entry.key}".`);
+      }
+      explicitKeys.add(entry.key);
+      usedKeys.add(entry.key);
+    }
+    for (const rawSub of entry.subtasks ?? []) {
+      const sub = normalizeSubtaskEntry(rawSub);
+      totalCount += 1;
+      if (sub.key) {
+        if (explicitKeys.has(sub.key)) {
+          throw new Error(
+            `Subtask "${sub.title}" of "${entry.title}": duplicate key "${sub.key}".`,
+          );
+        }
+        explicitKeys.add(sub.key);
+        usedKeys.add(sub.key);
+      }
+    }
+  }
+
+  if (totalCount > maxPlanItems) {
+    throw new Error(
+      maxPlanItems === 25
+        ? `You can add at most ${maxPlanItems} items at once including subtasks (got ${totalCount}). Use b4work_propose_action to propose a larger plan (up to 200 items).`
+        : `A plan can have at most ${maxPlanItems} items including subtasks (got ${totalCount}).`,
+    );
+  }
+
+  const allocKey = (prefix: string): string => {
+    let candidate = prefix;
+    let suffix = 2;
+    while (usedKeys.has(candidate)) {
+      candidate = `${prefix}-${suffix}`;
+      suffix += 1;
+    }
+    usedKeys.add(candidate);
+    return candidate;
+  };
+
+  const assigned = rawEntries.map((entry, idx) => {
+    const key = entry.key ?? allocKey(`step-${idx + 1}`);
+    const subtasks = (entry.subtasks ?? []).map((rawSub, subIdx) => {
+      const sub = normalizeSubtaskEntry(rawSub);
+      return { ...sub, key: sub.key ?? allocKey(`step-${idx + 1}-${subIdx + 1}`) };
+    });
+    return { ...entry, key, subtasks };
+  });
+
+  const resolvedDefaultSpace =
+    defaultSpaceName !== undefined ? await names.findSpace(defaultSpaceName) : undefined;
+
+  const resolvedItems = [];
+  for (let i = 0; i < assigned.length; i += 1) {
+    const entry = assigned[i];
+    if (!entry) continue;
+    try {
+      const parent = entry.parentId !== undefined ? await findItem(api, entry.parentId) : null;
+      const requestedSpace =
+        entry.space !== undefined ? await names.findSpace(entry.space) : resolvedDefaultSpace;
+      if (parent && requestedSpace && requestedSpace.space.id !== parent.spaceId) {
+        throw new Error(crossSpaceSubtaskMessage(parent.spaceId, names));
+      }
+      const space =
+        entry.space === undefined && parent ? names.space(parent.spaceId) : requestedSpace;
+      const { key, links, blockedBy, subtasks, space: _space, ...rest } = entry;
+      const meta = toMetaLinks(links);
+      const payload = await toPayload(
+        { ...rest, blockedBy: undefined },
+        space,
+        names,
+        api,
+        rest.parentId !== undefined,
+      );
+      const blockers = await resolvePlanBlockers(blockedBy, explicitKeys, api);
+
+      const resolvedSubtasks = [];
+      for (const sub of subtasks) {
+        try {
+          const { key: subKey, links: subLinks, blockedBy: subBlockedBy, ...subRest } = sub;
+          const subMeta = toMetaLinks(subLinks);
+          const subPayload = await toPayload(
+            { ...subRest, blockedBy: undefined },
+            space,
+            names,
+            api,
+            true,
+          );
+          const subBlockers = await resolvePlanBlockers(subBlockedBy, explicitKeys, api);
+          resolvedSubtasks.push({
+            key: subKey,
+            ...subPayload,
+            ...subBlockers,
+            ...(subMeta ? { meta: subMeta } : {}),
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`Subtask "${sub.title}": ${msg}`);
+        }
+      }
+
+      resolvedItems.push({
+        key,
+        ...payload,
+        ...blockers,
+        spaceId: space?.space.id ?? null,
+        ...(meta ? { meta } : {}),
+        ...(resolvedSubtasks.length > 0 ? { subtasks: resolvedSubtasks } : {}),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Item ${i + 1} ("${entry.title}"): ${msg}`);
+    }
+  }
+
+  return { commandId: "items.create_plan", payload: { items: resolvedItems } };
+}
+
 export async function toCreateCommand(
   input: CreateItemInput,
   names: Names,
   api: AgentApi,
+  maxPlanItems = 25,
 ): Promise<Command> {
-  const { template, copyOf, title } = input;
+  const { template, copyOf, title, items, subtasks } = input;
+  if (items !== undefined) {
+    assertOnly(
+      input,
+      ["items", "space"],
+      "When using items, put each item's fields inside items (only space can also be set at the top level)",
+    );
+    return toCreatePlanCommand(items, input.space, names, api, maxPlanItems);
+  }
   if (copyOf !== undefined) {
     assertOnly(
       input,
@@ -284,7 +538,7 @@ export async function toCreateCommand(
         ` in ${space.space.name}`,
       );
     }
-    const { template: _, links: _links, ...values } = input;
+    const { template: _, links: _links, subtasks: _subs, items: _items, ...values } = input;
     const payload = await toPayload(values, space, names, api);
     return {
       commandId: "items.instantiate_template",
@@ -293,7 +547,18 @@ export async function toCreateCommand(
   }
 
   if (title === undefined) throw new Error("Give the item a title.");
-  const { links, ...rest } = input;
+  if (subtasks !== undefined && subtasks.length > 0) {
+    const { template: _t, copyOf: _c, items: _i, ...singleItem } = input;
+    return toCreatePlanCommand(
+      [{ ...singleItem, title, subtasks }],
+      undefined,
+      names,
+      api,
+      maxPlanItems,
+    );
+  }
+
+  const { links, subtasks: _emptySubtasks, items: _omitItems, ...rest } = input;
   const meta = toMetaLinks(links);
   const payload = await toPayload(rest, space, names, api, rest.parentId !== undefined);
   return {
@@ -349,6 +614,9 @@ function toLinkInputs(given: ReadonlyArray<{ url: string; title?: string }>): It
 const ONLY_FOR_ONE_ITEM = [
   "title",
   "description",
+  "find",
+  "replaceWith",
+  "everywhere",
   "labels",
   "repeatRule",
   "agentRef",
@@ -386,6 +654,22 @@ export async function toUpdateCommands(
     throw new Error("Say what to change.");
   }
 
+  const hasFind = changes.find !== undefined;
+  const hasReplaceWith = changes.replaceWith !== undefined;
+  const hasTargeted = hasFind || hasReplaceWith || changes.everywhere !== undefined;
+  if (hasFind && !hasReplaceWith) {
+    throw new Error("Give replaceWith alongside find (use an empty string to remove it).");
+  }
+  if (!hasFind && hasReplaceWith) {
+    throw new Error("Give find alongside replaceWith.");
+  }
+  if (changes.everywhere !== undefined && !hasFind) {
+    throw new Error("everywhere only works together with find and replaceWith.");
+  }
+  if (hasTargeted && changes.description !== undefined) {
+    throw new Error("Use either find and replaceWith, or description, not both.");
+  }
+
   const now = new Date().toISOString();
   const target =
     changes.space === undefined || changes.space === null
@@ -402,6 +686,15 @@ export async function toUpdateCommands(
   const { addLabels = [], removeLabels = [] } = changes;
 
   if (items.length === 1) {
+    if (
+      changes.description !== undefined &&
+      first.description.trim().length > 0 &&
+      input.expectedVersion === undefined
+    ) {
+      throw new Error(
+        "To replace the description, read the item and give its version as expectedVersion. Someone may have written there.",
+      );
+    }
     if (changes.parentId !== undefined && changes.parentId !== null) {
       const nextParent = await findItem(api, changes.parentId);
       const effectiveSpaceId = spaceId === undefined ? first.spaceId : spaceId;

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   type ActorType,
   type CreateCycleInput,
+  type CycleFinishedSummary,
+  CycleFinishedSummarySchema,
   cleanLine,
   cleanText,
   type DaySlot,
@@ -24,6 +26,7 @@ import {
   type ModuleConfigRecord,
   type ModuleId,
   normalizeDueAtToDayIso,
+  OrderKeySchema,
   PAGE_TEMPLATE_ICON_IDS,
   type PageTemplateIcon,
   REQUEST_FIELD_TYPES,
@@ -305,6 +308,7 @@ interface PlannedCycle {
   startDate: string;
   endDate: string;
   status: CreateCycleInput["status"];
+  finishedSummary?: CycleFinishedSummary | null;
 }
 
 interface PlannedFocusSession {
@@ -374,6 +378,7 @@ interface PlannedItem {
   dueHadTimeOfDay?: boolean;
   estimatedMinutes?: number | null;
   daySlot?: DaySlot | null;
+  siblingPosition?: string | null;
   completedAt: string | null;
   /** True when an imported item is marked done without a completion date (excluded from Metrics). */
   undatedCompletion?: boolean;
@@ -3316,6 +3321,7 @@ function parseB4WorkJson(
           ? oldId
           : undefined;
       if (originalId) seenCycleOriginalIds.add(originalId);
+      const parsedSummary = CycleFinishedSummarySchema.safeParse(c.finishedSummary);
       cycles.push({
         refKey,
         ...(originalId ? { originalId } : {}),
@@ -3326,6 +3332,7 @@ function parseB4WorkJson(
         startDate,
         endDate,
         status: SavedCycleStatusSchema.safeParse(c.status).data,
+        ...(parsedSummary.success ? { finishedSummary: parsedSummary.data } : {}),
       });
     }
   }
@@ -3610,6 +3617,10 @@ function parseB4WorkJson(
       ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       estimatedMinutes,
       daySlot,
+      ...(typeof it.siblingPosition === "string" &&
+      OrderKeySchema.safeParse(it.siblingPosition).success
+        ? { siblingPosition: it.siblingPosition }
+        : {}),
       completedAt,
       ...(rawMetaObj?.undatedCompletion === true ? { undatedCompletion: true } : {}),
       archivedAt,
@@ -6265,6 +6276,7 @@ export function commitWorkspaceImport(
               startDate: cyc.startDate,
               endDate: cyc.endDate,
               status: cyc.status,
+              ...(cyc.finishedSummary ? { finishedSummary: cyc.finishedSummary } : {}),
             },
             batchOpts,
           );
@@ -6379,6 +6391,7 @@ export function commitWorkspaceImport(
           dueAt: it.dueAt,
           estimatedMinutes: it.estimatedMinutes ?? null,
           daySlot: it.daySlot ?? null,
+          ...(parentId && it.siblingPosition ? { siblingPosition: it.siblingPosition } : {}),
           // Set repeatRule on create ONLY for open items; for already-completed items we attach it
           // AFTER applying historical completedAt so recurring auto-spawn never fires!
           repeatRule: it.completedAt ? null : it.repeatRule,

@@ -126,7 +126,13 @@ describe("Files for agents", () => {
 
   it("takes files from where the agent works, and tells it where that is", async () => {
     const own = dirname(ELSEWHERE);
-    const everywhere = await connect({ startedIn: dir });
+    // Tell findWorkFolders which folder counts as temporary so this passes even when the repository
+    // itself is checked out under /tmp or os.tmpdir() (issue #17).
+    const tempDir = join(dir, "temp");
+    mkdirSync(tempDir);
+    const tempFolders = [tempDir];
+
+    const everywhere = await connect({ startedIn: dir, tempFolders });
     const refused = await everywhere.fail("add_file", { path: ELSEWHERE });
     expect(refused).toMatch(/^Error: You can add files from (\/|[A-Z]:\\)/);
     expect(refused).toMatch(/If the user wants this one in B4Work, copy it there first\.$/);
@@ -136,7 +142,16 @@ describe("Files for agents", () => {
       expect(await everywhere.fail("add_file", { path: join(dir, "link.ts") })).toBe(refused);
     }
 
-    for (const options of [{ startedIn: own }, { startedIn: "/", roots: [own] }]) {
+    // Files inside the temporary folder are still allowed
+    const scratchFile = join(tempDir, "note.txt");
+    writeFileSync(scratchFile, "draft");
+    const scratchAdded = await everywhere.use("add_file", { path: scratchFile });
+    expect(scratchAdded.markdown).toContain("[note.txt](/files/");
+
+    for (const options of [
+      { startedIn: own, tempFolders },
+      { startedIn: "/", roots: [own], tempFolders },
+    ]) {
       const agent = await connect(options);
       const { markdown } = await agent.use("add_file", { path: ELSEWHERE });
       expect(markdown).toContain(`[${basename(ELSEWHERE)}](/files/`);
@@ -144,7 +159,10 @@ describe("Files for agents", () => {
     // A home folder has everything in it, so it says nothing about the work of an agent
     vi.stubEnv("HOME", own);
     vi.stubEnv("USERPROFILE", own);
-    for (const options of [{ startedIn: own }, { startedIn: "/", roots: [dirname(own)] }]) {
+    for (const options of [
+      { startedIn: own, tempFolders },
+      { startedIn: "/", roots: [dirname(own)], tempFolders },
+    ]) {
       const agent = await connect(options);
       expect(await agent.fail("add_file", { path: ELSEWHERE })).toContain("copy it there first");
     }

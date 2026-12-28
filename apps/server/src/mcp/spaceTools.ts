@@ -3,6 +3,8 @@ import {
   type BootstrapPayload,
   cleanLine,
   cleanText,
+  getLocalDateKey,
+  type HabitEntry,
   type HabitWithProgress,
   type Item,
   isSameItemAgent,
@@ -18,7 +20,7 @@ import {
 } from "@b4work/contracts";
 import type { ReviewedWeek } from "@b4work/contracts/weeklyReview";
 import { z } from "zod";
-import { type AgentApi, orIfOff, path } from "./api.ts";
+import { type AgentApi, type Command, orIfOff, path } from "./api.ts";
 import {
   atMost,
   describeItem,
@@ -27,9 +29,9 @@ import {
   type ItemCounts,
   toLocalTime,
 } from "./describe.ts";
-import { shortId } from "./ids.ts";
-import { fieldsOf, Names } from "./names.ts";
-import { day, defineTool, name } from "./tool.ts";
+import { isId, shortId } from "./ids.ts";
+import { fieldsOf, isNamed, Names, notFound } from "./names.ts";
+import { day, defineTool, type Input, listOf, name, text } from "./tool.ts";
 
 const MAX_IN_BRIEFING = 25;
 const MAX_RECENT_DECLINED_REQUESTS = 15;
@@ -149,6 +151,23 @@ function describeWeeklyReview(review: WeeklyReview, names: Names) {
   };
 }
 
+function describeVisibility(scope: BootstrapPayload["agentScope"]): string | undefined {
+  if (!scope) return undefined;
+  const { allowsGlobal, closedSpaceCount } = scope;
+  if (allowsGlobal && closedSpaceCount === 0) return undefined;
+  const closedSpaces =
+    closedSpaceCount === 1 ? "1 Space" : closedSpaceCount > 1 ? `${closedSpaceCount} Spaces` : "";
+  let what: string;
+  if (!allowsGlobal && closedSpaces) {
+    what = `Agents are switched off in ${closedSpaces} and outside of Spaces (no Intake or daily log)`;
+  } else if (!allowsGlobal) {
+    what = "Agents are switched off outside of Spaces (no Intake or daily log)";
+  } else {
+    what = `Agents are switched off in ${closedSpaces}`;
+  }
+  return `You see only part of this workspace: ${what}. Don't assume something doesn't exist if you can't see it.`;
+}
+
 function agentWorkMetadata(item: Item, agentId?: string) {
   const sinceIso =
     readAgentStartedAt(item.meta) ??
@@ -163,10 +182,13 @@ function agentWorkMetadata(item: Item, agentId?: string) {
 }
 
 export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?: string) {
-  const [names, bootstrap, { summary }, rejected, failed, weekly] = await Promise.all([
+  const [names, bootstrap, { summary }, executed, rejected, failed, weekly] = await Promise.all([
     Names.load(api),
     api.get<BootstrapPayload>("/api/bootstrap"),
     api.get<Today>("/api/today").catch(orIfOff<Today>({ summary: {} }, "today")),
+    api
+      .get<ProposalsPage>("/api/proposals", { status: "executed", limit: 25 })
+      .catch(orIfOff<ProposalsPage>({ proposals: [] })),
     api
       .get<ProposalsPage>("/api/proposals", { status: "rejected", limit: 25 })
       .catch(orIfOff<ProposalsPage>({ proposals: [] })),
@@ -181,6 +203,23 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
   ]);
 
   const cutoffDate = shiftDateKey(bootstrap.todayDateKey, -RECENT_DECISION_DAYS);
+  const recentApprovedWithChanges = executed.proposals
+    .filter((proposal) => {
+      const note =
+        proposal.result && typeof proposal.result.changesNote === "string"
+          ? proposal.result.changesNote
+          : "";
+      if (!note) return false;
+      const decidedDay = toLocalTime(proposal.resolvedAt ?? proposal.createdAt)?.slice(0, 10);
+      return Boolean(decidedDay && decidedDay >= cutoffDate);
+    })
+    .map((proposal) => ({
+      id: shortId(proposal.id),
+      title: cleanLine(proposal.title),
+      from: cleanLine(agentName(proposal.requestedBy)),
+      note: cleanText(String(proposal.result?.changesNote ?? "")),
+      decidedAt: toLocalTime(proposal.resolvedAt ?? proposal.createdAt),
+    }));
   const recentDeclined = [...rejected.proposals, ...failed.proposals]
     .filter((proposal) => {
       const decidedDay = toLocalTime(proposal.resolvedAt ?? proposal.createdAt)?.slice(0, 10);
@@ -258,8 +297,14 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
       total,
     );
   const { counts, activeFocusSession: focus } = bootstrap;
+  const globalAccess =
+    bootstrap.agentScope?.allowsGlobal && bootstrap.agentScope.globalLevel === "ask"
+      ? "Outside of Spaces, you can read items and pages. Changes wait for the user."
+      : undefined;
   return {
     date: formatBriefingDate(bootstrap.todayDateKey),
+    visibility: describeVisibility(bootstrap.agentScope),
+    access: globalAccess,
     answeredByUser: atMost(MAX_IN_BRIEFING, answeredEntries),
     waitingForUser: listWaitingForUser(summary.needsMeItems, summary.needsMeTotal),
     due: list(summary.dueItems, summary.dueTotal),
@@ -267,6 +312,7 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
     fromEarlier: list(summary.rolloverItems, summary.rolloverTotal),
     withAgents: listWithAgents(summary.waitingOnAgentItems, summary.waitingOnAgentTotal),
     weeklyReview: weekly && describeWeeklyReview(weekly.review, names),
+    approvedWithChanges: atMost(MAX_RECENT_DECLINED_REQUESTS, recentApprovedWithChanges),
     rejectedOrFailedRequests: atMost(MAX_RECENT_DECLINED_REQUESTS, recentDeclined),
     focus: focus && {
       on: cleanLine(focus.label),
@@ -489,6 +535,121 @@ export const listHabits = defineTool({
       ...(includeRange ? { from: response.from ?? from, to: response.to ?? to } : {}),
       total: response.habits.length,
       habits: response.habits.map((habit) => describeHabit(habit, names, includeRange)),
+    };
+  },
+});
+
+export async function findHabitId(
+  api: AgentApi,
+  names: Names,
+  given: string,
+  space?: string | null,
+): Promise<string> {
+  const spaceEntry = typeof space === "string" ? await names.findSpace(space) : undefined;
+  const spaceId = space === null ? null : spaceEntry?.space.id;
+  const { habits } = await api.get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId });
+
+  const formatChoices = (entries: readonly HabitWithProgress[]) =>
+    entries
+      .map(({ habit }) => {
+        const where = habit.spaceId ? (names.spaceName(habit.spaceId) ?? "a Space") : "No Space";
+        return `${where} (${shortId(habit.id)})`;
+      })
+      .join(", ");
+
+  const byId = habits.filter(({ habit }) => isId(habit.id, given));
+  if (byId.length === 1 && byId[0]) return byId[0].habit.id;
+  if (byId.length > 1) {
+    throw new Error(
+      `Several habits match "${given}": ${formatChoices(byId)}. Give more of the ID or the Space of the one you mean.`,
+    );
+  }
+
+  const byName = habits.filter(({ habit }) => isNamed(habit.title, given));
+  if (byName.length === 1 && byName[0]) return byName[0].habit.id;
+  if (byName.length > 1) {
+    throw new Error(
+      `Several habits are called "${given}": ${formatChoices(byName)}. Give the Space or the ID of the one you mean.`,
+    );
+  }
+
+  if (space === undefined) {
+    await api.get<{ habits: HabitWithProgress[] }>("/api/habits", { match: given });
+  }
+  const where = spaceEntry
+    ? ` in ${spaceEntry.space.name}`
+    : space === null
+      ? " outside of Spaces"
+      : "";
+  throw notFound(
+    "habit",
+    given,
+    habits.map(({ habit }) => habit.title),
+    where,
+  );
+}
+
+export const logHabitInput = {
+  habitId: name().describe("ID or title of the habit"),
+  space: name().nullable().optional(),
+  date: day().optional().describe("One day, such as 2026-12-30 (defaults to today)"),
+  dates: listOf(day(), 31)
+    .optional()
+    .describe("Several days to log at once (up to 31), instead of a single date"),
+  done: z.boolean(),
+  note: text(300).optional(),
+};
+
+export async function toLogHabitCommand(
+  { habitId, space, date, dates, done, note }: Input<typeof logHabitInput>,
+  names: Names,
+  api: AgentApi,
+): Promise<Command> {
+  if (date !== undefined && dates !== undefined) {
+    throw new Error('Give either "date" or "dates", not both.');
+  }
+  const resolvedHabitId = await findHabitId(api, names, habitId, space);
+  const uniqueDates = dates ? [...new Set(dates)].sort() : undefined;
+  const dateKey = uniqueDates?.[0] ?? date ?? getLocalDateKey();
+  return {
+    commandId: "habits.log",
+    payload: {
+      habitId: resolvedHabitId,
+      dateKey,
+      ...(uniqueDates && uniqueDates.length > 1 ? { dateKeys: uniqueDates } : {}),
+      completed: done,
+      note,
+    },
+  };
+}
+
+export const logHabit = defineTool({
+  name: "b4work_log_habit",
+  title: "Tick a habit",
+  about:
+    "Checks off or unchecks a habit for one day (today by default) or several days at once, with an optional note.",
+  effect: "changes",
+  input: logHabitInput,
+  async run(input, { api, changes }) {
+    const names = await Names.load(api);
+    const command = await toLogHabitCommand(input, names, api);
+    const change = await changes.run<HabitEntry>(command);
+    if (change.queued) {
+      return { id: change.requestId, status: change.status, message: "Waits for approval." };
+    }
+    const payload = command.payload as {
+      habitId: string;
+      dateKey: string;
+      dateKeys?: string[];
+    };
+    return {
+      habitId: shortId(payload.habitId),
+      ...(payload.dateKeys && payload.dateKeys.length > 1
+        ? { dates: payload.dateKeys }
+        : { date: payload.dateKey }),
+      done: change.result.completed,
+      note: change.result.note || undefined,
+      batchId: change.batchId,
     };
   },
 });

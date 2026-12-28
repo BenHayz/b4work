@@ -545,11 +545,16 @@ export function logHabit(
   input: LogHabitInput,
   options: MutationOptions = {},
 ): HabitEntry {
-  if (!DateKeySchema.safeParse(input.dateKey).success) {
-    throw new B4WorkError(
-      "VALIDATION",
-      `"${input.dateKey}" is not a valid calendar date. Use YYYY-MM-DD, such as 2026-12-30.`,
-    );
+  const days = input.dateKeys?.length
+    ? Array.from(new Set(input.dateKeys)).sort()
+    : [input.dateKey];
+  for (const dk of days) {
+    if (!DateKeySchema.safeParse(dk).success) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `"${dk}" is not a valid calendar date. Use YYYY-MM-DD, such as 2026-12-30.`,
+      );
+    }
   }
   return ctx.conn.transaction(() => {
     const habit = getHabit(ctx, input.habitId);
@@ -566,81 +571,94 @@ export function logHabit(
     }
     assertHabitsEnabledForScope(ctx, habit.spaceId);
 
+    const effectiveOptions: MutationOptions =
+      days.length > 1 && !options.batchId ? { ...options, batchId: randomUUID() } : options;
     const now = ctx.nowIso();
-    const existing = ctx.conn.db
-      .prepare("SELECT * FROM habit_entries WHERE habit_id = ? AND date_key = ?")
-      .get(input.habitId, input.dateKey) as unknown as HabitEntryRow | undefined;
+    const today = ctx.todayDateKey();
+    let lastEntry: HabitEntry | null = null;
 
-    const note = input.note !== undefined ? input.note.trim() : (existing?.note ?? "");
-    if (existing && Boolean(existing.completed) === input.completed && existing.note === note) {
-      return {
-        id: existing.id,
-        habitId: existing.habit_id,
-        dateKey: existing.date_key,
-        completed: Boolean(existing.completed),
-        note: existing.note,
-        createdAt: existing.created_at,
-        updatedAt: existing.updated_at,
-      };
+    for (const dateKey of days) {
+      const existing = ctx.conn.db
+        .prepare("SELECT * FROM habit_entries WHERE habit_id = ? AND date_key = ?")
+        .get(input.habitId, dateKey) as unknown as HabitEntryRow | undefined;
+
+      const note = input.note !== undefined ? input.note.trim() : (existing?.note ?? "");
+      if (existing && Boolean(existing.completed) === input.completed && existing.note === note) {
+        lastEntry = {
+          id: existing.id,
+          habitId: existing.habit_id,
+          dateKey: existing.date_key,
+          completed: Boolean(existing.completed),
+          note: existing.note,
+          createdAt: existing.created_at,
+          updatedAt: existing.updated_at,
+        };
+        continue;
+      }
+
+      let entry: HabitEntry;
+
+      if (existing) {
+        ctx.conn.db
+          .prepare("UPDATE habit_entries SET completed = ?, note = ?, updated_at = ? WHERE id = ?")
+          .run(input.completed ? 1 : 0, note, now, existing.id);
+        entry = {
+          id: existing.id,
+          habitId: existing.habit_id,
+          dateKey: existing.date_key,
+          completed: input.completed,
+          note,
+          createdAt: existing.created_at,
+          updatedAt: now,
+        };
+      } else {
+        const id = randomUUID();
+        ctx.conn.db
+          .prepare(
+            `INSERT INTO habit_entries (id, habit_id, date_key, completed, note, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(id, input.habitId, dateKey, input.completed ? 1 : 0, note, now, now);
+        entry = {
+          id,
+          habitId: input.habitId,
+          dateKey,
+          completed: input.completed,
+          note,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      ctx.recordEvent({
+        options: effectiveOptions,
+        action: "habit.logged",
+        entityType: "habit",
+        entityId: habit.id,
+        summary: `${describeLog(input.completed, Boolean(existing?.completed))} "${habit.title}"${
+          dateKey === today ? "" : ` for ${formatHumanDateKey(dateKey)}`
+        }`,
+        patchBefore: {
+          dateKey,
+          existed: Boolean(existing),
+          completed: existing ? Boolean(existing.completed) : false,
+          note: existing?.note ?? "",
+        },
+        patchAfter: {
+          dateKey,
+          existed: true,
+          completed: input.completed,
+          note,
+        },
+      });
+
+      lastEntry = entry;
     }
 
-    let entry: HabitEntry;
-
-    if (existing) {
-      ctx.conn.db
-        .prepare("UPDATE habit_entries SET completed = ?, note = ?, updated_at = ? WHERE id = ?")
-        .run(input.completed ? 1 : 0, note, now, existing.id);
-      entry = {
-        id: existing.id,
-        habitId: existing.habit_id,
-        dateKey: existing.date_key,
-        completed: input.completed,
-        note,
-        createdAt: existing.created_at,
-        updatedAt: now,
-      };
-    } else {
-      const id = randomUUID();
-      ctx.conn.db
-        .prepare(
-          `INSERT INTO habit_entries (id, habit_id, date_key, completed, note, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(id, input.habitId, input.dateKey, input.completed ? 1 : 0, note, now, now);
-      entry = {
-        id,
-        habitId: input.habitId,
-        dateKey: input.dateKey,
-        completed: input.completed,
-        note,
-        createdAt: now,
-        updatedAt: now,
-      };
+    if (!lastEntry) {
+      throw new B4WorkError("VALIDATION", "Give at least one date to log.");
     }
-
-    ctx.recordEvent({
-      options,
-      action: "habit.logged",
-      entityType: "habit",
-      entityId: habit.id,
-      summary: `${describeLog(input.completed, Boolean(existing?.completed))} "${habit.title}"${
-        input.dateKey === ctx.todayDateKey() ? "" : ` for ${formatHumanDateKey(input.dateKey)}`
-      }`,
-      patchBefore: {
-        dateKey: input.dateKey,
-        existed: Boolean(existing),
-        completed: existing ? Boolean(existing.completed) : false,
-        note: existing?.note ?? "",
-      },
-      patchAfter: {
-        dateKey: input.dateKey,
-        existed: true,
-        completed: input.completed,
-        note,
-      },
-    });
-
-    return entry;
+    return lastEntry;
   });
 }
 

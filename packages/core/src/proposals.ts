@@ -2,27 +2,39 @@ import { randomUUID } from "node:crypto";
 import {
   type ApproveSafeProposalsInput,
   type ApproveSafeProposalsResult,
+  applyFindReplace,
+  type CreateItemsPlanInput,
+  CreateItemsPlanInputSchema,
   type CreateProposalInput,
   computeLineDiff,
   extractPureAppend,
   type FieldChange,
   formatLineDiffSummary,
+  formatPlanApprovalChangesNote,
   HANDED_IN,
   type Item,
   type ItemLink,
   MAX_PROPOSAL_TEXT_DIFF_BYTES,
   nextOccurrenceForItem,
   normalizeItemLinkKey,
+  type PlanItemEdit,
+  PlanItemEditSchema,
   type Proposal,
   type ProposalBasedOn,
   type ProposalDiffSummary,
+  type ProposalFullText,
+  type ProposalPlan,
+  type ProposalPlanItem,
+  type ProposalPlanSubtask,
   type ProposalStatus,
   type ProposalTextDiff,
   readItemLinks,
+  readSpaceAgentInstructions,
   reconcileScheduleAndWaiting,
   STANDING_ORDER_ALLOWED_COMMANDS,
   type WaitingOn,
 } from "@b4work/contracts";
+import { STATUS_KINDS } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import { findInProgressTransitionStatusId } from "./agentWork.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
@@ -57,6 +69,7 @@ import {
   isProposalPayloadSafeForAutoApprove,
   isStandingOrderWithinHourlyLimit,
 } from "./standingOrders.ts";
+import { getStatus } from "./statuses.ts";
 
 const SAFE_PROPOSAL_COMMAND_SET = new Set<string>(STANDING_ORDER_ALLOWED_COMMANDS);
 
@@ -107,12 +120,21 @@ function proposalSpaceMatchClause(spaceId: string): { clause: string; params: st
       )
       OR EXISTS (
         SELECT 1
+        FROM json_each(
+          CASE WHEN json_type(p.payload_json, '$.items') = 'array'
+               THEN json_extract(p.payload_json, '$.items')
+               ELSE '[]' END
+        ) j
+        WHERE json_extract(j.value, '$.spaceId') = ?
+      )
+      OR EXISTS (
+        SELECT 1
         FROM pages pg
         WHERE pg.id = json_extract(p.payload_json, '$.id')
         AND pg.space_id = ?
       )
     )`,
-    params: [spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId],
+    params: [spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId],
   };
 }
 
@@ -322,6 +344,27 @@ function derivesTaintFromPayload(ctx: CoreContext, payload: Record<string, unkno
       }
     }
   }
+  if (Array.isArray(payload.items)) {
+    for (const item of payload.items) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as {
+        parentId?: unknown;
+        blockedByIds?: unknown;
+        subtasks?: Array<{ blockedByIds?: unknown }>;
+      };
+      collectId(rec.parentId);
+      if (Array.isArray(rec.blockedByIds)) {
+        for (const v of rec.blockedByIds) collectId(v);
+      }
+      if (Array.isArray(rec.subtasks)) {
+        for (const sub of rec.subtasks) {
+          if (sub && typeof sub === "object" && Array.isArray(sub.blockedByIds)) {
+            for (const v of sub.blockedByIds) collectId(v);
+          }
+        }
+      }
+    }
+  }
   if (candidateIds.size === 0) return false;
 
   const ids = Array.from(candidateIds);
@@ -404,6 +447,26 @@ function derivesTaintFromSource(ctx: CoreContext, basedOnItemId: string | null):
   return false;
 }
 
+/** Whether a proposal sets or modifies a Space's `agentInstructions` (never allowed from outside text). */
+function proposalSetsSpaceInstructions(
+  commandId: string,
+  payload: Record<string, unknown>,
+): boolean {
+  if (commandId === "spaces.create") {
+    return typeof payload.instructions === "string" && payload.instructions.trim().length > 0;
+  }
+  if (commandId === "spaces.update") {
+    const settings = payload.settings;
+    return Boolean(
+      settings &&
+        typeof settings === "object" &&
+        !Array.isArray(settings) &&
+        Object.hasOwn(settings, "agentInstructions"),
+    );
+  }
+  return false;
+}
+
 export function createProposal(
   ctx: CoreContext,
   input: CreateProposalInput,
@@ -450,6 +513,12 @@ export function createProposal(
       Boolean(input.tainted) ||
       derivesTaintFromPayload(ctx, payload) ||
       derivesTaintFromSource(ctx, basedOnItemId);
+    if (derivedTainted && proposalSetsSpaceInstructions(input.commandId, payload)) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Space instructions for agents can't be proposed from outside text.",
+      );
+    }
     const proposal: Proposal = {
       id: randomUUID(),
       spaceId,
@@ -544,6 +613,7 @@ export interface SubmitProposalResult {
   autoApproved: boolean;
   standingOrderId: string | null;
   batchId: string | null;
+  executionResult?: unknown;
 }
 
 /**
@@ -633,8 +703,10 @@ export function submitProposal(
     };
 
     try {
+      let executionResult: unknown;
       const updated = ctx.conn.transaction(() => {
-        const result = executor(proposal, execOptions);
+        executionResult = executor(proposal, execOptions);
+        const result = executionResult;
         const now = ctx.nowIso();
         const resultObj =
           result && typeof result === "object"
@@ -678,6 +750,7 @@ export function submitProposal(
         autoApproved: true,
         standingOrderId: matchedOrder.id,
         batchId,
+        executionResult,
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -716,17 +789,134 @@ export function submitProposal(
   });
 }
 
+export interface ApproveProposalOptions extends MutationOptions {
+  /** User edits made on an editable `items.create_plan` approval card before approving. */
+  planEdits?: readonly PlanItemEdit[];
+}
+
+function countPlanTotal(items: CreateItemsPlanInput["items"]): number {
+  let total = 0;
+  for (const item of items) {
+    total += 1 + (item.subtasks?.length ?? 0);
+  }
+  return total;
+}
+
+function applyPlanApprovalEdits(
+  rawPayload: Record<string, unknown>,
+  rawEdits: readonly PlanItemEdit[] | undefined,
+): {
+  effectivePayload: Record<string, unknown>;
+  changesNote: string | null;
+  addedCount: number;
+  proposedCount: number;
+} {
+  const original = CreateItemsPlanInputSchema.parse(rawPayload);
+  const proposedCount = countPlanTotal(original.items);
+  if (!rawEdits || rawEdits.length === 0) {
+    return {
+      effectivePayload: rawPayload,
+      changesNote: null,
+      addedCount: proposedCount,
+      proposedCount,
+    };
+  }
+
+  const editByKey = new Map<string, PlanItemEdit>();
+  for (const rawEdit of rawEdits) {
+    const parsed = PlanItemEditSchema.parse(rawEdit);
+    editByKey.set(parsed.key, parsed);
+  }
+
+  const keptItems: CreateItemsPlanInput["items"] = [];
+  const keptKeys = new Set<string>();
+
+  for (const item of original.items) {
+    const edit = editByKey.get(item.key);
+    if (edit?.included === false) continue;
+    const keptSubtasks = (item.subtasks ?? []).flatMap((sub) => {
+      const subEdit = editByKey.get(sub.key);
+      if (subEdit?.included === false) return [];
+      keptKeys.add(sub.key);
+      return [
+        {
+          ...sub,
+          ...(subEdit?.title !== undefined ? { title: subEdit.title } : {}),
+          ...(subEdit?.scheduledFor !== undefined ? { scheduledFor: subEdit.scheduledFor } : {}),
+        },
+      ];
+    });
+    keptKeys.add(item.key);
+    keptItems.push({
+      ...item,
+      ...(edit?.title !== undefined ? { title: edit.title } : {}),
+      ...(edit?.scheduledFor !== undefined ? { scheduledFor: edit.scheduledFor } : {}),
+      ...(item.subtasks !== undefined ? { subtasks: keptSubtasks } : {}),
+    });
+  }
+
+  if (keptItems.length === 0) {
+    throw new B4WorkError("VALIDATION", "Choose at least one item to add, or reject the request.");
+  }
+
+  // Drop blockedByKeys pointing to omitted items so remaining steps execute cleanly
+  const cleanedItems = keptItems.map((item) => ({
+    ...item,
+    ...(item.blockedByKeys
+      ? { blockedByKeys: item.blockedByKeys.filter((k) => keptKeys.has(k)) }
+      : {}),
+    ...(item.subtasks
+      ? {
+          subtasks: item.subtasks.map((sub) => ({
+            ...sub,
+            ...(sub.blockedByKeys
+              ? { blockedByKeys: sub.blockedByKeys.filter((k) => keptKeys.has(k)) }
+              : {}),
+          })),
+        }
+      : {}),
+  }));
+
+  const toSnapshots = (items: CreateItemsPlanInput["items"]) =>
+    items.map((item) => ({
+      key: item.key,
+      title: item.title,
+      scheduledFor: item.scheduledFor ?? null,
+      subtasks: (item.subtasks ?? []).map((sub) => ({
+        key: sub.key,
+        title: sub.title,
+        scheduledFor: sub.scheduledFor ?? null,
+      })),
+    }));
+
+  const addedCount = countPlanTotal(cleanedItems);
+  const changesNote = formatPlanApprovalChangesNote(
+    toSnapshots(original.items),
+    toSnapshots(cleanedItems),
+  );
+
+  return {
+    effectivePayload: { items: cleanedItems },
+    changesNote,
+    addedCount,
+    proposedCount,
+  };
+}
+
 export function approveProposal(
   ctx: CoreContext,
   id: string,
   executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
-  options: MutationOptions = {},
+  options: ApproveProposalOptions = {},
 ): {
   proposal: Proposal;
   result: unknown;
   batchId: string;
   endedRepeat?: boolean;
   endedRepeatCount?: number;
+  changesNote?: string;
+  addedCount?: number;
+  proposedCount?: number;
 } {
   if (options.actor && options.actor.type !== "user") {
     throw new B4WorkError(
@@ -744,6 +934,22 @@ export function approveProposal(
     throw new B4WorkError("CONFLICT", `"${existing.title}" is no longer waiting for approval.`);
   }
 
+  if (
+    options.planEdits &&
+    options.planEdits.length > 0 &&
+    existing.commandId !== "items.create_plan"
+  ) {
+    throw new B4WorkError("VALIDATION", "Plan edits only apply to multi-step plan requests.");
+  }
+
+  const planApproval =
+    existing.commandId === "items.create_plan"
+      ? applyPlanApprovalEdits(existing.payload, options.planEdits)
+      : null;
+  const proposalToRun = planApproval
+    ? { ...existing, payload: planApproval.effectivePayload }
+    : existing;
+
   const batchId = options.batchId ?? randomUUID();
   const resolvedBy = options.actor?.id ?? "local";
   const itemEffects = createItemUpdateEffects();
@@ -757,12 +963,20 @@ export function approveProposal(
 
   try {
     const outcome = ctx.conn.transaction(() => {
-      const result = executor(existing, execOptions);
+      const result = executor(proposalToRun, execOptions);
       const now = ctx.nowIso();
-      const resultObj =
+      const baseResultObj =
         result && typeof result === "object"
           ? (result as Record<string, unknown>)
           : { value: result ?? null };
+      const resultObj: Record<string, unknown> = planApproval
+        ? {
+            ...baseResultObj,
+            addedCount: planApproval.addedCount,
+            proposedCount: planApproval.proposedCount,
+            ...(planApproval.changesNote ? { changesNote: planApproval.changesNote } : {}),
+          }
+        : baseResultObj;
 
       ctx.conn.db
         .prepare(
@@ -772,14 +986,21 @@ export function approveProposal(
         )
         .run(resolvedBy, JSON.stringify(resultObj), now, id);
 
+      const summarySuffix = planApproval?.changesNote
+        ? ` (${planApproval.addedCount} of ${planApproval.proposedCount} items)`
+        : "";
       ctx.recordEvent({
         options: { ...options, batchId },
         action: "proposal.executed",
         entityType: "proposal",
         entityId: id,
-        summary: `Approved "${existing.title}"`,
+        summary: `Approved "${existing.title}"${summarySuffix}`,
         patchBefore: { status: "pending" },
-        patchAfter: { status: "executed", batchId },
+        patchAfter: {
+          status: "executed",
+          batchId,
+          ...(planApproval?.changesNote ? { changesNote: planApproval.changesNote } : {}),
+        },
       });
 
       const updated = getProposal(ctx, id);
@@ -794,6 +1015,9 @@ export function approveProposal(
         batchId,
         ...(endedRepeat ? { endedRepeat: true } : {}),
         ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
+        ...(planApproval?.changesNote ? { changesNote: planApproval.changesNote } : {}),
+        ...(planApproval ? { addedCount: planApproval.addedCount } : {}),
+        ...(planApproval ? { proposedCount: planApproval.proposedCount } : {}),
       };
     });
     return outcome;
@@ -931,6 +1155,32 @@ function countTextLines(text: string): number {
   return text ? text.replaceAll("\r\n", "\n").split("\n").length : 0;
 }
 
+function sliceChangedLineWindow(
+  before: string,
+  after: string,
+  contextLines = 3,
+): { before: string; after: string } {
+  const beforeLines = before.replaceAll("\r\n", "\n").split("\n");
+  const afterLines = after.replaceAll("\r\n", "\n").split("\n");
+  const minLen = Math.min(beforeLines.length, afterLines.length);
+  let prefix = 0;
+  while (prefix < minLen && beforeLines[prefix] === afterLines[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    beforeLines[beforeLines.length - 1 - suffix] === afterLines[afterLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const start = Math.max(0, prefix - contextLines);
+  const endBefore = Math.min(beforeLines.length, beforeLines.length - suffix + contextLines);
+  const endAfter = Math.min(afterLines.length, afterLines.length - suffix + contextLines);
+  return {
+    before: beforeLines.slice(start, endBefore).join("\n"),
+    after: afterLines.slice(start, endAfter).join("\n"),
+  };
+}
+
 function pushTextDiff(
   textDiffs: ProposalTextDiff[],
   entry: {
@@ -960,11 +1210,12 @@ function recordProposalTextChange(
     before: string;
     after: string;
     appendMode?: boolean;
+    compactWindow?: boolean;
     includeTextDiffs: boolean;
     nameOf: NameOf;
   },
 ): void {
-  const { field, before, after, appendMode, includeTextDiffs, nameOf } = opts;
+  const { field, before, after, appendMode, compactWindow, includeTextDiffs, nameOf } = opts;
   const label = FIELD_LABELS[field] ?? field;
 
   if (appendMode) {
@@ -1002,10 +1253,20 @@ function recordProposalTextChange(
 
     pushChangedField(fields, field, before, after, nameOf);
     if (includeTextDiffs) {
-      const lineDiff = computeLineDiff(before, after);
+      const diffInput =
+        compactWindow && (exceedsTextDiffCap(before) || exceedsTextDiffCap(after))
+          ? sliceChangedLineWindow(before, after)
+          : { before, after };
+      const lineDiff = computeLineDiff(diffInput.before, diffInput.after);
       const summary = formatLineDiffSummary(lineDiff);
       if (summary) {
-        pushTextDiff(textDiffs, { field, label, summary, before, after });
+        pushTextDiff(textDiffs, {
+          field,
+          label,
+          summary,
+          before: diffInput.before,
+          after: diffInput.after,
+        });
       }
     }
     return;
@@ -1248,7 +1509,75 @@ function computeSingleProposalDiff(
   const cmd = proposal.commandId;
   const fields: FieldChange[] = [];
   const textDiffs: ProposalTextDiff[] = [];
+  const fullTexts: ProposalFullText[] = [];
   const subtaskNameOf = subtaskStatusLookup(ctx, nameOf);
+
+  if (cmd === "items.create_plan") {
+    const parsedPlan = CreateItemsPlanInputSchema.safeParse(payload);
+    if (!parsedPlan.success) return null;
+    const rawItems = parsedPlan.data.items;
+    const distinctSpaces = new Set<string | null>();
+    let totalItems = 0;
+
+    const planItems: ProposalPlanItem[] = rawItems.map((item) => {
+      const resolvedSpaceId =
+        item.spaceId !== undefined
+          ? item.spaceId
+          : item.parentId
+            ? (ctx.getItem(item.parentId)?.spaceId ?? null)
+            : null;
+      distinctSpaces.add(resolvedSpaceId);
+      const spaceName = resolvedSpaceId ? nameOf("space", resolvedSpaceId) : null;
+      const statusName = item.statusId ? nameOf("status", item.statusId) : null;
+      const subtasks: ProposalPlanSubtask[] = (item.subtasks ?? []).map((sub) => {
+        totalItems += 1;
+        return {
+          key: sub.key,
+          title: sub.title,
+          ...(sub.description?.trim()
+            ? { description: clipText(sub.description, LONG_TEXT_CLIP) }
+            : {}),
+          priority: sub.priority && sub.priority !== "none" ? sub.priority : null,
+          scheduledFor: sub.scheduledFor ?? null,
+          dueOn: sub.dueAt ? sub.dueAt.slice(0, 10) : null,
+          blockedByKeys: [...(sub.blockedByKeys ?? [])],
+          existingBlockedByTitles: (sub.blockedByIds ?? []).map((bid) => nameOf("item", bid)),
+        };
+      });
+      totalItems += 1;
+      return {
+        key: item.key,
+        title: item.title,
+        spaceName,
+        statusName,
+        ...(item.description?.trim()
+          ? { description: clipText(item.description, LONG_TEXT_CLIP) }
+          : {}),
+        priority: item.priority && item.priority !== "none" ? item.priority : null,
+        scheduledFor: item.scheduledFor ?? null,
+        dueOn: item.dueAt ? item.dueAt.slice(0, 10) : null,
+        blockedByKeys: [...(item.blockedByKeys ?? [])],
+        existingBlockedByTitles: (item.blockedByIds ?? []).map((bid) => nameOf("item", bid)),
+        subtasks,
+      };
+    });
+
+    const onlySpaceId = distinctSpaces.size === 1 ? (Array.from(distinctSpaces)[0] ?? null) : null;
+    const plan: ProposalPlan = {
+      spaceName: onlySpaceId ? nameOf("space", onlySpaceId) : null,
+      totalItems,
+      items: planItems,
+    };
+
+    return {
+      entityType: "item",
+      entityId: null,
+      entityTitle: countOf(totalItems, "item"),
+      action: "create",
+      fields: [],
+      plan,
+    };
+  }
 
   if (cmd === "items.create" || cmd === "intake.capture") {
     const title = getStringProp(payload, "title");
@@ -1629,6 +1958,44 @@ function computeSingleProposalDiff(
     }
 
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
+    if (
+      cmd === "items.update" &&
+      typeof payload.find === "string" &&
+      typeof payload.replaceWith === "string"
+    ) {
+      if (existing) {
+        const res = applyFindReplace(existing.description, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "item",
+            entityId: id,
+            entityTitle: existing.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "description",
+          before: existing.description,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      } else {
+        fields.push({
+          field: "description",
+          label: FIELD_LABELS.description ?? "Notes",
+          before: clipText(payload.find, LONG_TEXT_CLIP),
+          after: clipText(payload.replaceWith, LONG_TEXT_CLIP) || "Nothing",
+        });
+      }
+    }
     const existingLabelSet = new Set(existing?.labelIds ?? []);
     const addLabelSet = new Set(
       Array.isArray(effectivePatch.addLabelIds)
@@ -1645,7 +2012,10 @@ function computeSingleProposalDiff(
         k === "patch" ||
         k === "addLinks" ||
         k === "removeLinkUrls" ||
-        k === "clearLinks"
+        k === "clearLinks" ||
+        k === "find" ||
+        k === "replaceWith" ||
+        k === "everywhere"
       ) {
         continue;
       }
@@ -1909,10 +2279,17 @@ function computeSingleProposalDiff(
     };
   }
 
-  if (cmd === "items.bulk_update" || cmd === "items.bulk_delete" || cmd === "board.reorder_items") {
+  if (
+    cmd === "items.bulk_update" ||
+    cmd === "items.bulk_delete" ||
+    cmd === "board.reorder_items" ||
+    cmd === "items.reorder_subtasks"
+  ) {
     const moves = Array.isArray(payload.moves) ? (payload.moves as Array<{ id?: unknown }>) : [];
     const ids = readPayloadIds(
-      cmd === "board.reorder_items" ? moves.map((move) => move.id) : payload.ids,
+      cmd === "board.reorder_items" || cmd === "items.reorder_subtasks"
+        ? moves.map((move) => move.id)
+        : payload.ids,
     );
     const total = ids.length;
     const patch =
@@ -2056,6 +2433,31 @@ function computeSingleProposalDiff(
       if (typeof payload.title === "string") {
         pushChangedField(fields, "title", existingLog.title, payload.title, nameOf);
       }
+      if (typeof payload.find === "string" && typeof payload.replaceWith === "string") {
+        const res = applyFindReplace(existingLog.content_md, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "page",
+            entityId: existingLog.id,
+            entityTitle: existingLog.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "contentMd",
+          before: existingLog.content_md,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      }
       if (typeof payload.contentMd === "string") {
         recordProposalTextChange(fields, textDiffs, {
           field: "contentMd",
@@ -2069,7 +2471,16 @@ function computeSingleProposalDiff(
       appendUnhandledPayloadFields(
         fields,
         payload,
-        new Set(["dateKey", "spaceId", "mode", "title", "contentMd"]),
+        new Set([
+          "dateKey",
+          "spaceId",
+          "mode",
+          "title",
+          "contentMd",
+          "find",
+          "replaceWith",
+          "everywhere",
+        ]),
         nameOf,
       );
       return {
@@ -2086,8 +2497,8 @@ function computeSingleProposalDiff(
     if (
       cmd === "pages.upsert_daily_log" &&
       !existingLog &&
-      typeof payload.expectedVersion === "number" &&
-      payload.expectedVersion !== 0
+      ((typeof payload.expectedVersion === "number" && payload.expectedVersion !== 0) ||
+        typeof payload.find === "string")
     ) {
       return {
         entityType: "page",
@@ -2145,7 +2556,50 @@ function computeSingleProposalDiff(
       };
     }
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
-    const handledKeys = new Set<string>(["id", "expectedVersion", "patch", "mode"]);
+    const handledKeys = new Set<string>([
+      "id",
+      "expectedVersion",
+      "patch",
+      "mode",
+      "find",
+      "replaceWith",
+      "everywhere",
+      "refactorWikiLinks",
+    ]);
+    if (typeof payload.find === "string" && typeof payload.replaceWith === "string") {
+      if (existing) {
+        const res = applyFindReplace(existing.contentMd, {
+          find: payload.find,
+          replaceWith: payload.replaceWith,
+          everywhere: Boolean(payload.everywhere),
+        });
+        if (!res.ok) {
+          return {
+            entityType: "page",
+            entityId: id,
+            entityTitle: existing.title,
+            action: "update",
+            fields: [],
+            stale: true,
+          };
+        }
+        recordProposalTextChange(fields, textDiffs, {
+          field: "contentMd",
+          before: existing.contentMd,
+          after: res.content,
+          compactWindow: true,
+          includeTextDiffs,
+          nameOf,
+        });
+      } else {
+        fields.push({
+          field: "contentMd",
+          label: FIELD_LABELS.contentMd ?? "Content",
+          before: clipText(payload.find, LONG_TEXT_CLIP),
+          after: clipText(payload.replaceWith, LONG_TEXT_CLIP) || "Nothing",
+        });
+      }
+    }
     if (typeof payload.contentMd === "string") {
       if (existing) {
         recordProposalTextChange(fields, textDiffs, {
@@ -2190,6 +2644,196 @@ function computeSingleProposalDiff(
         fields,
       };
     }
+
+    if (cmd === "spaces.create") {
+      const setupParts: string[] = [];
+      const statuses = Array.isArray(payload.statuses)
+        ? (payload.statuses as Array<{
+            name?: unknown;
+            group?: unknown;
+            isDefault?: unknown;
+          }>)
+        : [];
+      const customFields = Array.isArray(payload.fields)
+        ? (payload.fields as Array<{ label?: unknown; type?: unknown; options?: unknown }>)
+        : [];
+      const labels = Array.isArray(payload.labels)
+        ? (payload.labels as Array<{ name?: unknown }>)
+        : [];
+      const templates = Array.isArray(payload.templates)
+        ? (payload.templates as Array<{
+            name?: unknown;
+            title?: unknown;
+            subtasks?: unknown;
+          }>)
+        : [];
+      const instructions =
+        typeof payload.instructions === "string"
+          ? payload.instructions.replace(/\r\n?/g, "\n").trim()
+          : "";
+
+      if (statuses.length > 0) {
+        setupParts.push(countOf(statuses.length, "status", "statuses"));
+      }
+      if (customFields.length > 0) {
+        setupParts.push(countOf(customFields.length, "field"));
+      }
+      if (labels.length > 0) {
+        setupParts.push(countOf(labels.length, "label"));
+      }
+      if (templates.length === 1) {
+        const subCount = Array.isArray(templates[0]?.subtasks) ? templates[0].subtasks.length : 0;
+        setupParts.push(
+          subCount > 0 ? `a template with ${countOf(subCount, "step")}` : "1 template",
+        );
+      } else if (templates.length > 1) {
+        setupParts.push(countOf(templates.length, "template"));
+      }
+      if (instructions.length > 0) {
+        setupParts.push("instructions for agents");
+      }
+
+      const entityScope =
+        setupParts.length > 0
+          ? `, with ${
+              setupParts.length > 1
+                ? `${setupParts.slice(0, -1).join(", ")} and ${setupParts[setupParts.length - 1]}`
+                : setupParts[0]
+            }`
+          : undefined;
+
+      if (typeof payload.description === "string" && payload.description.trim()) {
+        pushChangedField(fields, "description", null, payload.description, nameOf);
+      }
+      if (typeof payload.template === "string" && payload.template.trim()) {
+        pushChangedField(fields, "template", null, payload.template, nameOf);
+      }
+      if (statuses.length > 0) {
+        const namesList = statuses
+          .map((s) => (typeof s.name === "string" ? s.name.trim() : ""))
+          .filter(Boolean);
+        if (namesList.length > 0) {
+          fields.push({
+            field: "statuses",
+            label: "Statuses",
+            before: null,
+            after: namesList.join(", "),
+          });
+        }
+      }
+      if (customFields.length > 0) {
+        const descList = customFields
+          .map((f) => {
+            const lbl = typeof f.label === "string" ? f.label.trim() : "";
+            const typ = typeof f.type === "string" ? f.type : "";
+            const opts = Array.isArray(f.options)
+              ? f.options.filter((o): o is string => typeof o === "string" && o.trim().length > 0)
+              : [];
+            if (!lbl) return "";
+            if (typ === "select" && opts.length > 0) {
+              return `${lbl} (${typ}: ${opts.join(", ")})`;
+            }
+            return typ ? `${lbl} (${typ})` : lbl;
+          })
+          .filter(Boolean);
+        if (descList.length > 0) {
+          fields.push({
+            field: "fields",
+            label: "Custom fields",
+            before: null,
+            after: descList.join(", "),
+          });
+        }
+      }
+      if (labels.length > 0) {
+        const labelNames = labels
+          .map((l) => (typeof l.name === "string" ? l.name.trim() : ""))
+          .filter(Boolean);
+        if (labelNames.length > 0) {
+          fields.push({
+            field: "labels",
+            label: "Labels",
+            before: null,
+            after: labelNames.join(", "),
+          });
+        }
+      }
+      if (templates.length > 0) {
+        const tplSummaries = templates
+          .map((t) => {
+            const nm = typeof t.name === "string" ? t.name.trim() : "";
+            const subs = Array.isArray(t.subtasks)
+              ? t.subtasks.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              : [];
+            if (!nm) return "";
+            return subs.length > 0 ? `${nm} (${countOf(subs.length, "step")})` : nm;
+          })
+          .filter(Boolean);
+        if (tplSummaries.length > 0) {
+          fields.push({
+            field: "templates",
+            label: "Templates",
+            before: null,
+            after: tplSummaries.join(", "),
+          });
+        }
+        if (includeTextDiffs) {
+          for (const t of templates) {
+            const nm = typeof t.name === "string" ? t.name.trim() : "";
+            const subs = Array.isArray(t.subtasks)
+              ? t.subtasks.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              : [];
+            if (nm && subs.length > 0) {
+              fullTexts.push({
+                field: `templates:${nm}`,
+                label: `Template "${nm}" steps`,
+                text: subs.map((s, idx) => `${idx + 1}. ${s}`).join("\n"),
+              });
+            }
+          }
+        }
+      }
+      if (instructions.length > 0) {
+        fields.push({
+          field: "instructions",
+          label: "Instructions for agents",
+          before: null,
+          after: clipText(instructions, LONG_TEXT_CLIP),
+        });
+        if (includeTextDiffs) {
+          fullTexts.push({
+            field: "instructions",
+            label: "Instructions for agents",
+            caption: "Every agent in this Space will follow these instructions.",
+            text: instructions,
+          });
+        }
+      }
+
+      const handled = new Set([
+        "name",
+        "description",
+        "template",
+        "statuses",
+        "fields",
+        "labels",
+        "templates",
+        "instructions",
+      ]);
+      appendUnhandledPayloadFields(fields, payload, handled, nameOf);
+
+      return {
+        entityType: "space",
+        entityId: null,
+        entityTitle: getStringProp(payload, "name"),
+        ...(entityScope ? { entityScope } : {}),
+        action: "create",
+        fields,
+        ...(fullTexts.length > 0 ? { fullTexts } : {}),
+      };
+    }
+
+    // spaces.update
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
     for (const [k, v] of Object.entries(payload)) {
       if (v === undefined || k === "id" || k === "expectedVersion" || k === "patch") continue;
@@ -2201,14 +2845,238 @@ function computeSingleProposalDiff(
         }
         continue;
       }
+      if (k === "settings" && v && typeof v === "object" && !Array.isArray(v)) {
+        const rec = v as Record<string, unknown>;
+        if (Object.hasOwn(rec, "agentInstructions")) {
+          const beforeInstr = readSpaceAgentInstructions(existing?.settings) ?? "";
+          const afterInstr =
+            typeof rec.agentInstructions === "string"
+              ? rec.agentInstructions.replace(/\r\n?/g, "\n").trim()
+              : "";
+          if (beforeInstr !== afterInstr) {
+            if (!afterInstr) {
+              fields.push({
+                field: "agentInstructions",
+                label: "Instructions for agents",
+                before: clipText(beforeInstr, LONG_TEXT_CLIP),
+                after: null,
+              });
+              if (includeTextDiffs) {
+                const lineDiff = computeLineDiff(beforeInstr, "");
+                const summary = formatLineDiffSummary(lineDiff) ?? "Cleared";
+                pushTextDiff(textDiffs, {
+                  field: "agentInstructions",
+                  label: "Instructions for agents",
+                  summary,
+                  before: beforeInstr,
+                  after: "",
+                });
+              }
+            } else if (!beforeInstr) {
+              fields.push({
+                field: "agentInstructions",
+                label: "Instructions for agents",
+                before: null,
+                after: clipText(afterInstr, LONG_TEXT_CLIP),
+              });
+              if (includeTextDiffs) {
+                fullTexts.push({
+                  field: "agentInstructions",
+                  label: "Instructions for agents",
+                  caption: "Every agent in this Space will follow these instructions.",
+                  text: afterInstr,
+                });
+              }
+            } else {
+              pushChangedField(fields, "agentInstructions", beforeInstr, afterInstr, nameOf);
+              if (includeTextDiffs) {
+                const lineDiff = computeLineDiff(beforeInstr, afterInstr);
+                const summary = formatLineDiffSummary(lineDiff);
+                if (summary) {
+                  pushTextDiff(textDiffs, {
+                    field: "agentInstructions",
+                    label: "Instructions for agents",
+                    summary,
+                    before: beforeInstr,
+                    after: afterInstr,
+                  });
+                }
+                fullTexts.push({
+                  field: "agentInstructions",
+                  label: "Full instructions after this change",
+                  caption: "Every agent in this Space will follow these instructions.",
+                  text: afterInstr,
+                });
+              }
+            }
+          }
+        }
+        continue;
+      }
       pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
     }
     return {
       entityType: "space",
       entityId: id,
       entityTitle: targetTitle(id, existing?.name, payload, "name"),
-      action: cmd === "spaces.create" ? "create" : "update",
+      action: "update",
       fields,
+      ...(textDiffs.length > 0 ? { textDiffs } : {}),
+      ...(fullTexts.length > 0 ? { fullTexts } : {}),
+    };
+  }
+
+  if (cmd.startsWith("statuses.")) {
+    const id = getStringProp(payload, "id");
+    const existing = id ? getStatus(ctx, id) : null;
+    const action = cmd.endsWith("delete") ? "delete" : cmd.endsWith("create") ? "create" : "update";
+    const statusSpaceId = existing
+      ? existing.spaceId
+      : typeof payload.spaceId === "string"
+        ? payload.spaceId
+        : null;
+    const entityScope =
+      id && !existing
+        ? undefined
+        : statusSpaceId
+          ? `in ${nameOf("space", statusSpaceId)}`
+          : undefined;
+    if (action === "delete") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+      return {
+        entityType: "status",
+        entityId: id,
+        entityTitle: existing?.name ?? null,
+        ...(entityScope ? { entityScope } : {}),
+        action: "delete",
+        fields,
+      };
+    }
+    const existingRec: Record<string, unknown> | null = existing
+      ? {
+          name: existing.name,
+          group: existing.group,
+          color: existing.color,
+          position: existing.position,
+          isDefault: existing.isDefault,
+        }
+      : null;
+    for (const k of ["name", "group", "color", "position", "isDefault"]) {
+      if (payload[k] === undefined) continue;
+      if (action === "create" && k === "name") continue;
+      if (action === "create" && k === "isDefault" && !payload[k]) continue;
+      if (k === "group") {
+        const beforeKind = existingRec
+          ? (STATUS_KINDS.find((sk) => sk.group === existingRec.group)?.name ?? null)
+          : null;
+        const afterKind = STATUS_KINDS.find((sk) => sk.group === payload.group)?.name ?? null;
+        if (beforeKind !== afterKind) {
+          fields.push({ field: "group", label: "Kind", before: beforeKind, after: afterKind });
+        }
+        continue;
+      }
+      pushChangedField(fields, k, existingRec ? existingRec[k] : null, payload[k], nameOf);
+    }
+    return {
+      entityType: "status",
+      entityId: id,
+      entityTitle: targetTitle(id, existing?.name, payload, "name"),
+      ...(entityScope ? { entityScope } : {}),
+      action,
+      fields,
+    };
+  }
+
+  if (
+    cmd === "spaces.create_item_template" ||
+    cmd === "spaces.update_item_template" ||
+    cmd === "spaces.delete_item_template"
+  ) {
+    const spaceId = getStringProp(payload, "spaceId");
+    const space = spaceId ? ctx.getSpace(spaceId) : null;
+    const templateId = getStringProp(payload, "templateId");
+    const existingTemplate =
+      space && templateId
+        ? parseSpaceItemTemplates(space.settings).find((t) => t.id === templateId)
+        : undefined;
+    const entityScope = spaceId ? `in ${nameOf("space", spaceId)}` : undefined;
+
+    if (cmd === "spaces.delete_item_template") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+      return {
+        entityType: "template",
+        entityId: templateId,
+        entityTitle: existingTemplate?.name ?? null,
+        ...(entityScope ? { entityScope } : {}),
+        action: "delete",
+        fields,
+      };
+    }
+
+    const action = cmd === "spaces.create_item_template" ? "create" : "update";
+    const existingRec = existingTemplate
+      ? (existingTemplate as unknown as Record<string, unknown>)
+      : null;
+    for (const k of ["title", "priority", "labelIds", "description"]) {
+      if (payload[k] === undefined) continue;
+      if (action === "create" && k === "priority" && payload[k] === "none") continue;
+      if (
+        action === "create" &&
+        k === "labelIds" &&
+        Array.isArray(payload[k]) &&
+        payload[k].length === 0
+      ) {
+        continue;
+      }
+      if (
+        action === "create" &&
+        k === "description" &&
+        typeof payload[k] === "string" &&
+        !payload[k].trim()
+      ) {
+        continue;
+      }
+      pushChangedField(fields, k, existingRec ? existingRec[k] : null, payload[k], nameOf);
+    }
+    if (action === "update" && payload.name !== undefined) {
+      pushChangedField(fields, "name", existingRec ? existingRec.name : null, payload.name, nameOf);
+    }
+    if (Array.isArray(payload.subtasks)) {
+      const steps = payload.subtasks.filter(
+        (s): s is string => typeof s === "string" && s.trim().length > 0,
+      );
+      if (steps.length > 0 || action === "update") {
+        fields.push({
+          field: "subtasks",
+          label: "Subtasks",
+          before:
+            existingTemplate && existingTemplate.subtasks.length > 0
+              ? countOf(existingTemplate.subtasks.length, "step")
+              : null,
+          after:
+            steps.length > 0
+              ? `${countOf(steps.length, "step")} (${clipText(steps.join(", "), 120)})`
+              : "None",
+        });
+        if (includeTextDiffs && steps.length > 0) {
+          fullTexts.push({
+            field: "subtasks",
+            label: "Steps",
+            text: steps.map((s, idx) => `${idx + 1}. ${s}`).join("\n"),
+          });
+        }
+      }
+    }
+
+    return {
+      entityType: "template",
+      entityId: templateId,
+      entityTitle:
+        action === "create" ? getStringProp(payload, "name") : (existingTemplate?.name ?? null),
+      ...(entityScope ? { entityScope } : {}),
+      action,
+      fields,
+      ...(fullTexts.length > 0 ? { fullTexts } : {}),
     };
   }
 
@@ -2333,8 +3201,24 @@ function computeSingleProposalDiff(
       };
     }
     if (cmd === "habits.log") {
-      const dateKey = getStringProp(payload, "dateKey");
-      if (dateKey) fields.push({ field: "dateKey", label: "Date", before: null, after: dateKey });
+      const rawDateKeys = Array.isArray(payload.dateKeys)
+        ? Array.from(
+            new Set(
+              payload.dateKeys.filter((d): d is string => typeof d === "string" && d.length > 0),
+            ),
+          ).sort()
+        : [];
+      if (rawDateKeys.length > 1) {
+        fields.push({
+          field: "dateKeys",
+          label: "Dates",
+          before: null,
+          after: rawDateKeys.join(", "),
+        });
+      } else {
+        const dateKey = rawDateKeys[0] ?? getStringProp(payload, "dateKey");
+        if (dateKey) fields.push({ field: "dateKey", label: "Date", before: null, after: dateKey });
+      }
       if (typeof payload.completed === "boolean") {
         fields.push({
           field: "completed",
@@ -2354,7 +3238,7 @@ function computeSingleProposalDiff(
       appendUnhandledPayloadFields(
         fields,
         payload,
-        new Set(["dateKey", "completed", "note"]),
+        new Set(["dateKey", "dateKeys", "completed", "note"]),
         nameOf,
       );
       return {

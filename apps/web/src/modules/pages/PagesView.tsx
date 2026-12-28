@@ -31,7 +31,7 @@ export function PagesScreen(props: {
   const { modules, spaces, spaceId } = props;
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { page: openId, find } = useSearch({ from: "__root__" });
+  const { page: openId, find, heading } = useSearch({ from: "__root__" });
   const todayKey = useTodayDateKey();
   const [filter, setFilter] = useState(ALL_PAGES);
   const [isGraphOpen, setIsGraphOpen] = useState(false);
@@ -50,7 +50,12 @@ export function PagesScreen(props: {
       navigate({
         to: ".",
         replace,
-        search: (before: Record<string, unknown>) => ({ ...before, page, find: undefined }),
+        search: (before: Record<string, unknown>) => ({
+          ...before,
+          page,
+          find: undefined,
+          heading: undefined,
+        }),
       }),
     [navigate],
   );
@@ -61,6 +66,16 @@ export function PagesScreen(props: {
         to: ".",
         replace: true,
         search: (before: Record<string, unknown>) => ({ ...before, find: undefined }),
+      }),
+    [navigate],
+  );
+
+  const clearHeading = useCallback(
+    () =>
+      void navigate({
+        to: ".",
+        replace: true,
+        search: (before: Record<string, unknown>) => ({ ...before, heading: undefined }),
       }),
     [navigate],
   );
@@ -159,6 +174,7 @@ export function PagesScreen(props: {
             ...before,
             page: undefined,
             find: undefined,
+            heading: undefined,
           })}
           activeOptions={{ explicitUndefined: true }}
           className={`${TOOL_BUTTON} -ml-1.5 @3xl:hidden`}
@@ -207,6 +223,8 @@ export function PagesScreen(props: {
                   id={openId}
                   find={find}
                   onFindConsumed={clearFind}
+                  heading={heading}
+                  onHeadingConsumed={clearHeading}
                   modules={modules}
                   spaces={spaces}
                   pins={props.pins}

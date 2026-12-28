@@ -254,7 +254,13 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
     backup: {
       summary: "Make, list, check and restore backups",
       usage: ["", "list", "verify <file>", "restore <file>"],
-      options: { "--force": "Restore although B4Work seems to be running", ...JSON_OUTPUT },
+      options: {
+        "--password-file <file>":
+          "A file with the backup password, when checking or restoring an encrypted copy",
+        "--password-stdin": "Read the backup password from standard input",
+        "--force": "Restore although B4Work seems to be running",
+        ...JSON_OUTPUT,
+      },
     },
     export: {
       summary: "Save everything as JSON or Markdown",

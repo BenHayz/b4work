@@ -18,6 +18,7 @@ import { listSpaces } from "./spaces.ts";
 
 export interface SearchOptions {
   limit?: number;
+  offset?: number;
   /** `null` only finds what is in no Space. */
   spaceId?: string | null;
   agentSpaceScope?: AgentSpaceScope;
@@ -29,6 +30,14 @@ export interface SearchOptions {
   labelIds?: readonly string[];
   /** Also finds archived items, after the others that fit as well. */
   includeArchived?: boolean;
+  /** When true (used by MCP search), strictly places archived items after all non-archived matches. */
+  archivedLast?: boolean;
+}
+
+export interface SearchPageResult {
+  results: SearchResult[];
+  total: number;
+  hasMore: boolean;
 }
 
 export interface TrashSearchCountOptions extends SearchOptions {
@@ -95,6 +104,15 @@ export function search(
   typed: string,
   options: SearchOptions = {},
 ): SearchResult[] {
+  return searchWithTotal(ctx, typed, options).results;
+}
+
+/** Same as `search`, returning the true total match count and pagination metadata alongside results. */
+export function searchWithTotal(
+  ctx: CoreContext,
+  typed: string,
+  options: SearchOptions = {},
+): SearchPageResult {
   const query = buildSafeFtsQuery(typed);
   const isFiltered =
     options.spaceId !== undefined ||
@@ -103,40 +121,64 @@ export function search(
     options.priority !== undefined ||
     options.waitingOn !== undefined ||
     resolveLabelIds(options).length > 0;
-  if (!query && !isFiltered) return [];
+  if (!query && !isFiltered) return { results: [], total: 0, hasMore: false };
 
   const limit = Math.max(1, Math.min(options.limit ?? 20, 100));
+  const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const itemFilter = options.entityType === "page" ? null : whereItems(ctx, options);
   const pageFilter = asksForItems(options) ? null : wherePages(ctx, options);
   const words = searchWords(typed);
   const toResult = resultReader(ctx, words, options.agentSpaceScope);
 
   if (!query) {
-    const items = itemFilter ? listItems(ctx, itemFilter, limit) : [];
-    const pages = pageFilter ? listPages(ctx, pageFilter, limit) : [];
-    return [...items.map((row) => toResult.item(row)), ...pages.map((row) => toResult.page(row))]
-      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
-      .slice(0, limit);
+    const itemTotal = itemFilter ? countItemsMatching(ctx, itemFilter) : 0;
+    const pageTotal = pageFilter ? countPagesMatching(ctx, pageFilter) : 0;
+    const total = itemTotal + pageTotal;
+    if (total === 0 || offset >= total) return { results: [], total, hasMore: false };
+    const fetchWindow = Math.min(total, Math.max(offset + limit, 50));
+    const items = itemFilter ? listItems(ctx, itemFilter, fetchWindow) : [];
+    const pages = pageFilter ? listPages(ctx, pageFilter, fetchWindow) : [];
+    const combined = [
+      ...items.map((row) => toResult.item(row)),
+      ...pages.map((row) => toResult.page(row)),
+    ].sort(
+      (a, b) =>
+        (options.archivedLast
+          ? Number(Boolean(a.archived || a.spaceArchived)) -
+            Number(Boolean(b.archived || b.spaceArchived))
+          : 0) ||
+        (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    const sliced = combined.slice(offset, offset + limit);
+    return { results: sliced, total, hasMore: offset + sliced.length < total };
   }
 
-  // The database doesn't know that a title says exactly what was typed, so it gives a few more
-  const most = Math.max(limit, 50);
+  const idStart = typed.trim().toLowerCase();
+  const idRange = /^[0-9a-f]{6,8}(?:-[0-9a-f-]{0,27})?$/.test(idStart) ? toIdRange(idStart) : null;
+  const itemTotal = itemFilter ? countFtsItems(ctx, itemFilter, query, idRange) : 0;
+  const pageTotal = pageFilter ? countFtsPages(ctx, pageFilter, query, idRange) : 0;
+  const total = itemTotal + pageTotal;
+  if (total === 0 || offset >= total) return { results: [], total, hasMore: false };
+
+  // Fetch a stable window covering up to 500 matches (or offset + limit when deeper) so ranking
+  // stays deterministic across paginated calls without skipping or duplicating rows.
+  const most = Math.min(Math.max(offset + limit, Math.min(total, 500), 50), 2000);
   const items = itemFilter ? findItems(ctx, itemFilter, query, most) : [];
   const comments = itemFilter ? findComments(ctx, itemFilter, query, most) : [];
   const pages = pageFilter ? findPages(ctx, pageFilter, query, most) : [];
+  const itemIds = new Set(items.map((item) => item.id));
   const found = [
     ...items.map((row) => toResult.item(row)),
-    ...comments
-      .filter((row) => !items.some((item) => item.id === row.id))
-      .map((row) => toResult.item(row, "comment")),
+    ...comments.filter((row) => !itemIds.has(row.id)).map((row) => toResult.item(row, "comment")),
     ...pages.map((row) => toResult.page(row)),
   ];
-  const byWords = rank(found, typed);
+  const byWords = rank(found, typed, Boolean(options.archivedLast));
   const byId = findByIdStart(ctx, typed, itemFilter, pageFilter, toResult);
-  return [...byId, ...byWords.filter(({ id }) => !byId.some((found) => found.id === id))].slice(
-    0,
-    limit,
-  );
+  const byIdSet = new Set(byId.map((entry) => entry.id));
+  const ordered = [...byId, ...byWords.filter(({ id }) => !byIdSet.has(id))];
+  const sliced = ordered.slice(offset, offset + limit);
+  return { results: sliced, total, hasMore: offset + sliced.length < total };
 }
 
 /** These items and pages, in this order. Leaves out what can't be opened any more. */
@@ -205,20 +247,24 @@ function asksForItems(options: SearchOptions): boolean {
 }
 
 /** The best first. Items and pages that fit equally well take turns. */
-function rank(results: readonly SearchResult[], typed: string): SearchResult[] {
+function rank(
+  results: readonly SearchResult[],
+  typed: string,
+  archivedLast = false,
+): SearchResult[] {
   const turns = new Map<string, number>();
   return results
     .map((result) => {
       // What is done comes after what is open, and archived items/Spaces after that
-      const order =
-        fitOf(result.title, typed) * 3 +
-        (result.archived || result.spaceArchived ? 2 : result.completed ? 1 : 0);
-      const key = `${order} ${result.entityType}`;
+      const isArchived = Boolean(result.archived || result.spaceArchived);
+      const archivedBucket = archivedLast && isArchived ? 1 : 0;
+      const order = fitOf(result.title, typed) * 3 + (isArchived ? 2 : result.completed ? 1 : 0);
+      const key = `${archivedBucket} ${order} ${result.entityType}`;
       const turn = turns.get(key) ?? 0;
       turns.set(key, turn + 1);
-      return { result, order, turn };
+      return { result, archivedBucket, order, turn };
     })
-    .sort((a, b) => a.order - b.order || a.turn - b.turn)
+    .sort((a, b) => a.archivedBucket - b.archivedBucket || a.order - b.order || a.turn - b.turn)
     .map(({ result }) => result);
 }
 
@@ -268,6 +314,91 @@ function resultReader(
 
 // The queries
 
+function countItemsMatching(ctx: CoreContext, filter: Condition): number {
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM items i
+       ${ITEM_JOINS}
+       WHERE ${filter.sql}`,
+    )
+    .get(...filter.values) as { cnt: number };
+  return row.cnt;
+}
+
+function countPagesMatching(ctx: CoreContext, filter: Condition): number {
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM pages p
+       WHERE ${filter.sql}`,
+    )
+    .get(...filter.values) as { cnt: number };
+  return row.cnt;
+}
+
+function countFtsItems(
+  ctx: CoreContext,
+  filter: Condition,
+  query: string,
+  idRange: [string, string] | null,
+): number {
+  const parts: string[] = [
+    `SELECT i.id
+     FROM items_fts
+     JOIN items i ON i.rowid = items_fts.rowid
+     ${ITEM_JOINS}
+     WHERE items_fts MATCH ? AND ${filter.sql}`,
+    `SELECT i.id
+     FROM item_comments_fts
+     JOIN item_comments c ON c.rowid = item_comments_fts.rowid
+     JOIN items i ON i.id = c.item_id
+     ${ITEM_JOINS}
+     WHERE item_comments_fts MATCH ? AND c.deleted_at IS NULL AND ${filter.sql}`,
+  ];
+  const values: Array<string | number> = [query, ...filter.values, query, ...filter.values];
+  if (idRange) {
+    parts.push(
+      `SELECT i.id
+       FROM items i
+       ${ITEM_JOINS}
+       WHERE ${filter.sql} AND i.id >= ? AND i.id < ?`,
+    );
+    values.push(...filter.values, ...idRange);
+  }
+  const row = ctx.conn.db
+    .prepare(`SELECT COUNT(*) AS cnt FROM (${parts.join(" UNION ")})`)
+    .get(...values) as { cnt: number };
+  return row.cnt;
+}
+
+function countFtsPages(
+  ctx: CoreContext,
+  filter: Condition,
+  query: string,
+  idRange: [string, string] | null,
+): number {
+  const parts: string[] = [
+    `SELECT p.id
+     FROM pages_fts
+     JOIN pages p ON p.rowid = pages_fts.rowid
+     WHERE pages_fts MATCH ? AND ${filter.sql}`,
+  ];
+  const values: Array<string | number> = [query, ...filter.values];
+  if (idRange) {
+    parts.push(
+      `SELECT p.id
+       FROM pages p
+       WHERE ${filter.sql} AND p.id >= ? AND p.id < ?`,
+    );
+    values.push(...filter.values, ...idRange);
+  }
+  const row = ctx.conn.db
+    .prepare(`SELECT COUNT(*) AS cnt FROM (${parts.join(" UNION ")})`)
+    .get(...values) as { cnt: number };
+  return row.cnt;
+}
+
 function listItems(ctx: CoreContext, filter: Condition, limit: number): ItemRow[] {
   return ctx.conn.db
     .prepare(
@@ -275,7 +406,7 @@ function listItems(ctx: CoreContext, filter: Condition, limit: number): ItemRow[
        FROM items i
        ${ITEM_JOINS}
        WHERE ${filter.sql}
-       ORDER BY i.updated_at DESC
+       ORDER BY i.updated_at DESC, i.id ASC
        LIMIT ?`,
     )
     .all(...filter.values, limit) as unknown as ItemRow[];
@@ -289,7 +420,7 @@ function findItems(ctx: CoreContext, filter: Condition, query: string, limit: nu
        JOIN items i ON i.rowid = items_fts.rowid
        ${ITEM_JOINS}
        WHERE items_fts MATCH ? AND ${filter.sql}
-       ORDER BY ${ITEM_RANK}
+       ORDER BY ${ITEM_RANK}, i.updated_at DESC, i.id ASC
        LIMIT ?`,
     )
     .all(query, ...filter.values, limit) as unknown as ItemRow[];
@@ -322,7 +453,7 @@ function findComments(
        JOIN items i ON i.id = best.item_id
        ${ITEM_JOINS}
        WHERE best.place = 1 AND ${filter.sql}
-       ORDER BY best.rank, best.created_at DESC
+       ORDER BY best.rank, best.created_at DESC, i.id ASC
        LIMIT ?`,
     )
     .all(query, ...filter.values, limit) as unknown as ItemRow[];
@@ -335,7 +466,7 @@ function listPages(ctx: CoreContext, filter: Condition, limit: number): PageRow[
        FROM pages p
        LEFT JOIN spaces s ON s.id = p.space_id
        WHERE ${filter.sql}
-       ORDER BY p.updated_at DESC
+       ORDER BY p.updated_at DESC, p.id ASC
        LIMIT ?`,
     )
     .all(...filter.values, limit) as unknown as PageRow[];
@@ -349,7 +480,7 @@ function findPages(ctx: CoreContext, filter: Condition, query: string, limit: nu
        JOIN pages p ON p.rowid = pages_fts.rowid
        LEFT JOIN spaces s ON s.id = p.space_id
        WHERE pages_fts MATCH ? AND ${filter.sql}
-       ORDER BY bm25(pages_fts, 10, 1) * CASE WHEN s.archived_at IS NOT NULL THEN 0.25 ELSE 1 END
+       ORDER BY bm25(pages_fts, 10, 1) * CASE WHEN s.archived_at IS NOT NULL THEN 0.25 ELSE 1 END, p.updated_at DESC, p.id ASC
        LIMIT ?`,
     )
     .all(query, ...filter.values, limit) as unknown as PageRow[];

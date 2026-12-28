@@ -37,6 +37,8 @@ export function SpaceView(props: {
   dailyCapacityMinutes?: number | null;
   initialView?: string;
   initialCycleId?: string;
+  initialSavedViewId?: string;
+  onSavedViewApplied?: (switchToViewId?: string) => void;
   onChangeView?: (viewId: string, options?: { replace: boolean }) => void;
   onSpaceDeleted?: () => void;
   onOpenItem: (itemId: string) => void;
@@ -63,6 +65,7 @@ export function SpaceView(props: {
     modules.some((m) => m.manifest.id === moduleId && m.effectiveEnabled);
   const agentsEnabled = isEnabled("agents");
   const customFieldsEnabled = isEnabled("custom_fields");
+  const cyclesEnabled = isEnabled("cycles");
 
   const tabs = spaceTabs(props.entry);
   const activeViewId =
@@ -102,16 +105,48 @@ export function SpaceView(props: {
     [statuses],
   );
 
-  const filtering = useSpaceFilters(props.entry, labels);
+  const cyclesQuery = useQuery({
+    queryKey: queryKeys.spaceCycles(space.id),
+    queryFn: () => api.listCycles(space.id),
+    enabled: cyclesEnabled,
+  });
+  const cycles = cyclesEnabled ? (cyclesQuery.data?.cycles ?? []) : [];
+  const cyclesLoaded = !cyclesEnabled || cyclesQuery.isSuccess;
+
+  const filtering = useSpaceFilters(props.entry, labels, { cycles, cyclesLoaded });
   const found = useSpaceItems(
     space.id,
     showsFilters ? filtering.filters : NO_FILTERS,
     showsItems,
     closedStatusIds,
     activeViewId === "table" ? filtering.sort : undefined,
-    { allowSubtasks: activeViewId === "list" || activeViewId === "table" },
+    {
+      allowSubtasks: activeViewId === "list" || activeViewId === "table",
+      cycles: cyclesEnabled && cyclesQuery.isSuccess ? cycles : undefined,
+    },
   );
   const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
+
+  const { initialSavedViewId, onSavedViewApplied } = props;
+  const appliedSavedViewRef = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: applies a saved view link once per id
+  useEffect(() => {
+    if (!initialSavedViewId || appliedSavedViewRef.current === initialSavedViewId) return;
+    appliedSavedViewRef.current = initialSavedViewId;
+    const matched = filtering.savedViews.find((view) => view.id === initialSavedViewId);
+    if (!matched) {
+      onSavedViewApplied?.();
+      return;
+    }
+    filtering.showView(matched);
+    if (!FILTERED_VIEWS.includes(activeViewId)) {
+      writeStored(lastViewKey(space.id), "list");
+      startTransition(() => setSelectedViewId("list"));
+      onSavedViewApplied?.("list");
+    } else {
+      onSavedViewApplied?.();
+    }
+  }, [initialSavedViewId, filtering.savedViews, activeViewId, onSavedViewApplied, space.id]);
 
   function selectView(viewId: string): void {
     if (viewId === activeViewId) return;
@@ -226,6 +261,9 @@ export function SpaceView(props: {
           filtering={filtering}
           statuses={statuses}
           labels={labels}
+          cycles={cycles}
+          cyclesEnabled={cyclesEnabled}
+          cyclesLoaded={cyclesLoaded}
           showAgent={agentsEnabled}
           count={showsItems && found.isLoaded ? found.count : undefined}
           optionsRef={setOptionsSlot}
@@ -309,8 +347,14 @@ export function SpaceView(props: {
               dailyCapacityMinutes={dailyCapacityMinutes}
               agentsEnabled={agentsEnabled}
               filtering={filtering}
+              cycles={cycles}
+              cyclesEnabled={cyclesEnabled}
               optionsSlot={optionsSlot}
               initialCycleId={props.initialCycleId}
+              onOpenCycleInView={(cycleId, viewId) => {
+                filtering.showOnly({ cycleIds: [cycleId] });
+                selectView(viewId);
+              }}
               onOpenItem={props.onOpenItem}
             />
           </Suspense>

@@ -3,6 +3,7 @@ import type { Editor } from "@tiptap/core";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PageEditor, type PageEditorProps } from "../editor/PageEditor.tsx";
+import { useEditableText } from "../editor/useEditableText.tsx";
 import { api } from "../lib/api.ts";
 import { makePage, show, TODAY } from "./fixtures.tsx";
 import { clickAfter, clickBefore, press, select, type } from "./openPages.ts";
@@ -355,9 +356,12 @@ describe("the list for [[", () => {
   const onOpenPage = vi.fn();
 
   beforeEach(() => {
-    vi.spyOn(api, "listPages").mockImplementation(async (filter) => ({
-      pages: pages.filter((page) => page.title.toLowerCase().includes(filter?.q ?? "")),
-    }));
+    vi.spyOn(api, "listPages").mockImplementation(async (filter) => {
+      const term = (filter?.titleContains ?? filter?.q ?? "").toLowerCase();
+      return {
+        pages: pages.filter((page) => page.title.toLowerCase().includes(term)),
+      };
+    });
   });
 
   it("offers pages, the best one first, and links the one that someone picks", async () => {
@@ -400,5 +404,158 @@ describe("the list for [[", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     click("Insert");
     expect(screen.queryByRole("menuitem", { name: "Link to a page" })).toBeNull();
+  });
+});
+
+describe("find and replace (#149)", () => {
+  it("opens on Ctrl+F, steps matches, respects capital letters, replaces one or all, and undoes Replace all in one step", () => {
+    const start =
+      "Beekeeper notes: the beekeeper checks every **beekeeper** hive, and another beekeeper agrees.";
+    open(start);
+    inText((page) => clickBefore(page, "Beekeeper"));
+
+    fireEvent.keyDown(formatted(), { key: "f", ctrlKey: true });
+    const bar = screen.getByRole("search", { name: "Find and replace" });
+    const findInput = within(bar).getByRole<HTMLInputElement>("searchbox", { name: "Find" });
+    const replaceInput = within(bar).getByRole<HTMLInputElement>("textbox", {
+      name: "Replace with",
+    });
+    expect(document.activeElement).toBe(findInput);
+
+    // Case-insensitive by default: matches "Beekeeper" + 3 "beekeeper"
+    fireEvent.change(findInput, { target: { value: "beekeeper" } });
+    expect(within(bar).getByText("1 of 4")).toBeTruthy();
+    expect(formatted().querySelectorAll(".b4-find-match")).toHaveLength(4);
+    expect(formatted().querySelector(".b4-find-match-current")?.textContent).toBe("Beekeeper");
+
+    // Next / Previous cycle matches cleanly
+    fireEvent.keyDown(findInput, { key: "Enter" });
+    expect(within(bar).getByText("2 of 4")).toBeTruthy();
+    expect(formatted().querySelector(".b4-find-match-current")?.textContent).toBe("beekeeper");
+    fireEvent.keyDown(findInput, { key: "Enter", shiftKey: true });
+    expect(within(bar).getByText("1 of 4")).toBeTruthy();
+
+    // Match capital letters excludes "Beekeeper" so sentence-initial capitals stay untouched
+    const matchCaseBtn = within(bar).getByRole("button", { name: "Match capital letters" });
+    fireEvent.click(matchCaseBtn);
+    expect(matchCaseBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(within(bar).getByText("1 of 3")).toBeTruthy();
+
+    // Replace all replaces all 3 lowercase matches in ONE undo step and reports "3 replaced"
+    fireEvent.change(replaceInput, { target: { value: "bee keeper" } });
+    const replaceAllBtn = within(bar).getByRole("button", { name: "Replace all" });
+    fireEvent.click(replaceAllBtn);
+    expect(within(bar).getByText("3 replaced")).toBeTruthy();
+    expect(within(bar).getByText("No matches")).toBeTruthy();
+    expect(changed).toHaveBeenLastCalledWith(
+      "Beekeeper notes: the bee keeper checks every **bee keeper** hive, and another bee keeper agrees.",
+    );
+
+    // Single Ctrl+Z right from the Replace all button undoes all 3 replacements at once
+    fireEvent.keyDown(replaceAllBtn, { key: "z", ctrlKey: true });
+    expect(changed).toHaveBeenLastCalledWith(start);
+    expect(within(bar).getByText("1 of 3")).toBeTruthy();
+
+    // Single Replace replaces only the active match and advances
+    fireEvent.click(within(bar).getByRole("button", { name: "Replace" }));
+    expect(within(bar).getByText("1 replaced")).toBeTruthy();
+    expect(within(bar).getByText("1 of 2")).toBeTruthy();
+    expect(changed).toHaveBeenLastCalledWith(
+      "Beekeeper notes: the bee keeper checks every **beekeeper** hive, and another beekeeper agrees.",
+    );
+
+    // Escape closes the bar and returns focus to the editor
+    fireEvent.keyDown(findInput, { key: "Escape" });
+    expect(screen.queryByRole("search", { name: "Find and replace" })).toBeNull();
+    expect(document.activeElement).toBe(formatted());
+  });
+
+  it("works in Markdown mode with case matching, Replace all count, and single-step Ctrl+Z undo", () => {
+    window.localStorage.setItem("b4-edit-markdown", "true");
+    const twelve = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: beekeeper`).join("\n");
+    const start = `Beekeeper intro\n${twelve}`;
+    open(start);
+
+    fireEvent.keyDown(asMarkdown(), { key: "f", ctrlKey: true });
+    const bar = screen.getByRole("search", { name: "Find and replace" });
+    fireEvent.change(within(bar).getByRole("searchbox", { name: "Find" }), {
+      target: { value: "beekeeper" },
+    });
+    expect(within(bar).getByText("1 of 13")).toBeTruthy();
+
+    fireEvent.click(within(bar).getByRole("button", { name: "Match capital letters" }));
+    expect(within(bar).getByText("1 of 12")).toBeTruthy();
+
+    fireEvent.change(within(bar).getByRole("textbox", { name: "Replace with" }), {
+      target: { value: "bee keeper" },
+    });
+    fireEvent.click(within(bar).getByRole("button", { name: "Replace all" }));
+    expect(within(bar).getByText("12 replaced")).toBeTruthy();
+    expect(asMarkdown().value).toContain("Beekeeper intro");
+    expect(asMarkdown().value).not.toContain(": beekeeper");
+
+    // Undo from textarea restores all 12 in one step
+    fireEvent.keyDown(asMarkdown(), { key: "z", ctrlKey: true });
+    expect(asMarkdown().value).toBe(start);
+  });
+
+  it("closes only Find & replace on Escape inside item notes without leaving edit mode", async () => {
+    function NotesHost() {
+      const [value, setValue] = useState("One beekeeper and two beekeeper");
+      const { text, tools } = useEditableText({
+        label: "Notes",
+        value,
+        onChange: setValue,
+        placeholder: "Add notes…",
+        startLabel: "Add notes",
+        editLabel: "Edit notes",
+        todayKey: TODAY,
+      });
+      return (
+        <div>
+          {tools}
+          {text}
+        </div>
+      );
+    }
+
+    show(<NotesHost />);
+    fireEvent.click(screen.getByRole("button", { name: "Edit notes" }));
+    const notesBox = await screen.findByRole("textbox", { name: "Notes" });
+
+    fireEvent.keyDown(notesBox, { key: "f", ctrlKey: true });
+    const bar = screen.getByRole("search", { name: "Find and replace" });
+    fireEvent.change(within(bar).getByRole("searchbox", { name: "Find" }), {
+      target: { value: "beekeeper" },
+    });
+    expect(within(bar).getByText("1 of 2")).toBeTruthy();
+
+    // First Escape closes Find & replace and keeps the notes editor open
+    fireEvent.keyDown(within(bar).getByRole("searchbox", { name: "Find" }), { key: "Escape" });
+    expect(screen.queryByRole("search", { name: "Find and replace" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Notes" })).toBeTruthy();
+
+    // Second Escape leaves the notes editor
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Notes" }), { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "Notes" })).toBeNull();
+  });
+
+  it("reports selected word count cleanly in formatted and Markdown modes", () => {
+    const onSelectionChange = vi.fn();
+    open("The wild bees gather honey in spring", { onSelectionChange });
+
+    inText((page) => select(page, "wild bees gather"));
+    expect(onSelectionChange).toHaveBeenLastCalledWith({ words: 3, characters: 16 });
+
+    inText((page) => clickBefore(page, "wild"));
+    expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("hides Replace controls when readOnly is true", () => {
+    open("One two one", { readOnly: true });
+    fireEvent.keyDown(formatted(), { key: "f", ctrlKey: true });
+    const bar = screen.getByRole("search", { name: "Find in text" });
+    expect(within(bar).queryByRole("textbox", { name: "Replace with" })).toBeNull();
+    expect(within(bar).queryByRole("button", { name: "Replace all" })).toBeNull();
   });
 });
