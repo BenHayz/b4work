@@ -74,12 +74,18 @@ export function runHabitsCommand(args: HabitsCommandArgs): Promise<number> {
     const { entry } = await api.post<{ entry: HabitEntry }>(`/api/habits/${habit.id}/log`, payload);
     if (args.json) return toJson({ source: api.source, habit, entry });
     const note = entry.note ? `: ${entry.note}` : "";
-    if (args.amount !== undefined && habit.dailyTarget !== null) {
+    if (args.amount !== undefined && habit.dailyTarget != null) {
       const label =
         entry.value !== null
           ? `Logged ${formatHabitAmount(entry.value, habit.unit)} for "${habit.title}"`
           : `Cleared "${habit.title}"`;
-      return `${label} for ${formatHumanDateKey(dateKey)}${note}\n`;
+      const status =
+        entry.value !== null
+          ? entry.completed
+            ? " (done)"
+            : ` (${formatHabitDailyProgress(entry.value, habit.dailyTarget, habit.unit)})`
+          : "";
+      return `${label} on ${formatHumanDateKey(dateKey)}${status}${note}\n`;
     }
     const change = `${entry.completed ? "Checked off" : "Unchecked"} "${habit.title}"`;
     return `${change} for ${formatHumanDateKey(dateKey)}${note}\n`;
@@ -113,8 +119,8 @@ export function describeHabitInList(entry: HabitWithProgress, spaceName?: string
     ...(habit.archivedAt ? ["[archived]"] : []),
   ].join(" ");
   const dailyPart =
-    habit.dailyTarget !== null
-      ? [formatHabitDailyProgress(entry.valueToday ?? 0, habit.dailyTarget, habit.unit)]
+    habit.dailyTarget != null
+      ? [`${formatHabitDailyProgress(entry.valueToday ?? 0, habit.dailyTarget, habit.unit)} today`]
       : [];
   const summary = [...dailyPart, ...describeHabitWeek(entry)].join(", ");
   return [

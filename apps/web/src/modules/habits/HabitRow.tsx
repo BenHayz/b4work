@@ -261,7 +261,7 @@ function DayButton(props: {
   const hasPartial = !day.completed && typeof day.value === "number" && day.value > 0;
   const isBreakEmpty = Boolean(day.onBreak) && !day.completed && !hasPartial;
   const amountDetail =
-    dailyTarget !== null && typeof day.value === "number" && day.value > 0
+    dailyTarget != null && typeof day.value === "number" && day.value > 0
       ? ` (${formatHabitDailyProgress(day.value, dailyTarget, unit)})`
       : "";
   const breakDetail = isBreakEmpty ? ", on break" : "";

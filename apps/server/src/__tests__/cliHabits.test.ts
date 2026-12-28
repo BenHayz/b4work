@@ -198,7 +198,7 @@ it("b4work habits is a command of its own", async () => {
       ])
     ).stdout;
     expect(searchOut).toContain("Push-ups");
-    expect(searchOut).toContain("Note (2026-10-05): Garden deck workout");
+    expect(searchOut).toContain("Mon, Oct 5: Garden deck workout");
   } finally {
     core.close();
     rmSync(dir, { recursive: true, force: true });

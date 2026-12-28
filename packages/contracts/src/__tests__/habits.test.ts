@@ -155,7 +155,7 @@ describe("the week of a habit", () => {
         daysToSpare: null,
         weeksInARow: 9,
       }),
-    ).toEqual(["On break until Sun, Jan 3", "9 weeks in a row"]);
+    ).toEqual(["On break until Sun, Jan 3, 2027", "9 weeks in a row"]);
   });
 });
 
@@ -186,8 +186,11 @@ describe("habit breaks, first-week fairness, and numeric formatting (#97, #126)"
       effectiveHabitBreaks({ archivedAt: "2026-12-24T12:00:00.000Z", breaks: [] }, "2026-12-24"),
     ).toEqual([{ from: "2026-12-24", to: null }]);
     expect(describeHabitBreak({ from: "2026-12-21", to: null })).toBe("On break");
+    expect(describeHabitBreak({ from: "2026-12-21", to: "2026-12-27" })).toBe(
+      "On break until Sun, Dec 27",
+    );
     expect(describeHabitBreak({ from: "2026-12-21", to: "2027-01-03" })).toBe(
-      "On break until Sun, Jan 3",
+      "On break until Sun, Jan 3, 2027",
     );
   });
 

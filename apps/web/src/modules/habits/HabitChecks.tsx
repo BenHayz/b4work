@@ -16,7 +16,7 @@ export function HabitChecks(props: { habits: readonly HabitWithProgress[]; dateK
     <div className="@container">
       <div className="grid gap-2 @xl:grid-cols-2">
         {props.habits.map((entry) =>
-          entry.habit.dailyTarget !== null ? (
+          entry.habit.dailyTarget != null ? (
             <NumericHabitCheck
               key={entry.habit.id}
               entry={entry}

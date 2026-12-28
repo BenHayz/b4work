@@ -507,11 +507,11 @@ async function main(): Promise<void> {
       limit = Number(rawLimit);
     }
     const rawType = parsed.flags.get("--type");
-    let entityType: "item" | "page" | undefined;
+    let entityType: "item" | "page" | "habit" | undefined;
     if (rawType !== undefined) {
       const lowerType = rawType.trim().toLowerCase();
-      if (lowerType !== "item" && lowerType !== "page") {
-        throw new CliExitError(1, `Invalid --type "${rawType}". Expected: item or page.`);
+      if (lowerType !== "item" && lowerType !== "page" && lowerType !== "habit") {
+        throw new CliExitError(1, `Invalid --type "${rawType}". Expected: item, page, or habit.`);
       }
       entityType = lowerType;
     }

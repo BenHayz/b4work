@@ -63,6 +63,7 @@ import { z } from "zod";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
 import { B4WorkError } from "./errors.ts";
 import { crossSpaceSubtaskError } from "./items.ts";
+import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 
 export interface CommandDefinition<TInput = unknown, TOutput = unknown> {
   id: string;
@@ -230,6 +231,17 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
         if (parent && destSpaceId !== parent.spaceId) {
           throw crossSpaceSubtaskError(core, parent.spaceId);
         }
+      }
+      const hasTargetedEdit = assertValidTargetedEditPatch(
+        input,
+        input.description !== undefined,
+        "description",
+      );
+      if (hasTargetedEdit) {
+        if (!existing) {
+          throw new B4WorkError("NOT_FOUND", `Item not found: ${input.id}`);
+        }
+        applyTargetedTextEdit(existing.description, existing.title, input);
       }
       if (input.addLabelIds && input.addLabelIds.length > 0) {
         for (const lid of new Set(input.addLabelIds)) {
@@ -818,6 +830,32 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     inputSchema: UpdatePageInputSchema.extend({ id: z.string().min(1) }),
     resolveSpaceId: (input, core) =>
       input.spaceId !== undefined ? input.spaceId : (core.getPage(input.id)?.spaceId ?? null),
+    validate: (input, core) => {
+      const existing = core.getPage(input.id);
+      const hasTargetedEdit = assertValidTargetedEditPatch(
+        input,
+        input.contentMd !== undefined,
+        "text",
+      );
+      if (hasTargetedEdit) {
+        if (!existing) {
+          throw new B4WorkError("NOT_FOUND", `Page not found: ${input.id}`);
+        }
+        applyTargetedTextEdit(existing.contentMd, existing.title, input);
+      }
+      if (
+        input.refactorWikiLinks &&
+        input.title !== undefined &&
+        existing &&
+        input.title.trim() !== existing.title.trim() &&
+        /[#|[\]\r\n]/.test(input.title.trim())
+      ) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "Cannot refactor [[Wiki-Links]] when the new title contains #, |, [, or ] delimiters; rename without refactoring or choose another title",
+        );
+      }
+    },
     execute: (core, { id, ...patch }, options) =>
       patch.refactorWikiLinks
         ? core.updatePageWithRefactor(id, patch, options).page
@@ -846,6 +884,28 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     undoable: true,
     inputSchema: UpsertDailyLogInputSchema,
     resolveSpaceId: (input) => input.spaceId ?? null,
+    validate: (input, core) => {
+      const hasTargetedEdit = assertValidTargetedEditPatch(
+        input,
+        input.contentMd !== undefined,
+        "text",
+      );
+      if (hasTargetedEdit) {
+        const existing = core.listPages({
+          kind: "daily_log",
+          spaceId: input.spaceId ?? null,
+          dateKey: input.dateKey,
+          limit: 1,
+        })[0];
+        if (!existing) {
+          throw new B4WorkError(
+            "NOT_FOUND",
+            `No daily log for ${input.dateKey} yet. Write text without find to start it.`,
+          );
+        }
+        applyTargetedTextEdit(existing.contentMd, existing.title, input);
+      }
+    },
     execute: (core, input, options) => core.upsertDailyLog(input, options),
   }),
   defineCommand({
@@ -1159,6 +1219,8 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "items.handoff_to_agent",
   "today.welcome_back_clear",
   "today.reorder_items",
+  "habits.reorder",
+  "habits.set_break",
   "page_templates.create",
   "page_templates.update",
   "page_templates.delete",
@@ -1278,12 +1340,6 @@ export class CommandRegistry {
       throw new B4WorkError(
         "VALIDATION",
         `Proposals for "items.add_comment" cannot use kind "${parsed.kind}"`,
-      );
-    }
-    if (commandId === "pages.update" && parsed.refactorWikiLinks) {
-      throw new B4WorkError(
-        "VALIDATION",
-        'Proposals for "pages.update" cannot enable workspace-wide wiki-link refactoring',
       );
     }
     if (options?.checkAgentAccess) {

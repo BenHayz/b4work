@@ -794,7 +794,6 @@ describe("Today", () => {
           habitId: "pushups",
           dateKey: TODAY,
           value: 30,
-          completed: true,
         }),
       );
     });

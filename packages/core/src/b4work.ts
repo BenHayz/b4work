@@ -175,6 +175,8 @@ import {
   type ListItemsFilter,
   type ListPagesFilter,
   type MutationOptions,
+  type PageUpdateEffects,
+  type TextEditEffect,
 } from "./context.ts";
 import * as cyclesDomain from "./cycles.ts";
 import { SqliteConnection } from "./db.ts";
@@ -211,7 +213,9 @@ import {
   countTrashSearchMatches,
   listSearchResults,
   type SearchOptions,
+  type SearchPageResult,
   search,
+  searchWithTotal,
   type TrashSearchCountOptions,
 } from "./search.ts";
 import { returnSilentAgentItems } from "./silentAgents.ts";
@@ -238,6 +242,9 @@ export type {
   ListItemsFilter,
   ListPagesFilter,
   MutationOptions,
+  PageUpdateEffects,
+  SearchPageResult,
+  TextEditEffect,
 };
 export { buildSafeFtsQuery, DEFAULT_ACTOR };
 
@@ -285,6 +292,8 @@ export class B4WorkCore {
         modulesDomain.assertModuleEnabled(this.ctx, moduleId, spaceId),
       assertAgentsAllowedForAgent: (spaceId) =>
         modulesDomain.assertAgentsAllowedForAgent(this.ctx, spaceId),
+      canAgentAccessSpace: (spaceId) =>
+        modulesDomain.getAgentAccess(this.ctx).canAccessSpace(spaceId),
       listEffectiveModules: (spaceId) => modulesDomain.listEffectiveModules(this.ctx, spaceId),
       getSpace: (id) => spacesDomain.getSpace(this.ctx, id),
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
@@ -1940,6 +1949,10 @@ export class B4WorkCore {
 
   search(typed: string, options: SearchOptions = {}): SearchResult[] {
     return search(this.ctx, typed, options);
+  }
+
+  searchWithTotal(typed: string, options: SearchOptions = {}): SearchPageResult {
+    return searchWithTotal(this.ctx, typed, options);
   }
 
   countTrashSearchMatches(typed: string, options: TrashSearchCountOptions = {}): number {

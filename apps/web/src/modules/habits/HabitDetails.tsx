@@ -81,11 +81,11 @@ export function HabitDetails(props: {
     days.at(-1);
 
   const halfYearTotal =
-    habit.dailyTarget !== null
+    habit.dailyTarget != null
       ? roundHabitValue(days.reduce((sum, d) => sum + (d.value ?? 0), 0))
       : 0;
   const weeklyAmounts =
-    habit.dailyTarget !== null
+    habit.dailyTarget != null
       ? describeHabitAmounts(entry.totalThisWeek, entry.totalLastWeek, habit.unit)
       : null;
 
@@ -104,7 +104,7 @@ export function HabitDetails(props: {
           Done on {countOf(totalCompletions, "day")}
           {mostWeeksInARow > 1 && ` · Best: ${mostWeeksInARow} weeks in a row`}
         </p>
-        {habit.dailyTarget !== null && (weeklyAmounts || halfYearTotal > 0) && (
+        {habit.dailyTarget != null && (weeklyAmounts || halfYearTotal > 0) && (
           <p className="text-ink-secondary">
             {[
               weeklyAmounts,
@@ -167,7 +167,7 @@ export function HabitDetails(props: {
                     <span className="shrink-0 text-ink-muted tabular-nums">
                       {formatHumanDateKey(dateKey)}
                     </span>
-                    {habit.dailyTarget !== null && value != null && value > 0 && (
+                    {habit.dailyTarget != null && value != null && value > 0 && (
                       <span className="shrink-0 text-ink-muted tabular-nums">
                         {formatHabitAmount(value, habit.unit)} ·
                       </span>
@@ -234,7 +234,7 @@ function HabitCalendar(props: {
               const hasUntickedNote = !completed && Boolean(note);
               const isBreakEmpty = Boolean(onBreak) && !completed && !hasPartial;
               const aboutParts = [formatHumanDateKey(dateKey)];
-              if (props.dailyTarget !== null && typeof value === "number" && value > 0) {
+              if (props.dailyTarget != null && typeof value === "number" && value > 0) {
                 aboutParts.push(formatHabitDailyProgress(value, props.dailyTarget, props.unit));
               }
               if (completed) aboutParts.push("done");
@@ -334,7 +334,7 @@ function DayForm(props: {
   return (
     <fieldset className="space-y-2">
       <legend className="font-medium text-ink-primary">{props.title}</legend>
-      {dailyTarget !== null ? (
+      {dailyTarget != null ? (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-ink-secondary">
             <label className="flex items-center gap-1.5">
