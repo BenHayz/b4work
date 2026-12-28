@@ -638,7 +638,12 @@ export class B4WorkCore {
     return getSpaceOverview(this.ctx, spaceIdOrSlug, options);
   }
 
-  createSpace(input: CreateSpaceInput, options: MutationOptions = {}): SpaceWithMeta {
+  createSpace(
+    input: CreateSpaceInput,
+    options: MutationOptions & {
+      initialStatuses?: readonly spacesDomain.InitialSpaceStatusSpec[];
+    } = {},
+  ): SpaceWithMeta {
     return spacesDomain.createSpace(this.ctx, input, options);
   }
 
