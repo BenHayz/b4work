@@ -32,6 +32,12 @@ function makeQuietCopy() {
   const plist = join(app, "Contents/Info.plist");
   execFileSync("plutil", ["-replace", "CFBundleIdentifier", "-string", "com.b4work.test", plist]);
   execFileSync("plutil", ["-replace", "LSUIElement", "-bool", "true", plist]);
+  // Leave the installed app's `b4work://` URL scheme registration untouched during tests
+  try {
+    execFileSync("plutil", ["-remove", "CFBundleURLTypes", plist], { stdio: "pipe" });
+  } catch {
+    // Older app builds without CFBundleURLTypes
+  }
   execFileSync("codesign", ["--force", "--sign", "-", app], { stdio: "pipe" });
   return app;
 }

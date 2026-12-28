@@ -363,5 +363,7 @@ test("the app remembers what someone chooses in the settings", async (t) => {
   );
   await main.getByRole("switch", { name: "Add from any app" }).click();
   await until("the keys are off", async () => !(await works(addKeys)));
-  assert.deepEqual(stored(), { addKeys: null, theme: "light" });
+  await main.getByRole("radio", { name: "Left today" }).click();
+  await until("the menu bar number choice is saved", () => stored().menuBarBadge === "today");
+  assert.deepEqual(stored(), { addKeys: null, theme: "light", menuBarBadge: "today" });
 });

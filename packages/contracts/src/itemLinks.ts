@@ -150,6 +150,180 @@ export function normalizeItemLinkKey(rawUrl: string): string {
   }
 }
 
+const CLICK_TRACKING_PARAMS = new Set(["fbclid", "gclid"]);
+
+/**
+ * Strips click-counting tracking parameters (`utm_*`, `fbclid`, `gclid`) from an `http(s)://` URL
+ * while leaving every other query parameter and untouched URLs completely unchanged.
+ */
+export function stripTrackingParams(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return trimmed;
+
+  let removed = false;
+  for (const key of [...parsed.searchParams.keys()]) {
+    const lower = key.toLowerCase();
+    if (lower.startsWith("utm_") || CLICK_TRACKING_PARAMS.has(lower)) {
+      parsed.searchParams.delete(key);
+      removed = true;
+    }
+  }
+  if (!removed) return trimmed;
+
+  const hadBareRoot = /^https?:\/\/[^/?#]+\?/i.test(trimmed);
+  const cleaned = parsed.toString();
+  if (hadBareRoot && parsed.pathname === "/" && !parsed.search && !parsed.hash) {
+    return cleaned.replace(/\/$/, "");
+  }
+  return cleaned;
+}
+
+/** What a link is called if nobody gives it a name, such as "example.com/plan". */
+export function shortAddress(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  if (parsed.protocol === "message:") return "Email message";
+  if (parsed.protocol === "obsidian:") {
+    const file = parsed.searchParams.get("file") ?? parsed.searchParams.get("name");
+    const leaf = file?.split("/").filter(Boolean).at(-1);
+    const vault = parsed.searchParams.get("vault");
+    if (leaf) return `Obsidian: ${leaf}`;
+    if (vault) return `Obsidian: ${vault}`;
+    return "Obsidian";
+  }
+  if (parsed.protocol === "notion:") {
+    const end = parsed.pathname.split("/").filter(Boolean).slice(-1).join("/");
+    if (end) return `Notion: ${end}`;
+    return parsed.hostname && parsed.hostname !== "www.notion.so"
+      ? `Notion: ${parsed.hostname}`
+      : "Notion";
+  }
+  const { hostname, pathname } = parsed;
+  const end = pathname.split("/").filter(Boolean).slice(-2).join("/");
+  return end ? `${hostname}/${end}` : hostname;
+}
+
+/**
+ * Strips trailing prose punctuation (`.,;:!?` and unmatched closing brackets) from a raw URL
+ * candidate while keeping balanced parentheses inside URLs (such as Wikipedia articles).
+ */
+export function trimTrailingUrlPunctuation(raw: string): string {
+  let out = raw;
+  while (out.length > 0) {
+    const last = out[out.length - 1];
+    if (
+      last === "." ||
+      last === "," ||
+      last === ";" ||
+      last === ":" ||
+      last === "!" ||
+      last === "?"
+    ) {
+      out = out.slice(0, -1);
+      continue;
+    }
+    if (last === ")" || last === "]" || last === "}" || last === ">") {
+      const open = last === ")" ? "(" : last === "]" ? "[" : last === "}" ? "{" : "<";
+      let opens = 0;
+      let closes = 0;
+      for (let i = 0; i < out.length; i += 1) {
+        if (out[i] === open) opens += 1;
+        else if (out[i] === last) closes += 1;
+      }
+      if (closes > opens) {
+        out = out.slice(0, -1);
+        continue;
+      }
+    }
+    break;
+  }
+  return out;
+}
+
+export interface FoundWebUrl {
+  url: string;
+  label?: string;
+}
+
+/**
+ * Finds valid, deduplicated `http(s)://` URLs inside plain text (including `[Label](https://…)`
+ * Markdown links and bare web addresses), preserving their order of appearance.
+ */
+export function findWebUrlsInText(text: string): FoundWebUrl[] {
+  if (!text || !/https?:\/\//i.test(text)) return [];
+  const results: FoundWebUrl[] = [];
+  const seen = new Set<string>();
+  const add = (rawUrl: string, label?: string) => {
+    const check = validateItemLinkUrl(rawUrl);
+    if (!check.ok) return;
+    const key = normalizeItemLinkKey(check.url);
+    if (seen.has(key)) return;
+    seen.add(key);
+    const cleanLabel = label?.trim().slice(0, MAX_ITEM_LINK_TITLE_LEN);
+    results.push({
+      url: check.url,
+      ...(cleanLabel ? { label: cleanLabel } : {}),
+    });
+  };
+
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    if (text[i] === "[") {
+      const closeBracket = text.indexOf("]", i + 1);
+      if (closeBracket > i + 1 && text[closeBracket + 1] === "(") {
+        const label = text.slice(i + 1, closeBracket);
+        if (!label.includes("\n") && !label.includes("[")) {
+          const urlStart = closeBracket + 2;
+          let depth = 1;
+          let j = urlStart;
+          while (j < n && depth > 0 && !/\s/.test(text[j] ?? "")) {
+            if (text[j] === "(") depth += 1;
+            else if (text[j] === ")") depth -= 1;
+            if (depth > 0) j += 1;
+          }
+          if (depth === 0 && j > urlStart) {
+            const candidate = text.slice(urlStart, j);
+            if (validateItemLinkUrl(candidate).ok) {
+              add(candidate, label);
+              i = j + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+
+    if (
+      (text[i] === "h" || text[i] === "H") &&
+      /^https?:\/\//i.test(text.slice(i, i + 8)) &&
+      (i === 0 || /[\s([{<"'`=:,-]/.test(text[i - 1] ?? ""))
+    ) {
+      let end = i;
+      while (end < n && !/[\s"'`<>]/.test(text[end] ?? "")) end += 1;
+      const candidate = trimTrailingUrlPunctuation(text.slice(i, end));
+      if (candidate) add(candidate);
+      i = end;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return results;
+}
+
 function hostMatches(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }

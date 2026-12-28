@@ -14,6 +14,7 @@ When you add an item — using `C`, `⌘K` (`Ctrl+K`), the Mac quick-add window 
 | `@morning`, `@afternoon`, `@evening` | The part of the day on Today | Places the item in Morning, Afternoon, or Evening when viewing Today by *Time of day*. |
 | `waiting for Kim`, `waiting for Kim: sends the numbers` | Who you are waiting on | Put at the end of the line. Use `Name: detail` to group by person under *Views → Waiting on someone else*. |
 | `@me`, `@other`, `@agent` | Who has to do the next step | `@me` puts it in *Needs me*, `@other` marks it waiting on someone else, and `@agent` marks it waiting on an agent (when Agents is on). |
+| `https://example.com/plan`, `[Teak guide](https://example.com/teak)` | Attach a clickable web link | Leaves the title and becomes a link on the item (removing `utm_*`, `fbclid`, and `gclid`). Wrap in double quotes to keep it in the title. |
 | `"tomorrow"`, `"P1"`, `"waiting for Godot"` | Keep a word as part of the title | Wrap words or phrases in double quotes so they stay in the title instead of being read as details. |
 <!-- quick-capture-syntax:end -->
 
@@ -23,6 +24,7 @@ When you add an item — using `C`, `⌘K` (`Ctrl+K`), the Mac quick-add window 
 Write the text for the homepage #website #design today @morning ~45m !high
 Pay the electricity bill #home every month due:2026-12-30
 Ask about the new menus #website waiting for Kim: print quote
+How to oil a teak table https://example.com/garden/teak-table #home
 Read "Waiting for Godot" #personal +3d
 ```
 

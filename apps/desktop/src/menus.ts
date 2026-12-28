@@ -1,129 +1,222 @@
 import { join } from "node:path";
+import {
+  type DesktopGoPlace,
+  type DesktopMenuBarState,
+  formatMenuBarFocusDisplay,
+  formatMenuBarTrayTitle,
+  type MenuBarBadgeMode,
+} from "@b4work/contracts/desktop";
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, Tray } from "electron";
+import {
+  buildDockMenuItems,
+  buildGoMenuItems,
+  buildHelpMenuItems,
+  buildTrayMenuItems,
+  EMPTY_MENU_BAR_STATE,
+} from "./menuTemplates.ts";
 import type { Windows } from "./windows.ts";
 
-/** The menu at the top of the screen. */
-export function createAppMenu(windows: Windows): void {
+/** The menu at the top of the screen, including a live `Go` menu of enabled pages and Spaces. */
+export function createAppMenu(windows: Windows) {
   const pageInFront = () => BrowserWindow.getFocusedWindow()?.webContents;
-  const template: MenuItemConstructorOptions[] = [
-    {
-      label: app.name,
-      submenu: [
-        { role: "about" },
-        { type: "separator" },
-        { label: "Settings…", accelerator: "Command+,", click: () => windows.send("settings") },
-        { type: "separator" },
-        { role: "services" },
-        { type: "separator" },
-        { role: "hide" },
-        { role: "hideOthers" },
-        { role: "unhide" },
-        { type: "separator" },
-        { role: "quit" },
-      ],
+  let lastPlacesKey = "";
+
+  function build(places: readonly DesktopGoPlace[]): void {
+    const template: MenuItemConstructorOptions[] = [
+      {
+        label: app.name,
+        submenu: [
+          { role: "about" },
+          { type: "separator" },
+          { label: "Settings…", accelerator: "Command+,", click: () => windows.send("settings") },
+          { type: "separator" },
+          { role: "services" },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+      {
+        label: "File",
+        submenu: [
+          { label: "Add an Item…", accelerator: "Command+N", click: () => windows.send("add") },
+          { label: "New Window", accelerator: "Shift+Command+N", click: windows.openAnother },
+          { type: "separator" },
+          { label: "Open in Browser", click: windows.openInBrowser },
+          { label: "Print…", accelerator: "Command+P", click: () => pageInFront()?.print() },
+          { type: "separator" },
+          { role: "close" },
+        ],
+      },
+      {
+        label: "Edit",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "pasteAndMatchStyle" },
+          { role: "delete" },
+          { role: "selectAll" },
+          { type: "separator" },
+          { label: "Find…", accelerator: "Command+F", click: () => windows.send("find") },
+          { label: "Find Next", accelerator: "Command+G", click: () => windows.send("findNext") },
+          {
+            label: "Find Previous",
+            accelerator: "Shift+Command+G",
+            click: () => windows.send("findPrevious"),
+          },
+          { type: "separator" },
+          {
+            label: "Speech",
+            submenu: [{ role: "startSpeaking" }, { role: "stopSpeaking" }],
+          },
+        ],
+      },
+      {
+        label: "View",
+        submenu: [
+          { label: "Search…", accelerator: "Command+K", click: () => windows.send("search") },
+          {
+            label: "Show or Hide Sidebar",
+            accelerator: "Command+\\",
+            click: () => windows.send("sidebar"),
+          },
+          { type: "separator" },
+          {
+            label: "Back",
+            accelerator: "Command+[",
+            click: () => pageInFront()?.navigationHistory.goBack(),
+          },
+          {
+            label: "Forward",
+            accelerator: "Command+]",
+            click: () => pageInFront()?.navigationHistory.goForward(),
+          },
+          { role: "reload" },
+          { type: "separator" },
+          { role: "resetZoom" },
+          { role: "zoomIn" },
+          { role: "zoomOut" },
+          { type: "separator" },
+          { role: "togglefullscreen" },
+        ],
+      },
+      {
+        label: "Go",
+        submenu: buildGoMenuItems(places, {
+          onNavigate: (target) => windows.send({ navigate: target }),
+        }),
+      },
+      { role: "windowMenu" },
+      {
+        role: "help",
+        submenu: buildHelpMenuItems({
+          onOpenGuide: () => windows.send({ navigate: { path: "/help" } }),
+          onOpenShortcuts: () => windows.send("help"),
+          onOpenWhatsNew: () => windows.send({ navigate: { path: "/settings/about" } }),
+          onOpenTroubleshooting: () =>
+            windows.send({ navigate: { path: "/help/when-something-is-wrong" } }),
+        }),
+      },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  }
+
+  build([]);
+  return {
+    updatePlaces(places: readonly DesktopGoPlace[]): void {
+      const key = JSON.stringify(places);
+      if (key === lastPlacesKey) return;
+      lastPlacesKey = key;
+      build(places);
     },
-    {
-      label: "File",
-      submenu: [
-        { label: "Add an Item…", accelerator: "Command+N", click: () => windows.send("add") },
-        { label: "New Window", accelerator: "Shift+Command+N", click: windows.openAnother },
-        { type: "separator" },
-        { label: "Open in Browser", click: windows.openInBrowser },
-        { label: "Print…", accelerator: "Command+P", click: () => pageInFront()?.print() },
-        { type: "separator" },
-        { role: "close" },
-      ],
-    },
-    {
-      label: "Edit",
-      submenu: [
-        { role: "undo" },
-        { role: "redo" },
-        { type: "separator" },
-        { role: "cut" },
-        { role: "copy" },
-        { role: "paste" },
-        { role: "pasteAndMatchStyle" },
-        { role: "delete" },
-        { role: "selectAll" },
-        { type: "separator" },
-        { label: "Find…", accelerator: "Command+F", click: () => windows.send("find") },
-        { label: "Find Next", accelerator: "Command+G", click: () => windows.send("findNext") },
-        {
-          label: "Find Previous",
-          accelerator: "Shift+Command+G",
-          click: () => windows.send("findPrevious"),
-        },
-        { type: "separator" },
-        {
-          label: "Speech",
-          submenu: [{ role: "startSpeaking" }, { role: "stopSpeaking" }],
-        },
-      ],
-    },
-    {
-      label: "View",
-      submenu: [
-        { label: "Search…", accelerator: "Command+K", click: () => windows.send("search") },
-        {
-          label: "Show or Hide Sidebar",
-          accelerator: "Command+\\",
-          click: () => windows.send("sidebar"),
-        },
-        { type: "separator" },
-        {
-          label: "Back",
-          accelerator: "Command+[",
-          click: () => pageInFront()?.navigationHistory.goBack(),
-        },
-        {
-          label: "Forward",
-          accelerator: "Command+]",
-          click: () => pageInFront()?.navigationHistory.goForward(),
-        },
-        { role: "reload" },
-        { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
-        { type: "separator" },
-        { role: "togglefullscreen" },
-      ],
-    },
-    { role: "windowMenu" },
-    {
-      role: "help",
-      submenu: [{ label: "Keyboard Shortcuts", click: () => windows.send("help") }],
-    },
-  ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  };
 }
 
-/** The icon in the menu bar. The Dock icon has the same menu. */
-export function createMenuBarIcon(windows: Windows) {
+/** The icon in the menu bar and the Dock icon menu, kept in sync with live workspace state. */
+export function createMenuBarIcon(windows: Windows, initialBadgeMode: MenuBarBadgeMode) {
   // macOS colors pictures with "Template" in their name like the rest of the menu bar
   const tray = new Tray(join(import.meta.dirname, "menuBarTemplate.png"));
   tray.setToolTip("B4Work");
+
+  let state: DesktopMenuBarState = EMPTY_MENU_BAR_STATE;
+  let addKeys: string | null = null;
+  let badgeMode: MenuBarBadgeMode = initialBadgeMode;
+  let focusTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearFocusTimer(): void {
+    if (focusTimer !== null) {
+      clearTimeout(focusTimer);
+      focusTimer = null;
+    }
+  }
+
+  function render(): void {
+    clearFocusTimer();
+    const nowMs = Date.now();
+    tray.setTitle(formatMenuBarTrayTitle(state, badgeMode, nowMs));
+    tray.setContextMenu(
+      Menu.buildFromTemplate(
+        buildTrayMenuItems(state, {
+          addKeys,
+          nowMs,
+          onOpenMain: windows.showMain,
+          onToggleAdd: windows.toggleAdd,
+          onOpenItem: (itemId) => windows.send({ item: itemId }),
+          onOpenApproval: (path, search) => windows.send({ navigate: { path, search } }),
+          onOpenToday: () => windows.send({ navigate: { path: "/today" } }),
+          onOpenFocus: () => windows.send("focusOpen"),
+          onExtendFocus5: () => windows.sendQuiet("focusExtend5"),
+          onStopFocus: () => windows.sendQuiet("focusStop"),
+          onOpenSettings: () => windows.send("settings"),
+        }),
+      ),
+    );
+    app.dock?.setMenu(
+      Menu.buildFromTemplate(
+        buildDockMenuItems(state, {
+          addKeys,
+          onToggleAdd: windows.toggleAdd,
+          onOpenToday: () => windows.send({ navigate: { path: "/today" } }),
+          onStartFocus: () => windows.sendQuiet("focusStart"),
+          onStopFocus: () => windows.sendQuiet("focusStop"),
+        }),
+      ),
+    );
+
+    if (state.focus) {
+      const { nextTickMs } = formatMenuBarFocusDisplay(state.focus, nowMs);
+      if (nextTickMs !== null) {
+        focusTimer = setTimeout(render, nextTickMs);
+        focusTimer.unref?.();
+      }
+    }
+  }
+
+  app.on("before-quit", clearFocusTimer);
+
   return {
-    showCount: (count: number) => tray.setTitle(count > 0 ? String(count) : ""),
+    showCount(count: number): void {
+      state = { ...state, waitingCount: count };
+      render();
+    },
+    updateState(next: DesktopMenuBarState): void {
+      state = next;
+      render();
+    },
     showAddKeys(keys: string | null): void {
-      const add: MenuItemConstructorOptions = {
-        label: "Add an Item…",
-        accelerator: keys ?? undefined,
-        registerAccelerator: false,
-        click: windows.toggleAdd,
-      };
-      tray.setContextMenu(
-        Menu.buildFromTemplate([
-          { label: "Open B4Work", click: windows.showMain },
-          add,
-          { type: "separator" },
-          { label: "Settings…", click: () => windows.send("settings") },
-          { type: "separator" },
-          { label: "Quit B4Work", role: "quit" },
-        ]),
-      );
-      app.dock?.setMenu(Menu.buildFromTemplate([add]));
+      addKeys = keys;
+      render();
+    },
+    setBadgeMode(mode: MenuBarBadgeMode): void {
+      badgeMode = mode;
+      render();
     },
   };
 }

@@ -72,6 +72,13 @@ function buildMacApp() {
     CFBundleName: "B4Work",
     CFBundleShortVersionString: B4WORK_VERSION,
     CFBundleVersion: B4WORK_VERSION,
+    CFBundleURLTypes: [
+      {
+        CFBundleTypeRole: "Editor",
+        CFBundleURLName: "com.b4work.app",
+        CFBundleURLSchemes: ["b4work"],
+      },
+    ],
     LSApplicationCategoryType: "public.app-category.productivity",
     LSAppNapIsDisabled: true, // A focus timer ends on time, also while no window is open
     ElectronAsarIntegrity: null,
@@ -116,8 +123,13 @@ function buildMacApp() {
 /** Null takes an entry away. */
 function changePlist(file, entries) {
   for (const [key, value] of Object.entries(entries)) {
-    const type = typeof value === "boolean" ? "-bool" : "-string";
-    const change = value === null ? ["-remove", key] : ["-replace", key, type, String(value)];
-    execFileSync("plutil", [...change, file]);
+    if (value === null) {
+      execFileSync("plutil", ["-remove", key, file]);
+    } else if (typeof value === "object") {
+      execFileSync("plutil", ["-replace", key, "-json", JSON.stringify(value), file]);
+    } else {
+      const type = typeof value === "boolean" ? "-bool" : "-string";
+      execFileSync("plutil", ["-replace", key, type, String(value), file]);
+    }
   }
 }

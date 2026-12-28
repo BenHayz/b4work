@@ -26,7 +26,7 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 - **Live calendar sync (opt-in):** automatic read-only `.ics` URL, CalDAV or Apple Calendar subscriptions so meetings stay current on Today and Calendar without manual file imports
 - **First-class custom fields, filters and Metrics (`#46`, `#57`, `#98`, `#99`):** filter, sort, group and bulk-edit by custom fields; richer everyday filters (in progress, unscheduled, added this week, quick tasks); and custom date ranges and yearly views in Metrics
 - **Encrypted off-site backups and file upkeep (`#110`, `#131`):** optional password-encrypted copies for cloud-drive backup folders (including encrypted files and names), plus storage usage and one-click cleanup for files nothing uses anymore
-- **Mac menu bar, capture and Pages craft (`#108`, `#119`, `#149`):** a richer menu bar showing waiting items by name, today's next items and live focus timer controls; native `b4work://` links and quick browser capture; and find/replace, word counts and partial version restore in Pages
+- **Pages craft and macOS Share / Services (`#149`):** find/replace, word counts and partial version restore in Pages, plus optional native macOS Share / Services menu integration (`Services → Add to B4Work`) alongside the existing `b4work://` capture links and menu bar controls
 - **Mail page and email upgrades (`#11`):** an optional Mail module showing everything that arrives at the B4Work mailbox, what happened to it and expiring links, plus saving attachments, Google sign-in instead of an app password and testing non-Gmail mail services ([how email works now](ARCHITECTURE.md#email-optional))
 
 ---

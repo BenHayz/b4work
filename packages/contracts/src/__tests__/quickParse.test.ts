@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type ParseQuickCaptureOptions, parseQuickCapture } from "../quickParse.ts";
+import { findWebUrlsInText, stripTrackingParams } from "../itemLinks.ts";
+import {
+  extractLinksFromTitle,
+  type ParseQuickCaptureOptions,
+  parseQuickCapture,
+} from "../quickParse.ts";
 
 const TODAY = "2026-12-22"; // A Tuesday
 const SPACES = [{ id: "work", slug: "work", name: "Work" }];
@@ -31,6 +36,7 @@ describe("an item typed in one line", () => {
       spaceName: "Work",
       labelIds: ["ux"],
       labelNames: ["UX polish"],
+      links: [],
       waitingOn: "other",
       warnings: [],
       hasMetadata: true,
@@ -396,6 +402,7 @@ describe("an item typed in one line", () => {
         title,
         labelIds: [],
         labelNames: [],
+        links: [],
         warnings: [],
         hasMetadata: false,
       });
@@ -707,5 +714,194 @@ describe("an item typed in one line", () => {
       waitingNote: undefined,
       hasMetadata: true,
     });
+  });
+
+  it("extracts web addresses and Markdown links cleanly while stripping click-tracking params (#108)", () => {
+    expect(
+      parse(
+        "How to oil a teak table https://example.com/garden/teak-table?utm_source=news&utm_medium=email&page=2&fbclid=abc&gclid=xyz",
+      ),
+    ).toMatchObject({
+      title: "How to oil a teak table",
+      links: [
+        {
+          url: "https://example.com/garden/teak-table?page=2",
+          title: "example.com/garden/teak-table",
+          kind: "url",
+        },
+      ],
+      hasMetadata: true,
+    });
+
+    // Bare URL only uses its short form as the title (without any network lookup)
+    expect(parse("https://example.com/recipes/bread")).toMatchObject({
+      title: "example.com/recipes/bread",
+      links: [
+        {
+          url: "https://example.com/recipes/bread",
+          title: "example.com/recipes/bread",
+          kind: "url",
+        },
+      ],
+      hasMetadata: true,
+    });
+
+    // URL-only combined with quick-capture metadata keeps the metadata and short title
+    expect(parse("https://example.com/recipes/bread tomorrow #work !high")).toMatchObject({
+      title: "example.com/recipes/bread",
+      scheduledFor: "2026-12-23",
+      spaceId: "work",
+      priority: "high",
+      links: [
+        {
+          url: "https://example.com/recipes/bread",
+          title: "example.com/recipes/bread",
+          kind: "url",
+        },
+      ],
+      hasMetadata: true,
+    });
+
+    // Markdown link sets title from label and extracts the cleaned URL
+    expect(
+      parse("[Teak guide](https://example.com/garden/teak-table?utm_campaign=spring)"),
+    ).toMatchObject({
+      title: "Teak guide",
+      links: [
+        {
+          url: "https://example.com/garden/teak-table",
+          title: "Teak guide",
+          kind: "url",
+        },
+      ],
+      hasMetadata: true,
+    });
+
+    // Keywords inside a Markdown link's label stay part of the title
+    expect(parse("Read [Plan for tomorrow](https://example.com/plan) #work")).toMatchObject({
+      title: "Read Plan for tomorrow",
+      scheduledFor: undefined,
+      spaceId: "work",
+      links: [
+        {
+          url: "https://example.com/plan",
+          title: "Plan for tomorrow",
+          kind: "url",
+        },
+      ],
+      hasMetadata: true,
+    });
+
+    // Wrapped URLs, balanced Wikipedia parens, trailing punctuation, and trailing dash separator
+    expect(parse("Oil teak table (https://example.com/teak?utm_source=x)")).toMatchObject({
+      title: "Oil teak table",
+      links: [{ url: "https://example.com/teak", title: "example.com/teak", kind: "url" }],
+    });
+    expect(parse("How to oil teak - https://example.com/teak")).toMatchObject({
+      title: "How to oil teak",
+      links: [{ url: "https://example.com/teak", title: "example.com/teak", kind: "url" }],
+    });
+    expect(parse("Read https://en.wikipedia.org/wiki/Teak_(wood).")).toMatchObject({
+      title: "Read",
+      links: [
+        {
+          url: "https://en.wikipedia.org/wiki/Teak_(wood)",
+          title: "en.wikipedia.org/wiki/Teak_(wood)",
+          kind: "url",
+        },
+      ],
+    });
+
+    // Ordinary quotes stay untouched while URLs still become links with forge kind inference
+    expect(parse('Fix the "Save" button https://github.com/acme/app/issues/42')).toMatchObject({
+      title: 'Fix the "Save" button',
+      links: [
+        {
+          url: "https://github.com/acme/app/issues/42",
+          title: "github.com/issues/42",
+          kind: "issue",
+        },
+      ],
+    });
+
+    // Quoted URLs and quoted Markdown links stay literal in the title (outer quotes stripped)
+    expect(parse('"https://example.com/recipes/bread"')).toMatchObject({
+      title: "https://example.com/recipes/bread",
+      links: [],
+      hasMetadata: false,
+    });
+    expect(parse('"[Teak guide](https://example.com/teak)"')).toMatchObject({
+      title: "[Teak guide](https://example.com/teak)",
+      links: [],
+      hasMetadata: false,
+    });
+    expect(parse('Check "https://example.com/a" tomorrow')).toMatchObject({
+      title: "Check https://example.com/a",
+      scheduledFor: "2026-12-23",
+      links: [],
+      hasMetadata: true,
+    });
+
+    // Unsafe schemes are never extracted as links
+    expect(parse("Check javascript:alert(1) and [x](file:///etc/passwd)")).toMatchObject({
+      title: "Check javascript:alert(1) and [x](file:///etc/passwd)",
+      links: [],
+      hasMetadata: false,
+    });
+
+    // Duplicate URLs (including tracking variants) deduplicate cleanly
+    expect(
+      parse("Compare https://example.com/a and https://example.com/a?utm_source=x"),
+    ).toMatchObject({
+      title: "Compare and",
+      links: [{ url: "https://example.com/a", title: "example.com/a", kind: "url" }],
+    });
+  });
+
+  it("extracts links from plain agent titles without stripping quick-capture keywords (#108)", () => {
+    expect(
+      extractLinksFromTitle(
+        "Ship release tomorrow #work https://github.com/acme/repo/pull/9?utm_source=ci",
+      ),
+    ).toEqual({
+      title: "Ship release tomorrow #work",
+      links: [
+        {
+          url: "https://github.com/acme/repo/pull/9",
+          title: "github.com/pull/9",
+          kind: "pr",
+        },
+      ],
+    });
+    expect(extractLinksFromTitle("[Teak guide](https://example.com/teak)")).toEqual({
+      title: "Teak guide",
+      links: [{ url: "https://example.com/teak", title: "Teak guide", kind: "url" }],
+    });
+    expect(extractLinksFromTitle('Keep "https://example.com/literal" as text')).toEqual({
+      title: "Keep https://example.com/literal as text",
+      links: [],
+    });
+    expect(extractLinksFromTitle('Fix the "Save" button')).toEqual({
+      title: 'Fix the "Save" button',
+      links: [],
+    });
+  });
+
+  it("finds web URLs in existing titles and strips only click-tracking params (#108)", () => {
+    expect(
+      findWebUrlsInText(
+        "Check https://example.com/plan. and [Guide](https://example.com/guide) plus https://en.wikipedia.org/wiki/Teak_(wood)",
+      ),
+    ).toEqual([
+      { url: "https://example.com/plan" },
+      { url: "https://example.com/guide", label: "Guide" },
+      { url: "https://en.wikipedia.org/wiki/Teak_(wood)" },
+    ]);
+    expect(stripTrackingParams("https://example.com/path?keep=1&ref=docs")).toBe(
+      "https://example.com/path?keep=1&ref=docs",
+    );
+    expect(stripTrackingParams("https://example.com?utm_source=newsletter&fbclid=1&gclid=2")).toBe(
+      "https://example.com",
+    );
   });
 });

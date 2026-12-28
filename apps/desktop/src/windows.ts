@@ -1,5 +1,9 @@
 import { join } from "node:path";
-import type { DesktopCommand, DesktopFindResult } from "@b4work/contracts/desktop";
+import type {
+  DesktopCaptureDraft,
+  DesktopCommand,
+  DesktopFindResult,
+} from "@b4work/contracts/desktop";
 import {
   app,
   BrowserWindow,
@@ -183,6 +187,8 @@ export function createWindows(options: {
   }
 
   let isAddLoaded = false;
+  let isAddReady = false;
+  let pendingAddCommand: DesktopCommand | null = null;
   function createAdd(): BrowserWindow {
     const win = createPageWindow({
       ...ADD_WINDOW,
@@ -196,10 +202,20 @@ export function createWindows(options: {
     });
     keepWhenClosed(win);
     win.on("blur", () => win.hide());
+    win.webContents.on("did-finish-load", () => {
+      isAddReady = true;
+      if (pendingAddCommand && !win.isDestroyed()) {
+        const queued = pendingAddCommand;
+        pendingAddCommand = null;
+        win.webContents.send("command", queued);
+      }
+    });
     win.webContents.on("did-fail-load", () => {
       isAddLoaded = false; // It tries again when someone wants the window
+      isAddReady = false;
     });
     isAddLoaded = false;
+    isAddReady = false;
     return win;
   }
 
@@ -208,7 +224,26 @@ export function createWindows(options: {
   function loadAdd(): void {
     if (isAddLoaded || isQuitting) return;
     isAddLoaded = true;
+    isAddReady = false;
     void add.loadURL(new URL("/add", home).href).catch(() => {});
+  }
+
+  function showAddWindow(command: DesktopCommand): void {
+    loadAdd();
+    const { x, y, width, height } = screen.getDisplayNearestPoint(
+      screen.getCursorScreenPoint(),
+    ).workArea;
+    add.setPosition(
+      Math.round(x + (width - ADD_WINDOW.width) / 2),
+      Math.round(y + (height - ADD_WINDOW.height) * 0.3),
+    );
+    add.show();
+    if (isAddReady) {
+      pendingAddCommand = null;
+      add.webContents.send("command", command);
+    } else {
+      pendingAddCommand = command;
+    }
   }
 
   /** Someone wanted to quit, and then stayed because of something in one window. Others are gone. */
@@ -251,6 +286,7 @@ export function createWindows(options: {
     async load(address: string): Promise<void> {
       home = address;
       isAddLoaded = false;
+      isAddReady = false;
       isOpening = true;
       try {
         await main.loadURL(home);
@@ -266,16 +302,11 @@ export function createWindows(options: {
         add.hide();
         return;
       }
-      loadAdd();
-      const { x, y, width, height } = screen.getDisplayNearestPoint(
-        screen.getCursorScreenPoint(),
-      ).workArea;
-      add.setPosition(
-        Math.round(x + (width - ADD_WINDOW.width) / 2),
-        Math.round(y + (height - ADD_WINDOW.height) * 0.3),
-      );
-      add.show();
-      add.webContents.send("command", "add" satisfies DesktopCommand);
+      showAddWindow("add");
+    },
+    /** Opens the floating add window pre-filled from a `b4work://add` link without hiding it if already visible. */
+    openAddWith(draft: DesktopCaptureDraft): void {
+      showAddWindow({ add: draft });
     },
     hideAdd: () => add.hide(),
 
@@ -292,6 +323,13 @@ export function createWindows(options: {
       const win = isPage && inFront !== add ? inFront : main;
       show(win);
       win.webContents.send("command", command);
+    },
+
+    /** Sends a command to the hidden or visible main window without stealing focus from other apps. */
+    sendQuiet(command: DesktopCommand): void {
+      if (!main.isDestroyed()) {
+        main.webContents.send("command", command);
+      }
     },
 
     /** Runs `findInPage` for the requesting window and tracks its latest request id. */

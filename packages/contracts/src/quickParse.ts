@@ -7,6 +7,17 @@ import type {
   SpaceWithMeta,
   WaitingOn,
 } from "./index.ts";
+import {
+  type ItemLinkKind,
+  inferItemLinkKind,
+  MAX_ITEM_LINK_TITLE_LEN,
+  MAX_ITEM_LINKS,
+  normalizeItemLinkKey,
+  shortAddress,
+  stripTrackingParams,
+  trimTrailingUrlPunctuation,
+  validateItemLinkUrl,
+} from "./itemLinks.ts";
 import { foldText } from "./searchWords.ts";
 
 export interface QuickParseSpaceLike {
@@ -37,6 +48,7 @@ export interface QuickCaptureSyntaxEntry {
     | "day_slot"
     | "waiting_for"
     | "waiting_on"
+    | "link"
     | "literal";
   /** Concise example shown in `b4work help add`. */
   readonly cliExample: string;
@@ -153,6 +165,16 @@ export const QUICK_CAPTURE_SYNTAX: readonly QuickCaptureSyntaxEntry[] = [
       "`@me` puts it in *Needs me*, `@other` marks it waiting on someone else, and `@agent` marks it waiting on an agent (when Agents is on).",
   },
   {
+    id: "link",
+    cliExample: "https://…",
+    cliMeaning: "attach a web link",
+    shortExamples: ["https://…", "[Name](https://…)"],
+    examples: ["https://example.com/plan", "[Teak guide](https://example.com/teak)"],
+    meaning: "Attach a clickable web link",
+    details:
+      "Leaves the title and becomes a link on the item (removing `utm_*`, `fbclid`, and `gclid`). Wrap in double quotes to keep it in the title.",
+  },
+  {
     id: "literal",
     cliExample: '"tomorrow"',
     cliMeaning: "keep a word as part of the title",
@@ -184,6 +206,12 @@ export function formatQuickCaptureMarkdownTable(): string {
   return [header, divider, ...rows].join("\n");
 }
 
+export interface ParsedQuickLink {
+  url: string;
+  title: string;
+  kind: ItemLinkKind;
+}
+
 export interface ParsedQuickCapture {
   title: string;
   scheduledFor?: string;
@@ -197,6 +225,7 @@ export interface ParsedQuickCapture {
   spaceName?: string;
   labelIds: string[];
   labelNames: string[];
+  links: ParsedQuickLink[];
   waitingOn?: WaitingOn;
   waitingNote?: string;
   warnings: QuickParseWarning[];
@@ -376,12 +405,82 @@ interface RawToken {
   prefix?: string;
   inner?: string;
   suffix?: string;
-  /** True when quotes actually prevented a recognized keyword, phrase, or warning from parsing. */
+  /** Parsed `[Label](https://…)` span. */
+  markdownLink?: { label: string; url: string; suffix: string };
+  /** Preserved text from a Markdown link label so metadata passes never strip words inside it. */
+  isLinkLabel?: boolean;
+  /** True when quotes actually prevented a recognized keyword, phrase, link, or warning from parsing. */
   protectsKeyword?: boolean;
 }
 
 const QUOTE_BEFORE_RE = /[([{]/;
 const QUOTE_AFTER_RE = /[\s.,!?;:)'’\]}\-/]/;
+
+/**
+ * Recognizes a standalone bare `http(s)://` URL token (optionally wrapped in `(...)` or `<...>`
+ * and/or followed by prose punctuation such as `.`, `,`, `;`, `!`, `?`), returning its cleaned URL.
+ */
+function parseBareUrlToken(raw: string): { url: string } | null {
+  let candidate = raw;
+  if (candidate.startsWith("(")) {
+    const inner = candidate.slice(1);
+    if (/^https?:\/\//i.test(inner)) {
+      const stripped = inner.replace(/[.,;:!?]+$/, "");
+      if (stripped.endsWith(")")) {
+        candidate = stripped.slice(0, -1);
+      }
+    }
+  } else if (candidate.startsWith("<")) {
+    const inner = candidate.slice(1);
+    if (/^https?:\/\//i.test(inner)) {
+      const stripped = inner.replace(/[.,;:!?]+$/, "");
+      if (stripped.endsWith(">")) {
+        candidate = stripped.slice(0, -1);
+      }
+    }
+  }
+
+  if (!/^https?:\/\//i.test(candidate)) return null;
+  const trimmed = trimTrailingUrlPunctuation(candidate);
+  const checked = validateItemLinkUrl(trimmed);
+  if (!checked.ok) return null;
+  return { url: stripTrackingParams(checked.url) };
+}
+
+function tryReadMarkdownLink(
+  trimmed: string,
+  start: number,
+): { end: number; label: string; url: string; suffix: string } | null {
+  if (trimmed[start] !== "[") return null;
+  const n = trimmed.length;
+  const closeBracket = trimmed.indexOf("]", start + 1);
+  if (closeBracket <= start + 1 || trimmed[closeBracket + 1] !== "(") return null;
+  const rawLabel = trimmed.slice(start + 1, closeBracket);
+  const label = rawLabel.trim();
+  if (!label || rawLabel.includes("\n") || rawLabel.includes("[")) return null;
+
+  const urlStart = closeBracket + 2;
+  let depth = 1;
+  let j = urlStart;
+  while (j < n && depth > 0 && !/\s/.test(trimmed[j] ?? "")) {
+    if (trimmed[j] === "(") depth += 1;
+    else if (trimmed[j] === ")") depth -= 1;
+    if (depth > 0) j += 1;
+  }
+  if (depth !== 0 || j <= urlStart) return null;
+
+  const rawUrl = trimmed.slice(urlStart, j);
+  const checked = validateItemLinkUrl(rawUrl);
+  if (!checked.ok) return null;
+
+  let end = j + 1;
+  while (end < n && !/\s/.test(trimmed[end] ?? "")) end += 1;
+  const suffix = trimmed.slice(j + 1, end);
+  // Only allow quiet prose punctuation directly glued after `)` (avoid eating arbitrary text)
+  if (suffix && !/^[.,!?;:)'’\]}-]+$/.test(suffix)) return null;
+
+  return { end, label, url: stripTrackingParams(checked.url), suffix };
+}
 
 function tokenizeQuickCapture(trimmed: string): RawToken[] {
   const tokens: RawToken[] = [];
@@ -428,12 +527,116 @@ function tokenizeQuickCapture(trimmed: string): RawToken[] {
       }
     }
 
+    const mdLink = tryReadMarkdownLink(trimmed, start);
+    if (mdLink) {
+      tokens.push({
+        raw: trimmed.slice(start, mdLink.end),
+        text: `${mdLink.label}${mdLink.suffix}`,
+        quoted: false,
+        markdownLink: { label: mdLink.label, url: mdLink.url, suffix: mdLink.suffix },
+      });
+      i = mdLink.end;
+      continue;
+    }
+
     while (i < n && !/\s/.test(trimmed[i] ?? "")) i += 1;
     const raw = trimmed.slice(start, i);
     tokens.push({ raw, text: raw, quoted: false });
   }
 
   return tokens;
+}
+
+function innerContainsLink(inner: string): boolean {
+  const trimmed = inner.trim();
+  if (!trimmed || !/https?:\/\//i.test(trimmed)) return false;
+  for (const tok of tokenizeQuickCapture(trimmed)) {
+    if (tok.markdownLink) return true;
+    if (!tok.quoted && parseBareUrlToken(tok.raw)) return true;
+  }
+  return false;
+}
+
+function addExtractedLink(
+  links: ParsedQuickLink[],
+  seenLinkKeys: Set<string>,
+  url: string,
+  preferredTitle?: string,
+): void {
+  if (links.length >= MAX_ITEM_LINKS) return;
+  const key = normalizeItemLinkKey(url);
+  if (seenLinkKeys.has(key)) return;
+  seenLinkKeys.add(key);
+  const title = (preferredTitle?.trim() || shortAddress(url)).slice(0, MAX_ITEM_LINK_TITLE_LEN);
+  links.push({
+    url,
+    title,
+    kind: inferItemLinkKind(url),
+  });
+}
+
+function trimTrailingSeparatorBeforeUrl(tokens: RawToken[]): void {
+  while (tokens.length > 1) {
+    const last = tokens[tokens.length - 1];
+    if (last && !last.quoted && !last.isLinkLabel && /^[-–—]+$/.test(last.raw)) {
+      tokens.pop();
+    } else {
+      break;
+    }
+  }
+}
+
+/**
+ * Extracts unquoted web addresses (`https://…`) and Markdown links (`[Label](https://…)`) from
+ * a plain item title without interpreting quick-capture keywords like `tomorrow` or `#space`.
+ * Quoted links (`"https://…"`) stay literal in the title with their outer quotes removed.
+ */
+export function extractLinksFromTitle(raw: string): { title: string; links: ParsedQuickLink[] } {
+  const trimmed = raw.trim();
+  if (!trimmed || !/https?:\/\//i.test(trimmed)) {
+    return { title: trimmed, links: [] };
+  }
+
+  const tokens = tokenizeQuickCapture(trimmed);
+  const links: ParsedQuickLink[] = [];
+  const seenLinkKeys = new Set<string>();
+  const kept: RawToken[] = [];
+  let strippedBareUrlAtEnd = false;
+
+  for (const tok of tokens) {
+    if (tok.quoted) {
+      if (innerContainsLink(tok.inner ?? tok.text)) {
+        tok.protectsKeyword = true;
+      }
+      kept.push(tok);
+      strippedBareUrlAtEnd = false;
+      continue;
+    }
+    if (tok.markdownLink) {
+      addExtractedLink(links, seenLinkKeys, tok.markdownLink.url, tok.markdownLink.label);
+      kept.push({ ...tok, isLinkLabel: true });
+      strippedBareUrlAtEnd = false;
+      continue;
+    }
+    const bare = parseBareUrlToken(tok.raw);
+    if (bare) {
+      addExtractedLink(links, seenLinkKeys, bare.url);
+      strippedBareUrlAtEnd = true;
+      continue;
+    }
+    kept.push(tok);
+    strippedBareUrlAtEnd = false;
+  }
+
+  if (strippedBareUrlAtEnd) {
+    trimTrailingSeparatorBeforeUrl(kept);
+  }
+
+  const cleanedTitle = kept.map(renderToken).join(" ").trim();
+  if (!cleanedTitle && links[0]) {
+    return { title: shortAddress(links[0].url), links };
+  }
+  return { title: cleanedTitle || trimmed, links };
 }
 
 function splitWhitespaceTokens(text: string): string[] {
@@ -551,6 +754,7 @@ function innerContainsKeywordOrWarning(
   effectiveLabelSpaceId: string | null,
   allowAgent: boolean,
 ): boolean {
+  if (innerContainsLink(inner)) return true;
   const words = splitWhitespaceTokens(inner);
   if (words.length === 0) return false;
 
@@ -841,12 +1045,30 @@ export function parseQuickCapture(
 
   const normalizedSpaces = spaces.map(unwrapSpace);
 
-  // 2. First pass: extract dates, due, effort, priorities, waiting on, day slot, and #space
+  // 2. First pass: extract URLs/links, dates, due, effort, priorities, waiting on, day slot, and #space
   const afterSpacePass: RawToken[] = [];
+  const links: ParsedQuickLink[] = [];
+  const seenLinkKeys = new Set<string>();
+  let strippedBareUrlAtEnd = false;
 
   for (const tok of afterMultiWord) {
     if (tok.quoted) {
       afterSpacePass.push(tok);
+      strippedBareUrlAtEnd = false;
+      continue;
+    }
+
+    if (tok.markdownLink) {
+      addExtractedLink(links, seenLinkKeys, tok.markdownLink.url, tok.markdownLink.label);
+      afterSpacePass.push({ ...tok, isLinkLabel: true });
+      strippedBareUrlAtEnd = false;
+      continue;
+    }
+
+    const bareUrl = parseBareUrlToken(tok.raw);
+    if (bareUrl) {
+      addExtractedLink(links, seenLinkKeys, bareUrl.url);
+      strippedBareUrlAtEnd = true;
       continue;
     }
 
@@ -968,6 +1190,7 @@ export function parseQuickCapture(
     }
 
     afterSpacePass.push(tok);
+    strippedBareUrlAtEnd = false;
   }
 
   // 3. Second pass: match remaining unquoted #tokens against eligible labels (same Space first, then global)
@@ -984,6 +1207,7 @@ export function parseQuickCapture(
   for (const tok of afterSpacePass) {
     if (
       !tok.quoted &&
+      !tok.isLinkLabel &&
       eligibleLabels.length > 0 &&
       tok.raw.startsWith("#") &&
       tok.raw.length > 1 &&
@@ -1119,7 +1343,12 @@ export function parseQuickCapture(
     }
   }
 
-  const cleanedTitle = titleTokens.map(renderToken).join(" ").trim();
+  if (strippedBareUrlAtEnd) {
+    trimTrailingSeparatorBeforeUrl(titleTokens);
+  }
+
+  const rawCleanedTitle = titleTokens.map(renderToken).join(" ").trim();
+  const cleanedTitle = rawCleanedTitle || (links[0] ? shortAddress(links[0].url) : "");
   const hasMetadata = Boolean(
     scheduledFor ||
       dueAt ||
@@ -1130,7 +1359,8 @@ export function parseQuickCapture(
       spaceId ||
       waitingOn ||
       waitingNote ||
-      labelIds.length > 0,
+      labelIds.length > 0 ||
+      links.length > 0,
   );
   // If stripping tokens leaves an empty title (e.g. "tomorrow ~30m"), treat the whole input as literal
   // title text with zero extracted metadata so CLI & Web stay 100% consistent!
@@ -1139,6 +1369,7 @@ export function parseQuickCapture(
       title: trimmed,
       labelIds: [],
       labelNames: [],
+      links: [],
       warnings: [],
       hasMetadata: false,
     };
@@ -1156,6 +1387,7 @@ export function parseQuickCapture(
     spaceName,
     labelIds,
     labelNames,
+    links,
     waitingOn,
     waitingNote,
     warnings,

@@ -7,6 +7,7 @@ import { api } from "../lib/api.ts";
 import { useTodayDateKey } from "../lib/date.ts";
 import { readItemTemplates } from "../lib/itemTemplates.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { useLinkDrop } from "../lib/useLinkDrop.ts";
 import { readStored, writeStored } from "../lib/useStoredState.ts";
 import { AddItemForm } from "../modules/board/AddItemForm.tsx";
 import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
@@ -108,6 +109,13 @@ export function SpaceView(props: {
   );
   const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
 
+  const linkDrop = useLinkDrop({
+    enabled: showsItems || activeViewId === "overview",
+    spaceId: space.id,
+    placeLabel: `to ${space.name}`,
+    onOpenItem: props.onOpenItem,
+  });
+
   function selectView(viewId: string): void {
     if (viewId === activeViewId) return;
     writeStored(lastViewKey(space.id), viewId);
@@ -116,7 +124,22 @@ export function SpaceView(props: {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4">
+    <div
+      {...linkDrop.dropProps}
+      className={`mx-auto max-w-6xl space-y-4 ${
+        linkDrop.isDraggingLink
+          ? "rounded-xl ring-2 ring-accent/60 ring-offset-4 ring-offset-surface-base"
+          : ""
+      }`}
+    >
+      {linkDrop.isDraggingLink && (
+        <div
+          role="status"
+          className="rounded-lg border border-accent/50 bg-accent/10 px-3.5 py-2 text-xs font-medium text-ink-primary"
+        >
+          Drop link to add to {space.name}
+        </div>
+      )}
       <header className="space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">

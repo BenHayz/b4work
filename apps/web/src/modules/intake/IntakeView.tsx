@@ -10,6 +10,7 @@ import { capturedFields } from "../../lib/quickCapture.ts";
 import { itemActionKeys, useItemActions } from "../../lib/useItemActions.ts";
 import { useItemPages } from "../../lib/useItemPages.ts";
 import { useItemSelection } from "../../lib/useItemSelection.ts";
+import { useLinkDrop } from "../../lib/useLinkDrop.ts";
 import { useListKeyboardNav } from "../../lib/useListKeyboardNav.ts";
 import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { placesInLongList } from "../../lib/useNearScreen.ts";
@@ -149,13 +150,34 @@ export default function IntakeView(props: ModuleRouteProps) {
     return item.scheduledFor && `for ${dayInWords(item.scheduledFor, todayKey)}`;
   }
 
+  const linkDrop = useLinkDrop({
+    spaceId: null,
+    placeLabel: "to Intake",
+    onOpenItem: props.onOpenItem,
+  });
+
   function showTab(next: Tab): void {
     if (next !== tab) selection.clearSelection();
     setTab(next);
   }
 
   return (
-    <div className={`mx-auto max-w-3xl space-y-5 ${selection.selectedCount > 0 ? "pb-28" : ""}`}>
+    <div
+      {...linkDrop.dropProps}
+      className={`mx-auto max-w-3xl space-y-5 ${selection.selectedCount > 0 ? "pb-28" : ""} ${
+        linkDrop.isDraggingLink
+          ? "rounded-xl ring-2 ring-accent/60 ring-offset-4 ring-offset-surface-base"
+          : ""
+      }`}
+    >
+      {linkDrop.isDraggingLink && (
+        <div
+          role="status"
+          className="rounded-lg border border-accent/50 bg-accent/10 px-3.5 py-2 text-xs font-medium text-ink-primary"
+        >
+          Drop link to add to Intake
+        </div>
+      )}
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-ink-primary">Intake &amp; Later</h1>

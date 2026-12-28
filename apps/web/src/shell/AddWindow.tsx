@@ -1,3 +1,4 @@
+import type { DesktopCaptureDraft } from "@b4work/contracts/desktop";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, isNoAnswerError } from "../lib/api.ts";
@@ -28,6 +29,7 @@ export function AddWindow() {
   const queryClient = useQueryClient();
   const todayKey = useTodayDateKey();
   const [round, setRound] = useState(0);
+  const [draft, setDraft] = useState<DesktopCaptureDraft | null>(null);
   const bootstrap = useQuery({
     queryKey: queryKeys.bootstrap(todayKey),
     queryFn: () => api.getBootstrap(todayKey),
@@ -35,13 +37,18 @@ export function AddWindow() {
   });
 
   // Nobody tells this window about changes, so it looks for them whenever it opens
-  useDesktopCommands(() => {
+  useDesktopCommands((command) => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    if (typeof command === "object" && "add" in command) {
+      setDraft(command.add);
+      setRound((prev) => prev + 1);
+    }
   });
 
   function close(): void {
     void window.b4workDesktop?.closeAddWindow();
-    setRound(round + 1);
+    setDraft(null);
+    setRound((prev) => prev + 1);
   }
 
   const { data } = bootstrap;
@@ -50,6 +57,9 @@ export function AddWindow() {
       <SearchWindow
         key={round}
         mode="add"
+        text={draft?.text}
+        initialUrl={draft?.url}
+        initialNotes={draft?.notes}
         isWholeWindow
         bootstrap={data}
         commands={NO_COMMANDS}

@@ -1,9 +1,21 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { USUAL_ADD_KEYS } from "@b4work/contracts/desktop";
+import {
+  type DesktopMenuBarState,
+  formatMenuBarFocusDisplay,
+  formatMenuBarTrayTitle,
+  parseB4WorkUrl,
+  USUAL_ADD_KEYS,
+} from "@b4work/contracts/desktop";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { fileTitleOf, kindOf, shouldUseExplicitPageTitle } from "../addresses.ts";
+import {
+  buildDockMenuItems,
+  buildGoMenuItems,
+  buildHelpMenuItems,
+  buildTrayMenuItems,
+} from "../menuTemplates.ts";
 import { authenticateDesktopSession } from "../session.ts";
 import { openStore } from "../store.ts";
 import { terminalPath } from "../terminalPath.ts";
@@ -92,14 +104,249 @@ describe("the desktop app", () => {
 
   it("remembers what someone has chosen, also after its file got damaged", () => {
     const file = join(folder, "settings.json");
-    const usual = { addKeys: USUAL_ADD_KEYS, theme: "system" };
+    const usual = { addKeys: USUAL_ADD_KEYS, theme: "system", menuBarBadge: "waiting" };
     expect(openStore(file).read()).toEqual(usual);
     openStore(file).change({ theme: "dark" });
     openStore(file).change({ addKeys: null });
-    expect(openStore(file).read()).toEqual({ addKeys: null, theme: "dark" });
+    openStore(file).change({ menuBarBadge: "today" });
+    expect(openStore(file).read()).toEqual({
+      addKeys: null,
+      theme: "dark",
+      menuBarBadge: "today",
+    });
 
     writeFileSync(file, readFileSync(file, "utf8").slice(0, 20));
     expect(openStore(file).read()).toEqual(usual);
+  });
+
+  it("formats focus timer display calmly in minutes and final-minute seconds (#119)", () => {
+    const startedAt = "2026-12-28T10:00:00.000Z";
+    const startMs = Date.parse(startedAt);
+    const focus = { id: "f1", label: "Write the offer", startedAt, plannedMinutes: 25 };
+
+    expect(formatMenuBarFocusDisplay(focus, startMs + 29_000)).toMatchObject({
+      trayTitle: "25 min",
+      menuLeft: "25 min left",
+      nextTickMs: 31_000,
+      isDone: false,
+      canExtend: true,
+    });
+    expect(formatMenuBarFocusDisplay(focus, startMs + 60_000)).toMatchObject({
+      trayTitle: "24 min",
+      menuLeft: "24 min left",
+      nextTickMs: 60_000,
+    });
+    // At exactly 60s remaining, switches to 1s tick to enter the final-minute countdown
+    expect(formatMenuBarFocusDisplay(focus, startMs + 24 * 60_000)).toMatchObject({
+      trayTitle: "1 min",
+      menuLeft: "1 min left",
+      nextTickMs: 1_000,
+    });
+    expect(formatMenuBarFocusDisplay(focus, startMs + 24 * 60_000 + 15_000)).toMatchObject({
+      trayTitle: "0:45",
+      menuLeft: "0:45 left",
+      nextTickMs: 1_000,
+    });
+    expect(formatMenuBarFocusDisplay(focus, startMs + 25 * 60_000)).toMatchObject({
+      trayTitle: "Done",
+      menuLeft: "Time is up",
+      nextTickMs: null,
+      isDone: true,
+      canExtend: true,
+    });
+
+    const state: DesktopMenuBarState = {
+      waitingCount: 3,
+      waitingItems: [],
+      todayEnabled: true,
+      today: { doneCount: 3, totalCount: 7, openCount: 4, nextItems: [] },
+      focus: null,
+      places: [],
+    };
+    expect(formatMenuBarTrayTitle(state, "waiting", startMs)).toBe("3");
+    expect(formatMenuBarTrayTitle(state, "today", startMs)).toBe("4");
+    expect(formatMenuBarTrayTitle(state, "none", startMs)).toBe("");
+    // Active focus timer always replaces the badge number
+    expect(formatMenuBarTrayTitle({ ...state, focus }, "none", startMs + 60_000)).toBe("24 min");
+  });
+
+  it("builds tray, Dock, Go, and Help menu templates with live items and focus controls (#119)", () => {
+    const startedAt = "2026-12-28T10:00:00.000Z";
+    const nowMs = Date.parse(startedAt) + 60_000;
+    const state: DesktopMenuBarState = {
+      waitingCount: 6,
+      waitingItems: [
+        { kind: "item", id: "item-1", label: "Fence: 20 or 30 metres?" },
+        {
+          kind: "proposal",
+          id: "prop-1",
+          label: "Approve: Delete 12 items",
+          path: "/agents",
+        },
+        { kind: "item", id: "item-2", label: "Order gravel" },
+        { kind: "item", id: "item-3", label: "Confirm paint color" },
+        { kind: "item", id: "item-4", label: "Check delivery day" },
+      ],
+      todayEnabled: true,
+      today: {
+        doneCount: 3,
+        totalCount: 7,
+        openCount: 4,
+        nextItems: [
+          { id: "t1", title: "Write the offer" },
+          { id: "t2", title: "Call the supplier" },
+          { id: "t3", title: "Send the invoice" },
+          { id: "t4", title: "Should not appear (max 3)" },
+        ],
+      },
+      focus: { id: "f1", label: "Write the offer", startedAt, plannedMinutes: 25 },
+      places: [
+        { id: "today", name: "Today", path: "/today", key: "T", section: "pages" },
+        { id: "intake", name: "Intake", path: "/intake", key: "I", section: "pages" },
+        { id: "space:1", name: "Garden", path: "/s/garden", key: "1", section: "spaces" },
+        { id: "history", name: "History", path: "/activity", key: "U", section: "bottom" },
+      ],
+    };
+
+    const calls: string[] = [];
+    const tray = buildTrayMenuItems(state, {
+      addKeys: USUAL_ADD_KEYS,
+      nowMs,
+      onOpenMain: () => calls.push("main"),
+      onToggleAdd: () => calls.push("add"),
+      onOpenItem: (id) => calls.push(`item:${id}`),
+      onOpenApproval: (path) => calls.push(`approval:${path}`),
+      onOpenToday: () => calls.push("today"),
+      onOpenFocus: () => calls.push("focusOpen"),
+      onExtendFocus5: () => calls.push("focusExtend5"),
+      onStopFocus: () => calls.push("focusStop"),
+      onOpenSettings: () => calls.push("settings"),
+    });
+
+    const trayLabels = tray.filter((item) => item.label).map((item) => item.label);
+    expect(trayLabels).toEqual([
+      "Write the offer · 24 min left",
+      "+5 minutes",
+      "Stop",
+      "Fence: 20 or 30 metres?",
+      "Approve: Delete 12 items",
+      "Order gravel",
+      "Confirm paint color",
+      "Check delivery day",
+      "and 1 more…",
+      "3 of 7 done",
+      "Write the offer",
+      "Call the supplier",
+      "Send the invoice",
+      "Open B4Work",
+      "Add an Item…",
+      "Settings…",
+      "Quit B4Work",
+    ]);
+
+    const clickLabel = (items: typeof tray, label: string) => {
+      const found = items.find((item) => item.label === label);
+      expect(found, `missing menu item "${label}"`).toBeDefined();
+      found?.click?.(undefined as never, undefined as never, undefined as never);
+    };
+    clickLabel(tray, "Fence: 20 or 30 metres?");
+    clickLabel(tray, "Approve: Delete 12 items");
+    clickLabel(tray, "+5 minutes");
+    clickLabel(tray, "Stop");
+    clickLabel(tray, "Write the offer");
+    expect(calls).toEqual([
+      "item:item-1",
+      "approval:/agents",
+      "focusExtend5",
+      "focusStop",
+      "item:t1",
+    ]);
+
+    // Dock menu keeps Add an Item… at index 0 and adds Today + Start/Stop Focus
+    const dockRunning = buildDockMenuItems(state, {
+      addKeys: USUAL_ADD_KEYS,
+      onToggleAdd: () => calls.push("dock:add"),
+      onOpenToday: () => calls.push("dock:today"),
+      onStartFocus: () => calls.push("dock:start"),
+      onStopFocus: () => calls.push("dock:stop"),
+    });
+    expect(dockRunning.map((item) => item.label)).toEqual(["Add an Item…", "Today", "Stop Focus"]);
+    const dockIdle = buildDockMenuItems(
+      { ...state, focus: null },
+      {
+        addKeys: USUAL_ADD_KEYS,
+        onToggleAdd: () => {},
+        onOpenToday: () => {},
+        onStartFocus: () => {},
+        onStopFocus: () => {},
+      },
+    );
+    expect(dockIdle.map((item) => item.label)).toEqual(["Add an Item…", "Today", "Start Focus"]);
+
+    // Go menu renders enabled pages, Spaces, and History with "G then …" shortcut text
+    const navigated: string[] = [];
+    const goItems = buildGoMenuItems(state.places, {
+      onNavigate: (target) => navigated.push(target.path),
+    });
+    expect(goItems.map((item) => item.label ?? "---")).toEqual([
+      "Today · G then T",
+      "Intake · G then I",
+      "---",
+      "Garden · G then 1",
+      "---",
+      "History · G then U",
+    ]);
+    clickLabel(goItems, "Garden · G then 1");
+    expect(navigated).toEqual(["/s/garden"]);
+
+    // Help menu includes Guide, Keyboard Shortcuts, What's New, and Report a Problem…
+    const helpItems = buildHelpMenuItems({
+      onOpenGuide: () => {},
+      onOpenShortcuts: () => {},
+      onOpenWhatsNew: () => {},
+      onOpenTroubleshooting: () => {},
+    });
+    expect(helpItems.map((item) => item.label ?? "---")).toEqual([
+      "B4Work Guide",
+      "Keyboard Shortcuts",
+      "---",
+      "What's New",
+      "Report a Problem…",
+    ]);
+  });
+
+  it("parses b4work:// capture, item, and route links safely (#108)", () => {
+    expect(
+      parseB4WorkUrl(
+        "b4work://add?text=How%20to%20oil%20teak&url=https%3A%2F%2Fexample.com%2Fteak%3Futm_source%3Dweb&notes=Line%20one%0ALine%20two",
+      ),
+    ).toEqual({
+      kind: "add",
+      draft: {
+        text: "How to oil teak",
+        url: "https://example.com/teak",
+        notes: "Line one\nLine two",
+      },
+    });
+    // Unsafe URLs inside b4work://add are dropped cleanly
+    expect(parseB4WorkUrl("b4work://add?capture=Safe%20title&url=javascript%3Aalert(1)")).toEqual({
+      kind: "add",
+      draft: { text: "Safe title" },
+    });
+    expect(parseB4WorkUrl("b4work://item/abc-123_45")).toEqual({
+      kind: "item",
+      itemId: "abc-123_45",
+    });
+    expect(parseB4WorkUrl("b4work://items/abc-123")).toEqual({
+      kind: "item",
+      itemId: "abc-123",
+    });
+    expect(parseB4WorkUrl("b4work://today")).toEqual({ kind: "navigate", path: "/today" });
+    expect(parseB4WorkUrl("b4work://history")).toEqual({ kind: "navigate", path: "/activity" });
+    expect(parseB4WorkUrl("b4work://open")).toEqual({ kind: "open" });
+    expect(parseB4WorkUrl("b4work://item/../secret")).toBeNull();
+    expect(parseB4WorkUrl("b4work://unknown/route")).toBeNull();
+    expect(parseB4WorkUrl("https://example.com/add")).toBeNull();
   });
 
   it("authenticates the Electron session cookie from daemon.token without exposing the raw token", async () => {

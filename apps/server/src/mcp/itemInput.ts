@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   cleanLine,
   cleanText,
+  extractLinksFromTitle,
   type FieldDefinition,
   type Item,
   type ItemLink,
   type ItemLinkInput,
   inferItemLinkKind,
   isDateKey,
+  MAX_ITEM_LINKS,
   normalizeItemLinkKey,
   type SpaceWithMeta,
   validateItemLinkUrl,
@@ -294,8 +296,19 @@ export async function toCreateCommand(
 
   if (title === undefined) throw new Error("Give the item a title.");
   const { links, ...rest } = input;
-  const meta = toMetaLinks(links);
-  const payload = await toPayload(rest, space, names, api, rest.parentId !== undefined);
+  const extracted = extractLinksFromTitle(title);
+  const combinedLinks = [
+    ...(links ?? []),
+    ...extracted.links.map((link) => ({ url: link.url, title: link.title })),
+  ];
+  const meta = toMetaLinks(combinedLinks);
+  const payload = await toPayload(
+    { ...rest, title: extracted.title },
+    space,
+    names,
+    api,
+    rest.parentId !== undefined,
+  );
   return {
     commandId: "items.create",
     payload: { ...payload, spaceId: space?.space.id ?? null, ...(meta ? { meta } : {}) },
@@ -309,6 +322,7 @@ function toMetaLinks(
   const seen = new Set<string>();
   const out: ItemLink[] = [];
   for (const { url, title } of given) {
+    if (out.length >= MAX_ITEM_LINKS) break;
     const check = validateItemLinkUrl(url);
     if (!check.ok) throw new Error(check.error);
     const key = normalizeItemLinkKey(check.url);

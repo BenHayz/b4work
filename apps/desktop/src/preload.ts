@@ -6,6 +6,7 @@ import { contextBridge, ipcRenderer } from "electron";
 const b4workDesktop: DesktopApp = {
   showWindow: () => ipcRenderer.invoke("showWindow"),
   showCount: (count) => ipcRenderer.invoke("showCount", count),
+  updateMenuBar: (state) => ipcRenderer.invoke("updateMenuBar", state),
   setTheme: (theme) => ipcRenderer.invoke("setTheme", theme),
   start: () => ipcRenderer.invoke("start"),
   renewSession: () => ipcRenderer.invoke("renewSession"),
