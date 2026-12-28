@@ -161,7 +161,8 @@ test("the menus lead to what they say", async (t) => {
   await choose("Edit", "Find…");
   const findBox = main.getByRole("searchbox", { name: "Find on page" });
   await findBox.waitFor();
-  await main.keyboard.type("Settings");
+  await until("find box is focused", () => findBox.evaluate((el) => document.activeElement === el));
+  await findBox.fill("Settings");
   assert.equal(await findBox.inputValue(), "Settings");
   await main.getByText(/^\d+\/\d+$/).waitFor();
   await choose("Edit", "Find Next");
