@@ -455,6 +455,15 @@ test("typing on after an open item is deleted elsewhere runs no shortcuts, keeps
 
   // Clicking Restore brings the item back and saves what the user wrote before deletion
   await panel.getByRole("button", { name: "Restore" }).click();
-  await waitUntil(readItem, (item) => item.description.includes("Start by sanding it do"));
+  await waitUntil(
+    async () => {
+      try {
+        return await readItem();
+      } catch {
+        return null;
+      }
+    },
+    (item) => Boolean(item?.description.includes("Start by sanding it do")),
+  );
   await panel.getByText("Start by sanding it do").waitFor();
 });
