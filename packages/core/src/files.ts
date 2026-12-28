@@ -9,7 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -29,6 +29,7 @@ import type { MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { isReversibleEvent, safeJsonParse } from "./mappers.ts";
 import { describeFolderFsError, translateFolderFsError } from "./mirrorPaths.ts";
+import { STORED_FILE_NAME_RE, writeBufferChunkedAtomicAsync } from "./offsiteCommon.ts";
 
 /*
  * Pictures and other files that are part of a text, in a folder beside the database. Each one is
@@ -36,7 +37,7 @@ import { describeFolderFsError, translateFolderFsError } from "./mirrorPaths.ts"
  * back to an older text or backup finds the files that belong to it.
  */
 
-const STORED_NAME_RE = /^[0-9a-f]{32}(?:\.[a-z0-9]{1,10})?$/;
+const STORED_NAME_RE = STORED_FILE_NAME_RE;
 const EMBEDDED_FILE_ADDRESS_RE = /\/files\/([0-9a-f]{32})\/([^\s/\\?#"'<>()[\]{}]+)/g;
 const UNUSED_FILE_MIN_AGE_MS = UNUSED_FILE_MIN_AGE_DAYS * 24 * 60 * 60 * 1000;
 
@@ -196,6 +197,20 @@ export function listFiles(dir: string): string[] {
   return readdirSync(dir).filter((name) => STORED_NAME_RE.test(name));
 }
 
+/** The names and sizes of all files in a local folder. */
+export function listFilesWithSizes(dir: string): Array<{ filename: string; sizeBytes: number }> {
+  if (!existsSync(dir)) return [];
+  const files: Array<{ filename: string; sizeBytes: number }> = [];
+  for (const name of readdirSync(dir)) {
+    if (!STORED_NAME_RE.test(name)) continue;
+    const lst = lstatSync(join(dir, name), { throwIfNoEntry: false });
+    if (lst && !lst.isSymbolicLink() && lst.isFile()) {
+      files.push({ filename: name, sizeBytes: lst.size });
+    }
+  }
+  return files;
+}
+
 /** Async variant for off-site / cloud-backed folders so listing never blocks the event loop. */
 export async function listFilesAsync(dir: string): Promise<string[]> {
   try {
@@ -207,49 +222,107 @@ export async function listFilesAsync(dir: string): Promise<string[]> {
   }
 }
 
+export interface CopyFilesProgress {
+  copiedFiles: number;
+  skippedFiles: number;
+  totalFiles: number;
+  failedFiles: number;
+  currentFile: string | null;
+}
+
+export interface CopyNewFilesOptions {
+  /** Called whenever a file is verified/skipped/copied or a chunk of bytes is written. */
+  onProgress?: (progress: CopyFilesProgress) => void;
+  /** Optional AbortSignal to stop between files or chunks. */
+  signal?: AbortSignal;
+  /** Chunk size in bytes for progress-reporting atomic writes (default 1 MiB). */
+  chunkBytes?: number;
+}
+
 export interface CopiedFiles {
   copied: number;
   failed: Array<{ filename: string; error: string }>;
 }
 
-/** Copies the files that another folder doesn't have yet. */
-export async function copyNewFiles(from: string, to: string): Promise<CopiedFiles> {
-  const localNames = listFiles(from);
-  if (localNames.length === 0) return { copied: 0, failed: [] };
-  let existingNames: string[];
-  try {
-    existingNames = await listFilesAsync(to);
-  } catch (err) {
-    throw translateFolderFsError(err, to, "read");
-  }
-  const there = new Set(existingNames);
+/**
+ * Copies the files that another folder doesn't have yet.
+ * Checks each known filename with `lstat` instead of listing `to` with `readdir`, so cloud drives
+ * where directory listing stalls still work reliably and truncated copies are replaced atomically.
+ */
+export async function copyNewFiles(
+  from: string,
+  to: string,
+  options: CopyNewFilesOptions = {},
+): Promise<CopiedFiles> {
+  const localFiles = listFilesWithSizes(from);
+  if (localFiles.length === 0) return { copied: 0, failed: [] };
+
   const failed: CopiedFiles["failed"] = [];
   let copied = 0;
-  for (const name of localNames) {
-    if (there.has(name)) continue;
+  let skipped = 0;
+  let ensuredDir = false;
+
+  const emitProgress = (currentFile: string | null) => {
+    options.onProgress?.({
+      copiedFiles: copied + skipped,
+      skippedFiles: skipped,
+      totalFiles: localFiles.length,
+      failedFiles: failed.length,
+      currentFile,
+    });
+  };
+
+  for (const { filename: name, sizeBytes } of localFiles) {
+    if (options.signal?.aborted) break;
+    const dstPath = join(to, name);
     try {
-      const content = await readFile(join(from, name));
-      if (!name.startsWith(idOf(content))) throw new Error("The file is damaged");
-      await mkdir(to, { recursive: true, mode: 0o700 });
-      const path = join(to, name);
-      const part = `${path}.${randomUUID()}.part`;
+      let alreadyThere = false;
       try {
-        await writeFile(part, content, { mode: 0o600 });
-        await rename(part, path);
-      } finally {
-        try {
-          await rm(part, { force: true });
-        } catch {
-          // Ignore cleanup errors on read-only/disconnected folders
+        const dstLst = await lstat(dstPath);
+        if (dstLst.isSymbolicLink() || !dstLst.isFile()) {
+          failed.push({
+            filename: name,
+            error: "Refusing to overwrite symlink or non-file in destination folder",
+          });
+          emitProgress(name);
+          continue;
+        }
+        if (dstLst.size === sizeBytes) {
+          alreadyThere = true;
+        }
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          throw translateFolderFsError(err, to, "read");
         }
       }
+
+      if (alreadyThere) {
+        skipped += 1;
+        emitProgress(name);
+        continue;
+      }
+
+      const content = await readFile(join(from, name));
+      if (!name.startsWith(idOf(content))) throw new Error("The file is damaged");
+      if (!ensuredDir) {
+        await mkdir(to, { recursive: true, mode: 0o700 });
+        ensuredDir = true;
+      }
+      await writeBufferChunkedAtomicAsync(dstPath, content, {
+        chunkBytes: options.chunkBytes,
+        signal: options.signal,
+        onChunk: () => emitProgress(name),
+      });
       copied += 1;
+      emitProgress(name);
     } catch (err) {
       const fsMessage = describeFolderFsError(err, to, "write");
       failed.push({
         filename: name,
         error: fsMessage ?? (err instanceof Error ? err.message : String(err)),
       });
+      emitProgress(name);
     }
   }
   return { copied, failed };
