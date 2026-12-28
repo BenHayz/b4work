@@ -45,7 +45,7 @@ export function HabitDetails(props: { entry: HabitWithProgress; todayKey: string
   const notes = days.filter(({ note }) => note).reverse();
   return (
     <div className="flex flex-wrap gap-x-8 gap-y-4 text-xs">
-      <div className="space-y-2">
+      <div className="min-w-0 max-w-full space-y-2">
         <HabitCalendar
           color={habit.color}
           days={days}
@@ -116,51 +116,56 @@ function HabitCalendar(props: {
   const name = useId();
   const weeks = Array.from({ length: WEEKS }, (_, i) => props.days.slice(i * 7, i * 7 + 7));
   return (
-    <fieldset aria-label="Day" className="flex gap-[3px]">
-      <div
-        aria-hidden="true"
-        className="flex w-4 flex-col gap-[3px] pt-4 text-[10px] text-ink-muted"
-      >
-        {weeks[0]?.map(({ dateKey }, i) => (
-          <span key={dateKey} className="flex h-[13px] items-center pointer-coarse:h-[18px]">
-            {i % 2 === 0 && weekdayLetter(dateKey)}
-          </span>
-        ))}
-      </div>
-      {weeks.map((week, i) => (
+    <div className="max-w-full overflow-x-auto pb-1">
+      <fieldset aria-label="Day" className="flex w-max gap-[0.1875rem]">
         <div
-          key={week[0]?.dateKey}
-          className={`flex w-[13px] flex-col gap-[3px] pointer-coarse:w-[18px] ${showsWhere(WEEKS - 1 - i)}`}
+          aria-hidden="true"
+          className="flex min-w-4 flex-col gap-[0.1875rem] pt-4 text-2xs leading-none text-ink-muted"
         >
-          <span
-            aria-hidden="true"
-            className="h-[13px] whitespace-nowrap text-[10px] text-ink-muted"
-          >
-            {week.map(({ dateKey }) => (dateKey.endsWith("-01") ? monthName(dateKey) : ""))}
-          </span>
-          {week.map(({ dateKey, completed, note }) => {
-            const about = `${formatHumanDateKey(dateKey)}${completed ? ", done" : ""}`;
-            return (
-              <input
-                key={dateKey}
-                type="radio"
-                name={name}
-                aria-label={about}
-                title={note ? `${about}: ${note}` : about}
-                checked={dateKey === props.value}
-                onChange={() => props.onPick(dateKey)}
-                style={completed ? { backgroundColor: props.color } : undefined}
-                className={`h-[13px] w-full cursor-pointer appearance-none rounded-[3px] bg-surface-hover focus-visible:outline-hidden checked:ring-2 checked:ring-ink-primary focus-visible:ring-2 focus-visible:ring-accent forced-colors:border pointer-coarse:h-[18px] ${
-                  completed
-                    ? "forced-colors:border-[CanvasText] forced-colors:bg-[CanvasText]"
-                    : "forced-colors:border-[ButtonBorder]"
-                } forced-colors:checked:border-2 forced-colors:checked:border-[Highlight]`}
-              />
-            );
-          })}
+          {weeks[0]?.map(({ dateKey }, i) => (
+            <span
+              key={dateKey}
+              className="flex h-[0.8125rem] items-center pointer-coarse:h-[1.125rem]"
+            >
+              {i % 2 === 0 && weekdayLetter(dateKey)}
+            </span>
+          ))}
         </div>
-      ))}
-    </fieldset>
+        {weeks.map((week, i) => (
+          <div
+            key={week[0]?.dateKey}
+            className={`flex w-[0.8125rem] shrink-0 flex-col gap-[0.1875rem] pointer-coarse:w-[1.125rem] ${showsWhere(WEEKS - 1 - i)}`}
+          >
+            <span
+              aria-hidden="true"
+              className="flex h-[0.8125rem] items-center whitespace-nowrap text-2xs leading-none text-ink-muted"
+            >
+              {week.map(({ dateKey }) => (dateKey.endsWith("-01") ? monthName(dateKey) : ""))}
+            </span>
+            {week.map(({ dateKey, completed, note }) => {
+              const about = `${formatHumanDateKey(dateKey)}${completed ? ", done" : ""}`;
+              return (
+                <input
+                  key={dateKey}
+                  type="radio"
+                  name={name}
+                  aria-label={about}
+                  title={note ? `${about}: ${note}` : about}
+                  checked={dateKey === props.value}
+                  onChange={() => props.onPick(dateKey)}
+                  style={completed ? { backgroundColor: props.color } : undefined}
+                  className={`h-[0.8125rem] w-full cursor-pointer appearance-none rounded-[0.1875rem] bg-surface-hover focus-visible:outline-hidden checked:ring-2 checked:ring-ink-primary focus-visible:ring-2 focus-visible:ring-accent forced-colors:border pointer-coarse:h-[1.125rem] ${
+                    completed
+                      ? "forced-colors:border-[CanvasText] forced-colors:bg-[CanvasText]"
+                      : "forced-colors:border-[ButtonBorder]"
+                  } forced-colors:checked:border-2 forced-colors:checked:border-[Highlight]`}
+                />
+              );
+            })}
+          </div>
+        ))}
+      </fieldset>
+    </div>
   );
 }
 

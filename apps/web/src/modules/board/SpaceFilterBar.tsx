@@ -93,7 +93,7 @@ function FilterMenu(props: {
         <ListFilter className="h-3.5 w-3.5" />
         Filter
         {props.activeCount > 0 && (
-          <span className="rounded-full bg-accent px-1.5 text-[11px] leading-4 text-white">
+          <span className="rounded-full bg-accent px-1.5 text-2xs text-white">
             {props.activeCount}
           </span>
         )}

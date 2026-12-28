@@ -27,6 +27,7 @@ import {
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { dayInWords } from "../../lib/date.ts";
 import { formatDaySumCompact } from "../../lib/dayEffort.ts";
+import { useRootFontScale } from "../../lib/rootFontScale.ts";
 import { isEditableElement, isFieldGoneSuppressed } from "../../lib/shortcutState.ts";
 import { TIMES_OF_DAY, timeOfDay } from "../../lib/timeOfDay.ts";
 import { Bidi } from "../../ui/BidiText.tsx";
@@ -84,6 +85,7 @@ export function BigCalendar(props: {
   list: ReactNode;
 }) {
   const { period, days, cycles = [], context, onMove } = props;
+  const fontScale = useRootFontScale();
   const [dragged, setDragged] = useState<Dragged | null>(null);
   const followed = useRef<Followed | null>(null);
   const sensors = useSensors(
@@ -129,7 +131,11 @@ export function BigCalendar(props: {
       <div
         className="@container"
         // The list next to the table is as high as a table that fills the window
-        style={{ "--table": `calc(100dvh - ${props.around - TABLE_HEAD}px)` } as CSSProperties}
+        style={
+          {
+            "--table": `calc(100dvh - ${Math.round((props.around - TABLE_HEAD) * fontScale)}px)`,
+          } as CSSProperties
+        }
       >
         <div className="flex flex-col gap-4 @min-[53rem]:flex-row @min-[53rem]:items-start">
           <div className="min-w-0 flex-1 overflow-hidden rounded-lg border border-border-subtle bg-surface-elevated">
@@ -216,12 +222,14 @@ function DaysTable(props: {
 
   // All weeks are as high as they have to be to fill the window together
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
-  const line = window.matchMedia("(pointer: coarse)").matches ? LINE_FOR_FINGERS : LINE;
+  const fontScale = useRootFontScale();
+  const line =
+    (window.matchMedia("(pointer: coarse)").matches ? LINE_FOR_FINGERS : LINE) * fontScale;
   const isWeek = period.range === "week";
-  const dayHead = !isWeek && context.dailyCapacityMinutes ? DAY_HEAD + 8 : DAY_HEAD;
+  const dayHead = (!isWeek && context.dailyCapacityMinutes ? DAY_HEAD + 8 : DAY_HEAD) * fontScale;
   const height = Math.max(
-    dayHead + 3 * line,
-    Math.floor((windowHeight - props.around) / period.weeks.length),
+    Math.ceil(dayHead + 3 * line),
+    Math.floor((windowHeight - props.around * fontScale) / period.weeks.length),
   );
   const lines = isWeek ? Number.POSITIVE_INFINITY : Math.floor((height - dayHead) / line);
 
@@ -296,7 +304,7 @@ function DaysTable(props: {
             <th
               key={dateKey}
               scope="col"
-              className="h-7 px-2 text-left text-xs font-medium text-ink-muted"
+              className="min-h-7 px-2 py-1 text-left text-xs font-medium text-ink-muted"
             >
               {new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, { weekday: "short" })}
             </th>
@@ -381,7 +389,7 @@ function CycleWeekRow(props: { lanes: readonly CycleWeekSegment[][]; hidesSpaces
                         "--cycle-tint": cycle.spaceColor,
                       } as CSSProperties
                     }
-                    className={`flex h-5 min-w-0 items-center gap-1.5 px-1.5 text-[11px] leading-none focus-visible:outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`flex min-h-5 min-w-0 items-center gap-1.5 px-1.5 py-0.5 text-2xs leading-tight focus-visible:outline-hidden transition-colors focus-visible:ring-2 focus-visible:ring-accent ${
                       seg.startsThisWeek
                         ? "rounded-l border-l-2 border-l-(--cycle-tint)"
                         : "border-l border-dashed border-l-(--cycle-tint)/60"
@@ -409,7 +417,7 @@ function CycleWeekRow(props: { lanes: readonly CycleWeekSegment[][]; hidesSpaces
                     {seg.endsThisWeek && (
                       <span
                         aria-hidden="true"
-                        className="shrink-0 text-[10px] font-normal text-ink-muted"
+                        className="shrink-0 text-2xs font-normal text-ink-muted"
                       >
                         ends
                       </span>
@@ -471,7 +479,7 @@ function Day(props: {
         props.isOutside ? "bg-surface-base/60" : ""
       } ${isOver && props.draggedFrom !== dateKey ? "bg-accent/15 ring-1 ring-accent/70 ring-inset" : ""}`}
     >
-      <div className="mb-0.5 flex h-6 items-center justify-between gap-1">
+      <div className="mb-0.5 flex min-h-6 items-center justify-between gap-1">
         <DayLink dateKey={dateKey} context={context} isQuiet={props.isOutside} />
         {showsSumText && (
           <span
@@ -479,7 +487,7 @@ function Day(props: {
             data-day-sum=""
             data-over-capacity={sum.overCapacity ? "true" : undefined}
             data-drag-preview={isPreviewing ? "true" : undefined}
-            className={`mr-auto inline-flex min-w-0 items-center gap-0.5 truncate text-[11px] ${
+            className={`mr-auto inline-flex min-w-0 items-center gap-0.5 truncate text-2xs ${
               sum.overCapacity
                 ? "font-medium text-warning"
                 : isPreviewing
@@ -523,7 +531,7 @@ function Day(props: {
         </div>
       )}
       {isWeek && effort.minutes > 0 && effort.unestimatedCount > 0 && (
-        <p className="mb-1 px-1 text-[11px] text-ink-muted">
+        <p className="mb-1 px-1 text-2xs text-ink-muted">
           and {effort.unestimatedCount} without an estimate
         </p>
       )}
@@ -535,7 +543,7 @@ function Day(props: {
       {isWeek ? (
         inGroups(entries).map(({ label, entries: group }) => (
           <div key={label ?? "first"} className="mb-2">
-            {label && <h3 className="px-1 pb-0.5 text-[11px] text-ink-muted">{label}</h3>}
+            {label && <h3 className="px-1 pb-0.5 text-2xs text-ink-muted">{label}</h3>}
             <Entries entries={group} context={context} whole />
           </div>
         ))
@@ -553,7 +561,7 @@ function Day(props: {
               : `Show ${entries.length - shownCount} more for ${day}`
           }
           onClick={() => props.onShowAll(!props.canShowLess)}
-          className="mt-0.5 h-[22px] w-full truncate rounded px-1 text-left text-[11px] text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:h-7"
+          className="mt-0.5 min-h-[1.375rem] w-full truncate rounded px-1 py-0.5 text-left text-2xs text-ink-secondary focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:min-h-7"
         >
           {props.canShowLess ? "Show less" : `+${entries.length - shownCount} more`}
         </button>

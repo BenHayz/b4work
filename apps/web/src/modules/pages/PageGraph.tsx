@@ -214,7 +214,7 @@ function Picture(props: {
                 />
                 {title && (
                   <span
-                    className={`b4-bidi absolute truncate rounded bg-surface-base/80 px-1 text-[11px] leading-4 ${
+                    className={`b4-bidi absolute truncate rounded bg-surface-base/80 px-1 text-2xs ${
                       isOpen || node.id === activeId
                         ? "font-semibold text-ink-primary"
                         : "text-ink-secondary"

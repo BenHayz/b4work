@@ -13,7 +13,7 @@ export function LabelPill(props: {
   return (
     <span
       className={`inline-flex shrink-0 items-center gap-1 rounded-full border font-medium text-ink-primary ${
-        props.compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-0.5 text-[11px]"
+        props.compact ? "px-1.5 py-0.5 text-2xs" : "px-2 py-0.5 text-xs"
       }`}
       style={{
         backgroundColor: `${hex}1a`,

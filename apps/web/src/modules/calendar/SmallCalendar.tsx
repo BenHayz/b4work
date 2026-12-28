@@ -86,7 +86,11 @@ function SmallMonth(props: {
         <thead>
           <tr>
             {period.weeks[0]?.map((dateKey) => (
-              <th key={dateKey} scope="col" className="h-8 text-xs font-medium text-ink-muted">
+              <th
+                key={dateKey}
+                scope="col"
+                className="min-h-8 py-1 text-xs font-medium text-ink-muted"
+              >
                 {new Date(`${dateKey}T12:00`).toLocaleDateString(undefined, { weekday: "short" })}
               </th>
             ))}
@@ -118,14 +122,14 @@ function SmallMonth(props: {
                         entries.length > 0 ? `${day}, ${countOf(entries.length, "item")}` : day
                       }
                       onClick={() => props.onShowDay(dateKey)}
-                      className={`flex h-11 w-full flex-col items-center gap-0.5 rounded-md pt-1 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+                      className={`flex min-h-11 w-full flex-col items-center gap-0.5 rounded-md py-1 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
                         isShown
                           ? "bg-accent/20 forced-colors:border forced-colors:border-[Highlight]"
                           : "hover:bg-surface-hover"
                       }`}
                     >
                       <span
-                        className={`flex h-6 min-w-6 items-center justify-center rounded-full ${
+                        className={`flex min-h-6 min-w-6 items-center justify-center rounded-full ${
                           isToday
                             ? "bg-accent font-medium text-white forced-colors:border-2 forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:font-bold forced-colors:text-[HighlightText]"
                             : period.has(dateKey)

@@ -294,7 +294,7 @@ function Frame(props: ShellProps) {
         {isBarShown && (
           <header
             // The open drawer is on top of it, and has a button there
-            className={`b4-title-bar ${isDrawerOpen ? "" : "b4-moves-window"} flex h-13 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-elevated pr-3`}
+            className={`b4-title-bar ${isDrawerOpen ? "" : "b4-moves-window"} flex min-h-13 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-elevated py-1 pr-3`}
           >
             {isWide ? (
               <button

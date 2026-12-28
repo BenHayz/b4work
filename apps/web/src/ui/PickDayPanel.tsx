@@ -41,7 +41,7 @@ export function PickDayPanel(props: {
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <label htmlFor={inputId} className="text-[11px] font-medium text-ink-secondary">
+        <label htmlFor={inputId} className="text-2xs font-medium text-ink-secondary">
           Pick a day
         </label>
       </div>

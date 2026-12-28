@@ -166,7 +166,7 @@ export function NumberField(props: {
           id={errorId}
           role="alert"
           className={`px-1.5 text-danger ${
-            compact ? "text-right text-[11px] leading-tight" : "text-xs"
+            compact ? "text-right text-2xs leading-tight" : "text-xs"
           }`}
         >
           {errorMessage}

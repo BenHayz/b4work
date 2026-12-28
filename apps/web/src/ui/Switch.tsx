@@ -25,8 +25,8 @@ export function Switch(props: {
       <span
         className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform forced-colors:border-2 ${
           props.checked
-            ? "translate-x-4.5 forced-colors:translate-x-[17px]"
-            : "translate-x-1 forced-colors:translate-x-[3px]"
+            ? "translate-x-4.5 forced-colors:translate-x-[calc(1.125rem-1px)]"
+            : "translate-x-1 forced-colors:translate-x-[calc(0.25rem-1px)]"
         } ${
           props.disabled
             ? "forced-colors:border-[GrayText] forced-colors:bg-[GrayText]"

@@ -157,7 +157,7 @@ export function WelcomeDialog(props: {
                     <>
                       {preset.name}
                       {preset.id === "custom" && (
-                        <span className="ml-2 rounded bg-accent/20 px-1.5 py-0.5 text-[11px] text-indigo-300">
+                        <span className="ml-2 rounded bg-accent/20 px-1.5 py-0.5 text-2xs text-indigo-300">
                           Recommended
                         </span>
                       )}

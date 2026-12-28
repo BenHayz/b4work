@@ -178,9 +178,7 @@ export function SnoozePopover(props: {
                 className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-ink-primary hover:bg-surface-hover"
               >
                 <span className="font-medium">{opt.label}</span>
-                <span className="text-[10px] text-ink-muted">
-                  {formatHumanDateKey(opt.dateKey)}
-                </span>
+                <span className="text-2xs text-ink-muted">{formatHumanDateKey(opt.dateKey)}</span>
               </button>
             ))}
             {hasFooterActions && <div className="my-1 border-t border-border-subtle" />}
@@ -212,7 +210,7 @@ export function SnoozePopover(props: {
                 className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
               >
                 <span>Later</span>
-                <span className="text-[10px] text-ink-muted">No day</span>
+                <span className="text-2xs text-ink-muted">No day</span>
               </button>
             )}
             <div className="my-1 border-t border-border-subtle" />

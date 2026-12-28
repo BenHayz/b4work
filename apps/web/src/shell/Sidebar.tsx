@@ -89,7 +89,7 @@ export function Sidebar(props: {
         props.isCollapsed ? "md:hidden" : "md:flex"
       }`}
     >
-      <div className="b4-title-bar b4-moves-window flex h-13 shrink-0 items-center gap-2 pr-4">
+      <div className="b4-title-bar b4-moves-window flex min-h-13 shrink-0 items-center gap-2 py-1 pr-4">
         <div className="mr-auto">
           <AppName />
         </div>
@@ -191,7 +191,7 @@ export function Sidebar(props: {
         <button
           type="button"
           onClick={props.onShowShortcuts}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover/60 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent max-md:hidden"
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-compact text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover/60 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent max-md:hidden"
         >
           <Keyboard className="h-4 w-4 shrink-0" />
           <span className="mr-auto">Shortcuts</span>
@@ -204,7 +204,7 @@ export function Sidebar(props: {
 
 function Heading(props: { children: string; action?: ReactNode }) {
   return (
-    <div className="flex min-h-7 items-center justify-between pr-1 pl-2.5 text-[11px] font-medium text-ink-muted">
+    <div className="flex min-h-7 items-center justify-between pr-1 pl-2.5 text-2xs font-medium text-ink-muted">
       {props.children}
       {props.action}
     </div>
@@ -297,7 +297,7 @@ function SidebarUpdateCard(props: {
               <button
                 type="button"
                 onClick={props.onInstall}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2 py-1 text-[11px] font-medium text-white transition-colors focus-visible:outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2 py-1 text-2xs font-medium text-white transition-colors focus-visible:outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
               >
                 Retry
               </button>
@@ -306,7 +306,7 @@ function SidebarUpdateCard(props: {
               to="/settings/$section"
               params={{ section: "about" }}
               onClick={props.onNavigate}
-              className="inline-flex flex-1 items-center justify-center rounded-md border border-border-subtle bg-surface-base/70 px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+              className="inline-flex flex-1 items-center justify-center rounded-md border border-border-subtle bg-surface-base/70 px-2 py-1 text-2xs font-medium text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
             >
               Details
             </Link>
@@ -344,7 +344,7 @@ function SidebarUpdateCard(props: {
             <button
               type="button"
               onClick={props.onInstall}
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors focus-visible:outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-md bg-accent px-2.5 py-1 text-2xs font-medium text-white transition-colors focus-visible:outline-hidden hover:bg-accent-hover focus-visible:ring-2 focus-visible:ring-accent forced-colors:border forced-colors:border-[ButtonBorder]"
             >
               Update now
             </button>
@@ -352,7 +352,7 @@ function SidebarUpdateCard(props: {
               to="/settings/$section"
               params={{ section: "about" }}
               onClick={props.onNavigate}
-              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[11px] font-medium text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-2xs font-medium text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
             >
               Notes
             </Link>
@@ -414,7 +414,7 @@ function PinnedThing(props: {
   const isDone = entityType === "item" && pin.completed;
   return (
     <div
-      className={`group flex items-center rounded-lg pr-1 text-[13px] transition-colors ${
+      className={`group flex items-center rounded-lg pr-1 text-compact transition-colors ${
         isOpen
           ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
           : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"

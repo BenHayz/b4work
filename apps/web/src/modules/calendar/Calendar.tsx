@@ -570,7 +570,7 @@ function PeriodHeading(props: {
             </div>
             <div className="mt-3 space-y-1.5 border-t border-border-subtle pt-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-ink-secondary">Go to a day</span>
+                <span className="text-2xs font-medium text-ink-secondary">Go to a day</span>
                 {props.onToday && (
                   <button
                     type="button"
@@ -579,7 +579,7 @@ function PeriodHeading(props: {
                       setOpen(false);
                       triggerRef.current?.focus();
                     }}
-                    className="text-[11px] text-link focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                    className="text-2xs text-link focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     Today
                   </button>

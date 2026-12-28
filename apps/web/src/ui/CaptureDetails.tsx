@@ -77,7 +77,7 @@ export function CaptureDetails(props: { parsed: ParsedQuickCapture }) {
       {details.map(({ key, content }) => (
         <span
           key={key}
-          className="rounded bg-ink-secondary/10 px-1.5 py-0.5 text-[11px] text-ink-secondary"
+          className="rounded bg-ink-secondary/10 px-1.5 py-0.5 text-2xs text-ink-secondary"
         >
           {content}
         </span>
@@ -85,7 +85,7 @@ export function CaptureDetails(props: { parsed: ParsedQuickCapture }) {
       {parsed.warnings.map((warning) => (
         <span
           key={`${warning.token}:${warning.reason}`}
-          className="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning"
+          className="rounded bg-warning/15 px-1.5 py-0.5 text-2xs text-warning"
         >
           {warning.reason}
         </span>

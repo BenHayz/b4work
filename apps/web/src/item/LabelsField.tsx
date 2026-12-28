@@ -136,7 +136,7 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
                   />
                   <span className="b4-bidi min-w-0 truncate">{label.name}</span>
                   {isDuplicateGlobalLabel(label, labels) && (
-                    <span className="ml-auto shrink-0 text-[11px] text-ink-secondary">
+                    <span className="ml-auto shrink-0 text-2xs text-ink-secondary">
                       In all Spaces
                     </span>
                   )}

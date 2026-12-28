@@ -12,7 +12,7 @@ export function PriorityBadge(props: { priority: ItemPriority }) {
   if (props.priority === "none") return null;
   return (
     <span
-      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${PRIORITY_STYLE[props.priority]}`}
+      className={`shrink-0 rounded px-1.5 py-0.5 text-2xs font-medium uppercase ${PRIORITY_STYLE[props.priority]}`}
     >
       {props.priority}
     </span>

@@ -407,7 +407,7 @@ function TableFields(props: { item: Item; table: Table }) {
         {item.waitingOn === "other" && item.waitingNote?.trim() && (
           <p
             title={item.waitingNote.trim()}
-            className="b4-bidi max-w-44 truncate px-1.5 text-[11px] leading-4 text-ink-muted"
+            className="b4-bidi max-w-44 truncate px-1.5 text-2xs text-ink-muted"
           >
             {item.waitingNote.trim()}
           </p>

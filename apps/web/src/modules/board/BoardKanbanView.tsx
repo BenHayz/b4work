@@ -311,7 +311,7 @@ function ColumnCount(props: { status: Status; loaded: number; total: number; com
   return (
     <span
       title={title}
-      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] ${
+      className={`shrink-0 rounded px-1.5 py-0.5 text-2xs ${
         isMany ? "bg-amber-500/15 font-medium text-amber-200" : "text-ink-muted"
       }`}
     >
