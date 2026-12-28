@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +9,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CreateAppOptions, createApp } from "../app.ts";
-import { isAllowedOrigin } from "../security.ts";
+import {
+  isAllowedOrigin,
+  loadOrCreateAgentToken,
+  loadOrCreateCalendarToken,
+  loadOrCreateDaemonToken,
+  rotateCalendarToken,
+} from "../security.ts";
 
 const HUMAN_TOKEN = "wave23-human-token-0123456789abcdef";
 const AGENT_TOKEN = "wave23-agent-token-0123456789abcdef";
@@ -101,6 +107,13 @@ describe("Wave 23 (v1.6.0) server security", () => {
       expect((await probe(strict, "http://localhost:5173")).status).toBe(403);
     }
 
+    // Custom Vite dev port (e.g. a second worktree running on 5174) trusts ONLY that port (#33)
+    const secondWorktree = makeApp({ allowDevViteOrigin: true, devVitePort: 5174 });
+    expect((await probe(secondWorktree, "http://localhost:5174")).status).toBe(200);
+    expect((await probe(secondWorktree, "http://127.0.0.1:5174")).status).toBe(200);
+    expect((await probe(secondWorktree, "http://localhost:5173")).status).toBe(403);
+    expect((await probe(secondWorktree, "http://localhost:5175")).status).toBe(403);
+
     // A LAN/proxied daemon accepts its own origin (default ports normalize), not its neighbours'
     expect(isAllowedOrigin("http://192.168.1.5:4310", { hostHeader: "192.168.1.5:4310" })).toBe(
       true,
@@ -110,6 +123,29 @@ describe("Wave 23 (v1.6.0) server security", () => {
       false,
     );
     expect(isAllowedOrigin("http://localhost:4310")).toBe(false);
+  });
+
+  it("prefixes newly generated daemon, agent, and calendar tokens with b4w_ while keeping existing unprefixed tokens working (#26)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "b4work-token-prefix-"));
+    try {
+      const dbPath = join(dir, "state.sqlite");
+      const daemon = loadOrCreateDaemonToken(dbPath);
+      const agent = loadOrCreateAgentToken(dbPath);
+      const calendar = loadOrCreateCalendarToken(dbPath);
+      expect(daemon.token).toMatch(/^b4w_[0-9a-f]{64}$/);
+      expect(agent.token).toMatch(/^b4w_[0-9a-f]{64}$/);
+      expect(calendar.token).toMatch(/^b4w_[0-9a-f]{64}$/);
+      expect(rotateCalendarToken(dbPath).token).toMatch(/^b4w_[0-9a-f]{64}$/);
+
+      // Existing 64-hex token files on disk keep working without forcing regeneration
+      const legacyDb = join(dir, "legacy", "state.sqlite");
+      mkdirSync(join(dir, "legacy"), { recursive: true });
+      const legacyHex = "0123456789abcdef".repeat(4);
+      writeFileSync(join(dir, "legacy", "daemon.token"), `${legacyHex}\n`, { mode: 0o600 });
+      expect(loadOrCreateDaemonToken(legacyDb).token).toBe(legacyHex);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("issues an opaque session cookie instead of the daemon token and refuses it on cross-origin requests", async () => {

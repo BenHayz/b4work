@@ -18,7 +18,10 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   agentRefName,
+  B4WORK_VERSION,
   type BackupAwareness,
+  type BackupEncryptionMigrationResult,
+  type BackupExistingCopiesAction,
   type BackupInfo,
   type BackupOffsiteConfig,
   type BackupOffsiteCopyProgress,
@@ -38,10 +41,27 @@ import {
   type ScheduledRoutine,
   type SmartView,
   type StandingOrder,
+  type UnencryptedOffsiteSummary,
   type UserPageTemplate,
 } from "@b4work/contracts";
 import { describeHowOften } from "@b4work/contracts/habits";
-import type { B4WorkCore } from "./b4work.ts";
+import type { B4WorkCore, MutationOptions } from "./b4work.ts";
+import {
+  type BackupEncryptionKeyRecord,
+  createBackupKeyRecord,
+  decryptBackupFileToPathSync,
+  deleteBackupKeyFile,
+  encryptedAttachmentFilename,
+  hasBackupKeyFile,
+  inspectBackupFileMeta,
+  inspectEncryptedHeaderSync,
+  isBackupCryptoError,
+  minEncryptedAttachmentSize,
+  minEncryptedBackupSize,
+  readBackupKeyFile,
+  toWorkerEncryptionMaterial,
+  writeBackupKeyFile,
+} from "./backupCrypto.ts";
 import { EMAIL_SETTINGS_KEY } from "./email.ts";
 import { B4WorkError, isB4WorkError } from "./errors.ts";
 import { listFilesWithSizes } from "./files.ts";
@@ -58,7 +78,7 @@ import {
   backupTime,
   hasSqliteMagicHeader,
   IGNORED_OS_METADATA,
-  inspectBackupFileValidity,
+  isEncryptedBackupFilename,
   isSafeComputerSubdirName,
   isValidBackupFilename,
   locationKeyForBackup,
@@ -66,6 +86,7 @@ import {
   OFFSITE_NOT_ANSWERING_MESSAGE,
   OFFSITE_STATUS_TIMEOUT_MS,
   sortBackupEntries,
+  stripEncryptedBackupSuffix,
 } from "./offsiteCommon.ts";
 import {
   type BackupsDoneEvent,
@@ -73,7 +94,9 @@ import {
   getActiveOffsiteSyncProgress,
   isOffsiteFolderHanging,
   normalizeOffsiteFolderKey,
+  runOffsiteApplyEncryptionInWorker,
   runOffsiteBrowseInWorker,
+  runOffsiteInspectUnencryptedInWorker,
   runOffsiteStatusInWorker,
   runOffsiteValidateSetupInWorker,
   startOffsiteSyncInWorker,
@@ -198,12 +221,19 @@ export function isValidRegularBackup(backup: BackupInfo): boolean {
   return (
     !isPreRestoreBackupFilename(backup.filename) &&
     !isBeforeUpgradeBackupFilename(backup.filename) &&
+    !backup.encrypted &&
+    !isEncryptedBackupFilename(backup.filename) &&
     !backup.invalidReason
   );
 }
 
 function isEligibleOffsiteBackup(backup: BackupInfo): boolean {
-  return !isDamagedBackupFilename(backup.filename) && !backup.invalidReason;
+  return (
+    !isDamagedBackupFilename(backup.filename) &&
+    !backup.encrypted &&
+    !isEncryptedBackupFilename(backup.filename) &&
+    !backup.invalidReason
+  );
 }
 
 export function getBackupsDir(dbPath: string): string | null {
@@ -826,11 +856,12 @@ export function listBackups(
         const fullPath = join(dir, name);
         const lst = lstatSync(fullPath);
         if (lst.isSymbolicLink() || !lst.isFile()) continue;
-        const invalidReason = inspectBackupFileValidity(fullPath, lst.size);
+        const { encrypted, invalidReason } = inspectBackupFileMeta(fullPath, lst.size, name, true);
         entries.push({
           filename: name,
           sizeBytes: lst.size,
           createdAt: (backupTime(name) ?? lst.mtime).toISOString(),
+          ...(encrypted ? { encrypted: true } : {}),
           ...(invalidReason ? { invalidReason } : {}),
           ...(source === "offsite" || source === "folder" ? { computerName: null } : {}),
           ...(source
@@ -868,12 +899,18 @@ export function listBackups(
         const fullPath = join(subDir, filename);
         const lst = lstatSync(fullPath);
         if (lst.isSymbolicLink() || !lst.isFile()) continue;
-        const invalidReason = inspectBackupFileValidity(fullPath, lst.size);
+        const { encrypted, invalidReason } = inspectBackupFileMeta(
+          fullPath,
+          lst.size,
+          filename,
+          true,
+        );
         const entrySource = source ?? "offsite";
         entries.push({
           filename,
           sizeBytes: lst.size,
           createdAt: (backupTime(filename) ?? lst.mtime).toISOString(),
+          ...(encrypted ? { encrypted: true } : {}),
           ...(invalidReason ? { invalidReason } : {}),
           computerName: name,
           ...(source ? { source } : {}),
@@ -1284,11 +1321,23 @@ function safeTableCount(
   return row.cnt;
 }
 
+export interface VerifyBackupOptions {
+  password?: string;
+  /** Path to this computer's database so its local `0600` `backup.key` can be tried automatically. */
+  dbPath?: string;
+  keyRecord?: BackupEncryptionKeyRecord | null;
+}
+
 /**
- * Strictly non-mutating SQLite snapshot verifier.
- * Copies the snapshot into an isolated temp directory before running integrity, FK, schema, and FTS5 checks.
+ * Strictly non-mutating SQLite snapshot verifier (supporting both plain SQLite backups and
+ * password-encrypted off-site `.sqlite.enc` backups).
+ * Copies (or decrypts) the snapshot into an isolated temp directory before running integrity, FK,
+ * schema, and FTS5 checks, and always cleans up the temp directory in `finally`.
  */
-export function verifySqliteBackup(filePath: string): BackupVerifyResult {
+export function verifySqliteBackup(
+  filePath: string,
+  options: VerifyBackupOptions = {},
+): BackupVerifyResult {
   const absPath = resolve(filePath);
   const emptyCounts: BackupVerifyResult["counts"] = {
     spaces: 0,
@@ -1331,6 +1380,99 @@ export function verifySqliteBackup(filePath: string): BackupVerifyResult {
   }
 
   const sizeBytes = lst.size;
+  const inspectedEnc = inspectEncryptedHeaderSync(absPath);
+  const isEncrypted = inspectedEnc.isEncrypted || isEncryptedBackupFilename(basename(absPath));
+
+  if (isEncrypted) {
+    if (!inspectedEnc.isEncrypted) {
+      return {
+        ok: false,
+        filePath: absPath,
+        sizeBytes,
+        encrypted: true,
+        integrityOk: false,
+        foreignKeysOk: false,
+        fts5Ok: false,
+        schemaValid: false,
+        counts: emptyCounts,
+        errors: ["This encrypted backup file is damaged or has been changed."],
+      };
+    }
+    if (!inspectedEnc.valid) {
+      return {
+        ok: false,
+        filePath: absPath,
+        sizeBytes,
+        encrypted: true,
+        integrityOk: false,
+        foreignKeysOk: false,
+        fts5Ok: false,
+        schemaValid: false,
+        counts: emptyCounts,
+        errors: [inspectedEnc.error],
+      };
+    }
+
+    const decryptTempDir = mkdtempSync(join(tmpdir(), "b4work-verify-enc-"));
+    try {
+      const keyRecord =
+        options.keyRecord !== undefined
+          ? options.keyRecord
+          : options.dbPath
+            ? readBackupKeyFile(options.dbPath)
+            : null;
+      const decryptedPath = join(decryptTempDir, "decrypted.sqlite");
+      decryptBackupFileToPathSync(absPath, decryptedPath, {
+        password: options.password,
+        keyRecord,
+      });
+      const inner = verifySqliteBackup(decryptedPath);
+      return {
+        ...inner,
+        filePath: absPath,
+        sizeBytes,
+        encrypted: true,
+      };
+    } catch (err) {
+      if (isBackupCryptoError(err)) {
+        return {
+          ok: false,
+          filePath: absPath,
+          sizeBytes,
+          encrypted: true,
+          ...(err.reason === "PASSWORD_REQUIRED" || err.reason === "WRONG_PASSWORD"
+            ? { passwordRequired: true }
+            : {}),
+          ...(err.reason === "WRONG_PASSWORD" ? { wrongPassword: true } : {}),
+          integrityOk: false,
+          foreignKeysOk: false,
+          fts5Ok: false,
+          schemaValid: false,
+          counts: emptyCounts,
+          errors: [err.message],
+        };
+      }
+      return {
+        ok: false,
+        filePath: absPath,
+        sizeBytes,
+        encrypted: true,
+        integrityOk: false,
+        foreignKeysOk: false,
+        fts5Ok: false,
+        schemaValid: false,
+        counts: emptyCounts,
+        errors: [err instanceof Error ? err.message : String(err)],
+      };
+    } finally {
+      try {
+        rmSync(decryptTempDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup race
+      }
+    }
+  }
+
   if (sizeBytes < 100 || !hasSqliteMagicHeader(absPath)) {
     return {
       ok: false,
@@ -1732,6 +1874,7 @@ export function parseBackupOffsiteConfig(raw: unknown): BackupOffsiteConfig {
     dir: null,
     autoCopy: true,
     computerName: fallbackComputerName,
+    encrypt: false,
     lastSyncedAt: null,
     lastError: null,
     firstErrorAt: null,
@@ -1749,6 +1892,7 @@ export function parseBackupOffsiteConfig(raw: unknown): BackupOffsiteConfig {
   const obj = parsed as Record<string, unknown>;
   const dir = typeof obj.dir === "string" && obj.dir.trim().length > 0 ? obj.dir.trim() : null;
   const autoCopy = typeof obj.autoCopy === "boolean" ? obj.autoCopy : true;
+  const encrypt = typeof obj.encrypt === "boolean" ? obj.encrypt : false;
   let computerName = fallbackComputerName;
   if (typeof obj.computerName === "string" && obj.computerName.trim().length > 0) {
     try {
@@ -1772,6 +1916,7 @@ export function parseBackupOffsiteConfig(raw: unknown): BackupOffsiteConfig {
     dir,
     autoCopy,
     computerName,
+    encrypt,
     lastSyncedAt,
     lastError,
     firstErrorAt,
@@ -1791,19 +1936,24 @@ function hasKnownCopyInOffsiteDir(
   computerName?: string | null,
 ): boolean {
   for (const name of localBackupNames) {
+    const namesToCheck = [name, `${name}.enc`];
     if (computerName && isSafeComputerSubdirName(computerName)) {
-      try {
-        const subSt = lstatSync(join(dirPath, computerName, name));
-        if (!subSt.isSymbolicLink() && subSt.isFile()) return true;
-      } catch {
-        // Not in per-computer subfolder yet
+      for (const candidate of namesToCheck) {
+        try {
+          const subSt = lstatSync(join(dirPath, computerName, candidate));
+          if (!subSt.isSymbolicLink() && subSt.isFile()) return true;
+        } catch {
+          // Not in per-computer subfolder yet
+        }
       }
     }
-    try {
-      const st = lstatSync(join(dirPath, name));
-      if (!st.isSymbolicLink() && st.isFile()) return true;
-    } catch {
-      // Not present at legacy root either
+    for (const candidate of namesToCheck) {
+      try {
+        const st = lstatSync(join(dirPath, candidate));
+        if (!st.isSymbolicLink() && st.isFile()) return true;
+      } catch {
+        // Not present at legacy root either
+      }
     }
   }
   try {
@@ -2155,6 +2305,9 @@ export interface StartOffsiteBackupSyncOptions {
   signal?: AbortSignal;
   /** When true, records final sync success/partial failures on `core` once the worker completes. */
   recordSync?: boolean;
+  /** Explicit encryption override (used during first-time encrypted folder setup before saving config). */
+  encrypt?: boolean;
+  keyRecord?: BackupEncryptionKeyRecord | null;
 }
 
 export interface OffsiteBackupSyncSession {
@@ -2213,6 +2366,14 @@ export function startOffsiteBackupSync(
   const alreadyEstablished =
     isConfiguredDir && !options.createIfMissing && config.lastSyncedAt !== null;
   const expectedNonEmpty = alreadyEstablished && (config.hasCopies ?? true);
+  const encryptEnabled = options.encrypt !== undefined ? options.encrypt : Boolean(config.encrypt);
+  const keyRecord = encryptEnabled
+    ? options.keyRecord !== undefined
+      ? options.keyRecord
+      : readBackupKeyFile(core.dbPath)
+    : null;
+  const encryptionMaterial =
+    encryptEnabled && keyRecord ? toWorkerEncryptionMaterial(keyRecord, B4WORK_VERSION) : undefined;
 
   const handle = startOffsiteSyncInWorker({
     rawTarget,
@@ -2226,6 +2387,8 @@ export function startOffsiteBackupSync(
     expectedNonEmpty,
     localBackups: localBackups.map((b) => ({ filename: b.filename, sizeBytes: b.sizeBytes })),
     localFiles,
+    encrypt: encryptEnabled,
+    encryption: encryptionMaterial,
     timeoutMs,
     signal: options.signal,
   });
@@ -2310,18 +2473,210 @@ export async function syncBackupsToOffsiteDir(
   return session.completionPromise;
 }
 
+/**
+ * Counts existing unencrypted backups and attachment files in an off-site folder using the
+ * isolated killable worker process.
+ */
+export async function inspectUnencryptedOffsiteCopiesAsync(
+  core: B4WorkCore,
+  options: { dir?: string; homeDir?: string; timeoutMs?: number } = {},
+): Promise<UnencryptedOffsiteSummary> {
+  const targetDir = options.dir ?? core.getBackupOffsiteConfig().dir;
+  if (!targetDir?.trim()) {
+    return { unencryptedBackups: 0, unencryptedFiles: 0 };
+  }
+  const safeDir = await validateBackupOffsiteSetupDirAsync(targetDir, core.dbPath, {
+    homeDir: options.homeDir,
+    timeoutMs: options.timeoutMs,
+  });
+  return runOffsiteInspectUnencryptedInWorker({
+    dir: safeDir,
+    dbPath: core.dbPath,
+    homeDir: options.homeDir,
+    timeoutMs: options.timeoutMs,
+  });
+}
+
+/**
+ * Enables password-encrypted off-site backup copies:
+ * - Derives a 32-byte key via `scrypt` (never storing the user's password anywhere) and saves the
+ *   key material in `<dbDir>/backup.key` (`0600`).
+ * - Optionally encrypts or deletes pre-existing unencrypted copies in the off-site folder inside
+ *   the isolated worker process.
+ * - Syncs encrypted copies of local backups and obfuscated attachments (when a folder is set).
+ */
+export async function enableOffsiteBackupEncryption(
+  core: B4WorkCore,
+  input: {
+    password: string;
+    existingCopies?: BackupExistingCopiesAction;
+    dir?: string;
+    computerName?: string;
+    autoCopy?: boolean;
+    homeDir?: string;
+    mutationOptions?: MutationOptions;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
+): Promise<{
+  config: BackupOffsiteConfig;
+  migration: BackupEncryptionMigrationResult | null;
+  syncResult: BackupOffsiteSyncResult | null;
+}> {
+  if (input.mutationOptions?.actor && input.mutationOptions.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may configure backup encryption");
+  }
+  if (core.dbPath === ":memory:") {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Backup encryption is not available for an in-memory database",
+    );
+  }
+
+  const currentConfig = core.getBackupOffsiteConfig();
+  const previousKey = readBackupKeyFile(core.dbPath);
+
+  let validatedTargetDir: string | null = currentConfig.dir;
+  const isNewOrChangedDir = input.dir !== undefined;
+  if (input.dir !== undefined) {
+    validatedTargetDir = await validateBackupOffsiteSetupDirAsync(input.dir, core.dbPath, {
+      homeDir: input.homeDir,
+      timeoutMs: input.timeoutMs,
+    });
+  }
+  if (!validatedTargetDir) {
+    throw new B4WorkError("VALIDATION", "Choose a folder for backup copies first.");
+  }
+
+  const keyRecord = await createBackupKeyRecord(input.password, { nowIso: core.nowIso() });
+  const material = toWorkerEncryptionMaterial(keyRecord, B4WORK_VERSION);
+  writeBackupKeyFile(core.dbPath, keyRecord);
+
+  const rollbackKey = () => {
+    if (previousKey) {
+      writeBackupKeyFile(core.dbPath, previousKey);
+    } else {
+      deleteBackupKeyFile(core.dbPath);
+    }
+  };
+
+  let migration: BackupEncryptionMigrationResult | null = null;
+  try {
+    if (input.existingCopies === "encrypt" || input.existingCopies === "delete") {
+      migration = await runOffsiteApplyEncryptionInWorker({
+        dir: validatedTargetDir,
+        mode: input.existingCopies,
+        encryption: material,
+        dbPath: core.dbPath,
+        homeDir: input.homeDir,
+        timeoutMs: input.timeoutMs,
+      });
+    }
+
+    const syncResult = await syncBackupsToOffsiteDir(core, {
+      targetDir: validatedTargetDir,
+      computerName: input.computerName,
+      homeDir: input.homeDir,
+      createIfMissing: isNewOrChangedDir,
+      encrypt: true,
+      keyRecord,
+      signal: input.signal,
+      timeoutMs: input.timeoutMs,
+      recordSync: false,
+    });
+
+    const isReplacingWorkingDir =
+      isNewOrChangedDir && currentConfig.dir !== null && currentConfig.dir !== syncResult.targetDir;
+    if (isReplacingWorkingDir && syncResult.failed.length > 0) {
+      const firstProblem = syncResult.failed[0]?.error;
+      throw new B4WorkError(
+        "VALIDATION",
+        firstProblem
+          ? firstProblem.startsWith("Couldn't ")
+            ? firstProblem
+            : `Couldn't copy backups into that folder: ${firstProblem}`
+          : "Couldn't copy backups into that folder. Your current backup folder was kept.",
+      );
+    }
+
+    const saved = core.setBackupOffsiteConfig(
+      {
+        dir: syncResult.targetDir,
+        ...(input.computerName !== undefined ? { computerName: input.computerName } : {}),
+        ...(input.autoCopy !== undefined ? { autoCopy: input.autoCopy } : {}),
+        encrypt: true,
+      },
+      {
+        ...input.mutationOptions,
+        homeDir: input.homeDir,
+        skipFsValidation: true,
+      },
+    );
+    const hasCopies =
+      syncResult.copied.length > 0 ||
+      syncResult.skipped.length > 0 ||
+      syncResult.copiedFiles > 0 ||
+      (migration ? migration.encryptedBackups > 0 || migration.encryptedFiles > 0 : false);
+    const firstFailure = syncResult.failed[0] ?? migration?.failed[0];
+    const failureCount = syncResult.failed.length + (migration?.failed.length ?? 0);
+    const recorded = core.recordBackupOffsiteSync({
+      syncedAt: syncResult.syncedAt,
+      error: firstFailure ? `${failureCount} not copied. ${firstFailure.error}` : null,
+      hasCopies,
+    });
+
+    return { config: recorded ?? saved, migration, syncResult };
+  } catch (err) {
+    rollbackKey();
+    throw err;
+  }
+}
+
+/**
+ * Disables password encryption for future off-site copies and removes the local `0600` key file.
+ * Existing encrypted copies remain in the off-site folder and can still be restored with their password.
+ */
+export function disableOffsiteBackupEncryption(
+  core: B4WorkCore,
+  options: { mutationOptions?: MutationOptions; homeDir?: string } = {},
+): BackupOffsiteConfig {
+  if (options.mutationOptions?.actor && options.mutationOptions.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user may configure backup encryption");
+  }
+  const updated = core.setBackupOffsiteConfig(
+    { encrypt: false },
+    { ...options.mutationOptions, homeDir: options.homeDir, skipFsValidation: true },
+  );
+  deleteBackupKeyFile(core.dbPath);
+  return updated;
+}
+
 function filterOnlyOffsiteSync(
   offsiteEntries: readonly BackupInfo[],
   localDir: string | null,
   offsiteDir: string,
   localByName: ReadonlyMap<string, BackupInfo>,
   thisComputer: string,
+  encryptEnabled: boolean,
 ): BackupInfo[] {
   const result: BackupInfo[] = [];
   for (const entry of offsiteEntries) {
     if (entry.computerName === thisComputer) {
+      if (entry.encrypted) {
+        const plainName = stripEncryptedBackupSuffix(entry.filename);
+        const localMatch = localByName.get(plainName);
+        if (
+          encryptEnabled &&
+          localMatch &&
+          entry.sizeBytes >= minEncryptedBackupSize(localMatch.sizeBytes)
+        ) {
+          continue;
+        }
+        result.push(entry);
+        continue;
+      }
       const localMatch = localByName.get(entry.filename);
-      if (localMatch && localMatch.sizeBytes === entry.sizeBytes) continue;
+      if (!encryptEnabled && localMatch && localMatch.sizeBytes === entry.sizeBytes) continue;
       result.push(entry);
       continue;
     }
@@ -2331,17 +2686,19 @@ function filterOnlyOffsiteSync(
       continue;
     }
     // Legacy top-level offsite file: hide only if it is identical to a local backup of the same name.
-    const localMatch = localByName.get(entry.filename);
-    if (localMatch && localMatch.sizeBytes === entry.sizeBytes && localDir) {
-      try {
-        if (
-          hashFileSync(join(localDir, entry.filename)) ===
-          hashFileSync(join(offsiteDir, entry.filename))
-        ) {
-          continue;
+    if (!entry.encrypted) {
+      const localMatch = localByName.get(entry.filename);
+      if (localMatch && localMatch.sizeBytes === entry.sizeBytes && localDir) {
+        try {
+          if (
+            hashFileSync(join(localDir, entry.filename)) ===
+            hashFileSync(join(offsiteDir, entry.filename))
+          ) {
+            continue;
+          }
+        } catch {
+          // Keep visible if comparison fails
         }
-      } catch {
-        // Keep visible if comparison fails
       }
     }
     result.push(entry);
@@ -2351,7 +2708,7 @@ function filterOnlyOffsiteSync(
 
 export function getBackupOffsiteStatus(
   core: B4WorkCore,
-  options: { homeDir?: string; platform?: NodeJS.Platform } = {},
+  options: { homeDir?: string; platform?: NodeJS.Platform; noDialogs?: boolean } = {},
 ): BackupOffsiteStatus {
   let config: BackupOffsiteConfig;
   try {
@@ -2369,7 +2726,12 @@ export function getBackupOffsiteStatus(
   const files = core.filesDir ? listFilesWithSizes(core.filesDir) : [];
   const totalFilesBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   const platform = options.platform ?? process.platform;
+  const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
   const copyProgress = getActiveOffsiteSyncProgress(config.dir, options.homeDir);
+  const encryptEnabled = Boolean(config.encrypt);
+  const keyRecord = readBackupKeyFile(core.dbPath);
+  const masterKey = keyRecord ? Buffer.from(keyRecord.key, "base64") : null;
+  const encryptionKeyPresent = keyRecord !== null;
 
   let destinationAccessible = false;
   let statusError: string | null = null;
@@ -2387,27 +2749,40 @@ export function getBackupOffsiteStatus(
       statusError = access.reason;
     }
     if (destinationAccessible && existsSync(config.dir)) {
-      for (const entry of localBackups) {
-        const dstPath = join(config.dir, thisComputer, entry.filename);
-        try {
-          const lst = lstatSync(dstPath);
-          if (!lst.isSymbolicLink() && lst.isFile() && lst.size === entry.sizeBytes) {
-            syncedFilenames.push(entry.filename);
+      if (!encryptEnabled || masterKey) {
+        for (const entry of localBackups) {
+          const targetFilename = encryptEnabled ? `${entry.filename}.enc` : entry.filename;
+          const dstPath = join(config.dir, thisComputer, targetFilename);
+          try {
+            const lst = lstatSync(dstPath);
+            const sizeMatches = encryptEnabled
+              ? lst.size >= minEncryptedBackupSize(entry.sizeBytes)
+              : lst.size === entry.sizeBytes;
+            if (!lst.isSymbolicLink() && lst.isFile() && sizeMatches) {
+              syncedFilenames.push(entry.filename);
+            }
+          } catch {
+            // Not copied yet
           }
-        } catch {
-          // Not copied yet
         }
-      }
-      // Check known attachment filenames via lstat rather than listing `files/` with readdir.
-      const filesDirPath = join(config.dir, "files");
-      for (const file of files) {
-        try {
-          const lst = lstatSync(join(filesDirPath, file.filename));
-          if (!lst.isSymbolicLink() && lst.isFile() && lst.size === file.sizeBytes) {
-            syncedFiles += 1;
+        // Check known attachment filenames via lstat rather than listing `files/` with readdir.
+        const filesDirPath = join(config.dir, "files");
+        for (const file of files) {
+          try {
+            const targetFile =
+              encryptEnabled && masterKey
+                ? encryptedAttachmentFilename(masterKey, file.filename)
+                : file.filename;
+            const lst = lstatSync(join(filesDirPath, targetFile));
+            const sizeMatches = encryptEnabled
+              ? lst.size >= minEncryptedAttachmentSize(file.filename, file.sizeBytes)
+              : lst.size === file.sizeBytes;
+            if (!lst.isSymbolicLink() && lst.isFile() && sizeMatches) {
+              syncedFiles += 1;
+            }
+          } catch {
+            // Not copied yet
           }
-        } catch {
-          // Not copied yet
         }
       }
       const allOffsite = listBackups(core.dbPath, config.dir, {
@@ -2420,6 +2795,7 @@ export function getBackupOffsiteStatus(
         config.dir,
         localByName,
         thisComputer,
+        encryptEnabled,
       );
     }
   }
@@ -2435,7 +2811,8 @@ export function getBackupOffsiteStatus(
     totalFilesBytes,
     syncedFiles,
     destinationAccessible,
-    canPickFolder: platform === "darwin",
+    canPickFolder: platform === "darwin" && !dialogsDisabled,
+    encryptionKeyPresent,
     ...(statusError ? { statusError } : {}),
     ...(copyProgress ? { copyProgress } : {}),
   };
@@ -2448,7 +2825,12 @@ export function getBackupOffsiteStatus(
  */
 export async function getBackupOffsiteStatusAsync(
   core: B4WorkCore,
-  options: { homeDir?: string; platform?: NodeJS.Platform; timeoutMs?: number } = {},
+  options: {
+    homeDir?: string;
+    platform?: NodeJS.Platform;
+    timeoutMs?: number;
+    noDialogs?: boolean;
+  } = {},
 ): Promise<BackupOffsiteStatus> {
   let config: BackupOffsiteConfig;
   try {
@@ -2464,7 +2846,13 @@ export async function getBackupOffsiteStatusAsync(
   const files = core.filesDir ? listFilesWithSizes(core.filesDir) : [];
   const totalFilesBytes = files.reduce((sum, file) => sum + file.sizeBytes, 0);
   const platform = options.platform ?? process.platform;
+  const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
   const timeoutMs = options.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS;
+  const encryptEnabled = Boolean(config.encrypt);
+  const keyRecord = readBackupKeyFile(core.dbPath);
+  const encryptionKeyPresent = keyRecord !== null;
+  const encryptionMaterial =
+    encryptEnabled && keyRecord ? toWorkerEncryptionMaterial(keyRecord, B4WORK_VERSION) : undefined;
 
   let destinationAccessible = false;
   let statusError: string | null = null;
@@ -2484,6 +2872,8 @@ export async function getBackupOffsiteStatusAsync(
       localDir,
       localBackups: localBackups.map((b) => ({ filename: b.filename, sizeBytes: b.sizeBytes })),
       localFiles: files,
+      encrypt: encryptEnabled,
+      encryption: encryptionMaterial,
       timeoutMs,
     });
     destinationAccessible = workerRes.destinationAccessible;
@@ -2507,7 +2897,8 @@ export async function getBackupOffsiteStatusAsync(
     totalFilesBytes,
     syncedFiles,
     destinationAccessible,
-    canPickFolder: platform === "darwin",
+    canPickFolder: platform === "darwin" && !dialogsDisabled,
+    encryptionKeyPresent: hasBackupKeyFile(core.dbPath) && encryptionKeyPresent,
     ...(statusError ? { statusError } : {}),
     ...(filesCountUnknown ? { filesCountUnknown: true } : {}),
     ...(copyProgress ? { copyProgress } : {}),

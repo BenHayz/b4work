@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startApp } from "./support/app.mjs";
-import { pickFromRowMenu, waitUntil } from "./support/lists.mjs";
+import { pickFromRowMenu, shows, waitUntil } from "./support/lists.mjs";
 
 /** A project of its own, with some items in it. */
 async function addSpace(api, ...titles) {
@@ -50,13 +50,13 @@ test("a cycle is planned, worked on and finished, and the next one goes on with 
   await pickFromRowMenu(page, "Sprint 1", "Finish...");
   const dialog = page.getByRole("dialog", { name: "Finish “Sprint 1”" });
   await dialog.getByText("2 items are still open.").waitFor();
-  assert.equal(await dialog.getByLabel("Name").inputValue(), "Sprint 2");
+  await shows(() => dialog.getByLabel("Name").inputValue(), "Sprint 2");
   await dialog.getByRole("button", { name: "Finish cycle" }).click();
   const message = page.getByRole("status").filter({ hasText: "moved 2 items to “Sprint 2”" });
   await message.waitFor();
   await page.getByRole("button", { name: "Sprint 2", expanded: true }).waitFor();
   await page.getByText("Finished (1)").waitFor();
-  assert.deepEqual(await saved(), {
+  await shows(saved, {
     "Sprint 1": ["completed", "Draw the logo"],
     "Sprint 2": ["active", "Choose photos", "Write the text"],
   });
@@ -64,7 +64,7 @@ test("a cycle is planned, worked on and finished, and the next one goes on with 
   // One step takes all of it back
   await message.getByRole("button", { name: "Undo" }).click();
   await page.getByRole("button", { name: "Sprint 1", expanded: true }).waitFor();
-  assert.deepEqual(await saved(), {
+  await shows(saved, {
     "Sprint 1": ["active", "Choose photos", "Draw the logo", "Write the text"],
   });
 
@@ -110,7 +110,7 @@ test("a cycle whose time is up asks on Today what happens to the rest, also on a
   await dialog.getByRole("button", { name: "Finish cycle" }).tap();
   await dialog.waitFor({ state: "detached" });
   await part.waitFor({ state: "detached" });
-  assert.deepEqual(await saved(), {
+  await shows(saved, {
     Launch: ["active", "Choose photos"],
     "The first version": ["completed"],
   });

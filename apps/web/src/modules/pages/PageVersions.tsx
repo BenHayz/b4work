@@ -1,5 +1,6 @@
 import type { PageRevision } from "@b4work/contracts";
 import { actorName } from "@b4work/contracts/agents";
+import { applyDiffHunk } from "@b4work/contracts/textDiff";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { BackupNotice, type BackupNoticeInfo } from "../../history/BackupNotice.tsx";
@@ -8,23 +9,37 @@ import { formatMoment } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
 import { Bidi } from "../../ui/BidiText.tsx";
-import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { LoadError } from "../../ui/LoadError.tsx";
+import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { TextChanges } from "./TextChanges.tsx";
 
 const MOST_SHOWN = 50;
 
-/** The versions of a page: what each one changed, and a way back to it. */
+type VersionViewMode = "changes" | "diffNow" | "full";
+
+const TAKE_BACK_BUTTON =
+  "inline-flex shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-elevated px-2 py-0.5 text-xs font-medium text-ink-primary transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40";
+
+/** The versions of a page: what each one changed, how it differs from now, full text, and restore. */
 export function PageVersions(props: {
   pageId: string;
+  currentTitle: string;
+  currentContentMd: string;
   onGoBack: (version: PageRevision) => Promise<void>;
+  onTakeBackPart?: (patch: { title?: string; contentMd?: string }) => Promise<string>;
+  onUndoTakeBack?: (batchId: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const { pageId, onClose } = props;
+  const { pageId, currentTitle, currentContentMd, onClose } = props;
   const queryClient = useQueryClient();
   const copyText = useCopyText();
   const [chosenId, setChosenId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<VersionViewMode>("changes");
+  const [lastTakenBack, setLastTakenBack] = useState<{ batchId: string; label: string } | null>(
+    null,
+  );
   const [versionToRemove, setVersionToRemove] = useState<PageRevision | null>(null);
   const [backupNotice, setBackupNotice] = useState<BackupNoticeInfo | null>(null);
   const { data, isError, refetch } = useQuery({
@@ -39,10 +54,39 @@ export function PageVersions(props: {
   );
   const chosen = versions[index];
   const before = versions[index + 1];
+  const isLatest = index === 0;
+  const effectiveMode: VersionViewMode = isLatest && viewMode === "diffNow" ? "changes" : viewMode;
 
   const goBack = useMutation({
     mutationFn: props.onGoBack,
     onSuccess: onClose,
+    meta: { showsOwnError: true },
+  });
+
+  const takeBack = useMutation({
+    mutationFn: async (input: {
+      versionId: string;
+      patch: { title?: string; contentMd?: string };
+      label: string;
+    }) => {
+      if (!props.onTakeBackPart) return null;
+      setChosenId(input.versionId);
+      const batchId = await props.onTakeBackPart(input.patch);
+      return { batchId, label: input.label };
+    },
+    onSuccess: (result) => {
+      if (result) setLastTakenBack(result);
+    },
+    meta: { showsOwnError: true },
+  });
+
+  const undoTakeBack = useMutation({
+    mutationFn: async (batchId: string) => {
+      await props.onUndoTakeBack?.(batchId);
+    },
+    onSuccess: () => {
+      setLastTakenBack(null);
+    },
     meta: { showsOwnError: true },
   });
 
@@ -62,7 +106,15 @@ export function PageVersions(props: {
     },
   });
 
-  const busy = goBack.isPending || removeVersion.isPending;
+  const busy =
+    goBack.isPending || takeBack.isPending || undoTakeBack.isPending || removeVersion.isPending;
+
+  const sectionLabel =
+    effectiveMode === "diffNow"
+      ? "Different from now"
+      : effectiveMode === "full"
+        ? "Full text of this version"
+        : "What this version changed";
 
   return (
     <>
@@ -82,7 +134,7 @@ export function PageVersions(props: {
               >
                 Copy
               </button>
-              {index > 0 && (
+              {!isLatest && (
                 <>
                   <button
                     type="button"
@@ -143,36 +195,176 @@ export function PageVersions(props: {
                 </li>
               ))}
             </ul>
-            <section
-              aria-label="What this version changed"
-              className="max-h-[50dvh] min-h-36 overflow-y-auto rounded-md border border-border-subtle bg-surface-base"
-            >
-              {before && before.title !== chosen.title && (
-                <p className="border-b border-border-subtle px-3 py-2 text-xs">
-                  New title:{" "}
-                  <del className="text-ink-muted">
-                    <Bidi className="b4-bidi">{before.title}</Bidi>
-                  </del>{" "}
-                  <ins className="text-ink-primary no-underline">
-                    <Bidi className="b4-bidi">{chosen.title}</Bidi>
-                  </ins>
-                </p>
+            <div className="flex min-w-0 flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <SegmentedControl
+                  label="Show version as"
+                  value={effectiveMode}
+                  options={
+                    isLatest
+                      ? [
+                          { value: "changes", label: "What it changed" },
+                          { value: "full", label: "Full text" },
+                        ]
+                      : [
+                          { value: "changes", label: "What it changed" },
+                          { value: "diffNow", label: "Different from now" },
+                          { value: "full", label: "Full text" },
+                        ]
+                  }
+                  onChange={setViewMode}
+                />
+              </div>
+              {lastTakenBack && props.onUndoTakeBack && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-card px-3 py-1.5 text-xs text-ink-primary"
+                >
+                  <span>{lastTakenBack.label}</span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => undoTakeBack.mutate(lastTakenBack.batchId)}
+                    className={QUIET_BUTTON}
+                  >
+                    Undo
+                  </button>
+                </div>
               )}
-              {!before ? (
-                <p className="b4-bidi px-3 py-2 text-xs whitespace-pre-wrap text-ink-primary">
-                  {chosen.contentMd.trim() ? chosen.contentMd : "The page started empty."}
-                </p>
-              ) : before.contentMd === chosen.contentMd ? (
-                <p className="px-3 py-2 text-xs">The text stayed the same.</p>
-              ) : (
-                <TextChanges key={chosen.id} before={before.contentMd} after={chosen.contentMd} />
-              )}
-            </section>
+              <section
+                aria-label={sectionLabel}
+                className="max-h-[50dvh] min-h-36 overflow-y-auto rounded-md border border-border-subtle bg-surface-base"
+              >
+                {effectiveMode === "changes" && (
+                  <>
+                    {before && before.title !== chosen.title && (
+                      <p className="border-b border-border-subtle px-3 py-2 text-xs">
+                        New title:{" "}
+                        <del className="text-ink-muted">
+                          <Bidi className="b4-bidi">{before.title}</Bidi>
+                        </del>{" "}
+                        <ins className="text-ink-primary no-underline">
+                          <Bidi className="b4-bidi">{chosen.title}</Bidi>
+                        </ins>
+                      </p>
+                    )}
+                    {!before ? (
+                      <p className="b4-bidi select-text px-3 py-2 text-xs whitespace-pre-wrap text-ink-primary">
+                        {chosen.contentMd.trim() ? chosen.contentMd : "The page started empty."}
+                      </p>
+                    ) : before.contentMd === chosen.contentMd ? (
+                      <p className="px-3 py-2 text-xs">The text stayed the same.</p>
+                    ) : (
+                      <TextChanges
+                        key={chosen.id}
+                        before={before.contentMd}
+                        after={chosen.contentMd}
+                      />
+                    )}
+                  </>
+                )}
+
+                {effectiveMode === "diffNow" && (
+                  <>
+                    {chosen.title !== currentTitle && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3 py-2 text-xs">
+                        <p className="min-w-0 flex-1">
+                          Title:{" "}
+                          <del className="text-ink-muted">
+                            <Bidi className="b4-bidi">{currentTitle}</Bidi>
+                          </del>{" "}
+                          <ins className="text-ink-primary no-underline">
+                            <Bidi className="b4-bidi">{chosen.title}</Bidi>
+                          </ins>
+                        </p>
+                        {props.onTakeBackPart && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              takeBack.mutate({
+                                versionId: chosen.id,
+                                patch: { title: chosen.title },
+                                label: "Took the old title back.",
+                              })
+                            }
+                            className={TAKE_BACK_BUTTON}
+                          >
+                            Take this back
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {currentContentMd === chosen.contentMd ? (
+                      <p className="px-3 py-2 text-xs">
+                        {chosen.title === currentTitle
+                          ? "This version matches the page now."
+                          : "The text is the same as now."}
+                      </p>
+                    ) : (
+                      <>
+                        <p className="border-b border-border-subtle px-3 py-1.5 text-xs text-ink-muted">
+                          Red lines are in the page now; green lines are from this version.
+                        </p>
+                        <TextChanges
+                          key={`${chosen.id}-now`}
+                          before={currentContentMd}
+                          after={chosen.contentMd}
+                          renderHunkAction={
+                            props.onTakeBackPart
+                              ? (hunk) => (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      takeBack.mutate({
+                                        versionId: chosen.id,
+                                        patch: {
+                                          contentMd: applyDiffHunk(currentContentMd, hunk),
+                                        },
+                                        label: "Took that part back.",
+                                      })
+                                    }
+                                    className={TAKE_BACK_BUTTON}
+                                  >
+                                    Take this back
+                                  </button>
+                                )
+                              : undefined
+                          }
+                        />
+                      </>
+                    )}
+                  </>
+                )}
+
+                {effectiveMode === "full" && (
+                  <>
+                    <h3 className="b4-bidi border-b border-border-subtle px-3 py-2 text-xs font-semibold text-ink-primary">
+                      {chosen.title}
+                    </h3>
+                    <div className="b4-bidi select-text break-words whitespace-pre-wrap px-3 py-2 text-xs leading-relaxed text-ink-primary">
+                      {chosen.contentMd.trim() ? chosen.contentMd : "This version was empty."}
+                    </div>
+                  </>
+                )}
+              </section>
+            </div>
           </div>
         )}
         {goBack.isError && (
           <p role="alert" className="text-danger">
             Could not go back to this version. {goBack.error.message}
+          </p>
+        )}
+        {takeBack.isError && (
+          <p role="alert" className="text-danger">
+            Could not take that part back. {takeBack.error.message}
+          </p>
+        )}
+        {undoTakeBack.isError && (
+          <p role="alert" className="text-danger">
+            Could not undo that change. {undoTakeBack.error.message}
           </p>
         )}
       </Dialog>

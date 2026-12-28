@@ -613,6 +613,7 @@ export interface SubmitProposalResult {
   autoApproved: boolean;
   standingOrderId: string | null;
   batchId: string | null;
+  executionResult?: unknown;
 }
 
 /**
@@ -702,8 +703,10 @@ export function submitProposal(
     };
 
     try {
+      let executionResult: unknown;
       const updated = ctx.conn.transaction(() => {
-        const result = executor(proposal, execOptions);
+        executionResult = executor(proposal, execOptions);
+        const result = executionResult;
         const now = ctx.nowIso();
         const resultObj =
           result && typeof result === "object"
@@ -747,6 +750,7 @@ export function submitProposal(
         autoApproved: true,
         standingOrderId: matchedOrder.id,
         batchId,
+        executionResult,
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -2275,10 +2279,17 @@ function computeSingleProposalDiff(
     };
   }
 
-  if (cmd === "items.bulk_update" || cmd === "items.bulk_delete" || cmd === "board.reorder_items") {
+  if (
+    cmd === "items.bulk_update" ||
+    cmd === "items.bulk_delete" ||
+    cmd === "board.reorder_items" ||
+    cmd === "items.reorder_subtasks"
+  ) {
     const moves = Array.isArray(payload.moves) ? (payload.moves as Array<{ id?: unknown }>) : [];
     const ids = readPayloadIds(
-      cmd === "board.reorder_items" ? moves.map((move) => move.id) : payload.ids,
+      cmd === "board.reorder_items" || cmd === "items.reorder_subtasks"
+        ? moves.map((move) => move.id)
+        : payload.ids,
     );
     const total = ids.length;
     const patch =
@@ -3182,8 +3193,24 @@ function computeSingleProposalDiff(
       };
     }
     if (cmd === "habits.log") {
-      const dateKey = getStringProp(payload, "dateKey");
-      if (dateKey) fields.push({ field: "dateKey", label: "Date", before: null, after: dateKey });
+      const rawDateKeys = Array.isArray(payload.dateKeys)
+        ? Array.from(
+            new Set(
+              payload.dateKeys.filter((d): d is string => typeof d === "string" && d.length > 0),
+            ),
+          ).sort()
+        : [];
+      if (rawDateKeys.length > 1) {
+        fields.push({
+          field: "dateKeys",
+          label: "Dates",
+          before: null,
+          after: rawDateKeys.join(", "),
+        });
+      } else {
+        const dateKey = rawDateKeys[0] ?? getStringProp(payload, "dateKey");
+        if (dateKey) fields.push({ field: "dateKey", label: "Date", before: null, after: dateKey });
+      }
       if (typeof payload.completed === "boolean") {
         fields.push({
           field: "completed",
@@ -3203,7 +3230,7 @@ function computeSingleProposalDiff(
       appendUnhandledPayloadFields(
         fields,
         payload,
-        new Set(["dateKey", "completed", "note"]),
+        new Set(["dateKey", "dateKeys", "completed", "note"]),
         nameOf,
       );
       return {

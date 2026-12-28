@@ -316,32 +316,58 @@ export function listBatches(
   const fieldDefSpaceById = new Map<string, string | null>();
   const focusSpaceById = new Map<string, string | null>();
 
-  if (options.spaceId) {
-    const collectIds = (type: string): string[] =>
-      Array.from(
-        new Set(allEventRows.filter((r) => r.entity_type === type).map((r) => r.entity_id)),
-      );
-    const loadSpaceMap = (
-      ids: readonly string[],
-      sqlBuilder: (placeholders: string) => string,
-      target: Map<string, string | null>,
-    ) => {
-      for (let start = 0; start < ids.length; start += 400) {
-        const chunk = ids.slice(start, start + 400);
-        const placeholders = chunk.map(() => "?").join(", ");
-        const rows = ctx.conn.db.prepare(sqlBuilder(placeholders)).all(...chunk) as Array<{
-          id: string;
-          space_id: string | null;
-        }>;
-        for (const r of rows) target.set(r.id, r.space_id);
-      }
-    };
+  const loadSpaceMap = (
+    ids: readonly string[],
+    sqlBuilder: (placeholders: string) => string,
+    target: Map<string, string | null>,
+  ) => {
+    for (let start = 0; start < ids.length; start += 400) {
+      const chunk = ids.slice(start, start + 400);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = ctx.conn.db.prepare(sqlBuilder(placeholders)).all(...chunk) as Array<{
+        id: string;
+        space_id: string | null;
+      }>;
+      for (const r of rows) target.set(r.id, r.space_id);
+    }
+  };
+  const collectIds = (type: string): string[] =>
+    Array.from(new Set(allEventRows.filter((r) => r.entity_type === type).map((r) => r.entity_id)));
 
-    loadSpaceMap(
-      collectIds("item"),
-      (ph) => `SELECT id, space_id FROM items WHERE id IN (${ph})`,
-      itemSpaceById,
-    );
+  // Always load item -> space_id (in 1 query per 400 IDs) so uniform batch summaries can name the Space
+  loadSpaceMap(
+    collectIds("item"),
+    (ph) => `SELECT id, space_id FROM items WHERE id IN (${ph})`,
+    itemSpaceById,
+  );
+
+  const spaceNameById = new Map<string, string>(
+    (
+      ctx.conn.db.prepare("SELECT id, name FROM spaces").all() as Array<{
+        id: string;
+        name: string;
+      }>
+    ).map((r) => [r.id, r.name]),
+  );
+  const statusGroupById = new Map<string, string>(
+    (
+      ctx.conn.db.prepare('SELECT id, "group" FROM statuses').all() as Array<{
+        id: string;
+        group: string;
+      }>
+    ).map((r) => [r.id, r.group]),
+  );
+  const habitTitleById = new Map<string, string>();
+  const habitIds = collectIds("habit");
+  for (let start = 0; start < habitIds.length; start += 400) {
+    const chunk = habitIds.slice(start, start + 400);
+    const rows = ctx.conn.db
+      .prepare(`SELECT id, title FROM habits WHERE id IN (${chunk.map(() => "?").join(", ")})`)
+      .all(...chunk) as Array<{ id: string; title: string }>;
+    for (const r of rows) habitTitleById.set(r.id, r.title);
+  }
+
+  if (options.spaceId) {
     loadSpaceMap(
       collectIds("comment"),
       (ph) =>
@@ -491,7 +517,12 @@ export function listBatches(
       undoableCount,
       redoableCount,
       isFullyUndone: effectivelyFullyUndone,
-      summary: summarizeBatch(mapped),
+      summary: summarizeBatch(mapped, {
+        itemSpaceById,
+        spaceNameById,
+        statusGroupById,
+        habitTitleById,
+      }),
       firstCreatedAt: first.createdAt,
       lastCreatedAt: last.createdAt,
       ...(undoPreview ? { undoPreview } : {}),
@@ -1015,6 +1046,17 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         row.patch_before_json?.includes(id) &&
         !row.patch_after_json?.includes(id),
     );
+  const listItemsThatLostCycle = () =>
+    others.filter((row) => {
+      if (row.action !== "item.updated") return false;
+      const beforeObj = row.patch_before_json
+        ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+        : null;
+      const afterObj = row.patch_after_json
+        ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+        : null;
+      return beforeObj?.cycleId === id && afterObj?.cycleId !== id;
+    });
 
   switch (change.action) {
     case "event.undone": {
@@ -1071,7 +1113,12 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         )
         .all(id) as Array<{ id: string }>;
       const ids = new Set(subtasks.map((subtask) => subtask.id));
-      return others.filter((row) => row.action === "item.deleted" && ids.has(row.entity_id));
+      return others.filter(
+        (row) =>
+          (row.action === "item.deleted" && ids.has(row.entity_id)) ||
+          (row.action === "cycle.updated" &&
+            Boolean(row.patch_after_json?.includes('"status":"completed"'))),
+      );
     }
     case "item.restored": {
       const subtasks = ctx.conn.db
@@ -1091,11 +1138,23 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       if (!parsedAfter) return [];
       const movedSpace = "spaceId" in parsedAfter;
       const changedArchive = "archivedAt" in parsedAfter;
+      const changedCycle = "cycleId" in parsedAfter;
       const nextStatusId = typeof parsedAfter.statusId === "string" ? parsedAfter.statusId : null;
+      const changedStatus = "statusId" in parsedAfter;
       const canceled = Boolean(nextStatusId && getStatus(ctx, nextStatusId)?.group === "canceled");
       const shiftedDates = "scheduledFor" in parsedAfter || "dueAt" in parsedAfter;
-      const completed = "completedAt" in parsedAfter && parsedAfter.completedAt !== null;
-      if (!movedSpace && !changedArchive && !canceled && !shiftedDates && !completed) return [];
+      const changedCompletion = "completedAt" in parsedAfter;
+      const completed = changedCompletion && parsedAfter.completedAt !== null;
+      if (
+        !movedSpace &&
+        !changedArchive &&
+        !changedCycle &&
+        !changedStatus &&
+        !canceled &&
+        !shiftedDates &&
+        !changedCompletion
+      )
+        return [];
       const subtasks = ctx.conn.db
         .prepare(
           `WITH RECURSIVE below(id) AS (
@@ -1175,6 +1234,13 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         ) {
           return true;
         }
+        if (
+          (changedCompletion || changedStatus || changedArchive || changedCycle || movedSpace) &&
+          row.action === "cycle.updated" &&
+          row.patch_after_json?.includes('"status":"completed"')
+        ) {
+          return true;
+        }
         if (row.action !== "item.updated" || !ids.has(row.entity_id) || !row.patch_after_json) {
           return false;
         }
@@ -1203,17 +1269,21 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       }
       return listItemsThatLostIt();
     case "cycle.deleted":
-      return listItemsThatLostIt();
+      return listItemsThatLostCycle();
     case "cycle.restored":
-      return others.filter(
-        (row) =>
-          row.action === "item.updated" &&
-          Boolean(row.patch_after_json?.includes(id)) &&
-          !row.patch_before_json?.includes(id),
-      );
+      return others.filter((row) => {
+        if (row.action !== "item.updated") return false;
+        const beforeObj = row.patch_before_json
+          ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+          : null;
+        const afterObj = row.patch_after_json
+          ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+          : null;
+        return afterObj?.cycleId === id && beforeObj?.cycleId !== id;
+      });
     case "cycle.updated":
       // Finishing a cycle moves its open items
-      return after?.includes('"status":"completed"') ? listItemsThatLostIt() : [];
+      return after?.includes('"status":"completed"') ? listItemsThatLostCycle() : [];
     case "space.restored":
       return others.filter((row) => row.action === "item.updated");
     case "status.deleted":
@@ -1391,10 +1461,96 @@ function formatNonUndoableSummary(eventSummary: string): string {
   return `“${cleaned}” can’t be undone with ⌘Z`;
 }
 
-/** What a batch did, in the words of the change that the others go with. */
-function summarizeBatch(
-  rows: ReadonlyArray<{ summary: string; actorType?: string; actorId?: string }>,
+interface BatchSummaryRow {
+  summary: string;
+  actorType?: string;
+  actorId?: string;
+  action?: string;
+  entityType?: string;
+  entityId?: string;
+  patchBefore?: Record<string, unknown> | null;
+  patchAfter?: Record<string, unknown> | null;
+}
+
+interface BatchSummaryLookup {
+  itemSpaceById?: ReadonlyMap<string, string | null>;
+  spaceNameById?: ReadonlyMap<string, string>;
+  statusGroupById?: ReadonlyMap<string, string>;
+  habitTitleById?: ReadonlyMap<string, string>;
+}
+
+type UniformItemUpdateKind =
+  "archive" | "unarchive" | "complete" | "reopen" | "cancel" | "later" | "move" | "schedule";
+
+function classifyUniformItemUpdate(
+  row: BatchSummaryRow,
+  statusGroupById?: ReadonlyMap<string, string>,
+): UniformItemUpdateKind | null {
+  if (row.entityType !== "item" || row.action !== "item.updated" || !row.patchAfter) return null;
+  const before = row.patchBefore;
+  const after = row.patchAfter;
+  if (typeof after.archivedAt === "string" && after.archivedAt.length > 0 && !before?.archivedAt) {
+    return "archive";
+  }
+  if (after.archivedAt === null && typeof before?.archivedAt === "string") {
+    return "unarchive";
+  }
+  if (
+    typeof after.completedAt === "string" &&
+    after.completedAt.length > 0 &&
+    !before?.completedAt
+  ) {
+    return "complete";
+  }
+  if (after.completedAt === null && typeof before?.completedAt === "string") {
+    return "reopen";
+  }
+  if (typeof after.statusId === "string" && statusGroupById?.get(after.statusId) === "canceled") {
+    return "cancel";
+  }
+  if (after.waitingOn === "date" && before?.waitingOn !== "date") {
+    return "later";
+  }
+  if (
+    "spaceId" in after &&
+    (typeof after.spaceId === "string" || after.spaceId === null) &&
+    after.spaceId !== before?.spaceId
+  ) {
+    return "move";
+  }
+  if (typeof after.scheduledFor === "string" && after.scheduledFor.length > 0) {
+    return "schedule";
+  }
+  return null;
+}
+
+function uniformSpaceSuffix(
+  rows: readonly BatchSummaryRow[],
+  lookup: BatchSummaryLookup | undefined,
 ): string {
+  if (!lookup?.spaceNameById) return "";
+  const spaceIds = new Set<string | null>();
+  for (const row of rows) {
+    let spaceId: string | null | undefined;
+    if (row.patchAfter && "spaceId" in row.patchAfter) {
+      const raw = row.patchAfter.spaceId;
+      if (typeof raw === "string" || raw === null) spaceId = raw;
+    }
+    if (spaceId === undefined && row.entityId && lookup.itemSpaceById?.has(row.entityId)) {
+      spaceId = lookup.itemSpaceById.get(row.entityId);
+    }
+    if (spaceId === undefined) return "";
+    spaceIds.add(spaceId);
+    if (spaceIds.size > 1) return "";
+  }
+  const [onlySpaceId] = spaceIds;
+  if (!onlySpaceId) return "";
+  const name = lookup.spaceNameById.get(onlySpaceId);
+  return name ? ` in ${name}` : "";
+}
+
+/** What a batch did, in the words of the change that the others go with. */
+function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSummaryLookup): string {
   const [first] = rows;
   const last = rows.at(-1);
   if (!first || !last) return "batch";
@@ -1435,6 +1591,73 @@ function summarizeBatch(
       ? `Completed "${updatedMatch[1]}" and its next occurrence (${countOf(extraSubtasks, "subtask")})`
       : `Completed "${updatedMatch[1]}" and its next occurrence`;
   }
+
+  // When a batch holds multiple changes of the exact same kind (ignoring a trailing proposal
+  // execution marker), summarize what actually happened instead of `Updated "Item 1" (+59 more)`.
+  const nonApproval = rows.filter((r) => r.action !== "proposal.executed");
+  const effective = nonApproval.length > 0 ? nonApproval : rows;
+  if (effective.length >= 2) {
+    const kinds = effective.map((row) => classifyUniformItemUpdate(row, lookup?.statusGroupById));
+    const firstKind = kinds[0];
+    if (firstKind !== null && kinds.every((k) => k === firstKind)) {
+      const count = countOf(effective.length, "item");
+      const inSpace = uniformSpaceSuffix(effective, lookup);
+      switch (firstKind) {
+        case "archive":
+          return `Archived ${count}${inSpace}`;
+        case "unarchive":
+          return `Brought ${count} back from the archive${inSpace}`;
+        case "complete":
+          return `Finished ${count}${inSpace}`;
+        case "reopen":
+          return `Reopened ${count}${inSpace}`;
+        case "cancel":
+          return `Canceled ${count}${inSpace}`;
+        case "later":
+          return `Put ${count} off to Later${inSpace}`;
+        case "schedule":
+          return `Planned ${count}${inSpace}`;
+        case "move": {
+          const dests = new Set(
+            effective.map((r) => (r.patchAfter?.spaceId as string | null | undefined) ?? null),
+          );
+          if (dests.size === 1) {
+            const [destId] = dests;
+            if (destId === null) return `Took ${count} out of their Space`;
+            if (destId) {
+              const destName = lookup?.spaceNameById?.get(destId);
+              if (destName) return `Moved ${count} to ${destName}`;
+            }
+          }
+          return `Moved ${count}`;
+        }
+      }
+    }
+
+    if (effective.every((r) => r.entityType === "item" && r.action === "item.deleted")) {
+      return `Deleted ${countOf(effective.length, "item")}${uniformSpaceSuffix(effective, lookup)}`;
+    }
+    if (
+      effective.every(
+        (r) => r.entityType === "item" && r.action === "item.created" && !r.patchAfter?.parentId,
+      )
+    ) {
+      return `Added ${countOf(effective.length, "item")}${uniformSpaceSuffix(effective, lookup)}`;
+    }
+    if (effective.every((r) => r.entityType === "habit" && r.action === "habit.logged")) {
+      const habitIds = new Set(effective.map((r) => r.entityId));
+      const states = new Set(effective.map((r) => Boolean(r.patchAfter?.completed)));
+      if (habitIds.size === 1 && states.size === 1) {
+        const [habitId] = habitIds;
+        const [done] = states;
+        const title = habitId ? lookup?.habitTitleById?.get(habitId) : undefined;
+        if (title) {
+          return `${done ? "Checked off" : "Unchecked"} "${title}" for ${countOf(effective.length, "day")}`;
+        }
+      }
+    }
+  }
+
   return rows.length === 1 ? first.summary : `${first.summary} (+${rows.length - 1} more)`;
 }
 

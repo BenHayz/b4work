@@ -188,11 +188,14 @@ describe("Lists and boards", () => {
       expect(shownItems()).toEqual(["Typo"]);
     });
 
-    it("never hide everything because of a label that was deleted since", async () => {
+    it("surfaces a deleted label filter instead of silently widening to everything (#47)", async () => {
       openSpace({ items: ITEMS, savedViews: [savedView("Old", { labelIds: ["deleted"] })] });
       await screen.findByText("Crash");
-      fireEvent.click(button("Old"));
-      expect(button("Old").getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(button(/^Old/));
+      expect(button(/^Old/).getAttribute("aria-pressed")).toBe("true");
+      expect(shownItems()).toEqual([]);
+      expect(screen.getByText(/filters by a deleted label/i)).toBeTruthy();
+      fireEvent.click(button("Remove deleted filter"));
       expect(shownItems()).toHaveLength(3);
     });
 
@@ -795,9 +798,9 @@ describe("Lists and boards", () => {
       );
       const groupCounts = {
         status: { todo: 150, doing: 50, done: 300 },
-        priority: { urgent: 50, high: 150, low: 300 },
-        waitingOn: { none: 500 },
-        schedule: { none: 500 },
+        priority: { urgent: 50, high: 150, done: 300 },
+        waitingOn: { none: 200, done: 300 },
+        schedule: { none: 200, done: 300 },
       };
       const entry = makeSpace("app", "App");
       const listItems = vi.spyOn(api, "listItems").mockImplementation(async (params) => {
@@ -829,12 +832,12 @@ describe("Lists and boards", () => {
         expect.objectContaining({ spaceId: "app", statusId: ["done"], offset: 0 }),
       );
 
-      // Grouping by priority also shows real server totals including partially loaded groups
+      // Grouping by priority also shows real server totals including partially loaded groups (with Done separated)
       fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "priority" } });
       expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
         "Urgent50",
         "High75 of 150",
-        "Low2 of 300",
+        "Done2 of 300",
       ]);
     });
 
@@ -934,12 +937,13 @@ describe("Lists and boards", () => {
           completedAt: "2026-12-20T09:00:00.000Z",
         }),
       );
-      const allHigh = [...openLoaded, ...openMissing, ...doneHigh];
+      const openHigh = [...openLoaded, ...openMissing];
+      const allHigh = [...openHigh, ...doneHigh];
       const groupCounts = {
         status: { todo: 150, done: 100 },
-        priority: { high: 250 },
-        waitingOn: { none: 250 },
-        schedule: { none: 250 },
+        priority: { high: 150, done: 100 },
+        waitingOn: { none: 150, done: 100 },
+        schedule: { none: 150, done: 100 },
       };
       const entry = makeSpace("app", "App");
       const listItems = vi.spyOn(api, "listItems").mockImplementation(async (params) => {
@@ -954,11 +958,12 @@ describe("Lists and boards", () => {
           };
         }
         if (params?.priority?.length === 1 && params.priority[0] === "high") {
-          const slice = allHigh.slice(offset, offset + limit);
+          const source = params.includeCompleted === false ? openHigh : allHigh;
+          const slice = source.slice(offset, offset + limit);
           return {
             ...itemPage(slice),
-            total: allHigh.length,
-            hasMore: offset + slice.length < allHigh.length,
+            total: source.length,
+            hasMore: offset + slice.length < source.length,
           };
         }
         return { ...itemPage(openLoaded), total: 250, hasMore: true, groupCounts };
@@ -975,21 +980,23 @@ describe("Lists and boards", () => {
       fireEvent.click(button(/^Done/));
       await screen.findByText("DoneHigh 1");
 
-      // Switch Group by to Priority -> High now has 200 loaded (100 open + 100 Done), 50 missing!
+      // Switch Group by to Priority -> High has 100 of 150 open loaded (50 missing) and Done has 100 separated!
       fireEvent.change(screen.getByLabelText("Group by"), { target: { value: "priority" } });
       expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
-        "High200 of 250",
+        "High100 of 150",
+        "Done100",
       ]);
 
-      // Clicking "Load 50 more" starts sequentially at offset 0 (NOT offset 200) and finds the 50 missing open items
+      // Clicking "Load 50 more" starts sequentially at offset 0 (NOT offset 100) and finds the 50 missing open items
       fireEvent.click(button("Load 50 more"));
       await screen.findByText("MissingHigh 1");
       expect(listItems).toHaveBeenCalledWith(
-        expect.objectContaining({ priority: ["high"], offset: 0 }),
+        expect.objectContaining({ priority: ["high"], includeCompleted: false, offset: 0 }),
       );
       await waitFor(() =>
         expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
-          "High250",
+          "High150",
+          "Done100",
         ]),
       );
     });

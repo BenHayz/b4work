@@ -93,6 +93,7 @@ export function addSample(ctx: CoreContext, options: MutationOptions = {}): AddS
       waitingOn: [],
       labelIds: [quickWin],
       noLabel: false,
+      cycleIds: [],
       planned: [],
       dueWindows: [],
       estimates: [],

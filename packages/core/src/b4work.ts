@@ -164,6 +164,7 @@ import {
   validateBackupOffsiteSetupDir,
   validateComputerName,
 } from "./backup.ts";
+import { deleteBackupKeyFile } from "./backupCrypto.ts";
 import * as bootstrapDomain from "./bootstrap.ts";
 import { type CalendarIcsExportOptions, exportCalendarIcs } from "./calendarExport.ts";
 import * as commentsDomain from "./comments.ts";
@@ -301,6 +302,9 @@ export class B4WorkCore {
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
       getPage: (id) => pagesDomain.getPage(this.ctx, id),
       getCycle: (id) => cyclesDomain.getCycle(this.ctx, id),
+      isAutoCompletedCycle: (cycleId) => cyclesDomain.isAutoCompletedCycle(this.ctx, cycleId),
+      freezeAutoCompletedCycleIfNeeded: (cycleId, opts) =>
+        cyclesDomain.freezeAutoCompletedCycleIfNeeded(this.ctx, cycleId, opts),
       updateItem: (id, patch, opts) => itemsDomain.updateItem(this.ctx, id, patch, opts),
     };
   }
@@ -720,7 +724,12 @@ export class B4WorkCore {
     id: string,
     fallbackStatusId?: string | null,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return statusesDomain.deleteStatus(this.ctx, id, fallbackStatusId, options);
   }
 
@@ -797,7 +806,13 @@ export class B4WorkCore {
   deleteLabel(
     id: string,
     options: MutationOptions = {},
-  ): { deleted: true; batchId: string; affectedItemCount: number } {
+  ): {
+    deleted: true;
+    batchId: string;
+    affectedItemCount: number;
+    affectedSavedViewCount: number;
+    affectedSavedViewNames: string[];
+  } {
     return labelsDomain.deleteLabel(this.ctx, id, options);
   }
 
@@ -1820,7 +1835,7 @@ export class B4WorkCore {
   }
 
   setBackupOffsiteConfig(
-    input: { dir?: string | null; autoCopy?: boolean; computerName?: string },
+    input: { dir?: string | null; autoCopy?: boolean; computerName?: string; encrypt?: boolean },
     options: MutationOptions & { homeDir?: string; skipFsValidation?: boolean } = {},
   ): BackupOffsiteConfig {
     if (options.actor && options.actor.type !== "user") {
@@ -1847,6 +1862,12 @@ export class B4WorkCore {
       }
     }
     const nextAutoCopy = input.autoCopy !== undefined ? input.autoCopy : current.autoCopy;
+    const nextEncrypt =
+      nextDir === null
+        ? false
+        : input.encrypt !== undefined
+          ? input.encrypt
+          : Boolean(current.encrypt);
     const nextComputerName =
       input.computerName !== undefined
         ? validateComputerName(input.computerName)
@@ -1855,6 +1876,7 @@ export class B4WorkCore {
       dir: nextDir,
       autoCopy: nextAutoCopy,
       computerName: nextComputerName,
+      encrypt: nextEncrypt,
       lastSyncedAt: nextDir === null ? null : dirChanged ? null : current.lastSyncedAt,
       lastError: nextDir === null || dirChanged ? null : current.lastError,
       firstErrorAt: nextDir === null || dirChanged ? null : (current.firstErrorAt ?? null),
@@ -1867,6 +1889,9 @@ export class B4WorkCore {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
       )
       .run(JSON.stringify(next), this.nowIso());
+    if (nextDir === null && current.encrypt) {
+      deleteBackupKeyFile(this.dbPath);
+    }
     return next;
   }
 
@@ -1908,7 +1933,7 @@ export class B4WorkCore {
    */
   async restoreBackup(
     backupPath: string,
-    options: { backupComputerName?: string | null } = {},
+    options: { backupComputerName?: string | null; password?: string } = {},
   ): Promise<BackupRestoreResult> {
     if (this.restoring) {
       throw new B4WorkError("CONFLICT", "A backup is already being restored");
@@ -1921,6 +1946,7 @@ export class B4WorkCore {
         isOpen: true,
         now: new Date(this.nowIso()),
         backupComputerName: options.backupComputerName,
+        password: options.password,
       });
       this.lastNotifiedSeq = eventsDomain.getLatestEventSeq(this.ctx);
       return result;

@@ -10,6 +10,8 @@ import type {
   ApproveProposalInput,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  BackupEncryptionMigrationResult,
+  BackupExistingCopiesAction,
   BackupInfo,
   BackupOffsiteStatus,
   BackupOffsiteSyncResult,
@@ -147,6 +149,7 @@ import type {
   TrashEntityType,
   TrashEntry,
   UndoBatchPreview,
+  UnencryptedOffsiteSummary,
   UpdateBrowserAccessSettingsInput,
   UpdateCycleInput,
   UpdatedWindow,
@@ -193,7 +196,7 @@ export interface ListItemsParams {
   /** The first characters of an ID, at least six */
   idPrefix?: string;
   spaceId?: string | null | ReadonlyArray<string | null>;
-  cycleId?: string | null;
+  cycleId?: string | null | readonly string[];
   labelId?: string | readonly string[];
   noLabel?: boolean;
   statusId?: readonly string[];
@@ -656,7 +659,12 @@ export const api = {
     fallbackStatusId: string,
     options?: { batchId?: string },
   ) =>
-    apiFetch<{ deleted: boolean; batchId?: string }>(
+    apiFetch<{
+      deleted: boolean;
+      batchId?: string;
+      affectedSavedViewCount?: number;
+      affectedSavedViewNames?: string[];
+    }>(
       `/api/spaces/${spaceId}/statuses/${id}?fallbackStatusId=${encodeURIComponent(fallbackStatusId)}`,
       { method: "DELETE", headers: batchHeaders(options) },
     ),
@@ -770,13 +778,16 @@ export const api = {
     }),
 
   deleteLabel: (id: string, options?: { batchId?: string }) =>
-    apiFetch<{ deleted: boolean; batchId?: string; affectedItemCount?: number }>(
-      `/api/labels/${encodeURIComponent(id)}`,
-      {
-        method: "DELETE",
-        headers: batchHeaders(options),
-      },
-    ),
+    apiFetch<{
+      deleted: boolean;
+      batchId?: string;
+      affectedItemCount?: number;
+      affectedSavedViewCount?: number;
+      affectedSavedViewNames?: string[];
+    }>(`/api/labels/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: batchHeaders(options),
+    }),
 
   mergeLabels: (input: MergeLabelsInput, options?: { batchId?: string }) =>
     apiFetch<MergeLabelsResult>("/api/labels/merge", {
@@ -818,6 +829,7 @@ export const api = {
     apiFetch<{
       item: Item;
       subtasks: Item[];
+      subtaskCounts?: Record<string, SubtaskCount>;
       parent: Item | null;
       blockedBy?: Item[];
       blocking?: Item[];
@@ -1461,8 +1473,22 @@ export const api = {
 
   verifyBackup: (
     filename: string,
-    locator?: { source?: BackupSource; computerName?: string | null; dir?: string },
+    locator?: {
+      source?: BackupSource;
+      computerName?: string | null;
+      dir?: string;
+      password?: string;
+    },
   ) => {
+    if (locator?.password !== undefined) {
+      return apiFetch<{ verification: BackupVerifyResult }>(
+        `/api/backups/${encodeURIComponent(filename)}/verify`,
+        {
+          method: "POST",
+          body: JSON.stringify(locator),
+        },
+      );
+    }
     const qs = new URLSearchParams();
     if (locator?.source) qs.set("source", locator.source);
     if (locator?.computerName !== undefined) qs.set("computer", locator.computerName ?? "");
@@ -1475,7 +1501,12 @@ export const api = {
 
   restoreBackup: (
     filename: string,
-    locator?: { source?: BackupSource; computerName?: string | null; dir?: string },
+    locator?: {
+      source?: BackupSource;
+      computerName?: string | null;
+      dir?: string;
+      password?: string;
+    },
   ) =>
     apiFetch<{
       restore: LastRestore;
@@ -1523,6 +1554,33 @@ export const api = {
     apiFetch<{ canceled: boolean; dir: string | null }>("/api/backups/offsite/pick-folder", {
       method: "POST",
       body: JSON.stringify(mode ? { mode } : {}),
+    }),
+
+  inspectUnencryptedOffsite: (input?: { dir?: string }) =>
+    apiFetch<UnencryptedOffsiteSummary>("/api/backups/offsite/encryption/inspect", {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    }),
+
+  enableBackupEncryption: (input: {
+    password: string;
+    existingCopies?: BackupExistingCopiesAction;
+    dir?: string;
+    computerName?: string;
+    autoCopy?: boolean;
+  }) =>
+    apiFetch<{
+      offsite: BackupOffsiteStatus;
+      migration: BackupEncryptionMigrationResult | null;
+      result: BackupOffsiteSyncResult | null;
+    }>("/api/backups/offsite/encryption", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  disableBackupEncryption: () =>
+    apiFetch<{ offsite: BackupOffsiteStatus }>("/api/backups/offsite/encryption", {
+      method: "DELETE",
     }),
 
   // Focus timer

@@ -17,8 +17,10 @@ export function registerPrompts(
   isOn: (moduleId: ModuleId) => boolean,
   timezoneSync: TimezoneSync = getDefaultTimezoneSync(),
   clock: () => Date = () => new Date(),
+  agentsScope?: { allowsGlobal: boolean; partial: boolean },
 ): void {
   if (!isOn("agents")) return;
+  const allowsGlobal = agentsScope?.allowsGlobal ?? true;
   if (isOn("today")) {
     server.registerPrompt(
       "daily_briefing",
@@ -39,7 +41,7 @@ export function registerPrompts(
     );
   }
 
-  if (isOn("intake")) {
+  if (isOn("intake") && allowsGlobal) {
     server.registerPrompt(
       "triage_intake",
       { title: "Sort Intake", description: "Decide what happens with new items" },
@@ -139,7 +141,9 @@ export function registerPrompts(
         "- One to three results for next week, no more than fits.",
         isOn("pages") && "",
         isOn("pages") &&
-          `Then offer to save the review with b4work_write_page, on the page "${weeklyPageTitle(from)}". It may be there already.`,
+          (allowsGlobal
+            ? `Then offer to save the review with b4work_write_page, on the page "${weeklyPageTitle(from)}". It may be there already.`
+            : `Then offer to save the review with b4work_write_page inside one of the open Spaces, on the page "${weeklyPageTitle(from)}". It may be there already.`),
       );
     },
   );

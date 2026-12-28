@@ -657,6 +657,7 @@ export function readSpaceSavedViews(settings: Record<string, unknown>): SpaceSav
       waitingOn,
       labelIds,
       noLabel: raw.noLabel === true,
+      cycleIds: readValidArray<string>(raw.cycleIds),
       planned: readValidArray<PlannedWindow>(raw.planned, VALID_SAVED_PLANNED),
       dueWindows,
       estimates: readValidArray<EstimateFilter>(raw.estimates, VALID_SAVED_ESTIMATES),

@@ -1,7 +1,18 @@
-import type { Label, SpaceSavedView, Status } from "@b4work/contracts";
+import type { CycleWithProgress, Label, SpaceSavedView, Status } from "@b4work/contracts";
+import { ACTIVE_CYCLE_FILTER, NO_CYCLE_FILTER } from "@b4work/contracts/cycles";
 import { sanitizeLabelColor } from "@b4work/contracts/labels";
 import { countOf } from "@b4work/contracts/words";
-import { ChevronRight, ListFilter, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  ListFilter,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useState } from "react";
 import {
   ACTIVITY_WINDOWS,
@@ -16,12 +27,19 @@ import { PRIORITIES } from "../../lib/priority.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
 import { Bidi } from "../../ui/BidiText.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
+import { Menu, type MenuEntry } from "../../ui/Menu.tsx";
 import { Pill } from "../../ui/Pill.tsx";
 import { SearchField } from "../../ui/SearchField.tsx";
 import { Switch } from "../../ui/Switch.tsx";
 import { usePopover } from "../../ui/usePopover.ts";
-import { type ActiveFilter, describeFilters, hasMoreFilters } from "./spaceFilters.ts";
-import type { SpaceFiltersController } from "./useSpaceFilters.ts";
+import {
+  type ActiveFilter,
+  describeFilters,
+  describeMissingFilterRefs,
+  hasMoreFilters,
+  viewHasMissingRefs,
+} from "./spaceFilters.ts";
+import type { SaveViewNameResult, SpaceFiltersController } from "./useSpaceFilters.ts";
 
 const NO_LABEL_VALUE = "__no_label__";
 
@@ -30,13 +48,30 @@ export function SpaceFilterBar(props: {
   filtering: SpaceFiltersController;
   statuses: readonly Status[];
   labels: readonly Label[];
+  cycles?: readonly CycleWithProgress[];
+  cyclesEnabled?: boolean;
+  cyclesLoaded?: boolean;
   showAgent: boolean;
   /** How many items match. Views that load their own items don't say. */
   count?: number;
   optionsRef: (element: HTMLElement | null) => void;
 }) {
-  const { filtering } = props;
-  const active = describeFilters(filtering.filters, props.statuses, props.labels);
+  const { filtering, cycles = [], cyclesEnabled = false, cyclesLoaded = false } = props;
+  const active = describeFilters(
+    filtering.filters,
+    props.statuses,
+    props.labels,
+    cycles,
+    cyclesLoaded,
+  );
+  const runningCycle = cyclesEnabled
+    ? cycles.find(({ cycle }) => cycle.status === "active")
+    : undefined;
+  const isFilteringRunningCycle = filtering.filters.cycleIds.includes(ACTIVE_CYCLE_FILTER);
+  const missingMessage = filtering.missingRefs.hasMissing
+    ? describeMissingFilterRefs(filtering.missingRefs)
+    : "";
+
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -49,10 +84,35 @@ export function SpaceFilterBar(props: {
           filtering={filtering}
           statuses={props.statuses}
           labels={props.labels}
+          cycles={cycles}
+          cyclesEnabled={cyclesEnabled}
           showAgent={props.showAgent}
           activeCount={active.length}
         />
-        <SavedViews filtering={filtering} />
+        {runningCycle && (
+          <Pill
+            pressed={isFilteringRunningCycle}
+            onClick={() =>
+              filtering.setFilters({
+                cycleIds: isFilteringRunningCycle
+                  ? filtering.filters.cycleIds.filter((id) => id !== ACTIVE_CYCLE_FILTER)
+                  : [ACTIVE_CYCLE_FILTER],
+              })
+            }
+          >
+            <RefreshCw className="h-3 w-3 shrink-0" />
+            <span className="b4-bidi truncate" title={`Filter to ${runningCycle.cycle.name}`}>
+              Current cycle
+            </span>
+          </Pill>
+        )}
+        <SavedViews
+          filtering={filtering}
+          statuses={props.statuses}
+          labels={props.labels}
+          cycles={cycles}
+          cyclesLoaded={cyclesLoaded}
+        />
         <div className="ml-auto flex items-center gap-2">
           {props.count !== undefined && (
             <span aria-live="polite" className="shrink-0 text-xs text-ink-muted">
@@ -66,7 +126,7 @@ export function SpaceFilterBar(props: {
         <div className="flex flex-wrap items-center gap-1.5">
           {active.map((filter) => (
             <ActiveFilterChip
-              key={filter.field}
+              key={filter.key}
               filter={filter}
               onRemove={() => filtering.setFilters(filter.off)}
             />
@@ -74,6 +134,36 @@ export function SpaceFilterBar(props: {
           <button type="button" onClick={filtering.showEverything} className={QUIET_BUTTON}>
             Clear filters
           </button>
+        </div>
+      )}
+      {missingMessage && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-ink-primary"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
+          <span className="min-w-0 flex-1">{missingMessage}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={filtering.removeMissingFilters}
+              className={SECONDARY_BUTTON}
+            >
+              Remove deleted filter
+            </button>
+            {filtering.activeView && (
+              <button
+                type="button"
+                disabled={filtering.isSaving}
+                onClick={() => {
+                  if (filtering.activeView) void filtering.deleteView(filtering.activeView);
+                }}
+                className={QUIET_BUTTON}
+              >
+                Delete view
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>
@@ -84,6 +174,8 @@ function FilterMenu(props: {
   filtering: SpaceFiltersController;
   statuses: readonly Status[];
   labels: readonly Label[];
+  cycles: readonly CycleWithProgress[];
+  cyclesEnabled: boolean;
   showAgent: boolean;
   activeCount: number;
 }) {
@@ -100,6 +192,17 @@ function FilterMenu(props: {
     { value: NO_LABEL_VALUE, label: "No label" },
   ];
   const chosenLabels = [...filters.labelIds, ...(filters.noLabel ? [NO_LABEL_VALUE] : [])];
+  const cycleOptions =
+    props.cyclesEnabled && (props.cycles.length > 0 || filters.cycleIds.length > 0)
+      ? [
+          { value: ACTIVE_CYCLE_FILTER, label: "The one that is running" },
+          ...props.cycles.map(({ cycle }) => ({
+            value: cycle.id,
+            label: cycle.name,
+          })),
+          { value: NO_CYCLE_FILTER, label: "No cycle" },
+        ]
+      : [];
   const moreActiveCount =
     (filters.planned.length > 0 ? 1 : 0) +
     (filters.estimates.length > 0 ? 1 : 0) +
@@ -174,6 +277,12 @@ function FilterMenu(props: {
                   noLabel: next.includes(NO_LABEL_VALUE),
                 })
               }
+            />
+            <Choices
+              name="Cycle"
+              options={cycleOptions}
+              chosen={filters.cycleIds}
+              onChange={(cycleIds) => setFilters({ cycleIds })}
             />
             <Choices
               name="Due"
@@ -302,13 +411,20 @@ function Choices<Value extends string>(props: {
 }
 
 function ActiveFilterChip(props: { filter: ActiveFilter; onRemove: () => void }) {
-  const { field, value } = props.filter;
+  const { field, value, missing } = props.filter;
   return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-border-strong py-0.5 pr-1 pl-2.5 text-xs text-ink-primary">
+    <span
+      className={`inline-flex max-w-full items-center gap-1 rounded-full border py-0.5 pr-1 pl-2.5 text-xs ${
+        missing
+          ? "border-warning/60 bg-warning/10 text-warning"
+          : "border-border-strong text-ink-primary"
+      }`}
+    >
+      {missing && <AlertTriangle className="h-3 w-3 shrink-0" />}
       <span className="truncate">
         {value ? (
           <>
-            <span className="text-ink-secondary">{field}:</span>{" "}
+            <span className={missing ? "text-warning" : "text-ink-secondary"}>{field}:</span>{" "}
             <Bidi className="b4-bidi">{value}</Bidi>
           </>
         ) : (
@@ -317,7 +433,7 @@ function ActiveFilterChip(props: { filter: ActiveFilter; onRemove: () => void })
       </span>
       <button
         type="button"
-        aria-label={`Remove filter: ${field}`}
+        aria-label={missing ? `Remove deleted filter: ${field}` : `Remove filter: ${field}`}
         onClick={props.onRemove}
         className="shrink-0 rounded-full p-0.5 text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
       >
@@ -327,29 +443,63 @@ function ActiveFilterChip(props: { filter: ActiveFilter; onRemove: () => void })
   );
 }
 
-function SavedViews(props: { filtering: SpaceFiltersController }) {
+function SavedViews(props: {
+  filtering: SpaceFiltersController;
+  statuses: readonly Status[];
+  labels: readonly Label[];
+  cycles: readonly CycleWithProgress[];
+  cyclesLoaded: boolean;
+}) {
   const { savedViews, activeView, isChanged, ...filtering } = props.filtering;
   const [isNaming, setIsNaming] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   return (
     <>
       {savedViews.length > 0 && (
         <fieldset
           aria-label="Saved views"
-          className="flex min-w-0 max-w-full gap-1.5 overflow-x-auto"
+          className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
         >
           <Pill pressed={!activeView && !isChanged} onClick={filtering.showEverything}>
             All
           </Pill>
-          {savedViews.map((view) => (
-            <SavedViewPill
-              key={view.id}
-              view={view}
-              isActive={view.id === activeView?.id}
-              disabled={filtering.isSaving}
-              onShow={() => filtering.showView(view)}
-              onDelete={() => filtering.deleteView(view)}
-            />
-          ))}
+          {savedViews.map((view, index) =>
+            renamingId === view.id ? (
+              <NameForm
+                key={view.id}
+                label={`Rename view "${view.name}"`}
+                initialName={view.name}
+                disabled={filtering.isSaving}
+                onCancel={() => setRenamingId(null)}
+                onSave={async (name) => {
+                  const res = await filtering.renameView(view, name);
+                  if (res.ok) setRenamingId(null);
+                  return res;
+                }}
+              />
+            ) : (
+              <SavedViewPill
+                key={view.id}
+                view={view}
+                isActive={view.id === activeView?.id}
+                hasMissing={viewHasMissingRefs(
+                  view,
+                  props.statuses,
+                  props.labels,
+                  props.cycles,
+                  props.cyclesLoaded,
+                )}
+                canMoveLeft={index > 0}
+                canMoveRight={index < savedViews.length - 1}
+                disabled={filtering.isSaving}
+                onShow={() => filtering.showView(view)}
+                onRename={() => setRenamingId(view.id)}
+                onMoveLeft={() => void filtering.moveView(view, -1)}
+                onMoveRight={() => void filtering.moveView(view, 1)}
+                onDelete={() => void filtering.deleteView(view)}
+              />
+            ),
+          )}
         </fieldset>
       )}
       {isNaming ? (
@@ -357,7 +507,9 @@ function SavedViews(props: { filtering: SpaceFiltersController }) {
           disabled={filtering.isSaving}
           onCancel={() => setIsNaming(false)}
           onSave={async (name) => {
-            if (await filtering.addView(name)) setIsNaming(false);
+            const res = await filtering.addView(name);
+            if (res.ok) setIsNaming(false);
+            return res;
           }}
         />
       ) : (
@@ -391,16 +543,60 @@ function SavedViews(props: { filtering: SpaceFiltersController }) {
 function SavedViewPill(props: {
   view: SpaceSavedView;
   isActive: boolean;
+  hasMissing: boolean;
+  canMoveLeft: boolean;
+  canMoveRight: boolean;
   disabled?: boolean;
   onShow: () => void;
+  onRename: () => void;
+  onMoveLeft: () => void;
+  onMoveRight: () => void;
   onDelete: () => void;
 }) {
-  const { name } = props.view;
+  const {
+    view: { name },
+    hasMissing,
+  } = props;
+  const menuEntries: MenuEntry[] = [
+    { label: "Rename", icon: Pencil, disabled: props.disabled, onSelect: props.onRename },
+    ...(props.canMoveLeft
+      ? [
+          {
+            label: "Move left",
+            icon: ArrowLeft,
+            disabled: props.disabled,
+            onSelect: props.onMoveLeft,
+          },
+        ]
+      : []),
+    ...(props.canMoveRight
+      ? [
+          {
+            label: "Move right",
+            icon: ArrowRight,
+            disabled: props.disabled,
+            onSelect: props.onMoveRight,
+          },
+        ]
+      : []),
+  ];
+
   if (!props.isActive) {
     return (
-      <Pill pressed={false} onClick={props.onShow}>
-        <span className="b4-bidi truncate">{name}</span>
-      </Pill>
+      <span className="inline-flex shrink-0 items-center">
+        <Pill pressed={false} onClick={props.onShow} onDoubleClick={props.onRename}>
+          {hasMissing && (
+            <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0 text-warning" />
+          )}
+          <span
+            className="b4-bidi truncate"
+            title={hasMissing ? "Uses a deleted filter" : undefined}
+          >
+            {name}
+          </span>
+          {hasMissing && <span className="sr-only"> (missing filter)</span>}
+        </Pill>
+      </span>
     );
   }
   return (
@@ -409,10 +605,35 @@ function SavedViewPill(props: {
         type="button"
         aria-pressed={true}
         onClick={props.onShow}
-        className="b4-bidi rounded-full py-1 pr-1 pl-2.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent forced-colors:text-[HighlightText]"
+        onDoubleClick={props.onRename}
+        title={
+          hasMissing ? "Uses a deleted filter. Double-click to rename" : "Double-click to rename"
+        }
+        className="b4-bidi inline-flex items-center gap-1 rounded-full py-1 pr-1 pl-2.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent forced-colors:text-[HighlightText]"
       >
-        {name}
+        {hasMissing && (
+          <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0 text-warning" />
+        )}
+        <span>{name}</span>
+        {hasMissing && <span className="sr-only"> (missing filter)</span>}
       </button>
+      <Menu
+        label={`Actions for saved view "${name}"`}
+        groups={[
+          { entries: menuEntries },
+          {
+            entries: [
+              {
+                label: "Delete",
+                icon: Trash2,
+                danger: true,
+                disabled: props.disabled,
+                onSelect: props.onDelete,
+              },
+            ],
+          },
+        ]}
+      />
       <button
         type="button"
         disabled={props.disabled}
@@ -428,27 +649,36 @@ function SavedViewPill(props: {
 }
 
 function NameForm(props: {
+  label?: string;
+  initialName?: string;
   disabled?: boolean;
-  onSave: (name: string) => Promise<void> | void;
+  onSave: (name: string) => Promise<SaveViewNameResult> | SaveViewNameResult;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(props.initialName ?? "");
+  const [error, setError] = useState<string | null>(null);
   return (
     <form
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
-        if (name.trim() && !props.disabled) void props.onSave(name);
+        if (!name.trim() || props.disabled) return;
+        const result = await props.onSave(name);
+        if (!result.ok && result.error) setError(result.error);
       }}
-      className="flex items-center gap-1.5"
+      className="flex flex-wrap items-center gap-1.5"
     >
       <input
         // biome-ignore lint/a11y/noAutofocus: opened by a click to type in it
         autoFocus
         dir="auto"
-        aria-label="Name of the view"
+        aria-label={props.label ?? "Name of the view"}
+        aria-invalid={error ? true : undefined}
         value={name}
         maxLength={60}
-        onChange={(e) => setName(e.target.value)}
+        onChange={(e) => {
+          setName(e.target.value);
+          if (error) setError(null);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Escape") props.onCancel();
         }}
@@ -461,6 +691,11 @@ function NameForm(props: {
       <button type="button" onClick={props.onCancel} className={QUIET_BUTTON}>
         Cancel
       </button>
+      {error && (
+        <p role="alert" className="w-full text-xs text-danger">
+          {error}
+        </p>
+      )}
     </form>
   );
 }

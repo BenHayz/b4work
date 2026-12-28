@@ -1,4 +1,10 @@
-import type { CreateItemInput, Item, SpaceWithMeta, Status } from "@b4work/contracts";
+import type {
+  CreateItemInput,
+  CycleWithProgress,
+  Item,
+  SpaceWithMeta,
+  Status,
+} from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts/date";
 import { parseWaitingNote } from "@b4work/contracts/waiting";
 import { PRIORITIES } from "./priority.ts";
@@ -21,11 +27,36 @@ export interface ItemSection {
 /** An item goes into the first section that it matches. */
 export type SectionRule = Omit<ItemSection, "items"> & { matches: (item: Item) => boolean };
 
+export interface ClosedStatuses {
+  doneStatusIds?: ReadonlySet<string>;
+  canceledStatusIds?: ReadonlySet<string>;
+}
+
+export function closedStatusesOf(statuses: readonly Status[]): ClosedStatuses {
+  return {
+    doneStatusIds: new Set(statuses.filter((st) => st.group === "done").map((st) => st.id)),
+    canceledStatusIds: new Set(statuses.filter((st) => st.group === "canceled").map((st) => st.id)),
+  };
+}
+
+function isDoneItem(item: Item, closed?: ClosedStatuses): boolean {
+  return item.completedAt !== null || Boolean(closed?.doneStatusIds?.has(item.statusId ?? ""));
+}
+
+function isCanceledItem(item: Item, closed?: ClosedStatuses): boolean {
+  return !isDoneItem(item, closed) && Boolean(closed?.canceledStatusIds?.has(item.statusId ?? ""));
+}
+
+function isClosedItem(item: Item, closed?: ClosedStatuses): boolean {
+  return isDoneItem(item, closed) || isCanceledItem(item, closed);
+}
+
 const COLOR = {
   late: "#fe9a00",
   now: "#346bf1",
   next: "#38bdf8",
   later: "#10b981",
+  done: "#10b981",
   none: "#737373",
 } as const;
 
@@ -69,24 +100,56 @@ export function bySpace(spaces: readonly SpaceWithMeta[]): SectionRule[] {
   ];
 }
 
-export function byPriority(): SectionRule[] {
-  return PRIORITIES.map(({ value, label, color }) => ({
-    key: `priority:${value}`,
-    label,
-    color,
-    newItem: { priority: value },
-    matches: (item) => item.priority === value,
-  }));
+export function byPriority(closed?: ClosedStatuses): SectionRule[] {
+  return [
+    ...PRIORITIES.map(({ value, label, color }) => ({
+      key: `priority:${value}`,
+      label,
+      color,
+      newItem: { priority: value },
+      matches: (item: Item) => !isClosedItem(item, closed) && item.priority === value,
+    })),
+    {
+      key: "priority:done",
+      label: "Done",
+      color: COLOR.done,
+      startsCollapsed: true,
+      matches: (item) => isDoneItem(item, closed),
+    },
+    {
+      key: "priority:canceled",
+      label: "Canceled",
+      color: COLOR.none,
+      startsCollapsed: true,
+      matches: () => true,
+    },
+  ];
 }
 
-export function byWaitingOn(): SectionRule[] {
-  return waitingOnChoices(true).map(({ value, label, color }) => ({
-    key: `waiting:${value}`,
-    label,
-    color,
-    newItem: { waitingOn: value === "none" ? null : value },
-    matches: (item) => (item.waitingOn ?? "none") === value,
-  }));
+export function byWaitingOn(closed?: ClosedStatuses): SectionRule[] {
+  return [
+    ...waitingOnChoices(true).map(({ value, label, color }) => ({
+      key: `waiting:${value}`,
+      label,
+      color,
+      newItem: { waitingOn: value === "none" ? null : value },
+      matches: (item: Item) => !isClosedItem(item, closed) && (item.waitingOn ?? "none") === value,
+    })),
+    {
+      key: "waiting:done",
+      label: "Done",
+      color: COLOR.done,
+      startsCollapsed: true,
+      matches: (item) => isDoneItem(item, closed),
+    },
+    {
+      key: "waiting:canceled",
+      label: "Canceled",
+      color: COLOR.none,
+      startsCollapsed: true,
+      matches: () => true,
+    },
+  ];
 }
 
 export function byPerson(items: readonly Item[]): SectionRule[] {
@@ -115,7 +178,7 @@ export function byPerson(items: readonly Item[]): SectionRule[] {
   ];
 }
 
-export function bySchedule(todayKey: string): SectionRule[] {
+export function bySchedule(todayKey: string, closed?: ClosedStatuses): SectionRule[] {
   const tomorrowKey = shiftDateKey(todayKey, 1);
   return [
     {
@@ -123,34 +186,38 @@ export function bySchedule(todayKey: string): SectionRule[] {
       label: "From earlier",
       color: COLOR.late,
       matches: (item) =>
-        item.scheduledFor !== null && item.scheduledFor < todayKey && !item.completedAt,
+        !isClosedItem(item, closed) && item.scheduledFor !== null && item.scheduledFor < todayKey,
     },
     {
       key: "schedule:today",
       label: "Today",
       color: COLOR.now,
       newItem: { scheduledFor: todayKey },
-      matches: (item) => item.scheduledFor === todayKey,
+      showsEmpty: true,
+      matches: (item) => !isClosedItem(item, closed) && item.scheduledFor === todayKey,
     },
     {
       key: "schedule:tomorrow",
       label: "Tomorrow",
       color: COLOR.next,
       newItem: { scheduledFor: tomorrowKey },
-      matches: (item) => item.scheduledFor === tomorrowKey,
+      matches: (item) => !isClosedItem(item, closed) && item.scheduledFor === tomorrowKey,
     },
     {
       key: "schedule:upcoming",
       label: "Upcoming",
       color: COLOR.later,
-      matches: (item) => item.scheduledFor !== null && item.scheduledFor > tomorrowKey,
+      matches: (item) =>
+        !isClosedItem(item, closed) &&
+        item.scheduledFor !== null &&
+        item.scheduledFor > tomorrowKey,
     },
     {
       key: "schedule:none",
       label: "Not scheduled",
       color: COLOR.none,
       newItem: { scheduledFor: null },
-      matches: (item) => item.scheduledFor === null,
+      matches: (item) => !isClosedItem(item, closed) && item.scheduledFor === null,
     },
     {
       key: "schedule:done",
@@ -162,7 +229,52 @@ export function bySchedule(todayKey: string): SectionRule[] {
   ];
 }
 
-export function byDueDate(todayKey: string): SectionRule[] {
+export function byCycle(
+  cycles: readonly CycleWithProgress[],
+  closed?: ClosedStatuses,
+): SectionRule[] {
+  return [
+    ...cycles.map(({ cycle }) => ({
+      key: `cycle:${cycle.id}`,
+      label: cycle.name,
+      color:
+        cycle.status === "overdue"
+          ? COLOR.late
+          : cycle.status === "active"
+            ? COLOR.now
+            : cycle.status === "upcoming"
+              ? COLOR.next
+              : COLOR.none,
+      ...(cycle.status === "active" || cycle.status === "upcoming"
+        ? { newItem: { cycleId: cycle.id } }
+        : {}),
+      matches: (item: Item) => !isClosedItem(item, closed) && item.cycleId === cycle.id,
+    })),
+    {
+      key: "cycle:none",
+      label: "No cycle",
+      color: COLOR.none,
+      newItem: { cycleId: null },
+      matches: (item) => !isClosedItem(item, closed),
+    },
+    {
+      key: "cycle:done",
+      label: "Done",
+      color: COLOR.done,
+      startsCollapsed: true,
+      matches: (item) => isDoneItem(item, closed),
+    },
+    {
+      key: "cycle:canceled",
+      label: "Canceled",
+      color: COLOR.none,
+      startsCollapsed: true,
+      matches: () => true,
+    },
+  ];
+}
+
+export function byDueDate(todayKey: string, closed?: ClosedStatuses): SectionRule[] {
   const nextWeekKey = shiftDateKey(todayKey, 7);
   /** The due date, with or without a time. */
   const dueKey = (item: Item) => item.dueAt?.slice(0, 10) ?? null;
@@ -175,31 +287,32 @@ export function byDueDate(todayKey: string): SectionRule[] {
       key: "due:past",
       label: "Overdue",
       color: COLOR.late,
-      matches: (item) => !item.completedAt && isDue(item, (key) => key < todayKey),
+      matches: (item) => !isClosedItem(item, closed) && isDue(item, (key) => key < todayKey),
     },
     {
       key: "due:today",
       label: "Due today",
       color: COLOR.now,
-      matches: (item) => isDue(item, (key) => key === todayKey),
+      matches: (item) => !isClosedItem(item, closed) && isDue(item, (key) => key === todayKey),
     },
     {
       key: "due:week",
       label: "Due in the next 7 days",
       color: COLOR.next,
-      matches: (item) => isDue(item, (key) => key > todayKey && key <= nextWeekKey),
+      matches: (item) =>
+        !isClosedItem(item, closed) && isDue(item, (key) => key > todayKey && key <= nextWeekKey),
     },
     {
       key: "due:later",
       label: "Due later",
       color: COLOR.later,
-      matches: (item) => isDue(item, (key) => key > nextWeekKey),
+      matches: (item) => !isClosedItem(item, closed) && isDue(item, (key) => key > nextWeekKey),
     },
     {
       key: "due:none",
       label: "No due date",
       color: COLOR.none,
-      matches: (item) => dueKey(item) === null,
+      matches: (item) => !isClosedItem(item, closed) && dueKey(item) === null,
     },
     {
       key: "due:done",

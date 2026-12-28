@@ -925,6 +925,22 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     execute: (core, input, options) => core.reorderItems(input, options),
   }),
   defineCommand({
+    id: "items.reorder_subtasks",
+    owner: "core",
+    title: "Reorder Subtasks",
+    description: "Batch-reorder subtasks within their parent checklist using sibling positions",
+    mutation: true,
+    undoable: true,
+    inputSchema: ReorderItemsInputSchema,
+    resolveSpaceId: (input, core) =>
+      resolveBulkSpaceId(
+        input.moves.map((move) => move.id),
+        core,
+        input.spaceId,
+      ),
+    execute: (core, input, options) => core.reorderItems(input, options),
+  }),
+  defineCommand({
     id: "statuses.create",
     owner: "core",
     title: "Create Status",
@@ -1727,27 +1743,35 @@ export class CommandRegistry {
     return { parsed, targetSpaceId: effectiveSpaceId };
   }
 
-  /**
-   * Enforces the `agents` module gate for every Space touched by `commandId` (source, destination,
-   * parent, linked item, or global scope) when called by an agent actor.
-   */
-  assertAgentAccessForCommand(commandId: string, parsed: Record<string, unknown>): void {
-    this.core.assertAgentsNotDisabled();
+  parseCommandInput(commandId: string, rawInput: unknown): Record<string, unknown> {
     const def = COMMAND_MAP.get(commandId);
-    if (!def) return;
-    // `events.undo_batch` enforces per-entity Space access inside `undoBatch`, so skip the default
-    // `null` check here (otherwise `per_space` mode would block undoing a Space-scoped batch!).
-    if (commandId === "events.undo_batch") {
-      return;
+    if (!def) {
+      throw new B4WorkError("NOT_FOUND", `Unknown command: ${commandId}`);
     }
+    return def.inputSchema.parse(rawInput) as Record<string, unknown>;
+  }
+
+  /**
+   * Resolves every Space touched by `commandId` (source, destination, parent, linked item, or
+   * global `null` scope). Shared by closed-Space enforcement and ask-first proposal routing.
+   */
+  collectTouchedSpacesForCommand(
+    commandId: string,
+    parsed: Record<string, unknown>,
+  ): Set<string | null> {
+    const def = COMMAND_MAP.get(commandId);
     const touched = new Set<string | null>();
+    if (!def || commandId === "events.undo_batch") {
+      return touched;
+    }
     // Multi-item bulk commands resolve each target item's Space individually instead of collapsing
     // cross-Space batches to `null` (which would falsely fail or misreport in `per_space` mode).
     const isBulkItems =
       commandId === "items.bulk_update" ||
       commandId === "items.bulk_delete" ||
       commandId === "items.create_plan" ||
-      commandId === "board.reorder_items";
+      commandId === "board.reorder_items" ||
+      commandId === "items.reorder_subtasks";
     if (!isBulkItems) {
       if (def.resolveSpaceId) {
         touched.add(def.resolveSpaceId(parsed, this.core));
@@ -1858,6 +1882,16 @@ export class CommandRegistry {
       const linked = this.core.getItem(parsed.linkedItemId);
       if (linked) touched.add(linked.spaceId);
     }
+    return touched;
+  }
+
+  /**
+   * Enforces the `agents` module gate for every Space touched by `commandId` (source, destination,
+   * parent, linked item, or global scope) when called by an agent actor.
+   */
+  assertAgentAccessForCommand(commandId: string, parsed: Record<string, unknown>): void {
+    this.core.assertAgentsNotDisabled();
+    const touched = this.collectTouchedSpacesForCommand(commandId, parsed);
     for (const spaceId of touched) {
       this.core.assertAgentsAllowedForAgent(spaceId);
     }

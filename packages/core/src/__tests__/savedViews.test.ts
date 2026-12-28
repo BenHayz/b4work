@@ -20,6 +20,7 @@ describe("Saved views of a Space", () => {
     priorities: ["high", "urgent"],
     waitingOn: ["none"],
     labelIds: ["label-1"],
+    cycleIds: [],
     dueWindow: "next_7d",
     blockedState: "blocked",
     showCompleted: false,
@@ -65,6 +66,7 @@ describe("Saved views of a Space", () => {
         priorities: ["urgent"],
         waitingOn: ["me"],
         labelIds: ["label-1"],
+        cycleIds: [],
         dueWindows: [],
         blockedState: "all",
         showCompleted: true,
@@ -84,6 +86,7 @@ describe("Saved views of a Space", () => {
     expect(() => save({ ...view, id: "view-2", name: "" })).toThrow();
     expect(() => save({ ...view, id: "   ", name: "Blank id" })).toThrow();
     expect(() => save({ ...view, id: "view-1", name: "Duplicate id" })).toThrow();
+    expect(() => save({ ...view, id: "view-2", name: "  now  " })).toThrow(/already a view “Now”/);
     expect(save({ id: "view-2", name: "Everything" }).settings.savedViews).toHaveLength(2);
     const tooMany = Array.from({ length: 21 }, (_, idx) => ({
       id: `v-${idx}`,
@@ -124,5 +127,39 @@ describe("Saved views of a Space", () => {
 
     expect(() => core.undoEvent(ev.id)).not.toThrow();
     expect(core.getSpace(spaceId)?.version).toBeGreaterThan(updated.version);
+  });
+
+  it("reports saved views affected by deleting a label or status without stripping their filters", () => {
+    const label = core.createLabel({ spaceId, name: "Weeding", color: "#10b981" });
+    const statuses = core.listStatuses(spaceId);
+    const inProgress = statuses.find((st) => st.group === "in_progress");
+    const todo = statuses.find((st) => st.group === "todo");
+    if (!inProgress || !todo) throw new Error("Missing expected statuses");
+
+    core.updateSpace(spaceId, {
+      settings: {
+        savedViews: [
+          { ...view, id: "v-label", name: "Weeds", labelIds: [label.id], statusIds: [] },
+          { ...view, id: "v-status", name: "Active", labelIds: [], statusIds: [inProgress.id] },
+        ],
+      },
+    });
+
+    const deletedLabel = core.deleteLabel(label.id);
+    expect(deletedLabel.affectedSavedViewCount).toBe(1);
+    expect(deletedLabel.affectedSavedViewNames).toEqual(["Weeds"]);
+    // Filter reference stays intact so the view doesn't silently turn into "everything"
+    expect(core.getSpace(spaceId)?.settings.savedViews).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "v-label", labelIds: [label.id] })]),
+    );
+
+    const deletedStatus = core.deleteStatus(inProgress.id, todo.id);
+    expect(deletedStatus.affectedSavedViewCount).toBe(1);
+    expect(deletedStatus.affectedSavedViewNames).toEqual(["Active"]);
+    expect(core.getSpace(spaceId)?.settings.savedViews).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "v-status", statusIds: [inProgress.id] }),
+      ]),
+    );
   });
 });

@@ -8,7 +8,7 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "dev": "B4WORK_PORT=${B4WORK_PORT:-4311} turbo run dev --concurrency=12",
+    "dev": "node scripts/dev.mjs",
     "b4work": "node scripts/b4work-dev.mjs",
     "build": "node scripts/build-package.mjs --clean-web && turbo run build",
     "package": "node scripts/build-package.mjs --clean-web && turbo run build --filter=@b4work/web && node scripts/build-package.mjs",

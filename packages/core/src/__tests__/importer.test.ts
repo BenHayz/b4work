@@ -1169,6 +1169,7 @@ describe("Wave 12D: Universal Local Importer", () => {
         priorities: ["high", "urgent"],
         waitingOn: ["me", "none"],
         labelIds: [spring.id, tools.id],
+        cycleIds: [],
         dueWindow: "overdue",
         blockedState: "unblocked",
         showCompleted: false,

@@ -1,4 +1,4 @@
-import type { StatusGroup } from "@b4work/contracts";
+import type { CycleWithProgress, StatusGroup } from "@b4work/contracts";
 import { useMemo, useRef } from "react";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
@@ -19,16 +19,34 @@ export function useSpaceItems(
   enabled: boolean,
   closedStatusIds?: ReadonlySet<string>,
   sort?: SpaceSort,
-  options?: { allowSubtasks?: boolean; statusGroupById?: ReadonlyMap<string, StatusGroup> },
+  options?: {
+    allowSubtasks?: boolean;
+    statusGroupById?: ReadonlyMap<string, StatusGroup>;
+    cycles?: readonly CycleWithProgress[];
+  },
 ) {
   const allowSubtasks = options?.allowSubtasks ?? false;
   const statusGroupById = options?.statusGroupById;
+  const cycles = options?.cycles;
   const todayKey = useTodayDateKey();
   const typedText = filters.filterText.trim();
   const settledText = useSettled(typedText);
   const filterText = typedText && settledText;
   const queryIncludesSubtasks = allowSubtasks && includesSubtasks({ ...filters, filterText });
   const wantsSubtasks = allowSubtasks && includesSubtasks(filters);
+  const activeCycleIds = useMemo(
+    () =>
+      cycles
+        ? new Set(
+            cycles.filter(({ cycle }) => cycle.status === "active").map(({ cycle }) => cycle.id),
+          )
+        : undefined,
+    [cycles],
+  );
+  const validCycleIds = useMemo(
+    () => (cycles ? new Set(cycles.map(({ cycle }) => cycle.id)) : undefined),
+    [cycles],
+  );
   const params = useMemo(
     () => ({
       ...toListParams({ ...filters, filterText }, todayKey, closedStatusIds),
@@ -56,6 +74,8 @@ export function useSpaceItems(
             statusGroupById,
             closedStatusIds,
             activeBlockerCounts: shown.activeBlockerCounts,
+            activeCycleIds,
+            validCycleIds,
           }),
       ),
     [
@@ -66,6 +86,8 @@ export function useSpaceItems(
       statusGroupById,
       closedStatusIds,
       wantsSubtasks,
+      activeCycleIds,
+      validCycleIds,
     ],
   );
   const isCurrent = found.isLoaded && filterText === typedText;

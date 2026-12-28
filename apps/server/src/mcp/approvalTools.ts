@@ -2,7 +2,6 @@ import {
   agentName,
   cleanLine,
   cleanText,
-  type HabitWithProgress,
   type Label,
   type ModuleId,
   type Proposal,
@@ -21,6 +20,7 @@ import {
 } from "./itemInput.ts";
 import { fieldsOf, findField, isNamed, Names, notFound } from "./names.ts";
 import { toWriteCommand, writePageInput } from "./pageTools.ts";
+import { findHabitId, logHabitInput, toLogHabitCommand } from "./spaceTools.ts";
 import {
   day,
   defineTool,
@@ -90,56 +90,6 @@ async function findLabel(names: Names, space: string | undefined, given: string)
     "label",
     given,
     names.labels.map((entry) => entry.name),
-  );
-}
-
-async function findHabitId(
-  api: AgentApi,
-  names: Names,
-  given: string,
-  space?: string | null,
-): Promise<string> {
-  const spaceEntry = typeof space === "string" ? await names.findSpace(space) : undefined;
-  const spaceId = space === null ? null : spaceEntry?.space.id;
-  const { habits } = await api.get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId });
-
-  const formatChoices = (entries: readonly HabitWithProgress[]) =>
-    entries
-      .map(({ habit }) => {
-        const where = habit.spaceId ? (names.spaceName(habit.spaceId) ?? "a Space") : "No Space";
-        return `${where} (${shortId(habit.id)})`;
-      })
-      .join(", ");
-
-  const byId = habits.filter(({ habit }) => isId(habit.id, given));
-  if (byId.length === 1 && byId[0]) return byId[0].habit.id;
-  if (byId.length > 1) {
-    throw new Error(
-      `Several habits match "${given}": ${formatChoices(byId)}. Give more of the ID or the Space of the one you mean.`,
-    );
-  }
-
-  const byName = habits.filter(({ habit }) => isNamed(habit.title, given));
-  if (byName.length === 1 && byName[0]) return byName[0].habit.id;
-  if (byName.length > 1) {
-    throw new Error(
-      `Several habits are called "${given}": ${formatChoices(byName)}. Give the Space or the ID of the one you mean.`,
-    );
-  }
-
-  if (space === undefined) {
-    await api.get<{ habits: HabitWithProgress[] }>("/api/habits", { match: given });
-  }
-  const where = spaceEntry
-    ? ` in ${spaceEntry.space.name}`
-    : space === null
-      ? " outside of Spaces"
-      : "";
-  throw notFound(
-    "habit",
-    given,
-    habits.map(({ habit }) => habit.title),
-    where,
   );
 }
 
@@ -293,25 +243,7 @@ const ACTIONS: Record<string, Action> = {
     }),
     { moduleId: "cycles" },
   ),
-  log_habit: action(
-    {
-      habitId: name(),
-      space: name().nullable().optional(),
-      date: day(),
-      done: z.boolean(),
-      note: text(300).optional(),
-    },
-    async ({ habitId, space, date, done, note }, names, api) => ({
-      commandId: "habits.log",
-      payload: {
-        habitId: await findHabitId(api, names, habitId, space),
-        dateKey: date,
-        completed: done,
-        note,
-      },
-    }),
-    { moduleId: "habits" },
-  ),
+  log_habit: action(logHabitInput, toLogHabitCommand, { moduleId: "habits", likeTool: true }),
   create_habit: action(
     {
       title: line(120),

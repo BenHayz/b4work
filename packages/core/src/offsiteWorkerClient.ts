@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { BackupOffsiteCopyProgress } from "@b4work/contracts";
+import type { OffsiteWorkerEncryptionMaterial } from "./backupCrypto.ts";
 import { B4WorkError, type CoreErrorCode } from "./errors.ts";
 import {
   OFFSITE_IO_TIMEOUT_MS,
@@ -11,7 +12,9 @@ import {
   OFFSITE_TIMEOUT_MESSAGE,
 } from "./offsiteCommon.ts";
 import type {
+  OffsiteApplyEncryptionWorkerResult,
   OffsiteBrowseWorkerResult,
+  OffsiteInspectUnencryptedWorkerResult,
   OffsiteStatusWorkerResult,
   OffsiteSyncWorkerResult,
   OffsiteWorkerMessage,
@@ -86,7 +89,7 @@ export function setOffsiteWorkerTestHooks(hooks: OffsiteWorkerTestHooks | null):
 }
 
 interface ActiveProbe {
-  op: "status" | "browse" | "validate_setup";
+  op: "status" | "browse" | "validate_setup" | "inspect_unencrypted" | "apply_encryption";
   worker: ChildProcess;
   dbPath?: string;
   startedAtMs: number;
@@ -370,6 +373,8 @@ export async function runOffsiteStatusInWorker(input: {
   localDir: string | null;
   localBackups: WorkerLocalFile[];
   localFiles: WorkerLocalFile[];
+  encrypt?: boolean;
+  encryption?: OffsiteWorkerEncryptionMaterial;
   timeoutMs?: number;
 }): Promise<OffsiteStatusWorkerResult> {
   const timeoutMs = input.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS;
@@ -547,6 +552,8 @@ export async function runOffsiteStatusInWorker(input: {
     localDir: input.localDir,
     localBackups: input.localBackups,
     localFiles: input.localFiles,
+    ...(input.encrypt ? { encrypt: true } : {}),
+    ...(input.encryption ? { encryption: input.encryption } : {}),
     ...(testHooks?.directives ? { testDirectives: testHooks.directives } : {}),
   };
 
@@ -622,6 +629,8 @@ export function startOffsiteSyncInWorker(input: {
   expectedNonEmpty: boolean;
   localBackups: WorkerLocalFile[];
   localFiles: WorkerLocalFile[];
+  encrypt?: boolean;
+  encryption?: OffsiteWorkerEncryptionMaterial;
   timeoutMs?: number;
   signal?: AbortSignal;
 }): ActiveOffsiteSyncHandle {
@@ -879,6 +888,8 @@ export function startOffsiteSyncInWorker(input: {
     expectedNonEmpty: input.expectedNonEmpty,
     localBackups: input.localBackups,
     localFiles: input.localFiles,
+    ...(input.encrypt ? { encrypt: true } : {}),
+    ...(input.encryption ? { encryption: input.encryption } : {}),
     ...(testHooks?.directives ? { testDirectives: testHooks.directives } : {}),
   };
 
@@ -1002,13 +1013,17 @@ export function startOffsiteSyncInWorker(input: {
   return makeHandle(state, false);
 }
 
-/** Runs a one-shot `browse` or `validate_setup` request in an isolated killable child process. */
+/** Runs a one-shot probe or migration request in an isolated killable child process. */
 async function runSimpleProbeInWorker<T>(
-  request: Extract<OffsiteWorkerRequest, { op: "browse" | "validate_setup" }>,
+  request: Extract<
+    OffsiteWorkerRequest,
+    { op: "browse" | "validate_setup" | "inspect_unencrypted" | "apply_encryption" }
+  >,
   options: { timeoutMs?: number; dbPath?: string } = {},
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS;
-  const folderKey = normalizeOffsiteFolderKey(request.rawDir, request.homeDir);
+  const rawFolder = "rawDir" in request ? request.rawDir : request.dir;
+  const folderKey = normalizeOffsiteFolderKey(rawFolder, request.homeDir);
   const tracker = getOrCreateTracker(folderKey);
 
   if (
@@ -1070,6 +1085,14 @@ async function runSimpleProbeInWorker<T>(
     finish({ ok: false, err: new B4WorkError("VALIDATION", OFFSITE_TIMEOUT_MESSAGE) });
   };
 
+  const resetWatchdog = () => {
+    if (watchdogTimer) clearTimeout(watchdogTimer);
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      watchdogTimer = setTimeout(onTimeout, timeoutMs);
+      watchdogTimer.unref();
+    }
+  };
+
   unregisterDb = registerDbCancel(options.dbPath, () => {
     if (probe.settled) return;
     killWorkerProcess(worker, request.op, [], false);
@@ -1092,13 +1115,14 @@ async function runSimpleProbeInWorker<T>(
         bootTimer = null;
       }
       probe.readyAtMs = Date.now();
-      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-        watchdogTimer = setTimeout(onTimeout, timeoutMs);
-        watchdogTimer.unref();
-      }
+      resetWatchdog();
       if (worker.connected) {
         worker.send(wireRequest);
       }
+      return;
+    }
+    if (msg.type === "progress") {
+      resetWatchdog();
       return;
     }
     if (msg.type === "result") {
@@ -1149,5 +1173,37 @@ export function runOffsiteValidateSetupInWorker(input: {
   return runSimpleProbeInWorker<{ dir: string; exists: boolean }>(
     { op: "validate_setup", rawDir: input.rawDir, dbPath: input.dbPath, homeDir: input.homeDir },
     { timeoutMs: input.timeoutMs, dbPath: input.dbPath },
+  );
+}
+
+export function runOffsiteInspectUnencryptedInWorker(input: {
+  dir: string;
+  dbPath?: string;
+  homeDir?: string;
+  timeoutMs?: number;
+}): Promise<OffsiteInspectUnencryptedWorkerResult> {
+  return runSimpleProbeInWorker<OffsiteInspectUnencryptedWorkerResult>(
+    { op: "inspect_unencrypted", dir: input.dir, homeDir: input.homeDir },
+    { timeoutMs: input.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS, dbPath: input.dbPath },
+  );
+}
+
+export function runOffsiteApplyEncryptionInWorker(input: {
+  dir: string;
+  mode: "encrypt" | "delete";
+  encryption: OffsiteWorkerEncryptionMaterial;
+  dbPath?: string;
+  homeDir?: string;
+  timeoutMs?: number;
+}): Promise<OffsiteApplyEncryptionWorkerResult> {
+  return runSimpleProbeInWorker<OffsiteApplyEncryptionWorkerResult>(
+    {
+      op: "apply_encryption",
+      dir: input.dir,
+      mode: input.mode,
+      encryption: input.encryption,
+      homeDir: input.homeDir,
+    },
+    { timeoutMs: input.timeoutMs ?? OFFSITE_IO_TIMEOUT_MS, dbPath: input.dbPath },
   );
 }

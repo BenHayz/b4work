@@ -176,6 +176,7 @@ const app = createApp(core, {
   calendarTokenPinnedByEnv: Boolean(explicitCalendarToken?.trim()),
   allowedHosts,
   allowDevViteOrigin: isLoopbackHost(host) && process.env.B4WORK_ALLOW_DEV_VITE === "1",
+  devVitePort: process.env.B4WORK_WEB_PORT,
   shutdownSignal: shutdownController.signal,
   emailWatcher,
   t3Work,

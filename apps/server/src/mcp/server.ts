@@ -21,21 +21,39 @@ import {
 import { getPage, listPages, writePage } from "./pageTools.ts";
 import { registerPrompts } from "./prompts.ts";
 import { registerResources } from "./resources.ts";
-import { getBriefing, getSpaceContext, listHabits } from "./spaceTools.ts";
+import { getBriefing, getSpaceContext, listHabits, logHabit } from "./spaceTools.ts";
 import { type Context, PictureAnswer, type Tool } from "./tool.ts";
 import { findWorkFolders } from "./workFolders.ts";
 import { askHuman, finishWork, startWork } from "./workTools.ts";
 
+interface AgentsScopeInfo {
+  mode: "enabled" | "per_space" | "disabled";
+  allowsGlobal: boolean;
+  partial: boolean;
+  closedSpaceCount: number;
+  globalLevel: "change" | "ask" | "none";
+}
+
 /** Agents trust this text, so nothing that people or agents have written may go into it. */
-function writeInstructions(isOn: (moduleId: ModuleId) => boolean): string {
+function writeInstructions(
+  isOn: (moduleId: ModuleId) => boolean,
+  agentsScope?: AgentsScopeInfo,
+): string {
   if (!isOn("agents")) {
     return "Agents are switched off in B4Work. Turn Agents on under Settings → Modules to let agents read or change your work.";
   }
+  const partialNotice = agentsScope?.partial
+    ? !agentsScope.allowsGlobal
+      ? "- You see only part of this workspace: Agents are only turned on in chosen Spaces, not outside of Spaces (no Intake or daily log). Don't assume a Space, item, page, or habit doesn't exist if you can't see it."
+      : "- You see only part of this workspace: Agents are switched off in some Spaces. Don't assume a Space, item, page, or habit doesn't exist if you can't see it."
+    : null;
   return [
     "B4Work is where the user keeps projects, tasks and notes. What you change there shows up under your name, and the user can undo it.",
     "",
+    ...(partialNotice ? [partialNotice] : []),
     "- Start with b4work_get_briefing, or with b4work_get_space_context for one Space.",
     "- Follow the `instructions` of a Space. The user wrote them for you.",
+    '- In a Space with "You can read this Space. Changes wait for the user.", reading, comments, b4work_start_work, b4work_ask_human, and handing in with b4work_finish_work stay free; other write tools submit a request for the user to approve.',
     "- Before you work on an item, call b4work_start_work. When you need a decision, call b4work_ask_human and stop working on the item. When you are done, or when a pull request takes over, call b4work_finish_work.",
     "- When the user has asked something (for example in an email), answer with b4work_finish_work (leaving `needsReview` true). It is shown to them under Needs me instead of disappearing when marked done.",
     "- Items in `withAgents` with `yours: true` are still assigned to you. Finish these first, or give them back with b4work_finish_work.",
@@ -72,7 +90,7 @@ function chooseTools(isOn: (moduleId: ModuleId) => boolean): Tool[] {
     createProposeAction(isOn),
     listProposals,
     ...(isOn("pages") ? [listPages, getPage, writePage] : []),
-    ...(isOn("habits") ? [listHabits] : []),
+    ...(isOn("habits") ? [listHabits, logHabit] : []),
     undoBatch,
   ];
 }
@@ -106,19 +124,24 @@ export async function createMcpServer(
     threadId?: string;
     filesDir?: string | null;
     startedIn?: string;
+    /** Temporary folders an agent may also add files from (defaults to the OS temp folders). */
+    tempFolders?: readonly string[];
     timezoneSync?: TimezoneSync;
     clock?: () => Date;
   } = {},
 ): Promise<McpServer> {
   const timezoneSync = options.timezoneSync ?? getDefaultTimezoneSync();
   timezoneSync.syncIfDue();
-  const { nonDisabledModules } = await api.get<{ nonDisabledModules: ModuleId[] }>("/api/health");
+  const { nonDisabledModules, agentsScope } = await api.get<{
+    nonDisabledModules: ModuleId[];
+    agentsScope?: AgentsScopeInfo;
+  }>("/api/health");
   const isOn = (moduleId: ModuleId) => nonDisabledModules.includes(moduleId);
 
   const server = new McpServer(
     { name: "b4work", title: "B4Work", version: B4WORK_VERSION },
     {
-      instructions: writeInstructions(isOn),
+      instructions: writeInstructions(isOn, agentsScope),
       capabilities: { tools: {}, resources: {}, prompts: {} },
     },
   );
@@ -134,7 +157,8 @@ export async function createMcpServer(
     changes: new Changes(identifiedApi, getAgentId, threadId),
     getAgentId,
     filesDir: options.filesDir ?? null,
-    findWorkFolders: () => findWorkFolders(server, options.startedIn ?? process.cwd()),
+    findWorkFolders: () =>
+      findWorkFolders(server, options.startedIn ?? process.cwd(), options.tempFolders),
   };
 
   for (const { name, title, about, annotations, input, run } of chooseTools(isOn)) {
@@ -151,7 +175,7 @@ export async function createMcpServer(
       }
     });
   }
-  registerPrompts(server, isOn, timezoneSync, options.clock);
+  registerPrompts(server, isOn, timezoneSync, options.clock, agentsScope);
   registerResources(server, identifiedApi, isOn, timezoneSync, getAgentId);
   return server;
 }

@@ -2103,7 +2103,7 @@ describe("B4Work daemon HTTP API & security", () => {
 
     const telemetryOrder = core.createStandingOrder({
       name: "HTTP Telemetry Rule",
-      commandId: "intake.capture",
+      commandId: "items.create",
       spaceId: null,
       maxPerHour: 10,
       enabled: true,
@@ -2840,6 +2840,31 @@ describe("B4Work daemon HTTP API & security", () => {
       });
       expect(cancelRes.status).toBe(200);
       expect(await cancelRes.json()).toEqual({ canceled: true, dir: null });
+
+      // With noDialogs enabled (e.g. B4WORK_NO_DIALOGS=1 in test copies), canPickFolder is false
+      // and pick-folder fails cleanly without spawning macOS osascript (#34)
+      const quietApp = createApp(fileCore, {
+        authToken: TEST_TOKEN,
+        backupHomeDir: fakeHome,
+        backupPlatform: "darwin",
+        noDialogs: true,
+      });
+      const quietStatusRes = await quietApp.request("/api/backups/offsite", {
+        headers: authHeaders(),
+      });
+      expect(quietStatusRes.status).toBe(200);
+      const quietStatus = (await quietStatusRes.json()) as { offsite: { canPickFolder: boolean } };
+      expect(quietStatus.offsite.canPickFolder).toBe(false);
+      const quietPickRes = await quietApp.request("/api/backups/offsite/pick-folder", {
+        method: "POST",
+        headers: authHeaders(),
+        body: "{}",
+      });
+      expect(quietPickRes.status).toBe(422);
+      expect(await quietPickRes.json()).toMatchObject({
+        code: "VALIDATION",
+        error: expect.stringMatching(/Enter the path directly/),
+      });
 
       // Save + sync copies backup created via POST /api/backups, and subsequent POST /api/backups auto-copies
       const create1 = await fileApp.request("/api/backups", {

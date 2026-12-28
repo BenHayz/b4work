@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
+import { AGENT_ACCESS_LEVELS, MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
 import { INVALID_DUE_DATE_MESSAGE, isValidIanaTimeZone, normalizeDueAtToDayIso } from "./date.ts";
 import {
   ITEM_LINK_KINDS,
@@ -15,6 +15,15 @@ import { REMINDER_TIME_RE } from "./reminders.ts";
 import { STANDING_ORDER_ALLOWED_COMMANDS } from "./standingOrders.ts";
 import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
+export {
+  ACTIVE_CYCLE_FILTER,
+  describeCycle,
+  describeRecentCyclePace,
+  isCycleBehind,
+  itemCycleCount,
+  NO_CYCLE_FILTER,
+  ordinal,
+} from "./cycles.ts";
 export { DEFAULT_DAEMON_PORT } from "./daemon.ts";
 export {
   canonicalizeIanaTimeZone,
@@ -946,6 +955,7 @@ export const ItemSchema = z.object({
   parentId: z.string().nullable(),
   parentTitle: z.string().nullable().optional(),
   position: z.string(),
+  siblingPosition: z.string().nullable().optional(),
   fields: z.record(z.string(), z.unknown()),
   meta: z.record(z.string(), z.unknown()),
   source: ItemSourceSchema,
@@ -985,6 +995,7 @@ export const CreateItemInputSchema = z.object({
   daySlot: DaySlotSchema.nullable().optional(),
   parentId: z.string().nullable().optional(),
   position: OrderKeySchema.optional(),
+  siblingPosition: OrderKeySchema.nullable().optional(),
   fields: createSafeRecordSchema("fields").optional(),
   meta: ItemMetaSchema.optional(),
   source: ItemSourceSchema.optional(),
@@ -1117,6 +1128,7 @@ export const UpdateItemInputSchema = z.object({
   daySlot: DaySlotSchema.nullable().optional(),
   parentId: z.string().nullable().optional(),
   position: OrderKeySchema.optional(),
+  siblingPosition: OrderKeySchema.nullable().optional(),
   /** Merged per-key into existing custom fields; setting a key to null removes it. */
   fields: createSafeRecordSchema("fields").optional(),
   meta: ItemMetaSchema.optional(),
@@ -1136,11 +1148,17 @@ export const ReorderItemsInputSchema = z.object({
   spaceId: z.string().nullable().optional(),
   moves: z
     .array(
-      z.object({
-        id: z.string().min(1),
-        statusId: z.string().nullable().optional(),
-        position: OrderKeySchema,
-      }),
+      z
+        .object({
+          id: z.string().min(1),
+          statusId: z.string().nullable().optional(),
+          position: OrderKeySchema.optional(),
+          siblingPosition: OrderKeySchema.optional(),
+        })
+        .refine(
+          (move) => move.position !== undefined || move.siblingPosition !== undefined,
+          "Each move must specify position or siblingPosition",
+        ),
     )
     .min(1)
     .max(200),
@@ -1685,6 +1703,8 @@ export type UpdateHabitInput = z.infer<typeof UpdateHabitInputSchema>;
 export const LogHabitInputSchema = z.object({
   habitId: z.string().min(1),
   dateKey: DateKeySchema,
+  /** Optional list of dates (up to 31) to log together in one undoable batch. */
+  dateKeys: z.array(DateKeySchema).min(1).max(31).optional(),
   completed: z.boolean(),
   note: z.string().max(300).optional(),
 });
@@ -2110,7 +2130,9 @@ export const BackupInfoSchema = z.object({
   filename: z.string(),
   sizeBytes: z.number().int(),
   createdAt: z.string(),
-  /** Set when the file is 0 bytes or does not have a valid SQLite 3 header. */
+  /** True when the backup file is password-encrypted (off-site encrypted copy). */
+  encrypted: z.boolean().optional(),
+  /** Set when the file is 0 bytes or does not have a valid SQLite 3 (or encrypted backup) header. */
   invalidReason: BackupInvalidReasonSchema.optional(),
   /** Subfolder name identifying which computer wrote this backup copy, when inside a computer folder. */
   computerName: z.string().nullable().optional(),
@@ -2172,8 +2194,54 @@ export const RestoreBackupInputSchema = z.object({
   source: BackupSourceSchema.optional(),
   computerName: z.string().max(128).nullable().optional(),
   dir: z.string().trim().max(500).optional(),
+  password: z.string().min(1).max(1024).optional(),
 });
 export type RestoreBackupInput = z.infer<typeof RestoreBackupInputSchema>;
+
+export const VerifyBackupInputSchema = z.object({
+  source: BackupSourceSchema.optional(),
+  computerName: z.string().max(128).nullable().optional(),
+  dir: z.string().trim().max(500).optional(),
+  password: z.string().min(1).max(1024).optional(),
+});
+export type VerifyBackupInput = z.infer<typeof VerifyBackupInputSchema>;
+
+export const BackupExistingCopiesActionSchema = z.enum(["encrypt", "delete", "leave"]);
+export type BackupExistingCopiesAction = z.infer<typeof BackupExistingCopiesActionSchema>;
+
+export const EnableBackupEncryptionInputSchema = z.object({
+  password: z.string().min(8).max(1024),
+  existingCopies: BackupExistingCopiesActionSchema.optional(),
+  dir: z.string().trim().min(1).max(500).optional(),
+  computerName: z.string().trim().min(1).max(64).optional(),
+  autoCopy: z.boolean().optional(),
+});
+export type EnableBackupEncryptionInput = z.infer<typeof EnableBackupEncryptionInputSchema>;
+
+export const InspectUnencryptedOffsiteInputSchema = z.object({
+  dir: z.string().trim().min(1).max(500).optional(),
+});
+export type InspectUnencryptedOffsiteInput = z.infer<typeof InspectUnencryptedOffsiteInputSchema>;
+
+export const UnencryptedOffsiteSummarySchema = z.object({
+  unencryptedBackups: z.number().int().min(0),
+  unencryptedFiles: z.number().int().min(0),
+});
+export type UnencryptedOffsiteSummary = z.infer<typeof UnencryptedOffsiteSummarySchema>;
+
+export const BackupEncryptionMigrationResultSchema = z.object({
+  encryptedBackups: z.number().int().min(0),
+  encryptedFiles: z.number().int().min(0),
+  deletedBackups: z.number().int().min(0),
+  deletedFiles: z.number().int().min(0),
+  failed: z.array(
+    z.object({
+      filename: z.string(),
+      error: z.string(),
+    }),
+  ),
+});
+export type BackupEncryptionMigrationResult = z.infer<typeof BackupEncryptionMigrationResultSchema>;
 
 export const BackupDestinationKindSchema = z.enum([
   "google_drive",
@@ -2197,6 +2265,8 @@ export const BackupOffsiteConfigSchema = z.object({
   dir: z.string().nullable(),
   autoCopy: z.boolean(),
   computerName: z.string().optional(),
+  /** Whether copies written to the off-site folder are password-encrypted (off by default). */
+  encrypt: z.boolean().optional(),
   lastSyncedAt: z.string().nullable(),
   lastError: z.string().nullable(),
   firstErrorAt: z.string().nullable().optional(),
@@ -2261,6 +2331,8 @@ export const BackupOffsiteStatusSchema = z.object({
   filesCountUnknown: z.boolean().optional(),
   /** Live progress when a copy into this folder is currently running. */
   copyProgress: BackupOffsiteCopyProgressSchema.nullable().optional(),
+  /** True when the local private 0600 `backup.key` file is present and valid on this computer. */
+  encryptionKeyPresent: z.boolean().optional(),
 });
 export type BackupOffsiteStatus = z.infer<typeof BackupOffsiteStatusSchema>;
 
@@ -2270,6 +2342,19 @@ export const SavedCycleStatusSchema = z.enum(["upcoming", "active", "completed"]
 export const CycleStatusSchema = z.enum([...SavedCycleStatusSchema.options, "overdue"]);
 export type CycleStatus = z.infer<typeof CycleStatusSchema>;
 
+export const CycleFinishedSummarySchema = z.object({
+  totalItems: z.number().int().min(0),
+  completedItems: z.number().int().min(0),
+  canceledItems: z.number().int().min(0).default(0),
+  movedItems: z.number().int().min(0).default(0),
+  movedToCycleId: z.string().nullable().default(null),
+  movedToCycleName: z.string().nullable().default(null),
+  tookOut: z.boolean().optional(),
+  addedAfterStart: z.number().int().min(0).optional(),
+  finishedAt: IsoTimestampSchema,
+});
+export type CycleFinishedSummary = z.infer<typeof CycleFinishedSummarySchema>;
+
 export const CycleSchema = z.object({
   id: z.string(),
   spaceId: z.string(),
@@ -2278,6 +2363,7 @@ export const CycleSchema = z.object({
   startDate: DateKeySchema,
   endDate: DateKeySchema,
   status: CycleStatusSchema,
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
   deletedAt: IsoTimestampSchema.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -2290,6 +2376,10 @@ export const CycleWithProgressSchema = z.object({
   completedItems: z.number().int().min(0),
   inProgressItems: z.number().int().min(0),
   percentComplete: z.number().int().min(0).max(100),
+  canceledItems: z.number().int().min(0).optional(),
+  remainingMinutes: z.number().int().min(0).optional(),
+  unestimatedOpenItems: z.number().int().min(0).optional(),
+  addedAfterStart: z.number().int().min(0).optional(),
 });
 export type CycleWithProgress = z.infer<typeof CycleWithProgressSchema>;
 
@@ -2301,6 +2391,7 @@ export const CreateCycleInputSchema = z.object({
   startDate: DateKeySchema,
   endDate: DateKeySchema,
   status: SavedCycleStatusSchema.optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type CreateCycleInput = z.infer<typeof CreateCycleInputSchema>;
 
@@ -2310,6 +2401,7 @@ export const UpdateCycleInputSchema = z.object({
   startDate: DateKeySchema.optional(),
   endDate: DateKeySchema.optional(),
   status: SavedCycleStatusSchema.optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type UpdateCycleInput = z.infer<typeof UpdateCycleInputSchema>;
 
@@ -2364,6 +2456,7 @@ export const ItemGroupCountsSchema = z.object({
   priority: z.record(z.string(), z.number().int().min(0)),
   waitingOn: z.record(z.string(), z.number().int().min(0)),
   schedule: z.record(z.string(), z.number().int().min(0)),
+  cycle: z.record(z.string(), z.number().int().min(0)).optional(),
 });
 export type ItemGroupCounts = z.infer<typeof ItemGroupCountsSchema>;
 
@@ -2388,7 +2481,7 @@ export const UpdatedWindowSchema = z.enum(["any", "today", "last_7d", "last_30d"
 export const ListItemsQuerySchema = z.object({
   idPrefix: ItemIdPrefixSchema.optional(),
   spaceId: commaList(z.string(), 100).optional(),
-  cycleId: z.string().optional(),
+  cycleId: commaList(z.string().min(1), 100).optional(),
   labelId: commaList(z.string(), 100).optional(),
   noLabel: z.enum(["true", "false"]).optional(),
   statusId: commaList(z.string(), 100).optional(),
@@ -2721,6 +2814,7 @@ export const SpaceSavedViewSchema = z.preprocess(
     waitingOn: z.array(WaitingOnFilterSchema).max(5).default([]),
     labelIds: FilterIdsSchema.default([]),
     noLabel: z.boolean().default(false),
+    cycleIds: FilterIdsSchema.default([]),
     planned: z.array(PlannedWindowSchema).max(4).default([]),
     dueWindows: z.array(DueWindowSchema).max(6).default([]),
     estimates: z.array(EstimateFilterSchema).max(3).default([]),
@@ -2738,10 +2832,34 @@ export type SpaceSavedView = z.infer<typeof SpaceSavedViewSchema>;
 export const SpaceSavedViewsArraySchema = z
   .array(SpaceSavedViewSchema)
   .max(MAX_SPACE_SAVED_VIEWS)
-  .refine(
-    (list) => new Set(list.map((v) => v.id)).size === list.length,
-    "Space saved view IDs must be unique within a Space",
-  );
+  .superRefine((list, ctx) => {
+    const seenIds = new Set<string>();
+    const seenNames = new Map<string, string>();
+    for (let i = 0; i < list.length; i += 1) {
+      const view = list[i];
+      if (!view) continue;
+      if (seenIds.has(view.id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [i, "id"],
+          message: "Space saved view IDs must be unique within a Space",
+        });
+      } else {
+        seenIds.add(view.id);
+      }
+      const normName = view.name.trim().toLowerCase();
+      const existingName = seenNames.get(normName);
+      if (existingName !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: [i, "name"],
+          message: `There is already a view “${existingName}”`,
+        });
+      } else {
+        seenNames.set(normName, view.name.trim());
+      }
+    }
+  });
 
 export function readSavedViews(settings: Record<string, unknown>): SpaceSavedView[] {
   if (!Array.isArray(settings.savedViews)) return [];
@@ -2946,6 +3064,11 @@ export const BootstrapActiveCycleSchema = z.object({
   totalItems: z.number().int(),
   inProgressItems: z.number().int(),
   percentComplete: z.number().int(),
+  canceledItems: z.number().int().optional(),
+  remainingMinutes: z.number().int().optional(),
+  unestimatedOpenItems: z.number().int().optional(),
+  addedAfterStart: z.number().int().optional(),
+  finishedSummary: CycleFinishedSummarySchema.nullable().optional(),
 });
 export type BootstrapActiveCycle = z.infer<typeof BootstrapActiveCycleSchema>;
 
@@ -3018,6 +3141,14 @@ export const BootstrapPayloadSchema = z.object({
   dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   /** Agent-only: unread user answers, change requests, and recent Looks good approvals. */
   answeredByUser: z.array(AnsweredByUserItemSchema).optional(),
+  /** Agent-only: describes partial visibility and outside-of-Space access without naming closed Spaces. */
+  agentScope: z
+    .object({
+      allowsGlobal: z.boolean(),
+      closedSpaceCount: z.number().int().min(0),
+      globalLevel: z.enum(AGENT_ACCESS_LEVELS),
+    })
+    .optional(),
   counts: z.object({
     intake: z.number().int(),
     today: z.number().int(),
@@ -3269,6 +3400,12 @@ export interface BackupVerifyResult {
   ok: boolean;
   filePath: string;
   sizeBytes: number;
+  /** True when the backup file is password-encrypted. */
+  encrypted?: boolean;
+  /** True when verifying this encrypted backup needs the user's password. */
+  passwordRequired?: boolean;
+  /** True when a supplied password did not match this encrypted backup. */
+  wrongPassword?: boolean;
   integrityOk: boolean;
   foreignKeysOk: boolean;
   fts5Ok: boolean;
