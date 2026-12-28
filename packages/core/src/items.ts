@@ -100,6 +100,7 @@ import {
   shiftIsoByDays,
 } from "./recurrence.ts";
 import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
+import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 import { carryRecurringTodayOrder } from "./todayOrder.ts";
 
 const FORBIDDEN_META_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -1253,6 +1254,20 @@ function updateItemInternal(
 
     assertStillVersion(existing, patch.expectedVersion);
 
+    let nextDescription = patch.description ?? existing.description;
+    const isTargetedDescriptionEdit = assertValidTargetedEditPatch(
+      patch,
+      patch.description !== undefined,
+      "description",
+    );
+    if (isTargetedDescriptionEdit) {
+      const applied = applyTargetedTextEdit(existing.description, existing.title, patch);
+      nextDescription = applied.content;
+      if (options.itemEffects) {
+        options.itemEffects.textEdit = applied.effect;
+      }
+    }
+
     if (nextSpaceId !== null && nextSpaceId !== existing.spaceId && !ctx.getSpace(nextSpaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${nextSpaceId}`);
     }
@@ -1713,7 +1728,7 @@ function updateItemInternal(
       spaceId: nextSpaceId,
       type: nextType,
       title: patch.title ?? existing.title,
-      description: patch.description ?? existing.description,
+      description: nextDescription,
       statusId: nextStatusId,
       priority: patch.priority ?? existing.priority,
       waitingOn: nextWaitingOn,

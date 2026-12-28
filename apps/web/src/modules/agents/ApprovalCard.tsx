@@ -12,6 +12,7 @@ import { AffectedItems } from "./AffectedItems.tsx";
 
 /** Lists of IDs that the card replaces with the items themselves. */
 const NAMED_LISTS = new Set(["ids", "itemIds", "moves"]);
+const TARGETED_EDIT_KEYS = new Set(["find", "replaceWith", "everywhere"]);
 
 const URL_RE = /^https?:\/\//i;
 
@@ -26,6 +27,11 @@ function hasMore(payload: Record<string, unknown>, diff: ProposalDiffSummary): b
   const pureAppendFields = new Set(
     summary.rows.filter((row) => row.label === "Adds").map((row) => row.field),
   );
+  const targetedTextCovered =
+    coveredTextFields.has("contentMd") ||
+    coveredTextFields.has("description") ||
+    pureAppendFields.has("contentMd") ||
+    pureAppendFields.has("description");
   const shown = [
     summary.headline.text,
     summary.consequence,
@@ -47,6 +53,8 @@ function hasMore(payload: Record<string, unknown>, diff: ProposalDiffSummary): b
   return Object.entries(payload).some(
     ([key, value]) =>
       !(diff.affected && NAMED_LISTS.has(key)) &&
+      !(targetedTextCovered && TARGETED_EDIT_KEYS.has(key)) &&
+      key !== "refactorWikiLinks" &&
       !coveredTextFields.has(key) &&
       !pureAppendFields.has(key) &&
       !isShown(value),

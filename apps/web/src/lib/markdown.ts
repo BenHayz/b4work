@@ -363,7 +363,7 @@ function hydratePreviewWikiLinks(container: HTMLElement, doc: Document): void {
       }
       const button = doc.createElement("button");
       button.setAttribute("type", "button");
-      button.setAttribute("data-page", link.target.split("#")[0]?.trim() ?? "");
+      button.setAttribute("data-page", link.target.trim());
       button.textContent = link.alias ?? link.target;
       parts.push(text.slice(start, place), button);
       place += link.raw.length;
