@@ -44,6 +44,7 @@ import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { AutoGrowTextarea } from "../../ui/AutoGrowTextarea.tsx";
 import { Bidi } from "../../ui/BidiText.tsx";
 import { SECONDARY_BUTTON, TOOL_BUTTON } from "../../ui/buttonStyles.ts";
+import { ChoosePageDialog } from "../../ui/ChoosePageDialog.tsx";
 import { DraftProblem } from "../../ui/DraftProblem.tsx";
 import { ErrorBoundary } from "../../ui/ErrorBoundary.tsx";
 import { LengthNotice } from "../../ui/LengthNotice.tsx";
@@ -68,6 +69,10 @@ interface PagePaneProps {
   find?: string;
   /** Called once `find` has been applied so the URL can drop the one-shot query param */
   onFindConsumed?: () => void;
+  /** Heading text or slug to scroll to when opened via `[[Page#Heading]]` */
+  heading?: string;
+  /** Called once `heading` has been applied so the URL can drop the one-shot query param */
+  onHeadingConsumed?: () => void;
   modules: readonly EffectiveModuleState[];
   spaces: readonly SpaceWithMeta[];
   pins: readonly PinnedEntry[];
@@ -203,6 +208,9 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     confirmMakePage,
     confirmLinkItem,
     closePageOrItem,
+    ambiguousPages,
+    chooseAmbiguousPage,
+    closeAmbiguousPages,
   } = useOpenPage({
     bootstrap: { modules, spaces },
     spaceId: page.spaceId,
@@ -246,8 +254,9 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     return Date.now() - Date.parse(page.createdAt) < JUST_MADE_MS ? "text" : "top";
   });
   const initialFindRef = useRef(props.find);
+  const initialHeadingRef = useRef(props.heading);
   useEffect(() => {
-    if (initialFindRef.current) return;
+    if (initialFindRef.current || initialHeadingRef.current) return;
     rootRef.current?.closest("main")?.scrollTo({ top: 0 });
     if (start !== "title") return;
     titleRef.current?.focus();
@@ -511,6 +520,8 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
             missingPages={missingPages}
             find={props.find}
             onFindConsumed={props.onFindConsumed}
+            heading={props.heading}
+            onHeadingConsumed={props.onHeadingConsumed}
             onSave={save}
             onOpenPage={openPageByTitle.mutate}
             onOpenItem={onOpenItem}
@@ -553,6 +564,12 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
         onMakePage={confirmMakePage}
         onLinkItem={confirmLinkItem}
         onClose={closePageOrItem}
+      />
+      <ChoosePageDialog
+        choice={ambiguousPages}
+        spaces={spaces}
+        onPick={chooseAmbiguousPage}
+        onClose={closeAmbiguousPages}
       />
       {dialog === "item" && (
         <PickItemDialog
