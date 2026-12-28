@@ -1,4 +1,5 @@
 import { B4WORK_VERSION, DEFAULT_DAEMON_PORT } from "@b4work/contracts";
+import { formatQuickCaptureCliHelp } from "@b4work/contracts/quickParse";
 import { IS_SOURCE_CHECKOUT } from "./paths.ts";
 
 interface CommandHelp {
@@ -56,17 +57,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
         "--priority <level>": "urgent, high, medium or low",
         ...JSON_OUTPUT,
       },
-      more: `The text can also say:
-  #home            the Space, or a label
-  tomorrow, +3d    the day to do it
-  due:fri          the deadline
-  every week       that it comes back
-  ~30m             how long it takes
-  p1 to p4         the priority
-  @morning         the part of the day
-  waiting for Kim  who you are waiting on
-  @me, @other      who has to do something first
-  "tomorrow"       keep a word as part of the title`,
+      more: formatQuickCaptureCliHelp(),
     },
     inbox: {
       summary: "What waits in Intake for a decision",
@@ -233,7 +224,7 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
         "--max-per-hour <number>": "At most this many agents started per hour (with agent)",
         ...JSON_OUTPUT,
       },
-      more: "The README explains how to set it up.",
+      more: "See docs/EMAIL.md for how to set it up.",
     },
   },
   "Your data": {
@@ -324,6 +315,11 @@ With another data file:     --db <file>${checkoutLine}
 <id> is the start of an item's ID, such as 3f9a1c. The other commands show it.
 `;
 }
+
+/** All top-level commands documented in `b4work help`. */
+export const HELP_COMMANDS: ReadonlySet<string> = new Set(
+  Object.values(HELP).flatMap((commands) => Object.keys(commands)),
+);
 
 /** Help about one command, or a list of all of them. */
 export function helpText(name?: string): string {

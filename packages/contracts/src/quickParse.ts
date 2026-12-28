@@ -26,6 +26,164 @@ export interface QuickParseWarning {
   reason: string;
 }
 
+export interface QuickCaptureSyntaxEntry {
+  readonly id:
+    | "space_or_label"
+    | "scheduled"
+    | "due"
+    | "repeat"
+    | "estimate"
+    | "priority"
+    | "day_slot"
+    | "waiting_for"
+    | "waiting_on"
+    | "literal";
+  /** Concise example shown in `b4work help add`. */
+  readonly cliExample: string;
+  /** Concise description shown in `b4work help add`. */
+  readonly cliMeaning: string;
+  /** Short examples shown in the in-app quick-add helper. */
+  readonly shortExamples: readonly string[];
+  /** Full set of token forms documented in the Help guide. */
+  readonly examples: readonly string[];
+  /** Plain-language explanation shared by the app and guide. */
+  readonly meaning: string;
+  /** Extra notes (ranges, aliases, edge cases) for the full guide table. */
+  readonly details: string;
+}
+
+/**
+ * Single source of truth for everything `parseQuickCapture` understands.
+ * Shared by `b4work help add`, the in-app quick-add helper, and `docs/guide/typing-details.md`.
+ */
+export const QUICK_CAPTURE_SYNTAX: readonly QuickCaptureSyntaxEntry[] = [
+  {
+    id: "space_or_label",
+    cliExample: "#home",
+    cliMeaning: "the Space, or a label",
+    shortExamples: ["#home"],
+    examples: ["#home", "#design"],
+    meaning: "The Space it belongs to, or a label",
+    details:
+      "Matches a Space by name or slug, or any label in that Space or in all Spaces. You can add more than one label.",
+  },
+  {
+    id: "scheduled",
+    cliExample: "tomorrow, +3d",
+    cliMeaning: "the day to do it",
+    shortExamples: ["tomorrow", "next fri", "+3d"],
+    examples: ["today", "@today", "tomorrow", "tmrw", "@tomorrow", "next mon..sun", "+3d", "+2w"],
+    meaning: "The day you plan to do it",
+    details:
+      "`+1d` to `+365d` for days ahead, `+1w` to `+52w` for weeks ahead, or `next` followed by a weekday (such as `next fri`).",
+  },
+  {
+    id: "due",
+    cliExample: "due:fri",
+    cliMeaning: "the deadline",
+    shortExamples: ["due:fri", "due:+2w"],
+    examples: ["due:today", "due:tomorrow", "due:fri", "due:+3d", "due:+2w", "due:2026-12-30"],
+    meaning: "The day it has to be done by",
+    details:
+      "Accepts `today`, `tomorrow` (`tmrw`), a weekday, `+1d` to `+365d`, `+1w` to `+52w`, or `YYYY-MM-DD`.",
+  },
+  {
+    id: "repeat",
+    cliExample: "every week",
+    cliMeaning: "that it comes back",
+    shortExamples: ["every day", "every 2 weeks"],
+    examples: [
+      "every day",
+      "every weekday",
+      "every week",
+      "every month",
+      "every 3 days",
+      "every 2 weeks",
+    ],
+    meaning: "How often it repeats",
+    details:
+      "Supports `day`, `weekday`, `week`, and `month`, or `every <N>` with `days`, `weekdays`, `weeks`, or `months` (1–365).",
+  },
+  {
+    id: "estimate",
+    cliExample: "~30m",
+    cliMeaning: "how long it takes",
+    shortExamples: ["~30m", "~2h"],
+    examples: ["~30m", "~1h", "~1.5h", "~2h30m", "est:45m"],
+    meaning: "How long it takes",
+    details: "From 1 minute up to 8 hours (`~480m` or `~8h`).",
+  },
+  {
+    id: "priority",
+    cliExample: "p1 to p4",
+    cliMeaning: "the priority",
+    shortExamples: ["!urgent", "!high", "!low"],
+    examples: ["p1 / !urgent", "p2 / !high", "p3 / !med / !medium", "p4 / !low"],
+    meaning: "How important it is",
+    details: "From `p1` / `!urgent` (highest) down to `p4` / `!low`.",
+  },
+  {
+    id: "day_slot",
+    cliExample: "@morning",
+    cliMeaning: "the part of the day",
+    shortExamples: ["@morning", "@evening"],
+    examples: ["@morning", "@afternoon", "@evening"],
+    meaning: "The part of the day on Today",
+    details:
+      "Places the item in Morning, Afternoon, or Evening when viewing Today by *Time of day*.",
+  },
+  {
+    id: "waiting_for",
+    cliExample: "waiting for Kim",
+    cliMeaning: "who you are waiting on",
+    shortExamples: ["waiting for Kim"],
+    examples: ["waiting for Kim", "waiting for Kim: sends the numbers"],
+    meaning: "Who you are waiting on",
+    details:
+      "Put at the end of the line. Use `Name: detail` to group by person under *Views → Waiting on someone else*.",
+  },
+  {
+    id: "waiting_on",
+    cliExample: "@me, @other",
+    cliMeaning: "who has to do something first",
+    shortExamples: ["@me", "@other"],
+    examples: ["@me", "@other", "@agent"],
+    meaning: "Who has to do the next step",
+    details:
+      "`@me` puts it in *Needs me*, `@other` marks it waiting on someone else, and `@agent` marks it waiting on an agent (when Agents is on).",
+  },
+  {
+    id: "literal",
+    cliExample: '"tomorrow"',
+    cliMeaning: "keep a word as part of the title",
+    shortExamples: ['"tomorrow"', '"P1"'],
+    examples: ['"tomorrow"', '"P1"', '"waiting for Godot"'],
+    meaning: "Keep a word as part of the title",
+    details:
+      "Wrap words or phrases in double quotes so they stay in the title instead of being read as details.",
+  },
+];
+
+/** Formats `QUICK_CAPTURE_SYNTAX` for `b4work help add`. */
+export function formatQuickCaptureCliHelp(): string {
+  const width = Math.max(...QUICK_CAPTURE_SYNTAX.map((entry) => entry.cliExample.length)) + 2;
+  const rows = QUICK_CAPTURE_SYNTAX.map(
+    (entry) => `  ${entry.cliExample.padEnd(width)}${entry.cliMeaning}`,
+  );
+  return `The text can also say:\n${rows.join("\n")}`;
+}
+
+/** Formats `QUICK_CAPTURE_SYNTAX` as a Markdown table for `docs/guide/typing-details.md`. */
+export function formatQuickCaptureMarkdownTable(): string {
+  const header = "| What you type | What it sets | Details |";
+  const divider = "| --- | --- | --- |";
+  const rows = QUICK_CAPTURE_SYNTAX.map((entry) => {
+    const tokens = entry.examples.map((example) => `\`${example}\``).join(", ");
+    return `| ${tokens} | ${entry.meaning} | ${entry.details} |`;
+  });
+  return [header, divider, ...rows].join("\n");
+}
+
 export interface ParsedQuickCapture {
   title: string;
   scheduledFor?: string;

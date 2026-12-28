@@ -107,14 +107,21 @@ export function EntryRow(props: {
           {alternative.name}
         </button>
       )}
-      {entry.keys && (
-        <span className="flex shrink-0 gap-1 pointer-coarse:hidden">
-          {entry.keys.map((key) => (
-            <Key key={key}>{key}</Key>
-          ))}
-        </span>
-      )}
+      {entry.keys && <KeyList keys={entry.keys} />}
     </div>
+  );
+}
+
+function KeyList({ keys }: { keys: readonly string[] }) {
+  const seen = new Map<string, number>();
+  return (
+    <span className="flex shrink-0 gap-1 pointer-coarse:hidden">
+      {keys.map((key) => {
+        const count = seen.get(key) ?? 0;
+        seen.set(key, count + 1);
+        return <Key key={count === 0 ? key : `${key}:${count}`}>{key}</Key>;
+      })}
+    </span>
   );
 }
 

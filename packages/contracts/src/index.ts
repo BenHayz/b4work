@@ -123,8 +123,12 @@ export {
   type ProposalTextDiffLike,
 } from "./proposalSummary.ts";
 export {
+  formatQuickCaptureCliHelp,
+  formatQuickCaptureMarkdownTable,
   type ParsedQuickCapture,
   parseQuickCapture,
+  QUICK_CAPTURE_SYNTAX,
+  type QuickCaptureSyntaxEntry,
   type QuickParseLabelLike,
   type QuickParseSpaceLike,
   type QuickParseWarning,

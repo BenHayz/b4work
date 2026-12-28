@@ -1,5 +1,14 @@
 import type { BootstrapPayload } from "@b4work/contracts";
-import { CalendarCheck, Filter, History, type LucideIcon, Settings, Trash2 } from "lucide-react";
+import {
+  CalendarCheck,
+  CircleHelp,
+  Filter,
+  History,
+  type LucideIcon,
+  Settings,
+  Trash2,
+} from "lucide-react";
+import { HELP_TOPICS } from "../help/sections.ts";
 import { getWebModule } from "../modules/registry.ts";
 import { SETTINGS_SECTIONS } from "../settings/sections.ts";
 import { spaceSettingsPath, spaceSettingsSections } from "../space-settings/sections.ts";
@@ -119,6 +128,15 @@ export function listPlaces(bootstrap: BootstrapPayload): Place[] {
       words: "undo redo activity changes log",
     },
     {
+      id: "help",
+      name: "Help",
+      path: "/help",
+      icon: CircleHelp,
+      key: "G",
+      sidebar: "bottom",
+      words: "guide manual documentation faq how to",
+    },
+    {
       id: "trash",
       name: "Trash",
       partOf: "History",
@@ -127,6 +145,16 @@ export function listPlaces(bootstrap: BootstrapPayload): Place[] {
       icon: Trash2,
       words: "deleted restore recover bin",
     },
+    ...HELP_TOPICS.map(
+      ({ id, label, icon, keywords }): Place => ({
+        id: `help:${id}`,
+        name: label,
+        partOf: "Help",
+        path: `/help/${id}`,
+        icon,
+        words: keywords,
+      }),
+    ),
     ...SETTINGS_SECTIONS.map(
       ({ id, label, icon, keywords }): Place => ({
         id: `settings:${id}`,
