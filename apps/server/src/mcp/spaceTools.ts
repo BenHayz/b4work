@@ -182,10 +182,13 @@ function agentWorkMetadata(item: Item, agentId?: string) {
 }
 
 export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?: string) {
-  const [names, bootstrap, { summary }, rejected, failed, weekly] = await Promise.all([
+  const [names, bootstrap, { summary }, executed, rejected, failed, weekly] = await Promise.all([
     Names.load(api),
     api.get<BootstrapPayload>("/api/bootstrap"),
     api.get<Today>("/api/today").catch(orIfOff<Today>({ summary: {} }, "today")),
+    api
+      .get<ProposalsPage>("/api/proposals", { status: "executed", limit: 25 })
+      .catch(orIfOff<ProposalsPage>({ proposals: [] })),
     api
       .get<ProposalsPage>("/api/proposals", { status: "rejected", limit: 25 })
       .catch(orIfOff<ProposalsPage>({ proposals: [] })),
@@ -200,6 +203,23 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
   ]);
 
   const cutoffDate = shiftDateKey(bootstrap.todayDateKey, -RECENT_DECISION_DAYS);
+  const recentApprovedWithChanges = executed.proposals
+    .filter((proposal) => {
+      const note =
+        proposal.result && typeof proposal.result.changesNote === "string"
+          ? proposal.result.changesNote
+          : "";
+      if (!note) return false;
+      const decidedDay = toLocalTime(proposal.resolvedAt ?? proposal.createdAt)?.slice(0, 10);
+      return Boolean(decidedDay && decidedDay >= cutoffDate);
+    })
+    .map((proposal) => ({
+      id: shortId(proposal.id),
+      title: cleanLine(proposal.title),
+      from: cleanLine(agentName(proposal.requestedBy)),
+      note: cleanText(String(proposal.result?.changesNote ?? "")),
+      decidedAt: toLocalTime(proposal.resolvedAt ?? proposal.createdAt),
+    }));
   const recentDeclined = [...rejected.proposals, ...failed.proposals]
     .filter((proposal) => {
       const decidedDay = toLocalTime(proposal.resolvedAt ?? proposal.createdAt)?.slice(0, 10);
@@ -292,6 +312,7 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
     fromEarlier: list(summary.rolloverItems, summary.rolloverTotal),
     withAgents: listWithAgents(summary.waitingOnAgentItems, summary.waitingOnAgentTotal),
     weeklyReview: weekly && describeWeeklyReview(weekly.review, names),
+    approvedWithChanges: atMost(MAX_RECENT_DECLINED_REQUESTS, recentApprovedWithChanges),
     rejectedOrFailedRequests: atMost(MAX_RECENT_DECLINED_REQUESTS, recentDeclined),
     focus: focus && {
       on: cleanLine(focus.label),

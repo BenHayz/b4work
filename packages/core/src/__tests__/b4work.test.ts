@@ -5023,6 +5023,7 @@ describe("B4WorkCore (hardened)", () => {
 
   it("Opus v0.9.5 closure (NMF-1, NSF-1, NSF-3): blocks cross-Space cycle smuggling, attaches targetKey on NOT_FOUND/VALIDATION undo errors & redo skipKeys, and redoes only exact undo-batch scope", async () => {
     const core = new B4WorkCore(":memory:");
+    const commands = new CommandRegistry(core);
     const spA = core.createSpace({ name: "CycA", template: "project" });
     const spB = core.createSpace({ name: "CycB", template: "project" });
     const cycA = core.createCycle({
@@ -5186,7 +5187,7 @@ describe("B4WorkCore (hardened)", () => {
       core.listItems({ spaceId: cSp.space.id }).filter((i) => i.source === "sense"),
     ).toHaveLength(2);
 
-    // Wave 18.5 (Opus v1.1.0 SF-1 & Nits): core agent status guards, archived logHabit guard & cold listActiveCyclesAcrossSpaces
+    // Direct agent status mutations stay forbidden, while valid human-approved status proposals are accepted (#147)
     const agentOpts = { actor: { type: "agent" as const, id: "bot-1" } };
     expect(() =>
       core.createStatus({ spaceId: cSp.space.id, name: "AgentCreated", group: "todo" }, agentOpts),
@@ -5196,6 +5197,7 @@ describe("B4WorkCore (hardened)", () => {
     expect(() => core.updateStatus(cycTodoSt.id, { name: "RenamedByBot" }, agentOpts)).toThrow(
       B4WorkError,
     );
+    // Invalid fallback (deleting a status into itself) still fails validation
     expect(() =>
       commands.validateProposalCommand(
         "statuses.delete",
@@ -5203,13 +5205,13 @@ describe("B4WorkCore (hardened)", () => {
         cSp.space.id,
       ),
     ).toThrow(B4WorkError);
-    expect(() =>
+    expect(
       commands.validateProposalCommand(
         "statuses.create",
-        { spaceId: cSp.space.id, name: "X", group: "todo" },
+        { spaceId: cSp.space.id, name: "Review", group: "in_progress" },
         cSp.space.id,
-      ),
-    ).toThrow(B4WorkError);
+      ).targetSpaceId,
+    ).toBe(cSp.space.id);
 
     // Spaces without the Cycles module are left out
     const cSpOff = core.createSpace({ name: "Cycles Disabled Space", template: "project" });

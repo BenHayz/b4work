@@ -1237,5 +1237,230 @@ describe("the Agents page", () => {
       expect(api.listBatches).toHaveBeenCalledWith(expect.objectContaining({ spaceId: "site" }));
       expect(api.listStandingOrders).toHaveBeenCalledWith({ spaceId: "site", includeGlobal: true });
     });
+
+    it("lets the user untick, rename, and reschedule steps in a plan approval card before approving (#138)", async () => {
+      requests = [
+        makeRequest("Plan the opening party", {
+          commandId: "items.create_plan",
+          payload: {
+            items: [
+              { key: "guests", spaceId: "site", title: "Guest list", scheduledFor: "2026-03-18" },
+              {
+                key: "invites",
+                spaceId: "site",
+                title: "Send invitations",
+                scheduledFor: "2026-03-24",
+                blockedByKeys: ["guests"],
+                subtasks: [
+                  { key: "text", title: "Write the text" },
+                  { key: "posters", title: "Print posters" },
+                ],
+              },
+              { key: "band", spaceId: "site", title: "Hire a band", scheduledFor: "2026-03-25" },
+            ],
+          },
+        }),
+      ];
+      diffs = {
+        "Plan the opening party": {
+          entityType: "item",
+          entityId: null,
+          entityTitle: "5 items",
+          action: "create",
+          fields: [],
+          plan: {
+            spaceName: "Website",
+            totalItems: 5,
+            items: [
+              {
+                key: "guests",
+                title: "Guest list",
+                spaceName: "Website",
+                statusName: "Todo",
+                priority: null,
+                scheduledFor: "2026-03-18",
+                dueOn: null,
+                blockedByKeys: [],
+                existingBlockedByTitles: [],
+                subtasks: [],
+              },
+              {
+                key: "invites",
+                title: "Send invitations",
+                spaceName: "Website",
+                statusName: "Todo",
+                priority: "high",
+                scheduledFor: "2026-03-24",
+                dueOn: null,
+                blockedByKeys: ["guests"],
+                existingBlockedByTitles: [],
+                subtasks: [
+                  {
+                    key: "text",
+                    title: "Write the text",
+                    priority: null,
+                    scheduledFor: null,
+                    dueOn: null,
+                    blockedByKeys: [],
+                    existingBlockedByTitles: [],
+                  },
+                  {
+                    key: "posters",
+                    title: "Print posters",
+                    priority: null,
+                    scheduledFor: null,
+                    dueOn: null,
+                    blockedByKeys: [],
+                    existingBlockedByTitles: [],
+                  },
+                ],
+              },
+              {
+                key: "band",
+                title: "Hire a band",
+                spaceName: "Website",
+                statusName: "Todo",
+                priority: null,
+                scheduledFor: "2026-03-25",
+                dueOn: null,
+                blockedByKeys: [],
+                existingBlockedByTitles: [],
+                subtasks: [],
+              },
+            ],
+          },
+        },
+      };
+      vi.mocked(api.approveProposal).mockResolvedValue({
+        proposal: makeRequest("Plan the opening party", { status: "executed" }),
+        result: { addedCount: 3, proposedCount: 5 },
+        batchId: "batch-plan",
+        addedCount: 3,
+        proposedCount: 5,
+      });
+
+      showPage();
+      const planCard = await card("Plan the opening party");
+      expect(planCard.getByText("Adds a plan of 5 items in Website")).toBeTruthy();
+      expect(
+        planCard.getByText(
+          (_, element) => element?.tagName === "SPAN" && element.textContent === "after Guest list",
+        ),
+      ).toBeTruthy();
+      expect(
+        planCard.getByRole("button", { name: "Approve: Plan the opening party" }).textContent,
+      ).toBe("Add 5 items");
+
+      // Rename step 1 and verify "after ..." updates live
+      fireEvent.change(planCard.getByRole("textbox", { name: "Title for step 1" }), {
+        target: { value: "Finalize guest list" },
+      });
+      expect(
+        planCard.getByText(
+          (_, element) =>
+            element?.tagName === "SPAN" && element.textContent === "after Finalize guest list",
+        ),
+      ).toBeTruthy();
+
+      // Untick "Hire a band" and subtask "Print posters" -> button says "Add 3 of 5 items"
+      fireEvent.click(planCard.getByRole("checkbox", { name: "Include step 3: Hire a band" }));
+      fireEvent.click(planCard.getByRole("checkbox", { name: "Include subtask: Print posters" }));
+      expect(
+        planCard.getByRole("button", { name: "Approve: Plan the opening party" }).textContent,
+      ).toBe("Add 3 of 5 items");
+
+      // Reschedule "Send invitations" to March 20
+      const dayInput = planCard.getByLabelText("Day for Send invitations") as HTMLInputElement;
+      fireEvent.change(dayInput, { target: { value: "2026-03-20" } });
+
+      fireEvent.click(planCard.getByRole("button", { name: "Approve: Plan the opening party" }));
+      await waitFor(() =>
+        expect(api.approveProposal).toHaveBeenCalledWith("Plan the opening party", {
+          planEdits: [
+            { key: "guests", title: "Finalize guest list" },
+            { key: "invites", scheduledFor: "2026-03-20" },
+            { key: "posters", included: false },
+            { key: "band", included: false },
+          ],
+        }),
+      );
+      await screen.findByText("Added 3 of 5 items");
+    });
+
+    it("shows one-card Space setup summary and full unclipped instructions without raw JSON dump (#147)", async () => {
+      const fullInstructions =
+        "In Catering you may draft menus and texts, but never change a price without asking.\nAlways keep guest counts up to date.";
+      requests = [
+        makeRequest("Set up Catering", {
+          commandId: "spaces.create",
+          payload: {
+            name: "Catering",
+            statuses: [
+              { name: "Inquiry", group: "backlog" },
+              { name: "Offer sent", group: "todo" },
+              { name: "Booked", group: "in_progress" },
+              { name: "Done", group: "done" },
+              { name: "Canceled", group: "canceled" },
+            ],
+            fields: [
+              { label: "Guests", type: "number" },
+              { label: "Location", type: "text" },
+            ],
+            templates: [{ name: "Catering event", title: "Event", subtasks: ["Step 1", "Step 2"] }],
+            instructions: fullInstructions,
+          },
+        }),
+      ];
+      diffs = {
+        "Set up Catering": {
+          entityType: "space",
+          entityId: null,
+          entityTitle: "Catering",
+          entityScope:
+            ", with 5 statuses, 2 fields, a template with 2 steps and instructions for agents",
+          action: "create",
+          fields: [
+            {
+              field: "statuses",
+              label: "Statuses",
+              before: null,
+              after: "Inquiry, Offer sent, Booked, Done, Canceled",
+            },
+            {
+              field: "fields",
+              label: "Custom fields",
+              before: null,
+              after: "Guests (number), Location (text)",
+            },
+            {
+              field: "instructions",
+              label: "Instructions for agents",
+              before: null,
+              after: "In Catering you may draft menus...",
+            },
+          ],
+          fullTexts: [
+            {
+              field: "instructions",
+              label: "Instructions for agents",
+              caption: "Every agent in this Space will follow these instructions.",
+              text: fullInstructions,
+            },
+          ],
+        },
+      };
+
+      showPage();
+      const setupCard = await card("Set up Catering");
+      expect(
+        setupCard.getByText(/Adds the Space "Catering", with 5 statuses, 2 fields/),
+      ).toBeTruthy();
+      expect(setupCard.getByText(fullInstructions, { normalizer: (text) => text })).toBeTruthy();
+      expect(
+        setupCard.getByText("Every agent in this Space will follow these instructions."),
+      ).toBeTruthy();
+      // Raw JSON stays tucked behind Show everything
+      expect(setupCard.queryByText("statuses")).toBeNull();
+    });
   });
 });

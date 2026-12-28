@@ -300,11 +300,18 @@ describe("scoped agent token policy", () => {
           done: true,
         });
 
-        // Item mutations: create, duplicate, instantiate_template, update, bulk_update, skip_occurrence, add_comment
+        // Item mutations: create, create_plan, duplicate, instantiate_template, update, bulk_update, skip_occurrence, add_comment
         const created = (await callTool("create_item", {
           space: "Product",
           title: "Fresh task",
         })) as { id: string };
+        await callTool("create_item", {
+          space: "Product",
+          items: [
+            { key: "p1", title: "Plan step 1" },
+            { title: "Plan step 2", blockedBy: ["p1"], subtasks: ["Check details"] },
+          ],
+        });
         const copied = (await callTool("create_item", {
           copyOf: created.id,
           title: "Copied task",

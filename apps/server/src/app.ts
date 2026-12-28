@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import {
   type Actor,
   ActorTypeSchema,
+  ApproveProposalInputSchema,
   ApproveSafeProposalsInputSchema,
   B4WORK_VERSION,
   type BackupOffsiteSyncResult,
@@ -29,6 +30,7 @@ import {
   ListItemsQuerySchema,
   ListPagesQuerySchema,
   ListTrashQuerySchema,
+  MAX_DIRECT_AGENT_PLAN_ITEMS,
   MAX_FILE_BYTES,
   MergeLabelsInputSchema,
   ModuleIdSchema,
@@ -316,6 +318,10 @@ function describeAgentCommandProposalTitle(
       const title = typeof payload.title === "string" ? payload.title.trim() : "";
       return clipTitle(title ? `Add "${title}"` : "Add item");
     }
+    case "items.create_plan": {
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      return clipTitle(`Add ${countOf(items.length, "item")}`);
+    }
     case "items.duplicate": {
       const title =
         typeof payload.title === "string" && payload.title.trim()
@@ -401,6 +407,30 @@ function describeAgentCommandProposalTitle(
   }
 }
 
+function enforceAgentPlanLimits(principal: RequestPrincipal | undefined, body: unknown): void {
+  if (principal !== "agent") return;
+  if (!body || typeof body !== "object" || !Array.isArray((body as { items?: unknown }).items)) {
+    return;
+  }
+  let total = 0;
+  for (const item of (body as { items: unknown[] }).items) {
+    total += 1;
+    if (
+      item &&
+      typeof item === "object" &&
+      Array.isArray((item as { subtasks?: unknown }).subtasks)
+    ) {
+      total += (item as { subtasks: unknown[] }).subtasks.length;
+    }
+  }
+  if (total > MAX_DIRECT_AGENT_PLAN_ITEMS) {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      `Scoped agent token is limited to ${MAX_DIRECT_AGENT_PLAN_ITEMS} items (including subtasks) per direct plan; use b4work_propose_action for larger plans`,
+    );
+  }
+}
+
 function assertAgentCannotPostHumanCommentKind(
   principal: RequestPrincipal | undefined,
   body: unknown,
@@ -449,7 +479,12 @@ function redactProposalDiffsForAgent(
 ): Record<string, ProposalDiffSummary> {
   const out: Record<string, ProposalDiffSummary> = {};
   for (const [id, summary] of Object.entries(diffs)) {
-    const { textDiffs: _omitTextDiffs, basedOn: _omitBasedOn, ...rest } = summary;
+    const {
+      textDiffs: _omitTextDiffs,
+      fullTexts: _omitFullTexts,
+      basedOn: _omitBasedOn,
+      ...rest
+    } = summary;
     out[id] = {
       ...rest,
       fields: rest.fields.map((f) =>
@@ -1394,6 +1429,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       Array.isArray((body as { ids?: unknown }).ids)
     ) {
       enforceAgentBulkLimits("agent", (body as { ids: string[] }).ids);
+    }
+    if (principal === "agent" && commandId === "items.create_plan") {
+      enforceAgentPlanLimits("agent", body);
     }
     if (commandId === "items.add_comment") {
       assertAgentCannotPostHumanCommentKind(principal, body);
@@ -3303,12 +3341,17 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({ proposal });
   });
 
-  app.post("/api/proposals/:id/approve", (c) => {
+  app.post("/api/proposals/:id/approve", async (c) => {
     const id = c.req.param("id");
+    const rawBody = await readJsonBody(c.req.raw);
+    const parsedBody = ApproveProposalInputSchema.parse(rawBody);
     const outcome = core.approveProposal(
       id,
       (proposal, execOpts) => commands.execute(proposal.commandId, proposal.payload, execOpts),
-      resolveMutationOptions(c.req.raw),
+      {
+        ...resolveMutationOptions(c.req.raw),
+        ...(parsedBody.planEdits ? { planEdits: parsedBody.planEdits } : {}),
+      },
     );
     return c.json(outcome);
   });

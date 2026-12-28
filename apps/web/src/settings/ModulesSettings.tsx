@@ -93,7 +93,7 @@ export function ModulesSettings(props: { bootstrap: BootstrapPayload }) {
                 key={manifest.id}
                 className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-3.5 py-3"
               >
-                <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
+                <div className="flex min-w-0 flex-1 basis-56 items-start gap-3">
                   <Icon
                     className={`mt-0.5 h-4 w-4 shrink-0 ${
                       globalMode === "disabled" ? "text-ink-muted" : "text-accent"

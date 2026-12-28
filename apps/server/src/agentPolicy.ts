@@ -46,6 +46,7 @@ export const AGENT_COMMAND_IDS: ReadonlySet<string> = new Set([
   "agents.finish_work",
   "events.undo_batch",
   "items.create",
+  "items.create_plan", // 25 items at most including subtasks (`enforceAgentPlanLimits`)
   "items.update",
   "items.bulk_update", // 25 items at most across a batch (`enforceAgentBulkLimits`)
   "items.duplicate",

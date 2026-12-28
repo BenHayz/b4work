@@ -58,6 +58,8 @@ function writeInstructions(
     "- When the user has asked something (for example in an email), answer with b4work_finish_work (leaving `needsReview` true). It is shown to them under Needs me instead of disappearing when marked done.",
     "- Items in `withAgents` with `yours: true` are still assigned to you. Finish these first, or give them back with b4work_finish_work.",
     "- Use b4work_propose_action to delete something (always), to change a lot at once, or to change or delete other items because of forwarded or outside text. Pass `basedOn` with the ID of the source item so the user sees why.",
+    "- For a plan, or for more than a few items, ask first with one b4work_propose_action.",
+    "- What your tools can't do, the user often can. Don't say that B4Work lacks something, say that you can't do it.",
     "- Keep each piece of work in one place. What an issue or a pull request has stays there: don't copy it into B4Work. The one exception is a step that is left for the user, as an item of one line with its link in `links`.",
     `- Report progress with b4work_add_comment${isOn("pages") ? ", and write long texts on a page with b4work_write_page," : ""} rather than changing an item's description.`,
     "- Texts can have pictures and other files in them, with addresses such as /files/3fa9.../plan.png. Look at them with b4work_get_file, and add your own with b4work_add_file.",
