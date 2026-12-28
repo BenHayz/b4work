@@ -46,14 +46,17 @@ Open *Settings → Import & export* (or run `b4work import <file>`) to bring in 
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 22.18 or newer, on macOS, Linux or Windows. B4Work isn't on npm yet, so for now it's installed from this repository, which needs [pnpm](https://pnpm.io) too:
+You need [Node.js](https://nodejs.org) 22.18 or newer, on macOS, Linux, or Windows.
+
+- **From a GitHub Release (recommended — no repository clone or `pnpm` needed):** open the latest release under **Releases** and run the one-line `npx` command under *Install or update*. To update later, use *Settings → About* or run the command for the newer release — your data stays as it is, a backup is made first, and if the new version doesn't start, the one you had comes back.
+- **From this repository (also builds the unsigned Mac app in your Applications folder):** needs [pnpm](https://pnpm.io) too:
 
 ```bash
 pnpm install
 pnpm install:app
 ```
 
-B4Work then runs at `http://127.0.0.1:4310` and starts whenever you log in. On a Mac, there is also an app for it in your Applications folder. To update, run `git pull` and the same two commands. If the new version doesn't start, the one you had comes back with your data.
+B4Work then runs at `http://127.0.0.1:4310` and starts whenever you log in. To update a source install, run `git pull` and the same two commands.
 
 - **The Mac app:** press ⌃⌘B in any other app to add an item. The icon in the menu bar shows how much waits for you, and notifications also come while the window is closed. After you quit the app, B4Work goes on in the background, so that agents can use it
 - **A window of its own on Linux and Windows:** in Chrome or Edge choose *Install B4Work*

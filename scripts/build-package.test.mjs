@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { normalizeGithubRepo } from "../packages/contracts/src/index.ts";
 import {
+  buildReleaseManifest,
   cleanWebDist,
   copyWebDist,
   findReachableWebAssets,
@@ -113,5 +115,33 @@ describe("build-package web dist hygiene", () => {
     expect(isDirectRun(link, pathToFileURL(target).href)).toBe(true);
     expect(isDirectRun(undefined, pathToFileURL(target).href)).toBe(false);
     expect(isDirectRun(join(temp, "other.mjs"), pathToFileURL(target).href)).toBe(false);
+  });
+
+  it("builds an npm-ready release manifest whose repository URL round-trips through normalizeGithubRepo", () => {
+    const manifest = buildReleaseManifest({
+      version: "1.8.0",
+      engines: { node: ">=22.18.0" },
+      repository: "example/b4work",
+    });
+    expect(manifest.name).toBe("b4work");
+    expect(manifest.license).toBe("MIT");
+    expect(manifest.bin).toEqual({ b4work: "b4work.mjs" });
+    expect(manifest.homepage).toBe("https://github.com/example/b4work#readme");
+    expect(manifest.bugs).toEqual({ url: "https://github.com/example/b4work/issues" });
+    expect(manifest.repository).toEqual({
+      type: "git",
+      url: "https://github.com/example/b4work.git",
+    });
+    expect(normalizeGithubRepo(manifest.repository.url)).toBe("example/b4work");
+    expect(normalizeGithubRepo(`git+${manifest.repository.url}`)).toBe("example/b4work");
+
+    const withoutRepo = buildReleaseManifest({
+      version: "1.8.0",
+      engines: { node: ">=22.18.0" },
+      repository: null,
+    });
+    expect(withoutRepo.repository).toBeUndefined();
+    expect(withoutRepo.homepage).toBeUndefined();
+    expect(withoutRepo.bugs).toBeUndefined();
   });
 });
