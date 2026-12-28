@@ -1046,6 +1046,17 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         row.patch_before_json?.includes(id) &&
         !row.patch_after_json?.includes(id),
     );
+  const listItemsThatLostCycle = () =>
+    others.filter((row) => {
+      if (row.action !== "item.updated") return false;
+      const beforeObj = row.patch_before_json
+        ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+        : null;
+      const afterObj = row.patch_after_json
+        ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+        : null;
+      return beforeObj?.cycleId === id && afterObj?.cycleId !== id;
+    });
 
   switch (change.action) {
     case "event.undone": {
@@ -1102,7 +1113,12 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         )
         .all(id) as Array<{ id: string }>;
       const ids = new Set(subtasks.map((subtask) => subtask.id));
-      return others.filter((row) => row.action === "item.deleted" && ids.has(row.entity_id));
+      return others.filter(
+        (row) =>
+          (row.action === "item.deleted" && ids.has(row.entity_id)) ||
+          (row.action === "cycle.updated" &&
+            Boolean(row.patch_after_json?.includes('"status":"completed"'))),
+      );
     }
     case "item.restored": {
       const subtasks = ctx.conn.db
@@ -1122,11 +1138,23 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       if (!parsedAfter) return [];
       const movedSpace = "spaceId" in parsedAfter;
       const changedArchive = "archivedAt" in parsedAfter;
+      const changedCycle = "cycleId" in parsedAfter;
       const nextStatusId = typeof parsedAfter.statusId === "string" ? parsedAfter.statusId : null;
+      const changedStatus = "statusId" in parsedAfter;
       const canceled = Boolean(nextStatusId && getStatus(ctx, nextStatusId)?.group === "canceled");
       const shiftedDates = "scheduledFor" in parsedAfter || "dueAt" in parsedAfter;
-      const completed = "completedAt" in parsedAfter && parsedAfter.completedAt !== null;
-      if (!movedSpace && !changedArchive && !canceled && !shiftedDates && !completed) return [];
+      const changedCompletion = "completedAt" in parsedAfter;
+      const completed = changedCompletion && parsedAfter.completedAt !== null;
+      if (
+        !movedSpace &&
+        !changedArchive &&
+        !changedCycle &&
+        !changedStatus &&
+        !canceled &&
+        !shiftedDates &&
+        !changedCompletion
+      )
+        return [];
       const subtasks = ctx.conn.db
         .prepare(
           `WITH RECURSIVE below(id) AS (
@@ -1206,6 +1234,13 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         ) {
           return true;
         }
+        if (
+          (changedCompletion || changedStatus || changedArchive || changedCycle || movedSpace) &&
+          row.action === "cycle.updated" &&
+          row.patch_after_json?.includes('"status":"completed"')
+        ) {
+          return true;
+        }
         if (row.action !== "item.updated" || !ids.has(row.entity_id) || !row.patch_after_json) {
           return false;
         }
@@ -1234,17 +1269,21 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
       }
       return listItemsThatLostIt();
     case "cycle.deleted":
-      return listItemsThatLostIt();
+      return listItemsThatLostCycle();
     case "cycle.restored":
-      return others.filter(
-        (row) =>
-          row.action === "item.updated" &&
-          Boolean(row.patch_after_json?.includes(id)) &&
-          !row.patch_before_json?.includes(id),
-      );
+      return others.filter((row) => {
+        if (row.action !== "item.updated") return false;
+        const beforeObj = row.patch_before_json
+          ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+          : null;
+        const afterObj = row.patch_after_json
+          ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+          : null;
+        return afterObj?.cycleId === id && beforeObj?.cycleId !== id;
+      });
     case "cycle.updated":
       // Finishing a cycle moves its open items
-      return after?.includes('"status":"completed"') ? listItemsThatLostIt() : [];
+      return after?.includes('"status":"completed"') ? listItemsThatLostCycle() : [];
     case "space.restored":
       return others.filter((row) => row.action === "item.updated");
     case "status.deleted":

@@ -137,7 +137,7 @@ describe("What agents ask approval for", () => {
     ).toEqual([
       ["Launch", "active", "2027-01-02", 1],
       ["Spring", "upcoming", "2027-03-14", 0],
-      ["Texts", "completed", "2026-12-20", 0],
+      ["Texts", "completed", "2026-12-20", 1],
     ]);
     const { space, statuses } = core.listSpacesWithMeta().find((s) => s.space.id === spaceId) ?? {};
     expect(space?.description).toBe("example.com");

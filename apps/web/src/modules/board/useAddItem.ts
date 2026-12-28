@@ -34,11 +34,17 @@ export function useAddItem(
   const closedStatusIds = new Set(
     statuses.filter((st) => st.group === "done" || st.group === "canceled").map((st) => st.id),
   );
+  const cycles = filtering?.cycles ?? [];
+  const activeCycleIds = new Set(
+    cycles.filter(({ cycle }) => cycle.status === "active").map(({ cycle }) => cycle.id),
+  );
+  const validCycleIds = new Set(cycles.map(({ cycle }) => cycle.id));
   return useMutation({
     mutationFn: async (input: { title: string } & Partial<CreateItemInput>) => {
       const spaceId = input.spaceId === undefined ? homeId : input.spaceId;
       // The statuses and labels of this Space mean nothing in another one
-      const defaults = spaceId === homeId ? newItemDefaults(filters, statuses) : {};
+      const defaults =
+        spaceId === homeId ? newItemDefaults(filters, statuses, filtering?.labels, cycles) : {};
       const labelIds = new Set([...(defaults.labelIds ?? []), ...(input.labelIds ?? [])]);
       const batchId = createClientBatchId();
       const { item } = await api.createItem(
@@ -49,6 +55,7 @@ export function useAddItem(
           statusId: input.statusId !== undefined ? input.statusId : defaults.statusId,
           priority: input.priority ?? defaults.priority,
           waitingOn: input.waitingOn !== undefined ? input.waitingOn : defaults.waitingOn,
+          cycleId: input.cycleId !== undefined ? input.cycleId : defaults.cycleId,
           labelIds: labelIds.size > 0 ? [...labelIds] : undefined,
         },
         { batchId },
@@ -61,7 +68,16 @@ export function useAddItem(
       if (place) offerUndo(`Added "${item.title}" ${place}`, batchId);
       else if (confirms) offerUndo(`Added "${item.title}"`, batchId);
       const isHere = item.spaceId === homeId;
-      if (filtering && isHere && !matchesFilters(item, filters, { todayKey, closedStatusIds })) {
+      if (
+        filtering &&
+        isHere &&
+        !matchesFilters(item, filters, {
+          todayKey,
+          closedStatusIds,
+          activeCycleIds,
+          validCycleIds,
+        })
+      ) {
         toast.push({
           tone: "info",
           message: `Added "${item.title}", but the filters hide it`,

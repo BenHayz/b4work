@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  ACTIVE_CYCLE_FILTER,
   agentIdFromClient,
   type BulkDeleteItemsInput,
   type BulkDeleteItemsResult,
@@ -33,6 +34,7 @@ import {
   knownAgentName,
   MAX_DUPLICATE_SUBTASKS,
   MAX_ITEM_LINKS,
+  NO_CYCLE_FILTER,
   nextRequestDates,
   normalizeDueAtToDayIso,
   normalizeItemLinkKey,
@@ -275,7 +277,10 @@ export function startOfDay(dateKey: string): string {
   return new Date(year, month - 1, day).toISOString();
 }
 
-function buildItemFilterClauses(filter: ListItemsFilter): {
+function buildItemFilterClauses(
+  filter: ListItemsFilter,
+  todayKey?: string,
+): {
   where: string;
   params: Array<string | number>;
 } {
@@ -326,8 +331,42 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
         "NOT EXISTS (SELECT 1 FROM cycles c WHERE c.id = i.cycle_id AND c.deleted_at IS NULL)",
       );
     } else {
-      clauses.push("i.cycle_id = ?");
-      params.push(filter.cycleId);
+      const cycleChoices = toDistinctList(filter.cycleId);
+      if (cycleChoices.length > 0) {
+        const orParts: string[] = [];
+        const concreteIds: string[] = [];
+        let wantsNone = false;
+        let wantsActive = false;
+        for (const choice of cycleChoices) {
+          if (choice === NO_CYCLE_FILTER || choice === "null") {
+            wantsNone = true;
+          } else if (choice === ACTIVE_CYCLE_FILTER) {
+            wantsActive = true;
+          } else {
+            concreteIds.push(choice);
+          }
+        }
+        if (wantsNone) {
+          orParts.push(
+            "NOT EXISTS (SELECT 1 FROM cycles c WHERE c.id = i.cycle_id AND c.deleted_at IS NULL)",
+          );
+        }
+        if (wantsActive && todayKey) {
+          orParts.push(
+            "EXISTS (SELECT 1 FROM cycles c WHERE c.id = i.cycle_id AND c.deleted_at IS NULL AND c.status != 'completed' AND c.start_date <= ? AND c.end_date >= ?)",
+          );
+          params.push(todayKey, todayKey);
+        }
+        if (concreteIds.length > 0) {
+          orParts.push(`i.cycle_id IN (${placeholders(concreteIds)})`);
+          params.push(...concreteIds);
+        }
+        if (orParts.length > 0) {
+          clauses.push(`(${orParts.join(" OR ")})`);
+        } else {
+          clauses.push("1 = 0");
+        }
+      }
     }
   }
   const labelIds = toDistinctList(filter.labelId);
@@ -446,7 +485,7 @@ function buildItemFilterClauses(filter: ListItemsFilter): {
 }
 
 export function countItems(ctx: CoreContext, filter: ListItemsFilter = {}): number {
-  const { where, params } = buildItemFilterClauses(filter);
+  const { where, params } = buildItemFilterClauses(filter, ctx.todayDateKey());
   const row = ctx.conn.db
     .prepare(
       `SELECT COUNT(*) AS cnt
@@ -465,44 +504,62 @@ export function countItemGroups(
   filter: ListItemsFilter = {},
   options: { dateKey?: string } = {},
 ): { total: number; groupCounts: ItemGroupCounts } {
-  const { where, params } = buildItemFilterClauses(filter);
   const todayKey = options.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(filter, todayKey);
   const tomorrowKey = shiftDateKey(todayKey, 1);
   const rows = ctx.conn.db
     .prepare(
       `SELECT
          COALESCE(i.status_id, 'no-status') AS statusKey,
-         i.priority AS priorityKey,
-         COALESCE(i.waiting_on, 'none') AS waitingOnKey,
          CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           WHEN st."group" = 'canceled' THEN 'canceled'
+           ELSE i.priority
+         END AS priorityKey,
+         CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           WHEN st."group" = 'canceled' THEN 'canceled'
+           ELSE COALESCE(i.waiting_on, 'none')
+         END AS waitingOnKey,
+         CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" IN ('done', 'canceled') THEN 'done'
            WHEN i.scheduled_for IS NULL THEN 'none'
            WHEN i.scheduled_for = ? THEN 'today'
            WHEN i.scheduled_for = ? THEN 'tomorrow'
            WHEN i.scheduled_for > ? THEN 'upcoming'
-           WHEN i.completed_at IS NULL THEN 'earlier'
-           ELSE 'done'
+           ELSE 'earlier'
          END AS scheduleKey,
+         CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           WHEN st."group" = 'canceled' THEN 'canceled'
+           WHEN cyc.id IS NOT NULL THEN cyc.id
+           ELSE 'none'
+         END AS cycleKey,
          COUNT(*) AS cnt
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN items parent ON parent.id = i.parent_id
+       LEFT JOIN cycles cyc ON cyc.id = i.cycle_id AND cyc.deleted_at IS NULL
        ${where}
-       GROUP BY 1, 2, 3, 4`,
+       GROUP BY 1, 2, 3, 4, 5`,
     )
     .all(todayKey, tomorrowKey, tomorrowKey, ...params) as Array<{
     statusKey: string;
     priorityKey: string;
     waitingOnKey: string;
     scheduleKey: string;
+    cycleKey: string;
     cnt: number;
   }>;
 
+  const cycleCounts: Record<string, number> = {};
   const groupCounts: ItemGroupCounts = {
     status: {},
     priority: {},
     waitingOn: {},
     schedule: {},
+    cycle: cycleCounts,
   };
   let total = 0;
   for (const row of rows) {
@@ -512,6 +569,7 @@ export function countItemGroups(
     groupCounts.waitingOn[row.waitingOnKey] =
       (groupCounts.waitingOn[row.waitingOnKey] ?? 0) + row.cnt;
     groupCounts.schedule[row.scheduleKey] = (groupCounts.schedule[row.scheduleKey] ?? 0) + row.cnt;
+    cycleCounts[row.cycleKey] = (cycleCounts[row.cycleKey] ?? 0) + row.cnt;
   }
   return { total, groupCounts };
 }
@@ -548,11 +606,14 @@ function itemOrderBy(filter: ListItemsFilter): string {
     return `ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
                 WHEN 'low' THEN 3 ELSE 4 END, i.position ASC, i.created_at DESC`;
   }
+  if (typeof filter.parentId === "string") {
+    return "ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC";
+  }
   return "ORDER BY i.position ASC, i.created_at DESC";
 }
 
 export function listItems(ctx: CoreContext, filter: ListItemsFilter = {}): Item[] {
-  const { where, params } = buildItemFilterClauses(filter);
+  const { where, params } = buildItemFilterClauses(filter, ctx.todayDateKey());
   const limit = Math.max(1, Math.min(filter.limit ?? 200, 10000));
   const offset = Math.max(0, filter.offset ?? 0);
   const orderBy = itemOrderBy(filter);
@@ -575,9 +636,10 @@ export function listAllItemsForExport(
   ctx: CoreContext,
   options: { includeArchived?: boolean } = {},
 ): Item[] {
-  const { where, params } = buildItemFilterClauses({
-    includeArchived: options.includeArchived ?? false,
-  });
+  const { where, params } = buildItemFilterClauses(
+    { includeArchived: options.includeArchived ?? false },
+    ctx.todayDateKey(),
+  );
   const rows = ctx.conn.db
     .prepare(
       `SELECT ${ITEM_COLUMNS_SQL}
@@ -617,6 +679,7 @@ export function getSubtaskCounts(
          WHERE i.deleted_at IS NULL
            AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+           AND (st."group" IS NULL OR st."group" != 'canceled')
            AND i.parent_id IN (${placeholders})
          GROUP BY i.parent_id`,
       )
@@ -882,6 +945,9 @@ function createItemInternal(
     const completedAt = statusId && getStatusGroup(ctx, statusId) === "done" ? now : null;
 
     const position = input.position ?? nextPositionInBucket(ctx, spaceId, statusId);
+    const siblingPosition = input.parentId
+      ? (input.siblingPosition ?? nextSiblingPosition(ctx, input.parentId))
+      : null;
 
     const cycleId = input.cycleId ?? null;
     if (cycleId !== null) {
@@ -952,6 +1018,7 @@ function createItemInternal(
       daySlot: input.daySlot ?? null,
       parentId: input.parentId ?? null,
       position,
+      siblingPosition,
       fields: input.fields ?? {},
       meta,
       source,
@@ -970,10 +1037,10 @@ function createItemInternal(
           (id, space_id, type, title, description, status_id, priority,
            waiting_on, waiting_note, agent_ref, repeat_rule_json, cycle_id, label_ids_json,
            blocked_by_ids_json, scheduled_for, due_at, estimated_minutes, day_slot,
-           parent_id, position, fields_json, meta_json,
+           parent_id, position, sibling_position, fields_json, meta_json,
            source, external_ref, version, completed_at, archived_at, deleted_at,
            created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, NULL, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, NULL, NULL, ?, ?)`,
       )
       .run(
         item.id,
@@ -996,6 +1063,7 @@ function createItemInternal(
         item.daySlot,
         item.parentId,
         item.position,
+        item.siblingPosition ?? null,
         JSON.stringify(item.fields),
         JSON.stringify(item.meta),
         item.source,
@@ -1047,7 +1115,7 @@ export function collectDescendantSubtasks(ctx: CoreContext, parentId: string): I
          WHERE i.parent_id = ?
            AND i.deleted_at IS NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
-         ORDER BY i.position ASC, i.created_at ASC`,
+         ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC`,
       )
       .all(curId) as unknown as ItemRow[];
     for (const r of childRows) {
@@ -1780,6 +1848,19 @@ function updateItemInternal(
       }
     }
 
+    if (nextCycleId !== existing.cycleId) {
+      nextMeta = updateCycleTrackingMeta(nextMeta, existing.cycleId, nextCycleId, todayKey);
+    }
+
+    const nextSiblingPositionValue =
+      patch.siblingPosition !== undefined
+        ? patch.siblingPosition
+        : nextParentId !== existing.parentId
+          ? nextParentId !== null
+            ? nextSiblingPosition(ctx, nextParentId, id)
+            : null
+          : (existing.siblingPosition ?? null);
+
     const candidate: Record<string, unknown> = {
       spaceId: nextSpaceId,
       type: nextType,
@@ -1801,6 +1882,7 @@ function updateItemInternal(
       daySlot: patch.daySlot !== undefined ? patch.daySlot : existing.daySlot,
       parentId: nextParentId,
       position: nextPosition,
+      siblingPosition: nextSiblingPositionValue,
       fields: nextFields,
       meta: putsDeadlineOff(patch, nextDueAt, todayKey, options)
         ? { ...nextMeta, putOffOn: todayKey }
@@ -1910,7 +1992,8 @@ function updateItemInternal(
         : [];
     const willMovePages = movePages.length > 0;
 
-    // Group recurring completion, arrival follow-ups, subtask cascades, and linked page moves under one batchId
+    // Group recurring completion, arrival follow-ups, subtask cascades, linked page moves, and
+    // snapshotting an already-auto-completed cycle before a membership/status change under one batchId
     const willSpawnNext = transitionedToDone && nextRepeatRule !== null;
     const arrivalCorrected =
       requests !== null &&
@@ -1918,11 +2001,30 @@ function updateItemInternal(
       nextCompletedAt !== null &&
       isDateKey(nextFields[requests.arrived]) &&
       nextFields[requests.arrived] !== existing.fields[requests.arrived];
+    const changesCycleProgress =
+      nextCompletedAt !== existing.completedAt ||
+      nextStatusId !== existing.statusId ||
+      nextArchivedAt !== existing.archivedAt ||
+      nextCycleId !== existing.cycleId ||
+      nextSpaceId !== existing.spaceId;
+    const willFreezeCycle =
+      !options.skipAutoFinalizeCycle &&
+      changesCycleProgress &&
+      existing.cycleId !== null &&
+      ctx.isAutoCompletedCycle(existing.cycleId);
     const effectiveOptions: MutationOptions =
-      (willSpawnNext || arrivalCorrected || willCascadeSubtasks || willMovePages) &&
+      (willSpawnNext ||
+        arrivalCorrected ||
+        willCascadeSubtasks ||
+        willMovePages ||
+        willFreezeCycle) &&
       !options.batchId
         ? { ...options, batchId: randomUUID() }
         : options;
+
+    if (willFreezeCycle && existing.cycleId !== null) {
+      ctx.freezeAutoCompletedCycleIfNeeded(existing.cycleId, effectiveOptions);
+    }
 
     const updated = applyItemFieldMap(ctx, existing, patchAfter);
 
@@ -2263,7 +2365,7 @@ function collectRecurringSubtasksToSpawn(ctx: CoreContext, rootParentId: string)
        AND i.deleted_at IS NULL
        AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
        AND (i.space_id IS NULL OR s.deleted_at IS NULL)
-     ORDER BY i.position ASC, i.created_at ASC`,
+     ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC`,
   );
 
   while (queue.length > 0) {
@@ -3001,8 +3103,9 @@ export function reorderItems(
         ctx,
         move.id,
         {
-          statusId: move.statusId,
-          position: move.position,
+          ...(move.statusId !== undefined ? { statusId: move.statusId } : {}),
+          ...(move.position !== undefined ? { position: move.position } : {}),
+          ...(move.siblingPosition !== undefined ? { siblingPosition: move.siblingPosition } : {}),
         },
         moveEffects ? { ...options, batchId, itemEffects: moveEffects } : { ...options, batchId },
       );
@@ -3051,10 +3154,28 @@ export function deleteItem(
       }
     }
 
+    const affectedCycleIds = new Set<string>();
+    if (!options.skipAutoFinalizeCycle) {
+      for (const target of [existing, ...descendants]) {
+        if (target.cycleId !== null) {
+          affectedCycleIds.add(target.cycleId);
+        }
+      }
+    }
+    const freezeCycleIds = Array.from(affectedCycleIds).filter((cid) =>
+      ctx.isAutoCompletedCycle(cid),
+    );
+
     const deletedAt = ctx.nowIso();
     const batchId =
-      descendants.length > 0 ? (options.batchId ?? randomUUID()) : (options.batchId ?? null);
+      descendants.length > 0 || freezeCycleIds.length > 0
+        ? (options.batchId ?? randomUUID())
+        : (options.batchId ?? null);
     const effectiveOpts: MutationOptions = batchId ? { ...options, batchId } : options;
+
+    for (const cid of freezeCycleIds) {
+      ctx.freezeAutoCompletedCycleIfNeeded(cid, effectiveOpts);
+    }
 
     // Soft-delete children first, then parent, so Undo Batch restores parent first then children cleanly
     for (const child of descendants.reverse()) {
@@ -3335,8 +3456,22 @@ export function bulkDeleteItems(
     const toDelete = Array.from(itemById.values()).sort(
       (a, b) => (depthById.get(b.id) ?? 0) - (depthById.get(a.id) ?? 0),
     );
+    const affectedCycleIds = new Set<string>();
+    if (!options.skipAutoFinalizeCycle) {
+      for (const item of toDelete) {
+        if (item.cycleId !== null) {
+          affectedCycleIds.add(item.cycleId);
+        }
+      }
+    }
     const batchId = options.batchId ?? randomUUID();
     const deletedAt = ctx.nowIso();
+
+    if (!options.skipAutoFinalizeCycle) {
+      for (const cid of affectedCycleIds) {
+        ctx.freezeAutoCompletedCycleIfNeeded(cid, { ...options, batchId });
+      }
+    }
 
     for (const item of toDelete) {
       applyItemFieldMap(ctx, item, { deletedAt });
@@ -3647,7 +3782,7 @@ export function duplicateItem(
              AND i.deleted_at IS NULL
              AND i.archived_at IS NULL
              AND (i.space_id IS NULL OR s.deleted_at IS NULL)
-           ORDER BY i.position ASC, i.created_at ASC`,
+           ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC`,
         )
         .all(source.id) as unknown as ItemRow[];
 
@@ -4101,7 +4236,7 @@ export function applyItemFieldMap(
        SET space_id = ?, type = ?, title = ?, description = ?, status_id = ?, priority = ?,
            waiting_on = ?, waiting_note = ?, agent_ref = ?, repeat_rule_json = ?, cycle_id = ?,
            label_ids_json = ?, blocked_by_ids_json = ?, scheduled_for = ?, due_at = ?,
-           estimated_minutes = ?, day_slot = ?, parent_id = ?, position = ?,
+           estimated_minutes = ?, day_slot = ?, parent_id = ?, position = ?, sibling_position = ?,
            fields_json = ?, meta_json = ?, completed_at = ?, archived_at = ?, deleted_at = ?,
            version = ?, updated_at = ?
        WHERE id = ?`,
@@ -4126,6 +4261,7 @@ export function applyItemFieldMap(
       updated.daySlot,
       updated.parentId,
       updated.position,
+      updated.siblingPosition ?? null,
       JSON.stringify(updated.fields),
       JSON.stringify(updated.meta),
       updated.completedAt,
@@ -4359,6 +4495,74 @@ export function nextPositionInBucket(
           .get(spaceId, statusId)
   ) as { position: string } | undefined;
   return generateOrderKeyBetween(row?.position ?? null, null);
+}
+
+export function nextSiblingPosition(
+  ctx: CoreContext,
+  parentId: string,
+  excludeItemId?: string,
+): string {
+  const row = (
+    excludeItemId
+      ? ctx.conn.db
+          .prepare(
+            `SELECT sibling_position FROM items
+             WHERE parent_id = ? AND deleted_at IS NULL AND sibling_position IS NOT NULL AND id != ?
+             ORDER BY sibling_position DESC LIMIT 1`,
+          )
+          .get(parentId, excludeItemId)
+      : ctx.conn.db
+          .prepare(
+            `SELECT sibling_position FROM items
+             WHERE parent_id = ? AND deleted_at IS NULL AND sibling_position IS NOT NULL
+             ORDER BY sibling_position DESC LIMIT 1`,
+          )
+          .get(parentId)
+  ) as { sibling_position: string } | undefined;
+  return generateOrderKeyBetween(row?.sibling_position ?? null, null);
+}
+
+function updateCycleTrackingMeta(
+  meta: Record<string, unknown>,
+  previousCycleId: string | null,
+  nextCycleId: string | null,
+  todayKey: string,
+): Record<string, unknown> {
+  if (
+    previousCycleId === nextCycleId &&
+    (nextCycleId === null || typeof meta.cycleAddedOn === "string")
+  ) {
+    return meta;
+  }
+  const history: string[] = [];
+  if (Array.isArray(meta.cycleHistory)) {
+    for (const entry of meta.cycleHistory) {
+      if (typeof entry === "string" && entry.length > 0 && !history.includes(entry)) {
+        history.push(entry);
+      }
+    }
+  }
+  if (previousCycleId && !history.includes(previousCycleId)) {
+    history.push(previousCycleId);
+  }
+  if (nextCycleId) {
+    if (!history.includes(nextCycleId)) {
+      history.push(nextCycleId);
+    }
+    return {
+      ...meta,
+      cycleHistory: history,
+      cycleAddedOn:
+        previousCycleId === null && typeof meta.cycleAddedOn === "string"
+          ? meta.cycleAddedOn
+          : todayKey,
+    };
+  }
+  const { cycleAddedOn: _omitAddedOn, ...rest } = meta;
+  if (history.length > 0) {
+    return { ...rest, cycleHistory: history };
+  }
+  return rest;
 }
 
 /**
@@ -4599,6 +4803,46 @@ export function createItemsPlan(
       }
     }
 
+    // Pre-allocate siblingPosition keys in exact plan order per parent so subtasks keep plan order
+    const subtasksByParent = new Map<
+      string,
+      { existingParentId: string | null; list: PlanNode[] }
+    >();
+    for (const node of nodes) {
+      if (!node.isSubtask) continue;
+      const groupKey = node.parentKey
+        ? `key:${node.parentKey}`
+        : `id:${node.existingParentId ?? ""}`;
+      let group = subtasksByParent.get(groupKey);
+      if (!group) {
+        group = { existingParentId: node.parentKey ? null : node.existingParentId, list: [] };
+        subtasksByParent.set(groupKey, group);
+      }
+      group.list.push(node);
+    }
+    const siblingPositionByKey = new Map<string, string>();
+    for (const group of subtasksByParent.values()) {
+      const lastRow = group.existingParentId
+        ? (ctx.conn.db
+            .prepare(
+              `SELECT sibling_position FROM items
+               WHERE parent_id = ? AND deleted_at IS NULL AND sibling_position IS NOT NULL
+               ORDER BY sibling_position DESC LIMIT 1`,
+            )
+            .get(group.existingParentId) as { sibling_position: string } | undefined)
+        : undefined;
+      const keys = generateOrderKeysBetween(
+        lastRow?.sibling_position ?? null,
+        null,
+        group.list.length,
+      );
+      for (let i = 0; i < group.list.length; i += 1) {
+        const node = group.list[i];
+        const pos = keys[i];
+        if (node && pos) siblingPositionByKey.set(node.key, pos);
+      }
+    }
+
     const batchId = options.batchId ?? randomUUID();
     const batchOpts: MutationOptions = { ...options, batchId };
     const createdByKey = new Map<string, Item>();
@@ -4638,6 +4882,7 @@ export function createItemsPlan(
           daySlot: node.daySlot,
           parentId,
           position: positionByKey.get(node.key),
+          siblingPosition: siblingPositionByKey.get(node.key),
           fields: node.fields,
           meta: node.meta,
         },
