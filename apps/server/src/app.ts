@@ -23,7 +23,9 @@ import {
   DeleteOlderBackupsInputSchema,
   describeValidationError,
   EmailSetupInputSchema,
+  EnableBackupEncryptionInputSchema,
   HabitHistoryQuerySchema,
+  InspectUnencryptedOffsiteInputSchema,
   ListEventsQuerySchema,
   ListHabitsQuerySchema,
   ListHistoryQuerySchema,
@@ -56,6 +58,7 @@ import {
   UpdateRoutineInputSchema,
   UpdateSmartViewInputSchema,
   UpdateT3SettingsInputSchema,
+  VerifyBackupInputSchema,
   WeeklyReviewQuerySchema,
   WorkOnItemInputSchema,
   WorkspaceImportInputSchema,
@@ -78,6 +81,8 @@ import {
   DEFAULT_ACTOR,
   deleteOlderLocalBackups,
   deleteSqliteBackup,
+  disableOffsiteBackupEncryption,
+  enableOffsiteBackupEncryption,
   exportVaultMirror,
   type FindBackupOptions,
   findBackup,
@@ -93,6 +98,7 @@ import {
   getStoredFilesTotals,
   importVaultMirror,
   inspectSpaceGitRepo,
+  inspectUnencryptedOffsiteCopiesAsync,
   isB4WorkError,
   isFileReadableByAgent,
   isSafeComputerSubdirName,
@@ -3994,6 +4000,51 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({ result, offsite });
   });
 
+  app.post("/api/backups/offsite/encryption/inspect", async (c) => {
+    const input = InspectUnencryptedOffsiteInputSchema.parse(await readJsonBody(c.req.raw));
+    const summary = await inspectUnencryptedOffsiteCopiesAsync(core, {
+      dir: input.dir,
+      homeDir: options.backupHomeDir,
+    });
+    return c.json(summary);
+  });
+
+  app.post("/api/backups/offsite/encryption", async (c) => {
+    const input = EnableBackupEncryptionInputSchema.parse(await readJsonBody(c.req.raw));
+    const mutationOpts = resolveMutationOptions(c.req.raw);
+    const { migration, syncResult } = await enableOffsiteBackupEncryption(core, {
+      password: input.password,
+      existingCopies: input.existingCopies,
+      dir: input.dir,
+      computerName: input.computerName,
+      autoCopy: input.autoCopy,
+      homeDir: options.backupHomeDir,
+      mutationOptions: mutationOpts,
+      signal: options.shutdownSignal,
+    });
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
+    const offsite = await getBackupOffsiteStatusAsync(core, {
+      homeDir: options.backupHomeDir,
+      platform: options.backupPlatform,
+      noDialogs: dialogsDisabled,
+    });
+    return c.json({ offsite, migration, result: syncResult });
+  });
+
+  app.delete("/api/backups/offsite/encryption", async (c) => {
+    disableOffsiteBackupEncryption(core, {
+      mutationOptions: resolveMutationOptions(c.req.raw),
+      homeDir: options.backupHomeDir,
+    });
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
+    const offsite = await getBackupOffsiteStatusAsync(core, {
+      homeDir: options.backupHomeDir,
+      platform: options.backupPlatform,
+      noDialogs: dialogsDisabled,
+    });
+    return c.json({ offsite });
+  });
+
   app.post("/api/backups/offsite/pick-folder", async (c) => {
     const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
     if (options.noDialogs === true || (dialogsDisabled && !options.pickBackupFolder)) {
@@ -4039,6 +4090,25 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return path;
   }
 
+  function sanitizeVerificationResponse(
+    filename: string,
+    targetPath: string,
+    dir: string | undefined,
+    verification: ReturnType<typeof verifySqliteBackup>,
+  ) {
+    // Never expose absolute host filesystem paths in filePath or error messages
+    const sanitizedErrors = verification.errors.map((e) => {
+      let clean = e.replaceAll(targetPath, filename).replaceAll(dirname(targetPath), "backups");
+      if (dir) clean = clean.replaceAll(dir, "backups");
+      return clean;
+    });
+    return {
+      ...verification,
+      filePath: filename,
+      errors: sanitizedErrors,
+    };
+  }
+
   app.get("/api/backups/:filename/verify", (c) => {
     const filename = c.req.param("filename");
     const rawSource = c.req.query("source");
@@ -4048,19 +4118,33 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       rawComputer === undefined ? undefined : rawComputer.length > 0 ? rawComputer : null;
     const dir = c.req.query("dir") || undefined;
     const targetPath = requireBackup(filename, { source, computerName, dir });
-    const verification = verifySqliteBackup(targetPath);
-    // Never expose absolute host filesystem paths in filePath or error messages
-    const sanitizedErrors = verification.errors.map((e) => {
-      let clean = e.replaceAll(targetPath, filename).replaceAll(dirname(targetPath), "backups");
-      if (dir) clean = clean.replaceAll(dir, "backups");
-      return clean;
+    const verification = verifySqliteBackup(targetPath, { dbPath: core.dbPath });
+    return c.json({
+      verification: sanitizeVerificationResponse(filename, targetPath, dir, verification),
+    });
+  });
+
+  app.post("/api/backups/:filename/verify", async (c) => {
+    const filename = c.req.param("filename");
+    const body = VerifyBackupInputSchema.parse(await readJsonBody(c.req.raw));
+    const rawSource = body.source ?? c.req.query("source");
+    const source = rawSource ? BackupSourceSchema.parse(rawSource) : undefined;
+    const rawComputer =
+      body.computerName !== undefined ? body.computerName : c.req.query("computer");
+    const computerName =
+      rawComputer === undefined
+        ? undefined
+        : rawComputer && rawComputer.length > 0
+          ? rawComputer
+          : null;
+    const dir = body.dir ?? (c.req.query("dir") || undefined);
+    const targetPath = requireBackup(filename, { source, computerName, dir });
+    const verification = verifySqliteBackup(targetPath, {
+      password: body.password,
+      dbPath: core.dbPath,
     });
     return c.json({
-      verification: {
-        ...verification,
-        filePath: filename,
-        errors: sanitizedErrors,
-      },
+      verification: sanitizeVerificationResponse(filename, targetPath, dir, verification),
     });
   });
 
@@ -4081,6 +4165,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const targetPath = requireBackup(filename, { source, computerName, dir });
     const { counts, notBroughtAlong } = await core.restoreBackup(targetPath, {
       backupComputerName: computerName || null,
+      password: body.password,
     });
     // Everything the open tabs know is out of date. They reload once they reconnect.
     for (const endStream of [...activeSseCleanups]) endStream();

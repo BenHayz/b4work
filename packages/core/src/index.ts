@@ -20,6 +20,7 @@ export type {
   OffsiteBackupHealth,
   OffsiteBackupSyncSession,
   StartOffsiteBackupSyncOptions,
+  VerifyBackupOptions,
   WorkspaceJsonExport,
 } from "./backup.ts";
 export {
@@ -35,6 +36,8 @@ export {
   deleteOlderLocalBackups,
   deleteSqliteBackup,
   detectCloudBackupDestinations,
+  disableOffsiteBackupEncryption,
+  enableOffsiteBackupEncryption,
   ensureDailyBackup,
   ensureDailyBackupWithStatus,
   evaluateLocalBackupHealth,
@@ -44,6 +47,7 @@ export {
   getBackupOffsiteStatusAsync,
   getBackupsDir,
   getLatestValidBackup,
+  inspectUnencryptedOffsiteCopiesAsync,
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
   isDatabaseCorruptionError,
@@ -71,6 +75,39 @@ export {
   verifyPartialBackupFile,
   verifySqliteBackup,
 } from "./backup.ts";
+export type {
+  BackupCryptoFailureReason,
+  BackupEncryptionKeyRecord,
+  EncryptedFileHeader,
+  InspectEncryptedHeaderResult,
+  OffsiteWorkerEncryptionMaterial,
+} from "./backupCrypto.ts";
+export {
+  BACKUP_KEY_FILENAME,
+  BACKUP_PASSWORD_MIN_LENGTH,
+  BackupCryptoError,
+  computeKeyId,
+  createBackupKeyRecord,
+  decryptAttachmentIntoDirAsync,
+  decryptBackupFileToPathSync,
+  deleteBackupKeyFile,
+  ENCRYPTED_ATTACHMENT_FILE_RE,
+  ENCRYPTED_BACKUP_HEADER_V1_PREFIX,
+  encryptAttachmentFileChunkedAtomicAsync,
+  encryptBackupFileChunkedAtomicAsync,
+  encryptedAttachmentFilename,
+  getBackupKeyPath,
+  hasBackupKeyFile,
+  inspectBackupKeyFilePermissions,
+  inspectEncryptedHeaderAsync,
+  inspectEncryptedHeaderSync,
+  isBackupCryptoError,
+  keyIdsMatch,
+  readBackupKeyFile,
+  toWorkerEncryptionMaterial,
+  validateBackupPassword,
+  writeBackupKeyFile,
+} from "./backupCrypto.ts";
 export type { CalendarIcsExportOptions } from "./calendarExport.ts";
 export {
   CALENDAR_REPEAT_HORIZON_MONTHS,

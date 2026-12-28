@@ -1,7 +1,20 @@
 import { copyFileSync, existsSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
-import { access, lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { access, lstat, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import {
+  computeContentMacChunkedAsync,
+  encryptAttachmentFileChunkedAtomicAsync,
+  encryptBackupFileChunkedAtomicAsync,
+  encryptedAttachmentFilename,
+  expectedEncryptedFileSize,
+  inspectBackupFileMeta,
+  inspectEncryptedHeaderAsync,
+  keyIdsMatch,
+  minEncryptedAttachmentSize,
+  minEncryptedBackupSize,
+  type OffsiteWorkerEncryptionMaterial,
+} from "./backupCrypto.ts";
 import { B4WorkError, isB4WorkError } from "./errors.ts";
 import {
   assertInsideRoot,
@@ -21,15 +34,16 @@ import {
   hasSqliteMagicHeader,
   IGNORED_OS_METADATA,
   idOfBytes,
-  inspectBackupFileValidity,
   isSafeComputerSubdirName,
   isValidBackupFilename,
   locationKeyForBackup,
   type OffsiteBackupEntry,
-  type OffsiteBackupInvalidReason,
   type OffsiteBackupSource,
   offsiteCollisionCandidates,
+  PLAIN_BACKUP_FILE_RE,
+  STORED_FILE_NAME_RE,
   sortBackupEntries,
+  stripEncryptedBackupSuffix,
   writeBufferChunkedAtomicAsync,
 } from "./offsiteCommon.ts";
 
@@ -95,6 +109,8 @@ export type OffsiteWorkerRequest =
       localDir: string | null;
       localBackups: WorkerLocalFile[];
       localFiles: WorkerLocalFile[];
+      encrypt?: boolean;
+      encryption?: OffsiteWorkerEncryptionMaterial;
       testDirectives?: OffsiteWorkerTestDirectives;
     }
   | {
@@ -110,6 +126,8 @@ export type OffsiteWorkerRequest =
       expectedNonEmpty: boolean;
       localBackups: WorkerLocalFile[];
       localFiles: WorkerLocalFile[];
+      encrypt?: boolean;
+      encryption?: OffsiteWorkerEncryptionMaterial;
       testDirectives?: OffsiteWorkerTestDirectives;
     }
   | {
@@ -124,7 +142,34 @@ export type OffsiteWorkerRequest =
       dbPath?: string;
       homeDir?: string;
       testDirectives?: OffsiteWorkerTestDirectives;
+    }
+  | {
+      op: "inspect_unencrypted";
+      dir: string;
+      homeDir?: string;
+      testDirectives?: OffsiteWorkerTestDirectives;
+    }
+  | {
+      op: "apply_encryption";
+      dir: string;
+      mode: "encrypt" | "delete";
+      encryption: OffsiteWorkerEncryptionMaterial;
+      homeDir?: string;
+      testDirectives?: OffsiteWorkerTestDirectives;
     };
+
+export interface OffsiteInspectUnencryptedWorkerResult {
+  unencryptedBackups: number;
+  unencryptedFiles: number;
+}
+
+export interface OffsiteApplyEncryptionWorkerResult {
+  encryptedBackups: number;
+  encryptedFiles: number;
+  deletedBackups: number;
+  deletedFiles: number;
+  failed: Array<{ filename: string; error: string }>;
+}
 
 export interface OffsiteStatusWorkerResult {
   destinationAccessible: boolean;
@@ -282,19 +327,24 @@ async function hasKnownCopyInOffsiteDirAsync(
   computerName?: string | null,
 ): Promise<boolean> {
   for (const name of localBackupNames) {
+    const namesToCheck = [name, `${name}.enc`];
     if (computerName && isSafeComputerSubdirName(computerName)) {
-      try {
-        const subSt = await lstat(join(dirPath, computerName, name));
-        if (!subSt.isSymbolicLink() && subSt.isFile()) return true;
-      } catch {
-        // Not in per-computer subfolder yet
+      for (const candidate of namesToCheck) {
+        try {
+          const subSt = await lstat(join(dirPath, computerName, candidate));
+          if (!subSt.isSymbolicLink() && subSt.isFile()) return true;
+        } catch {
+          // Not in per-computer subfolder yet
+        }
       }
     }
-    try {
-      const st = await lstat(join(dirPath, name));
-      if (!st.isSymbolicLink() && st.isFile()) return true;
-    } catch {
-      // Not at legacy root either
+    for (const candidate of namesToCheck) {
+      try {
+        const st = await lstat(join(dirPath, candidate));
+        if (!st.isSymbolicLink() && st.isFile()) return true;
+      } catch {
+        // Not at legacy root either
+      }
     }
   }
   try {
@@ -347,17 +397,17 @@ async function listBackupsAsync(
         const fullPath = join(explicitDir, name);
         const lst = await lstat(fullPath);
         if (lst.isSymbolicLink() || !lst.isFile()) continue;
-        const invalidReason: OffsiteBackupInvalidReason | undefined = options.checkHeaders
-          ? inspectBackupFileValidity(fullPath, lst.size)
-          : lst.size === 0
-            ? "empty"
-            : lst.size < 100
-              ? "invalid"
-              : undefined;
+        const { encrypted, invalidReason } = inspectBackupFileMeta(
+          fullPath,
+          lst.size,
+          name,
+          Boolean(options.checkHeaders),
+        );
         entries.push({
           filename: name,
           sizeBytes: lst.size,
           createdAt: (backupTime(name) ?? lst.mtime).toISOString(),
+          ...(encrypted ? { encrypted: true } : {}),
           ...(invalidReason ? { invalidReason } : {}),
           computerName: null,
           source,
@@ -391,17 +441,17 @@ async function listBackupsAsync(
         const fullPath = join(subDir, filename);
         const lst = await lstat(fullPath);
         if (lst.isSymbolicLink() || !lst.isFile()) continue;
-        const invalidReason: OffsiteBackupInvalidReason | undefined = options.checkHeaders
-          ? inspectBackupFileValidity(fullPath, lst.size)
-          : lst.size === 0
-            ? "empty"
-            : lst.size < 100
-              ? "invalid"
-              : undefined;
+        const { encrypted, invalidReason } = inspectBackupFileMeta(
+          fullPath,
+          lst.size,
+          filename,
+          Boolean(options.checkHeaders),
+        );
         entries.push({
           filename,
           sizeBytes: lst.size,
           createdAt: (backupTime(filename) ?? lst.mtime).toISOString(),
+          ...(encrypted ? { encrypted: true } : {}),
           ...(invalidReason ? { invalidReason } : {}),
           computerName: name,
           source,
@@ -422,12 +472,26 @@ async function filterOnlyOffsiteAsync(
   offsiteDir: string,
   localByName: ReadonlyMap<string, WorkerLocalFile>,
   thisComputer: string,
+  encryptEnabled: boolean,
 ): Promise<OffsiteBackupEntry[]> {
   const result: OffsiteBackupEntry[] = [];
   for (const entry of offsiteEntries) {
     if (entry.computerName === thisComputer) {
+      if (entry.encrypted) {
+        const plainName = stripEncryptedBackupSuffix(entry.filename);
+        const localMatch = localByName.get(plainName);
+        if (
+          encryptEnabled &&
+          localMatch &&
+          entry.sizeBytes >= minEncryptedBackupSize(localMatch.sizeBytes)
+        ) {
+          continue;
+        }
+        result.push(entry);
+        continue;
+      }
       const localMatch = localByName.get(entry.filename);
-      if (localMatch && localMatch.sizeBytes === entry.sizeBytes) continue;
+      if (!encryptEnabled && localMatch && localMatch.sizeBytes === entry.sizeBytes) continue;
       result.push(entry);
       continue;
     }
@@ -435,16 +499,18 @@ async function filterOnlyOffsiteAsync(
       result.push(entry);
       continue;
     }
-    const localMatch = localByName.get(entry.filename);
-    if (localMatch && localMatch.sizeBytes === entry.sizeBytes && localDir) {
-      try {
-        const [localHash, remoteHash] = await Promise.all([
-          hashFileChunkedAsync(join(localDir, entry.filename)),
-          hashFileChunkedAsync(join(offsiteDir, entry.filename)),
-        ]);
-        if (localHash === remoteHash) continue;
-      } catch {
-        // Keep visible if comparison fails
+    if (!entry.encrypted) {
+      const localMatch = localByName.get(entry.filename);
+      if (localMatch && localMatch.sizeBytes === entry.sizeBytes && localDir) {
+        try {
+          const [localHash, remoteHash] = await Promise.all([
+            hashFileChunkedAsync(join(localDir, entry.filename)),
+            hashFileChunkedAsync(join(offsiteDir, entry.filename)),
+          ]);
+          if (localHash === remoteHash) continue;
+        } catch {
+          // Keep visible if comparison fails
+        }
       }
     }
     result.push(entry);
@@ -601,6 +667,7 @@ async function isCompleteSqliteFileAsync(filePath: string): Promise<boolean> {
 async function countSyncedKnownFilesAsync(
   offsiteFilesDir: string,
   localFiles: readonly WorkerLocalFile[],
+  encryption?: OffsiteWorkerEncryptionMaterial,
 ): Promise<number> {
   if (localFiles.length === 0) return 0;
 
@@ -614,6 +681,7 @@ async function countSyncedKnownFilesAsync(
     throw err;
   }
 
+  const masterKey = encryption ? Buffer.from(encryption.keyBase64, "base64") : null;
   let synced = 0;
   const batchSize = 8;
   for (let i = 0; i < localFiles.length; i += batchSize) {
@@ -621,6 +689,15 @@ async function countSyncedKnownFilesAsync(
     const results = await Promise.all(
       batch.map(async (file) => {
         try {
+          if (masterKey) {
+            const opaque = encryptedAttachmentFilename(masterKey, file.filename);
+            const lst = await lstat(join(offsiteFilesDir, opaque));
+            return (
+              !lst.isSymbolicLink() &&
+              lst.isFile() &&
+              lst.size >= minEncryptedAttachmentSize(file.filename, file.sizeBytes)
+            );
+          }
           const lst = await lstat(join(offsiteFilesDir, file.filename));
           return !lst.isSymbolicLink() && lst.isFile() && lst.size === file.sizeBytes;
         } catch {
@@ -718,16 +795,23 @@ async function handleStatus(
   }
 
   // Known local backups via lstat (no directory listing)
+  const encryptEnabled = Boolean(req.encrypt);
   const syncedFilenames: string[] = [];
-  for (const entry of req.localBackups) {
-    const dstPath = join(req.dir, req.computerName, entry.filename);
-    try {
-      const lst = await lstat(dstPath);
-      if (!lst.isSymbolicLink() && lst.isFile() && lst.size === entry.sizeBytes) {
-        syncedFilenames.push(entry.filename);
+  if (!encryptEnabled || req.encryption) {
+    for (const entry of req.localBackups) {
+      const targetFilename = encryptEnabled ? `${entry.filename}.enc` : entry.filename;
+      const dstPath = join(req.dir, req.computerName, targetFilename);
+      try {
+        const lst = await lstat(dstPath);
+        const sizeMatches = encryptEnabled
+          ? lst.size >= minEncryptedBackupSize(entry.sizeBytes)
+          : lst.size === entry.sizeBytes;
+        if (!lst.isSymbolicLink() && lst.isFile() && sizeMatches) {
+          syncedFilenames.push(entry.filename);
+        }
+      } catch {
+        // Not copied yet
       }
-    } catch {
-      // Not copied yet
     }
   }
 
@@ -735,7 +819,14 @@ async function handleStatus(
   if (directives?.hangFiles) {
     return hangForever();
   }
-  const syncedFiles = await countSyncedKnownFilesAsync(join(req.dir, "files"), req.localFiles);
+  const syncedFiles =
+    encryptEnabled && !req.encryption
+      ? 0
+      : await countSyncedKnownFilesAsync(
+          join(req.dir, "files"),
+          req.localFiles,
+          encryptEnabled ? req.encryption : undefined,
+        );
 
   // Publish known counts immediately BEFORE optional `readdir` for other computers' backups.
   send({
@@ -762,6 +853,7 @@ async function handleStatus(
       req.dir,
       localByName,
       req.computerName,
+      encryptEnabled,
     );
   } catch {
     onlyOffsite = [];
@@ -785,6 +877,16 @@ async function handleSync(
   }
 
   const home = resolve(req.homeDir ?? homedir());
+  const encryptEnabled = Boolean(req.encrypt);
+  if (encryptEnabled && !req.encryption) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Backup encryption is on, but the encryption key on this computer is missing. Open Settings → Backups to set your password again or turn encryption off.",
+    );
+  }
+  const encryption = encryptEnabled ? req.encryption : undefined;
+  const masterKey = encryption ? Buffer.from(encryption.keyBase64, "base64") : null;
+
   const safeTarget = resolveSafeBackupCopyDir(req.rawTarget, req.dbPath, { homeDir: req.homeDir });
   const localBackupNames = req.localBackups.map((b) => b.filename);
   const totalBackups = req.localBackups.length;
@@ -1004,6 +1106,19 @@ async function handleSync(
         }
         return srcHash;
       };
+      let srcMac: string | null = null;
+      const getSrcMac = async (): Promise<string> => {
+        if (srcMac === null) {
+          if (!masterKey) {
+            throw new B4WorkError("VALIDATION", "Missing backup encryption key");
+          }
+          srcMac = await computeContentMacChunkedAsync(masterKey, srcPath, {
+            chunkBytes,
+            onChunk: () => emitProgress("backups"),
+          });
+        }
+        return srcMac;
+      };
 
       let resolvedAction:
         | { kind: "skip" }
@@ -1013,7 +1128,8 @@ async function handleSync(
         error: "Too many conflicting backup files with the same timestamp in off-site folder",
       };
 
-      const candidates = offsiteCollisionCandidates(entry.filename);
+      const targetBaseFilename = encryption ? `${entry.filename}.enc` : entry.filename;
+      const candidates = offsiteCollisionCandidates(targetBaseFilename);
       for (const candidateFilename of candidates) {
         const candidatePath = join(computerDir, candidateFilename);
 
@@ -1034,6 +1150,38 @@ async function handleSync(
             kind: "fail",
             error: "Refusing to overwrite symlink or non-file in off-site folder",
           };
+          break;
+        }
+
+        if (encryption) {
+          const inspected = await inspectEncryptedHeaderAsync(candidatePath);
+          if (inspected.isEncrypted && inspected.valid && inspected.header.kind === "backup") {
+            const expectedSize = expectedEncryptedFileSize(
+              inspected.header.headerByteLength,
+              entry.sizeBytes,
+              inspected.header.chunkSize,
+            );
+            if (
+              keyIdsMatch(inspected.header.keyId, encryption.keyId) &&
+              inspected.header.contentMac &&
+              existingDstStat.size === expectedSize &&
+              inspected.header.contentMac === (await getSrcMac())
+            ) {
+              resolvedAction = { kind: "skip" };
+              break;
+            }
+            if (
+              existingDstStat.size >=
+              expectedEncryptedFileSize(
+                inspected.header.headerByteLength,
+                100,
+                inspected.header.chunkSize,
+              )
+            ) {
+              continue;
+            }
+          }
+          resolvedAction = { kind: "copy", dstFilename: candidateFilename, dstPath: candidatePath };
           break;
         }
 
@@ -1060,7 +1208,7 @@ async function handleSync(
       }
 
       if (resolvedAction.kind === "skip") {
-        skipped.push(entry.filename);
+        skipped.push(targetBaseFilename);
         syncedFilenames.push(entry.filename);
         doneBackups += 1;
         emitProgress("backups");
@@ -1070,7 +1218,7 @@ async function handleSync(
             type: "first_backup_landed",
             targetDir: safeTarget,
             createdFolder,
-            filename: entry.filename,
+            filename: targetBaseFilename,
           });
         }
         continue;
@@ -1095,10 +1243,19 @@ async function handleSync(
         await sleep(directives.backupCopyDelayMs);
       }
 
-      await copyFileChunkedAtomicAsync(srcPath, resolvedAction.dstPath, {
-        chunkBytes,
-        onChunk: () => emitProgress("backups"),
-      });
+      if (encryption) {
+        const contentMac = await getSrcMac();
+        await encryptBackupFileChunkedAtomicAsync(srcPath, resolvedAction.dstPath, encryption, {
+          contentMac,
+          chunkBytes,
+          onChunk: () => emitProgress("backups"),
+        });
+      } else {
+        await copyFileChunkedAtomicAsync(srcPath, resolvedAction.dstPath, {
+          chunkBytes,
+          onChunk: () => emitProgress("backups"),
+        });
+      }
       copied.push(resolvedAction.dstFilename);
       syncedFilenames.push(entry.filename);
       doneBackups += 1;
@@ -1151,7 +1308,10 @@ async function handleSync(
         await sleep(directives.fileCopyDelayMs);
       }
 
-      const dstPath = join(filesDst, file.filename);
+      const dstFilename = masterKey
+        ? encryptedAttachmentFilename(masterKey, file.filename)
+        : file.filename;
+      const dstPath = join(filesDst, dstFilename);
       try {
         let alreadyPresent = false;
         try {
@@ -1164,7 +1324,10 @@ async function handleSync(
             emitProgress("files");
             continue;
           }
-          if (dstLst.size === file.sizeBytes) {
+          const sizeMatches = encryption
+            ? dstLst.size >= minEncryptedAttachmentSize(file.filename, file.sizeBytes)
+            : dstLst.size === file.sizeBytes;
+          if (sizeMatches) {
             alreadyPresent = true;
           }
         } catch (err) {
@@ -1180,18 +1343,32 @@ async function handleSync(
           continue;
         }
 
-        const content = await readFile(join(req.filesDir, file.filename));
-        if (!file.filename.startsWith(idOfBytes(content))) {
-          throw new Error("The file is damaged");
-        }
         if (!ensuredFilesDir) {
           await mkdir(filesDst, { recursive: true, mode: 0o700 });
           ensuredFilesDir = true;
         }
-        await writeBufferChunkedAtomicAsync(dstPath, content, {
-          chunkBytes,
-          onChunk: () => emitProgress("files"),
-        });
+        if (encryption) {
+          await encryptAttachmentFileChunkedAtomicAsync(
+            join(req.filesDir, file.filename),
+            file.filename,
+            dstPath,
+            encryption,
+            {
+              verifyContentHash: true,
+              chunkBytes,
+              onChunk: () => emitProgress("files"),
+            },
+          );
+        } else {
+          const content = await readFile(join(req.filesDir, file.filename));
+          if (!file.filename.startsWith(idOfBytes(content))) {
+            throw new Error("The file is damaged");
+          }
+          await writeBufferChunkedAtomicAsync(dstPath, content, {
+            chunkBytes,
+            onChunk: () => emitProgress("files"),
+          });
+        }
         newlyCopiedFiles += 1;
         doneFiles += 1;
         emitProgress("files");
@@ -1265,6 +1442,348 @@ async function handleValidateSetup(
   });
 }
 
+async function collectUnencryptedCopiesInDirAsync(dir: string): Promise<{
+  backups: Array<{ parentDir: string; filename: string; fullPath: string; sizeBytes: number }>;
+  files: Array<{ filename: string; fullPath: string; sizeBytes: number }>;
+}> {
+  const backups: Array<{
+    parentDir: string;
+    filename: string;
+    fullPath: string;
+    sizeBytes: number;
+  }> = [];
+  const files: Array<{ filename: string; fullPath: string; sizeBytes: number }> = [];
+
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { backups, files };
+    throw err;
+  }
+
+  for (const name of entries) {
+    if (PLAIN_BACKUP_FILE_RE.test(name)) {
+      const fullPath = join(dir, name);
+      try {
+        const lst = await lstat(fullPath);
+        if (!lst.isSymbolicLink() && lst.isFile()) {
+          backups.push({ parentDir: dir, filename: name, fullPath, sizeBytes: lst.size });
+        }
+      } catch {
+        // ignore vanished file
+      }
+      continue;
+    }
+    if (!isSafeComputerSubdirName(name)) continue;
+    const subDir = join(dir, name);
+    let subLst: Awaited<ReturnType<typeof lstat>>;
+    try {
+      subLst = await lstat(subDir);
+    } catch {
+      continue;
+    }
+    if (subLst.isSymbolicLink() || !subLst.isDirectory()) continue;
+    let subNames: string[];
+    try {
+      subNames = await readdir(subDir);
+    } catch {
+      continue;
+    }
+    for (const subName of subNames) {
+      if (!PLAIN_BACKUP_FILE_RE.test(subName)) continue;
+      const fullPath = join(subDir, subName);
+      try {
+        const lst = await lstat(fullPath);
+        if (!lst.isSymbolicLink() && lst.isFile()) {
+          backups.push({ parentDir: subDir, filename: subName, fullPath, sizeBytes: lst.size });
+        }
+      } catch {
+        // ignore vanished file
+      }
+    }
+  }
+
+  const filesDir = join(dir, "files");
+  try {
+    const filesLst = await lstat(filesDir);
+    if (!filesLst.isSymbolicLink() && filesLst.isDirectory()) {
+      const fileEntries = await readdir(filesDir);
+      for (const name of fileEntries) {
+        if (!STORED_FILE_NAME_RE.test(name)) continue;
+        const fullPath = join(filesDir, name);
+        try {
+          const lst = await lstat(fullPath);
+          if (!lst.isSymbolicLink() && lst.isFile()) {
+            files.push({ filename: name, fullPath, sizeBytes: lst.size });
+          }
+        } catch {
+          // ignore vanished file
+        }
+      }
+    }
+  } catch {
+    // No files/ directory yet
+  }
+
+  return { backups, files };
+}
+
+async function handleInspectUnencrypted(
+  req: Extract<OffsiteWorkerRequest, { op: "inspect_unencrypted" }>,
+): Promise<OffsiteInspectUnencryptedWorkerResult> {
+  if (req.testDirectives?.hangAccess || req.testDirectives?.hangReaddir) {
+    return hangForever();
+  }
+  const home = resolve(req.homeDir ?? homedir());
+  await ensureCloudMountRootExistsAsync(req.dir, home);
+  try {
+    const lst = await lstat(req.dir);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      return { unencryptedBackups: 0, unencryptedFiles: 0 };
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { unencryptedBackups: 0, unencryptedFiles: 0 };
+    }
+    throw translateFolderFsError(err, req.dir, "read");
+  }
+  const found = await collectUnencryptedCopiesInDirAsync(req.dir);
+  return {
+    unencryptedBackups: found.backups.length,
+    unencryptedFiles: found.files.length,
+  };
+}
+
+async function handleApplyEncryption(
+  req: Extract<OffsiteWorkerRequest, { op: "apply_encryption" }>,
+): Promise<OffsiteApplyEncryptionWorkerResult> {
+  if (req.testDirectives?.hangAccess) {
+    return hangForever();
+  }
+  const home = resolve(req.homeDir ?? homedir());
+  await ensureCloudMountRootExistsAsync(req.dir, home);
+  const rootLst = await lstat(req.dir).catch((err) => {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw translateFolderFsError(err, req.dir, "write");
+  });
+  if (!rootLst) {
+    return {
+      encryptedBackups: 0,
+      encryptedFiles: 0,
+      deletedBackups: 0,
+      deletedFiles: 0,
+      failed: [],
+    };
+  }
+  if (rootLst.isSymbolicLink()) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "That folder is a link to another folder. Choose the real folder instead.",
+    );
+  }
+  if (!rootLst.isDirectory()) {
+    throw new B4WorkError("VALIDATION", "That is a file, not a folder.");
+  }
+  if (!(await isReadableWritableDirectoryAsync(req.dir))) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "B4Work can't write to that folder. Check its permissions, or choose another folder.",
+    );
+  }
+
+  const found = await collectUnencryptedCopiesInDirAsync(req.dir);
+  const chunkBytes = req.testDirectives?.chunkBytes ?? DEFAULT_COPY_CHUNK_BYTES;
+  const masterKey = Buffer.from(req.encryption.keyBase64, "base64");
+  const failed: Array<{ filename: string; error: string }> = [];
+  let encryptedBackups = 0;
+  let encryptedFiles = 0;
+  let deletedBackups = 0;
+  let deletedFiles = 0;
+
+  const heartbeat = (phase: "backups" | "files") => {
+    send({
+      type: "progress",
+      phase,
+      copiedBackups: encryptedBackups + deletedBackups,
+      totalBackups: found.backups.length,
+      copiedFiles: encryptedFiles + deletedFiles,
+      totalFiles: found.files.length,
+      accessible: true,
+    });
+  };
+
+  if (req.mode === "delete") {
+    for (const backup of found.backups) {
+      try {
+        assertInsideRoot(req.dir, backup.fullPath);
+        await rm(backup.fullPath, { force: true });
+        deletedBackups += 1;
+        heartbeat("backups");
+      } catch (err) {
+        failed.push({
+          filename: backup.filename,
+          error:
+            describeFolderFsError(err, req.dir, "write") ??
+            (err instanceof Error ? err.message : String(err)),
+        });
+      }
+    }
+    for (const file of found.files) {
+      try {
+        assertInsideRoot(req.dir, file.fullPath);
+        await rm(file.fullPath, { force: true });
+        deletedFiles += 1;
+        heartbeat("files");
+      } catch (err) {
+        failed.push({
+          filename: file.filename,
+          error:
+            describeFolderFsError(err, req.dir, "write") ??
+            (err instanceof Error ? err.message : String(err)),
+        });
+      }
+    }
+    return { encryptedBackups, encryptedFiles, deletedBackups, deletedFiles, failed };
+  }
+
+  // mode === "encrypt"
+  for (const backup of found.backups) {
+    try {
+      assertInsideRoot(req.dir, backup.fullPath);
+      const srcMac = await computeContentMacChunkedAsync(masterKey, backup.fullPath, {
+        chunkBytes,
+        onChunk: () => heartbeat("backups"),
+      });
+
+      const candidates = offsiteCollisionCandidates(`${backup.filename}.enc`);
+      let dstPath: string | null = null;
+      let alreadyEncrypted = false;
+      for (const candidateFilename of candidates) {
+        const candidatePath = join(backup.parentDir, candidateFilename);
+        let existingLst: Awaited<ReturnType<typeof lstat>> | null = null;
+        try {
+          existingLst = await lstat(candidatePath);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        }
+        if (!existingLst) {
+          dstPath = candidatePath;
+          break;
+        }
+        if (existingLst.isSymbolicLink() || !existingLst.isFile()) {
+          throw new B4WorkError(
+            "VALIDATION",
+            "Refusing to overwrite symlink or non-file in off-site folder",
+          );
+        }
+        const inspected = await inspectEncryptedHeaderAsync(candidatePath);
+        if (inspected.isEncrypted && inspected.valid && inspected.header.kind === "backup") {
+          const expectedSize = expectedEncryptedFileSize(
+            inspected.header.headerByteLength,
+            backup.sizeBytes,
+            inspected.header.chunkSize,
+          );
+          if (
+            keyIdsMatch(inspected.header.keyId, req.encryption.keyId) &&
+            inspected.header.contentMac === srcMac &&
+            existingLst.size === expectedSize
+          ) {
+            alreadyEncrypted = true;
+            dstPath = candidatePath;
+            break;
+          }
+          if (
+            existingLst.size >=
+            expectedEncryptedFileSize(
+              inspected.header.headerByteLength,
+              100,
+              inspected.header.chunkSize,
+            )
+          ) {
+            continue;
+          }
+        }
+        dstPath = candidatePath;
+        break;
+      }
+
+      if (!dstPath) {
+        throw new Error("Too many conflicting encrypted backup files in off-site folder");
+      }
+
+      if (!alreadyEncrypted) {
+        await encryptBackupFileChunkedAtomicAsync(backup.fullPath, dstPath, req.encryption, {
+          contentMac: srcMac,
+          chunkBytes,
+          onChunk: () => heartbeat("backups"),
+        });
+      }
+      await rm(backup.fullPath, { force: true });
+      encryptedBackups += 1;
+      heartbeat("backups");
+    } catch (err) {
+      failed.push({
+        filename: backup.filename,
+        error:
+          describeFolderFsError(err, req.dir, "write") ??
+          (err instanceof Error ? err.message : String(err)),
+      });
+    }
+  }
+
+  const filesDir = join(req.dir, "files");
+  for (const file of found.files) {
+    try {
+      assertInsideRoot(req.dir, file.fullPath);
+      const opaqueName = encryptedAttachmentFilename(masterKey, file.filename);
+      const dstPath = join(filesDir, opaqueName);
+      let alreadyPresent = false;
+      try {
+        const dstLst = await lstat(dstPath);
+        if (dstLst.isSymbolicLink() || !dstLst.isFile()) {
+          throw new B4WorkError(
+            "VALIDATION",
+            "Refusing to overwrite symlink or non-file in off-site folder",
+          );
+        }
+        if (dstLst.size >= minEncryptedAttachmentSize(file.filename, file.sizeBytes)) {
+          alreadyPresent = true;
+        }
+      } catch (err) {
+        if (err instanceof B4WorkError) throw err;
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+
+      if (!alreadyPresent) {
+        await encryptAttachmentFileChunkedAtomicAsync(
+          file.fullPath,
+          file.filename,
+          dstPath,
+          req.encryption,
+          {
+            verifyContentHash: true,
+            chunkBytes,
+            onChunk: () => heartbeat("files"),
+          },
+        );
+      }
+      await rm(file.fullPath, { force: true });
+      encryptedFiles += 1;
+      heartbeat("files");
+    } catch (err) {
+      failed.push({
+        filename: file.filename,
+        error:
+          describeFolderFsError(err, filesDir, "write") ??
+          (err instanceof Error ? err.message : String(err)),
+      });
+    }
+  }
+
+  return { encryptedBackups, encryptedFiles, deletedBackups, deletedFiles, failed };
+}
+
 async function runRequest(req: OffsiteWorkerRequest): Promise<void> {
   try {
     let data: unknown;
@@ -1280,6 +1799,12 @@ async function runRequest(req: OffsiteWorkerRequest): Promise<void> {
         break;
       case "validate_setup":
         data = await handleValidateSetup(req);
+        break;
+      case "inspect_unencrypted":
+        data = await handleInspectUnencrypted(req);
+        break;
+      case "apply_encryption":
+        data = await handleApplyEncryption(req);
         break;
       default:
         throw new B4WorkError("VALIDATION", "Unknown off-site backup worker operation");
