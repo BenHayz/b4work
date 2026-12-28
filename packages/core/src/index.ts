@@ -128,7 +128,7 @@ export type {
   GlobalUndoRedoResult,
   UndoBatchOptions,
 } from "./events.ts";
-export { addFile, findFile, getFilesDir, tooLarge } from "./files.ts";
+export { addFile, findFile, getFilesDir, isFileReadableByAgent, tooLarge } from "./files.ts";
 export type { GitCommandResult, GitCommandRunner, ParsedPorcelainV2 } from "./gitRepo.ts";
 export {
   defaultGitRunner,

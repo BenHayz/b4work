@@ -162,7 +162,11 @@ export const writePage = defineTool({
     }
     const names = await Names.load(api);
     const command = await toWriteCommand(input, names, api);
-    const { result, batchId } = await changes.run<Page>(command);
+    const change = await changes.run<Page>(command);
+    if (change.queued) {
+      return { id: change.requestId, status: change.status, message: "Waits for approval." };
+    }
+    const { result, batchId } = change;
     return { ...describePage(result, names), version: result.version, batchId };
   },
 });

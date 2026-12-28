@@ -7,12 +7,16 @@ export function SegmentedControl<Value extends string>(props: {
   value: Value;
   options: ReadonlyArray<{ value: Value; label: string; icon?: LucideIcon }>;
   onChange: (next: Value) => void;
+  disabled?: boolean;
 }) {
   const name = useId();
   return (
     <fieldset
       aria-label={props.label}
-      className="flex shrink-0 rounded-lg border border-border-subtle bg-surface-card p-0.5 text-xs dark:bg-surface-base"
+      disabled={props.disabled}
+      className={`flex flex-wrap shrink-0 rounded-lg border border-border-subtle bg-surface-card p-0.5 text-xs dark:bg-surface-base${
+        props.disabled ? " opacity-50" : ""
+      }`}
     >
       {props.options.map(({ value, label, icon: Icon }) => (
         <label
@@ -24,9 +28,12 @@ export function SegmentedControl<Value extends string>(props: {
             type="radio"
             name={name}
             value={value}
+            disabled={props.disabled}
             checked={props.value === value}
             onChange={() => props.onChange(value)}
-            className="absolute inset-0 cursor-pointer appearance-none focus-visible:outline-hidden"
+            className={`absolute inset-0 appearance-none focus-visible:outline-hidden ${
+              props.disabled ? "cursor-not-allowed" : "cursor-pointer"
+            }`}
           />
           {Icon && <Icon className="h-3.5 w-3.5" />}
           {label}

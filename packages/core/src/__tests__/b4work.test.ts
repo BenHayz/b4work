@@ -3747,8 +3747,8 @@ describe("B4WorkCore (hardened)", () => {
         enabled: true,
       });
       core.createStandingOrder({
-        name: "Agent review handoffs",
-        commandId: "agents.finish_work",
+        name: "Auto-update items",
+        commandId: "items.update",
         spaceId: null,
         maxPerHour: 10,
         enabled: true,
@@ -3779,7 +3779,7 @@ describe("B4WorkCore (hardened)", () => {
       const dailyAfter = core.upsertDailyLog({ dateKey: todayKey });
       expect(dailyAfter.contentMd).toBe("HUMAN JOURNAL\n\nagent note");
 
-      // finish_work(needsReview=false) MUST stay pending under Standing Order
+      // finish_work(needsReview=false) and archiving via items.update MUST stay pending under Standing Order
       const directFinishSub = core.submitProposal(
         {
           spaceId: spA.space.id,
@@ -3791,6 +3791,17 @@ describe("B4WorkCore (hardened)", () => {
         (p, opts) => commands.execute(p.commandId, p.payload, opts),
       );
       expect(directFinishSub.autoApproved).toBe(false);
+      const archiveSub = core.submitProposal(
+        {
+          spaceId: spA.space.id,
+          kind: "command",
+          commandId: "items.update",
+          title: "Archive silently",
+          payload: { id: item.id, archivedAt: core.nowIso() },
+        },
+        (p, opts) => commands.execute(p.commandId, p.payload, opts),
+      );
+      expect(archiveSub.autoApproved).toBe(false);
 
       // MF-3: long thread returns NEWEST comments + true commentCount + hasMoreComments!
       const longItem = core.createItem({ spaceId: spA.space.id, title: "Long Thread" });

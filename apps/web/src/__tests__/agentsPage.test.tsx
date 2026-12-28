@@ -841,24 +841,17 @@ describe("the Agents page", () => {
         (await card("Add a task")).getByRole("button", { name: "Auto-approve: Add a task" }),
       );
       const dialog = within(screen.getByRole("dialog", { name: "Approve requests like this?" }));
-      const sentence = () => dialog.getByText(/, B4Work says yes for you\.$/).textContent;
-      expect(sentence()).toBe("When Codex asks to add items in Website, B4Work says yes for you.");
+      const sentence = () => dialog.getByText(/ without asking\.$/).textContent;
+      expect(sentence()).toBe("Codex may add items in Website without asking.");
       expect(
         dialog.getByText(
-          /^Agents can add, change, finish and archive things without asking, and you can undo all of that under What agents did\. Deleting and requests based on text from outside/,
+          /Deleting, finishing or archiving items, overwriting existing descriptions or pages, new or changed labels, habits, cycles, custom fields and Spaces, changes to more than 25 items, and requests based on text from outside/,
         ),
       ).toBeTruthy();
-      expect(
-        dialog.queryByText(/before something gets deleted, finished or overwritten/),
-      ).toBeNull();
       fireEvent.change(dialog.getByLabelText("Who"), { target: { value: "" } });
-      expect(sentence()).toBe(
-        "When any agent asks to add items in Website, B4Work says yes for you.",
-      );
+      expect(sentence()).toBe("Agents may add items in Website without asking.");
       fireEvent.change(dialog.getByLabelText("Where"), { target: { value: "" } });
-      expect(sentence()).toBe(
-        "When any agent asks to add items anywhere, B4Work says yes for you.",
-      );
+      expect(sentence()).toBe("Agents may add items anywhere without asking.");
 
       const allow = dialog.getByRole<HTMLButtonElement>("button", {
         name: "Auto-approve and approve",
@@ -873,7 +866,7 @@ describe("the Agents page", () => {
       fireEvent.click(allow);
       await screen.findByText('Approved "Add a task"');
       expect(create).toHaveBeenCalledWith({
-        name: "When any agent asks to add items anywhere",
+        name: "Agents may add items anywhere without asking",
         commandId: "items.create",
         actorId: null,
         spaceId: null,
@@ -888,7 +881,9 @@ describe("the Agents page", () => {
       harmlessIds = ["Add a task"];
       rules = [makeRule("tasks", { spaceId: "site" })];
       showPage();
-      await screen.findByRole("switch", { name: "When any agent asks to add items in Website" });
+      await screen.findByRole("switch", {
+        name: "Agents may add items in Website without asking",
+      });
       expect((await card("Add a task")).queryByText("Auto-approve…")).toBeNull();
     });
 
@@ -916,8 +911,8 @@ describe("the Agents page", () => {
     it("says how much a rule was used, and changes or removes it", async () => {
       rules = [
         makeRule("tasks", { spaceId: "site", actorId: "codex" }),
-        makeRule("ideas", { commandId: "intake.capture", maxPerHour: 5 }),
-        makeRule("sort", { commandId: "intake.triage", maxPerHour: 1 }),
+        makeRule("daily", { commandId: "pages.upsert_daily_log", maxPerHour: 5 }),
+        makeRule("habits", { commandId: "habits.log", maxPerHour: 1 }),
       ];
       vi.mocked(api.listStandingOrders).mockImplementation(async () => ({
         standingOrders: rules,
@@ -928,7 +923,7 @@ describe("the Agents page", () => {
             totalApproved: 12,
             lastTriggeredAt: "2026-12-22T09:00:00.000Z",
           },
-          ideas: {
+          daily: {
             lastHourCount: 5,
             last24hCount: 5,
             totalApproved: 5,
@@ -956,17 +951,19 @@ describe("the Agents page", () => {
       ).toBeTruthy();
 
       fireEvent.click(
-        allowed.getByRole("switch", { name: "When any agent asks to add things to Intake" }),
+        allowed.getByRole("switch", {
+          name: "Agents may add to the daily log without asking",
+        }),
       );
       await allowed.findByText("Off, so B4Work asks you");
 
-      click("Change: When Codex asks to add items in Website");
+      click("Change: Codex may add items in Website without asking");
       const dialog = within(screen.getByRole("dialog", { name: "Change auto-approval rule" }));
       fireEvent.change(dialog.getByLabelText("Where"), { target: { value: "" } });
       fireEvent.click(dialog.getByRole("button", { name: "Save" }));
-      await allowed.findByText("When Codex asks to add items anywhere");
+      await allowed.findByText("Codex may add items anywhere without asking");
       expect(update).toHaveBeenLastCalledWith("tasks", {
-        name: "When Codex asks to add items anywhere",
+        name: "Codex may add items anywhere without asking",
         commandId: "items.create",
         actorId: "codex",
         spaceId: null,
@@ -974,7 +971,7 @@ describe("the Agents page", () => {
         enabled: true,
       });
 
-      click("Remove: When any agent asks to sort what is in Intake into any Space");
+      click("Remove: Agents may check off habits anywhere without asking");
       await waitFor(() => expect(allowed.getAllByRole("switch")).toHaveLength(2));
     });
   });

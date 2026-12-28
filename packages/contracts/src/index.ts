@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
+import { AGENT_ACCESS_LEVELS, MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
 import { INVALID_DUE_DATE_MESSAGE, isValidIanaTimeZone, normalizeDueAtToDayIso } from "./date.ts";
 import {
   ITEM_LINK_KINDS,
@@ -1462,6 +1462,8 @@ export type UpdateHabitInput = z.infer<typeof UpdateHabitInputSchema>;
 export const LogHabitInputSchema = z.object({
   habitId: z.string().min(1),
   dateKey: DateKeySchema,
+  /** Optional list of dates (up to 31) to log together in one undoable batch. */
+  dateKeys: z.array(DateKeySchema).min(1).max(31).optional(),
   completed: z.boolean(),
   note: z.string().max(300).optional(),
 });
@@ -2541,6 +2543,14 @@ export const BootstrapPayloadSchema = z.object({
   dailyCapacityMinutes: z.number().int().min(1).max(1440).nullable().optional(),
   /** Agent-only: unread user answers, change requests, and recent Looks good approvals. */
   answeredByUser: z.array(AnsweredByUserItemSchema).optional(),
+  /** Agent-only: describes partial visibility and outside-of-Space access without naming closed Spaces. */
+  agentScope: z
+    .object({
+      allowsGlobal: z.boolean(),
+      closedSpaceCount: z.number().int().min(0),
+      globalLevel: z.enum(AGENT_ACCESS_LEVELS),
+    })
+    .optional(),
   counts: z.object({
     intake: z.number().int(),
     today: z.number().int(),

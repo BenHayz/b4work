@@ -293,6 +293,12 @@ describe("scoped agent token policy", () => {
           from: "2026-12-21",
           to: "2026-12-27",
         });
+        await callTool("log_habit", {
+          habitId: "Review PRs",
+          space: "Product",
+          date: "2026-12-24",
+          done: true,
+        });
 
         // Item mutations: create, duplicate, instantiate_template, update, bulk_update, skip_occurrence, add_comment
         const created = (await callTool("create_item", {

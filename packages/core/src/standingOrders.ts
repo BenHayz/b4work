@@ -10,6 +10,7 @@ import {
 } from "@b4work/contracts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
+import { getHabit } from "./habits.ts";
 import { mapStandingOrderRow, type StandingOrderRow } from "./mappers.ts";
 import { findSpaceMoveDrops } from "./proposalAffected.ts";
 
@@ -285,29 +286,17 @@ function passesSpaceOwnershipCheck(
       const item = ctx.getItem(rawId);
       return Boolean(item && item.spaceId === order.spaceId);
     }
-    case "today.rollover":
-    case "today.schedule_item":
-    case "agents.finish_work": {
-      if (!rawId) return false;
-      const item = ctx.getItem(rawId);
-      return Boolean(item && item.spaceId === order.spaceId);
-    }
-    case "agents.ask_human": {
-      if (!rawId) return payload.spaceId === order.spaceId;
-      const item = ctx.getItem(rawId);
-      return Boolean(item && item.spaceId === order.spaceId);
-    }
-    case "intake.triage": {
-      if (!rawId) return false;
-      const item = ctx.getItem(rawId);
-      // Only allow triaging genuine Intake items (`spaceId === null`) into `order.spaceId`
-      return Boolean(item && item.spaceId === null && payload.spaceId === order.spaceId);
-    }
     case "pages.update": {
       if (!rawId) return false;
       if (payload.spaceId !== undefined && payload.spaceId !== order.spaceId) return false;
       const page = ctx.getPage(rawId);
       return Boolean(page && page.spaceId === order.spaceId);
+    }
+    case "habits.log": {
+      const habitId = typeof payload.habitId === "string" ? payload.habitId : null;
+      if (!habitId) return false;
+      const habit = getHabit(ctx, habitId);
+      return Boolean(habit && habit.spaceId === order.spaceId);
     }
     default:
       return true;
@@ -320,21 +309,16 @@ function passesSpaceOwnershipCheck(
  * extraneous `patch` objects on flat commands!). Even when a command is in the non-destructive
  * allowlist, specific destructive or silent-overwrite payload flags MUST always require explicit
  * individual human approval:
- * - `today.rollover` with `action === "drop"` (archives an item)
  * - `pages.upsert_daily_log` without `mode === "append"`, with `title` set, or with a stale `expectedVersion`
- * - `agents.finish_work` with `needsReview === false` (marks Done directly without review)
  * - `items.update` setting `archivedAt`, `completedAt`, a `done`/`canceled` status, moving across Spaces with dropped labels/cycles, or replacing existing non-empty `description` notes
- * - `intake.triage` setting a `done`/`canceled` status
  * - `pages.update` overwriting `contentMd` or `title` on a daily log or non-empty page, or with a stale `expectedVersion`
+ * - `habits.log` targeting a missing or archived habit
  */
 export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: Proposal): boolean {
   if (proposal.tainted) return false;
   if (!ALLOWED_COMMAND_SET.has(proposal.commandId)) return false;
   const payload = proposal.payload;
 
-  if (proposal.commandId === "today.rollover" && payload.action === "drop") {
-    return false;
-  }
   if (proposal.commandId === "pages.upsert_daily_log") {
     if (payload.mode !== "append" || payload.title !== undefined) {
       return false;
@@ -356,14 +340,10 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
       }
     }
   }
-  if (proposal.commandId === "agents.finish_work" && payload.needsReview === false) {
-    return false;
-  }
-  if (proposal.commandId === "items.update" || proposal.commandId === "intake.triage") {
+  if (proposal.commandId === "items.update") {
     if (
-      proposal.commandId === "items.update" &&
-      ((payload.archivedAt !== undefined && payload.archivedAt !== null) ||
-        (payload.completedAt !== undefined && payload.completedAt !== null))
+      (payload.archivedAt !== undefined && payload.archivedAt !== null) ||
+      (payload.completedAt !== undefined && payload.completedAt !== null)
     ) {
       return false;
     }
@@ -375,7 +355,7 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
         return false;
       }
     }
-    if (proposal.commandId === "items.update" && payload.description !== undefined) {
+    if (payload.description !== undefined) {
       const targetId = typeof payload.id === "string" ? payload.id : null;
       const existing = targetId ? ctx.getItem(targetId) : null;
       if (!existing || existing.description.trim().length > 0) {
@@ -383,7 +363,6 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
       }
     }
     if (
-      proposal.commandId === "items.update" &&
       payload.spaceId !== undefined &&
       (typeof payload.spaceId === "string" || payload.spaceId === null)
     ) {
@@ -420,6 +399,13 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
       ) {
         return false;
       }
+    }
+  }
+  if (proposal.commandId === "habits.log") {
+    const habitId = typeof payload.habitId === "string" ? payload.habitId : null;
+    const habit = habitId ? getHabit(ctx, habitId) : null;
+    if (!habit || habit.archivedAt !== null) {
+      return false;
     }
   }
   return true;

@@ -227,7 +227,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(31);
+      expect(liveMigs).toBe(32);
     } finally {
       core.close();
     }
