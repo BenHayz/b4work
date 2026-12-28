@@ -1,5 +1,6 @@
 import type { SpaceWithMeta } from "@b4work/contracts";
 import { type ReactNode, useId } from "react";
+import { pickableSpaces } from "../lib/spaces.ts";
 
 /** A dropdown with its name above it. */
 export function LabeledSelect(props: {
@@ -39,9 +40,9 @@ export function SpaceSelect(props: {
     <LabeledSelect label={props.label} value={props.value} onChange={props.onChange}>
       {props.children}
       <option value="">Intake (no Space)</option>
-      {props.spaces.map(({ space }) => (
+      {pickableSpaces(props.spaces, props.value || null).map(({ space }) => (
         <option key={space.id} value={space.id}>
-          {space.name}
+          {space.archivedAt ? `${space.name} (archived)` : space.name}
         </option>
       ))}
     </LabeledSelect>

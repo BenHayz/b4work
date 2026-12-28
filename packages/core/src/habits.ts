@@ -29,6 +29,7 @@ import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import { deepEqual, type HabitEntryRow, type HabitRow, mapHabitRow } from "./mappers.ts";
 import { formatModuleDisabledMessage } from "./modules.ts";
+import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 
 function assertValidDateKey(dateKey: string): void {
   const parsed = DateKeySchema.safeParse(dateKey);
@@ -197,6 +198,7 @@ export function listHabits(
     spaceId?: string | null;
     includeArchived?: boolean;
     archivedOnly?: boolean;
+    includeArchivedSpaces?: boolean;
     from?: string;
     to?: string;
   } = {},
@@ -229,6 +231,9 @@ export function listHabits(
     "h.deleted_at IS NULL",
     "(h.space_id IS NULL OR s.deleted_at IS NULL)",
   ];
+  if (options.spaceId === undefined && !options.includeArchivedSpaces) {
+    clauses.push("(h.space_id IS NULL OR s.archived_at IS NULL)");
+  }
   if (options.archivedOnly) {
     clauses.push("h.archived_at IS NOT NULL");
   } else if (!options.includeArchived) {
@@ -347,6 +352,7 @@ export function createHabit(
   const spaceId = input.spaceId ?? null;
   if (options.actor?.type === "agent" && !options.humanApproved) {
     ctx.assertAgentsAllowedForAgent(spaceId);
+    assertSpaceNotArchivedForAgent(ctx, spaceId, options);
   }
   assertHabitsEnabledForScope(ctx, spaceId);
 
@@ -425,6 +431,10 @@ export function updateHabit(
       ctx.assertAgentsAllowedForAgent(existing.spaceId);
       if (nextSpaceId !== existing.spaceId) {
         ctx.assertAgentsAllowedForAgent(nextSpaceId);
+      }
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
+      if (nextSpaceId !== existing.spaceId) {
+        assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
       }
     }
     assertHabitsEnabledForScope(ctx, existing.spaceId);
@@ -546,6 +556,7 @@ export function logHabit(
     if (!habit) throw new B4WorkError("NOT_FOUND", `Habit not found: ${input.habitId}`);
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(habit.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, habit.spaceId, options);
     }
     if (habit.archivedAt !== null) {
       throw new B4WorkError(

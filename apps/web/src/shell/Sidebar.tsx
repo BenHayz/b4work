@@ -1,29 +1,61 @@
-import type { BootstrapPayload, PinnedEntry } from "@b4work/contracts";
+import type { BootstrapPayload, PinnedEntry, SpaceWithMeta } from "@b4work/contracts";
 import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
+import {
+  type Announcements,
+  closestCenter,
+  DndContext,
+  type DragEndEvent,
+  DragOverlay,
+  type DragStartEvent,
+  KeyboardSensor,
+  MouseSensor,
+  type ScreenReaderInstructions,
+  TouchSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   AlertCircle,
+  Archive,
+  ArrowDown,
+  ArrowUp,
   ArrowUpCircle,
   Check,
+  GripVertical,
   Keyboard,
   Loader2,
   PanelLeftClose,
   Plus,
   RefreshCw,
   Search,
+  Settings2,
   X,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
+import { isModuleOn } from "../lib/modules.ts";
 import { isAt, listPlaces, type Place } from "../lib/places.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
+import { activeSpaces, archivedSpaces } from "../lib/spaces.ts";
 import { useAppUpdate, usePostUpdateToast } from "../lib/useAppUpdate.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
 import { useOpenPage } from "../lib/useOpenPage.ts";
+import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { spaceSettingsPath } from "../space-settings/sections.ts";
 import { AppName } from "../ui/AppName.tsx";
 import { Key } from "../ui/Key.tsx";
+import { Menu } from "../ui/Menu.tsx";
 import { NavItem } from "../ui/NavItem.tsx";
 import { PlaceIcon } from "../ui/PlaceIcon.tsx";
 import { ThingIcon } from "../ui/ThingIcon.tsx";
@@ -53,6 +85,8 @@ export function Sidebar(props: {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const places = listPlaces(bootstrap);
   const pins = bootstrap.pins ?? [];
+  const openSpaces = useMemo(() => activeSpaces(bootstrap.spaces), [bootstrap.spaces]);
+  const putAwaySpaces = useMemo(() => archivedSpaces(bootstrap.spaces), [bootstrap.spaces]);
   const {
     version,
     update,
@@ -161,8 +195,22 @@ export function Sidebar(props: {
           >
             Spaces
           </Heading>
-          {listOf("spaces")}
-          {bootstrap.spaces.length === 0 && (
+          <SidebarSpacesList
+            bootstrap={bootstrap}
+            spaces={openSpaces}
+            pathname={pathname}
+            onNavigate={props.onCloseDrawer}
+          />
+          {putAwaySpaces.length > 0 && (
+            <NavItem
+              to="/spaces/archived"
+              active={isAt(pathname, { path: "/spaces/archived" })}
+              icon={<Archive className="h-3.5 w-3.5 text-ink-muted" />}
+              label="Archived"
+              badge={putAwaySpaces.length}
+            />
+          )}
+          {openSpaces.length === 0 && putAwaySpaces.length === 0 && (
             <p className="px-2.5 py-1.5 text-xs text-ink-secondary">
               None yet. Add one for each project or part of your life.
             </p>
@@ -207,6 +255,348 @@ function Heading(props: { children: string; action?: ReactNode }) {
     <div className="flex min-h-7 items-center justify-between pr-1 pl-2.5 text-2xs font-medium text-ink-muted">
       {props.children}
       {props.action}
+    </div>
+  );
+}
+
+const SPACE_DRAG_INSTRUCTIONS: ScreenReaderInstructions = {
+  draggable: "To reorder a Space, drag it in the sidebar or use Move up and Move down in its menu.",
+};
+
+function SidebarSpacesList(props: {
+  bootstrap: BootstrapPayload;
+  spaces: readonly SpaceWithMeta[];
+  pathname: string;
+  onNavigate: () => void;
+}) {
+  const { bootstrap, spaces, pathname, onNavigate } = props;
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const change = useUndoableChange();
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const spacesRef = useRef(spaces);
+  spacesRef.current = spaces;
+
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const accessibility = useMemo(() => {
+    const labelFor = (id: string) => {
+      const sp = spacesRef.current.find((entry) => entry.space.id === id);
+      return sp ? `"${sp.space.name}"` : "Space";
+    };
+    const indexFor = (id: string) => spacesRef.current.findIndex((entry) => entry.space.id === id);
+    const announcements: Announcements = {
+      onDragStart({ active }) {
+        const id = String(active.id);
+        const idx = indexFor(id);
+        const count = spacesRef.current.length;
+        return idx >= 0
+          ? `Picked up ${labelFor(id)}. ${idx + 1} of ${count}.`
+          : `Picked up ${labelFor(id)}.`;
+      },
+      onDragOver({ over }) {
+        if (!over) return undefined;
+        const idx = indexFor(String(over.id));
+        return idx >= 0 ? `${idx + 1} of ${spacesRef.current.length}.` : undefined;
+      },
+      onDragEnd({ active, over }) {
+        const id = String(active.id);
+        if (!over) return `Dropped ${labelFor(id)}. Not moved.`;
+        const idx = indexFor(String(over.id));
+        return idx >= 0
+          ? `Dropped ${labelFor(id)}, ${idx + 1} of ${spacesRef.current.length}.`
+          : `Dropped ${labelFor(id)}.`;
+      },
+      onDragCancel({ active }) {
+        return `Cancelled moving ${labelFor(String(active.id))}.`;
+      },
+    };
+    return { announcements, screenReaderInstructions: SPACE_DRAG_INSTRUCTIONS };
+  }, []);
+
+  function commitOrder(nextOrder: readonly SpaceWithMeta[], movedSpaceId: string): void {
+    const moved = nextOrder.find((entry) => entry.space.id === movedSpaceId);
+    const nextIds = nextOrder.map((entry) => entry.space.id);
+    const previousData = queryClient.getQueriesData<BootstrapPayload>({
+      queryKey: queryKeys.bootstrapPrefix,
+    });
+    // Optimistically apply the new order across bootstrap caches
+    queryClient.setQueriesData<BootstrapPayload>(
+      { queryKey: queryKeys.bootstrapPrefix },
+      (loaded) => {
+        if (!loaded) return loaded;
+        const activeById = new Map(
+          loaded.spaces.filter((s) => s.space.archivedAt === null).map((s) => [s.space.id, s]),
+        );
+        let cursor = 0;
+        const reordered = loaded.spaces.map((entry) => {
+          if (entry.space.archivedAt !== null) return entry;
+          const id = nextIds[cursor];
+          cursor += 1;
+          return (id ? activeById.get(id) : undefined) ?? entry;
+        });
+        return { ...loaded, spaces: reordered };
+      },
+    );
+    change.mutate({
+      topic: "spaces:order",
+      run: async (options) => {
+        try {
+          await api.reorderSpaces({ spaceIds: nextIds, movedSpaceId }, options);
+        } catch (err) {
+          for (const [key, data] of previousData) {
+            queryClient.setQueryData(key, data);
+          }
+          throw err;
+        }
+        return moved ? `Moved the Space “${moved.space.name}”` : "Reordered Spaces";
+      },
+    });
+  }
+
+  function moveSpaceBy(spaceId: string, delta: -1 | 1): void {
+    const from = spaces.findIndex((entry) => entry.space.id === spaceId);
+    const to = from + delta;
+    if (from === -1 || to < 0 || to >= spaces.length) return;
+    commitOrder(arrayMove([...spaces], from, to), spaceId);
+  }
+
+  function archiveSpace(entry: SpaceWithMeta): void {
+    const { space } = entry;
+    const isViewing = isAt(pathname, { path: `/s/${space.slug}` });
+    change.mutate({
+      topic: `space:${space.id}:archivedAt`,
+      run: async (options) => {
+        const { space: updated } = await api.updateSpace(
+          space.id,
+          { archivedAt: new Date().toISOString() },
+          options,
+        );
+        queryClient.setQueriesData<BootstrapPayload>(
+          { queryKey: queryKeys.bootstrapPrefix },
+          (loaded) =>
+            loaded && {
+              ...loaded,
+              spaces: loaded.spaces.map((item) =>
+                item.space.id === space.id ? { ...item, space: updated } : item,
+              ),
+            },
+        );
+        if (isViewing) {
+          const other = spaces.find((s) => s.space.id !== space.id);
+          void navigate({
+            to: isModuleOn(bootstrap, "today")
+              ? "/today"
+              : other
+                ? `/s/${other.space.slug}`
+                : "/settings/modules",
+          });
+        }
+        return `Archived the Space “${space.name}”`;
+      },
+    });
+  }
+
+  function onDragStart({ active }: DragStartEvent): void {
+    setDraggedId(String(active.id));
+  }
+
+  function onDragEnd({ active, over }: DragEndEvent): void {
+    setDraggedId(null);
+    if (!over || active.id === over.id) return;
+    const activeId = String(active.id);
+    const overId = String(over.id);
+    const from = spaces.findIndex((entry) => entry.space.id === activeId);
+    const to = spaces.findIndex((entry) => entry.space.id === overId);
+    if (from === -1 || to === -1 || from === to) return;
+    commitOrder(arrayMove([...spaces], from, to), activeId);
+  }
+
+  if (spaces.length === 0) return null;
+
+  const draggedEntry = draggedId ? spaces.find((entry) => entry.space.id === draggedId) : undefined;
+
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      accessibility={accessibility}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragCancel={() => setDraggedId(null)}
+    >
+      <SortableContext
+        items={spaces.map((entry) => entry.space.id)}
+        strategy={verticalListSortingStrategy}
+      >
+        <div className="space-y-0.5">
+          {spaces.map((entry, index) => (
+            <SortableSpaceRow
+              key={entry.space.id}
+              entry={entry}
+              index={index}
+              count={spaces.length}
+              active={isAt(pathname, { path: `/s/${entry.space.slug}` })}
+              onNavigate={onNavigate}
+              onMoveUp={() => moveSpaceBy(entry.space.id, -1)}
+              onMoveDown={() => moveSpaceBy(entry.space.id, 1)}
+              onOpenSettings={() => {
+                onNavigate();
+                void navigate({ to: spaceSettingsPath(entry.space.slug, "general") });
+              }}
+              onArchive={() => archiveSpace(entry)}
+            />
+          ))}
+        </div>
+      </SortableContext>
+      <DragOverlay>
+        {draggedEntry && (
+          <div className="flex items-center justify-between rounded-lg border border-border-strong bg-surface-elevated px-2.5 py-1.5 text-compact font-medium text-ink-primary shadow-lg">
+            <span className="flex min-w-0 items-center gap-2.5">
+              <span className="shrink-0">
+                <PlaceIcon color={draggedEntry.space.color} />
+              </span>
+              <span className="b4-bidi truncate">{draggedEntry.space.name}</span>
+            </span>
+            {draggedEntry.itemCount > 0 && (
+              <span className="rounded-md bg-surface-card px-1.5 py-0.5 text-2xs tabular-nums text-ink-muted">
+                {draggedEntry.itemCount}
+              </span>
+            )}
+          </div>
+        )}
+      </DragOverlay>
+    </DndContext>
+  );
+}
+
+function SortableSpaceRow(props: {
+  entry: SpaceWithMeta;
+  index: number;
+  count: number;
+  active: boolean;
+  onNavigate: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
+  onOpenSettings: () => void;
+  onArchive: () => void;
+}) {
+  const { entry, index, count, active } = props;
+  const { space, itemCount } = entry;
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    setActivatorNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id: space.id,
+  });
+  const { onKeyDown: _ignoredKeyDown, ...pointerListeners } = listeners ?? {};
+
+  const style = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+  };
+
+  return (
+    <div
+      ref={(node) => {
+        rowRef.current = node;
+        setNodeRef(node);
+      }}
+      style={style}
+      className={`group relative flex items-center rounded-lg pr-1 text-compact transition-colors ${
+        isDragging ? "opacity-40" : ""
+      } ${
+        active
+          ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+          : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
+      }`}
+    >
+      <button
+        ref={setActivatorNodeRef}
+        type="button"
+        {...attributes}
+        {...listeners}
+        aria-roledescription={undefined}
+        aria-label={`Drag "${space.name}"`}
+        title="Drag, or press Space and use the arrow keys"
+        className={`absolute top-1 left-0 z-10 flex h-6 w-3 cursor-grab items-center justify-center rounded text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden ${
+          active ? "forced-colors:text-[HighlightText]" : ""
+        }`}
+      >
+        <GripVertical className="h-3 w-3" />
+      </button>
+      <Link
+        to="/s/$slug"
+        params={{ slug: space.slug }}
+        aria-current={active ? "page" : undefined}
+        onClick={props.onNavigate}
+        onContextMenu={(e) => {
+          const trigger = rowRef.current?.querySelector<HTMLButtonElement>(
+            'button[aria-haspopup="menu"]',
+          );
+          if (!trigger) return;
+          e.preventDefault();
+          trigger.click();
+        }}
+        {...pointerListeners}
+        className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md py-1.5 pr-1.5 pl-2.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+          active ? "forced-colors:text-[HighlightText]" : ""
+        }`}
+      >
+        <span className="flex min-w-0 items-center gap-2.5">
+          <span className="shrink-0">
+            <PlaceIcon color={space.color} />
+          </span>
+          <span className="b4-bidi truncate">{space.name}</span>
+        </span>
+        {itemCount > 0 && (
+          <span
+            className={`rounded-md bg-surface-card px-1.5 py-0.5 text-2xs tabular-nums text-ink-muted ${
+              active
+                ? "forced-colors:border forced-colors:border-[HighlightText] forced-colors:bg-transparent forced-colors:text-[HighlightText]"
+                : ""
+            }`}
+          >
+            {itemCount}
+          </span>
+        )}
+      </Link>
+      <div
+        className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <Menu
+          label={`Options for ${space.name}`}
+          groups={[
+            {
+              entries: [
+                ...(index > 0
+                  ? [{ label: "Move up", icon: ArrowUp, onSelect: props.onMoveUp }]
+                  : []),
+                ...(index < count - 1
+                  ? [{ label: "Move down", icon: ArrowDown, onSelect: props.onMoveDown }]
+                  : []),
+              ],
+            },
+            {
+              entries: [
+                { label: "Settings", icon: Settings2, onSelect: props.onOpenSettings },
+                { label: "Archive Space", icon: Archive, onSelect: props.onArchive },
+              ],
+            },
+          ]}
+        />
+      </div>
     </div>
   );
 }

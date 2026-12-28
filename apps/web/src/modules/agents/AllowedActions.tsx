@@ -8,6 +8,7 @@ import { api } from "../../lib/api.ts";
 import { formatMoment } from "../../lib/date.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../../lib/numbers.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { pickableSpaces } from "../../lib/spaces.ts";
 import { LabeledSelect } from "../../settings/selects.tsx";
 import { BidiSentence } from "../../ui/BidiText.tsx";
 import { PRIMARY_BUTTON, QUIET_BUTTON } from "../../ui/buttonStyles.ts";
@@ -210,9 +211,9 @@ export function RuleDialog(props: {
             onChange={(value) => setSpaceId(value || null)}
           >
             <option value="">Anywhere</option>
-            {spaces.map(({ space }) => (
+            {pickableSpaces(spaces, spaceId).map(({ space }) => (
               <option key={space.id} value={space.id}>
-                {space.name}
+                {space.archivedAt ? `${space.name} (archived)` : space.name}
               </option>
             ))}
           </LabeledSelect>

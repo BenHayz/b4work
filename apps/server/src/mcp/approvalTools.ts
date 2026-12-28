@@ -367,10 +367,21 @@ const ACTIONS: Record<string, Action> = {
     (payload) => ({ commandId: "spaces.create", payload }),
   ),
   update_space: action(
-    { space: name(), name: line(80).optional(), description: text(500).optional() },
-    async ({ space, ...values }, names) => ({
+    {
+      space: name(),
+      name: line(80).optional(),
+      description: text(500).optional(),
+      archived: z.boolean().optional(),
+    },
+    async ({ space, archived, ...values }, names) => ({
       commandId: "spaces.update",
-      payload: { ...values, id: await spaceIdOf(names, space) },
+      payload: {
+        ...values,
+        ...(archived !== undefined
+          ? { archivedAt: archived ? new Date().toISOString() : null }
+          : {}),
+        id: await spaceIdOf(names, space),
+      },
     }),
   ),
   delete_space: action({ space: name() }, async ({ space }, names) => ({

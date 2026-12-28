@@ -131,7 +131,7 @@ export function getBootstrap(
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND i.completed_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))`,
     )
     .get(todayDateKey, todayDateKey, todayDateKey, todayDateKey) as {

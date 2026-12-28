@@ -104,6 +104,7 @@ import type {
   ReminderSettings,
   RemoveSampleResult,
   ReorderItemsInput,
+  ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
   RestoreTrashInput,
@@ -545,6 +546,13 @@ export const api = {
       { waitForRestart: true },
     );
   },
+
+  reorderSpaces: (input: ReorderSpacesInput, options?: { batchId?: string }) =>
+    apiFetch<{ spaces: Space[] }>("/api/spaces/reorder", {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
+    }),
 
   getSpaceDeleteInfo: (id: string) =>
     apiFetch<SpaceDeleteInfo>(`/api/spaces/${encodeURIComponent(id)}/delete-info`),

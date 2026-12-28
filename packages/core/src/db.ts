@@ -1399,6 +1399,33 @@ const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE habits ADD COLUMN target_history_json TEXT NOT NULL DEFAULT '[]';
     `,
   },
+  {
+    id: 23,
+    namespace: "core",
+    name: "space_archive_and_order",
+    // First-class Space archiving (hides finished Spaces from active lists while keeping
+    // completed work, focus time, and pages in Metrics, Weekly review, and search) and
+    // custom Space ordering.
+    sql: `
+      ALTER TABLE spaces ADD COLUMN archived_at TEXT;
+      ALTER TABLE spaces ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS idx_spaces_order
+        ON spaces(position, created_at) WHERE deleted_at IS NULL;
+    `,
+    run: (db) => {
+      const rows = db
+        .prepare(
+          `SELECT id FROM spaces
+           ORDER BY (deleted_at IS NOT NULL) ASC, created_at ASC, rowid ASC`,
+        )
+        .all() as Array<{ id: string }>;
+      const stmt = db.prepare("UPDATE spaces SET position = ? WHERE id = ?");
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        if (row) stmt.run(i, row.id);
+      }
+    },
+  },
 ];
 
 export class SqliteConnection {

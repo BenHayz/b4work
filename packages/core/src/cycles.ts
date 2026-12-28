@@ -141,15 +141,25 @@ export function listCyclesWithProgress(ctx: CoreContext, spaceId: string): Cycle
 /** The cycles of every Space that uses them, or of one. Finished ones only when asked for. */
 export function listCycles(
   ctx: CoreContext,
-  options: { dateKey?: string; includeCompleted?: boolean; spaceId?: string } = {},
+  options: {
+    dateKey?: string;
+    includeCompleted?: boolean;
+    spaceId?: string;
+    includeArchivedSpaces?: boolean;
+  } = {},
 ): BootstrapActiveCycle[] {
   if (!ctx.isModuleEnabled("cycles")) return [];
+  const archivedClause =
+    options.spaceId !== undefined || options.includeArchivedSpaces
+      ? ""
+      : "AND s.archived_at IS NULL";
   const rows = ctx.conn.db
     .prepare(
       `SELECT c.*, s.name AS space_name, s.slug AS space_slug, s.color AS space_color
        FROM cycles c
        JOIN spaces s ON s.id = c.space_id
        WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL
+         ${archivedClause}
          AND (? IS NULL OR c.space_id = ?)`,
     )
     .all(options.spaceId ?? null, options.spaceId ?? null) as unknown as Array<

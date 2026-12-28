@@ -1680,7 +1680,9 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
     lines.push("_No Spaces._", "");
   } else {
     for (const entry of data.spaces) {
-      lines.push(`### ${entry.space.name} (${entry.space.template})`);
+      lines.push(
+        `### ${entry.space.name} (${entry.space.template}${entry.space.archivedAt ? ", archived" : ""})`,
+      );
       if (entry.space.description) lines.push(entry.space.description);
       if (entry.space.repoPath) lines.push(`- Repo: \`${entry.space.repoPath}\``);
       const instr = readSpaceAgentInstructions(entry.space.settings);

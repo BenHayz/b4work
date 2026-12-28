@@ -51,6 +51,7 @@ import {
   toIdRange,
 } from "./mappers.ts";
 import { formatModuleDisabledMessage } from "./modules.ts";
+import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 import { diffText } from "./textEdit.ts";
 
 export function isPagesEnabledForScope(ctx: CoreContext, spaceId: string | null): boolean {
@@ -185,8 +186,17 @@ function buildPageFilterClauses(
       return { empty: true, ftsJoin, ftsQuery, where: "", params: [] };
     }
     const includeGlobal = globalMode === "enabled";
+    const includeArchivedSpaces =
+      filter.includeArchivedSpaces === true ||
+      Boolean(filter.q?.trim()) ||
+      filter.idPrefix !== undefined ||
+      filter.linkedItemId !== undefined;
     const activeSpaces = ctx.conn.db
-      .prepare("SELECT id, template FROM spaces WHERE deleted_at IS NULL")
+      .prepare(
+        includeArchivedSpaces
+          ? "SELECT id, template FROM spaces WHERE deleted_at IS NULL"
+          : "SELECT id, template FROM spaces WHERE deleted_at IS NULL AND archived_at IS NULL",
+      )
       .all() as Array<{ id: string; template: SpaceTemplate }>;
     const enabledSpaceIds: string[] = [];
     for (const sp of activeSpaces) {
@@ -677,6 +687,7 @@ export function createPage(
       const linked = ctx.getItem(input.linkedItemId);
       if (linked) ctx.assertAgentsAllowedForAgent(linked.spaceId);
     }
+    assertSpaceNotArchivedForAgent(ctx, spaceId, options);
   }
   assertPagesEnabledForScope(ctx, spaceId);
 
@@ -804,6 +815,10 @@ export function updatePage(
       if (patch.linkedItemId !== undefined && patch.linkedItemId !== null) {
         const linked = ctx.getItem(patch.linkedItemId);
         if (linked) ctx.assertAgentsAllowedForAgent(linked.spaceId);
+      }
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
+      if (nextSpaceId !== existing.spaceId) {
+        assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
       }
     }
     assertPagesEnabledForScope(ctx, existing.spaceId);
@@ -1204,6 +1219,7 @@ export function upsertDailyLog(
   const spaceId = input.spaceId ?? null;
   if (options.actor?.type === "agent" && !options.humanApproved) {
     ctx.assertAgentsAllowedForAgent(spaceId);
+    assertSpaceNotArchivedForAgent(ctx, spaceId, options);
   }
   assertPagesEnabledForScope(ctx, spaceId);
   if (!DateKeySchema.safeParse(input.dateKey).success) {

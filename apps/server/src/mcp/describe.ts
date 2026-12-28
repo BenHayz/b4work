@@ -369,6 +369,8 @@ export function describeSpace(entry: SpaceWithMeta, names: Names) {
   return {
     name: cleanOptionalLine(names.spaceName(space.id)),
     description: cleanText(space.description),
+    archived: space.archivedAt !== null || undefined,
+    archivedAt: toLocalTime(space.archivedAt),
     instructions: isOn(entry, "agents") ? readSpaceAgentInstructions(space.settings) : null,
     openItems: entry.itemCount,
     statuses: statuses.map(({ name }) => cleanLine(name)),

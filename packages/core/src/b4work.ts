@@ -92,6 +92,7 @@ import type {
   ReminderSettings,
   RemoveSampleResult,
   ReorderItemsInput,
+  ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
   RestoreTrashInput,
@@ -606,12 +607,12 @@ export class B4WorkCore {
   // Spaces, Statuses & Typed Custom Field Definitions
   // -------------------------------------------------------------------------
 
-  listSpaces(): Space[] {
-    return spacesDomain.listSpaces(this.ctx);
+  listSpaces(options?: spacesDomain.ListSpacesOptions): Space[] {
+    return spacesDomain.listSpaces(this.ctx, options);
   }
 
-  listSpacesWithMeta(): SpaceWithMeta[] {
-    return spacesDomain.listSpacesWithMeta(this.ctx);
+  listSpacesWithMeta(options?: spacesDomain.ListSpacesOptions): SpaceWithMeta[] {
+    return spacesDomain.listSpacesWithMeta(this.ctx, options);
   }
 
   getSpace(id: string): Space | null {
@@ -635,6 +636,10 @@ export class B4WorkCore {
 
   updateSpace(id: string, patch: UpdateSpaceInput, options: MutationOptions = {}): Space {
     return spacesDomain.updateSpace(this.ctx, id, patch, options);
+  }
+
+  reorderSpaces(input: ReorderSpacesInput, options: MutationOptions = {}): Space[] {
+    return spacesDomain.reorderSpaces(this.ctx, input, options);
   }
 
   getSpaceDeleteInfo(id: string): SpaceDeleteInfo {
@@ -1486,7 +1491,14 @@ export class B4WorkCore {
     return cyclesDomain.listCyclesWithProgress(this.ctx, spaceId);
   }
 
-  listCycles(options: { dateKey?: string; includeCompleted?: boolean; spaceId?: string } = {}) {
+  listCycles(
+    options: {
+      dateKey?: string;
+      includeCompleted?: boolean;
+      spaceId?: string;
+      includeArchivedSpaces?: boolean;
+    } = {},
+  ) {
     return cyclesDomain.listCycles(this.ctx, options);
   }
 

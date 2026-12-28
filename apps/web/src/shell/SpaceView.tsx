@@ -1,12 +1,13 @@
 import type { BootstrapPayload, Label, PinnedEntry, SpaceWithMeta } from "@b4work/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Settings2 } from "lucide-react";
+import { Archive, ArchiveRestore, Settings2 } from "lucide-react";
 import { Suspense, startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
-import { useTodayDateKey } from "../lib/date.ts";
+import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/date.ts";
 import { readItemTemplates } from "../lib/itemTemplates.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { readStored, writeStored } from "../lib/useStoredState.ts";
 import { AddItemForm } from "../modules/board/AddItemForm.tsx";
 import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
@@ -41,6 +42,10 @@ export function SpaceView(props: {
   onOpenItem: (itemId: string) => void;
 }) {
   const { space, statuses, modules } = props.entry;
+  const { save: saveSpace, isPending: isSavingSpace } = useSaveSpace(space);
+  const archivedDay = space.archivedAt
+    ? formatHumanDateKey(getLocalDateKey(new Date(space.archivedAt)))
+    : null;
   const itemTemplates = useMemo(() => readItemTemplates(space), [space]);
   const labels = useMemo(
     () => (props.labels ?? []).filter((l) => l.spaceId === null || l.spaceId === space.id),
@@ -118,6 +123,33 @@ export function SpaceView(props: {
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <header className="space-y-3">
+        {space.archivedAt !== null && (
+          <div
+            role="note"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 text-xs text-ink-secondary"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Archive className="h-4 w-4 shrink-0 text-ink-muted" />
+              <span>
+                Archived{archivedDay ? ` on ${archivedDay}` : ""}. Hidden from the sidebar and Space
+                pickers; its finished work and pages stay in Metrics and search.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isSavingSpace}
+              onClick={() => {
+                saveSpace({ archivedAt: null }, `Unarchived the Space “${space.name}”`).catch(
+                  () => {},
+                );
+              }}
+              className={SECONDARY_BUTTON}
+            >
+              <ArchiveRestore className="h-3.5 w-3.5" />
+              Unarchive
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <h1 className="flex items-center gap-2.5 text-xl font-semibold text-ink-primary">
