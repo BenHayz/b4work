@@ -16,7 +16,7 @@ async function getWorkSpace(api) {
 }
 
 test("colored labels, Intake keyboard triage, dependencies, pins, and Space item templates", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
 
   // Colored labels + filter auto-attaches label on create + chip removal in Table
@@ -105,7 +105,7 @@ test("colored labels, Intake keyboard triage, dependencies, pins, and Space item
 });
 
 test("cross-Space Views, pinned views, group/sort, Archive recovery, and panel archive", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const todayKey = getTodayKey();
 
@@ -207,7 +207,7 @@ test("cross-Space Views, pinned views, group/sort, Archive recovery, and panel a
     waitingNote: "Review me",
   });
   await page.goto(`${baseUrl}/today?item=${archHeader.id}`, { waitUntil: "networkidle" });
-  await page.getByText(/\d+ of \d+ done/).waitFor();
+  await page.getByText(/· \d+ of \d+ done/).waitFor();
   await page.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Archive" }).click();
   await page.getByText('Archived "v10 Archive Target"').waitFor();
@@ -218,7 +218,7 @@ test("cross-Space Views, pinned views, group/sort, Archive recovery, and panel a
 });
 
 test("global Cmd/Ctrl+Z and Shift+Z undo/redo respects inputs and guards double-redo", async (t) => {
-  const { api, baseUrl, page, token } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page, token } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const { item: target } = await api("POST", "/api/items", {
     spaceId: workSpace.space.id,
@@ -259,7 +259,7 @@ test("global Cmd/Ctrl+Z and Shift+Z undo/redo respects inputs and guards double-
 });
 
 test("Trash search, restore + Undo, and History entity filter with field diffs", async (t) => {
-  const { api, baseUrl, page, token } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page, token } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const { item: trashItem } = await api("POST", "/api/items", {
     spaceId: workSpace.space.id,
@@ -306,7 +306,7 @@ test("Trash search, restore + Undo, and History entity filter with field diffs",
 });
 
 test("390px mobile layout has zero overflow across Backups, Space, Intake, Today, and Agents", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   await api("POST", "/api/items", {
     spaceId: workSpace.space.id,
@@ -324,7 +324,7 @@ test("390px mobile layout has zero overflow across Backups, Space, Intake, Today
     .first()
     .click();
   const restoreDialog = page.getByRole("dialog", { name: /^Go back to / });
-  await restoreDialog.getByText(/This backup has \d+ Spaces, \d+ item/).waitFor();
+  await restoreDialog.getByText(/This backup has \d+ Spaces(,| and) \d+ item/).waitFor();
   await restoreDialog.getByRole("button", { name: "Cancel" }).click();
   await restoreDialog.waitFor({ state: "detached" });
 

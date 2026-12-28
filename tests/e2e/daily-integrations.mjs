@@ -23,7 +23,7 @@ async function getWorkSpace(api) {
 }
 
 test("live MCP question arrives via SSE on Today Needs me and undoes on Agents", async (t) => {
-  const { baseUrl, page, token } = await startApp(t, { preset: "custom" });
+  const { baseUrl, page, token } = await startApp(t, { preset: "life_os" });
 
   await page.goto(`${baseUrl}/today`, { waitUntil: "networkidle" });
   const mcpServer = await createMcpServer(connectToDaemon(baseUrl, token));
@@ -57,7 +57,7 @@ test("live MCP question arrives via SSE on Today Needs me and undoes on Agents",
 });
 
 test("item thread reply, Hand off + Undo, Reply and finish, agent instructions, and item links", async (t) => {
-  const { api, baseUrl, page, token } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page, token } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
 
   // Agent question -> reply on Today -> thread + Show history in item panel
@@ -165,7 +165,7 @@ test("item thread reply, Hand off + Undo, Reply and finish, agent instructions, 
 });
 
 test("Space project folder Git bar shows branch and commits", async (t) => {
-  const { api, baseUrl, dataDir, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, dataDir, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
 
   const e2eRepoDir = join(dataDir, "e2e-git-repo");
@@ -186,7 +186,7 @@ test("Space project folder Git bar shows branch and commits", async (t) => {
 });
 
 test("ICS import, Linear CSV import with Undo, theme persistence, and weekly review page toggle", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
 
   // ICS calendar import
   await page.goto(`${baseUrl}/settings/data`, { waitUntil: "networkidle" });
@@ -241,13 +241,18 @@ test("ICS import, Linear CSV import with Undo, theme persistence, and weekly rev
 });
 
 test("Vault Mirror dry-run preview, persisted folder, conflict protection, and opt-in new pages", async (t) => {
-  const { api, baseUrl, dataDir, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, dataDir, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const { item: conflictItem } = await api("POST", "/api/items", {
     spaceId: workSpace.space.id,
     title: "Conflict Guard Item",
     description: "base",
     scheduledFor: getTodayKey(),
+  });
+  await api("POST", "/api/pages", {
+    spaceId: workSpace.space.id,
+    title: "Vault Mirror Seed Page",
+    contentMd: "Seed body",
   });
 
   // Dry-run preview writes nothing
@@ -305,7 +310,7 @@ test("Vault Mirror dry-run preview, persisted folder, conflict protection, and o
 });
 
 test("failed page autosave retries on leave and wiki-links inside tables open the target page", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
 
   // Wiki-link inside table opens target page

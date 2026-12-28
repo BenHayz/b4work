@@ -2823,7 +2823,7 @@ describe("B4Work daemon HTTP API & security", () => {
         headers: authHeaders(),
         body: "{}",
       });
-      expect(quietPickRes.status).toBe(400);
+      expect(quietPickRes.status).toBe(422);
       expect(await quietPickRes.json()).toMatchObject({
         code: "VALIDATION",
         error: expect.stringMatching(/Enter the path directly/),

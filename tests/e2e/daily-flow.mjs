@@ -92,7 +92,7 @@ test("onboarding defaults to Simple and daily log flushes nested lists on naviga
 });
 
 test("item panel saves notes on Escape and rollover items move to Later", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
 
   await page.goto(`${baseUrl}/today`, { waitUntil: "networkidle" });
   await page.getByLabel("Add something for today").fill("Review PR #42");
@@ -128,7 +128,7 @@ test("item panel saves notes on Escape and rollover items move to Later", async 
 });
 
 test("per-Space habits, bulk rollover cleanup, and daily log recap work together on Today", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const todayKey = getDaysAgoKey(0);
   await api("POST", "/api/pages/daily", { dateKey: todayKey, contentMd: "Morning focus line" });
   await api("POST", "/api/items", { title: "Review PR #42", scheduledFor: todayKey });
@@ -194,7 +194,7 @@ test("per-Space habits, bulk rollover cleanup, and daily log recap work together
 });
 
 test("quick capture, time-of-day drag with Undo, and planning tomorrow work cleanly", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const todayKey = getDaysAgoKey(0);
 
@@ -294,7 +294,7 @@ test("quick capture, time-of-day drag with Undo, and planning tomorrow work clea
 });
 
 test("focus timer, manual focus time, and focus window complete with atomic Undo", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const todayKey = getDaysAgoKey(0);
 
@@ -361,7 +361,7 @@ test("focus timer, manual focus time, and focus window complete with atomic Undo
 });
 
 test("due soon, overdue sidebar count, Snooze/Later/Done Undo, and repeating requests work cleanly", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const todayKey = getDaysAgoKey(0);
 
@@ -476,7 +476,7 @@ test("due soon, overdue sidebar count, Snooze/Later/Done Undo, and repeating req
 });
 
 test("app restart with a tab open saves typed text and recovers missing lazy routes", async (t) => {
-  const { api, baseUrl, page, startDaemon, stopDaemon } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page, startDaemon, stopDaemon } = await startApp(t, { preset: "life_os" });
   const { page: restartDoc } = await api("POST", "/api/pages", {
     spaceId: null,
     title: "Open During Update",

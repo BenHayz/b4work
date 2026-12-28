@@ -16,7 +16,7 @@ async function getWorkSpace(api) {
 }
 
 test("moving items to the same status assigns distinct positions, persists ?view=kanban, and drags downward", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
 
   await page.goto(`${baseUrl}/s/work?view=list`, { waitUntil: "networkidle" });
@@ -96,7 +96,7 @@ test("moving items to the same status assigns distinct positions, persists ?view
 });
 
 test("Kanban drops onto collapsed rails, column headers, and below last card, plus deleting saved view resets filters", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const { space, statuses } = await api("POST", "/api/spaces", {
     name: "Kanban Drops",
     template: "project",
@@ -243,7 +243,7 @@ test("Kanban drops onto collapsed rails, column headers, and below last card, pl
 });
 
 test("Table inline edits, due dates, saved views across Table/Board, and Field columns popover", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const { item: alpha } = await api("POST", "/api/items", {
     spaceId: workSpace.space.id,
@@ -330,7 +330,7 @@ test("Table inline edits, due dates, saved views across Table/Board, and Field c
 });
 
 test("subtasks, inline expand, duplicate + Undo, recurring auto-spawn, and skip without notes race", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const todayKey = getTodayKey();
 
@@ -444,7 +444,7 @@ test("subtasks, inline expand, duplicate + Undo, recurring auto-spawn, and skip 
 });
 
 test("bulk multi-select in List, Intake, and Later clears waitingOn='date' and undoes atomically", async (t) => {
-  const { api, baseUrl, page } = await startApp(t, { preset: "custom" });
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
   const workSpace = await getWorkSpace(api);
   const todayKey = getTodayKey();
   const readItem = async (id) => (await api("GET", `/api/items/${id}`)).item;

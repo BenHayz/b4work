@@ -194,7 +194,7 @@ test("backup copies go to another folder with a typed path and never open an OS 
   assert.equal(await page.getByRole("button", { name: "Choose…" }).count(), 0);
   await assert.rejects(
     () => api("POST", "/api/backups/offsite/pick-folder", { mode: "copy" }),
-    /answered 400:/,
+    /answered 422:/,
   );
 
   await page.getByRole("textbox", { name: "Folder for copies" }).fill(copiesDir);

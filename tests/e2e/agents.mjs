@@ -80,6 +80,8 @@ test("a person answers what agents want to do, and undoes what they did", async 
   await itemPanel.waitFor();
   await page.keyboard.press("Escape");
   await itemPanel.waitFor({ state: "detached" });
+  // Wait past useApprovals' intentional 700ms double-click cooldown after the previous approval
+  await page.waitForTimeout(800);
   await tidyUp.getByRole("button", { name: "Reject: Tidy up" }).click();
   await page.getByText("Nothing needs you right now.").waitFor();
 
