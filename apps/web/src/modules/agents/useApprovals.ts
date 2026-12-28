@@ -1,4 +1,4 @@
-import type { Proposal, ProposalDiffSummary } from "@b4work/contracts";
+import type { ApproveProposalInput, Proposal, ProposalDiffSummary } from "@b4work/contracts";
 import { formatProposalDoneMessage } from "@b4work/contracts/proposalSummary";
 import {
   appendSentence,
@@ -52,9 +52,18 @@ export function useApprovals(spaceId?: string, enabled = true) {
   }
 
   const approve = useMutation({
-    mutationFn: ({ request }: { request: Proposal; diff?: ProposalDiffSummary }) =>
-      api.approveProposal(request.id),
-    onSuccess: async ({ proposal, result, batchId, endedRepeat, endedRepeatCount }, { diff }) => {
+    mutationFn: ({
+      request,
+      input,
+    }: {
+      request: Proposal;
+      diff?: ProposalDiffSummary;
+      input?: ApproveProposalInput;
+    }) => (input ? api.approveProposal(request.id, input) : api.approveProposal(request.id)),
+    onSuccess: async (
+      { proposal, result, batchId, endedRepeat, endedRepeatCount, addedCount, proposedCount },
+      { diff },
+    ) => {
       await reload();
       if (proposal.status === "failed") {
         const message = proposal.error?.includes("in the meantime, so nothing was changed")
@@ -75,11 +84,11 @@ export function useApprovals(spaceId?: string, enabled = true) {
         const repeatNote = isBulk
           ? formatBulkEndedRepeatNote(endedRepeatCount, bulkTotal)
           : formatSingleEndedRepeatNote({ endedRepeat, endedRepeatCount });
-        offerUndo(
-          appendSentence(formatProposalDoneMessage(diff, proposal.title), repeatNote),
-          batchId,
-          "success",
-        );
+        const baseMessage =
+          addedCount !== undefined && proposedCount !== undefined && addedCount !== proposedCount
+            ? `Added ${addedCount} of ${proposedCount} ${proposedCount === 1 ? "item" : "items"}`
+            : formatProposalDoneMessage(diff, proposal.title);
+        offerUndo(appendSentence(baseMessage, repeatNote), batchId, "success");
       }
     },
   });
@@ -125,8 +134,8 @@ export function useApprovals(spaceId?: string, enabled = true) {
     isBusy: approve.isPending || approveAll.isPending || reject.isPending,
     /** Before a button that asks again takes the place of the one just clicked. */
     pause,
-    approve: (request: Proposal) => {
-      if (!isPaused()) approve.mutate({ request, diff: data?.diffs[request.id] });
+    approve: (request: Proposal, input?: ApproveProposalInput) => {
+      if (!isPaused()) approve.mutate({ request, diff: data?.diffs[request.id], input });
     },
     approveHarmless: () => {
       if (!isPaused()) approveAll.mutate(harmlessIds.slice(0, MAX_AT_ONCE));

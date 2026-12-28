@@ -90,6 +90,7 @@ import {
   type FilesHealthReport,
   formatModuleDisabledMessage,
   getFilesDir,
+  inspectBackupKeyFilePermissions,
   inspectFilesHealth,
   isBeforeUpgradeBackupFilename,
   isDamagedBackupFilename,
@@ -99,6 +100,7 @@ import {
   listPartialBackupFiles,
   parseBackupOffsiteConfig,
   readBackupStatus,
+  verifySqliteBackup,
 } from "@b4work/core";
 import {
   type CliConnectionArgs,
@@ -2423,6 +2425,86 @@ export function inspectWorkspaceHealth(
           detail: `${health.message ?? "Copies to the other folder are failing"}${suffix}`,
           remediation: "Reconnect the disk or cloud drive, or open Settings → Backups",
         });
+      }
+    }
+
+    if (offsiteConfig.encrypt) {
+      const keyCheck = inspectBackupKeyFilePermissions(absDb);
+      if (!keyCheck.exists) {
+        checks.push({
+          id: "backup_offsite_encryption",
+          label: "Encrypted backup copies",
+          status: "fail",
+          detail: "Backup encryption is on, but the encryption key (backup.key) is missing",
+          remediation: "Open Settings → Backups to set your password again or turn encryption off",
+        });
+      } else if (!keyCheck.valid) {
+        checks.push({
+          id: "backup_offsite_encryption",
+          label: "Encrypted backup copies",
+          status: "fail",
+          detail: keyCheck.error ?? "The backup encryption key (backup.key) is unreadable",
+          remediation: "Open Settings → Backups to set your password again or turn encryption off",
+        });
+      } else if (keyCheck.tooPermissive) {
+        const modeStr = keyCheck.mode !== null ? keyCheck.mode.toString(8).padStart(4, "0") : "";
+        checks.push({
+          id: "backup_offsite_encryption",
+          label: "Encrypted backup copies",
+          status: "warn",
+          detail: `backup.key has permissions ${modeStr} (expected 0600)`,
+          remediation: keyCheck.path ? `Run chmod 600 ${keyCheck.path}` : undefined,
+        });
+      } else if (health?.accessible) {
+        const offsiteBackups = listBackups(absDb, offsiteConfig.dir, {
+          includeSubfolders: true,
+          source: "offsite",
+        }).filter((b) => b.encrypted && !isDamagedBackupFilename(b.filename));
+        const preferredComputer = offsiteConfig.computerName ?? null;
+        const latestEncrypted =
+          (preferredComputer
+            ? offsiteBackups.find((b) => b.computerName === preferredComputer)
+            : undefined) ?? offsiteBackups[0];
+
+        if (!latestEncrypted) {
+          checks.push({
+            id: "backup_offsite_encryption",
+            label: "Encrypted backup copies",
+            status: "ok",
+            detail: "Encryption is on (no encrypted copies in the folder yet)",
+          });
+        } else {
+          const latestPath = latestEncrypted.computerName
+            ? join(offsiteConfig.dir, latestEncrypted.computerName, latestEncrypted.filename)
+            : join(offsiteConfig.dir, latestEncrypted.filename);
+          const report = verifySqliteBackup(latestPath, { dbPath: absDb });
+          if (report.ok) {
+            checks.push({
+              id: "backup_offsite_encryption",
+              label: "Encrypted backup copies",
+              status: "ok",
+              detail: `Encryption is on; latest copy (${latestEncrypted.filename}) verified`,
+            });
+          } else if (report.passwordRequired) {
+            checks.push({
+              id: "backup_offsite_encryption",
+              label: "Encrypted backup copies",
+              status: "warn",
+              detail: `Latest encrypted copy (${latestEncrypted.filename}) uses a different password than this computer's key`,
+              remediation:
+                "Open Settings → Backups to check your backup password or run `b4work backup verify` with your password",
+            });
+          } else {
+            checks.push({
+              id: "backup_offsite_encryption",
+              label: "Encrypted backup copies",
+              status: "fail",
+              detail: `Latest encrypted copy (${latestEncrypted.filename}) failed verification: ${report.errors.join("; ")}`,
+              remediation:
+                "Open Settings → Backups and copy a fresh backup, or check the backup folder",
+            });
+          }
+        }
       }
     }
   }

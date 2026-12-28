@@ -33,6 +33,9 @@ export function MarkdownFolderCard() {
       title="Markdown folder"
       description="Keeps your pages and items as Markdown files too, with their pictures, for example to use them in Obsidian. You can bring back what you change there."
     >
+      <p className="text-xs text-ink-secondary">
+        These are plain files. Everyone who can open the folder can read them.
+      </p>
       {config.data && <MarkdownFolder savedDir={config.data.dir ?? SUGGESTED_FOLDER} />}
     </SettingsCard>
   );

@@ -43,7 +43,7 @@ import {
   namesAgent,
 } from "./itemOwnership.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
-import { formatModuleDisabledMessage } from "./modules.ts";
+import { formatModuleDisabledMessage, getAgentAccess } from "./modules.ts";
 import { listStatuses } from "./statuses.ts";
 import { normalizePrUrl } from "./t3Sync.ts";
 
@@ -87,10 +87,13 @@ function assertOpen(ctx: CoreContext, item: Item): void {
   );
 }
 
-function listOpenBlockers(ctx: CoreContext, item: Item): Array<{ id: string; title: string }> {
+function listOpenBlockers(
+  ctx: CoreContext,
+  item: Item,
+): Array<{ id: string; title: string; spaceId: string | null }> {
   return listBlockedByItems(ctx, item)
     .filter((blocker) => blocker.deletedAt === null && !isClosed(ctx, blocker))
-    .map(({ id, title }) => ({ id, title }));
+    .map(({ id, title, spaceId }) => ({ id, title, spaceId }));
 }
 
 /** The item, if an agent can begin with it now. */
@@ -98,7 +101,7 @@ export function getItemForAgent(ctx: CoreContext, itemId: string): Item {
   const item = getExistingItem(ctx, itemId);
   assertAgentsAllowedForItem(ctx, item.spaceId);
   assertOpen(ctx, item);
-  const openBlockers = listOpenBlockers(ctx, item);
+  const openBlockers = listOpenBlockers(ctx, item).map(({ id, title }) => ({ id, title }));
   if (openBlockers.length > 0) {
     const titles = openBlockers.map(({ title }) => `"${title}"`).join(", ");
     throw new B4WorkError("CONFLICT", `"${item.title}" is blocked by ${titles}.`, {
@@ -201,14 +204,30 @@ export function startAgentWork(
     }
     assertOpen(ctx, existing);
 
-    const openBlockers = listOpenBlockers(ctx, existing);
-    if (openBlockers.length > 0 && !input.allowBlocked) {
-      const names = openBlockers.slice(0, 5).map(({ id, title }) => `"${title}" (${id})`);
-      if (openBlockers.length > 5) names.push(`${openBlockers.length - 5} more`);
+    const rawOpenBlockers = listOpenBlockers(ctx, existing);
+    const agentAccess = actor.type === "agent" ? getAgentAccess(ctx) : null;
+    const visibleBlockers = agentAccess
+      ? rawOpenBlockers.filter((b) => agentAccess.canAccessSpace(b.spaceId))
+      : rawOpenBlockers;
+    const hiddenBlockerCount = rawOpenBlockers.length - visibleBlockers.length;
+    const openBlockers = visibleBlockers.map(({ id, title }) => ({ id, title }));
+    if (rawOpenBlockers.length > 0 && !input.allowBlocked) {
+      const parts = openBlockers.slice(0, 5).map(({ id, title }) => `"${title}" (${id})`);
+      if (openBlockers.length > 5) parts.push(`${openBlockers.length - 5} more`);
+      if (hiddenBlockerCount > 0) {
+        parts.push(
+          hiddenBlockerCount === 1
+            ? "an item that agents can't see"
+            : `${hiddenBlockerCount} items that agents can't see`,
+        );
+      }
       throw new B4WorkError(
         "CONFLICT",
-        `"${existing.title}" is blocked by ${names.join(", ")}. Pass allowBlocked: true only if the user wants you to start anyway.`,
-        { openBlockers },
+        `"${existing.title}" is blocked by ${parts.join(", ")}. Pass allowBlocked: true only if the user wants you to start anyway.`,
+        {
+          openBlockers,
+          ...(hiddenBlockerCount > 0 ? { hiddenBlockerCount } : {}),
+        },
       );
     }
 

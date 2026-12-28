@@ -1,4 +1,6 @@
 import {
+  ASK_FIRST_SPACE_ACCESS_MESSAGE,
+  agentAccessLevel,
   agentName,
   cleanLine,
   cleanText,
@@ -279,6 +281,7 @@ export interface ItemDetail {
   parent: Item | null;
   subtasks: Item[];
   blockedBy: Item[];
+  hiddenOpenBlockers?: number;
   blocking: Item[];
   /** The newest ones, the last one last. */
   comments: ItemComment[];
@@ -326,6 +329,12 @@ export function describeItemDetail(
       return rest;
     }),
     blockedBy: detail.blockedBy.map(describeRelated),
+    blockedByHiddenItems:
+      detail.hiddenOpenBlockers && detail.hiddenOpenBlockers > 0
+        ? detail.hiddenOpenBlockers === 1
+          ? "Blocked by an item that agents can't see"
+          : `Blocked by ${detail.hiddenOpenBlockers} items that agents can't see`
+        : undefined,
     blocking: detail.blocking.map(describeRelated),
     pages: detail.linkedPages.map(({ id, title }) => ({
       id: shortId(id),
@@ -399,9 +408,12 @@ export function describeHistory(entries: readonly ItemTimelineEntry[]) {
 /** What an agent has to know about a Space to work in it. */
 export function describeSpace(entry: SpaceWithMeta, names: Names) {
   const { space, statuses } = entry;
+  const agentsMod = entry.modules.find((mod) => mod.manifest.id === "agents");
+  const access = agentAccessLevel(agentsMod);
   return {
     name: cleanOptionalLine(names.spaceName(space.id)),
     description: cleanText(space.description),
+    access: access === "ask" ? ASK_FIRST_SPACE_ACCESS_MESSAGE : undefined,
     instructions: isOn(entry, "agents") ? readSpaceAgentInstructions(space.settings) : null,
     openItems: entry.itemCount,
     statuses: statuses.map(({ name }) => cleanLine(name)),

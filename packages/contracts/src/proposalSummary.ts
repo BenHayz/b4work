@@ -49,8 +49,56 @@ export interface ProposalBasedOnLike {
   snippet?: string | null;
 }
 
+export interface ProposalFullTextLike {
+  field: string;
+  label: string;
+  caption?: string;
+  text: string;
+}
+
+export interface ProposalPlanSubtaskLike {
+  key: string;
+  title: string;
+  description?: string | null;
+  priority: string | null;
+  scheduledFor: string | null;
+  dueOn: string | null;
+  blockedByKeys: readonly string[];
+  existingBlockedByTitles: readonly string[];
+}
+
+export interface ProposalPlanItemLike {
+  key: string;
+  title: string;
+  spaceName: string | null;
+  statusName: string | null;
+  description?: string | null;
+  priority: string | null;
+  scheduledFor: string | null;
+  dueOn: string | null;
+  blockedByKeys: readonly string[];
+  existingBlockedByTitles: readonly string[];
+  subtasks: readonly ProposalPlanSubtaskLike[];
+}
+
+export interface ProposalPlanLike {
+  spaceName: string | null;
+  totalItems: number;
+  items: readonly ProposalPlanItemLike[];
+}
+
 export interface ProposalDiffSummaryLike {
-  entityType: "item" | "page" | "space" | "label" | "cycle" | "habit" | "field" | "workspace";
+  entityType:
+    | "item"
+    | "page"
+    | "space"
+    | "status"
+    | "template"
+    | "label"
+    | "cycle"
+    | "habit"
+    | "field"
+    | "workspace";
   entityId: string | null;
   entityTitle: string | null;
   /** Optional scope qualification for the headline, e.g. "in Band" or "in all Spaces". */
@@ -60,6 +108,8 @@ export interface ProposalDiffSummaryLike {
   affected?: ProposalAffectedLike;
   notes?: readonly string[];
   textDiffs?: readonly ProposalTextDiffLike[];
+  fullTexts?: readonly ProposalFullTextLike[];
+  plan?: ProposalPlanLike;
   basedOn?: ProposalBasedOnLike;
   stale?: boolean;
 }
@@ -205,13 +255,22 @@ export function describeProposalSummary(diff: ProposalDiffSummaryLike): Proposal
     };
   }
 
-  const isBulk = Boolean(diff.affected) && !diff.entityId;
+  const isBulk = (Boolean(diff.affected) || Boolean(diff.plan)) && !diff.entityId;
   const implied = IMPLIED_FIELDS_BY_ACTION[diff.action];
   const rows = implied ? diff.fields.filter((f) => !implied.has(f.field)) : [...diff.fields];
   const notes = (diff.notes ?? []).filter((n) => n.trim().length > 0);
 
   let headline: ProposalHeadline;
-  if (isBulk && diff.affected) {
+  if (diff.plan) {
+    const label = `Adds a plan of ${diff.plan.totalItems} ${diff.plan.totalItems === 1 ? "item" : "items"}${diff.plan.spaceName ? ` in ${diff.plan.spaceName}` : ""}`;
+    headline = {
+      prefix: label,
+      target: null,
+      suffix: "",
+      text: label,
+      cliText: label,
+    };
+  } else if (isBulk && diff.affected) {
     headline = {
       prefix: diff.affected.label,
       target: null,
@@ -223,7 +282,11 @@ export function describeProposalSummary(diff: ProposalDiffSummaryLike): Proposal
     const { prefix, suffix } = singleTargetPhrase(diff.action, kind);
     const title = diff.entityTitle ?? "";
     const quoted = `"${title}"`;
-    const scopeSuffix = diff.entityScope ? ` ${diff.entityScope}` : "";
+    const scopeSuffix = diff.entityScope
+      ? diff.entityScope.startsWith(",")
+        ? diff.entityScope
+        : ` ${diff.entityScope}`
+      : "";
     const fullSuffix = `${scopeSuffix}${suffix}`;
     headline = {
       prefix,
@@ -242,8 +305,10 @@ export function describeProposalSummary(diff: ProposalDiffSummaryLike): Proposal
   const isEmpty =
     diff.fields.length === 0 &&
     !diff.affected &&
+    !diff.plan &&
     notes.length === 0 &&
-    (diff.textDiffs?.length ?? 0) === 0;
+    (diff.textDiffs?.length ?? 0) === 0 &&
+    (diff.fullTexts?.length ?? 0) === 0;
 
   return {
     missing: false,
@@ -309,6 +374,55 @@ export function formatProposalDiffLines(
     }
   }
 
+  if (diff.plan) {
+    const titleByKey = new Map<string, string>();
+    for (const step of diff.plan.items) {
+      titleByKey.set(step.key, step.title);
+      for (const sub of step.subtasks) {
+        titleByKey.set(sub.key, sub.title);
+      }
+    }
+    const formatMeta = (entry: {
+      spaceName?: string | null;
+      priority: string | null;
+      scheduledFor: string | null;
+      dueOn: string | null;
+      blockedByKeys: readonly string[];
+      existingBlockedByTitles: readonly string[];
+    }) => {
+      const blockers = [
+        ...entry.blockedByKeys.map((k) => titleByKey.get(k) ?? k),
+        ...entry.existingBlockedByTitles,
+      ];
+      const parts = [
+        !diff.plan?.spaceName && entry.spaceName ? entry.spaceName : null,
+        entry.scheduledFor,
+        entry.dueOn ? `due ${entry.dueOn}` : null,
+        entry.priority ? entry.priority : null,
+        blockers.length > 0 ? `after ${blockers.join(", ")}` : null,
+      ].filter((part): part is string => Boolean(part));
+      return parts.length > 0 ? ` (${parts.join(" · ")})` : "";
+    };
+    diff.plan.items.slice(0, maxListed).forEach((step, idx) => {
+      lines.push(`        ${idx + 1}. ${step.title}${formatMeta(step)}`);
+      for (const sub of step.subtasks) {
+        lines.push(`          - ${sub.title}${formatMeta(sub)}`);
+      }
+    });
+    if (diff.plan.items.length > maxListed) {
+      lines.push(`        …and ${diff.plan.items.length - maxListed} more steps (see --json)`);
+    }
+  }
+
+  if (diff.fullTexts && diff.fullTexts.length > 0) {
+    for (const block of diff.fullTexts) {
+      lines.push(`      ${block.label}:`);
+      for (const rawLine of block.text.split("\n")) {
+        lines.push(`        ${rawLine}`);
+      }
+    }
+  }
+
   if (diff.basedOn) {
     if (diff.basedOn.title === null) {
       lines.push("      Based on: an item that no longer exists");
@@ -348,6 +462,10 @@ export function formatProposalDoneMessage(
   fallbackTitle: string,
 ): string {
   if (!diff) return `Approved "${fallbackTitle}"`;
+  if (diff.plan) {
+    const total = diff.plan.totalItems;
+    return `Added ${total} ${total === 1 ? "item" : "items"}`;
+  }
   const isBulk = Boolean(diff.affected) && !diff.entityId;
   if (isBulk && diff.affected) {
     // Strip the live ", N of them open" count from the present-tense card headline
@@ -385,4 +503,137 @@ export function formatProposalDoneMessage(
     case "action":
       return `Changed ${name}`;
   }
+}
+
+export interface PlanApprovalEntrySnapshot {
+  key: string;
+  title: string;
+  scheduledFor: string | null;
+  subtasks?: readonly PlanApprovalEntrySnapshot[];
+}
+
+const PLAN_MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+function parseDateParts(dateKey: string): { year: number; month: number; day: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  return { year, month, day };
+}
+
+function formatPlanMonthDay(dateKey: string, includeYear = false): string {
+  const parts = parseDateParts(dateKey);
+  if (!parts) return dateKey;
+  const monthName = PLAN_MONTHS[parts.month - 1] ?? String(parts.month);
+  return includeYear ? `${monthName} ${parts.day}, ${parts.year}` : `${monthName} ${parts.day}`;
+}
+
+function formatPlanDayChange(title: string, before: string | null, after: string | null): string {
+  if (before && after) {
+    const b = parseDateParts(before);
+    const a = parseDateParts(after);
+    if (b && a && b.year === a.year && b.month === a.month) {
+      return `"${title}" is on ${formatPlanMonthDay(after)} instead of ${b.day}.`;
+    }
+    const showYear = Boolean(b && a && b.year !== a.year);
+    return `"${title}" is on ${formatPlanMonthDay(after, showYear)} instead of ${formatPlanMonthDay(before, showYear)}.`;
+  }
+  if (after) {
+    return `"${title}" is on ${formatPlanMonthDay(after)}.`;
+  }
+  return `"${title}" has no day instead of ${before ? formatPlanMonthDay(before) : "none"}.`;
+}
+
+function joinQuotedNames(names: readonly string[], maxListed = 6): string {
+  const clipped = names.slice(0, maxListed).map((n) => `"${n}"`);
+  const rest = names.length - clipped.length;
+  const parts = rest > 0 ? [...clipped, `${rest} more`] : clipped;
+  if (parts.length <= 1) return parts[0] ?? "";
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+function countPlanEntries(items: readonly PlanApprovalEntrySnapshot[]): number {
+  let total = 0;
+  for (const item of items) {
+    total += 1 + (item.subtasks?.length ?? 0);
+  }
+  return total;
+}
+
+/**
+ * Summarizes user edits made on an editable plan approval card so the proposing agent learns
+ * what was omitted, renamed, or rescheduled. Returns null when approved without changes.
+ */
+export function formatPlanApprovalChangesNote(
+  originalItems: readonly PlanApprovalEntrySnapshot[],
+  effectiveItems: readonly PlanApprovalEntrySnapshot[],
+): string | null {
+  const proposedCount = countPlanEntries(originalItems);
+  const addedCount = countPlanEntries(effectiveItems);
+  const effectiveByKey = new Map<string, PlanApprovalEntrySnapshot>();
+  for (const item of effectiveItems) {
+    effectiveByKey.set(item.key, item);
+    for (const sub of item.subtasks ?? []) {
+      effectiveByKey.set(sub.key, sub);
+    }
+  }
+
+  const omitted: string[] = [];
+  const renames: string[] = [];
+  const dateChanges: string[] = [];
+
+  const compareEntry = (orig: PlanApprovalEntrySnapshot, eff: PlanApprovalEntrySnapshot) => {
+    if (eff.title !== orig.title) {
+      renames.push(`"${orig.title}" was renamed to "${eff.title}".`);
+    }
+    if ((eff.scheduledFor ?? null) !== (orig.scheduledFor ?? null)) {
+      dateChanges.push(
+        formatPlanDayChange(eff.title, orig.scheduledFor ?? null, eff.scheduledFor ?? null),
+      );
+    }
+  };
+
+  for (const orig of originalItems) {
+    const eff = effectiveByKey.get(orig.key);
+    if (!eff) {
+      omitted.push(orig.title);
+      continue;
+    }
+    compareEntry(orig, eff);
+    for (const origSub of orig.subtasks ?? []) {
+      const effSub = effectiveByKey.get(origSub.key);
+      if (!effSub) {
+        omitted.push(origSub.title);
+        continue;
+      }
+      compareEntry(origSub, effSub);
+    }
+  }
+
+  if (omitted.length === 0 && renames.length === 0 && dateChanges.length === 0) {
+    return null;
+  }
+
+  const sentences: string[] = [`Added ${addedCount} of ${proposedCount}.`];
+  if (omitted.length > 0) {
+    sentences.push(`Without ${joinQuotedNames(omitted)}.`);
+  }
+  sentences.push(...renames, ...dateChanges);
+  return sentences.join(" ");
 }

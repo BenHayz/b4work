@@ -6,8 +6,11 @@ import type {
   AgentBatchSummary,
   AgentConnection,
   AgentConnections,
+  ApproveProposalInput,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  BackupEncryptionMigrationResult,
+  BackupExistingCopiesAction,
   BackupInfo,
   BackupOffsiteStatus,
   BackupOffsiteSyncResult,
@@ -142,6 +145,7 @@ import type {
   TrashEntityType,
   TrashEntry,
   UndoBatchPreview,
+  UnencryptedOffsiteSummary,
   UpdateBrowserAccessSettingsInput,
   UpdateCycleInput,
   UpdateFieldDefinitionInput,
@@ -1391,8 +1395,22 @@ export const api = {
 
   verifyBackup: (
     filename: string,
-    locator?: { source?: BackupSource; computerName?: string | null; dir?: string },
+    locator?: {
+      source?: BackupSource;
+      computerName?: string | null;
+      dir?: string;
+      password?: string;
+    },
   ) => {
+    if (locator?.password !== undefined) {
+      return apiFetch<{ verification: BackupVerifyResult }>(
+        `/api/backups/${encodeURIComponent(filename)}/verify`,
+        {
+          method: "POST",
+          body: JSON.stringify(locator),
+        },
+      );
+    }
     const qs = new URLSearchParams();
     if (locator?.source) qs.set("source", locator.source);
     if (locator?.computerName !== undefined) qs.set("computer", locator.computerName ?? "");
@@ -1405,7 +1423,12 @@ export const api = {
 
   restoreBackup: (
     filename: string,
-    locator?: { source?: BackupSource; computerName?: string | null; dir?: string },
+    locator?: {
+      source?: BackupSource;
+      computerName?: string | null;
+      dir?: string;
+      password?: string;
+    },
   ) =>
     apiFetch<{
       restore: LastRestore;
@@ -1453,6 +1476,33 @@ export const api = {
     apiFetch<{ canceled: boolean; dir: string | null }>("/api/backups/offsite/pick-folder", {
       method: "POST",
       body: JSON.stringify(mode ? { mode } : {}),
+    }),
+
+  inspectUnencryptedOffsite: (input?: { dir?: string }) =>
+    apiFetch<UnencryptedOffsiteSummary>("/api/backups/offsite/encryption/inspect", {
+      method: "POST",
+      body: JSON.stringify(input ?? {}),
+    }),
+
+  enableBackupEncryption: (input: {
+    password: string;
+    existingCopies?: BackupExistingCopiesAction;
+    dir?: string;
+    computerName?: string;
+    autoCopy?: boolean;
+  }) =>
+    apiFetch<{
+      offsite: BackupOffsiteStatus;
+      migration: BackupEncryptionMigrationResult | null;
+      result: BackupOffsiteSyncResult | null;
+    }>("/api/backups/offsite/encryption", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+
+  disableBackupEncryption: () =>
+    apiFetch<{ offsite: BackupOffsiteStatus }>("/api/backups/offsite/encryption", {
+      method: "DELETE",
     }),
 
   // Focus timer
@@ -1638,16 +1688,19 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  approveProposal: (id: string) =>
+  approveProposal: (id: string, input?: ApproveProposalInput) =>
     apiFetch<{
       proposal: Proposal;
       result: unknown;
       batchId: string;
       endedRepeat?: boolean;
       endedRepeatCount?: number;
+      changesNote?: string;
+      addedCount?: number;
+      proposedCount?: number;
     }>(`/api/proposals/${encodeURIComponent(id)}/approve`, {
       method: "POST",
-      body: "{}",
+      body: JSON.stringify(input ?? {}),
     }),
 
   rejectProposal: (id: string, reason?: string) =>
