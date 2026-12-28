@@ -91,6 +91,7 @@ describe("MCP ingress and egress sanitization (Issue #161)", () => {
       itemIds: [created.id],
       title: `Updated${HIDDEN} ${BIDI}`,
       description: `New body${HIDDEN}\n\tIndented`,
+      expectedVersion: stored.version,
     });
     const updated = core.getItem(stored.id);
     expect(updated?.title).toBe("Updated exe.png");

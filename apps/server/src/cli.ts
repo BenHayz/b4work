@@ -775,20 +775,32 @@ async function main(): Promise<void> {
     const parsed = parseFlagsAndPositionals(
       args,
       "focus",
-      new Set(["--db", "--port", "--host", "--item", "--label", "--date"]),
-      new Set(["--json"]),
+      new Set(["--db", "--port", "--host", "--item", "--label", "--date", "--minutes", "--note"]),
+      new Set(["--json", "--open"]),
     );
     const rawSub = parsed.positionals[0] ?? "status";
     if (
       rawSub !== "status" &&
       rawSub !== "start" &&
+      rawSub !== "pause" &&
+      rawSub !== "resume" &&
       rawSub !== "extend" &&
       rawSub !== "complete" &&
       rawSub !== "cancel"
     ) {
       throw new CliExitError(
         1,
-        `Unknown focus subcommand "${rawSub}". Expected: status, start, extend, complete, or cancel.`,
+        `Unknown focus subcommand "${rawSub}". Expected: status, start, pause, resume, extend, complete, or cancel.`,
+      );
+    }
+    const openEnded = parsed.bools.has("--open");
+    if (openEnded && rawSub !== "start") {
+      throw new CliExitError(1, `--open is only valid with "b4work focus start".`);
+    }
+    if ((parsed.flags.has("--minutes") || parsed.flags.has("--note")) && rawSub !== "complete") {
+      throw new CliExitError(
+        1,
+        `--minutes and --note are only valid with "b4work focus complete".`,
       );
     }
     let minutes: number | undefined;
@@ -796,10 +808,13 @@ async function main(): Promise<void> {
       if (parsed.positionals.length > 2) {
         throw new CliExitError(
           1,
-          'Usage: b4work focus start [minutes=25] [--item <id>] [--label "..."] [--json]',
+          'Usage: b4work focus start [minutes=25 | --open] [--item <id>] [--label "..."] [--json]',
         );
       }
       if (parsed.positionals[1] !== undefined) {
+        if (openEnded) {
+          throw new CliExitError(1, "Choose either a number of minutes or --open, not both.");
+        }
         if (!/^\d+$/.test(parsed.positionals[1])) {
           throw new CliExitError(
             1,
@@ -824,6 +839,26 @@ async function main(): Promise<void> {
         }
         minutes = Number(parsed.positionals[1]);
       }
+    } else if (rawSub === "complete") {
+      if (parsed.positionals.length > 1) {
+        throw new CliExitError(
+          1,
+          `Unexpected arguments for focus complete: ${parsed.positionals.slice(1).join(" ")}`,
+        );
+      }
+      if (parsed.flags.has("--item") || parsed.flags.has("--label")) {
+        throw new CliExitError(1, `--item and --label are only valid with "b4work focus start".`);
+      }
+      const rawCompleteMins = parsed.flags.get("--minutes");
+      if (rawCompleteMins !== undefined) {
+        if (!/^\d+$/.test(rawCompleteMins)) {
+          throw new CliExitError(
+            1,
+            `Invalid focus minutes "${rawCompleteMins}". Expected an integer 1..240.`,
+          );
+        }
+        minutes = Number(rawCompleteMins);
+      }
     } else {
       if (parsed.positionals.length > 1) {
         throw new CliExitError(
@@ -838,6 +873,8 @@ async function main(): Promise<void> {
     const code = await runFocusCommand({
       subcommand: rawSub,
       minutes,
+      openEnded,
+      note: parsed.flags.get("--note"),
       itemIdOrPrefix: parsed.flags.get("--item"),
       label: parsed.flags.get("--label"),
       dateKey: parsed.flags.get("--date"),

@@ -79,7 +79,7 @@ describe("the routes of the search", () => {
     // Without includeTrashCount=true, inTrash is omitted
     const plain = await get("/api/search?q=boiler", AGENT_TOKEN);
     expect(plain.status).toBe(200);
-    expect(await plain.json()).toEqual({ query: "boiler", results: [] });
+    expect(await plain.json()).toEqual({ query: "boiler", results: [], total: 0, hasMore: false });
 
     // With includeTrashCount=true, agent sees only the 1 allowed Space match — never closed or personal
     const scoped = await get(
@@ -88,7 +88,13 @@ describe("the routes of the search", () => {
     );
     expect(scoped.status).toBe(200);
     const scopedBody = await scoped.text();
-    expect(JSON.parse(scopedBody)).toEqual({ query: "boiler", results: [], inTrash: 1 });
+    expect(JSON.parse(scopedBody)).toEqual({
+      query: "boiler",
+      results: [],
+      total: 0,
+      hasMore: false,
+      inTrash: 1,
+    });
     expect(scopedBody).not.toContain("Replace boiler valve");
     expect(scopedBody).not.toContain("Secret");
     expect(scopedBody).not.toContain("Personal");
@@ -99,13 +105,24 @@ describe("the routes of the search", () => {
       "/api/search?q=Secret&includeArchived=true&includeTrashCount=true",
       AGENT_TOKEN,
     );
-    expect(await closedOnly.json()).toEqual({ query: "Secret", results: [] });
+    expect(await closedOnly.json()).toEqual({
+      query: "Secret",
+      results: [],
+      total: 0,
+      hasMore: false,
+    });
 
     const human = await get(
       "/api/search?q=boiler&includeArchived=true&includeTrashCount=true",
       HUMAN_TOKEN,
     );
-    expect(await human.json()).toEqual({ query: "boiler", results: [], inTrash: 3 });
+    expect(await human.json()).toEqual({
+      query: "boiler",
+      results: [],
+      total: 0,
+      hasMore: false,
+      inTrash: 3,
+    });
 
     // Invalid query param value is rejected
     expect((await get("/api/search?q=boiler&includeTrashCount=maybe")).status).toBe(400);

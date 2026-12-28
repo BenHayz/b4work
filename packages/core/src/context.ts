@@ -86,9 +86,27 @@ export interface ListPagesFilter {
   dateKey?: string;
   linkedItemId?: string;
   q?: string;
+  titleExact?: string;
+  titleContains?: string;
+  preferSpaceId?: string | null;
   sort?: PageSort;
   limit?: number;
   offset?: number;
+}
+
+export interface TextEditEffect {
+  replacements: number;
+  lines: string[];
+}
+
+export interface PageUpdateEffects {
+  refactoredPages?: number;
+  refactoredItems?: number;
+  refactoredComments?: number;
+  refactoredTemplates?: number;
+  refactoredInstructions?: number;
+  skippedClosedSpaceLinks?: number;
+  textEdit?: TextEditEffect;
 }
 
 export interface ItemUpdateEffects {
@@ -113,6 +131,8 @@ export interface ItemUpdateEffects {
     scheduledFor: string | null;
     dueAt: string | null;
   };
+  /** Populated when a targeted find/replaceWith edit updated an item's description. */
+  textEdit?: TextEditEffect;
 }
 
 export interface FocusExtendEffects {
@@ -133,6 +153,8 @@ export interface MutationOptions {
   skipAutoFinalizeCycle?: boolean;
   /** Internal: collects cascaded subtask counts and warnings for HTTP/UI responses. */
   itemEffects?: ItemUpdateEffects;
+  /** Internal: collects page refactor and targeted text-edit summaries for HTTP/MCP responses. */
+  pageEffects?: PageUpdateEffects;
   /** Internal: records how many minutes were actually added when extending a focus session. */
   focusExtendEffects?: FocusExtendEffects;
 }
@@ -179,6 +201,7 @@ export interface CoreContext {
   isModuleEnabled(moduleId: ModuleId, spaceId?: string | null): boolean;
   assertModuleEnabled(moduleId: ModuleId, spaceId?: string | null): void;
   assertAgentsAllowedForAgent(spaceId: string | null): void;
+  canAgentAccessSpace(spaceId: string | null): boolean;
   listEffectiveModules(spaceId?: string | null): EffectiveModuleState[];
   getSpace(id: string): Space | null;
   getItem(id: string): Item | null;
