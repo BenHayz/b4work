@@ -246,3 +246,231 @@ test("New view + Escape, Today Plan the day, Page title Escape, and TipTap Escap
   const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await shortcuts.getByText("Leave the text editor").waitFor();
 });
+
+test("browser larger text (200%): badges scale proportionally, calendar entries and habit squares grow without clipping", async (t) => {
+  const { api, baseUrl, page } = await startApp(t, { preset: "life_os" });
+  const { spaces } = await api("GET", "/api/bootstrap");
+  const { space, statuses } = spaces.find((s) => s.space.slug === "work");
+  const todoId = statuses.find((s) => s.group === "todo")?.id;
+  const { label } = await api("POST", "/api/labels", {
+    spaceId: space.id,
+    name: "Release",
+    color: "#346bf1",
+  });
+
+  const todayKey = "2026-12-22";
+  await api("POST", "/api/items", {
+    spaceId: space.id,
+    statusId: todoId,
+    title: "Invite people to the autumn launch party",
+    priority: "urgent",
+    scheduledFor: todayKey,
+    dueAt: `${todayKey}T23:59:59.000Z`,
+    labelIds: [label.id],
+    waitingOn: "me",
+    waitingNote: "Confirm guest list",
+  });
+  await api("POST", "/api/items", {
+    spaceId: space.id,
+    statusId: todoId,
+    title: "Confirm catering order",
+    scheduledFor: todayKey,
+  });
+  await api("POST", "/api/items", {
+    spaceId: space.id,
+    statusId: todoId,
+    title: "Print venue signs",
+    scheduledFor: todayKey,
+  });
+  await api("POST", "/api/habits", {
+    title: "Go for a walk",
+    targetPerWeek: 5,
+  });
+
+  const setRootFontSize = async (value) => {
+    await page.evaluate(async (size) => {
+      document.documentElement.style.fontSize = size;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }, value);
+  };
+
+  const measure = (locator) =>
+    locator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        fontSize: Number.parseFloat(style.fontSize),
+        height: rect.height,
+        width: rect.width,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+    });
+
+  const assertNoPageOverflow = async (labelName) => {
+    const overflow = await page.evaluate(() => {
+      const doc = document.documentElement;
+      const main = document.querySelector("main");
+      return {
+        docOverflow: doc.scrollWidth - doc.clientWidth,
+        mainOverflow: main ? main.scrollWidth - main.clientWidth : 0,
+      };
+    });
+    assert.ok(
+      overflow.docOverflow <= 2,
+      `${labelName}: document overflowed horizontally by ${overflow.docOverflow}px`,
+    );
+    assert.ok(
+      overflow.mainOverflow <= 2,
+      `${labelName}: main overflowed horizontally by ${overflow.mainOverflow}px`,
+    );
+  };
+
+  // 1. Today: badges, labels, sidebar numbers, and keyboard keys scale proportionally at 200%
+  await page.goto(`${baseUrl}/today`, { waitUntil: "networkidle" });
+  const planSection = page.locator("section", { hasText: "Plan for today" });
+  const inviteRow = planSection.locator("[data-row-id]", {
+    hasText: "Invite people to the autumn launch party",
+  });
+  await inviteRow.waitFor();
+
+  const todayTargets = {
+    priority: inviteRow.getByText(/^urgent$/i),
+    due: inviteRow.getByText("Due today", { exact: true }),
+    label: inviteRow.getByText("Release", { exact: true }).locator(".."),
+    space: inviteRow.getByText("Work", { exact: true }).locator("../.."),
+    key: page.locator("aside kbd").first(),
+    navBadge: page.locator("aside nav a span.tabular-nums").first(),
+  };
+
+  const at100 = {};
+  for (const [name, locator] of Object.entries(todayTargets)) {
+    at100[name] = await measure(locator);
+    assert.ok(
+      at100[name].fontSize >= 11,
+      `Today ${name} fontSize at 100% should be >= 11px, got ${at100[name].fontSize}px`,
+    );
+  }
+
+  await setRootFontSize("200%");
+  for (const [name, locator] of Object.entries(todayTargets)) {
+    const scaled = await measure(locator);
+    assert.ok(
+      scaled.fontSize >= at100[name].fontSize * 1.8,
+      `Today ${name} fontSize should roughly double at 200% (${at100[name].fontSize}px -> ${scaled.fontSize}px)`,
+    );
+    assert.ok(
+      scaled.height >= at100[name].height * 1.6,
+      `Today ${name} height should grow proportionally at 200% (${at100[name].height}px -> ${scaled.height}px)`,
+    );
+    assert.ok(
+      scaled.scrollHeight <= scaled.clientHeight + 2,
+      `Today ${name} is vertically clipped (${scaled.scrollHeight}px > ${scaled.clientHeight}px)`,
+    );
+  }
+  await assertNoPageOverflow("Today at 200%");
+
+  // 2. Calendar Month: with sidebar collapsed so the 7-column month grid stays open, entries grow cleanly
+  await setRootFontSize("");
+  await page.goto(`${baseUrl}/calendar`, { waitUntil: "networkidle" });
+  await page.getByRole("heading", { name: "December 2026" }).waitFor();
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+
+  const monthEntry = page
+    .locator(`[data-date-key="${todayKey}"] [data-entry]`, {
+      hasText: "Invite people to the autumn launch party",
+    })
+    .first();
+  const plainMonthEntry = page
+    .locator(`[data-date-key="${todayKey}"] [data-entry]`, {
+      hasText: "Confirm catering order",
+    })
+    .first();
+  await monthEntry.waitFor();
+  await plainMonthEntry.waitFor();
+  const monthEntryBtn = monthEntry.locator("button[data-item-trigger]");
+  const plainEntryBtn = plainMonthEntry.locator("button[data-item-trigger]");
+
+  const entryAt100 = await measure(monthEntry);
+  const entryBtnAt100 = await measure(monthEntryBtn);
+
+  await setRootFontSize("200%");
+  await monthEntry.waitFor();
+  const entryAt200 = await measure(monthEntry);
+  const entryBtnAt200 = await measure(monthEntryBtn);
+  const plainEntryBtnAt200 = await measure(plainEntryBtn);
+
+  assert.ok(
+    entryBtnAt200.fontSize >= entryBtnAt100.fontSize * 1.8,
+    `Calendar entry fontSize should double at 200% (${entryBtnAt100.fontSize}px -> ${entryBtnAt200.fontSize}px)`,
+  );
+  assert.ok(
+    entryAt200.height >= entryAt100.height * 1.6,
+    `Calendar entry height should grow with text at 200% (${entryAt100.height}px -> ${entryAt200.height}px)`,
+  );
+  assert.ok(
+    entryAt200.scrollHeight <= entryAt200.clientHeight + 2,
+    `Calendar entry box is vertically clipped (${entryAt200.scrollHeight}px > ${entryAt200.clientHeight}px)`,
+  );
+  assert.ok(
+    entryBtnAt200.scrollHeight <= entryBtnAt200.clientHeight + 2,
+    `Calendar entry text is vertically clipped (${entryBtnAt200.scrollHeight}px > ${entryBtnAt200.clientHeight}px)`,
+  );
+  assert.ok(
+    plainEntryBtnAt200.width >= plainEntryBtnAt200.fontSize * 2.5,
+    `Calendar entry title should not be crushed to one letter (width ${plainEntryBtnAt200.width}px at ${plainEntryBtnAt200.fontSize}px font)`,
+  );
+  await assertNoPageOverflow("Calendar month grid at 200%");
+
+  // Re-expanding the sidebar at 200% switches Calendar cleanly to the readable day-list layout
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await page
+    .getByRole("region", { name: "Today" })
+    .getByRole("button", { name: "Invite people to the autumn launch party", exact: true })
+    .waitFor();
+  await assertNoPageOverflow("Calendar narrow layout with sidebar at 200%");
+
+  // 3. Habits: half-year squares and labels grow cleanly at 200% without horizontal overflow
+  await setRootFontSize("");
+  await page.goto(`${baseUrl}/habits`, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Go for a walk", exact: true }).click();
+  const habitSquare = page.locator('fieldset[aria-label="Day"] input[type="radio"]:checked');
+  const habitWeekday = page
+    .locator('fieldset[aria-label="Day"] > div')
+    .first()
+    .locator("span")
+    .first();
+  await habitSquare.waitFor();
+  const squareAt100 = await measure(habitSquare);
+  const weekdayAt100 = await measure(habitWeekday);
+  assert.ok(
+    weekdayAt100.fontSize >= 11,
+    `Habit weekday label at 100% should be >= 11px, got ${weekdayAt100.fontSize}px`,
+  );
+
+  await setRootFontSize("200%");
+  const squareAt200 = await measure(habitSquare);
+  const weekdayAt200 = await measure(habitWeekday);
+  assert.ok(
+    squareAt200.height >= squareAt100.height * 1.8 && squareAt200.width >= squareAt100.width * 1.8,
+    `Habit square should scale proportionally at 200% (${squareAt100.width}x${squareAt100.height} -> ${squareAt200.width}x${squareAt200.height})`,
+  );
+  assert.ok(
+    weekdayAt200.fontSize >= weekdayAt100.fontSize * 1.8,
+    `Habit weekday label should double at 200% (${weekdayAt100.fontSize}px -> ${weekdayAt200.fontSize}px)`,
+  );
+  await assertNoPageOverflow("Habits at 200%");
+
+  // 4. Smoke check: Intake, Space List, Board, Metrics, and Settings stay free of horizontal page overflow at 200%
+  for (const [name, path] of [
+    ["Intake", "/intake"],
+    ["Space List", "/s/work?view=list"],
+    ["Space Board", "/s/work?view=kanban"],
+    ["Metrics", "/metrics"],
+    ["Settings", "/settings/general"],
+  ]) {
+    await page.goto(`${baseUrl}${path}`, { waitUntil: "networkidle" });
+    await setRootFontSize("200%");
+    await assertNoPageOverflow(`${name} at 200%`);
+  }
+});

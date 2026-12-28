@@ -41,7 +41,7 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
       data-entry={entry.key}
       style={space && ({ "--tint": space.color } as CSSProperties)}
       className={`relative flex min-w-0 touch-manipulation gap-1 rounded border px-1 text-xs ${
-        whole ? "items-start py-1" : "h-[22px] items-center pointer-coarse:h-7"
+        whole ? "items-start py-1" : "min-h-[1.375rem] items-center py-0.5 pointer-coarse:min-h-7"
       } ${
         isComing
           ? "border-border-strong border-dashed hover:bg-surface-hover"
@@ -126,7 +126,7 @@ export function EntryCard(props: { entry: Entry; context: CalendarContext; whole
           )}
         </button>
         {whole && (
-          <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-ink-secondary empty:hidden">
+          <div className="mt-1 flex flex-wrap items-center gap-1 text-2xs text-ink-secondary empty:hidden">
             <ParentBadge item={item} />
             {!isClosed && item.estimatedMinutes !== null && (
               <span>~{formatDuration(item.estimatedMinutes)}</span>

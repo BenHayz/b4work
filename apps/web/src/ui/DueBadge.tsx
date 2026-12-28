@@ -36,7 +36,7 @@ export function DueBadge(props: { dueAt: string | null; todayKey: string }) {
   if (!badge) return null;
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+      className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium ${
         badge.isOverdue ? "bg-amber-500/15 text-amber-200" : "bg-sky-500/15 text-sky-200"
       }`}
     >

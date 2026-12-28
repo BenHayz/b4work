@@ -322,11 +322,11 @@ export function SpaceRepoBar(props: {
             {branchLabel}
           </span>
           {repo.dirty ? (
-            <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[0.6875rem] font-medium text-amber-200">
+            <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-2xs font-medium text-amber-200">
               {repo.totalChangedFiles} changed
             </span>
           ) : (
-            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[0.6875rem] font-medium text-emerald-300">
+            <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-2xs font-medium text-emerald-300">
               clean
             </span>
           )}
@@ -349,7 +349,7 @@ export function SpaceRepoBar(props: {
             </span>
           )}
           {repo.worktrees.length > 1 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-surface-card px-1.5 py-0.5 text-[0.6875rem] text-ink-secondary">
+            <span className="inline-flex items-center gap-1 rounded-full bg-surface-card px-1.5 py-0.5 text-2xs text-ink-secondary">
               <FolderGit2 className="h-3 w-3" />
               {repo.worktrees.length} worktrees
             </span>
@@ -430,22 +430,22 @@ export function SpaceRepoBar(props: {
                                 {wtLabel}
                               </span>
                               {wt.isCurrent && (
-                                <span className="rounded bg-accent/20 px-1.5 py-0.5 text-[0.6875rem] font-medium text-indigo-200">
+                                <span className="rounded bg-accent/20 px-1.5 py-0.5 text-2xs font-medium text-indigo-200">
                                   Current
                                 </span>
                               )}
                               {wt.isMain && !wt.isCurrent && (
-                                <span className="rounded bg-surface-card px-1.5 py-0.5 text-[0.6875rem] text-ink-secondary">
+                                <span className="rounded bg-surface-card px-1.5 py-0.5 text-2xs text-ink-secondary">
                                   Main
                                 </span>
                               )}
                               {wt.isLocked && (
-                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[0.6875rem] text-amber-200">
+                                <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs text-amber-200">
                                   Locked
                                 </span>
                               )}
                               {wt.isPrunable && (
-                                <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[0.6875rem] text-red-300">
+                                <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-2xs text-red-300">
                                   Prunable
                                 </span>
                               )}
@@ -549,7 +549,7 @@ export function SpaceRepoBar(props: {
                   <h3 className="text-xs font-semibold text-ink-secondary">
                     Changed files ({repo.totalChangedFiles})
                   </h3>
-                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[0.6875rem]">
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-2xs">
                     {repo.stagedCount > 0 && (
                       <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-emerald-300">
                         Staged: {repo.stagedCount}
@@ -591,17 +591,15 @@ export function SpaceRepoBar(props: {
                         <div className="flex shrink-0 items-center gap-1.5">
                           {diffStat &&
                             (diffStat.binary ? (
-                              <span className="font-mono text-[0.6875rem] text-ink-muted">
-                                binary
-                              </span>
+                              <span className="font-mono text-2xs text-ink-muted">binary</span>
                             ) : (
-                              <span className="font-mono text-[0.6875rem] tabular-nums">
+                              <span className="font-mono text-2xs tabular-nums">
                                 <span className="text-emerald-300">+{diffStat.insertions}</span>{" "}
                                 <span className="text-red-300">-{diffStat.deletions}</span>
                               </span>
                             ))}
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${FILE_STATUS_STYLE[f.status]}`}
+                            className={`rounded px-1.5 py-0.5 text-2xs font-medium ${FILE_STATUS_STYLE[f.status]}`}
                           >
                             {FILE_STATUS_LABEL[f.status]}
                           </span>
@@ -636,7 +634,7 @@ export function SpaceRepoBar(props: {
                   const commitDate = formatCommitDate(c.authoredAt, now);
                   return (
                     <li key={c.hash} className="flex items-start gap-2 px-2.5 py-2">
-                      <span className="mt-0.5 shrink-0 rounded bg-surface-card px-1.5 py-0.5 font-mono text-[0.6875rem] text-indigo-300">
+                      <span className="mt-0.5 shrink-0 rounded bg-surface-card px-1.5 py-0.5 font-mono text-2xs text-indigo-300">
                         {c.shortHash}
                       </span>
                       <div className="min-w-0 flex-1">

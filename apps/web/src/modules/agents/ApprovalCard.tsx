@@ -317,7 +317,7 @@ function Effect(props: {
 /** Exactly what the agent sent, with texts as they are. */
 function Payload(props: { payload: Record<string, unknown> }) {
   return (
-    <dl className="max-h-96 space-y-2 overflow-auto rounded-md bg-surface-base p-3 font-mono text-[11px]">
+    <dl className="max-h-96 space-y-2 overflow-auto rounded-md bg-surface-base p-3 font-mono text-2xs">
       {Object.entries(props.payload).map(([key, value]) => (
         <div key={key}>
           <dt className="text-ink-muted">{key}</dt>

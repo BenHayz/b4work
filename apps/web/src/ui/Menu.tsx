@@ -128,7 +128,7 @@ export function Menu(props: {
                 className="p-1"
               >
                 {group.heading && (
-                  <div aria-hidden="true" className="px-2 pt-1 pb-0.5 text-[11px] text-ink-muted">
+                  <div aria-hidden="true" className="px-2 pt-1 pb-0.5 text-2xs text-ink-muted">
                     {group.heading}
                   </div>
                 )}

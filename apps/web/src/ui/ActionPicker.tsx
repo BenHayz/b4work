@@ -444,7 +444,7 @@ export function ActionPicker(props: {
                       )}
                       <span className="b4-bidi min-w-0 flex-1 truncate">{option.label}</span>
                       {option.detail && (
-                        <span className="shrink-0 text-[11px] text-ink-muted">{option.detail}</span>
+                        <span className="shrink-0 text-2xs text-ink-muted">{option.detail}</span>
                       )}
                       {isChosen && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
                     </div>

@@ -6,7 +6,7 @@ import { Bidi } from "../ui/BidiText.tsx";
 
 export function UndoneTag() {
   return (
-    <span className="ml-2 rounded bg-surface-card px-1.5 py-0.5 text-[11px] text-ink-secondary">
+    <span className="ml-2 rounded bg-surface-card px-1.5 py-0.5 text-2xs text-ink-secondary">
       Undone
     </span>
   );

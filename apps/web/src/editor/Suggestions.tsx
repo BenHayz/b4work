@@ -236,7 +236,7 @@ function OptionList(props: {
             <BidiSentence text={option.label} />
           </span>
           {option.hint && (
-            <span className="b4-bidi shrink-0 text-[11px] text-ink-muted">{option.hint}</span>
+            <span className="b4-bidi shrink-0 text-2xs text-ink-muted">{option.hint}</span>
           )}
         </div>
       ))}

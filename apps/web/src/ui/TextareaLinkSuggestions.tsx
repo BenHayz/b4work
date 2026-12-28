@@ -220,7 +220,7 @@ function TextareaSuggestionsList(props: {
                 label
               )}
             </span>
-            {hint && <span className="b4-bidi shrink-0 text-[11px] text-ink-muted">{hint}</span>}
+            {hint && <span className="b4-bidi shrink-0 text-2xs text-ink-muted">{hint}</span>}
           </div>
         );
       })}

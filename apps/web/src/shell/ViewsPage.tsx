@@ -500,13 +500,13 @@ export function ViewsPage(props: {
                               subtaskCount={found.subtaskCounts[item.id]}
                             />
                             {isArchive && item.archivedAt && (
-                              <span className="text-[11px] text-ink-muted">
+                              <span className="text-2xs text-ink-muted">
                                 Archived{" "}
                                 {formatHumanDateKey(getLocalDateKey(new Date(item.archivedAt)))}
                               </span>
                             )}
                             {!isArchive && filter.untouchedDays !== undefined && (
-                              <span className="text-[11px] text-ink-muted">
+                              <span className="text-2xs text-ink-muted">
                                 Last change{" "}
                                 {formatSinceDate(
                                   getLocalDateKey(new Date(item.updatedAt)),

@@ -60,7 +60,7 @@ export function ItemPages(props: {
               <FileText className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
               <span className="b4-bidi min-w-0 truncate group-hover:underline">{page.title}</span>
               {page.spaceId !== itemSpaceId && (
-                <span className="ml-auto shrink-0 rounded bg-surface-hover px-1.5 py-0.5 text-[11px] text-ink-secondary">
+                <span className="ml-auto shrink-0 rounded bg-surface-hover px-1.5 py-0.5 text-2xs text-ink-secondary">
                   {pageSpaceBadge(page.spaceId, spaces)}
                 </span>
               )}

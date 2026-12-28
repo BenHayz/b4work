@@ -501,7 +501,7 @@ function MarkdownText(props: ModeProps) {
       compact={props.compact}
       toolbar={
         <ToolbarFrame>
-          <span className="mr-auto px-1.5 font-mono text-[11px] text-ink-muted">
+          <span className="mr-auto px-1.5 font-mono text-2xs text-ink-muted">
             **bold** &nbsp;- list &nbsp;- [ ] checkbox
           </span>
           {!props.readOnly && <AddFilesButton files={files} />}
@@ -536,7 +536,7 @@ function MarkdownText(props: ModeProps) {
           }
           continueListOnEnter(event);
         }}
-        className={`font-mono text-[13px] leading-relaxed ${
+        className={`font-mono text-compact leading-relaxed ${
           props.compact
             ? "min-h-24 *:p-3.5 after:p-3.5"
             : "min-h-80 *:p-4 after:p-4 sm:*:px-6 sm:after:px-6"
@@ -585,7 +585,7 @@ function EditorFrame(props: { compact?: boolean; toolbar: ReactNode; children: R
         className={`relative ${
           props.compact
             ? "text-sm [&_.ProseMirror]:min-h-24 [&_.ProseMirror]:p-3.5"
-            : "text-[15px] [&_.ProseMirror]:min-h-80 [&_.ProseMirror]:p-4 sm:[&_.ProseMirror]:px-6"
+            : "text-prose [&_.ProseMirror]:min-h-80 [&_.ProseMirror]:p-4 sm:[&_.ProseMirror]:px-6"
         }`}
       >
         {props.children}

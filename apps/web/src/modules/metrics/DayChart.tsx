@@ -33,7 +33,7 @@ export function DayChart(props: {
       title={byWeek ? "Each week" : "Each day"}
       action={series.length > 1 && <Legend series={series} columns={columns} wording={wording} />}
     >
-      <div className="rounded-lg border border-border-subtle bg-surface-elevated p-4 text-[11px] text-ink-muted">
+      <div className="rounded-lg border border-border-subtle bg-surface-elevated p-4 text-2xs text-ink-muted">
         <div aria-hidden="true" className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 pt-2">
           <div className="-my-2 flex flex-col-reverse justify-between text-right leading-4 tabular-nums">
             {lines.map((line) => (

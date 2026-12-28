@@ -60,7 +60,7 @@ export function HabitRow(props: {
             </p>
           </div>
         </div>
-        <div className="order-last col-span-2 flex gap-1 pl-4 @xl:order-none @xl:col-span-1 @xl:pl-0">
+        <div className="order-last col-span-2 flex flex-wrap gap-1 pl-4 @xl:order-none @xl:col-span-1 @xl:pl-0">
           {entry.recentDays.slice(-7).map((saved) => {
             const day = latest(habit.id, saved);
             return (
@@ -142,7 +142,7 @@ function DayButton(props: {
       title={capitalize(name) + (day.note ? `: ${day.note}` : "")}
       onClick={props.onToggle}
       style={day.completed ? { backgroundColor: props.color, borderColor: props.color } : undefined}
-      className={`relative flex size-7 items-center justify-center rounded-full border text-[11px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-elevated pointer-coarse:size-9 ${
+      className={`relative flex size-7 items-center justify-center rounded-full border text-2xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-elevated pointer-coarse:size-9 ${
         day.completed
           ? "font-semibold text-zinc-950 forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
           : "border-border-strong text-ink-secondary hover:bg-surface-hover hover:text-ink-primary forced-colors:border-[ButtonText]"

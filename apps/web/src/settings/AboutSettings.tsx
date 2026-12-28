@@ -161,14 +161,14 @@ function UpdateBadge(props: {
   const { update, isInstalling, pendingReloadVersion } = props;
   if (pendingReloadVersion) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-2xs font-medium text-emerald-300">
         <Check className="h-3 w-3" />v{pendingReloadVersion} ready
       </span>
     );
   }
   if (isInstalling) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-link">
+      <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-2xs font-medium text-link">
         <Loader2 className="h-3 w-3 animate-spin" />
         {update.install.phase === "restarting" ? "Restarting" : "Updating"}
       </span>
@@ -176,7 +176,7 @@ function UpdateBadge(props: {
   }
   if (update.install.phase === "failed") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-danger/15 px-2 py-0.5 text-[11px] font-medium text-danger">
+      <span className="inline-flex items-center gap-1 rounded-full bg-danger/15 px-2 py-0.5 text-2xs font-medium text-danger">
         <AlertCircle className="h-3 w-3" />
         Update failed
       </span>
@@ -184,14 +184,14 @@ function UpdateBadge(props: {
   }
   if (update.state === "update_available" && update.latestVersion) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-link">
+      <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-2xs font-medium text-link">
         <ArrowUpCircle className="h-3 w-3" />v{update.latestVersion} available
       </span>
     );
   }
   if (update.state === "up_to_date") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-2xs font-medium text-emerald-300">
         <Check className="h-3 w-3" />
         Up to date
       </span>
@@ -374,7 +374,7 @@ function UpdatePanel(props: {
             </summary>
             <div className="mt-2 space-y-1.5">
               <div className="flex items-center gap-2">
-                <pre className="min-w-0 flex-1 overflow-x-auto rounded-md border border-border-subtle bg-surface-base px-2.5 py-2 font-mono text-[11px] text-ink-primary">
+                <pre className="min-w-0 flex-1 overflow-x-auto rounded-md border border-border-subtle bg-surface-base px-2.5 py-2 font-mono text-2xs text-ink-primary">
                   <code>{update.installCommand}</code>
                 </pre>
                 <button
@@ -390,7 +390,7 @@ function UpdatePanel(props: {
           </details>
         ) : (
           <div className="space-y-1">
-            <pre className="overflow-x-auto rounded-md border border-border-subtle bg-surface-base px-2.5 py-2 font-mono text-[11px] text-ink-primary">
+            <pre className="overflow-x-auto rounded-md border border-border-subtle bg-surface-base px-2.5 py-2 font-mono text-2xs text-ink-primary">
               <code>{update.installCommand}</code>
             </pre>
             <p className="text-ink-secondary">
@@ -438,7 +438,7 @@ function UpdateSettingsCard(props: {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="text-ink-secondary">Release source</span>
-                <code className="truncate rounded bg-surface-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary">
+                <code className="truncate rounded bg-surface-card px-1.5 py-0.5 font-mono text-2xs text-ink-primary">
                   {update.repository}
                 </code>
               </div>
@@ -530,7 +530,7 @@ function ChangelogCard(props: { entries: readonly ChangelogEntry[]; currentVersi
       description="Changes shipped in this version and earlier releases."
       action={
         props.entries.length > 1 ? (
-          <span className="rounded-full bg-surface-card px-2 py-0.5 text-[11px] text-ink-muted">
+          <span className="rounded-full bg-surface-card px-2 py-0.5 text-2xs text-ink-muted">
             {props.entries.length} {props.entries.length === 1 ? "release" : "releases"}
           </span>
         ) : undefined
@@ -547,7 +547,7 @@ function ChangelogCard(props: { entries: readonly ChangelogEntry[]; currentVersi
                     {entry.version === "Unreleased" ? "Unreleased" : `v${entry.version}`}
                   </h3>
                   {isCurrent && (
-                    <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-link">
+                    <span className="rounded-full bg-accent/15 px-2 py-0.5 text-2xs font-medium text-link">
                       Current
                     </span>
                   )}

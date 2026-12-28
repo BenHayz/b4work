@@ -15,7 +15,7 @@ export function DayLink(props: {
   const number = Number(dateKey.slice(8));
   // The first day of another month says which month that is
   const text = number === 1 && props.isQuiet ? formatMonthDay(dateKey) : number;
-  const look = `inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-xs ${
+  const look = `inline-flex min-h-6 min-w-6 items-center justify-center rounded-full px-1 py-0.5 text-xs ${
     isToday
       ? "bg-accent font-medium text-white forced-colors:border-2 forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:font-bold forced-colors:text-[HighlightText]"
       : props.isQuiet

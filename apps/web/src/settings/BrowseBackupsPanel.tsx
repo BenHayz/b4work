@@ -185,7 +185,7 @@ export function BrowseBackupsPanel(props: {
 
       {found && (
         <div className="space-y-2">
-          <p className="break-all font-mono text-[11px] text-ink-secondary">{found.dir}</p>
+          <p className="break-all font-mono text-2xs text-ink-secondary">{found.dir}</p>
           {found.backups.length === 0 ? (
             <p className="text-xs text-ink-secondary">No backups found in that folder.</p>
           ) : (

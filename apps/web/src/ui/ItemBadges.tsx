@@ -39,7 +39,7 @@ export function Badge(props: {
   return (
     <span
       title={props.title}
-      className={`inline-flex ${props.maxWidth ?? "max-w-full"} shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-4 ${
+      className={`inline-flex ${props.maxWidth ?? "max-w-full"} shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs ${
         TONE[props.tone ?? "plain"]
       }`}
     >
@@ -151,7 +151,7 @@ export function ParentBadge(props: {
           e.stopPropagation();
           props.onOpenParent?.(parentId);
         }}
-        className={`relative z-10 inline-flex ${maxWidth} shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-4 ${TONE.plain} focus-visible:outline-hidden hover:bg-ink-secondary/20 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent`}
+        className={`relative z-10 inline-flex ${maxWidth} shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-2xs ${TONE.plain} focus-visible:outline-hidden hover:bg-ink-secondary/20 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent`}
       >
         <span className="min-w-0 truncate">{content}</span>
       </button>

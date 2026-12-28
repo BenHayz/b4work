@@ -507,11 +507,11 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
 function TextWithoutEditor({ markdown }: { markdown: string }) {
   return (
     <div className="rounded-lg border border-border-subtle bg-surface-elevated">
-      <div className="h-[41px] border-b border-border-subtle" />
+      <div className="h-[2.5625rem] border-b border-border-subtle" />
       <MarkdownPreview
         markdown={markdown}
         linkRemoteImages
-        className="min-h-80 p-4 text-[15px] sm:px-6"
+        className="min-h-80 p-4 text-prose sm:px-6"
       />
     </div>
   );

@@ -433,7 +433,7 @@ function Head(props: { by: string; at: string; editedAt?: string | null; childre
       {props.editedAt && (
         <span
           title={`Edited ${formatMoment(props.editedAt)}`}
-          className="shrink-0 text-[11px] text-ink-muted"
+          className="shrink-0 text-2xs text-ink-muted"
         >
           Edited
         </span>
@@ -807,7 +807,7 @@ function Change({
             type="button"
             aria-label={`Remove details from history: ${entry.summary}`}
             onClick={() => onRequestRedact(entry)}
-            className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-[11px] text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-danger focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:opacity-100"
+            className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-2xs text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:bg-surface-hover hover:text-danger focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent pointer-coarse:opacity-100"
           >
             Remove details from history
           </button>

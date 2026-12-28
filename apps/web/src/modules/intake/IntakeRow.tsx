@@ -59,7 +59,7 @@ export function IntakeRow(props: {
             onOpenParent={props.onOpenItem}
           />
           {putOffSince && (
-            <span className="text-[11px] text-ink-muted">
+            <span className="text-2xs text-ink-muted">
               since {formatSinceDate(getLocalDateKey(new Date(putOffSince)), todayKey)}
             </span>
           )}
