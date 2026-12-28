@@ -11,8 +11,11 @@ import {
   CreateHabitInputSchema,
   CreateItemCommentInputSchema,
   CreateItemInputSchema,
+  type CreateItemsPlanInput,
+  CreateItemsPlanInputSchema,
   CreateLabelInputSchema,
   CreatePageInputSchema,
+  type CreateSpaceInput,
   CreateSpaceInputSchema,
   CreateSpaceItemTemplateInputSchema,
   CreateStandingOrderInputSchema,
@@ -29,7 +32,9 @@ import {
   InstantiateItemTemplateInputSchema,
   LogHabitInputSchema,
   LogManualFocusSessionInputSchema,
+  MAX_SPACE_ITEM_TEMPLATES,
   ModuleIdSchema,
+  normalizeLabelName,
   PresetIdSchema,
   ReorderItemsInputSchema,
   ReplyToItemInputSchema,
@@ -57,6 +62,7 @@ import {
   validateItemLinkUrl,
   WelcomeBackClearInputSchema,
 } from "@b4work/contracts";
+import { isOpenGroup } from "@b4work/contracts/statuses";
 import { z } from "zod";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
 import { B4WorkError } from "./errors.ts";
@@ -115,6 +121,225 @@ function defineCommand<TInput, TOutput>(
   return def as CommandDefinition<unknown, unknown>;
 }
 
+function validateCreateSpaceSetup(input: CreateSpaceInput, core: B4WorkCore): void {
+  if (input.statuses !== undefined) {
+    const seenStatusNames = new Set<string>();
+    let defaultCount = 0;
+    for (const spec of input.statuses) {
+      const norm = spec.name.trim().toLowerCase();
+      if (seenStatusNames.has(norm)) {
+        throw new B4WorkError("VALIDATION", `Duplicate status name "${spec.name.trim()}"`);
+      }
+      seenStatusNames.add(norm);
+      if (spec.isDefault) {
+        defaultCount += 1;
+        if (!isOpenGroup(spec.group)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            "New items must start in an open status (backlog, todo, or in_progress).",
+          );
+        }
+      }
+    }
+    if (defaultCount > 1) {
+      throw new B4WorkError("VALIDATION", "Only one status can be the default for new items.");
+    }
+    if (!input.statuses.some((s) => isOpenGroup(s.group))) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "A Space needs at least one open status (backlog, todo, or in_progress).",
+      );
+    }
+  }
+
+  const newLabelNorms = new Set<string>();
+  for (const lbl of input.labels ?? []) {
+    const norm = normalizeLabelName(lbl.name);
+    if (newLabelNorms.has(norm)) {
+      throw new B4WorkError("VALIDATION", `Duplicate label name "${lbl.name.trim()}"`);
+    }
+    newLabelNorms.add(norm);
+  }
+
+  if (input.fields && input.fields.length > 0) {
+    const fieldsMod = core.listEffectiveModules().find((m) => m.manifest.id === "custom_fields");
+    if (!fieldsMod || fieldsMod.globalMode === "disabled") {
+      core.assertModuleEnabled("custom_fields", null);
+    }
+    const seenFields = new Set<string>();
+    for (const f of input.fields) {
+      const norm = f.label.trim().toLowerCase();
+      if (seenFields.has(norm)) {
+        throw new B4WorkError("VALIDATION", `Duplicate field name "${f.label.trim()}"`);
+      }
+      seenFields.add(norm);
+    }
+  }
+
+  if (input.templates && input.templates.length > 0) {
+    if (input.templates.length > MAX_SPACE_ITEM_TEMPLATES) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `A Space can have at most ${MAX_SPACE_ITEM_TEMPLATES} item templates`,
+      );
+    }
+    const globalLabelNorms = new Set(
+      core.listLabels({ spaceId: null }).map((l) => normalizeLabelName(l.name)),
+    );
+    const seenTemplates = new Set<string>();
+    for (const tpl of input.templates) {
+      const normName = tpl.name.trim().toLowerCase();
+      if (seenTemplates.has(normName)) {
+        throw new B4WorkError("VALIDATION", `Duplicate template name "${tpl.name.trim()}"`);
+      }
+      seenTemplates.add(normName);
+      for (const rawName of tpl.labelNames ?? []) {
+        const norm = normalizeLabelName(rawName);
+        if (!newLabelNorms.has(norm) && !globalLabelNorms.has(norm)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Template "${tpl.name}": there is no label called "${rawName}"`,
+          );
+        }
+      }
+    }
+  }
+}
+
+function validateItemsPlanCommand(input: CreateItemsPlanInput, core: B4WorkCore): void {
+  const allKeys = new Set<string>();
+  const subtaskKeysByParent = new Map<string, Set<string>>();
+  const depsByKey = new Map<string, Set<string>>();
+
+  const checkEntry = (
+    entry: {
+      key: string;
+      title: string;
+      cycleId?: string | null;
+      labelIds?: string[];
+      blockedByIds?: string[];
+      blockedByKeys?: string[];
+    },
+    spaceId: string | null,
+    parentKey: string | null,
+  ) => {
+    allKeys.add(entry.key);
+    const deps = new Set<string>(entry.blockedByKeys ?? []);
+    if (parentKey) deps.add(parentKey);
+    depsByKey.set(entry.key, deps);
+
+    if (spaceId !== null && !core.getSpace(spaceId)) {
+      throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+    }
+    if (entry.cycleId) {
+      core.assertModuleEnabled("cycles", spaceId);
+      const cyc = core.getCycle(entry.cycleId);
+      if (!cyc) throw new B4WorkError("NOT_FOUND", `Cycle not found: ${entry.cycleId}`);
+      if (spaceId === null || cyc.spaceId !== spaceId) {
+        throw new B4WorkError("VALIDATION", "Choose a cycle from the same Space as this item.");
+      }
+    }
+    for (const lid of new Set(entry.labelIds ?? [])) {
+      const lbl = core.getLabel(lid);
+      if (!lbl) throw new B4WorkError("NOT_FOUND", `Label not found: ${lid}`);
+      if (lbl.spaceId !== null && lbl.spaceId !== spaceId) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `Label "${lbl.name}" does not belong to the target Space`,
+        );
+      }
+    }
+    for (const bid of new Set(entry.blockedByIds ?? [])) {
+      const blocker = core.getItem(bid);
+      if (!blocker) throw new B4WorkError("NOT_FOUND", `Blocker item not found: ${bid}`);
+      if (blocker.archivedAt !== null) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "An archived item can't be a blocker. Restore it from the archive first.",
+        );
+      }
+    }
+  };
+
+  for (const item of input.items) {
+    let existingParentSpaceId: string | null | undefined;
+    if (item.parentId) {
+      const parent = core.getItem(item.parentId);
+      if (!parent) throw new B4WorkError("NOT_FOUND", `Parent item not found: ${item.parentId}`);
+      if (item.spaceId !== undefined && item.spaceId !== parent.spaceId) {
+        throw crossSpaceSubtaskError(core, parent.spaceId);
+      }
+      existingParentSpaceId = parent.spaceId;
+    }
+    const spaceId = item.spaceId !== undefined ? item.spaceId : (existingParentSpaceId ?? null);
+    checkEntry(item, spaceId, null);
+    const childSet = new Set<string>();
+    subtaskKeysByParent.set(item.key, childSet);
+    for (const sub of item.subtasks ?? []) {
+      childSet.add(sub.key);
+      checkEntry(sub, spaceId, item.key);
+    }
+  }
+
+  for (const item of input.items) {
+    const checkBlockers = (entry: { key: string; title: string; blockedByKeys?: string[] }) => {
+      const ownSubs = subtaskKeysByParent.get(entry.key);
+      for (const depKey of entry.blockedByKeys ?? []) {
+        if (depKey === entry.key) {
+          throw new B4WorkError("VALIDATION", `"${entry.title}" can't block itself.`);
+        }
+        if (!allKeys.has(depKey)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Item "${entry.title}": there is no item with key "${depKey}" in this plan.`,
+          );
+        }
+        if (ownSubs?.has(depKey)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `"${entry.title}" can't be blocked by its own subtask.`,
+          );
+        }
+      }
+    };
+    checkBlockers(item);
+    for (const sub of item.subtasks ?? []) checkBlockers(sub);
+  }
+
+  // Kahn's topological cycle check across combined parent + blocker edges
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+  for (const [key, deps] of depsByKey) {
+    inDegree.set(key, deps.size);
+    for (const dep of deps) {
+      const list = dependents.get(dep) ?? [];
+      list.push(key);
+      dependents.set(dep, list);
+    }
+  }
+  const queue: string[] = [];
+  for (const [key, deg] of inDegree) {
+    if (deg === 0) queue.push(key);
+  }
+  let visited = 0;
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    if (!curr) break;
+    visited += 1;
+    for (const next of dependents.get(curr) ?? []) {
+      const deg = (inDegree.get(next) ?? 1) - 1;
+      inDegree.set(next, deg);
+      if (deg === 0) queue.push(next);
+    }
+  }
+  if (visited !== allKeys.size) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "That would make items in this plan block each other in a loop.",
+    );
+  }
+}
+
 const IdInputSchema = z.object({ id: z.string().min(1) });
 
 const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
@@ -127,6 +352,7 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: CreateSpaceInputSchema,
+    validate: (input, core) => validateCreateSpaceSetup(input, core),
     execute: (core, input, options) => core.createSpace(input, options),
   }),
   defineCommand({
@@ -210,6 +436,31 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
       }
     },
     execute: (core, input, options) => core.createItem(input, options),
+  }),
+  defineCommand({
+    id: "items.create_plan",
+    owner: "core",
+    title: "Create Plan of Items",
+    description:
+      "Atomically create an ordered list of related items, subtasks, dates, and dependencies in one undoable batch",
+    mutation: true,
+    undoable: true,
+    inputSchema: CreateItemsPlanInputSchema,
+    resolveSpaceId: (input, core) => {
+      const touched = new Set<string | null>();
+      for (const item of input.items) {
+        const sid =
+          item.spaceId !== undefined
+            ? item.spaceId
+            : item.parentId
+              ? (core.getItem(item.parentId)?.spaceId ?? null)
+              : null;
+        touched.add(sid);
+      }
+      return touched.size === 1 ? (Array.from(touched)[0] ?? null) : null;
+    },
+    validate: (input, core) => validateItemsPlanCommand(input, core),
+    execute: (core, input, options) => core.createItemsPlan(input, options),
   }),
   defineCommand({
     id: "items.update",
@@ -332,6 +583,26 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     undoable: true,
     inputSchema: CreateSpaceItemTemplateInputSchema,
     resolveSpaceId: (input) => input.spaceId,
+    validate: (input, core) => {
+      const space = core.getSpace(input.spaceId);
+      if (!space) throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+      if (core.listSpaceItemTemplates(space.id).length >= MAX_SPACE_ITEM_TEMPLATES) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `A Space can have at most ${MAX_SPACE_ITEM_TEMPLATES} item templates`,
+        );
+      }
+      for (const lid of new Set(input.labelIds ?? [])) {
+        const lbl = core.getLabel(lid);
+        if (!lbl) throw new B4WorkError("NOT_FOUND", `Label not found: ${lid}`);
+        if (lbl.spaceId !== null && lbl.spaceId !== space.id) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Label "${lbl.name}" belongs to a different Space and cannot be applied here`,
+          );
+        }
+      }
+    },
     execute: (core, input, options) => core.createSpaceItemTemplate(input, options),
   }),
   defineCommand({
@@ -661,6 +932,17 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     undoable: true,
     inputSchema: CreateStatusInputSchema,
     resolveSpaceId: (input) => input.spaceId,
+    validate: (input, core) => {
+      if (!core.getSpace(input.spaceId)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+      }
+      if (input.isDefault && !isOpenGroup(input.group)) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "New items must start in an open status (backlog, todo, or in_progress).",
+        );
+      }
+    },
     execute: (core, input, options) => core.createStatus(input, options),
   }),
   defineCommand({
@@ -672,6 +954,23 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     undoable: true,
     inputSchema: UpdateStatusInputSchema.extend({ id: z.string().min(1) }),
     resolveSpaceId: (input, core) => core.getStatus(input.id)?.spaceId ?? null,
+    validate: (input, core) => {
+      const existing = core.getStatus(input.id);
+      if (!existing) throw new B4WorkError("NOT_FOUND", `Status not found: ${input.id}`);
+      if (existing.isDefault && input.isDefault === false) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `New items start with "${existing.name}". Choose another open status for that first.`,
+        );
+      }
+      const nextGroup = input.group ?? existing.group;
+      if ((input.isDefault || existing.isDefault) && !isOpenGroup(nextGroup)) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `New items start with "${existing.name}". Choose another open status for that first.`,
+        );
+      }
+    },
     execute: (core, { id, ...patch }, options) => core.updateStatus(id, patch, options),
   }),
   defineCommand({
@@ -686,6 +985,25 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
       fallbackStatusId: z.string().nullable().optional(),
     }),
     resolveSpaceId: (input, core) => core.getStatus(input.id)?.spaceId ?? null,
+    validate: (input, core) => {
+      const existing = core.getStatus(input.id);
+      if (!existing) throw new B4WorkError("NOT_FOUND", `Status not found: ${input.id}`);
+      const others = core
+        .listStatuses(existing.spaceId)
+        .filter((other) => other.id !== existing.id);
+      if (!others.some((other) => isOpenGroup(other.group))) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `"${existing.name}" is the only open status. Add another one first.`,
+        );
+      }
+      if (input.fallbackStatusId && !others.some((other) => other.id === input.fallbackStatusId)) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `The status "${input.fallbackStatusId}" isn't one of this Space's other statuses.`,
+        );
+      }
+    },
     execute: (core, { id, fallbackStatusId }, options) =>
       core.deleteStatus(id, fallbackStatusId, options),
   }),
@@ -1183,12 +1501,6 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "focus.log_manual",
   "focus.delete",
   "trash.restore",
-  "spaces.create_item_template",
-  "spaces.update_item_template",
-  "spaces.delete_item_template",
-  "statuses.create",
-  "statuses.update",
-  "statuses.delete",
   "items.update_comment",
   "items.delete_comment",
   "items.reply_and_handback",
@@ -1248,21 +1560,47 @@ export class CommandRegistry {
     if (!def) {
       throw new B4WorkError("NOT_FOUND", `Unknown command: ${commandId}`);
     }
-    // Block privileged Space fields (`repoPath`, `settings`) in proposals BEFORE Zod strips unknown keys!
+    // Block privileged Space fields (`repoPath`, and `settings` except `agentInstructions` on `spaces.update`)
+    // in proposals BEFORE Zod strips unknown keys!
     if (
       (commandId === "spaces.create" || commandId === "spaces.update") &&
       rawPayload &&
-      typeof rawPayload === "object" &&
-      (Object.hasOwn(rawPayload, "repoPath") || Object.hasOwn(rawPayload, "settings"))
+      typeof rawPayload === "object"
     ) {
-      throw new B4WorkError(
-        "VALIDATION",
-        `Command "${commandId}" proposals cannot set or modify Space repoPath or settings`,
-      );
+      if (Object.hasOwn(rawPayload, "repoPath")) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `Command "${commandId}" proposals cannot set or modify Space repoPath`,
+        );
+      }
+      if (Object.hasOwn(rawPayload, "settings")) {
+        if (commandId === "spaces.create") {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Command "${commandId}" proposals cannot set Space settings directly`,
+          );
+        }
+        const rawSettings = (rawPayload as { settings?: unknown }).settings;
+        if (rawSettings === null || typeof rawSettings !== "object" || Array.isArray(rawSettings)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Command "${commandId}" proposals cannot set or modify Space settings`,
+          );
+        }
+        const disallowedKeys = Object.keys(rawSettings as Record<string, unknown>).filter(
+          (k) => k !== "agentInstructions",
+        );
+        if (disallowedKeys.length > 0) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Command "${commandId}" proposals cannot set or modify Space settings (${disallowedKeys.join(", ")})`,
+          );
+        }
+      }
     }
     // Internal item metadata (`waitingSince`, sync keys, etc.) is never part of a proposal:
     // item updates must use incremental link fields (`addLinks`, `removeLinkUrls`, `clearLinks`),
-    // and new-item proposals may only attach `meta.links`.
+    // and new-item/plan proposals may only attach `meta.links`.
     if (
       commandId === "items.update" &&
       rawPayload &&
@@ -1275,35 +1613,74 @@ export class CommandRegistry {
         'Proposals for "items.update" cannot set meta directly; use addLinks, removeLinkUrls, or clearLinks instead',
       );
     }
+    const checkCreateMeta = (rawObj: unknown, cmdName: string) => {
+      if (
+        rawObj &&
+        typeof rawObj === "object" &&
+        (rawObj as { meta?: unknown }).meta &&
+        typeof (rawObj as { meta?: unknown }).meta === "object" &&
+        !Array.isArray((rawObj as { meta?: unknown }).meta)
+      ) {
+        const extraMetaKeys = Object.keys(
+          (rawObj as { meta: Record<string, unknown> }).meta,
+        ).filter((k) => k !== "links");
+        if (extraMetaKeys.length > 0) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Proposals for "${cmdName}" cannot set internal meta keys (${extraMetaKeys.join(", ")})`,
+          );
+        }
+      }
+    };
+    if (commandId === "items.create") {
+      checkCreateMeta(rawPayload, "items.create");
+    }
     if (
-      commandId === "items.create" &&
+      commandId === "items.create_plan" &&
       rawPayload &&
       typeof rawPayload === "object" &&
-      (rawPayload as { meta?: unknown }).meta &&
-      typeof (rawPayload as { meta?: unknown }).meta === "object" &&
-      !Array.isArray((rawPayload as { meta?: unknown }).meta)
+      Array.isArray((rawPayload as { items?: unknown }).items)
     ) {
-      const extraMetaKeys = Object.keys(
-        (rawPayload as { meta: Record<string, unknown> }).meta,
-      ).filter((k) => k !== "links");
-      if (extraMetaKeys.length > 0) {
-        throw new B4WorkError(
-          "VALIDATION",
-          `Proposals for "items.create" cannot set internal meta keys (${extraMetaKeys.join(", ")})`,
-        );
+      for (const rawItem of (rawPayload as { items: unknown[] }).items) {
+        checkCreateMeta(rawItem, "items.create_plan");
+        if (
+          rawItem &&
+          typeof rawItem === "object" &&
+          Array.isArray((rawItem as { subtasks?: unknown }).subtasks)
+        ) {
+          for (const rawSub of (rawItem as { subtasks: unknown[] }).subtasks) {
+            checkCreateMeta(rawSub, "items.create_plan");
+          }
+        }
       }
     }
     const parsed = def.inputSchema.parse(rawPayload) as Record<string, unknown>;
-    if (commandId === "items.create" && parsed.meta && typeof parsed.meta === "object") {
-      const links = (parsed.meta as { links?: unknown }).links;
-      if (Array.isArray(links)) {
-        for (const entry of links) {
-          const url =
-            entry && typeof entry === "object" ? (entry as { url?: unknown }).url : undefined;
-          const check = validateItemLinkUrl(url);
-          if (!check.ok) {
-            throw new B4WorkError("VALIDATION", check.error);
+    const validateMetaLinks = (meta: unknown) => {
+      if (meta && typeof meta === "object") {
+        const links = (meta as { links?: unknown }).links;
+        if (Array.isArray(links)) {
+          for (const entry of links) {
+            const url =
+              entry && typeof entry === "object" ? (entry as { url?: unknown }).url : undefined;
+            const check = validateItemLinkUrl(url);
+            if (!check.ok) {
+              throw new B4WorkError("VALIDATION", check.error);
+            }
           }
+        }
+      }
+    };
+    if (commandId === "items.create") {
+      validateMetaLinks(parsed.meta);
+    }
+    if (commandId === "items.create_plan" && Array.isArray(parsed.items)) {
+      for (const item of parsed.items as Array<{
+        meta?: unknown;
+        subtasks?: Array<{ meta?: unknown }>;
+      }>) {
+        validateMetaLinks(item.meta);
+        for (const sub of item.subtasks ?? []) {
+          validateMetaLinks(sub.meta);
         }
       }
     }
@@ -1338,31 +1715,72 @@ export class CommandRegistry {
     return { parsed, targetSpaceId: effectiveSpaceId };
   }
 
-  /**
-   * Enforces the `agents` module gate for every Space touched by `commandId` (source, destination,
-   * parent, linked item, or global scope) when called by an agent actor.
-   */
-  assertAgentAccessForCommand(commandId: string, parsed: Record<string, unknown>): void {
-    this.core.assertAgentsNotDisabled();
+  parseCommandInput(commandId: string, rawInput: unknown): Record<string, unknown> {
     const def = COMMAND_MAP.get(commandId);
-    if (!def) return;
-    // `events.undo_batch` enforces per-entity Space access inside `undoBatch`, so skip the default
-    // `null` check here (otherwise `per_space` mode would block undoing a Space-scoped batch!).
-    if (commandId === "events.undo_batch") {
-      return;
+    if (!def) {
+      throw new B4WorkError("NOT_FOUND", `Unknown command: ${commandId}`);
     }
+    return def.inputSchema.parse(rawInput) as Record<string, unknown>;
+  }
+
+  /**
+   * Resolves every Space touched by `commandId` (source, destination, parent, linked item, or
+   * global `null` scope). Shared by closed-Space enforcement and ask-first proposal routing.
+   */
+  collectTouchedSpacesForCommand(
+    commandId: string,
+    parsed: Record<string, unknown>,
+  ): Set<string | null> {
+    const def = COMMAND_MAP.get(commandId);
     const touched = new Set<string | null>();
+    if (!def || commandId === "events.undo_batch") {
+      return touched;
+    }
     // Multi-item bulk commands resolve each target item's Space individually instead of collapsing
     // cross-Space batches to `null` (which would falsely fail or misreport in `per_space` mode).
     const isBulkItems =
       commandId === "items.bulk_update" ||
       commandId === "items.bulk_delete" ||
+      commandId === "items.create_plan" ||
       commandId === "board.reorder_items";
     if (!isBulkItems) {
       if (def.resolveSpaceId) {
         touched.add(def.resolveSpaceId(parsed, this.core));
       } else {
         touched.add(null);
+      }
+    }
+    if (commandId === "items.create_plan" && Array.isArray(parsed.items)) {
+      for (const rawItem of parsed.items as Array<{
+        spaceId?: unknown;
+        parentId?: unknown;
+        blockedByIds?: unknown;
+        subtasks?: Array<{ blockedByIds?: unknown }>;
+      }>) {
+        let resolvedSpaceId: string | null = null;
+        if (typeof rawItem.spaceId === "string" || rawItem.spaceId === null) {
+          resolvedSpaceId = rawItem.spaceId;
+        } else if (typeof rawItem.parentId === "string") {
+          resolvedSpaceId = this.core.getItem(rawItem.parentId)?.spaceId ?? null;
+        }
+        touched.add(resolvedSpaceId);
+        if (typeof rawItem.parentId === "string") {
+          const parent = this.core.getItem(rawItem.parentId);
+          if (parent) touched.add(parent.spaceId);
+        }
+        const collectBlockers = (rawIds: unknown) => {
+          if (!Array.isArray(rawIds)) return;
+          for (const bid of rawIds) {
+            if (typeof bid === "string") {
+              const blocker = this.core.getItem(bid);
+              if (blocker) touched.add(blocker.spaceId);
+            }
+          }
+        };
+        collectBlockers(rawItem.blockedByIds);
+        for (const sub of rawItem.subtasks ?? []) {
+          collectBlockers(sub.blockedByIds);
+        }
       }
     }
     if ("spaceId" in parsed && (typeof parsed.spaceId === "string" || parsed.spaceId === null)) {
@@ -1435,6 +1853,16 @@ export class CommandRegistry {
       const linked = this.core.getItem(parsed.linkedItemId);
       if (linked) touched.add(linked.spaceId);
     }
+    return touched;
+  }
+
+  /**
+   * Enforces the `agents` module gate for every Space touched by `commandId` (source, destination,
+   * parent, linked item, or global scope) when called by an agent actor.
+   */
+  assertAgentAccessForCommand(commandId: string, parsed: Record<string, unknown>): void {
+    this.core.assertAgentsNotDisabled();
+    const touched = this.collectTouchedSpacesForCommand(commandId, parsed);
     for (const spaceId of touched) {
       this.core.assertAgentsAllowedForAgent(spaceId);
     }

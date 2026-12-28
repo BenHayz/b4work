@@ -9,7 +9,7 @@ By default, B4Work keeps everything inside `~/.b4work` in your home folder (for 
 - `state.sqlite` — your Spaces, items, comments, pages, cycles, habits, focus sessions, and History
 - `files/` — pictures and files attached to your items and pages
 - `backups/` — automatic daily verified backups of your database
-- `daemon.token` (and `email.password`, if you use Email) — private `0600` files kept out of the database, backups, exports, and logs
+- `daemon.token` (plus `email.password` if you use Email, and `backup.key` if you encrypt off-site backup copies) — private `0600` files kept out of the database, backups, exports, and logs
 
 > [!WARNING]
 > **Never sync `~/.b4work` itself** with Dropbox, iCloud Drive, OneDrive, or Google Drive. It holds your live SQLite database and private token/password files. Use **Copies in another folder** instead.
@@ -19,7 +19,7 @@ By default, B4Work keeps everything inside `~/.b4work` in your home folder (for 
 B4Work automatically saves a verified SQLite backup once a day in `~/.b4work/backups` (keeping the last 14 backup days).
 
 - **Restore a backup:** Open *Settings → Backups* to inspect, verify, or restore any backup. B4Work saves a safety copy of your current workspace first and checks the backup before switching, so a failed restore changes nothing.
-- **Copies in another folder:** Under *Settings → Backups → Copies in another folder*, pick a folder on a cloud drive or USB stick. B4Work copies verified backups and attached files into a subfolder named after this computer and leaves copies there until you delete them.
+- **Copies in another folder:** Under *Settings → Backups → Copies in another folder*, pick a folder on a cloud drive or USB stick. B4Work copies verified backups and attached files into a subfolder named after this computer and leaves copies there until you delete them. You can also turn on **Encrypt the copies** to protect those cloud copies (including pictures, files, and their names) with a password while keeping local backups on this computer unencrypted.
 
 ## Moving to a new computer
 

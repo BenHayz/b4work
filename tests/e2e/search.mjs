@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startApp } from "./support/app.mjs";
-import { waitUntil } from "./support/lists.mjs";
+import { shows, waitUntil } from "./support/lists.mjs";
 
 /** The parts of the search window. */
 function searchOf(page) {
@@ -41,10 +41,10 @@ test("the search finds things, goes to places, and adds what isn't there yet", a
 
   // What was open is the first thing to go back to
   await open();
-  assert.match(await search.getByRole("option").first().innerText(), /Draw the logo/);
+  await shows(() => search.getByRole("option").first().innerText(), /Draw the logo/);
   await field.fill("teal");
   await search.getByText("In a comment: In teal, please").waitFor();
-  assert.equal(await search.locator("mark").innerText(), "teal");
+  await shows(() => search.locator("mark").innerText(), "teal");
 
   await page.keyboard.press("ControlOrMeta+Enter");
   const planned = page.getByRole("status").filter({ hasText: 'Scheduled "Draw the logo"' });
@@ -91,7 +91,7 @@ test("the search leaves everything as it was when someone closes it", async (t) 
   await page.getByText("Paint the fence").waitFor();
 
   await open();
-  assert.equal(await field.inputValue(), "");
+  await shows(() => field.inputValue(), "");
   await page.mouse.click(20, 400);
   await search.waitFor({ state: "detached" });
   await open();
@@ -230,7 +230,7 @@ test("searching, adding and a new Space work on a phone", async (t) => {
   const found = search.getByRole("option", { name: title });
   await found.waitFor();
   // The word is in the second line of a long title
-  assert.ok(await found.locator("mark").isVisible());
+  await shows(() => found.locator("mark").isVisible(), true);
   const { width } = await search.boundingBox();
   assert.ok(width <= 390, `The window is ${width}px wide`);
   await search.getByRole("button", { name: "Close" }).tap();

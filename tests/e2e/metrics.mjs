@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asAgent } from "./support/agents.mjs";
 import { startApp } from "./support/app.mjs";
+import { shows } from "./support/lists.mjs";
 
 const TODAY = "2026-12-22";
 const YESTERDAY = "2026-12-21";
@@ -39,7 +40,8 @@ test("the numbers lead to the days and items behind them", async (t) => {
 
   await page.getByRole("button", { name: "Compare flour prices" }).click();
   const panel = page.getByRole("complementary", { name: "Item", exact: true });
-  assert.equal(await panel.getByLabel("Item title").inputValue(), "Compare flour prices");
+  await panel.waitFor();
+  await shows(() => panel.getByLabel("Item title").inputValue(), "Compare flour prices");
   await panel.getByRole("button", { name: "Close the item" }).click();
 
   // Time can be added for the days before, and what someone picked stays picked

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { asAgent } from "./support/agents.mjs";
 import { startApp } from "./support/app.mjs";
-import { waitUntil } from "./support/lists.mjs";
+import { shows, waitUntil } from "./support/lists.mjs";
 
 /** Opens a new item of the Work Space in the panel. */
 async function openPanel(t, item, { preset = "custom", phone } = {}) {
@@ -123,7 +123,7 @@ test("what someone and an agent write at the same time is kept", async (t) => {
   await problem.getByRole("button", { name: "Choose..." }).click();
   const dialog = page.getByRole("dialog", { name: "Which lines do you want to keep?" });
   const theirs = dialog.getByRole("region", { name: "Claude Code wrote" });
-  assert.equal((await theirs.innerText()).split("\n").at(-1), "Pack the stove.");
+  await shows(async () => (await theirs.innerText()).split("\n").at(-1), "Pack the stove.");
   await dialog.getByRole("button", { name: "Keep mine" }).click();
   await isSaved("Take the ferry at 8.\n\nPack the tent. Buy gas. And matches.");
   await problem.waitFor({ state: "detached" });
@@ -137,7 +137,7 @@ test("a page named in the notes opens, and is created when there is none", async
   );
   await panel.getByRole("button", { name: "Packing list" }).click();
   await page.waitForURL(/\/pages\?page=/);
-  assert.equal(await page.getByLabel("Page title").inputValue(), "Packing list");
+  await shows(() => page.getByLabel("Page title").inputValue(), "Packing list");
   const { pages } = await api("GET", "/api/pages");
   assert.equal(pages.filter((p) => p.title === "Packing list").length, 1);
 });
@@ -225,16 +225,13 @@ test("in a half-screen window, an open item overlays the page and updates its re
   const edge = page.getByRole("separator", { name: "Width of the item" });
 
   // At 1280 with 256px sidebar, room beside sidebar is 1024 -> max item width is 640
-  assert.equal(await edge.getAttribute("aria-valuemax"), "640");
-  assert.equal(await edge.getAttribute("aria-valuenow"), "384");
+  await shows(() => edge.getAttribute("aria-valuemax"), "640");
+  await shows(() => edge.getAttribute("aria-valuenow"), "384");
 
   // At 900 with sidebar open, room is 644 (< 768) -> item overlays, main keeps full 644px
   await page.setViewportSize({ width: 900, height: 860 });
-  await waitUntil(
-    () => panel.getAttribute("data-overlay"),
-    (value) => value === "true",
-  );
-  assert.equal(await edge.count(), 0);
+  await shows(() => panel.getAttribute("data-overlay"), "true");
+  await shows(() => edge.count(), 0);
   const mainBox = await page.getByRole("main").boundingBox();
   assert.equal(Math.round(mainBox.width), 644);
   const overflow = await page.evaluate(
@@ -248,8 +245,8 @@ test("in a half-screen window, an open item overlays the page and updates its re
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
   await page.getByRole("button", { name: "Plan the trip", exact: true }).click();
   await panel.waitFor();
-  assert.equal(await panel.getAttribute("data-overlay"), null);
-  assert.equal(await edge.getAttribute("aria-valuemax"), "516");
+  await shows(() => panel.getAttribute("data-overlay"), null);
+  await shows(() => edge.getAttribute("aria-valuemax"), "516");
 });
 
 test("a day can be typed, and only counts once it is complete", async (t) => {
@@ -261,7 +258,7 @@ test("a day can be typed, and only counts once it is complete", async (t) => {
   await page.keyboard.type("2027");
   await page.keyboard.press("Escape");
   await day.and(page.locator(":focus")).waitFor({ state: "detached" });
-  assert.equal(await day.inputValue(), "");
+  await shows(() => day.inputValue(), "");
   assert.equal(await panel.count(), 1);
 
   await day.focus();
@@ -333,9 +330,9 @@ test("the menu with more actions works with the keyboard", async (t) => {
   await panel.getByRole("menuitem", { name: "Duplicate" }).waitFor();
   await page.waitForFunction(() => document.activeElement.textContent === "Duplicate");
   await page.keyboard.press("ArrowUp");
-  assert.equal(await focused(), "Delete");
+  await shows(focused, "Delete");
   await page.keyboard.press("ArrowUp");
-  assert.equal(await focused(), "Archive");
+  await shows(focused, "Archive");
 
   // Escape closes the menu, and not the panel around it
   await page.keyboard.press("Escape");
@@ -458,6 +455,15 @@ test("typing on after an open item is deleted elsewhere runs no shortcuts, keeps
 
   // Clicking Restore brings the item back and saves what the user wrote before deletion
   await panel.getByRole("button", { name: "Restore" }).click();
-  await waitUntil(readItem, (item) => item.description.includes("Start by sanding it do"));
+  await waitUntil(
+    async () => {
+      try {
+        return await readItem();
+      } catch {
+        return null;
+      }
+    },
+    (item) => Boolean(item?.description.includes("Start by sanding it do")),
+  );
   await panel.getByText("Start by sanding it do").waitFor();
 });

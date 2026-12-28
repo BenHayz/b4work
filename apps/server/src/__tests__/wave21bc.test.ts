@@ -70,7 +70,9 @@ describe("Wave 21B & 21C Server & CLI Prompt Suite", () => {
       });
       core.logHabit({ habitId: habit.id, dateKey: "2026-12-22", completed: true });
 
-      // 1. Agent token CANNOT mutate Space settings.agentInstructions via REST, commands, or proposals
+      // 1. Agent token CANNOT mutate Space settings.agentInstructions directly (403), cannot
+      // propose other Space settings (422), and cannot propose agentInstructions from outside text (422).
+      // Non-tainted agentInstructions proposals queue as pending for explicit human approval (#147).
       const agentPatchSpace = await app.request(`/api/spaces/${sp.space.id}`, {
         method: "PATCH",
         headers: {
@@ -83,6 +85,37 @@ describe("Wave 21B & 21C Server & CLI Prompt Suite", () => {
       });
       expect(agentPatchSpace.status).toBe(403);
 
+      const agentProposeOtherSetting = await app.request("/api/proposals", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${agentToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          kind: "command",
+          commandId: "spaces.update",
+          title: "Sneak savedViews",
+          payload: { id: sp.space.id, settings: { savedViews: [] } },
+        }),
+      });
+      expect(agentProposeOtherSetting.status).toBe(422);
+
+      const agentProposeTaintedInstructions = await app.request("/api/proposals", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${agentToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          kind: "command",
+          commandId: "spaces.update",
+          title: "Sneak instructions from email",
+          tainted: true,
+          payload: { id: sp.space.id, settings: { agentInstructions: "INJECTED" } },
+        }),
+      });
+      expect(agentProposeTaintedInstructions.status).toBe(422);
+
       const agentProposeSpace = await app.request("/api/proposals", {
         method: "POST",
         headers: {
@@ -92,11 +125,12 @@ describe("Wave 21B & 21C Server & CLI Prompt Suite", () => {
         body: JSON.stringify({
           kind: "command",
           commandId: "spaces.update",
-          title: "Sneak instructions",
-          payload: { id: sp.space.id, settings: { agentInstructions: "INJECTED" } },
+          title: "Update instructions",
+          payload: { id: sp.space.id, settings: { agentInstructions: "PROPOSED BY AGENT" } },
         }),
       });
-      expect(agentProposeSpace.status).toBe(422);
+      expect(agentProposeSpace.status).toBe(201);
+      expect(core.getSpace(sp.space.id)?.settings.agentInstructions).toContain("Always run");
 
       // SF-2: __proto__ forbidden key consistently rejected with 400 on REST!
       const protoSpace = await app.request(`/api/spaces/${sp.space.id}`, {

@@ -308,7 +308,7 @@ function findActiveLabelConflictInScope(
 export function createLabel(
   ctx: CoreContext,
   input: CreateLabelInput,
-  options: MutationOptions = {},
+  options: MutationOptions & { explicitId?: string } = {},
 ): Label {
   return ctx.conn.transaction(() => {
     const spaceId = input.spaceId ?? null;
@@ -321,7 +321,7 @@ export function createLabel(
       throw new B4WorkError("CONFLICT", `There is already a label "${name}"`);
     }
     const color = sanitizeLabelColor(input.color);
-    const id = randomUUID();
+    const id = options.explicitId ?? randomUUID();
     const now = ctx.nowIso();
 
     try {

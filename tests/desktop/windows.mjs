@@ -161,7 +161,8 @@ test("the menus lead to what they say", async (t) => {
   await choose("Edit", "Find…");
   const findBox = main.getByRole("searchbox", { name: "Find on page" });
   await findBox.waitFor();
-  await main.keyboard.type("Settings");
+  await until("find box is focused", () => findBox.evaluate((el) => document.activeElement === el));
+  await findBox.fill("Settings");
   assert.equal(await findBox.inputValue(), "Settings");
   await main.getByText(/^\d+\/\d+$/).waitFor();
   await choose("Edit", "Find Next");
@@ -349,7 +350,7 @@ test("links open where they belong", async (t) => {
 });
 
 test("the app remembers what someone chooses in the settings", async (t) => {
-  const { app, dataDir, main } = await open(t);
+  const { app, asked, dataDir, main, pickFolderWith } = await open(t);
   const stored = () => JSON.parse(readFileSync(join(dataDir, "desktop/settings.json"), "utf8"));
   const { addKeys } = stored();
   const works = (keys) =>
@@ -364,4 +365,17 @@ test("the app remembers what someone chooses in the settings", async (t) => {
   await main.getByRole("switch", { name: "Add from any app" }).click();
   await until("the keys are off", async () => !(await works(addKeys)));
   assert.deepEqual(stored(), { addKeys: null, theme: "light" });
+
+  // Choosing a backup copy folder opens the desktop app's own dialog, never server-side osascript (#34)
+  const chosenCopiesDir = join(dataDir, "backup-copies");
+  await pickFolderWith(chosenCopiesDir);
+  await main.getByRole("link", { name: "Backups" }).click();
+  await main.getByRole("button", { name: "Choose…" }).click();
+  await until("the folder field gets the chosen path", async () => {
+    const value = await main.getByRole("textbox", { name: "Folder for copies" }).inputValue();
+    return value === chosenCopiesDir;
+  });
+  assert.ok(
+    (await asked()).some((entry) => entry.includes("Choose folder for B4Work backup copies")),
+  );
 });

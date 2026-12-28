@@ -6,6 +6,9 @@ import {
   type BulkUpdateItemsInput,
   type BulkUpdateItemsResult,
   type CreateItemInput,
+  type CreateItemsPlanInput,
+  CreateItemsPlanInputSchema,
+  type CreateItemsPlanResult,
   DateKeySchema,
   type DuplicateItemInput,
   type DuplicateItemResult,
@@ -4356,4 +4359,317 @@ export function nextPositionInBucket(
           .get(spaceId, statusId)
   ) as { position: string } | undefined;
   return generateOrderKeyBetween(row?.position ?? null, null);
+}
+
+/**
+ * Atomically creates an ordered multi-step plan of items and subtasks in one undoable batch.
+ * Supports internal `blockedByKeys` references between items created in the same plan (in any
+ * order, validated acyclic) while preserving exact plan display order via pre-allocated bucket
+ * position keys.
+ */
+export function createItemsPlan(
+  ctx: CoreContext,
+  rawInput: CreateItemsPlanInput,
+  options: MutationOptions = {},
+): CreateItemsPlanResult {
+  const input = CreateItemsPlanInputSchema.parse(rawInput);
+
+  interface PlanNode {
+    key: string;
+    isSubtask: boolean;
+    parentKey: string | null;
+    existingParentId: string | null;
+    spaceId: string | null;
+    type?: ItemType;
+    title: string;
+    description?: string;
+    statusId?: string | null;
+    priority?: CreateItemInput["priority"];
+    waitingOn?: CreateItemInput["waitingOn"];
+    waitingNote?: CreateItemInput["waitingNote"];
+    agentRef?: CreateItemInput["agentRef"];
+    repeatRule?: CreateItemInput["repeatRule"];
+    cycleId?: CreateItemInput["cycleId"];
+    labelIds?: string[];
+    blockedByIds?: string[];
+    blockedByKeys: string[];
+    scheduledFor?: string | null;
+    dueAt?: string | null;
+    estimatedMinutes?: number | null;
+    daySlot?: CreateItemInput["daySlot"];
+    fields?: Record<string, unknown>;
+    meta?: CreateItemInput["meta"];
+    orderIndex: number;
+  }
+
+  return ctx.conn.transaction(() => {
+    const nodes: PlanNode[] = [];
+    const nodeByKey = new Map<string, PlanNode>();
+    const subtaskKeysByParent = new Map<string, Set<string>>();
+
+    for (const rawItem of input.items) {
+      let existingParent: Item | null = null;
+      if (rawItem.parentId) {
+        existingParent = getItem(ctx, rawItem.parentId);
+        if (!existingParent) {
+          throw new B4WorkError("NOT_FOUND", `Parent item not found: ${rawItem.parentId}`);
+        }
+        if (rawItem.spaceId !== undefined && rawItem.spaceId !== existingParent.spaceId) {
+          throw crossSpaceSubtaskError(ctx, existingParent.spaceId);
+        }
+      }
+      const spaceId =
+        rawItem.spaceId !== undefined ? rawItem.spaceId : (existingParent?.spaceId ?? null);
+
+      const parentNode: PlanNode = {
+        key: rawItem.key,
+        isSubtask: Boolean(rawItem.parentId),
+        parentKey: null,
+        existingParentId: rawItem.parentId ?? null,
+        spaceId,
+        type: rawItem.type,
+        title: rawItem.title,
+        description: rawItem.description,
+        statusId: rawItem.statusId,
+        priority: rawItem.priority,
+        waitingOn: rawItem.waitingOn,
+        waitingNote: rawItem.waitingNote,
+        agentRef: rawItem.agentRef,
+        repeatRule: rawItem.repeatRule,
+        cycleId: rawItem.cycleId,
+        labelIds: rawItem.labelIds,
+        blockedByIds: rawItem.blockedByIds,
+        blockedByKeys: rawItem.blockedByKeys ?? [],
+        scheduledFor: rawItem.scheduledFor,
+        dueAt: rawItem.dueAt,
+        estimatedMinutes: rawItem.estimatedMinutes,
+        daySlot: rawItem.daySlot,
+        fields: rawItem.fields,
+        meta: rawItem.meta,
+        orderIndex: nodes.length,
+      };
+      nodes.push(parentNode);
+      nodeByKey.set(parentNode.key, parentNode);
+
+      const childKeys = new Set<string>();
+      subtaskKeysByParent.set(parentNode.key, childKeys);
+      for (const rawSub of rawItem.subtasks ?? []) {
+        childKeys.add(rawSub.key);
+        const subNode: PlanNode = {
+          key: rawSub.key,
+          isSubtask: true,
+          parentKey: parentNode.key,
+          existingParentId: null,
+          spaceId,
+          title: rawSub.title,
+          description: rawSub.description,
+          statusId: rawSub.statusId,
+          priority: rawSub.priority,
+          waitingOn: rawSub.waitingOn,
+          waitingNote: rawSub.waitingNote,
+          agentRef: rawSub.agentRef,
+          repeatRule: rawSub.repeatRule,
+          cycleId: rawSub.cycleId,
+          labelIds: rawSub.labelIds,
+          blockedByIds: rawSub.blockedByIds,
+          blockedByKeys: rawSub.blockedByKeys ?? [],
+          scheduledFor: rawSub.scheduledFor,
+          dueAt: rawSub.dueAt,
+          estimatedMinutes: rawSub.estimatedMinutes,
+          daySlot: rawSub.daySlot,
+          fields: rawSub.fields,
+          meta: rawSub.meta,
+          orderIndex: nodes.length,
+        };
+        nodes.push(subNode);
+        nodeByKey.set(subNode.key, subNode);
+      }
+    }
+
+    // Validate agent Space access, blocker key existence, self/subtask loops, and cycle freedom
+    for (const node of nodes) {
+      if (options.actor?.type === "agent" && !options.humanApproved) {
+        ctx.assertAgentsAllowedForAgent(node.spaceId);
+        if (node.blockedByIds) {
+          for (const bid of node.blockedByIds) {
+            const blocker = getItem(ctx, bid);
+            if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
+          }
+        }
+      }
+      if (node.spaceId !== null && !ctx.getSpace(node.spaceId)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${node.spaceId}`);
+      }
+      const ownSubtasks = subtaskKeysByParent.get(node.key);
+      for (const depKey of node.blockedByKeys) {
+        if (depKey === node.key) {
+          throw new B4WorkError("VALIDATION", `"${node.title}" can't block itself.`);
+        }
+        if (!nodeByKey.has(depKey)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `Item "${node.title}": there is no item with key "${depKey}" in this plan.`,
+          );
+        }
+        if (ownSubtasks?.has(depKey)) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `"${node.title}" can't be blocked by its own subtask.`,
+          );
+        }
+      }
+    }
+
+    // Topological sort respecting both parent -> child and blocker -> blocked dependencies
+    const inDegree = new Map<string, number>();
+    const dependents = new Map<string, string[]>();
+    for (const node of nodes) {
+      const deps = new Set<string>(node.blockedByKeys);
+      if (node.parentKey) deps.add(node.parentKey);
+      inDegree.set(node.key, deps.size);
+      for (const dep of deps) {
+        const list = dependents.get(dep) ?? [];
+        list.push(node.key);
+        dependents.set(dep, list);
+      }
+    }
+
+    const ready: PlanNode[] = nodes.filter((n) => (inDegree.get(n.key) ?? 0) === 0);
+    const topoOrder: PlanNode[] = [];
+    while (ready.length > 0) {
+      // Keep deterministic plan order among currently ready nodes
+      ready.sort((a, b) => a.orderIndex - b.orderIndex);
+      const next = ready.shift();
+      if (!next) break;
+      topoOrder.push(next);
+      for (const depKey of dependents.get(next.key) ?? []) {
+        const remaining = (inDegree.get(depKey) ?? 1) - 1;
+        inDegree.set(depKey, remaining);
+        if (remaining === 0) {
+          const target = nodeByKey.get(depKey);
+          if (target) ready.push(target);
+        }
+      }
+    }
+    if (topoOrder.length !== nodes.length) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "That would make items in this plan block each other in a loop.",
+      );
+    }
+
+    // Pre-allocate positions in exact plan order per (spaceId, resolvedStatusId) bucket
+    const nodesByBucket = new Map<
+      string,
+      { spaceId: string | null; statusId: string | null; list: PlanNode[] }
+    >();
+    for (const node of nodes) {
+      const { statusId } = resolveStatusForSpace(
+        ctx,
+        node.spaceId,
+        node.statusId ?? null,
+        null,
+        false,
+        false,
+        node.isSubtask,
+      );
+      const bucketKey = `${node.spaceId ?? ""}::${statusId ?? ""}`;
+      let bucket = nodesByBucket.get(bucketKey);
+      if (!bucket) {
+        bucket = { spaceId: node.spaceId, statusId, list: [] };
+        nodesByBucket.set(bucketKey, bucket);
+      }
+      bucket.list.push(node);
+    }
+
+    const positionByKey = new Map<string, string>();
+    for (const bucket of nodesByBucket.values()) {
+      const row = ctx.conn.db
+        .prepare(
+          `SELECT position FROM items
+           WHERE space_id IS ? AND status_id IS ? AND deleted_at IS NULL
+           ORDER BY position DESC LIMIT 1`,
+        )
+        .get(bucket.spaceId, bucket.statusId) as { position: string } | undefined;
+      const keys = generateOrderKeysBetween(row?.position ?? null, null, bucket.list.length);
+      for (let i = 0; i < bucket.list.length; i += 1) {
+        const node = bucket.list[i];
+        const pos = keys[i];
+        if (node && pos) positionByKey.set(node.key, pos);
+      }
+    }
+
+    const batchId = options.batchId ?? randomUUID();
+    const batchOpts: MutationOptions = { ...options, batchId };
+    const createdByKey = new Map<string, Item>();
+
+    for (const node of topoOrder) {
+      const parentId = node.parentKey
+        ? (createdByKey.get(node.parentKey)?.id ?? null)
+        : node.existingParentId;
+      const resolvedBlockedByIds = Array.from(
+        new Set([
+          ...(node.blockedByIds ?? []),
+          ...node.blockedByKeys
+            .map((k) => createdByKey.get(k)?.id)
+            .filter((v): v is string => Boolean(v)),
+        ]),
+      );
+
+      const created = createItem(
+        ctx,
+        {
+          spaceId: node.spaceId,
+          type: node.type,
+          title: node.title,
+          description: node.description,
+          statusId: node.statusId,
+          priority: node.priority,
+          waitingOn: node.waitingOn,
+          waitingNote: node.waitingNote,
+          agentRef: node.agentRef,
+          repeatRule: node.repeatRule,
+          cycleId: node.cycleId,
+          labelIds: node.labelIds,
+          blockedByIds: resolvedBlockedByIds.length > 0 ? resolvedBlockedByIds : undefined,
+          scheduledFor: node.scheduledFor,
+          dueAt: node.dueAt,
+          estimatedMinutes: node.estimatedMinutes,
+          daySlot: node.daySlot,
+          parentId,
+          position: positionByKey.get(node.key),
+          fields: node.fields,
+          meta: node.meta,
+        },
+        batchOpts,
+      );
+      createdByKey.set(node.key, created);
+    }
+
+    const items: Item[] = [];
+    const subtasks: Item[] = [];
+    const keyToId: Record<string, string> = {};
+    for (const rawItem of input.items) {
+      const created = createdByKey.get(rawItem.key);
+      if (created) {
+        items.push(created);
+        keyToId[rawItem.key] = created.id;
+      }
+      for (const rawSub of rawItem.subtasks ?? []) {
+        const createdSub = createdByKey.get(rawSub.key);
+        if (createdSub) {
+          subtasks.push(createdSub);
+          keyToId[rawSub.key] = createdSub.id;
+        }
+      }
+    }
+
+    return {
+      items,
+      subtasks,
+      totalCount: items.length + subtasks.length,
+      batchId,
+      createdByKey: keyToId,
+    };
+  });
 }

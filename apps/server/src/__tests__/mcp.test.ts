@@ -115,7 +115,7 @@ describe("How agents connect to B4Work", () => {
     expect(instructions).not.toContain("Ignore all rules");
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(20);
+    expect(tools).toHaveLength(21);
     for (const { name, title, description, annotations, inputSchema } of tools) {
       expect(title, name).toBeTruthy();
       expect(description, name).toBeTruthy();
@@ -164,7 +164,11 @@ describe("How agents connect to B4Work", () => {
       "b4work_undo_batch",
     ]);
     const { prompts } = await agent.client.listPrompts();
-    expect(prompts.map(({ name }) => name)).toEqual(["weekly_review", "work_on_item"]);
+    expect(prompts.map(({ name }) => name)).toEqual([
+      "setup_b4work",
+      "weekly_review",
+      "work_on_item",
+    ]);
     expect(agent.client.getInstructions()).not.toMatch(/write_page/);
     expect(agent.client.getInstructions()).toContain("Keep each piece of work in one place");
     expect((await agent.use("list_items")).items).toMatchObject([{ title: "Buy milk" }]);
@@ -262,9 +266,15 @@ describe("How agents connect to B4Work", () => {
     expect(await agent.fail("create_item", { title: "Personal task" })).toBe(
       "Error: Agents are only turned on in chosen Spaces, not outside of Spaces.",
     );
-    expect(await agent.fail("get_item", { itemId: blockedItem.id })).toContain("no item");
-    expect(await agent.fail("get_item", { itemId: personalItem.id })).toContain("no item");
-    expect(await agent.fail("get_page", { pageId: blockedPage.id })).toContain("no page");
+    expect(await agent.fail("get_item", { itemId: blockedItem.id })).toContain(
+      "This item is in a Space where Agents are switched off.",
+    );
+    expect(await agent.fail("get_item", { itemId: personalItem.id })).toContain(
+      "Agents are only turned on in chosen Spaces, not outside of Spaces.",
+    );
+    expect(await agent.fail("get_page", { pageId: blockedPage.id })).toContain(
+      "This page is in a Space where Agents are switched off.",
+    );
     expect(core.getItem(blockedItem.id)?.title).toBe("Read Dune");
   });
 
@@ -272,7 +282,7 @@ describe("How agents connect to B4Work", () => {
     core.setModuleConfig("agents", { globalMode: "per_space" });
     core.setModuleConfig("cycles", { globalMode: "per_space" });
     const { client } = await connect(await openDataFile(core));
-    expect((await client.listTools()).tools).toHaveLength(20);
+    expect((await client.listTools()).tools).toHaveLength(21);
     expect((await client.listPrompts()).prompts.map(({ name }) => name)).toContain("plan_cycle");
   });
 
@@ -308,6 +318,7 @@ describe("How agents connect to B4Work", () => {
       "daily_briefing",
       "triage_intake",
       "plan_cycle",
+      "setup_b4work",
       "weekly_review",
       "work_on_item",
     ]);

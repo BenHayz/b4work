@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import {
   type Actor,
   ActorTypeSchema,
+  ApproveProposalInputSchema,
   ApproveSafeProposalsInputSchema,
   B4WORK_VERSION,
   type BackupOffsiteSyncResult,
@@ -17,17 +18,21 @@ import {
   CalendarIcsQuerySchema,
   CreateProposalInputSchema,
   CreateSmartViewInputSchema,
+  countOf,
   DateKeySchema,
   DeleteOlderBackupsInputSchema,
   describeValidationError,
   EmailSetupInputSchema,
+  EnableBackupEncryptionInputSchema,
   HabitHistoryQuerySchema,
+  InspectUnencryptedOffsiteInputSchema,
   ListEventsQuerySchema,
   ListHabitsQuerySchema,
   ListHistoryQuerySchema,
   ListItemsQuerySchema,
   ListPagesQuerySchema,
   ListTrashQuerySchema,
+  MAX_DIRECT_AGENT_PLAN_ITEMS,
   MAX_FILE_BYTES,
   MergeLabelsInputSchema,
   ModuleIdSchema,
@@ -53,6 +58,7 @@ import {
   UpdateRoutineInputSchema,
   UpdateSmartViewInputSchema,
   UpdateT3SettingsInputSchema,
+  VerifyBackupInputSchema,
   WeeklyReviewQuerySchema,
   WorkOnItemInputSchema,
   WorkspaceImportInputSchema,
@@ -62,6 +68,7 @@ import {
   addFile,
   type B4WorkCore,
   B4WorkError,
+  type BackupsDoneEvent,
   browseBackupsInFolderAsync,
   buildWorkspaceJsonExport,
   buildWorkspaceMarkdownExport,
@@ -74,6 +81,8 @@ import {
   DEFAULT_ACTOR,
   deleteOlderLocalBackups,
   deleteSqliteBackup,
+  disableOffsiteBackupEncryption,
+  enableOffsiteBackupEncryption,
   exportVaultMirror,
   type FindBackupOptions,
   findBackup,
@@ -89,20 +98,24 @@ import {
   getStoredFilesTotals,
   importVaultMirror,
   inspectSpaceGitRepo,
+  inspectUnencryptedOffsiteCopiesAsync,
   isB4WorkError,
+  isFileReadableByAgent,
   isSafeComputerSubdirName,
   isValidBackupFilename,
   listBackups,
   type MutationOptions,
+  type OffsiteBackupSyncSession,
   type PageUpdateEffects,
   previewWorkspaceImport,
   readBackupStatus,
   recordBackupFailure,
   resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
-  syncBackupsToOffsiteDir,
+  startOffsiteBackupSync,
   syncIcsToCore,
   tooLarge,
+  validateBackupOffsiteSetupDirAsync,
   verifySqliteBackup,
 } from "@b4work/core";
 import { Hono, type MiddlewareHandler } from "hono";
@@ -110,7 +123,7 @@ import { matchedRoutes } from "hono/route";
 import { streamSSE } from "hono/streaming";
 import { ZodError, ZodRealError, z } from "zod";
 import type { AgentConnector } from "./agentConnections.ts";
-import { AGENT_COMMAND_IDS, AGENT_ROUTES } from "./agentPolicy.ts";
+import { AGENT_COMMAND_IDS, AGENT_ROUTES, isAgentAskFreeCommand } from "./agentPolicy.ts";
 import {
   filterBootstrapForAgent,
   filterItemBacklinksForAgent,
@@ -171,6 +184,8 @@ export interface CreateAppOptions {
    * Bearer token. Defaults to loopback-only daemons (`allowAutoCookie`); never for network binds.
    */
   allowDevViteOrigin?: boolean;
+  /** Local Vite dev server port to trust when `allowDevViteOrigin` is true (default 5173). */
+  devVitePort?: number | string;
   /** Aborted on daemon shutdown so open SSE connections close cleanly */
   shutdownSignal?: AbortSignal;
   /** Reads the user's mailbox, once they connect one */
@@ -196,10 +211,14 @@ export interface CreateAppOptions {
   gitRunner?: GitCommandRunner;
   /** Optional injectable native folder picker for testing off-site backup selection */
   pickBackupFolder?: () => Promise<string | null>;
+  /** Disables server-side OS dialogs (such as macOS `osascript` folder pickers). */
+  noDialogs?: boolean;
   /** Optional home directory override for testing off-site cloud folder detection */
   backupHomeDir?: string;
   /** Optional platform override for testing off-site cloud folder detection */
   backupPlatform?: NodeJS.Platform;
+  /** How long HTTP sync waits for attached files before returning live background progress (default 1500ms). */
+  offsiteFilesWaitMs?: number;
 }
 
 /** How many come with an item. The newest say most. */
@@ -210,6 +229,12 @@ const execFileAsync = promisify(execFile);
 async function defaultMacOsPickBackupFolder(
   mode: "copy" | "browse" = "copy",
 ): Promise<string | null> {
+  if (process.env.B4WORK_NO_DIALOGS === "1" || process.env.VITEST === "true") {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Folder picker is turned off in this copy. Enter the path directly.",
+    );
+  }
   if (process.platform !== "darwin") {
     throw new B4WorkError("VALIDATION", "Native folder picker is only available on macOS");
   }
@@ -265,13 +290,159 @@ function agentForbidden(attempt: string): B4WorkError {
 function enforceAgentBulkLimits(
   principal: RequestPrincipal | undefined,
   ids: readonly string[],
+  core?: B4WorkCore,
+  batchId?: string | null,
 ): void {
   if (principal !== "agent") return;
-  const uniqueCount = new Set(ids).size;
-  if (ids.length > AGENT_MAX_BULK_UPDATE_ITEMS || uniqueCount > AGENT_MAX_BULK_UPDATE_ITEMS) {
+  const incomingIds = new Set(ids);
+  if (ids.length > AGENT_MAX_BULK_UPDATE_ITEMS || incomingIds.size > AGENT_MAX_BULK_UPDATE_ITEMS) {
     throw new B4WorkError(
       "FORBIDDEN",
       `Scoped agent token is limited to ${AGENT_MAX_BULK_UPDATE_ITEMS} items per direct bulk update; submit a proposal for larger batches`,
+    );
+  }
+  if (core && batchId) {
+    const priorRows = core.conn.db
+      .prepare(
+        `SELECT DISTINCT entity_id FROM event_log
+         WHERE batch_id = ? AND actor_type = 'agent'
+           AND entity_type = 'item' AND action = 'item.updated'`,
+      )
+      .all(batchId) as Array<{ entity_id: string }>;
+    if (priorRows.length > 0) {
+      const combined = new Set(priorRows.map((r) => r.entity_id));
+      for (const id of incomingIds) combined.add(id);
+      if (combined.size > AGENT_MAX_BULK_UPDATE_ITEMS) {
+        throw new B4WorkError(
+          "FORBIDDEN",
+          `Agents can change at most ${AGENT_MAX_BULK_UPDATE_ITEMS} items directly in one batch (already changed ${priorRows.length}, this would bring it to ${combined.size}); submit a proposal with b4work_propose_action for larger batches`,
+        );
+      }
+    }
+  }
+}
+
+/** Concise plain-language title for a command transparently turned into a proposal in ask-first mode. */
+function describeAgentCommandProposalTitle(
+  core: B4WorkCore,
+  commandId: string,
+  payload: Record<string, unknown>,
+): string {
+  const clipTitle = (raw: string) => (raw.length <= 180 ? raw : `${raw.slice(0, 179)}…`);
+  switch (commandId) {
+    case "items.create": {
+      const title = typeof payload.title === "string" ? payload.title.trim() : "";
+      return clipTitle(title ? `Add "${title}"` : "Add item");
+    }
+    case "items.create_plan": {
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      return clipTitle(`Add ${countOf(items.length, "item")}`);
+    }
+    case "items.duplicate": {
+      const title =
+        typeof payload.title === "string" && payload.title.trim()
+          ? payload.title.trim()
+          : typeof payload.id === "string"
+            ? (core.getItem(payload.id)?.title ?? "")
+            : "";
+      return clipTitle(title ? `Copy "${title}"` : "Copy item");
+    }
+    case "items.instantiate_template": {
+      const title = typeof payload.title === "string" ? payload.title.trim() : "";
+      return clipTitle(title ? `Add "${title}"` : "Add item from template");
+    }
+    case "items.update": {
+      const item = typeof payload.id === "string" ? core.getItem(payload.id) : null;
+      const label = item ? `"${item.title}"` : "item";
+      if (typeof payload.archivedAt === "string" && payload.archivedAt) {
+        return clipTitle(`Archive ${label}`);
+      }
+      if (payload.archivedAt === null && item?.archivedAt) {
+        return clipTitle(`Bring ${label} back from archive`);
+      }
+      if (typeof payload.completedAt === "string" && payload.completedAt) {
+        return clipTitle(`Finish ${label}`);
+      }
+      if (payload.completedAt === null && item?.completedAt) {
+        return clipTitle(`Reopen ${label}`);
+      }
+      if (typeof payload.statusId === "string") {
+        const group = core.getStatus(payload.statusId)?.group;
+        if (group === "done") return clipTitle(`Finish ${label}`);
+        if (group === "canceled") return clipTitle(`Cancel ${label}`);
+      }
+      return clipTitle(`Update ${label}`);
+    }
+    case "items.bulk_update": {
+      const count = Array.isArray(payload.ids) ? new Set(payload.ids).size : 0;
+      const items = countOf(count, "item");
+      const patch =
+        payload.patch && typeof payload.patch === "object"
+          ? (payload.patch as Record<string, unknown>)
+          : {};
+      if (typeof patch.archivedAt === "string" && patch.archivedAt) return `Archive ${items}`;
+      if (patch.archivedAt === null) return `Bring ${items} back from archive`;
+      if (typeof patch.completedAt === "string" && patch.completedAt) return `Finish ${items}`;
+      if (patch.completedAt === null) return `Reopen ${items}`;
+      if (typeof patch.statusId === "string") {
+        const group = core.getStatus(patch.statusId)?.group;
+        if (group === "done") return `Finish ${items}`;
+        if (group === "canceled") return `Cancel ${items}`;
+      }
+      return `Update ${items}`;
+    }
+    case "items.skip_occurrence": {
+      const item = typeof payload.id === "string" ? core.getItem(payload.id) : null;
+      return clipTitle(item ? `Skip "${item.title}"` : "Skip recurring item");
+    }
+    case "pages.create": {
+      const title = typeof payload.title === "string" ? payload.title.trim() : "";
+      return clipTitle(title ? `Add page "${title}"` : "Add page");
+    }
+    case "pages.update": {
+      const page = typeof payload.id === "string" ? core.getPage(payload.id) : null;
+      return clipTitle(page ? `Update page "${page.title}"` : "Update page");
+    }
+    case "pages.upsert_daily_log": {
+      const dateKey = typeof payload.dateKey === "string" ? payload.dateKey : "";
+      return clipTitle(dateKey ? `Update daily log for ${dateKey}` : "Update daily log");
+    }
+    case "habits.log": {
+      const habit = typeof payload.habitId === "string" ? core.getHabit(payload.habitId) : null;
+      const verb = payload.completed === false ? "Uncheck" : "Check off";
+      const days = Array.isArray(payload.dateKeys) ? new Set(payload.dateKeys).size : 1;
+      const suffix = days > 1 ? ` for ${countOf(days, "day")}` : "";
+      return clipTitle(habit ? `${verb} "${habit.title}"${suffix}` : `${verb} habit${suffix}`);
+    }
+    case "agents.finish_work": {
+      const item = typeof payload.itemId === "string" ? core.getItem(payload.itemId) : null;
+      return clipTitle(item ? `Finish "${item.title}"` : "Finish item");
+    }
+    default:
+      return clipTitle(`Run ${commandId}`);
+  }
+}
+
+function enforceAgentPlanLimits(principal: RequestPrincipal | undefined, body: unknown): void {
+  if (principal !== "agent") return;
+  if (!body || typeof body !== "object" || !Array.isArray((body as { items?: unknown }).items)) {
+    return;
+  }
+  let total = 0;
+  for (const item of (body as { items: unknown[] }).items) {
+    total += 1;
+    if (
+      item &&
+      typeof item === "object" &&
+      Array.isArray((item as { subtasks?: unknown }).subtasks)
+    ) {
+      total += (item as { subtasks: unknown[] }).subtasks.length;
+    }
+  }
+  if (total > MAX_DIRECT_AGENT_PLAN_ITEMS) {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      `Scoped agent token is limited to ${MAX_DIRECT_AGENT_PLAN_ITEMS} items (including subtasks) per direct plan; use b4work_propose_action for larger plans`,
     );
   }
 }
@@ -324,7 +495,12 @@ function redactProposalDiffsForAgent(
 ): Record<string, ProposalDiffSummary> {
   const out: Record<string, ProposalDiffSummary> = {};
   for (const [id, summary] of Object.entries(diffs)) {
-    const { textDiffs: _omitTextDiffs, basedOn: _omitBasedOn, ...rest } = summary;
+    const {
+      textDiffs: _omitTextDiffs,
+      fullTexts: _omitFullTexts,
+      basedOn: _omitBasedOn,
+      ...rest
+    } = summary;
     out[id] = {
       ...rest,
       fields: rest.fields.map((f) =>
@@ -483,6 +659,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           hostHeader,
           allowedOrigins: options.allowedOrigins,
           allowDevViteOrigin,
+          devVitePort: options.devVitePort,
         })
       ) {
         return c.json({ error: "Forbidden origin", code: "FORBIDDEN" }, 403);
@@ -921,6 +1098,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
     }
     const modules = core.listEffectiveModules();
+    const agentAccess = core.getAgentAccess();
     return c.json({
       ok: true,
       service: "b4work-daemon",
@@ -929,6 +1107,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       nonDisabledModules: modules
         .filter((m) => m.globalMode !== "disabled")
         .map((m) => m.manifest.id),
+      agentsScope: {
+        mode: agentAccess.globalMode,
+        allowsGlobal: agentAccess.allowsGlobal,
+        partial: !agentAccess.allowsGlobal || agentAccess.closedSpaceCount > 0,
+        closedSpaceCount: agentAccess.closedSpaceCount,
+        globalLevel: agentAccess.globalLevel,
+      },
       activeCommands: commands.listActiveCommands().map((cmd) => cmd.id),
     });
   });
@@ -953,6 +1138,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       dateKey: query.date,
       activeCommands: commands.listActiveCommands(),
       backupHomeDir: options.backupHomeDir,
+      checkOffsiteFilesystem: false,
     });
     if (principal === "agent") {
       return c.json(
@@ -1261,9 +1447,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     ) {
       enforceAgentBulkLimits("agent", (body as { ids: string[] }).ids);
     }
+    if (principal === "agent" && commandId === "items.create_plan") {
+      enforceAgentPlanLimits("agent", body);
+    }
     if (commandId === "items.add_comment") {
       assertAgentCannotPostHumanCommentKind(principal, body);
     }
+    const mutationOpts = resolveMutationOptions(c.req.raw);
     const tracksItemEffects =
       commandId === "items.update" ||
       commandId === "board.reorder_items" ||
@@ -1272,8 +1462,113 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const tracksPageEffects =
       commandId === "pages.update" || commandId === "pages.upsert_daily_log";
     const pageEffects: PageUpdateEffects | undefined = tracksPageEffects ? {} : undefined;
+
+    const buildCommandEffects = () => {
+      const rawEffects = {
+        ...(itemEffects?.endedRepeat ? { endedRepeat: true } : {}),
+        ...((itemEffects?.endedRepeatCount ?? 0) > 0
+          ? { endedRepeatCount: itemEffects?.endedRepeatCount }
+          : {}),
+        ...(itemEffects?.archivedBecauseNoCanceledStatus
+          ? { archivedBecauseNoCanceledStatus: true }
+          : {}),
+        ...(itemEffects?.lastOccurrence ? { lastOccurrence: true } : {}),
+        ...(itemEffects?.textEdit ? { textEdit: itemEffects.textEdit } : {}),
+        ...(pageEffects?.textEdit ? { textEdit: pageEffects.textEdit } : {}),
+        ...((pageEffects?.refactoredPages ?? 0) > 0
+          ? { refactoredPages: pageEffects?.refactoredPages }
+          : {}),
+        ...((pageEffects?.refactoredItems ?? 0) > 0
+          ? { refactoredItems: pageEffects?.refactoredItems }
+          : {}),
+        ...((pageEffects?.refactoredComments ?? 0) > 0
+          ? { refactoredComments: pageEffects?.refactoredComments }
+          : {}),
+        ...((pageEffects?.refactoredTemplates ?? 0) > 0
+          ? { refactoredTemplates: pageEffects?.refactoredTemplates }
+          : {}),
+        ...((pageEffects?.refactoredInstructions ?? 0) > 0
+          ? { refactoredInstructions: pageEffects?.refactoredInstructions }
+          : {}),
+        ...((pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
+          ? { skippedClosedSpaceLinks: pageEffects?.skippedClosedSpaceLinks }
+          : {}),
+      };
+      return Object.keys(rawEffects).length > 0 ? rawEffects : undefined;
+    };
+
+    if (principal === "agent") {
+      const parsed = commands.parseCommandInput(commandId, body);
+      const touched = commands.collectTouchedSpacesForCommand(commandId, parsed);
+      core.assertAgentsNotDisabled();
+      for (const spaceId of touched) {
+        core.assertAgentsAllowedForAgent(spaceId);
+      }
+      const access = core.getAgentAccess();
+      const needsApproval =
+        !isAgentAskFreeCommand(commandId, parsed) &&
+        [...touched].some((spaceId) => access.requiresApprovalFor(spaceId));
+
+      if (needsApproval) {
+        const { parsed: validatedPayload, targetSpaceId } = commands.validateProposalCommand(
+          commandId,
+          body,
+          undefined,
+          { checkAgentAccess: true },
+        );
+        const requestedBy = mutationOpts.actor?.id ?? "mcp-agent";
+        const title = describeAgentCommandProposalTitle(core, commandId, validatedPayload);
+        const outcome = core.submitProposal(
+          {
+            commandId,
+            payload: validatedPayload,
+            spaceId: targetSpaceId,
+            title,
+            requestedBy,
+            kind: "command",
+          },
+          (proposal, execOpts) =>
+            commands.execute(proposal.commandId, proposal.payload, {
+              ...execOpts,
+              ...(itemEffects ? { itemEffects } : {}),
+              ...(pageEffects ? { pageEffects } : {}),
+            }),
+          mutationOpts,
+        );
+        if (outcome.autoApproved) {
+          const effects = buildCommandEffects();
+          return c.json({
+            commandId,
+            result: redactDeepRepoPath(outcome.executionResult),
+            autoApproved: true,
+            batchId: outcome.batchId,
+            ...(effects ? { effects } : {}),
+          });
+        }
+        if (outcome.proposal.status === "failed") {
+          throw new B4WorkError("CONFLICT", outcome.proposal.error ?? "The change failed.");
+        }
+        return c.json(
+          {
+            commandId,
+            queued: true,
+            autoApproved: false,
+            batchId: null,
+            proposal: redactProposalForAgent(outcome.proposal),
+          },
+          202,
+        );
+      }
+
+      if (commandId === "items.bulk_update" && Array.isArray(parsed.ids)) {
+        enforceAgentBulkLimits("agent", parsed.ids as string[], core, mutationOpts.batchId);
+      } else if (commandId === "items.update" && typeof parsed.id === "string") {
+        enforceAgentBulkLimits("agent", [parsed.id], core, mutationOpts.batchId);
+      }
+    }
+
     const result = commands.execute(commandId, body, {
-      ...resolveMutationOptions(c.req.raw),
+      ...mutationOpts,
       ...(itemEffects ? { itemEffects } : {}),
       ...(pageEffects ? { pageEffects } : {}),
     });
@@ -1294,37 +1589,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         });
       }
     }
-    const rawEffects = {
-      ...(itemEffects?.endedRepeat ? { endedRepeat: true } : {}),
-      ...((itemEffects?.endedRepeatCount ?? 0) > 0
-        ? { endedRepeatCount: itemEffects?.endedRepeatCount }
-        : {}),
-      ...(itemEffects?.archivedBecauseNoCanceledStatus
-        ? { archivedBecauseNoCanceledStatus: true }
-        : {}),
-      ...(itemEffects?.lastOccurrence ? { lastOccurrence: true } : {}),
-      ...(itemEffects?.textEdit ? { textEdit: itemEffects.textEdit } : {}),
-      ...(pageEffects?.textEdit ? { textEdit: pageEffects.textEdit } : {}),
-      ...((pageEffects?.refactoredPages ?? 0) > 0
-        ? { refactoredPages: pageEffects?.refactoredPages }
-        : {}),
-      ...((pageEffects?.refactoredItems ?? 0) > 0
-        ? { refactoredItems: pageEffects?.refactoredItems }
-        : {}),
-      ...((pageEffects?.refactoredComments ?? 0) > 0
-        ? { refactoredComments: pageEffects?.refactoredComments }
-        : {}),
-      ...((pageEffects?.refactoredTemplates ?? 0) > 0
-        ? { refactoredTemplates: pageEffects?.refactoredTemplates }
-        : {}),
-      ...((pageEffects?.refactoredInstructions ?? 0) > 0
-        ? { refactoredInstructions: pageEffects?.refactoredInstructions }
-        : {}),
-      ...((pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
-        ? { skippedClosedSpaceLinks: pageEffects?.skippedClosedSpaceLinks }
-        : {}),
-    };
-    const effects = Object.keys(rawEffects).length > 0 ? rawEffects : undefined;
+    const effects = buildCommandEffects();
     return c.json({ commandId, result, ...(effects ? { effects } : {}) });
   });
 
@@ -1418,10 +1683,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
               !access.canAccessSpace(space.id) &&
               (isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup)),
           );
-          if (closed) core.assertAgentsAllowedForAgent(closed.space.id);
+          if (closed) {
+            if (isNamed(closed.space.name, lookup) || closed.space.slug === lookup) {
+              core.assertAgentsAllowedForAgent(closed.space.id);
+            }
+            throw new B4WorkError("MODULE_DISABLED", "Agents are switched off in this Space.", {
+              moduleId: "agents",
+              spaceId: closed.space.id,
+            });
+          }
         }
       }
-      return c.json({ spaces: allowed });
+      return c.json({
+        spaces: allowed,
+        partial: !access.allowsGlobal || access.closedSpaceCount > 0,
+      });
     }
     return c.json({ spaces });
   });
@@ -1821,6 +2097,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       if (spaceId !== undefined) {
         core.assertAgentsAllowedForAgent(spaceId);
       }
+      if (parsed.type === "intake") {
+        core.assertAgentsAllowedForAgent(null);
+      }
       if (typeof parentId === "string") {
         const parent = core.getItem(parentId);
         if (parent) core.assertAgentsAllowedForAgent(parent.spaceId);
@@ -1873,6 +2152,27 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     };
 
     const items = core.listItems(filter);
+    if (isAgent && parsed.idPrefix && items.length === 0) {
+      const hidden = core.conn.db
+        .prepare(
+          `SELECT i.space_id FROM items i
+           LEFT JOIN spaces sp ON sp.id = i.space_id
+           WHERE i.deleted_at IS NULL AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+             AND LOWER(i.id) LIKE ?
+           LIMIT 1`,
+        )
+        .get(`${parsed.idPrefix.toLowerCase()}%`) as { space_id: string | null } | undefined;
+      if (hidden && !core.getAgentAccess().canAccessSpace(hidden.space_id)) {
+        if (hidden.space_id === null) {
+          core.assertAgentsAllowedForAgent(null);
+        }
+        throw new B4WorkError(
+          "MODULE_DISABLED",
+          "This item is in a Space where Agents are switched off.",
+          { moduleId: "agents", spaceId: null },
+        );
+      }
+    }
     const counted =
       parsed.includeCounts === "true"
         ? core.countItemGroups(filter, { dateKey: parsed.date })
@@ -1924,7 +2224,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const rawParent = item.parentId ? core.getItem(item.parentId) : null;
     const parent =
       rawParent && (!access || access.canAccessSpace(rawParent.spaceId)) ? rawParent : null;
-    const blockedBy = filterItems(core.listBlockedByItems(item));
+    const allBlockedBy = core.listBlockedByItems(item);
+    const blockedBy = filterItems(allBlockedBy);
+    const hiddenOpenBlockers = access
+      ? allBlockedBy.filter(
+          (blocker) =>
+            !access.canAccessSpace(blocker.spaceId) &&
+            blocker.deletedAt === null &&
+            blocker.completedAt === null &&
+            blocker.archivedAt === null &&
+            (!blocker.statusId ||
+              !["done", "canceled"].includes(core.getStatus(blocker.statusId)?.group ?? "")),
+        ).length
+      : 0;
     const blocking = filterItems(core.listBlockingItems(item.id));
     const rawCommentsBefore = c.req.query("commentsBefore")?.trim();
     const commentsBefore = rawCommentsBefore || undefined;
@@ -1946,6 +2258,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       subtasks,
       parent,
       blockedBy,
+      ...(hiddenOpenBlockers > 0 ? { hiddenOpenBlockers } : {}),
       blocking,
       comments,
       hasMoreComments,
@@ -2516,6 +2829,33 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       offset: parsed.offset,
     };
     const pages = core.listPages(filter);
+    if (isAgent && pages.length === 0) {
+      const access = core.getAgentAccess();
+      if (parsed.kind === "daily_log" && spaceId === undefined && !access.allowsGlobal) {
+        core.assertAgentsAllowedForAgent(null);
+      }
+      if (parsed.idPrefix) {
+        const hidden = core.conn.db
+          .prepare(
+            `SELECT p.space_id FROM pages p
+             LEFT JOIN spaces sp ON sp.id = p.space_id
+             WHERE p.deleted_at IS NULL AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
+               AND LOWER(p.id) LIKE ?
+             LIMIT 1`,
+          )
+          .get(`${parsed.idPrefix.toLowerCase()}%`) as { space_id: string | null } | undefined;
+        if (hidden && !access.canAccessSpace(hidden.space_id)) {
+          if (hidden.space_id === null) {
+            core.assertAgentsAllowedForAgent(null);
+          }
+          throw new B4WorkError(
+            "MODULE_DISABLED",
+            "This page is in a Space where Agents are switched off.",
+            { moduleId: "agents", spaceId: null },
+          );
+        }
+      }
+    }
     const total = core.countPages(filter);
     const offset = parsed.offset ?? 0;
     const hasMore = offset + pages.length < total;
@@ -3021,12 +3361,17 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({ proposal });
   });
 
-  app.post("/api/proposals/:id/approve", (c) => {
+  app.post("/api/proposals/:id/approve", async (c) => {
     const id = c.req.param("id");
+    const rawBody = await readJsonBody(c.req.raw);
+    const parsedBody = ApproveProposalInputSchema.parse(rawBody);
     const outcome = core.approveProposal(
       id,
       (proposal, execOpts) => commands.execute(proposal.commandId, proposal.payload, execOpts),
-      resolveMutationOptions(c.req.raw),
+      {
+        ...resolveMutationOptions(c.req.raw),
+        ...(parsedBody.planEdits ? { planEdits: parsedBody.planEdits } : {}),
+      },
     );
     return c.json(outcome);
   });
@@ -3402,14 +3747,74 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json(found);
   });
 
+  const offsiteFilesWaitMs = options.offsiteFilesWaitMs ?? 1500;
+  const FILES_STILL_RUNNING = Symbol("files_still_running");
+
+  async function waitForSyncOrReturnProgress(
+    session: OffsiteBackupSyncSession,
+    backupsDone: BackupsDoneEvent,
+  ): Promise<BackupOffsiteSyncResult> {
+    if (backupsDone.totalFiles === 0) {
+      return session.completionPromise;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const outcome = await Promise.race([
+      session.completionPromise,
+      new Promise<typeof FILES_STILL_RUNNING>((resolveWait) => {
+        timer = setTimeout(() => resolveWait(FILES_STILL_RUNNING), Math.max(0, offsiteFilesWaitMs));
+        timer.unref();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (outcome !== FILES_STILL_RUNNING) {
+      return outcome;
+    }
+    const progress = session.getProgress();
+    return {
+      targetDir: backupsDone.targetDir,
+      copied: backupsDone.copied,
+      skipped: backupsDone.skipped,
+      copiedFiles: progress.copiedFiles,
+      failed: backupsDone.failed,
+      syncedAt: core.nowIso(),
+      createdFolder: backupsDone.createdFolder,
+      filesInProgress: true,
+      copyProgress: progress,
+    };
+  }
+
+  function attachBackgroundSyncErrorRecorder(
+    session: OffsiteBackupSyncSession,
+    targetDir: string,
+  ): void {
+    if (session.isJoined) return;
+    session.completionPromise.catch((err) => {
+      try {
+        const current = core.getBackupOffsiteConfig();
+        if (current.dir && current.dir === targetDir) {
+          const problem = err instanceof Error ? err.message : String(err);
+          core.recordBackupOffsiteSync({ error: problem });
+        }
+      } catch {
+        // Core may already be closed during daemon shutdown or test teardown.
+      }
+    });
+  }
+
   app.post("/api/backups", async (c) => {
     const backup = createSqliteBackup(core);
     const offsite = core.getBackupOffsiteConfig();
-    let offsiteSync = null;
+    let offsiteSync: BackupOffsiteSyncResult | null = null;
     let offsiteError: string | null = null;
     if (offsite.dir && offsite.autoCopy) {
       try {
-        offsiteSync = await syncBackupsToOffsiteDir(core, { homeDir: options.backupHomeDir });
+        const session = startOffsiteBackupSync(core, {
+          homeDir: options.backupHomeDir,
+          signal: options.shutdownSignal,
+        });
+        const backupsDone = await session.backupsDonePromise;
+        attachBackgroundSyncErrorRecorder(session, backupsDone.targetDir);
+        offsiteSync = await waitForSyncOrReturnProgress(session, backupsDone);
       } catch (err) {
         offsiteError = err instanceof Error ? err.message : String(err);
         core.recordBackupOffsiteSync({ error: offsiteError });
@@ -3419,24 +3824,40 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   });
 
   app.get("/api/backups/offsite", async (c) => {
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
     return c.json({
       offsite: await getBackupOffsiteStatusAsync(core, {
         homeDir: options.backupHomeDir,
         platform: options.backupPlatform,
+        noDialogs: dialogsDisabled,
       }),
     });
   });
 
   app.put("/api/backups/offsite", async (c) => {
     const input = UpdateBackupOffsiteConfigInputSchema.parse(await readJsonBody(c.req.raw));
-    core.setBackupOffsiteConfig(input, {
-      ...resolveMutationOptions(c.req.raw),
-      homeDir: options.backupHomeDir,
-    });
+    let validatedDir: string | null | undefined = input.dir;
+    let skipFsValidation = false;
+    if (typeof input.dir === "string" && input.dir.trim().length > 0) {
+      validatedDir = await validateBackupOffsiteSetupDirAsync(input.dir, core.dbPath, {
+        homeDir: options.backupHomeDir,
+      });
+      skipFsValidation = true;
+    }
+    core.setBackupOffsiteConfig(
+      { ...input, dir: validatedDir },
+      {
+        ...resolveMutationOptions(c.req.raw),
+        homeDir: options.backupHomeDir,
+        skipFsValidation,
+      },
+    );
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
     return c.json({
       offsite: await getBackupOffsiteStatusAsync(core, {
         homeDir: options.backupHomeDir,
         platform: options.backupPlatform,
+        noDialogs: dialogsDisabled,
       }),
     });
   });
@@ -3452,16 +3873,52 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     let result: BackupOffsiteSyncResult;
     if (parsed.dir !== undefined) {
       const currentDir = core.getBackupOffsiteConfig().dir;
-      // Test and copy to the new folder before saving so a bad path never replaces a working one.
-      result = await syncBackupsToOffsiteDir(core, {
+      const session = startOffsiteBackupSync(core, {
         targetDir: parsed.dir,
         computerName: parsed.computerName,
         homeDir: options.backupHomeDir,
         createIfMissing: true,
+        signal: options.shutdownSignal,
       });
-      const isNewDir = currentDir !== result.targetDir;
-      if (isNewDir && result.failed.length > 0) {
-        const firstProblem = result.failed[0]?.error;
+
+      let savedConfig = false;
+      const saveFolderConfig = (targetDir: string, hasCopies: boolean) => {
+        if (savedConfig) return;
+        savedConfig = true;
+        core.setBackupOffsiteConfig(
+          { dir: targetDir, autoCopy: parsed.autoCopy, computerName: parsed.computerName },
+          { ...mutationOpts, homeDir: options.backupHomeDir, skipFsValidation: true },
+        );
+        core.recordBackupOffsiteSync({
+          syncedAt: core.nowIso(),
+          error: null,
+          hasCopies,
+        });
+      };
+
+      // First-time setup: save the folder as soon as the first backup lands so slow picture
+      // copies or later hiccups never discard a working backup folder.
+      let unsubscribeFirstBackup = () => {};
+      if (currentDir === null) {
+        unsubscribeFirstBackup = session.onFirstBackupLanded((ev) => {
+          try {
+            saveFolderConfig(ev.targetDir, ev.filename !== null);
+          } catch {
+            // Core may have closed during shutdown.
+          }
+        });
+      }
+
+      let backupsDone: BackupsDoneEvent;
+      try {
+        backupsDone = await session.backupsDonePromise;
+      } finally {
+        unsubscribeFirstBackup();
+      }
+
+      const isReplacingWorkingDir = currentDir !== null && currentDir !== backupsDone.targetDir;
+      if (isReplacingWorkingDir && backupsDone.failed.length > 0) {
+        const firstProblem = backupsDone.failed[0]?.error;
         throw new B4WorkError(
           "VALIDATION",
           firstProblem
@@ -3471,19 +3928,20 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             : "Couldn't copy backups into that folder. Your current backup folder was kept.",
         );
       }
-      core.setBackupOffsiteConfig(
-        { dir: result.targetDir, autoCopy: parsed.autoCopy, computerName: parsed.computerName },
-        { ...mutationOpts, homeDir: options.backupHomeDir },
+
+      saveFolderConfig(
+        backupsDone.targetDir,
+        backupsDone.copied.length > 0 || backupsDone.skipped.length > 0,
       );
-      const hasCopies =
-        result.copied.length > 0 || result.skipped.length > 0 || result.copiedFiles > 0;
-      core.recordBackupOffsiteSync({
-        syncedAt: result.syncedAt,
-        error: result.failed[0]
-          ? `${result.failed.length} not copied. ${result.failed[0].error}`
-          : null,
-        hasCopies,
-      });
+      if (backupsDone.failed[0]) {
+        core.recordBackupOffsiteSync({
+          syncedAt: core.nowIso(),
+          error: `${backupsDone.failed.length} not copied. ${backupsDone.failed[0].error}`,
+          hasCopies: backupsDone.copied.length > 0 || backupsDone.skipped.length > 0,
+        });
+      }
+      attachBackgroundSyncErrorRecorder(session, backupsDone.targetDir);
+      result = await waitForSyncOrReturnProgress(session, backupsDone);
     } else {
       if (parsed.autoCopy !== undefined || parsed.computerName !== undefined) {
         core.setBackupOffsiteConfig(
@@ -3492,7 +3950,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         );
       }
       try {
-        result = await syncBackupsToOffsiteDir(core, { homeDir: options.backupHomeDir });
+        const session = startOffsiteBackupSync(core, {
+          homeDir: options.backupHomeDir,
+          signal: options.shutdownSignal,
+        });
+        const backupsDone = await session.backupsDonePromise;
+        attachBackgroundSyncErrorRecorder(session, backupsDone.targetDir);
+        result = await waitForSyncOrReturnProgress(session, backupsDone);
       } catch (err) {
         const problem = err instanceof Error ? err.message : String(err);
         core.recordBackupOffsiteSync({ error: problem });
@@ -3500,14 +3964,68 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
     }
 
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
     const offsite = await getBackupOffsiteStatusAsync(core, {
       homeDir: options.backupHomeDir,
       platform: options.backupPlatform,
+      noDialogs: dialogsDisabled,
     });
     return c.json({ result, offsite });
   });
 
+  app.post("/api/backups/offsite/encryption/inspect", async (c) => {
+    const input = InspectUnencryptedOffsiteInputSchema.parse(await readJsonBody(c.req.raw));
+    const summary = await inspectUnencryptedOffsiteCopiesAsync(core, {
+      dir: input.dir,
+      homeDir: options.backupHomeDir,
+    });
+    return c.json(summary);
+  });
+
+  app.post("/api/backups/offsite/encryption", async (c) => {
+    const input = EnableBackupEncryptionInputSchema.parse(await readJsonBody(c.req.raw));
+    const mutationOpts = resolveMutationOptions(c.req.raw);
+    const { migration, syncResult } = await enableOffsiteBackupEncryption(core, {
+      password: input.password,
+      existingCopies: input.existingCopies,
+      dir: input.dir,
+      computerName: input.computerName,
+      autoCopy: input.autoCopy,
+      homeDir: options.backupHomeDir,
+      mutationOptions: mutationOpts,
+      signal: options.shutdownSignal,
+    });
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
+    const offsite = await getBackupOffsiteStatusAsync(core, {
+      homeDir: options.backupHomeDir,
+      platform: options.backupPlatform,
+      noDialogs: dialogsDisabled,
+    });
+    return c.json({ offsite, migration, result: syncResult });
+  });
+
+  app.delete("/api/backups/offsite/encryption", async (c) => {
+    disableOffsiteBackupEncryption(core, {
+      mutationOptions: resolveMutationOptions(c.req.raw),
+      homeDir: options.backupHomeDir,
+    });
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
+    const offsite = await getBackupOffsiteStatusAsync(core, {
+      homeDir: options.backupHomeDir,
+      platform: options.backupPlatform,
+      noDialogs: dialogsDisabled,
+    });
+    return c.json({ offsite });
+  });
+
   app.post("/api/backups/offsite/pick-folder", async (c) => {
+    const dialogsDisabled = options.noDialogs ?? process.env.B4WORK_NO_DIALOGS === "1";
+    if (options.noDialogs === true || (dialogsDisabled && !options.pickBackupFolder)) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Folder picker is turned off in this copy. Enter the path directly.",
+      );
+    }
     const rawBody = await readJsonBody(c.req.raw);
     const mode =
       rawBody && typeof rawBody === "object" && (rawBody as { mode?: unknown }).mode === "browse"
@@ -3545,6 +4063,25 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return path;
   }
 
+  function sanitizeVerificationResponse(
+    filename: string,
+    targetPath: string,
+    dir: string | undefined,
+    verification: ReturnType<typeof verifySqliteBackup>,
+  ) {
+    // Never expose absolute host filesystem paths in filePath or error messages
+    const sanitizedErrors = verification.errors.map((e) => {
+      let clean = e.replaceAll(targetPath, filename).replaceAll(dirname(targetPath), "backups");
+      if (dir) clean = clean.replaceAll(dir, "backups");
+      return clean;
+    });
+    return {
+      ...verification,
+      filePath: filename,
+      errors: sanitizedErrors,
+    };
+  }
+
   app.get("/api/backups/:filename/verify", (c) => {
     const filename = c.req.param("filename");
     const rawSource = c.req.query("source");
@@ -3554,19 +4091,33 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       rawComputer === undefined ? undefined : rawComputer.length > 0 ? rawComputer : null;
     const dir = c.req.query("dir") || undefined;
     const targetPath = requireBackup(filename, { source, computerName, dir });
-    const verification = verifySqliteBackup(targetPath);
-    // Never expose absolute host filesystem paths in filePath or error messages
-    const sanitizedErrors = verification.errors.map((e) => {
-      let clean = e.replaceAll(targetPath, filename).replaceAll(dirname(targetPath), "backups");
-      if (dir) clean = clean.replaceAll(dir, "backups");
-      return clean;
+    const verification = verifySqliteBackup(targetPath, { dbPath: core.dbPath });
+    return c.json({
+      verification: sanitizeVerificationResponse(filename, targetPath, dir, verification),
+    });
+  });
+
+  app.post("/api/backups/:filename/verify", async (c) => {
+    const filename = c.req.param("filename");
+    const body = VerifyBackupInputSchema.parse(await readJsonBody(c.req.raw));
+    const rawSource = body.source ?? c.req.query("source");
+    const source = rawSource ? BackupSourceSchema.parse(rawSource) : undefined;
+    const rawComputer =
+      body.computerName !== undefined ? body.computerName : c.req.query("computer");
+    const computerName =
+      rawComputer === undefined
+        ? undefined
+        : rawComputer && rawComputer.length > 0
+          ? rawComputer
+          : null;
+    const dir = body.dir ?? (c.req.query("dir") || undefined);
+    const targetPath = requireBackup(filename, { source, computerName, dir });
+    const verification = verifySqliteBackup(targetPath, {
+      password: body.password,
+      dbPath: core.dbPath,
     });
     return c.json({
-      verification: {
-        ...verification,
-        filePath: filename,
-        errors: sanitizedErrors,
-      },
+      verification: sanitizeVerificationResponse(filename, targetPath, dir, verification),
     });
   });
 
@@ -3587,6 +4138,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const targetPath = requireBackup(filename, { source, computerName, dir });
     const { counts, notBroughtAlong } = await core.restoreBackup(targetPath, {
       backupComputerName: computerName || null,
+      password: body.password,
     });
     // Everything the open tabs know is out of date. They reload once they reconnect.
     for (const endStream of [...activeSseCleanups]) endStream();
@@ -3843,6 +4395,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       const access = core.getAgentAccess();
       if (!access.allowsGlobal && access.allowedSpaceIds.size === 0) {
         throw new B4WorkError("MODULE_DISABLED", "Agents are not turned on in any Space.", {
+          moduleId: "agents",
+          spaceId: null,
+        });
+      }
+      if (!isFileReadableByAgent(core, c.req.path, access)) {
+        throw new B4WorkError("MODULE_DISABLED", "Agents can't read this file.", {
           moduleId: "agents",
           spaceId: null,
         });

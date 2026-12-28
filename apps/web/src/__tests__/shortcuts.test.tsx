@@ -326,6 +326,8 @@ describe("the window with all shortcuts", () => {
     expect(groups()["Go to"]).toContain("A Space, in the order of the sidebar");
     expect(groups()["Go to"]).toContain("Weekly review");
     expect(groups()["On Today"]).toContain("Pick items for the day");
+    expect(groups()["On a page"]).toContain("Find and replace in text");
+    expect(groups()["On a page"]).toContain("Bold");
     expect(groups()["On a page"]).toContain("Leave the text editor");
 
     // Secondary shortcuts for Today, Calendar, and Sidebar are documented clearly
@@ -336,6 +338,7 @@ describe("the window with all shortcuts", () => {
       [...(screen.getByText(description).nextElementSibling?.querySelectorAll("kbd") ?? [])].map(
         (el) => el.textContent,
       );
+    expect(keysFor("Find and replace in text")).toEqual(["⌘F"]);
     expect(keysFor("Show or hide the sidebar")).toEqual(["⌘\\", "⌘B"]);
     expect(keysFor("Previous or next day")).toEqual(["[", "]", "⇧←", "⇧→"]);
     expect(keysFor("Previous or next month or week")).toEqual(["[", "]", "PgUp", "PgDn"]);

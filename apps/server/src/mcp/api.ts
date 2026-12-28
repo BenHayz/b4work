@@ -49,6 +49,13 @@ export interface CommandEffects {
 export interface CommandRunOutcome<T> {
   result: T;
   effects?: CommandEffects;
+  /** True when an ask-first Space turned the command into a pending proposal. */
+  queued?: boolean;
+  proposal?: Proposal;
+  /** True when a Standing Order auto-approved and executed the queued proposal. */
+  autoApproved?: boolean;
+  /** Server-allocated batchId when auto-approved by a Standing Order. */
+  batchId?: string | null;
 }
 
 /** What agents can do with B4Work, whether it is running or not. */
@@ -156,14 +163,21 @@ function createApi(token: string, send: Send, getIdentity?: () => AgentIdentity)
   return {
     get: (path, query = {}) => request(path + toSearch(query)),
     run: async <T>({ commandId, payload }: Command, by: ChangeBy) => {
-      const response = await post<{ result: T; effects?: CommandEffects }>(
-        `/api/commands/${commandId}`,
-        payload,
-        by,
-      );
+      const response = await post<{
+        result: T;
+        effects?: CommandEffects;
+        queued?: boolean;
+        proposal?: Proposal;
+        autoApproved?: boolean;
+        batchId?: string | null;
+      }>(`/api/commands/${commandId}`, payload, by);
       return {
         result: response.result,
         ...(response.effects ? { effects: response.effects } : {}),
+        ...(response.queued ? { queued: true } : {}),
+        ...(response.proposal ? { proposal: response.proposal } : {}),
+        ...(response.autoApproved ? { autoApproved: true } : {}),
+        ...(response.batchId !== undefined ? { batchId: response.batchId } : {}),
       };
     },
     propose: ({ commandId, payload }, { title, fromOutside, basedOnItemId }, by) =>
