@@ -1277,19 +1277,45 @@ export class CommandRegistry {
         touched.add(null);
       }
     }
+    const addStatusSpace = (value: unknown) => {
+      if (typeof value !== "string") return;
+      const status = this.core.getStatus(value);
+      if (status) touched.add(status.spaceId);
+    };
+    const addCycleSpace = (value: unknown) => {
+      if (typeof value !== "string") return;
+      const cycle = this.core.getCycle(value);
+      if (cycle) touched.add(cycle.spaceId);
+    };
+    const addLabelSpaces = (value: unknown) => {
+      if (!Array.isArray(value)) return;
+      for (const rawId of value) {
+        if (typeof rawId !== "string") continue;
+        const label = this.core.getLabel(rawId);
+        // Global labels (`spaceId === null`) are usable on open-Space items even in `per_space` mode.
+        if (label && label.spaceId !== null) touched.add(label.spaceId);
+      }
+    };
     if ("spaceId" in parsed && (typeof parsed.spaceId === "string" || parsed.spaceId === null)) {
       touched.add(parsed.spaceId);
     }
-    if (
-      "patch" in parsed &&
-      parsed.patch &&
-      typeof parsed.patch === "object" &&
-      "spaceId" in parsed.patch
-    ) {
-      const patchSpaceId = (parsed.patch as { spaceId?: unknown }).spaceId;
-      if (typeof patchSpaceId === "string" || patchSpaceId === null) {
-        touched.add(patchSpaceId);
+    addStatusSpace(parsed.statusId);
+    addStatusSpace(parsed.fallbackStatusId);
+    addCycleSpace(parsed.cycleId);
+    addCycleSpace(parsed.moveOpenItemsTo);
+    addLabelSpaces(parsed.labelIds);
+    addLabelSpaces(parsed.addLabelIds);
+    addLabelSpaces(parsed.removeLabelIds);
+    if ("patch" in parsed && parsed.patch && typeof parsed.patch === "object") {
+      const patchObj = parsed.patch as Record<string, unknown>;
+      if (typeof patchObj.spaceId === "string" || patchObj.spaceId === null) {
+        touched.add(patchObj.spaceId);
       }
+      addStatusSpace(patchObj.statusId);
+      addCycleSpace(patchObj.cycleId);
+      addLabelSpaces(patchObj.labelIds);
+      addLabelSpaces(patchObj.addLabelIds);
+      addLabelSpaces(patchObj.removeLabelIds);
     }
     if ("ids" in parsed && Array.isArray(parsed.ids)) {
       for (const rawId of parsed.ids) {
@@ -1307,11 +1333,7 @@ export class CommandRegistry {
           const item = this.core.getItem(moveId);
           if (item) touched.add(item.spaceId);
         }
-        const statusId = (move as { statusId?: unknown }).statusId;
-        if (typeof statusId === "string") {
-          const status = this.core.getStatus(statusId);
-          if (status) touched.add(status.spaceId);
-        }
+        addStatusSpace((move as { statusId?: unknown }).statusId);
       }
     }
     if ("blockedByIds" in parsed && Array.isArray(parsed.blockedByIds)) {

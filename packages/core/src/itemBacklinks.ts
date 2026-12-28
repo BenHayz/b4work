@@ -61,7 +61,11 @@ export function createItemTitleResolver(
  * Finds all active pages, other items (notes), and item comments that mention `itemId`
  * (via `[Title](b4work://item/<id>)` or legacy `` `task:<prefix>` ``).
  */
-export function getItemBacklinks(ctx: CoreContext, itemId: string): ItemBacklinksResponse {
+export function getItemBacklinks(
+  ctx: CoreContext,
+  itemId: string,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
+): ItemBacklinksResponse {
   const item = ctx.getItem(itemId);
   if (!item) {
     throw new B4WorkError("NOT_FOUND", `Item not found: ${itemId}`);
@@ -71,7 +75,7 @@ export function getItemBacklinks(ctx: CoreContext, itemId: string): ItemBacklink
   const prefix6 = itemIdLower.slice(0, 6);
   const useFts = /^[0-9a-f]{6}$/.test(prefix6);
   const likePrefix = `%${prefix6}%`;
-  const resolveTitle = createItemTitleResolver(ctx);
+  const resolveTitle = createItemTitleResolver(ctx, options.agentSpaceScope);
   const backlinks: ItemBacklink[] = [];
 
   const mentionsThisItem = (text: string): boolean =>

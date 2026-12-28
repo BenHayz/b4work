@@ -157,6 +157,14 @@ export function runSmartView(
   if (options.agentSpaceScope && filter.spaceId !== undefined && !missingSpace) {
     ctx.assertAgentsAllowedForAgent(filter.spaceId);
   }
+  if (options.agentSpaceScope && filter.labelId) {
+    const labelRow = ctx.conn.db
+      .prepare("SELECT space_id FROM labels WHERE id = ? AND deleted_at IS NULL")
+      .get(filter.labelId) as { space_id: string | null } | undefined;
+    if (labelRow && labelRow.space_id !== null) {
+      ctx.assertAgentsAllowedForAgent(labelRow.space_id);
+    }
+  }
 
   if (missingSpace) {
     return {

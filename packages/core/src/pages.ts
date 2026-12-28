@@ -30,6 +30,7 @@ import { readBackupAwareness } from "./backup.ts";
 import { compareNames } from "./collation.ts";
 import { applyCommentFieldMap, getItemCommentRaw } from "./comments.ts";
 import {
+  type AgentSpaceScope,
   type CoreContext,
   DEFAULT_ACTOR,
   type ListPagesFilter,
@@ -334,12 +335,25 @@ function extractSafeFtsBacklinkTokens(targetNorm: string): string[] {
     .slice(0, 4);
 }
 
-export function getPageBacklinks(ctx: CoreContext, pageId: string): PageBacklinksResponse {
+export function getPageBacklinks(
+  ctx: CoreContext,
+  pageId: string,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
+): PageBacklinksResponse {
   const page = getPage(ctx, pageId);
   if (!page) {
     throw new B4WorkError("NOT_FOUND", `Page not found: ${pageId}`);
   }
   assertPagesEnabledForScope(ctx, page.spaceId);
+  const allowedSpaces = options.agentSpaceScope
+    ? new Set(options.agentSpaceScope.allowedSpaceIds)
+    : null;
+  const isSpaceInScope = (spaceId: string | null): boolean => {
+    if (!options.agentSpaceScope) return true;
+    return spaceId === null
+      ? options.agentSpaceScope.allowsGlobal
+      : Boolean(allowedSpaces?.has(spaceId));
+  };
 
   // Build active, module-enabled title resolution table (same Space wins first)
   // used for BOTH outgoing link resolution AND accurate cross-Space incoming backlink resolution!
@@ -365,6 +379,7 @@ export function getPageBacklinks(ctx: CoreContext, pageId: string): PageBacklink
   >();
   for (const row of allPageTitles) {
     if (!isPagesEnabledForScope(ctx, row.space_id)) continue;
+    if (!isSpaceInScope(row.space_id)) continue;
     const key = normalizeWikiTarget(row.title);
     const list = byNormTitle.get(key) ?? [];
     list.push({ id: row.id, spaceId: row.space_id, title: row.title });
@@ -393,7 +408,7 @@ export function getPageBacklinks(ctx: CoreContext, pageId: string): PageBacklink
   // 2. Find incoming backlinks from other active Pages AND active Items whose [[link]] resolves to THIS page
   const targetNorm = normalizeWikiTarget(page.title);
   const backlinks: PageBacklink[] = [];
-  const resolveItemTitle = createItemTitleResolver(ctx);
+  const resolveItemTitle = createItemTitleResolver(ctx, options.agentSpaceScope);
 
   if (targetNorm.length > 0) {
     // Fast FTS5 pre-filter when complete pure-ASCII tokens exist; automatic LIKE fallback for
@@ -1179,6 +1194,9 @@ export function deletePage(ctx: CoreContext, id: string, options: MutationOption
   ctx.conn.transaction(() => {
     const existing = getPage(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Page not found: ${id}`);
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      ctx.assertAgentsAllowedForAgent(existing.spaceId);
+    }
     assertPagesEnabledForScope(ctx, existing.spaceId);
 
     const deletedAt = ctx.nowIso();

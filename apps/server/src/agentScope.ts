@@ -1,7 +1,11 @@
 import type {
   BootstrapPayload,
+  Item,
   ItemBacklinksResponse,
   PageBacklinksResponse,
+  Proposal,
+  SmartView,
+  SpaceOverview,
   TodaySummary,
   WeeklyReview,
 } from "@b4work/contracts";
@@ -12,6 +16,35 @@ import type { AgentAccess, B4WorkCore } from "@b4work/core";
  * (and global/personal items outside Spaces when Agents is in `per_space` mode) never leak.
  */
 
+export function sanitizeItemForAgent(core: B4WorkCore, item: Item, access: AgentAccess): Item {
+  if (item.blockedByIds.length === 0) return item;
+  const visible = item.blockedByIds.filter((id) => {
+    const blocker = core.getItem(id);
+    return blocker !== null && access.canAccessSpace(blocker.spaceId);
+  });
+  return visible.length === item.blockedByIds.length ? item : { ...item, blockedByIds: visible };
+}
+
+export function sanitizeItemsForAgent(
+  core: B4WorkCore,
+  items: readonly Item[],
+  access: AgentAccess,
+): Item[] {
+  return items.map((item) => sanitizeItemForAgent(core, item, access));
+}
+
+export function sanitizeSpaceOverviewForAgent(
+  core: B4WorkCore,
+  overview: SpaceOverview,
+  access: AgentAccess,
+): SpaceOverview {
+  return {
+    ...overview,
+    needsMe: sanitizeItemsForAgent(core, overview.needsMe, access),
+    upNext: sanitizeItemsForAgent(core, overview.upNext, access),
+  };
+}
+
 export function canAgentSeeEntity(
   core: B4WorkCore,
   entityType: string,
@@ -20,6 +53,33 @@ export function canAgentSeeEntity(
 ): boolean {
   const spaceIds = core.resolveEntitySpaceIds(entityType, entityId);
   // Fail closed when a Space-scoped entity row is missing or unresolvable
+  if (spaceIds.length === 0) return false;
+  return spaceIds.every((spaceId) => access.canAccessSpace(spaceId));
+}
+
+export function canAgentSeeSmartView(
+  core: B4WorkCore,
+  view: SmartView,
+  access: AgentAccess,
+): boolean {
+  if (view.filter.spaceId !== undefined && !access.canAccessSpace(view.filter.spaceId)) {
+    return false;
+  }
+  if (view.filter.labelId) {
+    const label = core.getLabel(view.filter.labelId);
+    if (label && label.spaceId !== null && !access.canAccessSpace(label.spaceId)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function canAgentSeeProposal(
+  core: B4WorkCore,
+  proposal: Pick<Proposal, "spaceId" | "commandId" | "payload">,
+  access: AgentAccess,
+): boolean {
+  const spaceIds = core.resolveProposalSpaceIds(proposal);
   if (spaceIds.length === 0) return false;
   return spaceIds.every((spaceId) => access.canAccessSpace(spaceId));
 }
@@ -52,12 +112,7 @@ export function filterBootstrapForAgent(
   const activeCycles = payload.activeCycles?.filter((cycle) =>
     access.canAccessSpace(cycle.spaceId),
   );
-  const smartViews = payload.smartViews?.filter(
-    (view) =>
-      view.filter.spaceId === undefined ||
-      view.filter.spaceId === null ||
-      access.canAccessSpace(view.filter.spaceId),
-  );
+  const smartViews = payload.smartViews?.filter((view) => canAgentSeeSmartView(core, view, access));
   const smartViewById = new Map((smartViews ?? []).map((v) => [v.id, v]));
   const pins = payload.pins.filter((pin) => {
     if (pin.entityType === "item") {
@@ -74,7 +129,8 @@ export function filterBootstrapForAgent(
     return access.allowsGlobal;
   });
   const activeFocusSession =
-    payload.activeFocusSession && access.canAccessSpace(payload.activeFocusSession.spaceId)
+    payload.activeFocusSession &&
+    canAgentSeeEntity(core, "focus_session", payload.activeFocusSession.id, access)
       ? payload.activeFocusSession
       : null;
   const t3 = payload.t3
@@ -130,7 +186,7 @@ export function filterBootstrapForAgent(
         }),
         pendingProposals: core
           .listProposals({ status: "pending", limit: 200 })
-          .filter((p) => access.canAccessSpace(p.spaceId)).length,
+          .filter((p) => canAgentSeeProposal(core, p, access)).length,
         later: core.countItems({
           waitingOn: "date",
           includeCompleted: false,
@@ -172,6 +228,7 @@ export function filterBootstrapForAgent(
     // Never send raw event history to agents (deleted Trash items and old page text live there,
     // and no MCP tool reads bootstrap.recentEvents).
     recentEvents: [],
+    sample: null,
     activeFocusSession,
     ...(t3 !== undefined ? { t3 } : {}),
     ...(answeredByUser.length > 0 ? { answeredByUser } : {}),
@@ -185,8 +242,12 @@ export function filterTodaySummaryForAgent(
   access: AgentAccess,
   agentKey = "mcp-agent",
 ): TodaySummary {
-  const keep = <T extends { spaceId: string | null }>(items: readonly T[]) =>
-    items.filter((item) => access.canAccessSpace(item.spaceId));
+  const keep = (items: readonly Item[]) =>
+    sanitizeItemsForAgent(
+      core,
+      items.filter((item) => access.canAccessSpace(item.spaceId)),
+      access,
+    );
   const needsMeItems = keep(summary.needsMeItems);
   const dueItems = summary.dueItems ? keep(summary.dueItems) : undefined;
   const rolloverItems = keep(summary.rolloverItems);
@@ -294,8 +355,12 @@ export function filterWeeklyReviewForAgent(
     access.allowsGlobal && core.listSpaces().every((space) => access.canAccessSpace(space.id));
   if (isUnrestricted) return review;
 
-  const keep = <T extends { spaceId: string | null }>(items: readonly T[]) =>
-    items.filter((item) => access.canAccessSpace(item.spaceId));
+  const keep = (items: readonly Item[]) =>
+    sanitizeItemsForAgent(
+      core,
+      items.filter((item) => access.canAccessSpace(item.spaceId)),
+      access,
+    );
 
   const effectiveDateKey = dateKey ?? core.todayDateKey();
   const needsMe = keep(review.needsMe);
@@ -304,10 +369,21 @@ export function filterWeeklyReviewForAgent(
     includeCompleted: false,
     agentSpaceScope: access.scope,
   });
-  const intake = access.allowsGlobal ? review.intake : { items: [], total: 0 };
-  const stuckItems = review.stuck.items.filter(({ item }) => access.canAccessSpace(item.spaceId));
+  const intake = access.allowsGlobal
+    ? { items: keep(review.intake.items), total: review.intake.total }
+    : { items: [], total: 0 };
+  const stuckItems = review.stuck.items
+    .filter(({ item }) => access.canAccessSpace(item.spaceId))
+    .map((entry) => ({ ...entry, item: sanitizeItemForAgent(core, entry.item, access) }));
   const stuck = { items: stuckItems, total: stuckItems.length };
-  const later = core.listOldLaterItems(effectiveDateKey, { agentSpaceScope: access.scope });
+  const rawLater = core.listOldLaterItems(effectiveDateKey, { agentSpaceScope: access.scope });
+  const later = {
+    ...rawLater,
+    items: rawLater.items.map((entry) => ({
+      ...entry,
+      item: sanitizeItemForAgent(core, entry.item, access),
+    })),
+  };
   const untouchedBacklogCount = core.countUntouchedBacklogItems(effectiveDateKey, {
     agentSpaceScope: access.scope,
   });
@@ -322,23 +398,16 @@ export function filterWeeklyReviewForAgent(
     ].map((item) => item.id),
   );
   const cycles = review.cycles.filter((cycle) => access.canAccessSpace(cycle.spaceId));
-  const doneItems = review.done.doneItems.filter((item) => access.canAccessSpace(item.spaceId));
-  const doneSpaces = review.done.spaces.filter((entry) =>
-    access.canAccessSpace(entry.space?.id ?? null),
-  );
-  const doneHabits = review.done.habits.filter((habit) =>
-    canAgentSeeEntity(core, "habit", habit.id, access),
-  );
+  const done = core.summarizeMetricsDays({
+    days: 7,
+    dateKey: review.to,
+    agentSpaceScope: access.scope,
+  });
   const page = review.page && access.allowsGlobal ? review.page : null;
 
   return {
     ...review,
-    done: {
-      ...review.done,
-      doneItems,
-      spaces: doneSpaces,
-      habits: doneHabits,
-    },
+    done,
     needsMe,
     ...(review.needsMeTotal !== undefined ? { needsMeTotal } : {}),
     intake,

@@ -177,7 +177,7 @@ import { SqliteConnection } from "./db.ts";
 import { B4WorkError } from "./errors.ts";
 import * as eventsDomain from "./events.ts";
 import { toHistoryEntries } from "./fieldChanges.ts";
-import { getFilesDir } from "./files.ts";
+import { checkAgentFileAccess, getFilesDir } from "./files.ts";
 import * as firstStepsDomain from "./firstSteps.ts";
 import * as focusDomain from "./focus.ts";
 import * as habitsDomain from "./habits.ts";
@@ -973,12 +973,18 @@ export class B4WorkCore {
     return pagesDomain.deletePageRevision(this.ctx, pageId, revisionId, options);
   }
 
-  getPageBacklinks(pageId: string): PageBacklinksResponse {
-    return pagesDomain.getPageBacklinks(this.ctx, pageId);
+  getPageBacklinks(
+    pageId: string,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): PageBacklinksResponse {
+    return pagesDomain.getPageBacklinks(this.ctx, pageId, options);
   }
 
-  getItemBacklinks(itemId: string): ItemBacklinksResponse {
-    return itemBacklinksDomain.getItemBacklinks(this.ctx, itemId);
+  getItemBacklinks(
+    itemId: string,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): ItemBacklinksResponse {
+    return itemBacklinksDomain.getItemBacklinks(this.ctx, itemId, options);
   }
 
   getPagesGraph(query: PagesGraphQuery = {}): PagesGraphResponse {
@@ -1534,6 +1540,18 @@ export class B4WorkCore {
     return proposalsDomain.getProposal(this.ctx, id);
   }
 
+  resolveProposalSpaceIds(
+    proposal: Pick<Proposal, "spaceId" | "commandId" | "payload">,
+  ): Array<string | null> {
+    return proposalsDomain.resolveProposalSpaceIds(this.ctx, proposal);
+  }
+
+  checkAgentFileAccess(address: string): "allow" | "hidden" {
+    return checkAgentFileAccess(this.ctx, address, (proposal) =>
+      proposalsDomain.resolveProposalSpaceIds(this.ctx, proposal),
+    );
+  }
+
   createProposal(input: CreateProposalInput, options: MutationOptions = {}): Proposal {
     return proposalsDomain.createProposal(this.ctx, input, options);
   }
@@ -1906,12 +1924,23 @@ export class B4WorkCore {
     return listSearchResults(this.ctx, ids);
   }
 
-  getMetricsSummary(options: { days?: number; dateKey?: string } = {}): MetricsSummary {
+  getMetricsSummary(
+    options: { days?: number; dateKey?: string; agentSpaceScope?: AgentSpaceScope } = {},
+  ): MetricsSummary {
     this.assertModuleEnabled("metrics");
     return summarizeDays(this.ctx, {
       days: options.days ?? 14,
       dateKey: options.dateKey ?? this.todayDateKey(),
+      ...(options.agentSpaceScope ? { agentSpaceScope: options.agentSpaceScope } : {}),
     });
+  }
+
+  summarizeMetricsDays(options: {
+    days: number;
+    dateKey: string;
+    agentSpaceScope?: AgentSpaceScope;
+  }): MetricsSummary {
+    return summarizeDays(this.ctx, options);
   }
 
   exportCalendarIcs(options?: CalendarIcsExportOptions): string {

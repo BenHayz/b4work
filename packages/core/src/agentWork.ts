@@ -43,7 +43,7 @@ import {
   namesAgent,
 } from "./itemOwnership.ts";
 import { createItem, listBlockedByItems } from "./items.ts";
-import { formatModuleDisabledMessage } from "./modules.ts";
+import { formatModuleDisabledMessage, getAgentAccess } from "./modules.ts";
 import { listStatuses } from "./statuses.ts";
 import { normalizePrUrl } from "./t3Sync.ts";
 
@@ -87,10 +87,13 @@ function assertOpen(ctx: CoreContext, item: Item): void {
   );
 }
 
-function listOpenBlockers(ctx: CoreContext, item: Item): Array<{ id: string; title: string }> {
+function listOpenBlockers(
+  ctx: CoreContext,
+  item: Item,
+): Array<{ id: string; title: string; spaceId: string | null }> {
   return listBlockedByItems(ctx, item)
     .filter((blocker) => blocker.deletedAt === null && !isClosed(ctx, blocker))
-    .map(({ id, title }) => ({ id, title }));
+    .map(({ id, title, spaceId }) => ({ id, title, spaceId }));
 }
 
 /** The item, if an agent can begin with it now. */
@@ -203,12 +206,27 @@ export function startAgentWork(
 
     const openBlockers = listOpenBlockers(ctx, existing);
     if (openBlockers.length > 0 && !input.allowBlocked) {
+      if (actor.type === "agent" && !options.humanApproved) {
+        const access = getAgentAccess(ctx);
+        const visible = openBlockers.filter((b) => access.canAccessSpace(b.spaceId));
+        const hiddenCount = openBlockers.length - visible.length;
+        const names = visible.slice(0, 5).map(({ id, title }) => `"${title}" (${id})`);
+        if (visible.length > 5) names.push(`${visible.length - 5} more`);
+        if (hiddenCount > 0) {
+          names.push(hiddenCount === 1 ? "another item" : `${hiddenCount} other items`);
+        }
+        throw new B4WorkError(
+          "CONFLICT",
+          `"${existing.title}" is blocked by ${names.join(", ")}. Pass allowBlocked: true only if the user wants you to start anyway.`,
+          { openBlockers: visible.map(({ id, title }) => ({ id, title })) },
+        );
+      }
       const names = openBlockers.slice(0, 5).map(({ id, title }) => `"${title}" (${id})`);
       if (openBlockers.length > 5) names.push(`${openBlockers.length - 5} more`);
       throw new B4WorkError(
         "CONFLICT",
         `"${existing.title}" is blocked by ${names.join(", ")}. Pass allowBlocked: true only if the user wants you to start anyway.`,
-        { openBlockers },
+        { openBlockers: openBlockers.map(({ id, title }) => ({ id, title })) },
       );
     }
 
