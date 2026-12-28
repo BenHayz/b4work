@@ -970,9 +970,6 @@ export function createItem(
       const { waitingSince: _omitWaitingSince, ...restMeta } = rawMeta;
       meta = restMeta;
     }
-    if (cycleId !== null) {
-      meta = updateCycleTrackingMeta(meta, null, cycleId, ctx.todayDateKey());
-    }
 
     const item: Item = {
       id,
@@ -1953,7 +1950,7 @@ function updateItemInternal(
     const willMovePages = movePages.length > 0;
 
     // Group recurring completion, arrival follow-ups, subtask cascades, linked page moves, and
-    // auto-finishing an overdue cycle under one batchId
+    // snapshotting an already-auto-completed cycle before a membership/status change under one batchId
     const willSpawnNext = transitionedToDone && nextRepeatRule !== null;
     const arrivalCorrected =
       requests !== null &&
@@ -1961,31 +1958,29 @@ function updateItemInternal(
       nextCompletedAt !== null &&
       isDateKey(nextFields[requests.arrived]) &&
       nextFields[requests.arrived] !== existing.fields[requests.arrived];
-    const existingCycle =
-      !options.skipAutoFinalizeCycle && existing.cycleId !== null
-        ? ctx.getCycle(existing.cycleId)
-        : null;
-    const mayAutoFinalizeCycle = Boolean(
-      existingCycle &&
-        existingCycle.status !== "completed" &&
-        !existingCycle.finishedSummary &&
-        existingCycle.endDate < todayKey,
-    );
+    const changesCycleProgress =
+      nextCompletedAt !== existing.completedAt ||
+      nextStatusId !== existing.statusId ||
+      nextArchivedAt !== existing.archivedAt ||
+      nextCycleId !== existing.cycleId ||
+      nextSpaceId !== existing.spaceId;
+    const willFreezeCycle =
+      !options.skipAutoFinalizeCycle &&
+      changesCycleProgress &&
+      existing.cycleId !== null &&
+      ctx.isAutoCompletedCycle(existing.cycleId);
     const effectiveOptions: MutationOptions =
       (willSpawnNext ||
         arrivalCorrected ||
         willCascadeSubtasks ||
         willMovePages ||
-        mayAutoFinalizeCycle) &&
+        willFreezeCycle) &&
       !options.batchId
         ? { ...options, batchId: randomUUID() }
         : options;
 
-    if (!options.skipAutoFinalizeCycle) {
-      if (existing.cycleId !== null) ctx.freezeAutoCompletedCycleIfNeeded(existing.cycleId);
-      if (nextCycleId !== null && nextCycleId !== existing.cycleId) {
-        ctx.freezeAutoCompletedCycleIfNeeded(nextCycleId);
-      }
+    if (willFreezeCycle && existing.cycleId !== null) {
+      ctx.freezeAutoCompletedCycleIfNeeded(existing.cycleId, effectiveOptions);
     }
 
     const updated = applyItemFieldMap(ctx, existing, patchAfter);
@@ -1999,10 +1994,6 @@ function updateItemInternal(
       patchBefore,
       patchAfter,
     });
-
-    if (mayAutoFinalizeCycle && existing.cycleId !== null) {
-      ctx.finalizeAutoCompletedCycleAfterWrite(existing.cycleId, effectiveOptions);
-    }
 
     let movedPagesCount = 0;
     if (movePages.length > 0) {
@@ -3085,24 +3076,23 @@ export function deleteItem(
       for (const target of [existing, ...descendants]) {
         if (target.cycleId !== null) {
           affectedCycleIds.add(target.cycleId);
-          ctx.freezeAutoCompletedCycleIfNeeded(target.cycleId);
         }
       }
     }
-    const todayKey = ctx.todayDateKey();
-    const mayAutoFinalizeCycle = Array.from(affectedCycleIds).some((cid) => {
-      const cyc = ctx.getCycle(cid);
-      return Boolean(
-        cyc && cyc.status !== "completed" && !cyc.finishedSummary && cyc.endDate < todayKey,
-      );
-    });
+    const freezeCycleIds = Array.from(affectedCycleIds).filter((cid) =>
+      ctx.isAutoCompletedCycle(cid),
+    );
 
     const deletedAt = ctx.nowIso();
     const batchId =
-      descendants.length > 0 || mayAutoFinalizeCycle
+      descendants.length > 0 || freezeCycleIds.length > 0
         ? (options.batchId ?? randomUUID())
         : (options.batchId ?? null);
     const effectiveOpts: MutationOptions = batchId ? { ...options, batchId } : options;
+
+    for (const cid of freezeCycleIds) {
+      ctx.freezeAutoCompletedCycleIfNeeded(cid, effectiveOpts);
+    }
 
     // Soft-delete children first, then parent, so Undo Batch restores parent first then children cleanly
     for (const child of descendants.reverse()) {
@@ -3131,12 +3121,6 @@ export function deleteItem(
       patchBefore: { deletedAt: null },
       patchAfter: { deletedAt },
     });
-
-    if (mayAutoFinalizeCycle) {
-      for (const cid of affectedCycleIds) {
-        ctx.finalizeAutoCompletedCycleAfterWrite(cid, effectiveOpts);
-      }
-    }
 
     if (options.actor?.type === "agent" && existing.parentId !== null) {
       recordAgentSign(ctx, existing.parentId, effectiveOpts);
@@ -3394,12 +3378,17 @@ export function bulkDeleteItems(
       for (const item of toDelete) {
         if (item.cycleId !== null) {
           affectedCycleIds.add(item.cycleId);
-          ctx.freezeAutoCompletedCycleIfNeeded(item.cycleId);
         }
       }
     }
     const batchId = options.batchId ?? randomUUID();
     const deletedAt = ctx.nowIso();
+
+    if (!options.skipAutoFinalizeCycle) {
+      for (const cid of affectedCycleIds) {
+        ctx.freezeAutoCompletedCycleIfNeeded(cid, { ...options, batchId });
+      }
+    }
 
     for (const item of toDelete) {
       applyItemFieldMap(ctx, item, { deletedAt });
@@ -3412,12 +3401,6 @@ export function bulkDeleteItems(
         patchBefore: { deletedAt: null },
         patchAfter: { deletedAt },
       });
-    }
-
-    if (!options.skipAutoFinalizeCycle) {
-      for (const cid of affectedCycleIds) {
-        ctx.finalizeAutoCompletedCycleAfterWrite(cid, { ...options, batchId });
-      }
     }
 
     if (options.actor?.type === "agent") {

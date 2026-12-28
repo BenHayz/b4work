@@ -979,7 +979,7 @@ export function describeProposalNotes(
     return notes;
   }
 
-  if (commandId === "board.reorder_items") {
+  if (commandId === "board.reorder_items" || commandId === "items.reorder_subtasks") {
     const moves = (Array.isArray(payload.moves) ? payload.moves : []) as Array<{
       id?: unknown;
       statusId?: unknown;
@@ -1084,6 +1084,7 @@ export function describeAffectedItems(
     case "items.bulk_update":
       return describeBulkUpdate(ctx, payload);
     case "board.reorder_items":
+    case "items.reorder_subtasks":
       return describeReorder(ctx, payload);
     case "today.welcome_back_clear":
       return describeWelcomeBackClear(ctx, payload);

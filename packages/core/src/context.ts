@@ -184,7 +184,7 @@ export interface CoreContext {
   getItem(id: string): Item | null;
   getPage(id: string): Page | null;
   getCycle(id: string): Cycle | null;
-  freezeAutoCompletedCycleIfNeeded(cycleId: string): void;
-  finalizeAutoCompletedCycleAfterWrite(cycleId: string, options: MutationOptions): void;
+  isAutoCompletedCycle(cycleId: string): boolean;
+  freezeAutoCompletedCycleIfNeeded(cycleId: string, options: MutationOptions): void;
   updateItem(id: string, patch: UpdateItemInput, options?: MutationOptions): Item;
 }

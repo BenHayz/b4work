@@ -1,8 +1,9 @@
-import { type BootstrapPayload, readSavedViews } from "@b4work/contracts";
+import type { BootstrapPayload } from "@b4work/contracts";
 import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
 import { RefreshCw } from "lucide-react";
 import { isModuleOn, isModuleOnAnywhere } from "../../lib/modules.ts";
 import { listPlaces, type Place } from "../../lib/places.ts";
+import { readSavedViewsFromSettings } from "../../modules/board/spaceFilters.ts";
 import { spaceTabs } from "../../modules/registry.ts";
 import { PlaceIcon } from "../../ui/PlaceIcon.tsx";
 import { viewIcon } from "../../ui/ThingIcon.tsx";
@@ -37,7 +38,7 @@ function listInnerPlaces(bootstrap: BootstrapPayload): Place[] {
     })),
     ...spaces.flatMap((entry) =>
       isModuleOn(entry, "board")
-        ? readSavedViews(entry.space.settings).map((view) => ({
+        ? readSavedViewsFromSettings(entry.space.settings).map((view) => ({
             id: `space-view:${entry.space.id}:${view.id}`,
             name: view.name,
             partOf: `View in ${entry.space.name}`,

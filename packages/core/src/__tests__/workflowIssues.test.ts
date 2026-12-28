@@ -337,33 +337,38 @@ describe("Workflow issues #102, #45, #47, and #107", () => {
       const second = core.createItem({ spaceId, title: "Second", cycleId: overdue.id });
       core.updateItem(first.id, { completedAt: "2026-12-19T10:00:00.000Z" });
 
-      // Completing the last open item auto-finalizes the overdue cycle with a snapshot
+      // Completing the last open item ends the overdue cycle on its own
       core.updateItem(second.id, { completedAt: "2026-12-22T10:00:00.000Z" });
       const completeEv = core
         .listEvents({ limit: 5 })
         .find((ev) => ev.action === "item.updated" && ev.entityId === second.id);
       const afterAuto = core.listCyclesWithProgress(spaceId).find((c) => c.cycle.id === overdue.id);
       expect(afterAuto?.cycle.status).toBe("completed");
-      expect(afterAuto?.cycle.finishedSummary).toMatchObject({
-        totalItems: 2,
-        completedItems: 2,
-        movedItems: 0,
-      });
+      expect(afterAuto?.totalItems).toBe(2);
+      expect(afterAuto?.completedItems).toBe(2);
 
-      // Deleting an item afterwards does NOT erase the finished snapshot
+      // Deleting an item afterwards freezes its snapshot in the same batch so finished stats stay intact
       core.deleteItem(first.id);
       const afterDelete = core
         .listCyclesWithProgress(spaceId)
         .find((c) => c.cycle.id === overdue.id);
+      expect(afterDelete?.cycle.status).toBe("completed");
+      expect(afterDelete?.cycle.finishedSummary).toMatchObject({
+        totalItems: 2,
+        completedItems: 2,
+        movedItems: 0,
+      });
       expect(afterDelete?.totalItems).toBe(2);
       expect(afterDelete?.completedItems).toBe(2);
 
-      // Undoing the delete and then undoing the last completion via undoChange reverts auto-completion
+      // Undoing the delete via undoChange reverts BOTH the delete and the freeze snapshot;
+      // then undoing the last completion returns the cycle to overdue
       const deleteEv = core
         .listEvents({ limit: 5 })
         .find((ev) => ev.action === "item.deleted" && ev.entityId === first.id);
       if (!deleteEv || !completeEv) throw new Error("Missing events");
       core.undoChange(deleteEv.id);
+      expect(core.getCycle(overdue.id)?.finishedSummary).toBeNull();
       core.undoChange(completeEv.id);
       const afterUndo = core.listCyclesWithProgress(spaceId).find((c) => c.cycle.id === overdue.id);
       expect(afterUndo?.cycle.status).toBe("overdue");

@@ -86,6 +86,7 @@ function countItems(
     .prepare(
       `SELECT i.cycle_id,
               i.completed_at,
+              i.created_at,
               st."group" AS status_group,
               i.estimated_minutes,
               json_extract(i.meta_json, '$.cycleAddedOn') AS cycle_added_on
@@ -98,6 +99,7 @@ function countItems(
     .all(JSON.stringify(cycleIds)) as Array<{
     cycle_id: string;
     completed_at: string | null;
+    created_at: string;
     status_group: string | null;
     estimated_minutes: number | null;
     cycle_added_on: string | null;
@@ -129,7 +131,11 @@ function countItems(
       }
     }
     const baseline = baselineByCycle.get(row.cycle_id);
-    if (baseline && typeof row.cycle_added_on === "string" && row.cycle_added_on > baseline) {
+    const addedDay =
+      typeof row.cycle_added_on === "string"
+        ? row.cycle_added_on
+        : getLocalDateKey(new Date(row.created_at));
+    if (baseline && addedDay > baseline) {
       counts.addedAfterStart += 1;
     }
   }
@@ -401,30 +407,25 @@ function buildSnapshotFromLive(
 }
 
 /**
- * Before mutating or deleting an item in a cycle whose time already ran out with nothing left open,
- * snapshot the cycle's completed counts so later deletes, archives, moves, or reopens cannot
- * rewrite what the auto-finished cycle achieved.
+ * Returns true when a cycle has not been explicitly finished yet, its end date has passed,
+ * it has at least one finished or canceled item, and zero open items remain.
  */
-export function freezeAutoCompletedCycleIfNeeded(ctx: CoreContext, cycleId: string): void {
+export function isAutoCompletedCycle(ctx: CoreContext, cycleId: string): boolean {
   const cycle = getCycle(ctx, cycleId);
-  if (!cycle || cycle.status === "completed" || cycle.finishedSummary) return;
-  if (cycle.endDate >= ctx.todayDateKey()) return;
+  if (!cycle || cycle.status === "completed" || cycle.finishedSummary) return false;
+  if (cycle.endDate >= ctx.todayDateKey()) return false;
   const live = countItems(ctx, [cycle]).get(cycle.id) ?? NO_ITEMS;
-  if (live.totalItems - live.completedItems > 0) return;
-  if (live.totalItems === 0 && live.canceledItems === 0) return;
-  const finishedSummary = buildSnapshotFromLive(ctx, live, {
-    movedItems: 0,
-    movedToCycleId: null,
-    movedToCycleName: null,
-  });
-  applyCycleFieldMap(ctx, cycle, { status: "completed", finishedSummary });
+  if (live.totalItems - live.completedItems > 0) return false;
+  return live.totalItems > 0 || live.canceledItems > 0;
 }
 
 /**
- * After completing, canceling, archiving, removing, or deleting the last open item of a cycle
- * whose time is already up, record its final snapshot in the same batch so Undo takes it back cleanly.
+ * Before mutating or deleting an item in a cycle that ended on its own (endDate passed with
+ * nothing left open), record its completion snapshot via `saveCycle` in the same batch so later
+ * deletes, archives, moves, or reopens cannot rewrite what the cycle achieved — and Undo takes
+ * both the item change and the snapshot back cleanly.
  */
-export function finalizeAutoCompletedCycleAfterWrite(
+export function freezeAutoCompletedCycleIfNeeded(
   ctx: CoreContext,
   cycleId: string,
   options: MutationOptions,

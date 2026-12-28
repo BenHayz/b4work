@@ -1,4 +1,4 @@
-import { readSavedViews, type SpaceWithMeta, type Status } from "@b4work/contracts";
+import type { SpaceWithMeta, Status } from "@b4work/contracts";
 import { isOpenGroup } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import { useQuery } from "@tanstack/react-query";
@@ -6,6 +6,7 @@ import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";
+import { readSavedViewsFromSettings } from "../modules/board/spaceFilters.ts";
 import { BidiSentence } from "../ui/BidiText.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { FormDialog } from "../ui/FormDialog.tsx";
@@ -64,7 +65,7 @@ export function DeleteStatusDialog(props: {
 
   const count = data?.total;
   const next = chosen ?? firstOpen;
-  const usingViews = readSavedViews(space.settings).filter((view) =>
+  const usingViews = readSavedViewsFromSettings(space.settings).filter((view) =>
     view.statusIds.includes(status.id),
   );
   const viewNames = usingViews.map((view) => `“${view.name}”`);

@@ -37,6 +37,34 @@ export const NO_FILTERS: SpaceFilters = {
 
 export const DEFAULT_SORT: SpaceSort = { key: "status", ascending: true };
 
+/**
+ * Zod-free reader for `Space.settings.savedViews` in the browser bundle (the server already
+ * validates and upgrades saved views via `readSavedViews`).
+ */
+export function readSavedViewsFromSettings(settings: Record<string, unknown>): SpaceSavedView[] {
+  const raw = settings.savedViews;
+  if (!Array.isArray(raw)) return [];
+  const views: SpaceSavedView[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.id !== "string" || !obj.id.trim()) continue;
+    if (typeof obj.name !== "string" || !obj.name.trim()) continue;
+    views.push({
+      ...NO_FILTERS,
+      sortKey: DEFAULT_SORT.key,
+      sortAsc: DEFAULT_SORT.ascending,
+      ...(obj as Partial<SpaceSavedView>),
+      id: obj.id,
+      name: obj.name,
+      statusIds: Array.isArray(obj.statusIds) ? (obj.statusIds as string[]) : [],
+      labelIds: Array.isArray(obj.labelIds) ? (obj.labelIds as string[]) : [],
+      cycleIds: Array.isArray(obj.cycleIds) ? (obj.cycleIds as string[]) : [],
+    });
+  }
+  return views;
+}
+
 /** Leaves out statuses and labels that were deleted since. Kept for callers that need clean IDs. */
 export function withoutDeleted(
   filters: SpaceFilters,

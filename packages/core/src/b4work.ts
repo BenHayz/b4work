@@ -288,10 +288,9 @@ export class B4WorkCore {
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
       getPage: (id) => pagesDomain.getPage(this.ctx, id),
       getCycle: (id) => cyclesDomain.getCycle(this.ctx, id),
-      freezeAutoCompletedCycleIfNeeded: (cycleId) =>
-        cyclesDomain.freezeAutoCompletedCycleIfNeeded(this.ctx, cycleId),
-      finalizeAutoCompletedCycleAfterWrite: (cycleId, opts) =>
-        cyclesDomain.finalizeAutoCompletedCycleAfterWrite(this.ctx, cycleId, opts),
+      isAutoCompletedCycle: (cycleId) => cyclesDomain.isAutoCompletedCycle(this.ctx, cycleId),
+      freezeAutoCompletedCycleIfNeeded: (cycleId, opts) =>
+        cyclesDomain.freezeAutoCompletedCycleIfNeeded(this.ctx, cycleId, opts),
       updateItem: (id, patch, opts) => itemsDomain.updateItem(this.ctx, id, patch, opts),
     };
   }

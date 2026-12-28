@@ -1260,6 +1260,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const tracksItemEffects =
       commandId === "items.update" ||
       commandId === "board.reorder_items" ||
+      commandId === "items.reorder_subtasks" ||
       commandId === "today.rollover";
     const itemEffects = tracksItemEffects ? createItemUpdateEffects() : undefined;
     const result = commands.execute(commandId, body, {
