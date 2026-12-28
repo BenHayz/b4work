@@ -1,5 +1,10 @@
-import type { AddSampleResult, BootstrapPayload, FirstSteps } from "@b4work/contracts";
-import { B4WorkCore } from "@b4work/core";
+import type {
+  AboutPayload,
+  AddSampleResult,
+  BootstrapPayload,
+  FirstSteps,
+} from "@b4work/contracts";
+import { B4WorkCore, buildWorkspaceJsonExport } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
 
@@ -66,6 +71,22 @@ describe("First run", () => {
 
     const invented = { opened: "connect_agent" };
     expect((await call("PATCH", "/api/onboarding/first-steps", invented)).status).toBe(400);
+  });
+
+  it("keeps automatic update checks off by default and persists opting in on first start", async () => {
+    await call("POST", "/api/onboarding/complete", { presetId: "custom" });
+    const defaultAbout = await call<AboutPayload>("GET", "/api/about");
+    expect(defaultAbout.status).toBe(200);
+    expect(defaultAbout.body.update.autoCheck).toBe(false);
+
+    const optIn = await call("POST", "/api/onboarding/complete", {
+      presetId: "custom",
+      autoCheckUpdates: true,
+    });
+    expect(optIn.status).toBe(200);
+    const optedInAbout = await call<AboutPayload>("GET", "/api/about");
+    expect(optedInAbout.body.update.autoCheck).toBe(true);
+    expect("update_settings" in buildWorkspaceJsonExport(core).appState).toBe(false);
   });
 
   it("is not something an agent can do", async () => {

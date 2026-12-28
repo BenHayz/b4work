@@ -97,6 +97,11 @@ describe("email agent", () => {
     );
     const rewritten = buildEmailAgentPrompt(makeStart("Plan", { isRewritten: true }), "Done");
     expect(rewritten).toContain("an agent has changed it since");
+    // Unified email rules (#143): sender's own words vs forwarded text, sorting own item, basedOn, questions
+    expect(plain).toContain("email.wrote");
+    expect(plain).toContain("email.forwarded");
+    expect(plain).toContain("basedOn");
+    expect(plain).toContain("b4work_finish_work");
   });
 
   it("reports a program that is missing or fails", async () => {

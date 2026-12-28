@@ -284,7 +284,9 @@ describe("Web workflow issues #102, #45, #47, and #107", () => {
       );
 
       // Collapsing an open section and adding an item via '+' auto-expands it so the new item is visible
-      vi.spyOn(api, "createItem").mockResolvedValue({ item: item("Call vendor", { waitingOn: "me" }) });
+      vi.spyOn(api, "createItem").mockResolvedValue({
+        item: item("Call vendor", { waitingOn: "me" }),
+      });
       fireEvent.click(meHeading);
       expect(meHeading.getAttribute("aria-expanded")).toBe("false");
       fireEvent.click(screen.getByRole("button", { name: "Add item to Me" }));

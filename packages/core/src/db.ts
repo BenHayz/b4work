@@ -1402,6 +1402,16 @@ const MIGRATIONS: readonly Migration[] = [
   {
     id: 23,
     namespace: "core",
+    name: "proposal_based_on_item_id",
+    // Records which source item (such as an email) prompted an agent proposal so approval cards
+    // can show its title, sender, and excerpt with a link instead of a raw UUID.
+    sql: `
+      ALTER TABLE proposals ADD COLUMN based_on_item_id TEXT REFERENCES items(id) ON DELETE SET NULL;
+    `,
+  },
+  {
+    id: 24,
+    namespace: "core",
     name: "item_sibling_position",
     // Subtasks keep their own checklist order (sibling_position), separate from board column
     // position, so ticking, unticking, or changing a subtask's status never moves it in its
@@ -1438,7 +1448,7 @@ const MIGRATIONS: readonly Migration[] = [
     },
   },
   {
-    id: 24,
+    id: 25,
     namespace: "core",
     name: "cycle_finished_summary",
     // Snapshot a finished cycle's item counts and carry-over destination so moving, archiving,

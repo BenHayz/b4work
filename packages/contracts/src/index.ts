@@ -463,6 +463,7 @@ export const CompleteOnboardingInputSchema = z.object({
   presetId: PresetIdSchema.optional(),
   seedStarterSpaces: z.boolean().optional(),
   addSample: z.boolean().optional(),
+  autoCheckUpdates: z.boolean().optional(),
 });
 export type CompleteOnboardingInput = z.infer<typeof CompleteOnboardingInputSchema>;
 
@@ -1610,6 +1611,7 @@ export const CreateProposalInputSchema = z.object({
   requestedBy: z.string().trim().min(1).max(80).optional(),
   idempotencyKey: z.string().trim().min(1).max(160).nullable().optional(),
   tainted: z.boolean().optional(),
+  basedOnItemId: z.string().trim().min(1).max(120).nullable().optional(),
 });
 export type CreateProposalInput = z.infer<typeof CreateProposalInputSchema>;
 
@@ -1626,6 +1628,7 @@ export const ProposalSchema = z.object({
   resolvedBy: z.string().nullable(),
   idempotencyKey: z.string().nullable(),
   tainted: z.boolean(),
+  basedOnItemId: z.string().nullable().optional(),
   result: z.record(z.string(), z.unknown()).nullable(),
   error: z.string().nullable(),
   createdAt: z.string(),
@@ -1664,6 +1667,17 @@ export const ProposalTextDiffSchema = z.object({
 });
 export type ProposalTextDiff = z.infer<typeof ProposalTextDiffSchema>;
 
+export const ProposalBasedOnSchema = z.object({
+  itemId: z.string(),
+  /** Null when the source item no longer exists. */
+  title: z.string().nullable(),
+  /** Sender display or address when the source item came from email. */
+  sender: z.string().nullable().optional(),
+  /** Short plain-text excerpt of what the source item or email says. */
+  snippet: z.string().nullable().optional(),
+});
+export type ProposalBasedOn = z.infer<typeof ProposalBasedOnSchema>;
+
 export const ProposalDiffSummarySchema = z.object({
   entityType: z.enum(["item", "page", "space", "label", "cycle", "habit", "field", "workspace"]),
   entityId: z.string().nullable(),
@@ -1677,6 +1691,8 @@ export const ProposalDiffSummarySchema = z.object({
   notes: z.array(z.string()).optional(),
   /** Full before/after text diffs for human approval cards (omitted from agent responses). */
   textDiffs: z.array(ProposalTextDiffSchema).optional(),
+  /** Source item (such as an email) that prompted the proposal (omitted from agent responses). */
+  basedOn: ProposalBasedOnSchema.optional(),
   /** True when the target changed since the agent read it (expectedVersion mismatch). */
   stale: z.boolean().optional(),
 });
@@ -1792,6 +1808,14 @@ export const UndoBatchResultSchema = UndoBatchPreviewSchema.extend({
 });
 export type UndoBatchResult = z.infer<typeof UndoBatchResultSchema>;
 
+export const BatchCommentSummarySchema = z.object({
+  commentId: z.string(),
+  itemId: z.string(),
+  itemTitle: z.string(),
+  body: z.string(),
+});
+export type BatchCommentSummary = z.infer<typeof BatchCommentSummarySchema>;
+
 export const AgentBatchSummarySchema = z.object({
   batchId: z.string(),
   actorType: ActorTypeSchema,
@@ -1806,6 +1830,8 @@ export const AgentBatchSummarySchema = z.object({
   lastCreatedAt: z.string(),
   events: z.array(EventLogEntrySchema),
   undoPreview: UndoBatchPreviewSchema.optional(),
+  /** Comments written by an agent on items it finished in the same batch, shown under What agents did. */
+  comments: z.array(BatchCommentSummarySchema).optional(),
 });
 export type AgentBatchSummary = z.infer<typeof AgentBatchSummarySchema>;
 
@@ -2090,6 +2116,7 @@ export const ListItemsQuerySchema = z.object({
   parentId: z.string().optional(),
   topLevelOnly: z.enum(["true", "false"]).optional(),
   type: ItemTypeSchema.optional(),
+  excludeType: ItemTypeSchema.optional(),
   priority: commaList(ItemPrioritySchema, 5).optional(),
   titleContains: z.string().max(200).optional(),
   scheduledFor: DateKeySchema.optional(),

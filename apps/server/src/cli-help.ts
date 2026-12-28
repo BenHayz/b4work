@@ -26,6 +26,14 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       },
       more: "It goes into the .b4work folder in your home folder, together with your data. When an\nupdate doesn't start, the version you had comes back.",
     },
+    update: {
+      summary: "Check for a newer version of B4Work and install it",
+      options: {
+        "--check": "Only check whether a newer version is available",
+        ...JSON_OUTPUT,
+      },
+      more: "Asks GitHub Releases for the latest version, makes a backup of your data first, and\nputs the old version back if the new one doesn't start.",
+    },
     uninstall: { summary: "Remove B4Work, and keep your data" },
     start: {
       summary: "Start it in the background",

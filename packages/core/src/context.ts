@@ -45,6 +45,7 @@ export interface ListItemsFilter {
   parentId?: string | null;
   topLevelOnly?: boolean;
   type?: ItemType;
+  excludeType?: ItemType;
   priority?: ItemPriority | readonly ItemPriority[];
   scheduledFor?: string;
   scheduledFrom?: string;
