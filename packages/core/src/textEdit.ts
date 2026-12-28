@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import type { TextEdit } from "@b4work/contracts";
+import { applyFindReplace, type TextEdit } from "@b4work/contracts";
+import type { TextEditEffect } from "./context.ts";
+import { B4WorkError } from "./errors.ts";
 
 /** Characters kept on both sides of a change, so that people can tell where it was made. */
 const CONTEXT_CHARS = 24;
@@ -58,4 +60,77 @@ export function excerpts(before: TextEdit, after: TextEdit): [string, string] {
 /** Turns the text that a change left behind (`after`) back into the one it started from. */
 export function revertText(text: string, before: TextEdit, after: TextEdit): string {
   return text.slice(0, after.at) + before.text + text.slice(after.at + after.text.length);
+}
+
+export interface TargetedEditPatch {
+  find?: string;
+  replaceWith?: string;
+  everywhere?: boolean;
+}
+
+/** Validates pairing of `find`, `replaceWith`, `everywhere`, and any whole-text field. */
+export function assertValidTargetedEditPatch(
+  patch: TargetedEditPatch,
+  wholeTextPresent: boolean,
+  wholeTextFieldLabel: string,
+): boolean {
+  const hasFind = patch.find !== undefined;
+  const hasReplace = patch.replaceWith !== undefined;
+  if (!hasFind && !hasReplace && patch.everywhere === undefined) return false;
+  if (hasFind && !hasReplace) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Give replaceWith alongside find (use an empty string to remove it).",
+    );
+  }
+  if (!hasFind && hasReplace) {
+    throw new B4WorkError("VALIDATION", "Give find alongside replaceWith.");
+  }
+  if (patch.everywhere !== undefined && !hasFind) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "everywhere only works together with find and replaceWith.",
+    );
+  }
+  if (wholeTextPresent) {
+    throw new B4WorkError(
+      "VALIDATION",
+      `Use either find and replaceWith, or ${wholeTextFieldLabel}, not both.`,
+    );
+  }
+  return true;
+}
+
+/** Applies a targeted literal find/replace edit, throwing clear plain-language B4WorkErrors on failure. */
+export function applyTargetedTextEdit(
+  source: string,
+  title: string,
+  patch: TargetedEditPatch,
+): { content: string; effect: TextEditEffect } {
+  const res = applyFindReplace(source, {
+    find: patch.find ?? "",
+    replaceWith: patch.replaceWith ?? "",
+    everywhere: patch.everywhere,
+  });
+  if (!res.ok) {
+    if (res.reason === "empty_find") {
+      throw new B4WorkError("VALIDATION", "find can't be empty.");
+    }
+    if (res.reason === "not_found") {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Could not find that text in "${title}". Read it again to check the exact wording.`,
+        { reason: "find_not_found", title },
+      );
+    }
+    throw new B4WorkError(
+      "CONFLICT",
+      `Found that text ${res.count} times in "${title}", so nothing was changed. Include more surrounding text to pick one place, or set everywhere: true to change all ${res.count}.`,
+      { reason: "find_multiple_matches", title, count: res.count },
+    );
+  }
+  return {
+    content: res.content,
+    effect: { replacements: res.replacements, lines: res.lines },
+  };
 }

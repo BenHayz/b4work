@@ -296,7 +296,9 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
     focus: focus && {
       on: cleanLine(focus.label),
       itemId: focus.itemId && shortId(focus.itemId),
-      minutes: focus.plannedMinutes,
+      minutes: focus.plannedMinutes ?? undefined,
+      openEnded: focus.plannedMinutes === null ? true : undefined,
+      paused: focus.status === "paused" ? true : undefined,
       since: toLocalTime(focus.startedAt),
     },
     counts: {

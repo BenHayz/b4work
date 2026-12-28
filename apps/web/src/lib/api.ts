@@ -22,6 +22,7 @@ import type {
   BulkUpdateItemsInput,
   BulkUpdateItemsResult,
   CalendarFeedTokenResponse,
+  CleanupUnusedFilesResult,
   CompleteOnboardingInput,
   CreateCycleInput,
   CreateFieldDefinitionInput,
@@ -52,6 +53,7 @@ import type {
   EveningDraft,
   EventLogEntry,
   FieldDefinition,
+  FileStorageSummary,
   FinishCycleInput,
   FinishCycleResult,
   FirstSteps,
@@ -512,6 +514,14 @@ export const api = {
       { method: "POST", headers: { "content-type": "application/octet-stream" }, body: content },
       { waitForRestart: true },
     ),
+
+  getFileStorage: () => apiFetch<{ storage: FileStorageSummary }>("/api/files/storage"),
+
+  cleanupUnusedFiles: () =>
+    apiFetch<CleanupUnusedFilesResult>("/api/files/cleanup", {
+      method: "POST",
+      body: "{}",
+    }),
 
   addSample: () => apiFetch<AddSampleResult>("/api/sample", { method: "POST", body: "{}" }),
 
@@ -1144,6 +1154,9 @@ export const api = {
     dateKey?: string;
     linkedItemId?: string;
     q?: string;
+    titleExact?: string;
+    titleContains?: string;
+    preferSpaceId?: string | null;
     sort?: PageSort;
     limit?: number;
     offset?: number;
@@ -1157,6 +1170,15 @@ export const api = {
     if (params?.dateKey) qs.set("dateKey", params.dateKey);
     if (params?.linkedItemId) qs.set("linkedItemId", params.linkedItemId);
     if (params?.q && params.q.trim().length > 0) qs.set("q", params.q.trim());
+    if (params?.titleExact && params.titleExact.trim().length > 0) {
+      qs.set("titleExact", params.titleExact.trim());
+    }
+    if (params?.titleContains && params.titleContains.trim().length > 0) {
+      qs.set("titleContains", params.titleContains.trim());
+    }
+    if (params?.preferSpaceId !== undefined) {
+      qs.set("preferSpaceId", params.preferSpaceId === null ? "null" : params.preferSpaceId);
+    }
     if (params?.sort) qs.set("sort", params.sort);
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
@@ -1186,6 +1208,9 @@ export const api = {
       refactoredPages?: number;
       refactoredItems?: number;
       refactoredComments?: number;
+      refactoredTemplates?: number;
+      refactoredInstructions?: number;
+      skippedClosedSpaceLinks?: number;
       batchId?: string | null;
     }>(
       `/api/pages/${id}`,
@@ -1477,7 +1502,7 @@ export const api = {
       itemId?: string | null;
       spaceId?: string | null;
       label?: string;
-      plannedMinutes?: number;
+      plannedMinutes?: number | null;
     },
     options?: { batchId?: string },
   ) =>
@@ -1485,6 +1510,27 @@ export const api = {
       method: "POST",
       headers: batchHeaders(options),
       body: JSON.stringify(input),
+    }),
+
+  pauseFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/pause`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
+    }),
+
+  resumeFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/resume`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
+    }),
+
+  checkInFocus: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}/check-in`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: "{}",
     }),
 
   completeFocus: (
@@ -1658,6 +1704,8 @@ export const api = {
         created: number;
         updated: number;
         skipped: number;
+        removed?: number;
+        unsupportedEvents?: string[];
         totalProcessed: number;
         batchId: string | null;
       };

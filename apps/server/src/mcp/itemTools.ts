@@ -36,6 +36,7 @@ import {
   waitingOn,
 } from "./itemInput.ts";
 import { isNamed, isOn, Names, notFound } from "./names.ts";
+import { formatTextEditFeedback } from "./pageTools.ts";
 import {
   day,
   defineTool,
@@ -255,9 +256,10 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
       space: name().nullable().optional().describe("null: only outside of Spaces"),
       kind: z.enum(kinds).optional(),
       onlyOpen: z.boolean().optional().describe("Without done, canceled and archived items"),
-      limit: z.number().int().min(1).max(50).optional().describe("20 unless you say otherwise"),
+      limit: z.number().int().min(1).max(100).optional().describe("20 unless you say otherwise"),
+      offset: z.number().int().min(0).optional(),
     },
-    async run({ query, space, kind, onlyOpen, limit = 20 }, { api }) {
+    async run({ query, space, kind, onlyOpen, limit = 20, offset = 0 }, { api }) {
       const names = await Names.load(api);
       const spaceEntry = space ? await names.findSpace(space) : undefined;
       const spaceId = spaceEntry ? spaceEntry.space.id : space;
@@ -266,28 +268,8 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
         withHabits &&
         (kind === "habit" || (kind === undefined && !onlyOpen)) &&
         !(spaceEntry && !isOn(spaceEntry, "habits") && kind !== "habit");
-      const searchLimit = onlyOpen ? limit : Math.min(100, Math.max(limit, 50));
 
-      const [searchRes, habitsRes] = await Promise.all([
-        wantsSearch
-          ? api.get<{ results: SearchResult[]; inTrash?: number }>("/api/search", {
-              q: query,
-              spaceId,
-              entityType: kind === "item" || kind === "page" ? kind : undefined,
-              status: onlyOpen ? "open" : undefined,
-              includeArchived: true,
-              includeTrashCount: true,
-              limit: searchLimit,
-            })
-          : Promise.resolve({ results: [] as SearchResult[], inTrash: undefined }),
-        wantsHabits
-          ? api
-              .get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId })
-              .catch(orIfOff<{ habits: HabitWithProgress[] }>({ habits: [] }, "habits"))
-          : Promise.resolve({ habits: [] as HabitWithProgress[] }),
-      ]);
-
-      const itemAndPageEntries = searchRes.results.map((result) => {
+      const toItemAndPageEntry = (result: SearchResult) => {
         const spaceName = names.spaceName(result.spaceId);
         const hit: SearchHit = {
           kind: result.entityType,
@@ -301,7 +283,35 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
           text: result.snippet ? cleanText(result.snippet) : undefined,
         };
         return { hit, exactId: isId(result.id, query) };
-      });
+      };
+
+      const fetchSearchPage = (pageOffset: number, pageLimit: number) =>
+        api.get<{ results: SearchResult[]; total?: number; inTrash?: number }>("/api/search", {
+          q: query,
+          spaceId,
+          entityType: kind === "item" || kind === "page" ? kind : undefined,
+          status: onlyOpen ? "open" : undefined,
+          includeArchived: true,
+          archivedLast: true,
+          includeTrashCount: true,
+          limit: pageLimit,
+          offset: pageOffset,
+        });
+
+      const [searchRes, habitsRes] = await Promise.all([
+        wantsSearch
+          ? fetchSearchPage(offset, limit)
+          : Promise.resolve({
+              results: [] as SearchResult[],
+              total: 0,
+              inTrash: undefined as number | undefined,
+            }),
+        wantsHabits
+          ? api
+              .get<{ habits: HabitWithProgress[] }>("/api/habits", { spaceId })
+              .catch(orIfOff<{ habits: HabitWithProgress[] }>({ habits: [] }, "habits"))
+          : Promise.resolve({ habits: [] as HabitWithProgress[] }),
+      ]);
 
       const words = searchWords(query);
       const habitEntries = habitsRes.habits
@@ -325,44 +335,45 @@ export function createSearch(isModuleOn: (moduleId: ModuleId) => boolean): Tool 
           return { hit, exactId: isId(habit.id, query) };
         });
 
-      const combined =
-        habitEntries.length === 0
-          ? itemAndPageEntries
-              .map((entry, index) => ({
-                ...entry,
-                index,
-                archived: entry.hit.archived ? 1 : 0,
-              }))
-              .sort(
-                (a, b) =>
-                  Number(b.exactId) - Number(a.exactId) ||
-                  a.archived - b.archived ||
-                  a.index - b.index,
-              )
-              .map(({ hit }) => hit)
-              .slice(0, limit)
-          : [...itemAndPageEntries, ...habitEntries]
-              .map((entry, index) => ({
-                ...entry,
-                index,
-                archived: entry.hit.archived ? 1 : 0,
-                rank: entry.exactId ? -1 : fitOf(entry.hit.title, query),
-              }))
-              .sort(
-                (a, b) =>
-                  Number(b.exactId) - Number(a.exactId) ||
-                  a.archived - b.archived ||
-                  a.rank - b.rank ||
-                  a.index - b.index,
-              )
-              .map(({ hit }) => hit)
-              .slice(0, limit);
+      const searchTotal = searchRes.total ?? searchRes.results.length;
+      const total = searchTotal + habitEntries.length;
+      let results: SearchHit[];
 
+      if (!wantsSearch) {
+        results = habitEntries.slice(offset, offset + limit).map(({ hit }) => hit);
+      } else if (habitEntries.length === 0) {
+        results = searchRes.results.map((result) => toItemAndPageEntry(result).hit);
+      } else if (offset + limit <= 100) {
+        const mergedSearch = offset > 0 ? await fetchSearchPage(0, offset + limit) : searchRes;
+        const itemAndPageEntries = mergedSearch.results.map(toItemAndPageEntry);
+        results = [...itemAndPageEntries, ...habitEntries]
+          .map((entry, index) => ({
+            ...entry,
+            index,
+            archived: entry.hit.archived ? 1 : 0,
+            rank: entry.exactId ? -1 : fitOf(entry.hit.title, query),
+          }))
+          .sort(
+            (a, b) =>
+              Number(b.exactId) - Number(a.exactId) ||
+              a.archived - b.archived ||
+              a.rank - b.rank ||
+              a.index - b.index,
+          )
+          .slice(offset, offset + limit)
+          .map(({ hit }) => hit);
+      } else {
+        const shifted = await fetchSearchPage(Math.max(0, offset - habitEntries.length), limit);
+        results = shifted.results.map((result) => toItemAndPageEntry(result).hit);
+      }
+
+      const next = offset + results.length;
       const inTrash = searchRes.inTrash ?? 0;
       return {
-        found: combined.length,
-        results: combined,
-        ...(combined.length === 0 && inTrash > 0 ? { inTrash } : {}),
+        found: total,
+        results,
+        nextOffset: next < total ? next : undefined,
+        ...(total === 0 && inTrash > 0 ? { inTrash } : {}),
       };
     },
   });
@@ -456,7 +467,7 @@ export const updateItem = defineTool({
   name: "b4work_update_item",
   title: "Change items",
   about:
-    "Changes one item, or up to 25 in the same way. Leave out what stays as it is; null empties a field. To report progress, add a comment instead of changing the description.",
+    "Changes one item, or up to 25 in the same way. Leave out what stays as it is; null empties a field. Use find and replaceWith to edit part of a description. To report progress, add a comment instead of changing the description.",
   effect: "changes",
   input: updateItemInput(25),
   async run(input, { api, changes }) {
@@ -480,6 +491,7 @@ export const updateItem = defineTool({
         const singleNote = effects ? formatSingleEndedRepeatNote(effects) : null;
         return {
           ...describeItem(change.result, names),
+          ...formatTextEditFeedback(effects?.textEdit),
           ...(effects?.endedRepeat ? { endedRepeat: true } : {}),
           ...((effects?.endedRepeatCount ?? 0) > 1
             ? { endedRepeatCount: effects?.endedRepeatCount }
