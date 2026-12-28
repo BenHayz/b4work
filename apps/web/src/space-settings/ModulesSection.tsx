@@ -1,4 +1,4 @@
-import { type AgentAccessLevel, agentAccessLevel } from "@b4work/contracts";
+import { type AgentAccessLevel, agentAccessLevel } from "@b4work/contracts/agents";
 import { Link } from "@tanstack/react-router";
 import { api } from "../lib/api.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";

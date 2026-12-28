@@ -1,9 +1,5 @@
-import {
-  type BootstrapPayload,
-  type GlobalModuleMode,
-  type PresetId,
-  readAgentAccessSetting,
-} from "@b4work/contracts";
+import type { BootstrapPayload, GlobalModuleMode, PresetId } from "@b4work/contracts";
+import { readAgentAccessSetting } from "@b4work/contracts/agents";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
 import { useUndoableChange } from "../lib/useUndoableChange.ts";

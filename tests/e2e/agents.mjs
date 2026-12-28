@@ -91,22 +91,20 @@ test("a request can be auto-approved once a rule is saved", async (t) => {
   const { baseUrl, page } = app;
   const codex = asAgent(app, "codex");
   const addTask = async (title) =>
-    (await codex("/api/proposals", { title, commandId: "intake.capture", payload: { title } }))
+    (await codex("/api/proposals", { title, commandId: "items.create", payload: { title } }))
       .proposal.status;
 
   assert.equal(await addTask("Buy paint"), "pending");
   await page.goto(`${baseUrl}/agents`);
   await page.getByRole("button", { name: "Auto-approve: Buy paint" }).click();
   const dialog = page.getByRole("dialog", { name: "Approve requests like this?" });
-  await dialog
-    .getByText("When Codex asks to add things to Intake, B4Work says yes for you.")
-    .waitFor();
+  await dialog.getByText("Codex may add items anywhere without asking.").waitFor();
   await dialog.getByRole("button", { name: "Auto-approve and approve" }).click();
   await page.getByRole("status").getByText('Added "Buy paint"').waitFor();
 
   assert.equal(await addTask("Buy a brush"), "executed");
   await page.getByText(/ · Used 1 time, last /).waitFor();
-  await page.getByRole("switch", { name: "When Codex asks to add things to Intake" }).click();
+  await page.getByRole("switch", { name: "Codex may add items anywhere without asking" }).click();
   await page.getByText("Off, so B4Work asks you").waitFor();
   assert.equal(await addTask("Buy tape"), "pending");
   await page.getByRole("article", { name: "Buy tape" }).waitFor();
