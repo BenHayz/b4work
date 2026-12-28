@@ -94,6 +94,7 @@ import {
   isValidBackupFilename,
   listBackups,
   type MutationOptions,
+  type PageUpdateEffects,
   previewWorkspaceImport,
   readBackupStatus,
   recordBackupFailure,
@@ -1268,9 +1269,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       commandId === "board.reorder_items" ||
       commandId === "today.rollover";
     const itemEffects = tracksItemEffects ? createItemUpdateEffects() : undefined;
+    const tracksPageEffects =
+      commandId === "pages.update" || commandId === "pages.upsert_daily_log";
+    const pageEffects: PageUpdateEffects | undefined = tracksPageEffects ? {} : undefined;
     const result = commands.execute(commandId, body, {
       ...resolveMutationOptions(c.req.raw),
       ...(itemEffects ? { itemEffects } : {}),
+      ...(pageEffects ? { pageEffects } : {}),
     });
     if (
       principal === "agent" &&
@@ -1289,21 +1294,36 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         });
       }
     }
-    const effects =
-      itemEffects &&
-      (itemEffects.endedRepeat ||
-        (itemEffects.endedRepeatCount ?? 0) > 0 ||
-        itemEffects.archivedBecauseNoCanceledStatus)
-        ? {
-            ...(itemEffects.endedRepeat ? { endedRepeat: true } : {}),
-            ...((itemEffects.endedRepeatCount ?? 0) > 0
-              ? { endedRepeatCount: itemEffects.endedRepeatCount }
-              : {}),
-            ...(itemEffects.archivedBecauseNoCanceledStatus
-              ? { archivedBecauseNoCanceledStatus: true }
-              : {}),
-          }
-        : undefined;
+    const rawEffects = {
+      ...(itemEffects?.endedRepeat ? { endedRepeat: true } : {}),
+      ...((itemEffects?.endedRepeatCount ?? 0) > 0
+        ? { endedRepeatCount: itemEffects?.endedRepeatCount }
+        : {}),
+      ...(itemEffects?.archivedBecauseNoCanceledStatus
+        ? { archivedBecauseNoCanceledStatus: true }
+        : {}),
+      ...(itemEffects?.textEdit ? { textEdit: itemEffects.textEdit } : {}),
+      ...(pageEffects?.textEdit ? { textEdit: pageEffects.textEdit } : {}),
+      ...((pageEffects?.refactoredPages ?? 0) > 0
+        ? { refactoredPages: pageEffects?.refactoredPages }
+        : {}),
+      ...((pageEffects?.refactoredItems ?? 0) > 0
+        ? { refactoredItems: pageEffects?.refactoredItems }
+        : {}),
+      ...((pageEffects?.refactoredComments ?? 0) > 0
+        ? { refactoredComments: pageEffects?.refactoredComments }
+        : {}),
+      ...((pageEffects?.refactoredTemplates ?? 0) > 0
+        ? { refactoredTemplates: pageEffects?.refactoredTemplates }
+        : {}),
+      ...((pageEffects?.refactoredInstructions ?? 0) > 0
+        ? { refactoredInstructions: pageEffects?.refactoredInstructions }
+        : {}),
+      ...((pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
+        ? { skippedClosedSpaceLinks: pageEffects?.skippedClosedSpaceLinks }
+        : {}),
+    };
+    const effects = Object.keys(rawEffects).length > 0 ? rawEffects : undefined;
     return c.json({ commandId, result, ...(effects ? { effects } : {}) });
   });
 
@@ -2481,6 +2501,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       dateKey: c.req.query("dateKey") || undefined,
       linkedItemId: c.req.query("linkedItemId") || undefined,
       q: c.req.query("q") || undefined,
+      titleExact: c.req.query("titleExact") || undefined,
+      titleContains: c.req.query("titleContains") || undefined,
+      preferSpaceId: c.req.query("preferSpaceId") || undefined,
       sort: c.req.query("sort") || undefined,
       limit: c.req.query("limit") || undefined,
       offset: c.req.query("offset") || undefined,
@@ -2488,6 +2511,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
     const spaceId =
       parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+    const preferSpaceId =
+      parsed.preferSpaceId === undefined
+        ? undefined
+        : parsed.preferSpaceId === "null"
+          ? null
+          : parsed.preferSpaceId;
 
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
     let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
@@ -2513,6 +2542,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       dateKey: parsed.dateKey,
       linkedItemId: parsed.linkedItemId,
       q: parsed.q,
+      titleExact: parsed.titleExact,
+      titleContains: parsed.titleContains,
+      preferSpaceId,
       sort: parsed.sort,
       limit: parsed.limit,
       offset: parsed.offset,
@@ -2705,6 +2737,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const parsed = SearchQuerySchema.parse({
       q: c.req.query("q") ?? "",
       limit: c.req.query("limit") || undefined,
+      offset: c.req.query("offset") || undefined,
       spaceId: rawSpaceId,
       entityType: c.req.query("entityType") || undefined,
       status: c.req.query("status") || undefined,
@@ -2713,6 +2746,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       labelId: rawLabelId,
       labelIds: joinedLabelIds,
       includeArchived: c.req.query("includeArchived") || undefined,
+      archivedLast: c.req.query("archivedLast") || undefined,
       includeTrashCount: c.req.query("includeTrashCount") || undefined,
     });
     const searchSpaceId = parsed.spaceId === "null" ? null : parsed.spaceId;
@@ -2729,6 +2763,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     }
     const searchOptions = {
       limit: parsed.limit,
+      offset: parsed.offset,
       spaceId: searchSpaceId,
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
       entityType: parsed.entityType,
@@ -2737,10 +2772,11 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       waitingOn: parsed.waitingOn,
       ...(searchLabelIds.length > 0 ? { labelIds: searchLabelIds } : {}),
       includeArchived: parsed.includeArchived === "true",
+      archivedLast: parsed.archivedLast === "true",
     };
-    const results = core.search(parsed.q, searchOptions);
+    const { results, total, hasMore } = core.searchWithTotal(parsed.q, searchOptions);
     const inTrash =
-      results.length === 0 && parsed.includeTrashCount === "true"
+      total === 0 && parsed.includeTrashCount === "true"
         ? core.countTrashSearchMatches(parsed.q, {
             ...searchOptions,
             includeHabits: parsed.entityType === undefined || parsed.entityType === "all",
@@ -2749,6 +2785,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       query: parsed.q,
       results,
+      total,
+      hasMore,
       ...(inTrash > 0 ? { inTrash } : {}),
     });
   });

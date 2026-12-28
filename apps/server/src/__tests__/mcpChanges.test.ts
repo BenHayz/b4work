@@ -650,7 +650,7 @@ describe("What agents change in B4Work", () => {
       expect((await agent.use("undo_batch")).undone).toHaveLength(1);
       expect(await read()).toBe("Slept well");
       expect(await agent.fail("write_page", { dailyLog: TODAY, title: "Log" })).toBe(
-        "Error: A daily log only takes text, replace and expectedVersion.",
+        "Error: A daily log only takes text, replace, find, replaceWith, everywhere and expectedVersion.",
       );
       const { version } = await agent.use("get_page", { dailyLog: TODAY });
       core.upsertDailyLog({ dateKey: TODAY, contentMd: "Slept very well" }, USER);
