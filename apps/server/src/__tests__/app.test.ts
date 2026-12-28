@@ -1513,15 +1513,33 @@ describe("B4Work daemon HTTP API & security", () => {
         })
       ).status,
     ).toBe(403);
+    // #147: agents may propose template changes for explicit human approval (201 pending, never auto-approved),
+    // while direct template commands stay 403 and blocked commands like modules.set remain 422.
+    const delTplProp = await scopedApp.request("/api/proposals", {
+      method: "POST",
+      headers: agentHeaders(),
+      body: JSON.stringify({
+        commandId: "spaces.delete_item_template",
+        title: "Propose deleting template",
+        payload: { spaceId: spaceA.space.id, templateId: createdTpl.id },
+      }),
+    });
+    expect(delTplProp.status).toBe(201);
+    const delTplPropJson = (await delTplProp.json()) as {
+      proposal: { status: string };
+      autoApproved: boolean;
+    };
+    expect(delTplPropJson.proposal.status).toBe("pending");
+    expect(delTplPropJson.autoApproved).toBe(false);
     expect(
       (
         await scopedApp.request("/api/proposals", {
           method: "POST",
           headers: agentHeaders(),
           body: JSON.stringify({
-            commandId: "spaces.delete_item_template",
-            title: "Try deleting template via proposal",
-            payload: { spaceId: spaceA.space.id, templateId: createdTpl.id },
+            commandId: "modules.set",
+            title: "Try changing modules via proposal",
+            payload: { moduleId: "agents", globalMode: "enabled" },
           }),
         })
       ).status,

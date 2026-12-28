@@ -5012,6 +5012,7 @@ describe("B4WorkCore (hardened)", () => {
 
   it("Opus v0.9.5 closure (NMF-1, NSF-1, NSF-3): blocks cross-Space cycle smuggling, attaches targetKey on NOT_FOUND/VALIDATION undo errors & redo skipKeys, and redoes only exact undo-batch scope", async () => {
     const core = new B4WorkCore(":memory:");
+    const commands = new CommandRegistry(core);
     const spA = core.createSpace({ name: "CycA", template: "project" });
     const spB = core.createSpace({ name: "CycB", template: "project" });
     const cycA = core.createCycle({

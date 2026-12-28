@@ -546,7 +546,7 @@ export async function toCreateCommand(
     };
   }
 
-  if (title === undefined) throw new Error("Give the item a title, or pass items.");
+  if (title === undefined) throw new Error("Give the item a title.");
   if (subtasks !== undefined && subtasks.length > 0) {
     const { template: _t, copyOf: _c, items: _i, ...singleItem } = input;
     return toCreatePlanCommand(
