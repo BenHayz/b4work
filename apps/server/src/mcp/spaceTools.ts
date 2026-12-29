@@ -413,13 +413,14 @@ export async function readSpace(api: AgentApi, given: string, agentId?: string) 
     ...(open.unreadAnswerItemIds ?? []),
     ...(withAgents.unreadAnswerItemIds ?? []),
   ]);
+  const describeInSpace = (item: Item, counts: ItemCounts) => {
+    const described = { ...describeItem(item, names, counts), space: undefined };
+    return unreadAnswerIds.has(item.id)
+      ? { ...described, waitingNote: undefined, unreadAnswer: true }
+      : described;
+  };
   const list = (items: readonly Item[], counts: ItemCounts) =>
-    items.map((item) => {
-      const described = { ...describeItem(item, names, counts), space: undefined };
-      return unreadAnswerIds.has(item.id)
-        ? { ...described, waitingNote: undefined, unreadAnswer: true }
-        : described;
-    });
+    items.map((item) => describeInSpace(item, counts));
   const first = [...withAgents.items, ...overview.upNext];
   const listedFirst = new Set(first.map((item) => item.id));
   const others = open.items.filter((item) => !listedFirst.has(item.id));
@@ -478,8 +479,7 @@ export async function readSpace(api: AgentApi, given: string, agentId?: string) 
     hasRepository: undefined,
     repository,
     withAgents: withAgents.items.map((item) => ({
-      ...describeItem(item, names, withAgents),
-      space: undefined,
+      ...describeInSpace(item, withAgents),
       ...agentWorkMetadata(item, agentId),
     })),
     nextUp: list(overview.upNext, overview),

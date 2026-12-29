@@ -1,9 +1,10 @@
 import type { BootstrapPayload, Item, ItemComment, TodaySummary } from "@b4work/contracts";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
 import { ApiError, api } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
+import * as groupDrag from "../lib/useGroupDrag.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
 import TodayView from "../modules/today/TodayView.tsx";
 import {
@@ -307,7 +308,7 @@ describe("Today", () => {
   describe("has a plan", () => {
     const items = [
       planned("Read the mail", { daySlot: "morning", estimatedMinutes: 15 }),
-      planned("10:30 Dentist", { meta: { startTime: "10:30" } }),
+      planned("10:30 Dentist", { meta: { connector: "ics", startTime: "10:30" } }),
       planned("Bake", { daySlot: "evening", estimatedMinutes: 90 }),
       planned("Sweep"),
       planned("Shop", { daySlot: "morning", completedAt: `${TODAY}T08:00:00.000Z` }),
@@ -405,6 +406,85 @@ describe("Today", () => {
       choose("Bake", "Any time");
       await screen.findByText('Planned "Bake" for any time');
       expect(update).toHaveBeenLastCalledWith("Bake", { daySlot: null }, BATCH);
+    });
+
+    it("clears startTime for non-calendar timed items when moved to a slot or dragged to Any time, and avoids showing 'Morning · 14:30'", async () => {
+      let capturedOnDrop: ((itemId: string, group: string, toIndex: number) => void) | undefined;
+      const realUseGroupDrag = groupDrag.useGroupDrag;
+      vi.spyOn(groupDrag, "useGroupDrag").mockImplementation((opts) => {
+        capturedOnDrop = opts.onDrop;
+        return realUseGroupDrag(opts);
+      });
+      const reorder = vi.spyOn(api, "reorderTodayItems").mockResolvedValue({ items: [] });
+
+      const mixed = [
+        planned("Dentist", { meta: { startTime: "14:30" } }),
+        planned("Legacy mixed", { daySlot: "morning", meta: { startTime: "14:30" } }),
+        planned("Late sync", {
+          daySlot: "morning",
+          meta: { connector: "ics", startTime: "15:00" },
+        }),
+        planned("Calendar call", { meta: { connector: "ics", startTime: "16:00" } }),
+      ];
+      showToday({ scheduledItems: mixed });
+      await screen.findByText("Dentist");
+
+      // Non-calendar item never renders mixed "Morning · 14:30", while a moved calendar event still shows its time
+      expect(badgesOf("Legacy mixed")).toBe("Morning");
+      expect(badgesOf("Late sync")).toBe("Morning · 15:00");
+
+      // Non-calendar timed item menu offers Any time (not "At 14:30") and clears startTime on selection
+      fireEvent.click(button('Actions for "Dentist"'));
+      expect(
+        screen
+          .getAllByRole("menuitemradio")
+          .map((entry) => [entry.textContent, entry.getAttribute("aria-checked")]),
+      ).toEqual([
+        ["Morning", "false"],
+        ["Afternoon", "false"],
+        ["Evening", "false"],
+        ["Any time", "false"],
+      ]);
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "Any time" }));
+      await screen.findByText('Planned "Dentist" for any time');
+      expect(update).toHaveBeenLastCalledWith("Dentist", { daySlot: null, startTime: null }, BATCH);
+
+      // Choosing Morning on a non-calendar timed item also clears startTime
+      fireEvent.click(button('Actions for "Dentist"'));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "Morning" }));
+      await screen.findByText('Planned "Dentist" for the morning');
+      expect(update).toHaveBeenLastCalledWith(
+        "Dentist",
+        { daySlot: "morning", startTime: null },
+        BATCH,
+      );
+
+      // In Time of day view, dragging non-calendar timed item to Any time calls reorderTodayItems with daySlot: null
+      showByTime();
+      expect(capturedOnDrop).toBeTypeOf("function");
+      act(() => {
+        capturedOnDrop?.("Dentist", "any", 0);
+      });
+      await waitFor(() =>
+        expect(reorder).toHaveBeenCalledWith(
+          expect.objectContaining({
+            dateKey: TODAY,
+            moves: expect.arrayContaining([
+              expect.objectContaining({ id: "Dentist", daySlot: null }),
+            ]),
+          }),
+          BATCH,
+        ),
+      );
+      await screen.findByText('Planned "Dentist" for any time');
+
+      // Dragging an ICS calendar event to Any time still keeps its calendar time and shows info toast
+      const reorderCountBefore = reorder.mock.calls.length;
+      act(() => {
+        capturedOnDrop?.("Calendar call", "any", 0);
+      });
+      await screen.findByText('"Calendar call" is at 16:00, so it stays in the afternoon');
+      expect(reorder).toHaveBeenCalledTimes(reorderCountBefore);
     });
 
     it("to add something to", async () => {

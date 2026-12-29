@@ -1509,6 +1509,7 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       {
         spaceId: env.open.id,
         title: "Safe agent item",
+        scheduledFor: "2026-12-28",
         meta: {
           links: [{ id: "lnk1", url: "https://example.com/spec", kind: "doc" }],
           startTime: "14:30",
