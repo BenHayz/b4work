@@ -1,15 +1,11 @@
-import { diffDateKeys, formatHumanDateKey, mondayOf, shiftDateKey } from "./date.ts";
+import {
+  diffDateKeys,
+  formatHumanDateKey,
+  isValidCalendarDateKey,
+  mondayOf,
+  shiftDateKey,
+} from "./date.ts";
 import type { Habit, HabitBreak, HabitTargetHistoryEntry, HabitWithProgress } from "./index.ts";
-
-const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-
-function isValidCalendarDateKey(val: string): boolean {
-  if (!DATE_KEY_RE.test(val)) return false;
-  const [y, m, d] = val.split("-").map(Number);
-  if (!y || !m || !d) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-}
 
 function coalesceTargetHistory(
   entries: readonly HabitTargetHistoryEntry[],
