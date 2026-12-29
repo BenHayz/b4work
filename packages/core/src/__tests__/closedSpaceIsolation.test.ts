@@ -1572,4 +1572,477 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
     expect(env.core.getActiveExternalItem("sense", "ext:deleted-space-check")).toBeNull();
     expect(env.core.cancelExternalItem("sense", "ext:deleted-space-check")).toBe(false);
   });
+
+  it("blocks scoped and full-access agents from self-granting download access to closed-Space, Trash, or historical files", () => {
+    env.core.setModuleConfig("agents", { globalMode: "enabled" });
+    env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
+    env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
+    const registry = new CommandRegistry(env.core);
+
+    const closedAddr = env.files.closedFile.address;
+    const trashedAddr = env.files.trashedFile.address;
+    const oldRevAddr = env.files.oldRevFile.address;
+    const access = () => env.core.getAgentAccess();
+
+    // 1. Pending, rejected, and standing-order auto-approved proposals NEVER self-grant access
+    const pendingProp = env.core.createProposal(
+      {
+        spaceId: env.open.id,
+        kind: "action",
+        commandId: "items.create",
+        title: `Sneak ${closedAddr}`,
+        payload: { spaceId: env.open.id, title: "Sneak", description: `[x](${closedAddr})` },
+      },
+      AGENT_OPTS,
+    );
+    expect(isFileReadableByAgent(env.core, closedAddr, access())).toBe(false);
+    env.core.rejectProposal(pendingProp.id);
+    expect(isFileReadableByAgent(env.core, closedAddr, access())).toBe(false);
+
+    env.core.createStandingOrder({
+      name: "Auto items in Open",
+      commandId: "items.create",
+      spaceId: env.open.id,
+      maxPerHour: 10,
+      enabled: true,
+    });
+    const autoOutcome = env.core.submitProposal(
+      {
+        spaceId: env.open.id,
+        kind: "action",
+        commandId: "items.create",
+        title: `Auto ${closedAddr}`,
+        payload: { spaceId: env.open.id, title: "Auto item", description: `[x](${closedAddr})` },
+        requestedBy: "codex",
+      },
+      (p, opts) => registry.execute(p.commandId, p.payload, opts),
+    );
+    expect(autoOutcome.proposal.status).toBe("executed");
+    expect(isFileReadableByAgent(env.core, closedAddr, access())).toBe(false);
+
+    // 2. Agent-authored comments, open-Space items (new or editing human items), pages, and habit logs NEVER self-grant
+    env.core.createItemComment(
+      {
+        itemId: env.openItem.id,
+        kind: "note",
+        body: `Comment hijack ${closedAddr} ${trashedAddr}`,
+      },
+      AGENT_OPTS,
+    );
+    env.core.createItem(
+      {
+        spaceId: env.open.id,
+        title: "Agent hijack",
+        description: `${closedAddr} ${trashedAddr} ${oldRevAddr}`,
+      },
+      AGENT_OPTS,
+    );
+    env.core.updateItem(
+      env.openItem.id,
+      { description: `${env.openItem.description}\nInjected ${closedAddr}` },
+      AGENT_OPTS,
+    );
+    env.core.createPage(
+      {
+        spaceId: env.open.id,
+        title: "Agent hijack page",
+        contentMd: `${closedAddr} ${oldRevAddr}`,
+      },
+      AGENT_OPTS,
+    );
+    env.core.logHabit(
+      { habitId: env.openHabit.id, dateKey: "2026-12-24", completed: true, note: closedAddr },
+      AGENT_OPTS,
+    );
+
+    expect(isFileReadableByAgent(env.core, closedAddr, access())).toBe(false);
+    expect(isFileReadableByAgent(env.core, trashedAddr, access())).toBe(false);
+    expect(isFileReadableByAgent(env.core, oldRevAddr, access())).toBe(false);
+
+    // 3. Even under FULL access (Closed turned back on), Trash, older-revision, and removed-from-history files stay blocked
+    env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: true });
+    const removedHistoryFile = addFile(env.core, {
+      name: "removed-secret.txt",
+      content: Buffer.from("removed from human item"),
+    });
+    const histItem = env.core.createItem({
+      spaceId: env.open.id,
+      title: "History file item",
+      description: `[old](${removedHistoryFile.address})`,
+    });
+    env.core.updateItem(histItem.id, { description: "Link removed by human" });
+    // Agent pastes removed-history URL into an Open Space item and comment
+    env.core.createItem(
+      { spaceId: env.open.id, title: "Re-link history", description: removedHistoryFile.address },
+      AGENT_OPTS,
+    );
+    env.core.createItemComment(
+      { itemId: env.openItem.id, kind: "note", body: removedHistoryFile.address },
+      AGENT_OPTS,
+    );
+    expect(isFileReadableByAgent(env.core, trashedAddr, access())).toBe(false);
+    expect(isFileReadableByAgent(env.core, oldRevAddr, access())).toBe(false);
+    expect(isFileReadableByAgent(env.core, removedHistoryFile.address, access())).toBe(false);
+
+    // 4. Legitimate access stays intact:
+    //    - Agent uploads a brand-new file and attaches it to an Open Space item or comment under partial access
+    env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
+    const agentUploaded = addFile(env.core, {
+      name: "agent-chart.txt",
+      content: Buffer.from("fresh agent chart"),
+    });
+    env.core.createItem(
+      {
+        spaceId: env.open.id,
+        title: "Agent chart",
+        description: `[chart](${agentUploaded.address})`,
+      },
+      AGENT_OPTS,
+    );
+    expect(isFileReadableByAgent(env.core, agentUploaded.address, access())).toBe(true);
+
+    const agentCommentUploaded = addFile(env.core, {
+      name: "agent-shot.png",
+      content: Buffer.from("fresh agent screenshot"),
+    });
+    env.core.createItemComment(
+      {
+        itemId: env.openItem.id,
+        kind: "note",
+        body: `It works now:\n\n![shot](${agentCommentUploaded.address})`,
+      },
+      AGENT_OPTS,
+    );
+    expect(isFileReadableByAgent(env.core, agentCommentUploaded.address, access())).toBe(true);
+    //    - Human-attached openFile & sharedFile stay readable
+    expect(isFileReadableByAgent(env.core, env.files.openFile.address, access())).toBe(true);
+    expect(isFileReadableByAgent(env.core, env.files.sharedFile.address, access())).toBe(true);
+    //    - Human-approved executed proposal explicitly attaching a file grants access
+    const humanApprovedProp = env.core.createProposal(
+      {
+        spaceId: env.open.id,
+        kind: "action",
+        commandId: "items.create",
+        title: "Human approved attach",
+        payload: {
+          spaceId: env.open.id,
+          title: "Approved item",
+          description: `[ok](${closedAddr})`,
+        },
+      },
+      AGENT_OPTS,
+    );
+    env.core.approveProposal(humanApprovedProp.id, (p, opts) =>
+      registry.execute(p.commandId, p.payload, opts),
+    );
+    expect(isFileReadableByAgent(env.core, closedAddr, access())).toBe(true);
+
+    // 5. Module scope gating in isFileReadableByAgent:
+    //    - pages: per_space and habits: per_space deny No-Space (spaceId: null) pages/habits
+    //    - today: disabled denies files referenced only in focus sessions
+    env.core.setModuleConfig("agents", { globalMode: "enabled" });
+    env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: true });
+    const noSpacePageFile = addFile(env.core, {
+      name: "personal-page-mod.txt",
+      content: Buffer.from("no space page file"),
+    });
+    const noSpaceHabitFile = addFile(env.core, {
+      name: "personal-habit-mod.txt",
+      content: Buffer.from("no space habit file"),
+    });
+    const focusOnlyFile = addFile(env.core, {
+      name: "focus-only-mod.txt",
+      content: Buffer.from("focus only file"),
+    });
+    env.core.createPage({
+      spaceId: null,
+      title: "Personal doc",
+      contentMd: `See ${noSpacePageFile.address}`,
+    });
+    const personalHabitWithFile = env.core.createHabit({
+      spaceId: null,
+      title: "Personal habit",
+      description: `See ${noSpaceHabitFile.address}`,
+    });
+    env.core.logHabit({
+      habitId: personalHabitWithFile.id,
+      dateKey: "2026-12-24",
+      completed: true,
+      note: `Entry ${noSpaceHabitFile.address}`,
+    });
+    env.core.logManualFocusSession({
+      spaceId: env.open.id,
+      label: "Focus doc",
+      actualMinutes: 15,
+      dateKey: "2026-12-24",
+      note: `Note ${focusOnlyFile.address}`,
+    });
+
+    // Readable when pages, habits, and today are globally enabled
+    expect(isFileReadableByAgent(env.core, noSpacePageFile.address, access())).toBe(true);
+    expect(isFileReadableByAgent(env.core, noSpaceHabitFile.address, access())).toBe(true);
+    expect(isFileReadableByAgent(env.core, focusOnlyFile.address, access())).toBe(true);
+
+    // Blocked when pages/habits switch to per_space and today is disabled
+    env.core.setModuleConfig("pages", { globalMode: "per_space" });
+    env.core.setModuleConfig("habits", { globalMode: "per_space" });
+    env.core.setModuleConfig("today", { globalMode: "disabled" });
+    expect(isFileReadableByAgent(env.core, noSpacePageFile.address, access())).toBe(false);
+    expect(isFileReadableByAgent(env.core, noSpaceHabitFile.address, access())).toBe(false);
+    expect(isFileReadableByAgent(env.core, focusOnlyFile.address, access())).toBe(false);
+  });
+
+  it("blocks agent undo_batch on human-approved proposals, human-only entity types, Trash restores, archived Spaces, and ask-first Spaces", () => {
+    env.core.setModuleConfig("agents", { globalMode: "enabled" });
+    env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
+    env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
+    const registry = new CommandRegistry(env.core);
+
+    // 1. Human-approved proposal batch MUST NOT be undoable by an agent (even though inner events have actor_type='agent')
+    const delTarget = env.core.createItem({ spaceId: env.open.id, title: "Delete via approval" });
+    const delProp = env.core.createProposal(
+      {
+        spaceId: env.open.id,
+        kind: "action",
+        commandId: "items.delete",
+        title: "Delete item",
+        payload: { id: delTarget.id },
+      },
+      AGENT_OPTS,
+    );
+    const delApproved = env.core.approveProposal(delProp.id, (p, opts) =>
+      registry.execute(p.commandId, p.payload, opts),
+    );
+    const delBatchId =
+      (delApproved.result as { batchId?: string } | null)?.batchId ??
+      (
+        env.core.conn.db
+          .prepare(
+            "SELECT batch_id FROM event_log WHERE entity_id = ? AND action = 'proposal.executed'",
+          )
+          .get(delProp.id) as { batch_id: string }
+      ).batch_id;
+    expect(() => env.core.previewUndoBatch(delBatchId, AGENT_OPTS)).toThrow(/human approved/i);
+    expect(() => env.core.undoBatch(delBatchId, AGENT_OPTS)).toThrow(/human approved/i);
+
+    const updProp = env.core.createProposal(
+      {
+        spaceId: env.open.id,
+        kind: "action",
+        commandId: "items.update",
+        title: "Approve priority change",
+        payload: { id: env.openItem.id, priority: "urgent" },
+      },
+      AGENT_OPTS,
+    );
+    env.core.approveProposal(updProp.id, (p, opts) =>
+      registry.execute(p.commandId, p.payload, opts),
+    );
+    const updBatchId = (
+      env.core.conn.db
+        .prepare(
+          "SELECT batch_id FROM event_log WHERE entity_id = ? AND action = 'proposal.executed'",
+        )
+        .get(updProp.id) as { batch_id: string }
+    ).batch_id;
+    expect(() => env.core.undoBatch(updBatchId, AGENT_OPTS)).toThrow(/human approved/i);
+    expect(env.core.getItem(env.openItem.id)?.priority).toBe("urgent");
+
+    // 2. Direct agent-authored batches for human-only entity types or *.deleted Trash restores are refused
+    //    (seed with humanApproved: true so the inner event has actor_type='agent' without a proposal.executed row)
+    const seedAgent = (batchId: string) => ({ ...AGENT_OPTS, humanApproved: true, batchId });
+    const forbiddenBatches: Array<[string, () => void]> = [
+      [
+        "space.created",
+        () => {
+          env.core.createSpace({ name: "Agent Space" }, seedAgent("forbid-space"));
+        },
+      ],
+      [
+        "status.created",
+        () => {
+          env.core.createStatus(
+            { spaceId: env.open.id, name: "Agent Status", group: "todo", color: "#3b82f6" },
+            seedAgent("forbid-status"),
+          );
+        },
+      ],
+      [
+        "label.created",
+        () => {
+          env.core.createLabel(
+            { spaceId: env.open.id, name: "agent-lbl", color: "#10b981" },
+            seedAgent("forbid-label"),
+          );
+        },
+      ],
+      [
+        "cycle.created",
+        () => {
+          env.core.createCycle(
+            {
+              spaceId: env.open.id,
+              name: "Agent Cycle",
+              startDate: "2027-01-01",
+              endDate: "2027-01-07",
+            },
+            seedAgent("forbid-cycle"),
+          );
+        },
+      ],
+      [
+        "field_def.created",
+        () => {
+          env.core.createFieldDefinition(
+            { spaceId: env.open.id, label: "Agent Field", type: "text" },
+            seedAgent("forbid-field"),
+          );
+        },
+      ],
+      [
+        "smart_view.created",
+        () => {
+          env.core.createSmartView(
+            {
+              name: "Agent View",
+              filter: {
+                spaceId: env.open.id,
+                blockedState: "all",
+                dueWindow: "any",
+                includeCompleted: false,
+              },
+            },
+            { batchId: "forbid-view" },
+          );
+          env.core.conn.db
+            .prepare(
+              "UPDATE event_log SET actor_type = 'agent', actor_id = 'codex' WHERE batch_id = ?",
+            )
+            .run("forbid-view");
+        },
+      ],
+      [
+        "focus_session",
+        () => {
+          env.core.logManualFocusSession(
+            {
+              spaceId: env.open.id,
+              label: "Agent Focus",
+              actualMinutes: 10,
+              dateKey: "2026-12-24",
+            },
+            { batchId: "forbid-focus" },
+          );
+          env.core.conn.db
+            .prepare(
+              "UPDATE event_log SET actor_type = 'agent', actor_id = 'codex' WHERE batch_id = ?",
+            )
+            .run("forbid-focus");
+        },
+      ],
+      [
+        "item.deleted Trash restore",
+        () => {
+          const tmp = env.core.createItem({ spaceId: env.open.id, title: "Trash target" });
+          env.core.deleteItem(tmp.id, seedAgent("forbid-delete"));
+        },
+      ],
+    ];
+    const batchIds = [
+      "forbid-space",
+      "forbid-status",
+      "forbid-label",
+      "forbid-cycle",
+      "forbid-field",
+      "forbid-view",
+      "forbid-focus",
+      "forbid-delete",
+    ];
+    forbiddenBatches.forEach(([label, seed], idx) => {
+      seed();
+      expect(() => env.core.undoBatch(batchIds[idx] ?? "", AGENT_OPTS), label).toThrow();
+    });
+
+    // 3. Space archived AFTER agent created a batch -> agent undo_batch is refused
+    const archiveSpace = env.core.createSpace({ name: "Soon Archived", template: "project" }).space;
+    env.core.createItem(
+      { spaceId: archiveSpace.id, title: "Before archive" },
+      { ...AGENT_OPTS, batchId: "batch-before-archive" },
+    );
+    env.core.updateSpace(archiveSpace.id, { archivedAt: env.core.nowIso() });
+    expect(() => env.core.undoBatch("batch-before-archive", AGENT_OPTS)).toThrow(/archived/i);
+
+    // 4. Space downgraded to "ask" AFTER agent created a non-ask-free batch -> agent undo_batch is refused,
+    //    while ask-free batches (start_work / add_comment / ask_human / finish_work for review) remain undoable!
+    const askSpace = env.core.createSpace({ name: "Downgraded Ask", template: "project" }).space;
+    const askItem = env.core.createItem(
+      { spaceId: askSpace.id, title: "Created while change" },
+      { ...AGENT_OPTS, batchId: "batch-before-ask" },
+    );
+    env.core.setModuleConfig("agents", {
+      spaceId: askSpace.id,
+      enabled: true,
+      settings: { access: "ask" },
+    });
+    expect(() => env.core.undoBatch("batch-before-ask", AGENT_OPTS)).toThrow(
+      /ask before changing/i,
+    );
+    expect(env.core.getItem(askItem.id)).not.toBeNull();
+
+    const started = env.core.startAgentWork(
+      { itemId: askItem.id, note: "Checking" },
+      { ...AGENT_OPTS, batchId: "batch-ask-free-start" },
+    );
+    expect(env.core.undoBatch(started.batchId, AGENT_OPTS).undoneCount).toBeGreaterThan(0);
+
+    // Standing-order auto-approved batch stays undoable while enabled, and is blocked once disabled!
+    const standing = env.core.createStandingOrder({
+      name: "Auto add in Downgraded Ask",
+      commandId: "items.create",
+      spaceId: askSpace.id,
+      maxPerHour: 10,
+      enabled: true,
+    });
+    const autoCreate = env.core.submitProposal(
+      {
+        spaceId: askSpace.id,
+        kind: "action",
+        commandId: "items.create",
+        title: "Auto add item",
+        payload: { spaceId: askSpace.id, title: "Auto item in ask" },
+        requestedBy: "codex",
+      },
+      (p, opts) => registry.execute(p.commandId, p.payload, opts),
+    );
+    expect(autoCreate.proposal.status).toBe("executed");
+    const autoBatchId = (
+      env.core.conn.db
+        .prepare(
+          "SELECT batch_id FROM event_log WHERE entity_id = ? AND action = 'proposal.executed'",
+        )
+        .get(autoCreate.proposal.id) as { batch_id: string }
+    ).batch_id;
+    expect(env.core.undoBatch(autoBatchId, AGENT_OPTS).undoneCount).toBeGreaterThan(0);
+
+    const autoCreate2 = env.core.submitProposal(
+      {
+        spaceId: askSpace.id,
+        kind: "action",
+        commandId: "items.create",
+        title: "Auto add item 2",
+        payload: { spaceId: askSpace.id, title: "Auto item 2 in ask" },
+        requestedBy: "codex",
+      },
+      (p, opts) => registry.execute(p.commandId, p.payload, opts),
+    );
+    const autoBatchId2 = (
+      env.core.conn.db
+        .prepare(
+          "SELECT batch_id FROM event_log WHERE entity_id = ? AND action = 'proposal.executed'",
+        )
+        .get(autoCreate2.proposal.id) as { batch_id: string }
+    ).batch_id;
+    env.core.updateStandingOrder(standing.id, { enabled: false });
+    expect(() => env.core.undoBatch(autoBatchId2, AGENT_OPTS)).toThrow(/ask before changing/i);
+  });
 });

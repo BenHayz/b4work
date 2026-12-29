@@ -37,7 +37,7 @@ export function BreakDialog(props: {
     mutationFn: async () => {
       const batchId = createClientBatchId();
       const to = until || null;
-      await api.setHabitsBreak(
+      const res = await api.setHabitsBreak(
         {
           action: "start",
           ...(habit ? { habitIds: [habit.id] } : spaceId ? { spaceId } : {}),
@@ -46,14 +46,22 @@ export function BreakDialog(props: {
         },
         { batchId },
       );
-      const target = habit ? `“${habit.title}”` : countOf(habitCount, "habit");
+      const target = habit ? `“${habit.title}”` : countOf(res.habits.length, "habit");
       const untilText = to ? ` until ${formatHumanDateKey(to)}` : "";
-      return { batchId, message: `Paused ${target}${untilText}` };
+      return {
+        batchId: res.batchId,
+        changedCount: res.habits.length,
+        message: `Paused ${target}${untilText}`,
+      };
     },
     onSuccess: (result) => {
       invalidateUndoableQueries(queryClient);
       onClose();
-      offerUndo(result.message, result.batchId);
+      if (result.changedCount > 0) {
+        offerUndo(result.message, result.batchId, {
+          topic: habit ? `habit-break:${habit.id}` : "habit-break:all",
+        });
+      }
     },
     meta: { showsOwnError: true },
   });

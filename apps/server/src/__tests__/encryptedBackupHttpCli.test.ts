@@ -75,7 +75,7 @@ describe("Encrypted off-site backups: HTTP security, CLI verify/restore, and doc
 
   afterEach(() => {
     for (const dir of tempDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -377,5 +377,149 @@ describe("Encrypted off-site backups: HTTP security, CLI verify/restore, and doc
     );
     expect(missingKeyCheck?.status).toBe("fail");
     expect(missingKeyCheck?.detail).toMatch(/backup\.key.*missing/i);
+  });
+
+  it("verifies and restores encrypted backups from an arbitrary folder (source: 'folder') via HTTP without local backup.key", async () => {
+    const root = makeTempDir();
+    const srcDbDir = join(root, "source-machine");
+    const folderDir = join(root, "usb-backup-folder");
+    const dstDbDir = join(root, "fresh-machine");
+    mkdirSync(srcDbDir, { recursive: true });
+    mkdirSync(folderDir, { recursive: true });
+    mkdirSync(dstDbDir, { recursive: true });
+
+    const password = "folder-source-password-88";
+    const filePayload = Buffer.from("Encrypted attachment restored via source=folder");
+    let attachmentAddress = "";
+    let encFilename = "";
+
+    // Create an encrypted backup + attachment in `folderDir` on a source machine, then close it
+    const srcCore = new B4WorkCore(join(srcDbDir, "state.sqlite"));
+    try {
+      const sp = srcCore.createSpace({ name: "Archive", template: "project" });
+      const added = addFile(srcCore, { name: "receipt.pdf", content: filePayload });
+      attachmentAddress = added.address;
+      srcCore.createItem({
+        spaceId: sp.space.id,
+        title: "Keep warranty receipt",
+        description: `Attached: [receipt](${attachmentAddress})`,
+      });
+      const snap = createSqliteBackup(srcCore);
+      encFilename = `${snap.filename}.enc`;
+      await enableOffsiteBackupEncryption(srcCore, {
+        password,
+        dir: folderDir,
+        computerName: "Old Laptop",
+      });
+    } finally {
+      srcCore.close();
+    }
+
+    // Open a completely fresh workspace with NO offsite config and NO local backup.key
+    const dstCore = new B4WorkCore(join(dstDbDir, "state.sqlite"));
+    try {
+      const sp = dstCore.createSpace({ name: "Current", template: "project" });
+      dstCore.createItem({ spaceId: sp.space.id, title: "Unsaved scratch item" });
+      expect(readBackupKeyFile(dstCore.dbPath)).toBeNull();
+
+      const app = createApp(dstCore, {
+        authToken: HUMAN_TOKEN,
+        agentToken: AGENT_TOKEN,
+        backupHomeDir: root,
+      });
+
+      // 1. POST /verify with source: "folder" and no password -> passwordRequired
+      const noPwRes = await app.request(`/api/backups/${encodeURIComponent(encFilename)}/verify`, {
+        method: "POST",
+        headers: headers(HUMAN_TOKEN),
+        body: JSON.stringify({
+          source: "folder",
+          dir: folderDir,
+          computerName: "Old Laptop",
+        }),
+      });
+      expect(noPwRes.status).toBe(200);
+      const noPwJson = (await noPwRes.json()) as { verification: BackupVerifyResult };
+      expect(noPwJson.verification.ok).toBe(false);
+      expect(noPwJson.verification.encrypted).toBe(true);
+      expect(noPwJson.verification.passwordRequired).toBe(true);
+      expect(noPwJson.verification.filePath).toBe(encFilename);
+
+      // 2. POST /verify with wrong password -> wrongPassword: true
+      const badPwRes = await app.request(`/api/backups/${encodeURIComponent(encFilename)}/verify`, {
+        method: "POST",
+        headers: headers(HUMAN_TOKEN),
+        body: JSON.stringify({
+          source: "folder",
+          dir: folderDir,
+          computerName: "Old Laptop",
+          password: "wrong-folder-password",
+        }),
+      });
+      expect(badPwRes.status).toBe(200);
+      const badPwJson = (await badPwRes.json()) as { verification: BackupVerifyResult };
+      expect(badPwJson.verification.ok).toBe(false);
+      expect(badPwJson.verification.wrongPassword).toBe(true);
+
+      // 3. POST /verify with right password -> ok: true, counts verified, path sanitized
+      const okRes = await app.request(`/api/backups/${encodeURIComponent(encFilename)}/verify`, {
+        method: "POST",
+        headers: headers(HUMAN_TOKEN),
+        body: JSON.stringify({
+          source: "folder",
+          dir: folderDir,
+          computerName: "Old Laptop",
+          password,
+        }),
+      });
+      expect(okRes.status).toBe(200);
+      const okJson = (await okRes.json()) as { verification: BackupVerifyResult };
+      expect(okJson.verification.ok).toBe(true);
+      expect(okJson.verification.encrypted).toBe(true);
+      expect(okJson.verification.counts.items).toBe(1);
+      expect(okJson.verification.filePath).toBe(encFilename);
+
+      // 4. POST /restore with wrong password fails cleanly without altering current workspace
+      const badRestore = await app.request(
+        `/api/backups/${encodeURIComponent(encFilename)}/restore`,
+        {
+          method: "POST",
+          headers: headers(HUMAN_TOKEN),
+          body: JSON.stringify({
+            source: "folder",
+            dir: folderDir,
+            computerName: "Old Laptop",
+            password: "wrong-folder-password",
+          }),
+        },
+      );
+      expect(badRestore.status).toBe(422);
+      expect(await badRestore.text()).toMatch(/wrong password/i);
+      expect(dstCore.listItems().map((i) => i.title)).toEqual(["Unsaved scratch item"]);
+
+      // 5. POST /restore with right password restores both DB and decrypted attachment
+      const okRestore = await app.request(
+        `/api/backups/${encodeURIComponent(encFilename)}/restore`,
+        {
+          method: "POST",
+          headers: headers(HUMAN_TOKEN),
+          body: JSON.stringify({
+            source: "folder",
+            dir: folderDir,
+            computerName: "Old Laptop",
+            password,
+          }),
+        },
+      );
+      expect(okRestore.status).toBe(200);
+      expect(dstCore.listItems().map((i) => i.title)).toEqual(["Keep warranty receipt"]);
+      const restoredFile = findFile(dstCore.filesDir, attachmentAddress);
+      expect(restoredFile).toBeTruthy();
+      if (!restoredFile)
+        throw new Error("Expected decrypted attachment after source=folder restore");
+      expect(readFileSync(restoredFile)).toEqual(filePayload);
+    } finally {
+      dstCore.close();
+    }
   });
 });

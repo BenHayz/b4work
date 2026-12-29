@@ -746,7 +746,10 @@ export function updateHabit(
     if (existing.archivedAt !== null && nextArchivedAt === null && patch.breaks === undefined) {
       const archiveDay = getLocalDateKey(new Date(existing.archivedAt));
       if (archiveDay < today) {
-        nextBreaks = startHabitBreak(nextBreaks, archiveDay, shiftDateKey(today, -1));
+        nextBreaks = normalizeHabitBreaks([
+          ...nextBreaks,
+          { from: archiveDay, to: shiftDateKey(today, -1) },
+        ]);
       }
     }
 

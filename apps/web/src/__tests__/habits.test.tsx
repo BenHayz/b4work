@@ -417,6 +417,62 @@ describe("a habit", () => {
     await screen.findByText("Ended break for all habits");
   });
 
+  it("changes, bounds, and shortens an active break with Undo, and skips the toast on a no-op save", async () => {
+    await addHabit("Walk", 5);
+    await open();
+
+    // Start an open-ended break on Walk
+    await pick("Walk", "Take a break...");
+    let breakDialog = within(
+      await screen.findByRole("dialog", { name: "Take a break from “Walk”" }),
+    );
+    fireEvent.click(breakDialog.getByRole("button", { name: "Take a break" }));
+    await screen.findByText("Paused “Walk”");
+    await screen.findByText(/^On break$/);
+
+    // Use "Change break..." to bound the open-ended break to Wed, Dec 30
+    await pick("Walk", "Change break...");
+    breakDialog = within(await screen.findByRole("dialog", { name: "Take a break from “Walk”" }));
+    fireEvent.change(breakDialog.getByLabelText("Break until"), {
+      target: { value: "2026-12-30" },
+    });
+    fireEvent.click(breakDialog.getByRole("button", { name: "Take a break" }));
+    await screen.findByText("Paused “Walk” until Wed, Dec 30");
+    await screen.findByText(/^On break until Wed, Dec 30$/);
+
+    // Undo restores the open-ended break cleanly
+    await click("Undo");
+    await screen.findByText(/^On break$/);
+
+    // Set until Wed, Dec 30 again, then shorten to Fri, Dec 25 and verify Undo restores Dec 30
+    await pick("Walk", "Change break...");
+    breakDialog = within(await screen.findByRole("dialog", { name: "Take a break from “Walk”" }));
+    fireEvent.change(breakDialog.getByLabelText("Break until"), {
+      target: { value: "2026-12-30" },
+    });
+    fireEvent.click(breakDialog.getByRole("button", { name: "Take a break" }));
+    await screen.findByText(/^On break until Wed, Dec 30$/);
+
+    await pick("Walk", "Change break...");
+    breakDialog = within(await screen.findByRole("dialog", { name: "Take a break from “Walk”" }));
+    fireEvent.change(breakDialog.getByLabelText("Break until"), {
+      target: { value: "2026-12-25" },
+    });
+    fireEvent.click(breakDialog.getByRole("button", { name: "Take a break" }));
+    await screen.findByText("Paused “Walk” until Fri, Dec 25");
+    await screen.findByText(/^On break until Fri, Dec 25/);
+
+    await click("Undo");
+    await screen.findByText(/^On break until Wed, Dec 30$/);
+
+    // Saving "Change break..." without changing the end date closes quietly with no Undo toast
+    await pick("Walk", "Change break...");
+    breakDialog = within(await screen.findByRole("dialog", { name: "Take a break from “Walk”" }));
+    fireEvent.click(breakDialog.getByRole("button", { name: "Take a break" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText(/Paused “Walk”/)).toBeNull();
+  });
+
   it("supports numeric goals, framed un-ticked note squares, Show all older notes, and opening at a specific date (#126)", async () => {
     const { habit: pushups } = await api.createHabit({
       title: "Push-ups",

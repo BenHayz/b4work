@@ -18,6 +18,7 @@ import { B4WorkCore } from "../b4work.ts";
 import {
   addFile,
   copyNewFiles,
+  extractStoredFileNames,
   findFile,
   inspectFilesHealth,
   listFilesWithSizes,
@@ -505,5 +506,90 @@ describe("Files that belong to texts", () => {
       { filename: largeStored, error: "File exceeds maximum allowed size" },
     ]);
     expect(readdirSync(boundedDest)).toEqual([smallStored]);
+  });
+
+  it("extracts and protects used files wrapped in Markdown delimiters or with parenthesized/underscored filenames", () => {
+    const fBacktick = add("inline-code.pdf", "file-backtick");
+    const fStar = add("italic-bold.pdf", "file-star");
+    const fTilde = add("strike.pdf", "file-tilde");
+    const fPipe = add("table-cell.pdf", "file-pipe");
+    const fUnderscoreWrap = add("emph-under.pdf", "file-uwrap");
+    const fUnderscoreName = add("my_file_v2.pdf", "file-uname");
+    const fParens = add("Offer.pdf", "file-parens");
+    const fNestedParens = add("Photo.png", "file-nested-parens");
+    const fProseParens = add("summary.txt", "file-prose-parens");
+
+    const idOfAddr = (addr: string) => addr.split("/")[2] ?? "";
+    const parensAddr = `/files/${idOfAddr(fParens.address)}/Offer(1).pdf`;
+    const nestedParensAddr = `/files/${idOfAddr(fNestedParens.address)}/Photo_(final)_((2)).png`;
+    const proseParensAddr = `/files/${idOfAddr(fProseParens.address)}/summary(v2).txt`;
+
+    const body = [
+      `Inline code: \`${fBacktick.address}\``,
+      `Emphasis: *${fStar.address}* and **${fStar.address}**`,
+      `Strike: ~~${fTilde.address}~~`,
+      `| Col | ${fPipe.address}|`,
+      `Underscore emph: _${fUnderscoreWrap.address}_ and __${fUnderscoreWrap.address}__`,
+      `Legitimate underscores: ${fUnderscoreName.address}`,
+      `Parenthesized Markdown link: [Offer](${parensAddr}).`,
+      `Nested parens image: ![Photo](${nestedParensAddr})`,
+      `Prose parens with punctuation: (see ${proseParensAddr}.)`,
+    ].join("\n");
+
+    const extracted = extractStoredFileNames(body);
+    for (const expectedStored of [
+      `${idOfAddr(fBacktick.address)}.pdf`,
+      `${idOfAddr(fStar.address)}.pdf`,
+      `${idOfAddr(fTilde.address)}.pdf`,
+      `${idOfAddr(fPipe.address)}.pdf`,
+      `${idOfAddr(fUnderscoreWrap.address)}.pdf`,
+      `${idOfAddr(fUnderscoreName.address)}.pdf`,
+      `${idOfAddr(fParens.address)}.pdf`,
+      `${idOfAddr(fNestedParens.address)}.png`,
+      `${idOfAddr(fProseParens.address)}.txt`,
+    ]) {
+      expect(extracted.has(expectedStored), expectedStored).toBe(true);
+    }
+
+    core.createItem({ title: "Markdown file formats", description: body });
+
+    // Backdate every file > 30 days so any missed reference would be falsely deleted by deleteUnusedFiles!
+    const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    const allFiles = [
+      fBacktick,
+      fStar,
+      fTilde,
+      fPipe,
+      fUnderscoreWrap,
+      fUnderscoreName,
+      fParens,
+      fNestedParens,
+      fProseParens,
+    ];
+    for (const f of allFiles) {
+      const p = findFile(core.filesDir, f.address);
+      if (p) utimesSync(p, fortyDaysAgo, fortyDaysAgo);
+    }
+
+    const storage = core.getFileStorage();
+    expect(storage.fileCount).toBe(allFiles.length);
+    expect(storage.unusedCount).toBe(0);
+    expect(storage.files.every((f) => f.status === "used")).toBe(true);
+
+    const cleanup = core.deleteUnusedFiles();
+    expect(cleanup.deletedCount).toBe(0);
+    for (const f of allFiles) {
+      expect(findFile(core.filesDir, f.address), f.name).not.toBeNull();
+    }
+
+    const tables = new Set(
+      (
+        core.conn.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+          name: string;
+        }>
+      ).map((r) => r.name),
+    );
+    const health = inspectFilesHealth(core.conn.db, tables, core.filesDir);
+    expect(health.missingFiles).toEqual([]);
   });
 });
