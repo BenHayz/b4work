@@ -981,7 +981,11 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: ReorderHabitsInputSchema,
-    resolveSpaceId: (input) => input.spaceId ?? null,
+    resolveSpaceId: (input, core) =>
+      input.spaceId !== undefined
+        ? input.spaceId
+        : (input.ids.map((id) => core.getHabit(id)?.spaceId).find((sid) => sid !== undefined) ??
+          null),
     execute: (core, input, options) => core.reorderHabits(input, options),
   }),
   defineCommand({
@@ -992,7 +996,12 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: SetHabitsBreakInputSchema,
-    resolveSpaceId: (input) => input.spaceId ?? null,
+    resolveSpaceId: (input, core) =>
+      input.spaceId !== undefined
+        ? input.spaceId
+        : (input.habitIds
+            ?.map((id) => core.getHabit(id)?.spaceId)
+            .find((sid) => sid !== undefined) ?? null),
     execute: (core, input, options) => core.setHabitsBreak(input, options),
   }),
   defineCommand({
@@ -1482,6 +1491,10 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: StartFocusSessionInputSchema,
+    resolveSpaceId: (input, core) =>
+      input.itemId
+        ? (core.getItem(input.itemId)?.spaceId ?? input.spaceId ?? null)
+        : (input.spaceId ?? null),
     execute: (core, input, options) => core.startFocusSession(input, options),
   }),
   defineCommand({
@@ -1492,6 +1505,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, { id }, options) => core.pauseFocusSession(id, options),
   }),
   defineCommand({
@@ -1502,6 +1522,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, { id }, options) => core.resumeFocusSession(id, options),
   }),
   defineCommand({
@@ -1512,6 +1539,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, { id }, options) => core.checkInFocusSession(id, options),
   }),
   defineCommand({
@@ -1522,6 +1556,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: CompleteFocusSessionInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, input, options) => core.completeFocusSession(input, options),
   }),
   defineCommand({
@@ -1532,6 +1573,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: IdInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, { id }, options) => core.cancelFocusSession(id, options),
   }),
   defineCommand({
@@ -1542,6 +1590,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: ExtendFocusSessionInputSchema,
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, input, options) => core.extendFocusSession(input, options),
   }),
   defineCommand({
@@ -1572,6 +1627,13 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     mutation: true,
     undoable: true,
     inputSchema: UpdateFocusSessionInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
     execute: (core, { id, ...patch }, options) => core.updateFocusSession(id, patch, options),
   }),
   defineCommand({
@@ -1903,13 +1965,45 @@ export class CommandRegistry {
         touched.add(null);
       }
     }
+    const addStatusSpace = (value: unknown) => {
+      if (typeof value !== "string") return;
+      const status = this.core.getStatus(value);
+      if (status) touched.add(status.spaceId);
+    };
+    const addCycleSpace = (value: unknown) => {
+      if (typeof value !== "string") return;
+      const cycle = this.core.getCycle(value);
+      if (cycle) touched.add(cycle.spaceId);
+    };
+    const addProjectSpace = (value: unknown) => {
+      if (typeof value !== "string") return;
+      const project = this.core.getProject(value);
+      if (project) touched.add(project.spaceId);
+    };
+    const addLabelSpaces = (value: unknown) => {
+      if (!Array.isArray(value)) return;
+      for (const rawId of value) {
+        if (typeof rawId !== "string") continue;
+        const label = this.core.getLabel(rawId);
+        // Global labels (`spaceId === null`) are usable on open-Space items even in `per_space` mode.
+        if (label && label.spaceId !== null) touched.add(label.spaceId);
+      }
+    };
     if (commandId === "items.create_plan" && Array.isArray(parsed.items)) {
       for (const rawItem of parsed.items as Array<{
         spaceId?: unknown;
         projectId?: unknown;
         parentId?: unknown;
+        statusId?: unknown;
+        cycleId?: unknown;
+        labelIds?: unknown;
         blockedByIds?: unknown;
-        subtasks?: Array<{ projectId?: unknown; blockedByIds?: unknown }>;
+        subtasks?: Array<{
+          projectId?: unknown;
+          statusId?: unknown;
+          labelIds?: unknown;
+          blockedByIds?: unknown;
+        }>;
       }>) {
         let resolvedSpaceId: string | null = null;
         if (typeof rawItem.spaceId === "string" || rawItem.spaceId === null) {
@@ -1928,6 +2022,9 @@ export class CommandRegistry {
           const parent = this.core.getItem(rawItem.parentId);
           if (parent) touched.add(parent.spaceId);
         }
+        addStatusSpace(rawItem.statusId);
+        addCycleSpace(rawItem.cycleId);
+        addLabelSpaces(rawItem.labelIds);
         const collectBlockers = (rawIds: unknown) => {
           if (!Array.isArray(rawIds)) return;
           for (const bid of rawIds) {
@@ -1939,10 +2036,9 @@ export class CommandRegistry {
         };
         collectBlockers(rawItem.blockedByIds);
         for (const sub of rawItem.subtasks ?? []) {
-          if (typeof sub.projectId === "string") {
-            const subProject = this.core.getProject(sub.projectId);
-            if (subProject) touched.add(subProject.spaceId);
-          }
+          addProjectSpace(sub.projectId);
+          addStatusSpace(sub.statusId);
+          addLabelSpaces(sub.labelIds);
           collectBlockers(sub.blockedByIds);
         }
       }
@@ -1950,23 +2046,38 @@ export class CommandRegistry {
     if ("spaceId" in parsed && (typeof parsed.spaceId === "string" || parsed.spaceId === null)) {
       touched.add(parsed.spaceId);
     }
-    if ("projectId" in parsed && typeof parsed.projectId === "string") {
-      const project = this.core.getProject(parsed.projectId);
-      if (project) touched.add(project.spaceId);
-    }
+    addProjectSpace(parsed.projectId);
+    addStatusSpace(parsed.statusId);
+    addStatusSpace(parsed.fallbackStatusId);
+    addCycleSpace(parsed.cycleId);
+    addCycleSpace(parsed.moveOpenItemsTo);
+    addLabelSpaces(parsed.labelIds);
+    addLabelSpaces(parsed.addLabelIds);
+    addLabelSpaces(parsed.removeLabelIds);
     if ("patch" in parsed && parsed.patch && typeof parsed.patch === "object") {
-      const patch = parsed.patch as { spaceId?: unknown; projectId?: unknown };
-      if (typeof patch.spaceId === "string" || patch.spaceId === null) {
-        touched.add(patch.spaceId);
+      const patchObj = parsed.patch as Record<string, unknown>;
+      if (typeof patchObj.spaceId === "string" || patchObj.spaceId === null) {
+        touched.add(patchObj.spaceId);
       }
-      if (typeof patch.projectId === "string") {
-        const project = this.core.getProject(patch.projectId);
-        if (project) touched.add(project.spaceId);
-      }
+      addProjectSpace(patchObj.projectId);
+      addStatusSpace(patchObj.statusId);
+      addCycleSpace(patchObj.cycleId);
+      addLabelSpaces(patchObj.labelIds);
+      addLabelSpaces(patchObj.addLabelIds);
+      addLabelSpaces(patchObj.removeLabelIds);
     }
     if ("ids" in parsed && Array.isArray(parsed.ids)) {
       for (const rawId of parsed.ids) {
-        if (typeof rawId === "string") {
+        if (typeof rawId !== "string") continue;
+        if (commandId === "habits.reorder") {
+          const habit = this.core.getHabit(rawId);
+          if (habit) touched.add(habit.spaceId);
+        } else if (commandId === "projects.reorder") {
+          const project = this.core.getProject(rawId);
+          if (project) touched.add(project.spaceId);
+        } else if (commandId === "spaces.reorder") {
+          touched.add(rawId);
+        } else {
           const item = this.core.getItem(rawId);
           if (item) touched.add(item.spaceId);
         }
@@ -1980,11 +2091,7 @@ export class CommandRegistry {
           const item = this.core.getItem(moveId);
           if (item) touched.add(item.spaceId);
         }
-        const statusId = (move as { statusId?: unknown }).statusId;
-        if (typeof statusId === "string") {
-          const status = this.core.getStatus(statusId);
-          if (status) touched.add(status.spaceId);
-        }
+        addStatusSpace((move as { statusId?: unknown }).statusId);
       }
     }
     if ("blockedByIds" in parsed && Array.isArray(parsed.blockedByIds)) {
@@ -2019,6 +2126,17 @@ export class CommandRegistry {
     if ("linkedItemId" in parsed && typeof parsed.linkedItemId === "string") {
       const linked = this.core.getItem(parsed.linkedItemId);
       if (linked) touched.add(linked.spaceId);
+    }
+    if ("habitId" in parsed && typeof parsed.habitId === "string") {
+      const habit = this.core.getHabit(parsed.habitId);
+      if (habit) touched.add(habit.spaceId);
+    }
+    if ("habitIds" in parsed && Array.isArray(parsed.habitIds)) {
+      for (const rawId of parsed.habitIds) {
+        if (typeof rawId !== "string") continue;
+        const habit = this.core.getHabit(rawId);
+        if (habit) touched.add(habit.spaceId);
+      }
     }
     return touched;
   }

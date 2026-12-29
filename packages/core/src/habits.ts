@@ -951,6 +951,9 @@ export function deleteHabit(ctx: CoreContext, id: string, options: MutationOptio
   ctx.conn.transaction(() => {
     const existing = getHabit(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Habit not found: ${id}`);
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      ctx.assertAgentsAllowedForAgent(existing.spaceId);
+    }
     assertHabitsEnabledForScope(ctx, existing.spaceId);
 
     const deletedAt = ctx.nowIso();

@@ -207,7 +207,8 @@ export function startAgentWork(
     assertOpen(ctx, existing);
 
     const rawOpenBlockers = listOpenBlockers(ctx, existing);
-    const agentAccess = actor.type === "agent" ? getAgentAccess(ctx) : null;
+    const agentAccess =
+      actor.type === "agent" && !options.humanApproved ? getAgentAccess(ctx) : null;
     const visibleBlockers = agentAccess
       ? rawOpenBlockers.filter((b) => agentAccess.canAccessSpace(b.spaceId))
       : rawOpenBlockers;

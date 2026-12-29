@@ -126,10 +126,15 @@ import { ZodError, ZodRealError, z } from "zod";
 import type { AgentConnector } from "./agentConnections.ts";
 import { AGENT_COMMAND_IDS, AGENT_ROUTES, isAgentAskFreeCommand } from "./agentPolicy.ts";
 import {
+  canAgentSeeProposal,
+  canAgentSeeSmartView,
   filterBootstrapForAgent,
   filterItemBacklinksForAgent,
   filterPageBacklinksForAgent,
   filterTodaySummaryForAgent,
+  sanitizeItemForAgent,
+  sanitizeItemsForAgent,
+  sanitizeSpaceOverviewForAgent,
 } from "./agentScope.ts";
 import type { EmailWatcher } from "./emailWatcher.ts";
 import { isId } from "./mcp/ids.ts";
@@ -1759,6 +1764,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     }
     if (requestPrincipal.get(c.req.raw) === "agent") {
       core.assertAgentsAllowedForAgent(overview.space.id);
+      return c.json({
+        overview: sanitizeSpaceOverviewForAgent(core, overview, core.getAgentAccess()),
+      });
     }
     return c.json({ overview });
   });
@@ -2384,8 +2392,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       itemIds,
       isAgent ? { agentKey: resolveActor(c.req.raw).id, includeT3Delivered: true } : undefined,
     );
+    const agentAccess = isAgent ? core.getAgentAccess() : null;
+    const responseItems = agentAccess ? sanitizeItemsForAgent(core, items, agentAccess) : items;
     return c.json({
-      items,
+      items: responseItems,
       total,
       openCount: counted.openCount,
       doneCount: counted.doneCount,
@@ -2452,14 +2462,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
     }
     const latestUserAnswer = core.getLatestUserAnswerForItem(item.id);
+    const responseItem = access ? sanitizeItemForAgent(core, item, access) : item;
     return c.json({
-      item,
-      subtasks,
+      item: responseItem,
+      subtasks: access ? sanitizeItemsForAgent(core, subtasks, access) : subtasks,
       subtaskCounts,
-      parent,
-      blockedBy,
+      parent: parent && access ? sanitizeItemForAgent(core, parent, access) : parent,
+      blockedBy: access ? sanitizeItemsForAgent(core, blockedBy, access) : blockedBy,
       ...(hiddenOpenBlockers > 0 ? { hiddenOpenBlockers } : {}),
-      blocking,
+      blocking: access ? sanitizeItemsForAgent(core, blocking, access) : blocking,
       comments,
       hasMoreComments,
       linkedPages,
@@ -2471,17 +2482,23 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.get("/api/items/:id/backlinks", (c) => {
     const itemId = c.req.param("id");
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    const access = isAgent ? core.getAgentAccess() : null;
     if (isAgent) {
       const item = core.getItem(itemId);
       if (item) core.assertAgentsAllowedForAgent(item.spaceId);
     }
-    const graph = core.getItemBacklinks(itemId);
-    return c.json(isAgent ? filterItemBacklinksForAgent(graph, core.getAgentAccess()) : graph);
+    const graph = core.getItemBacklinks(
+      itemId,
+      access ? { agentSpaceScope: access.scope } : undefined,
+    );
+    return c.json(access ? filterItemBacklinksForAgent(graph, access) : graph);
   });
 
   app.get("/api/items/:id/timeline", (c) => {
     const itemId = c.req.param("id");
-    if (requestPrincipal.get(c.req.raw) === "agent") {
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    const access = isAgent ? core.getAgentAccess() : null;
+    if (isAgent) {
       const item = core.getItem(itemId);
       if (item) core.assertAgentsAllowedForAgent(item.spaceId);
     }
@@ -2507,6 +2524,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       commentLimit,
       commentsBefore,
       eventsBefore,
+      ...(access ? { agentSpaceScope: access.scope } : {}),
     });
     return c.json(timeline);
   });
@@ -2786,10 +2804,38 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       weekStart: c.req.query("weekStart") || undefined,
     });
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    const access = isAgent ? core.getAgentAccess() : null;
     const review = core.getWeeklyReview(
       query,
-      isAgent ? { agentSpaceScope: core.getAgentAccess().scope } : undefined,
+      access ? { agentSpaceScope: access.scope } : undefined,
     );
+    if (access) {
+      return c.json({
+        review: {
+          ...review,
+          needsMe: sanitizeItemsForAgent(core, review.needsMe, access),
+          intake: {
+            ...review.intake,
+            items: sanitizeItemsForAgent(core, review.intake.items, access),
+          },
+          stuck: {
+            ...review.stuck,
+            items: review.stuck.items.map((entry) => ({
+              ...entry,
+              item: sanitizeItemForAgent(core, entry.item, access),
+            })),
+          },
+          later: {
+            ...review.later,
+            items: review.later.items.map((entry) => ({
+              ...entry,
+              item: sanitizeItemForAgent(core, entry.item, access),
+            })),
+          },
+          dueSoon: sanitizeItemsForAgent(core, review.dueSoon, access),
+        },
+      });
+    }
     return c.json({ review });
   });
 
@@ -2839,9 +2885,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     if (requestPrincipal.get(c.req.raw) === "agent") {
       const access = core.getAgentAccess();
       return c.json({
-        smartViews: smartViews.filter((view) =>
-          view.filter.spaceIds.every((sid) => sid === null || access.canAccessSpace(sid)),
-        ),
+        smartViews: smartViews.filter((view) => canAgentSeeSmartView(core, view, access)),
       });
     }
     return c.json({ smartViews });
@@ -2854,14 +2898,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       offset: c.req.query("offset") || undefined,
     });
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
-    return c.json(
-      core.runSmartView(c.req.param("id"), {
-        dateKey: parsed.date,
-        limit: parsed.limit,
-        offset: parsed.offset,
-        ...(isAgent ? { agentSpaceScope: core.getAgentAccess().scope } : {}),
-      }),
-    );
+    const access = isAgent ? core.getAgentAccess() : null;
+    const res = core.runSmartView(c.req.param("id"), {
+      dateKey: parsed.date,
+      limit: parsed.limit,
+      offset: parsed.offset,
+      ...(access ? { agentSpaceScope: access.scope } : {}),
+    });
+    return c.json(access ? { ...res, items: sanitizeItemsForAgent(core, res.items, access) } : res);
   });
 
   app.post("/api/smart-views", async (c) => {
@@ -3168,14 +3212,16 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.get("/api/pages/:id/backlinks", (c) => {
     const pageId = c.req.param("id");
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    const access = isAgent ? core.getAgentAccess() : null;
     if (isAgent) {
       const page = core.getPage(pageId);
       if (page) core.assertAgentsAllowedForAgent(page.spaceId);
     }
-    const graph = core.getPageBacklinks(pageId);
-    return c.json(
-      isAgent ? filterPageBacklinksForAgent(core, graph, core.getAgentAccess()) : graph,
+    const graph = core.getPageBacklinks(
+      pageId,
+      access ? { agentSpaceScope: access.scope } : undefined,
     );
+    return c.json(access ? filterPageBacklinksForAgent(core, graph, access) : graph);
   });
 
   app.get("/api/pages/:id", (c) => {
@@ -3575,8 +3621,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const itemId = c.req.query("itemId")?.trim() || undefined;
     const pageId = c.req.query("pageId")?.trim() || undefined;
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
-    if (isAgent && spaceId !== undefined) {
-      core.assertAgentsAllowedForAgent(spaceId);
+    if (isAgent) {
+      if (spaceId !== undefined) {
+        core.assertAgentsAllowedForAgent(spaceId);
+      }
+      if (itemId) {
+        const item = core.getItem(itemId);
+        if (item) core.assertAgentsAllowedForAgent(item.spaceId);
+      }
+      if (pageId) {
+        const page = core.getPage(pageId);
+        if (page) core.assertAgentsAllowedForAgent(page.spaceId);
+      }
     }
     core.assertModuleEnabled("agents", spaceId ?? null);
     const rawLimit = c.req.query("limit");
@@ -3584,7 +3640,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const rawProposals = core.listProposals({ status, spaceId, itemId, pageId, limit });
     const access = isAgent ? core.getAgentAccess() : null;
     const proposals = access
-      ? rawProposals.filter((proposal) => access.canAccessSpace(proposal.spaceId))
+      ? rawProposals.filter((proposal) => canAgentSeeProposal(core, proposal, access))
       : rawProposals;
     const diffs = core.computeProposalDiffs(proposals, { includeTextDiffs: !isAgent });
     if (isAgent) {

@@ -93,6 +93,7 @@ import {
 } from "./itemSql.ts";
 import {
   filterValidLabelsForSpaceMove,
+  getLabel,
   remapLabelsForSpaceMove,
   validateLabelIdsForSpace,
   validateLabelIdsForUpdate,
@@ -1146,6 +1147,49 @@ export function getItem(ctx: CoreContext, id: string): Item | null {
 // Mutations
 // ---------------------------------------------------------------------------
 
+function assertAgentCanReferenceItemFields(
+  ctx: CoreContext,
+  refs: {
+    statusId?: string | null;
+    projectId?: string | null;
+    cycleId?: string | null;
+    labelIds?: readonly string[];
+    addLabelIds?: readonly string[];
+    removeLabelIds?: readonly string[];
+    blockedByIds?: readonly string[];
+  },
+): void {
+  if (refs.statusId) {
+    const row = ctx.conn.db
+      .prepare("SELECT space_id FROM statuses WHERE id = ?")
+      .get(refs.statusId) as { space_id: string } | undefined;
+    if (row) ctx.assertAgentsAllowedForAgent(row.space_id);
+  }
+  if (refs.projectId) {
+    const proj = ctx.getProject(refs.projectId);
+    if (proj) ctx.assertAgentsAllowedForAgent(proj.spaceId);
+  }
+  if (refs.cycleId) {
+    const cyc = ctx.getCycle(refs.cycleId);
+    if (cyc) ctx.assertAgentsAllowedForAgent(cyc.spaceId);
+  }
+  for (const list of [refs.labelIds, refs.addLabelIds, refs.removeLabelIds]) {
+    if (!list) continue;
+    for (const labelId of list) {
+      const label = getLabel(ctx, labelId);
+      if (label && label.spaceId !== null) {
+        ctx.assertAgentsAllowedForAgent(label.spaceId);
+      }
+    }
+  }
+  if (refs.blockedByIds) {
+    for (const blockerId of refs.blockedByIds) {
+      const blocker = getItem(ctx, blockerId);
+      if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
+    }
+  }
+}
+
 function validateAndNormalizeRepeatRule(rule: RepeatRule | null | undefined): RepeatRule | null {
   if (rule === null || rule === undefined) return null;
   const checked = validateRepeatRule(rule);
@@ -1178,21 +1222,14 @@ function createItemInternal(
     const now = ctx.nowIso();
     let parentForSpace: Item | null = null;
     if (input.parentId) {
-      assertValidParent(ctx, id, input.parentId);
       parentForSpace = getItem(ctx, input.parentId);
     }
     let resolvedProject: Project | null = null;
     if (input.projectId !== undefined && input.projectId !== null) {
       resolvedProject = ctx.getProject(input.projectId);
-      if (!resolvedProject) {
-        throw new B4WorkError("NOT_FOUND", `Project not found: ${input.projectId}`);
-      }
-      if (options.actor?.type === "agent" && !options.humanApproved) {
+      if (resolvedProject && options.actor?.type === "agent" && !options.humanApproved) {
         ctx.assertAgentsAllowedForAgent(resolvedProject.spaceId);
       }
-    }
-    if (parentForSpace && input.spaceId !== undefined && input.spaceId !== parentForSpace.spaceId) {
-      throw crossSpaceSubtaskError(ctx, parentForSpace.spaceId);
     }
     const spaceId =
       input.spaceId !== undefined
@@ -1204,13 +1241,25 @@ function createItemInternal(
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(spaceId);
       if (parentForSpace) ctx.assertAgentsAllowedForAgent(parentForSpace.spaceId);
-      if (input.blockedByIds) {
-        for (const blockerId of input.blockedByIds) {
-          const blocker = getItem(ctx, blockerId);
-          if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
-        }
-      }
+      assertAgentCanReferenceItemFields(ctx, {
+        statusId: input.statusId,
+        projectId: input.projectId,
+        cycleId: input.cycleId,
+        labelIds: input.labelIds,
+        blockedByIds: input.blockedByIds,
+      });
       assertSpaceNotArchivedForAgent(ctx, spaceId, options);
+    }
+
+    if (input.projectId !== undefined && input.projectId !== null && !resolvedProject) {
+      throw new B4WorkError("NOT_FOUND", `Project not found: ${input.projectId}`);
+    }
+
+    if (input.parentId) {
+      assertValidParent(ctx, id, input.parentId);
+    }
+    if (parentForSpace && input.spaceId !== undefined && input.spaceId !== parentForSpace.spaceId) {
+      throw crossSpaceSubtaskError(ctx, parentForSpace.spaceId);
     }
 
     if (spaceId !== null && !ctx.getSpace(spaceId)) {
@@ -1301,6 +1350,9 @@ function createItemInternal(
     const externalRef = input.externalRef ?? null;
     const holder = externalRef !== null ? getActiveExternalItem(ctx, source, externalRef) : null;
     if (holder) {
+      if (options.actor?.type === "agent" && !options.humanApproved) {
+        ctx.assertAgentsAllowedForAgent(holder.spaceId);
+      }
       throw new B4WorkError(
         "CONFLICT",
         `"${holder.title}" already uses the external reference "${externalRef}"`,
@@ -1774,12 +1826,14 @@ function updateItemInternal(
         const parent = getItem(ctx, patch.parentId);
         if (parent) ctx.assertAgentsAllowedForAgent(parent.spaceId);
       }
-      if (patch.blockedByIds !== undefined) {
-        for (const blockerId of patch.blockedByIds) {
-          const blocker = getItem(ctx, blockerId);
-          if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
-        }
-      }
+      assertAgentCanReferenceItemFields(ctx, {
+        statusId: patch.statusId,
+        cycleId: patch.cycleId,
+        labelIds: patch.labelIds,
+        addLabelIds: patch.addLabelIds,
+        removeLabelIds: patch.removeLabelIds,
+        blockedByIds: patch.blockedByIds,
+      });
       assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
       if (nextSpaceId !== existing.spaceId) {
         assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
@@ -3685,6 +3739,9 @@ export function deleteItem(
   return ctx.conn.transaction(() => {
     const existing = getItem(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Item not found: ${id}`);
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      ctx.assertAgentsAllowedForAgent(existing.spaceId);
+    }
 
     // Collect active descendant subtasks so deleting a parent never strands orphan children!
     const descendants: Item[] = [];
@@ -3779,6 +3836,12 @@ export function bulkUpdateItems(
     if (options.actor?.type === "agent" && !options.humanApproved) {
       if (input.spaceId !== undefined) ctx.assertAgentsAllowedForAgent(input.spaceId);
       if (input.patch.spaceId !== undefined) ctx.assertAgentsAllowedForAgent(input.patch.spaceId);
+      assertAgentCanReferenceItemFields(ctx, {
+        statusId: input.patch.statusId,
+        cycleId: input.patch.cycleId,
+        addLabelIds: input.patch.addLabelIds,
+        removeLabelIds: input.patch.removeLabelIds,
+      });
       if (input.spaceId !== undefined) assertSpaceNotArchivedForAgent(ctx, input.spaceId, options);
       if (input.patch.spaceId !== undefined) {
         assertSpaceNotArchivedForAgent(ctx, input.patch.spaceId, options);
@@ -4121,11 +4184,17 @@ export function bulkDeleteItems(
 ): BulkDeleteItemsResult {
   const uniqueIds = Array.from(new Set(input.ids));
   return ctx.conn.transaction(() => {
+    if (options.actor?.type === "agent" && !options.humanApproved && input.spaceId !== undefined) {
+      ctx.assertAgentsAllowedForAgent(input.spaceId);
+    }
     const roots: Item[] = [];
     for (const id of uniqueIds) {
       const existing = getItem(ctx, id);
       if (!existing) {
         throw new B4WorkError("NOT_FOUND", `Item not found: ${id}`);
+      }
+      if (options.actor?.type === "agent" && !options.humanApproved) {
+        ctx.assertAgentsAllowedForAgent(existing.spaceId);
       }
       if (input.spaceId !== undefined && existing.spaceId !== input.spaceId) {
         throw new B4WorkError(
@@ -4235,6 +4304,13 @@ export function instantiateItemTemplate(
     const space = ctx.getSpace(input.spaceId);
     if (!space) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+    }
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      ctx.assertAgentsAllowedForAgent(space.id);
+      assertAgentCanReferenceItemFields(ctx, {
+        statusId: input.statusId,
+        cycleId: input.cycleId,
+      });
     }
     const templates = listSpaceItemTemplates(ctx, space.id);
     const template = templates.find((t) => t.id === input.templateId);

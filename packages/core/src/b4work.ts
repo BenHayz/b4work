@@ -1130,12 +1130,18 @@ export class B4WorkCore {
     return pagesDomain.deletePageRevision(this.ctx, pageId, revisionId, options);
   }
 
-  getPageBacklinks(pageId: string): PageBacklinksResponse {
-    return pagesDomain.getPageBacklinks(this.ctx, pageId);
+  getPageBacklinks(
+    pageId: string,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): PageBacklinksResponse {
+    return pagesDomain.getPageBacklinks(this.ctx, pageId, options);
   }
 
-  getItemBacklinks(itemId: string): ItemBacklinksResponse {
-    return itemBacklinksDomain.getItemBacklinks(this.ctx, itemId);
+  getItemBacklinks(
+    itemId: string,
+    options?: { agentSpaceScope?: AgentSpaceScope },
+  ): ItemBacklinksResponse {
+    return itemBacklinksDomain.getItemBacklinks(this.ctx, itemId, options);
   }
 
   getPagesGraph(query: PagesGraphQuery = {}): PagesGraphResponse {
@@ -1476,6 +1482,10 @@ export class B4WorkCore {
     return focusDomain.getFocusSummaryForDate(this.ctx, dateKey ?? this.todayDateKey());
   }
 
+  getFocusSession(id: string): FocusSession | null {
+    return focusDomain.getFocusSession(this.ctx, id);
+  }
+
   startFocusSession(input: StartFocusSessionInput, options: MutationOptions = {}): FocusSession {
     return focusDomain.startFocusSession(this.ctx, input, options);
   }
@@ -1741,6 +1751,14 @@ export class B4WorkCore {
 
   getProposal(id: string): Proposal | null {
     return proposalsDomain.getProposal(this.ctx, id);
+  }
+
+  resolveProposalSpaceIds(
+    proposal: Pick<Proposal, "spaceId" | "commandId" | "payload"> & {
+      basedOnItemId?: string | null;
+    },
+  ): Array<string | null> {
+    return proposalsDomain.resolveProposalSpaceIds(this.ctx, proposal);
   }
 
   createProposal(input: CreateProposalInput, options: MutationOptions = {}): Proposal {
@@ -2163,6 +2181,14 @@ export class B4WorkCore {
       spaceId: options.spaceId,
       agentSpaceScope: options.agentSpaceScope,
     });
+  }
+
+  summarizeMetricsDays(options: {
+    days: number;
+    dateKey: string;
+    agentSpaceScope?: AgentSpaceScope;
+  }): MetricsSummary {
+    return summarizeDays(this.ctx, options);
   }
 
   exportFocusSessionsCsv(options: {

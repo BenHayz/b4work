@@ -694,6 +694,19 @@ export function undoEvent(
     if (!row) {
       throw new B4WorkError("NOT_FOUND", "That history entry doesn't exist.");
     }
+    if (options.actor?.type === "agent" && !options.humanApproved) {
+      const spaceIds = resolveEventRowSpaceIds(ctx, row);
+      if (spaceIds.length === 0) {
+        throw new B4WorkError(
+          "MODULE_DISABLED",
+          "Agents cannot undo a change whose target Space can no longer be verified.",
+          { moduleId: "agents", spaceId: null },
+        );
+      }
+      for (const spaceId of spaceIds) {
+        ctx.assertAgentsAllowedForAgent(spaceId);
+      }
+    }
     return undoEventRow(ctx, row, options);
   });
 }
