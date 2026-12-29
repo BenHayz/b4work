@@ -30,6 +30,7 @@ import { IS_OPEN_SQL, ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { countItems, getActiveBlockerCounts, listItems } from "./items.ts";
 import { type ItemRow, mapItemRow, mapPageRow, type PageRow } from "./mappers.ts";
 import { summarizeDays } from "./metrics.ts";
+import { isModuleEnabledForScope } from "./modules.ts";
 import { assertPagesEnabledForScope, createPage, updatePage } from "./pages.ts";
 import { toMarkdown } from "./plainText.ts";
 import { listQuietProjects } from "./projects.ts";
@@ -295,12 +296,20 @@ function listStuckItems(
     const ms = Date.parse(moment);
     return Number.isFinite(ms) && nowMs - ms >= SILENT_AGENT_AFTER_MS;
   };
+  const agentsAllowedCache = new Map<string | null, boolean>();
+  const isAgentsEnabledInScope = (spaceId: string | null): boolean => {
+    const cached = agentsAllowedCache.get(spaceId);
+    if (cached !== undefined) return cached;
+    const allowed = isModuleEnabledForScope(ctx, "agents", spaceId);
+    agentsAllowedCache.set(spaceId, allowed);
+    return allowed;
+  };
   const items = rows
     .flatMap((row): StuckItem | [] => {
       const item = mapItemRow(row);
       if (!isSpaceVisible(item.spaceId, agentSpaceScope)) return [];
       const agentStartedAt = item.waitingOn === "agent" ? readAgentStartedAt(item.meta) : null;
-      if (agentStartedAt !== null && ctx.isModuleEnabled("agents", item.spaceId)) {
+      if (agentStartedAt !== null && isAgentsEnabledInScope(item.spaceId)) {
         // Respect "Leave as is" in Weekly review for a week
         const leftAsItIsOn =
           typeof item.meta.leftAsItIsOn === "string" && item.meta.leftAsItIsOn.trim() !== ""
@@ -331,7 +340,7 @@ function listStuckItems(
       const lastEdit = getLastChangeAt(ctx, item);
       const lastChange = lastEdit > row.last_work ? lastEdit : row.last_work;
       if (!isStuckSince(lastChange)) return [];
-      if (item.waitingOn === "agent" && !ctx.isModuleEnabled("agents", item.spaceId)) {
+      if (item.waitingOn === "agent" && !isAgentsEnabledInScope(item.spaceId)) {
         // Nobody can see there that it is with an agent
         if (row.status_group !== "in_progress") return [];
         return { item: { ...item, waitingOn: null, waitingNote: null }, lastChange };
@@ -514,7 +523,5 @@ function listDone(ctx: CoreContext, items: readonly DoneItem[], total: number): 
 
 /** Whether there can be pages that belong to no Space. */
 function isPagesOn(ctx: CoreContext): boolean {
-  return ctx
-    .listEffectiveModules()
-    .some(({ manifest, globalMode }) => manifest.id === "pages" && globalMode === "enabled");
+  return isModuleEnabledForScope(ctx, "pages", null);
 }

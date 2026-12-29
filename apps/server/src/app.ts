@@ -1504,7 +1504,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ...((pageEffects?.refactoredInstructions ?? 0) > 0
           ? { refactoredInstructions: pageEffects?.refactoredInstructions }
           : {}),
-        ...((pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
+        ...(principal !== "agent" &&
+        mutationOpts.actor?.type !== "agent" &&
+        (pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
           ? { skippedClosedSpaceLinks: pageEffects?.skippedClosedSpaceLinks }
           : {}),
       };
@@ -3267,6 +3269,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     if (body && typeof body === "object" && body.refactorWikiLinks) {
       const parsed = UpdatePageInputSchema.parse(body);
       const outcome = core.updatePageWithRefactor(id, parsed, opts);
+      if (requestPrincipal.get(c.req.raw) === "agent" || opts.actor?.type === "agent") {
+        const { skippedClosedSpaceLinks: _omit, ...agentOutcome } = outcome;
+        return c.json(agentOutcome);
+      }
       return c.json(outcome);
     }
     const page = commands.execute("pages.update", { ...body, id }, opts);
