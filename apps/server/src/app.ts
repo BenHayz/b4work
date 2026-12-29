@@ -4715,13 +4715,28 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           : null;
     const dir = body.dir ?? (c.req.query("dir") || undefined);
     const targetPath = requireBackup(filename, { source, computerName, dir });
-    const { counts, notBroughtAlong } = await core.restoreBackup(targetPath, {
-      backupComputerName: computerName || null,
-      password: body.password,
-    });
-    // Everything the open tabs know is out of date. They reload once they reconnect.
-    for (const endStream of [...activeSseCleanups]) endStream();
-    return c.json({ restore: core.getLastRestore(), counts, notBroughtAlong });
+    let resumeEmail: (() => void) | undefined;
+    let resumeT3: (() => void) | undefined;
+    try {
+      await Promise.all([
+        options.emailWatcher?.resetForRestore().then((fn) => {
+          resumeEmail = fn;
+        }),
+        options.t3Work?.resetForRestore().then((fn) => {
+          resumeT3 = fn;
+        }),
+      ]);
+      const { counts, notBroughtAlong } = await core.restoreBackup(targetPath, {
+        backupComputerName: computerName || null,
+        password: body.password,
+      });
+      // Everything the open tabs know is out of date. They reload once they reconnect.
+      for (const endStream of [...activeSseCleanups]) endStream();
+      return c.json({ restore: core.getLastRestore(), counts, notBroughtAlong });
+    } finally {
+      resumeT3?.();
+      resumeEmail?.();
+    }
   });
 
   app.post("/api/backups/delete-older", async (c) => {

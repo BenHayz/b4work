@@ -92,6 +92,118 @@ export function getActiveFocusSession(ctx: CoreContext): FocusSession | null {
   return row ? mapFocusSessionRow(row) : null;
 }
 
+interface ActiveSpaceFocusRow extends FocusSessionRow {
+  linked_item_space_id: string | null;
+}
+
+/** Finds any active (running or paused) focus sessions linked to one of the given items. */
+export function findActiveFocusSessionsForItems(
+  ctx: CoreContext,
+  itemIds: readonly string[],
+): FocusSession[] {
+  if (itemIds.length === 0) return [];
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT * FROM focus_sessions
+       WHERE status IN ('running', 'paused')
+         AND deleted_at IS NULL
+         AND item_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(JSON.stringify(itemIds)) as unknown as FocusSessionRow[];
+  return rows.map(mapFocusSessionRow);
+}
+
+/**
+ * Unlinks any active (running or paused) focus session referencing one of the given items,
+ * keeping its tracked time and Space intact while recording a reversible `focus.updated` event.
+ */
+export function unlinkActiveFocusSessionsForItems(
+  ctx: CoreContext,
+  itemIds: readonly string[],
+  options: MutationOptions = {},
+  preloaded?: readonly FocusSession[],
+): FocusSession[] {
+  const active = preloaded ?? findActiveFocusSessionsForItems(ctx, itemIds);
+  const unlinked: FocusSession[] = [];
+  for (const session of active) {
+    if (session.itemId === null) continue;
+    const patchBefore: Record<string, unknown> = { itemId: session.itemId };
+    const patchAfter: Record<string, unknown> = { itemId: null };
+    const updated = applyFocusSessionFieldMap(ctx, session, patchAfter);
+    ctx.recordEvent({
+      options,
+      action: "focus.updated",
+      entityType: "focus_session",
+      entityId: session.id,
+      summary: `Unlinked active focus timer "${session.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+    unlinked.push(updated);
+  }
+  return unlinked;
+}
+
+/** Finds any active (running or paused) focus sessions linked directly or via an item to a Space. */
+export function findActiveFocusSessionsForSpace(
+  ctx: CoreContext,
+  spaceId: string,
+): Array<{ session: FocusSession; linkedItemSpaceId: string | null }> {
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT f.*, i.space_id AS linked_item_space_id
+       FROM focus_sessions f
+       LEFT JOIN items i ON i.id = f.item_id
+       WHERE f.status IN ('running', 'paused')
+         AND f.deleted_at IS NULL
+         AND (f.space_id = ? OR i.space_id = ?)`,
+    )
+    .all(spaceId, spaceId) as unknown as ActiveSpaceFocusRow[];
+  return rows.map((row) => ({
+    session: mapFocusSessionRow(row),
+    linkedItemSpaceId: row.linked_item_space_id,
+  }));
+}
+
+/**
+ * Unlinks any active (running or paused) focus session referencing a trashed or archived Space
+ * (directly or via one of its items), keeping tracked time intact with a reversible `focus.updated` event.
+ */
+export function unlinkActiveFocusSessionsForSpace(
+  ctx: CoreContext,
+  spaceId: string,
+  options: MutationOptions = {},
+  preloaded?: ReadonlyArray<{ session: FocusSession; linkedItemSpaceId: string | null }>,
+): FocusSession[] {
+  const matches = preloaded ?? findActiveFocusSessionsForSpace(ctx, spaceId);
+  const unlinked: FocusSession[] = [];
+  for (const { session, linkedItemSpaceId } of matches) {
+    const patchBefore: Record<string, unknown> = {};
+    const patchAfter: Record<string, unknown> = {};
+    if (session.itemId !== null && linkedItemSpaceId === spaceId) {
+      patchBefore.itemId = session.itemId;
+      patchAfter.itemId = null;
+    }
+    if (session.spaceId === spaceId) {
+      patchBefore.spaceId = session.spaceId;
+      patchAfter.spaceId = null;
+    }
+    if (Object.keys(patchAfter).length === 0) continue;
+    const updated = applyFocusSessionFieldMap(ctx, session, patchAfter);
+    ctx.recordEvent({
+      options,
+      action: "focus.updated",
+      entityType: "focus_session",
+      entityId: session.id,
+      summary: `Unlinked active focus timer "${session.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+    unlinked.push(updated);
+  }
+  return unlinked;
+}
+
 /**
  * Ends a focus timer that has been paused for at least `PAUSED_AUTO_END_HOURS` (4 hours),
  * logging only the focused time from before the pause (or stopping it if under 30 seconds).
