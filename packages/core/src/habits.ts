@@ -1176,8 +1176,6 @@ export function logHabit(
       }
 
       const daySuffix = dateKey === today ? "" : ` for ${formatHumanDateKey(dateKey)}`;
-      const includeValueInPatch =
-        habit.dailyTarget !== null || prevValue !== null || nextValue !== null;
       ctx.recordEvent({
         options: effectiveOptions,
         action: "habit.logged",
@@ -1188,14 +1186,14 @@ export function logHabit(
           dateKey,
           existed: Boolean(existing),
           completed: prevCompleted,
-          ...(includeValueInPatch ? { value: prevValue } : {}),
+          value: prevValue,
           note: prevNote,
         },
         patchAfter: {
           dateKey,
           existed: true,
           completed: nextCompleted,
-          ...(includeValueInPatch ? { value: nextValue } : {}),
+          value: nextValue,
           note,
         },
       });

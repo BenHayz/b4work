@@ -9,6 +9,7 @@ import {
   BUILTIN_SMART_VIEW_BY_ID,
   type EventLogEntry,
   formatHumanDateKey,
+  type GlobalModuleMode,
   type ModuleId,
   normalizeLabelName,
   type PinEntityType,
@@ -21,6 +22,7 @@ import {
 } from "@b4work/contracts";
 import { foldText } from "@b4work/contracts/searchWords";
 import { capitalize, countOf } from "@b4work/contracts/words";
+import { MODULE_MAP } from "@b4work/modules";
 import { readBackupAwareness } from "./backup.ts";
 import { applyCommentFieldMap, getItemCommentRaw } from "./comments.ts";
 import {
@@ -68,8 +70,13 @@ import {
   omitLargeStrings,
   safeJsonParse,
 } from "./mappers.ts";
-import { applyModulePatchReverse, applyPresetPatchReverse, getAgentAccess } from "./modules.ts";
-import { applyPageFieldMap, getPageRaw } from "./pages.ts";
+import {
+  applyModulePatchReverse,
+  applyPresetPatchReverse,
+  getAgentAccess,
+  getRawModuleConfigRow,
+} from "./modules.ts";
+import { applyPageFieldMap, getPageRaw, recordPageRevision } from "./pages.ts";
 import {
   applyPageTemplatePatchReverse,
   getUserPageTemplateRaw,
@@ -79,7 +86,6 @@ import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts
 import { applyProjectFieldMap, applyProjectsOrderPatchReverse, getProjectRaw } from "./projects.ts";
 import {
   applySmartViewPatchReverse,
-  getSmartView,
   getSmartViewRaw,
   normalizeSmartViewPatch,
   SMART_VIEW_PATCH_KEYS,
@@ -289,6 +295,11 @@ export function listSlimEventsAfter(
   }));
 }
 
+/** Maximum events hydrated & returned inline per batch in `listBatches`. */
+const MAX_BATCH_EVENTS_RETURNED = 100;
+/** Maximum undoable events to pre-simulate inline in `listBatches`; larger batches preview on demand. */
+const MAX_INLINE_BATCH_PREVIEW_EVENTS = 100;
+
 export function listBatches(
   ctx: CoreContext,
   options: { limit?: number; actorType?: ActorType; spaceId?: string | null } = {},
@@ -324,11 +335,11 @@ export function listBatches(
   const allEventRows = ctx.conn.db
     .prepare(
       `SELECT * FROM event_log
-       WHERE batch_id IN (${candidateBatchIds.map(() => "?").join(", ")})
+       WHERE batch_id IN (SELECT value FROM json_each(?))
          AND action != 'event.undone'
        ORDER BY seq ASC`,
     )
-    .all(...candidateBatchIds) as unknown as EventRow[];
+    .all(JSON.stringify(candidateBatchIds)) as unknown as EventRow[];
 
   const eventsByBatchId = new Map<string, EventRow[]>();
   for (const row of allEventRows) {
@@ -338,48 +349,28 @@ export function listBatches(
     else eventsByBatchId.set(row.batch_id, [row]);
   }
 
-  // Always resolve page -> space_id in 1 IN(...) query so clicking a page in What agents did opens it
-  // in the right Space; when filtering by spaceId, resolve all other entity types too (zero N+1).
+  // Always resolve page -> space_id and item -> space_id in bulk (zero N+1, no SQLite var limit)
+  // so clicking a page opens it in the right Space and uniform batch summaries name the Space.
   const itemSpaceById = new Map<string, string | null>();
-  const commentSpaceById = new Map<string, string | null>();
   const pageSpaceById = new Map<string, string | null>();
-  const projectSpaceById = new Map<string, string | null>();
-  const cycleSpaceById = new Map<string, string | null>();
-  const labelSpaceById = new Map<string, string | null>();
-  const habitSpaceById = new Map<string, string | null>();
-  const fieldDefSpaceById = new Map<string, string | null>();
-  const focusSpaceById = new Map<string, string | null>();
 
   const collectIds = (type: string): string[] =>
     Array.from(new Set(allEventRows.filter((r) => r.entity_type === type).map((r) => r.entity_id)));
-  const loadSpaceMap = (
-    ids: readonly string[],
-    sqlBuilder: (placeholders: string) => string,
-    target: Map<string, string | null>,
-  ) => {
-    for (let start = 0; start < ids.length; start += 400) {
-      const chunk = ids.slice(start, start + 400);
-      const placeholders = chunk.map(() => "?").join(", ");
-      const rows = ctx.conn.db.prepare(sqlBuilder(placeholders)).all(...chunk) as Array<{
-        id: string;
-        space_id: string | null;
-      }>;
-      for (const r of rows) target.set(r.id, r.space_id);
-    }
-  };
 
-  // Always load page -> space_id (for clickable page links in What agents did) and item -> space_id
-  // (for uniform batch summaries naming the Space) in 1 query per 400 IDs.
-  loadSpaceMap(
-    collectIds("page"),
-    (ph) => `SELECT id, space_id FROM pages WHERE id IN (${ph})`,
-    pageSpaceById,
-  );
-  loadSpaceMap(
-    collectIds("item"),
-    (ph) => `SELECT id, space_id FROM items WHERE id IN (${ph})`,
-    itemSpaceById,
-  );
+  const pageIds = collectIds("page");
+  if (pageIds.length > 0) {
+    const rows = ctx.conn.db
+      .prepare("SELECT id, space_id FROM pages WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(pageIds)) as Array<{ id: string; space_id: string | null }>;
+    for (const r of rows) pageSpaceById.set(r.id, r.space_id);
+  }
+  const itemIds = collectIds("item");
+  if (itemIds.length > 0) {
+    const rows = ctx.conn.db
+      .prepare("SELECT id, space_id FROM items WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(itemIds)) as Array<{ id: string; space_id: string | null }>;
+    for (const r of rows) itemSpaceById.set(r.id, r.space_id);
+  }
 
   const spaceNameById = new Map<string, string>(
     (
@@ -399,51 +390,28 @@ export function listBatches(
   );
   const habitTitleById = new Map<string, string>();
   const habitIds = collectIds("habit");
-  for (let start = 0; start < habitIds.length; start += 400) {
-    const chunk = habitIds.slice(start, start + 400);
+  if (habitIds.length > 0) {
     const rows = ctx.conn.db
-      .prepare(`SELECT id, title FROM habits WHERE id IN (${chunk.map(() => "?").join(", ")})`)
-      .all(...chunk) as Array<{ id: string; title: string }>;
+      .prepare("SELECT id, title FROM habits WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(habitIds)) as Array<{ id: string; title: string }>;
     for (const r of rows) habitTitleById.set(r.id, r.title);
   }
 
-  if (options.spaceId) {
-    loadSpaceMap(
-      collectIds("comment"),
-      (ph) =>
-        `SELECT c.id, i.space_id FROM item_comments c JOIN items i ON i.id = c.item_id WHERE c.id IN (${ph})`,
-      commentSpaceById,
-    );
-    loadSpaceMap(
-      collectIds("project"),
-      (ph) => `SELECT id, space_id FROM projects WHERE id IN (${ph})`,
-      projectSpaceById,
-    );
-    loadSpaceMap(
-      collectIds("cycle"),
-      (ph) => `SELECT id, space_id FROM cycles WHERE id IN (${ph})`,
-      cycleSpaceById,
-    );
-    loadSpaceMap(
-      collectIds("label"),
-      (ph) => `SELECT id, space_id FROM labels WHERE id IN (${ph})`,
-      labelSpaceById,
-    );
-    loadSpaceMap(
-      Array.from(new Set([...collectIds("habit"), ...collectIds("habit_entries")])),
-      (ph) => `SELECT id, space_id FROM habits WHERE id IN (${ph})`,
-      habitSpaceById,
-    );
-    loadSpaceMap(
-      collectIds("field_def"),
-      (ph) => `SELECT id, space_id FROM field_definitions WHERE id IN (${ph})`,
-      fieldDefSpaceById,
-    );
-    loadSpaceMap(
-      collectIds("focus_session"),
-      (ph) => `SELECT id, space_id FROM focus_sessions WHERE id IN (${ph})`,
-      focusSpaceById,
-    );
+  // Unify Space filtering with `resolveEventSpaceIds` (SSOT) while caching per-entity DB lookups.
+  const entitySpaceCache = options.spaceId ? new Map<string, Array<string | null>>() : undefined;
+  if (entitySpaceCache) {
+    for (const id of itemIds) {
+      entitySpaceCache.set(
+        stateKey("item", id),
+        itemSpaceById.has(id) ? [itemSpaceById.get(id) ?? null] : [],
+      );
+    }
+    for (const id of pageIds) {
+      entitySpaceCache.set(
+        stateKey("page", id),
+        pageSpaceById.has(id) ? [pageSpaceById.get(id) ?? null] : [],
+      );
+    }
   }
 
   const nameOf = nameLookup(ctx);
@@ -453,6 +421,7 @@ export function listBatches(
     bRow: { batch_id: string; max_seq: number };
     eventRows: EventRow[];
     mapped: EventLogEntry[];
+    displayedMapped: EventLogEntry[];
   }> = [];
 
   for (const bRow of batchIdRows) {
@@ -463,61 +432,28 @@ export function listBatches(
     const mapped = eventRows.map((r) => mapEventRow(r, undoneSeqs));
     if (options.spaceId) {
       const targetSpaceId = options.spaceId;
-      const touchesSpace = mapped.some((ev) => {
-        if (ev.entityType === "space" && ev.entityId === targetSpaceId) return true;
-        if (ev.entityType === "item") {
-          return (
-            itemSpaceById.get(ev.entityId) === targetSpaceId ||
-            ev.patchBefore?.spaceId === targetSpaceId ||
-            ev.patchAfter?.spaceId === targetSpaceId
-          );
-        }
-        if (ev.entityType === "comment") {
-          return commentSpaceById.get(ev.entityId) === targetSpaceId;
-        }
-        if (ev.entityType === "page") {
-          return (
-            pageSpaceById.get(ev.entityId) === targetSpaceId ||
-            ev.patchBefore?.spaceId === targetSpaceId ||
-            ev.patchAfter?.spaceId === targetSpaceId
-          );
-        }
-        if (ev.entityType === "project") {
-          return projectSpaceById.get(ev.entityId) === targetSpaceId;
-        }
-        if (ev.entityType === "projects") {
-          return ev.entityId === targetSpaceId;
-        }
-        if (ev.entityType === "cycle") return cycleSpaceById.get(ev.entityId) === targetSpaceId;
-        if (ev.entityType === "label") return labelSpaceById.get(ev.entityId) === targetSpaceId;
-        if (ev.entityType === "habit" || ev.entityType === "habit_entries") {
-          return habitSpaceById.get(ev.entityId) === targetSpaceId;
-        }
-        if (ev.entityType === "habits") {
-          return ev.entityId === options.spaceId;
-        }
-        if (ev.entityType === "field_def") {
-          return fieldDefSpaceById.get(ev.entityId) === targetSpaceId;
-        }
-        if (ev.entityType === "focus_session") {
-          return focusSpaceById.get(ev.entityId) === targetSpaceId;
-        }
-        return false;
-      });
+      const touchesSpace = mapped.some((ev) =>
+        resolveEventSpaceIds(ctx, ev, entitySpaceCache).includes(targetSpaceId),
+      );
       if (!touchesSpace) continue;
     }
-    selectedBatches.push({ bRow, eventRows, mapped });
+    selectedBatches.push({
+      bRow,
+      eventRows,
+      mapped,
+      displayedMapped: mapped.slice(0, MAX_BATCH_EVENTS_RETURNED),
+    });
   }
 
   const parentTitles = loadHistoryParentTitles(
     ctx,
-    selectedBatches.flatMap((entry) => entry.mapped),
+    selectedBatches.flatMap((entry) => entry.displayedMapped),
   );
 
   const summaries: AgentBatchSummary[] = [];
   const closingCommentRefs: Array<{ batchIndex: number; commentId: string; itemId: string }> = [];
 
-  for (const { bRow, eventRows, mapped } of selectedBatches) {
+  for (const { bRow, eventRows, mapped, displayedMapped } of selectedBatches) {
     const first = mapped[0];
     const last = mapped[mapped.length - 1];
     if (!first || !last) continue;
@@ -533,7 +469,7 @@ export function listBatches(
       (e) => e.isUndone && activeUndoIdByTargetSeq.has(e.seq),
     ).length;
     const undoPreview =
-      undoableCount > 0
+      undoableCount > 0 && undoableCount <= MAX_INLINE_BATCH_PREVIEW_EVENTS
         ? previewUndoBatchFromRows(
             ctx,
             bRow.batch_id,
@@ -588,7 +524,7 @@ export function listBatches(
         }
       }
     }
-    const events: BatchEventEntry[] = mapped.map((ev) => {
+    const events: BatchEventEntry[] = displayedMapped.map((ev) => {
       // Compute History-style field diffs BEFORE trimming large page/comment text fields!
       const changes = ev.redacted ? [] : describeEventChanges(ctx, ev, nameOf, subtaskNameOf);
       const parentTitle = parentTitles.get(ev.id);
@@ -625,6 +561,7 @@ export function listBatches(
         ...(undoEventId ? { undoEventId } : {}),
       };
     });
+    const eventsTruncated = mapped.length > MAX_BATCH_EVENTS_RETURNED;
     summaries.push({
       batchId: bRow.batch_id,
       actorType: first.actorType,
@@ -642,6 +579,7 @@ export function listBatches(
       }),
       firstCreatedAt: first.createdAt,
       lastCreatedAt: last.createdAt,
+      ...(eventsTruncated ? { eventsTruncated: true } : {}),
       ...(undoPreview ? { undoPreview } : {}),
       events,
     });
@@ -649,24 +587,22 @@ export function listBatches(
 
   if (closingCommentRefs.length > 0) {
     const commentIds = Array.from(new Set(closingCommentRefs.map((ref) => ref.commentId)));
-    const itemIds = Array.from(new Set(closingCommentRefs.map((ref) => ref.itemId)));
+    const closingItemIds = Array.from(new Set(closingCommentRefs.map((ref) => ref.itemId)));
     const liveComments = new Map<string, { itemId: string; body: string }>();
-    for (let start = 0; start < commentIds.length; start += 400) {
-      const chunk = commentIds.slice(start, start + 400);
+    if (commentIds.length > 0) {
       const rows = ctx.conn.db
         .prepare(
           `SELECT id, item_id, body FROM item_comments
-           WHERE id IN (${chunk.map(() => "?").join(", ")}) AND deleted_at IS NULL`,
+           WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL`,
         )
-        .all(...chunk) as Array<{ id: string; item_id: string; body: string }>;
+        .all(JSON.stringify(commentIds)) as Array<{ id: string; item_id: string; body: string }>;
       for (const row of rows) liveComments.set(row.id, { itemId: row.item_id, body: row.body });
     }
     const itemTitles = new Map<string, string>();
-    for (let start = 0; start < itemIds.length; start += 400) {
-      const chunk = itemIds.slice(start, start + 400);
+    if (closingItemIds.length > 0) {
       const rows = ctx.conn.db
-        .prepare(`SELECT id, title FROM items WHERE id IN (${chunk.map(() => "?").join(", ")})`)
-        .all(...chunk) as Array<{ id: string; title: string }>;
+        .prepare("SELECT id, title FROM items WHERE id IN (SELECT value FROM json_each(?))")
+        .all(JSON.stringify(closingItemIds)) as Array<{ id: string; title: string }>;
       for (const row of rows) itemTitles.set(row.id, row.title);
     }
     const byBatch = new Map<number, BatchCommentSummary[]>();
@@ -1001,6 +937,7 @@ function undoEventRow(
           patchBefore,
           patchAfter,
           allowDeletedWikiLinkRefactor,
+          options.actor ?? DEFAULT_ACTOR,
         );
         if (pageRev.deletedAt) {
           reverseBefore = { deletedAt: null };
@@ -2481,7 +2418,56 @@ interface EventPatches {
   patchAfter?: Record<string, unknown> | null;
 }
 
+const CACHEABLE_SPACE_ENTITY_TYPES = new Set([
+  "item",
+  "comment",
+  "page",
+  "habit",
+  "habit_entries",
+  "project",
+  "cycle",
+  "label",
+  "field_def",
+  "status",
+  "focus_session",
+  "proposal",
+  "standing_order",
+  "smart_view",
+]);
+
+function resolveSmartViewFilterSpaceIds(
+  ctx: CoreContext,
+  filter: Record<string, unknown>,
+): Array<string | null> {
+  const ids = new Set<string | null>();
+  if (Array.isArray(filter.spaceIds)) {
+    for (const sid of filter.spaceIds) {
+      if (typeof sid === "string" || sid === null) ids.add(sid);
+    }
+  }
+  if ("spaceId" in filter && (typeof filter.spaceId === "string" || filter.spaceId === null)) {
+    ids.add(filter.spaceId);
+  }
+  if (Array.isArray(filter.labelIds) && filter.labelIds.length > 0) {
+    const labelIds = filter.labelIds.filter(
+      (lid): lid is string => typeof lid === "string" && lid.length > 0,
+    );
+    if (labelIds.length > 0) {
+      const rows = ctx.conn.db
+        .prepare(
+          "SELECT DISTINCT space_id FROM labels WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .all(JSON.stringify(labelIds)) as Array<{ space_id: string | null }>;
+      for (const row of rows) {
+        if (row.space_id !== null) ids.add(row.space_id);
+      }
+    }
+  }
+  return ids.size > 0 ? Array.from(ids) : [null];
+}
+
 function readPatchSpaceIds(
+  ctx: CoreContext,
   entityType: string,
   patch: Record<string, unknown> | null | undefined,
 ): Array<string | null> {
@@ -2490,13 +2476,13 @@ function readPatchSpaceIds(
   if ("spaceId" in patch && (typeof patch.spaceId === "string" || patch.spaceId === null)) {
     out.push(patch.spaceId);
   }
-  if (entityType === "smart_view" && patch.filter && typeof patch.filter === "object") {
-    const filter = patch.filter as Record<string, unknown>;
-    if ("spaceId" in filter && (typeof filter.spaceId === "string" || filter.spaceId === null)) {
-      out.push(filter.spaceId);
-    } else {
-      out.push(null);
-    }
+  if (
+    entityType === "smart_view" &&
+    patch.filter &&
+    typeof patch.filter === "object" &&
+    !Array.isArray(patch.filter)
+  ) {
+    out.push(...resolveSmartViewFilterSpaceIds(ctx, patch.filter as Record<string, unknown>));
   }
   return out;
 }
@@ -2510,7 +2496,20 @@ export function resolveEntitySpaceIds(
   entityType: string,
   entityId: string,
   patches?: EventPatches,
+  cache?: Map<string, Array<string | null>>,
 ): Array<string | null> {
+  const cacheKey =
+    cache && CACHEABLE_SPACE_ENTITY_TYPES.has(entityType)
+      ? stateKey(entityType, entityId)
+      : undefined;
+  if (cacheKey && cache?.has(cacheKey)) {
+    return cache.get(cacheKey) ?? [];
+  }
+  const store = (result: Array<string | null>): Array<string | null> => {
+    if (cacheKey && cache) cache.set(cacheKey, result);
+    return result;
+  };
+
   switch (entityType) {
     case "space":
       return [entityId];
@@ -2518,7 +2517,7 @@ export function resolveEntitySpaceIds(
       const row = ctx.conn.db.prepare("SELECT space_id FROM items WHERE id = ?").get(entityId) as
         | { space_id: string | null }
         | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "comment": {
       const row = ctx.conn.db
@@ -2528,26 +2527,47 @@ export function resolveEntitySpaceIds(
            WHERE c.id = ?`,
         )
         .get(entityId) as { space_id: string | null } | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "page": {
       const row = ctx.conn.db.prepare("SELECT space_id FROM pages WHERE id = ?").get(entityId) as
         | { space_id: string | null }
         | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "habit":
     case "habit_entries": {
       const row = ctx.conn.db.prepare("SELECT space_id FROM habits WHERE id = ?").get(entityId) as
         | { space_id: string | null }
         | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
+    }
+    case "habits": {
+      if (entityId && entityId !== "all") return [entityId];
+      const habitIds = new Set<string>();
+      for (const patch of [patches?.patchBefore, patches?.patchAfter]) {
+        const positions = patch?.positions;
+        if (positions && typeof positions === "object" && !Array.isArray(positions)) {
+          for (const key of Object.keys(positions as Record<string, unknown>)) {
+            habitIds.add(key);
+          }
+        }
+      }
+      if (habitIds.size > 0) {
+        const rows = ctx.conn.db
+          .prepare(
+            "SELECT DISTINCT space_id FROM habits WHERE id IN (SELECT value FROM json_each(?))",
+          )
+          .all(JSON.stringify(Array.from(habitIds))) as Array<{ space_id: string | null }>;
+        if (rows.length > 0) return rows.map((r) => r.space_id);
+      }
+      return [null];
     }
     case "project": {
       const row = ctx.conn.db.prepare("SELECT space_id FROM projects WHERE id = ?").get(entityId) as
         | { space_id: string | null }
         | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "projects": {
       return entityId ? [entityId] : [];
@@ -2556,83 +2576,83 @@ export function resolveEntitySpaceIds(
       const row = ctx.conn.db.prepare("SELECT space_id FROM cycles WHERE id = ?").get(entityId) as
         | { space_id: string | null }
         | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "label": {
       const row = ctx.conn.db.prepare("SELECT space_id FROM labels WHERE id = ?").get(entityId) as
         | { space_id: string | null }
         | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "field_def": {
       const row = ctx.conn.db
         .prepare("SELECT space_id FROM field_definitions WHERE id = ?")
         .get(entityId) as { space_id: string | null } | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "status": {
       const row = ctx.conn.db.prepare("SELECT space_id FROM statuses WHERE id = ?").get(entityId) as
         | { space_id: string | null }
         | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "focus_session": {
       const row = ctx.conn.db
         .prepare("SELECT space_id, item_id FROM focus_sessions WHERE id = ?")
         .get(entityId) as { space_id: string | null; item_id: string | null } | undefined;
-      if (!row) return [];
+      if (!row) return store([]);
       const ids = new Set<string | null>([row.space_id]);
       if (row.item_id) {
-        const item = ctx.conn.db
-          .prepare("SELECT space_id FROM items WHERE id = ?")
-          .get(row.item_id) as { space_id: string | null } | undefined;
-        if (item) ids.add(item.space_id);
+        const itemSpaces = resolveEntitySpaceIds(ctx, "item", row.item_id, undefined, cache);
+        for (const sid of itemSpaces) ids.add(sid);
       }
-      return Array.from(ids);
+      return store(Array.from(ids));
     }
     case "proposal": {
       const row = ctx.conn.db
         .prepare("SELECT space_id FROM proposals WHERE id = ?")
         .get(entityId) as { space_id: string | null } | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "standing_order": {
       const row = ctx.conn.db
         .prepare("SELECT space_id FROM standing_orders WHERE id = ?")
         .get(entityId) as { space_id: string | null } | undefined;
-      return row ? [row.space_id] : [];
+      return store(row ? [row.space_id] : []);
     }
     case "smart_view": {
-      if (BUILTIN_SMART_VIEW_BY_ID.has(entityId)) return [null];
-      const view = getSmartView(ctx, entityId);
-      if (!view) return [];
-      return view.filter.spaceIds.length > 0 ? view.filter.spaceIds : [null];
+      if (BUILTIN_SMART_VIEW_BY_ID.has(entityId)) return store([null]);
+      const view = getSmartViewRaw(ctx, entityId);
+      if (!view) return store([]);
+      return store(
+        resolveSmartViewFilterSpaceIds(ctx, view.filter as unknown as Record<string, unknown>),
+      );
     }
     case "pin": {
       const rawTargetType =
         (patches?.patchAfter?.entityType as unknown) ??
         (patches?.patchBefore?.entityType as unknown);
       if (rawTargetType === "item" || rawTargetType === "page" || rawTargetType === "smart_view") {
-        return resolveEntitySpaceIds(ctx, rawTargetType, entityId);
+        return resolveEntitySpaceIds(ctx, rawTargetType, entityId, undefined, cache);
       }
       if (BUILTIN_SMART_VIEW_BY_ID.has(entityId)) return [null];
       for (const candidate of ["item", "page", "smart_view"] as const) {
-        const found = resolveEntitySpaceIds(ctx, candidate, entityId);
+        const found = resolveEntitySpaceIds(ctx, candidate, entityId, undefined, cache);
         if (found.length > 0) return found;
       }
       return [];
     }
     case "module": {
       const patchSpaces = [
-        ...readPatchSpaceIds("module", patches?.patchBefore),
-        ...readPatchSpaceIds("module", patches?.patchAfter),
+        ...readPatchSpaceIds(ctx, "module", patches?.patchBefore),
+        ...readPatchSpaceIds(ctx, "module", patches?.patchAfter),
       ];
       return patchSpaces.length > 0 ? Array.from(new Set(patchSpaces)) : [null];
     }
     case "today": {
       const patchSpaces = [
-        ...readPatchSpaceIds("today", patches?.patchBefore),
-        ...readPatchSpaceIds("today", patches?.patchAfter),
+        ...readPatchSpaceIds(ctx, "today", patches?.patchBefore),
+        ...readPatchSpaceIds(ctx, "today", patches?.patchAfter),
       ];
       return patchSpaces.length > 0 ? Array.from(new Set(patchSpaces)) : [null];
     }
@@ -2667,6 +2687,7 @@ export function resolveEventSpaceIds(
     patchBefore?: Record<string, unknown> | null;
     patchAfter?: Record<string, unknown> | null;
   },
+  cache?: Map<string, Array<string | null>>,
 ): Array<string | null> {
   let patchBefore = event.patchBefore;
   let patchAfter = event.patchAfter;
@@ -2687,11 +2708,17 @@ export function resolveEventSpaceIds(
   }
 
   const spaceIds = new Set<string | null>(
-    resolveEntitySpaceIds(ctx, event.entityType, event.entityId, { patchBefore, patchAfter }),
+    resolveEntitySpaceIds(
+      ctx,
+      event.entityType,
+      event.entityId,
+      { patchBefore, patchAfter },
+      cache,
+    ),
   );
   for (const spaceId of [
-    ...readPatchSpaceIds(event.entityType, patchBefore),
-    ...readPatchSpaceIds(event.entityType, patchAfter),
+    ...readPatchSpaceIds(ctx, event.entityType, patchBefore),
+    ...readPatchSpaceIds(ctx, event.entityType, patchAfter),
   ]) {
     spaceIds.add(spaceId);
   }
@@ -3214,6 +3241,109 @@ function applyVirtualPatch(
   }
 }
 
+interface BatchPlanContext {
+  targets: readonly EventRow[];
+  skippedKeys: Set<string>;
+}
+
+function getModuleConfigStateForPlan(
+  ctx: CoreContext,
+  moduleId: ModuleId,
+  spaceId: string | null,
+  virtual?: VirtualUndoState,
+): Record<string, unknown> {
+  const key = `module:${moduleId}:${spaceId ?? ""}`;
+  if (virtual?.states.has(key)) {
+    const cached = virtual.states.get(key);
+    if (cached) return cached;
+  }
+  const existing = getRawModuleConfigRow(ctx, moduleId, spaceId);
+  const state: Record<string, unknown> = {
+    existed: Boolean(existing),
+    spaceId,
+    globalMode: existing ? (existing.global_mode as GlobalModuleMode | null) : null,
+    spaceEnabled:
+      existing && existing.space_enabled !== null ? Boolean(existing.space_enabled) : null,
+    settings: existing ? safeJsonParse<Record<string, unknown>>(existing.settings_json, {}) : {},
+  };
+  if (virtual) virtual.states.set(key, { ...state });
+  return state;
+}
+
+function checkDirectRestoredConflict(
+  ctx: CoreContext,
+  row: EventRow,
+  virtual?: VirtualUndoState,
+):
+  | { status: "ok" }
+  | { status: "already_reverted" }
+  | { status: "skipped"; item: BatchUndoSkippedItem } {
+  const current = getEntityStateForPlan(ctx, row.entity_type, row.entity_id, virtual);
+  const meta = resolveEventEntityMeta(ctx, row, current);
+  if (!current) {
+    return {
+      status: "skipped",
+      item: {
+        id: row.entity_id,
+        entityType: row.entity_type,
+        title: meta.title,
+        spaceId: meta.spaceId,
+        reason: `“${meta.title}” no longer exists`,
+      },
+    };
+  }
+  if (current.deletedAt !== null) {
+    return { status: "already_reverted" };
+  }
+  if (row.entity_type === "item") {
+    try {
+      assertUnsent(ctx, row);
+    } catch (err) {
+      if (err instanceof B4WorkError) {
+        return {
+          status: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: row.entity_type,
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason: err.message,
+          },
+        };
+      }
+      throw err;
+    }
+  }
+  const patchAfter = row.patch_after_json
+    ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+    : null;
+  if (patchAfter) {
+    const conflicted: string[] = [];
+    for (const [k, expAfter] of Object.entries(patchAfter)) {
+      if (k === "deletedAt") continue;
+      if (row.entity_type === "item" && k === "position") continue;
+      if (!matchesAfterValue(current[k] ?? null, expAfter, k)) {
+        conflicted.push(k);
+      }
+    }
+    if (conflicted.length > 0) {
+      return {
+        status: "skipped",
+        item: {
+          id: row.entity_id,
+          entityType: row.entity_type,
+          title: meta.title,
+          spaceId: meta.spaceId,
+          fields: conflicted,
+          partiallyReverted: false,
+          reason: formatChangedSinceReason(meta.title, conflicted, false),
+        },
+      };
+    }
+  }
+  return { status: "ok" };
+}
+
 function planBatchEvent(
   ctx: CoreContext,
   row: EventRow,
@@ -3221,6 +3351,7 @@ function planBatchEvent(
   undoneSeqs: ReadonlySet<number>,
   forceDeleteSet: ReadonlySet<string>,
   virtual?: VirtualUndoState,
+  batchCtx?: BatchPlanContext,
 ): BatchEventPlan {
   const patchBefore = row.patch_before_json
     ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
@@ -3228,6 +3359,10 @@ function planBatchEvent(
   const patchAfter = row.patch_after_json
     ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
     : null;
+  const isSpaceActiveForPlan = (spaceId: string): boolean => {
+    const sp = getEntityStateForPlan(ctx, "space", spaceId, virtual);
+    return Boolean(sp && sp.deletedAt === null);
+  };
 
   // 1. Creation events (soft-delete on undo)
   if (SOFT_DELETE_CREATE_ACTIONS.has(row.action)) {
@@ -3284,6 +3419,54 @@ function planBatchEvent(
   if (HARD_DELETE_CREATE_ACTIONS.has(row.action)) {
     const current = getEntityStateForPlan(ctx, row.entity_type, row.entity_id, virtual);
     if (!current) return { kind: "already_reverted" };
+    if (row.action === "status.created") {
+      const meta = resolveEventEntityMeta(ctx, row, current);
+      const activeItems = ctx.conn.db
+        .prepare("SELECT id FROM items WHERE status_id = ? AND deleted_at IS NULL")
+        .all(row.entity_id) as Array<{ id: string }>;
+      const remainingIds = new Set<string>();
+      for (const itemRow of activeItems) {
+        const key = stateKey("item", itemRow.id);
+        if (virtual?.deletedIds.has(key)) continue;
+        if (virtual?.states.has(key)) {
+          const v = virtual.states.get(key);
+          if (!v || v.deletedAt !== null || v.statusId !== row.entity_id) continue;
+        }
+        remainingIds.add(itemRow.id);
+      }
+      if (virtual) {
+        for (const [key, state] of virtual.states) {
+          if (!key.startsWith("item:") || virtual.deletedIds.has(key)) continue;
+          if (state && state.deletedAt === null && state.statusId === row.entity_id) {
+            remainingIds.add(key.slice("item:".length));
+          }
+        }
+      }
+      if (remainingIds.size > 0) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "status",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason: `Can't undo this: ${countOf(remainingIds.size, "item")} ${remainingIds.size === 1 ? "has" : "have"} the status "${meta.title}" now.`,
+          },
+        };
+      }
+      if (current.defaultStatusId === row.entity_id) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "status",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason: `Can't undo this: new items start with "${meta.title}". Choose another open status for that first.`,
+          },
+        };
+      }
+    }
     if (row.action === "smart_view.created" && patchAfter) {
       const normalizedAfter = normalizeSmartViewPatch(patchAfter);
       const conflicted: string[] = [];
@@ -3342,8 +3525,8 @@ function planBatchEvent(
   // 3. Soft-delete events (restore on undo)
   if (SOFT_DELETE_ACTIONS.has(row.action)) {
     const current = getEntityStateForPlan(ctx, row.entity_type, row.entity_id, virtual);
+    const meta = resolveEventEntityMeta(ctx, row, current);
     if (!current) {
-      const meta = resolveEventEntityMeta(ctx, row, null);
       return {
         kind: "skipped",
         item: {
@@ -3357,8 +3540,420 @@ function planBatchEvent(
     if (current.deletedAt === null) {
       return { kind: "already_reverted" };
     }
-    if (row.entity_type === "focus_session") {
-      const meta = resolveEventEntityMeta(ctx, row, current);
+    if (patchAfter) {
+      if (
+        "deletedAt" in patchAfter &&
+        patchAfter.deletedAt !== "NON_NULL" &&
+        !matchesAfterValue(current.deletedAt ?? null, patchAfter.deletedAt, "deletedAt")
+      ) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: row.entity_type,
+            title: meta.title,
+            spaceId: meta.spaceId,
+            fields: ["deletedAt"],
+            partiallyReverted: false,
+            reason: `Can't undo this: "${meta.title}" was deleted again later. Undo that first.`,
+          },
+        };
+      }
+      const conflicted: string[] = [];
+      for (const [k, expAfter] of Object.entries(patchAfter)) {
+        if (k === "deletedAt") continue;
+        if (row.entity_type === "item" && k === "position") continue;
+        if (!matchesAfterValue(current[k] ?? null, expAfter, k)) {
+          conflicted.push(k);
+        }
+      }
+      if (conflicted.length > 0) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: row.entity_type,
+            title: meta.title,
+            spaceId: meta.spaceId,
+            fields: conflicted,
+            partiallyReverted: false,
+            reason: formatChangedSinceReason(meta.title, conflicted, false),
+          },
+        };
+      }
+    }
+
+    if (row.entity_type === "item") {
+      const targetSpaceId: string | null =
+        patchBefore && "spaceId" in patchBefore
+          ? ((patchBefore.spaceId as string | null) ?? null)
+          : ((current.spaceId as string | null) ?? null);
+      if (targetSpaceId !== null && !isSpaceActiveForPlan(targetSpaceId)) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "item",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason:
+              "Can't put this item back because its Space is in the Trash. Restore the Space first.",
+          },
+        };
+      }
+
+      // Refuse restoring a subtask whose batch-paired parent was skipped so subtasks are never orphaned top-level.
+      let parentCursor: string | null =
+        patchBefore && "parentId" in patchBefore
+          ? ((patchBefore.parentId as string | null) ?? null)
+          : ((current.parentId as string | null) ?? null);
+      const seenAnc = new Set<string>([row.entity_id]);
+      for (let hops = 0; hops < 32 && parentCursor && !seenAnc.has(parentCursor); hops += 1) {
+        seenAnc.add(parentCursor);
+        const ancKey = stateKey("item", parentCursor);
+        const ancState = getEntityStateForPlan(ctx, "item", parentCursor, virtual);
+        const ancRow = batchCtx?.targets.find(
+          (t) => t.action === "item.deleted" && t.entity_id === parentCursor,
+        );
+        const parentSkippedInBatch =
+          Boolean(batchCtx?.skippedKeys.has(ancKey)) ||
+          Boolean(ancRow && ancRow.seq > row.seq && ancState && ancState.deletedAt !== null);
+        if (parentSkippedInBatch) {
+          const ancTitle =
+            typeof ancState?.title === "string" && ancState.title.trim()
+              ? ancState.title.trim()
+              : "its parent";
+          return {
+            kind: "skipped",
+            item: {
+              id: row.entity_id,
+              entityType: "item",
+              title: meta.title,
+              spaceId: meta.spaceId,
+              reason: `Can't put “${meta.title}” back because its parent “${ancTitle}” couldn't be restored.`,
+            },
+          };
+        }
+        parentCursor = typeof ancState?.parentId === "string" ? ancState.parentId : null;
+      }
+
+      if (typeof current.externalRef === "string" && current.externalRef.length > 0) {
+        const dupRows = ctx.conn.db
+          .prepare(
+            "SELECT id FROM items WHERE source = ? AND external_ref = ? AND deleted_at IS NULL AND id != ?",
+          )
+          .all(String(current.source ?? "manual"), current.externalRef, row.entity_id) as Array<{
+          id: string;
+        }>;
+        const hasDup = dupRows.some((r) => !virtual?.deletedIds.has(stateKey("item", r.id)));
+        if (hasDup) {
+          return {
+            kind: "skipped",
+            item: {
+              id: row.entity_id,
+              entityType: "item",
+              title: meta.title,
+              spaceId: meta.spaceId,
+              reason: `Can't put this item back because another active one already uses the same name or key. Rename or remove the other one first.`,
+            },
+          };
+        }
+      }
+
+      const rawItem = getItemRaw(ctx, row.entity_id);
+      if (rawItem) {
+        try {
+          assertNoRecurringOccurrenceConflict(ctx, rawItem, {
+            deletedSeq: row.seq,
+            ignoreBatchId: batchId,
+          });
+        } catch (err) {
+          if (err instanceof B4WorkError) {
+            return {
+              kind: "skipped",
+              item: {
+                id: row.entity_id,
+                entityType: "item",
+                title: meta.title,
+                spaceId: meta.spaceId,
+                reason: err.message,
+              },
+            };
+          }
+          throw err;
+        }
+      }
+
+      if (Array.isArray(current.blockedByIds) && current.blockedByIds.length > 0) {
+        try {
+          assertNoDependencyCycle(ctx, row.entity_id, current.blockedByIds as string[]);
+        } catch (err) {
+          if (err instanceof B4WorkError) {
+            return {
+              kind: "skipped",
+              item: {
+                id: row.entity_id,
+                entityType: "item",
+                title: meta.title,
+                spaceId: meta.spaceId,
+                reason: err.message,
+              },
+            };
+          }
+          throw err;
+        }
+      }
+    } else if (row.entity_type === "page") {
+      const targetSpaceId: string | null =
+        patchBefore && "spaceId" in patchBefore
+          ? ((patchBefore.spaceId as string | null) ?? null)
+          : ((current.spaceId as string | null) ?? null);
+      if (targetSpaceId !== null && !isSpaceActiveForPlan(targetSpaceId)) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "page",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason:
+              "Can't put this page back because its Space is in the Trash. Restore the Space first.",
+          },
+        };
+      }
+      if (current.kind === "daily_log" && typeof current.dateKey === "string") {
+        const dupLogs = ctx.conn.db
+          .prepare(
+            `SELECT id FROM pages
+             WHERE kind = 'daily_log'
+               AND COALESCE(space_id, '') = COALESCE(?, '')
+               AND date_key = ?
+               AND deleted_at IS NULL
+               AND id != ?`,
+          )
+          .all(targetSpaceId, current.dateKey, row.entity_id) as Array<{ id: string }>;
+        if (dupLogs.some((r) => !virtual?.deletedIds.has(stateKey("page", r.id)))) {
+          return {
+            kind: "skipped",
+            item: {
+              id: row.entity_id,
+              entityType: "page",
+              title: meta.title,
+              spaceId: meta.spaceId,
+              reason:
+                "Can't put this page back because another active one already uses the same name or key. Rename or remove the other one first.",
+            },
+          };
+        }
+      }
+    } else if (row.entity_type === "space") {
+      if (typeof current.slug === "string" && current.slug) {
+        const dupSpaces = ctx.conn.db
+          .prepare("SELECT id FROM spaces WHERE slug = ? AND deleted_at IS NULL AND id != ?")
+          .all(current.slug, row.entity_id) as Array<{ id: string }>;
+        const hasDupInDb = dupSpaces.some((r) => !virtual?.deletedIds.has(stateKey("space", r.id)));
+        let hasDupInVirtual = false;
+        if (!hasDupInDb && virtual) {
+          for (const [k, st] of virtual.states) {
+            if (!k.startsWith("space:") || k === stateKey("space", row.entity_id)) continue;
+            if (st && st.deletedAt === null && st.slug === current.slug) {
+              hasDupInVirtual = true;
+              break;
+            }
+          }
+        }
+        if (hasDupInDb || hasDupInVirtual) {
+          return {
+            kind: "skipped",
+            item: {
+              id: row.entity_id,
+              entityType: "space",
+              title: meta.title,
+              spaceId: row.entity_id,
+              reason:
+                "Can't put this Space back because another active one already uses the same name or key. Rename or remove the other one first.",
+            },
+          };
+        }
+      }
+    } else if (row.entity_type === "project") {
+      if (typeof current.spaceId === "string" && !isSpaceActiveForPlan(current.spaceId)) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "project",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason:
+              "Can't put this project back because its Space is in the Trash. Restore the Space first.",
+          },
+        };
+      }
+      if (typeof current.spaceId === "string" && typeof current.slug === "string") {
+        const dupProjects = ctx.conn.db
+          .prepare(
+            "SELECT id FROM projects WHERE space_id = ? AND slug = ? AND deleted_at IS NULL AND id != ?",
+          )
+          .all(current.spaceId, current.slug, row.entity_id) as Array<{ id: string }>;
+        if (dupProjects.some((r) => !virtual?.deletedIds.has(stateKey("project", r.id)))) {
+          return {
+            kind: "skipped",
+            item: {
+              id: row.entity_id,
+              entityType: "project",
+              title: meta.title,
+              spaceId: meta.spaceId,
+              reason: `Can't put "${meta.title}" back because another project in this Space already uses that address.`,
+            },
+          };
+        }
+      }
+    } else if (row.entity_type === "habit") {
+      const targetSpaceId: string | null =
+        patchBefore && "spaceId" in patchBefore
+          ? ((patchBefore.spaceId as string | null) ?? null)
+          : ((current.spaceId as string | null) ?? null);
+      if (targetSpaceId !== null && !isSpaceActiveForPlan(targetSpaceId)) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "habit",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason:
+              "Can't put this habit back because its Space is in the Trash. Restore the Space first.",
+          },
+        };
+      }
+    } else if (row.entity_type === "cycle") {
+      if (typeof current.spaceId === "string" && !isSpaceActiveForPlan(current.spaceId)) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "cycle",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason:
+              "Can't put this cycle back because its Space is in the Trash. Restore the Space first.",
+          },
+        };
+      }
+    } else if (row.entity_type === "label") {
+      const nextSpaceId: string | null =
+        patchBefore && "spaceId" in patchBefore
+          ? ((patchBefore.spaceId as string | null) ?? null)
+          : ((current.spaceId as string | null) ?? null);
+      if (nextSpaceId !== null && !isSpaceActiveForPlan(nextSpaceId)) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "label",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason:
+              "Can't put this label back because its Space is in the Trash. Restore the Space first.",
+          },
+        };
+      }
+      const nextName =
+        patchBefore && typeof patchBefore.name === "string"
+          ? patchBefore.name
+          : String(current.name ?? "");
+      if (nextName) {
+        const activeLabels = ctx.conn.db
+          .prepare(
+            `SELECT id, name FROM labels
+             WHERE COALESCE(space_id, '') = COALESCE(?, '')
+               AND deleted_at IS NULL
+               AND id != ?`,
+          )
+          .all(nextSpaceId, row.entity_id) as Array<{ id: string; name: string }>;
+        const wanted = normalizeLabelName(nextName);
+        const sameName = activeLabels.find(
+          (other) =>
+            !virtual?.deletedIds.has(stateKey("label", other.id)) &&
+            normalizeLabelName(other.name) === wanted,
+        );
+        if (sameName) {
+          return {
+            kind: "skipped",
+            item: {
+              id: row.entity_id,
+              entityType: "label",
+              title: meta.title,
+              spaceId: meta.spaceId,
+              reason: `Can't undo this: there is already a label “${sameName.name}”. Rename it, and try again.`,
+            },
+          };
+        }
+      }
+    } else if (row.entity_type === "field_def") {
+      if (typeof current.spaceId === "string" && !isSpaceActiveForPlan(current.spaceId)) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "field_def",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason:
+              "Can't put this custom field back because its Space is in the Trash. Restore the Space first.",
+          },
+        };
+      }
+      const nextLabel =
+        patchBefore && typeof patchBefore.label === "string"
+          ? patchBefore.label
+          : String(current.label ?? "");
+      if (typeof current.spaceId === "string" && nextLabel) {
+        const activeFields = listFieldDefinitions(ctx, current.spaceId).filter(
+          (other) =>
+            other.id !== row.entity_id && !virtual?.deletedIds.has(stateKey("field_def", other.id)),
+        );
+        const sameName = activeFields.find(
+          (other) => other.label.toLowerCase() === nextLabel.toLowerCase(),
+        );
+        if (sameName) {
+          return {
+            kind: "skipped",
+            item: {
+              id: row.entity_id,
+              entityType: "field_def",
+              title: meta.title,
+              spaceId: meta.spaceId,
+              reason: `Can't undo this: there is already a field “${sameName.label}”. Rename it, and try again.`,
+            },
+          };
+        }
+      }
+    } else if (row.entity_type === "comment") {
+      const parentItemId = typeof current.itemId === "string" ? current.itemId : null;
+      const parentItem = parentItemId
+        ? getEntityStateForPlan(ctx, "item", parentItemId, virtual)
+        : null;
+      const parentActive = Boolean(
+        parentItem &&
+          parentItem.deletedAt === null &&
+          (typeof parentItem.spaceId !== "string" || isSpaceActiveForPlan(parentItem.spaceId)),
+      );
+      if (!parentActive) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "comment",
+            title: meta.title,
+            spaceId: meta.spaceId,
+            reason:
+              "Can't put this comment back because its item or Space is in the Trash. Restore that first.",
+          },
+        };
+      }
+    } else if (row.entity_type === "focus_session") {
       if (
         (current.status === "running" || current.status === "paused") &&
         hasOtherActiveFocusSession(ctx, row.entity_id, virtual)
@@ -3374,11 +3969,7 @@ function planBatchEvent(
           },
         };
       }
-      const isSpaceActive = (spaceId: string): boolean => {
-        const sp = getEntityStateForPlan(ctx, "space", spaceId, virtual);
-        return Boolean(sp && sp.deletedAt === null);
-      };
-      if (typeof current.spaceId === "string" && !isSpaceActive(current.spaceId)) {
+      if (typeof current.spaceId === "string" && !isSpaceActiveForPlan(current.spaceId)) {
         return {
           kind: "skipped",
           item: {
@@ -3405,7 +3996,7 @@ function planBatchEvent(
             },
           };
         }
-        if (typeof itemState.spaceId === "string" && !isSpaceActive(itemState.spaceId)) {
+        if (typeof itemState.spaceId === "string" && !isSpaceActiveForPlan(itemState.spaceId)) {
           return {
             kind: "skipped",
             item: {
@@ -3577,14 +4168,82 @@ function planBatchEvent(
       }
     }
 
-    // Restoring an entity that is already back in Trash -> already as before!
+    // Restoring an entity: validate non-deletedAt healed fields (e.g. labelIds, statusId,
+    // cycleId, parentId, waitingOn, meta, linkedItemId) and keep batch-paired parent/subtask
+    // restores atomic so an edited parent never re-trashes its subtask (or vice versa).
     if (row.action.endsWith(".restored")) {
-      if (current.deletedAt !== null) return { kind: "already_reverted" };
+      const direct = checkDirectRestoredConflict(ctx, row, virtual);
+      if (direct.status === "already_reverted") return { kind: "already_reverted" };
+      if (direct.status === "skipped") return { kind: "skipped", item: direct.item };
+
+      if (row.action === "item.restored" && batchCtx) {
+        let parentCursor = typeof current.parentId === "string" ? current.parentId : null;
+        const seenAnc = new Set<string>([row.entity_id]);
+        for (let hops = 0; hops < 32 && parentCursor && !seenAnc.has(parentCursor); hops += 1) {
+          seenAnc.add(parentCursor);
+          const ancState = getEntityStateForPlan(ctx, "item", parentCursor, virtual);
+          const ancRow = batchCtx.targets.find(
+            (t) => t.action === "item.restored" && t.entity_id === parentCursor,
+          );
+          if (ancRow) {
+            const ancSkipped =
+              batchCtx.skippedKeys.has(stateKey("item", parentCursor)) ||
+              checkDirectRestoredConflict(ctx, ancRow, virtual).status === "skipped";
+            if (ancSkipped) {
+              const ancTitle =
+                typeof ancState?.title === "string" && ancState.title.trim()
+                  ? ancState.title.trim()
+                  : "its parent";
+              return {
+                kind: "skipped",
+                item: {
+                  id: row.entity_id,
+                  entityType: "item",
+                  title: meta.title,
+                  spaceId: meta.spaceId,
+                  reason: `Can't put “${meta.title}” back in Trash because its parent “${ancTitle}” changed since and stays active.`,
+                },
+              };
+            }
+          }
+          parentCursor = typeof ancState?.parentId === "string" ? ancState.parentId : null;
+        }
+
+        if (batchCtx.skippedKeys.size > 0) {
+          for (const skippedKey of batchCtx.skippedKeys) {
+            if (!skippedKey.startsWith("item:")) continue;
+            const skippedId = skippedKey.slice("item:".length);
+            if (skippedId === row.entity_id) continue;
+            const skippedState = getEntityStateForPlan(ctx, "item", skippedId, virtual);
+            if (!skippedState || skippedState.deletedAt !== null) continue;
+            let cursor = typeof skippedState.parentId === "string" ? skippedState.parentId : null;
+            const seenDesc = new Set<string>([skippedId]);
+            for (let hops = 0; hops < 32 && cursor && !seenDesc.has(cursor); hops += 1) {
+              if (cursor === row.entity_id) {
+                return {
+                  kind: "skipped",
+                  item: {
+                    id: row.entity_id,
+                    entityType: "item",
+                    title: meta.title,
+                    spaceId: meta.spaceId,
+                    reason: `Can't put “${meta.title}” back in Trash because a subtask changed since and stays active.`,
+                  },
+                };
+              }
+              seenDesc.add(cursor);
+              const stepState = getEntityStateForPlan(ctx, "item", cursor, virtual);
+              cursor = typeof stepState?.parentId === "string" ? stepState.parentId : null;
+            }
+          }
+        }
+      }
+
       applyVirtualPatch(
         virtual,
         row.entity_type,
         row.entity_id,
-        { deletedAt: patchBefore.deletedAt ?? "VIRTUAL" },
+        { ...patchBefore, deletedAt: patchBefore.deletedAt ?? "VIRTUAL" },
         true,
       );
       return { kind: "revert_full" };
@@ -4081,13 +4740,29 @@ function planBatchEvent(
       }
     }
 
-    // Preserve targetPerWeek <-> targetHistory invariant on habits
+    // Preserve targetPerWeek <-> targetHistory and dailyTarget <-> unit invariants on habits
     if (row.entity_type === "habit") {
       if (conflictedKeys.has("targetPerWeek") && revertableKeys.delete("targetHistory")) {
         conflictedKeys.add("targetHistory");
       }
       if (conflictedKeys.has("targetHistory") && revertableKeys.delete("targetPerWeek")) {
         conflictedKeys.add("targetPerWeek");
+      }
+      if (conflictedKeys.has("dailyTarget") && revertableKeys.delete("unit")) {
+        conflictedKeys.add("unit");
+      }
+      if (conflictedKeys.has("unit") && revertableKeys.delete("dailyTarget")) {
+        conflictedKeys.add("dailyTarget");
+      }
+      const nextDailyTarget = revertableKeys.has("dailyTarget")
+        ? (effectivePatchBefore.dailyTarget ?? null)
+        : (current.dailyTarget ?? null);
+      const nextUnit = revertableKeys.has("unit")
+        ? String(effectivePatchBefore.unit ?? "")
+        : String(current.unit ?? "");
+      if (nextDailyTarget === null && nextUnit.trim() !== "") {
+        if (revertableKeys.delete("dailyTarget")) conflictedKeys.add("dailyTarget");
+        if (revertableKeys.delete("unit")) conflictedKeys.add("unit");
       }
     }
 
@@ -4242,9 +4917,14 @@ function planBatchEvent(
         value: entryRow?.value ?? null,
         note: entryRow?.note ?? "",
       };
-      const matchesAfter = Object.entries(patchAfter).every(([k, v]) => deepEqual(curState[k], v));
+      const effectiveAfter = "value" in patchAfter ? patchAfter : { ...patchAfter, value: null };
+      const effectiveBefore =
+        "value" in patchBefore ? patchBefore : { ...patchBefore, value: null };
+      const matchesAfter = Object.entries(effectiveAfter).every(([k, v]) =>
+        deepEqual(curState[k], v),
+      );
       if (matchesAfter) return { kind: "revert_full" };
-      const matchesBefore = Object.entries(patchBefore).every(([k, v]) =>
+      const matchesBefore = Object.entries(effectiveBefore).every(([k, v]) =>
         deepEqual(curState[k], v),
       );
       if (matchesBefore) return { kind: "already_reverted" };
@@ -4342,6 +5022,176 @@ function planBatchEvent(
         };
       }
       return anyRevert ? { kind: "revert_full" } : { kind: "already_reverted" };
+    }
+  }
+
+  // 8d. Module config updates
+  if (row.action === "module.updated" && patchBefore && patchAfter) {
+    const moduleId = row.entity_id as ModuleId;
+    const spaceId = (patchBefore.spaceId as string | null | undefined) ?? null;
+    const curState = getModuleConfigStateForPlan(ctx, moduleId, spaceId, virtual);
+    const matchesAfter = Object.entries(patchAfter).every(([k, v]) => deepEqual(curState[k], v));
+    if (matchesAfter) {
+      if (virtual) {
+        virtual.states.set(`module:${moduleId}:${spaceId ?? ""}`, {
+          existed: Boolean(patchBefore.existed),
+          spaceId,
+          globalMode: (patchBefore.globalMode as GlobalModuleMode | null | undefined) ?? null,
+          spaceEnabled: (patchBefore.spaceEnabled as boolean | null | undefined) ?? null,
+          settings: (patchBefore.settings as Record<string, unknown> | undefined) ?? {},
+        });
+      }
+      return { kind: "revert_full" };
+    }
+    const matchesBefore = Object.entries(patchBefore).every(([k, v]) => deepEqual(curState[k], v));
+    if (matchesBefore) return { kind: "already_reverted" };
+    const modName = MODULE_MAP.get(moduleId)?.name ?? moduleId;
+    return {
+      kind: "skipped",
+      item: {
+        id: row.entity_id,
+        entityType: "module",
+        title: modName,
+        spaceId,
+        reason: `Can't undo this: ${modName} was changed again later. Undo that first.`,
+      },
+    };
+  }
+
+  // 8e. Onboarding preset application
+  if (row.action === "preset.applied" && patchBefore && patchAfter) {
+    const beforeModes = patchBefore.globalModes as
+      | Record<string, GlobalModuleMode | null>
+      | undefined;
+    const afterModes = patchAfter.globalModes as
+      | Record<string, GlobalModuleMode | null>
+      | undefined;
+    if (beforeModes && afterModes) {
+      let allMatchAfter = true;
+      let allMatchBefore = true;
+      let firstConflictModId: string | null = null;
+      for (const [modId, expectedAfterMode] of Object.entries(afterModes)) {
+        const curState = getModuleConfigStateForPlan(ctx, modId as ModuleId, null, virtual);
+        const actualMode = (curState.globalMode as GlobalModuleMode | null) ?? null;
+        if (actualMode !== expectedAfterMode) {
+          allMatchAfter = false;
+          if (!firstConflictModId) firstConflictModId = modId;
+        }
+        const expectedBeforeMode = beforeModes[modId] ?? null;
+        if (actualMode !== expectedBeforeMode) {
+          allMatchBefore = false;
+        }
+      }
+      if (allMatchAfter) {
+        if (virtual) {
+          for (const [modId, prevMode] of Object.entries(beforeModes)) {
+            const curState = getModuleConfigStateForPlan(ctx, modId as ModuleId, null, virtual);
+            virtual.states.set(`module:${modId}:`, {
+              ...curState,
+              existed: prevMode !== null ? true : Boolean(curState.existed),
+              globalMode: prevMode,
+            });
+          }
+        }
+        return { kind: "revert_full" };
+      }
+      if (allMatchBefore) return { kind: "already_reverted" };
+      const modName =
+        (firstConflictModId ? MODULE_MAP.get(firstConflictModId as ModuleId)?.name : undefined) ??
+        firstConflictModId ??
+        "Modules";
+      return {
+        kind: "skipped",
+        item: {
+          id: row.entity_id,
+          entityType: "preset",
+          title: resolveEventEntityMeta(ctx, row, null).title,
+          reason: `Can't undo this: ${modName} was changed again later. Undo that first.`,
+        },
+      };
+    }
+  }
+
+  // 8f. Bulk imported habit check-ins
+  if (row.action === "habit_entries.imported" && patchBefore && patchAfter) {
+    const currentHabit = getEntityStateForPlan(ctx, "habit", row.entity_id, virtual);
+    const meta = resolveEventEntityMeta(ctx, row, currentHabit);
+    if (!currentHabit) {
+      return {
+        kind: "skipped",
+        item: {
+          id: row.entity_id,
+          entityType: "habit_entries",
+          title: meta.title,
+          reason: "That habit no longer exists.",
+        },
+      };
+    }
+    const habitSpaceId = typeof currentHabit.spaceId === "string" ? currentHabit.spaceId : null;
+    if (
+      currentHabit.deletedAt !== null ||
+      (habitSpaceId !== null && !isSpaceActiveForPlan(habitSpaceId))
+    ) {
+      return {
+        kind: "skipped",
+        item: {
+          id: row.entity_id,
+          entityType: "habit_entries",
+          title: meta.title,
+          spaceId: habitSpaceId,
+          reason:
+            "Can't undo these habit check-ins because the habit or its Space is in the Trash. Restore it first.",
+        },
+      };
+    }
+    const rawEntries = (patchBefore.entries ?? patchAfter.entries) as Array<{
+      id: string;
+      dateKey: string;
+      completed: boolean;
+      value?: number | null;
+      note: string;
+    }>;
+    if (Array.isArray(rawEntries)) {
+      if (rawEntries.length === 0) return { kind: "already_reverted" };
+      const existingRows = ctx.conn.db
+        .prepare(
+          "SELECT id, completed, value, note FROM habit_entries WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .all(JSON.stringify(rawEntries.map((e) => e.id))) as Array<{
+        id: string;
+        completed: number;
+        value: number | null;
+        note: string;
+      }>;
+      const byId = new Map(existingRows.map((r) => [r.id, r]));
+      let allGone = true;
+      let firstConflictDateKey: string | null = null;
+      for (const entry of rawEntries) {
+        const live = byId.get(entry.id);
+        if (live) allGone = false;
+        if (
+          !live ||
+          Boolean(live.completed) !== entry.completed ||
+          (live.value ?? null) !== (entry.value ?? null) ||
+          live.note !== entry.note
+        ) {
+          if (!firstConflictDateKey) firstConflictDateKey = entry.dateKey;
+        }
+      }
+      if (allGone) return { kind: "already_reverted" };
+      if (firstConflictDateKey) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "habit_entries",
+            title: meta.title,
+            spaceId: habitSpaceId,
+            reason: `Can't undo this: the habit check-in on ${formatHumanDateKey(firstConflictDateKey)} was changed later. Undo that first.`,
+          },
+        };
+      }
+      return { kind: "revert_full" };
     }
   }
 
@@ -4676,21 +5526,32 @@ function previewUndoBatchFromRows(
       isReversibleEvent(r.action, r.patch_before_json, r.redacted_at) && !undoneSeqs.has(r.seq),
   );
   const virtual: VirtualUndoState = { states: new Map(), deletedIds: new Set() };
+  const batchCtx: BatchPlanContext = { targets, skippedKeys: new Set() };
   let undoableCount = 0;
   let alreadyRevertedCount = 0;
   const skipped: BatchUndoSkippedItem[] = [];
   const keptCreated: BatchUndoSkippedItem[] = [];
 
   for (const target of targets) {
-    const plan = planBatchEvent(ctx, target, batchId, undoneSeqs, forceDeleteSet, virtual);
+    const plan = planBatchEvent(
+      ctx,
+      target,
+      batchId,
+      undoneSeqs,
+      forceDeleteSet,
+      virtual,
+      batchCtx,
+    );
     switch (plan.kind) {
       case "already_reverted":
         alreadyRevertedCount += 1;
         break;
       case "kept_created":
+        batchCtx.skippedKeys.add(stateKey(target.entity_type, target.entity_id));
         addDedupedSkippedItem(keptCreated, plan.item);
         break;
       case "skipped":
+        batchCtx.skippedKeys.add(stateKey(target.entity_type, target.entity_id));
         addDedupedSkippedItem(skipped, plan.item);
         break;
       case "revert_full":
@@ -4780,6 +5641,7 @@ export function undoBatch(
     const pendingSpaceByItemId: PendingItemSpaceQueue = new Map();
     const pendingDeletedSpaceIds = new Set<string>();
     const virtualForSpaces: VirtualUndoState = { states: new Map(), deletedIds: new Set() };
+    const preBatchCtx: BatchPlanContext = { targets, skippedKeys: new Set() };
     for (const target of targets) {
       const prePlan = planBatchEvent(
         ctx,
@@ -4788,7 +5650,11 @@ export function undoBatch(
         undoneSeqs,
         forceDeleteSet,
         virtualForSpaces,
+        preBatchCtx,
       );
+      if (prePlan.kind === "skipped" || prePlan.kind === "kept_created") {
+        preBatchCtx.skippedKeys.add(stateKey(target.entity_type, target.entity_id));
+      }
       if (
         target.entity_type === "space" &&
         prePlan.kind === "revert_full" &&
@@ -4826,10 +5692,19 @@ export function undoBatch(
     const undoneEvents: EventLogEntry[] = [];
     const skipped: BatchUndoSkippedItem[] = [];
     const keptCreated: BatchUndoSkippedItem[] = [];
+    const execBatchCtx: BatchPlanContext = { targets, skippedKeys: new Set() };
     let alreadyRevertedCount = 0;
 
     for (const target of targets) {
-      const plan = planBatchEvent(ctx, target, batchId, undoneSeqs, forceDeleteSet);
+      const plan = planBatchEvent(
+        ctx,
+        target,
+        batchId,
+        undoneSeqs,
+        forceDeleteSet,
+        undefined,
+        execBatchCtx,
+      );
       if (plan.kind === "already_reverted") {
         if (target.entity_type === "item") {
           consumePendingItemSpace(pendingSpaceByItemId, target.entity_id, target.seq);
@@ -4838,6 +5713,7 @@ export function undoBatch(
         continue;
       }
       if (plan.kind === "kept_created") {
+        execBatchCtx.skippedKeys.add(stateKey(target.entity_type, target.entity_id));
         if (target.entity_type === "item") {
           consumePendingItemSpace(pendingSpaceByItemId, target.entity_id, target.seq);
         }
@@ -4845,6 +5721,7 @@ export function undoBatch(
         continue;
       }
       if (plan.kind === "skipped") {
+        execBatchCtx.skippedKeys.add(stateKey(target.entity_type, target.entity_id));
         if (target.entity_type === "item") {
           consumePendingItemSpace(pendingSpaceByItemId, target.entity_id, target.seq);
         }
@@ -4881,6 +5758,7 @@ export function undoBatch(
         }
       } catch (err) {
         if (err instanceof B4WorkError) {
+          execBatchCtx.skippedKeys.add(stateKey(target.entity_type, target.entity_id));
           if (target.entity_type === "item") {
             consumePendingItemSpace(pendingSpaceByItemId, target.entity_id, target.seq);
           }
@@ -4936,12 +5814,12 @@ function collectRedoRowsWithSystemFollowUps(
     ctx.conn.db
       .prepare(
         `SELECT * FROM event_log
-         WHERE batch_id IN (${undoBatchIds.map(() => "?").join(", ")})
+         WHERE batch_id IN (SELECT value FROM json_each(?))
            AND actor_type = 'system'
            AND actor_id = 'undo'
          ORDER BY seq DESC`,
       )
-      .all(...undoBatchIds) as unknown as EventRow[]
+      .all(JSON.stringify(undoBatchIds)) as unknown as EventRow[]
   ).filter(
     (r) =>
       r.redacted_at === null &&
@@ -5101,10 +5979,8 @@ export function redoBatch(
     const undoRowsById = new Map(
       (
         ctx.conn.db
-          .prepare(
-            `SELECT * FROM event_log WHERE id IN (${undoTargetIds.map(() => "?").join(", ")})`,
-          )
-          .all(...undoTargetIds) as unknown as EventRow[]
+          .prepare("SELECT * FROM event_log WHERE id IN (SELECT value FROM json_each(?))")
+          .all(JSON.stringify(undoTargetIds)) as unknown as EventRow[]
       ).map((r) => [r.id, r]),
     );
     const orderedUndoRows = undoTargetIds
@@ -5525,6 +6401,52 @@ function applyItemPatchReverse(
         meta: current.meta,
       };
     }
+
+    // Preserve a newer in-place `agentLastSignAt` when restoring `meta` onto an active
+    // agent-assigned item whose agent tracking isn't being cleared or switched to another run.
+    if ("meta" in appliedPatch && isPlainRecord(appliedPatch.meta)) {
+      const targetMeta = appliedPatch.meta as Record<string, unknown>;
+      const targetCompletedAt =
+        "completedAt" in appliedPatch ? appliedPatch.completedAt : current.completedAt;
+      const targetArchivedAt =
+        "archivedAt" in appliedPatch ? appliedPatch.archivedAt : current.archivedAt;
+      const targetStatusId =
+        "statusId" in appliedPatch
+          ? ((appliedPatch.statusId as string | null) ?? null)
+          : current.statusId;
+      const targetStatusGroup = targetStatusId ? getStatus(ctx, targetStatusId)?.group : undefined;
+      const targetClosed =
+        targetCompletedAt !== null ||
+        targetArchivedAt !== null ||
+        targetStatusGroup === "done" ||
+        targetStatusGroup === "canceled";
+      const curLastSign =
+        typeof current.meta.agentLastSignAt === "string" ? current.meta.agentLastSignAt : null;
+      const curLastSignMs = curLastSign ? Date.parse(curLastSign) : Number.NaN;
+      const restoredLastSign =
+        typeof targetMeta.agentLastSignAt === "string" ? targetMeta.agentLastSignAt : null;
+      const restoredLastSignMs = restoredLastSign ? Date.parse(restoredLastSign) : Number.NaN;
+      const sameActiveAgentRun =
+        typeof targetMeta.agentStartedAt === "string" &&
+        targetMeta.agentStartedAt.length > 0 &&
+        targetMeta.agentStartedAt === current.meta.agentStartedAt &&
+        targetMeta.agentActorId === current.meta.agentActorId;
+      if (
+        !targetClosed &&
+        (nextWaitingOn === "agent" || nextWaitingOn === "me") &&
+        sameActiveAgentRun &&
+        curLastSign &&
+        Number.isFinite(curLastSignMs) &&
+        (!Number.isFinite(restoredLastSignMs) || curLastSignMs > restoredLastSignMs)
+      ) {
+        appliedPatch.meta = { ...targetMeta, agentLastSignAt: curLastSign };
+        effectiveAfter = appliedPatch;
+        effectiveBefore = {
+          ...(effectiveBefore ?? patchAfter ?? {}),
+          meta: current.meta,
+        };
+      }
+    }
   }
 
   // Never restore stale, >8-char legacy, or colliding order keys on Undo (e.g. after key compaction
@@ -5617,6 +6539,7 @@ function applyPagePatchReverse(
   patchBefore: Record<string, unknown> | null,
   patchAfter: Record<string, unknown> | null,
   allowDeletedWikiLinkRefactor = false,
+  actor: Actor = DEFAULT_ACTOR,
 ): {
   deletedAt: string | null;
   effectiveBefore?: Record<string, unknown>;
@@ -5696,7 +6619,10 @@ function applyPagePatchReverse(
       };
     }
   }
-  applyPageFieldMap(ctx, current, appliedPatch);
+  const updated = applyPageFieldMap(ctx, current, appliedPatch);
+  if (updated.title !== current.title || updated.contentMd !== current.contentMd) {
+    recordPageRevision(ctx, updated, actor);
+  }
   return { deletedAt: null, effectiveBefore, effectiveAfter };
 }
 
@@ -5879,18 +6805,15 @@ function applyHabitPatchReverse(
       note: entryRow?.note ?? "",
     };
     if (patchAfter) {
-      assertNoPatchConflict(currentState, patchAfter, current.title);
+      const effectiveAfter = "value" in patchAfter ? patchAfter : { ...patchAfter, value: null };
+      assertNoPatchConflict(currentState, effectiveAfter, current.title);
     }
 
     const now = ctx.nowIso();
     const targetExisted = patchBefore.existed !== undefined ? Boolean(patchBefore.existed) : true;
     const targetCompleted = Boolean(patchBefore.completed);
     const targetValue =
-      "value" in patchBefore
-        ? typeof patchBefore.value === "number"
-          ? patchBefore.value
-          : null
-        : (entryRow?.value ?? null);
+      "value" in patchBefore && typeof patchBefore.value === "number" ? patchBefore.value : null;
     const targetNote = typeof patchBefore.note === "string" ? patchBefore.note : "";
 
     if (!targetExisted) {
@@ -5946,6 +6869,18 @@ function applyHabitPatchReverse(
   }
   if (patchAfter) {
     assertNoPatchConflict(current as unknown as Record<string, unknown>, patchAfter, current.title);
+  }
+  if (!willBeDeleted && !isRestoringDeleted) {
+    const nextDailyTarget =
+      "dailyTarget" in patchBefore ? (patchBefore.dailyTarget ?? null) : current.dailyTarget;
+    const nextUnit = "unit" in patchBefore ? String(patchBefore.unit ?? "") : current.unit;
+    if (nextDailyTarget === null && nextUnit.trim() !== "") {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Can't undo this: "Unit" on "${current.title}" was changed again later. Undo that first.`,
+        { field: "unit", entityTitle: current.title },
+      );
+    }
   }
   applyHabitFieldMap(ctx, current, patchBefore);
   return null;
@@ -6505,19 +7440,20 @@ function assertUnsent(ctx: CoreContext, row: EventRow): void {
   if (!origin) return;
   const { action, entity_type, entity_id, thread_id, actor_type, batch_id, summary } = origin;
   if (entity_type === "comment" && action === "comment.created") {
-    if (thread_id?.startsWith(WAITING_PREFIX)) {
-      const comment = getItemCommentRaw(ctx, entity_id);
-      if (!comment || !chatIdOf(comment.threadId)) return;
-      const title = getItemRaw(ctx, comment.itemId)?.title;
+    if (summary.startsWith("Imported ")) return;
+    const comment = getItemCommentRaw(ctx, entity_id);
+    if (!comment || comment.deletedAt !== null || !chatIdOf(comment.threadId)) return;
+    const title = getItemRaw(ctx, comment.itemId)?.title;
+    if (
+      thread_id?.startsWith(WAITING_PREFIX) ||
+      (actor_type === "user" && comment.kind === "answer")
+    ) {
       throw new B4WorkError(
         "CONFLICT",
         `The agent that works on "${title}" has your reply already, so you can't take it back. Write to it if something has changed.`,
       );
     }
-    if (actor_type === "user" && chatIdOf(thread_id) && !summary.startsWith("Imported ")) {
-      const comment = getItemCommentRaw(ctx, entity_id);
-      if (comment?.kind !== "handoff" || !chatIdOf(comment.threadId)) return;
-      const title = getItemRaw(ctx, comment.itemId)?.title;
+    if (actor_type === "user" && chatIdOf(thread_id) && comment.kind === "handoff") {
       throw new B4WorkError(
         "CONFLICT",
         `An agent is already working on "${title}" in T3 Code, so you can't take the start back. Stop it in T3 Code instead.`,
@@ -6526,37 +7462,38 @@ function assertUnsent(ctx: CoreContext, row: EventRow): void {
     return;
   }
 
-  if (
-    entity_type === "item" &&
-    action === "item.updated" &&
-    actor_type === "user" &&
-    chatIdOf(thread_id) &&
-    batch_id
-  ) {
-    const sibling = ctx.conn.db
+  if (entity_type === "item" && action === "item.updated" && actor_type === "user" && batch_id) {
+    const siblings = ctx.conn.db
       .prepare(
         `SELECT entity_id, thread_id, summary FROM event_log
-         WHERE batch_id = ? AND entity_type = 'comment' AND action = 'comment.created'
-         LIMIT 1`,
+         WHERE batch_id = ? AND entity_type = 'comment' AND action = 'comment.created'`,
       )
-      .get(batch_id) as
-      | { entity_id: string; thread_id: string | null; summary: string }
-      | undefined;
-    if (!sibling) return;
-    const comment = getItemCommentRaw(ctx, sibling.entity_id);
-    if (!comment || !chatIdOf(comment.threadId)) return;
+      .all(batch_id) as Array<{ entity_id: string; thread_id: string | null; summary: string }>;
+    if (siblings.length === 0) return;
     const title = getItemRaw(ctx, entity_id)?.title;
-    if (sibling.thread_id?.startsWith(WAITING_PREFIX)) {
-      throw new B4WorkError(
-        "CONFLICT",
-        `The agent that works on "${title}" has your reply already, so you can't take it back. Write to it if something has changed.`,
-      );
-    }
-    if (comment.kind === "handoff" && !sibling.summary.startsWith("Imported ")) {
-      throw new B4WorkError(
-        "CONFLICT",
-        `An agent is already working on "${title}" in T3 Code, so you can't take the start back. Stop it in T3 Code instead.`,
-      );
+    for (const sibling of siblings) {
+      if (sibling.summary.startsWith("Imported ")) continue;
+      const comment = getItemCommentRaw(ctx, sibling.entity_id);
+      if (
+        !comment ||
+        comment.deletedAt !== null ||
+        comment.itemId !== entity_id ||
+        !chatIdOf(comment.threadId)
+      ) {
+        continue;
+      }
+      if (sibling.thread_id?.startsWith(WAITING_PREFIX) || comment.kind === "answer") {
+        throw new B4WorkError(
+          "CONFLICT",
+          `The agent that works on "${title}" has your reply already, so you can't take it back. Write to it if something has changed.`,
+        );
+      }
+      if (chatIdOf(thread_id) && comment.kind === "handoff") {
+        throw new B4WorkError(
+          "CONFLICT",
+          `An agent is already working on "${title}" in T3 Code, so you can't take the start back. Stop it in T3 Code instead.`,
+        );
+      }
     }
   }
 }

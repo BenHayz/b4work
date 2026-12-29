@@ -1,4 +1,4 @@
-import type { T3Model } from "@b4work/contracts";
+import { readOpenQuestions, type T3Model } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { buildWorkspaceJsonExport } from "../backup.ts";
@@ -516,6 +516,82 @@ describe("agents in T3 Code", () => {
       }
       expect(get(item.id)).toMatchObject({ waitingOn: "agent", waitingNote: "Blue" });
       expect(core.listItemComments(item.id).map(({ id }) => id)).toContain(comment.id);
+    });
+
+    it("bundles earlier partial answers even after a new question arrives mid-round and blocks Undo once sent", () => {
+      const item = addItem("Multi-question task");
+      core.askHuman({ itemId: item.id, question: "Which color?" }, inChat("chat-1"));
+      core.askHuman({ itemId: item.id, question: "Which size?" }, inChat("chat-1"));
+      const [q1, q2] = readOpenQuestions(get(item.id));
+      expect(q1).toBeDefined();
+      expect(q2).toBeDefined();
+
+      // User answers Q1 while Q2 is still open -> partial answer with thread_id = NULL
+      const ans1 = core.replyToItem({
+        itemId: item.id,
+        questionId: q1?.id,
+        body: "Blue",
+        handback: "agent",
+      });
+      expect(ans1.comment.threadId).toBeNull();
+      expect(waiting()).toEqual([]);
+
+      // Before delivery, undoing ans1 still works cleanly; verify and redo it
+      core.undoBatch(ans1.batchId);
+      core.redoBatch(ans1.batchId);
+
+      // Before Q2 is answered, agent asks a 3rd question Q3!
+      core.askHuman({ itemId: item.id, question: "Which finish?" }, inChat("chat-1"));
+      const openAfterQ3 = readOpenQuestions(get(item.id));
+      const q2Open = openAfterQ3.find((q) => q.question === "Which size?");
+      const q3Open = openAfterQ3.find((q) => q.question === "Which finish?");
+      expect(q2Open).toBeDefined();
+      expect(q3Open).toBeDefined();
+
+      // User answers Q2 (still partial) and then Q3 (final handback -> t3-waits:chat-1)
+      const ans2 = core.replyToItem({
+        itemId: item.id,
+        questionId: q2Open?.id,
+        body: "Large",
+        handback: "agent",
+      });
+      expect(ans2.comment.threadId).toBeNull();
+      const ans3 = core.replyToItem({
+        itemId: item.id,
+        questionId: q3Open?.id,
+        body: "Matte",
+        handback: "agent",
+      });
+
+      // listWaitingReplies & takeReply MUST bundle Answer 1 + Answer 2 + Answer 3 together!
+      const bundled = take();
+      expect(bundled.commentId).toBe(ans3.comment.id);
+      expect(bundled.bundledCommentIds).toEqual([ans1.comment.id, ans2.comment.id]);
+      expect(bundled.body).toContain("Blue");
+      expect(bundled.body).toContain("Large");
+      expect(bundled.body).toContain("Matte");
+      expect(getReplyState(core, ans1.comment.id)).toBe("sent");
+      expect(getReplyState(core, ans2.comment.id)).toBe("sent");
+      expect(getReplyState(core, ans3.comment.id)).toBe("sent");
+
+      // Undo MUST be blocked for earlier bundled partial Answer 1 (batch, comment event, AND item event!)
+      expect(() => core.undoBatch(ans1.batchId)).toThrow(/has your reply already/);
+      const ans1Events = core
+        .listEvents({ limit: 30 })
+        .filter((ev) => ev.batchId === ans1.batchId && ev.action !== "event.undone");
+      expect(ans1Events.length).toBeGreaterThanOrEqual(2);
+      for (const ev of ans1Events) {
+        expect(() => core.undoEvent(ev.id)).toThrow(/has your reply already/);
+      }
+      expect(core.listItemComments(item.id).map((c) => c.id)).toContain(ans1.comment.id);
+
+      // A subsequent round (Q4) does NOT re-bundle already-sent Answer 1/2/3!
+      core.askHuman({ itemId: item.id, question: "Need hardware?" }, inChat("chat-1"));
+      core.replyToItem({ itemId: item.id, body: "Yes", handback: "agent" });
+      const round2 = take();
+      expect(round2.bundledCommentIds).toBeUndefined();
+      expect(round2.body).toContain("Yes");
+      expect(round2.body).not.toContain("Blue");
     });
 
     it("goes away with the import that it came with", () => {

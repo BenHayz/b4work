@@ -678,6 +678,8 @@ interface MockWebContents extends EventEmitter {
   replaceMisspelling: ReturnType<typeof vi.fn>;
   findInPage: ReturnType<typeof vi.fn>;
   stopFindInPage: ReturnType<typeof vi.fn>;
+  undo: ReturnType<typeof vi.fn>;
+  redo: ReturnType<typeof vi.fn>;
   print: ReturnType<typeof vi.fn>;
   session: { addWordToSpellCheckerDictionary: ReturnType<typeof vi.fn> };
 }
@@ -745,6 +747,8 @@ class MockBrowserWindow extends EventEmitter {
       replaceMisspelling: vi.fn(),
       findInPage: vi.fn(() => 1),
       stopFindInPage: vi.fn(),
+      undo: vi.fn(),
+      redo: vi.fn(),
       print: vi.fn(),
       session: { addWordToSpellCheckerDictionary: vi.fn() },
     }) as MockWebContents;
@@ -1061,17 +1065,42 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
     expect(openExternalMock).toHaveBeenLastCalledWith("https://example.com/from-pdf");
   });
 
-  it("wires View -> Back and Forward in menus.ts through windows.goBack/goForward", async () => {
+  it("wires Edit -> Undo/Redo and View -> Back/Forward in menus.ts through windows", async () => {
     const { createAppMenu } = await import("../menus.ts");
     const goBack = vi.fn();
     const goForward = vi.fn();
+    const undo = vi.fn();
+    const redo = vi.fn();
     createAppMenu({
       goBack,
       goForward,
+      undo,
+      redo,
       send: vi.fn(),
       openAnother: vi.fn(),
       openInBrowser: vi.fn(),
     } as never);
+
+    const editMenu = lastBuiltMenu.find((item) => item.label === "Edit") as
+      | {
+          submenu?: Array<{
+            label?: string;
+            role?: string;
+            accelerator?: string;
+            click?: () => void;
+          }>;
+        }
+      | undefined;
+    const undoItem = editMenu?.submenu?.find((item) => item.label === "Undo");
+    const redoItem = editMenu?.submenu?.find((item) => item.label === "Redo");
+    expect(undoItem?.role).toBeUndefined();
+    expect(undoItem?.accelerator).toBe("Command+Z");
+    expect(redoItem?.role).toBeUndefined();
+    expect(redoItem?.accelerator).toBe("Shift+Command+Z");
+    undoItem?.click?.();
+    redoItem?.click?.();
+    expect(undo).toHaveBeenCalledOnce();
+    expect(redo).toHaveBeenCalledOnce();
 
     const viewMenu = lastBuiltMenu.find((item) => item.label === "View") as
       | { submenu?: Array<{ label?: string; click?: () => void }> }
@@ -1080,6 +1109,53 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
     viewMenu?.submenu?.find((item) => item.label === "Forward")?.click?.();
     expect(goBack).toHaveBeenCalledOnce();
     expect(goForward).toHaveBeenCalledOnce();
+  });
+
+  it("routes windows.undo()/redo() via IPC to focused B4Work pages and falls back to native webContents for Quick Add and file windows", async () => {
+    const { createWindows } = await import("../windows.ts");
+    const windows = createWindows({ isShown: true, onLost: () => {} });
+    await windows.load(home);
+
+    const [mainWin, addWin] = MockBrowserWindow.instances as [MockBrowserWindow, MockBrowserWindow];
+
+    // Focused main page window receives IPC "undo" / "redo"
+    MockBrowserWindow.focused = mainWin;
+    windows.undo();
+    windows.redo();
+    expect(mainWin.webContents.send).toHaveBeenNthCalledWith(1, "command", "undo");
+    expect(mainWin.webContents.send).toHaveBeenNthCalledWith(2, "command", "redo");
+    expect(mainWin.webContents.undo).not.toHaveBeenCalled();
+    expect(mainWin.webContents.redo).not.toHaveBeenCalled();
+
+    // Focused Quick Add panel falls back to native webContents.undo()/redo()
+    windows.toggleAdd();
+    MockBrowserWindow.focused = addWin;
+    addWin.webContents.send.mockClear();
+    windows.undo();
+    windows.redo();
+    expect(addWin.webContents.send).not.toHaveBeenCalled();
+    expect(addWin.webContents.undo).toHaveBeenCalledOnce();
+    expect(addWin.webContents.redo).toHaveBeenCalledOnce();
+
+    // Focused standalone file window falls back to native webContents.undo()/redo()
+    mainWin.webContents.windowOpenHandler?.({
+      url: `${home}/files/1234567890abcdef1234567890abcdef/form.pdf`,
+    });
+    await Promise.resolve();
+    const fileWin = must(MockBrowserWindow.instances.at(-1), "fileWin");
+    MockBrowserWindow.focused = fileWin;
+    windows.undo();
+    windows.redo();
+    expect(fileWin.webContents.send).not.toHaveBeenCalled();
+    expect(fileWin.webContents.undo).toHaveBeenCalledOnce();
+    expect(fileWin.webContents.redo).toHaveBeenCalledOnce();
+
+    // No focused window is a clean no-op
+    MockBrowserWindow.focused = null;
+    mainWin.webContents.send.mockClear();
+    windows.undo();
+    windows.redo();
+    expect(mainWin.webContents.send).not.toHaveBeenCalled();
   });
 
   it("recovers from render-process-gone on main, add, and secondary page windows", async () => {

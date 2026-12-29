@@ -1030,6 +1030,7 @@ export function updatePage(
     if (patchAfter.title !== undefined || textChange) {
       const actor = options.actor ?? DEFAULT_ACTOR;
       const sharesEntry =
+        patchAfter.title === undefined &&
         patch.autosave === true &&
         actor.type === "user" &&
         (textChange?.removed ?? 0) <= AUTOSAVE_MAX_REMOVED &&
@@ -1503,6 +1504,7 @@ export function updatePageWithRefactor(
           patchBefore: { contentMd: textChange.before },
           patchAfter: { contentMd: textChange.after },
         });
+        recordPageRevision(ctx, updatedRef, batchOpts.actor ?? DEFAULT_ACTOR);
       }
     }
     for (const ie of itemEdits) {
@@ -1766,7 +1768,15 @@ export function deletePageRevision(
     if (!rev) {
       throw new B4WorkError("NOT_FOUND", `Page version not found: ${revisionId}`);
     }
-    if (rev.version === page.version) {
+    const latestRev = ctx.conn.db
+      .prepare("SELECT MAX(version) AS max_version FROM page_revisions WHERE page_id = ?")
+      .get(pageId) as { max_version: number | null } | undefined;
+    if (
+      rev.version >= page.version ||
+      (latestRev?.max_version !== null &&
+        latestRev?.max_version !== undefined &&
+        rev.version >= latestRev.max_version)
+    ) {
       throw new B4WorkError(
         "CONFLICT",
         "The current version can't be removed from history; edit or delete the page first.",
@@ -2094,7 +2104,7 @@ function updateLatestRevision(
   return Number(result.changes) > 0;
 }
 
-function recordPageRevision(ctx: CoreContext, page: Page, actor: Actor): void {
+export function recordPageRevision(ctx: CoreContext, page: Page, actor: Actor): void {
   ctx.conn.db
     .prepare(
       `INSERT INTO page_revisions (id, page_id, version, title, content_md, actor_type, actor_id, created_at)

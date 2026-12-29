@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Alert, SlimEventNotification } from "@b4work/contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { syncGithubToCore } from "../connectors.ts";
 import { type ApprovedEmail, addEmail, reportEmailProblem } from "../email.ts";
@@ -501,6 +501,60 @@ describe("opt-in ten-minute-before notification for timed items (#122)", () => {
         // already closed above
       }
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not persist morning or timed reminder markers when all alert listeners fail or reject", async () => {
+    const core = new B4WorkCore(":memory:");
+    try {
+      core.updateReminderSettings({
+        morningReminderEnabled: true,
+        morningReminderTime: "09:00",
+        timedItemReminderEnabled: true,
+      });
+      core.createItem({ title: "Pay the rent", dueAt: "2026-12-27T23:59:59.000Z" });
+      core.createItem({ title: "Dentist", scheduledFor: "2026-12-27T09:15" });
+      const atNineOhFive = local(27, 9, 5);
+
+      // Sync listener returning false or throwing must not burn reminders
+      const stopFalse = core.onAlert(() => false);
+      expect(core.checkMorningReminder(atNineOhFive)).toBeNull();
+      expect(core.checkTimedItemReminders(atNineOhFive)).toEqual([]);
+      stopFalse();
+
+      // Async listeners returning false or rejecting must not burn reminders
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const stopAsyncFalse = core.onAlert(async () => false);
+      const stopAsyncReject = core.onAlert(async () => {
+        throw new Error("socket closed");
+      });
+      try {
+        expect(await core.deliverMorningReminder(atNineOhFive)).toBeNull();
+        expect(await core.deliverTimedItemReminders(atNineOhFive)).toEqual([]);
+      } finally {
+        errSpy.mockRestore();
+      }
+      stopAsyncFalse();
+      stopAsyncReject();
+
+      // Subsequent healthy async listener receives both and persists the markers
+      const received: Alert[] = [];
+      const stopHealthy = core.onAlert(async (alert) => {
+        received.push(alert);
+        return true;
+      });
+      const morning = await core.deliverMorningReminder(atNineOhFive);
+      const timed = await core.deliverTimedItemReminders(atNineOhFive);
+      expect(morning).toMatchObject({ title: "Due today", text: "Pay the rent" });
+      expect(timed).toMatchObject([{ title: "At 09:15", text: "Dentist" }]);
+      expect(received).toHaveLength(2);
+
+      // Markers are now persisted so subsequent deliveries do not repeat
+      expect(await core.deliverMorningReminder(atNineOhFive)).toBeNull();
+      expect(await core.deliverTimedItemReminders(atNineOhFive)).toEqual([]);
+      stopHealthy();
+    } finally {
+      core.close();
     }
   });
 });

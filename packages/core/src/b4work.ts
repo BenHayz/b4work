@@ -167,7 +167,16 @@ import type {
 import { getLocalDateKey } from "@b4work/contracts";
 import * as agentReadsDomain from "./agentReads.ts";
 import * as agentWorkDomain from "./agentWork.ts";
-import { checkMorningReminder, checkTimedItemReminders, describeAlert } from "./alerts.ts";
+import {
+  checkMorningReminder,
+  checkTimedItemReminders,
+  describeAlert,
+  evaluateMorningReminder,
+  evaluateTimedItemReminders,
+  markMorningReminderSent,
+  markTimedItemRemindersSent,
+  type TimedItemReminderMatch,
+} from "./alerts.ts";
 import { readAppState, writeAppState } from "./appState.ts";
 import {
   defaultComputerName,
@@ -264,6 +273,8 @@ export type {
 };
 export { buildSafeFtsQuery, DEFAULT_ACTOR };
 
+export type AlertListener = (alert: Alert) => unknown;
+
 /**
  * Public facade for the local-first B4Work SQLite engine.
  * Delegates all domain operations cleanly to acyclic modules under `packages/core/src/`.
@@ -274,9 +285,12 @@ export class B4WorkCore {
   readonly filesDir: string | null;
   private readonly clock: () => Date;
   private readonly listeners = new Set<(notification: SlimEventNotification) => void>();
-  private readonly alertListeners = new Set<(alert: Alert) => void>();
+  private readonly alertListeners = new Set<AlertListener>();
   private lastNotifiedSeq = 0;
   private restoring = false;
+  private closed = false;
+  private pendingMorningReminderDate: string | null = null;
+  private readonly pendingTimedReminderKeys = new Set<string>();
   private readonly ctx: CoreContext;
 
   constructor(dbPath: string, options: B4WorkCoreOptions = {}) {
@@ -336,6 +350,7 @@ export class B4WorkCore {
   }
 
   close(): void {
+    this.closed = true;
     cancelOffsiteWorkersForDb(this.dbPath);
     this.conn.close();
   }
@@ -355,7 +370,7 @@ export class B4WorkCore {
     };
   }
 
-  onAlert(listener: (alert: Alert) => void): () => void {
+  onAlert(listener: AlertListener): () => void {
     this.alertListeners.add(listener);
     return () => {
       this.alertListeners.delete(listener);
@@ -366,14 +381,50 @@ export class B4WorkCore {
     return this.alertListeners.size > 0;
   }
 
-  emitAlert(alert: Alert): void {
-    for (const listener of this.alertListeners) {
+  private invokeAlertListeners(alert: Alert): {
+    syncDelivered: boolean;
+    pending: Promise<boolean>[];
+  } {
+    let syncDelivered = false;
+    const pending: Promise<boolean>[] = [];
+    for (const listener of [...this.alertListeners]) {
       try {
-        listener(alert);
+        const result = listener(alert);
+        if (
+          result !== null &&
+          (typeof result === "object" || typeof result === "function") &&
+          "then" in result &&
+          typeof (result as PromiseLike<unknown>).then === "function"
+        ) {
+          pending.push(
+            Promise.resolve(result as PromiseLike<unknown>).then(
+              (value) => value !== false,
+              (err) => {
+                console.error("[b4work-core] alert listener rejected:", err);
+                return false;
+              },
+            ),
+          );
+        } else if (result !== false) {
+          syncDelivered = true;
+        }
       } catch (err) {
         console.error("[b4work-core] alert listener threw:", err);
       }
     }
+    return { syncDelivered, pending };
+  }
+
+  emitAlert(alert: Alert): void {
+    this.invokeAlertListeners(alert);
+  }
+
+  /** Delivers an alert to all registered listeners and resolves `true` iff at least one succeeded. */
+  async deliverAlert(alert: Alert): Promise<boolean> {
+    const { syncDelivered, pending } = this.invokeAlertListeners(alert);
+    if (pending.length === 0) return syncDelivered;
+    const results = await Promise.all(pending);
+    return syncDelivered || results.some(Boolean);
   }
 
   /**
@@ -382,7 +433,7 @@ export class B4WorkCore {
    * or an MCP server using SQLite directly.
    */
   notifyNewEvents(): void {
-    if (this.listeners.size === 0) return;
+    if (this.closed || this.listeners.size === 0) return;
     const pageSize = 200;
     let events: SlimEventNotification[];
     do {
@@ -518,23 +569,147 @@ export class B4WorkCore {
   }
 
   /**
-   * Checks whether the opt-in daily morning reminder should fire now. When an alert is emitted,
-   * persists today's local date key in `app_state` and broadcasts it to all `onAlert` listeners.
+   * Checks whether the opt-in daily morning reminder should fire now. When listeners are
+   * registered, persists today's local date key only if at least one listener accepts delivery.
    */
   checkMorningReminder(now?: Date): Alert | null {
-    const alert = checkMorningReminder(this.ctx, now);
-    if (alert) this.emitAlert(alert);
-    return alert;
+    if (this.closed) return null;
+    if (this.alertListeners.size === 0) {
+      return checkMorningReminder(this.ctx, now);
+    }
+    const match = evaluateMorningReminder(this.ctx, now);
+    if (!match) return null;
+    if (this.pendingMorningReminderDate === match.dateKey) return null;
+    const { syncDelivered, pending } = this.invokeAlertListeners(match.alert);
+    if (syncDelivered) {
+      markMorningReminderSent(this.ctx, match.dateKey);
+      return match.alert;
+    }
+    if (pending.length === 0) return null;
+    this.pendingMorningReminderDate = match.dateKey;
+    void Promise.all(pending)
+      .then((results) => {
+        if (!this.closed && results.some(Boolean)) {
+          markMorningReminderSent(this.ctx, match.dateKey);
+        }
+      })
+      .catch((err) => {
+        console.error("[b4work-core] morning reminder persistence failed:", err);
+      })
+      .finally(() => {
+        if (this.pendingMorningReminderDate === match.dateKey) {
+          this.pendingMorningReminderDate = null;
+        }
+      });
+    return match.alert;
   }
 
   /**
-   * Checks whether any opt-in 10-minute-before timed-item notifications should fire now,
-   * persisting emitted keys in `app_state` and broadcasting each alert to `onAlert` listeners.
+   * Evaluates and delivers the opt-in daily morning reminder to alert-capable listeners, persisting
+   * today's local date key in `app_state` only after at least one listener confirms delivery.
+   */
+  async deliverMorningReminder(now?: Date): Promise<Alert | null> {
+    if (this.closed || this.alertListeners.size === 0) return null;
+    const match = evaluateMorningReminder(this.ctx, now);
+    if (!match) return null;
+    if (this.pendingMorningReminderDate === match.dateKey) return null;
+    this.pendingMorningReminderDate = match.dateKey;
+    try {
+      const delivered = await this.deliverAlert(match.alert);
+      if (!delivered || this.closed) return null;
+      markMorningReminderSent(this.ctx, match.dateKey);
+      return match.alert;
+    } finally {
+      if (this.pendingMorningReminderDate === match.dateKey) {
+        this.pendingMorningReminderDate = null;
+      }
+    }
+  }
+
+  /**
+   * Checks whether any opt-in 10-minute-before timed-item notifications should fire now. When
+   * listeners are registered, persists emitted keys only for alerts accepted by at least one listener.
    */
   checkTimedItemReminders(now?: Date): Alert[] {
-    const alerts = checkTimedItemReminders(this.ctx, now);
-    for (const alert of alerts) this.emitAlert(alert);
-    return alerts;
+    if (this.closed) return [];
+    if (this.alertListeners.size === 0) {
+      return checkTimedItemReminders(this.ctx, now);
+    }
+    const current = now ?? new Date(this.ctx.nowIso());
+    const todayKey = getLocalDateKey(current);
+    const matches = evaluateTimedItemReminders(this.ctx, current).filter(
+      (match) => !this.pendingTimedReminderKeys.has(match.sentKey),
+    );
+    if (matches.length === 0) return [];
+    const syncDeliveredEntries: Array<{ sentKey: string; dateKey: string }> = [];
+    const returned: Alert[] = [];
+    for (const match of matches) {
+      const { syncDelivered, pending } = this.invokeAlertListeners(match.alert);
+      if (syncDelivered) {
+        syncDeliveredEntries.push({ sentKey: match.sentKey, dateKey: match.dateKey });
+        returned.push(match.alert);
+      } else if (pending.length > 0) {
+        this.pendingTimedReminderKeys.add(match.sentKey);
+        returned.push(match.alert);
+        void Promise.all(pending)
+          .then((results) => {
+            if (!this.closed && results.some(Boolean)) {
+              markTimedItemRemindersSent(
+                this.ctx,
+                [{ sentKey: match.sentKey, dateKey: match.dateKey }],
+                todayKey,
+              );
+            }
+          })
+          .catch((err) => {
+            console.error("[b4work-core] timed reminder persistence failed:", err);
+          })
+          .finally(() => {
+            this.pendingTimedReminderKeys.delete(match.sentKey);
+          });
+      }
+    }
+    if (syncDeliveredEntries.length > 0) {
+      markTimedItemRemindersSent(this.ctx, syncDeliveredEntries, todayKey);
+    }
+    return returned;
+  }
+
+  /**
+   * Evaluates and delivers opt-in 10-minute-before timed-item notifications to alert-capable
+   * listeners, persisting each sent key in `app_state` only after delivery succeeds.
+   */
+  async deliverTimedItemReminders(now?: Date): Promise<Alert[]> {
+    if (this.closed || this.alertListeners.size === 0) return [];
+    const current = now ?? new Date(this.ctx.nowIso());
+    const todayKey = getLocalDateKey(current);
+    const matches = evaluateTimedItemReminders(this.ctx, current).filter(
+      (match) => !this.pendingTimedReminderKeys.has(match.sentKey),
+    );
+    if (matches.length === 0) return [];
+    for (const match of matches) {
+      this.pendingTimedReminderKeys.add(match.sentKey);
+    }
+    try {
+      const deliveredMatches: TimedItemReminderMatch[] = [];
+      for (const match of matches) {
+        if (this.closed) break;
+        const delivered = await this.deliverAlert(match.alert);
+        if (delivered) deliveredMatches.push(match);
+      }
+      if (deliveredMatches.length > 0 && !this.closed) {
+        markTimedItemRemindersSent(
+          this.ctx,
+          deliveredMatches.map(({ sentKey, dateKey }) => ({ sentKey, dateKey })),
+          todayKey,
+        );
+      }
+      return deliveredMatches.map((m) => m.alert);
+    } finally {
+      for (const match of matches) {
+        this.pendingTimedReminderKeys.delete(match.sentKey);
+      }
+    }
   }
 
   getReminderSettings(): ReminderSettings {

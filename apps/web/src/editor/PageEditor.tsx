@@ -39,7 +39,10 @@ import { isModalOpen } from "../ui/useModal.ts";
 import { CALLOUTS, insertableBlocks, STYLES, templateBlocks } from "./blocks.ts";
 import { EditorFindBar } from "./EditorFindBar.tsx";
 import { registerEditorFind } from "./editorFindRegistry.ts";
+import { registerEditorLink } from "./editorLinkRegistry.ts";
+import { registerEditorHistory } from "./editorUndoRegistry.ts";
 import { LinkDialog } from "./LinkDialog.tsx";
+import { linkAtCursor } from "./links.ts";
 import { type CurrentLine, linkedChecklistItemIds, linkedItemIdOfChecklistNode } from "./lists.ts";
 import { LivePage } from "./livePage.ts";
 import { markMissingPages } from "./missingPages.ts";
@@ -604,6 +607,8 @@ function LiveText(props: ModeProps & { live: LivePage }) {
 
   const findOpenRef = useRef(findState.isOpen);
   findOpenRef.current = findState.isOpen;
+  const setFindStatusRef = useRef(findState.setStatusMessage);
+  setFindStatusRef.current = findState.setStatusMessage;
   const openFindRef = useRef(openFindFromEditor);
   openFindRef.current = openFindFromEditor;
 
@@ -617,6 +622,52 @@ function LiveText(props: ModeProps & { live: LivePage }) {
         return true;
       },
       isOpen: () => findOpenRef.current,
+    });
+  }, [editor]);
+
+  useEffect(() => {
+    return registerEditorHistory({
+      getContainer: () => frameRef.current,
+      run: (direction) => {
+        const container = frameRef.current;
+        const active = document.activeElement;
+        if (!container || !(active instanceof Node) || !container.contains(active)) {
+          return "unmatched";
+        }
+        if (isModalOpen()) return "unmatched";
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+          return "native";
+        }
+        const inEditorCanvas =
+          editor.isFocused ||
+          (active instanceof Element && active.closest(".ProseMirror") !== null);
+        const inFindBarControls =
+          active instanceof Element && active.closest('[data-find-bar="editor"]') !== null;
+        if (!inEditorCanvas && !inFindBarControls) return "unmatched";
+        if (editor.isDestroyed || readOnlyRef.current) return "handled";
+        if (direction === "undo") editor.commands.undo();
+        else editor.commands.redo();
+        if (findOpenRef.current) setFindStatusRef.current(null);
+        return "handled";
+      },
+    });
+  }, [editor]);
+
+  useEffect(() => {
+    return registerEditorLink({
+      getContainer: () => frameRef.current,
+      tryOpenLink: () => {
+        if (editor.isDestroyed || !editor.isEditable || readOnlyRef.current || isModalOpen()) {
+          return false;
+        }
+        const active = document.activeElement;
+        if (!(active instanceof Element) || active.closest(".ProseMirror") === null) {
+          return false;
+        }
+        if (editor.state.selection.empty && !linkAtCursor(editor)) return false;
+        setDialog("link");
+        return true;
+      },
     });
   }, [editor]);
 
@@ -978,6 +1029,12 @@ function MarkdownText(props: ModeProps) {
   openFindRef.current = openFindFromTextarea;
   const stepMatchesRef = useRef(stepMatches);
   stepMatchesRef.current = stepMatches;
+  const undoMarkdownReplaceRef = useRef(undoMarkdownReplace);
+  undoMarkdownReplaceRef.current = undoMarkdownReplace;
+  const redoMarkdownReplaceRef = useRef(redoMarkdownReplace);
+  redoMarkdownReplaceRef.current = redoMarkdownReplace;
+  const readOnlyRef = useRef(Boolean(props.readOnly));
+  readOnlyRef.current = Boolean(props.readOnly);
 
   useEffect(() => {
     return registerEditorFind({
@@ -989,6 +1046,39 @@ function MarkdownText(props: ModeProps) {
         return true;
       },
       isOpen: () => findOpenRef.current,
+    });
+  }, []);
+
+  useEffect(() => {
+    return registerEditorHistory({
+      getContainer: () => frameRef.current,
+      run: (direction) => {
+        const container = frameRef.current;
+        const active = document.activeElement;
+        if (!container || !(active instanceof Node) || !container.contains(active)) {
+          return "unmatched";
+        }
+        if (isModalOpen()) return "unmatched";
+        if (active === textRef.current) {
+          if (readOnlyRef.current) return "handled";
+          const applied =
+            direction === "undo"
+              ? undoMarkdownReplaceRef.current()
+              : redoMarkdownReplaceRef.current();
+          return applied ? "handled" : "native";
+        }
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+          return "native";
+        }
+        if (active instanceof Element && active.closest('[data-find-bar="editor"]') !== null) {
+          if (!readOnlyRef.current) {
+            if (direction === "undo") void undoMarkdownReplaceRef.current();
+            else void redoMarkdownReplaceRef.current();
+          }
+          return "handled";
+        }
+        return "unmatched";
+      },
     });
   }, []);
 
