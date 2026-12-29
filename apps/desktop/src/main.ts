@@ -11,12 +11,23 @@ import {
   session,
 } from "electron";
 import { USUAL_DB_PATH } from "../../server/src/paths.ts";
+import { isPermissionAllowed } from "./addresses.ts";
 import { startDaemon } from "./daemon.ts";
 import { ask, pickFolder, tell } from "./dialogs.ts";
 import { createAppMenu, createMenuBarIcon } from "./menus.ts";
 import { authenticateDesktopSession } from "./session.ts";
+import { createShortcutController } from "./shortcuts.ts";
 import { openStore } from "./store.ts";
-import { createWindows } from "./windows.ts";
+import {
+  validateCount,
+  validateFindInPage,
+  validateItemId,
+  validateMenuBarState,
+  validatePickFolderMode,
+  validateSettingsChange,
+  validateTheme,
+} from "./validation.ts";
+import { createWindows, type Windows } from "./windows.ts";
 
 // The desktop app: windows, an icon in the menu bar, and keys that work in every other app. What it
 // shows is the web app, which it gets from the B4Work that runs in the background with or without
@@ -38,8 +49,17 @@ app.on("open-url", (event, url) => {
   else pendingSchemeUrl = url;
 });
 
-if (app.requestSingleInstanceLock()) void app.whenReady().then(run);
-else app.quit();
+if (app.requestSingleInstanceLock()) {
+  void app
+    .whenReady()
+    .then(run)
+    .catch((err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      void tell("B4Work couldn't start", message).finally(() => app.quit());
+    });
+} else {
+  app.quit();
+}
 
 async function run(): Promise<void> {
   if (!(await isInPlace())) return;
@@ -53,8 +73,14 @@ async function run(): Promise<void> {
   });
   const appMenu = createAppMenu(windows);
   const icon = createMenuBarIcon(windows, store.read().menuBarBadge);
-  allowOnlyWhatB4WorkNeeds();
-  useAddKeys(store.read().addKeys);
+  allowOnlyWhatB4WorkNeeds(windows);
+  const shortcuts = createShortcutController({
+    globalShortcut,
+    store,
+    onTrigger: windows.toggleAdd,
+    onDisplayKeys: icon.showAddKeys,
+  });
+  shortcuts.applyInitial();
   app.on("activate", windows.showAny); // With a click in the Dock
   app.on("second-instance", (_event, argv) => {
     const schemeArg = argv.find((arg) => /^b4work:/i.test(arg));
@@ -135,19 +161,13 @@ async function run(): Promise<void> {
     }
   }
 
-  function useAddKeys(keys: string | null): void {
-    globalShortcut.unregisterAll();
-    if (keys) globalShortcut.register(keys, windows.toggleAdd);
-    icon.showAddKeys(keys);
-  }
-
   function readSettings(): DesktopSettings {
     const { status } = app.getLoginItemSettings();
     const { addKeys, menuBarBadge } = store.read();
     return {
       atLogin: status === "enabled" ? "on" : status === "requires-approval" ? "blocked" : "off",
       addKeys,
-      areAddKeysTaken: addKeys !== null && !globalShortcut.isRegistered(addKeys),
+      areAddKeysTaken: addKeys !== null && !shortcuts.isRegistered(addKeys),
       menuBarBadge,
     };
   }
@@ -168,14 +188,16 @@ async function run(): Promise<void> {
     );
   }
   answer("showWindow", windows.showWindowOf);
-  answer("showCount", (_event, count) => icon.showCount(count));
+  answer("showCount", (_event, count) => icon.showCount(validateCount(count)));
   answer("updateMenuBar", (_event, state) => {
-    icon.updateState(state);
-    appMenu.updatePlaces(state.places);
+    const safeState = validateMenuBarState(state);
+    icon.updateState(safeState);
+    appMenu.updatePlaces(safeState.places);
   });
   answer("setTheme", (_event, theme) => {
-    nativeTheme.themeSource = theme;
-    store.change({ theme });
+    const safeTheme = validateTheme(theme);
+    store.change({ theme: safeTheme });
+    nativeTheme.themeSource = store.read().theme;
   });
   answer("start", () => start({ isOpen: true }));
   answer("renewSession", () =>
@@ -188,24 +210,25 @@ async function run(): Promise<void> {
       : false,
   );
   answer("readSettings", readSettings);
-  answer("changeSettings", (_event, { opensAtLogin, addKeys, menuBarBadge }) => {
+  answer("changeSettings", (_event, rawChange) => {
+    const { opensAtLogin, addKeys, menuBarBadge } = validateSettingsChange(rawChange);
     if (opensAtLogin !== undefined) app.setLoginItemSettings({ openAtLogin: opensAtLogin });
-    if (addKeys !== undefined) {
-      store.change({ addKeys });
-      useAddKeys(addKeys);
-    }
+    if (addKeys !== undefined) shortcuts.update(addKeys);
     if (menuBarBadge !== undefined) {
       store.change({ menuBarBadge });
-      icon.setBadgeMode(menuBarBadge);
+      icon.setBadgeMode(store.read().menuBarBadge);
     }
     return readSettings();
   });
   answer("closeAddWindow", windows.hideAdd);
-  answer("openItem", (_event, item) => windows.send({ item }));
-  answer("findInPage", windows.findInPage);
+  answer("openItem", (_event, item) => windows.send({ item: validateItemId(item) }));
+  answer("findInPage", (event, text, options) => {
+    const validated = validateFindInPage(text, options);
+    windows.findInPage(event, validated.text, validated.options);
+  });
   answer("stopFindInPage", windows.stopFindInPage);
   answer("pickFolder", (event, mode) =>
-    pickFolder(BrowserWindow.fromWebContents(event.sender), mode === "browse" ? "browse" : "copy"),
+    pickFolder(BrowserWindow.fromWebContents(event.sender), validatePickFolderMode(mode)),
   );
 
   await start({ isLogin });
@@ -213,7 +236,7 @@ async function run(): Promise<void> {
 
 /** B4Work also works while no window is open, so the app has to stay where it is. */
 async function isInPlace(): Promise<boolean> {
-  const isTrial = !app.isPackaged || dbPath !== USUAL_DB_PATH || process.env.B4WORK_URL;
+  const isTrial = !app.isPackaged || dbPath !== USUAL_DB_PATH || Boolean(process.env.B4WORK_URL);
   if (isTrial || app.isInApplicationsFolder()) return true;
   const wantsToMove = await ask(
     "Put B4Work in your Applications folder",
@@ -231,11 +254,30 @@ async function isInPlace(): Promise<boolean> {
 }
 
 /** Pages can show notifications and copy something, and never ask for a camera or the like. */
-function allowOnlyWhatB4WorkNeeds(): void {
-  const needed = new Set(["notifications", "clipboard-sanitized-write"]);
+function allowOnlyWhatB4WorkNeeds(windows: Windows): void {
   const { defaultSession } = session;
-  defaultSession.setPermissionCheckHandler((_contents, permission) => needed.has(permission));
-  defaultSession.setPermissionRequestHandler((_contents, permission, answer) =>
-    answer(needed.has(permission)),
+  defaultSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
+    isPermissionAllowed({
+      permission,
+      requestingOrigin,
+      requestingUrl: details?.requestingUrl,
+      webContentsUrl: contents && !contents.isDestroyed() ? contents.getURL() : null,
+      isMainFrame: details?.isMainFrame,
+      isFileWindow: windows.isFileWebContents(contents),
+      home: windows.getHome(),
+    }),
+  );
+  defaultSession.setPermissionRequestHandler((contents, permission, answer, details) =>
+    answer(
+      isPermissionAllowed({
+        permission,
+        requestingOrigin: details?.requestingUrl,
+        requestingUrl: details?.requestingUrl,
+        webContentsUrl: !contents.isDestroyed() ? contents.getURL() : null,
+        isMainFrame: details?.isMainFrame,
+        isFileWindow: windows.isFileWebContents(contents),
+        home: windows.getHome(),
+      }),
+    ),
   );
 }

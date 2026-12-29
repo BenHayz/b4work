@@ -13,6 +13,7 @@ import {
   filterPageBacklinksForAgent,
   filterTodaySummaryForAgent,
   filterWeeklyReviewForAgent,
+  sanitizeAgentCommandResult,
 } from "../agentScope.ts";
 import { createApp } from "../app.ts";
 import { openDataFile } from "../mcp/api.ts";
@@ -1096,9 +1097,12 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/habits?spaceId=${env.closed.id}`, expectClosedRefusal: true },
         {
           path: `/api/habits?match=${encodeURIComponent(env.closedHabit.title)}`,
-          expectClosedRefusal: true,
+          expectHiddenIdRefusal: true,
         },
-        { path: `/api/habits?match=${env.closedHabit.id.slice(0, 8)}`, expectClosedRefusal: true },
+        {
+          path: `/api/habits?match=${env.closedHabit.id.slice(0, 8)}`,
+          expectHiddenIdRefusal: true,
+        },
         { path: "/api/habits?spaceId=null", expectNoSpaceRefusalInPerSpace: true },
         {
           path: `/api/habits?match=${encodeURIComponent(env.personalHabit.title)}`,
@@ -1256,10 +1260,16 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
             });
           } else if (probe.expectHiddenIdRefusal) {
             expect(res.status, `${mode} ${probe.path}`).toBe(403);
-            const parsedErr = JSON.parse(body) as { code?: string; error?: string };
+            const parsedErr = JSON.parse(body) as {
+              code?: string;
+              error?: string;
+              details?: { spaceId?: string | null };
+            };
             expect(parsedErr.code, `${mode} ${probe.path}`).toBe("MODULE_DISABLED");
             expect(parsedErr.error, `${mode} ${probe.path}`).toContain("Agents are switched off");
+            expect(parsedErr.details?.spaceId ?? null, `${mode} ${probe.path}`).toBeNull();
             expect(body, `${mode} ${probe.path}`).not.toContain("Closed");
+            expect(body, `${mode} ${probe.path}`).not.toContain(env.closed.id);
           } else if (probe.expectNoSpaceRefusalInPerSpace && mode === "per_space") {
             expect(res.status, `${mode} ${probe.path}`).toBe(403);
             expect(JSON.parse(body), `${mode} ${probe.path}`).toMatchObject({
@@ -2700,13 +2710,16 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               replaceWith: "x",
             }),
           ).toContain("Agents are switched off");
-          expect(
-            await fail("log_habit", {
-              habitId: env.closedHabit.title,
-              date: "2026-12-24",
-              done: true,
-            }),
-          ).toContain("Agents are switched off in Closed.");
+          const closedHabitLogErr = await fail("log_habit", {
+            habitId: env.closedHabit.title,
+            date: "2026-12-24",
+            done: true,
+          });
+          expect(closedHabitLogErr).toContain(
+            "This habit is in a Space where Agents are switched off.",
+          );
+          expect(closedHabitLogErr).not.toContain("Closed");
+          expect(closedHabitLogErr).not.toContain(env.closed.id);
           expect(
             await fail("propose_action", {
               action: "delete_space",
@@ -2722,13 +2735,16 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               basedOn: env.closedItem.id,
             }),
           ).toContain("Agents are switched off");
-          expect(
-            await fail("propose_action", {
-              action: "log_habit",
-              input: { habitId: env.closedHabit.title, date: "2026-12-24", done: false },
-              title: "Log closed habit",
-            }),
-          ).toContain("Agents are switched off in Closed.");
+          const closedHabitPropErr = await fail("propose_action", {
+            action: "log_habit",
+            input: { habitId: env.closedHabit.title, date: "2026-12-24", done: false },
+            title: "Log closed habit",
+          });
+          expect(closedHabitPropErr).toContain(
+            "This habit is in a Space where Agents are switched off.",
+          );
+          expect(closedHabitPropErr).not.toContain("Closed");
+          expect(closedHabitPropErr).not.toContain(env.closed.id);
           expect(await fail("undo_batch", { batchId: env.closedAgentBatchId })).toContain(
             "You made no changes",
           );
@@ -2955,5 +2971,218 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         );
       },
     );
+
+    it("sanitizes closed-Space blockedByIds and meta.cycleHistory on direct commands, ask-mode auto-approvals, and Standing-Order proposals", async () => {
+      applyMode("enabled_one_off");
+      const openBlocker = env.core.createItem({ spaceId: env.open.id, title: "Visible blocker" });
+      const target = env.core.createItem({
+        spaceId: env.open.id,
+        title: "Open item with hidden blocker & cycleHistory",
+        blockedByIds: [openBlocker.id, env.closedItem.id],
+        meta: { cycleHistory: [env.closedCycle.id, env.openCycle.id] },
+      });
+
+      // Unit check on sanitizeAgentCommandResult for both direct Item and wrapper shapes
+      const access = env.core.getAgentAccess();
+      const sanitizedDirect = sanitizeAgentCommandResult(env.core, "items.update", target, access);
+      expect(sanitizedDirect.blockedByIds).toEqual([openBlocker.id]);
+      expect(sanitizedDirect.meta.cycleHistory).toEqual([env.openCycle.id]);
+      const sanitizedWrapped = sanitizeAgentCommandResult(
+        env.core,
+        "agents.start_work",
+        { item: target, items: [target], subtasks: [target] },
+        access,
+      );
+      expect(sanitizedWrapped.item.blockedByIds).toEqual([openBlocker.id]);
+      expect(sanitizedWrapped.item.meta.cycleHistory).toEqual([env.openCycle.id]);
+      expect(sanitizedWrapped.items[0]?.blockedByIds).toEqual([openBlocker.id]);
+      expect(sanitizedWrapped.subtasks[0]?.meta.cycleHistory).toEqual([env.openCycle.id]);
+
+      const assertNoHiddenUuids = (bodyText: string, label: string) => {
+        expect(bodyText, label).not.toContain(env.closedItem.id);
+        expect(bodyText, label).not.toContain(env.closedCycle.id);
+        expect(bodyText, label).not.toContain(env.closed.id);
+        expect(bodyText.toLowerCase(), label).not.toContain(CANARY);
+      };
+
+      // 1. Direct POST /api/commands/items.update
+      const directUpdate = await agentRequest(env, "POST", "/api/commands/items.update", {
+        id: target.id,
+        priority: "high",
+      });
+      expect(directUpdate.status).toBe(200);
+      const directUpdateText = await directUpdate.text();
+      assertNoHiddenUuids(directUpdateText, "direct items.update");
+      const directUpdateJson = JSON.parse(directUpdateText) as {
+        result: { blockedByIds: string[]; meta: { cycleHistory?: string[] } };
+      };
+      expect(directUpdateJson.result.blockedByIds).toEqual([openBlocker.id]);
+      expect(directUpdateJson.result.meta.cycleHistory).toEqual([env.openCycle.id]);
+
+      // 2. Direct POST /api/commands/agents.start_work (wrapper `{ item }`)
+      const startRes = await agentRequest(env, "POST", "/api/commands/agents.start_work", {
+        itemId: target.id,
+        allowBlocked: true,
+        note: "Working despite blocker",
+      });
+      expect(startRes.status).toBe(200);
+      const startText = await startRes.text();
+      assertNoHiddenUuids(startText, "direct agents.start_work");
+
+      // 3. Ask-mode auto-approved POST /api/commands/items.update
+      env.core.setModuleConfig("agents", {
+        spaceId: env.open.id,
+        enabled: true,
+        settings: { access: "ask" },
+      });
+      env.core.createStandingOrder({
+        name: "Allow open updates",
+        commandId: "items.update",
+        spaceId: env.open.id,
+        enabled: true,
+        maxPerHour: 20,
+      });
+
+      const askAutoRes = await agentRequest(env, "POST", "/api/commands/items.update", {
+        id: target.id,
+        priority: "medium",
+      });
+      expect(askAutoRes.status).toBe(200);
+      const askAutoText = await askAutoRes.text();
+      assertNoHiddenUuids(askAutoText, "ask-mode auto-approved items.update");
+      const askAutoJson = JSON.parse(askAutoText) as {
+        autoApproved?: boolean;
+        result: { blockedByIds: string[]; meta: { cycleHistory?: string[] } };
+      };
+      expect(askAutoJson.autoApproved).toBe(true);
+      expect(askAutoJson.result.blockedByIds).toEqual([openBlocker.id]);
+      expect(askAutoJson.result.meta.cycleHistory).toEqual([env.openCycle.id]);
+
+      // 4. Standing-Order auto-approved POST /api/proposals
+      const propAutoRes = await agentRequest(env, "POST", "/api/proposals", {
+        commandId: "items.update",
+        title: "Bump priority via standing order",
+        spaceId: env.open.id,
+        payload: { id: target.id, priority: "low" },
+      });
+      expect(propAutoRes.status).toBe(201);
+      const propAutoText = await propAutoRes.text();
+      assertNoHiddenUuids(propAutoText, "standing-order auto-approved POST /api/proposals");
+      const propAutoJson = JSON.parse(propAutoText) as {
+        autoApproved: boolean;
+        executionResult: { blockedByIds: string[]; meta: { cycleHistory?: string[] } };
+        proposal: { result: { blockedByIds: string[]; meta: { cycleHistory?: string[] } } };
+      };
+      expect(propAutoJson.autoApproved).toBe(true);
+      expect(propAutoJson.executionResult.blockedByIds).toEqual([openBlocker.id]);
+      expect(propAutoJson.executionResult.meta.cycleHistory).toEqual([env.openCycle.id]);
+      expect(propAutoJson.proposal.result.blockedByIds).toEqual([openBlocker.id]);
+      expect(propAutoJson.proposal.result.meta.cycleHistory).toEqual([env.openCycle.id]);
+
+      // 5. Subsequent GET /api/proposals also keeps proposal.result sanitized
+      const listPropRes = await agentRequest(env, "GET", "/api/proposals?status=executed");
+      expect(listPropRes.status).toBe(200);
+      assertNoHiddenUuids(await listPropRes.text(), "GET /api/proposals?status=executed");
+    });
+
+    it("rejects explicit IDs, source/externalRef spoofing, and internal meta tampering on HTTP agent commands & proposals", async () => {
+      applyMode("enabled_one_off");
+
+      const forbiddenCases: Array<[string, string, Record<string, unknown>]> = [
+        [
+          "items.create explicit id probing closed item",
+          "/api/commands/items.create",
+          { id: env.closedItem.id, spaceId: env.open.id, title: "Probe" },
+        ],
+        [
+          "items.create source spoofing",
+          "/api/commands/items.create",
+          { spaceId: env.open.id, title: "Spoof", source: "user" },
+        ],
+        [
+          "items.create externalRef colliding with closed item",
+          "/api/commands/items.create",
+          { spaceId: env.open.id, title: "ExtRef", externalRef: `${CANARY}-ext` },
+        ],
+        [
+          "items.create internal meta key",
+          "/api/commands/items.create",
+          { spaceId: env.open.id, title: "Meta", meta: { _t3WaitingKind: "handoff" } },
+        ],
+        [
+          "items.update internal meta tampering",
+          "/api/commands/items.update",
+          { id: env.openItem.id, meta: { askedAbout: ["https://github.com/org/repo/pull/1"] } },
+        ],
+        [
+          "items.update empty meta wipe",
+          "/api/commands/items.update",
+          { id: env.openItem.id, meta: {} },
+        ],
+        [
+          "items.update source spoofing",
+          "/api/commands/items.update",
+          { id: env.openItem.id, source: "user" },
+        ],
+        [
+          "items.update externalRef mutation",
+          "/api/commands/items.update",
+          { id: env.openItem.id, externalRef: "gh:99" },
+        ],
+        [
+          "items.bulk_update meta tampering",
+          "/api/commands/items.bulk_update",
+          { ids: [env.openItem.id], patch: { meta: { leftAsItIsOn: "2026-12-24" } } },
+        ],
+        [
+          "pages.create explicit id probing closed page",
+          "/api/commands/pages.create",
+          { id: env.closedPage.id, spaceId: env.open.id, title: "Probe" },
+        ],
+      ];
+
+      for (const [desc, url, body] of forbiddenCases) {
+        const res = await agentRequest(env, "POST", url, body);
+        const text = await res.text();
+        expect(res.status, desc).toBe(403);
+        expect(text.toLowerCase(), desc).not.toContain(CANARY);
+        expect(text, desc).not.toContain("Closed");
+        expect(text, desc).not.toContain(env.closedItem.id);
+      }
+
+      // Proposals also reject explicit id, source, externalRef, and internal meta (422 VALIDATION)
+      for (const [desc, payload] of [
+        [
+          "propose items.create externalRef",
+          {
+            commandId: "items.create",
+            title: "Squat",
+            payload: { spaceId: env.open.id, title: "S", externalRef: `${CANARY}-ext` },
+          },
+        ],
+        [
+          "propose items.update source",
+          {
+            commandId: "items.update",
+            title: "Spoof",
+            payload: { id: env.openItem.id, source: "user" },
+          },
+        ],
+        [
+          "propose pages.create explicit id",
+          {
+            commandId: "pages.create",
+            title: "Page ID",
+            payload: { id: env.closedPage.id, spaceId: env.open.id, title: "P" },
+          },
+        ],
+      ] as const) {
+        const res = await agentRequest(env, "POST", "/api/proposals", payload);
+        const text = await res.text();
+        expect(res.status, desc).toBe(422);
+        expect(text.toLowerCase(), desc).not.toContain(CANARY);
+        expect(text, desc).not.toContain("Closed");
+      }
+    });
   });
 });
