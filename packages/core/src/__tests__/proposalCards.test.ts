@@ -615,10 +615,19 @@ describe("what an approval card tells the reviewer", () => {
     core.setModuleConfig("agents", { spaceId: work, enabled: true });
     core.setModuleConfig("agents", { spaceId: home, enabled: false });
     const waiting = core.listProposals({ status: "pending" }).map(({ title }) => title);
-    expect(waiting.sort()).toEqual(["For no Space", "For work"]);
-    expect(core.getBootstrap().counts.pendingProposals).toBe(2);
+    expect(waiting.sort()).toEqual(["For work"]);
+    expect(core.getBootstrap().counts.pendingProposals).toBe(1);
 
     core.setModuleConfig("agents", { spaceId: home, enabled: true });
+    expect(
+      core
+        .listProposals({ status: "pending" })
+        .map(({ title }) => title)
+        .sort(),
+    ).toEqual(["For home", "For work"]);
+    expect(core.getBootstrap().counts.pendingProposals).toBe(2);
+
+    core.setModuleConfig("agents", { globalMode: "enabled" });
     expect(core.listProposals({ status: "pending" })).toHaveLength(3);
     expect(core.getBootstrap().counts.pendingProposals).toBe(3);
   });
@@ -2069,6 +2078,7 @@ describe("what an approval card tells the reviewer", () => {
       expect(invites?.blockedByIds).toEqual([guests?.id]);
 
       // One batch Undo removes the whole plan cleanly
+      if (!approved.batchId) throw new Error("Expected batchId");
       core.undoBatch(approved.batchId);
       expect(core.listItems({ spaceId: space.id })).toEqual([]);
     });
@@ -2157,6 +2167,7 @@ describe("what an approval card tells the reviewer", () => {
       expect(templates[0]?.labelIds).toHaveLength(1);
 
       // Single Undo removes Space, fields, and labels atomically, and Redo brings them all back
+      if (!approved.batchId) throw new Error("Expected batchId");
       core.undoBatch(approved.batchId);
       expect(core.listSpaces().some((s) => s.name === "Catering")).toBe(false);
       core.redoBatch(approved.batchId);
