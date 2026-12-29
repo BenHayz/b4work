@@ -8,6 +8,7 @@ import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
 import { connectToDaemon, openDataFile } from "../mcp/api.ts";
+import { readRegularFileNoFollow } from "../mcp/fileTools.ts";
 import { readPicture } from "../mcp/pictures.ts";
 import { connectAgent } from "./agent.ts";
 
@@ -185,6 +186,150 @@ describe("Files for agents", () => {
     expect(await agent.fail("get_file", { address: "/api/items" })).toBe(
       "Error: This isn't the address of a file. Take the whole one from the text.",
     );
+  });
+
+  it("blocks B4Work data dirs, B4Work temp prefixes, credential dirs, and system roots regardless of startedIn/roots", async () => {
+    const fakeHome = join(dir, "fake-home");
+    const sshDir = join(fakeHome, ".ssh");
+    const awsDir = join(fakeHome, ".aws");
+    const ghConfigDir = join(fakeHome, ".config", "gh");
+    const usualB4WorkDir = join(fakeHome, ".b4work");
+    const customDataDir = join(dir, "data");
+    const workDir = join(dir, "workspace");
+    for (const folder of [sshDir, awsDir, ghConfigDir, usualB4WorkDir, customDataDir, workDir]) {
+      mkdirSync(folder, { recursive: true });
+    }
+
+    const sshKey = join(sshDir, "id_ed25519");
+    const awsCreds = join(awsDir, "credentials");
+    const ghHosts = join(ghConfigDir, "hosts.yml");
+    const usualToken = join(usualB4WorkDir, "daemon.token");
+    const customToken = join(customDataDir, "daemon.token");
+    const storedAttachment = join(core.filesDir ?? join(customDataDir, "files"), "secret.txt");
+    mkdirSync(dirname(storedAttachment), { recursive: true });
+    const allowedWorkFile = join(workDir, "diagram.txt");
+
+    writeFileSync(sshKey, "PRIVATE KEY");
+    writeFileSync(awsCreds, "aws_secret_access_key=xxx");
+    writeFileSync(ghHosts, "oauth_token: gho_fake");
+    writeFileSync(usualToken, "b4w_usual_token");
+    writeFileSync(customToken, "b4w_custom_token");
+    writeFileSync(storedAttachment, "closed-space attachment");
+    writeFileSync(allowedWorkFile, "safe workspace content");
+
+    // B4Work internal temp dirs inside os.tmpdir() must be blocked even though tmpdir() is allowed
+    const restoreTmp = mkdtempSync(join(tmpdir(), "b4work-restore-"));
+    const verifyTmp = mkdtempSync(join(tmpdir(), "b4work-verify-"));
+    const ghDlTmp = mkdtempSync(join(tmpdir(), "b4work-gh-dl-"));
+    cleanups.push(
+      () => rmSync(restoreTmp, { recursive: true, force: true }),
+      () => rmSync(verifyTmp, { recursive: true, force: true }),
+      () => rmSync(ghDlTmp, { recursive: true, force: true }),
+    );
+    const restoreDb = join(restoreTmp, "state.sqlite");
+    const verifyDb = join(verifyTmp, "backup.sqlite");
+    const ghDlArchive = join(ghDlTmp, "release.tar.gz");
+    writeFileSync(restoreDb, "restore db bytes");
+    writeFileSync(verifyDb, "verify db bytes");
+    writeFileSync(ghDlArchive, "download bytes");
+
+    // Legitimate user temp file inside os.tmpdir() remains allowed
+    const userTmpDir = mkdtempSync(join(tmpdir(), "agent-scratch-"));
+    cleanups.push(() => rmSync(userTmpDir, { recursive: true, force: true }));
+    const userTmpFile = join(userTmpDir, "output.txt");
+    writeFileSync(userTmpFile, "hello from tmp");
+
+    vi.stubEnv("HOME", fakeHome);
+    vi.stubEnv("USERPROFILE", fakeHome);
+
+    // Even if a client claims sensitive directories or OS roots via startedIn or listRoots()!
+    const roots = [
+      workDir,
+      sshDir,
+      awsDir,
+      ghConfigDir,
+      usualB4WorkDir,
+      customDataDir,
+      restoreTmp,
+      ...(process.platform !== "win32" ? ["/etc", "/var", "/private/etc", "/private/var"] : []),
+    ];
+    const agent = await connect({
+      startedIn: customDataDir,
+      roots,
+      dataDir: customDataDir,
+      filesDir: core.filesDir,
+    });
+
+    for (const blockedPath of [
+      sshKey,
+      join(sshDir, "nonexistent-key"),
+      awsCreds,
+      ghHosts,
+      usualToken,
+      customToken,
+      storedAttachment,
+      restoreDb,
+      verifyDb,
+      ghDlArchive,
+    ]) {
+      expect(await agent.fail("add_file", { path: blockedPath }), blockedPath).toContain(
+        "protected folder",
+      );
+    }
+
+    if (process.platform !== "win32") {
+      // Symlinks inside allowed workDir pointing to protected targets are also blocked
+      const linkToSsh = join(workDir, "ssh-link.txt");
+      const linkToRestore = join(workDir, "restore-link.txt");
+      const linkToData = join(workDir, "token-link.txt");
+      symlinkSync(sshKey, linkToSsh);
+      symlinkSync(restoreDb, linkToRestore);
+      symlinkSync(customToken, linkToData);
+      for (const linkPath of [linkToSsh, linkToRestore, linkToData]) {
+        expect(await agent.fail("add_file", { path: linkPath }), linkPath).toContain(
+          "protected folder",
+        );
+      }
+
+      // System roots (/etc, /private/etc, /var/log) are refused even when claimed in roots
+      expect(await agent.fail("add_file", { path: "/etc/hosts" })).toContain("protected folder");
+      expect(await agent.fail("add_file", { path: "/var/log/system.log" })).toContain(
+        "protected folder",
+      );
+    }
+
+    // Legitimate workspace and user tmp files still upload cleanly
+    expect((await agent.use("add_file", { path: allowedWorkFile })).markdown).toContain(
+      "[diagram.txt](/files/",
+    );
+    expect((await agent.use("add_file", { path: userTmpFile })).markdown).toContain(
+      "[output.txt](/files/",
+    );
+  });
+
+  it("opens upload targets with O_NOFOLLOW + fstat() + bounded descriptor reads", async () => {
+    const regular = join(dir, "safe.txt");
+    writeFileSync(regular, "hello world");
+    expect((await readRegularFileNoFollow(regular, regular, 1024)).toString("utf8")).toBe(
+      "hello world",
+    );
+
+    // Enforces size cap strictly via fstat() + bounded read
+    await expect(readRegularFileNoFollow(regular, regular, 5)).rejects.toThrow(/too large/i);
+
+    // Rejects directories cleanly via fstat().isFile()
+    const subDir = join(dir, "sub");
+    mkdirSync(subDir);
+    await expect(readRegularFileNoFollow(subDir, subDir, 1024)).rejects.toThrow(
+      `There is no file at ${subDir}.`,
+    );
+
+    if (process.platform !== "win32") {
+      // Directly refuses symlinks at open() via O_NOFOLLOW (zero TOCTOU symlink-swap window)
+      const sym = join(dir, "swapped-link.txt");
+      symlinkSync(regular, sym);
+      await expect(readRegularFileNoFollow(sym, sym, 1024)).rejects.toThrow(/symbolic link/i);
+    }
   });
 });
 
