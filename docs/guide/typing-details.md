@@ -37,12 +37,21 @@ If every word you type would be read as metadata (for example `tomorrow ~30m` wi
 
 ## Searching with `⌘K` (`Ctrl+K`)
 
-When searching items and pages, you can also narrow results right in the search box:
+When searching items, pages, and habits, you can also narrow results right in the search box (and in `b4work search`):
 
-- `in:<space>` — only items and pages in that Space (or `in:none` for items outside any Space)
-- `#<label>` — items with that label across Spaces (or combined with `in:<space>`)
-- `is:open` or `is:done` — only open or completed items
-- `priority:urgent`, `priority:high`, `priority:medium`, or `priority:low` — match a priority level
+- `in:<space>` — only items, pages, and habits in that Space (or `in:none` for entries outside any Space; repeat to match multiple Spaces)
+- `type:item`, `type:page`, or `type:habit` — show only items, pages, or habits
+- `#<label>` or `label:none` — items with a given label across Spaces (repeatable, or combined with `in:<space>`), or items with no label
+- `is:open`, `is:done`, `is:started`, `is:canceled`, `is:closed`, `is:blocked`, `is:unblocked`, `is:unscheduled`, or `is:quick` — filter items by open/finished state, blocker state, unscheduled items, or quick items (up to 15 minutes)
+- `status:backlog`, `status:todo`, `status:in-progress`, `status:done`, or `status:canceled` — match a status group (`status:for-later` and `status:started` also work)
+- `p1`–`p4` or `priority:urgent`, `priority:high`, `priority:medium`, `priority:low`, or `priority:none` — match one or more priority levels
+- `waiting:me`, `waiting:agent`, `waiting:other`, `waiting:date`, `waiting:any`, or `waiting:none` — filter by who the item is waiting on (`waiting:agent` applies when Agents is on)
+- `planned:none`, `planned:today`, `planned:week`, or `planned:after-week` — filter by planned schedule (also `scheduled:…`)
+- `due:overdue`, `due:today`, `due:week`, `due:month`, `due:any`, or `due:none` — filter by due date (`week` = next 7 days, `month` = next 30 days)
+- `estimate:15m`, `estimate:1h`, or `estimate:none` — filter by time estimate (also `est:…`)
+- `added:today`, `added:week`, or `added:month` — filter by when an item was added
+- `changed:today`, `changed:week`, `changed:month`, or `changed:stale` — filter by last change (`changed:stale` finds items not changed for 30 days)
+- `finished:today`, `finished:week`, or `finished:month` — filter by when an item was finished
 
 ---
 
