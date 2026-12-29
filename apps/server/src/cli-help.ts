@@ -90,6 +90,8 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
         "--space <name|none>": 'Move to this Space, or "none" for no Space',
         "--project <name|id|none>": 'Assign to this project, or "none" to clear',
         "--clear-project": "Remove from its project",
+        "--clear-parent": "Promote a subtask to a top-level item",
+        "--promote-subtasks": "Promote all direct subtasks to top-level items",
         "--status <name|kind>": "Change its status",
         "--priority <level>": "urgent, high, medium, low or none",
         "--today": "Plan it for today",

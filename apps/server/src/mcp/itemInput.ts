@@ -793,7 +793,6 @@ const ONLY_FOR_ONE_ITEM = [
   "agentRef",
   "links",
   "removeLinks",
-  "parentId",
   "blockedBy",
   "fields",
   "skipOccurrence",
@@ -902,6 +901,15 @@ export async function toUpdateCommands(
   if (single.length > 0) {
     throw new Error(`These can only be changed for one item at a time: ${single.join(", ")}.`);
   }
+  if (changes.parentId !== undefined && changes.parentId !== null) {
+    const nextParent = await findItem(api, changes.parentId);
+    for (const item of items) {
+      const effectiveSpaceId = spaceId === undefined ? item.spaceId : spaceId;
+      if (effectiveSpaceId !== nextParent.spaceId) {
+        throw new Error(crossSpaceSubtaskMessage(nextParent.spaceId, names));
+      }
+    }
+  }
   const hasNames = Boolean(
     changes.status ?? changes.project ?? changes.cycle ?? changes.addLabels ?? removeLabels[0],
   );
@@ -911,7 +919,9 @@ export async function toUpdateCommands(
   >();
   for (const item of items) {
     const space = hasNames ? spaceOf(item) : undefined;
-    const forSubtask = Boolean(changes.status) && item.parentId !== null;
+    const nextIsSubtask =
+      changes.parentId !== undefined ? changes.parentId !== null : item.parentId !== null;
+    const forSubtask = Boolean(changes.status) && nextIsSubtask;
     const key = `${space?.space.id ?? ""}:${forSubtask ? "sub" : "top"}`;
     const entry = groups.get(key);
     if (entry) entry.ids.push(item.id);
