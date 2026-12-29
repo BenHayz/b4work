@@ -666,7 +666,7 @@ export function OpenItem(props: {
         <ItemNotes
           value={state.contentMd}
           onChange={draft.writeText}
-          onSave={() => void saveText()}
+          onSave={() => draft.save()}
           todayKey={actions.todayKey}
           itemId={item.id}
           spaceId={item.spaceId}

@@ -7,7 +7,7 @@ export function ItemNotes(props: {
   value: string;
   onChange: (value: string) => void;
   /** Saves right away, rather than after a pause. */
-  onSave: () => void;
+  onSave: () => unknown;
   todayKey: string;
   itemId?: string;
   spaceId: string | null;
@@ -23,7 +23,9 @@ export function ItemNotes(props: {
     placeholder: "Add notes…",
     startLabel: "Add notes",
     editLabel: "Edit notes",
-    onLeave: props.onSave,
+    onLeave: () => {
+      void Promise.resolve(props.onSave()).catch(() => {});
+    },
   });
   return (
     <Section
