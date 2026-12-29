@@ -97,7 +97,10 @@ describe("The sample project", () => {
     let tickMs = Date.parse("2026-12-29T16:00:00.000Z");
     let advanceClock = false;
     const timedCore = new B4WorkCore(":memory:", {
-      clock: () => new Date(advanceClock ? (tickMs += 1) : tickMs),
+      clock: () => {
+        if (advanceClock) tickMs += 1;
+        return new Date(tickMs);
+      },
     });
     try {
       timedCore.completeOnboarding({ presetId: "life_os", seedStarterSpaces: true });
