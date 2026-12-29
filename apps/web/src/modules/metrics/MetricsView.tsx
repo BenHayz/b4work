@@ -387,7 +387,7 @@ export default function MetricsView(props: ModuleRouteProps) {
                 <option value={ALL_SPACES}>All Spaces</option>
                 {bootstrap.spaces.map(({ space }) => (
                   <option key={space.id} value={space.id}>
-                    {space.name}
+                    {space.archivedAt ? `${space.name} (archived)` : space.name}
                   </option>
                 ))}
                 <option value={NO_SPACE}>No Space</option>

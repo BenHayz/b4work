@@ -9,7 +9,7 @@ import {
   type StatusGroup,
 } from "@b4work/contracts";
 import { COLORS } from "@b4work/contracts/labels";
-import { formatRepeatRuleLabel } from "@b4work/contracts/recurrence";
+import { formatRepeatRuleDescription } from "@b4work/contracts/recurrence";
 import { STATUS_KINDS, subtaskStatusName } from "@b4work/contracts/statuses";
 import {
   computeLineDiff,
@@ -129,20 +129,31 @@ const NAME_QUERIES = {
 export type NameOf = (kind: keyof typeof NAME_QUERIES, id: string) => string;
 
 export function nameLookup(ctx: CoreContext): NameOf {
+  const cache = new Map<string, string>();
   return (kind, id) => {
+    const cacheKey = `${kind}:${id}`;
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) return cached;
     const row = ctx.conn.db.prepare(NAME_QUERIES[kind]).get(id) as { name: string } | undefined;
-    return row?.name ?? GONE;
+    const resolved = row?.name ?? GONE;
+    cache.set(cacheKey, resolved);
+    return resolved;
   };
 }
 
 /** Formats statuses by their plain subtask kind ("To do", "In progress", "Done", "Canceled"). */
 export function subtaskStatusLookup(ctx: CoreContext, base: NameOf): NameOf {
+  const cache = new Map<string, string>();
   return (kind, id) => {
     if (kind !== "status") return base(kind, id);
+    const cached = cache.get(id);
+    if (cached !== undefined) return cached;
     const row = ctx.conn.db.prepare('SELECT "group" FROM statuses WHERE id = ?').get(id) as
       | { group: StatusGroup }
       | undefined;
-    return row ? subtaskStatusName(row.group) : GONE;
+    const resolved = row ? subtaskStatusName(row.group) : GONE;
+    cache.set(id, resolved);
+    return resolved;
   };
 }
 
@@ -224,8 +235,7 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
     const rec = val as Record<string, unknown>;
     if (key === "repeatRule") {
       const rule = val as RepeatRule;
-      const label = formatRepeatRuleLabel({ ...rule, interval: rule.interval ?? 1 });
-      return rule.from === "completion" ? `${label}, counted from the day it is done` : label;
+      return formatRepeatRuleDescription({ ...rule, interval: rule.interval ?? 1 });
     }
     if (key === "requests") return "Chosen";
     if (key === "meta" && Array.isArray(rec.links)) {
@@ -566,7 +576,7 @@ export const NOT_IN_HISTORY = new Set([
  * What a change did to each field. Only fields with a name count: the rest are for B4Work itself,
  * such as the position in a list.
  */
-function describeEventChanges(
+export function describeEventChanges(
   ctx: CoreContext,
   event: EventLogEntry,
   nameOf: NameOf,
@@ -637,7 +647,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 /** Batch-loads parent titles for item and comment history entries without N+1 queries. */
-function loadHistoryParentTitles(
+export function loadHistoryParentTitles(
   ctx: CoreContext,
   events: readonly EventLogEntry[],
 ): Map<string, string> {

@@ -1,7 +1,6 @@
 import type { CycleWithProgress, Label, SpaceSavedView, Status } from "@b4work/contracts";
 import { ACTIVE_CYCLE_FILTER, NO_CYCLE_FILTER } from "@b4work/contracts/cycles";
 import { sanitizeLabelColor } from "@b4work/contracts/labels";
-import { countOf } from "@b4work/contracts/words";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -40,6 +39,15 @@ import {
   viewHasMissingRefs,
 } from "./spaceFilters.ts";
 import type { SaveViewNameResult, SpaceFiltersController } from "./useSpaceFilters.ts";
+import type { SpaceItemCounts } from "./useSpaceItems.ts";
+
+export function formatSpaceItemCounts(counts: SpaceItemCounts): string {
+  const parts: string[] = [];
+  if (counts.open > 0) parts.push(`${counts.open} open`);
+  if (counts.done > 0) parts.push(`${counts.done} done`);
+  if (counts.canceled > 0) parts.push(`${counts.canceled} canceled`);
+  return parts.length > 0 ? parts.join(" · ") : "0 items";
+}
 
 const NO_LABEL_VALUE = "__no_label__";
 
@@ -52,8 +60,8 @@ export function SpaceFilterBar(props: {
   cyclesEnabled?: boolean;
   cyclesLoaded?: boolean;
   showAgent: boolean;
-  /** How many items match. Views that load their own items don't say. */
-  count?: number;
+  /** How many open and finished items match. Views that load their own items don't say. */
+  counts?: SpaceItemCounts;
   optionsRef: (element: HTMLElement | null) => void;
 }) {
   const { filtering, cycles = [], cyclesEnabled = false, cyclesLoaded = false } = props;
@@ -114,9 +122,9 @@ export function SpaceFilterBar(props: {
           cyclesLoaded={cyclesLoaded}
         />
         <div className="ml-auto flex items-center gap-2">
-          {props.count !== undefined && (
-            <span aria-live="polite" className="shrink-0 text-xs text-ink-muted">
-              {countOf(props.count, "item")}
+          {props.counts !== undefined && (
+            <span aria-live="polite" className="shrink-0 text-xs text-ink-muted tabular-nums">
+              {formatSpaceItemCounts(props.counts)}
             </span>
           )}
           <div ref={props.optionsRef} className="contents" />

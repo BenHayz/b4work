@@ -123,6 +123,7 @@ export function listHydratedPins(
       const item = ctx.getItem(ref.id);
       if (!item || item.archivedAt !== null) continue;
       const sp = item.spaceId ? (spaceMap.get(item.spaceId) ?? null) : null;
+      if (sp?.archivedAt !== null && sp !== null) continue;
       result.push({
         entityType: "item",
         id: item.id,
@@ -139,6 +140,7 @@ export function listHydratedPins(
       if (!page) continue;
       if (!isPageVisibleForPin(ctx, page.spaceId)) continue;
       const sp = page.spaceId ? (spaceMap.get(page.spaceId) ?? null) : null;
+      if (sp?.archivedAt !== null && sp !== null) continue;
       result.push({
         entityType: "page",
         id: page.id,
@@ -201,10 +203,15 @@ function pruneDeadPinRefs(ctx: CoreContext, refs: readonly RawPinRef[]): RawPinR
   return refs.filter((r) => {
     if (r.entityType === "item") {
       const it = ctx.getItem(r.id);
-      return Boolean(it && it.archivedAt === null);
+      if (!it || it.archivedAt !== null) return false;
+      if (it.spaceId && ctx.getSpace(it.spaceId)?.archivedAt !== null) return false;
+      return true;
     }
     if (r.entityType === "page") {
-      return Boolean(ctx.getPage(r.id));
+      const pg = ctx.getPage(r.id);
+      if (!pg) return false;
+      if (pg.spaceId && ctx.getSpace(pg.spaceId)?.archivedAt !== null) return false;
+      return true;
     }
     if (BUILTIN_SMART_VIEW_BY_ID.has(r.id)) return true;
     const sv = getSmartView(ctx, r.id);
@@ -260,11 +267,17 @@ export function togglePin(
         if (item.archivedAt !== null) {
           throw new B4WorkError("VALIDATION", "Cannot pin an archived item");
         }
+        if (item.spaceId && ctx.getSpace(item.spaceId)?.archivedAt !== null) {
+          throw new B4WorkError("VALIDATION", "Cannot pin an item in an archived Space");
+        }
         targetTitle = item.title;
       } else if (input.entityType === "page") {
         const page = ctx.getPage(input.id);
         if (!page) {
           throw new B4WorkError("NOT_FOUND", `Page not found: ${input.id}`);
+        }
+        if (page.spaceId && ctx.getSpace(page.spaceId)?.archivedAt !== null) {
+          throw new B4WorkError("VALIDATION", "Cannot pin a page in an archived Space");
         }
         if (!isPageVisibleForPin(ctx, page.spaceId)) {
           const pagesMode =
@@ -416,10 +429,16 @@ export function applyPinPatchReverse(
     if (item.archivedAt !== null) {
       throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: it is archived.`);
     }
+    if (item.spaceId && ctx.getSpace(item.spaceId)?.archivedAt !== null) {
+      throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: its Space is archived.`);
+    }
   } else if (entityType === "page") {
     const page = ctx.getPage(id);
     if (!page) {
       throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: it is in the Trash.`);
+    }
+    if (page.spaceId && ctx.getSpace(page.spaceId)?.archivedAt !== null) {
+      throw new B4WorkError("CONFLICT", `Can't pin "${title}" back: its Space is archived.`);
     }
     if (!isPageVisibleForPin(ctx, page.spaceId)) {
       const pagesMode =

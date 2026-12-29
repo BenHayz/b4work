@@ -42,6 +42,7 @@ import { keepPage, lastEditQuery, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { isFindBarOpen, isModalOrDialogOpen } from "../../lib/shortcutState.ts";
 import { resolveShortcutKey } from "../../lib/shortcuts.ts";
+import { pickableSpaces } from "../../lib/spaces.ts";
 import type { DraftState } from "../../lib/textDraft.ts";
 import { useCopyText } from "../../lib/useCopyText.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
@@ -666,17 +667,24 @@ function SpaceMenu(props: {
   onChange: (spaceId: string | null) => void;
 }) {
   const { spaceId } = props.page;
-  const choices = props.spaces.filter(
+  const choices = pickableSpaces(props.spaces, spaceId).filter(
     ({ space, modules }) =>
       space.id === spaceId ||
       modules.some(({ manifest, effectiveEnabled }) => manifest.id === "pages" && effectiveEnabled),
   );
   if (choices.length === 0) return null;
+  const currentSpace = choices.find(({ space }) => space.id === spaceId)?.space;
   return (
     <Menu
       tool
       label="Space"
-      value={choices.find(({ space }) => space.id === spaceId)?.space.name ?? "No Space"}
+      value={
+        currentSpace
+          ? currentSpace.archivedAt
+            ? `${currentSpace.name} (archived)`
+            : currentSpace.name
+          : "No Space"
+      }
       groups={[
         {
           entries: [
@@ -685,8 +693,8 @@ function SpaceMenu(props: {
               checked: spaceId === null,
               onSelect: () => props.onChange(null),
             },
-            ...choices.map(({ space: { id, name, color } }) => ({
-              label: name,
+            ...choices.map(({ space: { id, name, color, archivedAt } }) => ({
+              label: archivedAt ? `${name} (archived)` : name,
               color,
               checked: spaceId === id,
               onSelect: () => props.onChange(id),

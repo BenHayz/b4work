@@ -14,6 +14,7 @@ import {
   BLOCKED_STATES,
   DUE_WINDOWS,
   ESTIMATE_FILTERS,
+  filterIncludesClosed,
   matchesItemFilter,
   PLANNED_WINDOWS,
   readSpaceSavedViews,
@@ -196,6 +197,11 @@ function toUnifiedFilter(filters: SpaceFilters): UnifiedItemFilter {
     blockedState: filters.blockedState,
     includeCompleted: filters.showCompleted,
   };
+}
+
+/** Whether finished/closed items are allowed through the active Space filters. */
+export function showsClosed(filters: SpaceFilters, closedStatusIds?: ReadonlySet<string>): boolean {
+  return filterIncludesClosed(toUnifiedFilter(filters), closedStatusIds);
 }
 
 /**

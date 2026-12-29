@@ -1,15 +1,41 @@
-import type { AgentBatchSummary, EventLogEntry, HistoryEntry, TrashEntry } from "@b4work/contracts";
+import type {
+  AgentBatchSummary,
+  BatchEventEntry,
+  EventLogEntry,
+  HistoryEntry,
+  TrashEntry,
+} from "@b4work/contracts";
 import { resolveEffectiveModules } from "@b4work/modules";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BulkChangeList, useBulkChanges } from "../history/BulkChanges.tsx";
 import { HistoryView } from "../history/HistoryView.tsx";
+import { AGENTS_LAST_VISIT_STORAGE_KEY, useAgentsLastVisit } from "../lib/agentVisit.ts";
 import { api } from "../lib/api.ts";
 import { ToastProvider } from "../lib/toast.tsx";
 
 vi.mock("@tanstack/react-router", () => ({
-  Link: ({ children }: { children: ReactNode }) => <a href="/activity">{children}</a>,
+  Link: ({
+    children,
+    to,
+    search,
+  }: {
+    children: ReactNode;
+    to?: string;
+    search?: Record<string, unknown> | ((prev: Record<string, unknown>) => Record<string, unknown>);
+  }) => {
+    const resolvedSearch = typeof search === "function" ? search({}) : search;
+    const qs = new URLSearchParams();
+    if (resolvedSearch) {
+      for (const [k, v] of Object.entries(resolvedSearch)) {
+        if (v !== undefined && v !== null) qs.set(k, String(v));
+      }
+    }
+    const href = `${to ?? "/activity"}${qs.size > 0 ? `?${qs.toString()}` : ""}`;
+    return <a href={href}>{children}</a>;
+  },
 }));
 
 const entry = (overrides: Partial<HistoryEntry> = {}): HistoryEntry => ({
@@ -37,7 +63,7 @@ const event = (overrides: Partial<EventLogEntry> = {}): EventLogEntry => {
   return { ...rest, patchBefore: null, patchAfter: null, ...overrides };
 };
 
-function showHistory(section?: string) {
+function showHistory(section?: string, opts?: { threadId?: string; batchId?: string }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const modules = resolveEffectiveModules([
     {
@@ -52,7 +78,12 @@ function showHistory(section?: string) {
   render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <HistoryView modules={modules} section={section} />
+        <HistoryView
+          modules={modules}
+          section={section}
+          threadId={opts?.threadId}
+          batchId={opts?.batchId}
+        />
       </ToastProvider>
     </QueryClientProvider>,
   );
@@ -182,6 +213,8 @@ describe("History", () => {
     showHistory("bulk");
 
     await screen.findByText('Created task "One" (+2 more)');
+    expect(screen.queryByText('Created task "Three"')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show the changes" }));
     expect(screen.getByText('Created task "Three"')).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^Undo all/ }));
     await screen.findByText("Undid 3 changes");
@@ -457,5 +490,224 @@ describe("History", () => {
     await waitFor(() => expect(redact).toHaveBeenCalledWith("ev-notes"));
     const notice = await screen.findByRole("status");
     expect(notice.textContent).toContain("1 earlier backup on this computer still has it.");
+  });
+
+  it("shows single-change details inline with Undo (not Undo all), per-change Undo/Redo, 21st+ changes, page clicks, chat History link, and New since last visit (#144)", async () => {
+    window.localStorage.clear();
+    const makeBatchEvent = (overrides: Partial<BatchEventEntry> = {}): BatchEventEntry => ({
+      ...event(),
+      actorType: "agent",
+      actorId: "claude-code",
+      threadId: "chat-99",
+      changes: [],
+      ...overrides,
+    });
+
+    const singleBatch: AgentBatchSummary = {
+      batchId: "b-single",
+      actorType: "agent",
+      actorId: "claude-code",
+      threadId: "chat-single",
+      eventCount: 1,
+      undoableCount: 1,
+      redoableCount: 0,
+      isFullyUndone: false,
+      summary: 'Archived "Winter newsletter"',
+      firstCreatedAt: "2026-12-29T02:10:00.000Z",
+      lastCreatedAt: "2026-12-29T02:10:00.000Z",
+      events: [
+        makeBatchEvent({
+          id: "ev-single",
+          entityId: "mail-1",
+          summary: 'Archived "Winter newsletter"',
+          changes: [{ field: "archivedAt", label: "State", before: "Active", after: "Archived" }],
+        }),
+      ],
+    };
+
+    const manyEvents: BatchEventEntry[] = [
+      makeBatchEvent({
+        id: "ev-1",
+        entityId: "item-1",
+        summary: 'Moved "Order bags" to Shop',
+        changes: [
+          { field: "spaceId", label: "Space", before: null, after: "Shop" },
+          { field: "scheduledFor", label: "Scheduled", before: null, after: "2026-12-29" },
+        ],
+      }),
+      makeBatchEvent({
+        id: "ev-page",
+        action: "page.created",
+        entityType: "page",
+        entityId: "page-shelf",
+        spaceId: "shop-id",
+        summary: 'Created page "Shelf plan"',
+        changes: [],
+      }),
+      makeBatchEvent({
+        id: "ev-undone",
+        entityId: "item-undone",
+        summary: 'Archived "Coffee machine"',
+        isUndone: true,
+        undoable: false,
+        undoEventId: "ev-undo-coffee",
+        changes: [{ field: "archivedAt", label: "State", before: "Active", after: "Archived" }],
+      }),
+      ...Array.from({ length: 20 }, (_, i) =>
+        makeBatchEvent({
+          id: `ev-extra-${i + 4}`,
+          entityId: `item-extra-${i + 4}`,
+          summary: `Changed "Item #${i + 4}"`,
+          changes: [{ field: "priority", label: "Priority", before: "none", after: "low" }],
+        }),
+      ),
+    ];
+
+    const multiBatch: AgentBatchSummary = {
+      batchId: "b-many",
+      actorType: "agent",
+      actorId: "claude-code",
+      threadId: "chat-99",
+      eventCount: manyEvents.length,
+      undoableCount: manyEvents.length - 1,
+      redoableCount: 1,
+      isFullyUndone: false,
+      summary: "Archived 1, added 1, changed 21",
+      firstCreatedAt: "2026-12-28T15:00:00.000Z",
+      lastCreatedAt: "2026-12-28T15:00:00.000Z",
+      events: manyEvents,
+    };
+
+    vi.spyOn(api, "listBatches").mockResolvedValue({ batches: [singleBatch, multiBatch] });
+    const undoEventSpy = vi.spyOn(api, "undoEvent").mockResolvedValue({
+      event: event({ id: "u-1", summary: 'Undid: Moved "Order bags" to Shop' }),
+      keptCount: 0,
+    });
+    const onOpenItem = vi.fn();
+    const onOpenPage = vi.fn();
+
+    // Previous visit was before the overnight batch (singleBatch) and after multiBatch
+    window.localStorage.setItem(
+      AGENTS_LAST_VISIT_STORAGE_KEY,
+      JSON.stringify({ global: "2026-12-28T22:00:00.000Z" }),
+    );
+
+    function Harness() {
+      const found = useBulkChanges({ actorType: "agent" });
+      const lastVisit = useAgentsLastVisit({
+        isLoaded: Boolean(found.data),
+        latestAt: found.data?.batches[0]?.lastCreatedAt ?? null,
+      });
+      return (
+        <BulkChangeList
+          found={found}
+          empty="Nothing yet."
+          newSince={lastVisit}
+          onOpenItem={onOpenItem}
+          onOpenPage={onOpenPage}
+        />
+      );
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ToastProvider>
+          <Harness />
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+
+    // 1. New-since-last-visit indicator marks only the overnight batch
+    await screen.findByText("1 new since your last visit");
+    expect(screen.getAllByText("New")).toHaveLength(1);
+
+    // 2. Single-change row shows before/after details immediately and labels button "Undo" (not "Undo all")
+    const singleRow = screen.getByText('Archived "Winter newsletter"').closest("li");
+    expect(singleRow?.textContent).toContain("State: Active → Archived");
+    expect(
+      screen.getByRole("button", { name: 'Undo: Archived "Winter newsletter"' }).textContent,
+    ).toBe("Undo");
+    expect(
+      screen.queryByRole("button", { name: 'Undo all: Archived "Winter newsletter"' }),
+    ).toBeNull();
+
+    // 3. History of this chat links carry the chat's threadId
+    const chatLinks = screen.getAllByRole<HTMLAnchorElement>("link", {
+      name: "History of this chat",
+    });
+    expect(chatLinks.map((a) => a.getAttribute("href"))).toEqual([
+      "/activity?thread=chat-single",
+      "/activity?thread=chat-99",
+    ]);
+
+    // 4. Multi-change row keeps details unmounted until expanded, then shows FieldChanges, clickable pages, per-change Undo/Redo, and 21st+ reveal
+    expect(screen.queryByText('Moved "Order bags" to Shop')).toBeNull();
+    fireEvent.click(screen.getByText("Show the changes"));
+    const orderRow = screen.getByText('Moved "Order bags" to Shop').closest("li");
+    expect(orderRow?.textContent).toContain("Space: Shop");
+    expect(orderRow?.textContent).toContain("Scheduled: Tue, Dec 29");
+
+    // Click page to open it with its Space ID
+    fireEvent.click(screen.getByRole("button", { name: 'Created page "Shelf plan"' }));
+    expect(onOpenPage).toHaveBeenCalledWith("page-shelf", "shop-id");
+
+    // Click single-change Undo on just one change in the multi-change batch
+    fireEvent.click(screen.getByRole("button", { name: 'Undo: Moved "Order bags" to Shop' }));
+    await waitFor(() => expect(undoEventSpy).toHaveBeenCalledWith("ev-1"));
+
+    // Already-undone change inside Show the changes offers single-change Redo
+    fireEvent.click(screen.getByRole("button", { name: 'Redo: Archived "Coffee machine"' }));
+    await waitFor(() => expect(undoEventSpy).toHaveBeenCalledWith("ev-undo-coffee"));
+
+    // 21st+ changes are hidden behind a working button, then revealed
+    expect(screen.queryByText('Changed "Item #23"')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all 23 changes" }));
+    expect(screen.getByText('Changed "Item #23"')).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(screen.queryByText('Changed "Item #23"')).toBeNull();
+
+    // 5. After the visit watermark persists, returning on a later visit clears the "New" mark
+    await waitFor(() => {
+      const saved = JSON.parse(
+        window.localStorage.getItem(AGENTS_LAST_VISIT_STORAGE_KEY) ?? "{}",
+      ) as Record<string, string>;
+      expect(saved.global && saved.global >= "2026-12-29T02:10:00.000Z").toBe(true);
+    });
+    view.unmount();
+
+    const client2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client2}>
+        <ToastProvider>
+          <Harness />
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByText('Archived "Winter newsletter"');
+    expect(screen.queryByText(/new since your last visit/)).toBeNull();
+    expect(screen.queryByText("New")).toBeNull();
+    window.localStorage.clear();
+  });
+
+  it("filters History to a single chat when opened with threadId and offers Show all history (#144)", async () => {
+    const list = vi.spyOn(api, "listHistory").mockResolvedValue({
+      entries: [
+        entry({
+          id: "chat-ev-1",
+          actorType: "agent",
+          actorId: "claude-code",
+          threadId: "chat-99",
+          summary: 'Finished "Count the stock"',
+        }),
+      ],
+    });
+    showHistory(undefined, { threadId: "chat-99" });
+
+    await screen.findByText('Finished "Count the stock"');
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ threadId: "chat-99" }));
+    expect(screen.getByText("Showing changes from this Claude Code chat.")).toBeTruthy();
+    const clearLink = screen.getByRole<HTMLAnchorElement>("link", { name: "Show all history" });
+    expect(clearLink.getAttribute("href")).toBe("/activity");
   });
 });

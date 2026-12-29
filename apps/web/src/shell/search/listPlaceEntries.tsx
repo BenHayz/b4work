@@ -3,6 +3,7 @@ import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
 import { RefreshCw } from "lucide-react";
 import { isModuleOn, isModuleOnAnywhere } from "../../lib/modules.ts";
 import { listPlaces, type Place } from "../../lib/places.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import { readSavedViewsFromSettings } from "../../modules/board/spaceFilters.ts";
 import { spaceTabs } from "../../modules/registry.ts";
 import { PlaceIcon } from "../../ui/PlaceIcon.tsx";
@@ -36,7 +37,7 @@ function listInnerPlaces(bootstrap: BootstrapPayload): Place[] {
       icon: RefreshCw,
       words: "sprint",
     })),
-    ...spaces.flatMap((entry) =>
+    ...activeSpaces(spaces).flatMap((entry) =>
       isModuleOn(entry, "board")
         ? readSavedViewsFromSettings(entry.space.settings).map((view) => ({
             id: `space-view:${entry.space.id}:${view.id}`,
@@ -49,7 +50,7 @@ function listInnerPlaces(bootstrap: BootstrapPayload): Place[] {
           }))
         : [],
     ),
-    ...spaces.flatMap((entry) =>
+    ...activeSpaces(spaces).flatMap((entry) =>
       spaceTabs(entry).map(({ id, label, icon }) => ({
         id: `tab:${entry.space.id}:${id}`,
         name: label,

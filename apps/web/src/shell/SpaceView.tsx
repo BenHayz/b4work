@@ -1,14 +1,22 @@
-import type { BootstrapPayload, Label, PinnedEntry, SpaceWithMeta } from "@b4work/contracts";
+import type {
+  BootstrapPayload,
+  Label,
+  PinnedEntry,
+  SpaceWithMeta,
+  Status,
+} from "@b4work/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Settings2 } from "lucide-react";
+import { Archive, ArchiveRestore, Settings2 } from "lucide-react";
 import { Suspense, startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
-import { useTodayDateKey } from "../lib/date.ts";
+import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/date.ts";
 import { readItemTemplates } from "../lib/itemTemplates.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { readStored, writeStored } from "../lib/useStoredState.ts";
 import { AddItemForm } from "../modules/board/AddItemForm.tsx";
+import { ArchiveDoneDialog } from "../modules/board/ArchiveDoneDialog.tsx";
 import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
 import { NO_FILTERS } from "../modules/board/spaceFilters.ts";
 import { useSpaceFilters } from "../modules/board/useSpaceFilters.ts";
@@ -43,6 +51,10 @@ export function SpaceView(props: {
   onOpenItem: (itemId: string) => void;
 }) {
   const { space, statuses, modules } = props.entry;
+  const { save: saveSpace, isPending: isSavingSpace } = useSaveSpace(space);
+  const archivedDay = space.archivedAt
+    ? formatHumanDateKey(getLocalDateKey(new Date(space.archivedAt)))
+    : null;
   const itemTemplates = useMemo(() => readItemTemplates(space), [space]);
   const labels = useMemo(
     () => (props.labels ?? []).filter((l) => l.spaceId === null || l.spaceId === space.id),
@@ -103,6 +115,14 @@ export function SpaceView(props: {
     () => new Map(statuses.map((st) => [st.id, st.group])),
     [statuses],
   );
+  const doneStatusIds = useMemo(
+    () => new Set(statuses.filter((st) => st.group === "done").map((st) => st.id)),
+    [statuses],
+  );
+
+  const [showOlderForSpaceId, setShowOlderForSpaceId] = useState<string | null>(null);
+  const showOlderCompleted = showOlderForSpaceId === space.id;
+  const [archiveStatus, setArchiveStatus] = useState<Status | null>(null);
 
   const cyclesQuery = useQuery({
     queryKey: queryKeys.spaceCycles(space.id),
@@ -122,6 +142,8 @@ export function SpaceView(props: {
     {
       allowSubtasks: activeViewId === "list" || activeViewId === "table",
       statusGroupById,
+      doneStatusIds,
+      showOlderCompleted,
       cycles: cyclesEnabled && cyclesQuery.isSuccess ? cycles : undefined,
     },
   );
@@ -158,6 +180,33 @@ export function SpaceView(props: {
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <header className="space-y-3">
+        {Boolean(space.archivedAt) && (
+          <div
+            role="note"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 text-xs text-ink-secondary"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Archive className="h-4 w-4 shrink-0 text-ink-muted" />
+              <span>
+                Archived{archivedDay ? ` on ${archivedDay}` : ""}. Hidden from the sidebar and Space
+                pickers; its finished work and pages stay in Metrics and search.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isSavingSpace}
+              onClick={() => {
+                saveSpace({ archivedAt: null }, `Unarchived the Space “${space.name}”`).catch(
+                  () => {},
+                );
+              }}
+              className={SECONDARY_BUTTON}
+            >
+              <ArchiveRestore className="h-3.5 w-3.5" />
+              Unarchive
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <h1 className="flex items-center gap-2.5 text-xl font-semibold text-ink-primary">
@@ -238,12 +287,12 @@ export function SpaceView(props: {
           cyclesEnabled={cyclesEnabled}
           cyclesLoaded={cyclesLoaded}
           showAgent={agentsEnabled}
-          count={showsItems && found.isLoaded ? found.count : undefined}
+          counts={showsItems && found.isLoaded ? found.counts : undefined}
           optionsRef={setOptionsSlot}
         />
       )}
 
-      {showsItems && found.isLoaded && (found.remaining > 0 || found.retry) && (
+      {showsItems && found.isLoaded && (found.hasMissingOpenItems || found.retry) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink-secondary">
           <span>
             Showing {found.items.length} of {found.count} items
@@ -308,6 +357,13 @@ export function SpaceView(props: {
               pins={props.pins}
               items={found.items}
               groupCounts={found.groupCounts}
+              hiddenCompletedCount={found.hiddenCompletedCount}
+              hiddenCompletedByStatus={found.hiddenCompletedByStatus}
+              recentCompletedCutoff={found.recentCompletedCutoff}
+              showOlderCompleted={showOlderCompleted}
+              onShowOlderCompleted={() => setShowOlderForSpaceId(space.id)}
+              onArchiveDone={setArchiveStatus}
+              hasLoadError={Boolean(found.retry)}
               onLoadGroupMore={found.loadGroupMore}
               isLoadingMore={found.isLoadingMore}
               loadingGroupKeys={found.loadingGroupKeys}
@@ -345,6 +401,14 @@ export function SpaceView(props: {
             {found.isLoadingMore ? "Loading..." : `Load next ${Math.min(200, found.remaining)}`}
           </button>
         </div>
+      )}
+
+      {archiveStatus && (
+        <ArchiveDoneDialog
+          entry={props.entry}
+          status={archiveStatus}
+          onClose={() => setArchiveStatus(null)}
+        />
       )}
     </div>
   );

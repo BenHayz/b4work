@@ -50,10 +50,22 @@ function mergePages(
   const seenIds = new Set<string>();
   let latest: ItemPage | undefined;
   let groupCounts: ItemGroupCounts | undefined;
+  let openCount: number | undefined;
+  let doneCount: number | undefined;
+  let canceledCount: number | undefined;
+  let hiddenCompletedCount: number | undefined;
+  let hiddenCompletedByStatus: Record<string, number> | undefined;
   for (const { data } of mainPages) {
     if (data !== undefined) {
       latest = data;
       if (data.groupCounts !== undefined) groupCounts = data.groupCounts;
+      if (data.openCount !== undefined) openCount = data.openCount;
+      if (data.doneCount !== undefined) doneCount = data.doneCount;
+      if (data.canceledCount !== undefined) canceledCount = data.canceledCount;
+      if (data.hiddenCompletedCount !== undefined) hiddenCompletedCount = data.hiddenCompletedCount;
+      if (data.hiddenCompletedByStatus !== undefined) {
+        hiddenCompletedByStatus = data.hiddenCompletedByStatus;
+      }
       for (const item of data.items) seenIds.add(item.id);
     }
   }
@@ -95,6 +107,11 @@ function mergePages(
   return {
     items: [...itemById.values()],
     total,
+    openCount,
+    doneCount,
+    canceledCount,
+    hiddenCompletedCount,
+    hiddenCompletedByStatus,
     /** How many are not loaded yet. */
     remaining,
     groupCounts,
@@ -239,6 +256,11 @@ export function useItemPages(options: {
   return {
     items: found.items,
     total: found.total,
+    openCount: found.openCount,
+    doneCount: found.doneCount,
+    canceledCount: found.canceledCount,
+    hiddenCompletedCount: found.hiddenCompletedCount,
+    hiddenCompletedByStatus: found.hiddenCompletedByStatus,
     remaining: found.remaining,
     groupCounts: found.groupCounts,
     subtaskCounts: found.subtaskCounts,

@@ -175,7 +175,7 @@ export function listOldLaterItems(
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
-         AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (s.deleted_at IS NULL AND s.archived_at IS NULL))
          AND ${IS_OPEN_SQL}
          AND i.waiting_on = 'date'
          AND i.scheduled_for IS NULL
@@ -267,7 +267,7 @@ function listStuckItems(
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
-         AND s.deleted_at IS NULL
+         AND (i.space_id IS NULL OR (s.deleted_at IS NULL AND s.archived_at IS NULL))
          AND ${IS_OPEN_SQL}
          AND (i.waiting_on IN ('agent', 'other')
            OR (i.waiting_on IS NULL AND st."group" = 'in_progress'))

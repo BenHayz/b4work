@@ -70,12 +70,16 @@ export interface ListItemsFilter {
   /** Local days, the last one included. */
   completedFrom?: string;
   completedTo?: string;
+  /** Local day: keeps open items (`completed_at IS NULL`) and completed items finished on or after this day. */
+  recentCompletedFrom?: string;
   waitingOn?: WaitingOnQuery | readonly WaitingOnQuery[];
   unscheduled?: boolean;
   /** Only what comes back after it is done. */
   repeating?: boolean;
   includeArchived?: boolean;
   archivedOnly?: boolean;
+  /** Include items from archived Spaces even when `spaceId` is not explicitly set. */
+  includeArchivedSpaces?: boolean;
   includeCompleted?: boolean;
   unblockedOnly?: boolean;
   blockedOnly?: boolean;
@@ -100,6 +104,8 @@ export interface ListPagesFilter {
   kind?: PageKind;
   dateKey?: string;
   linkedItemId?: string;
+  /** Include pages from archived Spaces even when `spaceId` is not explicitly set. */
+  includeArchivedSpaces?: boolean;
   q?: string;
   titleExact?: string;
   titleContains?: string;
@@ -146,6 +152,8 @@ export interface ItemUpdateEffects {
     scheduledFor: string | null;
     dueAt: string | null;
   };
+  /** True when completing a repeating item reached its end (`count` or `until`) so no next occurrence was made. */
+  lastOccurrence?: boolean;
   /** Populated when a targeted find/replaceWith edit updated an item's description. */
   textEdit?: TextEditEffect;
 }

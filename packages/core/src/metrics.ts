@@ -495,7 +495,13 @@ export function summarizeRange(
       const totals = spaceStats.get(space?.id ?? null);
       if (!totals || (totals.itemsDone === 0 && totals.focusMinutes === 0)) return null;
       return {
-        space: space && { id: space.id, name: space.name, slug: space.slug, color: space.color },
+        space: space && {
+          id: space.id,
+          name: space.name,
+          slug: space.slug,
+          color: space.color,
+          archivedAt: space.archivedAt,
+        },
         ...totals,
       };
     })

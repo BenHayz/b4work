@@ -61,12 +61,18 @@ export function SmartViewEditor(props: {
   const selectedRealSpaceIds = filter.spaceIds.filter(
     (id): id is string => id !== null && spaceNames.has(id),
   );
+  const selectedSpaceIdSet = new Set(selectedRealSpaceIds);
+  const archivedSpaceIds = new Set(
+    props.spaces.filter(({ space }) => Boolean(space.archivedAt)).map(({ space }) => space.id),
+  );
   const spaceOptions = [
-    ...props.spaces.map(({ space }) => ({
-      value: space.id,
-      label: space.name,
-      color: space.color,
-    })),
+    ...props.spaces
+      .filter(({ space }) => !space.archivedAt || selectedSpaceIdSet.has(space.id))
+      .map(({ space }) => ({
+        value: space.id,
+        label: space.archivedAt ? `${space.name} (archived)` : space.name,
+        color: space.color,
+      })),
     { value: NO_SPACE_VALUE, label: "No Space" },
   ];
   const chosenSpaces = filter.spaceIds
@@ -76,8 +82,9 @@ export function SmartViewEditor(props: {
   const eligibleLabels = props.labels.filter(
     (label) =>
       label.spaceId === null ||
-      selectedRealSpaceIds.length === 0 ||
-      selectedRealSpaceIds.includes(label.spaceId),
+      (selectedRealSpaceIds.length === 0
+        ? !archivedSpaceIds.has(label.spaceId) || filter.labelIds.includes(label.id)
+        : selectedRealSpaceIds.includes(label.spaceId)),
   );
   const labelOptions = [
     ...eligibleLabels.map((label) => ({
@@ -209,7 +216,6 @@ export function SmartViewEditor(props: {
           className={FIELD}
         />
       </label>
-
       {isSpaceDeleted && (
         <div className="flex flex-wrap items-center gap-2 text-warning">
           <p>

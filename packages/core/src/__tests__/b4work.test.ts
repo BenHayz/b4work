@@ -2339,6 +2339,7 @@ describe("B4WorkCore (hardened)", () => {
           requestedBy: "planner-bot",
         },
         execProposal,
+        { prevalidate: false },
       );
       expect(crossParentOut.autoApproved).toBe(false);
       expect(crossParentOut.proposal.status).toBe("pending");
@@ -2382,6 +2383,7 @@ describe("B4WorkCore (hardened)", () => {
           requestedBy: "planner-bot",
         },
         execProposal,
+        { prevalidate: false },
       );
       expect(failOut.autoApproved).toBe(false);
       expect(failOut.proposal.status).toBe("failed");
@@ -4865,10 +4867,10 @@ describe("B4WorkCore (hardened)", () => {
     const it1 = core.createItem({ spaceId: sp.space.id, title: "RedoTest" });
     core.updateItem(it1.id, { title: "RedoEdited" });
     const u1 = core.undoLatestUserAction();
-    expect(u1?.events[0]?.summary).toBe('Undid: Updated "RedoEdited"');
+    expect(u1?.events[0]?.summary).toBe('Undid: Renamed "RedoEdited"');
     expect(core.getItem(it1.id)?.title).toBe("RedoTest");
     const r1 = core.redoLatestUserAction();
-    expect(r1?.events[0]?.summary).toBe('Redid: Updated "RedoEdited"');
+    expect(r1?.events[0]?.summary).toBe('Redid: Renamed "RedoEdited"');
     expect(core.getItem(it1.id)?.title).toBe("RedoEdited");
     // Pressing Redo a second time MUST return null and keep "RedoEdited"!
     expect(core.redoLatestUserAction()).toBeNull();

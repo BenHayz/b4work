@@ -11,6 +11,14 @@ import {
 import { MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES, PAGE_TEMPLATE_ICON_IDS } from "./pageTemplates.ts";
 import { MAX_SPACE_AGENT_INSTRUCTIONS_LEN } from "./promptBuilder.ts";
 import { PROPOSAL_DIFF_ACTIONS } from "./proposalSummary.ts";
+import {
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
+  REPEAT_FREQUENCIES,
+  REPEAT_WEEKDAYS,
+  validateRepeatRule,
+} from "./recurrence.ts";
 import { REMINDER_TIME_RE } from "./reminders.ts";
 import { STANDING_ORDER_ALLOWED_COMMANDS } from "./standingOrders.ts";
 import { REVIEWED_WEEKS } from "./weeklyReview.ts";
@@ -198,17 +206,38 @@ export {
 } from "./quickParse.ts";
 export {
   appendSentence,
+  comingDates,
   computeNextOccurrenceDate,
+  describeMonthPosition,
   effectiveMonthlyAnchorDay,
   formatBulkEndedRepeatNote,
+  formatOrdinalDay,
+  formatRepeatBreakRange,
+  formatRepeatIntervalLabel,
+  formatRepeatRuleDescription,
   formatRepeatRuleLabel,
   formatSingleEndedRepeatNote,
+  isCalendarAnchoredRepeatRule,
+  isKnownRepeatFrequency,
+  MAX_REPEAT_BREAKS,
+  MAX_REPEAT_COUNT,
+  MAX_REPEAT_INTERVAL,
   type NextOccurrenceResult,
   nextOccurrenceForItem,
+  REPEAT_FREQUENCIES,
+  REPEAT_MONTH_WEEKS,
+  REPEAT_WEEKDAYS,
   type RecurringItemLike,
+  type RepeatBreak,
+  type RepeatMonthWeek,
+  type RepeatMonthWeekday,
   type RepeatRuleLike,
+  type RepeatRuleValidationResult,
+  type RepeatWeekday,
   rememberedMonthlyAnchorDay,
   shiftIsoByDays,
+  validateRepeatRule,
+  weekdayOfDateKey,
 } from "./recurrence.ts";
 export {
   DEFAULT_REMINDER_SETTINGS,
@@ -593,8 +622,10 @@ export const SpaceSchema = z.object({
   color: z.string(),
   template: SpaceTemplateSchema,
   repoPath: z.string().nullable(),
+  position: z.number().int().min(0),
   settings: z.record(z.string(), z.unknown()),
   version: z.number().int(),
+  archivedAt: z.string().nullable(),
   deletedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -799,10 +830,17 @@ export const UpdateSpaceInputSchema = z.object({
   icon: z.string().max(32).optional(),
   color: z.string().max(32).optional(),
   repoPath: z.string().trim().min(1).nullable().optional(),
+  archivedAt: IsoTimestampSchema.nullable().optional(),
   settings: SpaceSettingsPatchSchema.optional(),
   expectedVersion: z.number().int().positive().optional(),
 });
 export type UpdateSpaceInput = z.infer<typeof UpdateSpaceInputSchema>;
+
+export const ReorderSpacesInputSchema = z.object({
+  spaceIds: z.array(z.string().min(1)).min(1).max(500),
+  movedSpaceId: z.string().min(1).optional(),
+});
+export type ReorderSpacesInput = z.infer<typeof ReorderSpacesInputSchema>;
 
 // ---------------------------------------------------------------------------
 // Typed External Reference Links on Items (`item.meta.links`, Wave 21B)
@@ -909,16 +947,58 @@ export type WaitingOn = z.infer<typeof WaitingOnSchema>;
 export const WaitingOnFilterSchema = z.union([WaitingOnSchema, z.literal("none")]);
 export type WaitingOnFilter = z.infer<typeof WaitingOnFilterSchema>;
 
-export const RepeatFrequencySchema = z.enum(["daily", "weekdays", "weekly", "monthly"]);
+export const RepeatFrequencySchema = z.enum(REPEAT_FREQUENCIES);
 export type RepeatFrequency = z.infer<typeof RepeatFrequencySchema>;
 
 export const RepeatFromSchema = z.enum(["scheduled", "completion"]);
 export type RepeatFrom = z.infer<typeof RepeatFromSchema>;
 
-export const RepeatRuleSchema = z.object({
+export const RepeatWeekdaySchema = z.enum(REPEAT_WEEKDAYS);
+
+export const RepeatMonthWeekSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(-1),
+]);
+
+export const RepeatMonthWeekdaySchema = z.object({
+  week: RepeatMonthWeekSchema,
+  weekday: RepeatWeekdaySchema,
+});
+
+export const RepeatBreakSchema = z
+  .object({
+    from: DateKeySchema,
+    to: DateKeySchema,
+  })
+  .refine((brk) => brk.from <= brk.to, {
+    message: "A repeat break's end date must be on or after its start date.",
+  });
+
+const RepeatRuleBaseSchema = z.object({
   frequency: RepeatFrequencySchema,
-  interval: z.number().int().min(1).max(365).default(1),
+  interval: z.number().int().min(1).max(MAX_REPEAT_INTERVAL).default(1),
   from: RepeatFromSchema.default("scheduled"),
+  weekdays: z.array(RepeatWeekdaySchema).min(1).max(7).optional(),
+  monthWeekday: RepeatMonthWeekdaySchema.optional(),
+  monthLastDay: z.boolean().optional(),
+  until: DateKeySchema.optional(),
+  count: z.number().int().min(1).max(MAX_REPEAT_COUNT).optional(),
+  breaks: z.array(RepeatBreakSchema).max(MAX_REPEAT_BREAKS).optional(),
+});
+
+export const RepeatRuleSchema = RepeatRuleBaseSchema.transform((raw, ctx) => {
+  const checked = validateRepeatRule(raw);
+  if (!checked.ok) {
+    ctx.addIssue({
+      code: "custom",
+      message: checked.error,
+    });
+    return z.NEVER;
+  }
+  return checked.value;
 });
 export type RepeatRule = z.infer<typeof RepeatRuleSchema>;
 
@@ -1235,6 +1315,44 @@ export const BulkDeleteItemsResultSchema = z.object({
   deletedCount: z.number().int().min(0),
 });
 export type BulkDeleteItemsResult = z.infer<typeof BulkDeleteItemsResultSchema>;
+
+export const ArchiveDoneAgeSchema = z.enum(["week", "month", "three_months", "all"]);
+export type ArchiveDoneAge = z.infer<typeof ArchiveDoneAgeSchema>;
+
+export const ArchiveDoneItemsInputSchema = z.object({
+  spaceId: z.string().min(1),
+  statusId: z.string().min(1),
+  olderThan: ArchiveDoneAgeSchema,
+  dateKey: DateKeySchema.optional(),
+});
+export type ArchiveDoneItemsInput = z.infer<typeof ArchiveDoneItemsInputSchema>;
+
+export const ArchiveDoneItemsPreviewSchema = z.object({
+  spaceId: z.string(),
+  statusId: z.string(),
+  statusName: z.string(),
+  dateKey: DateKeySchema,
+  counts: z.object({
+    week: z.number().int().min(0),
+    month: z.number().int().min(0),
+    three_months: z.number().int().min(0),
+    all: z.number().int().min(0),
+  }),
+  cutoffs: z.object({
+    week: DateKeySchema,
+    month: DateKeySchema,
+    three_months: DateKeySchema,
+  }),
+  hasMarkdownFolder: z.boolean(),
+});
+export type ArchiveDoneItemsPreview = z.infer<typeof ArchiveDoneItemsPreviewSchema>;
+
+export const ArchiveDoneItemsResultSchema = z.object({
+  batchId: z.string(),
+  archivedCount: z.number().int().min(0),
+  affectedSubtasks: z.number().int().min(0).optional(),
+});
+export type ArchiveDoneItemsResult = z.infer<typeof ArchiveDoneItemsResultSchema>;
 
 // ---------------------------------------------------------------------------
 // Reusable Space Item Templates (with Atomic Subtask Checklists)
@@ -2098,6 +2216,18 @@ export const BatchCommentSummarySchema = z.object({
 });
 export type BatchCommentSummary = z.infer<typeof BatchCommentSummarySchema>;
 
+export const BatchEventEntrySchema = EventLogEntrySchema.extend({
+  /** Human-readable field diffs (same as History). */
+  changes: z.array(FieldChangeSchema).optional(),
+  /** Parent item title when this entry is about a subtask. */
+  parentTitle: z.string().nullable().optional(),
+  /** Live Space ID for entities like pages so clicking opens them in the right Space. */
+  spaceId: z.string().nullable().optional(),
+  /** Active undo event ID when this change is currently undone, enabling single-change Redo. */
+  undoEventId: z.string().nullable().optional(),
+});
+export type BatchEventEntry = z.infer<typeof BatchEventEntrySchema>;
+
 export const AgentBatchSummarySchema = z.object({
   batchId: z.string(),
   actorType: ActorTypeSchema,
@@ -2110,7 +2240,7 @@ export const AgentBatchSummarySchema = z.object({
   summary: z.string(),
   firstCreatedAt: z.string(),
   lastCreatedAt: z.string(),
-  events: z.array(EventLogEntrySchema),
+  events: z.array(BatchEventEntrySchema),
   undoPreview: UndoBatchPreviewSchema.optional(),
   /** Comments written by an agent on items it finished in the same batch, shown under What agents did. */
   comments: z.array(BatchCommentSummarySchema).optional(),
@@ -2507,6 +2637,8 @@ export const ListItemsQuerySchema = z.object({
   updatedBefore: DateKeySchema.optional(),
   completedFrom: DateKeySchema.optional(),
   completedTo: DateKeySchema.optional(),
+  /** Local day (YYYY-MM-DD): keeps open items and completed items finished on or after this day. */
+  recentCompletedFrom: DateKeySchema.optional(),
   waitingOn: commaList(z.union([WaitingOnFilterSchema, z.literal("any")]), 6).optional(),
   unscheduled: z.enum(["true", "false"]).optional(),
   repeating: z.enum(["true", "false"]).optional(),
@@ -2586,6 +2718,8 @@ export const ListEventsQuerySchema = z.object({
   afterSeq: z.coerce.number().int().min(0).optional(),
   actorType: ActorTypeSchema.optional(),
   entityType: z.string().trim().min(1).max(40).optional(),
+  threadId: z.string().trim().min(1).max(120).optional(),
+  batchId: z.string().trim().min(1).max(120).optional(),
   q: z.string().trim().max(120).optional(),
 });
 
@@ -2656,6 +2790,7 @@ export const SearchResultSchema = z.object({
   matchSource: z.enum(["item", "comment"]).optional(),
   completed: z.boolean().optional(),
   archived: z.boolean().optional(),
+  spaceArchived: z.boolean().optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
   scheduledFor: DateKeySchema.nullable().optional(),
@@ -3189,7 +3324,9 @@ export type MetricsDay = z.infer<typeof MetricsDaySchema>;
 
 export const MetricsSpaceSchema = MetricsTotalsSchema.extend({
   /** Null for everything that is in no Space. */
-  space: SpaceSchema.pick({ id: true, name: true, slug: true, color: true }).nullable(),
+  space: SpaceSchema.pick({ id: true, name: true, slug: true, color: true })
+    .extend({ archivedAt: z.string().nullable().optional() })
+    .nullable(),
 });
 export type MetricsSpace = z.infer<typeof MetricsSpaceSchema>;
 
@@ -3971,6 +4108,8 @@ export type SpaceExternalLinkedPagesGroup = z.infer<typeof SpaceExternalLinkedPa
 
 export const SpaceDeleteInfoSchema = z.object({
   externalLinkedPages: z.array(SpaceExternalLinkedPagesGroupSchema),
+  completedItemsCount: CountSchema.optional(),
+  focusMinutes: CountSchema.optional(),
 });
 export type SpaceDeleteInfo = z.infer<typeof SpaceDeleteInfoSchema>;
 

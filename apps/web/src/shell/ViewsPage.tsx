@@ -14,6 +14,8 @@ import { flushSync } from "react-dom";
 import { api } from "../lib/api.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
 import {
+  formatDoneDate,
+  formatDoneTooltip,
   formatHumanDateKey,
   formatSinceDate,
   getLocalDateKey,
@@ -590,6 +592,12 @@ export function ViewsPage(props: {
                     const waitingDetails = isWaitingOtherView
                       ? formatWaitingDetails(item, todayKey)
                       : null;
+                    const doneLabel = item.completedAt
+                      ? formatDoneDate(item.completedAt, todayKey)
+                      : null;
+                    const doneTooltip = item.completedAt
+                      ? formatDoneTooltip(item.completedAt)
+                      : undefined;
                     return (
                       <ItemRow
                         key={item.id}
@@ -614,6 +622,11 @@ export function ViewsPage(props: {
                               blockingCount={found.activeBlockingCounts[item.id]}
                               subtaskCount={found.subtaskCounts[item.id]}
                             />
+                            {doneLabel && (
+                              <span title={doneTooltip} className="text-2xs text-ink-muted">
+                                {doneLabel}
+                              </span>
+                            )}
                             {isArchive && item.archivedAt && (
                               <span className="text-2xs text-ink-muted">
                                 Archived{" "}
