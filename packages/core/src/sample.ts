@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import type {
   AddSampleResult,
   CreateItemInput,
+  Cycle,
+  FieldDefinition,
   Habit,
   Item,
   KeptSampleEntry,
+  Label,
   ModuleId,
   Page,
   RemoveSampleResult,
@@ -25,6 +28,7 @@ import { createItem, deleteItem, getItem, updateItem } from "./items.ts";
 import { createLabel, deleteLabel, getLabel } from "./labels.ts";
 import { deepEqual, REVERSIBLE_ACTIONS, safeJsonParse } from "./mappers.ts";
 import { createPage, deletePage, getPage } from "./pages.ts";
+import { listSmartViews } from "./smartViews.ts";
 import {
   createFieldDefinition,
   createSpace,
@@ -32,12 +36,15 @@ import {
   deleteSpace,
   getFieldDefinition,
   getSpace,
+  listSpaces,
+  parseSpaceItemTemplates,
   updateSpace,
 } from "./spaces.ts";
 import { isUndone } from "./undoState.ts";
 
 const STATE_KEY = "sample";
 
+const SPACE_NAME = "Sample Project";
 const DESCRIPTION = "An example to look around in. You can remove it at any time.";
 const AGENT_INSTRUCTIONS = "This is a sample project. Do not work on its items.";
 const SAVED_VIEW_ID = "sample-quick-wins";
@@ -74,7 +81,7 @@ export function addSample(ctx: CoreContext, options: MutationOptions = {}): AddS
 
     const { space, statuses } = createSpace(
       ctx,
-      { name: "Sample Project", description: DESCRIPTION, color: "#0ea5e9", template: "project" },
+      { name: SPACE_NAME, description: DESCRIPTION, color: "#0ea5e9", template: "project" },
       opts,
     );
     const isOn = (moduleId: ModuleId) => ctx.isModuleEnabled(moduleId, space.id);
@@ -298,15 +305,50 @@ interface SampleParts {
   fieldIds: string[];
   /** Sample examples that a person or an agent changed, so they stay. */
   kept: KeptSampleEntry[];
+  /** The untouched sample "Quick wins" saved view from creation time, if recorded. */
+  initialQuickWins: SpaceSavedView | null;
 }
 
-const OWNED_HABIT_FIELDS = ["title", "description", "targetPerWeek", "color", "spaceId"] as const;
+const OWNED_HABIT_FIELDS = [
+  "title",
+  "description",
+  "targetPerWeek",
+  "dailyTarget",
+  "unit",
+  "breaks",
+  "archivedAt",
+  "color",
+  "spaceId",
+] as const;
+
+const HABIT_FIELD_DEFAULTS: Partial<Record<(typeof OWNED_HABIT_FIELDS)[number], unknown>> = {
+  dailyTarget: null,
+  unit: "",
+  breaks: [],
+  archivedAt: null,
+};
+
+const OWNED_CYCLE_FIELDS = [
+  "name",
+  "description",
+  "startDate",
+  "endDate",
+  "status",
+  "finishedSummary",
+] as const;
+
+const CYCLE_FIELD_DEFAULTS: Partial<Record<(typeof OWNED_CYCLE_FIELDS)[number], unknown>> = {
+  finishedSummary: null,
+};
+
+const OWNED_LABEL_FIELDS = ["name", "color", "spaceId"] as const;
+const OWNED_FIELD_DEF_FIELDS = ["label", "options"] as const;
 
 function parseJsonObject(raw: string | null): Record<string, unknown> | null {
   return raw ? safeJsonParse<Record<string, unknown> | null>(raw, null) : null;
 }
 
-/** Whether the last `removeSample` batch is still in effect (not undone). */
+/** Whether the entire last `removeSample` batch is still in effect (no reversible event undone). */
 function isRemovalActive(ctx: CoreContext, removedBatchId: string | null | undefined): boolean {
   if (!removedBatchId) return false;
   const rows = ctx.conn.db
@@ -315,7 +357,8 @@ function isRemovalActive(ctx: CoreContext, removedBatchId: string | null | undef
        WHERE batch_id = ? AND action != 'event.undone'`,
     )
     .all(removedBatchId) as Array<{ seq: number; action: string }>;
-  return rows.some((row) => REVERSIBLE_ACTIONS.has(row.action) && !isUndone(ctx, row.seq));
+  const reversible = rows.filter((row) => REVERSIBLE_ACTIONS.has(row.action));
+  return reversible.length > 0 && reversible.every((row) => !isUndone(ctx, row.seq));
 }
 
 /** Active (not undone) history events written by a person or an agent for one entity. */
@@ -491,12 +534,18 @@ function isOwnedHabit(
     return true;
   }
 
-  let entriesByDate: Map<string, { completed: number; note: string }> | null = null;
+  let entriesByDate: Map<string, { completed: number; value: number | null; note: string }> | null =
+    null;
   const getEntry = (dateKey: string) => {
     if (!entriesByDate) {
       const rows = ctx.conn.db
-        .prepare("SELECT date_key, completed, note FROM habit_entries WHERE habit_id = ?")
-        .all(habit.id) as Array<{ date_key: string; completed: number; note: string }>;
+        .prepare("SELECT date_key, completed, value, note FROM habit_entries WHERE habit_id = ?")
+        .all(habit.id) as Array<{
+        date_key: string;
+        completed: number;
+        value: number | null;
+        note: string;
+      }>;
       entriesByDate = new Map(rows.map((row) => [row.date_key, row]));
     }
     return entriesByDate.get(dateKey);
@@ -507,8 +556,15 @@ function isOwnedHabit(
       const after = parseJsonObject(ev.patch_after_json);
       if (!after) continue;
       for (const field of OWNED_HABIT_FIELDS) {
-        if (field in after && (!initial || !deepEqual(habit[field], initial[field]))) {
-          return true;
+        if (field in after) {
+          const baseline = initial
+            ? field in initial
+              ? initial[field]
+              : HABIT_FIELD_DEFAULTS[field]
+            : undefined;
+          if (!initial || !deepEqual(habit[field], baseline)) {
+            return true;
+          }
         }
       }
       continue;
@@ -524,6 +580,15 @@ function isOwnedHabit(
         return true;
       }
       if (
+        typeof after.value === "number" &&
+        after.value > 0 &&
+        after.value !== before?.value &&
+        typeof current.value === "number" &&
+        current.value > 0
+      ) {
+        return true;
+      }
+      if (
         typeof after.note === "string" &&
         after.note.length > 0 &&
         after.note !== before?.note &&
@@ -534,6 +599,81 @@ function isOwnedHabit(
     }
   }
   return false;
+}
+
+function isOwnedCycle(
+  ctx: CoreContext,
+  cycle: Cycle,
+  initial: Record<string, unknown> | null,
+): boolean {
+  const events = activeActorEvents(ctx, "cycle", cycle.id);
+  if (events.some((ev) => ev.action === "cycle.restored")) return true;
+  for (const ev of events) {
+    if (ev.action !== "cycle.updated") continue;
+    const after = parseJsonObject(ev.patch_after_json);
+    if (!after) continue;
+    for (const field of OWNED_CYCLE_FIELDS) {
+      if (field in after) {
+        const baseline = initial
+          ? field in initial
+            ? initial[field]
+            : CYCLE_FIELD_DEFAULTS[field]
+          : undefined;
+        if (!initial || !deepEqual(cycle[field], baseline)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function isOwnedLabel(
+  ctx: CoreContext,
+  label: Label,
+  initial: Record<string, unknown> | null,
+): boolean {
+  const events = activeActorEvents(ctx, "label", label.id);
+  if (events.some((ev) => ev.action === "label.restored")) return true;
+  for (const ev of events) {
+    if (ev.action !== "label.updated") continue;
+    const after = parseJsonObject(ev.patch_after_json);
+    if (!after) continue;
+    for (const field of OWNED_LABEL_FIELDS) {
+      if (field in after && (!initial || !deepEqual(label[field], initial[field]))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isOwnedFieldDefinition(
+  ctx: CoreContext,
+  field: FieldDefinition,
+  initial: Record<string, unknown> | null,
+): boolean {
+  const events = activeActorEvents(ctx, "field_def", field.id);
+  if (events.some((ev) => ev.action === "field_def.restored")) return true;
+  for (const ev of events) {
+    if (ev.action !== "field_def.updated") continue;
+    const after = parseJsonObject(ev.patch_after_json);
+    if (!after) continue;
+    for (const fieldName of OWNED_FIELD_DEF_FIELDS) {
+      if (fieldName in after && (!initial || !deepEqual(field[fieldName], initial[fieldName]))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isUntouchedSampleQuickWinsView(
+  view: SpaceSavedView,
+  initialQuickWins: SpaceSavedView | null,
+): boolean {
+  if (view.id !== SAVED_VIEW_ID) return false;
+  return initialQuickWins === null || deepEqual(view, initialQuickWins);
 }
 
 /** What there still is of the sample. Null when removing it would change nothing. */
@@ -555,6 +695,29 @@ function findSample(ctx: CoreContext): SampleParts | null {
   const sampleSpaceId = created.find((entry) => entry.type === "space")?.id ?? null;
   const rawSpace = sampleSpaceId ? getSpace(ctx, sampleSpaceId) : null;
   const space = rawSpace && !isRestored(ctx, "space", rawSpace.id) ? rawSpace : null;
+
+  const sampleSpaceSetup = sampleSpaceId
+    ? parseJsonObject(
+        (
+          ctx.conn.db
+            .prepare(
+              `SELECT patch_after_json FROM event_log
+               WHERE batch_id = ? AND entity_type = 'space' AND entity_id = ? AND action = 'space.updated'
+               ORDER BY seq DESC LIMIT 1`,
+            )
+            .get(batchId, sampleSpaceId) as { patch_after_json: string | null } | undefined
+        )?.patch_after_json ?? null,
+      )
+    : null;
+  const initialSampleSettings =
+    sampleSpaceSetup?.settings &&
+    typeof sampleSpaceSetup.settings === "object" &&
+    !Array.isArray(sampleSpaceSetup.settings)
+      ? (sampleSpaceSetup.settings as Record<string, unknown>)
+      : null;
+  const initialQuickWins = initialSampleSettings
+    ? (readSavedViews(initialSampleSettings).find((v) => v.id === SAVED_VIEW_ID) ?? null)
+    : null;
 
   const findWithInitial = <T>(
     type: string,
@@ -597,21 +760,119 @@ function findSample(ctx: CoreContext): SampleParts | null {
     }
   }
 
+  const removingItemIdsJson = JSON.stringify(items.map(({ id }) => id));
+
+  const referencedCycleIds = new Set<string>(
+    (
+      ctx.conn.db
+        .prepare(
+          `SELECT DISTINCT cycle_id
+           FROM items
+           WHERE deleted_at IS NULL
+             AND cycle_id IS NOT NULL
+             AND id NOT IN (SELECT value FROM json_each(?))`,
+        )
+        .all(removingItemIdsJson) as Array<{ cycle_id: string }>
+    ).map((row) => row.cycle_id),
+  );
+
+  const referencedLabelIds = new Set<string>(
+    (
+      ctx.conn.db
+        .prepare(
+          `SELECT DISTINCT je.value AS label_id
+           FROM items i, json_each(i.label_ids_json) je
+           WHERE i.deleted_at IS NULL
+             AND i.label_ids_json != '[]'
+             AND i.id NOT IN (SELECT value FROM json_each(?))`,
+        )
+        .all(removingItemIdsJson) as Array<{ label_id: string }>
+    ).map((row) => row.label_id),
+  );
+
+  for (const activeSpace of listSpaces(ctx)) {
+    for (const template of parseSpaceItemTemplates(activeSpace.settings)) {
+      for (const labelId of template.labelIds) {
+        referencedLabelIds.add(labelId);
+      }
+    }
+    for (const view of readSavedViews(activeSpace.settings)) {
+      if (
+        activeSpace.id === sampleSpaceId &&
+        isUntouchedSampleQuickWinsView(view, initialQuickWins)
+      ) {
+        continue;
+      }
+      for (const labelId of view.labelIds) {
+        referencedLabelIds.add(labelId);
+      }
+      for (const cycleId of view.cycleIds) {
+        referencedCycleIds.add(cycleId);
+      }
+    }
+  }
+  for (const view of listSmartViews(ctx)) {
+    for (const labelId of view.filter.labelIds) {
+      referencedLabelIds.add(labelId);
+    }
+  }
+
+  const referencedFieldKeys = new Set<string>(
+    sampleSpaceId
+      ? (
+          ctx.conn.db
+            .prepare(
+              `SELECT DISTINCT jf.key AS field_key
+               FROM items i, json_each(i.fields_json) jf
+               WHERE i.space_id = ?
+                 AND i.deleted_at IS NULL
+                 AND i.id NOT IN (SELECT value FROM json_each(?))
+                 AND i.fields_json != '{}'
+                 AND json_valid(i.fields_json)
+                 AND json_type(i.fields_json) = 'object'
+                 AND jf.type != 'null'
+                 AND NOT (jf.type = 'text' AND TRIM(jf.value) = '')`,
+            )
+            .all(sampleSpaceId, removingItemIdsJson) as Array<{ field_key: string }>
+        ).map((row) => row.field_key)
+      : [],
+  );
+
   const cycleIds = findWithInitial("cycle", getCycle)
-    .filter(({ entity }) => !isRestored(ctx, "cycle", entity.id))
+    .filter(
+      ({ entity, initial }) =>
+        !isOwnedCycle(ctx, entity, initial) && !referencedCycleIds.has(entity.id),
+    )
     .map(({ entity }) => entity.id);
-  const labelIds = findWithInitial("label", getLabel).map(({ entity }) => entity.id);
+  const labelIds = findWithInitial("label", getLabel)
+    .filter(
+      ({ entity, initial }) =>
+        !isOwnedLabel(ctx, entity, initial) && !referencedLabelIds.has(entity.id),
+    )
+    .map(({ entity }) => entity.id);
   const fieldIds = space
-    ? findWithInitial("field_def", getFieldDefinition).map(({ entity }) => entity.id)
+    ? findWithInitial("field_def", getFieldDefinition)
+        .filter(
+          ({ entity, initial }) =>
+            !isOwnedFieldDefinition(ctx, entity, initial) && !referencedFieldKeys.has(entity.key),
+        )
+        .map(({ entity }) => entity.id)
     : [];
 
-  const removingIds = [...items.map(({ id }) => id), ...pageIds, ...habitIds, ...cycleIds];
-  const isSpaceInUse = space !== null && hasOther(ctx, space.id, removingIds);
+  const removingIds = [
+    ...items.map(({ id }) => id),
+    ...pageIds,
+    ...habitIds,
+    ...cycleIds,
+    ...labelIds,
+    ...fieldIds,
+  ];
+  const isSpaceInUse = space !== null && hasOther(ctx, space, removingIds, initialQuickWins);
 
   const isGone =
     items.length === 0 &&
     [pageIds, habitIds, cycleIds, labelIds, fieldIds].every((ids) => ids.length === 0) &&
-    (space === null || (isSpaceInUse && withoutSampleSetup(space) === null));
+    (space === null || (isSpaceInUse && withoutSampleSetup(space, initialQuickWins) === null));
   return isGone
     ? null
     : {
@@ -625,28 +886,51 @@ function findSample(ctx: CoreContext): SampleParts | null {
         labelIds,
         fieldIds,
         kept,
+        initialQuickWins,
       };
 }
 
-/** Whether a Space holds anything that is not in this list of IDs being removed. */
-function hasOther(ctx: CoreContext, spaceId: string, removingIds: readonly string[]): boolean {
+/** Whether a Space holds anything customized or not in this list of IDs being removed. */
+function hasOther(
+  ctx: CoreContext,
+  space: Space,
+  removingIds: readonly string[],
+  initialQuickWins: SpaceSavedView | null,
+): boolean {
+  if (space.repoPath) return true;
+  if (space.name !== SPACE_NAME) return true;
+  if (space.description !== DESCRIPTION) return true;
+  if (space.settings.agentInstructions !== AGENT_INSTRUCTIONS) return true;
+  if (parseSpaceItemTemplates(space.settings).length > 0) return true;
+  if (
+    readSavedViews(space.settings).some(
+      (view) => !isUntouchedSampleQuickWinsView(view, initialQuickWins),
+    )
+  ) {
+    return true;
+  }
+
   const knownIds = JSON.stringify(removingIds);
-  return ["items", "pages", "habits", "cycles"].some((table) =>
-    ctx.conn.db
-      .prepare(
-        `SELECT 1 FROM ${table}
+  return ["items", "pages", "habits", "cycles", "projects", "labels", "field_definitions"].some(
+    (table) =>
+      ctx.conn.db
+        .prepare(
+          `SELECT 1 FROM ${table}
          WHERE space_id = ? AND deleted_at IS NULL
            AND id NOT IN (SELECT value FROM json_each(?))
          LIMIT 1`,
-      )
-      .get(spaceId, knownIds),
+        )
+        .get(space.id, knownIds),
   );
 }
 
 /** Takes the settings of the sample out of a Space that stays. Null when there are none left. */
-function withoutSampleSetup(space: Space): UpdateSpaceInput | null {
+function withoutSampleSetup(
+  space: Space,
+  initialQuickWins: SpaceSavedView | null,
+): UpdateSpaceInput | null {
   const views = readSavedViews(space.settings);
-  const ownViews = views.filter((view) => view.id !== SAVED_VIEW_ID);
+  const ownViews = views.filter((view) => !isUntouchedSampleQuickWinsView(view, initialQuickWins));
   const hasInstructions = space.settings.agentInstructions === AGENT_INSTRUCTIONS;
   const hasDescription = space.description === DESCRIPTION;
   if (ownViews.length === views.length && !hasInstructions && !hasDescription) return null;
@@ -713,7 +997,8 @@ export function removeSample(ctx: CoreContext, options: MutationOptions = {}): R
     }
 
     if (space && isSpaceInUse) {
-      updateSpace(ctx, space.id, withoutSampleSetup(space) ?? {}, opts);
+      const setupPatch = withoutSampleSetup(space, sample.initialQuickWins);
+      if (setupPatch) updateSpace(ctx, space.id, setupPatch, opts);
     } else if (space) {
       deleteSpace(ctx, space.id, opts);
       removedCount += 1;
