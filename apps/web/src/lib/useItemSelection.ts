@@ -29,36 +29,51 @@ export function useItemSelection(visibleItems: readonly Item[]) {
   const isSelecting = isSelectMode || selectedCount > 0;
   const allVisibleSelected = selectableCount > 0 && selectedCount >= selectableCount;
 
+  const visibleItemsRef = useRef(visibleItems);
+  visibleItemsRef.current = visibleItems;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
+
   const clearSelection = useCallback(() => {
     lastToggledId.current = null;
+    selectedIdsRef.current = [];
     setChosenIds(new Set());
     setIsSelectMode(false);
   }, []);
 
-  function select(ids: readonly string[]): void {
-    if (ids.length > MAX_SELECTED) {
-      toast.push({
-        tone: "info",
-        message: `Selected ${MAX_SELECTED} items. That is the most at one time.`,
-      });
-    }
-    setChosenIds(new Set(ids.slice(0, MAX_SELECTED)));
-  }
+  const select = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length > MAX_SELECTED) {
+        toast.push({
+          tone: "info",
+          message: `Selected ${MAX_SELECTED} items. That is the most at one time.`,
+        });
+      }
+      const next = ids.slice(0, MAX_SELECTED);
+      selectedIdsRef.current = next;
+      setChosenIds(new Set(next));
+    },
+    [toast],
+  );
 
   /** With Shift, everything from the last item that was toggled up to this one. */
-  function toggleItem(id: string, shiftKey = false): void {
-    const ids = visibleItems.map((item) => item.id);
-    const to = ids.indexOf(id);
-    if (to === -1) return;
-    const from = shiftKey ? ids.indexOf(lastToggledId.current ?? "") : -1;
-    const range = from === -1 ? [id] : ids.slice(Math.min(from, to), Math.max(from, to) + 1);
-    lastToggledId.current = id;
-    select(
-      selectedIds.includes(id)
-        ? selectedIds.filter((other) => !range.includes(other))
-        : [...new Set([...selectedIds, ...range])],
-    );
-  }
+  const toggleItem = useCallback(
+    (id: string, shiftKey = false) => {
+      const ids = visibleItemsRef.current.map((item) => item.id);
+      const to = ids.indexOf(id);
+      if (to === -1) return;
+      const from = shiftKey ? ids.indexOf(lastToggledId.current ?? "") : -1;
+      const range = from === -1 ? [id] : ids.slice(Math.min(from, to), Math.max(from, to) + 1);
+      lastToggledId.current = id;
+      const currentSelectedIds = selectedIdsRef.current;
+      select(
+        currentSelectedIds.includes(id)
+          ? currentSelectedIds.filter((other) => !range.includes(other))
+          : [...new Set([...currentSelectedIds, ...range])],
+      );
+    },
+    [select],
+  );
 
   function toggleAllVisible(): void {
     if (allVisibleSelected) clearSelection();

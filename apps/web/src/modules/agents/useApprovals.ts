@@ -17,6 +17,8 @@ import { useSafeUndo } from "../../lib/useItemMutations.ts";
 const PAUSE_MS = 700;
 /** The server takes no more in one go. */
 const MAX_AT_ONCE = 50;
+/** Shared mutation scope so approve, approve-safe, and reject never overlap. */
+const APPROVALS_SCOPE = { id: "approvals" } as const;
 
 /** What agents want to do, in one Space or in all of them, and this person's yes or no. */
 export function useApprovals(spaceId?: string, enabled = true) {
@@ -30,8 +32,9 @@ export function useApprovals(spaceId?: string, enabled = true) {
   });
 
   // Once a request is answered, the next one moves up, right under the pointer. The second click of
-  // a double click must not answer that one too.
+  // a double click must not answer that one too, and synchronous rapid clicks must never fire twice.
   const pausedUntil = useRef(0);
+  const inFlightRef = useRef(false);
   const pause = () => {
     pausedUntil.current = Date.now() + PAUSE_MS;
   };
@@ -52,6 +55,7 @@ export function useApprovals(spaceId?: string, enabled = true) {
   }
 
   const approve = useMutation({
+    scope: APPROVALS_SCOPE,
     mutationFn: ({
       request,
       input,
@@ -91,9 +95,13 @@ export function useApprovals(spaceId?: string, enabled = true) {
         offerUndo(appendSentence(baseMessage, repeatNote), batchId, "success");
       }
     },
+    onSettled: () => {
+      inFlightRef.current = false;
+    },
   });
 
   const approveAll = useMutation({
+    scope: APPROVALS_SCOPE,
     mutationFn: (proposalIds: string[]) => api.approveSafeProposals({ proposalIds, spaceId }),
     onSuccess: async ({ batchId, executed, failed, skipped }) => {
       await reload();
@@ -104,9 +112,13 @@ export function useApprovals(spaceId?: string, enabled = true) {
         failed.length > 0 ? "error" : "success",
       );
     },
+    onSettled: () => {
+      inFlightRef.current = false;
+    },
   });
 
   const reject = useMutation({
+    scope: APPROVALS_SCOPE,
     mutationFn: ({ request, reason }: { request: Proposal; reason?: string }) =>
       reason ? api.rejectProposal(request.id, reason) : api.rejectProposal(request.id),
     onSuccess: async ({ proposal }, { reason }) => {
@@ -117,6 +129,9 @@ export function useApprovals(spaceId?: string, enabled = true) {
           ? `Asked the agent to look again at "${proposal.title}"`
           : `Rejected "${proposal.title}"`,
       });
+    },
+    onSettled: () => {
+      inFlightRef.current = false;
     },
   });
 
@@ -135,13 +150,23 @@ export function useApprovals(spaceId?: string, enabled = true) {
     /** Before a button that asks again takes the place of the one just clicked. */
     pause,
     approve: (request: Proposal, input?: ApproveProposalInput) => {
-      if (!isPaused()) approve.mutate({ request, diff: data?.diffs[request.id], input });
+      if (inFlightRef.current || isPaused()) return;
+      inFlightRef.current = true;
+      pause();
+      approve.mutate({ request, diff: data?.diffs[request.id], input });
     },
     approveHarmless: () => {
-      if (!isPaused()) approveAll.mutate(harmlessIds.slice(0, MAX_AT_ONCE));
+      const batch = harmlessIds.slice(0, MAX_AT_ONCE);
+      if (batch.length === 0 || inFlightRef.current || isPaused()) return;
+      inFlightRef.current = true;
+      pause();
+      approveAll.mutate(batch);
     },
     reject: (request: Proposal, reason?: string) => {
-      if (!isPaused()) reject.mutate({ request, reason });
+      if (inFlightRef.current || isPaused()) return;
+      inFlightRef.current = true;
+      pause();
+      reject.mutate({ request, reason });
     },
   };
 }

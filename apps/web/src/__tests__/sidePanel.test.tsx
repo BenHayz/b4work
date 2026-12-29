@@ -30,6 +30,23 @@ function setWindowWidth(width: number) {
   });
 }
 
+function mockRootFontScale() {
+  const originalGetComputedStyle = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const real = originalGetComputedStyle(el, pseudo);
+    if (el !== document.documentElement) return real;
+    return new Proxy(real, {
+      get(target, prop) {
+        if (prop === "fontSize") {
+          return document.documentElement.style.fontSize === "200%" ? "32px" : "16px";
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+}
+
 describe("SidePanel responsive overlay & keyboard resizing (#73)", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -39,6 +56,7 @@ describe("SidePanel responsive overlay & keyboard resizing (#73)", () => {
   afterEach(() => {
     cleanup();
     localStorage.clear();
+    document.documentElement.style.fontSize = "";
     vi.restoreAllMocks();
   });
 
@@ -120,6 +138,72 @@ describe("SidePanel responsive overlay & keyboard resizing (#73)", () => {
 
     fireEvent.keyDown(edge, { key: "Home" });
     expect(edge.getAttribute("aria-valuenow")).toBe("384");
+    expect(edge.className).toContain("forced-colors:after:bg-[Highlight]");
+  });
+
+  it("scales split thresholds, ARIA bounds, steps, and rem persistence at 200% text scaling", () => {
+    expect(shouldOverlayPanel(1024, 2)).toBe(true);
+    expect(shouldOverlayPanel(1535, 2)).toBe(true);
+    expect(shouldOverlayPanel(1536, 2)).toBe(false);
+    expect(mostPanelWidth(2048, 2)).toBe(1280);
+
+    mockRootFontScale();
+
+    // 1440px with sidebar splits at 100%, but overlays at 200% instead of crushing main content
+    setWindowWidth(1440);
+    render(
+      <SidePanel hasSidebar={true}>
+        {(isOverlay) => <aside data-overlay={String(isOverlay)}>Panel</aside>}
+      </SidePanel>,
+    );
+    expect(screen.getByText("Panel").getAttribute("data-overlay")).toBe("false");
+
+    act(() => {
+      document.documentElement.style.fontSize = "200%";
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(screen.getByText("Panel").getAttribute("data-overlay")).toBe("true");
+    expect(screen.queryByRole("separator", { name: "Width of the item" })).toBeNull();
+
+    // At 2200px & 200% zoom, room beside 32px*16=512px sidebar is 1688px (>= 1536px -> split)
+    setWindowWidth(2200);
+    const edge = screen.getByRole("separator", { name: "Width of the item" });
+    expect(edge.getAttribute("aria-valuemin")).toBe("640");
+    expect(edge.getAttribute("aria-valuemax")).toBe("920");
+    expect(edge.getAttribute("aria-valuenow")).toBe("768");
+
+    // ArrowLeft steps by 2rem = 64px at 200% and persists width in rem
+    fireEvent.keyDown(edge, { key: "ArrowLeft" });
+    expect(edge.getAttribute("aria-valuenow")).toBe("832");
+    expect(JSON.parse(localStorage.getItem("b4work-item-width") ?? "null")).toBe("26rem");
+
+    // Returning to 100% zoom scales the stored 26rem width back to 416px
+    act(() => {
+      document.documentElement.style.fontSize = "";
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(edge.getAttribute("aria-valuemin")).toBe("320");
+    expect(edge.getAttribute("aria-valuenow")).toBe("416");
+  });
+
+  it("reads legacy stored pixel widths cleanly at both 100% and 200% text scaling", () => {
+    localStorage.setItem("b4work-item-width", JSON.stringify(448));
+    mockRootFontScale();
+
+    setWindowWidth(2200);
+    render(
+      <SidePanel hasSidebar={true}>
+        <aside>Panel</aside>
+      </SidePanel>,
+    );
+    const edge = screen.getByRole("separator", { name: "Width of the item" });
+    expect(edge.getAttribute("aria-valuenow")).toBe("448");
+
+    act(() => {
+      document.documentElement.style.fontSize = "200%";
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(edge.getAttribute("aria-valuenow")).toBe("896");
   });
 });
 
@@ -143,12 +227,16 @@ describe("AppShell open item in a half-screen window (#73)", () => {
     const { item } = await api.createItem({ title: "Review layout", type: "task" });
     setWindowWidth(900);
     await openFrame("/today", { selectedItemId: item.id });
-    const panel = await screen.findByRole("complementary", { name: "Item" });
+    const panel = await screen.findByRole("dialog", { name: "Item" });
+    expect(panel.getAttribute("aria-modal")).toBe("true");
     expect(panel.getAttribute("data-overlay")).toBe("true");
     expect(screen.queryByRole("separator", { name: "Width of the item" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar", hidden: true }));
+    expect(panel.getAttribute("role")).toBeNull();
+    expect(panel.getAttribute("aria-modal")).toBeNull();
     expect(panel.getAttribute("data-overlay")).toBeNull();
+    expect(screen.getByRole("complementary", { name: "Item" })).toBe(panel);
     const edge = screen.getByRole("separator", { name: "Width of the item" });
     expect(edge.getAttribute("aria-valuemax")).toBe("516");
     expect(edge.getAttribute("aria-valuenow")).toBe("384");

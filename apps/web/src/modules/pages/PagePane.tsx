@@ -176,7 +176,7 @@ function DeletedPage({ id }: { id: string }) {
       ref={messageRef}
       tabIndex={-1}
       role="status"
-      className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
     >
       {hasUnsaved && title ? (
         <>

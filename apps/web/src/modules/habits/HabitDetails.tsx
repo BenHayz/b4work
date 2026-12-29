@@ -11,7 +11,7 @@ import { diffDateKeys } from "@b4work/contracts/recurrence";
 import { capitalize, countOf } from "@b4work/contracts/words";
 import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { type CSSProperties, useEffect, useId, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { dayInWords, formatHumanDateKey, weekdayLetter } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
@@ -240,11 +240,13 @@ function HabitCalendar(props: {
               if (completed) aboutParts.push("done");
               else if (isBreakEmpty) aboutParts.push("on break");
               const about = aboutParts.join(", ");
-              const squareStyle = completed
-                ? { backgroundColor: props.color }
-                : hasPartial
-                  ? { backgroundColor: `${props.color}55` }
-                  : undefined;
+              const squareStyle = (
+                completed
+                  ? { "--habit-bg": props.color }
+                  : hasPartial
+                    ? { "--habit-bg": `${props.color}55` }
+                    : undefined
+              ) as CSSProperties | undefined;
               return (
                 <input
                   key={dateKey}
@@ -260,11 +262,11 @@ function HabitCalendar(props: {
                   style={squareStyle}
                   className={`h-[0.8125rem] w-full cursor-pointer appearance-none rounded-[0.1875rem] focus-visible:outline-hidden checked:ring-2 checked:ring-ink-primary focus-visible:ring-2 focus-visible:ring-accent forced-colors:border pointer-coarse:h-[1.125rem] ${
                     completed
-                      ? "forced-colors:border-[CanvasText] forced-colors:bg-[CanvasText]"
+                      ? "bg-(--habit-bg) forced-colors:border-[CanvasText] forced-colors:bg-[CanvasText]"
                       : hasPartial
                         ? hasUntickedNote
-                          ? "border border-ink-secondary forced-colors:border-[CanvasText]"
-                          : "forced-colors:border-[CanvasText]"
+                          ? "border border-ink-secondary bg-(--habit-bg) forced-colors:border-[CanvasText]"
+                          : "bg-(--habit-bg) forced-colors:border-[CanvasText]"
                         : hasUntickedNote
                           ? "border border-ink-secondary bg-surface-elevated forced-colors:border-[CanvasText]"
                           : isBreakEmpty
