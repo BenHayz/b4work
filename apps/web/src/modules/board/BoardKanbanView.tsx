@@ -7,7 +7,16 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Archive, ChevronLeft, ChevronRight, GripVertical, Plus } from "lucide-react";
-import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
@@ -18,7 +27,7 @@ import { useCompleteOpenSubtasks } from "../../lib/useCompleteOpenSubtasks.ts";
 import { useDropGroup, useGroupDrag } from "../../lib/useGroupDrag.ts";
 import { type ItemActions, useItemActions } from "../../lib/useItemActions.ts";
 import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
-import { type ItemSelection, useItemSelection } from "../../lib/useItemSelection.ts";
+import { useItemSelection } from "../../lib/useItemSelection.ts";
 import { useListRowFocus } from "../../lib/useListRowFocus.ts";
 import { placesInLongList, useNearScreen } from "../../lib/useNearScreen.ts";
 import { useStoredState } from "../../lib/useStoredState.ts";
@@ -44,12 +53,42 @@ const CARD_TITLE = "b4-bidi text-left text-sm leading-snug break-words";
 interface CardContext {
   view: SpaceViewProps;
   actions: ItemActions;
-  selection: ItemSelection;
+  toggleItem: (id: string, shiftKey?: boolean) => void;
+  statusById: ReadonlyMap<string, Status>;
   labelById: ReadonlyMap<string, Label>;
   cycleNameById: ReadonlyMap<string, string>;
   fields: readonly FieldDefinition[];
   todayKey: string;
-  places: ReadonlyMap<string, number>;
+}
+
+interface ItemOrderSnapshot {
+  statusId: string | null;
+  position: string;
+  completedAt: string | null;
+}
+
+function spaceItemPagesFilter(spaceId: string) {
+  return {
+    queryKey: queryKeys.itemsPrefix,
+    predicate: (query: { queryKey: readonly unknown[] }) =>
+      (query.queryKey[1] === "space" || query.queryKey[1] === "project") &&
+      query.queryKey[2] === spaceId,
+  };
+}
+
+function shallowEqualRecord(
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
 }
 
 export default function BoardKanbanView(props: SpaceViewProps) {
@@ -58,6 +97,33 @@ export default function BoardKanbanView(props: SpaceViewProps) {
   const offerUndo = useOfferUndo();
   const completeSubtasks = useCompleteOpenSubtasks();
   const actions = useItemActions();
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
+  const stableActions = useMemo<ItemActions>(
+    () => ({
+      get todayKey() {
+        return actionsRef.current.todayKey;
+      },
+      change: (...args) => actionsRef.current.change(...args),
+      toggleDone: (...args) => actionsRef.current.toggleDone(...args),
+      acceptWork: (...args) => actionsRef.current.acceptWork(...args),
+      schedule: (...args) => actionsRef.current.schedule(...args),
+      scheduleToday: (...args) => actionsRef.current.scheduleToday(...args),
+      scheduleTomorrow: (...args) => actionsRef.current.scheduleTomorrow(...args),
+      unschedule: (...args) => actionsRef.current.unschedule(...args),
+      moveToLater: (...args) => actionsRef.current.moveToLater(...args),
+      moveToSpace: (...args) => actionsRef.current.moveToSpace(...args),
+      makeStandalone: (...args) => actionsRef.current.makeStandalone(...args),
+      setStatus: (...args) => actionsRef.current.setStatus(...args),
+      archive: (...args) => actionsRef.current.archive(...args),
+      restore: (...args) => actionsRef.current.restore(...args),
+      skip: (...args) => actionsRef.current.skip(...args),
+      remove: (...args) => actionsRef.current.remove(...args),
+      setPriority: (...args) => actionsRef.current.setPriority(...args),
+      startFocus: (...args) => actionsRef.current.startFocus(...args),
+    }),
+    [],
+  );
   const todayKey = useTodayDateKey();
   const { space, statuses: allStatuses, fieldDefinitions } = props.space;
   const [collapsedIds, setCollapsedIds] = useStoredState(
@@ -70,11 +136,16 @@ export default function BoardKanbanView(props: SpaceViewProps) {
   );
 
   // Someone who filters by status only wants to see those columns
-  const wantedStatusIds = props.filtering?.filters.statusIds ?? [];
-  const statuses =
-    wantedStatusIds.length > 0
-      ? allStatuses.filter((st) => wantedStatusIds.includes(st.id))
-      : allStatuses;
+  const wantedStatusIds = props.filtering?.filters.statusIds;
+  const wantedStatusSet = useMemo(() => new Set(wantedStatusIds ?? []), [wantedStatusIds]);
+  const collapsedSet = useMemo(() => new Set(collapsedIds), [collapsedIds]);
+  const statuses = useMemo(
+    () =>
+      wantedStatusSet.size > 0
+        ? allStatuses.filter((st) => wantedStatusSet.has(st.id))
+        : allStatuses,
+    [allStatuses, wantedStatusSet],
+  );
   const statusById = useMemo(() => new Map(allStatuses.map((st) => [st.id, st])), [allStatuses]);
   const labelById = useMemo(
     () => new Map<string, Label>((props.labels ?? []).map((label) => [label.id, label])),
@@ -94,8 +165,10 @@ export default function BoardKanbanView(props: SpaceViewProps) {
     return byStatus;
   }, [props.items, allStatuses]);
 
-  const isCollapsed = (statusId: string) =>
-    collapsedIds.includes(statusId) && !wantedStatusIds.includes(statusId);
+  const isCollapsed = useCallback(
+    (statusId: string) => collapsedSet.has(statusId) && !wantedStatusSet.has(statusId),
+    [collapsedSet, wantedStatusSet],
+  );
   const setCollapsed = (statusId: string, collapsed: boolean) =>
     setCollapsedIds([
       ...collapsedIds.filter((id) => id !== statusId),
@@ -111,34 +184,59 @@ export default function BoardKanbanView(props: SpaceViewProps) {
     .filter((st) => columnTotal(st.id) + columnHidden(st.id) === 0)
     .map((st) => st.id);
 
-  const openColumns = statuses
-    .filter((st) => !isCollapsed(st.id))
-    .map((st) => columns.get(st.id) ?? []);
-  const selection = useItemSelection(openColumns.flat());
+  const openColumns = useMemo(
+    () => statuses.filter((st) => !isCollapsed(st.id)).map((st) => columns.get(st.id) ?? []),
+    [statuses, isCollapsed, columns],
+  );
+  const openItems = useMemo(() => openColumns.flat(), [openColumns]);
+  const places = useMemo(() => placesInLongList(...openColumns), [openColumns]);
+  const selection = useItemSelection(openItems);
+
+  const pendingReordersRef = useRef(0);
+  const orderTokenRef = useRef(0);
+  const latestTokenByItemIdRef = useRef(new Map<string, number>());
+  const baselineByItemIdRef = useRef(new Map<string, ItemOrderSnapshot>());
 
   const reorder = useMutation({
+    scope: { id: `board-reorder:${space.id}` },
     mutationFn: ({
+      spaceId,
       moves,
       batchId,
     }: {
+      spaceId: string;
       moves: Move[];
       batchId: string;
       moved?: { title: string; statusName: string };
-    }) => api.reorderItems({ spaceId: space.id, moves }, { batchId }),
+    }) => api.reorderItems({ spaceId, moves }, { batchId }),
     meta: { showsOwnError: true },
-    onMutate: async ({ moves }) => {
-      const pages = { queryKey: queryKeys.spaceItems(space.id) };
+    onMutate: async ({ spaceId, moves }) => {
+      pendingReordersRef.current += 1;
+      const token = ++orderTokenRef.current;
+      for (const move of moves) {
+        latestTokenByItemIdRef.current.set(move.id, token);
+      }
+      const pages = spaceItemPagesFilter(spaceId);
       await queryClient.cancelQueries(pages);
-      const before = queryClient.getQueriesData(pages);
       const moveById = new Map(moves.map((move) => [move.id, move]));
       const now = new Date().toISOString();
-      queryClient.setQueriesData(pages, (page: { items: Item[] } | undefined) => {
-        if (!page?.items?.some((item) => moveById.has(item.id))) return page;
+      const confirmedSnapshots = new Map<string, ItemOrderSnapshot>();
+      queryClient.setQueriesData(pages, (page: { items?: Item[] } | undefined) => {
+        if (!Array.isArray(page?.items) || !page.items.some((item) => moveById.has(item.id))) {
+          return page;
+        }
         return {
           ...page,
           items: page.items.map((item) => {
             const move = moveById.get(item.id);
             if (!move) return item;
+            if (!baselineByItemIdRef.current.has(item.id)) {
+              baselineByItemIdRef.current.set(item.id, {
+                statusId: item.statusId,
+                position: item.position,
+                completedAt: item.completedAt,
+              });
+            }
             const wasDone = statusById.get(item.statusId ?? "")?.group === "done";
             const isDone = statusById.get(move.statusId)?.group === "done";
             const completedAt = isDone
@@ -146,17 +244,53 @@ export default function BoardKanbanView(props: SpaceViewProps) {
               : wasDone
                 ? null
                 : item.completedAt;
+            confirmedSnapshots.set(item.id, {
+              statusId: move.statusId,
+              position: move.position,
+              completedAt,
+            });
             return { ...item, statusId: move.statusId, position: move.position, completedAt };
           }),
         };
       });
-      return { before };
+      return { spaceId, token, confirmedSnapshots };
     },
-    onError: (_err, _vars, context) => {
-      for (const [key, page] of context?.before ?? []) queryClient.setQueryData(key, page);
+    onError: (_err, vars, context) => {
+      if (context) {
+        const rollbackById = new Map<string, ItemOrderSnapshot>();
+        for (const move of vars.moves) {
+          if (latestTokenByItemIdRef.current.get(move.id) === context.token) {
+            const baseline = baselineByItemIdRef.current.get(move.id);
+            if (baseline) rollbackById.set(move.id, baseline);
+          }
+        }
+        if (rollbackById.size > 0) {
+          queryClient.setQueriesData(
+            spaceItemPagesFilter(context.spaceId),
+            (page: { items?: Item[] } | undefined) => {
+              if (
+                !Array.isArray(page?.items) ||
+                !page.items.some((item) => rollbackById.has(item.id))
+              ) {
+                return page;
+              }
+              return {
+                ...page,
+                items: page.items.map((item) => {
+                  const snapshot = rollbackById.get(item.id);
+                  return snapshot ? { ...item, ...snapshot } : item;
+                }),
+              };
+            },
+          );
+        }
+      }
       toast.push({ tone: "error", message: "The card couldn't be moved" });
     },
-    onSuccess: (res, { batchId, moved }) => {
+    onSuccess: (res, { batchId, moved }, context) => {
+      for (const [id, snapshot] of context?.confirmedSnapshots ?? []) {
+        baselineByItemIdRef.current.set(id, snapshot);
+      }
       if (!moved) return;
       const subtasks = res.affectedSubtasks
         ? ` and ${countOf(res.affectedSubtasks, "subtask")}`
@@ -185,7 +319,14 @@ export default function BoardKanbanView(props: SpaceViewProps) {
         offerUndo(base, batchId);
       }
     },
-    onSettled: () => invalidateWorkspaceItemQueries(queryClient),
+    onSettled: () => {
+      pendingReordersRef.current = Math.max(0, pendingReordersRef.current - 1);
+      if (pendingReordersRef.current === 0) {
+        baselineByItemIdRef.current.clear();
+        latestTokenByItemIdRef.current.clear();
+        invalidateWorkspaceItemQueries(queryClient);
+      }
+    },
   });
 
   const groupNames = useMemo(
@@ -205,6 +346,7 @@ export default function BoardKanbanView(props: SpaceViewProps) {
       if (moves.length === 0) return;
       const isOtherColumn = dragged.statusId !== statusId;
       reorder.mutate({
+        spaceId: space.id,
         moves,
         batchId: createClientBatchId(),
         moved: isOtherColumn
@@ -214,16 +356,32 @@ export default function BoardKanbanView(props: SpaceViewProps) {
     },
   });
   const draggedItem = props.items.find((item) => item.id === draggedId);
-  const card: CardContext = {
-    view: props,
-    actions,
-    selection,
-    labelById,
-    cycleNameById,
-    fields: props.customFieldsEnabled ? fieldDefinitions.slice(0, 2) : [],
-    todayKey,
-    places: placesInLongList(...openColumns),
-  };
+  const shownFields = useMemo(
+    () => (props.customFieldsEnabled ? fieldDefinitions.slice(0, 2) : []),
+    [props.customFieldsEnabled, fieldDefinitions],
+  );
+  const card = useMemo<CardContext>(
+    () => ({
+      view: props,
+      actions: stableActions,
+      toggleItem: selection.toggleItem,
+      statusById,
+      labelById,
+      cycleNameById,
+      fields: shownFields,
+      todayKey,
+    }),
+    [
+      props,
+      stableActions,
+      selection.toggleItem,
+      statusById,
+      labelById,
+      cycleNameById,
+      shownFields,
+      todayKey,
+    ],
+  );
 
   return (
     <div className={selection.selectedCount > 0 ? "pb-20" : ""}>
@@ -268,6 +426,9 @@ export default function BoardKanbanView(props: SpaceViewProps) {
                 total={total}
                 hidden={hidden}
                 card={card}
+                places={places}
+                isSelected={selection.isSelected}
+                isSelecting={selection.isSelecting}
                 onCollapse={() => setCollapsed(status.id, true)}
               />
             );
@@ -277,7 +438,7 @@ export default function BoardKanbanView(props: SpaceViewProps) {
         <DragOverlay>
           {draggedItem && (
             <div className="rounded-lg border border-accent bg-surface-card p-2.5 shadow-2xl">
-              <CardContent item={draggedItem} card={card} />
+              <CardContent item={draggedItem} card={card} isSelecting={selection.isSelecting} />
             </div>
           )}
         </DragOverlay>
@@ -393,6 +554,9 @@ function Column(props: {
   total: number;
   hidden: number;
   card: CardContext;
+  places: ReadonlyMap<string, number>;
+  isSelected: (id: string) => boolean;
+  isSelecting: boolean;
   onCollapse: () => void;
 }) {
   const { status, items, total, hidden } = props;
@@ -504,7 +668,14 @@ function Column(props: {
           className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-0.5 pb-6"
         >
           {items.map((item) => (
-            <CardPlace key={item.id} item={item} card={props.card} />
+            <CardPlace
+              key={item.id}
+              item={item}
+              card={props.card}
+              rowIndex={props.places.get(item.id)}
+              isSelected={props.isSelected(item.id)}
+              isSelecting={props.isSelecting}
+            />
           ))}
           {missing > 0 && view.onLoadGroupMore && (
             <button
@@ -540,16 +711,23 @@ function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () 
   const { status } = props;
   const addItem = useAddItem(props.view.space, { filtering: props.view.filtering });
   const [title, setTitle] = useState("");
+  const submittingRef = useRef(false);
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         const typed = title.trim();
-        if (!typed || addItem.isPending) return;
+        if (!typed || submittingRef.current || addItem.isPending) return;
+        submittingRef.current = true;
         setTitle("");
         addItem.mutate(
           { title: typed, statusId: status.id },
-          { onError: () => setTitle((now) => now || typed) },
+          {
+            onError: () => setTitle((now) => now || typed),
+            onSettled: () => {
+              submittingRef.current = false;
+            },
+          },
         );
       }}
       className="space-y-2 border-y border-border-subtle p-2"
@@ -574,7 +752,11 @@ function AddCardForm(props: { view: SpaceViewProps; status: Status; onClose: () 
         <button type="button" onClick={props.onClose} className={QUIET_BUTTON}>
           Cancel
         </button>
-        <button type="submit" disabled={!title.trim()} className={PRIMARY_BUTTON}>
+        <button
+          type="submit"
+          disabled={!title.trim() || addItem.isPending}
+          className={PRIMARY_BUTTON}
+        >
           Add
         </button>
       </div>
@@ -610,34 +792,79 @@ function SortableBridge(props: {
     isDragging,
   } = useSortable({ id });
   const transformCss = CSS.Transform.toString(transform);
+  const listenersRef = useRef(listeners);
+  listenersRef.current = listeners;
+  const listenerKeys = listeners ? Object.keys(listeners).sort().join(",") : "";
+  const stableListeners = useMemo(() => {
+    if (!listenerKeys) return undefined;
+    const delegated: Record<string, (event: unknown) => void> = {};
+    for (const key of listenerKeys.split(",")) {
+      delegated[key] = (event: unknown) => {
+        const handler = (listenersRef.current as Record<string, unknown> | undefined)?.[key];
+        if (typeof handler === "function") (handler as (e: unknown) => void)(event);
+      };
+    }
+    return delegated as ReturnType<typeof useSortable>["listeners"];
+  }, [listenerKeys]);
+  const prevHandleRef = useRef<SortableHandle | null>(null);
+  const registeredNodeRef = useRef<HTMLElement | null>(null);
+  const registeredNodeSetterRef = useRef<((node: HTMLElement | null) => void) | null>(null);
+  const registeredActivatorRef = useRef<HTMLElement | null>(null);
+  const registeredActivatorSetterRef = useRef<((node: HTMLElement | null) => void) | null>(null);
 
   useLayoutEffect(() => {
-    setNodeRef(cardElRef.current);
-    setActivatorNodeRef(handleElRef.current);
-    onChange({
+    if (
+      registeredNodeRef.current !== cardElRef.current ||
+      registeredNodeSetterRef.current !== setNodeRef
+    ) {
+      registeredNodeRef.current = cardElRef.current;
+      registeredNodeSetterRef.current = setNodeRef;
+      setNodeRef(cardElRef.current);
+    }
+    if (
+      registeredActivatorRef.current !== handleElRef.current ||
+      registeredActivatorSetterRef.current !== setActivatorNodeRef
+    ) {
+      registeredActivatorRef.current = handleElRef.current;
+      registeredActivatorSetterRef.current = setActivatorNodeRef;
+      setActivatorNodeRef(handleElRef.current);
+    }
+    const prev = prevHandleRef.current;
+    if (
+      prev &&
+      prev.setNodeRef === setNodeRef &&
+      prev.setActivatorNodeRef === setActivatorNodeRef &&
+      prev.listeners === stableListeners &&
+      prev.transform === transformCss &&
+      prev.transition === transition &&
+      prev.isDragging === isDragging &&
+      shallowEqualRecord(
+        prev.attributes as unknown as Record<string, unknown>,
+        attributes as unknown as Record<string, unknown>,
+      )
+    ) {
+      return;
+    }
+    const next: SortableHandle = {
       setNodeRef,
       setActivatorNodeRef,
       attributes,
-      listeners,
+      listeners: stableListeners,
       transform: transformCss,
       transition,
       isDragging,
-    });
-  }, [
-    cardElRef,
-    handleElRef,
-    onChange,
-    setNodeRef,
-    setActivatorNodeRef,
-    attributes,
-    listeners,
-    transformCss,
-    transition,
-    isDragging,
-  ]);
+    };
+    prevHandleRef.current = next;
+    onChange(next);
+  });
 
   useLayoutEffect(
     () => () => {
+      prevHandleRef.current = null;
+      registeredNodeRef.current = null;
+      registeredNodeSetterRef.current = null;
+      registeredActivatorRef.current = null;
+      registeredActivatorSetterRef.current = null;
       setNodeRef(null);
       setActivatorNodeRef(null);
       onChange(null);
@@ -648,18 +875,23 @@ function SortableBridge(props: {
   return null;
 }
 
-function CardPlace(props: { item: Item; card: CardContext }) {
-  const { item, card } = props;
-  const { ref, isNear, style } = useNearScreen(card.places.get(item.id));
+const CardPlace = memo(function CardPlace(props: {
+  item: Item;
+  card: CardContext;
+  rowIndex?: number;
+  isSelected: boolean;
+  isSelecting: boolean;
+}) {
+  const { item, card, rowIndex, isSelected, isSelecting } = props;
+  const { ref, isNear, style } = useNearScreen(rowIndex);
   const cardElRef = useRef<HTMLDivElement | null>(null);
   const handleElRef = useRef<HTMLButtonElement | null>(null);
   const [sortable, setSortable] = useState<SortableHandle | null>(null);
-  const { view, selection } = card;
-  const canceled = view.space.statuses.find((st) => st.id === item.statusId)?.group === "canceled";
+  const { view } = card;
+  const canceled = card.statusById.get(item.statusId ?? "")?.group === "canceled";
   const isClosed = Boolean(item.completedAt) || canceled;
   const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, card.todayKey) : null;
   const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
-  const isSelected = selection.isSelected(item.id);
   const activeSortable = isNear ? sortable : null;
 
   return (
@@ -709,7 +941,7 @@ function CardPlace(props: { item: Item; card: CardContext }) {
             onClick={() => view.onOpenItem(item.id)}
             className={`min-w-0 flex-1 ${CARD_TITLE} focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
               isClosed ? "text-ink-muted line-through" : "text-ink-primary"
-            } ${isNear && selection.isSelecting ? "pr-6" : ""}`}
+            } ${isNear && isSelecting ? "pr-6" : ""}`}
           >
             {item.title}
           </button>
@@ -737,16 +969,14 @@ function CardPlace(props: { item: Item; card: CardContext }) {
             </div>
             <div
               className={`absolute top-1 right-1 z-10 flex items-center gap-0.5 rounded bg-surface-card p-1 ${
-                selection.isSelecting
-                  ? ""
-                  : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+                isSelecting ? "" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
               }`}
             >
               <SelectBox
                 title={item.title}
                 checked={isSelected}
-                selecting={selection.isSelecting}
-                onToggle={(shiftKey) => selection.toggleItem(item.id, shiftKey)}
+                selecting={isSelecting}
+                onToggle={(shiftKey) => card.toggleItem(item.id, shiftKey)}
               />
               <button
                 ref={(el) => {
@@ -768,12 +998,17 @@ function CardPlace(props: { item: Item; card: CardContext }) {
       </div>
     </div>
   );
-}
+});
 
-function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void }) {
-  const { item, card } = props;
+function CardContent(props: {
+  item: Item;
+  card: CardContext;
+  isSelecting: boolean;
+  onOpen?: () => void;
+}) {
+  const { item, card, isSelecting } = props;
   const { view } = card;
-  const canceled = view.space.statuses.find((st) => st.id === item.statusId)?.group === "canceled";
+  const canceled = card.statusById.get(item.statusId ?? "")?.group === "canceled";
   const isClosed = Boolean(item.completedAt) || canceled;
   const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, card.todayKey) : null;
   const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
@@ -792,7 +1027,7 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
           onClick={props.onOpen}
           className={`min-w-0 flex-1 ${CARD_TITLE} focus-visible:outline-hidden after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-accent ${
             isClosed ? "text-ink-muted line-through" : "text-ink-primary"
-          } ${card.selection.isSelecting ? "pr-6" : ""}`}
+          } ${isSelecting ? "pr-6" : ""}`}
         >
           {item.title}
         </button>

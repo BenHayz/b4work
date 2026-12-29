@@ -118,8 +118,12 @@ export function CycleItems(props: { view: SpaceViewProps; cycle: Cycle }) {
             <SpaceItemRow
               key={item.id}
               view={view}
-              list={list}
+              shared={list.shared}
               item={item}
+              rowIndex={list.places.get(item.id)}
+              isFocused={list.focusedId === item.id}
+              isSelected={list.selection.isSelected(item.id)}
+              isSelecting={list.selection.isSelecting}
               showsStatus
               showsCycle={false}
               extra={[

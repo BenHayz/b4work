@@ -95,17 +95,16 @@ export function EntryRow(props: {
         <span className="b4-bidi max-w-32 shrink-0 truncate text-xs">{detail}</span>
       )}
       {alternative && isSelected && (
-        <button
-          type="button"
-          tabIndex={-1}
+        <span
+          aria-hidden="true"
           onClick={(event) => {
             event.stopPropagation();
             alternative.run();
           }}
-          className="shrink-0 rounded border border-border-strong bg-surface-card px-2 py-0.5 text-xs text-ink-primary hover:border-accent pointer-coarse:hidden"
+          className="shrink-0 rounded border border-border-strong bg-surface-card px-2 py-0.5 text-xs text-ink-primary hover:border-accent forced-colors:border-[HighlightText] forced-colors:bg-transparent forced-colors:text-[HighlightText] pointer-coarse:hidden"
         >
           {alternative.name}
-        </button>
+        </span>
       )}
       {entry.keys && <KeyList keys={entry.keys} />}
     </div>
