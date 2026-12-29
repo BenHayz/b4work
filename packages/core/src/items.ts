@@ -83,6 +83,7 @@ import type {
 } from "./context.ts";
 import { isPutOff, putsDeadlineOff } from "./deadlines.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
+import { findActiveFocusSessionsForItems, unlinkActiveFocusSessionsForItems } from "./focus.ts";
 import { resolveEntityId } from "./ids.ts";
 import { assertNotTaken } from "./itemOwnership.ts";
 import {
@@ -4104,15 +4105,22 @@ export function deleteItem(
       ctx.isAutoCompletedCycle(cid),
     );
 
+    const allItemIds = [existing.id, ...descendants.map((d) => d.id)];
+    const linkedActiveFocus = findActiveFocusSessionsForItems(ctx, allItemIds);
     const deletedAt = ctx.nowIso();
     const batchId =
-      descendants.length > 0 || freezeCycleIds.length > 0
+      descendants.length > 0 || freezeCycleIds.length > 0 || linkedActiveFocus.length > 0
         ? (options.batchId ?? randomUUID())
         : (options.batchId ?? null);
     const effectiveOpts: MutationOptions = batchId ? { ...options, batchId } : options;
 
     for (const cid of freezeCycleIds) {
       ctx.freezeAutoCompletedCycleIfNeeded(cid, effectiveOpts);
+    }
+
+    // Unlink any active focus timer first so Undo Batch restores the item(s) before relinking
+    if (linkedActiveFocus.length > 0) {
+      unlinkActiveFocusSessionsForItems(ctx, allItemIds, effectiveOpts, linkedActiveFocus);
     }
 
     // Soft-delete children first, then parent, so Undo Batch restores parent first then children cleanly
@@ -4614,6 +4622,17 @@ export function bulkDeleteItems(
       for (const cid of affectedCycleIds) {
         ctx.freezeAutoCompletedCycleIfNeeded(cid, { ...options, batchId });
       }
+    }
+
+    const allItemIds = toDelete.map((item) => item.id);
+    const linkedActiveFocus = findActiveFocusSessionsForItems(ctx, allItemIds);
+    if (linkedActiveFocus.length > 0) {
+      unlinkActiveFocusSessionsForItems(
+        ctx,
+        allItemIds,
+        { ...options, batchId },
+        linkedActiveFocus,
+      );
     }
 
     for (const item of toDelete) {

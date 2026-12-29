@@ -240,7 +240,7 @@ export function startAgentWork(
       actorId: actor.id,
       threadId: options.threadId ?? null,
     };
-    if (actor.type === "agent" && !input.takeover) {
+    if (actor.type === "agent" && !input.takeover && !options.humanApproved) {
       assertNotTaken(ctx, existing, session);
     }
 
@@ -351,7 +351,7 @@ export function askHuman(
         assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
       }
       assertOpen(ctx, existing);
-      if (actor.type === "agent") {
+      if (actor.type === "agent" && !options.humanApproved) {
         assertNotTaken(
           ctx,
           existing,
@@ -524,7 +524,7 @@ export function finishAgentWork(
       assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
     }
     const agentRef = input.agentRef?.trim() || null;
-    if (actor.type === "agent") {
+    if (actor.type === "agent" && !options.humanApproved) {
       assertNotTaken(
         ctx,
         existing,

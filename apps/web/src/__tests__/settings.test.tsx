@@ -4,6 +4,8 @@ import type {
   BootstrapPayload,
   BrowserAccessSettings,
   FileStorageSummary,
+  ModuleConfigRecord,
+  ModuleId,
   ScheduledRoutine,
   WorkspaceImportPreview,
 } from "@b4work/contracts";
@@ -21,11 +23,19 @@ import { connectionIdForT3Model } from "../settings/T3Card.tsx";
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
-  Link: (props: { children: ReactNode; to: string; params?: Record<string, string> }) => (
-    <a href={props.to.replace(/\$(\w+)/, (_match, name) => props.params?.[name] ?? "")}>
-      {props.children}
-    </a>
-  ),
+  Link: (props: {
+    children: ReactNode;
+    to: string;
+    params?: Record<string, string>;
+    search?: Record<string, string | undefined>;
+  }) => {
+    const pathname = props.to.replace(/\$(\w+)/g, (_match, name) => props.params?.[name] ?? "");
+    const entries = Object.entries(props.search ?? {}).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    );
+    const qs = entries.length > 0 ? `?${new URLSearchParams(entries).toString()}` : "";
+    return <a href={`${pathname}${qs}`}>{props.children}</a>;
+  },
 }));
 
 const DRIVE = "/Users/alex/Library/CloudStorage/GoogleDrive/My Drive/B4Work Backups";
@@ -1025,6 +1035,413 @@ describe("Settings", () => {
         password: "right-password-123",
       });
     });
+
+    it("disables encryption before syncing when unchecking Encrypt the copies with a missing local key", async () => {
+      vi.mocked(api.getBackupOffsite).mockResolvedValue({
+        offsite: offsite({
+          config: {
+            dir: DRIVE,
+            autoCopy: true,
+            computerName: "Alex's laptop",
+            encrypt: true,
+            lastSyncedAt: at(22, 12),
+            lastError: null,
+          },
+          destinationAccessible: true,
+          encryptionKeyPresent: false,
+        }),
+      });
+      const order: string[] = [];
+      const disable = vi.spyOn(api, "disableBackupEncryption").mockImplementation(async () => {
+        order.push("disable");
+        return {
+          offsite: offsite({
+            config: {
+              dir: DRIVE,
+              autoCopy: true,
+              computerName: "Alex's laptop",
+              encrypt: false,
+              lastSyncedAt: at(22, 12),
+              lastError: null,
+            },
+            destinationAccessible: true,
+            encryptionKeyPresent: false,
+          }),
+        };
+      });
+      const sync = vi.spyOn(api, "syncBackupOffsite").mockImplementation(async () => {
+        order.push("sync");
+        return {
+          result: {
+            targetDir: DRIVE,
+            copied: ["today.sqlite"],
+            skipped: [],
+            copiedFiles: 0,
+            failed: [],
+            syncedAt: at(22, 13),
+          },
+          offsite: offsite({
+            config: {
+              dir: DRIVE,
+              autoCopy: true,
+              computerName: "Alex's laptop",
+              encrypt: false,
+              lastSyncedAt: at(22, 13),
+              lastError: null,
+            },
+            syncedFilenames: ["today.sqlite"],
+            syncedCount: 1,
+            destinationAccessible: true,
+            encryptionKeyPresent: false,
+          }),
+        };
+      });
+
+      openSettings("backups");
+
+      fireEvent.click(await screen.findByRole("button", { name: "Change folder" }));
+      const checkbox = screen.getByRole<HTMLInputElement>("checkbox", {
+        name: "Encrypt the copies",
+      });
+      expect(checkbox.checked).toBe(true);
+      expect(checkbox.disabled).toBe(false);
+
+      fireEvent.click(checkbox);
+      expect(checkbox.checked).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "Save and copy now" }));
+
+      await screen.findByText("Copied 1 backup");
+      expect(order).toEqual(["disable", "sync"]);
+      expect(disable).toHaveBeenCalledOnce();
+      expect(sync).toHaveBeenCalledWith({ dir: DRIVE });
+      expect(screen.getByText(/Copies in this folder aren't encrypted/)).toBeTruthy();
+
+      // If disabling encryption fails, syncing never runs and ChooseFolder stays open
+      cleanup();
+      disable.mockReset().mockRejectedValue(new Error("Could not turn off encryption"));
+      sync.mockReset();
+
+      openSettings("backups");
+      fireEvent.click(await screen.findByRole("button", { name: "Change folder" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Encrypt the copies" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save and copy now" }));
+
+      await waitFor(() => expect(disable).toHaveBeenCalledOnce());
+      expect(sync).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Save and copy now" })).toBeTruthy();
+    });
+
+    it("blocks enabling encryption with a retryable error when inspecting existing copies fails", async () => {
+      vi.mocked(api.getBackupOffsite).mockResolvedValue({
+        offsite: offsite({
+          config: {
+            dir: DRIVE,
+            autoCopy: true,
+            computerName: "Alex's laptop",
+            encrypt: false,
+            lastSyncedAt: at(22, 12),
+            lastError: null,
+          },
+          destinationAccessible: true,
+          encryptionKeyPresent: false,
+        }),
+      });
+      const inspect = vi
+        .spyOn(api, "inspectUnencryptedOffsite")
+        .mockRejectedValueOnce(new Error("Drive unavailable"))
+        .mockResolvedValueOnce({ unencryptedBackups: 1, unencryptedFiles: 2 });
+      const enable = vi.spyOn(api, "enableBackupEncryption").mockResolvedValue({
+        offsite: offsite({
+          config: {
+            dir: DRIVE,
+            autoCopy: true,
+            computerName: "Alex's laptop",
+            encrypt: true,
+            lastSyncedAt: at(22, 13),
+            lastError: null,
+          },
+          destinationAccessible: true,
+          encryptionKeyPresent: true,
+        }),
+        migration: {
+          encryptedBackups: 1,
+          encryptedFiles: 2,
+          deletedBackups: 0,
+          deletedFiles: 0,
+          failed: [],
+        },
+        result: {
+          targetDir: DRIVE,
+          copied: [],
+          skipped: [],
+          copiedFiles: 0,
+          failed: [],
+          syncedAt: at(22, 13),
+        },
+      });
+
+      openSettings("backups");
+
+      fireEvent.click(await screen.findByRole("checkbox", { name: "Encrypt the copies" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "Encrypt the copies" }));
+
+      await dialog.findByText("Could not check existing copies in this folder.");
+      fireEvent.change(dialog.getByLabelText("Password"), {
+        target: { value: "correct-horse-battery" },
+      });
+      fireEvent.change(dialog.getByLabelText("Confirm password"), {
+        target: { value: "correct-horse-battery" },
+      });
+
+      const submitBtn = dialog.getByRole<HTMLButtonElement>("button", { name: "Encrypt copies" });
+      expect(submitBtn.disabled).toBe(true);
+      expect(enable).not.toHaveBeenCalled();
+
+      // Retrying succeeds, reveals the existing copies options, and enables submission
+      fireEvent.click(dialog.getByRole("button", { name: "Try again" }));
+      await dialog.findByText(/Existing unencrypted copies \(1 backup and 2 files\)/);
+      expect(inspect).toHaveBeenCalledTimes(2);
+      expect(submitBtn.disabled).toBe(false);
+
+      fireEvent.click(submitBtn);
+      await waitFor(() =>
+        expect(enable).toHaveBeenCalledWith({
+          password: "correct-horse-battery",
+          existingCopies: "encrypt",
+        }),
+      );
+    });
+
+    it("routes Space used links for habits, approvals, cycles, item templates, and page templates in global and per-Space modes", async () => {
+      const storageWithUsages = fileStorage({
+        fileCount: 1,
+        totalBytes: 2048,
+        files: [
+          {
+            storedName: `${"a".repeat(32)}.pdf`,
+            name: "spec.pdf",
+            address: `/files/${"a".repeat(32)}/spec.pdf`,
+            sizeBytes: 2048,
+            addedAt: at(22, 10),
+            status: "used",
+            usages: [
+              {
+                kind: "habit",
+                id: "habit-work",
+                title: "Daily review",
+                spaceId: "work",
+                spaceName: "Work",
+                spaceSlug: "work",
+              },
+              {
+                kind: "habit",
+                id: "habit-personal",
+                title: "Stretch",
+                spaceId: "personal",
+                spaceName: "Personal",
+                spaceSlug: "personal",
+              },
+              {
+                kind: "habit",
+                id: "habit-global",
+                title: "Walk",
+                spaceId: null,
+                spaceName: null,
+                spaceSlug: null,
+              },
+              {
+                kind: "proposal",
+                id: "prop-work",
+                title: "Add checklist",
+                spaceId: "work",
+                spaceName: "Work",
+                spaceSlug: "work",
+              },
+              {
+                kind: "proposal",
+                id: "prop-personal",
+                title: "Draft budget",
+                spaceId: "personal",
+                spaceName: "Personal",
+                spaceSlug: "personal",
+              },
+              {
+                kind: "proposal",
+                id: "prop-global",
+                title: "Sort inbox",
+                spaceId: null,
+                spaceName: null,
+                spaceSlug: null,
+              },
+              {
+                kind: "cycle",
+                id: "cycle-1",
+                title: "Sprint 1",
+                spaceId: "work",
+                spaceName: "Work",
+                spaceSlug: "work",
+              },
+              {
+                kind: "cycle",
+                id: "cycle-2",
+                title: "Q1 Goals",
+                spaceId: "personal",
+                spaceName: "Personal",
+                spaceSlug: "personal",
+              },
+              {
+                kind: "item_template",
+                id: "tpl-1",
+                title: "Release checklist",
+                spaceId: "work",
+                spaceName: "Work",
+                spaceSlug: "work",
+              },
+              {
+                kind: "page_template",
+                id: "ptpl-1",
+                title: "Meeting notes",
+                spaceId: null,
+                spaceName: null,
+                spaceSlug: null,
+              },
+            ],
+          },
+        ],
+      });
+      vi.mocked(api.getFileStorage).mockResolvedValue({ storage: storageWithUsages });
+
+      // Global mode: all global routes enabled
+      const globalModules = resolveEffectiveModules([]);
+      const globalSpaces = [
+        {
+          space: { id: "work", slug: "work", name: "Work" },
+          modules: resolveEffectiveModules([], { spaceTemplate: "project" }),
+        },
+        {
+          space: { id: "personal", slug: "personal", name: "Personal" },
+          modules: resolveEffectiveModules([], { spaceTemplate: "project" }),
+        },
+      ] as unknown as BootstrapPayload["spaces"];
+
+      openSettings("backups", globalModules, { spaces: globalSpaces });
+
+      await screen.findByText("spec.pdf");
+      expect(
+        screen.getByRole("link", { name: "Habit: Daily review (Work)" }).getAttribute("href"),
+      ).toBe("/habits?habit=habit-work");
+      expect(screen.getByRole("link", { name: "Habit: Walk" }).getAttribute("href")).toBe(
+        "/habits?habit=habit-global",
+      );
+      expect(
+        screen.getByRole("link", { name: "Approval: Add checklist (Work)" }).getAttribute("href"),
+      ).toBe("/agents");
+      expect(screen.getByRole("link", { name: "Approval: Sort inbox" }).getAttribute("href")).toBe(
+        "/agents",
+      );
+      expect(
+        screen.getByRole("link", { name: "Cycle: Sprint 1 (Work)" }).getAttribute("href"),
+      ).toBe("/s/work?view=cycles&cycle=cycle-1");
+      expect(
+        screen
+          .getByRole("link", { name: "Template: Release checklist (Work)" })
+          .getAttribute("href"),
+      ).toBe("/s/work/settings/templates");
+      expect(
+        screen.getByRole("link", { name: "Page template: Meeting notes" }).getAttribute("href"),
+      ).toBe("/pages");
+
+      // Per-Space mode: enabled in Work, disabled in Personal
+      cleanup();
+      const makeGlobalCfg = (moduleId: ModuleId): ModuleConfigRecord => ({
+        moduleId,
+        spaceId: null,
+        globalMode: "per_space",
+        spaceEnabled: null,
+        settings: {},
+        updatedAt: at(22, 10),
+      });
+      const makeSpaceCfg = (
+        moduleId: ModuleId,
+        spaceId: string,
+        spaceEnabled: boolean,
+      ): ModuleConfigRecord => ({
+        moduleId,
+        spaceId,
+        globalMode: null,
+        spaceEnabled,
+        settings: {},
+        updatedAt: at(22, 10),
+      });
+      const perSpaceGlobalConfigs: ModuleConfigRecord[] = [
+        makeGlobalCfg("habits"),
+        makeGlobalCfg("agents"),
+        makeGlobalCfg("pages"),
+        makeGlobalCfg("cycles"),
+      ];
+      const workSpaceConfigs: ModuleConfigRecord[] = [
+        makeSpaceCfg("habits", "work", true),
+        makeSpaceCfg("agents", "work", true),
+        makeSpaceCfg("cycles", "work", true),
+      ];
+      const personalSpaceConfigs: ModuleConfigRecord[] = [
+        makeSpaceCfg("habits", "personal", false),
+        makeSpaceCfg("agents", "personal", false),
+        makeSpaceCfg("cycles", "personal", false),
+      ];
+      const perSpaceModules = resolveEffectiveModules(perSpaceGlobalConfigs);
+      const perSpaceSpaces = [
+        {
+          space: { id: "work", slug: "work", name: "Work" },
+          modules: resolveEffectiveModules(perSpaceGlobalConfigs, {
+            spaceTemplate: "project",
+            spaceConfigs: workSpaceConfigs,
+          }),
+        },
+        {
+          space: { id: "personal", slug: "personal", name: "Personal" },
+          modules: resolveEffectiveModules(perSpaceGlobalConfigs, {
+            spaceTemplate: "project",
+            spaceConfigs: personalSpaceConfigs,
+          }),
+        },
+      ] as unknown as BootstrapPayload["spaces"];
+
+      openSettings("backups", perSpaceModules, { spaces: perSpaceSpaces });
+
+      await screen.findByText("spec.pdf");
+      expect(
+        screen.getByRole("link", { name: "Habit: Daily review (Work)" }).getAttribute("href"),
+      ).toBe("/s/work?view=habits&habit=habit-work");
+      expect(screen.queryByRole("link", { name: "Habit: Stretch (Personal)" })).toBeNull();
+      expect(screen.getByText("Habit: Stretch (Personal)")).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Habit: Walk" })).toBeNull();
+      expect(screen.getByText("Habit: Walk")).toBeTruthy();
+
+      expect(
+        screen.getByRole("link", { name: "Approval: Add checklist (Work)" }).getAttribute("href"),
+      ).toBe("/s/work?view=agents");
+      expect(screen.queryByRole("link", { name: "Approval: Draft budget (Personal)" })).toBeNull();
+      expect(screen.getByText("Approval: Draft budget (Personal)")).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Approval: Sort inbox" })).toBeNull();
+      expect(screen.getByText("Approval: Sort inbox")).toBeTruthy();
+
+      expect(
+        screen.getByRole("link", { name: "Cycle: Sprint 1 (Work)" }).getAttribute("href"),
+      ).toBe("/s/work?view=cycles&cycle=cycle-1");
+      expect(screen.queryByRole("link", { name: "Cycle: Q1 Goals (Personal)" })).toBeNull();
+      expect(screen.getByText("Cycle: Q1 Goals (Personal)")).toBeTruthy();
+
+      expect(
+        screen
+          .getByRole("link", { name: "Template: Release checklist (Work)" })
+          .getAttribute("href"),
+      ).toBe("/s/work/settings/templates");
+
+      // Page templates have no global /pages route in per_space mode -> plain text, no broken link
+      expect(screen.queryByRole("link", { name: "Page template: Meeting notes" })).toBeNull();
+      expect(screen.getByText("Page template: Meeting notes")).toBeTruthy();
+    });
   });
 
   it("turns a module on in some Spaces only, which you can undo", async () => {
@@ -1226,13 +1643,91 @@ describe("Settings", () => {
     await card.findByText("1 file belongs to an item that this B4Work doesn't have.");
     expect(card.queryByRole("button", { name: "Add the pages" })).toBeNull();
 
-    // Multiple diverged files show Overwrite all and clear the list in one click
+    // Multiple diverged files show Overwrite all scoped strictly to changedFiles and clear the list in one click
     const overwriteAll = card.getByRole("button", { name: "Overwrite all" });
     fireEvent.click(overwriteAll);
     await waitFor(() =>
-      expect(writeFolder).toHaveBeenLastCalledWith("~/Notes", { overwriteDirty: true }),
+      expect(writeFolder).toHaveBeenLastCalledWith("~/Notes", {
+        overwriteDirty: true,
+        onlyFiles: ["Pages/Plan-11111111.md", "Pages/Notes-22222222.md"],
+      }),
     );
     await waitFor(() => expect(card.queryByText("Pages/Plan-11111111.md")).toBeNull());
+  });
+
+  it("scopes Overwrite all on dirty Markdown folder files to onlyFiles without clearing unresolved conflicts", async () => {
+    vi.spyOn(api, "getVaultMirrorConfig").mockResolvedValue({ dir: "~/Notes" });
+    const writeFolder = vi.spyOn(api, "exportVaultMirror").mockImplementation(
+      async (_dir, options) =>
+        ({
+          result: {
+            targetDir: "~/Notes",
+            dryRun: options?.dryRun ?? false,
+            pagesWritten: options?.onlyFiles?.length ?? 1,
+            itemsWritten: 0,
+            filesCopied: 0,
+            totalFiles: options?.onlyFiles?.length ?? 1,
+            preservedDirtyFiles: options?.overwriteDirty
+              ? []
+              : ["Pages/Dirty-A.md", "Pages/Dirty-B.md", "Pages/Conflict-C.md"],
+            skippedForeignFiles: [],
+            removedStaleFiles: [],
+            renamedFiles: [],
+            unknownPageFiles: [],
+            unknownItemFiles: [],
+          },
+        }) as unknown as Awaited<ReturnType<typeof api.exportVaultMirror>>,
+    );
+    vi.spyOn(api, "importVaultMirror").mockImplementation(
+      async (_dir, options) =>
+        ({
+          result: {
+            sourceDir: "~/Notes",
+            dryRun: options?.dryRun ?? false,
+            pagesUpdated: 0,
+            pagesCreated: 0,
+            itemsUpdated: 0,
+            filesAdded: 0,
+            unchanged: 0,
+            skipped: 0,
+            conflicts: [{ file: "Pages/Conflict-C.md", reason: "Changed twice" }],
+            unknownPageFiles: [],
+            unknownItemFiles: [],
+            warnings: [],
+            batchId: null,
+          },
+        }) as unknown as Awaited<ReturnType<typeof api.importVaultMirror>>,
+    );
+
+    openSettings("data");
+    const card = within(await screen.findByRole("region", { name: "Markdown folder" }));
+
+    // 1. Write files surfaces 3 dirty files
+    fireEvent.click(await card.findByRole("button", { name: "Write files" }));
+    await card.findByText("Pages/Dirty-A.md");
+    expect(card.getByText("Pages/Dirty-B.md")).toBeTruthy();
+    expect(card.getByText("Pages/Conflict-C.md")).toBeTruthy();
+
+    // 2. Bringing in Pages/Conflict-C.md moves it into the unresolved conflicts list,
+    // leaving 2 dirty files (Dirty-A, Dirty-B) alongside 1 unresolved conflict (Conflict-C)
+    fireEvent.click(card.getByRole("button", { name: "Bring in: Pages/Conflict-C.md" }));
+    await card.findByText("Changed twice");
+    expect(card.getByText("Pages/Dirty-A.md")).toBeTruthy();
+    expect(card.getByText("Pages/Dirty-B.md")).toBeTruthy();
+
+    // 3. Clicking Overwrite all on the dirty list MUST pass onlyFiles: [Dirty-A, Dirty-B]
+    // and MUST preserve the unresolved conflict (Conflict-C) untouched
+    fireEvent.click(card.getByRole("button", { name: "Overwrite all" }));
+    await waitFor(() =>
+      expect(writeFolder).toHaveBeenLastCalledWith("~/Notes", {
+        overwriteDirty: true,
+        onlyFiles: ["Pages/Dirty-A.md", "Pages/Dirty-B.md"],
+      }),
+    );
+    await waitFor(() => expect(card.queryByText("Pages/Dirty-A.md")).toBeNull());
+    expect(card.queryByText("Pages/Dirty-B.md")).toBeNull();
+    expect(card.getByText("Pages/Conflict-C.md")).toBeTruthy();
+    expect(card.getByText("Changed twice")).toBeTruthy();
   });
 
   it("writes a page about every week for those who want it", async () => {
@@ -1844,5 +2339,78 @@ describe("Settings", () => {
     expect(configured.getByLabelText<HTMLInputElement>("Hours for a day").value).toBe("6");
     fireEvent.click(configured.getByRole("button", { name: "Clear" }));
     await waitFor(() => expect(updateCapacity).toHaveBeenLastCalledWith(null));
+  });
+
+  it("does not loop preview or disable Import on single-team Linear CSVs when clearing the Space name or switching destination", async () => {
+    const linearPreview: WorkspaceImportPreview = {
+      detectedFormat: "linear_csv",
+      counts: {
+        items: 2,
+        subtasks: 0,
+        spacesToCreate: 1,
+        labelsToCreate: 0,
+        pages: 0,
+        habits: 0,
+        skipped: 0,
+      },
+      suggestedSpaceName: "Platform",
+      spaceNames: ["Platform"],
+      labelNames: [],
+      sampleItems: [],
+      warnings: [],
+    };
+    const check = vi.spyOn(api, "previewImport").mockResolvedValue({ preview: linearPreview });
+    vi.spyOn(api, "getVaultMirrorConfig").mockResolvedValue({ dir: null });
+    openSettings("data");
+
+    const importCard = within(screen.getByRole("region", { name: "Import tasks" }));
+    fireEvent.click(importCard.getByRole("button", { name: "Paste text" }));
+    fireEvent.change(importCard.getByLabelText("Text to import"), {
+      target: { value: "ID,Team,Title,Status\nPLT-1,Platform,Ship API,Todo" },
+    });
+
+    // Auto-select switches to New Space: Platform and settles with Import enabled
+    const importBtn = () => importCard.getByRole<HTMLButtonElement>("button", { name: "Import" });
+    await waitFor(() => expect(importBtn().disabled).toBe(false));
+    await waitFor(() =>
+      expect(check).toHaveBeenLastCalledWith(
+        expect.objectContaining({ createSpaceName: "Platform" }),
+      ),
+    );
+    expect(importCard.getByLabelText<HTMLInputElement>("New Space name").value).toBe("Platform");
+
+    // 1. Clearing New Space name fires preview ONCE with fallback "Imported tasks" and re-enables Import (no loop!)
+    check.mockClear();
+    fireEvent.change(importCard.getByLabelText("New Space name"), { target: { value: "" } });
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    expect(check).toHaveBeenLastCalledWith(
+      expect.objectContaining({ createSpaceName: "Imported tasks" }),
+    );
+    await waitFor(() => expect(importBtn().disabled).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(importBtn().disabled).toBe(false);
+
+    // 2. Switching destination to an existing Space fires preview ONCE and keeps Import enabled (no loop!)
+    check.mockClear();
+    fireEvent.change(importCard.getByLabelText("Add to"), { target: { value: "garden" } });
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    expect(check).toHaveBeenLastCalledWith(expect.objectContaining({ targetSpaceId: "garden" }));
+    expect(check.mock.calls[0]?.[0]).not.toHaveProperty("createSpaceName");
+    await waitFor(() => expect(importBtn().disabled).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(importBtn().disabled).toBe(false);
+
+    // 3. Switching destination to Intake (no Space) fires preview ONCE and keeps Import enabled (no loop!)
+    check.mockClear();
+    fireEvent.change(importCard.getByLabelText("Add to"), { target: { value: "" } });
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    expect(check).toHaveBeenLastCalledWith(expect.objectContaining({ targetSpaceId: null }));
+    expect(check.mock.calls[0]?.[0]).not.toHaveProperty("createSpaceName");
+    await waitFor(() => expect(importBtn().disabled).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(importBtn().disabled).toBe(false);
   });
 });

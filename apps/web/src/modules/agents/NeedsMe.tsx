@@ -1,9 +1,13 @@
 import type { BootstrapPayload, Item, Proposal, StandingOrderCommandId } from "@b4work/contracts";
 import { agentName } from "@b4work/contracts/agents";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { areAgentsOn } from "../../lib/agents.ts";
+import { api } from "../../lib/api.ts";
 import { formatMoment } from "../../lib/date.ts";
+import { isModuleOnAnywhere } from "../../lib/modules.ts";
+import { queryKeys } from "../../lib/queryKeys.ts";
 import { useItemActions } from "../../lib/useItemActions.ts";
 import { useOpenPage } from "../../lib/useOpenPage.ts";
 import { SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
@@ -38,16 +42,29 @@ export function NeedsMe(props: {
   onOpenItem: (itemId: string) => void;
 }) {
   const { bootstrap, spaceId, waiting, showsAll, onShowAll, onOpenItem } = props;
-  const agentsOn = spaceId
+  const globalAgentsEnabled = bootstrap.modules.some(
+    (m) => m.manifest.id === "agents" && m.globalMode === "enabled" && m.effectiveEnabled,
+  );
+  const anyAgentsOn = spaceId
     ? areAgentsOn(bootstrap, spaceId)
-    : bootstrap.modules.some(
-        ({ manifest, globalMode }) => manifest.id === "agents" && globalMode !== "disabled",
-      );
-  const approvals = useApprovals(spaceId, agentsOn);
-  const rules = useRules(spaceId, agentsOn).data?.standingOrders ?? [];
+    : isModuleOnAnywhere(bootstrap, "agents");
+  const approvals = useApprovals(spaceId, anyAgentsOn);
+  const rules = useRules(spaceId, anyAgentsOn).data?.standingOrders ?? [];
   const actions = useItemActions();
   const { openPage } = useOpenPage({ bootstrap, spaceId: spaceId ?? null });
   const [allowing, setAllowing] = useState<Proposal | null>(null);
+  const [showAllInline, setShowAllInline] = useState(false);
+  const allWaiting = useQuery({
+    enabled: showAllInline,
+    queryKey: queryKeys.waitingItems("me", spaceId),
+    queryFn: () =>
+      api.listItems({
+        spaceId,
+        waitingOn: "me",
+        includeCompleted: false,
+        urgentFirst: true,
+      }),
+  });
 
   const isAllowed = (request: Proposal) =>
     rules.some(
@@ -67,8 +84,9 @@ export function NeedsMe(props: {
       )
     : undefined;
 
-  const items = waiting.data?.items ?? [];
-  const totalWaiting = Math.max(items.length, waiting.data?.total ?? items.length);
+  const effectiveWaiting = showAllInline && allWaiting.data ? allWaiting.data : waiting.data;
+  const items = effectiveWaiting?.items ?? [];
+  const totalWaiting = Math.max(items.length, effectiveWaiting?.total ?? items.length);
   const shownCount = approvals.waiting.length + items.length;
   const count = approvals.waiting.length + totalWaiting;
   const isCut = totalWaiting > items.length;
@@ -76,7 +94,20 @@ export function NeedsMe(props: {
   const spaceSlug = spaceId
     ? bootstrap.spaces.find(({ space }) => space.id === spaceId)?.space.slug
     : undefined;
-  const isLoaded = Boolean(waiting.data) && (approvals.isLoaded || !agentsOn);
+  const enabledAgentSpaces = !spaceId
+    ? bootstrap.spaces.filter(
+        ({ space, modules }) =>
+          !space.archivedAt &&
+          modules.some((m) => m.manifest.id === "agents" && m.effectiveEnabled),
+      )
+    : [];
+  const singleAgentSpace =
+    enabledAgentSpaces.length === 1 &&
+    items.every((item) => item.spaceId === enabledAgentSpaces[0]?.space.id) &&
+    approvals.waiting.every((request) => request.spaceId === enabledAgentSpaces[0]?.space.id)
+      ? enabledAgentSpaces[0]
+      : undefined;
+  const isLoaded = Boolean(effectiveWaiting) && (approvals.isLoaded || !anyAgentsOn);
   const failed = [approvals, waiting].find((query) => query.isError);
   if (count === 0 && !failed && !showsAll) return null;
 
@@ -126,34 +157,61 @@ export function NeedsMe(props: {
               item={item}
               bootstrap={bootstrap}
               actions={actions}
-              blockerCount={waiting.data?.activeBlockerCounts?.[item.id]}
+              blockerCount={effectiveWaiting?.activeBlockerCounts?.[item.id]}
               hideSpace={Boolean(spaceId)}
               onOpenItem={onOpenItem}
             />
           ))}
           {isCut && !showsAll && (
             <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-              <span className="text-ink-muted">
-                Showing {shownCount} of {count}
-              </span>
-              {onShowAll ? (
-                <button type="button" onClick={onShowAll} className="text-link">
-                  Show all {count}
-                </button>
-              ) : spaceSlug && agentsOn ? (
-                <Link
-                  to="/s/$slug"
-                  params={{ slug: spaceSlug }}
-                  search={{ view: "agents" }}
-                  className="text-link"
-                >
-                  Show all {count}
-                </Link>
-              ) : !spaceId && agentsOn ? (
-                <Link to="/agents" className="text-link">
-                  Show all {count}
-                </Link>
-              ) : null}
+              {showAllInline && allWaiting.isError ? (
+                <LoadError
+                  message="Could not load the rest of what needs you."
+                  onRetry={() => void allWaiting.refetch()}
+                />
+              ) : (
+                <>
+                  <span className="text-ink-muted">
+                    Showing {shownCount} of {count}
+                  </span>
+                  {onShowAll ? (
+                    <button type="button" onClick={onShowAll} className="text-link">
+                      Show all {count}
+                    </button>
+                  ) : spaceSlug && anyAgentsOn ? (
+                    <Link
+                      to="/s/$slug"
+                      params={{ slug: spaceSlug }}
+                      search={{ view: "agents" }}
+                      className="text-link"
+                    >
+                      Show all {count}
+                    </Link>
+                  ) : !spaceId && globalAgentsEnabled ? (
+                    <Link to="/agents" className="text-link">
+                      Show all {count}
+                    </Link>
+                  ) : !spaceId && singleAgentSpace ? (
+                    <Link
+                      to="/s/$slug"
+                      params={{ slug: singleAgentSpace.space.slug }}
+                      search={{ view: "agents" }}
+                      className="text-link"
+                    >
+                      Show all {count}
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={showAllInline && allWaiting.isFetching}
+                      onClick={() => setShowAllInline(true)}
+                      className="text-link disabled:opacity-50"
+                    >
+                      {showAllInline && allWaiting.isFetching ? "Loading…" : `Show all ${count}`}
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>

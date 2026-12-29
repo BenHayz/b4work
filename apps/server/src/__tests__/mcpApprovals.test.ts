@@ -691,6 +691,34 @@ describe("What agents ask approval for", () => {
       dailyTarget: 40,
       unit: "reps",
     });
+
+    // Sub-cent dailyTarget (< 0.01) is rejected upfront on both create_habit and update_habit proposals
+    expect(
+      await agent.fail("propose_action", {
+        action: "create_habit",
+        input: { title: "Tiny habit", dailyTarget: 0.001, unit: "drops" },
+        title: "Create tiny habit",
+      }),
+    ).toContain("at least 0.01");
+    expect(
+      await agent.fail("propose_action", {
+        action: "update_habit",
+        input: { habitId: "Push-ups", dailyTarget: 0.004 },
+        title: "Lower push-up target below 0.01",
+      }),
+    ).toContain("at least 0.01");
+
+    // 0.01 is accepted cleanly
+    await ask(
+      "update_habit",
+      { habitId: "Push-ups", dailyTarget: 0.01, unit: "reps" },
+      "Set minimum target",
+    );
+    approveAll();
+    expect(core.getHabit(created?.habit.id ?? "")).toMatchObject({
+      dailyTarget: 0.01,
+      unit: "reps",
+    });
   });
 
   it("links proposals to source items via basedOn and auto-taints forwarded emails while keeping pure user emails 1-click (#143)", async () => {

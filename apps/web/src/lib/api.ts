@@ -1994,7 +1994,7 @@ export const api = {
     apiFetch<{
       proposal: Proposal;
       result: unknown;
-      batchId: string;
+      batchId: string | null;
       endedRepeat?: boolean;
       endedRepeatCount?: number;
       changesNote?: string;
