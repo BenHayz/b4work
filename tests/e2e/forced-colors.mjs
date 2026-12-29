@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startApp } from "./support/app.mjs";
 
-function localTodayKey() {
+function utcTodayKey() {
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(now.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
 
@@ -52,7 +52,7 @@ test("forced colors (Windows high contrast): focus frames, active indicators, sw
     preset: "builder_pm",
     forcedColors: "active",
   });
-  const todayKey = localTodayKey();
+  const todayKey = utcTodayKey();
   const { spaces } = await api("GET", "/api/bootstrap");
   const { space, statuses } = spaces.find((s) => s.space.slug === "work");
   const todoId = statuses.find((s) => s.group === "todo")?.id;
