@@ -110,8 +110,8 @@ function findBundledPartialAnswers(
          AND deleted_at IS NULL
          AND rowid < ?
          AND (
-           (actor_type = 'agent' AND kind IN ('question', 'handoff'))
-           OR (actor_type = 'user' AND kind = 'handoff')
+           kind IN ('handoff', 'approved')
+           OR (actor_type = 'user' AND kind = 'answer' AND thread_id IS NOT NULL)
          )`,
     )
     .get(itemId, beforeRowid) as { max_rowid: number | null } | undefined;
