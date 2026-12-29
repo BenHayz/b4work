@@ -15,7 +15,7 @@ import {
   PlayCircle,
   Trash2,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { dayInWords, weekdayLetter } from "../../lib/date.ts";
 import { useUndoableChange } from "../../lib/useUndoableChange.ts";
@@ -274,16 +274,16 @@ function DayButton(props: {
       onClick={props.onToggle}
       style={
         day.completed
-          ? { backgroundColor: props.color, borderColor: props.color }
+          ? ({ "--habit-bg": props.color, "--habit-border": props.color } as CSSProperties)
           : hasPartial
-            ? { backgroundColor: `${props.color}40`, borderColor: props.color }
+            ? ({ "--habit-bg": `${props.color}40`, "--habit-border": props.color } as CSSProperties)
             : undefined
       }
       className={`relative flex size-7 items-center justify-center rounded-full border text-2xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-elevated pointer-coarse:size-9 ${
         day.completed
-          ? "font-semibold text-zinc-950 forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+          ? "border-(color:--habit-border) bg-(--habit-bg) font-semibold text-zinc-950 forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
           : hasPartial
-            ? "font-medium text-ink-primary forced-colors:border-[CanvasText]"
+            ? "border-(color:--habit-border) bg-(--habit-bg) font-medium text-ink-primary forced-colors:border-[CanvasText]"
             : isBreakEmpty
               ? "border-dashed border-border-subtle text-ink-muted hover:bg-surface-hover hover:text-ink-primary forced-colors:border-[GrayText]"
               : "border-border-strong text-ink-secondary hover:bg-surface-hover hover:text-ink-primary forced-colors:border-[ButtonText]"

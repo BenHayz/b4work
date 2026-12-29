@@ -2,19 +2,27 @@ import { randomUUID } from "node:crypto";
 import {
   BUILTIN_SMART_VIEW_BY_ID,
   type CreateSmartViewInput,
+  type ItemSortBy,
   type RunSmartViewResult,
   resolveSmartViewFilterToListQuery,
   type SmartView,
   type SmartViewFilter,
   SmartViewFilterSchema,
   SmartViewSchema,
+  type SortDir,
   type UpdateSmartViewInput,
 } from "@b4work/contracts";
 import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
-import { countItems, getActiveBlockerCounts, getSubtaskCounts, listItems } from "./items.ts";
+import {
+  countItems,
+  getActiveBlockerCounts,
+  getActiveBlockingCounts,
+  getSubtaskCounts,
+  listItems,
+} from "./items.ts";
 import { deepEqual, safeJsonParse } from "./mappers.ts";
-import { formatModuleDisabledMessage } from "./modules.ts";
+import { formatModuleDisabledMessage, getAgentAccess } from "./modules.ts";
 
 export const MAX_SMART_VIEWS = 24;
 const SMART_VIEWS_STATE_KEY = "smart_views";
@@ -135,6 +143,8 @@ export function runSmartView(
   viewId: string,
   options: {
     dateKey?: string;
+    sortBy?: ItemSortBy;
+    sortDir?: SortDir;
     limit?: number;
     offset?: number;
     agentSpaceScope?: AgentSpaceScope;
@@ -225,49 +235,28 @@ export function runSmartView(
       hasMore: false,
       subtaskCounts: {},
       activeBlockerCounts: {},
+      activeBlockingCounts: {},
     };
   }
 
+  const effectiveSortBy = options.sortBy !== undefined ? options.sortBy : saved?.sortBy;
+  const effectiveSortDir =
+    options.sortBy !== undefined ? (options.sortDir ?? "asc") : (options.sortDir ?? saved?.sortDir);
   const resolvedQuery = resolveSmartViewFilterToListQuery(filter, todayKey, archivedOnly, {
-    sortBy: saved?.sortBy,
-    sortDir: saved?.sortDir,
+    sortBy: effectiveSortBy,
+    sortDir: effectiveSortDir,
   });
   const { date: resolvedDate, ...restQuery } = resolvedQuery;
+  const effectiveAgentSpaceScope =
+    options.agentSpaceScope ?? (builtin?.requiresAgents ? getAgentAccess(ctx).scope : undefined);
   const listQuery = {
     ...restQuery,
     dateKey: resolvedDate ?? todayKey,
-    ...(options.agentSpaceScope ? { agentSpaceScope: options.agentSpaceScope } : {}),
+    ...(effectiveAgentSpaceScope ? { agentSpaceScope: effectiveAgentSpaceScope } : {}),
   };
   const filterArgs = { ...listQuery, limit, offset };
-  let items = listItems(ctx, filterArgs);
-  let total = countItems(ctx, listQuery);
-
-  const allowedAgentsCache = new Map<string, boolean>();
-  const isAgentsAllowedForSpace = (spId: string | null): boolean => {
-    if (agentsMode === "disabled") return false;
-    if (spId === null) return agentsMode === "enabled";
-    const c = allowedAgentsCache.get(spId);
-    if (c !== undefined) return c;
-    const ok = ctx.isModuleEnabled("agents", spId);
-    allowedAgentsCache.set(spId, ok);
-    return ok;
-  };
-
-  // Enforce per-Space Agents visibility (including Spaces explicitly overriding agents=false under global enabled)
-  if (isAboutAgents) {
-    const allMatching = listItems(ctx, { ...listQuery, limit: 1000, offset: 0 }).filter((it) =>
-      isAgentsAllowedForSpace(it.spaceId),
-    );
-    total = allMatching.length;
-    items = allMatching.slice(offset, offset + limit);
-  }
-
-  // Zero-trace Agents redaction for any returned items outside enabled agent scopes
-  items = items.map((it) =>
-    it.waitingOn === "agent" && !isAgentsAllowedForSpace(it.spaceId)
-      ? { ...it, waitingOn: null, waitingNote: null }
-      : it,
-  );
+  const items = listItems(ctx, filterArgs);
+  const total = countItems(ctx, listQuery);
 
   const itemIds = items.map(({ id }) => id);
   return {
@@ -280,6 +269,7 @@ export function runSmartView(
     hasMore: offset + items.length < total,
     subtaskCounts: getSubtaskCounts(ctx, itemIds),
     activeBlockerCounts: getActiveBlockerCounts(ctx, itemIds),
+    activeBlockingCounts: getActiveBlockingCounts(ctx, itemIds),
   };
 }
 

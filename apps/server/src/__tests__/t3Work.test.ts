@@ -1058,5 +1058,153 @@ describe("working on items in T3 Code", () => {
       expect(app.looks).toBe(1);
       expect(core.getItem(item?.id ?? "")?.waitingNote).toBe("Use option A or B?");
     });
+
+    it("stops dispatching queued replies and stops polling or mutating chats in archived or Agents-disabled Spaces", async () => {
+      const archivedSpace = core.createSpace({ name: "Legacy" }).space;
+      const offSpace = core.createSpace({ name: "Private" }).space;
+
+      // Start chats in both Spaces while active
+      const archItem = core.createItem({ spaceId: archivedSpace.id, title: "Archive task" }).id;
+      const offItem = core.createItem({ spaceId: offSpace.id, title: "Private task" }).id;
+      await work.workOn(archItem, { projectId: "shop" });
+      await work.workOn(offItem, { projectId: "shop" });
+      const archChatId = "chat-1";
+      const offChatId = "chat-2";
+
+      // Queue replies while T3 Code is closed
+      app.isOpen = false;
+      core.askHuman({ itemId: archItem, question: "Proceed?" }, inChat(archChatId));
+      core.askHuman({ itemId: offItem, question: "Proceed?" }, inChat(offChatId));
+      const { comment: archReply } = core.replyToItem({
+        itemId: archItem,
+        body: "Yes archived",
+        handback: "agent",
+      });
+      const { comment: offReply } = core.replyToItem({
+        itemId: offItem,
+        body: "Yes private",
+        handback: "agent",
+      });
+
+      // Archive one Space and turn Agents off in the other, then reopen T3 Code with stopped chats
+      core.updateSpace(archivedSpace.id, { archivedAt: now });
+      core.setModuleConfig("agents", { spaceId: offSpace.id, enabled: false });
+      app.isOpen = true;
+      app.setChat(archChatId, { state: "stopped", wasStopped: true });
+      app.setChat(offChatId, { state: "stopped", wasStopped: true });
+
+      // Neither deliver() nor check() sends the replies, polls look(), or mutates items back to Needs me
+      expect(await work.deliver(archReply.id)).toBeNull();
+      expect(await work.deliver(offReply.id)).toBeNull();
+      wait(5);
+      await work.check();
+      expect(sent()).toEqual([]);
+      expect(app.looks).toBe(0);
+      expect(get(archItem)?.waitingOn).toBe("agent");
+      expect(get(offItem)?.waitingOn).toBe("agent");
+
+      // Even if a Space is archived mid-flight during t3.look(), lookAfterChats skips mutating it
+      const midFlightSpace = core.createSpace({ name: "MidFlight" }).space;
+      const midItem = core.createItem({ spaceId: midFlightSpace.id, title: "Mid task" }).id;
+      await work.workOn(midItem, { projectId: "shop" });
+      app.setChat("chat-3", { state: "stopped", wasStopped: true });
+      app.meanwhile = async () => {
+        if (core.getSpace(midFlightSpace.id)?.archivedAt === null) {
+          core.updateSpace(midFlightSpace.id, { archivedAt: now });
+        }
+      };
+      wait(5);
+      await work.check();
+      app.meanwhile = async () => {};
+      expect(get(midItem)?.waitingOn).toBe("agent");
+
+      // workOn refuses items in archived Spaces
+      const freshInArchived = core.createItem({
+        spaceId: archivedSpace.id,
+        title: "Should not start",
+      }).id;
+      await expect(work.workOn(freshInArchived, { projectId: "shop" })).rejects.toThrow(
+        /archived/i,
+      );
+    });
+
+    it("resetForRestore cancels pending undo timers, blocks stale in-flight sync writes, and clears polling caches", async () => {
+      work.stop();
+      const fake = createFakeT3();
+      fake.app.addProject("shop", "Shop");
+      const localWork = createT3Work(core, { t3: fake.t3, undoMs: 40 });
+      try {
+        // 1. Arm a pending undo timer via deliver(..., { letsUndo: true })
+        const itemId = addItem("Wait for undo");
+        core.askHuman({ itemId, question: "Ship?" }, inChat("chat-reset-1"));
+        const { comment } = core.replyToItem({
+          itemId,
+          body: "Hold on",
+          handback: "agent",
+        });
+        expect(await localWork.deliver(comment.id, { letsUndo: true })).toEqual({ status: "soon" });
+
+        // 2. Start an in-flight syncNow() that stalls before returning a new thread
+        updateT3Settings(core, { syncThreads: true });
+        fake.app.addPastChat("chat-inflight-sync", "large", {
+          title: "Stale thread from before restore",
+          waitingForInput: true,
+        });
+        let syncStarted!: () => void;
+        const syncStartedPromise = new Promise<void>((resolve) => {
+          syncStarted = resolve;
+        });
+        let releaseSync!: () => void;
+        const releaseSyncPromise = new Promise<void>((resolve) => {
+          releaseSync = resolve;
+        });
+        let stalled = false;
+        fake.app.meanwhile = async () => {
+          if (stalled) return;
+          stalled = true;
+          syncStarted();
+          await releaseSyncPromise;
+        };
+
+        const inflightSync = localWork.syncNow();
+        await syncStartedPromise;
+
+        // 3. Call resetForRestore() while sync is in flight and undo timer is armed
+        let resetFinished = false;
+        const resetPromise = localWork.resetForRestore().then((resume) => {
+          resetFinished = true;
+          return resume;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        expect(resetFinished).toBe(false);
+
+        releaseSync();
+        const [resume, syncRes] = await Promise.all([resetPromise, inflightSync]);
+        expect(resetFinished).toBe(true);
+        expect(syncRes.created).toBe(0);
+
+        // In-flight sync must NOT have written the stale thread into core
+        expect(core.findExternalItemByRef("sense", "t3:thread:chat-inflight-sync")).toBeNull();
+
+        // While paused for restore, manual sync and workOn refuse cleanly with CONFLICT
+        await expect(localWork.syncNow()).rejects.toThrow(/backup is being restored/i);
+        await expect(localWork.workOn(itemId, { projectId: "shop" })).rejects.toThrow(
+          /backup is being restored/i,
+        );
+
+        // Wait past undoMs to confirm the cancelled undo timer never sent the reply
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(fake.app.sent).toEqual([]);
+
+        // Resume restores normal sync behavior with fresh caches
+        resume();
+        fake.app.meanwhile = async () => {};
+        const afterResume = await localWork.syncNow();
+        expect(afterResume.created).toBe(1);
+        expect(core.findExternalItemByRef("sense", "t3:thread:chat-inflight-sync")).not.toBeNull();
+      } finally {
+        await localWork.drain();
+      }
+    });
   });
 });

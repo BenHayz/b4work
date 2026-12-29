@@ -5,10 +5,13 @@ export {
   describeAlert,
   evaluateMorningReminder,
   evaluateTimedItemReminders,
+  markMorningReminderSent,
+  markTimedItemRemindersSent,
 } from "./alerts.ts";
 export type {
   AgentAccess,
   AgentSpaceScope,
+  AlertListener,
   B4WorkCoreOptions,
   ListItemsFilter,
   ListPagesFilter,
@@ -142,7 +145,11 @@ export {
 } from "./connectors.ts";
 export type { ItemUpdateEffects } from "./context.ts";
 export type { SqliteConnectionOptions } from "./db.ts";
-export { OLDER_SCHEMA_ERROR_MESSAGE, SqliteConnection } from "./db.ts";
+export {
+  OLDER_SCHEMA_ERROR_MESSAGE,
+  SqliteConnection,
+  SqliteTransactionAbortedError,
+} from "./db.ts";
 export type { ApprovedEmail, EmailAgentStart } from "./email.ts";
 export {
   addEmail,
@@ -230,7 +237,7 @@ export {
   validateMirrorImportDir,
 } from "./mirrorPaths.ts";
 export type { ModuleDisabledMessageOptions } from "./modules.ts";
-export { formatModuleDisabledMessage } from "./modules.ts";
+export { formatModuleDisabledMessage, isActiveAgentScope } from "./modules.ts";
 export type {
   BackupsDoneEvent,
   FirstBackupLandedEvent,
@@ -271,6 +278,17 @@ export type { SearchOptions, TrashSearchCountOptions } from "./search.ts";
 export { returnSilentAgentItems } from "./silentAgents.ts";
 export { parseSpaceItemTemplates } from "./spaces.ts";
 export type {
+  LiveSqliteInspection,
+  PrepareLiveSqliteInspectionOptions,
+  SnapshotLiveSqliteOptions,
+  SnapshotLiveSqliteResult,
+} from "./sqliteSnapshot.ts";
+export {
+  isReadOnlyRecoveryError,
+  prepareLiveSqliteInspection,
+  snapshotLiveSqliteDatabaseSync,
+} from "./sqliteSnapshot.ts";
+export type {
   CopySqliteSidecarsOptions,
   Fts5TableCheckResult,
   Fts5TableName,
@@ -285,6 +303,7 @@ export {
   DEFAULT_MAX_WAL_SIDECAR_BYTES,
   DEFAULT_SQLITE_COPY_THRESHOLD_BYTES,
   prepareIsolatedSqliteInspection,
+  validateSqliteSidecarsSync,
   verifyFts5Tables,
 } from "./sqliteVerify.ts";
 export type {

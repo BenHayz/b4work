@@ -5,7 +5,7 @@ import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PauseCircle, PlayCircle, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { createClientBatchId } from "../../lib/batchId.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
@@ -14,7 +14,6 @@ import { queryKeys } from "../../lib/queryKeys.ts";
 import { activeSpaces } from "../../lib/spaces.ts";
 import { useToast } from "../../lib/toast.tsx";
 import { useGroupDrag } from "../../lib/useGroupDrag.ts";
-import { invalidateUndoableQueries } from "../../lib/useItemMutations.ts";
 import { useOfferUndo, useUndoableChange } from "../../lib/useUndoableChange.ts";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { LoadError } from "../../ui/LoadError.tsx";
@@ -89,32 +88,65 @@ export function HabitsScreen(props: {
   const spaces = activeSpaces(props.spaces).filter((entry) => isModuleOn(entry, "habits"));
   const allOnBreak = habits.length > 0 && habits.every((entry) => entry.onBreak);
 
+  const pendingReordersRef = useRef(0);
+  const baselineOrderByKeyRef = useRef(new Map<string, string[]>());
+
   const reorder = useMutation({
+    scope: { id: `habits-order:${spaceId ?? "all"}` },
     mutationFn: ({
-      nextOrder,
+      nextIds,
       batchId,
+      targetSpaceId,
     }: {
-      nextOrder: HabitWithProgress[];
+      nextIds: string[];
       batchId: string;
       movedTitle: string;
-    }) => api.reorderHabits({ spaceId, ids: nextOrder.map(({ habit }) => habit.id) }, { batchId }),
+      targetSpaceId: string | undefined;
+      queryKey: ReturnType<typeof queryKeys.habitsPage>;
+      keyId: string;
+    }) => api.reorderHabits({ spaceId: targetSpaceId, ids: nextIds }, { batchId }),
     meta: { showsOwnError: true },
-    onMutate: async ({ nextOrder }) => {
-      await queryClient.cancelQueries({ queryKey: pageKey });
-      const before = queryClient.getQueryData<{ habits: HabitWithProgress[] }>(pageKey);
-      if (before) {
-        queryClient.setQueryData(pageKey, { habits: [...nextOrder, ...archived] });
+    onMutate: async ({ nextIds, queryKey, keyId }) => {
+      pendingReordersRef.current += 1;
+      await queryClient.cancelQueries({ queryKey });
+      const before = queryClient.getQueryData<{ habits: HabitWithProgress[] }>(queryKey);
+      if (before && !baselineOrderByKeyRef.current.has(keyId)) {
+        baselineOrderByKeyRef.current.set(
+          keyId,
+          before.habits.filter(({ habit }) => !habit.archivedAt).map(({ habit }) => habit.id),
+        );
       }
-      return { before };
+      if (before) {
+        queryClient.setQueryData<{ habits: HabitWithProgress[] }>(queryKey, (current) =>
+          current ? { habits: reorderHabitEntries(current.habits, nextIds) } : current,
+        );
+      }
+      return { queryKey, keyId };
     },
     onError: (_err, _vars, context) => {
-      if (context?.before) queryClient.setQueryData(pageKey, context.before);
+      if (context && pendingReordersRef.current <= 1) {
+        const baselineIds = baselineOrderByKeyRef.current.get(context.keyId);
+        if (baselineIds) {
+          queryClient.setQueryData<{ habits: HabitWithProgress[] }>(context.queryKey, (current) =>
+            current ? { habits: reorderHabitEntries(current.habits, baselineIds) } : current,
+          );
+        }
+      }
       toast.push({ tone: "error", message: "The order couldn't be saved" });
     },
-    onSuccess: (_res, { batchId, movedTitle }) => {
+    onSuccess: (_res, { nextIds, batchId, movedTitle, keyId }) => {
+      baselineOrderByKeyRef.current.set(keyId, nextIds);
       offerUndo(`Moved “${movedTitle}”`, batchId, { topic: "habits-order" });
     },
-    onSettled: () => invalidateUndoableQueries(queryClient),
+    onSettled: () => {
+      pendingReordersRef.current = Math.max(0, pendingReordersRef.current - 1);
+      if (pendingReordersRef.current === 0) {
+        baselineOrderByKeyRef.current.clear();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.habitsPrefix });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.todayPrefix });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
+      }
+    },
   });
 
   function moveHabit(fromIndex: number, toIndex: number): void {
@@ -124,9 +156,12 @@ export function HabitsScreen(props: {
     if (!moved) return;
     nextOrder.splice(toIndex, 0, moved);
     reorder.mutate({
-      nextOrder,
+      nextIds: nextOrder.map(({ habit }) => habit.id),
       batchId: createClientBatchId(),
       movedTitle: moved.habit.title,
+      targetSpaceId: spaceId,
+      queryKey: pageKey,
+      keyId: `${todayKey}\0${spaceId ?? ""}`,
     });
   }
 
@@ -296,6 +331,28 @@ export function HabitsScreen(props: {
       )}
     </div>
   );
+}
+
+function reorderHabitEntries(
+  entries: readonly HabitWithProgress[],
+  orderedActiveIds: readonly string[],
+): HabitWithProgress[] {
+  const activeById = new Map<string, HabitWithProgress>();
+  const archivedEntries: HabitWithProgress[] = [];
+  for (const entry of entries) {
+    if (entry.habit.archivedAt) archivedEntries.push(entry);
+    else activeById.set(entry.habit.id, entry);
+  }
+  const reordered: HabitWithProgress[] = [];
+  for (const id of orderedActiveIds) {
+    const entry = activeById.get(id);
+    if (entry) {
+      reordered.push(entry);
+      activeById.delete(id);
+    }
+  }
+  for (const remaining of activeById.values()) reordered.push(remaining);
+  return [...reordered, ...archivedEntries];
 }
 
 function toDraft({ habit }: HabitWithProgress): HabitDraft {

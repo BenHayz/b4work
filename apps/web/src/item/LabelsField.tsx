@@ -2,7 +2,7 @@ import type { Label } from "@b4work/contracts";
 import { normalizeLabelName, sanitizeLabelColor } from "@b4work/contracts/labels";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
 import { isDuplicateGlobalLabel, pickLabelColor } from "../lib/labels.ts";
 import { queueItemUpdate } from "../lib/useItemMutations.ts";
@@ -16,7 +16,7 @@ import { Field } from "./Field.tsx";
 import type { PartProps } from "./partProps.ts";
 
 const ENTRY =
-  "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-ink-primary hover:bg-surface-hover pointer-coarse:py-2.5";
+  "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-ink-primary hover:bg-surface-hover disabled:opacity-50 pointer-coarse:py-2.5";
 
 /** The labels of an item. One field finds a label, and makes it if there is none. */
 export function LabelsField(props: PartProps & { opensItself: boolean }) {
@@ -25,6 +25,7 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
   const change = useUndoableChange();
   const { open, setOpen, rootRef, triggerRef } = usePopover();
   const [typed, setTyped] = useState("");
+  const submittingRef = useRef(false);
   useEffect(() => {
     if (opensItself) setOpen(true);
   }, [opensItself, setOpen]);
@@ -53,22 +54,36 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
   }
 
   function create(targetSpaceId: string | null = item.spaceId) {
+    if (!wanted || submittingRef.current || change.isPending) return;
+    submittingRef.current = true;
+    const labelName = name;
     setTyped("");
-    change.mutate({
-      run: async (options) => {
-        const color = pickLabelColor(labels);
-        const { label } = await api.createLabel({ spaceId: targetSpaceId, name, color }, options);
-        await queueItemUpdate(
-          queryClient,
-          item.id,
-          ({ labelIds }) => ({ labelIds: [...new Set([...labelIds, label.id])] }),
-          options,
-        );
-        return targetSpaceId === null
-          ? `Added the label “${label.name}” for all Spaces`
-          : `Added the label “${label.name}”`;
+    change.mutate(
+      {
+        run: async (options) => {
+          const color = pickLabelColor(labels);
+          const { label } = await api.createLabel(
+            { spaceId: targetSpaceId, name: labelName, color },
+            options,
+          );
+          await queueItemUpdate(
+            queryClient,
+            item.id,
+            ({ labelIds }) => ({ labelIds: [...new Set([...labelIds, label.id])] }),
+            options,
+          );
+          return targetSpaceId === null
+            ? `Added the label “${label.name}” for all Spaces`
+            : `Added the label “${label.name}”`;
+        },
       },
-    });
+      {
+        onError: () => setTyped((current) => current || labelName),
+        onSettled: () => {
+          submittingRef.current = false;
+        },
+      },
+    );
   }
 
   return (
@@ -145,7 +160,12 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
             </fieldset>
             {isNew ? (
               item.spaceId === null ? (
-                <button type="button" onClick={() => create(null)} className={ENTRY}>
+                <button
+                  type="button"
+                  disabled={change.isPending}
+                  onClick={() => create(null)}
+                  className={ENTRY}
+                >
                   <Plus className="h-3.5 w-3.5 shrink-0" />
                   <span className="min-w-0 truncate">
                     Add “<Bidi>{name}</Bidi>” (for all Spaces)
@@ -153,13 +173,23 @@ export function LabelsField(props: PartProps & { opensItself: boolean }) {
                 </button>
               ) : (
                 <>
-                  <button type="button" onClick={() => create(item.spaceId)} className={ENTRY}>
+                  <button
+                    type="button"
+                    disabled={change.isPending}
+                    onClick={() => create(item.spaceId)}
+                    className={ENTRY}
+                  >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
                     <span className="min-w-0 truncate">
                       Add “<Bidi>{name}</Bidi>”
                     </span>
                   </button>
-                  <button type="button" onClick={() => create(null)} className={ENTRY}>
+                  <button
+                    type="button"
+                    disabled={change.isPending}
+                    onClick={() => create(null)}
+                    className={ENTRY}
+                  >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
                     <span className="min-w-0 truncate">
                       Add “<Bidi>{name}</Bidi>” for all Spaces

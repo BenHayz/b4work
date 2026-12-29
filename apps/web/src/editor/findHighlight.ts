@@ -24,7 +24,8 @@ export const FindHighlight = Extension.create({
             const next = tr.getMeta(key) as DecorationSet | undefined;
             if (next) return next;
             // Clear the temporary highlight once the user starts editing
-            return tr.docChanged ? DecorationSet.empty : set;
+            if (!tr.docChanged) return set;
+            return tr.getMeta("itemSync") ? set.map(tr.mapping, tr.doc) : DecorationSet.empty;
           },
         },
         props: {

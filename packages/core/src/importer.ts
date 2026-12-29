@@ -54,6 +54,7 @@ import {
   type SpaceTemplate,
   type Status,
   type StatusGroup,
+  StatusGroupSchema,
   shiftDateKey,
   validateItemLinkUrl,
   type WaitingOn,
@@ -62,6 +63,7 @@ import {
   type WorkspaceImportPreview,
   type WorkspaceImportSpaceDestination,
 } from "@b4work/contracts";
+import { ACTIVE_CYCLE_FILTER, NO_CYCLE_FILTER } from "@b4work/contracts/cycles";
 import {
   normalizeHabitBreaks,
   normalizeHabitTargetHistory,
@@ -69,6 +71,7 @@ import {
 } from "@b4work/contracts/habits";
 import { extractItemMentions, rewriteItemMentionIds } from "@b4work/contracts/itemMentions";
 import {
+  isValidHexColor,
   LABEL_COLOR_PALETTE,
   normalizeLabelName,
   sanitizeLabelColor,
@@ -345,6 +348,7 @@ interface PlannedSavedView {
   statuses: Array<{ name: string; group: StatusGroup } | undefined>;
   labelRefKeys: Array<string | undefined>;
   projectRefKeys: Array<string | undefined>;
+  cycleRefKeys: Array<string | undefined>;
 }
 
 interface PlannedSpace {
@@ -396,13 +400,19 @@ interface PlannedItem {
   sourceSpaceKey?: string | null;
   projectRefKey?: string | null;
   cycleRefKey?: string | null;
+  /** Preserved B4Work item type (`task`, `intake`, or `goal`) when present in B4Work JSON. */
+  itemType?: "task" | "intake" | "goal";
   title: string;
   description: string;
   statusName: string | null;
   statusGroup: StatusGroup | null;
   priority: ItemPriority;
   scheduledFor: string | null;
+  /** Inclusive multi-day end date (`meta.endDate >= scheduledFor`). */
+  endDate?: string | null;
   startTime?: string | null;
+  /** Optional end clock time (`meta.endTime`, 24-hour `HH:MM`) for multi-day timed items. */
+  endTime?: string | null;
   dueAt: string | null;
   dueHadTimeOfDay?: boolean;
   estimatedMinutes?: number | null;
@@ -413,6 +423,16 @@ interface PlannedItem {
   undatedCompletion?: boolean;
   archivedAt: string | null;
   repeatRule: RepeatRule | null;
+  /** Remembered day-of-month anchor (`1..31`) for clamped monthly/yearly repeats. */
+  recurrenceAnchorDay?: number;
+  /** Next request date (`YYYY-MM-DD`) stored in `meta.requestOn`. */
+  requestOn?: string;
+  /** Reference (`bh_it_<oldId>`) for `meta.recurrenceSeriesId` when present in the file. */
+  recurrenceSeriesRefKey?: string;
+  /** Preserved valid explicit ID for `meta.recurrenceSeriesId` when the original root isn't in the file. */
+  recurrenceSeriesRawId?: string;
+  /** Reference (`bh_it_<oldId>`) for `meta.spawnedFromItemId` when present in the file. */
+  spawnedFromRefKey?: string;
   fields: Record<string, unknown>;
   links?: ItemLink[];
   waitingOn: WaitingOn | null;
@@ -1758,6 +1778,31 @@ function emptyInFileCounts(): PlanInFileCounts {
   };
 }
 
+const STATUS_GROUP_ORDER: Record<StatusGroup, number> = {
+  backlog: 0,
+  todo: 1,
+  in_progress: 2,
+  done: 3,
+  canceled: 4,
+};
+
+interface CustomCsvStatusEvidence {
+  name: string;
+  totalRows: number;
+  completedRows: number;
+  canceledRows: number;
+}
+
+function inferCustomCsvStatusGroup(evidence: CustomCsvStatusEvidence): StatusGroup {
+  if (evidence.totalRows > 0 && evidence.completedRows === evidence.totalRows) {
+    return "done";
+  }
+  if (evidence.totalRows > 0 && evidence.canceledRows === evidence.totalRows) {
+    return "canceled";
+  }
+  return mapStatusGroup(evidence.name) ?? "todo";
+}
+
 function parseLinearOrPlaneOrGenericCsv(
   format: "linear_csv" | "plane_csv" | "generic_csv",
   csvRows: string[][],
@@ -1772,6 +1817,18 @@ function parseLinearOrPlaneOrGenericCsv(
   const warnings: string[] = [];
   const spaces: PlannedSpace[] = [];
   const spaceByLowerName = new Map<string, PlannedSpace>();
+  const skippedTeamLowerNames = new Set<string>();
+  const seenTitledTeams = new Set<string>();
+  let truncatedSpaces = 0;
+  const skippedBySkippedSpace = {
+    items: 0,
+    pages: 0,
+    habits: 0,
+    cycles: 0,
+    focusSessions: 0,
+    comments: 0,
+  };
+  const skippedSpaceIdentifiers = new Set<string>();
   const labelMap = new Map<string, PlannedLabel>();
   const droppedLabelKeys = new Set<string>();
   const labels: PlannedLabel[] = [];
@@ -1781,8 +1838,6 @@ function parseLinearOrPlaneOrGenericCsv(
   let cyclesWithoutSpace = 0;
   const cyclesMissingDates = new Set<string>();
   const items: PlannedItem[] = [];
-  const identifierToRefKey = new Map<string, string>();
-  const pendingParents: Array<{ item: PlannedItem; parentIdentifier: string }> = [];
   const inFile = emptyInFileCounts();
   let skipped = 0;
   let truncatedItems = 0;
@@ -1803,7 +1858,7 @@ function parseLinearOrPlaneOrGenericCsv(
     inFile.spaces = 1;
   }
 
-  // Track unique Linear Team names across the file (for Space creation and UI suggestedSpaceName)
+  // Track unique Linear Team names across the file (for UI suggestedSpaceName)
   const observedTeams = new Map<string, string>();
   if (format === "linear_csv") {
     for (let r = 1; r < csvRows.length; r += 1) {
@@ -1818,17 +1873,17 @@ function parseLinearOrPlaneOrGenericCsv(
       ? Array.from(observedTeams.values())[0]
       : undefined;
 
-  // Track unknown custom states per planned Space so new Spaces preserve them as real statuses
-  const unknownStatesBySpaceRef = new Map<string, string[]>();
-  const spacesWithEstimate = new Set<string>();
-  let noSpaceEstimateCount = 0;
-  let hasAnyEstimate = false;
-
-  // Track populated Linear columns that B4Work leaves out so preview honestly reports them
-  const leftOutColumnCounts = new Map<string, number>();
-  const bumpLeftOut = (label: string) => {
-    leftOutColumnCounts.set(label, (leftOutColumnCounts.get(label) ?? 0) + 1);
-  };
+  // Pass 1: collect candidate rows, enforce Space & item limits, and track truncated Linear Teams
+  interface CsvCandidateRow {
+    row: string[];
+    refKey: string;
+    identifierLower: string;
+    parentIdentifierLower: string;
+    title: string;
+    rowSpaceRefKey: string | null;
+    parentRefKey: string | null;
+  }
+  const candidates: CsvCandidateRow[] = [];
 
   for (let r = 1; r < csvRows.length; r += 1) {
     const row = csvRows[r] ?? [];
@@ -1840,13 +1895,11 @@ function parseLinearOrPlaneOrGenericCsv(
       continue;
     }
     inFile.items += 1;
-    if (items.length >= limits.maxItems) {
-      truncatedItems += 1;
-      skipped += 1;
-      continue;
-    }
 
     const identifier = get(row, "identifier", "id", "sequence_id", "key");
+    const identifierLower = identifier ? identifier.toLowerCase() : "";
+    const parentIdent = get(row, "parent_issue", "parent", "parent_id");
+    const parentIdentifierLower = parentIdent ? parentIdent.toLowerCase() : "";
     const title =
       format === "linear_csv" &&
       identifier &&
@@ -1856,13 +1909,24 @@ function parseLinearOrPlaneOrGenericCsv(
 
     // Resolve per-row Space: explicit targetSpaceId / createSpaceName wins; else Linear `Team` becomes a Space
     let rowSpaceRefKey: string | null = fixedSpaceRefKey;
+    let inTruncatedTeam = false;
     if (format === "linear_csv" && explicitTargetSpaceId === undefined && !fixedSpaceRefKey) {
       const teamName = cleanLine(get(row, "team")).slice(0, 80);
       if (teamName) {
         const lowerTeam = teamName.toLowerCase();
-        let teamSpace = spaceByLowerName.get(lowerTeam);
-        if (!teamSpace && spaces.length < limits.maxSpaces) {
-          teamSpace = {
+        seenTitledTeams.add(lowerTeam);
+        const existingTeamSpace = spaceByLowerName.get(lowerTeam);
+        if (existingTeamSpace) {
+          rowSpaceRefKey = existingTeamSpace.refKey;
+        } else if (skippedTeamLowerNames.has(lowerTeam)) {
+          inTruncatedTeam = true;
+        } else if (spaces.length >= limits.maxSpaces) {
+          skippedTeamLowerNames.add(lowerTeam);
+          truncatedSpaces += 1;
+          skipped += 1;
+          inTruncatedTeam = true;
+        } else if (candidates.length < limits.maxItems) {
+          const teamSpace: PlannedSpace = {
             refKey: `lin_sp_${spaces.length + 1}`,
             name: teamName,
             description: "Imported from Linear",
@@ -1871,25 +1935,139 @@ function parseLinearOrPlaneOrGenericCsv(
           };
           spaces.push(teamSpace);
           spaceByLowerName.set(lowerTeam, teamSpace);
-          inFile.spaces = spaces.length;
+          rowSpaceRefKey = teamSpace.refKey;
         }
-        if (teamSpace) rowSpaceRefKey = teamSpace.refKey;
       }
     }
+
+    if (inTruncatedTeam) {
+      if (identifierLower) skippedSpaceIdentifiers.add(identifierLower);
+      skippedBySkippedSpace.items += 1;
+      skipped += 1;
+      continue;
+    }
+
+    if (candidates.length >= limits.maxItems) {
+      truncatedItems += 1;
+      skipped += 1;
+      continue;
+    }
+
+    candidates.push({
+      row,
+      refKey: `item_${r}`,
+      identifierLower,
+      parentIdentifierLower,
+      title,
+      rowSpaceRefKey,
+      parentRefKey: null,
+    });
+  }
+
+  if (format === "linear_csv" && explicitTargetSpaceId === undefined && !fixedSpaceRefKey) {
+    inFile.spaces = seenTitledTeams.size;
+  }
+
+  // Pass 2a: transitively skip any subtask whose parent belonged to a truncated Linear Team
+  if (skippedSpaceIdentifiers.size > 0) {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = candidates.length - 1; i >= 0; i -= 1) {
+        const cand = candidates[i];
+        if (!cand) continue;
+        if (cand.parentIdentifierLower && skippedSpaceIdentifiers.has(cand.parentIdentifierLower)) {
+          if (cand.identifierLower) skippedSpaceIdentifiers.add(cand.identifierLower);
+          candidates.splice(i, 1);
+          skippedBySkippedSpace.items += 1;
+          skipped += 1;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  // Pass 2b: link parent_issue references, break any cycles safely, and order parents before subtasks
+  const candidateByRef = new Map<string, CsvCandidateRow>();
+  const identifierToRefKey = new Map<string, string>();
+  for (const cand of candidates) {
+    candidateByRef.set(cand.refKey, cand);
+    if (cand.identifierLower) {
+      identifierToRefKey.set(cand.identifierLower, cand.refKey);
+    }
+  }
+  for (const cand of candidates) {
+    if (cand.parentIdentifierLower) {
+      const parentRef = identifierToRefKey.get(cand.parentIdentifierLower);
+      if (parentRef && parentRef !== cand.refKey) {
+        cand.parentRefKey = parentRef;
+      }
+    }
+  }
+
+  const orderedCandidates: CsvCandidateRow[] = [];
+  const visitState = new Map<string, "visiting" | "done">();
+  const visitCandidate = (cand: CsvCandidateRow) => {
+    const st = visitState.get(cand.refKey);
+    if (st === "done") return;
+    if (st === "visiting") {
+      warnings.push(`Broke cyclic parent reference on "${cand.title}".`);
+      cand.parentRefKey = null;
+      return;
+    }
+    visitState.set(cand.refKey, "visiting");
+    if (cand.parentRefKey) {
+      const parent = candidateByRef.get(cand.parentRefKey);
+      if (parent && parent.refKey !== cand.refKey) {
+        if (visitState.get(parent.refKey) === "visiting") {
+          warnings.push(`Broke cyclic parent reference on "${cand.title}".`);
+          cand.parentRefKey = null;
+        } else {
+          visitCandidate(parent);
+        }
+      } else {
+        cand.parentRefKey = null;
+      }
+    }
+    visitState.set(cand.refKey, "done");
+    orderedCandidates.push(cand);
+  };
+  for (const cand of candidates) visitCandidate(cand);
+
+  // Pass 2c: propagate parent rowSpaceRefKey transitively to descendants BEFORE registering
+  // statuses, labels, cycles, and Estimate custom fields so cross-Team subtasks keep all metadata!
+  for (const cand of orderedCandidates) {
+    if (cand.parentRefKey) {
+      const parent = candidateByRef.get(cand.parentRefKey);
+      if (parent) {
+        cand.rowSpaceRefKey = parent.rowSpaceRefKey;
+      }
+    }
+  }
+
+  // Track unknown custom states (with row evidence) per planned Space so new Spaces preserve them
+  const unknownStatesBySpaceRef = new Map<string, Map<string, CustomCsvStatusEvidence>>();
+  const spacesWithEstimate = new Set<string>();
+  let noSpaceEstimateCount = 0;
+  let hasAnyEstimate = false;
+
+  // Track populated Linear columns that B4Work leaves out so preview honestly reports them
+  const leftOutColumnCounts = new Map<string, number>();
+  const bumpLeftOut = (label: string) => {
+    leftOutColumnCounts.set(label, (leftOutColumnCounts.get(label) ?? 0) + 1);
+  };
+
+  // Pass 3: parse row fields and register metadata in each row's final inherited Space
+  for (const cand of orderedCandidates) {
+    const { row, refKey, title, rowSpaceRefKey, parentRefKey } = cand;
 
     const description = sliceToLimit(
       get(row, "description", "notes", "body", "details"),
       limits.maxDescriptionLength,
     );
     const statusRaw = get(row, "status", "state", "stage", "column");
-    const statusGroup = mapStatusGroup(statusRaw);
-    if (statusRaw && !isExactKnownStatusName(statusRaw) && rowSpaceRefKey) {
-      const list = unknownStatesBySpaceRef.get(rowSpaceRefKey) ?? [];
-      if (!list.some((existing) => existing.toLowerCase() === statusRaw.toLowerCase())) {
-        list.push(statusRaw.slice(0, 50));
-      }
-      unknownStatesBySpaceRef.set(rowSpaceRefKey, list);
-    }
+    const cleanStatusName = cleanLine(statusRaw).slice(0, 48);
+    const rawStatusGroup = mapStatusGroup(cleanStatusName);
 
     const priority = mapPriority(get(row, "priority"), false);
     const rawSched = get(row, "scheduled_for", "scheduled", "start_date", "date");
@@ -1903,6 +2081,7 @@ function parseLinearOrPlaneOrGenericCsv(
     if (rawDue && !dueAt) {
       warnings.push(`"${title}" gets no deadline, because "${rawDue}" isn't a date.`);
     }
+
     const completedRaw = get(row, "completed", "completed_at", "done");
     const completedBoolTrue = /^(true|yes|1|done|completed)$/i.test(completedRaw);
     const completedBoolFalse = /^(false|no|0)$/i.test(completedRaw);
@@ -1911,9 +2090,57 @@ function parseLinearOrPlaneOrGenericCsv(
     if (completedRaw && !completedBoolTrue && !completedBoolFalse && !completedIso) {
       warnings.push(`"${title}" stays open, because "${completedRaw}" isn't a completion date.`);
     }
-    const isCompleted = statusGroup === "done" || completedBoolTrue || Boolean(completedIso);
+
+    const canceledRaw = get(row, "canceled", "canceled_at", "cancelled", "cancelled_at");
+    const canceledBoolTrue = /^(true|yes|1|canceled|cancelled)$/i.test(canceledRaw);
+    const canceledBoolFalse = /^(false|no|0)$/i.test(canceledRaw);
+    const canceledIso =
+      canceledBoolTrue || canceledBoolFalse ? null : parseCsvCompletedTimestamp(canceledRaw);
+    if (canceledRaw && !canceledBoolTrue && !canceledBoolFalse && !canceledIso) {
+      warnings.push(`"${title}" wasn't marked canceled, because "${canceledRaw}" isn't a date.`);
+    }
+    const isCanceledByColumn = canceledBoolTrue || Boolean(canceledIso);
+
+    const isExplicitlyDone =
+      rawStatusGroup === "done" || completedBoolTrue || Boolean(completedIso);
+    const isCanceled =
+      rawStatusGroup === "canceled" ||
+      (isCanceledByColumn &&
+        rawStatusGroup !== "done" &&
+        (!isExplicitlyDone ||
+          (Boolean(canceledIso) &&
+            Boolean(completedIso) &&
+            (canceledIso ?? "") >= (completedIso ?? ""))));
+    const isCompleted = !isCanceled && isExplicitlyDone;
+    const statusGroup: StatusGroup | null = isCanceled
+      ? "canceled"
+      : isCompleted
+        ? "done"
+        : rawStatusGroup;
     const completedAt = isCompleted ? (completedIso ?? nowIso) : null;
     const undatedCompletion = isCompleted && !completedIso;
+
+    if (cleanStatusName && !isExactKnownStatusName(cleanStatusName) && rowSpaceRefKey) {
+      let byName = unknownStatesBySpaceRef.get(rowSpaceRefKey);
+      if (!byName) {
+        byName = new Map<string, CustomCsvStatusEvidence>();
+        unknownStatesBySpaceRef.set(rowSpaceRefKey, byName);
+      }
+      const lowerName = cleanStatusName.toLowerCase();
+      let evidence = byName.get(lowerName);
+      if (!evidence) {
+        evidence = {
+          name: cleanStatusName,
+          totalRows: 0,
+          completedRows: 0,
+          canceledRows: 0,
+        };
+        byName.set(lowerName, evidence);
+      }
+      evidence.totalRows += 1;
+      if (isCompleted) evidence.completedRows += 1;
+      if (isCanceled) evidence.canceledRows += 1;
+    }
 
     // Archived issues (Linear `Archived` column or generic `archived_at`)
     const archivedRaw = get(row, "archived", "archived_at");
@@ -2034,18 +2261,15 @@ function parseLinearOrPlaneOrGenericCsv(
       if (get(row, "triaged")) bumpLeftOut("Triaged dates");
     }
 
-    const refKey = `item_${r}`;
-    if (identifier) identifierToRefKey.set(identifier.toLowerCase(), refKey);
-
-    const planned: PlannedItem = {
+    items.push({
       refKey,
-      parentRefKey: null,
+      parentRefKey,
       spaceRefKey: rowSpaceRefKey,
       ...(itemSourceSpaceKey ? { sourceSpaceKey: itemSourceSpaceKey } : {}),
       ...(cycleRefKey ? { cycleRefKey } : {}),
       title,
       description,
-      statusName: statusRaw || null,
+      statusName: cleanStatusName || null,
       statusGroup,
       priority,
       scheduledFor,
@@ -2059,24 +2283,10 @@ function parseLinearOrPlaneOrGenericCsv(
       waitingOn: null,
       waitingNote: null,
       labelRefKeys,
-    };
-
-    const parentIdent = get(row, "parent_issue", "parent", "parent_id");
-    if (parentIdent) {
-      pendingParents.push({ item: planned, parentIdentifier: parentIdent.toLowerCase() });
-    }
-    items.push(planned);
+    });
   }
 
-  // Link Linear/Plane parent issues cleanly
-  for (const link of pendingParents) {
-    const parentRef = identifierToRefKey.get(link.parentIdentifier);
-    if (parentRef && parentRef !== link.item.refKey) {
-      link.item.parentRefKey = parentRef;
-    }
-  }
-
-  // Attach unknown custom states & Estimate field definition to newly planned Spaces
+  // Attach unknown custom states (with inferred groups) & Estimate field definition to newly planned Spaces
   const estimateFieldDef: PlannedFieldDef = {
     key: "estimate",
     label: "Estimate",
@@ -2087,24 +2297,36 @@ function parseLinearOrPlaneOrGenericCsv(
   const sourceFieldDefsBySpaceKey = new Map<string, PlannedFieldDef[]>();
   for (const sp of spaces) {
     const unknowns = unknownStatesBySpaceRef.get(sp.refKey);
-    if (unknowns && unknowns.length > 0) {
+    if (unknowns && unknowns.size > 0) {
       const baseStatuses: InitialSpaceStatusSpec[] = SPACE_TEMPLATES.project.statuses.map((st) => ({
         group: st.group,
         name: st.name,
         color: st.color,
         isDefault: Boolean(st.isDefault),
       }));
-      const doneIdx = baseStatuses.findIndex((st) => st.group === "done");
-      const insertAt = doneIdx === -1 ? baseStatuses.length : doneIdx;
-      const customSpecs: InitialSpaceStatusSpec[] = unknowns
-        .filter((name) => !baseStatuses.some((st) => st.name.toLowerCase() === name.toLowerCase()))
-        .map((name) => ({
-          group: "todo",
-          name,
-          color: statusKind("todo").color,
-        }));
-      if (customSpecs.length > 0) {
-        baseStatuses.splice(insertAt, 0, ...customSpecs);
+      let addedCustom = false;
+      for (const evidence of unknowns.values()) {
+        if (baseStatuses.some((st) => st.name.toLowerCase() === evidence.name.toLowerCase())) {
+          continue;
+        }
+        const group = inferCustomCsvStatusGroup(evidence);
+        const targetOrder = STATUS_GROUP_ORDER[group];
+        let insertAt = baseStatuses.length;
+        for (let i = baseStatuses.length - 1; i >= 0; i -= 1) {
+          const st = baseStatuses[i];
+          if (st && STATUS_GROUP_ORDER[st.group] <= targetOrder) {
+            insertAt = i + 1;
+            break;
+          }
+        }
+        baseStatuses.splice(insertAt, 0, {
+          group,
+          name: evidence.name,
+          color: statusKind(group).color,
+        });
+        addedCustom = true;
+      }
+      if (addedCustom) {
         sp.initialStatuses = baseStatuses;
       }
     }
@@ -2144,6 +2366,11 @@ function parseLinearOrPlaneOrGenericCsv(
   }
 
   inFile.labels = labels.length + droppedLabelKeys.size;
+  if (truncatedSpaces > 0) {
+    lossWarnings.push(formatLeftOutWarning(truncatedSpaces, "Space", limits.maxSpaces));
+  }
+  const skippedSpaceWarning = formatSkippedBySpaceWarning(skippedBySkippedSpace, "skipped");
+  if (skippedSpaceWarning) lossWarnings.push(skippedSpaceWarning);
   if (truncatedItems > 0) {
     lossWarnings.push(formatLeftOutWarning(truncatedItems, "item", limits.maxItems));
   }
@@ -2164,7 +2391,7 @@ function parseLinearOrPlaneOrGenericCsv(
     pages: [],
     habits: [],
     inFile,
-    truncated: truncatedItems > 0 || droppedLabelKeys.size > 0 || truncatedCycles > 0,
+    truncated: lossWarnings.length > 0,
     skipped,
     ...(suggestedSpaceName ? { suggestedSpaceName } : {}),
     lossWarnings,
@@ -3106,6 +3333,84 @@ function parseB4WorkJson(
     return parsedDefs;
   };
 
+  const registerStatusesForSpace = (rawList: unknown): InitialSpaceStatusSpec[] | undefined => {
+    if (!Array.isArray(rawList)) return undefined;
+    const indexed: Array<{
+      idx: number;
+      position: number;
+      name: string;
+      group: StatusGroup;
+      color: string;
+      isDefault: boolean;
+    }> = [];
+
+    for (let idx = 0; idx < rawList.length; idx += 1) {
+      const st = rawList[idx];
+      if (!st || typeof st !== "object") continue;
+      const s = st as Record<string, unknown>;
+      if (typeof s.name !== "string" || typeof s.group !== "string") continue;
+      const cleanName = sanitizeImportedLine(s.name).slice(0, 48);
+      if (!cleanName) continue;
+      const parsedGroup = StatusGroupSchema.safeParse(s.group);
+      const grp: StatusGroup = parsedGroup.success
+        ? parsedGroup.data
+        : (mapStatusGroup(s.group) ?? "todo");
+      const id = typeof s.id === "string" ? s.id.trim() : "";
+      if (id) {
+        oldStatusIdToInfo.set(id, { name: cleanName, group: grp });
+      }
+      const position =
+        typeof s.position === "number" && Number.isFinite(s.position) ? s.position : idx;
+      const color =
+        typeof s.color === "string" && isValidHexColor(s.color)
+          ? s.color.trim().toLowerCase()
+          : statusKind(grp).color;
+      indexed.push({
+        idx,
+        position,
+        name: cleanName,
+        group: grp,
+        color,
+        isDefault: s.isDefault === true && isOpenGroup(grp),
+      });
+    }
+
+    if (indexed.length === 0) return undefined;
+    indexed.sort((a, b) => a.position - b.position || a.idx - b.idx);
+
+    const seenNames = new Set<string>();
+    const specs: InitialSpaceStatusSpec[] = [];
+    for (const entry of indexed) {
+      const normName = entry.name.toLowerCase();
+      if (seenNames.has(normName)) continue;
+      seenNames.add(normName);
+      specs.push({
+        group: entry.group,
+        name: entry.name,
+        color: entry.color,
+        isDefault: entry.isDefault,
+      });
+    }
+
+    if (specs.length === 0) return undefined;
+    if (!specs.some((st) => isOpenGroup(st.group))) {
+      specs.unshift({
+        group: "todo",
+        name: "To do",
+        color: statusKind("todo").color,
+        isDefault: true,
+      });
+    }
+    const explicitDefaultIdx = specs.findIndex((st) => st.isDefault && isOpenGroup(st.group));
+    const effectiveDefaultIdx =
+      explicitDefaultIdx !== -1
+        ? explicitDefaultIdx
+        : specs.findIndex((st) => st.group === "todo") !== -1
+          ? specs.findIndex((st) => st.group === "todo")
+          : specs.findIndex((st) => isOpenGroup(st.group));
+    return specs.map((st, i) => ({ ...st, isDefault: i === effectiveDefaultIdx }));
+  };
+
   if (Array.isArray(obj.spaces)) {
     for (const rawEntry of obj.spaces) {
       if (!rawEntry || typeof rawEntry !== "object") continue;
@@ -3120,6 +3425,10 @@ function parseB4WorkJson(
         typeof spObj.name === "string" ? sanitizeImportedLine(spObj.name).slice(0, 80) : "";
       if (!oldId || !name) continue;
       const refKey = `bh_sp_${oldId}`;
+
+      // Register status ID -> { name, group } BEFORE explicitTargetSpaceId short-circuit so
+      // importing into a chosen Space (or No Space) preserves Backlog/In Progress/custom/Canceled states!
+      const initialStatuses = registerStatusesForSpace(entry.statuses);
 
       if (explicitTargetSpaceId !== undefined) {
         parseFieldDefsForSpace(refKey, entry.fieldDefinitions);
@@ -3226,24 +3535,11 @@ function parseB4WorkJson(
           statuses: [],
           labelRefKeys: [],
           projectRefKeys: [],
+          cycleRefKeys: [],
         })),
         ...(fieldDefinitions.length > 0 ? { fieldDefinitions } : {}),
+        ...(initialStatuses && initialStatuses.length > 0 ? { initialStatuses } : {}),
       });
-
-      if (Array.isArray(entry.statuses)) {
-        for (const st of entry.statuses) {
-          if (!st || typeof st !== "object") continue;
-          const s = st as Record<string, unknown>;
-          if (
-            typeof s.id === "string" &&
-            typeof s.name === "string" &&
-            typeof s.group === "string"
-          ) {
-            const grp = mapStatusGroup(s.group) ?? "todo";
-            oldStatusIdToInfo.set(s.id, { name: s.name, group: grp });
-          }
-        }
-      }
     }
     spaces.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   }
@@ -3453,6 +3749,15 @@ function parseB4WorkJson(
         status: SavedCycleStatusSchema.safeParse(c.status).data,
         ...(parsedSummary.success ? { finishedSummary: parsedSummary.data } : {}),
       });
+    }
+  }
+
+  // Remap Space saved view cycleIds now that oldCycleIdToRef is populated (preserving "active" / "none").
+  for (const sp of spaces) {
+    for (const planned of sp.savedViews ?? []) {
+      planned.cycleRefKeys = (planned.view.cycleIds ?? []).map((id) =>
+        id === ACTIVE_CYCLE_FILTER || id === NO_CYCLE_FILTER ? id : oldCycleIdToRef.get(id),
+      );
     }
   }
 
@@ -3693,6 +3998,8 @@ function parseB4WorkJson(
       it.meta && typeof it.meta === "object" && !Array.isArray(it.meta)
         ? (it.meta as Record<string, unknown>)
         : null;
+    const itemType: "task" | "intake" | "goal" | undefined =
+      it.type === "task" || it.type === "intake" || it.type === "goal" ? it.type : undefined;
     let startTime: string | null = parsedScheduled?.startTime ?? null;
     const rawStartTime =
       rawMetaObj && rawMetaObj.startTime !== undefined ? rawMetaObj.startTime : it.startTime;
@@ -3702,6 +4009,71 @@ function parseB4WorkJson(
         startTime = normalized;
       } else {
         warnings.push(`Skipped invalid startTime "${String(rawStartTime)}" on "${title}".`);
+      }
+    }
+    let endDate: string | null = null;
+    if (
+      rawMetaObj &&
+      rawMetaObj.endDate !== undefined &&
+      rawMetaObj.endDate !== null &&
+      rawMetaObj.endDate !== ""
+    ) {
+      const parsedEnd =
+        typeof rawMetaObj.endDate === "string" ? extractDateKey(rawMetaObj.endDate) : null;
+      if (parsedEnd && scheduledFor && parsedEnd >= scheduledFor) {
+        endDate = parsedEnd;
+      } else {
+        warnings.push(`Skipped invalid endDate "${String(rawMetaObj.endDate)}" on "${title}".`);
+      }
+    }
+    let endTime: string | null = null;
+    if (
+      rawMetaObj &&
+      rawMetaObj.endTime !== undefined &&
+      rawMetaObj.endTime !== null &&
+      rawMetaObj.endTime !== ""
+    ) {
+      const normalizedEnd = normalizeStartTime(rawMetaObj.endTime);
+      if (normalizedEnd) endTime = normalizedEnd;
+    }
+    let recurrenceAnchorDay: number | undefined;
+    if (
+      rawMetaObj &&
+      typeof rawMetaObj.recurrenceAnchorDay === "number" &&
+      Number.isInteger(rawMetaObj.recurrenceAnchorDay) &&
+      rawMetaObj.recurrenceAnchorDay >= 1 &&
+      rawMetaObj.recurrenceAnchorDay <= 31
+    ) {
+      recurrenceAnchorDay = rawMetaObj.recurrenceAnchorDay;
+    }
+    let requestOn: string | undefined;
+    if (rawMetaObj && typeof rawMetaObj.requestOn === "string" && rawMetaObj.requestOn.trim()) {
+      const parsedReqOn = extractDateKey(rawMetaObj.requestOn);
+      if (parsedReqOn) requestOn = parsedReqOn;
+    }
+    let recurrenceSeriesRefKey: string | undefined;
+    let recurrenceSeriesRawId: string | undefined;
+    if (
+      rawMetaObj &&
+      typeof rawMetaObj.recurrenceSeriesId === "string" &&
+      rawMetaObj.recurrenceSeriesId.trim()
+    ) {
+      const oldSeriesId = rawMetaObj.recurrenceSeriesId.trim();
+      if (validItemIds.has(oldSeriesId)) {
+        recurrenceSeriesRefKey = `bh_it_${oldSeriesId}`;
+      } else if (isValidExplicitEntityId(oldSeriesId)) {
+        recurrenceSeriesRawId = oldSeriesId;
+      }
+    }
+    let spawnedFromRefKey: string | undefined;
+    if (
+      rawMetaObj &&
+      typeof rawMetaObj.spawnedFromItemId === "string" &&
+      rawMetaObj.spawnedFromItemId.trim()
+    ) {
+      const oldSpawnedId = rawMetaObj.spawnedFromItemId.trim();
+      if (oldSpawnedId !== rawOldId && validItemIds.has(oldSpawnedId)) {
+        spawnedFromRefKey = `bh_it_${oldSpawnedId}`;
       }
     }
     if (rawMetaObj && Array.isArray(rawMetaObj.links)) {
@@ -3739,6 +4111,7 @@ function parseB4WorkJson(
       ...(sourceSpaceKey ? { sourceSpaceKey } : {}),
       ...(projectRefKey ? { projectRefKey } : {}),
       ...(cycleRefKey ? { cycleRefKey } : {}),
+      ...(itemType ? { itemType } : {}),
       title,
       description:
         typeof it.description === "string"
@@ -3748,7 +4121,9 @@ function parseB4WorkJson(
       statusGroup: statusInfo?.group ?? null,
       priority: mapPriority(typeof it.priority === "string" ? it.priority : null, false),
       scheduledFor,
+      ...(endDate ? { endDate } : {}),
       ...(startTime ? { startTime } : {}),
+      ...(endTime ? { endTime } : {}),
       dueAt,
       ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       estimatedMinutes,
@@ -3761,6 +4136,11 @@ function parseB4WorkJson(
       ...(rawMetaObj?.undatedCompletion === true ? { undatedCompletion: true } : {}),
       archivedAt,
       repeatRule,
+      ...(recurrenceAnchorDay !== undefined ? { recurrenceAnchorDay } : {}),
+      ...(requestOn ? { requestOn } : {}),
+      ...(recurrenceSeriesRefKey ? { recurrenceSeriesRefKey } : {}),
+      ...(recurrenceSeriesRawId ? { recurrenceSeriesRawId } : {}),
+      ...(spawnedFromRefKey ? { spawnedFromRefKey } : {}),
       fields,
       ...(importedLinks.length > 0 ? { links: importedLinks } : {}),
       waitingOn,
@@ -3898,12 +4278,13 @@ function parseB4WorkJson(
         }
       }
       const breaks = normalizeHabitBreaks(parsedBreaks);
-      const dailyTarget =
-        typeof h.dailyTarget === "number" &&
-        Number.isFinite(h.dailyTarget) &&
-        h.dailyTarget > 0 &&
-        h.dailyTarget <= 1_000_000
+      const roundedDailyTarget =
+        typeof h.dailyTarget === "number" && Number.isFinite(h.dailyTarget)
           ? roundHabitValue(h.dailyTarget)
+          : null;
+      const dailyTarget =
+        roundedDailyTarget !== null && roundedDailyTarget >= 0.01 && roundedDailyTarget <= 1_000_000
+          ? roundedDailyTarget
           : null;
       const unit =
         dailyTarget !== null && typeof h.unit === "string"
@@ -3923,12 +4304,13 @@ function parseB4WorkJson(
           habitEntriesTruncatedForThis += 1;
           continue;
         }
-        const entryVal =
-          typeof he.value === "number" &&
-          Number.isFinite(he.value) &&
-          he.value > 0 &&
-          he.value <= 1_000_000
+        const roundedEntryVal =
+          typeof he.value === "number" && Number.isFinite(he.value)
             ? roundHabitValue(he.value)
+            : null;
+        const entryVal =
+          roundedEntryVal !== null && roundedEntryVal > 0 && roundedEntryVal <= 1_000_000
+            ? roundedEntryVal
             : null;
         entriesByDate.set(dk, {
           dateKey: dk,
@@ -4489,6 +4871,64 @@ function matchSpaceStatus(
     if (byGroup) return byGroup.id;
   }
   return null;
+}
+
+/**
+ * Resolves the destination status and completion state for an imported item, shared by preview
+ * and commit for 1-to-1 parity:
+ * - Canceled items stay in a `"canceled"` status with `completedAt: null` (or archive via fallback).
+ * - Completed items prefer a name-matched `"done"` status, otherwise fall back to any `"done"`
+ *   status so `core.updateItem` never wipes `completedAt` back to `null` on an open status.
+ */
+function resolveImportedItemStatus(
+  statuses: readonly Status[],
+  it: Pick<PlannedItem, "statusName" | "statusGroup" | "completedAt">,
+): {
+  statusId: string | null;
+  matchedStatus: Status | undefined;
+  effectiveCompletedAt: string | null;
+  needsCanceledFallbackArchive: boolean;
+} {
+  if (it.statusGroup === "canceled") {
+    const normName = it.statusName?.trim().toLowerCase();
+    const matched =
+      (normName
+        ? statuses.find((s) => s.group === "canceled" && s.name.trim().toLowerCase() === normName)
+        : undefined) ?? statuses.find((s) => s.group === "canceled");
+    return {
+      statusId: matched?.id ?? null,
+      matchedStatus: matched,
+      effectiveCompletedAt: null,
+      needsCanceledFallbackArchive: matched?.group !== "canceled",
+    };
+  }
+
+  if (it.completedAt) {
+    const normName = it.statusName?.trim().toLowerCase();
+    const matchedByName = normName
+      ? statuses.find((s) => s.name.trim().toLowerCase() === normName)
+      : undefined;
+    const matched =
+      matchedByName?.group === "done"
+        ? matchedByName
+        : (statuses.find((s) => s.group === "done") ??
+          (matchedByName && matchedByName.group !== "canceled" ? matchedByName : undefined));
+    return {
+      statusId: matched?.id ?? null,
+      matchedStatus: matched,
+      effectiveCompletedAt: it.completedAt,
+      needsCanceledFallbackArchive: false,
+    };
+  }
+
+  const statusId = matchSpaceStatus(statuses, it.statusName, it.statusGroup);
+  const matchedStatus = statusId ? statuses.find((s) => s.id === statusId) : undefined;
+  return {
+    statusId,
+    matchedStatus,
+    effectiveCompletedAt: null,
+    needsCanceledFallbackArchive: false,
+  };
 }
 
 type PlannedSpaceResolution =
@@ -5545,52 +5985,9 @@ export function previewWorkspaceImport(
   const previewFieldNames = previewCustomFields.fieldNames;
   previewWarnings.push(...previewCustomFields.warnings);
 
-  // Saved Views warnings
-  const plannedLabelByRef = new Map(plan.labels.map((l) => [l.refKey, l]));
-  for (const sp of plan.spaces) {
-    if (trashedSpaceRefs.has(sp.refKey)) continue;
-    if (!sp.savedViews?.length) continue;
-    const matchedSpaceId = matchedSpaceIdByRef.get(sp.refKey) ?? null;
-    const liveSpace = matchedSpaceId ? core.getSpace(matchedSpaceId) : null;
-    const existingViews = liveSpace ? readSavedViews(liveSpace.settings) : [];
-    const seenViewNames = new Set(existingViews.map((v) => v.name.toLowerCase()));
-    let viewCount = existingViews.length;
-    const dstStatuses: Array<{ id: string; name: string; group: StatusGroup }> = matchedSpaceId
-      ? core.listStatuses(matchedSpaceId)
-      : (SPACE_TEMPLATES[sp.template ?? "project"]?.statuses ?? []).map((st, idx) => ({
-          id: `tpl:${idx}`,
-          name: st.name,
-          group: st.group,
-        }));
-    for (const { view, statuses, labelRefKeys } of sp.savedViews) {
-      if (seenViewNames.has(view.name.toLowerCase())) continue;
-      if (viewCount >= MAX_SPACE_SAVED_VIEWS) {
-        previewWarnings.push(
-          `Truncated saved views in Space "${sp.name}" to ${MAX_SPACE_SAVED_VIEWS} maximum.`,
-        );
-        break;
-      }
-      const matchedStatusCount = statuses.filter(
-        (st) => st && matchSpaceStatus(dstStatuses as Status[], st.name, st.group),
-      ).length;
-      const matchedLabelCount = labelRefKeys.filter((refKey) => {
-        if (!refKey) return false;
-        const lbl = plannedLabelByRef.get(refKey);
-        if (!lbl) return false;
-        return lbl.spaceRefKey === null || lbl.spaceRefKey === sp.refKey;
-      }).length;
-      if (matchedStatusCount < statuses.length || matchedLabelCount < labelRefKeys.length) {
-        previewWarnings.push(
-          `The view "${view.name}" in Space "${sp.name}" no longer filters by a status or label that wasn't found.`,
-        );
-      }
-      seenViewNames.add(view.name.toLowerCase());
-      viewCount += 1;
-    }
-  }
-
   // Space Projects
   let previewProjects = 0;
+  const previewActiveProjectSpaceRefByRef = new Map<string, string | null>();
   if (plan.projects?.length) {
     const existingProjectStates = loadExistingStatesById(
       core,
@@ -5606,6 +6003,15 @@ export function previewWorkspaceImport(
         continue;
       }
       if (proj.originalId && existingProjectStates.has(proj.originalId)) {
+        const existing = existingProjectStates.get(proj.originalId);
+        if (existing?.state === "active") {
+          const matchedSpaceId = proj.spaceRefKey
+            ? (matchedSpaceIdByRef.get(proj.spaceRefKey) ?? null)
+            : (input.targetSpaceId ?? null);
+          if (existing.spaceId && existing.spaceId === matchedSpaceId) {
+            previewActiveProjectSpaceRefByRef.set(proj.refKey, proj.spaceRefKey);
+          }
+        }
         previewSkipped += 1;
         continue;
       }
@@ -5625,6 +6031,7 @@ export function previewWorkspaceImport(
         existingProjectNamesByScope.set(targetScopeKey, names);
       }
       const key = proj.name.trim().toLowerCase();
+      previewActiveProjectSpaceRefByRef.set(proj.refKey, proj.spaceRefKey);
       if (names.has(key)) continue;
       names.add(key);
       previewProjects += 1;
@@ -5633,6 +6040,7 @@ export function previewWorkspaceImport(
 
   // Cycles
   let previewCycles = 0;
+  const previewActiveCycleSpaceRefByRef = new Map<string, string | null>();
   if (plan.cycles?.length) {
     const existingCycleStates = loadExistingStatesById(
       core,
@@ -5649,6 +6057,15 @@ export function previewWorkspaceImport(
         continue;
       }
       if (cyc.originalId && existingCycleStates.has(cyc.originalId)) {
+        const existing = existingCycleStates.get(cyc.originalId);
+        if (existing?.state === "active") {
+          const matchedSpaceId = cyc.spaceRefKey
+            ? (matchedSpaceIdByRef.get(cyc.spaceRefKey) ?? null)
+            : (input.targetSpaceId ?? null);
+          if (existing.spaceId && existing.spaceId === matchedSpaceId) {
+            previewActiveCycleSpaceRefByRef.set(cyc.refKey, cyc.spaceRefKey);
+          }
+        }
         previewSkipped += 1;
         continue;
       }
@@ -5673,6 +6090,7 @@ export function previewWorkspaceImport(
         existingCycleKeysByScope.set(scope.scopeKey, keys);
       }
       const key = `${cyc.name.trim().toLowerCase()}::${cyc.startDate}::${cyc.endDate}`;
+      previewActiveCycleSpaceRefByRef.set(cyc.refKey, cyc.spaceRefKey);
       if (keys.has(key)) continue;
       keys.add(key);
       previewCycles += 1;
@@ -5685,6 +6103,77 @@ export function previewWorkspaceImport(
       (count) =>
         `Will skip ${fmtCountOf(count, "cycle")} — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
     );
+  }
+
+  // Saved Views warnings (evaluated after Projects and Cycles so all filter references match commit 1-for-1)
+  const plannedLabelByRef = new Map(plan.labels.map((l) => [l.refKey, l]));
+  for (const sp of plan.spaces) {
+    if (trashedSpaceRefs.has(sp.refKey)) continue;
+    if (!sp.savedViews?.length) continue;
+    const matchedSpaceId = matchedSpaceIdByRef.get(sp.refKey) ?? null;
+    const liveSpace = matchedSpaceId ? core.getSpace(matchedSpaceId) : null;
+    const existingViews = liveSpace ? readSavedViews(liveSpace.settings) : [];
+    const seenViewNames = new Set(existingViews.map((v) => v.name.toLowerCase()));
+    let viewCount = existingViews.length;
+    const newSpaceStatusSpecs =
+      sp.initialStatuses && sp.initialStatuses.length > 0
+        ? sp.initialStatuses
+        : (SPACE_TEMPLATES[sp.template ?? "project"]?.statuses ?? []);
+    const dstStatuses: Array<{ id: string; name: string; group: StatusGroup }> = matchedSpaceId
+      ? core.listStatuses(matchedSpaceId)
+      : newSpaceStatusSpecs.map((st, idx) => ({
+          id: `tpl:${idx}`,
+          name: st.name,
+          group: st.group,
+        }));
+    const cyclesEnabledForSpace = isModuleEnabledForPreviewRef("cycles", sp.refKey).enabled;
+    for (const {
+      view,
+      statuses,
+      labelRefKeys,
+      projectRefKeys = [],
+      cycleRefKeys = [],
+    } of sp.savedViews) {
+      if (seenViewNames.has(view.name.toLowerCase())) continue;
+      if (viewCount >= MAX_SPACE_SAVED_VIEWS) {
+        previewWarnings.push(
+          `Truncated saved views in Space "${sp.name}" to ${MAX_SPACE_SAVED_VIEWS} maximum.`,
+        );
+        break;
+      }
+      const matchedStatusCount = statuses.filter(
+        (st) => st && matchSpaceStatus(dstStatuses as Status[], st.name, st.group),
+      ).length;
+      const matchedLabelCount = labelRefKeys.filter((refKey) => {
+        if (!refKey) return false;
+        const lbl = plannedLabelByRef.get(refKey);
+        if (!lbl) return false;
+        return lbl.spaceRefKey === null || lbl.spaceRefKey === sp.refKey;
+      }).length;
+      const matchedProjectCount = projectRefKeys.filter((refKey) => {
+        if (!refKey) return false;
+        if (refKey === "none") return true;
+        return previewActiveProjectSpaceRefByRef.get(refKey) === sp.refKey;
+      }).length;
+      const matchedCycleCount = cycleRefKeys.filter((refKey) => {
+        if (!refKey) return false;
+        if (refKey === ACTIVE_CYCLE_FILTER || refKey === NO_CYCLE_FILTER) return true;
+        if (!cyclesEnabledForSpace) return false;
+        return previewActiveCycleSpaceRefByRef.get(refKey) === sp.refKey;
+      }).length;
+      if (
+        matchedStatusCount < statuses.length ||
+        matchedLabelCount < labelRefKeys.length ||
+        matchedProjectCount < projectRefKeys.length ||
+        matchedCycleCount < cycleRefKeys.length
+      ) {
+        previewWarnings.push(
+          `The view "${view.name}" in Space "${sp.name}" no longer filters by a status, label, project, or cycle that wasn't found.`,
+        );
+      }
+      seenViewNames.add(view.name.toLowerCase());
+      viewCount += 1;
+    }
   }
 
   // Focus Sessions
@@ -5837,7 +6326,7 @@ export function previewWorkspaceImport(
     (entry) => entry.item.dueHadTimeOfDay,
   ).length;
   const undatedCompletedCount = allPreviewItemsToAdd.filter(
-    (entry) => entry.item.undatedCompletion,
+    (entry) => entry.item.undatedCompletion && entry.item.statusGroup !== "canceled",
   ).length;
 
   // Resolve the actual statuses each destination Space will have so preview statusHint & canceled/state warnings match commit 1-for-1
@@ -5895,22 +6384,17 @@ export function previewWorkspaceImport(
     overrideSpaceId?: string | null,
   ): string | null => {
     const scope = getPreviewStatusesForScope(effectiveSpaceRef, overrideSpaceId);
+    const resolvedStatus = resolveImportedItemStatus(scope.statuses, it);
     if (scope.statuses.length === 0) {
-      if (it.completedAt) return "Done";
-      if (it.statusGroup === "canceled") return "Archived";
+      if (resolvedStatus.effectiveCompletedAt) return "Done";
+      if (resolvedStatus.needsCanceledFallbackArchive) return "Archived";
       return null;
     }
-    const matchedId = matchSpaceStatus(
-      scope.statuses,
-      it.statusName,
-      it.completedAt ? "done" : it.statusGroup,
-    );
-    const matched = matchedId ? scope.statuses.find((s) => s.id === matchedId) : undefined;
-    if (!it.completedAt && it.statusGroup === "canceled" && matched?.group !== "canceled") {
+    if (resolvedStatus.needsCanceledFallbackArchive) {
       return "Archived";
     }
     const resolved =
-      matched ??
+      resolvedStatus.matchedStatus ??
       scope.statuses.find((s) => s.isDefault && isOpenGroup(s.group)) ??
       scope.statuses.find((s) => isOpenGroup(s.group)) ??
       scope.statuses[0];
@@ -5926,10 +6410,11 @@ export function previewWorkspaceImport(
   for (const entry of allPreviewItemsToAdd) {
     const scope = getPreviewStatusesForScope(entry.effectiveSpaceRef, entry.overrideSpaceId);
     const it = entry.item;
+    const resolvedStatus = resolveImportedItemStatus(scope.statuses, it);
     if (scope.statuses.length === 0) {
-      if (!it.completedAt && it.statusGroup === "canceled") {
+      if (resolvedStatus.needsCanceledFallbackArchive) {
         canceledNoSpaceCount += 1;
-      } else if (!it.completedAt && it.statusName) {
+      } else if (!resolvedStatus.effectiveCompletedAt && it.statusName) {
         lostOpenStatusCount += 1;
         if (
           lostOpenStatusNames.length < 4 &&
@@ -5938,12 +6423,8 @@ export function previewWorkspaceImport(
           lostOpenStatusNames.push(it.statusName);
         }
       }
-    } else if (!it.completedAt && it.statusGroup === "canceled") {
-      const matchedId = matchSpaceStatus(scope.statuses, it.statusName, "canceled");
-      const matched = matchedId ? scope.statuses.find((s) => s.id === matchedId) : undefined;
-      if (matched?.group !== "canceled") {
-        canceledNoStatusInSpaceCount += 1;
-      }
+    } else if (resolvedStatus.needsCanceledFallbackArchive) {
+      canceledNoStatusInSpaceCount += 1;
     }
   }
   if (canceledNoSpaceCount > 0) {
@@ -6366,8 +6847,95 @@ export function commitWorkspaceImport(
       }
     }
 
-    // 2c-b. Restore Space settings (`itemTemplates`, `savedViews`, `agentInstructions`, `targetDate`, & `requests`)
-    // with remapped label IDs, project IDs, and custom field keys
+    // 2c-b. Space Focus Cycles (module-gated, ID-preserving, & deduplicated by ID or name + date window)
+    // Created BEFORE Space settings so imported Saved Views can remap `cycleIds` cleanly!
+    const cycleRefToInfo = new Map<string, { id: string; spaceId: string }>();
+    if (plan.cycles?.length) {
+      const existingCycleStates = loadExistingStatesById(
+        core,
+        "cycles",
+        plan.cycles.flatMap((c) => (c.originalId ? [c.originalId] : [])),
+        spaceRes.trashedSpaceIds,
+        true,
+      );
+      const existingCycleByKey = new Map<string, string>();
+      const loadedSpaces = new Set<string>();
+      const skippedDisabledCycleNames: string[] = [];
+      const usedCycleIds = new Set<string>();
+
+      for (const cyc of plan.cycles) {
+        if (cyc.spaceRefKey && trashedSpaceRefs.has(cyc.spaceRefKey)) {
+          skipped += 1;
+          continue;
+        }
+        if (cyc.originalId) {
+          const existing = existingCycleStates.get(cyc.originalId);
+          if (existing) {
+            if (existing.state === "active" && existing.spaceId) {
+              cycleRefToInfo.set(cyc.refKey, { id: cyc.originalId, spaceId: existing.spaceId });
+            }
+            skipped += 1;
+            continue;
+          }
+        }
+        const targetSpaceId = resolveTargetSpaceId(cyc.spaceRefKey);
+        if (!targetSpaceId) {
+          warnings.push(`Skipped cycle "${cyc.name}": target Space could not be resolved.`);
+          skipped += 1;
+          continue;
+        }
+        if (!core.isModuleEnabled("cycles", targetSpaceId)) {
+          skippedDisabledCycleNames.push(cyc.name);
+          skipped += 1;
+          continue;
+        }
+        if (!loadedSpaces.has(targetSpaceId)) {
+          loadedSpaces.add(targetSpaceId);
+          for (const existing of core.listCyclesWithProgress(targetSpaceId)) {
+            existingCycleByKey.set(
+              `${targetSpaceId}::${existing.cycle.name.trim().toLowerCase()}::${existing.cycle.startDate}::${existing.cycle.endDate}`,
+              existing.cycle.id,
+            );
+          }
+        }
+        const dedupKey = `${targetSpaceId}::${cyc.name.trim().toLowerCase()}::${cyc.startDate}::${cyc.endDate}`;
+        const existingId = existingCycleByKey.get(dedupKey);
+        if (existingId) {
+          cycleRefToInfo.set(cyc.refKey, { id: existingId, spaceId: targetSpaceId });
+        } else {
+          const createId =
+            cyc.originalId && !usedCycleIds.has(cyc.originalId) ? cyc.originalId : undefined;
+          const createdCycle = core.createCycle(
+            {
+              ...(createId ? { id: createId } : {}),
+              spaceId: targetSpaceId,
+              name: cyc.name,
+              description: cyc.description,
+              startDate: cyc.startDate,
+              endDate: cyc.endDate,
+              status: cyc.status,
+              ...(cyc.finishedSummary ? { finishedSummary: cyc.finishedSummary } : {}),
+            },
+            batchOpts,
+          );
+          usedCycleIds.add(createdCycle.id);
+          existingCycleByKey.set(dedupKey, createdCycle.id);
+          cycleRefToInfo.set(cyc.refKey, { id: createdCycle.id, spaceId: targetSpaceId });
+          createdCycles += 1;
+        }
+      }
+      pushGroupedSkipWarning(
+        warnings,
+        skippedDisabledCycleNames,
+        (name) =>
+          `Skipped cycle "${name}" — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
+        (count) =>
+          `Skipped ${fmtCountOf(count, "cycle")} — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
+      );
+    }
+
+    // 2c-c. Restore Space settings (`itemTemplates`, `savedViews`, `agentInstructions`, `targetDate`, & `requests`)
+    // with remapped label IDs, project IDs, cycle IDs, and custom field keys
     for (const sp of plan.spaces) {
       if (
         !sp.rawItemTemplates?.length &&
@@ -6471,8 +7039,15 @@ export function commitWorkspaceImport(
         const seenViewIds = new Set(mergedViews.map((v) => v.id));
         const seenViewNames = new Set(mergedViews.map((v) => v.name.toLowerCase()));
         const dstStatuses = spaceStatusesById.get(targetSpaceId) ?? [];
+        const cyclesEnabled = core.isModuleEnabled("cycles", targetSpaceId);
 
-        for (const { view, statuses, labelRefKeys, projectRefKeys = [] } of sp.savedViews) {
+        for (const {
+          view,
+          statuses,
+          labelRefKeys,
+          projectRefKeys = [],
+          cycleRefKeys = [],
+        } of sp.savedViews) {
           if (seenViewNames.has(view.name.toLowerCase())) continue;
           if (mergedViews.length >= MAX_SPACE_SAVED_VIEWS) {
             warnings.push(
@@ -6494,13 +7069,20 @@ export function commitWorkspaceImport(
             const info = refKey ? projectRefToInfo.get(refKey) : undefined;
             return info && info.spaceId === targetSpaceId ? [info.id] : [];
           });
+          const cycleIds = cycleRefKeys.flatMap((refKey) => {
+            if (refKey === ACTIVE_CYCLE_FILTER || refKey === NO_CYCLE_FILTER) return [refKey];
+            if (!cyclesEnabled) return [];
+            const info = refKey ? cycleRefToInfo.get(refKey) : undefined;
+            return info && info.spaceId === targetSpaceId ? [info.id] : [];
+          });
           if (
             statusIds.length < statuses.length ||
             labelIds.length < labelRefKeys.length ||
-            projectIds.length < projectRefKeys.length
+            projectIds.length < projectRefKeys.length ||
+            cycleIds.length < cycleRefKeys.length
           ) {
             warnings.push(
-              `The view "${view.name}" in Space "${sp.name}" no longer filters by a status, label, or project that wasn't found.`,
+              `The view "${view.name}" in Space "${sp.name}" no longer filters by a status, label, project, or cycle that wasn't found.`,
             );
           }
           const id = seenViewIds.has(view.id) ? randomUUID() : view.id;
@@ -6512,6 +7094,7 @@ export function commitWorkspaceImport(
             statusIds: [...new Set(statusIds)],
             labelIds: [...new Set(labelIds)],
             projectIds: [...new Set(projectIds)],
+            cycleIds: [...new Set(cycleIds)],
           });
           nextSettings.savedViews = mergedViews;
           settingsChanged = true;
@@ -6562,93 +7145,14 @@ export function commitWorkspaceImport(
       }
     }
 
-    // 2d. Space Focus Cycles (module-gated, ID-preserving, & deduplicated by ID or name + date window)
-    const cycleRefToInfo = new Map<string, { id: string; spaceId: string }>();
-    if (plan.cycles?.length) {
-      const existingCycleStates = loadExistingStatesById(
-        core,
-        "cycles",
-        plan.cycles.flatMap((c) => (c.originalId ? [c.originalId] : [])),
-        spaceRes.trashedSpaceIds,
-        true,
-      );
-      const existingCycleByKey = new Map<string, string>();
-      const loadedSpaces = new Set<string>();
-      const skippedDisabledCycleNames: string[] = [];
-      const usedCycleIds = new Set<string>();
-
-      for (const cyc of plan.cycles) {
-        if (cyc.spaceRefKey && trashedSpaceRefs.has(cyc.spaceRefKey)) {
-          skipped += 1;
-          continue;
-        }
-        if (cyc.originalId) {
-          const existing = existingCycleStates.get(cyc.originalId);
-          if (existing) {
-            if (existing.state === "active" && existing.spaceId) {
-              cycleRefToInfo.set(cyc.refKey, { id: cyc.originalId, spaceId: existing.spaceId });
-            }
-            skipped += 1;
-            continue;
-          }
-        }
-        const targetSpaceId = resolveTargetSpaceId(cyc.spaceRefKey);
-        if (!targetSpaceId) {
-          warnings.push(`Skipped cycle "${cyc.name}": target Space could not be resolved.`);
-          skipped += 1;
-          continue;
-        }
-        if (!core.isModuleEnabled("cycles", targetSpaceId)) {
-          skippedDisabledCycleNames.push(cyc.name);
-          skipped += 1;
-          continue;
-        }
-        if (!loadedSpaces.has(targetSpaceId)) {
-          loadedSpaces.add(targetSpaceId);
-          for (const existing of core.listCyclesWithProgress(targetSpaceId)) {
-            existingCycleByKey.set(
-              `${targetSpaceId}::${existing.cycle.name.trim().toLowerCase()}::${existing.cycle.startDate}::${existing.cycle.endDate}`,
-              existing.cycle.id,
-            );
-          }
-        }
-        const dedupKey = `${targetSpaceId}::${cyc.name.trim().toLowerCase()}::${cyc.startDate}::${cyc.endDate}`;
-        const existingId = existingCycleByKey.get(dedupKey);
-        if (existingId) {
-          cycleRefToInfo.set(cyc.refKey, { id: existingId, spaceId: targetSpaceId });
-        } else {
-          const createId =
-            cyc.originalId && !usedCycleIds.has(cyc.originalId) ? cyc.originalId : undefined;
-          const createdCycle = core.createCycle(
-            {
-              ...(createId ? { id: createId } : {}),
-              spaceId: targetSpaceId,
-              name: cyc.name,
-              description: cyc.description,
-              startDate: cyc.startDate,
-              endDate: cyc.endDate,
-              status: cyc.status,
-              ...(cyc.finishedSummary ? { finishedSummary: cyc.finishedSummary } : {}),
-            },
-            batchOpts,
-          );
-          usedCycleIds.add(createdCycle.id);
-          existingCycleByKey.set(dedupKey, createdCycle.id);
-          cycleRefToInfo.set(cyc.refKey, { id: createdCycle.id, spaceId: targetSpaceId });
-          createdCycles += 1;
-        }
-      }
-      pushGroupedSkipWarning(
-        warnings,
-        skippedDisabledCycleNames,
-        (name) =>
-          `Skipped cycle "${name}" — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
-        (count) =>
-          `Skipped ${fmtCountOf(count, "cycle")} — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
-      );
-    }
-
     // 3 & 4. Items (strictly topological: parent items first, then subtasks; preserves free IDs & remaps collisions)
+    const plannedFinalItemIdByRef = new Map<string, string>();
+    for (const [refKey, res] of itemPlan.byRef.entries()) {
+      if (res.action === "create") plannedFinalItemIdByRef.set(refKey, res.assignedId);
+      else if (res.action === "already_present") {
+        plannedFinalItemIdByRef.set(refKey, res.existingId);
+      }
+    }
     const itemRefToId = new Map<string, string>();
     const itemRefToSpaceId = new Map<string, string | null>();
     const createdItemRefs = new Set<string>();
@@ -6677,14 +7181,8 @@ export function commitWorkspaceImport(
           : resolveTargetSpaceId(it.spaceRefKey);
 
       const statuses = spaceId ? (spaceStatusesById.get(spaceId) ?? []) : [];
-      const statusId = matchSpaceStatus(
-        statuses,
-        it.statusName,
-        it.completedAt ? "done" : it.statusGroup,
-      );
-      const matchedStatus = statusId ? statuses.find((s) => s.id === statusId) : undefined;
-      const needsCanceledFallbackArchive =
-        !it.completedAt && it.statusGroup === "canceled" && matchedStatus?.group !== "canceled";
+      const { statusId, effectiveCompletedAt, needsCanceledFallbackArchive } =
+        resolveImportedItemStatus(statuses, it);
       if (needsCanceledFallbackArchive) {
         if (spaceId === null) commitCanceledNoSpaceCount += 1;
         else commitCanceledNoStatusInSpaceCount += 1;
@@ -6723,8 +7221,52 @@ export function commitWorkspaceImport(
       const remappedFields = customFieldPlan.remappedFieldsByItemRef.get(it.refKey);
       const initialMeta: Record<string, unknown> = {};
       if (it.links && it.links.length > 0) initialMeta.links = it.links;
-      if (it.undatedCompletion) initialMeta.undatedCompletion = true;
+      if (it.undatedCompletion && effectiveCompletedAt) initialMeta.undatedCompletion = true;
       if (needsCanceledFallbackArchive) initialMeta.canceledStatusFallback = true;
+      if (it.endDate && it.scheduledFor && it.endDate >= it.scheduledFor) {
+        initialMeta.endDate = it.endDate;
+      }
+      if (it.endTime) initialMeta.endTime = it.endTime;
+      if (it.recurrenceAnchorDay !== undefined && !(effectiveCompletedAt && it.repeatRule)) {
+        initialMeta.recurrenceAnchorDay = it.recurrenceAnchorDay;
+      }
+      if (it.requestOn) initialMeta.requestOn = it.requestOn;
+      const mappedSeriesId = it.recurrenceSeriesRefKey
+        ? (itemRefToId.get(it.recurrenceSeriesRefKey) ??
+          plannedFinalItemIdByRef.get(it.recurrenceSeriesRefKey))
+        : it.recurrenceSeriesRawId;
+      if (mappedSeriesId) initialMeta.recurrenceSeriesId = mappedSeriesId;
+      const mappedSpawnedFromId = it.spawnedFromRefKey
+        ? (itemRefToId.get(it.spawnedFromRefKey) ??
+          plannedFinalItemIdByRef.get(it.spawnedFromRefKey))
+        : undefined;
+      if (mappedSpawnedFromId && mappedSpawnedFromId !== res.assignedId) {
+        initialMeta.spawnedFromItemId = mappedSpawnedFromId;
+      }
+
+      const defaultItemType: "task" | "intake" =
+        spaceId === null &&
+        !it.scheduledFor &&
+        !parentId &&
+        !effectiveCompletedAt &&
+        !effectiveArchivedAt
+          ? "intake"
+          : "task";
+      const effectiveItemType: "task" | "intake" | "goal" =
+        it.itemType === "goal"
+          ? "goal"
+          : it.itemType === "task"
+            ? "task"
+            : it.itemType === "intake"
+              ? spaceId === null &&
+                !it.scheduledFor &&
+                !parentId &&
+                !effectiveCompletedAt &&
+                !effectiveArchivedAt &&
+                it.waitingOn !== "date"
+                ? "intake"
+                : "task"
+              : defaultItemType;
 
       const created = core.createItem(
         {
@@ -6733,14 +7275,7 @@ export function commitWorkspaceImport(
           parentId,
           projectId: validProjectId,
           cycleId: validCycleId,
-          type:
-            spaceId === null &&
-            !it.scheduledFor &&
-            !parentId &&
-            !it.completedAt &&
-            !effectiveArchivedAt
-              ? "intake"
-              : "task",
+          type: effectiveItemType,
           title: it.title,
           description: rewriteMentions(it.description),
           statusId,
@@ -6754,7 +7289,7 @@ export function commitWorkspaceImport(
           ...(parentId && it.siblingPosition ? { siblingPosition: it.siblingPosition } : {}),
           // Set repeatRule on create ONLY for open items; for already-completed items we attach it
           // AFTER applying historical completedAt so recurring auto-spawn never fires!
-          repeatRule: it.completedAt ? null : it.repeatRule,
+          repeatRule: effectiveCompletedAt ? null : it.repeatRule,
           fields:
             remappedFields && Object.keys(remappedFields).length > 0 ? remappedFields : undefined,
           meta: Object.keys(initialMeta).length > 0 ? initialMeta : undefined,
@@ -6769,16 +7304,15 @@ export function commitWorkspaceImport(
 
       // Preserve exact historical completedAt (even when Space status mapped to done and defaulted to nowIso!)
       // and preserve archivedAt cleanly under the same reversible batchId!
-      // Pass `statusId: created.statusId` alongside `completedAt` so canceled items keep their
-      // Canceled status (with `completedAt: null` enforced by core) instead of remapping to Done.
+      // Canceled items always have effectiveCompletedAt: null so they stay Canceled with completedAt: null.
       const postPatch: {
         statusId?: string | null;
         completedAt?: string;
         archivedAt?: string;
         meta?: Record<string, unknown>;
       } = {};
-      if (it.completedAt && created.completedAt !== it.completedAt) {
-        postPatch.completedAt = it.completedAt;
+      if (effectiveCompletedAt && created.completedAt !== effectiveCompletedAt) {
+        postPatch.completedAt = effectiveCompletedAt;
         if (created.statusId !== null) {
           postPatch.statusId = created.statusId;
         }
@@ -6795,8 +7329,19 @@ export function commitWorkspaceImport(
 
       // Attach repeatRule to already-completed items in a second patch after completedAt is stored
       // so `transitionedToDone` is false and zero duplicate recurring occurrences spawn!
-      if (it.completedAt && it.repeatRule) {
-        core.updateItem(created.id, { repeatRule: it.repeatRule }, batchOpts);
+      if (effectiveCompletedAt && it.repeatRule) {
+        const updatedWithRepeat = core.updateItem(
+          created.id,
+          { repeatRule: it.repeatRule },
+          batchOpts,
+        );
+        if (it.recurrenceAnchorDay !== undefined) {
+          core.updateItem(
+            created.id,
+            { meta: { ...updatedWithRepeat.meta, recurrenceAnchorDay: it.recurrenceAnchorDay } },
+            batchOpts,
+          );
+        }
       }
 
       createdItemRefs.add(it.refKey);

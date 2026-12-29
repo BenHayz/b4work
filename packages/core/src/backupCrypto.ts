@@ -82,9 +82,6 @@ export const CHUNK_OVERHEAD_BYTES = CHUNK_FLAGS_BYTES + CHUNK_LEN_BYTES + IV_BYT
 const CHUNK_FLAG_MORE = 0x00;
 const CHUNK_FLAG_FINAL = 0x01;
 const MAX_HEADER_LINE_BYTES = 4096;
-/** Conservative lower bound on a valid v1 header line in bytes (for non-hydrating `lstat` checks). */
-const MIN_VALID_HEADER_LINE_BYTES = 160;
-export const MIN_ENCRYPTED_FILE_BYTES = MIN_VALID_HEADER_LINE_BYTES + CHUNK_OVERHEAD_BYTES;
 
 const HEX_16_RE = /^[0-9a-f]{16}$/;
 const HEX_32_RE = /^[0-9a-f]{32}$/;
@@ -502,7 +499,7 @@ function buildChunkAad(
   return aad;
 }
 
-function serializeHeaderLine(fields: {
+export function serializeHeaderLine(fields: {
   n: number;
   r: number;
   p: number;
@@ -533,6 +530,44 @@ function serializeHeaderLine(fields: {
   const headerHash = createHash("sha256").update(lineBytes).digest();
   return { lineBytes, headerHash };
 }
+
+const MIN_SALT_BASE64 = Buffer.alloc(SALT_BYTES).toString("base64");
+const MIN_NONCE_BASE64 = Buffer.alloc(FILE_NONCE_BYTES).toString("base64");
+const MIN_KEY_ID_HEX = "0".repeat(16);
+const MIN_CONTENT_MAC_HEX = "0".repeat(32);
+
+/** Exact minimum serialized v1 header line bytes for a `kind: "file"` attachment. */
+export const MIN_VALID_FILE_HEADER_LINE_BYTES = serializeHeaderLine({
+  n: MIN_SCRYPT_N,
+  r: 1,
+  p: 1,
+  salt: MIN_SALT_BASE64,
+  nonce: MIN_NONCE_BASE64,
+  chunkSize: MIN_CHUNK_BYTES,
+  kind: "file",
+  appVersion: "",
+  keyId: MIN_KEY_ID_HEX,
+}).lineBytes.byteLength;
+
+/** Exact minimum serialized v1 header line bytes for any valid v1 header (without `contentMac`). */
+export const MIN_VALID_HEADER_LINE_BYTES = MIN_VALID_FILE_HEADER_LINE_BYTES;
+
+/** Exact minimum serialized v1 header line bytes for an off-site `kind: "backup"` with `contentMac`. */
+export const MIN_VALID_BACKUP_HEADER_LINE_BYTES = serializeHeaderLine({
+  n: MIN_SCRYPT_N,
+  r: 1,
+  p: 1,
+  salt: MIN_SALT_BASE64,
+  nonce: MIN_NONCE_BASE64,
+  chunkSize: MIN_CHUNK_BYTES,
+  kind: "backup",
+  appVersion: "",
+  keyId: MIN_KEY_ID_HEX,
+  contentMac: MIN_CONTENT_MAC_HEX,
+}).lineBytes.byteLength;
+
+/** Lower bound on any valid v1 encrypted file size in bytes (for non-hydrating `lstat` checks). */
+export const MIN_ENCRYPTED_FILE_BYTES = MIN_VALID_HEADER_LINE_BYTES + CHUNK_OVERHEAD_BYTES;
 
 export function parseEncryptedHeaderBuffer(buf: Buffer): InspectEncryptedHeaderResult {
   const prefixBytes = Buffer.from(ENCRYPTED_BACKUP_HEADER_PREFIX, "ascii");
@@ -701,19 +736,48 @@ export function expectedEncryptedFileSize(
   return headerByteLength + plainBytes + numChunks * CHUNK_OVERHEAD_BYTES;
 }
 
+export function expectedEncryptedAttachmentSize(
+  headerByteLength: number,
+  storedFilename: string,
+  plainFileBytes: number,
+  chunkSize: number,
+): number {
+  const envelopeBytes = 2 + Buffer.byteLength(storedFilename, "utf8") + plainFileBytes;
+  return expectedEncryptedFileSize(headerByteLength, envelopeBytes, chunkSize);
+}
+
+/** Exact header line length produced by `encryptAttachmentFileChunkedAtomicAsync` for `material` and `chunkBytes`. */
+export function encryptedAttachmentHeaderByteLength(
+  material: OffsiteWorkerEncryptionMaterial,
+  chunkBytes: number = DEFAULT_ENCRYPTED_CHUNK_BYTES,
+): number {
+  const chunkSize = Math.max(MIN_CHUNK_BYTES, Math.min(MAX_CHUNK_BYTES, chunkBytes));
+  return serializeHeaderLine({
+    n: material.n,
+    r: material.r,
+    p: material.p,
+    salt: material.saltBase64,
+    nonce: MIN_NONCE_BASE64,
+    chunkSize,
+    kind: "file",
+    appVersion: material.appVersion,
+    keyId: material.keyId,
+  }).lineBytes.byteLength;
+}
+
 export function minEncryptedBackupSize(plainBackupBytes: number): number {
   return expectedEncryptedFileSize(
-    MIN_VALID_HEADER_LINE_BYTES,
+    MIN_VALID_BACKUP_HEADER_LINE_BYTES,
     plainBackupBytes,
     DEFAULT_ENCRYPTED_CHUNK_BYTES,
   );
 }
 
 export function minEncryptedAttachmentSize(storedFilename: string, plainFileBytes: number): number {
-  const envelopeBytes = 2 + Buffer.byteLength(storedFilename, "utf8") + plainFileBytes;
-  return expectedEncryptedFileSize(
-    MIN_VALID_HEADER_LINE_BYTES,
-    envelopeBytes,
+  return expectedEncryptedAttachmentSize(
+    MIN_VALID_FILE_HEADER_LINE_BYTES,
+    storedFilename,
+    plainFileBytes,
     DEFAULT_ENCRYPTED_CHUNK_BYTES,
   );
 }

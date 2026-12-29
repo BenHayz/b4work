@@ -1275,6 +1275,57 @@ describe("email", () => {
         returnEmailItem(core, fifth, "agent-1 stopped with exit code 1.");
         expect(core.getItem(undoneTakeover.id)?.waitingOn).toBe("me");
       });
+
+      it("respects agentLastSignAt from subtask activity and skips already-ended email runs", () => {
+        const activeSubtaskItem = addedItem({ threadKey: "thread-subtask" });
+        const endedEmailItem = addedItem({ threadKey: "thread-ended" });
+        take();
+
+        // Both email agents start work at 10:05
+        at("10:05");
+        claim(activeSubtaskItem.id);
+        claim(endedEmailItem.id);
+
+        // Email agent on endedEmailItem finishes (handing in for review -> waitingOn="me") at 10:15,
+        // and an interactive MCP agent later starts a fresh session at 10:30
+        at("10:15");
+        core.finishAgentWork(
+          { itemId: endedEmailItem.id, summary: "Done with email pass" },
+          helper,
+        );
+        at("10:30");
+        core.startAgentWork(
+          { itemId: endedEmailItem.id, takeover: true },
+          { actor: { type: "agent", id: "claude-code" } },
+        );
+
+        // Email agent on activeSubtaskItem creates/updates a subtask at 11:30 (updates parent's
+        // agentLastSignAt without changing parent's updated_at or commenting on parent)
+        at("11:30");
+        core.createItem(
+          {
+            spaceId: activeSubtaskItem.spaceId,
+            parentId: activeSubtaskItem.id,
+            title: "Check inventory",
+          },
+          helper,
+        );
+
+        // At 12:45 (> 2h after parent updated_at & started_at, and > 2h after endedEmailItem's MCP start):
+        // - activeSubtaskItem is skipped because agentLastSignAt (11:30) > deadline (10:45)
+        // - endedEmailItem is skipped because its email run already ended at 10:15
+        at("12:45");
+        returnSilentEmailItems(core);
+        expect(core.getItem(activeSubtaskItem.id)?.waitingOn).toBe("agent");
+        expect(core.getItem(endedEmailItem.id)?.waitingOn).toBe("agent");
+
+        // At 13:35 (> 2h after the 11:30 subtask activity): activeSubtaskItem is returned, while
+        // endedEmailItem STILL remains with the interactive MCP agent (waiting on its 24h window)
+        at("13:35");
+        returnSilentEmailItems(core);
+        expect(core.getItem(activeSubtaskItem.id)?.waitingOn).toBe("me");
+        expect(core.getItem(endedEmailItem.id)?.waitingOn).toBe("agent");
+      });
     });
   });
 });

@@ -474,6 +474,56 @@ describe("a page", () => {
     await waitFor(async () => expect((await saved(plan)).linkedItemId).toBeNull());
   });
 
+  it("omits No Space in per_space Pages mode and navigates and refreshes lists when moving pages between Spaces", async () => {
+    const alpha = (await api.createSpace({ name: "Alpha", template: "project" })).space;
+    const beta = (await api.createSpace({ name: "Beta", template: "project" })).space;
+    await api.setModule("pages", { globalMode: "per_space" });
+    await api.setModule("pages", { spaceId: alpha.id, enabled: true });
+    await api.setModule("pages", { spaceId: beta.id, enabled: true });
+
+    const spec = await addPage("Architecture Spec", "Details", alpha.id);
+    await open(spec, alpha.id);
+    await waitFor(() => expect(rows()).toEqual(["Architecture Spec"]));
+
+    // Space menu omits "No Space" when pages is in per_space mode
+    await click("Space: Alpha");
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.queryByText("No Space")).toBeNull();
+    expect(menu.getByText("Alpha")).toBeTruthy();
+    fireEvent.click(menu.getByText("Beta"));
+
+    // Page moves cleanly to Beta, URL switches to Beta's Pages tab, and Alpha's list no longer shows it
+    await waitFor(async () => expect((await saved(spec)).spaceId).toBe(beta.id));
+    await waitFor(() => expect(address()).toBe(`/s/beta?view=pages&page=${spec.id}`));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: /^Architecture Spec/ })).toBeNull(),
+    );
+  });
+
+  it("navigates to /s/<slug>?view=pages or /pages when moving a page out of a Space tab in global Pages mode", async () => {
+    const alpha = (await api.createSpace({ name: "Alpha", template: "project" })).space;
+    const beta = (await api.createSpace({ name: "Beta", template: "project" })).space;
+
+    const noteA = await addPage("Alpha Note", "Text", alpha.id);
+    await open(noteA, alpha.id);
+
+    // Global enabled mode offers No Space and navigates Space A -> Space B cleanly
+    await click("Space: Alpha");
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByText("No Space")).toBeTruthy();
+    fireEvent.click(menu.getByText("Beta"));
+
+    await waitFor(async () => expect((await saved(noteA)).spaceId).toBe(beta.id));
+    await waitFor(() => expect(address()).toBe(`/s/beta?view=pages&page=${noteA.id}`));
+
+    // Moving Space B -> No Space from Space B's tab navigates to /pages?page=<id>
+    cleanup();
+    await open(await saved(noteA), beta.id);
+    await pick("Space: Beta", "No Space");
+    await waitFor(async () => expect((await saved(noteA)).spaceId).toBeNull());
+    await waitFor(() => expect(address()).toBe(`/pages?page=${noteA.id}`));
+  });
+
   it("has an outline as soon as there are two headings", async () => {
     await open(await addPage("Plan", "# Costs\n\nMuch\n\n## Rent\n\nMore"));
     await pick("Outline", "Rent");
@@ -676,5 +726,140 @@ describe("a page", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Undo" }));
     await waitFor(() => expect(text().value).toBe(v2));
     expect((await saved(article)).contentMd).toBe(v2);
+  });
+
+  it("preserves concurrent edits or aborts stale hunks, and never poisons TextDraft when version restore fails", async () => {
+    const v1 = [
+      "## First",
+      "Old first.",
+      "",
+      "## Second",
+      "Old second.",
+      "",
+      "## Third",
+      "Same.",
+    ].join("\n");
+    const v2 = [
+      "## First",
+      "New first.",
+      "",
+      "## Second",
+      "New second.",
+      "",
+      "## Third",
+      "Same.",
+    ].join("\n");
+    const article = await addPage("Article", v1);
+    await api.updatePage(article.id, { contentMd: v2 });
+    await open(await saved(article));
+
+    // 1. Concurrent server edit while Versions is open: PATCH with stale expectedVersion returns 409
+    //    and leaves the live TextDraft clean (not overwritten, not stuck).
+    await pick("More actions", "Versions");
+    const dialog = within(await screen.findByRole("dialog", { name: "Versions" }));
+    const versionButtons = await dialog.findAllByRole("button", { name: /You/ });
+    fireEvent.click(versionButtons[1] as HTMLElement);
+    fireEvent.click(dialog.getByRole("radio", { name: "Different from now" }));
+
+    // Agent updates the server behind the open Versions dialog (bumping version)
+    const agentContent = [
+      "## First",
+      "New first.",
+      "",
+      "## Second",
+      "Agent edit.",
+      "",
+      "## Third",
+      "Same.",
+    ].join("\n");
+    await server.asAgent("codex", "POST", "/api/commands/pages.update", {
+      id: article.id,
+      contentMd: agentContent,
+    });
+
+    // Attempting full goBackTo fails with 409 without poisoning the draft
+    fireEvent.click(dialog.getByRole("button", { name: "Go back to this version" }));
+    await waitFor(() =>
+      expect(dialog.getByRole("alert").textContent).toContain("Could not go back to this version."),
+    );
+    // Live editor/draft is never poisoned with v1 or stuck in "Not saved"
+    expect(text().value).not.toBe(v1);
+    expect(screen.queryByRole("button", { name: "Not saved" })).toBeNull();
+    // Refresh after 409 brings in the agent's text cleanly
+    await waitFor(() => expect(text().value).toBe(agentContent));
+    expect((await saved(article)).contentMd).toBe(agentContent);
+
+    // 2. Failing server 500 during takeBackPart also leaves draft untouched & clean
+    server.answerInstead = (request) =>
+      request.startsWith("PATCH")
+        ? Response.json({ error: "Disk error" }, { status: 500 })
+        : undefined;
+    const diffSection = dialog.getByRole("region", { name: "Different from now" });
+    const takeBackBtns = within(diffSection).getAllByRole("button", { name: "Take this back" });
+    fireEvent.click(takeBackBtns[0] as HTMLElement);
+    await waitFor(() =>
+      expect(dialog.getByRole("alert").textContent).toContain("Could not take that part back."),
+    );
+    expect(text().value).toBe(agentContent);
+    expect(screen.queryByRole("button", { name: "Not saved" })).toBeNull();
+    server.answerInstead = null;
+
+    // Close Versions, make a local unsaved edit + concurrent agent edit, then test stale hunk abort
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    write(agentContent.replace("Same.", "User local line."));
+    await pick("More actions", "Versions");
+    const dialog2 = within(await screen.findByRole("dialog", { name: "Versions" }));
+    const vButtons2 = await dialog2.findAllByRole("button", { name: /You/ });
+    // Pick the original v1 version (last button)
+    fireEvent.click(vButtons2.at(-1) as HTMLElement);
+    fireEvent.click(dialog2.getByRole("radio", { name: "Different from now" }));
+    const diff2 = dialog2.getByRole("region", { name: "Different from now" });
+    // Edit the page locally to alter "## First" before taking back hunk 0 ("New first." -> "Old first.")
+    // (draft.save() merges the concurrent edit into draft first, so hunk 0's lines no longer match!)
+    await server.asAgent("codex", "POST", "/api/commands/pages.update", {
+      id: article.id,
+      contentMd: [
+        "## First",
+        "Changed again by agent.",
+        "",
+        "## Second",
+        "Agent edit.",
+        "",
+        "## Third",
+        "User local line.",
+      ].join("\n"),
+    });
+    // Also queue a local non-conflicting change on ## Third so draft.save() loads & merges the agent's ## First change
+    write(
+      [
+        "## First",
+        "New first.",
+        "",
+        "## Second",
+        "Agent edit.",
+        "",
+        "## Third",
+        "User local line 2.",
+      ].join("\n"),
+    );
+    // Hunk 0 expects "New first." on line 2, which draft.save() merges to "Changed again by agent."
+    const staleButtons = within(diff2).getAllByRole("button", { name: "Take this back" });
+    fireEvent.click(staleButtons[0] as HTMLElement);
+    await waitFor(() =>
+      expect(dialog2.getByRole("alert").textContent).toContain("Those lines changed"),
+    );
+    expect((await saved(article)).contentMd).toContain("Changed again by agent.");
+    expect((await saved(article)).contentMd).toContain("User local line 2.");
+  });
+
+  it("shows a clean empty state instead of hanging on Loading... when a page has no saved versions", async () => {
+    const emptyRevPage = await addPage("Empty revisions", "Hello");
+    await open(emptyRevPage);
+    vi.spyOn(api, "listPageRevisions").mockResolvedValueOnce({ revisions: [] });
+
+    await pick("More actions", "Versions");
+    const dialog = within(await screen.findByRole("dialog", { name: "Versions" }));
+    await dialog.findByText("There are no saved versions yet.");
+    expect(dialog.queryByText("Loading...")).toBeNull();
   });
 });

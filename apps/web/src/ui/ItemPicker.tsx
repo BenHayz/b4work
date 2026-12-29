@@ -26,7 +26,7 @@ export function ItemPicker(props: {
   /** Optional status line shown below the search bar (e.g. day capacity while planning). */
   statusBar?: ReactNode;
   /** Not for an item that was just added, which stays in the list until that is loaded again. */
-  canAdd: (item: Item) => boolean;
+  canAdd: (item: Item, activeBlockerCounts: Record<string, number>) => boolean;
   /** The buttons that add an item. */
   addButtons: (item: Item) => ReactNode;
   /** What it says without any items, and when none match. */
@@ -57,7 +57,7 @@ export function ItemPicker(props: {
     queryKey: queryKeys.itemPicker(),
     params: {
       ...props.params,
-      titleContains: typedText && settledText,
+      titleContains: (typedText && settledText) || props.params.titleContains,
       includeCompleted: false,
       urgentFirst: true,
     },
@@ -74,11 +74,11 @@ export function ItemPicker(props: {
       item.waitingOn === "agent" ||
       item.waitingOn === "other";
     return items
-      .filter((item) => item.completedAt === null && props.canAdd(item))
+      .filter((item) => item.completedAt === null && props.canAdd(item, activeBlockerCounts))
       .sort((a, b) => Number(cannotStart(a)) - Number(cannotStart(b)));
   }, [items, activeBlockerCounts, props.canAdd]);
   const choiceIds = useMemo(() => choices.map((item) => item.id), [choices]);
-  const places = placesInLongList(choices);
+  const places = useMemo(() => placesInLongList(choices), [choices]);
   const rowFocus = useListRowFocus({
     itemIds: choiceIds,
     emptyFallbackRef: searchRef,

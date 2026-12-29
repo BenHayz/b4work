@@ -61,6 +61,12 @@ export interface EmailWatcher {
   stop(): void;
   /** Stops checking and resolves once any in-flight check or tick has finished. */
   drain(): Promise<void>;
+  /**
+   * Pauses background email checks, aborts and waits for any in-flight check/tick to finish,
+   * and clears in-memory mailbox caches before a backup restore. Call the returned callback
+   * to resume once the restore completes.
+   */
+  resetForRestore(): Promise<() => void>;
 }
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
@@ -140,6 +146,8 @@ export function createEmailWatcher(
   let running: { abort: AbortController; done: Promise<EmailCheckResult> } | null = null;
   let inFlightTick: Promise<void> | null = null;
   let stopped = false;
+  let restoringCount = 0;
+  let restoreGeneration = 0;
   let retryLoginAt = 0;
   let failedChecks = 0;
   let isProblemReported = false;
@@ -167,12 +175,16 @@ export function createEmailWatcher(
       readFailure: null,
     };
     try {
+      signal.throwIfAborted();
       const inbox = await run.listInbox();
+      signal.throwIfAborted();
       run.memory.keepOnly(new Set(inbox.map(getInboxKey)));
       run.memory.retryUnread(Date.parse(core.nowIso()));
       await addNewEmails(inbox, run);
+      signal.throwIfAborted();
       // Checked every time, so that a wrong folder shows before the first thread is finished
       await mailbox.checkFolder(settings.doneFolder);
+      signal.throwIfAborted();
       await fileFinishedThreads(inbox, run);
       if (run.readFailure) throw run.readFailure;
     } finally {
@@ -203,6 +215,7 @@ export function createEmailWatcher(
     const { settings, memory, signal, result } = run;
     const { receivedAt } = email;
     const headers = await readOrGiveUp("headers", email, run);
+    signal.throwIfAborted();
     if (headers === "later") return;
     const summary = await readContent(headers, UNREADABLE);
     const passOver = (reason: string | null) => {
@@ -230,6 +243,7 @@ export function createEmailWatcher(
     }
 
     const source = await readOrGiveUp("email", email, run);
+    signal.throwIfAborted();
     if (source === "later") return;
     if (source !== null) {
       // Re-verify the downloaded source's own headers so a UID swap or server mismatch can never
@@ -326,12 +340,15 @@ export function createEmailWatcher(
     signal.throwIfAborted();
     if (uids.size === 0) return;
     await mailbox.file([...uids], settings.doneFolder);
+    signal.throwIfAborted();
     markEmailThreadsFiled(core, filed);
     result.filed = filed.length;
   }
 
   /** Doesn't need the mailbox, so that a mail server that's down doesn't hold up agents. */
   function runAgents(): number {
+    if (stopped || restoringCount > 0) return 0;
+    const gen = restoreGeneration;
     returnSilentEmailItems(core);
     const settings = getEmailSettings(core);
     const agent = settings.enabled ? readEmailAgent(dataDir) : null;
@@ -339,7 +356,7 @@ export function createEmailWatcher(
     let started = 0;
     for (const start of takeEmailAgentStarts(core, agent)) {
       const onFailure = (reason: string) => {
-        if (stopped) return;
+        if (stopped || restoringCount > 0 || gen !== restoreGeneration) return;
         try {
           returnEmailItem(core, start, reason);
         } catch (err) {
@@ -399,6 +416,9 @@ export function createEmailWatcher(
     // Settings changed during the last check, so let it end and start over
     while (running?.abort.signal.aborted) await running.done.catch(() => {});
     if (stopped) throw new B4WorkError("CONFLICT", "B4Work is shutting down");
+    if (restoringCount > 0) {
+      throw new B4WorkError("CONFLICT", "A backup is being restored. Try again in a moment.");
+    }
     if (!running) {
       const abort = new AbortController();
       const timeout = setTimeout(() => {
@@ -485,19 +505,19 @@ export function createEmailWatcher(
   }
 
   const tick = async () => {
-    if (stopped) return;
+    if (stopped || restoringCount > 0) return;
     try {
       if (getEmailSettings(core).enabled && Date.now() >= retryLoginAt) await checkNow();
       else runAgents();
     } catch {
-      reportLastingProblem();
+      if (!stopped && restoringCount === 0) reportLastingProblem();
     }
   };
 
   /** Nobody watches these checks, so a problem that won't pass by itself becomes an item. */
   const reportLastingProblem = () => {
     const isLasting = retryLoginAt > 0 || failedChecks >= FAILED_CHECKS_BEFORE_REPORT;
-    if (stopped || !lastError || !isLasting || isProblemReported) return;
+    if (stopped || restoringCount > 0 || !lastError || !isLasting || isProblemReported) return;
     reportEmailProblem(core, lastError);
     isProblemReported = true;
   };
@@ -505,7 +525,7 @@ export function createEmailWatcher(
   const start = () => {
     if (stopped || timer) return;
     const run = () => {
-      if (stopped) return;
+      if (stopped || restoringCount > 0) return;
       const p = tick().catch((err) =>
         console.warn("[b4work-email] couldn't report a problem:", err),
       );
@@ -532,9 +552,36 @@ export function createEmailWatcher(
     if (inFlightTick) pending.push(inFlightTick.catch(() => {}));
     if (pending.length > 0) await Promise.allSettled(pending);
   };
+
+  const clearRestoreState = () => {
+    memory = new InboxMemory();
+    lastCheckedAt = null;
+    clearProblem();
+  };
+
+  const resetForRestore = async (): Promise<() => void> => {
+    restoringCount += 1;
+    restoreGeneration += 1;
+    clearRestoreState();
+    while (running || inFlightTick) {
+      running?.abort.abort(STOPPED);
+      const pending: Array<Promise<unknown>> = [];
+      if (running) pending.push(running.done.catch(() => {}));
+      if (inFlightTick) pending.push(inFlightTick.catch(() => {}));
+      if (pending.length === 0) break;
+      await Promise.allSettled(pending);
+    }
+    clearRestoreState();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      restoringCount = Math.max(0, restoringCount - 1);
+    };
+  };
   shutdownSignal?.addEventListener("abort", stop, { once: true });
 
-  return { start, getStatus, update, remove, checkNow, stop, drain };
+  return { start, getStatus, update, remove, checkNow, stop, drain, resetForRestore };
 }
 
 /** Ends a check because of new settings or a shutdown, which isn't a problem with the mailbox. */

@@ -6,6 +6,7 @@ import {
   type EmailSettings,
   getLocalDateKey,
   type Item,
+  readAgentLastSignAt,
   type Status,
   T3_THREAD_PREFIX,
   type UpdateEmailSettingsInput,
@@ -25,6 +26,7 @@ import {
 import { B4WorkError } from "./errors.ts";
 import { getSetBy, getUndoneItemSeqs } from "./itemEvents.ts";
 import { toMarkdown } from "./plainText.ts";
+import { isActiveEmailAgentStart } from "./silentAgents.ts";
 import { listItemsInChats, listWaitingReplies } from "./t3.ts";
 
 /** Where the settings live in `app_state`. Workspace exports leave them out. */
@@ -834,6 +836,7 @@ function isTakenOver(core: B4WorkCore, itemId: string, since: string): boolean {
 export function returnSilentEmailItems(core: B4WorkCore): void {
   core.runInTransaction(() => {
     const deadline = subtractMs(core.nowIso(), SILENT_AFTER_MS);
+    const deadlineMs = Date.parse(deadline);
     const rows = core.conn.db
       .prepare(
         `SELECT i.id FROM items i JOIN email_agent_starts s ON s.item_id = i.id
@@ -850,6 +853,10 @@ export function returnSilentEmailItems(core: B4WorkCore): void {
       const item = core.getItem(id);
       if (!item || inChats.has(id)) continue;
       if (getClosedAt(core, item) !== null || isAgentChosenByUser(core, item)) continue;
+      if (!isActiveEmailAgentStart(core, item)) continue;
+      const lastSignAt = readAgentLastSignAt(item.meta);
+      const lastSignMs = lastSignAt !== null ? Date.parse(lastSignAt) : Number.NaN;
+      if (Number.isFinite(lastSignMs) && lastSignMs > deadlineMs) continue;
       const handedOverAt = getHandedOverAt(core, id);
       // Handed over and not picked up means it still waits for an agent to be started
       if (handedOverAt !== null && !isPickedUp(core, id, handedOverAt)) continue;

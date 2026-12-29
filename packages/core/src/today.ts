@@ -17,7 +17,12 @@ import {
 } from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
 import { getUnreadAnswerItemIds } from "./agentReads.ts";
-import type { CoreContext, ItemUpdateEffects, MutationOptions } from "./context.ts";
+import type {
+  AgentSpaceScope,
+  CoreContext,
+  ItemUpdateEffects,
+  MutationOptions,
+} from "./context.ts";
 import { DUE_SOON_DAYS, listDueItems, waitingOnAfterLater } from "./deadlines.ts";
 import { B4WorkError } from "./errors.ts";
 import { getFocusSummaryForDate } from "./focus.ts";
@@ -75,9 +80,38 @@ function selectTodayDueItems(allDue: readonly Item[], targetDate: string): Item[
   return [...front, ...restOverdue.slice(0, Math.max(0, limit - front.length))];
 }
 
-export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummary {
+function buildItemScopeClause(agentSpaceScope?: AgentSpaceScope): {
+  sql: string;
+  params: string[];
+} {
+  if (!agentSpaceScope) return { sql: "", params: [] };
+  const { allowsGlobal, allowedSpaceIds } = agentSpaceScope;
+  if (!allowsGlobal && allowedSpaceIds.length === 0) {
+    return { sql: "AND 1 = 0", params: [] };
+  }
+  if (allowsGlobal && allowedSpaceIds.length === 0) {
+    return { sql: "AND i.space_id IS NULL", params: [] };
+  }
+  if (!allowsGlobal) {
+    return {
+      sql: "AND i.space_id IN (SELECT value FROM json_each(?))",
+      params: [JSON.stringify(allowedSpaceIds)],
+    };
+  }
+  return {
+    sql: "AND (i.space_id IS NULL OR i.space_id IN (SELECT value FROM json_each(?)))",
+    params: [JSON.stringify(allowedSpaceIds)],
+  };
+}
+
+export function getTodaySummary(
+  ctx: CoreContext,
+  dateKey?: string,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
+): TodaySummary {
   ctx.assertModuleEnabled("today");
   const targetDate = dateKey ?? ctx.todayDateKey();
+  const scope = buildItemScopeClause(options.agentSpaceScope);
 
   const needsMeRows = ctx.conn.db
     .prepare(
@@ -91,11 +125,12 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
          AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
          AND i.waiting_on = 'me'
+         ${scope.sql}
        ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
          WHEN 'low' THEN 3 ELSE 4 END, i.updated_at DESC
        LIMIT 50`,
     )
-    .all() as unknown as ItemRow[];
+    .all(...scope.params) as unknown as ItemRow[];
 
   const needsMeTotal = (
     ctx.conn.db
@@ -109,9 +144,10 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
            AND i.completed_at IS NULL
            AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
-           AND i.waiting_on = 'me'`,
+           AND i.waiting_on = 'me'
+           ${scope.sql}`,
       )
-      .get() as { cnt: number }
+      .get(...scope.params) as { cnt: number }
   ).cnt;
 
   const rolloverRows = ctx.conn.db
@@ -129,10 +165,11 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
          AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?
          -- Those are in Needs me already
          AND i.waiting_on IS NOT 'me'
+         ${scope.sql}
        ORDER BY i.scheduled_for ASC, i.position ASC
        LIMIT 200`,
     )
-    .all(targetDate) as unknown as ItemRow[];
+    .all(targetDate, ...scope.params) as unknown as ItemRow[];
 
   const rolloverTotal = (
     ctx.conn.db
@@ -148,9 +185,10 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
            AND i.scheduled_for IS NOT NULL
            AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?
-           AND i.waiting_on IS NOT 'me'`,
+           AND i.waiting_on IS NOT 'me'
+           ${scope.sql}`,
       )
-      .get(targetDate) as { cnt: number }
+      .get(targetDate, ...scope.params) as { cnt: number }
   ).cnt;
 
   const scheduledRows = ctx.conn.db
@@ -164,10 +202,11 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
          AND i.scheduled_for IS NOT NULL
          AND i.scheduled_for <= ?
          AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?
+         ${scope.sql}
        ORDER BY (i.completed_at IS NOT NULL) ASC, i.position ASC, i.created_at DESC
        LIMIT 200`,
     )
-    .all(targetDate, targetDate) as unknown as ItemRow[];
+    .all(targetDate, targetDate, ...scope.params) as unknown as ItemRow[];
 
   const scheduledCounts = ctx.conn.db
     .prepare(
@@ -183,9 +222,14 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
          AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND i.scheduled_for IS NOT NULL
          AND i.scheduled_for <= ?
-         AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?`,
+         AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?
+         ${scope.sql}`,
     )
-    .get(targetDate, targetDate) as { total: number; openTotal: number; doneTotal: number };
+    .get(targetDate, targetDate, ...scope.params) as {
+    total: number;
+    openTotal: number;
+    doneTotal: number;
+  };
 
   const agentsMode =
     ctx.listEffectiveModules().find((m) => m.manifest.id === "agents")?.globalMode ?? "disabled";
@@ -204,10 +248,11 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
                AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
                AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
                AND i.waiting_on = 'agent'
+               ${scope.sql}
              ORDER BY i.updated_at DESC
              LIMIT 50`,
           )
-          .all() as unknown as ItemRow[]);
+          .all(...scope.params) as unknown as ItemRow[]);
 
   const waitingOnAgentBySpace =
     agentsMode === "disabled"
@@ -224,9 +269,10 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
                AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
                AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
                AND i.waiting_on = 'agent'
+               ${scope.sql}
              GROUP BY i.space_id`,
           )
-          .all() as Array<{ space_id: string | null; cnt: number }>);
+          .all(...scope.params) as Array<{ space_id: string | null; cnt: number }>);
 
   const laterCount = (
     ctx.conn.db
@@ -243,9 +289,10 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
            AND (
              (i.space_id IS NULL AND i.type != 'intake' AND i.scheduled_for IS NULL)
              OR i.waiting_on = 'date'
-           )`,
+           )
+           ${scope.sql}`,
       )
-      .get() as { cnt: number }
+      .get(...scope.params) as { cnt: number }
   ).cnt;
 
   const rolloverItems = rolloverRows.map(mapItemRow);
@@ -290,7 +337,12 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
 
   // Due soon and overdue, excluding anything that belongs to Needs me, Rollover, or Scheduled
   // (using the exact criteria rather than sliced IDs so truncated lists never cause double-listing).
-  const allDueItems = listDueItems(ctx, targetDate, shiftDateKey(targetDate, DUE_SOON_DAYS)).filter(
+  const allDueItems = listDueItems(
+    ctx,
+    targetDate,
+    shiftDateKey(targetDate, DUE_SOON_DAYS),
+    options.agentSpaceScope,
+  ).filter(
     (it) => it.waitingOn !== "me" && (it.scheduledFor === null || it.scheduledFor > targetDate),
   );
   const dueTotal = allDueItems.length;
@@ -316,7 +368,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
     ctx,
     waitingOnAgentItems.map((i) => i.id),
   );
-  const upcomingProjects = listUpcomingProjectTargets(ctx, targetDate);
+  const upcomingProjects = listUpcomingProjectTargets(ctx, targetDate, options);
 
   return {
     dateKey: targetDate,

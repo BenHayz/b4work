@@ -216,6 +216,27 @@ describe("the toolbar", () => {
     expect(document.activeElement).toBe(button("Markdown"));
   });
 
+  it("skips hidden responsive toolbar buttons (Strikethrough/Code) during roving arrow navigation", () => {
+    open("One");
+    const italic = button(/^Italic/);
+    const strike = button("Strikethrough");
+    const code = button(/^Code/);
+    const link = button("Link");
+
+    // Simulate narrow container / Item Notes hiding @max-md:hidden rare buttons
+    strike.style.display = "none";
+    code.style.display = "none";
+
+    italic.focus();
+    fireEvent.keyDown(italic, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(link);
+    expect(strike.tabIndex).toBe(-1);
+    expect(code.tabIndex).toBe(-1);
+
+    fireEvent.keyDown(link, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(italic);
+  });
+
   it("makes an item of the line, and puts it there", async () => {
     let finish = (_id: string) => {};
     const saved = vi.fn();
@@ -557,5 +578,199 @@ describe("find and replace (#149)", () => {
     const bar = screen.getByRole("search", { name: "Find in text" });
     expect(within(bar).queryByRole("textbox", { name: "Replace with" })).toBeNull();
     expect(within(bar).queryByRole("button", { name: "Replace all" })).toBeNull();
+  });
+
+  it.each([
+    ["bullet list", "- alpha\n- beta", "beta"],
+    ["checklist", "- [ ] alpha\n- [ ] beta", "beta"],
+    ["code block", "```js\nconst alpha = 1;\n```", "alpha"],
+    ["table", "| Col |\n| --- |\n| alpha |", "alpha"],
+  ])(
+    "closes Find & replace on Escape inside a %s on Pages and keeps Item Notes open",
+    async (_kind, content, targetWord) => {
+      // 1. Page editor: Escape inside a list/checklist/code block/table closes Find & replace
+      open(content);
+      inText((page) => clickAfter(page, targetWord));
+      fireEvent.keyDown(formatted(), { key: "f", ctrlKey: true });
+      expect(screen.getByRole("search", { name: "Find and replace" })).toBeTruthy();
+
+      inText((page) => {
+        clickAfter(page, targetWord);
+        page.editor.view.focus();
+      });
+      fireEvent.keyDown(formatted(), { key: "Escape" });
+      expect(screen.queryByRole("search", { name: "Find and replace" })).toBeNull();
+
+      cleanup();
+
+      // 2. Item Notes (useEditableText): first Escape closes Find & replace, second leaves Notes
+      function NotesHost() {
+        const [value, setValue] = useState(content);
+        const { text, tools } = useEditableText({
+          label: "Notes",
+          value,
+          onChange: setValue,
+          placeholder: "Add notes…",
+          startLabel: "Add notes",
+          editLabel: "Edit notes",
+          todayKey: TODAY,
+        });
+        return (
+          <div>
+            {tools}
+            {text}
+          </div>
+        );
+      }
+
+      show(<NotesHost />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit notes" }));
+      const notesBox = (await screen.findByRole("textbox", { name: "Notes" })) as HTMLElement & {
+        editor: Editor;
+      };
+      act(() => clickAfter(notesBox, targetWord));
+
+      fireEvent.keyDown(notesBox, { key: "f", ctrlKey: true });
+      expect(screen.getByRole("search", { name: "Find and replace" })).toBeTruthy();
+
+      act(() => {
+        clickAfter(notesBox, targetWord);
+        notesBox.editor.view.focus();
+      });
+      fireEvent.keyDown(notesBox, { key: "Escape" });
+      expect(screen.queryByRole("search", { name: "Find and replace" })).toBeNull();
+      expect(screen.getByRole("textbox", { name: "Notes" })).toBeTruthy();
+
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "Notes" }), { key: "Escape" });
+      expect(screen.queryByRole("textbox", { name: "Notes" })).toBeNull();
+    },
+  );
+
+  it("scopes EditorFindBar window Escape away from ItemPanel overlays, app FindBar, and secondary editors, and preserves external focus", () => {
+    const panelEscape = vi.fn();
+    function Host() {
+      const [pageText, setPageText] = useState("Alpha beta");
+      const [secondText, setSecondText] = useState("Second text");
+      const [showAppFind, setShowAppFind] = useState(false);
+      const [showPanel, setShowPanel] = useState(false);
+      return (
+        <div>
+          <button type="button">Outside button</button>
+          <button type="button" onClick={() => setShowAppFind((v) => !v)}>
+            Toggle app find
+          </button>
+          <button type="button" onClick={() => setShowPanel((v) => !v)}>
+            Toggle panel
+          </button>
+          {showAppFind && <div data-find-bar="app">App find</div>}
+          <PageEditor label="Page" todayKey={TODAY} value={pageText} onChange={setPageText} />
+          <PageEditor label="Second" todayKey={TODAY} value={secondText} onChange={setSecondText} />
+          {showPanel && (
+            <aside
+              data-item-panel
+              data-overlay="true"
+              tabIndex={-1}
+              aria-label="Overlay item"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") panelEscape();
+              }}
+            >
+              <button type="button">Inside panel</button>
+            </aside>
+          )}
+        </div>
+      );
+    }
+
+    show(<Host />);
+    const pageBox = screen.getByRole("textbox", { name: "Page" });
+    const secondBox = screen.getByRole("textbox", { name: "Second" });
+    fireEvent.keyDown(pageBox, { key: "f", ctrlKey: true });
+    expect(screen.getByRole("search", { name: "Find and replace" })).toBeTruthy();
+
+    // 1. Escape while focus is in a secondary editor does not close the first editor's FindBar
+    secondBox.focus();
+    fireEvent.keyDown(secondBox, { key: "Escape" });
+    expect(screen.getByRole("search", { name: "Find and replace" })).toBeTruthy();
+    expect(document.activeElement).toBe(secondBox);
+
+    // 2. Escape when app FindBar is open does not close EditorFindBar
+    fireEvent.click(button("Toggle app find"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("search", { name: "Find and replace" })).toBeTruthy();
+    fireEvent.click(button("Toggle app find"));
+
+    // 3. Escape when an overlay ItemPanel is open does not hijack Escape or steal focus
+    fireEvent.click(button("Toggle panel"));
+    const panelBtn = button("Inside panel");
+    panelBtn.focus();
+    fireEvent.keyDown(panelBtn, { key: "Escape" });
+    expect(panelEscape).toHaveBeenCalledOnce();
+    expect(screen.getByRole("search", { name: "Find and replace" })).toBeTruthy();
+    expect(document.activeElement).toBe(panelBtn);
+    fireEvent.click(button("Toggle panel"));
+
+    // 4. Escape when focus is on an outside control closes FindBar WITHOUT stealing focus to the editor
+    const outsideBtn = button("Outside button");
+    outsideBtn.focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("search", { name: "Find and replace" })).toBeNull();
+    expect(document.activeElement).toBe(outsideBtn);
+  });
+
+  it("wires combobox ARIA, scrolls active option into view, and flips above in Markdown [[ autocomplete", async () => {
+    window.localStorage.setItem("b4-edit-markdown", "true");
+    const list = [makePage("Alpha notes"), makePage("Alps trip"), makePage("Almond cake")];
+    vi.spyOn(api, "listPages").mockResolvedValue({ pages: list });
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    open("", { onOpenPage: vi.fn() });
+    const box = asMarkdown();
+
+    // Closed state: aria-expanded="false", no dangling aria-controls / aria-activedescendant
+    expect(box.getAttribute("aria-expanded")).toBe("false");
+    expect(box.getAttribute("aria-controls")).toBeNull();
+    expect(box.getAttribute("aria-activedescendant")).toBeNull();
+
+    // Position textarea near bottom of viewport so popup flips above (bottom-full mb-1)
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(600);
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue({
+      top: 500,
+      bottom: 570,
+      left: 0,
+      right: 300,
+      width: 300,
+      height: 70,
+      x: 0,
+      y: 500,
+      toJSON: () => ({}),
+    });
+
+    box.focus();
+    fireEvent.change(box, { target: { value: "See [[Al" } });
+    box.setSelectionRange("See [[Al".length, "See [[Al".length);
+    fireEvent.select(box);
+
+    const listbox = await screen.findByRole("listbox", { name: "Pages" });
+    await within(listbox).findByRole("option", { name: "Alpha notes" });
+
+    expect(box.getAttribute("aria-expanded")).toBe("true");
+    expect(box.getAttribute("aria-controls")).toBe(listbox.id);
+    const firstActiveId = box.getAttribute("aria-activedescendant");
+    expect(firstActiveId).toBeTruthy();
+    expect(document.getElementById(firstActiveId ?? "")?.textContent).toContain("Al");
+    expect(listbox.className).toContain("bottom-full");
+    expect(listbox.className).toContain("mb-1");
+
+    // Moving selection updates aria-activedescendant and scrolls active option into view
+    scrollIntoView.mockClear();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    const secondActiveId = box.getAttribute("aria-activedescendant");
+    expect(secondActiveId).not.toBe(firstActiveId);
+    expect(document.getElementById(secondActiveId ?? "")?.getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
   });
 });

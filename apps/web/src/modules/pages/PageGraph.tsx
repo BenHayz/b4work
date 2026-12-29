@@ -1,7 +1,7 @@
 import type { PagesGraphEdge, PagesGraphNode } from "@b4work/contracts";
 import { sanitizeLabelColor } from "@b4work/contracts/labels";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
@@ -209,12 +209,18 @@ function Picture(props: {
                 }`}
               >
                 <span
-                  className={`rounded-full ${
+                  className={`rounded-full bg-(--node-color) ${
                     isOpen
                       ? "ring-2 ring-accent ring-offset-2 ring-offset-surface-base forced-colors:border-2 forced-colors:border-[Highlight] forced-colors:bg-[Highlight]"
                       : "forced-colors:border forced-colors:border-[ButtonText] forced-colors:bg-[ButtonFace]"
                   }`}
-                  style={{ width: radius * 2, height: radius * 2, backgroundColor: colorOf(node) }}
+                  style={
+                    {
+                      width: radius * 2,
+                      height: radius * 2,
+                      "--node-color": colorOf(node),
+                    } as CSSProperties
+                  }
                 />
                 {title && (
                   <span

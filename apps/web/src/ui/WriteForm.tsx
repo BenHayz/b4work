@@ -54,6 +54,7 @@ export function WriteForm(props: {
           autoFocus={props.autoFocus}
           aria-label={props.name}
           aria-invalid={writing.isTooLong || undefined}
+          {...linkSuggestions.ariaProps}
           {...files.dropZone}
           onPaste={files.onPaste}
           value={writing.text}

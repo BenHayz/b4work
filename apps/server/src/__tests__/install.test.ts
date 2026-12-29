@@ -17,7 +17,14 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type Background, backgroundOf, thisComputer } from "../background.ts";
 import { findOwnDaemon, stopDaemon } from "../daemonDiscovery.ts";
-import { formatUninstallMessage, install, putDataBack, stopApp, uninstall } from "../install.ts";
+import {
+  formatUninstallMessage,
+  install,
+  putDataBack,
+  saveData,
+  stopApp,
+  uninstall,
+} from "../install.ts";
 import {
   acquireInstallLock,
   INSTALL_LOCK_BUSY_MESSAGE,
@@ -101,7 +108,7 @@ describe("installing", () => {
 
   afterEach(async () => {
     await stopDaemon(layout.dbPath);
-    rmSync(folder, { recursive: true, force: true });
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     delete process.env.TEST_PORT;
   });
 
@@ -186,8 +193,23 @@ describe("installing", () => {
     await installVersion("v1");
     createData();
     chmodSync(layout.dbPath, 0);
-    setTimeout(() => chmodSync(layout.dbPath, 0o600), 700);
-    await installVersion("v2");
+    const timer = setTimeout(() => {
+      try {
+        chmodSync(layout.dbPath, 0o600);
+      } catch {
+        // Ignore if test cleanup already removed the temp file (e.g. on Windows where chmod 0 doesn't block reads)
+      }
+    }, 700);
+    try {
+      await installVersion("v2");
+    } finally {
+      clearTimeout(timer);
+      try {
+        chmodSync(layout.dbPath, 0o600);
+      } catch {
+        // Ignore if file was already removed
+      }
+    }
     expect(await runningVersion()).toBe("v2");
     expect(backups().map(note)).toEqual(["Buy milk"]);
   });
@@ -457,5 +479,62 @@ describe("installing", () => {
     expect(note()).toBe("Buy milk");
     expect(existsSync(`${layout.dbPath}-wal`)).toBe(false);
     expect(existsSync(`${layout.dbPath}-shm`)).toBe(false);
+
+    // 4. Failed renameSync in putDataBack MUST NOT unlink existing -wal/-shm/-journal sidecars!
+    writeFileSync(`${layout.dbPath}-wal`, "preserve-wal");
+    writeFileSync(`${layout.dbPath}-shm`, "preserve-shm");
+    writeFileSync(`${layout.dbPath}-journal`, "preserve-journal");
+    expect(() =>
+      putDataBack(layout.dbPath, backup, {
+        forceRestore: true,
+        renameFile: () => {
+          const err = new Error("EBUSY: simulated rename error") as NodeJS.ErrnoException;
+          err.code = "EBUSY";
+          throw err;
+        },
+      }),
+    ).toThrow(/simulated rename error/);
+    expect(readFileSync(`${layout.dbPath}-wal`, "utf8")).toBe("preserve-wal");
+    expect(readFileSync(`${layout.dbPath}-shm`, "utf8")).toBe("preserve-shm");
+    expect(readFileSync(`${layout.dbPath}-journal`, "utf8")).toBe("preserve-journal");
+    expect(readdirSync(layout.dataDir).filter((name) => name.includes(".partial"))).toEqual([]);
+  });
+
+  it("saveData falls back from readOnly to read-write on SQLITE_READONLY_RECOVERY for unrecovered WAL databases", () => {
+    mkdirSync(layout.dataDir, { recursive: true });
+    const srcDb = new DatabaseSync(layout.dbPath);
+    srcDb.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA wal_autocheckpoint = 0;
+      CREATE TABLE schema_migrations (id INTEGER);
+      INSERT INTO schema_migrations VALUES (1);
+      CREATE TABLE notes (text TEXT);
+      INSERT INTO notes VALUES ('Unrecovered WAL note');
+    `);
+    // Snapshot raw db + wal (NO -shm!) to simulate a crashed WAL DB needing recovery
+    const unrecPath = join(layout.dataDir, "unrecovered.sqlite");
+    writeFileSync(unrecPath, readFileSync(layout.dbPath));
+    writeFileSync(`${unrecPath}-wal`, readFileSync(`${layout.dbPath}-wal`));
+    srcDb.close();
+
+    const modes: boolean[] = [];
+    const backupPath = saveData(unrecPath, {
+      openDb: (p, opts) => {
+        const ro = Boolean(opts?.readOnly);
+        modes.push(ro);
+        if (ro) {
+          const err = new Error("attempt to write a readonly database") as Error & {
+            errcode?: number;
+            errstr?: string;
+          };
+          err.errcode = 264; // SQLITE_READONLY_RECOVERY
+          err.errstr = "SQLITE_READONLY_RECOVERY";
+          throw err;
+        }
+        return new DatabaseSync(p);
+      },
+    });
+    expect(modes).toEqual([true, false]);
+    expect(note(backupPath)).toBe("Unrecovered WAL note");
   });
 });

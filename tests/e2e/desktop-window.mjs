@@ -139,8 +139,10 @@ test("what opens on top of a page can be used in the window of the desktop app t
   await findBox.waitFor({ state: "detached" });
 
   await page.setViewportSize({ width: 640, height: 480 });
+  const overlayPanel = page.getByRole("dialog", { name: "Item", exact: true });
+  await overlayPanel.waitFor();
   await checkHandles(page, "An item in a narrow window");
-  await panel.getByRole("button", { name: "Close the item" }).click();
+  await overlayPanel.getByRole("button", { name: "Close the item" }).click();
   await checkHandles(page, "A narrow window");
   await press("Open navigation menu");
   await checkHandles(page, "The navigation in a narrow window");

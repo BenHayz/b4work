@@ -1,8 +1,11 @@
-import { isValidOrderKey, shiftDateKey } from "@b4work/contracts";
+import { HabitDailyTargetSchema, isValidOrderKey, shiftDateKey } from "@b4work/contracts";
+import { roundHabitValue } from "@b4work/contracts/habits";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { buildWorkspaceJsonExport } from "../backup.ts";
-import { describeWeeks } from "../habits.ts";
+import type { CoreContext } from "../context.ts";
+import { B4WorkError } from "../errors.ts";
+import { applyHabitFieldMap, describeWeeks } from "../habits.ts";
 import { commitWorkspaceImport } from "../importer.ts";
 
 const MONDAY = "2026-12-21";
@@ -663,6 +666,76 @@ describe("Habits", () => {
       expect(core.listHabits({ dateKey: TUESDAY }).every((h) => !h.onBreak)).toBe(true);
     });
 
+    it("shortens and bounds an existing habit break with clean Undo/Redo and returns empty habits on no-op", () => {
+      let now = new Date("2026-12-20T10:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const walk = timed.createHabit({ title: "Walk", targetPerWeek: 5 });
+
+        // Start an open-ended break on Sun Dec 20
+        timed.setHabitsBreak({
+          habitIds: [walk.id],
+          action: "start",
+          from: "2026-12-20",
+          to: null,
+        });
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: null }]);
+
+        // On Tue Dec 22, bound the open-ended break to Dec 30 (preserving original start Dec 20)
+        now = new Date("2026-12-22T10:00:00");
+        const bound = timed.setHabitsBreak(
+          { habitIds: [walk.id], action: "start", from: "2026-12-22", to: "2026-12-30" },
+          { batchId: "bound-break" },
+        );
+        expect(bound.habits).toHaveLength(1);
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-30" }]);
+
+        // Undo reverts to open-ended; Redo bounds it again
+        timed.undoBatch("bound-break");
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: null }]);
+        timed.redoBatch("bound-break");
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-30" }]);
+
+        // Shorten the bounded break from Dec 30 to Dec 25
+        const shortened = timed.setHabitsBreak(
+          { habitIds: [walk.id], action: "start", from: "2026-12-22", to: "2026-12-25" },
+          { batchId: "shorten-break" },
+        );
+        expect(shortened.habits).toHaveLength(1);
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-25" }]);
+
+        // Undo restores Dec 30; Redo re-applies Dec 25
+        timed.undoBatch("shorten-break");
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-30" }]);
+        timed.redoBatch("shorten-break");
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-25" }]);
+
+        // Re-submitting the exact same end date is a no-op with zero updated habits and no event
+        const noop = timed.setHabitsBreak(
+          { habitIds: [walk.id], action: "start", from: "2026-12-22", to: "2026-12-25" },
+          { batchId: "noop-break" },
+        );
+        expect(noop.habits).toEqual([]);
+        expect(timed.listEvents({ limit: 5 }).some((ev) => ev.batchId === "noop-break")).toBe(
+          false,
+        );
+
+        // Archiving and restoring while already inside a longer break preserves the longer break
+        timed.setHabitsBreak({
+          habitIds: [walk.id],
+          action: "start",
+          from: "2026-12-22",
+          to: "2027-01-10",
+        });
+        timed.updateHabit(walk.id, { archivedAt: "2026-12-22T12:00:00.000Z" });
+        now = new Date("2026-12-26T10:00:00");
+        timed.updateHabit(walk.id, { archivedAt: null });
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2027-01-10" }]);
+      } finally {
+        timed.close();
+      }
+    });
+
     it("tracks daily numeric targets, partial amounts, weekly/all-time sums, all notes history, and JSON export/import round-trip (#97, #126)", () => {
       const pushups = core.createHabit({
         title: "Push-ups",
@@ -845,6 +918,82 @@ describe("Habits", () => {
         "First",
         "Second",
       ]);
+    });
+
+    it("rejects sub-cent dailyTarget with VALIDATION instead of SQLite CHECK 500, keeps updateHabit Undo intact, and clears sub-cent logged values to null", () => {
+      // Schema rejects sub-cent dailyTarget (< 0.01) and accepts 0.01; roundHabitValue avoids -0
+      expect(HabitDailyTargetSchema.safeParse(0.001).success).toBe(false);
+      expect(HabitDailyTargetSchema.safeParse(0.004).success).toBe(false);
+      expect(HabitDailyTargetSchema.safeParse(0.009).success).toBe(false);
+      expect(HabitDailyTargetSchema.safeParse(0.01).success).toBe(true);
+      expect(Object.is(roundHabitValue(-0.001), 0)).toBe(true);
+
+      // Sub-cent positive dailyTarget (< 0.005) rounds to 0 -> must fail with VALIDATION (422), never SQLite CHECK
+      for (const badTarget of [0.001, 0.004, 0, -1]) {
+        let caught: unknown;
+        try {
+          core.createHabit({ title: "Bad target", dailyTarget: badTarget });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(B4WorkError);
+        expect((caught as B4WorkError).code).toBe("VALIDATION");
+      }
+
+      // Minimum valid dailyTarget (0.01) succeeds cleanly
+      const habit = core.createHabit({
+        title: "Drops",
+        targetPerWeek: 5,
+        dailyTarget: 0.01,
+        unit: "ml",
+      });
+      expect(habit.dailyTarget).toBe(0.01);
+
+      // updateHabit rejects sub-cent dailyTarget without corrupting stored value or event log
+      let updateErr: unknown;
+      try {
+        core.updateHabit(habit.id, { dailyTarget: 0.001 }, { batchId: "bad-update" });
+      } catch (err) {
+        updateErr = err;
+      }
+      expect(updateErr).toBeInstanceOf(B4WorkError);
+      expect((updateErr as B4WorkError).code).toBe("VALIDATION");
+      expect(core.getHabit(habit.id)?.dailyTarget).toBe(0.01);
+
+      // Valid update + Undo works cleanly
+      core.updateHabit(habit.id, { dailyTarget: 2.5 }, { batchId: "good-update" });
+      expect(core.getHabit(habit.id)?.dailyTarget).toBe(2.5);
+      core.undoBatch("good-update");
+      expect(core.getHabit(habit.id)?.dailyTarget).toBe(0.01);
+
+      // logHabit with sub-cent positive value rounds to 0 -> clears to null instead of persisting bogus value: 0
+      core.logHabit({ habitId: habit.id, dateKey: MONDAY, value: 1.5 });
+      const cleared = core.logHabit({ habitId: habit.id, dateKey: MONDAY, value: 0.001 });
+      expect(cleared.value).toBeNull();
+      expect(cleared.completed).toBe(false);
+      const dayAfterClear = core
+        .getHabitHistory(habit.id, { dateKey: TUESDAY, days: 2 })
+        .find((d) => d.dateKey === MONDAY);
+      expect(dayAfterClear?.value).toBeUndefined();
+
+      // insertImportedHabitEntries normalizes sub-cent value to null rather than persisting 0
+      core.insertImportedHabitEntries(habit.id, [
+        { dateKey: "2026-12-19", completed: false, value: 0.004, note: "Trace" },
+        { dateKey: "2026-12-20", completed: true, value: 0.01, note: "Full" },
+      ]);
+      const history = core.getHabitHistory(habit.id, { dateKey: TUESDAY, days: 4 });
+      expect(history.find((d) => d.dateKey === "2026-12-19")).toMatchObject({
+        completed: false,
+        note: "Trace",
+      });
+      expect(history.find((d) => d.dateKey === "2026-12-19")?.value).toBeUndefined();
+      expect(history.find((d) => d.dateKey === "2026-12-20")?.value).toBe(0.01);
+
+      // applyHabitFieldMap rounds before checking > 0 so replaying sub-cent values never hits SQLite CHECK
+      const ctx = (core as unknown as { ctx: CoreContext }).ctx;
+      const applied = applyHabitFieldMap(ctx, habit, { dailyTarget: 0.001 });
+      expect(applied.dailyTarget).toBeNull();
+      expect(applied.unit).toBe("");
     });
   });
 });

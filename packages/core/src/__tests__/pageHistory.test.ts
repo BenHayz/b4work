@@ -47,8 +47,10 @@ describe("page text and its history", () => {
       expect(latest?.version).toBe(core.getPage(pageId)?.version);
       expect(previous?.createdAt).toBe("2026-12-22T10:09:59.000Z");
       save({ title: "Renamed", autosave: true });
-      expect(core.listPageRevisions(pageId)[0]?.title).toBe("Renamed");
-      expect(entries()).toHaveLength(4);
+      const afterRename = core.listPageRevisions(pageId);
+      expect(afterRename[0]?.title).toBe("Renamed");
+      expect(afterRename[1]?.title).toBe("Notes");
+      expect(entries()).toHaveLength(5);
     });
 
     it("only saves a daily log that is still the one someone has seen", () => {
@@ -214,5 +216,49 @@ describe("page text and its history", () => {
     }
     // Six entries for the hour. Every save on its own would have been 60, and twice that in the log.
     expect(stored() - before).toBeLessThan(contentMd.length * 8);
+  });
+
+  it("records revisions on Undo/Redo and trashed-page wiki-link refactors, and refuses deleting the latest revision after metadata bumps", () => {
+    // 1) Undo and Redo of page edits record matching page_revisions entries
+    save({ title: "Guide", contentMd: "Draft v2" });
+    const editEvId = latestEventId();
+    const undoEv = core.undoEvent(editEvId);
+    const revsAfterUndo = core.listPageRevisions(pageId);
+    expect(revsAfterUndo[0]).toMatchObject({
+      title: "Notes",
+      contentMd: "Start",
+      version: core.getPage(pageId)?.version,
+    });
+
+    core.undoEvent(undoEv.id); // Redo
+    const revsAfterRedo = core.listPageRevisions(pageId);
+    expect(revsAfterRedo[0]).toMatchObject({
+      title: "Guide",
+      contentMd: "Draft v2",
+      version: core.getPage(pageId)?.version,
+    });
+
+    // 2) updatePageWithRefactor on a trashed citing page records a page_revisions entry
+    const target = core.createPage({ title: "OldRef", contentMd: "Target" });
+    const trashedCiting = core.createPage({ title: "Citing", contentMd: "See [[OldRef]]" });
+    core.deletePage(trashedCiting.id);
+    core.updatePageWithRefactor(target.id, { title: "NewRef", refactorWikiLinks: true });
+    core.restoreFromTrash({ entityType: "page", id: trashedCiting.id });
+    const citingRevs = core.listPageRevisions(trashedCiting.id);
+    expect(citingRevs[0]?.contentMd).toBe("See [[NewRef]]");
+
+    // 3) deletePageRevision refuses deleting the sole/latest revision even after non-content version bumps
+    const sp = core.createSpace({ name: "Docs", template: "project" }).space;
+    const solo = core.createPage({ title: "Sole version", contentMd: "Only text" });
+    const [soleRev] = core.listPageRevisions(solo.id);
+    expect(soleRev).toBeDefined();
+    // Move Space bumps page.version from 1 -> 2 without creating a new revision row
+    core.updatePage(solo.id, { spaceId: sp.id });
+    expect(core.getPage(solo.id)?.version).toBe(2);
+    expect(core.listPageRevisions(solo.id)).toHaveLength(1);
+    expect(() => core.deletePageRevision(solo.id, soleRev?.id ?? "")).toThrow(
+      /current version can't be removed/,
+    );
+    expect(core.listPageRevisions(solo.id)).toHaveLength(1);
   });
 });

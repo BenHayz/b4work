@@ -430,4 +430,518 @@ describe("Permanent purge, history redaction, and local backup cleanup (#74)", (
       /Only a human user/i,
     );
   });
+
+  it("erases page_revisions on page.created (even with 1ms tick), patchAfter edits, and event.undone while keeping live revision", () => {
+    // Use an auto-ticking clock (+1ms per call) so page_revisions.created_at !== event_log.created_at
+    let tickMs = Date.parse("2026-12-26T12:00:00.000Z");
+    const tickDir = mkdtempSync(join(tmpdir(), "b4work-purge-tick-"));
+    const tickDbPath = join(tickDir, "data", "state.sqlite");
+    const tickCore = new B4WorkCore(tickDbPath, {
+      clock: () => {
+        tickMs += 1;
+        return new Date(tickMs);
+      },
+    });
+    try {
+      // 1. Redacting page.created deletes rev version 1 even when created_at drifted by 1ms
+      const p1 = tickCore.createPage({
+        title: "Tick page",
+        contentMd: "Created secret tick-secret-101",
+      });
+      tickCore.updatePage(p1.id, { contentMd: "Clean version 2" });
+      const p1CreatedEv = tickCore
+        .listEvents({ limit: 20 })
+        .find((e) => e.entityId === p1.id && e.action === "page.created");
+      expect(p1CreatedEv).toBeDefined();
+      tickCore.redactEvent(p1CreatedEv?.id ?? "");
+      expect(tickCore.listPageRevisions(p1.id).map((r) => r.contentMd)).toEqual([
+        "Clean version 2",
+      ]);
+      expect(
+        tickCore.conn.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM page_revisions WHERE content_md LIKE '%tick-secret-101%'",
+          )
+          .get(),
+      ).toEqual({ cnt: 0 });
+
+      // 2. Redacting a middle edit whose secret lives in patchAfter deletes that historical revision
+      const p2 = tickCore.createPage({ title: "Middle page", contentMd: "Clean v1" });
+      tickCore.updatePage(p2.id, { contentMd: "Middle secret mid-secret-202" });
+      const midEv = tickCore.listEvents({ limit: 1 })[0];
+      tickCore.updatePage(p2.id, { contentMd: "Clean v3" });
+      expect(midEv?.action).toBe("page.updated");
+      tickCore.redactEvent(midEv?.id ?? "");
+      expect(
+        tickCore.listPageRevisions(p2.id).some((r) => r.contentMd.includes("mid-secret-202")),
+      ).toBe(false);
+      expect(tickCore.listPageRevisions(p2.id)[0]?.contentMd).toBe("Clean v3");
+      expect(
+        tickCore.conn.db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM page_revisions WHERE content_md LIKE '%mid-secret-202%'",
+          )
+          .get(),
+      ).toEqual({ cnt: 0 });
+
+      // 3. Redacting an event.undone row for a page also erases historical revisions holding the secret
+      const p3 = tickCore.createPage({ title: "Undo page", contentMd: "Undo secret undo-rev-303" });
+      tickCore.updatePage(p3.id, { contentMd: "Cleaned v2" });
+      const editEv = tickCore.listEvents({ limit: 1 })[0];
+      const undoEv = tickCore.undoEvent(editEv?.id ?? ""); // v3 back to secret
+      tickCore.undoEvent(undoEv.id); // v4 back to clean (live revision)
+      tickCore.redactEvent(undoEv.id);
+      expect(tickCore.listPageRevisions(p3.id).map((r) => r.contentMd)).toEqual([
+        "Cleaned v2",
+        "Cleaned v2",
+      ]);
+      expect(countSecretHitsInDb(tickCore, "undo-rev-303")).toBe(0);
+      expect(readFileSync(tickDbPath).includes(Buffer.from("undo-rev-303"))).toBe(false);
+    } finally {
+      tickCore.close();
+      rmSync(tickDir, { recursive: true, force: true });
+    }
+  });
+
+  it("hard-deletes soft-deleted item_comments and focus_sessions when redacting any comment or focus_session event", () => {
+    const item = core.createItem({ title: "Comment & focus target" });
+
+    // Soft-delete comment via deleteItemComment, then redact comment.deleted (not comment.created!)
+    const c1 = core.createItemComment({
+      itemId: item.id,
+      kind: "note",
+      body: "Deleted comment secret comment-del-401",
+    });
+    core.deleteItemComment(c1.id, item.id);
+    const [delCommentEv] = core.listEvents({ limit: 1 });
+    expect(delCommentEv?.action).toBe("comment.deleted");
+    core.redactEvent(delCommentEv?.id ?? "");
+    expect(
+      core.conn.db.prepare("SELECT id FROM item_comments WHERE id = ?").get(c1.id),
+    ).toBeUndefined();
+    expect(
+      core.conn.db
+        .prepare("SELECT rowid FROM item_comments_fts WHERE item_comments_fts MATCH '401'")
+        .all(),
+    ).toEqual([]);
+
+    // Soft-delete comment via undoEvent (event.undone), then redact event.undone
+    const c2 = core.createItemComment({
+      itemId: item.id,
+      kind: "note",
+      body: "Undone comment secret comment-undo-402",
+    });
+    const [c2CreatedEv] = core.listEvents({ limit: 1 });
+    const c2UndoEv = core.undoEvent(c2CreatedEv?.id ?? "");
+    core.redactEvent(c2UndoEv.id);
+    expect(
+      core.conn.db.prepare("SELECT id FROM item_comments WHERE id = ?").get(c2.id),
+    ).toBeUndefined();
+    expect(
+      core.conn.db
+        .prepare("SELECT rowid FROM item_comments_fts WHERE item_comments_fts MATCH '402'")
+        .all(),
+    ).toEqual([]);
+
+    // Soft-delete focus session, then redact focus.deleted
+    const f1 = core.logManualFocusSession({
+      itemId: item.id,
+      label: "Focus secret focus-del-403",
+      actualMinutes: 20,
+      dateKey: "2026-12-26",
+      note: "Private note focus-del-403",
+    });
+    core.deleteFocusSession(f1.id);
+    const [delFocusEv] = core.listEvents({ limit: 1 });
+    expect(delFocusEv?.action).toBe("focus.deleted");
+    core.redactEvent(delFocusEv?.id ?? "");
+    expect(
+      core.conn.db.prepare("SELECT id FROM focus_sessions WHERE id = ?").get(f1.id),
+    ).toBeUndefined();
+  });
+
+  it("scrubs paired event.undone rows, space.created settings, item.created meta, and all 6 newly covered snapshot entity types", () => {
+    // 1. Paired event.undone rows (both directions: redacting original scrubs undo+redo; redacting undo scrubs original)
+    const itemA = core.createItem({ title: "Pair A", description: "Clean start" });
+    core.updateItem(itemA.id, { description: "Oops pair-secret-501" });
+    const [editA] = core.listEvents({ limit: 1 });
+    const undoA = core.undoEvent(editA?.id ?? "");
+    expect(countSecretHitsInDb(core, "pair-secret-501")).toBeGreaterThan(0);
+    core.redactEvent(editA?.id ?? "");
+    expect(countSecretHitsInDb(core, "pair-secret-501")).toBe(0);
+    const undoARow = core.listEvents({ limit: 20 }).find((e) => e.id === undoA.id);
+    expect(undoARow?.redacted).toBe(true);
+
+    const itemB = core.createItem({ title: "Pair B", description: "Initial pair-secret-502" });
+    core.updateItem(itemB.id, { description: "Cleaned B" });
+    const [editB] = core.listEvents({ limit: 1 });
+    const undoB = core.undoEvent(editB?.id ?? "");
+    core.undoEvent(undoB.id); // redo back to "Cleaned B"
+    core.redactEvent(undoB.id);
+    expect(countSecretHitsInDb(core, "pair-secret-502")).toBe(0);
+
+    // 2. space.created settings key-by-key scrubbing (retaining non-secret keys like itemTemplates)
+    const { space } = core.createSpace({
+      name: "Settings Space",
+      template: "project",
+      instructions: "Secret space-settings-503",
+      templates: [
+        {
+          name: "Keep me",
+          title: "Keep template",
+          description: "Safe",
+          subtasks: [],
+        },
+      ],
+    });
+    core.updateSpace(space.id, { settings: { agentInstructions: "Clean instructions" } });
+    const [spaceUpdEv] = core.listEvents({ limit: 1 });
+    core.redactEvent(spaceUpdEv?.id ?? "");
+    expect(countSecretHitsInDb(core, "space-settings-503")).toBe(0);
+    // Non-secret itemTemplates stayed intact in live space and creation snapshot
+    expect(core.getSpace(space.id)?.settings.itemTemplates).toHaveLength(1);
+
+    // 3. item.created meta key-by-key scrubbing even after another meta key changes
+    const metaItem = core.createItem({
+      spaceId: space.id,
+      title: "Meta item",
+      meta: {
+        links: [{ id: "lnk1", url: "https://example.com/meta-secret-504", kind: "url" }],
+        startTime: "09:30",
+      },
+    });
+    core.updateItem(metaItem.id, {
+      meta: {
+        links: [{ id: "lnk1", url: "https://example.com/meta-secret-504", kind: "url" }],
+        startTime: "10:00",
+      },
+    });
+    core.updateItem(metaItem.id, { meta: { links: [], startTime: "10:00" } });
+    const [metaClearEv] = core.listEvents({ limit: 1 });
+    // Also redact the intermediate update that kept the secret link
+    const intermediateMetaEv = core
+      .listEvents({ limit: 10 })
+      .find(
+        (e) =>
+          e.entityId === metaItem.id && e.action === "item.updated" && e.id !== metaClearEv?.id,
+      );
+    core.redactEvent(metaClearEv?.id ?? "");
+    if (intermediateMetaEv) core.redactEvent(intermediateMetaEv.id);
+    expect(countSecretHitsInDb(core, "meta-secret-504")).toBe(0);
+
+    // 4. All 6 newly covered snapshot entity types:
+    // 4a. focus_session (focus.started + focus.logged_manual)
+    const startedFocus = core.startFocusSession({
+      spaceId: space.id,
+      label: "Started focus-snap-601",
+      plannedMinutes: 25,
+    });
+    core.completeFocusSession({ id: startedFocus.id, actualMinutes: 10 });
+    core.updateFocusSession(startedFocus.id, { label: "Clean focus" });
+    const [focusStartedUpdEv] = core.listEvents({ limit: 1 });
+    const focusCompletedEv = core
+      .listEvents({ limit: 10 })
+      .find((e) => e.entityId === startedFocus.id && e.action === "focus.completed");
+    core.redactEvent(focusStartedUpdEv?.id ?? "");
+    if (focusCompletedEv) core.redactEvent(focusCompletedEv.id);
+    expect(countSecretHitsInDb(core, "focus-snap-601")).toBe(0);
+
+    const manualFocus = core.logManualFocusSession({
+      spaceId: space.id,
+      label: "Manual focus-snap-602",
+      actualMinutes: 15,
+      dateKey: "2026-12-26",
+      note: "Note focus-snap-602",
+    });
+    core.updateFocusSession(manualFocus.id, { label: "Clean manual", note: "Clean note" });
+    core.redactEvent(core.listEvents({ limit: 1 })[0]?.id ?? "");
+    expect(countSecretHitsInDb(core, "focus-snap-602")).toBe(0);
+
+    // 4b. page_template
+    const tpl = core.createUserPageTemplate({
+      name: "Tpl snap-603",
+      contentMd: "Body snap-603",
+    });
+    core.updateUserPageTemplate(tpl.id, { name: "Clean Tpl", contentMd: "Clean body" });
+    core.redactEvent(core.listEvents({ limit: 1 })[0]?.id ?? "");
+    expect(countSecretHitsInDb(core, "snap-603")).toBe(0);
+
+    // 4c. smart_view
+    const view = core.createSmartView({
+      name: "View snap-604",
+      filter: { spaceId: space.id, blockedState: "all", dueWindow: "any", includeCompleted: false },
+    });
+    core.updateSmartView(view.id, { name: "Clean View" });
+    core.redactEvent(core.listEvents({ limit: 1 })[0]?.id ?? "");
+    expect(countSecretHitsInDb(core, "snap-604")).toBe(0);
+
+    // 4d. label
+    const lbl = core.createLabel({ spaceId: space.id, name: "label-snap-605", color: "#10b981" });
+    core.updateLabel(lbl.id, { name: "clean-label" });
+    core.redactEvent(core.listEvents({ limit: 1 })[0]?.id ?? "");
+    expect(countSecretHitsInDb(core, "label-snap-605")).toBe(0);
+
+    // 4e. field_def
+    const fd = core.createFieldDefinition({
+      spaceId: space.id,
+      label: "Field snap-606",
+      type: "select",
+      options: ["opt-snap-606"],
+    });
+    core.updateFieldDefinition(fd.id, { label: "Clean Field", options: ["clean-opt"] });
+    core.redactEvent(core.listEvents({ limit: 1 })[0]?.id ?? "");
+    expect(countSecretHitsInDb(core, "snap-606")).toBe(0);
+
+    // 4f. status
+    const st = core.createStatus({
+      spaceId: space.id,
+      name: "Status snap-607",
+      group: "todo",
+      color: "#6366f1",
+    });
+    core.updateStatus(st.id, { name: "Clean Status" });
+    core.redactEvent(core.listEvents({ limit: 1 })[0]?.id ?? "");
+    expect(countSecretHitsInDb(core, "snap-607")).toBe(0);
+
+    // Raw SQLite file holds zero trace of any scrubbed snapshot secret
+    const raw = readFileSync(dbPath);
+    for (const secret of [
+      "pair-secret-501",
+      "pair-secret-502",
+      "space-settings-503",
+      "meta-secret-504",
+      "focus-snap-601",
+      "focus-snap-602",
+      "snap-603",
+      "snap-604",
+      "label-snap-605",
+      "snap-606",
+      "snap-607",
+    ]) {
+      expect(raw.includes(Buffer.from(secret)), secret).toBe(false);
+    }
+  });
+
+  it("removes today.reordered carry rows, prunes multi-item Today reorders, and purges module/status/standing_order/spaces events on Space purge", () => {
+    const { space: keepSpace } = core.createSpace({ name: "Keep Space", template: "project" });
+    const { space, statuses } = core.createSpace({
+      name: "Purge Secret Space-701",
+      template: "project",
+    });
+    const fallbackStatus = statuses.find((s) => s.group === "todo");
+    if (!fallbackStatus) throw new Error("Expected default todo status");
+
+    // 1. Space-scoped module updates (summary contains Space name!)
+    core.setModuleConfig("habits", { spaceId: space.id, enabled: true });
+    core.setModuleConfig("agents", {
+      spaceId: space.id,
+      enabled: true,
+      settings: { access: "ask" },
+    });
+
+    // 2. Space reorder (summary contains Space name!)
+    core.reorderSpaces({ spaceIds: [space.id, keepSpace.id], movedSpaceId: space.id });
+
+    // 3. Create, rename, and HARD-DELETE a custom status BEFORE deleting the Space
+    const tempStatus = core.createStatus({
+      spaceId: space.id,
+      name: "Status Secret-702",
+      group: "in_progress",
+      color: "#f59e0b",
+    });
+    core.updateStatus(tempStatus.id, { name: "Status Renamed-702" });
+    core.deleteStatus(tempStatus.id, fallbackStatus.id);
+
+    // 4. Create, update, and HARD-DELETE a standing order BEFORE deleting the Space
+    const tempOrder = core.createStandingOrder({
+      name: "Rule Secret-703",
+      commandId: "items.create",
+      spaceId: space.id,
+      maxPerHour: 10,
+      enabled: true,
+    });
+    core.updateStandingOrder(tempOrder.id, { name: "Rule Renamed-703" });
+    core.deleteStandingOrder(tempOrder.id);
+
+    // 5. Repeating item with explicit Today order -> complete -> spawns carryRecurringTodayOrder row (`Kept "..." in Today order`)
+    const keepItem = core.createItem({
+      spaceId: keepSpace.id,
+      title: "Surviving today item",
+      scheduledFor: "2026-12-26",
+    });
+    const secretItem = core.createItem({
+      spaceId: space.id,
+      title: "Recurring Secret-704",
+      scheduledFor: "2026-12-26",
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+    });
+    core.reorderTodayItems({
+      dateKey: "2026-12-26",
+      moves: [
+        { id: secretItem.id, position: "a0" },
+        { id: keepItem.id, position: "a1" },
+      ],
+    });
+    const completed = core.updateItem(secretItem.id, { completedAt: core.nowIso() });
+    expect(completed.completedAt).not.toBeNull();
+    const spawned = core
+      .listItems({ spaceId: space.id })
+      .find((i) => i.id !== secretItem.id && i.title === "Recurring Secret-704");
+    expect(spawned).toBeDefined();
+
+    // Verify carryRecurringTodayOrder recorded `Kept "Recurring Secret-704" in Today order`
+    expect(
+      core.conn.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM event_log WHERE entity_type = 'today' AND summary LIKE '%Secret-704%'",
+        )
+        .get() as { cnt: number },
+    ).toEqual({ cnt: 1 });
+
+    // 6. Item-level purge removes carry row and prunes secretItem from multi-item today.reordered while keeping keepItem
+    core.deleteItem(spawned?.id ?? "");
+    core.purgeFromTrash({ entityType: "item", id: spawned?.id ?? "" });
+    expect(
+      core.conn.db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM event_log WHERE entity_type = 'today' AND summary LIKE '%Secret-704%'",
+        )
+        .get() as { cnt: number },
+    ).toEqual({ cnt: 0 });
+
+    core.deleteItem(secretItem.id);
+    core.purgeFromTrash({ entityType: "item", id: secretItem.id });
+    const remainingTodayEvents = core.conn.db
+      .prepare(
+        "SELECT summary, patch_before_json, patch_after_json FROM event_log WHERE entity_type = 'today'",
+      )
+      .all() as Array<{
+      summary: string;
+      patch_before_json: string | null;
+      patch_after_json: string | null;
+    }>;
+    expect(remainingTodayEvents).toHaveLength(1);
+    expect(remainingTodayEvents[0]?.patch_after_json).toContain(keepItem.id);
+    expect(remainingTodayEvents[0]?.patch_after_json).not.toContain(secretItem.id);
+
+    // 7. Space-level purge wipes module, hard-deleted status, hard-deleted standing_order, and spaces.reordered leaks
+    core.deleteSpace(space.id);
+    core.purgeFromTrash({ entityType: "space", id: space.id });
+
+    for (const secret of [
+      "Purge Secret Space-701",
+      "Status Secret-702",
+      "Status Renamed-702",
+      "Rule Secret-703",
+      "Rule Renamed-703",
+      "Recurring Secret-704",
+    ]) {
+      expect(countSecretHitsInDb(core, secret), secret).toBe(0);
+      expect(readFileSync(dbPath).includes(Buffer.from(secret)), `raw DB ${secret}`).toBe(false);
+    }
+
+    // Surviving Space and item stay intact
+    expect(core.getSpace(keepSpace.id)?.name).toBe("Keep Space");
+    expect(core.getItem(keepItem.id)?.title).toBe("Surviving today item");
+  });
+
+  it("never hard-deletes an active focus timer during Trash purge and guards pre-existing linked active timers with CONFLICT", () => {
+    const { space } = core.createSpace({ name: "Focus Space", template: "project" });
+    const item = core.createItem({ spaceId: space.id, title: "Active focus task" });
+    const subtask = core.createItem({
+      spaceId: space.id,
+      parentId: item.id,
+      title: "Active focus subtask",
+    });
+
+    // 1. Normal trash flow unlinks active focus timer, so purging the trashed item leaves the timer alive
+    const running = core.startFocusSession({ itemId: item.id, plannedMinutes: 25 });
+    core.deleteItem(item.id);
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: running.id,
+      status: "running",
+      itemId: null,
+      spaceId: space.id,
+    });
+    core.purgeFromTrash({ entityType: "item", id: item.id });
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: running.id,
+      status: "running",
+      itemId: null,
+      spaceId: space.id,
+    });
+    expect(
+      core.conn.db.prepare("SELECT id FROM items WHERE id = ?").get(subtask.id),
+    ).toBeUndefined();
+    core.cancelFocusSession(running.id);
+
+    // 2. Defensive guard: pre-existing trashed item (or co-deleted subtask) still linked to an active
+    //    (running or paused) focus session refuses purge with 409 CONFLICT without deleting the timer
+    const legacyParent = core.createItem({ spaceId: space.id, title: "Legacy trashed parent" });
+    const legacySub = core.createItem({
+      spaceId: space.id,
+      parentId: legacyParent.id,
+      title: "Legacy trashed child",
+    });
+    const legacyTimer = core.startFocusSession({ itemId: legacySub.id, plannedMinutes: 25 });
+    core.pauseFocusSession(legacyTimer.id);
+    core.deleteItem(legacyParent.id);
+    // Simulate a pre-existing DB row where the trashed child still has a linked paused focus session
+    core.conn.db
+      .prepare("UPDATE focus_sessions SET item_id = ? WHERE id = ?")
+      .run(legacySub.id, legacyTimer.id);
+
+    expect(() => core.purgeFromTrash({ entityType: "item", id: legacyParent.id })).toThrow(
+      /focus timer/i,
+    );
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: legacyTimer.id,
+      status: "paused",
+      itemId: legacySub.id,
+    });
+    expect(
+      core.conn.db.prepare("SELECT id FROM items WHERE id = ?").get(legacyParent.id),
+    ).toBeDefined();
+
+    // Once the timer is finished, purgeFromTrash succeeds cleanly
+    core.completeFocusSession({ id: legacyTimer.id, actualMinutes: 5 });
+    core.purgeFromTrash({ entityType: "item", id: legacyParent.id });
+    expect(
+      core.conn.db.prepare("SELECT id FROM focus_sessions WHERE id = ?").get(legacyTimer.id),
+    ).toBeUndefined();
+
+    // 3. Defensive guard for Space purge: pre-existing active focus timer linked via space_id refuses CONFLICT
+    const spaceTimer = core.startFocusSession({ spaceId: space.id, plannedMinutes: 25 });
+    core.deleteSpace(space.id);
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: spaceTimer.id,
+      status: "running",
+      spaceId: null,
+    });
+    // Simulate a pre-existing DB row where the trashed Space still has a linked running focus session
+    core.conn.db
+      .prepare("UPDATE focus_sessions SET space_id = ? WHERE id = ?")
+      .run(space.id, spaceTimer.id);
+
+    expect(() => core.purgeFromTrash({ entityType: "space", id: space.id })).toThrow(
+      /focus timer/i,
+    );
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: spaceTimer.id,
+      status: "running",
+      spaceId: space.id,
+    });
+    expect(core.conn.db.prepare("SELECT id FROM spaces WHERE id = ?").get(space.id)).toBeDefined();
+
+    // Soft-deleted (non-active) running focus row does NOT block purge and is removed
+    core.deleteFocusSession(spaceTimer.id);
+    expect(core.getActiveFocusSession()).toBeNull();
+    core.purgeFromTrash({ entityType: "space", id: space.id });
+    expect(
+      core.conn.db.prepare("SELECT id FROM spaces WHERE id = ?").get(space.id),
+    ).toBeUndefined();
+    expect(
+      core.conn.db.prepare("SELECT id FROM focus_sessions WHERE id = ?").get(spaceTimer.id),
+    ).toBeUndefined();
+  });
 });
