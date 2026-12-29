@@ -169,6 +169,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       reload(queryKeys.todayPrefix);
       reload(queryKeys.weeklyReviewPrefix);
       reload(queryKeys.spaceOverviewPrefix);
+      reload(queryKeys.projectsPrefix);
       reload(queryKeys.itemsPrefix);
       reload(queryKeys.habitsPrefix);
       reload(queryKeys.cyclesPrefix);
@@ -217,6 +218,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       if (
         hasWildcard ||
         types.has("item") ||
+        types.has("comment") ||
         types.has("page") ||
         types.has("cycle") ||
         types.has("habit") ||
@@ -229,6 +231,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
         types.has("preset")
       ) {
         reload(queryKeys.spaceOverviewPrefix);
+        reload(queryKeys.projectsPrefix);
       }
 
       if (types.has("item") || hasWildcard) {

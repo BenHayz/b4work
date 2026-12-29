@@ -21,7 +21,7 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 
 - **Per-agent permissions:** per-agent keys and permission levels (building on per-Space *Change things* / *Look, and ask before changing* / *Nothing* tiers)
 - **Agents without T3 Code:** starting a local CLI agent (`claude`, `codex`, and others) directly from an item ([how it works with T3 Code](ARCHITECTURE.md#agents-in-t3-code-optional)). B4Work gets no chat of its own
-- **Projects and planning (`#120`, `#137`):** optional target dates on Spaces, an all-projects overview (surfacing quiet projects in Weekly review), and shifting a late plan forward together with its subtasks and deadlines (archiving and reordering Spaces shipped in `#59`, and taming old completed items shipped in `#145`)
+- **Projects and planning (`#137`):** shifting a late plan forward together with its subtasks and deadlines *(archiving and reordering Spaces shipped in `#59`, optional target dates / all-projects overview / quiet projects in Weekly review shipped in `#120`, and taming old completed items shipped in `#145`)*
 - **Live calendar sync (opt-in):** automatic read-only `.ics` URL, CalDAV or Apple Calendar subscriptions so meetings stay current on Today and Calendar without manual file imports
 - **First-class custom fields (`#46`, `#57`):** filter, sort, group and bulk-edit by custom fields across Spaces and Views
 - **macOS Share / Services integration:** optional native macOS Share / Services menu integration (`Services → Add to B4Work`) alongside the existing `b4work://` capture links and menu bar controls

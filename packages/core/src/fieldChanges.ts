@@ -57,6 +57,7 @@ export const FIELD_LABELS: Record<string, string> = {
   itemTemplates: "Templates",
   savedViews: "Views",
   requests: "Dates of requests",
+  targetDate: "Target date",
   startDate: "Start",
   endDate: "End",
   status: "Status",

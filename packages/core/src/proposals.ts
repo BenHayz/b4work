@@ -33,6 +33,7 @@ import {
   readItemLinks,
   readItemStartTime,
   readSpaceAgentInstructions,
+  readSpaceTargetDate,
   reconcileScheduleAndWaiting,
   STANDING_ORDER_ALLOWED_COMMANDS,
   type WaitingOn,
@@ -2843,6 +2844,9 @@ function computeSingleProposalDiff(
       if (typeof payload.template === "string" && payload.template.trim()) {
         pushChangedField(fields, "template", null, payload.template, nameOf);
       }
+      if (typeof payload.targetDate === "string" && payload.targetDate.trim()) {
+        pushChangedField(fields, "targetDate", null, payload.targetDate, nameOf);
+      }
       if (statuses.length > 0) {
         const namesList = statuses
           .map((s) => (typeof s.name === "string" ? s.name.trim() : ""))
@@ -2949,6 +2953,7 @@ function computeSingleProposalDiff(
         "name",
         "description",
         "template",
+        "targetDate",
         "statuses",
         "fields",
         "labels",
@@ -3048,7 +3053,15 @@ function computeSingleProposalDiff(
         }
         continue;
       }
-      pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
+      const beforeVal =
+        k === "targetDate"
+          ? existing
+            ? readSpaceTargetDate(existing.settings)
+            : null
+          : existingRec
+            ? existingRec[k]
+            : null;
+      pushChangedField(fields, k, beforeVal, v, nameOf);
     }
     return {
       entityType: "space",

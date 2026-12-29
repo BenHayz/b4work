@@ -28,6 +28,7 @@ import { EachHabit } from "../metrics/Breakdown.tsx";
 import { DoneItems } from "../metrics/DoneItems.tsx";
 import { ItemsToPlan } from "../today/ItemsToPlan.tsx";
 import { LaterReviewSection } from "./LaterReviewSection.tsx";
+import { QuietProjects } from "./QuietProjects.tsx";
 import { StuckItems } from "./StuckItems.tsx";
 import { WeekNotes } from "./WeekNotes.tsx";
 
@@ -162,6 +163,7 @@ export function WeeklyReviewPage(props: {
     needsMe,
     intake,
     stuck,
+    quietProjects,
     later,
     untouchedBacklogCount,
     dueSoon,
@@ -180,7 +182,12 @@ export function WeeklyReviewPage(props: {
   const isOnEverywhere = (id: "habits" | "pages" | "metrics" | "intake") =>
     isModuleOn(bootstrap, id);
   const needsDecision =
-    needsMe.length + intake.total + stuck.total + later.total + bootstrap.counts.pendingProposals >
+    needsMe.length +
+      intake.total +
+      stuck.total +
+      quietProjects.length +
+      later.total +
+      bootstrap.counts.pendingProposals >
     0;
   const hasOverdue = dueSoon.some(({ dueAt }) => dueAt && dueAt.slice(0, 10) < todayKey);
   const hasSideColumn = done.habits.length > 0 || cycles.length > 0 || isOnEverywhere("pages");
@@ -256,6 +263,14 @@ export function WeeklyReviewPage(props: {
               stuck={stuck}
               blockerCounts={activeBlockerCounts}
               bootstrap={bootstrap}
+              onOpenItem={onOpenItem}
+            />
+          )}
+          {quietProjects.length > 0 && (
+            <QuietProjects
+              quietProjects={quietProjects}
+              bootstrap={bootstrap}
+              todayKey={todayKey}
               onOpenItem={onOpenItem}
             />
           )}

@@ -69,7 +69,7 @@ import { runCyclesCommand } from "./cli-cycles.ts";
 import { EMAIL_VALUE_FLAGS, runEmailCommand } from "./cli-email.ts";
 import { runHabitsCommand } from "./cli-habits.ts";
 import { helpText } from "./cli-help.ts";
-import { runSpaceCommand } from "./cli-space.ts";
+import { type ProjectsSortBy, runProjectsCommand, runSpaceCommand } from "./cli-space.ts";
 import { runUpdateCommand } from "./cli-update.ts";
 import { createTerminalIo } from "./cliApi.ts";
 import { findOwnDaemon } from "./daemonDiscovery.ts";
@@ -635,17 +635,56 @@ async function main(): Promise<void> {
     const parsed = parseFlagsAndPositionals(
       args,
       "space",
-      new Set(["--db", "--port", "--host"]),
-      new Set(["--archive", "--unarchive", "--json"]),
+      new Set(["--db", "--port", "--host", "--target-date"]),
+      new Set(["--archive", "--unarchive", "--json", "--clear-target-date"]),
     );
     const [space, another] = parsed.positionals;
     if (!space || another) {
       throw new CliExitError(1, "Write one name of a Space, as in: b4work space home");
     }
+    const targetDate = parsed.flags.get("--target-date");
+    const clearTargetDate = parsed.bools.has("--clear-target-date");
+    if (targetDate !== undefined && clearTargetDate) {
+      throw new CliExitError(1, "Use either --target-date or --clear-target-date, not both.");
+    }
     const code = await runSpaceCommand({
       space,
+      ...(targetDate !== undefined ? { targetDate } : {}),
+      ...(clearTargetDate ? { clearTargetDate: true } : {}),
       archive: parsed.bools.has("--archive"),
       unarchive: parsed.bools.has("--unarchive"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "projects") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "projects",
+      new Set(["--db", "--port", "--host", "--sort"]),
+      new Set(["--all", "--json"]),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(
+        1,
+        "Usage: b4work projects [--sort target|activity|name] [--all] [--json]",
+      );
+    }
+    const rawSort = parsed.flags.get("--sort");
+    if (
+      rawSort !== undefined &&
+      rawSort !== "target" &&
+      rawSort !== "activity" &&
+      rawSort !== "name"
+    ) {
+      throw new CliExitError(1, `Invalid --sort "${rawSort}". Use target, activity, or name.`);
+    }
+    const code = await runProjectsCommand({
+      sort: rawSort as ProjectsSortBy | undefined,
+      includeAll: parsed.bools.has("--all"),
       json: parsed.bools.has("--json"),
       ...buildCliConnArgs(parsed.flags),
     });

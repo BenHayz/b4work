@@ -22,6 +22,7 @@
     "./metrics": "./src/metrics.ts",
     "./order": "./src/order.ts",
     "./pageTemplates": "./src/pageTemplates.ts",
+    "./projects": "./src/projects.ts",
     "./promptBuilder": "./src/promptBuilder.ts",
     "./proposalSummary": "./src/proposalSummary.ts",
     "./quickParse": "./src/quickParse.ts",

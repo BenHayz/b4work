@@ -106,6 +106,7 @@ import type {
   PinnedEntry,
   PlannedWindow,
   PresetId,
+  ProjectsOverviewResponse,
   PromoteLabelInput,
   Proposal,
   ProposalDiffSummary,
@@ -1140,6 +1141,14 @@ export const api = {
     return apiFetch<{ overview: SpaceOverview }>(
       `/api/spaces/${encodeURIComponent(spaceIdOrSlug)}/overview${qs}`,
     );
+  },
+
+  listProjects: (dateKey?: string, includeAll = false) => {
+    const qs = new URLSearchParams();
+    if (dateKey) qs.set("date", dateKey);
+    if (includeAll) qs.set("includeAll", "true");
+    const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+    return apiFetch<ProjectsOverviewResponse>(`/api/projects${suffix}`);
   },
 
   // Today Rollover, Evening Draft & Welcome Back
