@@ -1,4 +1,4 @@
-import { ApiError, isDiskFullApiError, savesWhenClosed } from "./api.ts";
+import { ApiError, fitsKeepaliveJson, isDiskFullApiError } from "./api.ts";
 import { type Clash, mergeTexts } from "./mergeTexts.ts";
 
 /** Someone who stops typing for this long has finished a thought. */
@@ -88,13 +88,23 @@ export class TextDraft {
   }
 
   /**
-   * Whether the window can close without losing anything: all is saved, or a single request away from
-   * it, which the browser still finishes.
+   * Whether the window can close without losing anything: all is saved, or a single keepalive-safe
+   * text request away from it, which the browser still finishes. Unsaved title renames always guard
+   * against closing because a page rename may run a 2-step backlinks check first.
    */
   get canClose(): boolean {
     const { contentMd, error } = this.#state;
-    if (this.#isSaving || error || this.#theirs) return false;
-    return this.#isTextSaved || (this.#newTitle === null && savesWhenClosed(contentMd));
+    if (this.#isSaving || error || this.#theirs || this.#newTitle !== null) return false;
+    return (
+      this.#isTextSaved ||
+      fitsKeepaliveJson({
+        dateKey: "0000-00-00",
+        spaceId: null,
+        description: contentMd,
+        autosave: true,
+        expectedVersion: this.#saved.version,
+      })
+    );
   }
 
   writeText = (contentMd: string): void => {
@@ -157,6 +167,7 @@ export class TextDraft {
     clearTimeout(this.#timer);
     const { title, contentMd } = this.#state;
     this.#saved = { ...this.#saved, title, contentMd };
+    this.#sent = null;
     this.#theirs = null;
     this.#set({ error: null, clashes: [], isChoosing: false });
   };
@@ -165,20 +176,60 @@ export class TextDraft {
     this.#set({ isChoosing: isChoosing && this.#theirs !== null });
 
   /** Keeps one version of the lines that both have changed. The other one stays in the history. */
-  choose = async (winner: "mine" | "theirs"): Promise<void> => {
-    const theirs = this.#theirs;
-    if (!theirs) return;
-    const { contentMd } = this.#state;
-    const { contentMd: base } = this.#saved;
-    const merge = (side: typeof winner) => mergeTexts(base, contentMd, theirs.contentMd, side).text;
-    const chosen = merge(winner);
-    this.#accept(theirs, merge("mine"));
-    try {
-      await this.save();
-    } finally {
-      this.writeText(chosen);
-    }
-    await this.save();
+  choose = (winner: "mine" | "theirs"): Promise<void> => {
+    clearTimeout(this.#timer);
+    const run = this.#queue.then(async () => {
+      const theirs = this.#theirs;
+      if (!theirs) return;
+      const { contentMd } = this.#state;
+      const { contentMd: base } = this.#saved;
+      const merge = (side: typeof winner) =>
+        mergeTexts(base, contentMd, theirs.contentMd, side).text;
+      const mineMerged = merge("mine");
+      const chosen = merge(winner);
+
+      this.#isSaving = true;
+      this.#set({ error: null });
+      try {
+        // Save the user's merged version first so it stays in server history before switching to
+        // `theirs`. Preserve `this.#theirs` and clashes until this succeeds so a failed save never
+        // destroys the user's conflicting edits.
+        let savedMine: SavedText;
+        try {
+          savedMine = await this.#store.saveText(mineMerged, {
+            expectedVersion: theirs.version,
+          });
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 409) {
+            this.#take(await this.#store.load());
+            if (this.#theirs) throw new Error(CHOOSE_FIRST);
+            await this.#saveText({});
+            await this.#saveTitle({});
+            this.#isSaving = false;
+            this.#set();
+            return;
+          }
+          throw error;
+        }
+        this.#accept(savedMine, chosen);
+        if (chosen !== savedMine.contentMd) {
+          await this.#saveText({});
+        }
+        await this.#saveTitle({});
+        this.#isSaving = false;
+        this.#set();
+      } catch (error) {
+        this.#isSaving = false;
+        this.#set(this.#theirs ? {} : { error });
+        if (!this.#theirs && (!(error instanceof ApiError) || isDiskFullApiError(error))) {
+          clearTimeout(this.#timer);
+          this.#timer = setTimeout(() => this.save({ autosave: true }).catch(() => {}), RETRY_MS);
+        }
+        throw error;
+      }
+    });
+    this.#queue = run.catch(() => {});
+    return run;
   };
 
   get #isTextSaved(): boolean {
@@ -187,6 +238,7 @@ export class TextDraft {
 
   /** The title that isn't saved yet, unless it exceeds the field's limit */
   get #newTitle(): string | null {
+    if (!this.#store.saveTitle) return null;
     const title = this.#state.title.trim();
     if (!title || title === this.#saved.title) return null;
     if (this.#store.maxTitleLength !== undefined && title.length > this.#store.maxTitleLength) {
@@ -251,9 +303,11 @@ export class TextDraft {
       this.#sent = contentMd;
       try {
         const saved = await this.#store.saveText(contentMd, { ...options, expectedVersion });
+        this.#sent = null;
         this.#take(saved, { contentMd });
         return;
       } catch (error) {
+        if (error instanceof ApiError) this.#sent = null;
         const isOutdated = error instanceof ApiError && error.status === 409;
         if (!isOutdated || tries === MOST_TRIES) throw error;
         this.#take(await this.#store.load());
@@ -286,6 +340,7 @@ export class TextDraft {
   #accept(now: SavedText, contentMd: string, sentTitle = this.#saved.title): void {
     const title = this.#state.title === sentTitle ? now.title : this.#state.title;
     this.#saved = now;
+    this.#sent = null;
     this.#theirs = null;
     this.#set({ title, contentMd, error: null, clashes: [], isChoosing: false });
   }

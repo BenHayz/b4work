@@ -174,6 +174,8 @@ export interface MutationOptions {
   eventSummary?: string;
   /** Internal: set only by `approveProposal` after verifying a human user approved the action. */
   humanApproved?: boolean;
+  /** Internal: set only by trusted core workflows (agentWork, recurrence, duplication, templates) that author internal `meta`/`source` fields on an agent's behalf. */
+  allowInternalAgentFields?: boolean;
   /** Internal: set only by `startAgentWork` after verifying an explicit `takeover: true`. */
   skipAgentOwnershipCheck?: boolean;
   /** Internal: set by `finishCycle` / `deleteCycle` while moving items out so auto-finalize doesn't race. */

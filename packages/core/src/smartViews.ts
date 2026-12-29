@@ -118,6 +118,10 @@ export function listSmartViews(ctx: CoreContext): SmartView[] {
   });
 }
 
+export function getSmartViewRaw(ctx: CoreContext, id: string): SmartView | null {
+  return loadRawSmartViews(ctx).find((v) => v.id === id) ?? null;
+}
+
 export function getSmartView(ctx: CoreContext, id: string): SmartView | null {
   return listSmartViews(ctx).find((v) => v.id === id) ?? null;
 }
@@ -479,14 +483,28 @@ export function normalizeSmartViewPatch(raw: Record<string, unknown>): Record<st
   return out;
 }
 
+export const SMART_VIEW_PATCH_KEYS = [
+  "name",
+  "icon",
+  "color",
+  "filter",
+  "groupBy",
+  "sortBy",
+  "sortDir",
+] as const;
+
+const OPTIONAL_SMART_VIEW_KEYS = new Set<string>(["groupBy", "sortBy", "sortDir"]);
+
 function assertSmartViewMatchesExpected(
   current: SmartView,
   expected: Record<string, unknown>,
 ): void {
   const normalizedExpected = normalizeSmartViewPatch(expected);
-  const keys = ["name", "icon", "color", "filter", "groupBy", "sortBy", "sortDir"] as const;
-  for (const key of keys) {
-    if (key in normalizedExpected && !deepEqual(current[key], normalizedExpected[key])) {
+  for (const key of SMART_VIEW_PATCH_KEYS) {
+    if (
+      key in normalizedExpected &&
+      !deepEqual(current[key] ?? null, normalizedExpected[key] ?? null)
+    ) {
       throw new B4WorkError(
         "CONFLICT",
         `Can't undo this: the view "${current.name}" was changed again later. Undo that first.`,
@@ -520,21 +538,39 @@ export function applySmartViewPatchReverse(
   }
 
   if (patchBefore) {
-    const parsed = SmartViewSchema.safeParse(patchBefore);
-    if (!parsed.success) {
-      throw new B4WorkError("VALIDATION", "Can't undo this: the old view can't be read.");
-    }
-    const restored = parsed.data;
-    const normRestoredName = restored.name.trim().toLowerCase();
+    const normalizedBefore = normalizeSmartViewPatch(patchBefore);
 
-    const takenName = `Can't undo this: there is another view "${restored.name}" now.`;
-
-    // It was changed
+    // It was changed (supports both full SmartView snapshots and partial field patches)
     if (patchAfter !== null) {
       if (!current) throw new B4WorkError("CONFLICT", ALREADY_DELETED);
       assertSmartViewMatchesExpected(current, patchAfter);
+
+      const fullParsed = SmartViewSchema.safeParse(normalizedBefore);
+      const parsed = fullParsed.success
+        ? fullParsed
+        : (() => {
+            const candidate: Record<string, unknown> = { ...current, updatedAt: ctx.nowIso() };
+            for (const key of SMART_VIEW_PATCH_KEYS) {
+              if (!(key in normalizedBefore)) continue;
+              const val = normalizedBefore[key];
+              if (OPTIONAL_SMART_VIEW_KEYS.has(key) && (val === undefined || val === null)) {
+                delete candidate[key];
+              } else {
+                candidate[key] = val;
+              }
+            }
+            return SmartViewSchema.safeParse(candidate);
+          })();
+      if (!parsed.success) {
+        throw new B4WorkError("VALIDATION", "Can't undo this: the old view can't be read.");
+      }
+      const restored = parsed.data;
+      const normRestoredName = restored.name.trim().toLowerCase();
       if (existing.some((v) => v.id !== id && v.name.trim().toLowerCase() === normRestoredName)) {
-        throw new B4WorkError("CONFLICT", takenName);
+        throw new B4WorkError(
+          "CONFLICT",
+          `Can't undo this: there is another view "${restored.name}" now.`,
+        );
       }
       saveRawSmartViews(
         ctx,
@@ -544,6 +580,14 @@ export function applySmartViewPatchReverse(
     }
 
     // It was deleted
+    const parsed = SmartViewSchema.safeParse(normalizedBefore);
+    if (!parsed.success) {
+      throw new B4WorkError("VALIDATION", "Can't undo this: the old view can't be read.");
+    }
+    const restored = parsed.data;
+    const normRestoredName = restored.name.trim().toLowerCase();
+    const takenName = `Can't undo this: there is another view "${restored.name}" now.`;
+
     if (current) throw new B4WorkError("CONFLICT", "Can't undo this: the view is back already.");
     if (existing.length >= MAX_SMART_VIEWS) {
       throw new B4WorkError(

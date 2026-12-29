@@ -10,6 +10,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -30,7 +31,7 @@ import { getEmailSettings, updateEmailSettings } from "../email.ts";
 import { addFile, findFile } from "../files.ts";
 import { restoreSqliteBackup } from "../restore.ts";
 import { takeReply } from "../t3.ts";
-import { updateT3Settings } from "../t3Settings.ts";
+import { getT3Settings, updateT3Settings } from "../t3Settings.ts";
 
 describe("Restoring a backup", () => {
   let dir: string;
@@ -437,6 +438,189 @@ describe("Restoring a backup", () => {
     } finally {
       coreA.close();
       coreB.close();
+    }
+  });
+
+  it("strips old computer local settings and reports notBroughtAlong when restoring onto a fresh machine or completely damaged DB", async () => {
+    const oldMirror = join(dir, "old-mirror");
+    const oldDrive = join(dir, "old-drive");
+    mkdirSync(oldMirror, { recursive: true });
+    mkdirSync(oldDrive, { recursive: true });
+
+    updateEmailSettings(core, {
+      enabled: true,
+      address: "tasks@example.com",
+      approvedSenders: ["alex@example.com"],
+    });
+    updateT3Settings(core, { enabled: true });
+    core.setVaultMirrorDir(oldMirror);
+    core.setBackupOffsiteConfig({
+      dir: oldDrive,
+      autoCopy: true,
+      computerName: "Alex's old laptop",
+    });
+    core.setRequireBrowserToken(true);
+    core.createItem({ title: "Migrated item" });
+    const backup = backUp();
+
+    // 1. Fresh machine (targetDbPath does NOT exist yet — e.g. CLI `b4work backup restore --db ...`)
+    const freshDbPath = join(dir, "fresh-machine", "state.sqlite");
+    const freshResult = await restoreSqliteBackup({
+      backupPath: backup,
+      targetDbPath: freshDbPath,
+    });
+    expect(freshResult.preRestoreBackupPath).toBeNull();
+    expect(freshResult.notBroughtAlong).toEqual(["email", "t3", "mirror", "backup_copies"]);
+
+    const freshCore = new B4WorkCore(freshDbPath);
+    try {
+      expect(titles(freshCore)).toEqual(["Migrated item"]);
+      expect(getEmailSettings(freshCore).enabled).toBe(false);
+      expect(getT3Settings(freshCore).enabled).toBe(false);
+      expect(freshCore.getVaultMirrorDir()).toBeNull();
+      expect(freshCore.getBackupOffsiteConfig().dir).toBeNull();
+      expect(freshCore.getRequireBrowserToken()).toBe(false);
+      expect(freshCore.getLastRestore()?.notBroughtAlong).toEqual([
+        "email",
+        "t3",
+        "mirror",
+        "backup_copies",
+      ]);
+    } finally {
+      freshCore.close();
+    }
+
+    // 2. Completely damaged non-SQLite target DB file
+    const corruptDbPath = join(dir, "corrupt-machine", "state.sqlite");
+    mkdirSync(join(dir, "corrupt-machine"), { recursive: true });
+    writeFileSync(corruptDbPath, "not-a-sqlite-database", "utf8");
+    const corruptResult = await restoreSqliteBackup({
+      backupPath: backup,
+      targetDbPath: corruptDbPath,
+    });
+    expect(corruptResult.preRestoreBackupPath).toMatch(/b4work-pre-restore-corrupt-/);
+    expect(corruptResult.notBroughtAlong).toEqual(["email", "t3", "mirror", "backup_copies"]);
+
+    const corruptRecovered = new B4WorkCore(corruptDbPath);
+    try {
+      expect(getEmailSettings(corruptRecovered).enabled).toBe(false);
+      expect(getT3Settings(corruptRecovered).enabled).toBe(false);
+      expect(corruptRecovered.getVaultMirrorDir()).toBeNull();
+      expect(corruptRecovered.getBackupOffsiteConfig().dir).toBeNull();
+      expect(corruptRecovered.getRequireBrowserToken()).toBe(false);
+    } finally {
+      corruptRecovered.close();
+    }
+  });
+
+  it("preserves this computer's readable settings when VACUUM INTO fails on a partially damaged DB", async () => {
+    const oldMirror = join(dir, "old-mirror-2");
+    const oldDrive = join(dir, "old-drive-2");
+    const localDriveRaw = join(dir, "local-drive-2");
+    mkdirSync(oldMirror, { recursive: true });
+    mkdirSync(oldDrive, { recursive: true });
+    mkdirSync(localDriveRaw, { recursive: true });
+    const localDrive = realpathSync(localDriveRaw);
+
+    updateEmailSettings(core, {
+      enabled: true,
+      address: "old@example.com",
+      approvedSenders: ["alex@example.com"],
+    });
+    updateT3Settings(core, { enabled: true });
+    core.setVaultMirrorDir(oldMirror);
+    core.setBackupOffsiteConfig({ dir: oldDrive, autoCopy: true, computerName: "Old Mac" });
+    core.createItem({ title: "Good backup item" });
+    const backup = backUp();
+
+    // Create a second machine's DB with its OWN backup copies folder, then corrupt a page in `items`
+    // so VACUUM INTO fails while `app_state` stays readable.
+    const damagedDir = join(dir, "partially-damaged");
+    const damagedDbPath = join(damagedDir, "state.sqlite");
+    const damagedCore = new B4WorkCore(damagedDbPath);
+    try {
+      damagedCore.setBackupOffsiteConfig({
+        dir: localDrive,
+        autoCopy: true,
+        computerName: "Current Mac",
+      });
+      for (let i = 0; i < 60; i += 1) {
+        damagedCore.createItem({ title: `Damaged item ${i} ${"payload ".repeat(25)}` });
+      }
+      damagedCore.conn.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      const row = damagedCore.conn.db
+        .prepare("SELECT pageno FROM dbstat WHERE name = 'items' ORDER BY pageno DESC LIMIT 1")
+        .get() as { pageno: number } | undefined;
+      const pageSize = (
+        damagedCore.conn.db.prepare("PRAGMA page_size;").get() as { page_size: number }
+      ).page_size;
+      const targetPage = row?.pageno ?? 2;
+      const fd = openSync(damagedDbPath, "r+");
+      try {
+        writeSync(fd, Buffer.alloc(pageSize, 0xaa), 0, pageSize, (targetPage - 1) * pageSize);
+      } finally {
+        closeSync(fd);
+      }
+    } finally {
+      damagedCore.close();
+    }
+
+    const result = await restoreSqliteBackup({
+      backupPath: backup,
+      targetDbPath: damagedDbPath,
+    });
+    expect(result.preRestoreBackupPath).toMatch(/b4work-pre-restore-corrupt-/);
+    // Preserved local backup_copies setting and reported the other three unconfigured features!
+    expect(result.notBroughtAlong).toEqual(["email", "t3", "mirror"]);
+
+    const recovered = new B4WorkCore(damagedDbPath);
+    try {
+      expect(recovered.getBackupOffsiteConfig().dir).toBe(localDrive);
+      expect(recovered.getBackupOffsiteConfig().computerName).toBe("Current Mac");
+      expect(getEmailSettings(recovered).enabled).toBe(false);
+      expect(getT3Settings(recovered).enabled).toBe(false);
+      expect(recovered.getVaultMirrorDir()).toBeNull();
+    } finally {
+      recovered.close();
+    }
+  });
+
+  it("never copies external -wal/-shm sidecars during backup restore and skips symlinked -wal when saving a damaged DB", async () => {
+    core.createItem({ title: "Safe restored item" });
+    const backup = backUp();
+
+    // Plant a bogus/symlinked -wal next to the backup file: restore must ignore it completely!
+    const rogueWal = `${backup}-wal`;
+    if (process.platform !== "win32") {
+      const outside = join(dir, "outside.txt");
+      writeFileSync(outside, "secret-outside-file", "utf8");
+      symlinkSync(outside, rogueWal);
+    } else {
+      writeFileSync(rogueWal, "corrupt-wal-bytes", "utf8");
+    }
+
+    const targetDir = join(dir, "safe-restore-target");
+    const targetDb = join(targetDir, "state.sqlite");
+    const res = await restoreSqliteBackup({ backupPath: backup, targetDbPath: targetDb });
+    expect(res.counts.items).toBe(1);
+    rmSync(rogueWal, { force: true });
+
+    // Damaged live DB with a symlinked -wal: setAsideCurrentData must NOT copy the symlink target!
+    if (process.platform !== "win32") {
+      const damagedDir = join(dir, "damaged-symlink-wal");
+      mkdirSync(damagedDir, { recursive: true });
+      const damagedDb = join(damagedDir, "state.sqlite");
+      const outsideSecret = join(dir, "secret-target.txt");
+      writeFileSync(outsideSecret, "do-not-copy", "utf8");
+      writeFileSync(damagedDb, "not-a-sqlite-db", "utf8");
+      symlinkSync(outsideSecret, `${damagedDb}-wal`);
+
+      const recovered = await restoreSqliteBackup({
+        backupPath: backup,
+        targetDbPath: damagedDb,
+      });
+      expect(recovered.preRestoreBackupPath).toMatch(/b4work-pre-restore-corrupt-/);
+      expect(existsSync(`${recovered.preRestoreBackupPath ?? ""}-wal`)).toBe(false);
     }
   });
 });

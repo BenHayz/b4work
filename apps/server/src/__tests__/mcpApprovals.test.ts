@@ -544,16 +544,21 @@ describe("What agents ask approval for", () => {
         title: "Add Scales",
       }),
     ).toBe("Error: Agents are switched off in Books.");
+    expect(
+      await agent.fail("propose_action", {
+        action: "log_habit",
+        input: { habitId: "Practice", space: "Books", date: TODAY, done: true },
+        title: "Touch Practice",
+      }),
+    ).toBe("Error: Agents are switched off in Books.");
     for (const [action, input] of [
       ["log_habit", { habitId: "Practice", date: TODAY, done: true }],
-      ["log_habit", { habitId: "Practice", space: "Books", date: TODAY, done: true }],
       ["update_habit", { habitId: "Practice", daysPerWeek: 6 }],
       ["delete_habit", { habitId: "Practice" }],
     ] as const) {
-      expect(
-        await agent.fail("propose_action", { action, input, title: "Touch Practice" }),
-        action,
-      ).toBe("Error: Agents are switched off in Books.");
+      const err = await agent.fail("propose_action", { action, input, title: "Touch Practice" });
+      expect(err, action).toBe("Error: This habit is in a Space where Agents are switched off.");
+      expect(err, action).not.toContain("Books");
     }
 
     // In per_space mode, unspaced habits refuse cleanly rather than pretending not to exist

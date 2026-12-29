@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -7,6 +8,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,17 +24,25 @@ import {
   getBackupOffsiteStatus,
   getBackupOffsiteStatusAsync,
   inspectUnencryptedOffsiteCopiesAsync,
+  startOffsiteBackupSync,
   syncBackupsToOffsiteDir,
   verifySqliteBackup,
 } from "../backup.ts";
 import {
+  createBackupKeyRecord,
+  decryptAttachmentIntoDirAsync,
   ENCRYPTED_ATTACHMENT_FILE_RE,
   ENCRYPTED_BACKUP_HEADER_V1_PREFIX,
+  encryptAttachmentFileChunkedAtomicAsync,
   getBackupKeyPath,
   readBackupKeyFile,
+  toWorkerEncryptionMaterial,
 } from "../backupCrypto.ts";
 import { addFile, findFile } from "../files.ts";
-import { setOffsiteWorkerTestHooks } from "../offsiteWorkerClient.ts";
+import {
+  runOffsiteApplyEncryptionInWorker,
+  setOffsiteWorkerTestHooks,
+} from "../offsiteWorkerClient.ts";
 import { restoreSqliteBackup } from "../restore.ts";
 
 describe("Encrypted off-site backups and obfuscated attachments (#110)", () => {
@@ -534,6 +544,259 @@ describe("Encrypted off-site backups and obfuscated attachments (#110)", () => {
       expect(existsSync(join(offsiteDir, "Box", `${snap2.filename}.enc`))).toBe(false);
     } finally {
       core.close();
+    }
+  });
+
+  it("syncs encrypted copies BEFORE deleting old copies, preserves other computers' subfolders, handles legacy folders, and never rolls back backup.key once files are encrypted", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data-shared");
+    const offsiteDir = join(root, "shared-cloud");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(offsiteDir, { recursive: true });
+
+    let now = new Date("2026-12-18T09:00:00.000Z");
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"), { clock: () => now });
+    try {
+      const sp = core.createSpace({ name: "Shared", template: "project" });
+      const added = addFile(core, {
+        name: "note.txt",
+        content: new TextEncoder().encode("shared-attachment"),
+      });
+      core.createItem({ spaceId: sp.space.id, title: "Shared item", description: added.address });
+      const legacySnap = createSqliteBackup(core);
+
+      // Seed a legacy top-level copy + another computer's subfolder BEFORE enabling encryption
+      const legacyRootPath = join(offsiteDir, legacySnap.filename);
+      copyFileSync(join(dbDir, "backups", legacySnap.filename), legacyRootPath);
+
+      const otherComputerDir = join(offsiteDir, "Partner Mac");
+      mkdirSync(otherComputerDir, { recursive: true });
+      const otherComputerBackup = join(otherComputerDir, "b4work-2026-12-17-080000.sqlite");
+      copyFileSync(join(dbDir, "backups", legacySnap.filename), otherComputerBackup);
+      const otherBytesBefore = readFileSync(otherComputerBackup);
+
+      // Remove legacySnap locally and create freshSnap locally; mark offsite as already established (expectedNonEmpty: true!)
+      rmSync(join(dbDir, "backups", legacySnap.filename));
+      now = new Date("2026-12-20T09:00:00.000Z");
+      const freshSnap = createSqliteBackup(core);
+      core.setBackupOffsiteConfig({ dir: offsiteDir, autoCopy: true, computerName: "My Laptop" });
+      core.recordBackupOffsiteSync({
+        syncedAt: "2026-12-18T09:00:00.000Z",
+        error: null,
+        hasCopies: true,
+      });
+
+      // 1. If sync fails BEFORE writing any encrypted copy (e.g. hung folder), old plaintext copies
+      //    MUST NOT be deleted and backup.key MUST be rolled back cleanly!
+      setOffsiteWorkerTestHooks({ directives: { hangAccess: true } });
+      await expect(
+        enableOffsiteBackupEncryption(core, {
+          password: "failed-first-attempt-pw",
+          existingCopies: "delete",
+          timeoutMs: 200,
+        }),
+      ).rejects.toThrow(/didn't respond|isn't answering/i);
+      expect(existsSync(legacyRootPath)).toBe(true);
+      expect(existsSync(otherComputerBackup)).toBe(true);
+      expect(readBackupKeyFile(core.dbPath)).toBeNull();
+      expect(core.getBackupOffsiteConfig().encrypt).toBe(false);
+
+      // Wait for killed hung worker to exit cleanly before next run
+      await new Promise((res) => setTimeout(res, 100));
+      setOffsiteWorkerTestHooks(null);
+
+      // 2. Enabling encryption with existingCopies: "delete" on a legacy established folder:
+      //    - Syncs encrypted copy FIRST (no false expectedNonEmpty failure!)
+      //    - Persists encrypt: true
+      //    - Deletes legacy root copy while PRESERVING "Partner Mac"'s subfolder untouched!
+      const enabled = await enableOffsiteBackupEncryption(core, {
+        password: "good-shared-password-2026",
+        existingCopies: "delete",
+      });
+      expect(enabled.config.encrypt).toBe(true);
+      expect(enabled.syncResult?.copied).toEqual([`${freshSnap.filename}.enc`]);
+      expect(enabled.migration).toMatchObject({
+        deletedBackups: 1,
+        failed: [],
+      });
+      expect(existsSync(legacyRootPath)).toBe(false);
+      expect(existsSync(otherComputerBackup)).toBe(true);
+      expect(readFileSync(otherComputerBackup).equals(otherBytesBefore)).toBe(true);
+      expect(existsSync(join(offsiteDir, "My Laptop", `${freshSnap.filename}.enc`))).toBe(true);
+      expect(
+        verifySqliteBackup(join(offsiteDir, "My Laptop", `${freshSnap.filename}.enc`), {
+          dbPath: core.dbPath,
+        }).ok,
+      ).toBe(true);
+
+      // 3. Failure MID-SYNC after encrypted backup already landed MUST NEVER roll back backup.key!
+      const dbDir2 = join(root, "data-no-rollback");
+      const offsiteDir2 = join(root, "cloud-no-rollback");
+      mkdirSync(dbDir2, { recursive: true });
+      mkdirSync(offsiteDir2, { recursive: true });
+      const core2 = new B4WorkCore(join(dbDir2, "state.sqlite"));
+      try {
+        addFile(core2, { name: "a.txt", content: new TextEncoder().encode("file-a") });
+        addFile(core2, { name: "b.txt", content: new TextEncoder().encode("file-b") });
+        const snap2 = createSqliteBackup(core2);
+
+        // Stall on file index 1 AFTER the encrypted backup and file 0 have already landed!
+        setOffsiteWorkerTestHooks({ directives: { fileCopyDelayMs: 25, stallOnFileIndex: 1 } });
+        await expect(
+          enableOffsiteBackupEncryption(core2, {
+            password: "keep-key-after-partial-pw",
+            dir: offsiteDir2,
+            computerName: "PartialBox",
+            timeoutMs: 250,
+          }),
+        ).rejects.toThrow(/didn't respond in time/i);
+
+        // backup.key MUST stay on disk so the already-encrypted backup remains decryptable!
+        const keptKey = readBackupKeyFile(core2.dbPath);
+        expect(keptKey).not.toBeNull();
+        const landedEnc = join(offsiteDir2, "PartialBox", `${snap2.filename}.enc`);
+        expect(existsSync(landedEnc)).toBe(true);
+        expect(verifySqliteBackup(landedEnc, { dbPath: core2.dbPath }).ok).toBe(true);
+      } finally {
+        core2.close();
+      }
+    } finally {
+      core.close();
+    }
+  });
+
+  it("serializes enableOffsiteBackupEncryption and apply_encryption against active syncs and overlapping apply_encryption runs", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data-serial");
+    const offsiteDir = join(root, "cloud-serial");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(offsiteDir, { recursive: true });
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"));
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        addFile(core, { name: `pic-${i}.txt`, content: new TextEncoder().encode(`pic-body-${i}`) });
+      }
+      const snap = createSqliteBackup(core);
+      core.setBackupOffsiteConfig({ dir: offsiteDir, autoCopy: true, computerName: "DeskPro" });
+
+      const events: string[] = [];
+      setOffsiteWorkerTestHooks({
+        directives: { fileCopyDelayMs: 60, applyEncryptionDelayMs: 80 },
+        onSpawn: ({ op }) => {
+          events.push(`spawn:${op}`);
+        },
+      });
+
+      // Start a slow plaintext sync, and WHILE it is running, enable encryption with existingCopies: "delete"
+      const plainSync = startOffsiteBackupSync(core);
+      const enablePromise = enableOffsiteBackupEncryption(core, {
+        password: "serialized-encryption-pw",
+        existingCopies: "delete",
+      });
+
+      const [plainRes, enabled] = await Promise.all([plainSync.completionPromise, enablePromise]);
+      expect(plainRes.copied).toEqual([snap.filename]);
+      expect(enabled.config.encrypt).toBe(true);
+      expect(enabled.syncResult?.copied).toEqual([`${snap.filename}.enc`]);
+      // Order MUST be: plaintext sync -> encrypted sync -> apply_encryption (all serialized!)
+      expect(events).toEqual(["spawn:sync", "spawn:sync", "spawn:apply_encryption"]);
+      // Final folder has ONLY the encrypted backup and encrypted attachments (no leftover plaintext!)
+      expect(readdirSync(join(offsiteDir, "DeskPro"))).toEqual([`${snap.filename}.enc`]);
+      expect(
+        readdirSync(join(offsiteDir, "files")).every((f) => ENCRYPTED_ATTACHMENT_FILE_RE.test(f)),
+      ).toBe(true);
+
+      // Overlapping direct runOffsiteApplyEncryptionInWorker calls also serialize cleanly
+      const key = readBackupKeyFile(core.dbPath);
+      if (!key) throw new Error("Expected backup.key");
+      const material = toWorkerEncryptionMaterial(key, "1.8.0");
+      const [a1, a2] = await Promise.all([
+        runOffsiteApplyEncryptionInWorker({
+          dir: offsiteDir,
+          mode: "encrypt",
+          encryption: material,
+          dbPath: core.dbPath,
+        }),
+        runOffsiteApplyEncryptionInWorker({
+          dir: offsiteDir,
+          mode: "encrypt",
+          encryption: material,
+          dbPath: core.dbPath,
+        }),
+      ]);
+      expect(a1.failed).toEqual([]);
+      expect(a2.failed).toEqual([]);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("rejects symlinked files/ dirs, symlinked finalPath targets, and oversized attachments in decryptAttachmentIntoDirAsync", async () => {
+    const root = makeTempDir();
+    const srcDir = join(root, "src");
+    const encDir = join(root, "enc");
+    const outsideDir = join(root, "outside");
+    mkdirSync(srcDir, { recursive: true });
+    mkdirSync(encDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    const keyRecord = await createBackupKeyRecord("decrypt-guard-password-99");
+    const masterKey = Buffer.from(keyRecord.key, "base64");
+    const material = toWorkerEncryptionMaterial(keyRecord, "1.8.0");
+
+    // Create a valid content-addressed file (512 bytes) and encrypt it
+    const core = new B4WorkCore(join(root, "db", "state.sqlite"));
+    let storedName = "";
+    let srcFile = "";
+    try {
+      const added = addFile(core, { name: "payload.bin", content: Buffer.alloc(512, 0x33) });
+      srcFile = findFile(core.filesDir, added.address) ?? "";
+      storedName = srcFile.split(/[/\\]/).at(-1) ?? "";
+    } finally {
+      core.close();
+    }
+    const encFile = join(encDir, `${"a".repeat(32)}.b4work-enc`);
+    await encryptAttachmentFileChunkedAtomicAsync(srcFile, storedName, encFile, material, {
+      chunkBytes: 1024,
+    });
+
+    const resolveKey = async () => masterKey;
+
+    // 1. Oversized plaintext (> maxFileBytes) is rejected during streaming decrypt with zero leftovers
+    const boundedDir = join(root, "bounded-out");
+    await expect(
+      decryptAttachmentIntoDirAsync(encFile, boundedDir, resolveKey, { maxFileBytes: 128 }),
+    ).rejects.toThrow(/maximum allowed size/i);
+    expect(existsSync(boundedDir) ? readdirSync(boundedDir) : []).toEqual([]);
+
+    if (process.platform !== "win32") {
+      // 2. Symlinked targetFilesDir is rejected before writing anything
+      const symlinkOutDir = join(root, "symlink-files-dir");
+      symlinkSync(outsideDir, symlinkOutDir);
+      await expect(
+        decryptAttachmentIntoDirAsync(encFile, symlinkOutDir, resolveKey),
+      ).rejects.toThrow(/symbolic link/i);
+      expect(readdirSync(outsideDir)).toEqual([]);
+
+      // 3. Existing symlink at finalPath is rejected instead of being overwritten
+      const realOutDir = join(root, "real-files-dir");
+      mkdirSync(realOutDir, { recursive: true });
+      const victimFile = join(outsideDir, "victim.txt");
+      writeFileSync(victimFile, "original-victim", "utf8");
+      symlinkSync(victimFile, join(realOutDir, storedName));
+      await expect(decryptAttachmentIntoDirAsync(encFile, realOutDir, resolveKey)).rejects.toThrow(
+        /symlink or non-file/i,
+      );
+      expect(readFileSync(victimFile, "utf8")).toBe("original-victim");
+
+      // 4. Symlinked srcPath is rejected
+      const symlinkSrc = join(root, "symlink-src.b4work-enc");
+      symlinkSync(encFile, symlinkSrc);
+      const cleanOutDir = join(root, "clean-out");
+      await expect(
+        decryptAttachmentIntoDirAsync(symlinkSrc, cleanOutDir, resolveKey),
+      ).rejects.toThrow(/symbolic link/i);
     }
   });
 });
