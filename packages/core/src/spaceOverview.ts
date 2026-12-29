@@ -1,9 +1,11 @@
 import {
   dueDatesOf,
   type Item,
+  isProjectSpace,
   type LinkedPageSummary,
   type ModuleId,
   readSpaceAgentInstructions,
+  readSpaceTargetDate,
   type SpaceOverview,
   type Status,
   shiftDateKey,
@@ -22,6 +24,7 @@ import {
 } from "./items.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 import { summarizeSpace } from "./metrics.ts";
+import { countSpaceProgress } from "./projects.ts";
 import { countWaitingProposalsForSpace } from "./proposals.ts";
 import { getSpaceBySlug, listSpaceItemTemplates } from "./spaces.ts";
 import { listStatuses } from "./statuses.ts";
@@ -29,6 +32,7 @@ import { listStatuses } from "./statuses.ts";
 const MAX_UP_NEXT = 6;
 const MAX_PAGES = 6;
 const MAX_NEEDS_ME = 50;
+const MAX_DUE_AFTER_TARGET = 20;
 
 /** What is going on in a Space. What belongs to a module that is off there is empty. */
 export function getSpaceOverview(
@@ -60,11 +64,44 @@ export function getSpaceOverview(
   const upNext = listUpNext(ctx, { spaceId, dateKey, agentsOn });
   const shownIds = [...needsMe, ...upNext].map((item) => item.id);
   const pagesEnabled = isOn("pages");
+  const targetDate = isProjectSpace(space) ? readSpaceTargetDate(space.settings) : null;
+  const progressCounts = countSpaceProgress(ctx, spaceId).get(spaceId);
+  const progress = {
+    done: progressCounts?.done ?? 0,
+    total: progressCounts?.total ?? 0,
+  };
+  const dueAfterFilter = targetDate ? { dueAfter: shiftDateKey(targetDate, 1) } : null;
+  const dueAfterTargetCount = dueAfterFilter ? countOpenWithSubtasks(dueAfterFilter) : 0;
+  const dueAfterTargetItems = dueAfterFilter
+    ? listItems(ctx, {
+        spaceId,
+        includeCompleted: false,
+        ...dueAfterFilter,
+        sortBy: "dueAt",
+        sortDir: "asc",
+        limit: MAX_DUE_AFTER_TARGET,
+      }).flatMap((item) =>
+        item.dueAt
+          ? [
+              {
+                id: item.id,
+                title: item.title,
+                dueAt: item.dueAt,
+                ...(item.parentTitle ? { parentTitle: item.parentTitle } : {}),
+              },
+            ]
+          : [],
+      )
+    : [];
 
   return {
     dateKey,
     space: { ...space, repoPath: null },
     hasRepo: Boolean(space.repoPath),
+    targetDate,
+    progress,
+    dueAfterTargetCount,
+    dueAfterTargetItems,
     statuses: countByStatus(ctx, spaceId, listStatuses(ctx, spaceId)),
     open: {
       total: totalOpen,

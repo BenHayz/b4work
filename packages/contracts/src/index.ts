@@ -9,6 +9,7 @@ import {
   validateItemLinkUrl,
 } from "./itemLinks.ts";
 import { MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES, PAGE_TEMPLATE_ICON_IDS } from "./pageTemplates.ts";
+import { INVALID_TARGET_DATE_MESSAGE } from "./projects.ts";
 import { MAX_SPACE_AGENT_INSTRUCTIONS_LEN } from "./promptBuilder.ts";
 import { PROPOSAL_DIFF_ACTIONS } from "./proposalSummary.ts";
 import {
@@ -143,6 +144,19 @@ export {
   type PageTemplateIcon,
   type UserPageTemplate,
 } from "./pageTemplates.ts";
+export {
+  describeItemsDueAfterTarget,
+  describeProjectProgress,
+  describeQuietProject,
+  describeTargetDate,
+  formatTargetDateLabel,
+  INVALID_TARGET_DATE_MESSAGE,
+  isProjectSpace,
+  PROJECT_UPCOMING_DAYS,
+  readSpaceLeftAsItIsOn,
+  readSpaceTargetDate,
+  type TargetDateDescription,
+} from "./projects.ts";
 export {
   buildItemHandoffPrompt,
   type ItemPromptInput,
@@ -670,6 +684,7 @@ export const CreateSpaceInputSchema = z.object({
   color: z.string().max(32).optional(),
   template: SpaceTemplateSchema.optional(),
   repoPath: z.string().trim().min(1).nullable().optional(),
+  targetDate: DateKeySchema.nullable().optional(),
   statuses: z.array(CreateSpaceStatusInputSchema).min(1).max(20).optional(),
   fields: z.array(CreateSpaceFieldInputSchema).max(30).optional(),
   labels: z.array(CreateSpaceLabelInputSchema).max(50).optional(),
@@ -788,6 +803,32 @@ export const SpaceSettingsPatchSchema = createSafeRecordSchema("settings").super
         }
       }
     }
+    if (Object.hasOwn(val, "targetDate")) {
+      const raw = val.targetDate;
+      if (raw !== null && raw !== undefined) {
+        const parsed = DateKeySchema.safeParse(raw);
+        if (!parsed.success) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["targetDate"],
+            message: INVALID_TARGET_DATE_MESSAGE,
+          });
+        }
+      }
+    }
+    if (Object.hasOwn(val, "leftAsItIsOn")) {
+      const raw = val.leftAsItIsOn;
+      if (raw !== null && raw !== undefined) {
+        const parsed = DateKeySchema.safeParse(raw);
+        if (!parsed.success) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["leftAsItIsOn"],
+            message: "Expected YYYY-MM-DD",
+          });
+        }
+      }
+    }
   },
 );
 
@@ -811,6 +852,7 @@ export const UpdateSpaceInputSchema = z.object({
   icon: z.string().max(32).optional(),
   color: z.string().max(32).optional(),
   repoPath: z.string().trim().min(1).nullable().optional(),
+  targetDate: DateKeySchema.nullable().optional(),
   archivedAt: IsoTimestampSchema.nullable().optional(),
   settings: SpaceSettingsPatchSchema.optional(),
   expectedVersion: z.number().int().positive().optional(),
@@ -1592,6 +1634,19 @@ export const LatestUserAnswerSchema = z.object({
 });
 export type LatestUserAnswer = z.infer<typeof LatestUserAnswerSchema>;
 
+export const UpcomingProjectTargetSchema = z.object({
+  spaceId: z.string(),
+  spaceName: z.string(),
+  spaceSlug: z.string(),
+  spaceColor: z.string(),
+  targetDate: DateKeySchema,
+  doneItems: z.number().int().min(0),
+  totalItems: z.number().int().min(0),
+  openItems: z.number().int().min(0),
+  dueAfterTargetCount: z.number().int().min(0),
+});
+export type UpcomingProjectTarget = z.infer<typeof UpcomingProjectTargetSchema>;
+
 export const TodaySummarySchema = z.object({
   dateKey: DateKeySchema,
   needsMeItems: z.array(ItemSchema),
@@ -1609,6 +1664,7 @@ export const TodaySummarySchema = z.object({
   waitingOnAgentTotal: z.number().int().min(0).optional(),
   unreadAnswerItemIds: z.array(z.string()).optional(),
   laterCount: z.number().int(),
+  upcomingProjects: z.array(UpcomingProjectTargetSchema).optional(),
   activeBlockerCounts: z.record(z.string(), z.number().int().min(0)).optional(),
   activeBlockingCounts: z.record(z.string(), z.number().int().min(0)).optional(),
   subtaskCounts: z.record(z.string(), SubtaskCountSchema).optional(),
@@ -2832,6 +2888,8 @@ export const SpaceWithMetaSchema = z.object({
   fieldDefinitions: z.array(FieldDefinitionSchema),
   /** Open ones, without subtasks, as in the list of the Space. */
   itemCount: z.number().int(),
+  /** Completed top-level items (including archived completions, excluding canceled). */
+  doneItemCount: z.number().int().min(0).optional(),
 });
 export type SpaceWithMeta = z.infer<typeof SpaceWithMetaSchema>;
 
@@ -3274,6 +3332,61 @@ export const LaterReviewItemSchema = z.object({
 });
 export type LaterReviewItem = z.infer<typeof LaterReviewItemSchema>;
 
+/** A project Space that has open items, nothing in progress, nothing planned, and no recent activity. */
+export const QuietProjectSchema = z.object({
+  spaceId: z.string(),
+  spaceName: z.string(),
+  spaceSlug: z.string(),
+  spaceColor: z.string(),
+  openItems: CountSchema,
+  doneItems: CountSchema,
+  totalItems: CountSchema,
+  targetDate: DateKeySchema.nullable(),
+  lastDoneAt: z.string().nullable(),
+  lastActivityAt: z.string().nullable(),
+});
+export type QuietProject = z.infer<typeof QuietProjectSchema>;
+
+/** One row in the all-projects overview across Spaces. */
+export const ProjectSummarySchema = z.object({
+  space: SpaceSchema.pick({
+    id: true,
+    slug: true,
+    name: true,
+    description: true,
+    color: true,
+    template: true,
+  }),
+  isProject: z.boolean(),
+  targetDate: DateKeySchema.nullable(),
+  openItems: CountSchema,
+  doneItems: CountSchema,
+  totalItems: CountSchema,
+  inProgressItems: CountSchema,
+  doneLast7Days: CountSchema,
+  nextDue: z
+    .object({
+      itemId: z.string(),
+      title: z.string(),
+      dueAt: IsoTimestampSchema,
+      parentTitle: z.string().nullable().optional(),
+    })
+    .nullable(),
+  overdueCount: CountSchema,
+  dueAfterTargetCount: CountSchema,
+  lastActivityAt: z.string().nullable(),
+  lastDoneAt: z.string().nullable(),
+  hasPlannedWork: z.boolean(),
+  isQuiet: z.boolean(),
+});
+export type ProjectSummary = z.infer<typeof ProjectSummarySchema>;
+
+export const ProjectsOverviewResponseSchema = z.object({
+  dateKey: DateKeySchema,
+  projects: z.array(ProjectSummarySchema),
+});
+export type ProjectsOverviewResponse = z.infer<typeof ProjectsOverviewResponseSchema>;
+
 export const WeeklyReviewSchema = z.object({
   /** The first and the last day of the week. */
   from: DateKeySchema,
@@ -3287,6 +3400,8 @@ export const WeeklyReviewSchema = z.object({
   /** Some of the items in Intake, and how many there are. */
   intake: z.object({ items: z.array(ItemSchema), total: CountSchema }),
   stuck: z.object({ items: z.array(StuckItemSchema), total: z.number() }),
+  /** Project Spaces with open work that have stood still for at least a week. */
+  quietProjects: z.array(QuietProjectSchema),
   /** Up to 5 oldest open, unscheduled items put off to Later 28+ days ago, and the true total. */
   later: z.object({ items: z.array(LaterReviewItemSchema), total: CountSchema }),
   /** Open items in Backlog or Todo (not in Later) that haven't changed for 90+ days. */
@@ -3994,6 +4109,24 @@ export const SpaceOverviewSchema = z.object({
   /** Without the folder on this computer, which is nobody else's business. */
   space: SpaceSchema,
   hasRepo: z.boolean(),
+  /** Optional target day for project Spaces, or null when unset / non-project. */
+  targetDate: DateKeySchema.nullable(),
+  /** Top-level progress (completed items still count after archiving; canceled items excluded). */
+  progress: z.object({
+    done: CountSchema,
+    total: CountSchema,
+  }),
+  /** Open items (including subtasks) due strictly after `targetDate`. Always 0 without one. */
+  dueAfterTargetCount: CountSchema,
+  /** First open items due strictly after `targetDate`, earliest due date first. */
+  dueAfterTargetItems: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      dueAt: IsoTimestampSchema,
+      parentTitle: z.string().nullable().optional(),
+    }),
+  ),
   statuses: z.array(
     StatusSchema.pick({ id: true, name: true, group: true, color: true }).extend({
       items: CountSchema,

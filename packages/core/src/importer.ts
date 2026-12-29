@@ -18,6 +18,7 @@ import {
   ItemLinkKindSchema,
   type ItemPriority,
   inferItemLinkKind,
+  isProjectSpace,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINKS,
   MAX_SPACE_AGENT_INSTRUCTIONS_LEN,
@@ -39,6 +40,7 @@ import {
   RequestFieldsSchema,
   readSavedViews,
   readSpaceAgentInstructions,
+  readSpaceTargetDate,
   SavedCycleStatusSchema,
   type SmartViewFilter,
   SmartViewFilterSchema,
@@ -350,6 +352,7 @@ interface PlannedSpace {
   icon?: string;
   color: string;
   template: SpaceTemplate;
+  targetDate?: string;
   position?: number;
   archivedAt?: string | null;
   agentInstructions?: string;
@@ -3163,6 +3166,8 @@ function parseB4WorkJson(
         typeof spObj.icon === "string" && spObj.icon.trim()
           ? sanitizeImportedLine(spObj.icon).slice(0, 32)
           : undefined;
+      const targetDate =
+        tpl === "project" ? (readSpaceTargetDate(rawSettings ?? {}) ?? undefined) : undefined;
       const position =
         typeof spObj.position === "number" &&
         Number.isInteger(spObj.position) &&
@@ -3184,6 +3189,7 @@ function parseB4WorkJson(
         ...(icon ? { icon } : {}),
         color: typeof spObj.color === "string" ? sanitizeLabelColor(spObj.color) : "#6366f1",
         template: tpl,
+        ...(targetDate ? { targetDate } : {}),
         position,
         ...(archivedAt ? { archivedAt } : {}),
         ...(agentInstructions ? { agentInstructions } : {}),
@@ -6092,13 +6098,14 @@ export function commitWorkspaceImport(
       createdFieldDefs += 1;
     }
 
-    // 2c. Restore Space settings (`itemTemplates`, `savedViews`, `agentInstructions`, & `requests`)
+    // 2c. Restore Space settings (`itemTemplates`, `savedViews`, `agentInstructions`, `targetDate`, & `requests`)
     // with remapped label IDs and remapped custom field keys
     for (const sp of plan.spaces) {
       if (
         !sp.rawItemTemplates?.length &&
         !sp.savedViews?.length &&
         !sp.agentInstructions &&
+        !sp.targetDate &&
         !sp.requests
       ) {
         continue;
@@ -6235,6 +6242,11 @@ export function commitWorkspaceImport(
 
       if (sp.agentInstructions && !readSpaceAgentInstructions(liveSpace.settings)) {
         nextSettings.agentInstructions = sp.agentInstructions;
+        settingsChanged = true;
+      }
+
+      if (sp.targetDate && isProjectSpace(liveSpace) && !readSpaceTargetDate(liveSpace.settings)) {
+        nextSettings.targetDate = sp.targetDate;
         settingsChanged = true;
       }
 

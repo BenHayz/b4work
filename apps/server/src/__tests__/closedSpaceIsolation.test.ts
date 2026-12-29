@@ -161,6 +161,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
   });
 
   core.updateSpace(closed.id, {
+    targetDate: "2026-12-28",
     settings: {
       agentInstructions: `Confidential ${CANARY} instructions`,
       requests: {
@@ -201,6 +202,17 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     labelIds: [closedLabel.id],
     subtasks: [`${CANARY} template step`],
   }).template;
+
+  const quietClosed = core.createSpace({
+    name: "QuietClosed",
+    template: "project",
+    description: `Quiet closed ${CANARY} project`,
+    targetDate: "2027-01-15",
+  }).space;
+  core.createItem({
+    spaceId: quietClosed.id,
+    title: `Quiet closed ${CANARY} task`,
+  });
 
   // Cycles
   const openCycle = core.createCycle({
@@ -774,6 +786,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     open,
     closed,
     archivedClosed,
+    quietClosed,
     openTodo,
     closedTodo,
     globalLabel,
@@ -881,12 +894,14 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
       env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
       env.core.setModuleConfig("agents", { spaceId: env.archivedClosed.id, enabled: false });
+      env.core.setModuleConfig("agents", { spaceId: env.quietClosed.id, enabled: false });
       return;
     }
     env.core.setModuleConfig("agents", { globalMode: "per_space" });
     env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
     env.core.setModuleConfig("agents", { spaceId: env.closed.id, enabled: false });
     env.core.setModuleConfig("agents", { spaceId: env.archivedClosed.id, enabled: false });
+    env.core.setModuleConfig("agents", { spaceId: env.quietClosed.id, enabled: false });
   }
 
   function buildReadProbes(): Record<
@@ -1190,6 +1205,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
             for (const hiddenId of [
               env.closed.id,
               env.archivedClosed.id,
+              env.quietClosed.id,
               env.closedItem.id,
               env.closedBlockedByOpen.id,
               env.closedPage.id,
@@ -1252,6 +1268,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       // calendar, stream, etc.) MUST refuse with 403 and ZERO canary leakage!
       const humanOnlyReads = [
         "/api/metrics?days=14&date=2026-12-24",
+        "/api/projects?date=2026-12-24&includeAll=true",
         "/api/today/evening-draft?date=2026-12-24",
         "/api/pages/graph",
         `/api/pages/${env.closedPage.id}/revisions`,
@@ -1791,7 +1808,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           body: {
             commandId: "spaces.update",
             title: "Rename space",
-            payload: { id: env.closed.id, name: "Hijacked" },
+            payload: { id: env.closed.id, name: "Hijacked", targetDate: "2027-02-01" },
           },
           expectedError: closedErr,
         },
@@ -2081,23 +2098,63 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       // with 403 and zero leakage or mutations.
       for (const req of [
         { method: "POST" as const, path: `/api/focus/${env.closedActiveFocus.id}/pause`, body: {} },
-        { method: "POST" as const, path: `/api/focus/${env.closedActiveFocus.id}/resume`, body: {} },
-        { method: "POST" as const, path: `/api/focus/${env.closedActiveFocus.id}/check-in`, body: {} },
-        { method: "POST" as const, path: "/api/commands/focus.pause", body: { id: env.closedActiveFocus.id } },
-        { method: "POST" as const, path: "/api/commands/focus.resume", body: { id: env.closedActiveFocus.id } },
-        { method: "POST" as const, path: "/api/commands/focus.check_in", body: { id: env.closedActiveFocus.id } },
+        {
+          method: "POST" as const,
+          path: `/api/focus/${env.closedActiveFocus.id}/resume`,
+          body: {},
+        },
+        {
+          method: "POST" as const,
+          path: `/api/focus/${env.closedActiveFocus.id}/check-in`,
+          body: {},
+        },
+        {
+          method: "POST" as const,
+          path: "/api/commands/focus.pause",
+          body: { id: env.closedActiveFocus.id },
+        },
+        {
+          method: "POST" as const,
+          path: "/api/commands/focus.resume",
+          body: { id: env.closedActiveFocus.id },
+        },
+        {
+          method: "POST" as const,
+          path: "/api/commands/focus.check_in",
+          body: { id: env.closedActiveFocus.id },
+        },
         { method: "POST" as const, path: "/api/backups/offsite/encryption/inspect", body: {} },
-        { method: "POST" as const, path: "/api/backups/offsite/encryption", body: { password: "x" } },
+        {
+          method: "POST" as const,
+          path: "/api/backups/offsite/encryption",
+          body: { password: "x" },
+        },
         { method: "DELETE" as const, path: "/api/backups/offsite/encryption", body: undefined },
-        { method: "POST" as const, path: "/api/spaces/reorder", body: { spaceIds: [env.open.id, env.closed.id] } },
+        {
+          method: "POST" as const,
+          path: "/api/spaces/reorder",
+          body: { spaceIds: [env.open.id, env.closed.id] },
+        },
         {
           method: "POST" as const,
           path: `/api/spaces/${env.closed.id}/archive-done`,
           body: { statusId: env.closedTodo.id, olderThan: "all" },
         },
-        { method: "POST" as const, path: "/api/habits/reorder", body: { habitIds: [env.closedHabit.id] } },
-        { method: "POST" as const, path: "/api/habits/break", body: { habitId: env.closedHabit.id, until: "2026-12-30" } },
-        { method: "POST" as const, path: "/api/commands/spaces.reorder", body: { spaceIds: [env.open.id, env.closed.id] } },
+        {
+          method: "POST" as const,
+          path: "/api/habits/reorder",
+          body: { habitIds: [env.closedHabit.id] },
+        },
+        {
+          method: "POST" as const,
+          path: "/api/habits/break",
+          body: { habitId: env.closedHabit.id, until: "2026-12-30" },
+        },
+        {
+          method: "POST" as const,
+          path: "/api/commands/spaces.reorder",
+          body: { spaceIds: [env.open.id, env.closed.id] },
+        },
         {
           method: "POST" as const,
           path: "/api/commands/items.archive_done",
@@ -2108,7 +2165,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           path: "/api/commands/items.reorder_subtasks",
           body: { moves: [{ id: env.closedSubtask.id, siblingPosition: "a0" }] },
         },
-        { method: "POST" as const, path: "/api/commands/habits.reorder", body: { habitIds: [env.closedHabit.id] } },
+        {
+          method: "POST" as const,
+          path: "/api/commands/habits.reorder",
+          body: { habitIds: [env.closedHabit.id] },
+        },
         {
           method: "POST" as const,
           path: "/api/commands/habits.set_break",
@@ -2118,7 +2179,9 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         const res = await agentRequest(env, req.method, req.path, req.body);
         const text = await res.text();
         expect(res.status, `${mode} human-only ${req.method} ${req.path}`).toBe(403);
-        expect(text.toLowerCase(), `${mode} human-only ${req.method} ${req.path}`).not.toContain(CANARY);
+        expect(text.toLowerCase(), `${mode} human-only ${req.method} ${req.path}`).not.toContain(
+          CANARY,
+        );
       }
       for (const cmd of [
         "focus.pause",
@@ -2589,15 +2652,20 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           env.core.resumeFocusSession(env.closedActiveFocus.id);
         }
 
-        // Today
+        // Today (including upcomingProjects target dates on Closed Space)
         const rawToday = env.core.getTodaySummary("2026-12-24");
         expect(JSON.stringify(rawToday).toLowerCase()).toContain(CANARY);
+        expect(rawToday.upcomingProjects?.some((p) => p.spaceId === env.closed.id)).toBe(true);
         const filteredToday = filterTodaySummaryForAgent(env.core, rawToday, access, "mcp-agent");
         assertClean(filteredToday, "filterTodaySummaryForAgent");
+        expect(
+          filteredToday.upcomingProjects?.some((p) => p.spaceId === env.closed.id),
+        ).toBeFalsy();
 
-        // Weekly review (including recomputed done.total / days / before / estimates / spaces / habits)
+        // Weekly review (including recomputed done.total / days / before / estimates / spaces / habits / quietProjects)
         const rawReview = env.core.getWeeklyReview({ date: "2026-12-24", week: "this" });
         expect(JSON.stringify(rawReview).toLowerCase()).toContain(CANARY);
+        expect(rawReview.quietProjects.some((p) => p.spaceId === env.quietClosed.id)).toBe(true);
         const filteredReview = filterWeeklyReviewForAgent(
           env.core,
           rawReview,
@@ -2605,6 +2673,9 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           "2026-12-24",
         );
         assertClean(filteredReview, "filterWeeklyReviewForAgent");
+        expect(filteredReview.quietProjects.some((p) => p.spaceId === env.quietClosed.id)).toBe(
+          false,
+        );
         expect(filteredReview.done.total.itemsDone).toBe(mode === "per_space" ? 1 : 2);
         expect(filteredReview.done.total.focusMinutes).toBe(mode === "per_space" ? 25 : 40);
         expect(filteredReview.done.estimates).toBeNull();

@@ -411,6 +411,7 @@ const ACTIONS: Record<string, Action> = {
       name: line(80),
       description: text(500).optional(),
       template: spaceTemplate().optional(),
+      targetDate: day().optional().describe("Optional target date for a project Space, YYYY-MM-DD"),
       statuses: z
         .array(
           z
@@ -506,6 +507,10 @@ const ACTIONS: Record<string, Action> = {
       space: name(),
       name: line(80).optional(),
       description: text(500).optional(),
+      targetDate: day()
+        .nullable()
+        .optional()
+        .describe("Optional target date for a project Space (YYYY-MM-DD), or null to clear"),
       archived: z.boolean().optional(),
       instructions: text(4000)
         .nullable()

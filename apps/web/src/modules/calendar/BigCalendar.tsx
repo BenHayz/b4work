@@ -13,7 +13,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { Link } from "@tanstack/react-router";
-import { AlertTriangle, Plus } from "lucide-react";
+import { AlertTriangle, Flag, Plus } from "lucide-react";
 import {
   type CSSProperties,
   Fragment,
@@ -69,11 +69,21 @@ interface Followed {
 const FOLLOWS = 3000;
 const SHOWS = 300;
 
+/** A project Space whose target date falls on a calendar day. */
+export interface ProjectTargetMilestone {
+  spaceId: string;
+  spaceName: string;
+  spaceSlug: string;
+  spaceColor: string;
+  targetDate: string;
+}
+
 /** A month or a week as a table. Items can be dragged from day to day, and from and to the list. */
 export function BigCalendar(props: {
   period: Period;
   days: ReadonlyMap<string, Entry[]>;
   cycles?: readonly BootstrapActiveCycle[];
+  projectTargets?: ReadonlyMap<string, readonly ProjectTargetMilestone[]>;
   context: CalendarContext;
   /** How much room the page needs above and below the table, in pixels. */
   around: number;
@@ -84,7 +94,7 @@ export function BigCalendar(props: {
   /** Items without a day, next to the table. */
   list: ReactNode;
 }) {
-  const { period, days, cycles = [], context, onMove } = props;
+  const { period, days, cycles = [], projectTargets, context, onMove } = props;
   const fontScale = useRootFontScale();
   const [dragged, setDragged] = useState<Dragged | null>(null);
   const followed = useRef<Followed | null>(null);
@@ -144,6 +154,7 @@ export function BigCalendar(props: {
               period={period}
               days={days}
               cycles={cycles}
+              projectTargets={projectTargets}
               context={context}
               around={props.around}
               dragged={dragged}
@@ -207,6 +218,7 @@ function DaysTable(props: {
   period: Period;
   days: ReadonlyMap<string, Entry[]>;
   cycles: readonly BootstrapActiveCycle[];
+  projectTargets?: ReadonlyMap<string, readonly ProjectTargetMilestone[]>;
   context: CalendarContext;
   around: number;
   /** What is currently being dragged, for live effort preview on hovered days. */
@@ -214,7 +226,7 @@ function DaysTable(props: {
   followed: { current: Followed | null };
   onMoveBy: (entry: Entry, by: number) => void;
 }) {
-  const { period, days, cycles, context, dragged, followed } = props;
+  const { period, days, cycles, projectTargets, context, dragged, followed } = props;
   const draggedFrom = dragged && "entry" in dragged ? dragged.entry.dateKey : undefined;
   const tableRef = useRef<HTMLTableElement | null>(null);
   /** The days that show everything, although it is a lot. */
@@ -322,14 +334,19 @@ function DaysTable(props: {
               <tr>
                 {week.map((dateKey) => {
                   const entries = days.get(dateKey) ?? [];
+                  const dayTargets = projectTargets?.get(dateKey) ?? [];
+                  const availableLines = isWeek
+                    ? Number.POSITIVE_INFINITY
+                    : Math.max(1, lines - dayTargets.length);
                   const isOpen = openDays.includes(dateKey);
-                  const showsAll = isOpen || entries.length <= lines;
+                  const showsAll = isOpen || entries.length <= availableLines;
                   return (
                     <Day
                       key={dateKey}
                       dateKey={dateKey}
                       entries={entries}
-                      shownCount={showsAll ? entries.length : Math.max(1, lines - 1)}
+                      projectTargets={dayTargets}
+                      shownCount={showsAll ? entries.length : Math.max(1, availableLines - 1)}
                       isOutside={!period.has(dateKey)}
                       isWeek={isWeek}
                       dragged={dragged}
@@ -340,7 +357,7 @@ function DaysTable(props: {
                           all ? [...open, dateKey] : open.filter((day) => day !== dateKey),
                         )
                       }
-                      canShowLess={isOpen && entries.length > lines}
+                      canShowLess={isOpen && entries.length > availableLines}
                     />
                   );
                 })}
@@ -436,6 +453,7 @@ function CycleWeekRow(props: { lanes: readonly CycleWeekSegment[][]; hidesSpaces
 function Day(props: {
   dateKey: string;
   entries: Entry[];
+  projectTargets: readonly ProjectTargetMilestone[];
   /** How many of them there is room for. */
   shownCount: number;
   canShowLess: boolean;
@@ -447,7 +465,7 @@ function Day(props: {
   draggedFrom: string | undefined;
   context: CalendarContext;
 }) {
-  const { dateKey, entries, shownCount, isWeek, dragged, context } = props;
+  const { dateKey, entries, projectTargets, shownCount, isWeek, dragged, context } = props;
   const { todayKey, adding, dailyCapacityMinutes } = context;
   const { setNodeRef, isOver } = useDroppable({ id: `day:${dateKey}`, data: { dateKey } });
   const day = dayInWords(dateKey, todayKey);
@@ -539,6 +557,34 @@ function Day(props: {
         <div className="mb-1">
           <AddOnDay dateKey={dateKey} context={context} small />
         </div>
+      )}
+      {projectTargets.length > 0 && (
+        <ul className="mb-0.5 space-y-0.5">
+          {projectTargets.map((target) => {
+            const label = context.hidesSpaces ? "Target day" : `${target.spaceName} · target day`;
+            return (
+              <li key={target.spaceId}>
+                <Link
+                  to="/s/$slug"
+                  params={{ slug: target.spaceSlug }}
+                  search={{ view: "overview" }}
+                  data-project-target={target.spaceId}
+                  title={`${target.spaceName} · Done by ${day}`}
+                  aria-label={`${target.spaceName}, target day`}
+                  style={{ "--target-tint": target.spaceColor } as CSSProperties}
+                  className="flex min-h-[1.375rem] w-full items-center gap-1 rounded border-l-2 border-l-(--target-tint) bg-[color-mix(in_oklab,var(--target-tint)_12%,var(--color-surface-elevated))] px-1 py-0.5 text-2xs leading-tight text-ink-primary transition-colors focus-visible:outline-hidden hover:bg-[color-mix(in_oklab,var(--target-tint)_22%,var(--color-surface-elevated))] focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <Flag
+                    aria-hidden="true"
+                    className="h-3 w-3 shrink-0"
+                    style={{ color: target.spaceColor }}
+                  />
+                  <span className="b4-bidi min-w-0 flex-1 truncate font-medium">{label}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
       )}
       {isWeek ? (
         inGroups(entries).map(({ label, entries: group }) => (

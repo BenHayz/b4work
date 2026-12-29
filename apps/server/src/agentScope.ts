@@ -331,6 +331,9 @@ export function filterTodaySummaryForAgent(
     waitingOnAgentItems.map((item) => item.id),
     { agentKey, includeT3Delivered: true },
   );
+  const upcomingProjects = summary.upcomingProjects?.filter((project) =>
+    access.canAccessSpace(project.spaceId),
+  );
   return {
     ...summary,
     needsMeItems,
@@ -352,6 +355,8 @@ export function filterTodaySummaryForAgent(
       includeCompleted: false,
       agentSpaceScope: access.scope,
     }),
+    upcomingProjects:
+      upcomingProjects && upcomingProjects.length > 0 ? upcomingProjects : undefined,
     activeBlockerCounts: pickKeys(summary.activeBlockerCounts, visibleIds),
     activeBlockingCounts: pickKeys(summary.activeBlockingCounts, visibleIds),
     subtaskCounts: pickKeys(summary.subtaskCounts, visibleIds),
@@ -412,6 +417,9 @@ export function filterWeeklyReviewForAgent(
     .filter(({ item }) => access.canAccessSpace(item.spaceId))
     .map((entry) => ({ ...entry, item: sanitizeItemForAgent(core, entry.item, access) }));
   const stuck = { items: stuckItems, total: stuckItems.length };
+  const quietProjects = review.quietProjects.filter((project) =>
+    access.canAccessSpace(project.spaceId),
+  );
   const rawLater = core.listOldLaterItems(effectiveDateKey, { agentSpaceScope: access.scope });
   const later = {
     ...rawLater,
@@ -448,6 +456,7 @@ export function filterWeeklyReviewForAgent(
     ...(review.needsMeTotal !== undefined ? { needsMeTotal } : {}),
     intake,
     stuck,
+    quietProjects,
     later,
     untouchedBacklogCount,
     dueSoon,
