@@ -4,6 +4,41 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { DEFAULT_DAEMON_PORT } from "@b4work/contracts/daemon";
 import { isUsualDbPath } from "./paths.ts";
 
+/**
+ * Formats a hostname or IP literal for use inside an `http://host:port` URL.
+ * Bare IPv6 literals (e.g. `::1`) are wrapped in brackets (`[::1]`), while already-bracketed
+ * IPv6 literals, IPv4 addresses, and DNS names are returned trimmed as-is.
+ */
+export function formatHttpHost(host: string): string {
+  const trimmed = host.trim();
+  if (trimmed.includes(":") && !trimmed.startsWith("[")) {
+    return `[${trimmed}]`;
+  }
+  return trimmed;
+}
+
+/**
+ * Validates a daemon TCP port from a CLI flag or `B4WORK_PORT`.
+ * Returns `undefined` when unset or blank; throws for non-integers, `0`, negative numbers,
+ * or values above `65535`.
+ */
+export function parseDaemonPort(
+  raw: string | undefined,
+  label = "B4WORK_PORT",
+): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${label} "${raw}". Expected a number from 1 to 65535.`);
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < 1 || num > 65_535) {
+    throw new Error(`Invalid ${label} "${raw}". Expected a number from 1 to 65535.`);
+  }
+  return num;
+}
+
 /** A daemon is running but cannot be used, so working on the database file would bypass it. */
 export class DaemonConnectionError extends Error {}
 
@@ -108,7 +143,7 @@ export function readPidFile(dbPath: string): { pid: number; port: number; url: s
   // Wildcard binds are not connectable addresses; reach them over loopback.
   const host =
     bindHost === "" || bindHost === "0.0.0.0" ? "127.0.0.1" : bindHost === "::" ? "::1" : bindHost;
-  return { pid, port, url: `http://${host.includes(":") ? `[${host}]` : host}:${port}` };
+  return { pid, port, url: `http://${formatHttpHost(host)}:${port}` };
 }
 
 /** Same, but only when it answers: after a crash, its number may belong to another program. */

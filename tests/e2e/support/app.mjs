@@ -8,6 +8,10 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { clockOffset, shiftClock } from "../../setup/clock.mts";
 
+// Match the daemon (`TZ: "UTC"`) and browser (`timezoneId: "UTC"`) so host Date helpers never
+// drift across midnight on machines in UTC+11..+14.
+process.env.TZ = "UTC";
+
 const rootDir = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 /** The tests use the same files as someone who installs B4Work. `pnpm package` builds them. */
 export const releaseCommand = join(rootDir, "dist/b4work/b4work.mjs");
@@ -49,7 +53,18 @@ export function environmentWithHome(home) {
 export function makeDataDir(t) {
   const cleanups = [];
   t.after(async () => {
-    for (const cleanup of cleanups.reverse()) await cleanup();
+    const errors = [];
+    for (const cleanup of [...cleanups].reverse()) {
+      try {
+        await cleanup();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) {
+      throw new AggregateError(errors, `${errors.length} cleanup steps failed`);
+    }
   });
   const dataDir = mkdtempSync(join(tmpdir(), "b4work-e2e-"));
   cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -264,14 +279,32 @@ export async function startApp(t, { phone = false, forcedColors, ...options } = 
   });
   await context.addInitScript(shiftClock, clockOffset);
   cspViolations = await trackCspViolations(context);
-  const page = await context.newPage();
-  page.on("pageerror", (err) => pageErrors.push(err.message));
 
   const cpuThrottle = Number(process.env.B4WORK_E2E_CPU_THROTTLE ?? 0);
-  if (Number.isFinite(cpuThrottle) && cpuThrottle > 1) {
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
-  }
+  const shouldThrottle = Number.isFinite(cpuThrottle) && cpuThrottle > 1;
+  const trackedPages = new WeakMap();
+  const trackPage = (tab) => {
+    const existing = trackedPages.get(tab);
+    if (existing) return existing;
+    tab.on("pageerror", (err) => pageErrors.push(err.message));
+    const ready = shouldThrottle
+      ? context
+          .newCDPSession(tab)
+          .then((cdp) => cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle }))
+          .catch((err) => {
+            if (tab.isClosed()) return;
+            throw err;
+          })
+      : Promise.resolve();
+    trackedPages.set(tab, ready);
+    return ready;
+  };
+  context.on("page", (tab) => {
+    void trackPage(tab).catch(() => {});
+  });
+
+  const page = await context.newPage();
+  await trackPage(page);
 
   // Runs before browser.close() and stopDaemon() because cleanups execute LIFO.
   cleanups.push(async () => {

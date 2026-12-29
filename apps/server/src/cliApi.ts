@@ -8,7 +8,13 @@ import {
   stripTerminalControlChars,
 } from "@b4work/contracts";
 import { B4WorkCore, classifyStorageError } from "@b4work/core";
-import { findDaemon, type LiveDaemon, probeDaemon } from "./daemonDiscovery.ts";
+import {
+  findDaemon,
+  formatHttpHost,
+  type LiveDaemon,
+  parseDaemonPort,
+  probeDaemon,
+} from "./daemonDiscovery.ts";
 import { isId } from "./mcp/ids.ts";
 import { isNamed, notFound } from "./mcp/names.ts";
 
@@ -108,10 +114,14 @@ export async function resolveCliConnection(options: {
   const { dbPath } = options;
   // `--db` without a daemon address always means that file, never a daemon that may serve another one.
   const bypassDaemon = options.directSqliteOnly ?? options.explicitDbFlag;
-  if (bypassDaemon && !options.explicitHttpTarget) return { mode: "sqlite", dbPath };
+  const effectiveExplicitHttp = options.directSqliteOnly
+    ? options.explicitHttpTarget &&
+      Boolean(options.preferHostPortOverEnvUrl || options.host?.trim() || options.port?.trim())
+    : options.explicitHttpTarget;
+  if (bypassDaemon && !effectiveExplicitHttp) return { mode: "sqlite", dbPath };
 
   const token = readExistingDaemonToken(dbPath, options.envToken) ?? "";
-  const daemon = options.explicitHttpTarget
+  const daemon = effectiveExplicitHttp
     ? await connectToExplicitDaemon(options, token)
     : await findDaemon({
         dbPath,
@@ -134,9 +144,10 @@ async function connectToExplicitDaemon(
   token: string,
 ): Promise<LiveDaemon> {
   const host = options.host?.trim() || "127.0.0.1";
-  const port = options.port?.trim() || String(DEFAULT_DAEMON_PORT);
+  const parsedPort = parseDaemonPort(options.port, "--port / B4WORK_PORT");
+  const port = parsedPort ?? DEFAULT_DAEMON_PORT;
   const envUrl = options.preferHostPortOverEnvUrl ? undefined : options.envUrl?.trim();
-  const url = (envUrl || `http://${host}:${port}`).replace(/\/+$/, "");
+  const url = (envUrl || `http://${formatHttpHost(host)}:${port}`).replace(/\/+$/, "");
   if (!token) {
     throw new Error(
       `No daemon token found for ${url}. Set B4WORK_TOKEN or start the daemon first.`,
@@ -175,6 +186,34 @@ export async function httpJson<T>(
     throw err;
   }
   return (await res.json()) as T;
+}
+
+export async function httpText(
+  conn: CliConnectionInfo,
+  path: string,
+  init?: RequestInit,
+): Promise<string> {
+  const send = conn.send ?? ((to, options) => fetch(`${conn.baseUrl}${to}`, options));
+  const res = await send(path, {
+    ...init,
+    headers: {
+      authorization: `Bearer ${conn.token}`,
+      "x-b4work-actor-type": "user",
+      "x-b4work-actor-id": "cli",
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+    const err = new Error(body.error ?? `HTTP ${res.status}`) as Error & {
+      status?: number;
+      code?: string;
+    };
+    err.status = res.status;
+    err.code = body.code;
+    throw err;
+  }
+  return await res.text();
 }
 
 /** What a command can do with B4Work, whether it is running or not. */
