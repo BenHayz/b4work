@@ -400,8 +400,8 @@ describe("what an approval card tells the reviewer", () => {
       entityScope: "in Work",
       action: "delete",
     });
-    expect(project.affected?.label).toBe("Takes 1 item out of this project");
-    expect(listed(project)).toEqual(["Renew certificates"]);
+    expect(project.affected?.label).toBe("Takes 2 items out of this project");
+    expect(listed(project)).toEqual(["Renew certificates", "Test on staging"]);
 
     const field = cardFor(propose("fields.delete_definition", { id: w.field.id }));
     expect(field).toMatchObject({ entityType: "field", entityTitle: "Effort", action: "delete" });
