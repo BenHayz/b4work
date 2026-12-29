@@ -601,4 +601,93 @@ describe("Wave 23 (v1.6.0) mcp-entry daemon discovery", () => {
       await client.close();
     }
   });
+
+  it("never falls back to ambient B4WORK_TOKEN and never creates stray directories or agent.token files", async () => {
+    const openSpace = core.createSpace({ name: "Open", template: "project" }).space;
+    const closedSpace = core.createSpace({ name: "Closed", template: "project" }).space;
+    core.setModuleConfig("agents", { spaceId: closedSpace.id, enabled: false });
+    core.createItem({ spaceId: openSpace.id, title: "Visible open item" });
+    core.createItem({ spaceId: closedSpace.id, title: "Secret closed item" });
+
+    const daemon = await listen(
+      createApp(core, { authToken: HUMAN_TOKEN, agentToken: AGENT_TOKEN }),
+    );
+    try {
+      // 1. Explicit B4WORK_URL + B4WORK_TOKEN (missing B4WORK_AGENT_TOKEN) fails with a clear error
+      //    and never creates stray parent directories or agent.token on disk.
+      const strayParent = join(dir, "missing-nested-dir");
+      const strayDb = join(strayParent, "state.sqlite");
+      const urlWithHumanToken = await runEntry({
+        B4WORK_DB_PATH: strayDb,
+        B4WORK_URL: daemon.baseUrl,
+        B4WORK_TOKEN: HUMAN_TOKEN,
+      });
+      expect(urlWithHumanToken.code).toBe(1);
+      expect(urlWithHumanToken.stderr).toContain("B4WORK_AGENT_TOKEN");
+      expect(urlWithHumanToken.stderr).toContain("B4WORK_TOKEN");
+      expect(existsSync(strayParent)).toBe(false);
+
+      // 2. Explicit B4WORK_URL + valid B4WORK_AGENT_TOKEN connects without touching stray DB dir.
+      const remoteConnected = await connectEntry({
+        B4WORK_DB_PATH: strayDb,
+        B4WORK_URL: daemon.baseUrl,
+        B4WORK_AGENT_TOKEN: AGENT_TOKEN,
+        B4WORK_TOKEN: HUMAN_TOKEN,
+      });
+      try {
+        const res = await remoteConnected.client.callTool({
+          name: "b4work_list_items",
+          arguments: {},
+        });
+        const text = JSON.stringify(res.content);
+        expect(text).toContain("Visible open item");
+        expect(text).not.toContain("Secret closed item");
+      } finally {
+        await remoteConnected.client.close();
+      }
+      expect(existsSync(strayParent)).toBe(false);
+
+      // 3. Unreachable B4WORK_URL + missing DB path fails closed without creating stray dirs or agent.token.
+      const deadDaemon = await listen(
+        createApp(core, { authToken: HUMAN_TOKEN, agentToken: AGENT_TOKEN }),
+      );
+      await deadDaemon.close();
+      const unreachableMissing = await runEntry({
+        B4WORK_DB_PATH: strayDb,
+        B4WORK_URL: deadDaemon.baseUrl,
+      });
+      expect(unreachableMissing.code).toBe(1);
+      expect(unreachableMissing.stderr).toContain("does not exist");
+      expect(existsSync(strayParent)).toBe(false);
+
+      // 4. Local PID discovery with ambient B4WORK_TOKEN and NO agent.token file MUST NOT fall back
+      //    to B4WORK_TOKEN (must fail with 401 token mismatch instead of escalating to human!).
+      writeFileSync(
+        `${dbPath}.pid`,
+        JSON.stringify({ pid: process.pid, host: "127.0.0.1", port: daemon.port }),
+      );
+      const ambientOnly = await runEntry({ B4WORK_TOKEN: HUMAN_TOKEN });
+      expect(ambientOnly.code).toBe(1);
+      expect(ambientOnly.stderr).toContain("token mismatch");
+      expect(existsSync(join(dir, "agent.token"))).toBe(false);
+
+      // 5. Local PID discovery with ambient B4WORK_TOKEN AND agent.token authenticates strictly as
+      //    the scoped agent principal (closed Space stays hidden).
+      writeFileSync(join(dir, "agent.token"), `${AGENT_TOKEN}\n`, { mode: 0o600 });
+      const scopedLocal = await connectEntry({ B4WORK_TOKEN: HUMAN_TOKEN });
+      try {
+        const res = await scopedLocal.client.callTool({
+          name: "b4work_list_items",
+          arguments: {},
+        });
+        const text = JSON.stringify(res.content);
+        expect(text).toContain("Visible open item");
+        expect(text).not.toContain("Secret closed item");
+      } finally {
+        await scopedLocal.client.close();
+      }
+    } finally {
+      await daemon.close();
+    }
+  });
 });

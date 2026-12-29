@@ -31,7 +31,7 @@ import {
   updateProject,
 } from "./spaceTools.ts";
 import { type Context, PictureAnswer, type Tool } from "./tool.ts";
-import { findWorkFolders } from "./workFolders.ts";
+import { findWorkFolders, isDeniedWorkFilePath } from "./workFolders.ts";
 import { askHuman, finishWork, startWork } from "./workTools.ts";
 
 interface AgentsScopeInfo {
@@ -134,6 +134,7 @@ export async function createMcpServer(
     /** The chat that the agent works in, if it's known from outside. */
     threadId?: string;
     filesDir?: string | null;
+    dataDir?: string | null;
     startedIn?: string;
     /** Temporary folders an agent may also add files from (defaults to the OS temp folders). */
     tempFolders?: readonly string[];
@@ -163,13 +164,24 @@ export async function createMcpServer(
   const identifiedApi = api.withIdentity
     ? api.withIdentity(() => ({ agentId: getAgentId(), threadId }))
     : api;
+  const workFolderOptions = {
+    dataDir: options.dataDir ?? null,
+    filesDir: options.filesDir ?? null,
+  };
   const context: Context = {
     api: identifiedApi,
     changes: new Changes(identifiedApi, getAgentId, threadId),
     getAgentId,
     filesDir: options.filesDir ?? null,
     findWorkFolders: () =>
-      findWorkFolders(server, options.startedIn ?? process.cwd(), options.tempFolders),
+      findWorkFolders(
+        server,
+        options.startedIn ?? process.cwd(),
+        options.tempFolders,
+        workFolderOptions,
+      ),
+    isDeniedPath: (targetPath) =>
+      isDeniedWorkFilePath(targetPath, options.tempFolders, workFolderOptions),
   };
 
   for (const { name, title, about, annotations, input, run } of chooseTools(isOn)) {
