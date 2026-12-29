@@ -18,7 +18,7 @@ import { resolveEffectiveModules } from "@b4work/modules";
 import { readBackupAwareness } from "./backup.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { applyCycleFieldMap, getCycleRaw } from "./cycles.ts";
-import { scrubSqliteStorage } from "./db.ts";
+import { scrubSqliteStorage, withSecureDelete } from "./db.ts";
 import { B4WorkError } from "./errors.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
 import { applyHabitFieldMap, assertHabitsEnabledForScope, getHabitRaw } from "./habits.ts";
@@ -36,6 +36,7 @@ import { applyPageFieldMap, assertPagesEnabledForScope, getPageRaw } from "./pag
 import { applyProjectFieldMap, getProjectRaw } from "./projects.ts";
 import { applySpaceFieldMap, getSpaceRaw } from "./spaces.ts";
 import { getStatus, listStatuses } from "./statuses.ts";
+import { isUndone } from "./undoState.ts";
 
 function escapeLikePattern(raw: string): string {
   return raw.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
@@ -915,15 +916,21 @@ function findLatestDeleteBatchId(
       : entityType === "project"
         ? "project.deleted"
         : "cycle.deleted";
-  const row = ctx.conn.db
+  const rows = ctx.conn.db
     .prepare(
-      `SELECT batch_id FROM event_log
-       WHERE entity_type = ? AND entity_id = ? AND action = ?
-       ORDER BY seq DESC
-       LIMIT 1`,
+      `SELECT seq, batch_id FROM event_log
+       WHERE entity_type = ? AND entity_id = ?
+         AND (action = ?
+              OR (action = 'event.undone'
+                  AND json_extract(patch_after_json, '$.deletedAt') IS NOT NULL))
+       ORDER BY seq DESC`,
     )
-    .get(entityType, entityId, action) as { batch_id: string | null } | undefined;
-  return row?.batch_id ?? null;
+    .all(entityType, entityId, action) as Array<{ seq: number; batch_id: string | null }>;
+  for (const row of rows) {
+    if (isUndone(ctx, row.seq)) continue;
+    return row.batch_id ?? null;
+  }
+  return null;
 }
 
 /**
@@ -1424,10 +1431,13 @@ function purgeMatchingProposals(
 ): string[] {
   if (entityIds.size === 0 && spaceIds.size === 0) return [];
   const rows = ctx.conn.db
-    .prepare("SELECT id, space_id, status, title, payload_json, result_json FROM proposals")
+    .prepare(
+      "SELECT id, space_id, based_on_item_id, status, title, payload_json, result_json FROM proposals",
+    )
     .all() as Array<{
     id: string;
     space_id: string | null;
+    based_on_item_id: string | null;
     status: string;
     title: string;
     payload_json: string;
@@ -1437,16 +1447,19 @@ function purgeMatchingProposals(
   const toDelete: string[] = [];
   for (const row of rows) {
     const matchesSpace = row.space_id !== null && spaceIds.has(row.space_id);
+    const matchesBasedOn = row.based_on_item_id !== null && entityIds.has(row.based_on_item_id);
     const payload = safeJsonParse<unknown>(row.payload_json, null);
     const result = row.result_json ? safeJsonParse<unknown>(row.result_json, null) : null;
     const matchesEntity =
       jsonContainsAnyId(payload, entityIds) || jsonContainsAnyId(result, entityIds);
-    if (!matchesSpace && !matchesEntity) continue;
+    if (!matchesSpace && !matchesBasedOn && !matchesEntity) continue;
 
     // If a pending bulk proposal targets surviving items alongside a purged item, strip only the
-    // purged item IDs instead of discarding the rest of the pending request.
+    // purged item IDs instead of discarding the rest of the pending request (unless the proposal's
+    // own Space or `based_on_item_id` provenance is being purged).
     if (
       !matchesSpace &&
+      !matchesBasedOn &&
       row.status === "pending" &&
       payload !== null &&
       typeof payload === "object" &&
@@ -1768,558 +1781,106 @@ export function purgeFromTrash(
     );
   }
 
-  ctx.conn.db.exec("PRAGMA secure_delete = ON;");
   const candidateFiles = new Set<string>();
 
-  const summary = ctx.conn.transaction(() => {
-    switch (input.entityType) {
-      case "item": {
-        const item = getItemRaw(ctx, input.id);
-        if (!item) {
-          throw new B4WorkError("NOT_FOUND", `Item not found: ${input.id}`);
-        }
-        if (item.deletedAt === null) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `Item "${item.title}" is still active; move it to Trash before deleting it for good`,
-          );
-        }
-
-        const coDeletedSubtasks = findCoDeletedSubtasks(ctx, item.id);
-        const allItems = [item, ...coDeletedSubtasks];
-        const itemIds = allItems.map((it) => it.id);
-        const itemIdSet = new Set(itemIds);
-        const itemIdsJson = JSON.stringify(itemIds);
-
-        for (const it of allItems) {
-          extractStoredFileNames(it.title, candidateFiles);
-          extractStoredFileNames(it.description, candidateFiles);
-          extractStoredFileNames(it.waitingNote, candidateFiles);
-          extractStoredFileNames(JSON.stringify(it.fields), candidateFiles);
-          extractStoredFileNames(JSON.stringify(it.meta), candidateFiles);
-        }
-
-        const commentRows = ctx.conn.db
-          .prepare(
-            "SELECT id, body FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))",
-          )
-          .all(itemIdsJson) as Array<{ id: string; body: string }>;
-        const commentIds = commentRows.map((c) => c.id);
-        for (const c of commentRows) extractStoredFileNames(c.body, candidateFiles);
-
-        const focusRows = ctx.conn.db
-          .prepare(
-            "SELECT id, label, note, status, deleted_at FROM focus_sessions WHERE item_id IN (SELECT value FROM json_each(?))",
-          )
-          .all(itemIdsJson) as Array<{
-          id: string;
-          label: string;
-          note: string;
-          status: string;
-          deleted_at: string | null;
-        }>;
-        const activeFocus = focusRows.find(
-          (f) => f.deleted_at === null && (f.status === "running" || f.status === "paused"),
-        );
-        if (activeFocus) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `A focus timer ("${activeFocus.label}") is still linked to this item. Stop or finish it before deleting for good.`,
-          );
-        }
-        const focusIds = focusRows.map((f) => f.id);
-        for (const f of focusRows) {
-          extractStoredFileNames(f.label, candidateFiles);
-          extractStoredFileNames(f.note, candidateFiles);
-        }
-
-        const proposalEntityIds = new Set([...itemIds, ...commentIds]);
-        const purgedProposalIds = purgeMatchingProposals(
-          ctx,
-          proposalEntityIds,
-          new Set(),
-          candidateFiles,
-        );
-
-        const eventSeqs = collectEventSeqsForEntities(ctx, [
-          { entityType: "item", ids: itemIds },
-          { entityType: "comment", ids: commentIds },
-          { entityType: "focus_session", ids: focusIds },
-          { entityType: "pin", ids: itemIds },
-          { entityType: "proposal", ids: purgedProposalIds },
-        ]);
-        pruneTodayEventLog(ctx, itemIdSet, new Set(), eventSeqs);
-        deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
-
-        if (focusIds.length > 0) {
-          ctx.conn.db
-            .prepare("DELETE FROM focus_sessions WHERE id IN (SELECT value FROM json_each(?))")
-            .run(JSON.stringify(focusIds));
-        }
-        if (commentIds.length > 0) {
-          // Delete explicitly BEFORE `items` so `item_comments_ad` fires regardless of recursive_triggers!
-          ctx.conn.db
-            .prepare("DELETE FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))")
-            .run(itemIdsJson);
-          ctx.conn.db.exec("INSERT INTO item_comments_fts(item_comments_fts) VALUES('optimize');");
-        }
-
-        ctx.conn.db
-          .prepare("DELETE FROM agent_item_reads WHERE item_id IN (SELECT value FROM json_each(?))")
-          .run(itemIdsJson);
-        ctx.conn.db
-          .prepare(
-            "DELETE FROM mirror_state WHERE entity_type = 'item' AND entity_id IN (SELECT value FROM json_each(?))",
-          )
-          .run(itemIdsJson);
-        ctx.conn.db
-          .prepare(
-            "UPDATE pages SET linked_item_id = NULL WHERE linked_item_id IN (SELECT value FROM json_each(?))",
-          )
-          .run(itemIdsJson);
-        ctx.conn.db
-          .prepare(
-            "UPDATE items SET parent_id = NULL WHERE parent_id IN (SELECT value FROM json_each(?))",
-          )
-          .run(itemIdsJson);
-        pruneItemReferences(ctx, itemIdSet, new Set());
-        prunePinnedEntries(ctx, itemIdSet, new Set());
-        pruneTodayOrder(ctx, itemIdSet);
-
-        ctx.conn.db
-          .prepare("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?))")
-          .run(itemIdsJson);
-        ctx.conn.db.exec("INSERT INTO items_fts(items_fts) VALUES('optimize');");
-
-        return {
-          entityType: "item" as const,
-          id: item.id,
-          title: item.title,
-          ...(coDeletedSubtasks.length > 0 ? { purgedSubtaskCount: coDeletedSubtasks.length } : {}),
-        };
-      }
-
-      case "page": {
-        const page = getPageRaw(ctx, input.id);
-        if (!page) {
-          throw new B4WorkError("NOT_FOUND", `Page not found: ${input.id}`);
-        }
-        if (page.deletedAt === null) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `Page "${page.title}" is still active; move it to Trash before deleting it for good`,
-          );
-        }
-
-        extractStoredFileNames(page.title, candidateFiles);
-        extractStoredFileNames(page.contentMd, candidateFiles);
-
-        const revRows = ctx.conn.db
-          .prepare("SELECT title, content_md FROM page_revisions WHERE page_id = ?")
-          .all(page.id) as Array<{ title: string; content_md: string }>;
-        for (const r of revRows) {
-          extractStoredFileNames(r.title, candidateFiles);
-          extractStoredFileNames(r.content_md, candidateFiles);
-        }
-
-        const purgedProposalIds = purgeMatchingProposals(
-          ctx,
-          new Set([page.id]),
-          new Set(),
-          candidateFiles,
-        );
-        const eventSeqs = collectEventSeqsForEntities(ctx, [
-          { entityType: "page", ids: [page.id] },
-          { entityType: "pin", ids: [page.id] },
-          { entityType: "proposal", ids: purgedProposalIds },
-        ]);
-        deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
-
-        ctx.conn.db.prepare("DELETE FROM page_revisions WHERE page_id = ?").run(page.id);
-        ctx.conn.db
-          .prepare("DELETE FROM mirror_state WHERE entity_type = 'page' AND entity_id = ?")
-          .run(page.id);
-        prunePinnedEntries(ctx, new Set(), new Set([page.id]));
-        ctx.conn.db.prepare("DELETE FROM pages WHERE id = ?").run(page.id);
-        ctx.conn.db.exec("INSERT INTO pages_fts(pages_fts) VALUES('optimize');");
-
-        return { entityType: "page" as const, id: page.id, title: page.title };
-      }
-
-      case "habit": {
-        const habit = getHabitRaw(ctx, input.id);
-        if (!habit) {
-          throw new B4WorkError("NOT_FOUND", `Habit not found: ${input.id}`);
-        }
-        if (habit.deletedAt === null) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `Habit "${habit.title}" is still active; move it to Trash before deleting it for good`,
-          );
-        }
-
-        extractStoredFileNames(habit.title, candidateFiles);
-        extractStoredFileNames(habit.description, candidateFiles);
-        const entryRows = ctx.conn.db
-          .prepare("SELECT note FROM habit_entries WHERE habit_id = ?")
-          .all(habit.id) as Array<{ note: string }>;
-        for (const r of entryRows) extractStoredFileNames(r.note, candidateFiles);
-
-        const purgedProposalIds = purgeMatchingProposals(
-          ctx,
-          new Set([habit.id]),
-          new Set(),
-          candidateFiles,
-        );
-        const eventSeqs = collectEventSeqsForEntities(ctx, [
-          { entityType: "habit", ids: [habit.id] },
-          { entityType: "habit_entries", ids: [habit.id] },
-          { entityType: "proposal", ids: purgedProposalIds },
-        ]);
-        deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
-
-        ctx.conn.db.prepare("DELETE FROM habit_entries WHERE habit_id = ?").run(habit.id);
-        ctx.conn.db.prepare("DELETE FROM habits WHERE id = ?").run(habit.id);
-
-        return { entityType: "habit" as const, id: habit.id, title: habit.title };
-      }
-
-      case "project": {
-        const project = getProjectRaw(ctx, input.id);
-        if (!project) {
-          throw new B4WorkError("NOT_FOUND", `Project not found: ${input.id}`);
-        }
-        if (project.deletedAt === null) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `Project "${project.name}" is still active; move it to Trash before deleting it for good`,
-          );
-        }
-
-        extractStoredFileNames(project.name, candidateFiles);
-        extractStoredFileNames(project.description, candidateFiles);
-
-        const purgedProposalIds = purgeMatchingProposals(
-          ctx,
-          new Set([project.id]),
-          new Set(),
-          candidateFiles,
-        );
-        const eventSeqs = collectEventSeqsForEntities(ctx, [
-          { entityType: "project", ids: [project.id] },
-          { entityType: "proposal", ids: purgedProposalIds },
-        ]);
-        deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
-
-        ctx.conn.db
-          .prepare("UPDATE items SET project_id = NULL WHERE project_id = ?")
-          .run(project.id);
-        ctx.conn.db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
-
-        return { entityType: "project" as const, id: project.id, title: project.name };
-      }
-
-      case "cycle": {
-        const cycle = getCycleRaw(ctx, input.id);
-        if (!cycle) {
-          throw new B4WorkError("NOT_FOUND", `Cycle not found: ${input.id}`);
-        }
-        if (cycle.deletedAt === null) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `Cycle "${cycle.name}" is still active; move it to Trash before deleting it for good`,
-          );
-        }
-
-        extractStoredFileNames(cycle.name, candidateFiles);
-        extractStoredFileNames(cycle.description, candidateFiles);
-
-        const purgedProposalIds = purgeMatchingProposals(
-          ctx,
-          new Set([cycle.id]),
-          new Set(),
-          candidateFiles,
-        );
-        const eventSeqs = collectEventSeqsForEntities(ctx, [
-          { entityType: "cycle", ids: [cycle.id] },
-          { entityType: "proposal", ids: purgedProposalIds },
-        ]);
-        deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
-
-        ctx.conn.db.prepare("UPDATE items SET cycle_id = NULL WHERE cycle_id = ?").run(cycle.id);
-        ctx.conn.db.prepare("DELETE FROM cycles WHERE id = ?").run(cycle.id);
-
-        return { entityType: "cycle" as const, id: cycle.id, title: cycle.name };
-      }
-
-      case "space": {
-        const space = getSpaceRaw(ctx, input.id);
-        if (!space) {
-          throw new B4WorkError("NOT_FOUND", `Space not found: ${input.id}`);
-        }
-        if (space.deletedAt === null) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `Space "${space.name}" is still active; move it to Trash before deleting it for good`,
-          );
-        }
-
-        extractStoredFileNames(space.name, candidateFiles);
-        extractStoredFileNames(space.description, candidateFiles);
-        extractStoredFileNames(JSON.stringify(space.settings), candidateFiles);
-
-        const itemRows = ctx.conn.db
-          .prepare(
-            "SELECT id, title, description, waiting_note, fields_json, meta_json FROM items WHERE space_id = ?",
-          )
-          .all(space.id) as Array<{
-          id: string;
-          title: string;
-          description: string;
-          waiting_note: string | null;
-          fields_json: string;
-          meta_json: string;
-        }>;
-        const itemIds = itemRows.map((r) => r.id);
-        const itemIdSet = new Set(itemIds);
-        const itemIdsJson = JSON.stringify(itemIds);
-        for (const r of itemRows) {
-          extractStoredFileNames(r.title, candidateFiles);
-          extractStoredFileNames(r.description, candidateFiles);
-          extractStoredFileNames(r.waiting_note, candidateFiles);
-          extractStoredFileNames(r.fields_json, candidateFiles);
-          extractStoredFileNames(r.meta_json, candidateFiles);
-        }
-
-        const commentRows =
-          itemIds.length > 0
-            ? (ctx.conn.db
-                .prepare(
-                  "SELECT id, body FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))",
-                )
-                .all(itemIdsJson) as Array<{ id: string; body: string }>)
-            : [];
-        const commentIds = commentRows.map((r) => r.id);
-        for (const r of commentRows) extractStoredFileNames(r.body, candidateFiles);
-
-        const pageRows = ctx.conn.db
-          .prepare("SELECT id, title, content_md FROM pages WHERE space_id = ?")
-          .all(space.id) as Array<{ id: string; title: string; content_md: string }>;
-        const pageIds = pageRows.map((r) => r.id);
-        const pageIdSet = new Set(pageIds);
-        const pageIdsJson = JSON.stringify(pageIds);
-        for (const r of pageRows) {
-          extractStoredFileNames(r.title, candidateFiles);
-          extractStoredFileNames(r.content_md, candidateFiles);
-        }
-
-        if (pageIds.length > 0) {
-          const revRows = ctx.conn.db
-            .prepare(
-              "SELECT title, content_md FROM page_revisions WHERE page_id IN (SELECT value FROM json_each(?))",
-            )
-            .all(pageIdsJson) as Array<{ title: string; content_md: string }>;
-          for (const r of revRows) {
-            extractStoredFileNames(r.title, candidateFiles);
-            extractStoredFileNames(r.content_md, candidateFiles);
+  const summary = withSecureDelete(ctx.conn, () =>
+    ctx.conn.transaction(() => {
+      switch (input.entityType) {
+        case "item": {
+          const item = getItemRaw(ctx, input.id);
+          if (!item) {
+            throw new B4WorkError("NOT_FOUND", `Item not found: ${input.id}`);
           }
-        }
-
-        const habitRows = ctx.conn.db
-          .prepare("SELECT id, title, description FROM habits WHERE space_id = ?")
-          .all(space.id) as Array<{ id: string; title: string; description: string }>;
-        const habitIds = habitRows.map((r) => r.id);
-        const habitIdsJson = JSON.stringify(habitIds);
-        for (const r of habitRows) {
-          extractStoredFileNames(r.title, candidateFiles);
-          extractStoredFileNames(r.description, candidateFiles);
-        }
-        if (habitIds.length > 0) {
-          const heRows = ctx.conn.db
-            .prepare(
-              "SELECT note FROM habit_entries WHERE habit_id IN (SELECT value FROM json_each(?))",
-            )
-            .all(habitIdsJson) as Array<{ note: string }>;
-          for (const r of heRows) extractStoredFileNames(r.note, candidateFiles);
-        }
-
-        const projectRows = ctx.conn.db
-          .prepare("SELECT id, name, description FROM projects WHERE space_id = ?")
-          .all(space.id) as Array<{ id: string; name: string; description: string }>;
-        const projectIds = projectRows.map((r) => r.id);
-        for (const r of projectRows) {
-          extractStoredFileNames(r.name, candidateFiles);
-          extractStoredFileNames(r.description, candidateFiles);
-        }
-
-        const cycleRows = ctx.conn.db
-          .prepare("SELECT id, name, description FROM cycles WHERE space_id = ?")
-          .all(space.id) as Array<{ id: string; name: string; description: string }>;
-        const cycleIds = cycleRows.map((r) => r.id);
-        for (const r of cycleRows) {
-          extractStoredFileNames(r.name, candidateFiles);
-          extractStoredFileNames(r.description, candidateFiles);
-        }
-
-        const labelIds = (
-          ctx.conn.db.prepare("SELECT id FROM labels WHERE space_id = ?").all(space.id) as Array<{
-            id: string;
-          }>
-        ).map((r) => r.id);
-        const labelIdSet = new Set(labelIds);
-        const statusIds = (
-          ctx.conn.db.prepare("SELECT id FROM statuses WHERE space_id = ?").all(space.id) as Array<{
-            id: string;
-          }>
-        ).map((r) => r.id);
-        const fieldDefIds = (
-          ctx.conn.db
-            .prepare("SELECT id FROM field_definitions WHERE space_id = ?")
-            .all(space.id) as Array<{ id: string }>
-        ).map((r) => r.id);
-        const standingOrderIds = (
-          ctx.conn.db
-            .prepare("SELECT id FROM standing_orders WHERE space_id = ?")
-            .all(space.id) as Array<{ id: string }>
-        ).map((r) => r.id);
-
-        const focusRows = (
-          itemIds.length > 0
-            ? ctx.conn.db
-                .prepare(
-                  `SELECT id, label, note, status, deleted_at FROM focus_sessions
-                   WHERE space_id = ? OR item_id IN (SELECT value FROM json_each(?))`,
-                )
-                .all(space.id, itemIdsJson)
-            : ctx.conn.db
-                .prepare(
-                  "SELECT id, label, note, status, deleted_at FROM focus_sessions WHERE space_id = ?",
-                )
-                .all(space.id)
-        ) as Array<{
-          id: string;
-          label: string;
-          note: string;
-          status: string;
-          deleted_at: string | null;
-        }>;
-        const activeFocus = focusRows.find(
-          (f) => f.deleted_at === null && (f.status === "running" || f.status === "paused"),
-        );
-        if (activeFocus) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `A focus timer ("${activeFocus.label}") is still linked to this Space. Stop or finish it before deleting for good.`,
-          );
-        }
-        const focusIds = focusRows.map((r) => r.id);
-        for (const r of focusRows) {
-          extractStoredFileNames(r.label, candidateFiles);
-          extractStoredFileNames(r.note, candidateFiles);
-        }
-
-        const allEntityIds = new Set([
-          space.id,
-          ...itemIds,
-          ...commentIds,
-          ...pageIds,
-          ...habitIds,
-          ...projectIds,
-          ...cycleIds,
-          ...labelIds,
-          ...statusIds,
-          ...fieldDefIds,
-          ...standingOrderIds,
-          ...focusIds,
-        ]);
-        const purgedProposalIds = purgeMatchingProposals(
-          ctx,
-          allEntityIds,
-          new Set([space.id]),
-          candidateFiles,
-        );
-
-        // Collect Space-scoped module events plus any previously hard-deleted statuses or
-        // standing orders whose historical events still reference this Space.
-        const allStatusIds = new Set<string>(statusIds);
-        const allStandingOrderIds = new Set<string>(standingOrderIds);
-        const spaceModuleEventSeqs: number[] = [];
-        const spaceScopedEventRows = ctx.conn.db
-          .prepare(
-            `SELECT seq, entity_type, entity_id, patch_before_json, patch_after_json
-             FROM event_log
-             WHERE entity_type IN ('module', 'status', 'standing_order')`,
-          )
-          .all() as Array<{
-          seq: number;
-          entity_type: string;
-          entity_id: string;
-          patch_before_json: string | null;
-          patch_after_json: string | null;
-        }>;
-        for (const ev of spaceScopedEventRows) {
-          const before = ev.patch_before_json
-            ? safeJsonParse<Record<string, unknown> | null>(ev.patch_before_json, null)
-            : null;
-          const after = ev.patch_after_json
-            ? safeJsonParse<Record<string, unknown> | null>(ev.patch_after_json, null)
-            : null;
-          if (before?.spaceId !== space.id && after?.spaceId !== space.id) continue;
-          if (ev.entity_type === "module") {
-            spaceModuleEventSeqs.push(ev.seq);
-          } else if (ev.entity_type === "status") {
-            allStatusIds.add(ev.entity_id);
-          } else if (ev.entity_type === "standing_order") {
-            allStandingOrderIds.add(ev.entity_id);
+          if (item.deletedAt === null) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `Item "${item.title}" is still active; move it to Trash before deleting it for good`,
+            );
           }
-        }
 
-        const eventSeqs = collectEventSeqsForEntities(ctx, [
-          { entityType: "space", ids: [space.id] },
-          { entityType: "item", ids: itemIds },
-          { entityType: "comment", ids: commentIds },
-          { entityType: "page", ids: pageIds },
-          { entityType: "habit", ids: habitIds },
-          { entityType: "habit_entries", ids: habitIds },
-          { entityType: "habits", ids: [space.id] },
-          { entityType: "project", ids: projectIds },
-          { entityType: "projects", ids: [space.id] },
-          { entityType: "cycle", ids: cycleIds },
-          { entityType: "label", ids: labelIds },
-          { entityType: "status", ids: Array.from(allStatusIds) },
-          { entityType: "field_def", ids: fieldDefIds },
-          { entityType: "standing_order", ids: Array.from(allStandingOrderIds) },
-          { entityType: "focus_session", ids: focusIds },
-          { entityType: "pin", ids: [...itemIds, ...pageIds] },
-          { entityType: "proposal", ids: purgedProposalIds },
-        ]);
-        for (const seq of spaceModuleEventSeqs) eventSeqs.add(seq);
-        pruneTodayEventLog(ctx, itemIdSet, new Set([space.id]), eventSeqs);
-        pruneSpaceReorderEventLog(ctx, space.id, eventSeqs);
-        deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
+          const coDeletedSubtasks = findCoDeletedSubtasks(ctx, item.id);
+          const allItems = [item, ...coDeletedSubtasks];
+          const itemIds = allItems.map((it) => it.id);
+          const itemIdSet = new Set(itemIds);
+          const itemIdsJson = JSON.stringify(itemIds);
 
-        if (focusIds.length > 0) {
-          ctx.conn.db
-            .prepare("DELETE FROM focus_sessions WHERE id IN (SELECT value FROM json_each(?))")
-            .run(JSON.stringify(focusIds));
-        }
-        if (commentIds.length > 0) {
-          ctx.conn.db
-            .prepare("DELETE FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))")
-            .run(itemIdsJson);
-          ctx.conn.db.exec("INSERT INTO item_comments_fts(item_comments_fts) VALUES('optimize');");
-        }
-        if (pageIds.length > 0) {
-          ctx.conn.db
-            .prepare("DELETE FROM page_revisions WHERE page_id IN (SELECT value FROM json_each(?))")
-            .run(pageIdsJson);
-          ctx.conn.db
+          for (const it of allItems) {
+            extractStoredFileNames(it.title, candidateFiles);
+            extractStoredFileNames(it.description, candidateFiles);
+            extractStoredFileNames(it.waitingNote, candidateFiles);
+            extractStoredFileNames(JSON.stringify(it.fields), candidateFiles);
+            extractStoredFileNames(JSON.stringify(it.meta), candidateFiles);
+          }
+
+          const commentRows = ctx.conn.db
             .prepare(
-              "DELETE FROM mirror_state WHERE entity_type = 'page' AND entity_id IN (SELECT value FROM json_each(?))",
+              "SELECT id, body FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))",
             )
-            .run(pageIdsJson);
-        }
-        if (itemIds.length > 0) {
+            .all(itemIdsJson) as Array<{ id: string; body: string }>;
+          const commentIds = commentRows.map((c) => c.id);
+          for (const c of commentRows) extractStoredFileNames(c.body, candidateFiles);
+
+          const focusRows = ctx.conn.db
+            .prepare(
+              "SELECT id, label, note, status, deleted_at FROM focus_sessions WHERE item_id IN (SELECT value FROM json_each(?))",
+            )
+            .all(itemIdsJson) as Array<{
+            id: string;
+            label: string;
+            note: string;
+            status: string;
+            deleted_at: string | null;
+          }>;
+          const activeFocus = focusRows.find(
+            (f) => f.deleted_at === null && (f.status === "running" || f.status === "paused"),
+          );
+          if (activeFocus) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `A focus timer ("${activeFocus.label}") is still linked to this item. Stop or finish it before deleting for good.`,
+            );
+          }
+          const focusIds = focusRows.map((f) => f.id);
+          for (const f of focusRows) {
+            extractStoredFileNames(f.label, candidateFiles);
+            extractStoredFileNames(f.note, candidateFiles);
+          }
+
+          const proposalEntityIds = new Set([...itemIds, ...commentIds]);
+          const purgedProposalIds = purgeMatchingProposals(
+            ctx,
+            proposalEntityIds,
+            new Set(),
+            candidateFiles,
+          );
+
+          const eventSeqs = collectEventSeqsForEntities(ctx, [
+            { entityType: "item", ids: itemIds },
+            { entityType: "comment", ids: commentIds },
+            { entityType: "focus_session", ids: focusIds },
+            { entityType: "pin", ids: itemIds },
+            { entityType: "proposal", ids: purgedProposalIds },
+          ]);
+          pruneTodayEventLog(ctx, itemIdSet, new Set(), eventSeqs);
+          deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
+
+          if (focusIds.length > 0) {
+            ctx.conn.db
+              .prepare("DELETE FROM focus_sessions WHERE id IN (SELECT value FROM json_each(?))")
+              .run(JSON.stringify(focusIds));
+          }
+          if (commentIds.length > 0) {
+            // Delete explicitly BEFORE `items` so `item_comments_ad` fires regardless of recursive_triggers!
+            ctx.conn.db
+              .prepare(
+                "DELETE FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(itemIdsJson);
+            ctx.conn.db.exec(
+              "INSERT INTO item_comments_fts(item_comments_fts) VALUES('optimize');",
+            );
+          }
+
           ctx.conn.db
             .prepare(
               "DELETE FROM agent_item_reads WHERE item_id IN (SELECT value FROM json_each(?))",
@@ -2340,65 +1901,536 @@ export function purgeFromTrash(
               "UPDATE items SET parent_id = NULL WHERE parent_id IN (SELECT value FROM json_each(?))",
             )
             .run(itemIdsJson);
-        }
-        if (projectIds.length > 0) {
-          ctx.conn.db
-            .prepare(
-              "UPDATE items SET project_id = NULL WHERE project_id IN (SELECT value FROM json_each(?))",
-            )
-            .run(JSON.stringify(projectIds));
-        }
-        if (cycleIds.length > 0) {
-          ctx.conn.db
-            .prepare(
-              "UPDATE items SET cycle_id = NULL WHERE cycle_id IN (SELECT value FROM json_each(?))",
-            )
-            .run(JSON.stringify(cycleIds));
-        }
-        pruneItemReferences(ctx, itemIdSet, labelIdSet);
-        prunePinnedEntries(ctx, itemIdSet, pageIdSet);
-        pruneTodayOrder(ctx, itemIdSet);
+          pruneItemReferences(ctx, itemIdSet, new Set());
+          prunePinnedEntries(ctx, itemIdSet, new Set());
+          pruneTodayOrder(ctx, itemIdSet);
 
-        if (pageIds.length > 0) {
-          ctx.conn.db
-            .prepare("DELETE FROM pages WHERE id IN (SELECT value FROM json_each(?))")
-            .run(pageIdsJson);
-          ctx.conn.db.exec("INSERT INTO pages_fts(pages_fts) VALUES('optimize');");
-        }
-        if (itemIds.length > 0) {
           ctx.conn.db
             .prepare("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?))")
             .run(itemIdsJson);
           ctx.conn.db.exec("INSERT INTO items_fts(items_fts) VALUES('optimize');");
-        }
-        if (habitIds.length > 0) {
-          ctx.conn.db
-            .prepare("DELETE FROM habit_entries WHERE habit_id IN (SELECT value FROM json_each(?))")
-            .run(habitIdsJson);
-          ctx.conn.db
-            .prepare("DELETE FROM habits WHERE id IN (SELECT value FROM json_each(?))")
-            .run(habitIdsJson);
-        }
-        if (projectIds.length > 0) {
-          ctx.conn.db.prepare("DELETE FROM projects WHERE space_id = ?").run(space.id);
-        }
-        if (cycleIds.length > 0) {
-          ctx.conn.db.prepare("DELETE FROM cycles WHERE space_id = ?").run(space.id);
-        }
-        ctx.conn.db.prepare("DELETE FROM labels WHERE space_id = ?").run(space.id);
-        ctx.conn.db.prepare("DELETE FROM field_definitions WHERE space_id = ?").run(space.id);
-        ctx.conn.db.prepare("DELETE FROM standing_orders WHERE space_id = ?").run(space.id);
-        ctx.conn.db.prepare("DELETE FROM module_configs WHERE space_id = ?").run(space.id);
-        ctx.conn.db.prepare("DELETE FROM statuses WHERE space_id = ?").run(space.id);
-        ctx.conn.db.prepare("DELETE FROM spaces WHERE id = ?").run(space.id);
 
-        return { entityType: "space" as const, id: space.id, title: space.name };
+          return {
+            entityType: "item" as const,
+            id: item.id,
+            title: item.title,
+            ...(coDeletedSubtasks.length > 0
+              ? { purgedSubtaskCount: coDeletedSubtasks.length }
+              : {}),
+          };
+        }
+
+        case "page": {
+          const page = getPageRaw(ctx, input.id);
+          if (!page) {
+            throw new B4WorkError("NOT_FOUND", `Page not found: ${input.id}`);
+          }
+          if (page.deletedAt === null) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `Page "${page.title}" is still active; move it to Trash before deleting it for good`,
+            );
+          }
+
+          extractStoredFileNames(page.title, candidateFiles);
+          extractStoredFileNames(page.contentMd, candidateFiles);
+
+          const revRows = ctx.conn.db
+            .prepare("SELECT title, content_md FROM page_revisions WHERE page_id = ?")
+            .all(page.id) as Array<{ title: string; content_md: string }>;
+          for (const r of revRows) {
+            extractStoredFileNames(r.title, candidateFiles);
+            extractStoredFileNames(r.content_md, candidateFiles);
+          }
+
+          const purgedProposalIds = purgeMatchingProposals(
+            ctx,
+            new Set([page.id]),
+            new Set(),
+            candidateFiles,
+          );
+          const eventSeqs = collectEventSeqsForEntities(ctx, [
+            { entityType: "page", ids: [page.id] },
+            { entityType: "pin", ids: [page.id] },
+            { entityType: "proposal", ids: purgedProposalIds },
+          ]);
+          deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
+
+          ctx.conn.db.prepare("DELETE FROM page_revisions WHERE page_id = ?").run(page.id);
+          ctx.conn.db
+            .prepare("DELETE FROM mirror_state WHERE entity_type = 'page' AND entity_id = ?")
+            .run(page.id);
+          prunePinnedEntries(ctx, new Set(), new Set([page.id]));
+          ctx.conn.db.prepare("DELETE FROM pages WHERE id = ?").run(page.id);
+          ctx.conn.db.exec("INSERT INTO pages_fts(pages_fts) VALUES('optimize');");
+
+          return { entityType: "page" as const, id: page.id, title: page.title };
+        }
+
+        case "habit": {
+          const habit = getHabitRaw(ctx, input.id);
+          if (!habit) {
+            throw new B4WorkError("NOT_FOUND", `Habit not found: ${input.id}`);
+          }
+          if (habit.deletedAt === null) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `Habit "${habit.title}" is still active; move it to Trash before deleting it for good`,
+            );
+          }
+
+          extractStoredFileNames(habit.title, candidateFiles);
+          extractStoredFileNames(habit.description, candidateFiles);
+          const entryRows = ctx.conn.db
+            .prepare("SELECT note FROM habit_entries WHERE habit_id = ?")
+            .all(habit.id) as Array<{ note: string }>;
+          for (const r of entryRows) extractStoredFileNames(r.note, candidateFiles);
+
+          const purgedProposalIds = purgeMatchingProposals(
+            ctx,
+            new Set([habit.id]),
+            new Set(),
+            candidateFiles,
+          );
+          const eventSeqs = collectEventSeqsForEntities(ctx, [
+            { entityType: "habit", ids: [habit.id] },
+            { entityType: "habit_entries", ids: [habit.id] },
+            { entityType: "proposal", ids: purgedProposalIds },
+          ]);
+          deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
+
+          ctx.conn.db.prepare("DELETE FROM habit_entries WHERE habit_id = ?").run(habit.id);
+          ctx.conn.db.prepare("DELETE FROM habits WHERE id = ?").run(habit.id);
+
+          return { entityType: "habit" as const, id: habit.id, title: habit.title };
+        }
+
+        case "project": {
+          const project = getProjectRaw(ctx, input.id);
+          if (!project) {
+            throw new B4WorkError("NOT_FOUND", `Project not found: ${input.id}`);
+          }
+          if (project.deletedAt === null) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `Project "${project.name}" is still active; move it to Trash before deleting it for good`,
+            );
+          }
+
+          extractStoredFileNames(project.name, candidateFiles);
+          extractStoredFileNames(project.description, candidateFiles);
+
+          const purgedProposalIds = purgeMatchingProposals(
+            ctx,
+            new Set([project.id]),
+            new Set(),
+            candidateFiles,
+          );
+          const eventSeqs = collectEventSeqsForEntities(ctx, [
+            { entityType: "project", ids: [project.id] },
+            { entityType: "proposal", ids: purgedProposalIds },
+          ]);
+          deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
+
+          ctx.conn.db
+            .prepare("UPDATE items SET project_id = NULL WHERE project_id = ?")
+            .run(project.id);
+          ctx.conn.db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
+
+          return { entityType: "project" as const, id: project.id, title: project.name };
+        }
+
+        case "cycle": {
+          const cycle = getCycleRaw(ctx, input.id);
+          if (!cycle) {
+            throw new B4WorkError("NOT_FOUND", `Cycle not found: ${input.id}`);
+          }
+          if (cycle.deletedAt === null) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `Cycle "${cycle.name}" is still active; move it to Trash before deleting it for good`,
+            );
+          }
+
+          extractStoredFileNames(cycle.name, candidateFiles);
+          extractStoredFileNames(cycle.description, candidateFiles);
+
+          const purgedProposalIds = purgeMatchingProposals(
+            ctx,
+            new Set([cycle.id]),
+            new Set(),
+            candidateFiles,
+          );
+          const eventSeqs = collectEventSeqsForEntities(ctx, [
+            { entityType: "cycle", ids: [cycle.id] },
+            { entityType: "proposal", ids: purgedProposalIds },
+          ]);
+          deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
+
+          ctx.conn.db.prepare("UPDATE items SET cycle_id = NULL WHERE cycle_id = ?").run(cycle.id);
+          ctx.conn.db.prepare("DELETE FROM cycles WHERE id = ?").run(cycle.id);
+
+          return { entityType: "cycle" as const, id: cycle.id, title: cycle.name };
+        }
+
+        case "space": {
+          const space = getSpaceRaw(ctx, input.id);
+          if (!space) {
+            throw new B4WorkError("NOT_FOUND", `Space not found: ${input.id}`);
+          }
+          if (space.deletedAt === null) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `Space "${space.name}" is still active; move it to Trash before deleting it for good`,
+            );
+          }
+
+          extractStoredFileNames(space.name, candidateFiles);
+          extractStoredFileNames(space.description, candidateFiles);
+          extractStoredFileNames(JSON.stringify(space.settings), candidateFiles);
+
+          const itemRows = ctx.conn.db
+            .prepare(
+              "SELECT id, title, description, waiting_note, fields_json, meta_json FROM items WHERE space_id = ?",
+            )
+            .all(space.id) as Array<{
+            id: string;
+            title: string;
+            description: string;
+            waiting_note: string | null;
+            fields_json: string;
+            meta_json: string;
+          }>;
+          const itemIds = itemRows.map((r) => r.id);
+          const itemIdSet = new Set(itemIds);
+          const itemIdsJson = JSON.stringify(itemIds);
+          for (const r of itemRows) {
+            extractStoredFileNames(r.title, candidateFiles);
+            extractStoredFileNames(r.description, candidateFiles);
+            extractStoredFileNames(r.waiting_note, candidateFiles);
+            extractStoredFileNames(r.fields_json, candidateFiles);
+            extractStoredFileNames(r.meta_json, candidateFiles);
+          }
+
+          const commentRows =
+            itemIds.length > 0
+              ? (ctx.conn.db
+                  .prepare(
+                    "SELECT id, body FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))",
+                  )
+                  .all(itemIdsJson) as Array<{ id: string; body: string }>)
+              : [];
+          const commentIds = commentRows.map((r) => r.id);
+          for (const r of commentRows) extractStoredFileNames(r.body, candidateFiles);
+
+          const pageRows = ctx.conn.db
+            .prepare("SELECT id, title, content_md FROM pages WHERE space_id = ?")
+            .all(space.id) as Array<{ id: string; title: string; content_md: string }>;
+          const pageIds = pageRows.map((r) => r.id);
+          const pageIdSet = new Set(pageIds);
+          const pageIdsJson = JSON.stringify(pageIds);
+          for (const r of pageRows) {
+            extractStoredFileNames(r.title, candidateFiles);
+            extractStoredFileNames(r.content_md, candidateFiles);
+          }
+
+          if (pageIds.length > 0) {
+            const revRows = ctx.conn.db
+              .prepare(
+                "SELECT title, content_md FROM page_revisions WHERE page_id IN (SELECT value FROM json_each(?))",
+              )
+              .all(pageIdsJson) as Array<{ title: string; content_md: string }>;
+            for (const r of revRows) {
+              extractStoredFileNames(r.title, candidateFiles);
+              extractStoredFileNames(r.content_md, candidateFiles);
+            }
+          }
+
+          const habitRows = ctx.conn.db
+            .prepare("SELECT id, title, description FROM habits WHERE space_id = ?")
+            .all(space.id) as Array<{ id: string; title: string; description: string }>;
+          const habitIds = habitRows.map((r) => r.id);
+          const habitIdsJson = JSON.stringify(habitIds);
+          for (const r of habitRows) {
+            extractStoredFileNames(r.title, candidateFiles);
+            extractStoredFileNames(r.description, candidateFiles);
+          }
+          if (habitIds.length > 0) {
+            const heRows = ctx.conn.db
+              .prepare(
+                "SELECT note FROM habit_entries WHERE habit_id IN (SELECT value FROM json_each(?))",
+              )
+              .all(habitIdsJson) as Array<{ note: string }>;
+            for (const r of heRows) extractStoredFileNames(r.note, candidateFiles);
+          }
+
+          const projectRows = ctx.conn.db
+            .prepare("SELECT id, name, description FROM projects WHERE space_id = ?")
+            .all(space.id) as Array<{ id: string; name: string; description: string }>;
+          const projectIds = projectRows.map((r) => r.id);
+          for (const r of projectRows) {
+            extractStoredFileNames(r.name, candidateFiles);
+            extractStoredFileNames(r.description, candidateFiles);
+          }
+
+          const cycleRows = ctx.conn.db
+            .prepare("SELECT id, name, description FROM cycles WHERE space_id = ?")
+            .all(space.id) as Array<{ id: string; name: string; description: string }>;
+          const cycleIds = cycleRows.map((r) => r.id);
+          for (const r of cycleRows) {
+            extractStoredFileNames(r.name, candidateFiles);
+            extractStoredFileNames(r.description, candidateFiles);
+          }
+
+          const labelIds = (
+            ctx.conn.db.prepare("SELECT id FROM labels WHERE space_id = ?").all(space.id) as Array<{
+              id: string;
+            }>
+          ).map((r) => r.id);
+          const labelIdSet = new Set(labelIds);
+          const statusIds = (
+            ctx.conn.db
+              .prepare("SELECT id FROM statuses WHERE space_id = ?")
+              .all(space.id) as Array<{
+              id: string;
+            }>
+          ).map((r) => r.id);
+          const fieldDefIds = (
+            ctx.conn.db
+              .prepare("SELECT id FROM field_definitions WHERE space_id = ?")
+              .all(space.id) as Array<{ id: string }>
+          ).map((r) => r.id);
+          const standingOrderIds = (
+            ctx.conn.db
+              .prepare("SELECT id FROM standing_orders WHERE space_id = ?")
+              .all(space.id) as Array<{ id: string }>
+          ).map((r) => r.id);
+
+          const focusRows = (
+            itemIds.length > 0
+              ? ctx.conn.db
+                  .prepare(
+                    `SELECT id, label, note, status, deleted_at FROM focus_sessions
+                   WHERE space_id = ? OR item_id IN (SELECT value FROM json_each(?))`,
+                  )
+                  .all(space.id, itemIdsJson)
+              : ctx.conn.db
+                  .prepare(
+                    "SELECT id, label, note, status, deleted_at FROM focus_sessions WHERE space_id = ?",
+                  )
+                  .all(space.id)
+          ) as Array<{
+            id: string;
+            label: string;
+            note: string;
+            status: string;
+            deleted_at: string | null;
+          }>;
+          const activeFocus = focusRows.find(
+            (f) => f.deleted_at === null && (f.status === "running" || f.status === "paused"),
+          );
+          if (activeFocus) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `A focus timer ("${activeFocus.label}") is still linked to this Space. Stop or finish it before deleting for good.`,
+            );
+          }
+          const focusIds = focusRows.map((r) => r.id);
+          for (const r of focusRows) {
+            extractStoredFileNames(r.label, candidateFiles);
+            extractStoredFileNames(r.note, candidateFiles);
+          }
+
+          const allEntityIds = new Set([
+            space.id,
+            ...itemIds,
+            ...commentIds,
+            ...pageIds,
+            ...habitIds,
+            ...projectIds,
+            ...cycleIds,
+            ...labelIds,
+            ...statusIds,
+            ...fieldDefIds,
+            ...standingOrderIds,
+            ...focusIds,
+          ]);
+          const purgedProposalIds = purgeMatchingProposals(
+            ctx,
+            allEntityIds,
+            new Set([space.id]),
+            candidateFiles,
+          );
+
+          // Collect Space-scoped module events plus any previously hard-deleted statuses or
+          // standing orders whose historical events still reference this Space.
+          const allStatusIds = new Set<string>(statusIds);
+          const allStandingOrderIds = new Set<string>(standingOrderIds);
+          const spaceModuleEventSeqs: number[] = [];
+          const spaceScopedEventRows = ctx.conn.db
+            .prepare(
+              `SELECT seq, entity_type, entity_id, patch_before_json, patch_after_json
+             FROM event_log
+             WHERE entity_type IN ('module', 'status', 'standing_order')`,
+            )
+            .all() as Array<{
+            seq: number;
+            entity_type: string;
+            entity_id: string;
+            patch_before_json: string | null;
+            patch_after_json: string | null;
+          }>;
+          for (const ev of spaceScopedEventRows) {
+            const before = ev.patch_before_json
+              ? safeJsonParse<Record<string, unknown> | null>(ev.patch_before_json, null)
+              : null;
+            const after = ev.patch_after_json
+              ? safeJsonParse<Record<string, unknown> | null>(ev.patch_after_json, null)
+              : null;
+            if (before?.spaceId !== space.id && after?.spaceId !== space.id) continue;
+            if (ev.entity_type === "module") {
+              spaceModuleEventSeqs.push(ev.seq);
+            } else if (ev.entity_type === "status") {
+              allStatusIds.add(ev.entity_id);
+            } else if (ev.entity_type === "standing_order") {
+              allStandingOrderIds.add(ev.entity_id);
+            }
+          }
+
+          const eventSeqs = collectEventSeqsForEntities(ctx, [
+            { entityType: "space", ids: [space.id] },
+            { entityType: "item", ids: itemIds },
+            { entityType: "comment", ids: commentIds },
+            { entityType: "page", ids: pageIds },
+            { entityType: "habit", ids: habitIds },
+            { entityType: "habit_entries", ids: habitIds },
+            { entityType: "habits", ids: [space.id] },
+            { entityType: "project", ids: projectIds },
+            { entityType: "projects", ids: [space.id] },
+            { entityType: "cycle", ids: cycleIds },
+            { entityType: "label", ids: labelIds },
+            { entityType: "status", ids: Array.from(allStatusIds) },
+            { entityType: "field_def", ids: fieldDefIds },
+            { entityType: "standing_order", ids: Array.from(allStandingOrderIds) },
+            { entityType: "focus_session", ids: focusIds },
+            { entityType: "pin", ids: [...itemIds, ...pageIds] },
+            { entityType: "proposal", ids: purgedProposalIds },
+          ]);
+          for (const seq of spaceModuleEventSeqs) eventSeqs.add(seq);
+          pruneTodayEventLog(ctx, itemIdSet, new Set([space.id]), eventSeqs);
+          pruneSpaceReorderEventLog(ctx, space.id, eventSeqs);
+          deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
+
+          if (focusIds.length > 0) {
+            ctx.conn.db
+              .prepare("DELETE FROM focus_sessions WHERE id IN (SELECT value FROM json_each(?))")
+              .run(JSON.stringify(focusIds));
+          }
+          if (commentIds.length > 0) {
+            ctx.conn.db
+              .prepare(
+                "DELETE FROM item_comments WHERE item_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(itemIdsJson);
+            ctx.conn.db.exec(
+              "INSERT INTO item_comments_fts(item_comments_fts) VALUES('optimize');",
+            );
+          }
+          if (pageIds.length > 0) {
+            ctx.conn.db
+              .prepare(
+                "DELETE FROM page_revisions WHERE page_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(pageIdsJson);
+            ctx.conn.db
+              .prepare(
+                "DELETE FROM mirror_state WHERE entity_type = 'page' AND entity_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(pageIdsJson);
+          }
+          if (itemIds.length > 0) {
+            ctx.conn.db
+              .prepare(
+                "DELETE FROM agent_item_reads WHERE item_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(itemIdsJson);
+            ctx.conn.db
+              .prepare(
+                "DELETE FROM mirror_state WHERE entity_type = 'item' AND entity_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(itemIdsJson);
+            ctx.conn.db
+              .prepare(
+                "UPDATE pages SET linked_item_id = NULL WHERE linked_item_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(itemIdsJson);
+            ctx.conn.db
+              .prepare(
+                "UPDATE items SET parent_id = NULL WHERE parent_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(itemIdsJson);
+          }
+          if (projectIds.length > 0) {
+            ctx.conn.db
+              .prepare(
+                "UPDATE items SET project_id = NULL WHERE project_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(JSON.stringify(projectIds));
+          }
+          if (cycleIds.length > 0) {
+            ctx.conn.db
+              .prepare(
+                "UPDATE items SET cycle_id = NULL WHERE cycle_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(JSON.stringify(cycleIds));
+          }
+          pruneItemReferences(ctx, itemIdSet, labelIdSet);
+          prunePinnedEntries(ctx, itemIdSet, pageIdSet);
+          pruneTodayOrder(ctx, itemIdSet);
+
+          if (pageIds.length > 0) {
+            ctx.conn.db
+              .prepare("DELETE FROM pages WHERE id IN (SELECT value FROM json_each(?))")
+              .run(pageIdsJson);
+            ctx.conn.db.exec("INSERT INTO pages_fts(pages_fts) VALUES('optimize');");
+          }
+          if (itemIds.length > 0) {
+            ctx.conn.db
+              .prepare("DELETE FROM items WHERE id IN (SELECT value FROM json_each(?))")
+              .run(itemIdsJson);
+            ctx.conn.db.exec("INSERT INTO items_fts(items_fts) VALUES('optimize');");
+          }
+          if (habitIds.length > 0) {
+            ctx.conn.db
+              .prepare(
+                "DELETE FROM habit_entries WHERE habit_id IN (SELECT value FROM json_each(?))",
+              )
+              .run(habitIdsJson);
+            ctx.conn.db
+              .prepare("DELETE FROM habits WHERE id IN (SELECT value FROM json_each(?))")
+              .run(habitIdsJson);
+          }
+          if (projectIds.length > 0) {
+            ctx.conn.db.prepare("DELETE FROM projects WHERE space_id = ?").run(space.id);
+          }
+          if (cycleIds.length > 0) {
+            ctx.conn.db.prepare("DELETE FROM cycles WHERE space_id = ?").run(space.id);
+          }
+          ctx.conn.db.prepare("DELETE FROM labels WHERE space_id = ?").run(space.id);
+          ctx.conn.db.prepare("DELETE FROM field_definitions WHERE space_id = ?").run(space.id);
+          ctx.conn.db.prepare("DELETE FROM standing_orders WHERE space_id = ?").run(space.id);
+          ctx.conn.db.prepare("DELETE FROM module_configs WHERE space_id = ?").run(space.id);
+          ctx.conn.db.prepare("DELETE FROM statuses WHERE space_id = ?").run(space.id);
+          ctx.conn.db.prepare("DELETE FROM spaces WHERE id = ?").run(space.id);
+
+          return { entityType: "space" as const, id: space.id, title: space.name };
+        }
       }
-    }
-  });
+    }),
+  );
 
   const deletedFiles = cleanupUnreferencedFiles(ctx.conn.db, ctx.filesDir, candidateFiles);
-  scrubSqliteStorage(ctx.conn.db, ctx.conn.dbPath);
+  scrubSqliteStorage(ctx.conn);
   const backupAwareness = readBackupAwareness(ctx.conn.db, ctx.conn.dbPath);
 
   return {

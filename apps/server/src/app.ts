@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -102,10 +103,12 @@ import {
   inspectUnencryptedOffsiteCopiesAsync,
   isB4WorkError,
   isFileReadableByAgent,
+  isOffsiteFolderHanging,
   isSafeComputerSubdirName,
   isValidBackupFilename,
   listBackups,
   type MutationOptions,
+  OFFSITE_NOT_ANSWERING_MESSAGE,
   type OffsiteBackupSyncSession,
   type PageUpdateEffects,
   previewWorkspaceImport,
@@ -113,6 +116,7 @@ import {
   recordBackupFailure,
   resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
+  runOffsiteStageBackupInWorker,
   startOffsiteBackupSync,
   syncIcsToCore,
   tooLarge,
@@ -4623,7 +4627,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({ canceled: false, dir: safeDir });
   });
 
-  function requireBackup(filename: string, locator: FindBackupOptions = {}): string {
+  async function resolveBackupForRoute(
+    filename: string,
+    locator: FindBackupOptions & { includeFiles?: boolean } = {},
+  ): Promise<{ path: string; cleanup: () => void; extraSanitizeDirs: string[] }> {
     if (!isValidBackupFilename(filename)) {
       throw new B4WorkError("VALIDATION", "Invalid backup filename");
     }
@@ -4637,21 +4644,104 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     } else if (!getBackupsDir(core.dbPath)) {
       throw new B4WorkError("VALIDATION", "Backups are not available for an in-memory database");
     }
-    const path = findBackup(core, filename, { ...locator, homeDir: options.backupHomeDir });
-    if (!path) throw new B4WorkError("NOT_FOUND", `Backup not found: ${filename}`);
-    return path;
+
+    // 1. Explicit local backup: fast synchronous local lookup, never touches remote mounts.
+    if (locator.source === "local") {
+      const localPath = findBackup(core, filename, {
+        source: "local",
+        homeDir: options.backupHomeDir,
+      });
+      if (!localPath) throw new B4WorkError("NOT_FOUND", `Backup not found: ${filename}`);
+      return { path: localPath, cleanup: () => {}, extraSanitizeDirs: [] };
+    }
+
+    // 2. Unspecified source & computerName: prefer local backups first (zero remote I/O).
+    if (locator.source === undefined && locator.computerName === undefined) {
+      const localPath = findBackup(core, filename, {
+        source: "local",
+        homeDir: options.backupHomeDir,
+      });
+      if (localPath) {
+        return { path: localPath, cleanup: () => {}, extraSanitizeDirs: [] };
+      }
+    }
+
+    // 3. Remote lookup (`source: "folder"`, `source: "offsite"`, or off-site fallback):
+    //    Guard hanging folders immediately and stage reads inside the isolated killable worker
+    //    so a slow or hung cloud mount never blocks the daemon's main thread or libuv pool.
+    let rawDir: string;
+    let isBrowseDir = false;
+    let preferredComputerName: string | null | undefined;
+    if (locator.source === "folder") {
+      rawDir = locator.dir?.trim() ?? "";
+      isBrowseDir = true;
+    } else {
+      let offsiteConfig: ReturnType<B4WorkCore["getBackupOffsiteConfig"]> | null = null;
+      try {
+        offsiteConfig = core.getBackupOffsiteConfig();
+      } catch {
+        offsiteConfig = null;
+      }
+      if (!offsiteConfig?.dir) {
+        throw new B4WorkError("NOT_FOUND", `Backup not found: ${filename}`);
+      }
+      rawDir = offsiteConfig.dir;
+      preferredComputerName = offsiteConfig.computerName;
+    }
+
+    if (isOffsiteFolderHanging(rawDir, options.backupHomeDir)) {
+      throw new B4WorkError("VALIDATION", OFFSITE_NOT_ANSWERING_MESSAGE);
+    }
+
+    const stageDir = mkdtempSync(join(tmpdir(), "b4work-stage-"));
+    const cleanup = () => {
+      try {
+        rmSync(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // Ignore cleanup races
+      }
+    };
+    try {
+      const existingLocalFiles =
+        locator.includeFiles && core.filesDir && existsSync(core.filesDir)
+          ? readdirSync(core.filesDir)
+          : undefined;
+      const staged = await runOffsiteStageBackupInWorker({
+        rawDir,
+        isBrowseDir,
+        filename,
+        computerName: locator.computerName,
+        preferredComputerName,
+        stageDir,
+        includeFiles: locator.includeFiles,
+        targetFilesDir: locator.includeFiles ? (core.filesDir ?? undefined) : undefined,
+        existingLocalFiles,
+        dbPath: core.dbPath,
+        homeDir: options.backupHomeDir,
+      });
+      return {
+        path: staged.stagedPath,
+        cleanup,
+        extraSanitizeDirs: [stageDir, staged.resolvedDir],
+      };
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
   }
 
   function sanitizeVerificationResponse(
     filename: string,
     targetPath: string,
-    dir: string | undefined,
+    dirsToStrip: readonly (string | undefined)[],
     verification: ReturnType<typeof verifySqliteBackup>,
   ) {
     // Never expose absolute host filesystem paths in filePath or error messages
     const sanitizedErrors = verification.errors.map((e) => {
       let clean = e.replaceAll(targetPath, filename).replaceAll(dirname(targetPath), "backups");
-      if (dir) clean = clean.replaceAll(dir, "backups");
+      for (const dir of dirsToStrip) {
+        if (dir) clean = clean.replaceAll(dir, "backups");
+      }
       return clean;
     });
     return {
@@ -4661,7 +4751,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     };
   }
 
-  app.get("/api/backups/:filename/verify", (c) => {
+  app.get("/api/backups/:filename/verify", async (c) => {
     const filename = c.req.param("filename");
     const rawSource = c.req.query("source");
     const source = rawSource ? BackupSourceSchema.parse(rawSource) : undefined;
@@ -4669,11 +4759,20 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const computerName =
       rawComputer === undefined ? undefined : rawComputer.length > 0 ? rawComputer : null;
     const dir = c.req.query("dir") || undefined;
-    const targetPath = requireBackup(filename, { source, computerName, dir });
-    const verification = verifySqliteBackup(targetPath, { dbPath: core.dbPath });
-    return c.json({
-      verification: sanitizeVerificationResponse(filename, targetPath, dir, verification),
-    });
+    const resolved = await resolveBackupForRoute(filename, { source, computerName, dir });
+    try {
+      const verification = verifySqliteBackup(resolved.path, { dbPath: core.dbPath });
+      return c.json({
+        verification: sanitizeVerificationResponse(
+          filename,
+          resolved.path,
+          [dir, ...resolved.extraSanitizeDirs],
+          verification,
+        ),
+      });
+    } finally {
+      resolved.cleanup();
+    }
   });
 
   app.post("/api/backups/:filename/verify", async (c) => {
@@ -4690,14 +4789,23 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           ? rawComputer
           : null;
     const dir = body.dir ?? (c.req.query("dir") || undefined);
-    const targetPath = requireBackup(filename, { source, computerName, dir });
-    const verification = verifySqliteBackup(targetPath, {
-      password: body.password,
-      dbPath: core.dbPath,
-    });
-    return c.json({
-      verification: sanitizeVerificationResponse(filename, targetPath, dir, verification),
-    });
+    const resolved = await resolveBackupForRoute(filename, { source, computerName, dir });
+    try {
+      const verification = verifySqliteBackup(resolved.path, {
+        password: body.password,
+        dbPath: core.dbPath,
+      });
+      return c.json({
+        verification: sanitizeVerificationResponse(
+          filename,
+          resolved.path,
+          [dir, ...resolved.extraSanitizeDirs],
+          verification,
+        ),
+      });
+    } finally {
+      resolved.cleanup();
+    }
   });
 
   app.post("/api/backups/:filename/restore", async (c) => {
@@ -4714,7 +4822,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           ? rawComputer
           : null;
     const dir = body.dir ?? (c.req.query("dir") || undefined);
-    const targetPath = requireBackup(filename, { source, computerName, dir });
+    const resolved = await resolveBackupForRoute(filename, {
+      source,
+      computerName,
+      dir,
+      includeFiles: true,
+    });
     let resumeEmail: (() => void) | undefined;
     let resumeT3: (() => void) | undefined;
     try {
@@ -4726,7 +4839,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           resumeT3 = fn;
         }),
       ]);
-      const { counts, notBroughtAlong } = await core.restoreBackup(targetPath, {
+      const { counts, notBroughtAlong } = await core.restoreBackup(resolved.path, {
         backupComputerName: computerName || null,
         password: body.password,
       });
@@ -4736,6 +4849,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     } finally {
       resumeT3?.();
       resumeEmail?.();
+      resolved.cleanup();
     }
   });
 
