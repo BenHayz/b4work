@@ -9,7 +9,7 @@ import {
   type ModuleId,
   shiftDateKey,
 } from "@b4work/contracts";
-import { habitTargetForWeek } from "@b4work/contracts/habits";
+import { effectiveHabitBreaks, habitTargetForWeek, isDateOnBreak } from "@b4work/contracts/habits";
 import {
   dateKeysInRange,
   MAX_METRICS_DAYS,
@@ -263,7 +263,7 @@ function countHabitDays(
          AND h.archived_at IS NULL
          AND (h.space_id IS NULL OR s.deleted_at IS NULL)
          ${sp.sql}
-       ORDER BY h.created_at ASC`,
+       ORDER BY CASE WHEN h.position = '' THEN 1 ELSE 0 END, h.position ASC, h.created_at ASC, h.rowid ASC`,
     )
     .all(...sp.params) as unknown as HabitRow[];
 
@@ -313,14 +313,16 @@ function countHabitDays(
 
   const metricsHabits: MetricsHabit[] = habits.map((habit) => {
     const { id, title, color, spaceId: habitSpaceId, createdAt } = habit;
+    // It is only expected since it began, which can be before someone wrote it down here
     const added = getLocalDateKey(new Date(createdAt));
     const firstDone = firstByHabit.get(id) ?? added;
     const began = firstDone < added ? firstDone : added;
+    const archiveDay = habit.archivedAt ? getLocalDateKey(new Date(habit.archivedAt)) : null;
+    const breaks = effectiveHabitBreaks(habit, archiveDay);
 
+    let activeDays = 0;
     let plannedSum = 0;
-    if (habit.targetHistory.length === 0) {
-      // Fast O(log D) / O(1) path when target never changed
-      let activeDays = 0;
+    if (habit.targetHistory.length === 0 && breaks.length === 0) {
       if (began <= from) {
         activeDays = dateKeys.length;
       } else if (began <= to) {
@@ -331,7 +333,10 @@ function countHabitDays(
       plannedSum = activeDays * habit.targetPerWeek;
     } else {
       for (const dk of dateKeys) {
-        if (dk >= began) plannedSum += habitTargetForWeek(habit, dk);
+        if (dk >= began && !isDateOnBreak(breaks, dk)) {
+          activeDays += 1;
+          plannedSum += habitTargetForWeek(habit, dk);
+        }
       }
     }
 
@@ -341,7 +346,7 @@ function countHabitDays(
       color,
       spaceId: habitSpaceId,
       daysDone: doneByHabit.get(id) ?? 0,
-      daysPlanned: Math.max(1, Math.round(plannedSum / 7)),
+      daysPlanned: activeDays === 0 ? 0 : Math.max(1, Math.round(plannedSum / 7)),
     };
   });
 

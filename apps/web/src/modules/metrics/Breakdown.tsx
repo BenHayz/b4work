@@ -46,9 +46,19 @@ export function EachHabit(props: {
       bars={props.habits.map(({ id, title, color, daysDone, daysPlanned }) => ({
         key: id,
         name: <WithDot color={color} name={title} />,
-        parts: [{ value: Math.min(daysDone, daysPlanned), color: "bg-accent" }],
-        full: daysPlanned,
-        text: `${daysDone} of ${countOf(daysPlanned, "day")}`,
+        parts: [
+          {
+            value: daysPlanned > 0 ? Math.min(daysDone, daysPlanned) : daysDone,
+            color: "bg-accent",
+          },
+        ],
+        full: Math.max(daysPlanned, daysDone),
+        text:
+          daysPlanned === 0 && daysDone === 0
+            ? "On break"
+            : daysPlanned === 0
+              ? countOf(daysDone, "day")
+              : `${daysDone} of ${countOf(daysPlanned, "day")}`,
       }))}
     />
   );

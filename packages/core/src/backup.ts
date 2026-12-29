@@ -44,7 +44,7 @@ import {
   type UnencryptedOffsiteSummary,
   type UserPageTemplate,
 } from "@b4work/contracts";
-import { describeHowOften } from "@b4work/contracts/habits";
+import { describeHowOften, formatHabitAmount } from "@b4work/contracts/habits";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
 import {
   type BackupEncryptionKeyRecord,
@@ -1655,7 +1655,7 @@ export interface WorkspaceJsonExport {
   pageRevisions?: ReturnType<B4WorkCore["listAllPageRevisionsForExport"]>;
   habits: Array<{
     habit: ReturnType<B4WorkCore["listHabits"]>[number]["habit"];
-    entries: Array<{ dateKey: string; completed: boolean; note: string }>;
+    entries: Array<{ dateKey: string; completed: boolean; value?: number | null; note: string }>;
   }>;
   focusSessions: FocusSession[];
   standingOrders: StandingOrder[];
@@ -1817,9 +1817,12 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
   } else {
     for (const h of data.habits) {
       const doneCount = h.entries.filter((e) => e.completed).length;
-      lines.push(
-        `- **${h.habit.title}** (${describeHowOften(h.habit.targetPerWeek).toLowerCase()}, done on ${doneCount} ${doneCount === 1 ? "day" : "days"})`,
-      );
+      const parts = [describeHowOften(h.habit.targetPerWeek).toLowerCase()];
+      if (h.habit.dailyTarget !== null) {
+        parts.push(`${formatHabitAmount(h.habit.dailyTarget, h.habit.unit)}/day`);
+      }
+      parts.push(`done on ${doneCount} ${doneCount === 1 ? "day" : "days"}`);
+      lines.push(`- **${h.habit.title}** (${parts.join(", ")})`);
     }
     lines.push("");
   }

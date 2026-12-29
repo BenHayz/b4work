@@ -10,7 +10,7 @@ import { useSettled } from "../../lib/useSettled.ts";
 
 /** What someone sets with the buttons below the text. The same words in the text win over them. */
 export interface Filters {
-  type: "all" | "item" | "page";
+  type: "all" | "item" | "page" | "habit";
   isOpenOnly: boolean;
   /** Only what is in the Space whose page is open. */
   isHereOnly: boolean;
@@ -28,6 +28,7 @@ export function useReadSearch(bootstrap: BootstrapPayload) {
     const options = {
       allowAgent: isModuleOnAnywhere(bootstrap, "agents"),
       allowPages: isModuleOnAnywhere(bootstrap, "pages"),
+      allowHabits: isModuleOnAnywhere(bootstrap, "habits"),
     };
     return (typed: string) => parseSearchQuery(typed, spaces, bootstrap.labels, options);
   }, [bootstrap]);

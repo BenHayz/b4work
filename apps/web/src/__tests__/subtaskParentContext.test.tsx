@@ -267,7 +267,7 @@ describe("Subtasks show their parent and Space filters/search find them (#146)",
     fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
     const searchInput = await screen.findByRole("combobox");
     fireEvent.change(searchInput, { target: { value: "helpers" } });
-    const foundGroup = await screen.findByRole("group", { name: "Items and pages" });
+    const foundGroup = await screen.findByRole("group", { name: "Items, pages and habits" });
     const museumOpt = await within(foundGroup).findByRole("option", {
       name: /Book helpers, part of Museum event/,
     });

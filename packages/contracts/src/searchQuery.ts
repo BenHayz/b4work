@@ -9,7 +9,7 @@ import type {
 import { normalizeLabelName } from "./labels.ts";
 import { capitalize } from "./words.ts";
 
-export type SearchEntityFilter = "all" | "item" | "page";
+export type SearchEntityFilter = "all" | "item" | "page" | "habit";
 export type SearchStatusFilter = "all" | "open" | "done";
 export type SearchWaitingFilter = WaitingOn | "any" | "none";
 
@@ -53,7 +53,7 @@ export interface ParsedSearchQuery {
   textQuery: string;
   spaceId?: string | null;
   spaceIds?: Array<string | null>;
-  entityType?: "item" | "page";
+  entityType?: "item" | "page" | "habit";
   status?: "open" | "done";
   statusGroups?: StatusGroup[];
   priority?: ItemPriority;
@@ -259,7 +259,7 @@ function pushUnique<T>(list: T[], value: T): void {
  *
  * Supported operators (case-insensitive):
  * - `in:<slug|name|none>` / `space:<slug|name|none>` (repeatable)
- * - `type:item|items|page|pages`
+ * - `type:item|items|page|pages|habit|habits`
  * - `is:open|done|completed|closed|started|in-progress|todo|backlog|canceled|blocked|unblocked|unscheduled|quick`
  * - `status:backlog|for-later|todo|in-progress|started|done|canceled`
  * - `p:urgent|high|medium|low|none` / `priority:...` / `p1..p4` (repeatable)
@@ -276,14 +276,15 @@ export function parseSearchQuery(
   raw: string,
   spaces: readonly SearchSpaceOption[] = [],
   labels: readonly SearchLabelOption[] = [],
-  options: { allowAgent?: boolean; allowPages?: boolean } = {},
+  options: { allowAgent?: boolean; allowPages?: boolean; allowHabits?: boolean } = {},
 ): ParsedSearchQuery {
   const allowAgent = options.allowAgent !== false;
   const allowPages = options.allowPages !== false;
+  const allowHabits = options.allowHabits !== false;
   const tokens = raw.trim().split(/\s+/).filter(Boolean);
 
   const spaceIds: Array<string | null> = [];
-  let entityType: "item" | "page" | undefined;
+  let entityType: "item" | "page" | "habit" | undefined;
   let status: "open" | "done" | undefined;
   const statusGroups: StatusGroup[] = [];
   const priorities: ItemPriority[] = [];
@@ -360,6 +361,11 @@ export function parseSearchQuery(
         if ((val === "page" || val === "pages" || val === "doc" || val === "docs") && allowPages) {
           entityType = "page";
           chips.push({ key: "entityType", label: "Pages", rawToken: tok });
+          continue;
+        }
+        if ((val === "habit" || val === "habits") && allowHabits) {
+          entityType = "habit";
+          chips.push({ key: "entityType", label: "Habits", rawToken: tok });
           continue;
         }
       }

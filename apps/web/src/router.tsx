@@ -169,6 +169,8 @@ interface RootSearch {
   heading?: string;
   view?: string;
   cycle?: string;
+  habit?: string;
+  habitDate?: string;
   savedView?: string;
   date?: string;
   section?: string;
@@ -539,6 +541,8 @@ function ModuleRouteHost(props: { moduleId: ModuleId }) {
           selectedDateKey={props.moduleId === "today" ? search.date : undefined}
           onChangeDateKey={handleChangeDateKey}
           selectedView={search.view}
+          selectedHabitId={props.moduleId === "habits" ? search.habit : undefined}
+          selectedHabitDate={props.moduleId === "habits" ? search.habitDate : undefined}
         />
       </Suspense>
     </ErrorBoundary>
@@ -614,8 +618,20 @@ function SpaceRoutePage() {
     void navigate({
       to: ".",
       search: (prev: Record<string, unknown>) => {
-        const { cycle, date: _removedDate, savedView: _removedSavedView, ...rest } = prev;
-        return { ...rest, ...(viewId === "cycles" ? { cycle } : {}), view: viewId };
+        const {
+          cycle,
+          habit,
+          habitDate,
+          date: _removedDate,
+          savedView: _removedSavedView,
+          ...rest
+        } = prev;
+        return {
+          ...rest,
+          ...(viewId === "cycles" ? { cycle } : {}),
+          ...(viewId === "habits" ? { habit, habitDate } : {}),
+          view: viewId,
+        };
       },
       ...options,
     });
@@ -636,6 +652,8 @@ function SpaceRoutePage() {
           dailyCapacityMinutes={bootstrap.dailyCapacityMinutes ?? null}
           initialView={search.view}
           initialCycleId={search.cycle}
+          initialHabitId={search.habit}
+          initialHabitDate={search.habitDate}
           initialSavedViewId={search.savedView}
           onSavedViewApplied={handleSavedViewApplied}
           onChangeView={handleChangeView}
@@ -829,6 +847,11 @@ const rootRoute = createRootRoute({
       typeof search.heading === "string" && search.heading.length > 0 ? search.heading : undefined,
     view: typeof search.view === "string" && search.view.length > 0 ? search.view : undefined,
     cycle: typeof search.cycle === "string" && search.cycle.length > 0 ? search.cycle : undefined,
+    habit: typeof search.habit === "string" && search.habit.length > 0 ? search.habit : undefined,
+    habitDate:
+      typeof search.habitDate === "string" && isValidCalendarDateKey(search.habitDate)
+        ? search.habitDate
+        : undefined,
     savedView:
       typeof search.savedView === "string" && search.savedView.length > 0
         ? search.savedView

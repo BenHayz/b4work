@@ -889,8 +889,13 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
   let explicitEntityType: SearchEntityFilter | undefined;
   if (args.entityType !== undefined) {
     const lowerType = args.entityType.trim().toLowerCase();
-    if (lowerType !== "all" && lowerType !== "item" && lowerType !== "page") {
-      io.stderr(`Invalid --type "${args.entityType}". Expected: item or page.\n`);
+    if (
+      lowerType !== "all" &&
+      lowerType !== "item" &&
+      lowerType !== "page" &&
+      lowerType !== "habit"
+    ) {
+      io.stderr(`Invalid --type "${args.entityType}". Expected: item, page, or habit.\n`);
       return 1;
     }
     explicitEntityType = lowerType;
@@ -935,7 +940,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
 
   if (!rawQuery && !hasCliFilter) {
     io.stderr(
-      'Usage: b4work search ["<query>"] [--space <name|none>] [--type item|page] [--open|--done] [--priority urgent|high|medium|low|none] [--waiting me|agent|other|date|any|none] [--limit N] [--json]\n',
+      'Usage: b4work search ["<query>"] [--space <name|none>] [--type item|page|habit] [--open|--done] [--priority urgent|high|medium|low|none] [--waiting me|agent|other|date|any|none] [--limit N] [--json]\n',
     );
     return 1;
   }
@@ -1011,6 +1016,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
     labels: ReadonlyArray<{ id: string; name: string; spaceId: string | null }>,
     allowAgent: boolean,
     allowPages: boolean,
+    allowHabits: boolean,
   ): boolean => {
     for (const s of spaces) spaceNameById.set(s.id, s.name);
     for (const l of labels) labelNameById.set(l.id, l.name);
@@ -1027,6 +1033,7 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
     const parsed = parseSearchQuery(rawQuery, spaces, scopedLabels, {
       allowAgent,
       allowPages,
+      allowHabits,
     });
 
     textQuery = parsed.textQuery;
@@ -1082,8 +1089,11 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         ? conn.nonDisabledModules.includes("agents")
         : true;
       const allowPages = conn.nonDisabledModules ? conn.nonDisabledModules.includes("pages") : true;
+      const allowHabits = conn.nonDisabledModules
+        ? conn.nonDisabledModules.includes("habits")
+        : true;
 
-      if (!computeEffectiveQuery(spaceOpts, labelOpts, allowAgent, allowPages)) {
+      if (!computeEffectiveQuery(spaceOpts, labelOpts, allowAgent, allowPages, allowHabits)) {
         return 1;
       }
 
@@ -1148,8 +1158,11 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
       const allowPages =
         (effectiveMods.find((m) => m.manifest.id === "pages")?.globalMode ?? "disabled") !==
         "disabled";
+      const allowHabits =
+        (effectiveMods.find((m) => m.manifest.id === "habits")?.globalMode ?? "disabled") !==
+        "disabled";
 
-      if (!computeEffectiveQuery(spaceOpts, labelOpts, allowAgent, allowPages)) {
+      if (!computeEffectiveQuery(spaceOpts, labelOpts, allowAgent, allowPages, allowHabits)) {
         return 1;
       }
 
@@ -1255,13 +1268,22 @@ export async function runSearchCommand(args: SearchCommandArgs): Promise<number>
         lines.push(
           `  - [${mark}] [${r.id.slice(0, 6)}] [item]${prioTag} ${titleWithParent}${fmtSpace(r.spaceId, r.spaceArchived)}${waitTag}`,
         );
+      } else if (r.entityType === "habit") {
+        const archTag = r.archived ? " [archived]" : "";
+        lines.push(`  - [${r.id.slice(0, 6)}] [habit] ${r.title}${fmtSpace(r.spaceId)}${archTag}`);
       } else {
         lines.push(
           `  - [${r.id.slice(0, 6)}] [page] ${r.title}${fmtSpace(r.spaceId, r.spaceArchived)}`,
         );
       }
       if (r.snippet) {
-        lines.push(`      ${r.matchSource === "comment" ? "In a comment: " : ""}${r.snippet}`);
+        const prefix =
+          r.matchSource === "comment"
+            ? "In a comment: "
+            : r.matchSource === "habit_note" && r.dateKey
+              ? `${formatHumanDateKey(r.dateKey)}: `
+              : "";
+        lines.push(`      ${prefix}${r.snippet}`);
       }
     }
   }
