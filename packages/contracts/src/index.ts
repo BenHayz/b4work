@@ -1873,7 +1873,11 @@ export const HabitBreakSchema = z
   });
 export type HabitBreak = z.infer<typeof HabitBreakSchema>;
 
-export const HabitDailyTargetSchema = z.number().positive().max(1_000_000);
+export const MIN_HABIT_DAILY_TARGET = 0.01;
+export const HabitDailyTargetSchema = z
+  .number()
+  .min(MIN_HABIT_DAILY_TARGET, "Daily amount must be at least 0.01")
+  .max(1_000_000);
 export const HabitEntryValueSchema = z.number().nonnegative().max(1_000_000);
 export const HabitUnitSchema = z.string().trim().max(32);
 

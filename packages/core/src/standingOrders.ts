@@ -12,6 +12,7 @@ import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { getHabit } from "./habits.ts";
 import { mapStandingOrderRow, type StandingOrderRow } from "./mappers.ts";
+import { getAgentAccess } from "./modules.ts";
 import { findSpaceMoveDrops } from "./proposalAffected.ts";
 
 const ALLOWED_COMMAND_SET = new Set<string>(STANDING_ORDER_ALLOWED_COMMANDS);
@@ -380,7 +381,17 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
     ) {
       const targetId = typeof payload.id === "string" ? payload.id : null;
       const existing = targetId ? ctx.getItem(targetId) : null;
-      if (existing && payload.spaceId !== existing.spaceId) {
+      if (!existing) {
+        return false;
+      }
+      if (payload.spaceId !== existing.spaceId) {
+        const access = getAgentAccess(ctx);
+        if (
+          access.requiresApprovalFor(existing.spaceId) ||
+          access.accessLevelFor(existing.spaceId) !== access.accessLevelFor(payload.spaceId)
+        ) {
+          return false;
+        }
         const drops = findSpaceMoveDrops(ctx, [existing], payload.spaceId, {
           explicitCycleId: typeof payload.cycleId === "string",
           explicitProjectId: typeof payload.projectId === "string",
@@ -397,21 +408,29 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
     }
     const targetId = typeof payload.id === "string" ? payload.id : null;
     const targetPage = targetId ? ctx.getPage(targetId) : null;
+    if (!targetPage || targetPage.kind === "daily_log") {
+      return false;
+    }
     if (
       typeof payload.expectedVersion === "number" &&
-      (!targetPage || targetPage.version !== payload.expectedVersion)
+      targetPage.version !== payload.expectedVersion
+    ) {
+      return false;
+    }
+    if (payload.spaceId !== undefined && payload.spaceId !== targetPage.spaceId) {
+      return false;
+    }
+    const isNonEmpty = targetPage.contentMd.trim().length > 0;
+    if (
+      payload.linkedItemId !== undefined &&
+      payload.linkedItemId !== targetPage.linkedItemId &&
+      isNonEmpty
     ) {
       return false;
     }
     const hasContentOrTitle = payload.contentMd !== undefined || payload.title !== undefined;
-    if (hasContentOrTitle) {
-      if (
-        !targetPage ||
-        targetPage.kind === "daily_log" ||
-        targetPage.contentMd.trim().length > 0
-      ) {
-        return false;
-      }
+    if (hasContentOrTitle && isNonEmpty) {
+      return false;
     }
   }
   if (proposal.commandId === "habits.log") {

@@ -18,6 +18,7 @@ import {
   nextOccurrenceForItem,
   normalizeItemLinkKey,
   normalizeStartTime,
+  type Page,
   type PlanItemEdit,
   PlanItemEditSchema,
   type Proposal,
@@ -35,13 +36,15 @@ import {
   readSpaceAgentInstructions,
   readSpaceTargetDate,
   reconcileScheduleAndWaiting,
+  type Space,
   STANDING_ORDER_ALLOWED_COMMANDS,
+  type StatusGroup,
   type WaitingOn,
 } from "@b4work/contracts";
-import { STATUS_KINDS } from "@b4work/contracts/statuses";
+import { STATUS_KINDS, subtaskStatusName } from "@b4work/contracts/statuses";
 import { countOf } from "@b4work/contracts/words";
 import { findInProgressTransitionStatusId } from "./agentWork.ts";
-import type { CoreContext, MutationOptions } from "./context.ts";
+import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { waitingOnAfterLater } from "./deadlines.ts";
 import { readItemEmailMeta } from "./emailText.ts";
 import { B4WorkError } from "./errors.ts";
@@ -60,11 +63,13 @@ import {
 } from "./fieldChanges.ts";
 import { createItemUpdateEffects } from "./items.ts";
 import { deepEqual, mapProposalRow, type ProposalRow, safeJsonParse } from "./mappers.ts";
+import { type AgentAccess, getAgentAccess } from "./modules.ts";
 import { markdownToPlainText } from "./plainText.ts";
 import {
   classifyItemUpdateAction,
   describeAffectedItems,
   describeProposalNotes,
+  isSpaceInAgentScope,
   readPayloadIds,
 } from "./proposalAffected.ts";
 import { getFieldDefinition, listSpaces, parseSpaceItemTemplates } from "./spaces.ts";
@@ -167,6 +172,36 @@ function proposalTouchesSpace(ctx: CoreContext, proposalId: string, spaceId: str
   return Boolean(row);
 }
 
+function getArchivedSpaceIds(ctx: CoreContext): Set<string> {
+  const rows = ctx.conn.db
+    .prepare("SELECT id FROM spaces WHERE deleted_at IS NULL AND archived_at IS NOT NULL")
+    .all() as Array<{ id: string }>;
+  return new Set(rows.map((r) => r.id));
+}
+
+function isProposalAccessibleForAgents(
+  ctx: CoreContext,
+  proposal: Pick<Proposal, "spaceId" | "commandId" | "payload" | "basedOnItemId">,
+  access: AgentAccess,
+): boolean {
+  const spaceIds = resolveProposalSpaceIds(ctx, proposal);
+  return spaceIds.length > 0 && spaceIds.every((sid) => access.canAccessSpace(sid));
+}
+
+function proposalTouchesArchivedSpace(
+  ctx: CoreContext,
+  proposal: Pick<Proposal, "spaceId" | "commandId" | "payload">,
+  archivedSpaceIds: ReadonlySet<string>,
+): boolean {
+  if (archivedSpaceIds.size === 0) return false;
+  const spaceIds = resolveProposalSpaceIds(ctx, {
+    spaceId: proposal.spaceId,
+    commandId: proposal.commandId,
+    payload: proposal.payload,
+  });
+  return spaceIds.some((sid) => sid !== null && archivedSpaceIds.has(sid));
+}
+
 export function listProposals(
   ctx: CoreContext,
   filter: {
@@ -177,11 +212,16 @@ export function listProposals(
     limit?: number;
   } = {},
 ): Proposal[] {
+  const access = getAgentAccess(ctx);
+  if (access.globalMode === "disabled") return [];
+  if (filter.spaceId === null && !access.allowsGlobal) return [];
+  if (typeof filter.spaceId === "string" && !access.canAccessSpace(filter.spaceId)) return [];
+
   const clauses: string[] = ["(p.space_id IS NULL OR sp.deleted_at IS NULL)"];
   const params: Array<string | number | null> = [];
 
   // Where agents were switched off, nobody can answer their requests
-  const offIn = listSpaces(ctx).filter(({ id }) => !ctx.isModuleEnabled("agents", id));
+  const offIn = listSpaces(ctx).filter(({ id }) => !access.canAccessSpace(id));
   if (offIn.length > 0) {
     clauses.push(`(p.space_id IS NULL OR p.space_id NOT IN (${offIn.map(() => "?").join(", ")}))`);
     params.push(...offIn.map(({ id }) => id));
@@ -189,6 +229,9 @@ export function listProposals(
   if (filter.status && filter.status !== "all") {
     clauses.push("p.status = ?");
     params.push(filter.status);
+    if (filter.status === "pending") {
+      clauses.push("(p.space_id IS NULL OR sp.archived_at IS NULL)");
+    }
   }
   if (filter.spaceId !== undefined) {
     if (filter.spaceId === null) {
@@ -270,61 +313,90 @@ export function listProposals(
 
   const where = `WHERE ${clauses.join(" AND ")}`;
   const limit = Math.max(1, Math.min(filter.limit ?? 50, 200));
+  const archivedSpaceIds = getArchivedSpaceIds(ctx);
+  const stmt = ctx.conn.db.prepare(
+    `SELECT p.*
+     FROM proposals p
+     LEFT JOIN spaces sp ON sp.id = p.space_id
+     ${where}
+     ORDER BY CASE p.status WHEN 'pending' THEN 0 ELSE 1 END ASC, COALESCE(p.resolved_at, p.created_at) DESC, p.created_at DESC
+     LIMIT ? OFFSET ?`,
+  );
+
+  const visible: Proposal[] = [];
+  const chunkSize = Math.max(limit * 2, 100);
+  let offset = 0;
+  while (visible.length < limit) {
+    const rows = stmt.all(...params, chunkSize, offset) as unknown as ProposalRow[];
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      const proposal = mapProposalRow(row);
+      if (!isProposalAccessibleForAgents(ctx, proposal, access)) continue;
+      if (
+        proposal.status === "pending" &&
+        proposalTouchesArchivedSpace(ctx, proposal, archivedSpaceIds)
+      ) {
+        continue;
+      }
+      visible.push(proposal);
+      if (visible.length >= limit) break;
+    }
+    if (rows.length < chunkSize) break;
+    offset += rows.length;
+  }
+
+  return visible;
+}
+
+export function countWaitingProposalsForSpace(ctx: CoreContext, spaceId: string): number {
+  const access = getAgentAccess(ctx);
+  if (!access.canAccessSpace(spaceId)) return 0;
+  const archivedSpaceIds = getArchivedSpaceIds(ctx);
+  if (archivedSpaceIds.has(spaceId)) return 0;
+
+  const match = proposalSpaceMatchClause(spaceId);
   const rows = ctx.conn.db
     .prepare(
       `SELECT p.*
        FROM proposals p
        LEFT JOIN spaces sp ON sp.id = p.space_id
-       ${where}
-       ORDER BY CASE p.status WHEN 'pending' THEN 0 ELSE 1 END ASC, COALESCE(p.resolved_at, p.created_at) DESC, p.created_at DESC
-       LIMIT ?`,
+       WHERE p.status = 'pending'
+         AND (p.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
+         AND ${match.clause}`,
     )
-    .all(...params, limit) as unknown as ProposalRow[];
-
-  return rows.map(mapProposalRow);
-}
-
-export function countWaitingProposalsForSpace(ctx: CoreContext, spaceId: string): number {
-  if (!ctx.isModuleEnabled("agents", spaceId)) return 0;
-  const clauses: string[] = [
-    "p.status = 'pending'",
-    "(p.space_id IS NULL OR sp.deleted_at IS NULL)",
-  ];
-  const params: Array<string | null> = [];
-  const offIn = listSpaces(ctx).filter(({ id }) => !ctx.isModuleEnabled("agents", id));
-  if (offIn.length > 0) {
-    clauses.push(`(p.space_id IS NULL OR p.space_id NOT IN (${offIn.map(() => "?").join(", ")}))`);
-    params.push(...offIn.map(({ id }) => id));
+    .all(...match.params) as unknown as ProposalRow[];
+  let waiting = 0;
+  for (const row of rows) {
+    const proposal = mapProposalRow(row);
+    if (!isProposalAccessibleForAgents(ctx, proposal, access)) continue;
+    if (proposalTouchesArchivedSpace(ctx, proposal, archivedSpaceIds)) continue;
+    waiting += 1;
   }
-  const match = proposalSpaceMatchClause(spaceId);
-  clauses.push(match.clause);
-  params.push(...match.params);
-  const { waiting } = ctx.conn.db
-    .prepare(
-      `SELECT COUNT(*) AS waiting
-       FROM proposals p
-       LEFT JOIN spaces sp ON sp.id = p.space_id
-       WHERE ${clauses.join(" AND ")}`,
-    )
-    .get(...params) as { waiting: number };
   return waiting;
 }
 
 /** How many requests a person can answer now. */
 export function countWaitingProposals(ctx: CoreContext): number {
-  if (!ctx.isModuleEnabled("agents")) return 0;
+  const access = getAgentAccess(ctx);
+  if (access.globalMode === "disabled") return 0;
+  const archivedSpaceIds = getArchivedSpaceIds(ctx);
   const rows = ctx.conn.db
     .prepare(
-      `SELECT p.space_id AS spaceId, COUNT(*) AS count
+      `SELECT p.*
        FROM proposals p
        LEFT JOIN spaces sp ON sp.id = p.space_id
-       WHERE p.status = 'pending' AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
-       GROUP BY p.space_id`,
+       WHERE p.status = 'pending'
+         AND (p.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))`,
     )
-    .all() as Array<{ spaceId: string | null; count: number }>;
-  return rows
-    .filter(({ spaceId }) => ctx.isModuleEnabled("agents", spaceId))
-    .reduce((total, { count }) => total + count, 0);
+    .all() as unknown as ProposalRow[];
+  let total = 0;
+  for (const row of rows) {
+    const proposal = mapProposalRow(row);
+    if (!isProposalAccessibleForAgents(ctx, proposal, access)) continue;
+    if (proposalTouchesArchivedSpace(ctx, proposal, archivedSpaceIds)) continue;
+    total += 1;
+  }
+  return total;
 }
 
 export function listAllProposalsForExport(ctx: CoreContext): Proposal[] {
@@ -489,6 +561,49 @@ function proposalSetsSpaceInstructions(
   return false;
 }
 
+function computeDerivedTaint(
+  ctx: CoreContext,
+  input: Pick<CreateProposalInput, "tainted" | "payload" | "basedOnItemId">,
+): boolean {
+  const payload = input.payload ?? {};
+  const basedOnItemId = input.basedOnItemId ?? null;
+  return (
+    Boolean(input.tainted) ||
+    derivesTaintFromPayload(ctx, payload) ||
+    derivesTaintFromSource(ctx, basedOnItemId)
+  );
+}
+
+function assertIdempotencyReplayMatches(
+  existing: Proposal,
+  expected: {
+    idempotencyKey: string;
+    commandId: string;
+    payload: Record<string, unknown>;
+    requestedBy: string;
+    spaceId: string | null;
+    basedOnItemId: string | null;
+    derivedTainted: boolean;
+  },
+): void {
+  if (
+    existing.commandId !== expected.commandId ||
+    !deepEqual(existing.payload, expected.payload) ||
+    existing.requestedBy !== expected.requestedBy ||
+    (existing.spaceId ?? null) !== (expected.spaceId ?? null) ||
+    (existing.basedOnItemId ?? null) !== (expected.basedOnItemId ?? null) ||
+    (!existing.tainted && expected.derivedTainted) ||
+    existing.status === "rejected" ||
+    existing.status === "failed" ||
+    existing.status === "expired"
+  ) {
+    throw new B4WorkError(
+      "CONFLICT",
+      `Idempotency key "${expected.idempotencyKey}" already used for a different or closed proposal`,
+    );
+  }
+}
+
 function buildPendingProposal(
   ctx: CoreContext,
   input: CreateProposalInput,
@@ -513,10 +628,7 @@ function buildPendingProposal(
   const now = ctx.nowIso();
   const requestedBy = input.requestedBy ?? options.actor?.id ?? "agent";
   const payload = input.payload ?? {};
-  const derivedTainted =
-    Boolean(input.tainted) ||
-    derivesTaintFromPayload(ctx, payload) ||
-    derivesTaintFromSource(ctx, basedOnItemId);
+  const derivedTainted = computeDerivedTaint(ctx, input);
   if (derivedTainted && proposalSetsSpaceInstructions(input.commandId, payload)) {
     throw new B4WorkError(
       "VALIDATION",
@@ -551,8 +663,13 @@ export function createProposal(
   options: MutationOptions = {},
 ): Proposal {
   return ctx.conn.transaction(() => {
-    const spaceId = input.spaceId ?? null;
-    ctx.assertModuleEnabled("agents", spaceId);
+    const resolvedSpaceId = input.spaceId ?? null;
+    ctx.assertModuleEnabled("agents", resolvedSpaceId);
+
+    const payload = input.payload ?? {};
+    const basedOnItemId = input.basedOnItemId ?? null;
+    const requestedBy = input.requestedBy ?? options.actor?.id ?? "agent";
+    const derivedTainted = computeDerivedTaint(ctx, input);
 
     if (input.idempotencyKey) {
       const dup = ctx.conn.db
@@ -560,16 +677,19 @@ export function createProposal(
         .get(input.idempotencyKey) as unknown as ProposalRow | undefined;
       if (dup) {
         const existing = mapProposalRow(dup);
-        if (
-          existing.commandId !== input.commandId ||
-          !deepEqual(existing.payload, input.payload ?? {}) ||
-          existing.status === "rejected" ||
-          existing.status === "failed"
-        ) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `Idempotency key "${input.idempotencyKey}" already used for a different or closed proposal`,
-          );
+        assertIdempotencyReplayMatches(existing, {
+          idempotencyKey: input.idempotencyKey,
+          commandId: input.commandId,
+          payload,
+          requestedBy,
+          spaceId: resolvedSpaceId,
+          basedOnItemId,
+          derivedTainted,
+        });
+        if (options.actor?.type === "agent") {
+          for (const sid of resolveProposalSpaceIds(ctx, existing)) {
+            ctx.assertAgentsAllowedForAgent(sid);
+          }
         }
         return existing;
       }
@@ -624,6 +744,7 @@ function findWaitingRequest(
   ctx: CoreContext,
   input: CreateProposalInput,
   options: MutationOptions,
+  derivedTainted: boolean,
 ): Proposal | null {
   const rows = ctx.conn.db
     .prepare(
@@ -636,14 +757,14 @@ function findWaitingRequest(
       input.spaceId ?? null,
     ) as unknown as ProposalRow[];
   const wantedBasedOn = input.basedOnItemId ?? null;
-  const same = rows
-    .map(mapProposalRow)
-    .find(
-      ({ payload, basedOnItemId }) =>
-        deepEqual(payload, input.payload ?? {}) && (basedOnItemId ?? null) === wantedBasedOn,
-    );
-  // Now it is known to come from outside, which the user has to see
-  return same && (same.tainted || !input.tainted) ? same : null;
+  const same = rows.map(mapProposalRow).find(
+    ({ payload, basedOnItemId, tainted }) =>
+      deepEqual(payload, input.payload ?? {}) &&
+      (basedOnItemId ?? null) === wantedBasedOn &&
+      // Now it is known to come from outside, which the user has to see
+      (tainted || !derivedTainted),
+  );
+  return same ?? null;
 }
 
 export interface SubmitProposalOptions extends MutationOptions {
@@ -675,8 +796,13 @@ export function submitProposal(
   options: SubmitProposalOptions = {},
 ): SubmitProposalResult {
   return ctx.conn.transaction(() => {
-    const spaceId = input.spaceId ?? null;
-    ctx.assertModuleEnabled("agents", spaceId);
+    const resolvedSpaceId = input.spaceId ?? null;
+    ctx.assertModuleEnabled("agents", resolvedSpaceId);
+
+    const payload = input.payload ?? {};
+    const basedOnItemId = input.basedOnItemId ?? null;
+    const requestedBy = input.requestedBy ?? options.actor?.id ?? "agent";
+    const derivedTainted = computeDerivedTaint(ctx, input);
 
     // Handle idempotency replay FIRST so duplicates never double-execute or consume rate budget!
     if (input.idempotencyKey) {
@@ -685,16 +811,19 @@ export function submitProposal(
         .get(input.idempotencyKey) as unknown as ProposalRow | undefined;
       if (dup) {
         const existing = mapProposalRow(dup);
-        if (
-          existing.commandId !== input.commandId ||
-          !deepEqual(existing.payload, input.payload ?? {}) ||
-          existing.status === "rejected" ||
-          existing.status === "failed"
-        ) {
-          throw new B4WorkError(
-            "CONFLICT",
-            `Idempotency key "${input.idempotencyKey}" already used for a different or closed proposal`,
-          );
+        assertIdempotencyReplayMatches(existing, {
+          idempotencyKey: input.idempotencyKey,
+          commandId: input.commandId,
+          payload,
+          requestedBy,
+          spaceId: resolvedSpaceId,
+          basedOnItemId,
+          derivedTainted,
+        });
+        if (options.actor?.type === "agent") {
+          for (const sid of resolveProposalSpaceIds(ctx, existing)) {
+            ctx.assertAgentsAllowedForAgent(sid);
+          }
         }
         const standingOrderId = existing.resolvedBy?.startsWith("standing_order:")
           ? existing.resolvedBy.slice("standing_order:".length)
@@ -720,19 +849,15 @@ export function submitProposal(
       }
     }
 
-    const waiting = findWaitingRequest(ctx, input, options);
-    if (waiting) {
-      return { proposal: waiting, autoApproved: false, standingOrderId: null, batchId: null };
-    }
-
     const { prevalidate = true, ...mutationOptions } = options;
 
+    const candidate = buildPendingProposal(ctx, input, mutationOptions);
+    const preMatchedOrder = findMatchingStandingOrder(ctx, candidate);
+    const willAutoApprove = Boolean(
+      preMatchedOrder && isStandingOrderWithinHourlyLimit(ctx, preMatchedOrder, ctx.nowIso()),
+    );
+
     if (prevalidate) {
-      const candidate = buildPendingProposal(ctx, input, mutationOptions);
-      const preMatchedOrder = findMatchingStandingOrder(ctx, candidate);
-      const willAutoApprove = Boolean(
-        preMatchedOrder && isStandingOrderWithinHourlyLimit(ctx, preMatchedOrder, ctx.nowIso()),
-      );
       const dryRunExecOptions: MutationOptions = {
         actor: { type: "agent", id: candidate.requestedBy },
         batchId: randomUUID(),
@@ -746,6 +871,13 @@ export function submitProposal(
       ctx.conn.dryRun(() => {
         executor(candidate, dryRunExecOptions);
       });
+    }
+
+    if (!input.idempotencyKey && !willAutoApprove) {
+      const waiting = findWaitingRequest(ctx, input, mutationOptions, candidate.tainted);
+      if (waiting) {
+        return { proposal: waiting, autoApproved: false, standingOrderId: null, batchId: null };
+      }
     }
 
     // Create proposal without attaching options.batchId to proposal.created so pending proposals
@@ -783,13 +915,19 @@ export function submitProposal(
             ? (result as Record<string, unknown>)
             : { value: result ?? null };
 
-        ctx.conn.db
+        const updateRes = ctx.conn.db
           .prepare(
             `UPDATE proposals
              SET status = 'executed', resolved_by = ?, result_json = ?, error = NULL, resolved_at = ?
              WHERE id = ? AND status = 'pending'`,
           )
           .run(resolvedBy, JSON.stringify(resultObj), now, proposal.id);
+        if (updateRes.changes !== 1) {
+          throw new B4WorkError(
+            "CONFLICT",
+            `"${proposal.title}" is no longer waiting for approval.`,
+          );
+        }
 
         ctx.recordEvent({
           options: {
@@ -825,7 +963,7 @@ export function submitProposal(
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const now = ctx.nowIso();
-      ctx.conn.db
+      const failRes = ctx.conn.db
         .prepare(
           `UPDATE proposals
            SET status = 'failed', resolved_by = ?, error = ?, resolved_at = ?
@@ -833,19 +971,21 @@ export function submitProposal(
         )
         .run(resolvedBy, message, now, proposal.id);
 
-      ctx.recordEvent({
-        options: {
-          actor: { type: "system", id: resolvedBy },
-          batchId: null,
-          threadId: proposal.threadId,
-        },
-        action: "proposal.failed",
-        entityType: "proposal",
-        entityId: proposal.id,
-        summary: `Approved "${proposal.title}" without asking, but it failed: ${message}`,
-        patchBefore: { status: "pending" },
-        patchAfter: { status: "failed", error: message, standingOrderId: matchedOrder.id },
-      });
+      if (failRes.changes === 1) {
+        ctx.recordEvent({
+          options: {
+            actor: { type: "system", id: resolvedBy },
+            batchId: null,
+            threadId: proposal.threadId,
+          },
+          action: "proposal.failed",
+          entityType: "proposal",
+          entityId: proposal.id,
+          summary: `Approved "${proposal.title}" without asking, but it failed: ${message}`,
+          patchBefore: { status: "pending" },
+          patchAfter: { status: "failed", error: message, standingOrderId: matchedOrder.id },
+        });
+      }
 
       const failed = getProposal(ctx, proposal.id);
       if (!failed) throw err;
@@ -1001,7 +1141,7 @@ export function approveProposal(
 ): {
   proposal: Proposal;
   result: unknown;
-  batchId: string;
+  batchId: string | null;
   endedRepeat?: boolean;
   endedRepeatCount?: number;
   lastOccurrence?: boolean;
@@ -1016,118 +1156,137 @@ export function approveProposal(
     );
   }
 
-  const existing = getProposal(ctx, id);
-  if (!existing) {
-    throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
-  }
-  ctx.assertModuleEnabled("agents", existing.spaceId);
-  if (existing.status !== "pending") {
-    throw new B4WorkError("CONFLICT", `"${existing.title}" is no longer waiting for approval.`);
-  }
+  return ctx.conn.transaction(() => {
+    const existing = getProposal(ctx, id);
+    if (!existing) {
+      throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
+    }
+    if (existing.status !== "pending") {
+      throw new B4WorkError("CONFLICT", `"${existing.title}" is no longer waiting for approval.`);
+    }
 
-  if (
-    options.planEdits &&
-    options.planEdits.length > 0 &&
-    existing.commandId !== "items.create_plan"
-  ) {
-    throw new B4WorkError("VALIDATION", "Plan edits only apply to multi-step plan requests.");
-  }
+    if (
+      options.planEdits &&
+      options.planEdits.length > 0 &&
+      existing.commandId !== "items.create_plan"
+    ) {
+      throw new B4WorkError("VALIDATION", "Plan edits only apply to multi-step plan requests.");
+    }
 
-  const planApproval =
-    existing.commandId === "items.create_plan"
-      ? applyPlanApprovalEdits(existing.payload, options.planEdits)
-      : null;
-  const proposalToRun = planApproval
-    ? { ...existing, payload: planApproval.effectivePayload }
-    : existing;
+    const planApproval =
+      existing.commandId === "items.create_plan"
+        ? applyPlanApprovalEdits(existing.payload, options.planEdits)
+        : null;
+    const proposalToRun = planApproval
+      ? { ...existing, payload: planApproval.effectivePayload }
+      : existing;
 
-  const batchId = options.batchId ?? randomUUID();
-  const resolvedBy = options.actor?.id ?? "local";
-  const itemEffects = createItemUpdateEffects();
-  const execOptions: MutationOptions = {
-    actor: { type: "agent", id: existing.requestedBy },
-    batchId,
-    threadId: existing.threadId,
-    humanApproved: true,
-    itemEffects,
-  };
+    for (const sid of resolveProposalSpaceIds(ctx, proposalToRun)) {
+      ctx.assertAgentsAllowedForAgent(sid);
+    }
 
-  try {
-    const outcome = ctx.conn.transaction(() => {
-      const result = executor(proposalToRun, execOptions);
-      const now = ctx.nowIso();
-      const baseResultObj =
-        result && typeof result === "object"
-          ? (result as Record<string, unknown>)
-          : { value: result ?? null };
-      const resultObj: Record<string, unknown> = planApproval
-        ? {
-            ...baseResultObj,
-            addedCount: planApproval.addedCount,
-            proposedCount: planApproval.proposedCount,
-            ...(planApproval.changesNote ? { changesNote: planApproval.changesNote } : {}),
-          }
-        : baseResultObj;
+    const batchId = options.batchId ?? randomUUID();
+    const resolvedBy = options.actor?.id ?? "local";
+    const itemEffects = createItemUpdateEffects();
+    const execOptions: MutationOptions = {
+      actor: { type: "agent", id: existing.requestedBy },
+      batchId,
+      threadId: existing.threadId,
+      humanApproved: true,
+      itemEffects,
+    };
 
-      ctx.conn.db
-        .prepare(
-          `UPDATE proposals
-           SET status = 'executed', resolved_by = ?, result_json = ?, error = NULL, resolved_at = ?
-           WHERE id = ? AND status = 'pending'`,
-        )
-        .run(resolvedBy, JSON.stringify(resultObj), now, id);
+    let statusGuardConflict = false;
+    try {
+      return ctx.conn.transaction(() => {
+        const result = executor(proposalToRun, execOptions);
+        const now = ctx.nowIso();
+        const baseResultObj =
+          result && typeof result === "object"
+            ? (result as Record<string, unknown>)
+            : { value: result ?? null };
+        const resultObj: Record<string, unknown> = planApproval
+          ? {
+              ...baseResultObj,
+              addedCount: planApproval.addedCount,
+              proposedCount: planApproval.proposedCount,
+              ...(planApproval.changesNote ? { changesNote: planApproval.changesNote } : {}),
+            }
+          : baseResultObj;
 
-      const summarySuffix = planApproval?.changesNote
-        ? ` (${planApproval.addedCount} of ${planApproval.proposedCount} items)`
-        : "";
-      ctx.recordEvent({
-        options: { ...options, batchId },
-        action: "proposal.executed",
-        entityType: "proposal",
-        entityId: id,
-        summary: `Approved "${existing.title}"${summarySuffix}`,
-        patchBefore: { status: "pending" },
-        patchAfter: {
-          status: "executed",
+        const updateRes = ctx.conn.db
+          .prepare(
+            `UPDATE proposals
+             SET status = 'executed', resolved_by = ?, result_json = ?, error = NULL, resolved_at = ?
+             WHERE id = ? AND status = 'pending'`,
+          )
+          .run(resolvedBy, JSON.stringify(resultObj), now, id);
+        if (updateRes.changes !== 1) {
+          statusGuardConflict = true;
+          throw new B4WorkError(
+            "CONFLICT",
+            `"${existing.title}" is no longer waiting for approval.`,
+          );
+        }
+
+        const summarySuffix = planApproval?.changesNote
+          ? ` (${planApproval.addedCount} of ${planApproval.proposedCount} items)`
+          : "";
+        ctx.recordEvent({
+          options: { ...options, batchId },
+          action: "proposal.executed",
+          entityType: "proposal",
+          entityId: id,
+          summary: `Approved "${existing.title}"${summarySuffix}`,
+          patchBefore: { status: "pending" },
+          patchAfter: {
+            status: "executed",
+            batchId,
+            ...(planApproval?.changesNote ? { changesNote: planApproval.changesNote } : {}),
+          },
+        });
+
+        const updated = getProposal(ctx, id);
+        if (!updated) throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
+        const resultEndedRepeatCount =
+          typeof resultObj.endedRepeatCount === "number" ? resultObj.endedRepeatCount : 0;
+        const endedRepeatCount = Math.max(
+          itemEffects.endedRepeatCount ?? 0,
+          resultEndedRepeatCount,
+        );
+        const endedRepeat = Boolean(itemEffects.endedRepeat);
+        const lastOccurrence = Boolean(itemEffects.lastOccurrence);
+        return {
+          proposal: updated,
+          result,
           batchId,
+          ...(endedRepeat ? { endedRepeat: true } : {}),
+          ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
+          ...(lastOccurrence ? { lastOccurrence: true } : {}),
           ...(planApproval?.changesNote ? { changesNote: planApproval.changesNote } : {}),
-        },
+          ...(planApproval ? { addedCount: planApproval.addedCount } : {}),
+          ...(planApproval ? { proposedCount: planApproval.proposedCount } : {}),
+        };
       });
-
-      const updated = getProposal(ctx, id);
-      if (!updated) throw new B4WorkError("NOT_FOUND", `Proposal not found: ${id}`);
-      const resultEndedRepeatCount =
-        typeof resultObj.endedRepeatCount === "number" ? resultObj.endedRepeatCount : 0;
-      const endedRepeatCount = Math.max(itemEffects.endedRepeatCount ?? 0, resultEndedRepeatCount);
-      const endedRepeat = Boolean(itemEffects.endedRepeat);
-      const lastOccurrence = Boolean(itemEffects.lastOccurrence);
-      return {
-        proposal: updated,
-        result,
-        batchId,
-        ...(endedRepeat ? { endedRepeat: true } : {}),
-        ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
-        ...(lastOccurrence ? { lastOccurrence: true } : {}),
-        ...(planApproval?.changesNote ? { changesNote: planApproval.changesNote } : {}),
-        ...(planApproval ? { addedCount: planApproval.addedCount } : {}),
-        ...(planApproval ? { proposedCount: planApproval.proposedCount } : {}),
-      };
-    });
-    return outcome;
-  } catch (err) {
-    const message = formatProposalFailureMessage(err);
-    const now = ctx.nowIso();
-    ctx.conn.transaction(() => {
-      ctx.conn.db
+    } catch (err) {
+      if (statusGuardConflict) {
+        throw err;
+      }
+      const message = formatProposalFailureMessage(err);
+      const now = ctx.nowIso();
+      const failRes = ctx.conn.db
         .prepare(
           `UPDATE proposals
            SET status = 'failed', resolved_by = ?, error = ?, resolved_at = ?
            WHERE id = ? AND status = 'pending'`,
         )
         .run(resolvedBy, message, now, id);
+      if (failRes.changes !== 1) {
+        throw new B4WorkError("CONFLICT", `"${existing.title}" is no longer waiting for approval.`);
+      }
 
       ctx.recordEvent({
-        options,
+        options: { ...options, batchId: null },
         action: "proposal.failed",
         entityType: "proposal",
         entityId: id,
@@ -1135,12 +1294,12 @@ export function approveProposal(
         patchBefore: { status: "pending" },
         patchAfter: { status: "failed", error: message },
       });
-    });
 
-    const failed = getProposal(ctx, id);
-    if (!failed) throw err;
-    return { proposal: failed, result: null, batchId };
-  }
+      const failed = getProposal(ctx, id);
+      if (!failed) throw err;
+      return { proposal: failed, result: null, batchId: null };
+    }
+  });
 }
 
 export function rejectProposal(
@@ -1167,13 +1326,19 @@ export function rejectProposal(
 
     const now = ctx.nowIso();
     const resolvedBy = options.actor?.id ?? "local";
-    ctx.conn.db
+    const updateRes = ctx.conn.db
       .prepare(
         `UPDATE proposals
          SET status = 'rejected', resolved_by = ?, error = ?, resolved_at = ?
          WHERE id = ? AND status = 'pending'`,
       )
       .run(resolvedBy, reason ?? null, now, id);
+    if (updateRes.changes !== 1) {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Proposal "${existing.title}" is no longer waiting for approval`,
+      );
+    }
 
     ctx.recordEvent({
       options,
@@ -1238,6 +1403,167 @@ function pushAppendedText(
 export interface ComputeProposalDiffsOptions {
   /** Include full before/after text diffs for human approval cards (omitted for agent responses). */
   includeTextDiffs?: boolean;
+  /** Restricts entity, label, link, custom-field, subtask, and Space lookups to the agent's allowed Spaces. */
+  agentSpaceScope?: AgentSpaceScope;
+}
+
+function scopedNameLookup(ctx: CoreContext, scope?: AgentSpaceScope): NameOf {
+  if (!scope) return nameLookup(ctx);
+  const cache = new Map<string, string>();
+  return (kind, id) => {
+    const cacheKey = `${kind}:${id}`;
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    let resolved = GONE;
+    if (kind === "space") {
+      if (isSpaceInAgentScope(id, scope)) {
+        const row = ctx.conn.db
+          .prepare("SELECT name FROM spaces WHERE id = ? AND deleted_at IS NULL")
+          .get(id) as { name: string } | undefined;
+        resolved = row?.name ?? GONE;
+      }
+    } else if (kind === "project") {
+      const row = ctx.conn.db
+        .prepare("SELECT name, space_id FROM projects WHERE id = ? AND deleted_at IS NULL")
+        .get(id) as { name: string; space_id: string | null } | undefined;
+      if (row && isSpaceInAgentScope(row.space_id, scope)) resolved = row.name;
+    } else if (kind === "status") {
+      const row = ctx.conn.db.prepare("SELECT name, space_id FROM statuses WHERE id = ?").get(id) as
+        | { name: string; space_id: string | null }
+        | undefined;
+      if (row && isSpaceInAgentScope(row.space_id, scope)) resolved = row.name;
+    } else if (kind === "label") {
+      const row = ctx.conn.db
+        .prepare("SELECT name, space_id FROM labels WHERE id = ? AND deleted_at IS NULL")
+        .get(id) as { name: string; space_id: string | null } | undefined;
+      if (row && (row.space_id === null || isSpaceInAgentScope(row.space_id, scope))) {
+        resolved = row.name;
+      }
+    } else if (kind === "cycle") {
+      const row = ctx.conn.db
+        .prepare("SELECT name, space_id FROM cycles WHERE id = ? AND deleted_at IS NULL")
+        .get(id) as { name: string; space_id: string | null } | undefined;
+      if (row && isSpaceInAgentScope(row.space_id, scope)) resolved = row.name;
+    } else if (kind === "item") {
+      const row = ctx.conn.db
+        .prepare("SELECT title AS name, space_id FROM items WHERE id = ? AND deleted_at IS NULL")
+        .get(id) as { name: string; space_id: string | null } | undefined;
+      if (row && isSpaceInAgentScope(row.space_id, scope)) resolved = row.name;
+    }
+    cache.set(cacheKey, resolved);
+    return resolved;
+  };
+}
+
+function scopedSubtaskStatusLookup(
+  ctx: CoreContext,
+  base: NameOf,
+  scope?: AgentSpaceScope,
+): NameOf {
+  if (!scope) return subtaskStatusLookup(ctx, base);
+  const cache = new Map<string, string>();
+  return (kind, id) => {
+    if (kind !== "status") return base(kind, id);
+    const cached = cache.get(id);
+    if (cached !== undefined) return cached;
+    const row = ctx.conn.db
+      .prepare('SELECT "group", space_id FROM statuses WHERE id = ?')
+      .get(id) as { group: StatusGroup; space_id: string | null } | undefined;
+    const resolved =
+      row && isSpaceInAgentScope(row.space_id, scope) ? subtaskStatusName(row.group) : GONE;
+    cache.set(id, resolved);
+    return resolved;
+  };
+}
+
+function readScopedItem(ctx: CoreContext, id: string, scope?: AgentSpaceScope): Item | null {
+  const item = ctx.getItem(id);
+  if (!item) return null;
+  if (!scope) return item;
+  if (!isSpaceInAgentScope(item.spaceId, scope)) return null;
+
+  const visibleBlockedByIds = item.blockedByIds.filter((bid) => {
+    const blocker = ctx.getItem(bid);
+    return blocker !== null && isSpaceInAgentScope(blocker.spaceId, scope);
+  });
+  const visibleLabelIds = item.labelIds.filter((lid) => {
+    const row = ctx.conn.db
+      .prepare("SELECT space_id FROM labels WHERE id = ? AND deleted_at IS NULL")
+      .get(lid) as { space_id: string | null } | undefined;
+    return row !== undefined && (row.space_id === null || isSpaceInAgentScope(row.space_id, scope));
+  });
+  let nextMeta = item.meta;
+  const rawCycleHistory = item.meta?.cycleHistory;
+  if (Array.isArray(rawCycleHistory) && rawCycleHistory.length > 0) {
+    const visibleCycles = rawCycleHistory.filter((cid) => {
+      if (typeof cid !== "string") return false;
+      const cyc = ctx.getCycle(cid);
+      return cyc !== null && isSpaceInAgentScope(cyc.spaceId, scope);
+    });
+    if (visibleCycles.length !== rawCycleHistory.length) {
+      nextMeta = { ...item.meta };
+      if (visibleCycles.length > 0) {
+        nextMeta.cycleHistory = visibleCycles;
+      } else {
+        delete nextMeta.cycleHistory;
+      }
+    }
+  }
+  const parentId =
+    item.parentId &&
+    (() => {
+      const parent = ctx.getItem(item.parentId);
+      return parent !== null && isSpaceInAgentScope(parent.spaceId, scope);
+    })()
+      ? item.parentId
+      : null;
+  const cycleId =
+    item.cycleId &&
+    (() => {
+      const cyc = ctx.getCycle(item.cycleId);
+      return cyc !== null && isSpaceInAgentScope(cyc.spaceId, scope);
+    })()
+      ? item.cycleId
+      : null;
+  const projectId =
+    item.projectId &&
+    (() => {
+      const proj = ctx.getProject(item.projectId);
+      return proj !== null && isSpaceInAgentScope(proj.spaceId, scope);
+    })()
+      ? item.projectId
+      : null;
+
+  return {
+    ...item,
+    parentId,
+    cycleId,
+    projectId,
+    blockedByIds: visibleBlockedByIds,
+    labelIds: visibleLabelIds,
+    meta: nextMeta,
+  };
+}
+
+function readScopedPage(ctx: CoreContext, id: string, scope?: AgentSpaceScope): Page | null {
+  const page = ctx.getPage(id);
+  if (!page) return null;
+  if (!scope) return page;
+  if (!isSpaceInAgentScope(page.spaceId, scope)) return null;
+  const linkedItemId =
+    page.linkedItemId &&
+    (() => {
+      const linked = ctx.getItem(page.linkedItemId);
+      return linked !== null && isSpaceInAgentScope(linked.spaceId, scope);
+    })()
+      ? page.linkedItemId
+      : null;
+  return linkedItemId === page.linkedItemId ? page : { ...page, linkedItemId };
+}
+
+function readScopedSpace(ctx: CoreContext, id: string, scope?: AgentSpaceScope): Space | null {
+  if (scope && !isSpaceInAgentScope(id, scope)) return null;
+  return ctx.getSpace(id);
 }
 
 function exceedsTextDiffCap(text: string): boolean {
@@ -1597,13 +1923,44 @@ function computeSingleProposalDiff(
   proposal: Proposal,
   nameOf: NameOf,
   includeTextDiffs: boolean,
+  agentSpaceScope?: AgentSpaceScope,
 ): ProposalDiffSummary | null {
   const payload = proposal.payload;
   const cmd = proposal.commandId;
   const fields: FieldChange[] = [];
   const textDiffs: ProposalTextDiff[] = [];
   const fullTexts: ProposalFullText[] = [];
-  const subtaskNameOf = subtaskStatusLookup(ctx, nameOf);
+  const subtaskNameOf = scopedSubtaskStatusLookup(ctx, nameOf, agentSpaceScope);
+  const getItem = (id: string) => readScopedItem(ctx, id, agentSpaceScope);
+  const getPage = (id: string) => readScopedPage(ctx, id, agentSpaceScope);
+  const getSpace = (id: string) => readScopedSpace(ctx, id, agentSpaceScope);
+  const getProject = (id: string) => {
+    const proj = ctx.getProject(id);
+    return proj && isSpaceInAgentScope(proj.spaceId, agentSpaceScope) ? proj : null;
+  };
+  const getCycle = (id: string) => {
+    const cyc = ctx.getCycle(id);
+    return cyc && isSpaceInAgentScope(cyc.spaceId, agentSpaceScope) ? cyc : null;
+  };
+  const getScopedStatus = (id: string) => {
+    const st = getStatus(ctx, id);
+    return st && isSpaceInAgentScope(st.spaceId, agentSpaceScope) ? st : null;
+  };
+  const getScopedFieldDefinition = (id: string) => {
+    const def = getFieldDefinition(ctx, id);
+    return def && isSpaceInAgentScope(def.spaceId, agentSpaceScope) ? def : null;
+  };
+  const pushScopedCustomFields = (
+    targetFields: FieldChange[],
+    spaceId: string | null,
+    current: Record<string, unknown>,
+    values: unknown,
+  ) => {
+    if (agentSpaceScope && (spaceId === null || !isSpaceInAgentScope(spaceId, agentSpaceScope))) {
+      return;
+    }
+    pushCustomFieldChanges(ctx, targetFields, spaceId, current, values, nameOf);
+  };
 
   if (cmd === "items.create_plan") {
     const parsedPlan = CreateItemsPlanInputSchema.safeParse(payload);
@@ -1617,9 +1974,9 @@ function computeSingleProposalDiff(
         item.spaceId !== undefined
           ? item.spaceId
           : item.parentId
-            ? (ctx.getItem(item.parentId)?.spaceId ?? null)
+            ? (getItem(item.parentId)?.spaceId ?? null)
             : item.projectId
-              ? (ctx.getProject(item.projectId)?.spaceId ?? null)
+              ? (getProject(item.projectId)?.spaceId ?? null)
               : null;
       distinctSpaces.add(resolvedSpaceId);
       const spaceName = resolvedSpaceId ? nameOf("space", resolvedSpaceId) : null;
@@ -1760,14 +2117,7 @@ function computeSingleProposalDiff(
         }
       }
     }
-    pushCustomFieldChanges(
-      ctx,
-      fields,
-      getStringProp(payload, "spaceId"),
-      {},
-      payload.fields,
-      nameOf,
-    );
+    pushScopedCustomFields(fields, getStringProp(payload, "spaceId"), {}, payload.fields);
     appendUnhandledPayloadFields(fields, payload, handled, nameOf);
     return {
       entityType: "item",
@@ -1780,7 +2130,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "items.instantiate_template") {
     const spaceId = getStringProp(payload, "spaceId");
-    const space = spaceId ? ctx.getSpace(spaceId) : null;
+    const space = spaceId ? getSpace(spaceId) : null;
     const template = space
       ? parseSpaceItemTemplates(space.settings).find((t) => t.id === payload.templateId)
       : undefined;
@@ -1834,7 +2184,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "today.rollover") {
     const id = getStringProp(payload, "id");
-    const existing = id ? ctx.getItem(id) : null;
+    const existing = id ? getItem(id) : null;
     const rolloverAction = typeof payload.action === "string" ? payload.action : null;
     const baseDate = getStringProp(payload, "dateKey") ?? ctx.todayDateKey();
     if (rolloverAction === "drop") {
@@ -1918,7 +2268,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "items.add_comment") {
     const itemId = getStringProp(payload, "itemId");
-    const existing = itemId ? ctx.getItem(itemId) : null;
+    const existing = itemId ? getItem(itemId) : null;
     const kind = getStringProp(payload, "kind") ?? "note";
     const body = getStringProp(payload, "body");
     if (kind !== "note") fields.push({ field: "kind", label: "Kind", before: null, after: kind });
@@ -1942,7 +2292,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "agents.start_work") {
     const id = getStringProp(payload, "itemId");
-    const existing = id ? ctx.getItem(id) : null;
+    const existing = id ? getItem(id) : null;
     const nextStatusId =
       existing && payload.moveToInProgress !== false
         ? findInProgressTransitionStatusId(ctx, existing.spaceId, existing.statusId)
@@ -1984,7 +2334,7 @@ function computeSingleProposalDiff(
     cmd === "agents.finish_work"
   ) {
     const id = getStringProp(payload, "id", "itemId");
-    const existing = id ? ctx.getItem(id) : null;
+    const existing = id ? getItem(id) : null;
     if (
       cmd === "items.update" &&
       existing &&
@@ -2161,7 +2511,7 @@ function computeSingleProposalDiff(
       }
       if (k === "fields") {
         const spaceId = getStringProp(effectivePatch, "spaceId") ?? existing?.spaceId ?? null;
-        pushCustomFieldChanges(ctx, fields, spaceId, existing?.fields ?? {}, v, nameOf);
+        pushScopedCustomFields(fields, spaceId, existing?.fields ?? {}, v);
         continue;
       }
       if (k === "addLabelIds" && Array.isArray(v)) {
@@ -2310,7 +2660,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "items.skip_occurrence") {
     const id = getStringProp(payload, "id");
-    const existing = id ? ctx.getItem(id) : null;
+    const existing = id ? getItem(id) : null;
     if (existing?.repeatRule) {
       const { dateKey: nextDateKey } = nextOccurrenceForItem(
         { ...existing, repeatRule: existing.repeatRule },
@@ -2343,7 +2693,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "items.duplicate") {
     const id = getStringProp(payload, "id");
-    const existing = id ? ctx.getItem(id) : null;
+    const existing = id ? getItem(id) : null;
     const title = existing ? (getStringProp(payload, "title") ?? `${existing.title} (copy)`) : null;
     if (existing) {
       fields.push({
@@ -2386,7 +2736,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "items.complete" || cmd === "items.delete" || cmd === "items.archive") {
     const id = getStringProp(payload, "id", "itemId");
-    const existing = id ? ctx.getItem(id) : null;
+    const existing = id ? getItem(id) : null;
     if (cmd === "items.complete") {
       fields.push({
         field: "completedAt",
@@ -2451,7 +2801,7 @@ function computeSingleProposalDiff(
         : {};
     const targets =
       cmd === "items.bulk_update"
-        ? ids.map((id) => ctx.getItem(id)).filter((item): item is Item => item !== null)
+        ? ids.map((id) => getItem(id)).filter((item): item is Item => item !== null)
         : [];
     const allSubtasks = targets.length > 0 && targets.every((item) => item.parentId !== null);
     let effectiveBulkPatch = patch;
@@ -2567,7 +2917,7 @@ function computeSingleProposalDiff(
     const dateKey = getStringProp(payload, "dateKey");
     const spaceId = typeof payload.spaceId === "string" ? payload.spaceId : null;
     const existingLog =
-      cmd === "pages.upsert_daily_log" && dateKey
+      cmd === "pages.upsert_daily_log" && dateKey && isSpaceInAgentScope(spaceId, agentSpaceScope)
         ? (ctx.conn.db
             .prepare(
               `SELECT id, title, content_md, version FROM pages
@@ -2693,7 +3043,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "pages.update" || cmd === "pages.delete") {
     const id = getStringProp(payload, "id");
-    const existing = id ? ctx.getPage(id) : null;
+    const existing = id ? getPage(id) : null;
     if (cmd === "pages.delete") {
       fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
       return {
@@ -2796,7 +3146,7 @@ function computeSingleProposalDiff(
 
   if (cmd === "spaces.create" || cmd === "spaces.update" || cmd === "spaces.delete") {
     const id = getStringProp(payload, "id");
-    const existing = id ? ctx.getSpace(id) : null;
+    const existing = id ? getSpace(id) : null;
     if (cmd === "spaces.delete") {
       fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
       return {
@@ -3103,7 +3453,7 @@ function computeSingleProposalDiff(
 
   if (cmd.startsWith("statuses.")) {
     const id = getStringProp(payload, "id");
-    const existing = id ? getStatus(ctx, id) : null;
+    const existing = id ? getScopedStatus(id) : null;
     const action = cmd.endsWith("delete") ? "delete" : cmd.endsWith("create") ? "create" : "update";
     const statusSpaceId = existing
       ? existing.spaceId
@@ -3168,7 +3518,7 @@ function computeSingleProposalDiff(
     cmd === "spaces.delete_item_template"
   ) {
     const spaceId = getStringProp(payload, "spaceId");
-    const space = spaceId ? ctx.getSpace(spaceId) : null;
+    const space = spaceId ? getSpace(spaceId) : null;
     const templateId = getStringProp(payload, "templateId");
     const existingTemplate =
       space && templateId
@@ -3257,7 +3607,7 @@ function computeSingleProposalDiff(
 
   if (cmd.startsWith("projects.")) {
     const id = getStringProp(payload, "id");
-    const existing = id ? ctx.getProject(id) : null;
+    const existing = id ? getProject(id) : null;
     const action = cmd.endsWith("delete")
       ? "delete"
       : cmd.endsWith("create")
@@ -3311,7 +3661,7 @@ function computeSingleProposalDiff(
 
   if (cmd.startsWith("cycles.")) {
     const id = getStringProp(payload, "id");
-    const existing = id ? ctx.getCycle(id) : null;
+    const existing = id ? getCycle(id) : null;
     const action = cmd.endsWith("delete") ? "delete" : cmd.endsWith("create") ? "create" : "update";
     const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
     if (action === "delete") {
@@ -3335,7 +3685,7 @@ function computeSingleProposalDiff(
 
   if (cmd.startsWith("labels.")) {
     const id = getStringProp(payload, "id");
-    const existing = id
+    const rawLabel = id
       ? (ctx.conn.db
           .prepare(
             "SELECT id, name, color, space_id FROM labels WHERE id = ? AND deleted_at IS NULL",
@@ -3344,6 +3694,11 @@ function computeSingleProposalDiff(
           | { id: string; name: string; color: string; space_id: string | null }
           | undefined)
       : undefined;
+    const existing =
+      rawLabel &&
+      (rawLabel.space_id === null || isSpaceInAgentScope(rawLabel.space_id, agentSpaceScope))
+        ? rawLabel
+        : undefined;
     const action = cmd.endsWith("delete") ? "delete" : cmd.endsWith("create") ? "create" : "update";
     if (action === "delete") {
       fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
@@ -3390,7 +3745,7 @@ function computeSingleProposalDiff(
 
   if (cmd.startsWith("habits.")) {
     const id = getStringProp(payload, "id", "habitId");
-    const existing = id
+    const rawHabit = id
       ? (ctx.conn.db
           .prepare(
             "SELECT id, title, description, target_per_week, daily_target, unit, breaks_json, color, space_id, archived_at FROM habits WHERE id = ? AND deleted_at IS NULL",
@@ -3410,6 +3765,8 @@ function computeSingleProposalDiff(
             }
           | undefined)
       : undefined;
+    const existing =
+      rawHabit && isSpaceInAgentScope(rawHabit.space_id, agentSpaceScope) ? rawHabit : undefined;
     const habitSpaceId = existing
       ? existing.space_id
       : typeof payload.spaceId === "string"
@@ -3555,7 +3912,7 @@ function computeSingleProposalDiff(
 
   if (cmd.startsWith("fields.")) {
     const id = getStringProp(payload, "id");
-    const existing = id ? getFieldDefinition(ctx, id) : null;
+    const existing = id ? getScopedFieldDefinition(id) : null;
     const action = cmd.startsWith("fields.delete")
       ? "delete"
       : cmd.startsWith("fields.create")
@@ -3599,9 +3956,16 @@ function clipBasedOnSnippet(text: string, maxLen = 300): string {
   return `${out.trimEnd()}…`;
 }
 
-function describeProposalBasedOn(ctx: CoreContext, basedOnItemId: string): ProposalBasedOn {
+function describeProposalBasedOn(
+  ctx: CoreContext,
+  basedOnItemId: string,
+  agentSpaceScope?: AgentSpaceScope,
+): ProposalBasedOn | undefined {
   const item = ctx.getItem(basedOnItemId);
-  if (!item) return { itemId: basedOnItemId, title: null };
+  if (!item) return agentSpaceScope ? undefined : { itemId: basedOnItemId, title: null };
+  if (agentSpaceScope && !isSpaceInAgentScope(item.spaceId, agentSpaceScope)) {
+    return undefined;
+  }
   const emailMeta = readItemEmailMeta(item);
   if (emailMeta) {
     const snippetText = [emailMeta.wrote, emailMeta.forwarded]
@@ -3636,15 +4000,34 @@ export function computeProposalDiffs(
   if (pending.length === 0) return {};
 
   const includeTextDiffs = options.includeTextDiffs ?? true;
-  const nameOf = nameLookup(ctx);
+  const agentSpaceScope = options.agentSpaceScope;
+  const nameOf = scopedNameLookup(ctx, agentSpaceScope);
   const out: Record<string, ProposalDiffSummary> = {};
   for (const proposal of pending) {
-    const summary = computeSingleProposalDiff(ctx, proposal, nameOf, includeTextDiffs);
+    if (
+      agentSpaceScope &&
+      !resolveProposalSpaceIds(ctx, proposal).every((sid) =>
+        isSpaceInAgentScope(sid, agentSpaceScope),
+      )
+    ) {
+      continue;
+    }
+    const summary = computeSingleProposalDiff(
+      ctx,
+      proposal,
+      nameOf,
+      includeTextDiffs,
+      agentSpaceScope,
+    );
     if (summary) {
-      const affected = summary.stale ? undefined : describeAffectedItems(ctx, proposal);
-      const notes = summary.stale ? [] : describeProposalNotes(ctx, proposal, summary.action);
+      const affected = summary.stale
+        ? undefined
+        : describeAffectedItems(ctx, proposal, { agentSpaceScope });
+      const notes = summary.stale
+        ? []
+        : describeProposalNotes(ctx, proposal, summary.action, { agentSpaceScope });
       const basedOn = proposal.basedOnItemId
-        ? describeProposalBasedOn(ctx, proposal.basedOnItemId)
+        ? describeProposalBasedOn(ctx, proposal.basedOnItemId, agentSpaceScope)
         : undefined;
       out[proposal.id] = {
         ...summary,
@@ -3659,12 +4042,16 @@ export function computeProposalDiffs(
 
 /** The waiting ones that a person can approve in one go, or allow without being asked again. */
 export function findHarmlessProposals(ctx: CoreContext, proposals: readonly Proposal[]): string[] {
+  const access = getAgentAccess(ctx);
+  if (access.globalMode === "disabled") return [];
+  const archivedSpaceIds = getArchivedSpaceIds(ctx);
   return proposals
     .filter(
       (proposal) =>
         proposal.status === "pending" &&
         isProposalPayloadSafeForAutoApprove(ctx, proposal) &&
-        ctx.isModuleEnabled("agents", proposal.spaceId),
+        isProposalAccessibleForAgents(ctx, proposal, access) &&
+        !proposalTouchesArchivedSpace(ctx, proposal, archivedSpaceIds),
     )
     .map((proposal) => proposal.id);
 }
@@ -3707,6 +4094,8 @@ export function approveSafeProposals(
   const failed: Array<{ id: string; error: string }> = [];
 
   ctx.conn.transaction(() => {
+    const access = getAgentAccess(ctx);
+    const archivedSpaceIds = getArchivedSpaceIds(ctx);
     for (const id of uniqueIds) {
       const proposal = getProposal(ctx, id);
       if (!proposal) {
@@ -3743,8 +4132,12 @@ export function approveSafeProposals(
         skipped.push({ id, reason: "It belongs to a different Space" });
         continue;
       }
-      if (!ctx.isModuleEnabled("agents", proposal.spaceId)) {
+      if (!isProposalAccessibleForAgents(ctx, proposal, access)) {
         skipped.push({ id, reason: "Agents are off in this Space" });
+        continue;
+      }
+      if (proposalTouchesArchivedSpace(ctx, proposal, archivedSpaceIds)) {
+        skipped.push({ id, reason: "This Space is archived" });
         continue;
       }
 
@@ -3752,6 +4145,7 @@ export function approveSafeProposals(
         actor: { type: "agent", id: proposal.requestedBy },
         batchId,
         threadId: proposal.threadId,
+        humanApproved: true,
       };
 
       try {
@@ -3763,13 +4157,19 @@ export function approveSafeProposals(
               ? (result as Record<string, unknown>)
               : { value: result ?? null };
 
-          ctx.conn.db
+          const updateRes = ctx.conn.db
             .prepare(
               `UPDATE proposals
                SET status = 'executed', resolved_by = ?, result_json = ?, error = NULL, resolved_at = ?
                WHERE id = ? AND status = 'pending'`,
             )
             .run(resolvedBy, JSON.stringify(resultObj), now, proposal.id);
+          if (updateRes.changes !== 1) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${proposal.title}" is no longer waiting for approval.`,
+            );
+          }
 
           ctx.recordEvent({
             options: { ...options, batchId },
@@ -3789,7 +4189,7 @@ export function approveSafeProposals(
       } catch (err) {
         const message = formatProposalFailureMessage(err);
         const now = ctx.nowIso();
-        ctx.conn.db
+        const failRes = ctx.conn.db
           .prepare(
             `UPDATE proposals
              SET status = 'failed', resolved_by = ?, error = ?, resolved_at = ?
@@ -3797,15 +4197,17 @@ export function approveSafeProposals(
           )
           .run(resolvedBy, message, now, proposal.id);
 
-        ctx.recordEvent({
-          options: { ...options, batchId: null },
-          action: "proposal.failed",
-          entityType: "proposal",
-          entityId: proposal.id,
-          summary: `Approved "${proposal.title}", but it failed: ${message}`,
-          patchBefore: { status: "pending" },
-          patchAfter: { status: "failed", error: message },
-        });
+        if (failRes.changes === 1) {
+          ctx.recordEvent({
+            options: { ...options, batchId: null },
+            action: "proposal.failed",
+            entityType: "proposal",
+            entityId: proposal.id,
+            summary: `Approved "${proposal.title}", but it failed: ${message}`,
+            patchBefore: { status: "pending" },
+            patchAfter: { status: "failed", error: message },
+          });
+        }
         failed.push({ id: proposal.id, error: message });
       }
     }
@@ -3874,6 +4276,7 @@ export function resolveProposalSpaceIds(
     addFromTable("statuses", patch.statusId);
     addFromTable("projects", patch.projectId);
     addFromTable("cycles", patch.cycleId);
+    addFromIds("items", patch.blockedByIds);
     addFromIds("labels", patch.labelIds, true);
     addFromIds("labels", patch.addLabelIds, true);
     addFromIds("labels", patch.removeLabelIds, true);
@@ -3929,6 +4332,7 @@ export function resolveProposalSpaceIds(
           const subObj = rawSub as Record<string, unknown>;
           addFromTable("projects", subObj.projectId);
           addFromTable("statuses", subObj.statusId);
+          addFromTable("cycles", subObj.cycleId);
           addFromIds("labels", subObj.labelIds, true);
           addFromIds("items", subObj.blockedByIds);
         }
@@ -3955,6 +4359,13 @@ export function resolveProposalSpaceIds(
       addFromTable("field_definitions", payload.id);
     } else if (cmd.startsWith("standing_orders.")) {
       addFromTable("standing_orders", payload.id);
+    } else if (cmd === "items.update_comment" || cmd === "items.delete_comment") {
+      const commentRow = ctx.conn.db
+        .prepare(
+          `SELECT i.space_id FROM item_comments c JOIN items i ON i.id = c.item_id WHERE c.id = ?`,
+        )
+        .get(payload.id) as { space_id: string | null } | undefined;
+      if (commentRow) touched.add(commentRow.space_id);
     } else {
       addFromTable("items", payload.id);
     }
@@ -3962,6 +4373,13 @@ export function resolveProposalSpaceIds(
 
   if (typeof payload.habitId === "string" && payload.habitId) {
     addFromTable("habits", payload.habitId);
+  }
+  addFromIds("habits", payload.habitIds);
+  addFromIds("projects", payload.projectIds);
+  if (Array.isArray(payload.spaceIds)) {
+    for (const sid of payload.spaceIds) {
+      if (typeof sid === "string" && sid) touched.add(sid);
+    }
   }
 
   if (touched.size === 0) {

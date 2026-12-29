@@ -3842,7 +3842,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const proposals = access
       ? rawProposals.filter((proposal) => canAgentSeeProposal(core, proposal, access))
       : rawProposals;
-    const diffs = core.computeProposalDiffs(proposals, { includeTextDiffs: !isAgent });
+    const diffs = core.computeProposalDiffs(proposals, {
+      includeTextDiffs: !isAgent,
+      ...(access ? { agentSpaceScope: access.scope } : {}),
+    });
     if (isAgent && access) {
       return c.json({
         proposals: proposals.map((proposal) => redactProposalForAgent(core, proposal, access)),

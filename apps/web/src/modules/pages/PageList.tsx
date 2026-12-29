@@ -65,8 +65,8 @@ export function usePageList({ search, kind, spaceId, sort }: PageFilter) {
   return {
     pages,
     remaining: total - pages.length,
-    isLoaded: data !== undefined,
-    isError: isError && !data,
+    isLoaded: data !== undefined && !isError,
+    isError,
     isLoadingMore: isFetchingNextPage,
     loadMore: () => void fetchNextPage(),
     reload: () => refetch(),

@@ -165,6 +165,27 @@ describe("the numbers on top", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByText(/^Nothing was finished in the last 2 weeks/);
   });
+
+  it("shows a retryable error instead of stale previous data when switching periods fails", async () => {
+    await finish("Paint");
+    await finish("Buy the paint", LAST_MONTH);
+    await open();
+    expect(number("Items done")).toEqual(["Items done", "1", "in the last 2 weeks"]);
+
+    server.answerInstead = (request) =>
+      request.startsWith("GET /api/metrics")
+        ? Response.json({ error: "Busy", code: "INTERNAL" }, { status: 500 })
+        : undefined;
+    pick("12 weeks");
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Could not load your metrics.",
+    );
+    expect(screen.queryByRole("group", { name: "Show" })).toBeNull();
+
+    server.answerInstead = null;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(number("Items done")[1]).toBe("2"));
+  });
 });
 
 describe("items done", () => {
