@@ -145,6 +145,7 @@ describe("Wave 20A: Quick Capture v2, Effort Estimates & Day Plan (core:10)", ()
       const item = core.createItem({
         spaceId: work.space.id,
         title: "Mirror effort test",
+        scheduledFor: "2026-12-22",
         estimatedMinutes: 30,
         daySlot: "morning",
       });

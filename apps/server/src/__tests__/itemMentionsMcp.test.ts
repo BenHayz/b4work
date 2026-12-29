@@ -78,6 +78,111 @@ describe("Item mentions: HTTP backlinks endpoint, MCP expansion, and instruction
     );
   });
 
+  it("supports find/replaceWith round-trips on pages, daily logs, items, and proposals after mention expansion", async () => {
+    const roof = core.createSpace({ name: "Roof", template: "project" });
+    core.setModuleConfig("pages", { globalMode: "enabled" });
+
+    const quote = core.createItem({
+      spaceId: roof.space.id,
+      title: "Ask for a second quote",
+    });
+    const tiles = core.createItem({
+      spaceId: roof.space.id,
+      title: "Order the tiles",
+      description: [
+        `Step 1: finish \`task:${quote.id.slice(0, 8)}\` (pending)`,
+        "Step 2: schedule delivery",
+      ].join("\n"),
+    });
+    const page = core.createPage({
+      spaceId: roof.space.id,
+      title: "Roofing checklist",
+      contentMd: [
+        `- Wait for \`task:${quote.id.slice(0, 8)}\` and ${formatItemMention("Old tile name", tiles.id)} (open)`,
+        `- Backup: \`task:${quote.id.slice(0, 8)}\``,
+      ].join("\n"),
+    });
+    core.upsertDailyLog({
+      dateKey: "2026-12-22",
+      contentMd: `Logged progress on \`task:${quote.id.slice(0, 8)}\` (draft)`,
+    });
+
+    // 1. Page read -> copy expanded substring -> targeted write_page succeeds cleanly
+    const readPage = await agent.use("get_page", { pageId: page.id.slice(0, 8) });
+    const expandedLine = `- Wait for [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)}) and [Order the tiles](b4work://item/${tiles.id}) (open)`;
+    expect(readPage.text).toContain(expandedLine);
+
+    const editedPage = await agent.use("write_page", {
+      pageId: page.id.slice(0, 8),
+      find: expandedLine,
+      replaceWith: `- Done with [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)}) and [Order the tiles](b4work://item/${tiles.id})`,
+    });
+    expect(editedPage).toMatchObject({ changed: "1 place", version: 2 });
+    expect(core.getPage(page.id)?.contentMd).toContain(
+      `- Done with [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)}) and [Order the tiles](b4work://item/${tiles.id})`,
+    );
+
+    // 2. Daily log read -> targeted write_page with expanded mention succeeds cleanly
+    const readLog = await agent.use("get_page", { dailyLog: "2026-12-22" });
+    expect(readLog.text).toBe(
+      `Logged progress on [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)}) (draft)`,
+    );
+    await agent.use("write_page", {
+      dailyLog: "2026-12-22",
+      find: readLog.text,
+      replaceWith: `Logged progress on [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)}) (confirmed)`,
+    });
+    expect(
+      core.listPages({ kind: "daily_log", dateKey: "2026-12-22", spaceId: null })[0]?.contentMd,
+    ).toBe(
+      `Logged progress on [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)}) (confirmed)`,
+    );
+
+    // 3. Item read -> copy expanded description substring -> targeted update_item succeeds cleanly
+    const readTiles = await agent.use("get_item", { itemId: tiles.id.slice(0, 8) });
+    const expandedItemLine = `Step 1: finish [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)}) (pending)`;
+    expect(readTiles.description).toContain(expandedItemLine);
+
+    const editedItem = await agent.use("update_item", {
+      itemIds: [tiles.id.slice(0, 8)],
+      find: expandedItemLine,
+      replaceWith: `Step 1: finish [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)}) (done)`,
+    });
+    expect(editedItem).toMatchObject({ changed: "1 place" });
+    expect(core.getItem(tiles.id)?.description).toContain("(done)\nStep 2: schedule delivery");
+
+    // 4. Proposal with expanded mention passes validation, renders non-stale diff, and approves cleanly
+    const propRes = await agent.use("propose_action", {
+      action: "write_page",
+      title: "Update backup mention",
+      input: {
+        pageId: page.id.slice(0, 8),
+        find: `- Backup: [Ask for a second quote](b4work://item/${quote.id.slice(0, 8)})`,
+        replaceWith: "- Backup: done",
+      },
+    });
+    expect(propRes.status).toBe("waiting");
+    const pending = core.listProposals({ status: "pending", pageId: page.id });
+    expect(pending).toHaveLength(1);
+    const pendingProposal = pending[0];
+    if (!pendingProposal) throw new Error("Expected pending proposal");
+    const diffs = core.computeProposalDiffs(pending);
+    const diff = diffs[pendingProposal.id];
+    expect(diff?.stale).toBeFalsy();
+    expect(diff?.textDiffs?.[0]?.after).toContain("- Backup: done");
+
+    const approved = core.approveProposal(
+      pendingProposal.id,
+      (proposal, opts) => {
+        const { id, ...rest } = proposal.payload;
+        return core.updatePage(String(id), rest, opts);
+      },
+      { actor: { type: "user", id: "local" } },
+    );
+    expect(approved.proposal.status).toBe("executed");
+    expect(core.getPage(page.id)?.contentMd).toContain("- Backup: done");
+  });
+
   it("enforces agent Space isolation on GET /api/items/:id/backlinks and mention title expansion", async () => {
     const publicSpace = core.createSpace({ name: "Roof", template: "project" });
     const privateSpace = core.createSpace({ name: "Private Notes", template: "project" });

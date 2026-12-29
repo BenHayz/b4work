@@ -663,6 +663,76 @@ describe("Habits", () => {
       expect(core.listHabits({ dateKey: TUESDAY }).every((h) => !h.onBreak)).toBe(true);
     });
 
+    it("shortens and bounds an existing habit break with clean Undo/Redo and returns empty habits on no-op", () => {
+      let now = new Date("2026-12-20T10:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const walk = timed.createHabit({ title: "Walk", targetPerWeek: 5 });
+
+        // Start an open-ended break on Sun Dec 20
+        timed.setHabitsBreak({
+          habitIds: [walk.id],
+          action: "start",
+          from: "2026-12-20",
+          to: null,
+        });
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: null }]);
+
+        // On Tue Dec 22, bound the open-ended break to Dec 30 (preserving original start Dec 20)
+        now = new Date("2026-12-22T10:00:00");
+        const bound = timed.setHabitsBreak(
+          { habitIds: [walk.id], action: "start", from: "2026-12-22", to: "2026-12-30" },
+          { batchId: "bound-break" },
+        );
+        expect(bound.habits).toHaveLength(1);
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-30" }]);
+
+        // Undo reverts to open-ended; Redo bounds it again
+        timed.undoBatch("bound-break");
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: null }]);
+        timed.redoBatch("bound-break");
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-30" }]);
+
+        // Shorten the bounded break from Dec 30 to Dec 25
+        const shortened = timed.setHabitsBreak(
+          { habitIds: [walk.id], action: "start", from: "2026-12-22", to: "2026-12-25" },
+          { batchId: "shorten-break" },
+        );
+        expect(shortened.habits).toHaveLength(1);
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-25" }]);
+
+        // Undo restores Dec 30; Redo re-applies Dec 25
+        timed.undoBatch("shorten-break");
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-30" }]);
+        timed.redoBatch("shorten-break");
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2026-12-25" }]);
+
+        // Re-submitting the exact same end date is a no-op with zero updated habits and no event
+        const noop = timed.setHabitsBreak(
+          { habitIds: [walk.id], action: "start", from: "2026-12-22", to: "2026-12-25" },
+          { batchId: "noop-break" },
+        );
+        expect(noop.habits).toEqual([]);
+        expect(timed.listEvents({ limit: 5 }).some((ev) => ev.batchId === "noop-break")).toBe(
+          false,
+        );
+
+        // Archiving and restoring while already inside a longer break preserves the longer break
+        timed.setHabitsBreak({
+          habitIds: [walk.id],
+          action: "start",
+          from: "2026-12-22",
+          to: "2027-01-10",
+        });
+        timed.updateHabit(walk.id, { archivedAt: "2026-12-22T12:00:00.000Z" });
+        now = new Date("2026-12-26T10:00:00");
+        timed.updateHabit(walk.id, { archivedAt: null });
+        expect(timed.getHabit(walk.id)?.breaks).toEqual([{ from: "2026-12-20", to: "2027-01-10" }]);
+      } finally {
+        timed.close();
+      }
+    });
+
     it("tracks daily numeric targets, partial amounts, weekly/all-time sums, all notes history, and JSON export/import round-trip (#97, #126)", () => {
       const pushups = core.createHabit({
         title: "Push-ups",
