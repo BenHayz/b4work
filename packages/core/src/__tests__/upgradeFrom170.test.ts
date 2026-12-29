@@ -97,7 +97,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(38);
+      expect(liveMigs).toBe(39);
       // Verify core:28 added projects table and items.project_id cleanly
       expect(
         core.conn.db
