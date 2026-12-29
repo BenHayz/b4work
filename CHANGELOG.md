@@ -4,6 +4,14 @@ What's new for people who use B4Work, newest version first.
 
 ## Unreleased
 
+- **Page editor, Find & replace, linked checklists, version restore, and `[[` autocomplete reliability fixes:**
+  - Leading indentation edits inside fenced code blocks (such as changing 2 spaces to 4 spaces or tabs to spaces) now persist reliably across saves, Markdown mode switches, and reloads
+  - Applying Link (`⌘K`) or inline Code (`⌘E`) across `[[Page]]` links, item mentions, pictures, or inline HTML tags no longer strips unrelated formatting from the rest of the paragraph
+  - Linked checklist items now keep the editor, saved Markdown, and item completion state in sync across external updates, rapid early clicks before items finish loading, compound edits, and `⌘Z` undo without echo loops
+  - Pressing `Escape` inside lists, checklists, code blocks, or tables now closes Find & replace cleanly first (without trapping it open on pages or exiting item notes), and an open page Find & replace bar no longer hijacks `Escape` or steals focus from open item panels, the app Find bar, or secondary editors
+  - Formatting toolbar keyboard arrow navigation now skips hidden responsive buttons (such as Strikethrough and Code in item notes and narrow panes) instead of getting stuck on them
+  - Full and partial page version restores (**Go back to this version** and **Take this back**) now save with optimistic version checks before updating the live draft, verify changed lines against freshly saved text so concurrent edits aren't overwritten, and leave the draft clean if saving fails
+  - Plain-Markdown `[[` autocomplete in Markdown mode and comment forms now wires combobox ARIA attributes (`aria-expanded`, `aria-controls`, `aria-activedescendant`), scrolls the active suggestion into view on arrow keys, and flips above the text box when near the bottom of the window
 - **More reliable T3 Code sync, silent-agent checks, multi-question replies, and GitHub sync:**
   - T3 Code thread sync now keeps actively running, unsettled chats (even without an open pull request) open under *With agents* instead of falsely marking them done, never auto-completes threads with temporarily unknown PR states, repeating items, or parents with open subtasks, and pins open synced items so undone auto-completions are never re-completed after 500 newer completions
   - Queued T3 Code replies and live chat monitoring now respect archived Spaces and disabled or *Per Space* Agents settings so replies for archived or Agents-off Spaces are never sent and background polling stops touching them

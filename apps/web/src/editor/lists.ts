@@ -138,11 +138,7 @@ export const ChecklistLine = TaskItem.extend({
       new Plugin({
         appendTransaction(transactions, oldState, newState) {
           const isUserChange = transactions.some(
-            (tr) =>
-              tr.docChanged &&
-              !tr.getMeta("itemSync") &&
-              !tr.getMeta("preventUpdate") &&
-              !tr.getMeta("history$"),
+            (tr) => tr.docChanged && !tr.getMeta("itemSync") && !tr.getMeta("preventUpdate"),
           );
           if (!isUserChange) return null;
           if (!editor.storage.host.current.onToggleLinkedItem) return null;
@@ -152,7 +148,10 @@ export const ChecklistLine = TaskItem.extend({
             if (node.type.name === "taskItem") {
               const mentionId = linkedItemIdOfChecklistNode(node);
               if (mentionId) {
-                before.set(pos, { mentionId, checked: Boolean(node.attrs.checked) });
+                const mapped = mapTaskItemPos(transactions, pos);
+                if (mapped !== null) {
+                  before.set(mapped, { mentionId, checked: Boolean(node.attrs.checked) });
+                }
               }
             }
             return !node.isTextblock;
@@ -186,6 +185,23 @@ export const ChecklistLine = TaskItem.extend({
     ];
   },
 }).configure({ nested: true, a11y: { checkboxLabel } });
+
+/**
+ * Maps a `taskItem`'s start position forward through a sequence of transactions, returning `null`
+ * if the taskItem itself was deleted (as opposed to updated in place via `setNodeMarkup`).
+ */
+function mapTaskItemPos(transactions: readonly Transaction[], pos: number): number | null {
+  let mapped = pos;
+  let inner = pos + 1;
+  for (const tr of transactions) {
+    if (!tr.docChanged) continue;
+    const innerResult = tr.mapping.mapResult(inner, 1);
+    if (innerResult.deleted) return null;
+    mapped = tr.mapping.map(mapped, 1);
+    inner = innerResult.pos;
+  }
+  return mapped;
+}
 
 /** Turns the line with the cursor into a checklist line, also when it is one of several bullets. */
 function startChecklist(tr: Transaction, checked: boolean): boolean {

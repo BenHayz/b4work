@@ -60,7 +60,11 @@ function next(tr: Transaction, before: SuggestState, state: EditorState): Sugges
     return { typed: null, closedAt: typed.from };
   }
   // Only typing opens the list, and not when the cursor just comes by
-  const isTyping = tr.docChanged && !tr.getMeta("preventUpdate") && !tr.getMeta("history$");
+  const isTyping =
+    tr.docChanged &&
+    !tr.getMeta("itemSync") &&
+    !tr.getMeta("preventUpdate") &&
+    !tr.getMeta("history$");
   return isTyping || wasAt(before.typed?.from) ? { typed, closedAt: null } : before;
 }
 
