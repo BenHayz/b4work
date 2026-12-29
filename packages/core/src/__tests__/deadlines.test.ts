@@ -2,6 +2,7 @@ import type { CreateItemInput, Item } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import type { MutationOptions } from "../context.ts";
+import { isPutOff, putsDeadlineOff } from "../deadlines.ts";
 
 const AGENT: MutationOptions = { actor: { type: "agent", id: "claude-code" } };
 
@@ -177,5 +178,48 @@ describe("deadlines on Today", () => {
     expect(core.getItem(item.id)?.meta.putOffOn).toBeUndefined();
     expect(dueTitles()).toEqual(["File quarterly return"]);
     expect(badge()).toBe(1);
+  });
+
+  it("does not stamp putOffOn when scheduling a due-today or overdue item for today with a clock time", () => {
+    const dueToday = dueItem("Call dentist", today);
+    const overdue = dueItem("Pay water bill", "2026-12-20");
+
+    expect(
+      putsDeadlineOff({ scheduledFor: `${today}T14:30` }, `${today}T23:59:59.000Z`, today, {}),
+    ).toBe(false);
+    expect(
+      putsDeadlineOff({ scheduledFor: "2026-12-23T09:00" }, `${today}T23:59:59.000Z`, today, {}),
+    ).toBe(true);
+    expect(
+      isPutOff(
+        {
+          dueAt: `${today}T23:59:59.000Z`,
+          scheduledFor: `${today}T14:30`,
+          waitingOn: null,
+          meta: { putOffOn: today },
+        },
+        today,
+      ),
+    ).toBe(false);
+
+    const timedToday = core.updateItem(dueToday.id, { scheduledFor: `${today}T14:30` });
+    const timedOverdue = core.updateItem(overdue.id, { scheduledFor: `${today}T09:15` });
+    expect(timedToday.meta.putOffOn).toBeUndefined();
+    expect(timedOverdue.meta.putOffOn).toBeUndefined();
+    expect(timedToday.scheduledFor).toBe(today);
+    expect(timedOverdue.scheduledFor).toBe(today);
+    expect(
+      core
+        .getTodaySummary()
+        .scheduledItems.map((i) => i.title)
+        .sort(),
+    ).toEqual(["Call dentist", "Pay water bill"]);
+    expect(badge()).toBe(2);
+
+    // Because putOffOn was never falsely stamped, a later agent reschedule still keeps both due items visible on Today
+    core.updateItem(dueToday.id, { scheduledFor: "2026-12-28" }, AGENT);
+    core.updateItem(overdue.id, { scheduledFor: "2026-12-28" }, AGENT);
+    expect(dueTitles()).toEqual(["Pay water bill", "Call dentist"]);
+    expect(badge()).toBe(2);
   });
 });

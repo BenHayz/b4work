@@ -13,7 +13,9 @@ import {
   type ModuleId,
   type SearchResult,
   type SmartView,
+  type StatusGroup,
 } from "@b4work/contracts";
+import { STATUS_KINDS } from "@b4work/contracts/statuses";
 import { z } from "zod";
 import { type AgentApi, orIfOff, path, type Query } from "./api.ts";
 import {
@@ -97,13 +99,69 @@ const filters = {
   offset: z.number().int().min(0).optional(),
 };
 
+function statusGroupOf(given: string): StatusGroup | undefined {
+  return STATUS_KINDS.find((kind) => isNamed(kind.group, given) || isNamed(kind.name, given))
+    ?.group;
+}
+
+function globalLabelIds(names: Names, given: readonly string[]): string[] {
+  const labels = names.labelsFor(undefined);
+  return given.flatMap((wanted) => {
+    const found = labels.filter(({ name }) => isNamed(name, wanted));
+    if (found.length > 0) return found.map(({ id }) => id);
+    throw notFound(
+      "label",
+      wanted,
+      labels.map(({ name }) => name),
+      " for items without a Space",
+    );
+  });
+}
+
 async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi): Promise<Query> {
   if (input.topLevelOnly && input.includeSubtasks) {
     throw new Error("Choose either topLevelOnly or includeSubtasks, not both.");
   }
+  const noSpace = input.space === null;
   const space = input.space ? await names.findSpace(input.space) : undefined;
-  const statusId = input.status && names.statusIds(space, input.status);
-  const hasStageStatusFilter = Boolean(input.status?.some((wanted) => !names.isStatusKind(wanted)));
+  if (noSpace && input.cycle) {
+    throw new Error("Items without a Space have no cycles.");
+  }
+  if (noSpace && input.project && input.project.trim().toLowerCase() !== "none") {
+    throw new Error("Items without a Space have no projects.");
+  }
+
+  let statusId: string[] | undefined;
+  let statusGroup: StatusGroup[] | undefined;
+  let hasStageStatusFilter = false;
+  if (input.status && input.status.length > 0) {
+    if (noSpace) {
+      const groups: StatusGroup[] = [];
+      for (const wanted of input.status) {
+        const kind = statusGroupOf(wanted);
+        if (kind !== "todo" && kind !== "done") {
+          throw new Error('Items without a Space only support "todo" and "done" statuses.');
+        }
+        groups.push(kind);
+      }
+      statusGroup = [...new Set(groups)];
+    } else {
+      const scopedStatuses = (space ? [space] : names.spaces).flatMap((entry) => entry.statuses);
+      const parsedKinds = input.status.map((wanted) => statusGroupOf(wanted));
+      const allGenericKinds = parsedKinds.every((kind, index) => {
+        if (!kind) return false;
+        const wanted = input.status?.[index] ?? "";
+        return !scopedStatuses.some((st) => isNamed(st.name, wanted) && st.group !== kind);
+      });
+      if (allGenericKinds) {
+        statusGroup = [...new Set(parsedKinds as StatusGroup[])];
+      } else {
+        statusId = names.statusIds(space, input.status);
+        hasStageStatusFilter = input.status.some((wanted) => !names.isStatusKind(wanted));
+      }
+    }
+  }
+
   const excludeSubtasks =
     input.topLevelOnly ||
     (hasStageStatusFilter && input.parentId === undefined && input.includeSubtasks !== true);
@@ -117,6 +175,7 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
   const wantsClosed = Boolean(
     hasCompletedRange ||
       archivedMode !== "exclude" ||
+      statusGroup?.some((group) => group === "done" || group === "canceled") ||
       statusId?.some((id) => ["done", "canceled"].includes(names.status(id)?.group ?? "")),
   );
   const { from, to } = input;
@@ -126,12 +185,19 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
       : input.project === null || input.project.trim().toLowerCase() === "none"
         ? null
         : names.findProject(space, input.project).id;
+  const labelId =
+    input.label && input.label.length > 0
+      ? noSpace
+        ? globalLabelIds(names, input.label)
+        : names.labelIds(space, input.label)
+      : undefined;
   return {
-    spaceId: input.space === null ? null : space?.space.id,
+    spaceId: noSpace ? null : space?.space.id,
     projectId,
     statusId,
+    statusGroup,
     priority: input.priority,
-    labelId: input.label && names.labelIds(space, input.label),
+    labelId,
     cycleId: input.cycle ? names.findCycle(space, input.cycle).id : input.cycle,
     waitingOn: input.waitingOn?.map((who) => (who === "nobody" ? "none" : toWaitingOn(who))),
     type: input.intake === true ? "intake" : undefined,
