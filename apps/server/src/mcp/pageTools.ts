@@ -70,16 +70,32 @@ export const listPages = defineTool({
 
 async function findPageToRead(
   api: AgentApi,
-  { pageId, dailyLog }: { pageId?: string; dailyLog?: string },
-): Promise<Page> {
-  if (pageId !== undefined && dailyLog === undefined) return findPage(api, pageId);
+  { pageId, dailyLog, space }: { pageId?: string; dailyLog?: string; space?: string | null },
+  names?: Names,
+): Promise<{ page: Page; names?: Names }> {
+  if (pageId !== undefined && dailyLog === undefined) {
+    if (space !== undefined) {
+      throw new Error("Give space with dailyLog, not with pageId.");
+    }
+    return { page: await findPage(api, pageId), names };
+  }
   if (pageId !== undefined || dailyLog === undefined) {
     throw new Error("Give either a pageId or the day of a dailyLog.");
   }
-  const query = { kind: "daily_log", dateKey: dailyLog, includeContent: true, limit: 1 };
+  const loadedNames = space ? (names ?? (await Names.load(api))) : names;
+  const spaceEntry = space && loadedNames ? await loadedNames.findSpace(space) : undefined;
+  const spaceId = spaceEntry ? spaceEntry.space.id : null;
+  const query = {
+    kind: "daily_log",
+    dateKey: dailyLog,
+    spaceId,
+    includeContent: true,
+    limit: 1,
+  };
   const { pages } = await api.get<{ pages: Page[] }>("/api/pages", query);
-  if (pages[0]) return pages[0];
-  throw new Error(`There is no daily log for ${dailyLog} yet.`);
+  if (pages[0]) return { page: pages[0], names: loadedNames };
+  const where = spaceEntry ? ` in ${spaceEntry.space.name}` : "";
+  throw new Error(`There is no daily log for ${dailyLog}${where} yet.`);
 }
 
 export const getPage = defineTool({
@@ -91,6 +107,12 @@ export const getPage = defineTool({
   input: {
     pageId: name().optional().describe("ID of the page, 6 characters or more"),
     dailyLog: day().optional().describe("Instead of an ID: the daily log of this day"),
+    space: name()
+      .nullable()
+      .optional()
+      .describe(
+        "With dailyLog: Space name for a Space daily log, or null/omit for the workspace daily log",
+      ),
     heading: line(200).optional().describe("Read only this heading and its section"),
     fromLine: z.number().int().min(1).optional().describe("Start reading at this 1-based line"),
     lines: z
@@ -118,9 +140,9 @@ export const getPage = defineTool({
     ) {
       throw new Error("Use either heading, or fromLine and lines, not both.");
     }
-    const page = await findPageToRead(api, input);
+    const { page, names: preloadedNames } = await findPageToRead(api, input);
     const [names, links] = await Promise.all([
-      Names.load(api),
+      preloadedNames ?? Names.load(api),
       api.get<PageBacklinksResponse>(path`/api/pages/${page.id}/backlinks`),
     ]);
     const linksTo = links.outgoing.flatMap(({ pageId: id, resolvedTitle }) =>
@@ -241,7 +263,12 @@ export const writePageInput = {
     .boolean()
     .optional()
     .describe("true replaces every match of find; otherwise find must match only once"),
-  space: name().nullable().optional(),
+  space: name()
+    .nullable()
+    .optional()
+    .describe(
+      "Space for a new page, moving a page, or a Space daily log (null/omit for outside of Spaces)",
+    ),
   itemId: name().nullable().optional().describe("The item that the page belongs to"),
   expectedVersion: version().optional(),
 };
@@ -278,22 +305,18 @@ export async function toWriteCommand(
     );
   }
 
-  const values = {
-    title,
-    contentMd: input.text,
-    spaceId: input.space ? (await names.findSpace(input.space)).space.id : input.space,
-    linkedItemId: input.itemId ? await findItemId(api, input.itemId) : input.itemId,
-  };
   const mode = input.text === undefined ? undefined : replace ? "replace" : "append";
 
   if (dailyLog !== undefined) {
-    if (pageId || title || input.space || input.itemId) {
+    if (pageId !== undefined || title !== undefined || input.itemId !== undefined) {
       throw new Error(
-        "A daily log only takes text, replace, find, replaceWith, everywhere and expectedVersion.",
+        "A daily log only takes space, text, replace, find, replaceWith, everywhere and expectedVersion.",
       );
     }
+    const spaceId = input.space ? (await names.findSpace(input.space)).space.id : null;
     const payload = {
       dateKey: dailyLog,
+      ...(spaceId !== null ? { spaceId } : {}),
       contentMd: input.text,
       mode,
       find,
@@ -303,6 +326,13 @@ export async function toWriteCommand(
     };
     return { commandId: "pages.upsert_daily_log", payload };
   }
+
+  const values = {
+    title,
+    contentMd: input.text,
+    spaceId: input.space ? (await names.findSpace(input.space)).space.id : input.space,
+    linkedItemId: input.itemId ? await findItemId(api, input.itemId) : input.itemId,
+  };
   if (pageId !== undefined) {
     const existing = await findPage(api, pageId);
     const isRename = title !== undefined && title.trim() !== existing.title.trim();

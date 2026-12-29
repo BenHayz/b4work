@@ -1,3 +1,4 @@
+import { type ExtractedItemMention, extractItemMentions } from "./itemMentions.ts";
 import { countOf } from "./words.ts";
 
 /** With more than this, finding what two lists share takes too long */
@@ -359,8 +360,136 @@ function clipReportedLine(raw: string): string {
   return `${clean.slice(0, MAX_REPORTED_LINE_CHARS - 1)}…`;
 }
 
+function mentionIdsEquivalent(sourceId: string, findId: string): boolean {
+  if (sourceId.length < 6 || findId.length < 6) return false;
+  return sourceId === findId || sourceId.startsWith(findId) || findId.startsWith(sourceId);
+}
+
+/**
+ * Extracts link mentions line-by-line (ignoring multi-line fence state) so a `find` snippet that
+ * starts at a closing code fence line still recognizes real item mentions that follow it.
+ * Matching still runs strictly against full-document fence-aware `sourceMentions`.
+ */
+function extractLinkMentionsLineByLine(needle: string): ExtractedItemMention[] {
+  const results: ExtractedItemMention[] = [];
+  let lineStart = 0;
+  while (lineStart < needle.length) {
+    const nl = needle.indexOf("\n", lineStart);
+    const lineEnd = nl === -1 ? needle.length : nl;
+    const contentEnd =
+      lineEnd > lineStart && needle.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    const line = needle.slice(lineStart, contentEnd);
+    for (const mention of extractItemMentions(line)) {
+      if (mention.kind === "link") {
+        results.push({
+          ...mention,
+          start: lineStart + mention.start,
+          end: lineStart + mention.end,
+        });
+      }
+    }
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+  return results;
+}
+
+function matchMentionTemplateSpans(
+  source: string,
+  needle: string,
+  sourceMentions: readonly ExtractedItemMention[],
+  sourceMentionByStart: ReadonlyMap<number, ExtractedItemMention>,
+  findMentions: readonly ExtractedItemMention[],
+): Array<[number, number]> {
+  if (findMentions.length === 0) return [];
+  const literals: string[] = [];
+  let cursor = 0;
+  for (const mention of findMentions) {
+    literals.push(needle.slice(cursor, mention.start));
+    cursor = mention.end;
+  }
+  literals.push(needle.slice(cursor));
+
+  const lead = literals[0] ?? "";
+  const tail = literals[findMentions.length] ?? "";
+  const firstFind = findMentions[0] as ExtractedItemMention;
+  const spans: Array<[number, number]> = [];
+  let minStart = 0;
+
+  for (const firstSource of sourceMentions) {
+    if (!mentionIdsEquivalent(firstSource.normalizedId, firstFind.normalizedId)) continue;
+    const matchStart = firstSource.start - lead.length;
+    if (matchStart < minStart) continue;
+    if (lead.length > 0 && !source.startsWith(lead, matchStart)) continue;
+
+    let currentSource = firstSource;
+    let matched = true;
+    for (let j = 1; j < findMentions.length; j += 1) {
+      const between = literals[j] ?? "";
+      const pos = currentSource.end;
+      if (between.length > 0 && !source.startsWith(between, pos)) {
+        matched = false;
+        break;
+      }
+      const nextStart = pos + between.length;
+      const nextSource = sourceMentionByStart.get(nextStart);
+      const nextFind = findMentions[j] as ExtractedItemMention;
+      if (!nextSource || !mentionIdsEquivalent(nextSource.normalizedId, nextFind.normalizedId)) {
+        matched = false;
+        break;
+      }
+      currentSource = nextSource;
+    }
+    if (!matched) continue;
+
+    const afterLast = currentSource.end;
+    if (tail.length > 0 && !source.startsWith(tail, afterLast)) continue;
+    const matchEnd = afterLast + tail.length;
+    spans.push([matchStart, matchEnd]);
+    minStart = matchEnd;
+  }
+
+  return spans;
+}
+
+function findMentionAwareSpans(
+  source: string,
+  needle: string,
+  sourceMentions: readonly ExtractedItemMention[],
+  sourceMentionByStart: ReadonlyMap<number, ExtractedItemMention>,
+): Array<[number, number]> {
+  const linkMentions = extractItemMentions(needle).filter((m) => m.kind === "link");
+  const spans = matchMentionTemplateSpans(
+    source,
+    needle,
+    sourceMentions,
+    sourceMentionByStart,
+    linkMentions,
+  );
+  if (spans.length > 0) return spans;
+  if (
+    (needle.includes("```") || needle.includes("~~~")) &&
+    needle.toLowerCase().includes("b4work://item/")
+  ) {
+    const lineMentions = extractLinkMentionsLineByLine(needle);
+    if (lineMentions.length > linkMentions.length) {
+      return matchMentionTemplateSpans(
+        source,
+        needle,
+        sourceMentions,
+        sourceMentionByStart,
+        lineMentions,
+      );
+    }
+  }
+  return [];
+}
+
 /**
  * Applies a literal substring replacement to `source` without regex or `$&` interpretation.
+ * When literal matching finds nothing, falls back cleanly to matching equivalent item mentions by
+ * item ID (so text copied from agent responses with expanded legacy `` `task:<id>` `` or refreshed
+ * `[Title](b4work://item/<id>)` mentions matches the stored Markdown span).
  * Fails cleanly when `find` is missing or matches more than once without `everywhere: true`.
  */
 export function applyFindReplace(source: string, edit: FindReplaceInput): FindReplaceResult {
@@ -379,34 +508,60 @@ export function applyFindReplace(source: string, edit: FindReplaceInput): FindRe
     }
   }
 
-  const positions: number[] = [];
+  const spans: Array<[number, number]> = [];
   let cursor = 0;
   while (cursor <= source.length - needle.length) {
     const idx = source.indexOf(needle, cursor);
     if (idx === -1) break;
-    positions.push(idx);
+    spans.push([idx, idx + needle.length]);
     cursor = idx + needle.length;
   }
 
-  if (positions.length === 0) {
+  if (spans.length === 0 && needle.toLowerCase().includes("b4work://item/")) {
+    const sourceMentions = extractItemMentions(source);
+    if (sourceMentions.length > 0) {
+      const sourceMentionByStart = new Map(sourceMentions.map((m) => [m.start, m]));
+      let fallbackSpans = findMentionAwareSpans(
+        source,
+        needle,
+        sourceMentions,
+        sourceMentionByStart,
+      );
+      if (fallbackSpans.length === 0 && source.includes("\r\n") && !needle.includes("\r")) {
+        const crlfNeedle = needle.replaceAll("\n", "\r\n");
+        fallbackSpans = findMentionAwareSpans(
+          source,
+          crlfNeedle,
+          sourceMentions,
+          sourceMentionByStart,
+        );
+        if (fallbackSpans.length > 0) {
+          replacement = replacement.replaceAll("\r\n", "\n").replaceAll("\n", "\r\n");
+        }
+      }
+      spans.push(...fallbackSpans);
+    }
+  }
+
+  if (spans.length === 0) {
     return { ok: false, reason: "not_found", count: 0 };
   }
-  if (positions.length > 1 && !edit.everywhere) {
-    return { ok: false, reason: "multiple_matches", count: positions.length };
+  if (spans.length > 1 && !edit.everywhere) {
+    return { ok: false, reason: "multiple_matches", count: spans.length };
   }
 
   const parts: string[] = [];
   const replacedSpans: Array<[number, number]> = [];
   let srcOffset = 0;
   let outOffset = 0;
-  for (const pos of positions) {
-    const unchanged = source.slice(srcOffset, pos);
+  for (const [start, end] of spans) {
+    const unchanged = source.slice(srcOffset, start);
     parts.push(unchanged);
     outOffset += unchanged.length;
     parts.push(replacement);
     replacedSpans.push([outOffset, outOffset + replacement.length]);
     outOffset += replacement.length;
-    srcOffset = pos + needle.length;
+    srcOffset = end;
   }
   parts.push(source.slice(srcOffset));
   const content = parts.join("");
@@ -435,7 +590,7 @@ export function applyFindReplace(source: string, edit: FindReplaceInput): FindRe
   return {
     ok: true,
     content,
-    replacements: positions.length,
+    replacements: spans.length,
     lines,
   };
 }
