@@ -1,5 +1,5 @@
 import type { Habit, Space } from "@b4work/contracts";
-import { describeHowOften } from "@b4work/contracts/habits";
+import { describeHowOften, roundHabitValue } from "@b4work/contracts/habits";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { api } from "../../lib/api.ts";
@@ -11,7 +11,10 @@ import { ColorChoice } from "../../ui/ColorChoice.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { FIELD } from "../../ui/fieldStyles.ts";
 
-export type HabitDraft = Pick<Habit, "title" | "targetPerWeek" | "spaceId" | "color">;
+export type HabitDraft = Pick<Habit, "title" | "targetPerWeek" | "spaceId" | "color"> & {
+  dailyTarget?: number | null;
+  unit?: string;
+};
 
 /** Makes a habit, or changes one. */
 export function HabitDialog(props: {
@@ -26,22 +29,55 @@ export function HabitDialog(props: {
   const queryClient = useQueryClient();
   const offerUndo = useOfferUndo();
   const formId = useId();
-  const [initial] = useState(props.start);
+  const [initial] = useState({
+    ...props.start,
+    dailyTarget: props.start.dailyTarget ?? null,
+    unit: props.start.unit ?? "",
+  });
   const [draft, setDraft] = useState(initial);
+  const [targetText, setTargetText] = useState(
+    initial.dailyTarget != null ? String(initial.dailyTarget) : "",
+  );
+
+  const trimmedTarget = targetText.trim();
+  const parsedNumber = trimmedTarget === "" ? null : Number(trimmedTarget);
+  const hasInvalidTarget =
+    trimmedTarget !== "" &&
+    (parsedNumber === null ||
+      !Number.isFinite(parsedNumber) ||
+      parsedNumber <= 0 ||
+      parsedNumber > 1_000_000);
+  const nextDailyTarget =
+    !hasInvalidTarget && parsedNumber !== null ? roundHabitValue(parsedNumber) : null;
+  const nextUnit = nextDailyTarget !== null ? draft.unit.trim() : "";
+
   const isDirty =
     draft.title !== initial.title ||
     draft.targetPerWeek !== initial.targetPerWeek ||
     draft.spaceId !== initial.spaceId ||
-    draft.color !== initial.color;
+    draft.color !== initial.color ||
+    targetText !== (initial.dailyTarget != null ? String(initial.dailyTarget) : "") ||
+    draft.unit !== initial.unit;
+
   const title = draft.title.trim();
   const hasSavedChange =
     title !== initial.title.trim() ||
     draft.targetPerWeek !== initial.targetPerWeek ||
     draft.spaceId !== initial.spaceId ||
-    draft.color !== initial.color;
+    draft.color !== initial.color ||
+    nextDailyTarget !== initial.dailyTarget ||
+    nextUnit !== initial.unit;
+
   const save = useMutation({
     mutationFn: async () => {
-      const input = { ...draft, title };
+      const input = {
+        title,
+        targetPerWeek: draft.targetPerWeek,
+        spaceId: draft.spaceId,
+        color: draft.color,
+        dailyTarget: nextDailyTarget,
+        unit: nextUnit,
+      };
       if (!id) {
         await api.createHabit(input);
         return null;
@@ -73,7 +109,7 @@ export function HabitDialog(props: {
         <button
           type="submit"
           form={formId}
-          disabled={!title || save.isPending}
+          disabled={!title || hasInvalidTarget || save.isPending}
           className={PRIMARY_BUTTON}
         >
           {id ? "Save" : "Add habit"}
@@ -85,6 +121,7 @@ export function HabitDialog(props: {
         className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
+          if (hasInvalidTarget) return;
           if (id && !hasSavedChange) {
             onClose();
             return;
@@ -117,6 +154,37 @@ export function HabitDialog(props: {
             ))}
           </select>
         </label>
+        <div className="grid grid-cols-2 gap-2.5">
+          <label className="block space-y-1 text-xs">
+            Daily amount (optional)
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder="e.g. 30"
+              aria-invalid={hasInvalidTarget || undefined}
+              value={targetText}
+              onChange={(e) => setTargetText(e.target.value)}
+              className={FIELD}
+            />
+          </label>
+          <label className="block space-y-1 text-xs">
+            Unit (optional)
+            <input
+              dir="auto"
+              maxLength={32}
+              placeholder="e.g. push-ups, pages"
+              disabled={trimmedTarget === ""}
+              value={trimmedTarget === "" ? "" : draft.unit}
+              onChange={(e) => change({ unit: e.target.value })}
+              className={`${FIELD} disabled:opacity-50`}
+            />
+          </label>
+        </div>
+        {hasInvalidTarget && (
+          <p role="alert" className="text-xs text-danger">
+            Daily amount must be a number greater than 0.
+          </p>
+        )}
         {spaces.length > 1 && (
           <label className="block space-y-1 text-xs">
             Space

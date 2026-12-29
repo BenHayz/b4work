@@ -97,7 +97,7 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(36);
+      expect(liveMigs).toBe(37);
       // Verify core:26 backfilled archived_at and sequential Space positions cleanly
       const upgradedSpaces = core.listSpaces();
       expect(upgradedSpaces.every((s) => s.archivedAt === null)).toBe(true);
@@ -113,12 +113,21 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           )
           .get(),
       ).toBeTruthy();
-      // Verify core:22 added target_history_json cleanly to existing habits
+      // Verify core:22 and core:27 added target_history_json, breaks, order positions, and daily targets cleanly
+      const upgradedHabits = core.listHabits({ dateKey: "2026-12-26" });
       expect(
-        core
-          .listHabits({ dateKey: "2026-12-26" })
-          .every((h) => Array.isArray(h.habit.targetHistory) && h.habit.targetHistory.length === 0),
+        upgradedHabits.every(
+          (h) =>
+            Array.isArray(h.habit.targetHistory) &&
+            h.habit.targetHistory.length === 0 &&
+            Array.isArray(h.habit.breaks) &&
+            h.habit.breaks.length === 0 &&
+            h.habit.position.length > 0 &&
+            h.habit.dailyTarget === null &&
+            h.habit.unit === "",
+        ),
       ).toBe(true);
+      expect(new Set(upgradedHabits.map((h) => h.habit.position)).size).toBe(upgradedHabits.length);
 
       // Core reads and full workspace JSON export succeed with all realistic v1.7.0 data intact
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-26" });

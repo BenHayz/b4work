@@ -24,6 +24,8 @@ export interface ModuleRouteProps {
   selectedDateKey?: string;
   onChangeDateKey?: (dateKey: string | undefined) => void;
   selectedView?: string;
+  selectedHabitId?: string;
+  selectedHabitDate?: string;
 }
 
 export interface SpaceViewProps {
@@ -65,6 +67,8 @@ export interface SpaceViewProps {
   cyclesEnabled?: boolean;
   cycles?: readonly CycleWithProgress[];
   initialCycleId?: string;
+  initialHabitId?: string;
+  initialHabitDate?: string;
   /** Opens a Space's Board or List filtered to a specific cycle. */
   onOpenCycleInView?: (cycleId: string, viewId: "kanban" | "list") => void;
   /** The page's filters. `items` are already filtered: only views that load their own need these. */
