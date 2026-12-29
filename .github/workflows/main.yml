@@ -31,13 +31,19 @@ jobs:
         continue-on-error: true # Without an answer, everything is tested
         run: |
           ask() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
-          branch=$(ask "commits/$GITHUB_SHA/pulls" '.[0].head.sha // empty')
-          if [ -z "$branch" ]; then echo "No pull request"; exit; fi
-          merged=$(ask "git/commits/$GITHUB_SHA" .tree.sha)
-          tested=$(ask "git/commits/$branch" .tree.sha)
-          passes=$(ask "actions/workflows/ci.yml/runs?head_sha=$branch&status=success" .total_count)
-          echo "Files on main: $merged, in the pull request: $tested, which passed $passes times"
-          if [ "$merged" = "$tested" ] && [ "$passes" -gt 0 ]; then
+          pr_info="$(ask "commits/$GITHUB_SHA/pulls" '([.[] | select(.merged_at != null and .base.ref == "main")][0]) | if . and .head.sha and .base.sha then "\(.head.sha)\t\(.base.sha)" else empty end')"
+          if [ -z "$pr_info" ]; then echo "No merged pull request targeting main"; exit 0; fi
+          IFS=$'\t' read -r branch pr_base <<< "$pr_info"
+          if [ -z "$branch" ] || [ -z "$pr_base" ]; then echo "Missing pull request head or base SHA"; exit 0; fi
+          commit_info="$(ask "git/commits/$GITHUB_SHA" 'if .tree.sha and .parents[0].sha then "\(.tree.sha)\t\(.parents[0].sha)" else empty end')"
+          if [ -z "$commit_info" ]; then echo "Missing commit tree or parent SHA"; exit 0; fi
+          IFS=$'\t' read -r merged parent <<< "$commit_info"
+          tested="$(ask "git/commits/$branch" '.tree.sha // empty')"
+          conclusion="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$branch" -f event=pull_request -f status=completed -F per_page=1 \
+            --jq '.workflow_runs[0].conclusion // empty')"
+          echo "Files on main: ${merged:-none}, in the pull request: ${tested:-none}; parent: ${parent:-none}, PR base: ${pr_base:-none}; latest CI conclusion: ${conclusion:-none}"
+          if [ -n "$merged" ] && [ "$merged" = "$tested" ] && [ -n "$parent" ] && [ "$parent" = "$pr_base" ] && [ "$conclusion" = "success" ]; then
             echo "passed=true" >> "$GITHUB_OUTPUT"
           fi
         env:
@@ -53,9 +59,9 @@ jobs:
     runs-on: ${{ vars.VERIFY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
           cache: pnpm
