@@ -213,6 +213,9 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
                       }
                       const slot = toDaySlot(next as TimeOfDay);
                       void save({
+                        ...(scheduledFor === null && slot !== null
+                          ? { scheduledFor: todayKey }
+                          : {}),
                         daySlot: slot,
                         ...(startTime && !isCalendar ? { startTime: null } : {}),
                       });
@@ -245,7 +248,11 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
                         const normalized = normalizeStartTime(next);
                         if (normalized && normalized !== startTime) {
                           setIsPickingTime(false);
-                          void save({ startTime: normalized, daySlot: null });
+                          void save({
+                            ...(scheduledFor === null ? { scheduledFor: todayKey } : {}),
+                            startTime: normalized,
+                            daySlot: null,
+                          });
                         }
                       }}
                       onKeyDown={(e) => {

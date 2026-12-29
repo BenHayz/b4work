@@ -158,4 +158,50 @@ describe("GET /api/stream when an agent needs the user", () => {
       morningCore.close();
     }
   });
+
+  it("broadcasts secret-free out-of-band SSE refresh events on POST /api/trash/purge and POST /api/events/:id/redact", async () => {
+    const item = core.createItem({
+      title: "Secret SSE item-901",
+      description: "Contains secret-sse-payload-901",
+    });
+    core.updateItem(item.id, { description: "Cleaned description" });
+    const [editEv] = core.listEvents({ limit: 1 });
+
+    const tab = await openStream(app);
+
+    // 1. Redact history event -> emits secret-free event.redacted notification
+    const redactRes = await app.request(`/api/events/${editEv?.id}/redact`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(redactRes.status).toBe(200);
+    const afterRedact = await tab.readUntil('"action":"event.redacted"');
+    expect(afterRedact).toContain('"entityType":"*"');
+    expect(afterRedact).toContain('"entityId":"*"');
+    expect(afterRedact).toContain('"summary":""');
+    expect(afterRedact).not.toContain("secret-sse-payload-901");
+    expect(afterRedact).not.toContain("Secret SSE item-901");
+
+    // 2. Delete and permanently purge item -> emits secret-free workspace.purged notification
+    const delItem = core.createItem({ title: "Purge SSE secret-902" });
+    core.deleteItem(delItem.id);
+    const tab2 = await openStream(app);
+
+    const purgeRes = await app.request("/api/trash/purge", {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ entityType: "item", id: delItem.id }),
+    });
+    expect(purgeRes.status).toBe(200);
+    const afterPurge = await tab2.readUntil('"action":"workspace.purged"');
+    expect(afterPurge).toContain('"entityType":"*"');
+    expect(afterPurge).toContain('"entityId":"*"');
+    expect(afterPurge).toContain('"summary":""');
+    expect(afterPurge).not.toContain("Purge SSE secret-902");
+    expect(afterPurge).not.toContain(delItem.id);
+
+    await tab.close();
+    await tab2.close();
+  });
 });

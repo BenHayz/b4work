@@ -194,6 +194,49 @@ describe("habit breaks, first-week fairness, and numeric formatting (#97, #126)"
     );
   });
 
+  it("updates, shortens, and bounds an active break from `from` onward while preserving earlier start dates", () => {
+    // Bound an open-ended break starting earlier
+    expect(startHabitBreak([{ from: "2026-12-20", to: null }], "2026-12-22", "2026-12-27")).toEqual(
+      [{ from: "2026-12-20", to: "2026-12-27" }],
+    );
+
+    // Shorten a longer bounded break starting earlier
+    expect(
+      startHabitBreak([{ from: "2026-12-20", to: "2027-01-10" }], "2026-12-22", "2026-12-27"),
+    ).toEqual([{ from: "2026-12-20", to: "2026-12-27" }]);
+
+    // Shorten a break that started today down to a single day
+    expect(
+      startHabitBreak([{ from: "2026-12-22", to: "2027-01-10" }], "2026-12-22", "2026-12-22"),
+    ).toEqual([{ from: "2026-12-22", to: "2026-12-22" }]);
+
+    // Extend a bounded break and convert a bounded break to open-ended
+    expect(
+      startHabitBreak([{ from: "2026-12-20", to: "2026-12-25" }], "2026-12-22", "2026-12-30"),
+    ).toEqual([{ from: "2026-12-20", to: "2026-12-30" }]);
+    expect(startHabitBreak([{ from: "2026-12-20", to: "2026-12-25" }], "2026-12-22", null)).toEqual(
+      [{ from: "2026-12-20", to: null }],
+    );
+
+    // Preserve past disjoint breaks and later non-overlapping breaks while folding overlapping future breaks
+    expect(
+      startHabitBreak(
+        [
+          { from: "2026-12-01", to: "2026-12-05" },
+          { from: "2026-12-20", to: "2026-12-23" },
+          { from: "2026-12-25", to: "2027-01-03" },
+          { from: "2027-01-15", to: "2027-01-20" },
+        ],
+        "2026-12-22",
+        "2026-12-27",
+      ),
+    ).toEqual([
+      { from: "2026-12-01", to: "2026-12-05" },
+      { from: "2026-12-20", to: "2026-12-27" },
+      { from: "2027-01-15", to: "2027-01-20" },
+    ]);
+  });
+
   it("computes fair partial-week goals for mid-week starts and breaks", () => {
     // Habit started on Thursday (4 active days Thu–Sun) with 5/wk -> round(20/7) = 3
     expect(habitActiveDaysInWeek("2026-12-21", "2026-12-24", [])).toBe(4);

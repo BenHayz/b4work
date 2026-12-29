@@ -16,6 +16,8 @@ import {
   isFocusSessionActive,
   isPausedFocusExpired,
   MAX_FOCUS_MINUTES,
+  OPEN_ENDED_CHECKIN_MINUTES,
+  OPEN_ENDED_CHECKIN_MS,
   PAUSED_AUTO_END_HOURS,
   planFocusExtension,
 } from "@b4work/contracts/focus";
@@ -423,7 +425,10 @@ export function pauseFocusSession(
     throw new B4WorkError("FORBIDDEN", "Only a human user can pause focus sessions");
   }
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
@@ -476,7 +481,10 @@ export function resumeFocusSession(
     throw new B4WorkError("FORBIDDEN", "Only a human user can resume focus sessions");
   }
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
@@ -535,12 +543,21 @@ export function checkInFocusSession(
     throw new B4WorkError("FORBIDDEN", "Only a human user can confirm a focus check-in");
   }
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
     }
-    if (!isFocusSessionActive(existing)) {
+    if (existing.status === "paused") {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Resume the focus timer before confirming you're still focusing.",
+      );
+    }
+    if (existing.status !== "running") {
       throw new B4WorkError(
         "CONFLICT",
         existing.status === "completed"
@@ -551,8 +568,18 @@ export function checkInFocusSession(
     if (existing.plannedMinutes !== null) {
       throw new B4WorkError("VALIDATION", "Only an open-ended focus timer asks for a check-in.");
     }
+    if (existing.checkedInAt !== null) {
+      return existing;
+    }
 
     const now = ctx.nowIso();
+    if (computeFocusState(existing, Date.parse(now)).elapsedMs < OPEN_ENDED_CHECKIN_MS) {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Check-in is only available after ${OPEN_ENDED_CHECKIN_MINUTES / 60} hours of active focus.`,
+      );
+    }
+
     const patchBefore: Record<string, unknown> = {
       checkedInAt: existing.checkedInAt,
     };
@@ -583,7 +610,10 @@ export function completeFocusSession(
 ): FocusSession {
   ctx.assertModuleEnabled("today");
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, input.id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
@@ -606,7 +636,16 @@ export function completeFocusSession(
       actualMinutes = computeFocusState(existing, Date.parse(now)).defaultSaveMinutes;
     }
 
-    const endedAt = existing.status === "paused" && existing.pausedAt ? existing.pausedAt : now;
+    const baseEndedAt = existing.status === "paused" && existing.pausedAt ? existing.pausedAt : now;
+    const startMs = Date.parse(existing.startedAt);
+    const baseEndMs = Date.parse(baseEndedAt);
+    const minEndMs = Number.isNaN(startMs)
+      ? Number.NaN
+      : startMs + actualMinutes * 60_000 + Math.max(0, existing.pausedMs);
+    const endedAt =
+      !Number.isNaN(minEndMs) && (Number.isNaN(baseEndMs) || baseEndMs < minEndMs)
+        ? new Date(minEndMs).toISOString()
+        : baseEndedAt;
     const nextNote = input.note !== undefined ? input.note.trim() : existing.note;
     const patchBefore: Record<string, unknown> = {
       status: existing.status,
@@ -646,7 +685,10 @@ export function cancelFocusSession(
 ): FocusSession {
   ctx.assertModuleEnabled("today");
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
@@ -700,7 +742,10 @@ export function extendFocusSession(
     throw new B4WorkError("FORBIDDEN", "Only a human user can extend focus sessions");
   }
 
+  settleExpiredPausedFocusSession(ctx);
+
   return ctx.conn.transaction(() => {
+    settleExpiredPausedFocusSession(ctx);
     const existing = getFocusSession(ctx, input.id);
     if (!existing) {
       throw new B4WorkError("NOT_FOUND", `Focus session not found: ${input.id}`);
