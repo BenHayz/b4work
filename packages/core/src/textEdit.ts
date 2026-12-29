@@ -101,7 +101,10 @@ export function assertValidTargetedEditPatch(
   return true;
 }
 
-/** Applies a targeted literal find/replace edit, throwing clear plain-language B4WorkErrors on failure. */
+/**
+ * Applies a targeted literal find/replace edit (with equivalent item-mention fallback when a
+ * literal match fails), throwing clear plain-language B4WorkErrors on failure.
+ */
 export function applyTargetedTextEdit(
   source: string,
   title: string,
