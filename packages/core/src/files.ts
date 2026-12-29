@@ -44,8 +44,44 @@ import {
  */
 
 const STORED_NAME_RE = STORED_FILE_NAME_RE;
-const EMBEDDED_FILE_ADDRESS_RE = /\/files\/([0-9a-f]{32})\/([^\s/\\?#"'<>()[\]{}]+)/g;
+const EMBEDDED_FILE_PREFIX_RE = /\/files\/([0-9a-f]{32})\//g;
+const EMBEDDED_FILE_STOP_CHAR_RE = /[\s/\\?#"'<>[\]{}`*~|]/;
+const TRAILING_FILE_DELIMITERS_RE = /[,.;:!?`*_~|]+$/;
 const UNUSED_FILE_MIN_AGE_MS = UNUSED_FILE_MIN_AGE_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * Scans embedded `/files/<32-hex>/<name>` addresses in arbitrary text/Markdown, supporting balanced
+ * parentheses in filenames (e.g. `[Offer](/files/<id>/Offer(1).pdf)`) while stopping cleanly at
+ * Markdown formatting delimiters and returning both stripped and unstripped candidate names.
+ */
+function scanEmbeddedFileAddresses(
+  text: string,
+): Array<{ id: string; rawName: string; stripped: string }> {
+  const results: Array<{ id: string; rawName: string; stripped: string }> = [];
+  for (const match of text.matchAll(EMBEDDED_FILE_PREFIX_RE)) {
+    const id = match[1];
+    if (!id || match.index === undefined) continue;
+    const start = match.index + match[0].length;
+    let end = start;
+    let parenDepth = 0;
+    while (end < text.length) {
+      const ch = text[end];
+      if (!ch || EMBEDDED_FILE_STOP_CHAR_RE.test(ch)) break;
+      if (ch === "(") {
+        parenDepth += 1;
+      } else if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth -= 1;
+      }
+      end += 1;
+    }
+    const rawName = text.slice(start, end);
+    if (!rawName) continue;
+    const stripped = rawName.replace(TRAILING_FILE_DELIMITERS_RE, "");
+    results.push({ id, rawName, stripped });
+  }
+  return results;
+}
 
 const FILE_REFERENCE_TABLES: ReadonlyArray<{ table: string; columns: readonly string[] }> = [
   { table: "items", columns: ["title", "description", "waiting_note", "fields_json", "meta_json"] },
@@ -68,11 +104,7 @@ export function extractStoredFileNames(
   target: Set<string> = new Set(),
 ): Set<string> {
   if (!text?.includes("/files/")) return target;
-  for (const match of text.matchAll(EMBEDDED_FILE_ADDRESS_RE)) {
-    const id = match[1];
-    const rawName = match[2];
-    if (!id || !rawName) continue;
-    const stripped = rawName.replace(/[,.;:!?]+$/, "");
+  for (const { id, rawName, stripped } of scanEmbeddedFileAddresses(text)) {
     for (const name of stripped && stripped !== rawName ? [rawName, stripped] : [rawName]) {
       const parsed = readFileAddress(`/files/${id}/${name}`);
       if (!parsed) continue;
@@ -191,15 +223,20 @@ export function tooLarge(name: string): B4WorkError {
 
 /**
  * Checks whether an agent with `access` is allowed to read the file at `address` (#62, #123).
- * - Checks active readable references across items, comments, pages (when Pages is on), Spaces,
- *   habits & habit entries (when Habits is on), cycles (when Cycles is on), focus sessions, and
- *   proposals (resolving every touched Space via `resolveProposalSpaceIds` across multi-Space bulk,
- *   plan, `basedOnItemId`, and moved-entity proposals), matching the exact stored filename.
- * - Under partial access (closed Spaces or `per_space` mode), requires an active readable reference
- *   and fails closed (`false`) without revealing closed Space names.
+ * - Grants access immediately when a human/system-authored (or human-approved) active record in an
+ *   accessible scope references the exact stored filename (Spaces, cycles, focus sessions, habits,
+ *   human/system comments, human-approved executed proposals, and human/system-authored references
+ *   in items, pages, or habit entries).
+ * - Prevents agents from self-authorizing closed-Space, Trash, or historical files by pasting a
+ *   `/files/<id>/...` URL into an unapproved proposal, an agent comment, or an open-Space item,
+ *   page, or habit entry: pending/rejected/failed/standing-order proposals and agent comments never
+ *   grant access, and agent-authored item/page/habit-entry references only authorize files that have
+ *   zero closed-Space, Trash, older-revision, app-state, or non-agent-history references.
+ * - Under partial access (closed Spaces or `per_space` mode), fails closed (`false`) without
+ *   revealing closed Space names.
  * - Under full access, refuses files referenced ONLY in Trash, older page revisions, raw event
- *   history, or app state (`findReferencedStoredFiles`), while keeping freshly uploaded unreferenced
- *   files readable.
+ *   history, proposals, or app state (`findReferencedStoredFiles`), while keeping freshly uploaded
+ *   unreferenced files readable.
  */
 export function isFileReadableByAgent(
   core: B4WorkCore,
@@ -213,14 +250,77 @@ export function isFileReadableByAgent(
   if (!STORED_NAME_RE.test(stored)) return false;
   const pattern = `%/files/${parsed.id}/%`;
   const db = core.conn.db;
+  const globalMods = core.listEffectiveModules();
+  const pagesGlobalMode =
+    globalMods.find((m) => m.manifest.id === "pages")?.globalMode ?? "disabled";
+  const habitsGlobalMode =
+    globalMods.find((m) => m.manifest.id === "habits")?.globalMode ?? "disabled";
+  const todayEnabled = core.isModuleEnabled("today");
+
+  const isPagesEnabledForScope = (spaceId: string | null): boolean =>
+    spaceId !== null ? core.isModuleEnabled("pages", spaceId) : pagesGlobalMode === "enabled";
+  const isHabitsEnabledForScope = (spaceId: string | null): boolean =>
+    spaceId !== null ? core.isModuleEnabled("habits", spaceId) : habitsGlobalMode === "enabled";
 
   const rowMatchesStored = (texts: ReadonlyArray<unknown>): boolean =>
     texts.some((val) => typeof val === "string" && extractStoredFileNames(val).has(stored));
 
-  const hasReadableReference = (): boolean => {
+  const humanApprovedBatchCache = new Map<string, boolean>();
+  const isHumanApprovedBatch = (batchId: string | null): boolean => {
+    if (!batchId) return false;
+    const cached = humanApprovedBatchCache.get(batchId);
+    if (cached !== undefined) return cached;
+    const found = Boolean(
+      db
+        .prepare(
+          `SELECT 1 FROM event_log
+           WHERE batch_id = ? AND action = 'proposal.executed' AND actor_type = 'user'
+           LIMIT 1`,
+        )
+        .get(batchId),
+    );
+    humanApprovedBatchCache.set(batchId, found);
+    return found;
+  };
+
+  const isEntityRefNonAgentAuthored = (
+    entityTypes: readonly string[],
+    entityId: string,
+    fallbackNonAgent: () => boolean,
+  ): boolean => {
+    const placeholders = entityTypes.map(() => "?").join(", ");
+    const events = db
+      .prepare(
+        `SELECT actor_type, batch_id, patch_after_json
+         FROM event_log
+         WHERE entity_type IN (${placeholders}) AND entity_id = ? AND patch_after_json LIKE ?
+         ORDER BY seq DESC`,
+      )
+      .all(...entityTypes, entityId, pattern) as Array<{
+      actor_type: string;
+      batch_id: string | null;
+      patch_after_json: string | null;
+    }>;
+    let sawMatchingEvent = false;
+    for (const ev of events) {
+      if (!rowMatchesStored([ev.patch_after_json])) continue;
+      sawMatchingEvent = true;
+      if (ev.actor_type !== "agent" || isHumanApprovedBatch(ev.batch_id)) {
+        return true;
+      }
+    }
+    return sawMatchingEvent ? false : fallbackNonAgent();
+  };
+
+  const evaluateActiveReferences = (): {
+    hasTrustedReference: boolean;
+    hasAgentAccessibleReference: boolean;
+  } => {
+    let hasAgentAccessibleReference = false;
+
     const itemRows = db
       .prepare(
-        `SELECT i.space_id, i.title, i.description, i.waiting_note, i.fields_json, i.meta_json
+        `SELECT i.id, i.space_id, i.source, i.title, i.description, i.waiting_note, i.fields_json, i.meta_json
          FROM items i
          LEFT JOIN spaces sp ON sp.id = i.space_id
          WHERE i.deleted_at IS NULL
@@ -229,35 +329,42 @@ export function isFileReadableByAgent(
                 OR i.fields_json LIKE ? OR i.meta_json LIKE ?)`,
       )
       .all(pattern, pattern, pattern, pattern, pattern) as Array<{
+      id: string;
       space_id: string | null;
+      source: string;
       title: string;
       description: string;
       waiting_note: string | null;
       fields_json: string;
       meta_json: string;
     }>;
-    if (
-      itemRows.some(
-        (row) =>
-          access.canAccessSpace(row.space_id) &&
-          rowMatchesStored([
-            row.title,
-            row.description,
-            row.waiting_note,
-            row.fields_json,
-            row.meta_json,
-          ]),
-      )
-    ) {
-      return true;
+    for (const row of itemRows) {
+      if (!access.canAccessSpace(row.space_id)) continue;
+      if (
+        !rowMatchesStored([
+          row.title,
+          row.description,
+          row.waiting_note,
+          row.fields_json,
+          row.meta_json,
+        ])
+      ) {
+        continue;
+      }
+      if (isEntityRefNonAgentAuthored(["item"], row.id, () => row.source !== "agent")) {
+        return { hasTrustedReference: true, hasAgentAccessibleReference: true };
+      }
+      hasAgentAccessibleReference = true;
     }
 
+    // Only human/system-authored comments authorize file reads (never agent-authored comments).
     const commentRows = db
       .prepare(
         `SELECT i.space_id, c.body FROM item_comments c
          JOIN items i ON i.id = c.item_id
          LEFT JOIN spaces sp ON sp.id = i.space_id
-         WHERE c.deleted_at IS NULL AND i.deleted_at IS NULL
+         WHERE c.actor_type != 'agent'
+           AND c.deleted_at IS NULL AND i.deleted_at IS NULL
            AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
            AND c.body LIKE ?`,
       )
@@ -265,31 +372,45 @@ export function isFileReadableByAgent(
     if (
       commentRows.some((row) => access.canAccessSpace(row.space_id) && rowMatchesStored([row.body]))
     ) {
-      return true;
+      return { hasTrustedReference: true, hasAgentAccessibleReference: true };
     }
 
     const pageRows = db
       .prepare(
-        `SELECT p.space_id, p.title, p.content_md FROM pages p
+        `SELECT p.id, p.space_id, p.version, p.title, p.content_md FROM pages p
          LEFT JOIN spaces sp ON sp.id = p.space_id
          WHERE p.deleted_at IS NULL
            AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
            AND (p.title LIKE ? OR p.content_md LIKE ?)`,
       )
       .all(pattern, pattern) as Array<{
+      id: string;
       space_id: string | null;
+      version: number;
       title: string;
       content_md: string;
     }>;
-    if (
-      pageRows.some(
-        (row) =>
-          access.canAccessSpace(row.space_id) &&
-          core.isModuleEnabled("pages", row.space_id) &&
-          rowMatchesStored([row.title, row.content_md]),
-      )
-    ) {
-      return true;
+    for (const row of pageRows) {
+      if (!access.canAccessSpace(row.space_id) || !isPagesEnabledForScope(row.space_id)) {
+        continue;
+      }
+      if (!rowMatchesStored([row.title, row.content_md])) continue;
+      const fallbackPageNonAgent = () => {
+        const rev = db
+          .prepare(
+            `SELECT actor_type, title, content_md FROM page_revisions
+             WHERE page_id = ? AND actor_type != 'agent' AND (title LIKE ? OR content_md LIKE ?)
+             LIMIT 1`,
+          )
+          .get(row.id, pattern, pattern) as
+          | { actor_type: string; title: string; content_md: string }
+          | undefined;
+        return Boolean(rev && rowMatchesStored([rev.title, rev.content_md]));
+      };
+      if (isEntityRefNonAgentAuthored(["page"], row.id, fallbackPageNonAgent)) {
+        return { hasTrustedReference: true, hasAgentAccessibleReference: true };
+      }
+      hasAgentAccessibleReference = true;
     }
 
     const spaceRows = db
@@ -304,7 +425,7 @@ export function isFileReadableByAgent(
           access.canAccessSpace(row.id) && rowMatchesStored([row.description, row.settings_json]),
       )
     ) {
-      return true;
+      return { hasTrustedReference: true, hasAgentAccessibleReference: true };
     }
 
     const habitRows = db
@@ -324,32 +445,32 @@ export function isFileReadableByAgent(
       habitRows.some(
         (row) =>
           access.canAccessSpace(row.space_id) &&
-          core.isModuleEnabled("habits", row.space_id) &&
+          isHabitsEnabledForScope(row.space_id) &&
           rowMatchesStored([row.title, row.description]),
       )
     ) {
-      return true;
+      return { hasTrustedReference: true, hasAgentAccessibleReference: true };
     }
 
     const habitEntryRows = db
       .prepare(
-        `SELECT h.space_id, e.note FROM habit_entries e
+        `SELECT h.id AS habit_id, h.space_id, e.note FROM habit_entries e
          JOIN habits h ON h.id = e.habit_id
          LEFT JOIN spaces sp ON sp.id = h.space_id
          WHERE h.deleted_at IS NULL
            AND (h.space_id IS NULL OR sp.deleted_at IS NULL)
            AND e.note LIKE ?`,
       )
-      .all(pattern) as Array<{ space_id: string | null; note: string }>;
-    if (
-      habitEntryRows.some(
-        (row) =>
-          access.canAccessSpace(row.space_id) &&
-          core.isModuleEnabled("habits", row.space_id) &&
-          rowMatchesStored([row.note]),
-      )
-    ) {
-      return true;
+      .all(pattern) as Array<{ habit_id: string; space_id: string | null; note: string }>;
+    for (const row of habitEntryRows) {
+      if (!access.canAccessSpace(row.space_id) || !isHabitsEnabledForScope(row.space_id)) {
+        continue;
+      }
+      if (!rowMatchesStored([row.note])) continue;
+      if (isEntityRefNonAgentAuthored(["habit", "habit_entries"], row.habit_id, () => true)) {
+        return { hasTrustedReference: true, hasAgentAccessibleReference: true };
+      }
+      hasAgentAccessibleReference = true;
     }
 
     const cycleRows = db
@@ -368,34 +489,40 @@ export function isFileReadableByAgent(
           rowMatchesStored([row.name, row.description]),
       )
     ) {
-      return true;
+      return { hasTrustedReference: true, hasAgentAccessibleReference: true };
     }
 
-    const focusRows = db
-      .prepare(
-        `SELECT COALESCE(i.space_id, f.space_id) AS space_id, f.label, f.note
-         FROM focus_sessions f
-         LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
-         LEFT JOIN spaces sp ON sp.id = COALESCE(i.space_id, f.space_id)
-         WHERE f.deleted_at IS NULL
-           AND (COALESCE(i.space_id, f.space_id) IS NULL OR sp.deleted_at IS NULL)
-           AND (f.label LIKE ? OR f.note LIKE ?)`,
-      )
-      .all(pattern, pattern) as Array<{ space_id: string | null; label: string; note: string }>;
-    if (
-      focusRows.some(
-        (row) => access.canAccessSpace(row.space_id) && rowMatchesStored([row.label, row.note]),
-      )
-    ) {
-      return true;
+    if (todayEnabled) {
+      const focusRows = db
+        .prepare(
+          `SELECT COALESCE(i.space_id, f.space_id) AS space_id, f.label, f.note
+           FROM focus_sessions f
+           LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
+           LEFT JOIN spaces sp ON sp.id = COALESCE(i.space_id, f.space_id)
+           WHERE f.deleted_at IS NULL
+             AND (COALESCE(i.space_id, f.space_id) IS NULL OR sp.deleted_at IS NULL)
+             AND (f.label LIKE ? OR f.note LIKE ?)`,
+        )
+        .all(pattern, pattern) as Array<{ space_id: string | null; label: string; note: string }>;
+      if (
+        focusRows.some(
+          (row) => access.canAccessSpace(row.space_id) && rowMatchesStored([row.label, row.note]),
+        )
+      ) {
+        return { hasTrustedReference: true, hasAgentAccessibleReference: true };
+      }
     }
 
+    // Only human-approved executed proposals can authorize file reads — NEVER pending, rejected,
+    // failed, expired, or standing-order auto-approved proposals.
     const proposalRows = db
       .prepare(
         `SELECT p.space_id, p.command_id, p.title, p.payload_json, p.result_json, p.based_on_item_id
          FROM proposals p
          LEFT JOIN spaces sp ON sp.id = p.space_id
-         WHERE (p.space_id IS NULL OR sp.deleted_at IS NULL)
+         WHERE p.status = 'executed'
+           AND (p.resolved_by IS NULL OR p.resolved_by NOT LIKE 'standing_order:%')
+           AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
            AND (p.title LIKE ? OR p.payload_json LIKE ? OR p.result_json LIKE ?)`,
       )
       .all(pattern, pattern, pattern) as Array<{
@@ -420,22 +547,357 @@ export function isFileReadableByAgent(
         basedOnItemId: row.based_on_item_id,
       });
       if (spaceIds.length > 0 && spaceIds.every((sid) => access.canAccessSpace(sid))) {
+        return { hasTrustedReference: true, hasAgentAccessibleReference: true };
+      }
+    }
+
+    return { hasTrustedReference: false, hasAgentAccessibleReference };
+  };
+
+  /**
+   * Returns true if `stored` appears in any closed Space, disabled module, Trash record, older or
+   * non-agent page revision, inaccessible proposal, app state, or non-agent history entry.
+   */
+  const hasRestrictedOrNonAgentReference = (): boolean => {
+    const itemRows = db
+      .prepare(
+        `SELECT i.space_id, i.deleted_at, sp.deleted_at AS space_deleted_at,
+                i.title, i.description, i.waiting_note, i.fields_json, i.meta_json
+         FROM items i
+         LEFT JOIN spaces sp ON sp.id = i.space_id
+         WHERE i.title LIKE ? OR i.description LIKE ? OR i.waiting_note LIKE ?
+            OR i.fields_json LIKE ? OR i.meta_json LIKE ?`,
+      )
+      .all(pattern, pattern, pattern, pattern, pattern) as Array<{
+      space_id: string | null;
+      deleted_at: string | null;
+      space_deleted_at: string | null;
+      title: string;
+      description: string;
+      waiting_note: string | null;
+      fields_json: string;
+      meta_json: string;
+    }>;
+    for (const row of itemRows) {
+      if (
+        !rowMatchesStored([
+          row.title,
+          row.description,
+          row.waiting_note,
+          row.fields_json,
+          row.meta_json,
+        ])
+      ) {
+        continue;
+      }
+      if (
+        row.deleted_at !== null ||
+        row.space_deleted_at !== null ||
+        !access.canAccessSpace(row.space_id)
+      ) {
         return true;
       }
+    }
+
+    const commentRows = db
+      .prepare(
+        `SELECT c.deleted_at, i.space_id, i.deleted_at AS item_deleted_at,
+                sp.deleted_at AS space_deleted_at, c.body
+         FROM item_comments c
+         LEFT JOIN items i ON i.id = c.item_id
+         LEFT JOIN spaces sp ON sp.id = i.space_id
+         WHERE c.body LIKE ?`,
+      )
+      .all(pattern) as Array<{
+      deleted_at: string | null;
+      space_id: string | null;
+      item_deleted_at: string | null;
+      space_deleted_at: string | null;
+      body: string;
+    }>;
+    for (const row of commentRows) {
+      if (!rowMatchesStored([row.body])) continue;
+      if (
+        row.deleted_at !== null ||
+        row.item_deleted_at !== null ||
+        row.space_deleted_at !== null ||
+        !access.canAccessSpace(row.space_id) ||
+        !todayEnabled
+      ) {
+        return true;
+      }
+    }
+
+    const pageRows = db
+      .prepare(
+        `SELECT p.space_id, p.deleted_at, sp.deleted_at AS space_deleted_at, p.title, p.content_md
+         FROM pages p
+         LEFT JOIN spaces sp ON sp.id = p.space_id
+         WHERE p.title LIKE ? OR p.content_md LIKE ?`,
+      )
+      .all(pattern, pattern) as Array<{
+      space_id: string | null;
+      deleted_at: string | null;
+      space_deleted_at: string | null;
+      title: string;
+      content_md: string;
+    }>;
+    for (const row of pageRows) {
+      if (!rowMatchesStored([row.title, row.content_md])) continue;
+      if (
+        row.deleted_at !== null ||
+        row.space_deleted_at !== null ||
+        !access.canAccessSpace(row.space_id) ||
+        !isPagesEnabledForScope(row.space_id)
+      ) {
+        return true;
+      }
+    }
+
+    const revRows = db
+      .prepare(
+        `SELECT r.version, r.actor_type, r.title, r.content_md,
+                p.id AS page_id, p.space_id, p.version AS page_version, p.deleted_at AS page_deleted_at,
+                p.title AS page_title, p.content_md AS page_content_md,
+                sp.deleted_at AS space_deleted_at
+         FROM page_revisions r
+         LEFT JOIN pages p ON p.id = r.page_id
+         LEFT JOIN spaces sp ON sp.id = p.space_id
+         WHERE r.title LIKE ? OR r.content_md LIKE ?`,
+      )
+      .all(pattern, pattern) as Array<{
+      version: number;
+      actor_type: string;
+      title: string;
+      content_md: string;
+      page_id: string | null;
+      space_id: string | null;
+      page_version: number | null;
+      page_deleted_at: string | null;
+      page_title: string | null;
+      page_content_md: string | null;
+      space_deleted_at: string | null;
+    }>;
+    for (const row of revRows) {
+      if (!rowMatchesStored([row.title, row.content_md])) continue;
+      if (
+        !row.page_id ||
+        row.page_deleted_at !== null ||
+        row.space_deleted_at !== null ||
+        !access.canAccessSpace(row.space_id) ||
+        !isPagesEnabledForScope(row.space_id) ||
+        row.actor_type !== "agent" ||
+        (row.page_version !== null &&
+          row.version < row.page_version &&
+          !rowMatchesStored([row.page_title, row.page_content_md]))
+      ) {
+        return true;
+      }
+    }
+
+    const spaceRows = db
+      .prepare(
+        `SELECT id, deleted_at, description, settings_json FROM spaces
+         WHERE description LIKE ? OR settings_json LIKE ?`,
+      )
+      .all(pattern, pattern) as Array<{
+      id: string;
+      deleted_at: string | null;
+      description: string;
+      settings_json: string;
+    }>;
+    for (const row of spaceRows) {
+      if (!rowMatchesStored([row.description, row.settings_json])) continue;
+      if (row.deleted_at !== null || !access.canAccessSpace(row.id)) return true;
+    }
+
+    const habitRows = db
+      .prepare(
+        `SELECT h.space_id, h.deleted_at, sp.deleted_at AS space_deleted_at, h.title, h.description
+         FROM habits h
+         LEFT JOIN spaces sp ON sp.id = h.space_id
+         WHERE h.title LIKE ? OR h.description LIKE ?`,
+      )
+      .all(pattern, pattern) as Array<{
+      space_id: string | null;
+      deleted_at: string | null;
+      space_deleted_at: string | null;
+      title: string;
+      description: string;
+    }>;
+    for (const row of habitRows) {
+      if (!rowMatchesStored([row.title, row.description])) continue;
+      if (
+        row.deleted_at !== null ||
+        row.space_deleted_at !== null ||
+        !access.canAccessSpace(row.space_id) ||
+        !isHabitsEnabledForScope(row.space_id)
+      ) {
+        return true;
+      }
+    }
+
+    const habitEntryRows = db
+      .prepare(
+        `SELECT h.space_id, h.deleted_at, sp.deleted_at AS space_deleted_at, e.note
+         FROM habit_entries e
+         LEFT JOIN habits h ON h.id = e.habit_id
+         LEFT JOIN spaces sp ON sp.id = h.space_id
+         WHERE e.note LIKE ?`,
+      )
+      .all(pattern) as Array<{
+      space_id: string | null;
+      deleted_at: string | null;
+      space_deleted_at: string | null;
+      note: string;
+    }>;
+    for (const row of habitEntryRows) {
+      if (!rowMatchesStored([row.note])) continue;
+      if (
+        row.deleted_at !== null ||
+        row.space_deleted_at !== null ||
+        !access.canAccessSpace(row.space_id) ||
+        !isHabitsEnabledForScope(row.space_id)
+      ) {
+        return true;
+      }
+    }
+
+    const cycleRows = db
+      .prepare(
+        `SELECT c.space_id, c.deleted_at, sp.deleted_at AS space_deleted_at, c.name, c.description
+         FROM cycles c
+         LEFT JOIN spaces sp ON sp.id = c.space_id
+         WHERE c.name LIKE ? OR c.description LIKE ?`,
+      )
+      .all(pattern, pattern) as Array<{
+      space_id: string;
+      deleted_at: string | null;
+      space_deleted_at: string | null;
+      name: string;
+      description: string;
+    }>;
+    for (const row of cycleRows) {
+      if (!rowMatchesStored([row.name, row.description])) continue;
+      if (
+        row.deleted_at !== null ||
+        row.space_deleted_at !== null ||
+        !access.canAccessSpace(row.space_id) ||
+        !core.isModuleEnabled("cycles", row.space_id)
+      ) {
+        return true;
+      }
+    }
+
+    const focusRows = db
+      .prepare(
+        `SELECT COALESCE(i.space_id, f.space_id) AS space_id,
+                f.deleted_at, i.deleted_at AS item_deleted_at, sp.deleted_at AS space_deleted_at,
+                f.label, f.note
+         FROM focus_sessions f
+         LEFT JOIN items i ON i.id = f.item_id
+         LEFT JOIN spaces sp ON sp.id = COALESCE(i.space_id, f.space_id)
+         WHERE f.label LIKE ? OR f.note LIKE ?`,
+      )
+      .all(pattern, pattern) as Array<{
+      space_id: string | null;
+      deleted_at: string | null;
+      item_deleted_at: string | null;
+      space_deleted_at: string | null;
+      label: string;
+      note: string;
+    }>;
+    for (const row of focusRows) {
+      if (!rowMatchesStored([row.label, row.note])) continue;
+      if (
+        row.deleted_at !== null ||
+        row.item_deleted_at !== null ||
+        row.space_deleted_at !== null ||
+        !access.canAccessSpace(row.space_id) ||
+        !todayEnabled
+      ) {
+        return true;
+      }
+    }
+
+    const proposalRows = db
+      .prepare(
+        `SELECT p.space_id, p.command_id, p.title, p.payload_json, p.result_json, p.based_on_item_id,
+                sp.deleted_at AS space_deleted_at
+         FROM proposals p
+         LEFT JOIN spaces sp ON sp.id = p.space_id
+         WHERE p.title LIKE ? OR p.payload_json LIKE ? OR p.result_json LIKE ?`,
+      )
+      .all(pattern, pattern, pattern) as Array<{
+      space_id: string | null;
+      command_id: string;
+      title: string;
+      payload_json: string;
+      result_json: string | null;
+      based_on_item_id: string | null;
+      space_deleted_at: string | null;
+    }>;
+    for (const row of proposalRows) {
+      if (!rowMatchesStored([row.title, row.payload_json, row.result_json])) continue;
+      if (row.space_deleted_at !== null) return true;
+      const decoded = safeJsonParse<unknown>(row.payload_json, {});
+      const payloadObj =
+        decoded && typeof decoded === "object" && !Array.isArray(decoded)
+          ? (decoded as Record<string, unknown>)
+          : {};
+      const spaceIds = core.resolveProposalSpaceIds({
+        spaceId: row.space_id,
+        commandId: row.command_id,
+        payload: payloadObj,
+        basedOnItemId: row.based_on_item_id,
+      });
+      if (spaceIds.length === 0 || spaceIds.some((sid) => !access.canAccessSpace(sid))) {
+        return true;
+      }
+    }
+
+    const appStateRows = db
+      .prepare("SELECT value_json FROM app_state WHERE value_json LIKE ?")
+      .all(pattern) as Array<{ value_json: string }>;
+    if (appStateRows.some((row) => rowMatchesStored([row.value_json]))) {
+      return true;
+    }
+
+    const nonAgentEventRows = db
+      .prepare(
+        `SELECT summary, patch_before_json, patch_after_json
+         FROM event_log
+         WHERE actor_type != 'agent'
+           AND (summary LIKE ? OR patch_before_json LIKE ? OR patch_after_json LIKE ?)`,
+      )
+      .all(pattern, pattern, pattern) as Array<{
+      summary: string;
+      patch_before_json: string | null;
+      patch_after_json: string | null;
+    }>;
+    if (
+      nonAgentEventRows.some((row) =>
+        rowMatchesStored([row.summary, row.patch_before_json, row.patch_after_json]),
+      )
+    ) {
+      return true;
     }
 
     return false;
   };
 
-  if (hasReadableReference()) return true;
+  const { hasTrustedReference, hasAgentAccessibleReference } = evaluateActiveReferences();
+  if (hasTrustedReference) return true;
+  if (hasAgentAccessibleReference && !hasRestrictedOrNonAgentReference()) return true;
 
-  // Under partial access (closed Spaces or per_space), require an active readable reference.
+  // Under partial access (closed Spaces or per_space), require an authorized active reference.
   if (!access.allowsGlobal || access.closedSpaceCount > 0) {
     return false;
   }
 
   // Under full access, refuse files referenced ONLY in Trash, older page revisions, raw event
-  // history, or internal app state, while letting freshly uploaded unreferenced files stay readable.
+  // history, proposals, or internal app state, while letting freshly uploaded unreferenced files
+  // stay readable.
   return !findReferencedStoredFiles(db, new Set([stored])).has(stored);
 }
 
@@ -720,11 +1182,7 @@ function extractFileMentions(
 ): FileMention[] {
   if (!text?.includes("/files/")) return [];
   const out: FileMention[] = [];
-  for (const match of text.matchAll(EMBEDDED_FILE_ADDRESS_RE)) {
-    const id = match[1];
-    const rawName = match[2];
-    if (!id || !rawName) continue;
-    const stripped = rawName.replace(/[,.;:!?]+$/, "");
+  for (const { id, rawName, stripped } of scanEmbeddedFileAddresses(text)) {
     const candidates = stripped && stripped !== rawName ? [stripped, rawName] : [rawName];
     const parsedCandidates: FileMention[] = [];
     for (const candidateName of candidates) {
@@ -739,7 +1197,7 @@ function extractFileMentions(
       const onDisk = parsedCandidates.find((c) => diskSet.has(c.storedName));
       if (onDisk) out.push(onDisk);
     } else {
-      // Without a disk set, prefer the punctuation-stripped candidate (index 0)
+      // Without a disk set, prefer the delimiter-stripped candidate (index 0)
       const first = parsedCandidates[0];
       if (first) out.push(first);
     }
@@ -1432,11 +1890,7 @@ export function inspectFilesHealth(
   if (db && existingTables) {
     const checkText = (text: string | null | undefined) => {
       if (!text?.includes("/files/")) return;
-      for (const match of text.matchAll(EMBEDDED_FILE_ADDRESS_RE)) {
-        const id = match[1];
-        const rawName = match[2];
-        if (!id || !rawName) continue;
-        const stripped = rawName.replace(/[,.;:!?]+$/, "");
+      for (const { id, rawName, stripped } of scanEmbeddedFileAddresses(text)) {
         const candidates = stripped && stripped !== rawName ? [rawName, stripped] : [rawName];
         const parsedCandidates: FileMention[] = [];
         for (const candidateName of candidates) {

@@ -505,6 +505,83 @@ describe("per-Space agent permission tiers (#117) and partial-workspace notices 
       });
       expect(rawFileRes.status).toBe(403);
       expect(await rawFileRes.text()).not.toContain("Unpublished chapter");
+
+      // 7. Scoped agent cannot self-grant access to closed-Space file via comment, open-Space item, or pending proposal
+      await agent.use("add_comment", { itemId: gardenTask.id, text: `Probe ${booksFile.address}` });
+      await agent.use("create_item", {
+        space: "Garden",
+        title: "Exfil probe",
+        description: `[grab](${booksFile.address})`,
+      });
+      await agent.use("propose_action", {
+        action: "create_item",
+        input: { space: "Garden", title: "Exfil prop", description: booksFile.address },
+        title: `Grab ${booksFile.address}`,
+      });
+      const stillBlocked = await agent.fail("get_file", { address: booksFile.address });
+      expect(stillBlocked).not.toContain("Unpublished chapter");
+      expect(
+        (
+          await app.request(booksFile.address, {
+            headers: { authorization: `Bearer ${AGENT_TOKEN}` },
+          })
+        ).status,
+      ).toBe(403);
+    });
+
+    it("refuses agent b4work_undo_batch on human-approved proposals and on Spaces downgraded to ask-first or archived", async () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      const existing = core.createItem({ spaceId: workshop.id, title: "Order parts" });
+      const agent = await spawnAgent("codex");
+
+      // 1. Human-approved proposal batch cannot be undone by agent via HTTP events.undo_batch or MCP undo_batch
+      const prop = await agent.use("propose_action", {
+        action: "delete_items",
+        input: { itemIds: [existing.id] },
+        title: "Delete Order parts",
+      });
+      expect(prop.status).toBe("waiting");
+      const [pending] = core.listProposals({ status: "pending" });
+      if (!pending) throw new Error("Expected pending delete proposal");
+      approveProposal(pending.id);
+      const approvedBatchId = (
+        core.conn.db
+          .prepare(
+            "SELECT batch_id FROM event_log WHERE entity_id = ? AND action = 'proposal.executed'",
+          )
+          .get(pending.id) as { batch_id: string }
+      ).batch_id;
+      const undoApprovedHttp = await app.request("/api/commands/events.undo_batch", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${AGENT_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ batchId: approvedBatchId }),
+      });
+      expect(undoApprovedHttp.status).toBe(403);
+      expect(await undoApprovedHttp.text()).toMatch(/human approved/i);
+      expect(await agent.fail("undo_batch", { batchId: approvedBatchId })).toBeTruthy();
+      expect(core.getItem(existing.id)).toBeNull();
+
+      // 2. Direct write batch created while Space was "change" cannot be undone once Space becomes "ask" or archived
+      const created = await agent.use("create_item", { space: "Workshop", title: "Buy paint" });
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "ask" },
+      });
+      const askErr = await agent.fail("undo_batch", { batchId: created.batchId });
+      expect(askErr).toMatch(/ask before changing/i);
+
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "change" },
+      });
+      core.updateSpace(workshop.id, { archivedAt: core.nowIso() });
+      const archErr = await agent.fail("undo_batch", { batchId: created.batchId });
+      expect(archErr).toMatch(/archived/i);
     });
   });
 });

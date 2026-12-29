@@ -1167,10 +1167,17 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   const SSE_BURST_COALESCE_THRESHOLD = 64;
   const activeSseCleanups = new Set<() => void>();
   const activeReadNotifiers = new Set<(itemId: string) => void>();
+  const activeOutOfBandNotifiers = new Set<(notification: SlimEventNotification) => void>();
 
   function notifyAgentRead(itemId: string): void {
     for (const notify of activeReadNotifiers) {
       notify(itemId);
+    }
+  }
+
+  function notifyOutOfBandChange(notification: SlimEventNotification): void {
+    for (const notify of activeOutOfBandNotifiers) {
+      notify(notification);
     }
   }
 
@@ -1224,6 +1231,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       let unsubscribe: (() => void) | null = null;
       let unsubscribeTimezone: (() => void) | null = null;
       let notifyRead: ((itemId: string) => void) | null = null;
+      let notifyOutOfBand: ((notification: SlimEventNotification) => void) | null = null;
       let unsubscribeAlert: (() => void) | null = null;
       let pendingWrites = 0;
       let coalescedBurst: {
@@ -1257,6 +1265,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         if (notifyRead) {
           activeReadNotifiers.delete(notifyRead);
           notifyRead = null;
+        }
+        if (notifyOutOfBand) {
+          activeOutOfBandNotifiers.delete(notifyOutOfBand);
+          notifyOutOfBand = null;
         }
         stopExternalEventCheckWhenIdle();
         options.shutdownSignal?.removeEventListener("abort", cleanup);
@@ -1306,6 +1318,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       let replaying = true;
       let maxReplayedSeq = lastSeq ?? -1;
       const bufferedDuringReplay: SlimEventNotification[] = [];
+      const bufferedOutOfBandDuringReplay: SlimEventNotification[] = [];
 
       const dispatchLiveNotification = (notification: SlimEventNotification) => {
         if (finished) return;
@@ -1365,6 +1378,21 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       };
       activeReadNotifiers.add(notifyRead);
 
+      notifyOutOfBand = (notification: SlimEventNotification) => {
+        if (finished) return;
+        if (replaying) {
+          if (bufferedOutOfBandDuringReplay.length < 16) {
+            bufferedOutOfBandDuringReplay.push(notification);
+          }
+          return;
+        }
+        enqueueWrite({
+          event: "change",
+          data: JSON.stringify(notification),
+        });
+      };
+      activeOutOfBandNotifiers.add(notifyOutOfBand);
+
       unsubscribeAlert = core.onAlert((alert) => {
         if (finished) return;
         enqueueWrite({
@@ -1412,6 +1440,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         }
       }
       bufferedDuringReplay.length = 0;
+      for (const queued of bufferedOutOfBandDuringReplay) {
+        enqueueWrite({
+          event: "change",
+          data: JSON.stringify(queued),
+        });
+      }
+      bufferedOutOfBandDuringReplay.length = 0;
       try {
         core.checkMorningReminder();
         core.checkTimedItemReminders();
@@ -3498,6 +3533,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/trash/purge", async (c) => {
     const input = PurgeTrashInputSchema.parse(await readJsonBody(c.req.raw));
     const purged = core.purgeFromTrash(input, resolveMutationOptions(c.req.raw));
+    // Broadcast a secret-free out-of-band refresh so other open tabs clear purged items/history
+    // immediately without writing any title or purged details to event_log or the stream.
+    notifyOutOfBandChange({
+      seq: 0,
+      id: `purge:${randomUUID()}`,
+      action: "workspace.purged",
+      entityType: "*",
+      entityId: "*",
+      summary: "",
+      actorType: "user",
+      createdAt: core.nowIso(),
+    });
     return c.json({ purged });
   });
 
@@ -3512,6 +3559,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/events/:id/redact", (c) => {
     const redacted = core.redactEvent(c.req.param("id"), resolveMutationOptions(c.req.raw));
+    // Broadcast a secret-free out-of-band refresh so other open tabs drop redacted secrets from
+    // cached History, What agents did, timelines, and file storage immediately.
+    notifyOutOfBandChange({
+      seq: 0,
+      id: `redact:${randomUUID()}`,
+      action: "event.redacted",
+      entityType: "*",
+      entityId: "*",
+      summary: "",
+      actorType: "user",
+      createdAt: core.nowIso(),
+    });
     return c.json(redacted);
   });
 
