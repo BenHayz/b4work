@@ -284,4 +284,22 @@ describe("documentation integrity (#13, #68)", () => {
       );
     expect(match?.[1]).toBe(formatQuickCaptureMarkdownTable());
   });
+
+  it("pins every external GitHub Action in .github/workflows/*.yml to a 40-char commit SHA", () => {
+    const workflowsDir = join(ROOT, ".github/workflows");
+    const unpinned: string[] = [];
+    for (const file of readdirSync(workflowsDir)
+      .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
+      .sort()) {
+      const text = readFileSync(join(workflowsDir, file), "utf8");
+      for (const match of text.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)) {
+        const ref = match[1];
+        if (!ref || ref.startsWith("./")) continue;
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$/.test(ref)) {
+          unpinned.push(`${file}: ${ref}`);
+        }
+      }
+    }
+    expect(unpinned).toEqual([]);
+  });
 });
