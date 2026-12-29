@@ -10,6 +10,9 @@ import {
 } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
+import { createEmailWatcher } from "../emailWatcher.ts";
+import { createT3Work } from "../t3Work.ts";
+import { createFakeT3, MODEL } from "./t3InMemory.ts";
 
 const TOKEN = "restore-human-token-1234567890";
 const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
@@ -210,5 +213,155 @@ describe("POST /api/backups/:filename/restore", () => {
     });
     expect(pickBrowseRes.status).toBe(200);
     expect(await pickBrowseRes.json()).toEqual({ canceled: false, dir: browseBody.dir });
+  });
+
+  it("resets emailWatcher and t3Work around online HTTP restore: aborts in-flight email checks, clears skipped cache, and cancels pending T3 undo timers", async () => {
+    const dataDir = join(dir, "data");
+    core.createItem({ title: "Before backup" });
+    const { filename: snapName } = createSqliteBackup(core);
+
+    // Prepare emailWatcher with a skipped email in InboxMemory + an in-flight read during restore
+    let phase: "seed-skipped" | "block-on-read" | "after-restore" = "seed-skipped";
+    let readStarted!: () => void;
+    const readStartedPromise = new Promise<void>((resolve) => {
+      readStarted = resolve;
+    });
+    let releaseRead!: () => void;
+    const releaseReadPromise = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const skippedHeaders = Buffer.from(
+      [
+        "Authentication-Results: mx.google.com; dmarc=fail header.from=example.com",
+        "From: Alex <alex@example.com>",
+        "To: tasks@example.com",
+        "Subject: Spoofed subject",
+        "Date: Tue, 22 Dec 2026 10:00:00 +0000",
+        "Message-ID: <spoof@example.com>",
+        "",
+      ].join("\r\n"),
+    );
+    const validEmail = Buffer.from(
+      [
+        "Authentication-Results: mx.google.com; dmarc=pass header.from=example.com",
+        "From: Alex <alex@example.com>",
+        "To: tasks@example.com",
+        "Subject: In-flight email that must not enter restored DB",
+        "Date: Tue, 22 Dec 2026 10:05:00 +0000",
+        "Message-ID: <inflight@example.com>",
+        "",
+        "Body from before restore",
+      ].join("\r\n"),
+    );
+
+    const watcher = createEmailWatcher(core, {
+      dataDir,
+      openMailbox: async () => ({
+        isConnected: () => true,
+        list: async () => {
+          if (phase === "seed-skipped") {
+            return [
+              {
+                uid: 1,
+                messageKey: "msg-skip",
+                threadKey: "thread-skip",
+                receivedAt: "2026-12-22T10:00:00.000Z",
+              },
+            ];
+          }
+          if (phase === "block-on-read") {
+            return [
+              {
+                uid: 2,
+                messageKey: "msg-inflight",
+                threadKey: "thread-inflight",
+                receivedAt: "2026-12-22T10:05:00.000Z",
+              },
+            ];
+          }
+          return [];
+        },
+        readHeaders: async (uid) => (uid === 1 ? skippedHeaders : validEmail),
+        read: async () => {
+          readStarted();
+          await releaseReadPromise;
+          return validEmail;
+        },
+        checkFolder: async () => {},
+        listThread: async () => [],
+        file: async () => {},
+        close: async () => {},
+      }),
+    });
+
+    watcher.update({
+      enabled: true,
+      address: "tasks@example.com",
+      password: "abcd efgh ijkl mnop",
+      approvedSenders: ["alex@example.com"],
+      doneFolder: "Done",
+      since: "2026-12-01T00:00:00.000Z",
+    });
+
+    // Seed InboxMemory.passedOver with a skipped email
+    await watcher.checkNow();
+    expect(watcher.getStatus().skipped).toHaveLength(1);
+    expect(watcher.getStatus().lastCheckedAt).not.toBeNull();
+
+    // Arm a pending T3 10-second Undo timer (short 50ms undoMs for test speed)
+    const fake = createFakeT3();
+    fake.app.addProject("shop", "Shop", { folder: dir });
+    updateT3Settings(core, { enabled: true, model: MODEL });
+    const t3Work = createT3Work(core, { t3: fake.t3, undoMs: 50 });
+    const item = core.createItem({ title: "Pending T3 reply item" });
+    core.askHuman(
+      { itemId: item.id, question: "Proceed?" },
+      { actor: { type: "agent", id: "codex" }, threadId: "t3:chat-restore-1" },
+    );
+    const { comment } = core.replyToItem({
+      itemId: item.id,
+      body: "Do not send after restore",
+      handback: "agent",
+    });
+    const delivery = await t3Work.deliver(comment.id, { letsUndo: true });
+    expect(delivery).toEqual({ status: "soon" });
+
+    // Start an in-flight email check that blocks inside mailbox.read() right before addEmail()
+    phase = "block-on-read";
+    const inflightCheck = watcher.checkNow().catch((err: unknown) => err);
+    await readStartedPromise;
+
+    const wiredApp = createApp(core, { authToken: TOKEN, emailWatcher: watcher, t3Work });
+    const restorePromise = wiredApp.request(
+      `/api/backups/${encodeURIComponent(snapName)}/restore`,
+      {
+        method: "POST",
+        headers,
+      },
+    );
+
+    // Give restore a tick to enter resetForRestore() and abort the in-flight check, then release read()
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    releaseRead();
+
+    const [restoreRes, checkErr] = await Promise.all([restorePromise, inflightCheck]);
+    expect(restoreRes.status).toBe(200);
+    expect(checkErr).toBeInstanceOf(Error);
+
+    // Wait past undoMs to verify the cancelled T3 undo timer never fires
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(fake.app.sent).toEqual([]);
+
+    // In-flight email check did NOT write into the freshly restored DB, and skipped cache was cleared
+    expect(core.listItems().map((i) => i.title)).toEqual(["Before backup"]);
+    expect(watcher.getStatus().skipped).toEqual([]);
+    expect(watcher.getStatus().lastCheckedAt).toBeNull();
+
+    // After restore resumes, both watcher and t3Work keep working cleanly
+    phase = "after-restore";
+    await expect(watcher.checkNow()).resolves.toMatchObject({ created: 0, updated: 0, filed: 0 });
+    await expect(t3Work.check()).resolves.toBeUndefined();
+
+    await Promise.all([watcher.drain(), t3Work.drain()]);
   });
 });

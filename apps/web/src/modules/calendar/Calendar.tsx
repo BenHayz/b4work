@@ -261,18 +261,18 @@ export function Calendar(props: {
     actions.schedule(item, toDay, { topic: "plan", batchId });
   }
 
-  function move({ item, kind, dateKey: fromDay }: Entry, toDay: string, batchId?: string): void {
+  function move(entry: Entry, toDay: string, batchId?: string): void {
+    const { item, kind, dateKey: fromDay } = entry;
     if (toDay === fromDay || kind === "coming") return;
     if (kind === "planned") {
       const span = multiDaySpanOf(item);
       if (span) {
-        const delta = diffDateKeys(fromDay, toDay);
-        const nextStart = shiftDateKey(span.startDate, delta);
-        const nextEnd = shiftDateKey(span.endDate, delta);
+        const dayOffset = entry.span ? entry.span.day - 1 : diffDateKeys(span.startDate, fromDay);
+        const nextStart = shiftDateKey(toDay, -dayOffset);
         addToCalendar(queryClient, item);
         actions.change(
           item,
-          { scheduledFor: nextStart, meta: { ...item.meta, endDate: nextEnd } },
+          { scheduledFor: nextStart },
           `Moved "${item.title}" to ${dayInWords(nextStart, todayKey)}`,
           "plan",
           batchId,

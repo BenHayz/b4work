@@ -302,4 +302,151 @@ describe("Filtering items", () => {
       timed.close();
     }
   });
+
+  it("enforces per-Space Agents zero-trace across listItems, countItems, countItemGroups, runSmartView, and bootstrap", () => {
+    const openSpace = core.createSpace({ name: "Open", template: "project" }).space;
+    const closedSpace = core.createSpace({ name: "Private", template: "project" }).space;
+
+    const openAgent = core.createItem({
+      spaceId: openSpace.id,
+      title: "Open agent task",
+      priority: "high",
+      waitingOn: "agent",
+      waitingNote: "Working",
+    });
+    const closedAgent = core.createItem({
+      spaceId: closedSpace.id,
+      title: "Private agent task",
+      priority: "high",
+      waitingOn: "agent",
+      waitingNote: "Secret note",
+    });
+    const closedHuman = core.createItem({
+      spaceId: closedSpace.id,
+      title: "Private human task",
+      waitingOn: "me",
+      waitingNote: "Check receipt",
+    });
+    const noSpaceAgent = core.createItem({
+      spaceId: null,
+      title: "Loose agent task",
+      priority: "high",
+      waitingOn: "agent",
+      waitingNote: "Drafting",
+    });
+
+    // Global enabled + per-Space override disabled on closedSpace
+    core.setModuleConfig("agents", { globalMode: "enabled" });
+    core.setModuleConfig("agents", { spaceId: closedSpace.id, enabled: false });
+
+    expect(
+      core
+        .listItems({ waitingOn: "agent" })
+        .map((i) => i.id)
+        .sort(),
+    ).toEqual([openAgent.id, noSpaceAgent.id].sort());
+    expect(core.countItems({ waitingOn: "agent" })).toBe(2);
+    expect(
+      core
+        .runSmartView("builtin:with_agents")
+        .items.map((i) => i.id)
+        .sort(),
+    ).toEqual([openAgent.id, noSpaceAgent.id].sort());
+    expect(core.getBootstrap().counts.waitingOnAgents).toBe(2);
+
+    // Closed Space items redact waitingOn='agent' while leaving waitingOn='me' intact
+    const closedItems = core.listItems({ spaceId: closedSpace.id });
+    expect(closedItems.find((i) => i.id === closedAgent.id)).toMatchObject({
+      waitingOn: null,
+      waitingNote: null,
+    });
+    expect(closedItems.find((i) => i.id === closedHuman.id)).toMatchObject({
+      waitingOn: "me",
+      waitingNote: "Check receipt",
+    });
+    expect(core.listItems({ spaceId: closedSpace.id, waitingOn: "any" }).map((i) => i.id)).toEqual([
+      closedHuman.id,
+    ]);
+    expect(core.listItems({ spaceId: closedSpace.id, waitingOn: "none" }).map((i) => i.id)).toEqual(
+      [closedAgent.id],
+    );
+    expect(core.countItemGroups({ spaceId: closedSpace.id }).groupCounts.waitingOn).toEqual({
+      me: 1,
+      none: 1,
+    });
+
+    // High priority Smart View redacts closedSpace item's waitingOn too
+    const highView = core.runSmartView("builtin:high_priority");
+    expect(highView.items.find((i) => i.id === closedAgent.id)).toMatchObject({
+      waitingOn: null,
+      waitingNote: null,
+    });
+    expect(highView.items.find((i) => i.id === openAgent.id)?.waitingOn).toBe("agent");
+
+    // per_space mode with only openSpace enabled also excludes No Space
+    core.setModuleConfig("agents", { globalMode: "per_space" });
+    core.setModuleConfig("agents", { spaceId: openSpace.id, enabled: true });
+    expect(core.listItems({ waitingOn: "agent" }).map((i) => i.id)).toEqual([openAgent.id]);
+    expect(core.countItems({ waitingOn: "agent" })).toBe(1);
+    expect(core.runSmartView("builtin:with_agents").items.map((i) => i.id)).toEqual([openAgent.id]);
+    expect(core.getBootstrap().counts.waitingOnAgents).toBe(1);
+
+    // Global disabled hides all waitingOn='agent' while preserving raw DB row on getItem
+    core.setModuleConfig("agents", { globalMode: "disabled" });
+    expect(core.listItems({ waitingOn: "agent" })).toEqual([]);
+    expect(core.getBootstrap().counts.waitingOnAgents).toBe(0);
+    expect(core.getItem(closedAgent.id)?.waitingOn).toBe("agent");
+  });
+
+  it("sorts runSmartView server-side across >200 items with explicit sortBy and sortDir overrides", () => {
+    for (let i = 1; i <= 204; i += 1) {
+      core.createItem({
+        spaceId,
+        title: `M-${String(i).padStart(3, "0")} Task`,
+        priority: "high",
+        dueAt: "2027-06-01T23:59:59.000Z",
+      });
+    }
+    const beyond200 = core.createItem({
+      spaceId,
+      title: "AAA Earliest",
+      priority: "high",
+      dueAt: "2026-12-23T23:59:59.000Z",
+    });
+
+    const byDue = core.runSmartView("builtin:high_priority", {
+      sortBy: "dueAt",
+      sortDir: "asc",
+      limit: 200,
+      offset: 0,
+    });
+    expect(byDue.total).toBe(205);
+    expect(byDue.hasMore).toBe(true);
+    expect(byDue.items).toHaveLength(200);
+    expect(byDue.items[0]?.id).toBe(beyond200.id);
+
+    const byTitle = core.runSmartView("builtin:high_priority", {
+      sortBy: "title",
+      sortDir: "asc",
+      limit: 10,
+      offset: 0,
+    });
+    expect(byTitle.items[0]?.id).toBe(beyond200.id);
+
+    const saved = core.createSmartView({
+      name: "All high",
+      filter: {
+        priorities: ["high"],
+        blockedState: "all",
+        dueWindow: "any",
+        includeCompleted: false,
+      },
+      sortBy: "title",
+      sortDir: "desc",
+    });
+    expect(core.runSmartView(saved.id, { limit: 5 }).items[0]?.title).toBe("M-204 Task");
+    expect(
+      core.runSmartView(saved.id, { sortBy: "title", sortDir: "asc", limit: 5 }).items[0]?.id,
+    ).toBe(beyond200.id);
+  });
 });

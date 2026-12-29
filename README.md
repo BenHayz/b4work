@@ -42,7 +42,7 @@ When you choose to switch optional features on, here is what talks to the outsid
 
 ## Bringing tasks along
 
-Open *Settings → Import & export* (or run `b4work import <file>`) to bring in existing work from **Todoist** (CSV), **Trello** (JSON), **Linear** (CSV), **Plane** (CSV), any **CSV** file, **`.ics` calendars**, or a B4Work JSON export. You always see a preview of what will be added first, and every import can be undone in one click.
+Open *Settings → Import & export* (or run `b4work import <file>` for CSV, Trello JSON, and B4Work JSON, with `--dry-run` to preview) to bring in existing work from **Todoist** (CSV), **Trello** (JSON), **Linear** (CSV), **Plane** (CSV), any **CSV** file, or a **B4Work JSON export** — always previewing what will be added first, with one-click Undo. To import **`.ics` calendar files**, use *Settings → Import & export* in the app (not `b4work import <file>`).
 
 ## Install
 
@@ -66,7 +66,7 @@ B4Work then runs at `http://127.0.0.1:4310` and starts whenever you log in. To u
 - **Deleting vs. deleting for good:** Deleting an item, page, habit, cycle, or Space moves it to *History → Trash* so you can restore it, and edited text stays in *History* (and page *Versions*) for Undo. To permanently erase sensitive data (like an accidentally pasted password or uploaded file), use **Delete for good** in *History → Trash* or **Remove details from history** in *History* / *Show history* (and **Remove from history** on older page versions). That removes the data, history, search index entries, and any files nothing else uses, and offers to delete earlier local backups on this computer — copies in another backup folder stay there until you delete them yourself
 - **A copy elsewhere:** choose a folder under *Settings → Backups → Copies in another folder*. Copies there go into a subfolder named after this computer and are kept until you delete them. Never sync `~/.b4work` itself: it holds passwords and the live database
 - **Shared computers:** anyone who uses this computer can open B4Work, from other accounts too. If you share a computer with other accounts, turn on *Ask for the key in a new browser* under *Settings → Connections* — new browsers will ask for your key once, while the Mac app and `b4work open` still sign you in
-- **From another computer:** run `b4work serve --host <address>` to reach B4Work from another computer on your network. A browser there shows the **Open B4Work** page and asks for the token from `~/.b4work/daemon.token` (or `B4WORK_TOKEN`). Terminal commands from another computer use `--host <address>` (or `B4WORK_URL`) with `B4WORK_TOKEN`
+- **From another computer:** run `B4WORK_TOKEN=<16+ chars> b4work serve --host <lan-address>` to reach B4Work from another computer on your network. Binding any non-loopback `--host` requires an explicit `B4WORK_TOKEN` of at least 16 characters, and a browser on the other computer enters that `B4WORK_TOKEN` (not `~/.b4work/daemon.token`) once on the **Open B4Work** page. If you bind `0.0.0.0` (or `::`), also set `B4WORK_ALLOWED_HOSTS` to the LAN address or hostname browsers will connect to. Terminal commands from another computer use `--host <lan-address>` (or `B4WORK_URL`) with that same `B4WORK_TOKEN`
 - **Another port:** `b4work install --port 4400`
 - **Trouble starting:** `b4work status` says whether it runs, `b4work doctor` checks the database and backups, and `~/.b4work/daemon.log` says what went wrong
 - **Remove it:** `b4work uninstall`, and on a Mac also move the app to the Trash. Your data stays until you delete `~/.b4work`

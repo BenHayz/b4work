@@ -11,14 +11,16 @@ import { api } from "../lib/api.ts";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
 import { ViewsPage } from "../shell/ViewsPage.tsx";
 import {
-  itemPage,
   makeBootstrap,
   makeItem,
   makeLabel,
   makeSpace,
   show,
   shownItems,
+  smartViewPage,
+  TODAY,
 } from "./fixtures.tsx";
+import { type RealServer, startServer } from "./realServer.ts";
 
 const SPACES = [makeSpace("app", "App"), makeSpace("home", "Home")];
 const LABELS = [makeLabel("bug", "Bug", "app"), makeLabel("errand", "Errand", "home")];
@@ -44,10 +46,11 @@ const ITEMS = [
 
 /** The page, with an address that remembers which view shows. */
 function openViews({ saved = [REPLIES], viewId }: { saved?: SmartView[]; viewId?: string } = {}) {
-  const listItems = vi.spyOn(api, "listItems").mockResolvedValue({
-    ...itemPage(ITEMS),
-    activeBlockingCounts: { "Renew passport": 3 },
-  });
+  const runSmartView = vi.spyOn(api, "runSmartView").mockResolvedValue(
+    smartViewPage(ITEMS, {
+      activeBlockingCounts: { "Renew passport": 3 },
+    }),
+  );
   vi.spyOn(api, "listSmartViews").mockResolvedValue({ smartViews: saved });
   function Page() {
     const [shownId, setShownId] = useState(viewId);
@@ -61,7 +64,7 @@ function openViews({ saved = [REPLIES], viewId }: { saved?: SmartView[]; viewId?
     );
   }
   show(<Page />);
-  return { listItems };
+  return { runSmartView };
 }
 
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
@@ -181,7 +184,7 @@ describe("Views", () => {
   });
 
   it("says what to do when the Space of a view was deleted", async () => {
-    const { listItems } = openViews({
+    const { runSmartView } = openViews({
       saved: [
         {
           ...REPLIES,
@@ -192,7 +195,7 @@ describe("Views", () => {
       viewId: "replies",
     });
     expect(screen.getByText(/The Space of this view was deleted/)).toBeTruthy();
-    expect(listItems).not.toHaveBeenCalled();
+    expect(runSmartView).not.toHaveBeenCalled();
     const updateView = vi
       .spyOn(api, "updateSmartView")
       .mockResolvedValue({ smartView: { ...REPLIES, name: "Old" } });
@@ -206,16 +209,28 @@ describe("Views", () => {
   });
 
   it("keeps each view's own order and grouping independently, persisting saved views", async () => {
-    openViews();
+    const { runSmartView } = openViews();
     const updateView = vi.spyOn(api, "updateSmartView").mockImplementation(async (_id, patch) => ({
       smartView: { ...REPLIES, ...patch, filter: REPLIES.filter },
     }));
     await screen.findByText("Crash report");
     expect(shownItems()).toEqual(["Ask for a quote", "Renew passport", "Crash report"]);
     choose("Sort view items by", "priority");
-    expect(shownItems()).toEqual(["Crash report", "Renew passport", "Ask for a quote"]);
+    await waitFor(() =>
+      expect(shownItems()).toEqual(["Crash report", "Renew passport", "Ask for a quote"]),
+    );
+    expect(runSmartView).toHaveBeenCalledWith(
+      "builtin:high_priority",
+      expect.objectContaining({ sortBy: "priority", sortDir: "asc" }),
+    );
     fireEvent.click(button("Sort direction: ascending"));
-    expect(shownItems()).toEqual(["Ask for a quote", "Renew passport", "Crash report"]);
+    await waitFor(() =>
+      expect(shownItems()).toEqual(["Ask for a quote", "Renew passport", "Crash report"]),
+    );
+    expect(runSmartView).toHaveBeenCalledWith(
+      "builtin:high_priority",
+      expect.objectContaining({ sortBy: "priority", sortDir: "desc" }),
+    );
     choose("Group view items by", "due");
     const headings = () =>
       screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
@@ -243,17 +258,19 @@ describe("Views", () => {
   });
 
   it("includes built-in Started and No day yet views (#98)", async () => {
-    const { listItems } = openViews({ viewId: "builtin:started" });
+    const { runSmartView } = openViews({ viewId: "builtin:started" });
     await screen.findByText("Crash report");
     expect(button("Started").getAttribute("aria-pressed")).toBe("true");
-    expect(listItems).toHaveBeenCalledWith(
-      expect.objectContaining({ statusGroup: ["in_progress"], includeCompleted: false }),
+    expect(runSmartView).toHaveBeenCalledWith(
+      "builtin:started",
+      expect.objectContaining({ date: "2026-12-22", limit: 200, offset: 0 }),
     );
 
     fireEvent.click(button("No day yet"));
     await waitFor(() =>
-      expect(listItems).toHaveBeenCalledWith(
-        expect.objectContaining({ planned: ["none"], includeCompleted: false }),
+      expect(runSmartView).toHaveBeenCalledWith(
+        "builtin:no_day",
+        expect.objectContaining({ date: "2026-12-22", limit: 200, offset: 0 }),
       ),
     );
   });
@@ -306,17 +323,15 @@ describe("Views", () => {
   });
 
   it("includes the built-in Untouched for a long time view and saves Changed: Not changed for 30 days", async () => {
-    const { listItems } = openViews({ viewId: "builtin:untouched" });
+    const { runSmartView } = openViews({ viewId: "builtin:untouched" });
     await screen.findByText("Crash report");
     expect(button("Untouched for a long time").getAttribute("aria-pressed")).toBe("true");
-    expect(listItems).toHaveBeenCalledWith(
+    expect(runSmartView).toHaveBeenCalledWith(
+      "builtin:untouched",
       expect.objectContaining({
-        statusGroup: ["backlog", "todo"],
-        waitingOn: ["none"],
-        updatedBefore: "2026-09-23",
-        sortBy: "updatedAt",
-        sortDir: "asc",
-        includeCompleted: false,
+        date: "2026-12-22",
+        limit: 200,
+        offset: 0,
       }),
     );
     expect(screen.getAllByText(/Last change Dec 20/).length).toBeGreaterThan(0);
@@ -357,8 +372,8 @@ describe("Views", () => {
     try {
       // Sat Dec 26 at 9:20 PM in New York is Sun Dec 27 02:20 UTC
       if (nodeEnv) nodeEnv.TZ = "America/New_York";
-      vi.spyOn(api, "listItems").mockResolvedValue(
-        itemPage([
+      vi.spyOn(api, "runSmartView").mockResolvedValue(
+        smartViewPage([
           makeItem("Evening archive", {
             archivedAt: "2026-12-27T02:20:00.000Z",
           }),
@@ -380,8 +395,8 @@ describe("Views", () => {
 
       // Sun Dec 27 at 1:30 AM in Sydney is Sat Dec 26 14:30 UTC
       if (nodeEnv) nodeEnv.TZ = "Australia/Sydney";
-      vi.spyOn(api, "listItems").mockResolvedValue(
-        itemPage([
+      vi.spyOn(api, "runSmartView").mockResolvedValue(
+        smartViewPage([
           makeItem("Sydney morning archive", {
             archivedAt: "2026-12-26T14:30:00.000Z",
           }),
@@ -404,5 +419,112 @@ describe("Views", () => {
         else nodeEnv.TZ = originalTz;
       }
     }
+  });
+});
+
+describe("ViewsPage server-side sorting and per-Space Agents isolation", () => {
+  let server: RealServer;
+
+  afterEach(async () => {
+    cleanup();
+    localStorage.clear();
+    await server?.stop();
+    vi.restoreAllMocks();
+    resetItemMutationStateForTests();
+  });
+
+  it("hides disabled-Agents Spaces and No Space in per_space mode across With agents, badges, and Waiting on grouping", async () => {
+    server = await startServer();
+    const openSpace = (await api.createSpace({ name: "Open", template: "project" })).space;
+    const closedSpace = (await api.createSpace({ name: "Vault", template: "project" })).space;
+
+    await api.createItem({
+      spaceId: openSpace.id,
+      title: "Open agent task",
+      priority: "high",
+      waitingOn: "agent",
+    });
+    await api.createItem({
+      spaceId: closedSpace.id,
+      title: "Vault hidden agent task",
+      priority: "high",
+      waitingOn: "agent",
+    });
+    await api.createItem({
+      spaceId: null,
+      title: "Loose hidden agent task",
+      priority: "high",
+      waitingOn: "agent",
+    });
+
+    await api.setModule("agents", { globalMode: "per_space" });
+    await api.setModule("agents", { spaceId: openSpace.id, enabled: true });
+
+    const bootstrap = await api.getBootstrap(TODAY);
+    function Page() {
+      const [shownId, setShownId] = useState("builtin:with_agents");
+      return (
+        <ViewsPage
+          bootstrap={bootstrap}
+          initialViewId={shownId}
+          onSelectViewId={setShownId}
+          onOpenItem={() => {}}
+        />
+      );
+    }
+
+    show(<Page />);
+    await screen.findByText("Open agent task");
+    expect(screen.queryByText("Vault hidden agent task")).toBeNull();
+    expect(screen.queryByText("Loose hidden agent task")).toBeNull();
+
+    // High priority shows all 3 items, but ONLY Open agent task carries the "With an agent" badge
+    // and only Open agent task appears in the "Agent" group when grouped by Waiting on.
+    fireEvent.click(button("High priority"));
+    await screen.findByText("Vault hidden agent task");
+    expect(screen.getByText("Loose hidden agent task")).toBeTruthy();
+    expect(screen.getAllByText("With an agent")).toHaveLength(1);
+
+    choose("Group view items by", "waitingOn");
+    const headings = () =>
+      screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+    expect(headings()).toEqual(["Agent1", "Nobody2"]);
+  });
+
+  it("sorts >200-item Smart Views server-side so earliest items beyond #200 appear on page 1", async () => {
+    server = await startServer();
+    const space = (await api.createSpace({ name: "Backlog", template: "project" })).space;
+    const seededIds = server.seedItems(space.id, [
+      ...Array.from({ length: 204 }, (_, idx) => ({
+        title: `M-${String(idx + 1).padStart(3, "0")} Item`,
+        priority: "high" as const,
+        dueAt: "2027-08-01T23:59:59.000Z",
+      })),
+      {
+        title: "AAA Earliest due",
+        priority: "high" as const,
+        dueAt: "2026-12-23T23:59:59.000Z",
+      },
+    ]);
+    const earliestId = seededIds.at(-1);
+
+    const bootstrap = await api.getBootstrap(TODAY);
+    show(
+      <ViewsPage
+        bootstrap={bootstrap}
+        initialViewId="builtin:high_priority"
+        onOpenItem={() => {}}
+      />,
+    );
+
+    await screen.findByText("M-001 Item");
+    expect(screen.queryByText("AAA Earliest due")).toBeNull();
+
+    choose("Sort view items by", "dueAt");
+    await screen.findByText("AAA Earliest due");
+    expect(shownItems()[0]).toBe(earliestId);
+
+    choose("Sort view items by", "title");
+    await waitFor(() => expect(shownItems()[0]).toBe(earliestId));
   });
 });

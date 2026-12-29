@@ -9,6 +9,8 @@ import {
   type ItemPriority,
   isOpenProjectStatus,
   isProjectSpace,
+  multiDaySpanOf,
+  normalizeStartTime,
   readItemStartTime,
   readSpaceTargetDate,
   type SpaceWithMeta,
@@ -346,12 +348,12 @@ export function exportCalendarIcs(
     .all() as unknown as Array<ItemRow & { status_group: string | null }>;
 
   const closedItemIds = new Set<string>();
+  const canceledItemIds = new Set<string>();
   for (const row of rows) {
-    if (
-      row.completed_at !== null ||
-      row.status_group === "done" ||
-      row.status_group === "canceled"
-    ) {
+    if (row.status_group === "canceled") {
+      canceledItemIds.add(row.id);
+      closedItemIds.add(row.id);
+    } else if (row.completed_at !== null || row.status_group === "done") {
       closedItemIds.add(row.id);
     }
   }
@@ -443,20 +445,48 @@ export function exportCalendarIcs(
   const emitItemEvent = (params: {
     uid: string;
     dateKey: string;
+    endDateKey?: string | null;
     startTime?: string | null;
+    endTime?: string | null;
     estimatedMinutes?: number | null;
     summary: string;
+    status?: "CONFIRMED" | "CANCELLED";
     itemUrl: string;
     spaceName: string | null;
     desc: string | null;
     alarmTitle: string | null;
   }) => {
-    const timedBounds = params.startTime
-      ? computeTimedEventBounds(params.dateKey, params.startTime, params.estimatedMinutes ?? null)
-      : null;
-    if (params.startTime && !timedBounds) return;
+    const isMultiDay = Boolean(params.endDateKey && params.endDateKey > params.dateKey);
+    let timedBounds: { dtstart: string; dtend: string } | null = null;
+    if (isMultiDay) {
+      if (params.startTime && params.endTime && params.endDateKey) {
+        const startMin = startTimeToMinutes(params.startTime);
+        const endMin = startTimeToMinutes(params.endTime);
+        const dtstart = formatIcsLocalDateTime(
+          params.dateKey,
+          Math.floor(startMin / 60),
+          startMin % 60,
+        );
+        const dtend = formatIcsLocalDateTime(
+          params.endDateKey,
+          Math.floor(endMin / 60),
+          endMin % 60,
+        );
+        if (!dtstart || !dtend) return;
+        timedBounds = { dtstart, dtend };
+      }
+    } else if (params.startTime) {
+      timedBounds = computeTimedEventBounds(
+        params.dateKey,
+        params.startTime,
+        params.estimatedMinutes ?? null,
+      );
+      if (!timedBounds) return;
+    }
     const allDayStart = timedBounds ? null : toIcsDate(params.dateKey);
-    const allDayEnd = timedBounds ? null : nextDayIcsDate(params.dateKey);
+    const allDayEnd = timedBounds
+      ? null
+      : nextDayIcsDate(isMultiDay && params.endDateKey ? params.endDateKey : params.dateKey);
     if (!timedBounds && (!allDayStart || !allDayEnd)) return;
     lines.push("BEGIN:VEVENT");
     lines.push(`UID:${params.uid}`);
@@ -469,7 +499,7 @@ export function exportCalendarIcs(
       lines.push(`DTEND;VALUE=DATE:${allDayEnd}`);
     }
     lines.push(`SUMMARY:${escapeIcsText(params.summary)}`);
-    lines.push("STATUS:CONFIRMED");
+    lines.push(`STATUS:${params.status ?? "CONFIRMED"}`);
     lines.push(timedBounds ? "TRANSP:OPAQUE" : "TRANSP:TRANSPARENT");
     lines.push(`URL:${params.itemUrl}`);
     if (params.spaceName) lines.push(`CATEGORIES:${escapeIcsText(params.spaceName)}`);
@@ -483,22 +513,29 @@ export function exportCalendarIcs(
   for (const item of scopedItems) {
     const spaceEntry = item.spaceId ? (spaceById.get(item.spaceId) ?? null) : null;
     const spaceName = spaceEntry?.space.name ?? null;
+    const isCanceled = canceledItemIds.has(item.id);
     const isClosed = closedItemIds.has(item.id);
-    const donePrefix = item.completedAt ? "[Done] " : "";
+    const statusPrefix = isCanceled ? "[Canceled] " : item.completedAt ? "[Done] " : "";
+    const eventStatus = isCanceled ? "CANCELLED" : "CONFIRMED";
     const safeId = sanitizeUidPart(item.id);
     const desc = emitItemDescription(item, spaceName);
     const itemUrl = buildItemCalendarUrl(baseOrigin, item.id);
     const dueKey = extractDueDateKey(item.dueAt);
     const startTime = readItemStartTime(item.meta);
+    const endTime = normalizeStartTime(item.meta.endTime);
+    const span = multiDaySpanOf(item);
     const canRemindDue = includeReminders && !isClosed;
 
     if (item.scheduledFor) {
       emitItemEvent({
         uid: `b4work-item-${safeId}@local`,
         dateKey: item.scheduledFor,
+        endDateKey: span?.endDate ?? null,
         startTime,
+        endTime: span ? endTime : null,
         estimatedMinutes: item.estimatedMinutes,
-        summary: `${donePrefix}${item.title}`,
+        summary: `${statusPrefix}${item.title}`,
+        status: eventStatus,
         itemUrl,
         spaceName,
         desc,
@@ -510,7 +547,8 @@ export function exportCalendarIcs(
       emitItemEvent({
         uid: `b4work-due-${safeId}@local`,
         dateKey: dueKey,
-        summary: `${donePrefix}[Due] ${item.title}`,
+        summary: `${statusPrefix}[Due] ${item.title}`,
+        status: eventStatus,
         itemUrl,
         spaceName,
         desc,
@@ -536,11 +574,13 @@ export function exportCalendarIcs(
       const uidKind = isDueOnly ? "due" : "item";
 
       for (const dateKey of futureDates) {
-        if (dateKey === item.scheduledFor || dateKey === dueKey) continue;
+        if (isDueOnly ? dateKey === dueKey : dateKey === item.scheduledFor) continue;
         emitItemEvent({
           uid: `b4work-${uidKind}-${safeId}-repeat-${dateKey}@local`,
           dateKey,
+          endDateKey: !isDueOnly && span ? shiftDateKey(dateKey, span.totalDays - 1) : null,
           startTime: isDueOnly ? null : startTime,
+          endTime: !isDueOnly && span ? endTime : null,
           estimatedMinutes: isDueOnly ? null : item.estimatedMinutes,
           summary: `${projectedPrefix}${item.title}`,
           itemUrl,
@@ -556,6 +596,7 @@ export function exportCalendarIcs(
   if (includeCycles && options.spaceId !== null && allowedSpaceIds.size > 0) {
     const activeCycles = cyclesDomain
       .listCycles(ctx, {
+        dateKey: todayKey,
         spaceId: typeof options.spaceId === "string" ? options.spaceId : undefined,
       })
       .filter((c) => allowedSpaceIds.has(c.spaceId))

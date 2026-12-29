@@ -204,6 +204,7 @@ export function filterBootstrapForAgent(
   payload: BootstrapPayload,
   access: AgentAccess,
   agentKey = "mcp-agent",
+  options: { preScoped?: boolean } = {},
 ): BootstrapPayload {
   const spaces = payload.spaces
     .filter((entry) => access.canAccessSpace(entry.space.id))
@@ -257,59 +258,43 @@ export function filterBootstrapForAgent(
       }
     : payload.t3;
 
-  // Recompute counts strictly within the agent's accessible Spaces when restricted
+  // Recompute counts strictly within the agent's accessible Spaces using the exact human SQL
+  // predicates whenever restricted (or reuse already-scoped counts from `getBootstrap({ agentSpaceScope })`).
   const isUnrestricted = access.allowsGlobal && spaces.length === payload.spaces.length;
   const counts = isUnrestricted
     ? payload.counts
-    : {
-        intake: access.allowsGlobal
-          ? payload.counts.intake
-          : core.countItems({
-              spaceId: null,
-              type: "intake",
-              includeCompleted: false,
-              agentSpaceScope: access.scope,
-            }),
-        today: core.countItems({
-          scheduledFor: payload.todayDateKey,
-          includeCompleted: false,
-          agentSpaceScope: access.scope,
-        }),
-        todayAttention: core.countItems({
-          waitingOn: "me",
-          includeCompleted: false,
-          agentSpaceScope: access.scope,
-        }),
-        needsMe: core.countItems({
-          waitingOn: "me",
-          includeCompleted: false,
-          agentSpaceScope: access.scope,
-        }),
-        waitingOnAgents: core.countItems({
-          waitingOn: "agent",
-          includeCompleted: false,
-          agentSpaceScope: access.scope,
-        }),
-        pendingProposals: core
-          .listProposals({ status: "pending", limit: 200 })
-          .filter((p) => canAgentSeeProposal(core, p, access)).length,
-        later: core.countItems({
-          waitingOn: "date",
-          includeCompleted: false,
-          agentSpaceScope: access.scope,
-        }),
-        laterStale: core.countOldLaterItems(payload.todayDateKey, {
-          agentSpaceScope: access.scope,
-        }),
-        untouchedBacklog: core.countUntouchedBacklogItems(payload.todayDateKey, {
-          agentSpaceScope: access.scope,
-        }),
-        openItems: core.countItems({
-          includeCompleted: false,
-          agentSpaceScope: access.scope,
-        }),
-        pages: core.countPages({ agentSpaceScope: access.scope }),
-      };
+    : (() => {
+        const scopedItems = options.preScoped
+          ? null
+          : core.countBootstrapItems(payload.todayDateKey, access.scope);
+        return {
+          intake: scopedItems ? scopedItems.intake : payload.counts.intake,
+          today: scopedItems ? scopedItems.today : payload.counts.today,
+          todayAttention: scopedItems ? scopedItems.todayAttention : payload.counts.todayAttention,
+          needsMe: scopedItems ? scopedItems.needsMe : payload.counts.needsMe,
+          waitingOnAgents: scopedItems
+            ? scopedItems.waitingOnAgents
+            : payload.counts.waitingOnAgents,
+          pendingProposals: core
+            .listProposals({ status: "pending", limit: 200 })
+            .filter((p) => canAgentSeeProposal(core, p, access)).length,
+          later: scopedItems ? scopedItems.later : payload.counts.later,
+          laterStale: options.preScoped
+            ? payload.counts.laterStale
+            : core.countOldLaterItems(payload.todayDateKey, {
+                agentSpaceScope: access.scope,
+              }),
+          untouchedBacklog: options.preScoped
+            ? payload.counts.untouchedBacklog
+            : core.countUntouchedBacklogItems(payload.todayDateKey, {
+                agentSpaceScope: access.scope,
+              }),
+          openItems: scopedItems ? scopedItems.openItems : payload.counts.openItems,
+          pages: options.preScoped
+            ? payload.counts.pages
+            : core.countPages({ agentSpaceScope: access.scope }),
+        };
+      })();
 
   const {
     requireBrowserToken: _requireBrowserToken,
@@ -357,18 +342,25 @@ export function filterTodaySummaryForAgent(
   summary: TodaySummary,
   access: AgentAccess,
   agentKey = "mcp-agent",
+  options: { preScoped?: boolean } = {},
 ): TodaySummary {
+  const isUnrestricted =
+    access.allowsGlobal && core.listSpaces().every((space) => access.canAccessSpace(space.id));
+  const base =
+    options.preScoped || isUnrestricted
+      ? summary
+      : core.getTodaySummary(summary.dateKey, { agentSpaceScope: access.scope });
   const keep = (items: readonly Item[]) =>
     sanitizeItemsForAgent(
       core,
       items.filter((item) => access.canAccessSpace(item.spaceId)),
       access,
     );
-  const needsMeItems = keep(summary.needsMeItems);
-  const dueItems = summary.dueItems ? keep(summary.dueItems) : undefined;
-  const rolloverItems = keep(summary.rolloverItems);
-  const scheduledItems = keep(summary.scheduledItems);
-  const waitingOnAgentItems = keep(summary.waitingOnAgentItems);
+  const needsMeItems = keep(base.needsMeItems);
+  const dueItems = base.dueItems ? keep(base.dueItems) : undefined;
+  const rolloverItems = keep(base.rolloverItems);
+  const scheduledItems = keep(base.scheduledItems);
+  const waitingOnAgentItems = keep(base.waitingOnAgentItems);
   const visibleIds = new Set(
     [
       ...needsMeItems,
@@ -378,68 +370,26 @@ export function filterTodaySummaryForAgent(
       ...waitingOnAgentItems,
     ].map((item) => item.id),
   );
-  const isUnrestricted =
-    access.allowsGlobal && core.listSpaces().every((space) => access.canAccessSpace(space.id));
-  const needsMeTotal = isUnrestricted
-    ? summary.needsMeTotal
-    : core.countItems({
-        waitingOn: "me",
-        includeCompleted: false,
-        agentSpaceScope: access.scope,
-      });
-  const waitingOnAgentTotal = isUnrestricted
-    ? summary.waitingOnAgentTotal
-    : core.countItems({
-        waitingOn: "agent",
-        includeCompleted: false,
-        agentSpaceScope: access.scope,
-      });
-  const dueTotal = isUnrestricted ? summary.dueTotal : dueItems?.length;
-  const overdueCount = isUnrestricted
-    ? summary.overdueCount
-    : dueItems?.filter((item) => item.dueAt !== null && item.dueAt.slice(0, 10) < summary.dateKey)
-        .length;
-  const rolloverTotal = isUnrestricted ? summary.rolloverTotal : rolloverItems.length;
-  const scheduledTotal = isUnrestricted ? summary.scheduledTotal : scheduledItems.length;
-  const scheduledDoneTotal = isUnrestricted
-    ? summary.scheduledDoneTotal
-    : scheduledItems.filter((item) => item.completedAt !== null).length;
-  const scheduledOpenTotal = isUnrestricted
-    ? summary.scheduledOpenTotal
-    : scheduledItems.filter((item) => item.completedAt === null).length;
   const unreadAnswerItemIds = core.getUnreadAnswerItemIds(
     waitingOnAgentItems.map((item) => item.id),
     { agentKey, includeT3Delivered: true },
   );
-  const upcomingProjects = summary.upcomingProjects?.filter((project) =>
+  const upcomingProjects = base.upcomingProjects?.filter((project) =>
     access.canAccessSpace(project.spaceId),
   );
   return {
-    ...summary,
+    ...base,
     needsMeItems,
-    ...(needsMeTotal !== undefined ? { needsMeTotal } : {}),
     ...(dueItems !== undefined ? { dueItems } : {}),
-    ...(dueTotal !== undefined ? { dueTotal } : {}),
-    ...(overdueCount !== undefined ? { overdueCount } : {}),
     rolloverItems,
-    ...(rolloverTotal !== undefined ? { rolloverTotal } : {}),
     scheduledItems,
-    ...(scheduledTotal !== undefined ? { scheduledTotal } : {}),
-    ...(scheduledOpenTotal !== undefined ? { scheduledOpenTotal } : {}),
-    ...(scheduledDoneTotal !== undefined ? { scheduledDoneTotal } : {}),
     waitingOnAgentItems,
-    ...(waitingOnAgentTotal !== undefined ? { waitingOnAgentTotal } : {}),
     unreadAnswerItemIds: unreadAnswerItemIds.length > 0 ? unreadAnswerItemIds : undefined,
-    laterCount: core.countItems({
-      waitingOn: "date",
-      includeCompleted: false,
-      agentSpaceScope: access.scope,
-    }),
     upcomingProjects:
       upcomingProjects && upcomingProjects.length > 0 ? upcomingProjects : undefined,
-    activeBlockerCounts: pickKeys(summary.activeBlockerCounts, visibleIds),
-    activeBlockingCounts: pickKeys(summary.activeBlockingCounts, visibleIds),
-    subtaskCounts: pickKeys(summary.subtaskCounts, visibleIds),
+    activeBlockerCounts: pickKeys(base.activeBlockerCounts, visibleIds),
+    activeBlockingCounts: pickKeys(base.activeBlockingCounts, visibleIds),
+    subtaskCounts: pickKeys(base.subtaskCounts, visibleIds),
   };
 }
 

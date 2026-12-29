@@ -1127,5 +1127,84 @@ describe("working on items in T3 Code", () => {
         /archived/i,
       );
     });
+
+    it("resetForRestore cancels pending undo timers, blocks stale in-flight sync writes, and clears polling caches", async () => {
+      work.stop();
+      const fake = createFakeT3();
+      fake.app.addProject("shop", "Shop");
+      const localWork = createT3Work(core, { t3: fake.t3, undoMs: 40 });
+      try {
+        // 1. Arm a pending undo timer via deliver(..., { letsUndo: true })
+        const itemId = addItem("Wait for undo");
+        core.askHuman({ itemId, question: "Ship?" }, inChat("chat-reset-1"));
+        const { comment } = core.replyToItem({
+          itemId,
+          body: "Hold on",
+          handback: "agent",
+        });
+        expect(await localWork.deliver(comment.id, { letsUndo: true })).toEqual({ status: "soon" });
+
+        // 2. Start an in-flight syncNow() that stalls before returning a new thread
+        updateT3Settings(core, { syncThreads: true });
+        fake.app.addPastChat("chat-inflight-sync", "large", {
+          title: "Stale thread from before restore",
+          waitingForInput: true,
+        });
+        let syncStarted!: () => void;
+        const syncStartedPromise = new Promise<void>((resolve) => {
+          syncStarted = resolve;
+        });
+        let releaseSync!: () => void;
+        const releaseSyncPromise = new Promise<void>((resolve) => {
+          releaseSync = resolve;
+        });
+        let stalled = false;
+        fake.app.meanwhile = async () => {
+          if (stalled) return;
+          stalled = true;
+          syncStarted();
+          await releaseSyncPromise;
+        };
+
+        const inflightSync = localWork.syncNow();
+        await syncStartedPromise;
+
+        // 3. Call resetForRestore() while sync is in flight and undo timer is armed
+        let resetFinished = false;
+        const resetPromise = localWork.resetForRestore().then((resume) => {
+          resetFinished = true;
+          return resume;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        expect(resetFinished).toBe(false);
+
+        releaseSync();
+        const [resume, syncRes] = await Promise.all([resetPromise, inflightSync]);
+        expect(resetFinished).toBe(true);
+        expect(syncRes.created).toBe(0);
+
+        // In-flight sync must NOT have written the stale thread into core
+        expect(core.findExternalItemByRef("sense", "t3:thread:chat-inflight-sync")).toBeNull();
+
+        // While paused for restore, manual sync and workOn refuse cleanly with CONFLICT
+        await expect(localWork.syncNow()).rejects.toThrow(/backup is being restored/i);
+        await expect(localWork.workOn(itemId, { projectId: "shop" })).rejects.toThrow(
+          /backup is being restored/i,
+        );
+
+        // Wait past undoMs to confirm the cancelled undo timer never sent the reply
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(fake.app.sent).toEqual([]);
+
+        // Resume restores normal sync behavior with fresh caches
+        resume();
+        fake.app.meanwhile = async () => {};
+        const afterResume = await localWork.syncNow();
+        expect(afterResume.created).toBe(1);
+        expect(core.findExternalItemByRef("sense", "t3:thread:chat-inflight-sync")).not.toBeNull();
+      } finally {
+        await localWork.drain();
+      }
+    });
   });
 });

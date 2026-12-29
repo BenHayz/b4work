@@ -36,13 +36,15 @@ import {
   deriveBackupMasterKeyAsync,
   ENCRYPTED_ATTACHMENT_FILE_RE,
   type EncryptedFileHeader,
+  encryptedAttachmentFilename,
+  inspectEncryptedHeaderAsync,
   inspectEncryptedHeaderSync,
   keyIdsMatch,
   readBackupKeyFile,
 } from "./backupCrypto.ts";
 import { EMAIL_SETTINGS_KEY } from "./email.ts";
 import { B4WorkError } from "./errors.ts";
-import { type CopiedFiles, copyNewFiles } from "./files.ts";
+import { type CopiedFiles, copyNewFiles, extractStoredFileNames } from "./files.ts";
 import { isEncryptedBackupFilename } from "./offsiteCommon.ts";
 import { copyRegularFileNoFollowSync, copySqliteSidecarsSafelySync } from "./sqliteVerify.ts";
 import { classifyStorageError, isDatabaseCorruptionError } from "./storageErrors.ts";
@@ -125,12 +127,14 @@ export async function restoreSqliteBackup(options: {
       knownKeysByKeyId.set(localKey.keyId, Buffer.from(localKey.key, "base64"));
     }
 
+    let backupKeyId: string | null = null;
     if (isEncrypted) {
       const decryptedPath = join(workDir, "decrypted.sqlite");
       const { header, masterKey } = decryptBackupFileToPathSync(backupPath, decryptedPath, {
         password: options.password,
         keyRecord: localKey,
       });
+      backupKeyId = header.keyId;
       knownKeysByKeyId.set(header.keyId, masterKey);
       checkBackup(decryptedPath);
       copyRegularFileNoFollowSync(decryptedPath, restoredPath);
@@ -141,9 +145,11 @@ export async function restoreSqliteBackup(options: {
 
     const files = await copyBackupFiles(backupPath, join(dirname(targetPath), "files"), {
       isEncryptedBackup: isEncrypted,
+      backupKeyId,
       password: options.password,
       localKey,
       knownKeysByKeyId,
+      restoredDb: restored.conn.db,
     });
     const current = setAsideCurrentData(targetPath, options.now);
     const backupComputerSettings = readComputerSettings(restored.conn.db);
@@ -153,6 +159,7 @@ export async function restoreSqliteBackup(options: {
     );
     replaceComputerSettings(restored, current.computerSettings);
     dropWaitingReplies(restored);
+    clearPendingEmailAgentStarts(restored);
     restored.recordRestore({
       at: restored.nowIso(),
       backupFilename: basename(backupPath),
@@ -229,14 +236,103 @@ function resolveRealOrParent(targetPath: string): string {
   }
 }
 
+function collectActiveReferencedStoredFiles(db: DatabaseSync): Set<string> {
+  const referenced = new Set<string>();
+  const scan = (sql: string) => {
+    const rows = db.prepare(sql).all() as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      for (const value of Object.values(row)) {
+        if (typeof value === "string" && value.includes("/files/")) {
+          extractStoredFileNames(value, referenced);
+        }
+      }
+    }
+  };
+  scan(
+    `SELECT i.title, i.description, i.waiting_note, i.fields_json, i.meta_json
+     FROM items i
+     LEFT JOIN spaces sp ON sp.id = i.space_id
+     WHERE i.deleted_at IS NULL AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+       AND (i.title LIKE '%/files/%' OR i.description LIKE '%/files/%'
+            OR i.waiting_note LIKE '%/files/%' OR i.fields_json LIKE '%/files/%'
+            OR i.meta_json LIKE '%/files/%')`,
+  );
+  scan(
+    `SELECT c.body
+     FROM item_comments c
+     JOIN items i ON i.id = c.item_id
+     LEFT JOIN spaces sp ON sp.id = i.space_id
+     WHERE c.deleted_at IS NULL AND i.deleted_at IS NULL
+       AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+       AND c.body LIKE '%/files/%'`,
+  );
+  scan(
+    `SELECT p.title, p.content_md
+     FROM pages p
+     LEFT JOIN spaces sp ON sp.id = p.space_id
+     WHERE p.deleted_at IS NULL AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
+       AND (p.title LIKE '%/files/%' OR p.content_md LIKE '%/files/%')`,
+  );
+  scan(
+    `SELECT description, settings_json
+     FROM spaces
+     WHERE deleted_at IS NULL
+       AND (description LIKE '%/files/%' OR settings_json LIKE '%/files/%')`,
+  );
+  scan(
+    `SELECT h.title, h.description
+     FROM habits h
+     LEFT JOIN spaces sp ON sp.id = h.space_id
+     WHERE h.deleted_at IS NULL AND (h.space_id IS NULL OR sp.deleted_at IS NULL)
+       AND (h.title LIKE '%/files/%' OR h.description LIKE '%/files/%')`,
+  );
+  scan(
+    `SELECT e.note
+     FROM habit_entries e
+     JOIN habits h ON h.id = e.habit_id
+     LEFT JOIN spaces sp ON sp.id = h.space_id
+     WHERE h.deleted_at IS NULL AND (h.space_id IS NULL OR sp.deleted_at IS NULL)
+       AND e.note LIKE '%/files/%'`,
+  );
+  scan(
+    `SELECT c.name, c.description
+     FROM cycles c
+     JOIN spaces sp ON sp.id = c.space_id
+     WHERE c.deleted_at IS NULL AND sp.deleted_at IS NULL
+       AND (c.name LIKE '%/files/%' OR c.description LIKE '%/files/%')`,
+  );
+  scan(
+    `SELECT f.label, f.note
+     FROM focus_sessions f
+     LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
+     LEFT JOIN spaces sp ON sp.id = COALESCE(i.space_id, f.space_id)
+     WHERE f.deleted_at IS NULL
+       AND (COALESCE(i.space_id, f.space_id) IS NULL OR sp.deleted_at IS NULL)
+       AND (f.label LIKE '%/files/%' OR f.note LIKE '%/files/%')`,
+  );
+  return referenced;
+}
+
+function hasKnownMatchingKey(
+  knownKeysByKeyId: ReadonlyMap<string, Buffer>,
+  keyId: string,
+): boolean {
+  for (const knownId of knownKeysByKeyId.keys()) {
+    if (keyIdsMatch(knownId, keyId)) return true;
+  }
+  return false;
+}
+
 async function copyBackupFiles(
   backupPath: string,
   targetFilesDir: string,
   options: {
     isEncryptedBackup: boolean;
+    backupKeyId: string | null;
     password?: string;
     localKey: BackupEncryptionKeyRecord | null;
     knownKeysByKeyId: Map<string, Buffer>;
+    restoredDb: DatabaseSync;
   },
 ): Promise<CopiedFiles> {
   const resolvedTarget = resolveRealOrParent(targetFilesDir);
@@ -259,7 +355,9 @@ async function copyBackupFiles(
     let copied = plainResult.copied;
     const failed = [...plainResult.failed];
 
-    // 2. Decrypt any encrypted attachment files (`<32-hex>.enc`) back to their exact stored names
+    // 2. Decrypt matching-key encrypted attachment files (`<32-hex>.b4work-enc`), skipping
+    //    foreign-key attachments (e.g. from password rotation or another computer in a shared
+    //    folder) without running scrypt or reporting spurious failures.
     let encryptedNames: string[] = [];
     try {
       encryptedNames = readdirSync(candidate).filter((name) =>
@@ -269,6 +367,7 @@ async function copyBackupFiles(
       encryptedNames = [];
     }
 
+    let skippedOtherKeyCount = 0;
     const canDecryptAny =
       options.isEncryptedBackup || options.password !== undefined || options.localKey !== null;
     if (encryptedNames.length > 0 && canDecryptAny) {
@@ -306,6 +405,28 @@ async function copyBackupFiles(
         try {
           const lst = lstatSync(fullPath);
           if (lst.isSymbolicLink() || !lst.isFile()) continue;
+
+          const inspected = await inspectEncryptedHeaderAsync(fullPath);
+          if (inspected.isEncrypted && inspected.valid && inspected.header.kind === "file") {
+            if (options.backupKeyId !== null) {
+              if (!keyIdsMatch(inspected.header.keyId, options.backupKeyId)) {
+                skippedOtherKeyCount += 1;
+                continue;
+              }
+            } else if (options.password === undefined) {
+              if (!hasKnownMatchingKey(options.knownKeysByKeyId, inspected.header.keyId)) {
+                skippedOtherKeyCount += 1;
+                continue;
+              }
+            } else {
+              const matchedKey = await resolveKey(inspected.header);
+              if (!matchedKey) {
+                skippedOtherKeyCount += 1;
+                continue;
+              }
+            }
+          }
+
           const res = await decryptAttachmentIntoDirAsync(fullPath, targetFilesDir, resolveKey);
           if (res.status === "copied") copied += 1;
         } catch (err) {
@@ -314,6 +435,41 @@ async function copyBackupFiles(
             error: err instanceof Error ? err.message : String(err),
           });
         }
+      }
+    }
+
+    // If any foreign-key encrypted attachments were skipped, verify that every attachment actively
+    // referenced by the restored database is actually present on disk afterward (avoiding silent
+    // loss when a referenced attachment was never re-encrypted under the restored backup's key).
+    if (skippedOtherKeyCount > 0) {
+      const failedFilenames = new Set(failed.map((f) => f.filename));
+      const backupMasterKey =
+        options.backupKeyId !== null
+          ? (options.knownKeysByKeyId.get(options.backupKeyId) ?? null)
+          : null;
+      for (const storedName of collectActiveReferencedStoredFiles(options.restoredDb)) {
+        const targetPath = join(targetFilesDir, storedName);
+        let present = false;
+        try {
+          const lst = lstatSync(targetPath);
+          present = !lst.isSymbolicLink() && lst.isFile();
+        } catch {
+          present = false;
+        }
+        if (present) continue;
+        const expectedOpaque = backupMasterKey
+          ? encryptedAttachmentFilename(backupMasterKey, storedName)
+          : null;
+        if (
+          failedFilenames.has(storedName) ||
+          (expectedOpaque && failedFilenames.has(expectedOpaque))
+        ) {
+          continue;
+        }
+        failed.push({
+          filename: storedName,
+          error: "Attachment is missing or encrypted with a different password.",
+        });
       }
     }
 
@@ -472,6 +628,24 @@ export function setAsideCurrentData(
       // Ignore close errors on damaged handles
     }
   }
+}
+
+/**
+ * Clears stale email-agent start flags from a restored backup so past emails do not automatically
+ * launch agents again after restore. Safe on older schemas that predate `email_messages`.
+ */
+export function clearPendingEmailAgentStarts(core: B4WorkCore): void {
+  const hasTable = Boolean(
+    core.conn.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_messages'")
+      .get(),
+  );
+  if (!hasTable) return;
+  const columns = core.conn.db.prepare("PRAGMA table_info(email_messages)").all() as Array<{
+    name: string;
+  }>;
+  if (!columns.some((col) => col.name === "needs_agent")) return;
+  core.conn.db.prepare("UPDATE email_messages SET needs_agent = 0 WHERE needs_agent = 1").run();
 }
 
 /** The backup's folders may be from another computer, or from before they were chosen here. */

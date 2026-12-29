@@ -35,6 +35,7 @@ import { ZodError, ZodRealError } from "zod";
 import { compareNames } from "./collation.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
+import { findActiveFocusSessionsForSpace, unlinkActiveFocusSessionsForSpace } from "./focus.ts";
 import { resolveEntityId } from "./ids.ts";
 import { IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
 import { createLabel, listLabels, validateLabelIdsForSpace } from "./labels.ts";
@@ -701,6 +702,16 @@ export function updateSpace(
       return existing;
     }
 
+    const isArchiving =
+      typeof patchAfter.archivedAt === "string" && patchAfter.archivedAt.length > 0;
+    const linkedActiveFocus = isArchiving ? findActiveFocusSessionsForSpace(ctx, id) : [];
+    const batchId =
+      linkedActiveFocus.length > 0 ? (options.batchId ?? randomUUID()) : (options.batchId ?? null);
+    const effectiveOpts: MutationOptions = batchId ? { ...options, batchId } : options;
+    if (linkedActiveFocus.length > 0) {
+      unlinkActiveFocusSessionsForSpace(ctx, id, effectiveOpts, linkedActiveFocus);
+    }
+
     const updated = applySpaceFieldMap(ctx, existing, patchAfter);
     const changedKeys = Object.keys(patchAfter);
     const settingsAfterRec =
@@ -724,7 +735,7 @@ export function updateSpace(
           : `Updated the Space "${updated.name}"`;
 
     ctx.recordEvent({
-      options,
+      options: effectiveOpts,
       action: "space.updated",
       entityType: "space",
       entityId: id,
@@ -949,6 +960,14 @@ export function deleteSpace(ctx: CoreContext, id: string, options: MutationOptio
     const existing = getSpace(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Space not found: ${id}`);
 
+    const linkedActiveFocus = findActiveFocusSessionsForSpace(ctx, id);
+    const batchId =
+      linkedActiveFocus.length > 0 ? (options.batchId ?? randomUUID()) : (options.batchId ?? null);
+    const effectiveOpts: MutationOptions = batchId ? { ...options, batchId } : options;
+    if (linkedActiveFocus.length > 0) {
+      unlinkActiveFocusSessionsForSpace(ctx, id, effectiveOpts, linkedActiveFocus);
+    }
+
     // Soft-delete preserves items, statuses, and overrides — never dumps items into Intake!
     const deletedAt = ctx.nowIso();
     applySpaceFieldMap(ctx, existing, { deletedAt });
@@ -967,7 +986,7 @@ export function deleteSpace(ctx: CoreContext, id: string, options: MutationOptio
     }
 
     ctx.recordEvent({
-      options,
+      options: effectiveOpts,
       action: "space.deleted",
       entityType: "space",
       entityId: id,

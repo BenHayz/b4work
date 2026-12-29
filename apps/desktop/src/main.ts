@@ -115,6 +115,10 @@ async function run(): Promise<void> {
   }
   let daemonUrl: string | null = null;
   let starting: Promise<void> | null = null;
+  let startupAbort: AbortController | null = null;
+  app.on("before-quit", () => {
+    startupAbort?.abort();
+  });
   /** Makes sure that B4Work runs, and shows it. */
   function start(options: StartOptions = {}): Promise<void> {
     starting ??= startAndShow(options).finally(() => {
@@ -125,9 +129,18 @@ async function run(): Promise<void> {
 
   async function startAndShow(options: StartOptions): Promise<void> {
     const { isOpen = false, isLogin = false, isSecondTry = false } = options;
+    if (windows.areClosing()) return;
+    const abort = new AbortController();
+    startupAbort = abort;
     const waiting = isOpen || isSecondTry ? undefined : setTimeout(windows.showWaiting, 300);
     try {
-      const { url, problem } = await startDaemon({ dbPath, version: app.getVersion(), isLogin });
+      const { url, problem } = await startDaemon({
+        dbPath,
+        version: app.getVersion(),
+        isLogin,
+        signal: abort.signal,
+      });
+      if (windows.areClosing() || abort.signal.aborted) return;
       daemonUrl = url;
       await authenticateDesktopSession({
         url,
@@ -135,6 +148,7 @@ async function run(): Promise<void> {
         cookies: session.defaultSession.cookies,
       });
       clearTimeout(waiting);
+      if (windows.areClosing() || abort.signal.aborted) return;
       if (!isOpen || !windows.isAt(url)) await windows.load(url);
       if (!schemeUrlHandler) {
         schemeUrlHandler = dispatchSchemeUrl;
@@ -147,17 +161,20 @@ async function run(): Promise<void> {
       if (problem) await tell("The new version of B4Work doesn't work", problem);
     } catch (err) {
       clearTimeout(waiting);
-      if (windows.areClosing()) return; // That's why it didn't work
+      if (windows.areClosing() || abort.signal.aborted) return; // That's why it didn't work
       if (!isSecondTry) {
         // Something else may be starting it again at this moment, such as an update
         if (!isOpen) windows.showWaiting();
-        await sleep(1_000);
+        await sleep(1_000, undefined, { signal: abort.signal }).catch(() => {});
+        if (windows.areClosing() || abort.signal.aborted) return;
         return startAndShow({ isOpen, isSecondTry: true });
       }
       const { message } = err as Error;
       if (isOpen) return tell("B4Work doesn't start", message);
       if (await ask("B4Work doesn't start", message, "Try Again")) return startAndShow({});
       app.quit();
+    } finally {
+      if (startupAbort === abort) startupAbort = null;
     }
   }
 

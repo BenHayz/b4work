@@ -1,4 +1,5 @@
 import { QueryClientProvider, useMutation, useQuery } from "@tanstack/react-query";
+import { RouterProvider } from "@tanstack/react-router";
 import {
   act,
   cleanup,
@@ -21,14 +22,27 @@ import {
   RESTART_WAIT_MS,
   resetDaemonReachabilityForTests,
 } from "../lib/api.ts";
+import { registerUnloadBlocker } from "../lib/beforeUnload.ts";
 import { lazyRetry } from "../lib/lazyRetry.tsx";
 import { createQueryClient } from "../lib/queryClient.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { ToastProvider } from "../lib/toast.tsx";
+import {
+  configureAppUpdateForTests,
+  getPendingReloadVersion,
+  useAppUpdate,
+} from "../lib/useAppUpdate.ts";
 import { invalidateWorkspaceItemQueries } from "../lib/useItemMutations.ts";
-import { reconnectLiveSync, useLiveSync } from "../lib/useLiveSync.ts";
+import {
+  holdRestoreReload,
+  reconnectLiveSync,
+  resetLiveSyncStateForTests,
+  useLiveSync,
+} from "../lib/useLiveSync.ts";
+import { createAppRouter } from "../router.tsx";
 import { SyncStatus } from "../shell/SyncStatus.tsx";
 import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
+import { makeBootstrap } from "./fixtures.tsx";
 
 const unauthorized = () =>
   Response.json({ error: "Unauthorized", code: "UNAUTHORIZED" }, { status: 401 });
@@ -309,9 +323,14 @@ describe("A tab left open while the app restarts", () => {
       close() {
         this.readyState = FakeEventSource.CLOSED;
       }
-      emit(type: "connected" | "error", readyState: number, restoredAt: string | null = null) {
+      emit(
+        type: "connected" | "error",
+        readyState: number,
+        restoredAt: string | null = null,
+        extra: Record<string, unknown> = {},
+      ) {
         this.readyState = readyState;
-        act(() => this.listeners.get(type)?.({ data: JSON.stringify({ restoredAt }) }));
+        act(() => this.listeners.get(type)?.({ data: JSON.stringify({ restoredAt, ...extra }) }));
       }
       /** Tells about a change of an item. */
       tellOfChange() {
@@ -479,6 +498,7 @@ describe("A tab left open while the app restarts", () => {
       expect(opened).toHaveLength(2);
 
       opened[1]?.emit("error", FakeEventSource.CLOSED);
+      await act(() => vi.advanceTimersByTimeAsync(0));
       expect(result.current).toBe("offline");
       await act(() => vi.advanceTimersByTimeAsync(1_900));
       expect(opened).toHaveLength(2);
@@ -489,6 +509,315 @@ describe("A tab left open while the app restarts", () => {
       unmount();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(opened).toHaveLength(3);
+    });
+
+    it("catches up when SSE connected arrives before initial bootstrap resolves (and skips when already current)", async () => {
+      FakeEventSource.opened = [];
+      vi.stubGlobal("EventSource", FakeEventSource);
+      const client = createQueryClient();
+
+      let resolveBootstrap!: (value: {
+        todayDateKey: string;
+        recentEvents: Array<{ seq: number }>;
+      }) => void;
+      const loadBootstrap = vi.fn(
+        () =>
+          new Promise<{ todayDateKey: string; recentEvents: Array<{ seq: number }> }>((resolve) => {
+            resolveBootstrap = resolve;
+          }),
+      );
+      const loadProposals = vi.fn(async () => ({ proposals: [] }));
+
+      renderHook(
+        () => {
+          useQuery({ queryKey: queryKeys.bootstrap("2026-12-22"), queryFn: loadBootstrap });
+          useQuery({ queryKey: queryKeys.proposals("pending"), queryFn: loadProposals });
+          return useLiveSync(() => {});
+        },
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+          ),
+        },
+      );
+
+      // SSE connected arrives BEFORE bootstrap resolves
+      FakeEventSource.opened[0]?.emit("connected", 1, null, { latestSeq: 12 });
+      expect(loadBootstrap).toHaveBeenCalledTimes(1);
+
+      // Initial bootstrap resolves behind latestSeq (8 < 12) -> one-shot catch-up invalidation fires
+      const nextResolve = vi.fn(async () => ({
+        todayDateKey: "2026-12-22",
+        recentEvents: [{ seq: 12 }],
+      }));
+      loadBootstrap.mockImplementationOnce(nextResolve);
+      await act(async () => {
+        resolveBootstrap({ todayDateKey: "2026-12-22", recentEvents: [{ seq: 8 }] });
+      });
+
+      await waitFor(() => {
+        expect(loadBootstrap).toHaveBeenCalledTimes(2);
+        expect(loadProposals).toHaveBeenCalledTimes(2);
+      });
+
+      // When initial bootstrap resolves already at latestSeq (12 === 12), no extra catch-up fires
+      resetLiveSyncStateForTests();
+      FakeEventSource.opened = [];
+      const freshClient = createQueryClient();
+      let resolveCurrent!: (value: {
+        todayDateKey: string;
+        recentEvents: Array<{ seq: number }>;
+      }) => void;
+      const loadCurrentBootstrap = vi.fn(
+        () =>
+          new Promise<{ todayDateKey: string; recentEvents: Array<{ seq: number }> }>((resolve) => {
+            resolveCurrent = resolve;
+          }),
+      );
+      renderHook(
+        () => {
+          useQuery({ queryKey: queryKeys.bootstrap("2026-12-22"), queryFn: loadCurrentBootstrap });
+          return useLiveSync(() => {});
+        },
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={freshClient}>{children}</QueryClientProvider>
+          ),
+        },
+      );
+      FakeEventSource.opened[0]?.emit("connected", 1, null, { latestSeq: 12 });
+      await act(async () => {
+        resolveCurrent({ todayDateKey: "2026-12-22", recentEvents: [{ seq: 12 }] });
+      });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(loadCurrentBootstrap).toHaveBeenCalledTimes(1);
+    });
+
+    it("handles knownServerVersion upgrades with and without unload blockers and respects holdRestoreReload", () => {
+      const reload = vi.spyOn(window.location, "reload").mockImplementation(() => {});
+      const { opened } = renderLiveSync();
+
+      // 1. holdRestoreReload pauses reload during post-restore confirmation, and releasing re-arms it
+      opened[0]?.emit("connected", 1, null, { version: "1.7.0" });
+      const release = holdRestoreReload();
+      opened[0]?.emit("connected", 1, "2026-12-22T17:00:00.000Z", { version: "1.7.0" });
+      expect(reload).not.toHaveBeenCalled();
+      release();
+      release(); // idempotent
+      opened[0]?.emit("connected", 1, "2026-12-22T17:00:00.000Z", { version: "1.7.0" });
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      // An unreleased hold is cleanly cleared by resetLiveSyncStateForTests
+      reload.mockClear();
+      holdRestoreReload();
+      resetLiveSyncStateForTests();
+      opened[0]?.emit("connected", 1, null, { version: "1.7.0" });
+      opened[0]?.emit("connected", 1, "2026-12-22T18:00:00.000Z", { version: "1.7.0" });
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      // 2. Version upgrade with an active unload blocker defers reload and surfaces Reload banner
+      reload.mockClear();
+      resetLiveSyncStateForTests();
+      configureAppUpdateForTests({ onReload: reload });
+      const removeBlocker = registerUnloadBlocker(() => true);
+      opened[0]?.emit("connected", 1, null, { version: "1.7.0" });
+      opened[0]?.emit("connected", 1, null, { version: "1.8.0" });
+      expect(reload).not.toHaveBeenCalled();
+      expect(getPendingReloadVersion()).toBe("1.8.0");
+
+      // Reconnecting again after clearing the blocker does not swallow the banner or surprise-reload
+      removeBlocker();
+      opened[0]?.emit("connected", 1, null, { version: "1.8.0" });
+      expect(reload).not.toHaveBeenCalled();
+      expect(getPendingReloadVersion()).toBe("1.8.0");
+
+      // Fresh useAppUpdate mount sees pendingReloadVersion without triggering a surprise reload
+      const aboutClient = createQueryClient();
+      aboutClient.setQueryData(queryKeys.about(), {
+        version: "1.8.0",
+        dataDir: "/tmp/b4work",
+        changelog: [],
+        update: { install: { phase: "idle" } },
+      });
+      const { result: appUpdateResult } = renderHook(() => useAppUpdate(), {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={aboutClient}>{children}</QueryClientProvider>
+        ),
+      });
+      expect(appUpdateResult.current.pendingReloadVersion).toBe("1.8.0");
+      expect(reload).not.toHaveBeenCalled();
+
+      // 3. Version upgrade without an unload blocker reloads immediately
+      resetLiveSyncStateForTests();
+      configureAppUpdateForTests({ onReload: reload });
+      opened[0]?.emit("connected", 1, null, { version: "1.8.0" });
+      opened[0]?.emit("connected", 1, null, { version: "1.9.0" });
+      expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("detects 401 session expiry without marking daemon offline, invalidates bootstrap, and pauses when disabled", async () => {
+      vi.useFakeTimers();
+      answer = (path) => (path === "/" ? new Response("<!doctype html>") : unauthorized());
+      FakeEventSource.opened = [];
+      vi.stubGlobal("EventSource", FakeEventSource);
+      const client = createQueryClient();
+      const loadBootstrap = vi.fn(async () => ({ todayDateKey: "2026-12-22" }));
+
+      const { result, rerender } = renderHook(
+        ({ enabled }: { enabled: boolean }) => {
+          useQuery({ queryKey: queryKeys.bootstrap("2026-12-22"), queryFn: loadBootstrap });
+          return useLiveSync(() => {}, { enabled });
+        },
+        {
+          initialProps: { enabled: true },
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+          ),
+        },
+      );
+
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(loadBootstrap).toHaveBeenCalledTimes(1);
+      FakeEventSource.opened[0]?.emit("connected", 1);
+
+      // 1st CLOSED tries renewSession() and reconnects once
+      FakeEventSource.opened[0]?.emit("error", FakeEventSource.CLOSED);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(FakeEventSource.opened).toHaveLength(2);
+
+      // 2nd CLOSED probes HEAD /api/stream -> gets 401 -> stays reachable, stops SSE retries, invalidates bootstrap
+      FakeEventSource.opened[1]?.emit("error", FakeEventSource.CLOSED);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(requests).toContain("HEAD /api/stream");
+      expect(isDaemonOffline()).toBe(false);
+      expect(result.current).not.toBe("offline");
+      expect(loadBootstrap).toHaveBeenCalledTimes(2);
+
+      // No indefinite 401 polling
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(FakeEventSource.opened).toHaveLength(2);
+
+      // Disabling while unlock screen is shown keeps SSE closed; re-enabling after unlock reconnects
+      rerender({ enabled: false });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(FakeEventSource.opened).toHaveLength(2);
+
+      rerender({ enabled: true });
+      expect(FakeEventSource.opened).toHaveLength(3);
+    });
+
+    it("honors Retry-After backoff on 429 stream cap without switching to offline", async () => {
+      vi.useFakeTimers();
+      answer = (path, init) => {
+        if (path === "/") return new Response("<!doctype html>");
+        if (path === "/api/stream" && init?.method === "HEAD") {
+          return new Response(null, { status: 429, headers: { "Retry-After": "5" } });
+        }
+        return new Response(null, { status: 200 });
+      };
+      const { result, opened } = renderLiveSync();
+
+      opened[0]?.emit("error", FakeEventSource.CLOSED);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(opened).toHaveLength(2);
+
+      opened[1]?.emit("error", FakeEventSource.CLOSED);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(isDaemonOffline()).toBe(false);
+      expect(result.current).toBe("reconnecting");
+
+      // Does not reconnect before Retry-After (5s)
+      await act(() => vi.advanceTimersByTimeAsync(4_900));
+      expect(opened).toHaveLength(2);
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(opened).toHaveLength(3);
+    });
+
+    it("transitions a live workspace straight to RemoteUnlockScreen on token-protected daemon restart without offline flash or 401 polling", async () => {
+      FakeEventSource.opened = [];
+      vi.stubGlobal("EventSource", FakeEventSource);
+      let authed = true;
+      const boot = makeBootstrap({ isFirstRun: false });
+      answer = (path, init) => {
+        if (path === "/") return new Response("<!doctype html>");
+        if (path === "/api/auth/session" && init?.method === "POST") {
+          authed = true;
+          return Response.json({ ok: true });
+        }
+        if (!authed) return unauthorized();
+        if (path.startsWith("/api/bootstrap")) return Response.json(boot);
+        if (path === "/api/about") {
+          return Response.json({
+            version: "1.8.0",
+            dataDir: "/tmp/b4work",
+            changelog: [],
+            update: {
+              state: "up_to_date",
+              currentVersion: "1.8.0",
+              repository: "example/b4work",
+              repositorySource: "package",
+              autoCheck: false,
+              checkedAt: null,
+              latestVersion: null,
+              tag: null,
+              releaseUrl: null,
+              publishedAt: null,
+              notesMd: null,
+              installCommand: null,
+              message: null,
+              install: {
+                supported: true,
+                unsupportedReason: null,
+                phase: "idle",
+                targetVersion: null,
+                progressPercent: null,
+                error: null,
+                updatedAt: null,
+              },
+            },
+          });
+        }
+        if (path === "/api/stream" && init?.method === "HEAD") {
+          return new Response(null, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        }
+        return Response.json({ ok: true, items: [], summary: null, pages: [], spaces: [] });
+      };
+
+      window.history.replaceState(null, "", "/today");
+      const client = createQueryClient();
+      client.setDefaultOptions({ queries: { retry: false } });
+      render(
+        <QueryClientProvider client={client}>
+          <ToastProvider>
+            <RouterProvider router={createAppRouter()} />
+          </ToastProvider>
+        </QueryClientProvider>,
+      );
+
+      await screen.findByRole("navigation", { name: "Workspace navigation" });
+      FakeEventSource.opened[0]?.emit("connected", 1);
+
+      // Daemon restarts with a new session token -> session expires
+      authed = false;
+      FakeEventSource.opened[0]?.emit("error", FakeEventSource.CLOSED);
+      await waitFor(() => expect(FakeEventSource.opened).toHaveLength(2));
+      FakeEventSource.opened[1]?.emit("error", FakeEventSource.CLOSED);
+
+      // Transitions straight to RemoteUnlockScreen without showing "B4Work isn't running"
+      await screen.findByRole("heading", { name: "Open B4Work" });
+      expect(screen.queryByText(/B4Work isn't running/)).toBeNull();
+      expect(isDaemonOffline()).toBe(false);
+      const countWhileLocked = FakeEventSource.opened.length;
+
+      // Unlocking restores the workspace and opens a fresh SSE stream
+      fireEvent.change(screen.getByLabelText("Token"), { target: { value: "valid-daemon-token" } });
+      fireEvent.click(screen.getByRole("button", { name: "Open" }));
+      await screen.findByRole("navigation", { name: "Workspace navigation" });
+      await waitFor(() => expect(FakeEventSource.opened.length).toBeGreaterThan(countWhileLocked));
+      window.history.replaceState(null, "", "/");
     });
 
     describe("with other tabs open", () => {

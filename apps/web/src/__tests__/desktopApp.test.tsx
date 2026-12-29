@@ -373,6 +373,198 @@ describe("in a window of the desktop app", () => {
     expect(screen.getByRole("searchbox", { name: "Find on page" })).toBeTruthy();
   });
 
+  it("routes Edit -> Undo/Redo to workspace history, TipTap, Markdown Find & Replace, or native inputs cleanly", async () => {
+    const execCommand = vi.fn(() => true);
+    const originalExecCommand = document.execCommand;
+    Object.defineProperty(document, "execCommand", {
+      value: execCommand,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const { item } = await api.createItem({ title: "Fix the hinge" });
+      const { page } = await api.createPage({
+        title: "Workshop Notes",
+        contentMd: "alpha beta alpha",
+      });
+      open(`/pages?page=${page.id}`);
+      const editorBox = await screen.findByRole("textbox", { name: "Workshop Notes" });
+
+      // 1. Focus inside a plain text input delegates to native execCommand, NOT workspace undo
+      const titleField = screen.getByRole("textbox", { name: "Page title" });
+      titleField.focus();
+      choose("undo");
+      choose("redo");
+      expect(execCommand).toHaveBeenNthCalledWith(1, "undo");
+      expect(execCommand).toHaveBeenNthCalledWith(2, "redo");
+      expect((await api.getItem(item.id)).item.title).toBe("Fix the hinge");
+
+      // 2. Focus inside formatted TipTap editor runs TipTap undo/redo (via Replace all -> Undo -> Redo)
+      editorBox.focus();
+      choose("find");
+      const editorFind = await screen.findByRole("search", { name: "Find and replace" });
+      fireEvent.change(within(editorFind).getByRole("searchbox", { name: "Find" }), {
+        target: { value: "alpha" },
+      });
+      fireEvent.change(within(editorFind).getByRole("textbox", { name: "Replace with" }), {
+        target: { value: "gamma" },
+      });
+      fireEvent.click(within(editorFind).getByRole("button", { name: "Replace all" }));
+      await waitFor(() => expect(editorBox.textContent).toContain("gamma beta gamma"));
+
+      editorBox.focus();
+      execCommand.mockClear();
+      choose("undo");
+      await waitFor(() => expect(editorBox.textContent).toContain("alpha beta alpha"));
+      expect(execCommand).not.toHaveBeenCalled();
+
+      choose("redo");
+      await waitFor(() => expect(editorBox.textContent).toContain("gamma beta gamma"));
+      expect(execCommand).not.toHaveBeenCalled();
+
+      // 3. Markdown mode: Find & Replace undo/redo runs markdown-replace history; plain focus delegates to native
+      fireEvent.click(screen.getByRole("button", { name: "Markdown" }));
+      const mdTextarea = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+        name: "Workshop Notes, as Markdown",
+      });
+      const mdFind = await screen.findByRole("search", { name: "Find and replace" });
+      fireEvent.change(within(mdFind).getByRole("searchbox", { name: "Find" }), {
+        target: { value: "gamma" },
+      });
+      fireEvent.change(within(mdFind).getByRole("textbox", { name: "Replace with" }), {
+        target: { value: "delta" },
+      });
+      fireEvent.click(within(mdFind).getByRole("button", { name: "Replace all" }));
+      await waitFor(() => expect(mdTextarea.value).toBe("delta beta delta"));
+
+      mdTextarea.focus();
+      execCommand.mockClear();
+      choose("undo");
+      await waitFor(() => expect(mdTextarea.value).toBe("gamma beta gamma"));
+      expect(execCommand).not.toHaveBeenCalled();
+
+      // No more markdown-replace undo entries -> delegates to native execCommand without running workspace undo
+      choose("undo");
+      expect(execCommand).toHaveBeenCalledWith("undo");
+      expect((await api.getItem(item.id)).item.title).toBe("Fix the hinge");
+
+      // Redo restores the markdown-replace entry cleanly
+      execCommand.mockClear();
+      choose("redo");
+      await waitFor(() => expect(mdTextarea.value).toBe("delta beta delta"));
+      expect(execCommand).not.toHaveBeenCalled();
+
+      // 4. Focus inside a modal's text input delegates to native execCommand; non-input modal blocks workspace undo
+      choose("search");
+      const searchDialog = await screen.findByRole("dialog", { name: "Search" });
+      const searchInput = within(searchDialog).getByRole("combobox");
+      searchInput.focus();
+      execCommand.mockClear();
+      choose("undo");
+      expect(execCommand).toHaveBeenCalledWith("undo");
+
+      const closeModalBtn = within(searchDialog).getByRole("button", { name: "Close" });
+      closeModalBtn.focus();
+      execCommand.mockClear();
+      choose("undo");
+      expect(execCommand).not.toHaveBeenCalled();
+      expect((await api.getItem(item.id)).item.title).toBe("Fix the hinge");
+      fireEvent.click(closeModalBtn);
+
+      // 5. Focus outside text inputs runs workspace Undo / Redo (useUndoLast)
+      await api.updateItem(item.id, { title: "Fix the garden hinge" });
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      document.body.focus();
+      choose("undo");
+      await waitFor(async () =>
+        expect((await api.getItem(item.id)).item.title).toBe("Fix the hinge"),
+      );
+      choose("redo");
+      await waitFor(async () =>
+        expect((await api.getItem(item.id)).item.title).toBe("Fix the garden hinge"),
+      );
+    } finally {
+      Object.defineProperty(document, "execCommand", {
+        value: originalExecCommand,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("asks the focused rich-text editor to open Link dialog on View -> Search (Cmd+K) when text is selected or cursor is in a link", async () => {
+    const { page } = await api.createPage({
+      title: "Links Page",
+      contentMd: "Visit [Example](https://example.com) or select words here",
+    });
+    open(`/pages?page=${page.id}`);
+    const editorBox = await screen.findByRole("textbox", { name: "Links Page" });
+    editorBox.focus();
+
+    const getSelectionRange = () => window.getSelection();
+
+    // 1. Selected text inside formatted editor -> View -> Search opens Link dialog, NOT workspace Search
+    const paragraph = editorBox.querySelector("p");
+    expect(paragraph).toBeTruthy();
+    const trailingText = paragraph?.lastChild;
+    expect(trailingText?.nodeType).toBe(Node.TEXT_NODE);
+    const selectRange = document.createRange();
+    selectRange.setStart(trailingText as Node, 4);
+    selectRange.setEnd(trailingText as Node, 10);
+    getSelectionRange()?.removeAllRanges();
+    getSelectionRange()?.addRange(selectRange);
+    document.dispatchEvent(new Event("selectionchange"));
+
+    await waitFor(() => {
+      choose("search");
+      expect(screen.getByRole("dialog", { name: "Add a link" })).toBeTruthy();
+    });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add a link" })).toBeNull());
+
+    // 2. Cursor inside an existing link -> View -> Search opens Edit link dialog
+    const anchor = editorBox.querySelector("a");
+    expect(anchor?.firstChild).toBeTruthy();
+    const linkRange = document.createRange();
+    linkRange.setStart(anchor?.firstChild as Node, 2);
+    linkRange.collapse(true);
+    editorBox.focus();
+    getSelectionRange()?.removeAllRanges();
+    getSelectionRange()?.addRange(linkRange);
+    document.dispatchEvent(new Event("selectionchange"));
+
+    await waitFor(() => {
+      choose("search");
+      expect(screen.getByRole("dialog", { name: "Edit link" })).toBeTruthy();
+    });
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit link" })).toBeNull());
+
+    // 3. Collapsed cursor outside any link -> View -> Search falls back to workspace Search
+    const plainRange = document.createRange();
+    plainRange.setStart(trailingText as Node, 5);
+    plainRange.collapse(true);
+    editorBox.focus();
+    getSelectionRange()?.removeAllRanges();
+    getSelectionRange()?.addRange(plainRange);
+    document.dispatchEvent(new Event("selectionchange"));
+
+    await waitFor(() => {
+      choose("search");
+      expect(screen.getByRole("dialog", { name: "Search" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull());
+
+    // 4. Focus outside the editor (Page title) -> View -> Search opens workspace Search
+    const titleField = screen.getByRole("textbox", { name: "Page title" });
+    titleField.focus();
+    choose("search");
+    await screen.findByRole("dialog", { name: "Search" });
+  });
+
   it("the buttons of the window take the place of the name", async () => {
     await openFrame("/today");
     expect(screen.queryByText("B4Work")).toBeNull();

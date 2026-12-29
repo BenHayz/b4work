@@ -5,10 +5,13 @@ export {
   describeAlert,
   evaluateMorningReminder,
   evaluateTimedItemReminders,
+  markMorningReminderSent,
+  markTimedItemRemindersSent,
 } from "./alerts.ts";
 export type {
   AgentAccess,
   AgentSpaceScope,
+  AlertListener,
   B4WorkCoreOptions,
   ListItemsFilter,
   ListPagesFilter,

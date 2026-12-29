@@ -639,6 +639,52 @@ describe("multi-day events, day capacity, cycles, and month jump (#106)", () => 
     expect(on("2026-12-26")).toEqual([]);
   });
 
+  it("keeps focus on Day 2 and advances every step on rapid Shift+Arrow moves for multi-day events", async () => {
+    await add("Offsite", {
+      scheduledFor: "2026-12-21",
+      meta: { connector: "ics", allDay: true, endDate: "2026-12-23" },
+    });
+    await open();
+
+    const focusedDay = () =>
+      document.activeElement?.closest<HTMLElement>("[data-date-key]")?.dataset.dateKey;
+
+    // Single Shift+ArrowRight from Day 2 (Dec 22) moves span to Dec 22..24 and keeps focus on Day 2 (Dec 23)
+    const day2 = title("2026-12-22", "Offsite");
+    act(() => day2.focus());
+    act(() => {
+      fireEvent.keyDown(day2, { key: "ArrowRight", shiftKey: true });
+    });
+
+    await waitFor(() => expect(on("2026-12-22")).toEqual(["Offsite (day 1 of 3)"]));
+    expect(on("2026-12-23")).toEqual(["Offsite (day 2 of 3)"]);
+    expect(on("2026-12-24")).toEqual(["Offsite (day 3 of 3)"]);
+    await waitFor(() => expect(focusedDay()).toBe("2026-12-23"));
+    expect(document.activeElement?.textContent).toBe("Offsite (day 2 of 3)");
+    await waitFor(async () => expect((await saved("Offsite")).scheduledFor).toBe("2026-12-22"));
+    expect((await saved("Offsite")).meta.endDate).toBe("2026-12-24");
+
+    // Two rapid consecutive Shift+ArrowRight (< 300ms) from Day 2 advance +2 days to Dec 24..26 (never dropping step 2!)
+    const day2Moved = title("2026-12-23", "Offsite");
+    act(() => day2Moved.focus());
+    fireEvent.keyDown(day2Moved, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(day2Moved, { key: "ArrowRight", shiftKey: true });
+
+    await waitFor(async () => expect((await saved("Offsite")).scheduledFor).toBe("2026-12-24"));
+    expect((await saved("Offsite")).meta.endDate).toBe("2026-12-26");
+    await waitFor(() => expect(on("2026-12-25")).toEqual(["Offsite (day 2 of 3)"]));
+    await waitFor(() => expect(focusedDay()).toBe("2026-12-25"));
+    expect(document.activeElement?.textContent).toBe("Offsite (day 2 of 3)");
+
+    // Unscheduling and replanning on an earlier day never inherits stale meta.endDate
+    const current = await saved("Offsite");
+    await api.updateItem(current.id, { scheduledFor: null });
+    await api.updateItem(current.id, { scheduledFor: "2026-12-18" });
+    const replanned = await saved("Offsite");
+    expect(replanned.scheduledFor).toBe("2026-12-18");
+    expect(replanned.meta.endDate).toBeUndefined();
+  });
+
   it("shows capacity progress bar and amber over-capacity warning in Month and Week once configured", async () => {
     // 7 x 2h 30m planned + 1 x 2h unscheduled due = 19h 30m? Let's use 6 x 2h 30m + 2h 30m = 17h 30m
     for (let i = 1; i <= 6; i += 1) {

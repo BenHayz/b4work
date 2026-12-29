@@ -12,6 +12,8 @@ import {
   useState,
 } from "react";
 import { tryOpenActiveEditorFind, tryStepEditorFind } from "../editor/editorFindRegistry.ts";
+import { tryOpenActiveEditorLink } from "../editor/editorLinkRegistry.ts";
+import { tryRunActiveEditorHistory } from "../editor/editorUndoRegistry.ts";
 import { PanelHeader } from "../item/PanelHeader.tsx";
 import { ApiError, isNoAnswerError } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
@@ -28,6 +30,7 @@ import {
   clearInputOpening,
   isFindBarOpen,
   isModalOrDialogOpen,
+  isTextEditableElement,
   markInputOpening,
 } from "../lib/shortcutState.ts";
 import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
@@ -286,6 +289,19 @@ function Frame(props: ShellProps) {
       }
       return;
     }
+    if (command === "undo" || command === "redo") {
+      const editorResult = tryRunActiveEditorHistory(command);
+      if (editorResult === "handled") return;
+      if (editorResult === "native" || isTextEditableElement(document.activeElement)) {
+        if (typeof document.execCommand === "function") {
+          document.execCommand(command);
+        }
+        return;
+      }
+      if (bootstrap.isFirstRun || isModalOrDialogOpen()) return;
+      commands[command]();
+      return;
+    }
     if (bootstrap.isFirstRun) return;
     if (command === "focusOpen") {
       if (session) props.onOpenFocusWindow();
@@ -324,7 +340,10 @@ function Frame(props: ShellProps) {
     // The same as for the keys: nothing happens behind a dialog, or before the first steps
     if (isModalOpen() && command !== openWindow) return;
     if (command === "settings") void navigate({ to: "/settings" });
-    else if (command === "find") {
+    else if (command === "search") {
+      if (!search && searchOpeningTokenRef.current === null && tryOpenActiveEditorLink()) return;
+      commands.search();
+    } else if (command === "find") {
       if (tryOpenActiveEditorFind()) findBarRef.current?.close();
       else findBarRef.current?.open();
     } else if (command === "findNext") {

@@ -28,9 +28,10 @@ import {
   listBackups,
   syncBackupsToOffsiteDir,
 } from "../backup.ts";
-import { getEmailSettings, updateEmailSettings } from "../email.ts";
+import { addEmail, getEmailSettings, takeEmailAgentStarts, updateEmailSettings } from "../email.ts";
 import { addFile, findFile } from "../files.ts";
 import {
+  clearPendingEmailAgentStarts,
   overwriteDatabase,
   replaceDatabaseFile,
   restoreSqliteBackup,
@@ -764,6 +765,89 @@ describe("Restoring a backup", () => {
       ).rejects.toThrow(/nothing was changed\. Try again/);
     } finally {
       srcCore.close();
+    }
+  });
+
+  it("clears email_messages.needs_agent on restore and handles older databases without email_messages", async () => {
+    updateEmailSettings(core, {
+      enabled: true,
+      address: "tasks@example.com",
+      approvedSenders: ["alex@example.com"],
+      since: "2026-12-01T00:00:00.000Z",
+    });
+    const added = addEmail(
+      core,
+      {
+        messageKey: "msg-restore-1",
+        threadKey: "thread-restore-1",
+        messageId: "<restore-1@example.com>",
+        from: "Alex <alex@example.com>",
+        fromAddress: "alex@example.com",
+        approvedSender: true,
+        subject: "Review backup restore",
+        receivedAt: "2026-12-20T10:00:00.000Z",
+        text: "Please check this",
+        replyText: "Please check this",
+        attachments: [],
+        url: null,
+      },
+      { spaceId: null, agentSince: "2026-12-01T00:00:00.000Z" },
+    );
+    expect(added.action).toBe("created");
+    expect(
+      (
+        core.conn.db
+          .prepare("SELECT COUNT(*) AS cnt FROM email_messages WHERE needs_agent = 1")
+          .get() as { cnt: number }
+      ).cnt,
+    ).toBe(1);
+
+    const backup = backUp();
+    core.createItem({ title: "Added after email backup" });
+
+    await core.restoreBackup(backup);
+
+    expect(
+      (
+        core.conn.db
+          .prepare("SELECT COUNT(*) AS cnt FROM email_messages WHERE needs_agent = 1")
+          .get() as { cnt: number }
+      ).cnt,
+    ).toBe(0);
+    expect(
+      takeEmailAgentStarts(core, {
+        since: "2026-12-01T00:00:00.000Z",
+        maxPerHour: 10,
+      }),
+    ).toEqual([]);
+
+    // Older backup without email_messages table restores cleanly
+    const olderBackupPath = join(dir, "older-no-email-messages.sqlite");
+    const olderCore = new B4WorkCore(olderBackupPath);
+    try {
+      olderCore.createItem({ title: "Older schema task" });
+    } finally {
+      olderCore.close();
+    }
+    const olderRaw = new DatabaseSync(olderBackupPath);
+    try {
+      olderRaw.exec("DROP TABLE email_messages;");
+      olderRaw.exec("DROP TABLE email_agent_starts;");
+      olderRaw.exec("DELETE FROM schema_migrations WHERE namespace = 'email';");
+    } finally {
+      olderRaw.close();
+    }
+
+    await core.restoreBackup(olderBackupPath);
+    expect(titles()).toEqual(["Older schema task"]);
+
+    // Guard itself is a safe no-op even if email_messages does not exist on the handle
+    const noEmailDb = new B4WorkCore(":memory:");
+    try {
+      noEmailDb.conn.db.exec("DROP TABLE email_messages;");
+      expect(() => clearPendingEmailAgentStarts(noEmailDb)).not.toThrow();
+    } finally {
+      noEmailDb.close();
     }
   });
 });

@@ -13,7 +13,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import * as listeningTab from "../lib/listeningTab.ts";
-import { takeBackNotification, tellUser } from "../lib/notifications.ts";
+import {
+  takeBackNotification,
+  tellUser,
+  turnOffNotifications,
+  turnOnNotifications,
+} from "../lib/notifications.ts";
 import { ToastProvider } from "../lib/toast.tsx";
 import { useLiveSync } from "../lib/useLiveSync.ts";
 import { useNotifications } from "../lib/useNotifications.ts";
@@ -371,6 +376,78 @@ describe("Notifications", () => {
     expect(notification?.close).toHaveBeenCalledOnce();
     takeBackNotification("item:gate");
     expect(notification?.close).toHaveBeenCalledOnce();
+  });
+
+  it("advertises ?alerts=1 on /api/stream only when notifications are actively on, and reconnects when toggled", async () => {
+    const opened: Array<{ url: string; closed: boolean }> = [];
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        url: string;
+        entry: { url: string; closed: boolean };
+        constructor(url: string) {
+          this.url = url;
+          this.entry = { url, closed: false };
+          opened.push(this.entry);
+        }
+        addEventListener() {}
+        removeEventListener() {}
+        close() {
+          this.entry.closed = true;
+        }
+      },
+    );
+
+    const { unmount } = renderHook(() => useLiveSync(tellUser), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+      ),
+    });
+
+    // Notifications start off -> connects without ?alerts=1
+    expect(opened.map((s) => s.url)).toEqual(["/api/stream"]);
+
+    // Turning notifications on closes the silent stream and reconnects with ?alerts=1
+    await act(async () => {
+      await turnOnNotifications();
+    });
+    expect(opened[0]?.closed).toBe(true);
+    expect(opened.map((s) => s.url)).toEqual(["/api/stream", "/api/stream?alerts=1"]);
+
+    // Turning notifications off closes the alert stream and reconnects without ?alerts=1
+    act(() => {
+      turnOffNotifications();
+    });
+    expect(opened[1]?.closed).toBe(true);
+    expect(opened.map((s) => s.url)).toEqual([
+      "/api/stream",
+      "/api/stream?alerts=1",
+      "/api/stream",
+    ]);
+    unmount();
+
+    // Non-secure HTTP context or blocked permission never sends ?alerts=1 even if preference is true
+    opened.length = 0;
+    writeStored("b4work-notifications", true);
+    FakeNotification.permission = "denied";
+    const blocked = renderHook(() => useLiveSync(tellUser), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+      ),
+    });
+    expect(opened.map((s) => s.url)).toEqual(["/api/stream"]);
+    blocked.unmount();
+
+    opened.length = 0;
+    FakeNotification.permission = "granted";
+    vi.stubGlobal("isSecureContext", false);
+    const insecure = renderHook(() => useLiveSync(tellUser), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+      ),
+    });
+    expect(opened.map((s) => s.url)).toEqual(["/api/stream"]);
+    insecure.unmount();
   });
 
   describe("in the app", () => {

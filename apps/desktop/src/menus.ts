@@ -54,8 +54,8 @@ export function createAppMenu(windows: Windows) {
       {
         label: "Edit",
         submenu: [
-          { role: "undo" },
-          { role: "redo" },
+          { label: "Undo", accelerator: "Command+Z", click: () => windows.undo() },
+          { label: "Redo", accelerator: "Shift+Command+Z", click: () => windows.redo() },
           { type: "separator" },
           { role: "cut" },
           { role: "copy" },

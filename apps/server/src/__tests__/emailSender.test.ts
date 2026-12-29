@@ -42,6 +42,13 @@ describe("checkSender", () => {
     '"Doe, Alex (Work)" <Alex@Example.com>',
     '"alex@example.com" <alex@example.com>',
     "=?utf-8?Q?=C3=81lex_Doe?= <alex@example.com>",
+    "=?UTF-8?Q?M=C3=BCller,_=C3=81lex?= <alex@example.com>",
+    "=?UTF-8?Q?Name_(Work)?= <alex@example.com>",
+    "=?UTF-8?Q?Dept:_Alex;_Ops?= <alex@example.com>",
+    "Dr. =?UTF-8?Q?M=C3=BCller,?= =?UTF-8?B?w4FsZXg=?= <alex@example.com>",
+    "=?UTF-8*en?Q?Alex_(Home)?= <alex@example.com>",
+    '"A \\"B\\" C" <alex@example.com>',
+    '"Doe, \\"Alex\\" \\\\ Work" <alex@example.com>',
     "\u00c1lex Doe <alex@example.com>",
   ])("accepts an approved sender the mail server confirmed: %s", (from) => {
     expect(check([`Authentication-Results: ${PASS}`, `From: ${from}`])).toEqual({
@@ -75,8 +82,27 @@ describe("checkSender", () => {
       "mx.google.com; dmarc=pass policy.applied=none (p=none) header.from=example.com;",
     ],
     ["spaces around the equals sign", "mx.google.com; dmarc = pass header.from = example.com"],
+    [
+      "RFC 8601 quoted domain in header.from",
+      'mx.google.com; dmarc=pass header.from="example.com"',
+    ],
+    [
+      "RFC 8601 spaced uppercase quoted domain in header.from",
+      'mx.google.com; dmarc=pass (p=reject) header.from = "Example.COM"',
+    ],
+    [
+      "parentheses inside a quoted reason string",
+      'mx.google.com; dkim=fail reason="signature failed (body hash mismatch)"; dmarc=pass header.from=example.com',
+    ],
+    [
+      "Fastmail dotted TLS extension checks",
+      'mx1.messagingengine.com; dkim=pass header.d=example.com; spf=pass smtp.mailfrom=alex@example.com; dmarc=pass header.from=example.com; x-tls.subject="/CN=mail.example.com"; x-tls.issuer="/C=US/O=Example (CA)"; x-tls.cipher=TLS_AES_256_GCM_SHA384',
+    ],
   ])("accepts a result with %s", (_name, result) => {
-    expect(withResult(result).result).toBe("confirmed");
+    const authServer = result.startsWith("mx1.messagingengine.com")
+      ? "messagingengine.com"
+      : undefined;
+    expect(withResult(result, authServer).result).toBe("confirmed");
   });
 
   it("matches a mail service's servers by their shared name", () => {
@@ -96,6 +122,13 @@ describe("checkSender", () => {
     ["Team: alex@example.com;", /isn't one plain email address/],
     ["alex@example.com (Alex)", /isn't one plain email address/],
     ['"Alex\\" <alex@example.com>', /isn't one plain email address/],
+    ["=?UTF-8?Q?<alex@example.com>?= <eve@example.org>", /isn't one plain email address/],
+    ["=?UTF-8?Q?Alex?= <alex@example.com>, <eve@example.org>", /isn't one plain email address/],
+    ["=?UTF-8?Q?Alex?= alex@example.com <eve@example.org>", /isn't one plain email address/],
+    ["=?UTF-8?X?BadEncoding?= <alex@example.com>", /isn't one plain email address/],
+    ["=?UTF-8?Q?unclosed <alex@example.com>", /isn't one plain email address/],
+    ['"A \\"B\\""@example.org <eve@example.org>', /isn't one plain email address/],
+    ["=?UTF-8?Q?Alex?=(comment) <alex@example.com>", /isn't one plain email address/],
     ["alex@example.com\u0000", /headers are malformed/],
     ["", /isn't one plain email address/],
   ])("refuses the From line %j", (from, reason) => {
@@ -201,6 +234,15 @@ describe("checkSender", () => {
     'mx.google.com; spf=pass smtp.mailfrom="unclosed; dmarc=pass header.from=example.com',
     "mx.google.com (a) b; dmarc=pass header.from=example.com",
     "mx.google.com; spf; dmarc=pass header.from=example.com",
+    'mx.google.com; x-tls.subject="x; dmarc=pass header.from=example.com"',
+    'mx.google.com; dmarc=pass header.from="example.com header.from=evil.org"',
+    'mx.google.com; dmarc=pass header.from="alex@example.com"',
+    'mx.google.com; dmarc=pass header.from="example.com"extra',
+    'mx.google.com; dmarc=pass header.from="example.com" header.from="example.org"',
+    'mx.google.com; dmarc=pass header.from=""',
+    "mx.google.com; dmarc.fake=pass header.from=example.com",
+    "mx.google.com; dmarc=pass=fail header.from=example.com",
+    'mx.google.com; spf=pass smtp.mailfrom="x); dmarc=pass header.from=example.com"@example.org',
   ])("refuses a result that text from the sender could have shaped: %s", (result) => {
     expect(withResult(result).result).toBe("unconfirmed");
   });

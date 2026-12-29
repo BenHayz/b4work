@@ -145,6 +145,28 @@ const ModelSchema = z.object({
 
 /** Agents send the id of their chat along, so it must not read as an option to the command. */
 const CHAT_ID = /^[A-Za-z0-9][\w:.-]*$/;
+/** Strict allowlists for model arguments so they can never act as CLI flags or shell metacharacters. */
+const T3_PROVIDER_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,99}$/;
+const T3_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,199}$/;
+const T3_OPTION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
+const T3_OPTION_VALUE_RE = /^[A-Za-z0-9_.:/@+-]{1,200}$/;
+
+export function validateT3Model(model: T3Model): void {
+  if (!T3_PROVIDER_RE.test(model.provider)) {
+    throw new T3Error("refused", `Invalid T3 Code model provider: ${model.provider}`);
+  }
+  if (!T3_MODEL_RE.test(model.model)) {
+    throw new T3Error("refused", `Invalid T3 Code model name: ${model.model}`);
+  }
+  for (const option of model.options) {
+    if (!T3_OPTION_ID_RE.test(option.id)) {
+      throw new T3Error("refused", `Invalid T3 Code model option: ${option.id}`);
+    }
+    if (typeof option.value === "string" && !T3_OPTION_VALUE_RE.test(option.value)) {
+      throw new T3Error("refused", `Invalid value for T3 Code model option "${option.id}".`);
+    }
+  }
+}
 
 const thisComputer = {
   /** Where to look for its command. */
@@ -294,6 +316,7 @@ export function createT3Code(place: typeof thisComputer = thisComputer) {
       const { project, model } = input;
       const args = ["--title", readableAsArgument(input.title)];
       if (model && !project.hasOwnModel) {
+        validateT3Model(model);
         args.push("--provider", model.provider, "--model", model.model);
         for (const { id, value } of model.options) args.push("--option", `${id}=${value}`);
       }
@@ -387,7 +410,12 @@ function environmentIn(link: string): string | null {
 }
 
 /** Someone else may have written it, such as the sender of an email. */
-function readableAsArgument(title: string): string {
-  const safe = process.platform === "win32" ? title.replace(/["%]+/g, " ") : title;
-  return safe.replace(/\s+/g, " ").replace(/^[-\s]+/, "") || "B4Work";
+export function readableAsArgument(title: string, windows = process.platform === "win32"): string {
+  const safe = windows ? title.replace(/["%!&|<>^()]+/g, " ") : title;
+  return (
+    safe
+      .replace(/\s+/g, " ")
+      .replace(/^[-\s]+/, "")
+      .trim() || "B4Work"
+  );
 }

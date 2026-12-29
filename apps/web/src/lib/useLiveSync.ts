@@ -6,8 +6,13 @@ import { hasUnloadBlocker } from "./beforeUnload.ts";
 import { getBrowserTimeZone } from "./date.ts";
 import { countChange, hasLatestChange } from "./latestChange.ts";
 import { isListening, takeTurns } from "./listeningTab.ts";
-import { takeBackNotification } from "./notifications.ts";
+import { takeBackNotification, useNotificationState } from "./notifications.ts";
 import { queryKeys } from "./queryKeys.ts";
+import {
+  deferAppReload,
+  getPendingReloadVersion,
+  recordInitialAppVersion,
+} from "./useAppUpdate.ts";
 
 export type LiveSyncStatus = "connecting" | "connected" | "reconnecting" | "offline";
 
@@ -85,6 +90,20 @@ export function resetLiveSyncStateForTests(): void {
   knownServerVersion = undefined;
   knownServerTimeZone = undefined;
   lastSseUserMutationSeq = 0;
+  restoreReloadHolds = 0;
+}
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) * 1_000;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isNaN(timestamp)) {
+    return Math.max(0, timestamp - Date.now());
+  }
+  return null;
 }
 
 interface BufferedChange {
@@ -117,7 +136,17 @@ export function holdRestoreReload(): () => void {
   };
 }
 
-export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
+export interface LiveSyncOptions {
+  /** When false, closes any open SSE stream and stops reconnect attempts (e.g. unlock screen). */
+  enabled?: boolean;
+}
+
+export function useLiveSync(
+  onAlert: (alert: Alert) => void,
+  options: LiveSyncOptions = {},
+): LiveSyncStatus {
+  const enabled = options.enabled ?? true;
+  const alertsEnabled = useNotificationState() === "on";
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<LiveSyncStatus>("connecting");
   const hadConnectedOnce = useRef(false);
@@ -125,11 +154,13 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
   latestOnAlert.current = onAlert;
 
   useEffect(() => {
+    if (!enabled) return;
     let source: EventSource | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let offlineTimer: ReturnType<typeof setTimeout> | null = null;
     let isOffline = false;
     let failedAttempts = 0;
+    let probeGen = 0;
     let stopped = false;
 
     const clearOfflineTimer = () => {
@@ -449,14 +480,19 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       }
       knownRestoredAt = restoredAt;
       if (knownServerVersion !== undefined && version && version !== knownServerVersion) {
-        knownServerVersion = version;
-        if (!hasUnloadBlocker()) {
+        if (getPendingReloadVersion() === version) {
+          reload(queryKeys.about());
+        } else if (!hasUnloadBlocker()) {
+          knownServerVersion = version;
           window.location.reload();
           return;
+        } else {
+          deferAppReload(version);
+          reload(queryKeys.about());
         }
-        reload(queryKeys.about());
       } else if (version) {
         knownServerVersion = version;
+        recordInitialAppVersion(version);
       }
       const serverTimeZoneChanged =
         knownServerTimeZone !== undefined && Boolean(timeZone) && timeZone !== knownServerTimeZone;
@@ -527,6 +563,63 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       latestOnAlert.current(JSON.parse(event.data) as Alert);
     };
 
+    const probeStreamFailure = (attempt: number, gen: number) => {
+      const retryWithBackoff = () => {
+        retryTimer = setTimeout(
+          () => {
+            void renewSession().then(connect);
+          },
+          Math.min(attempt * RETRY_STEP_MS, MAX_RETRY_MS),
+        );
+      };
+
+      void fetch(`${getApiBaseUrl()}/api/stream`, {
+        method: "HEAD",
+        credentials: "include",
+        cache: "no-store",
+      })
+        .then((res) => {
+          if (stopped || !isListening() || gen !== probeGen) return;
+          if (res.status === 401) {
+            // Daemon is reachable, but the session expired on a token-protected daemon.
+            clearOfflineTimer();
+            isOffline = false;
+            markDaemonReachable();
+            setStatus("reconnecting");
+            void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+            return;
+          }
+          if (res.status === 429) {
+            clearOfflineTimer();
+            isOffline = false;
+            markDaemonReachable();
+            setStatus("reconnecting");
+            const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+            const delay =
+              retryAfterMs !== null
+                ? Math.min(Math.max(retryAfterMs, 1_000), MAX_RETRY_MS)
+                : Math.min(attempt * RETRY_STEP_MS, MAX_RETRY_MS);
+            retryTimer = setTimeout(connect, delay);
+            return;
+          }
+          const contentType = res.headers.get("content-type")?.toLowerCase() ?? "";
+          if (res.ok && contentType.startsWith("text/event-stream")) {
+            markDaemonReachable();
+            if (!isOffline) setStatus("reconnecting");
+            scheduleOffline();
+            retryWithBackoff();
+            return;
+          }
+          goOffline();
+          retryWithBackoff();
+        })
+        .catch(() => {
+          if (stopped || !isListening() || gen !== probeGen) return;
+          goOffline();
+          retryWithBackoff();
+        });
+    };
+
     const onError = () => {
       if (source?.readyState !== EventSource.CLOSED) {
         // Browsers keep retrying a refused connection in CONNECTING state forever; escalate to
@@ -537,22 +630,23 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       }
       // Browsers retry a dropped connection but give up once the daemon answers with an error, as it
       // does after a restart has ended this tab's session.
-      if (failedAttempts === 0) {
+      const attempt = failedAttempts;
+      failedAttempts += 1;
+      if (attempt === 0) {
         if (!isOffline) setStatus("reconnecting");
         scheduleOffline();
-      } else {
-        goOffline();
-      }
-      retryTimer = setTimeout(
-        () => {
+        retryTimer = setTimeout(() => {
           void renewSession().then(connect);
-        },
-        Math.min(failedAttempts * RETRY_STEP_MS, MAX_RETRY_MS),
-      );
-      failedAttempts += 1;
+        }, 0);
+        return;
+      }
+      if (!isOffline) setStatus("reconnecting");
+      probeGen += 1;
+      probeStreamFailure(attempt, probeGen);
     };
 
     const disconnect = () => {
+      probeGen += 1;
       source?.removeEventListener("connected", onConnected);
       source?.removeEventListener("change", onChange);
       source?.removeEventListener("alert", onAlertMessage);
@@ -564,7 +658,8 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
     const connect = () => {
       if (stopped || !isListening()) return;
       disconnect();
-      source = new EventSource(`${getApiBaseUrl()}/api/stream`, { withCredentials: true });
+      const streamPath = alertsEnabled ? "/api/stream?alerts=1" : "/api/stream";
+      source = new EventSource(`${getApiBaseUrl()}${streamPath}`, { withCredentials: true });
       source.addEventListener("connected", onConnected);
       source.addEventListener("change", onChange);
       source.addEventListener("alert", onAlertMessage);
@@ -594,6 +689,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       clearOfflineTimer();
       isOffline = false;
       failedAttempts = 0;
+      probeGen += 1;
       setStatus("reconnecting");
       void renewSession().then(connect);
     };
@@ -621,7 +717,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       clearOfflineTimer();
       disconnect();
     };
-  }, [queryClient]);
+  }, [queryClient, enabled, alertsEnabled]);
 
   return status;
 }

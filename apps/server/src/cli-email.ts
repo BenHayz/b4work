@@ -331,16 +331,30 @@ function runAgentSubcommand(args: EmailCommandArgs, command: string[], io: Termi
 
 /** Programs that run the first argument that isn't an option, as code, a file or a program. */
 const INTERPRETER =
-  /(?:^|\/)(?:(?:ba|c|da|fi|k|tc|z)?sh|[gmn]?awk|env|node|osascript|perl|php|python[\d.]*|ruby)$/;
+  /(?:^|[/\\])(?:(?:ba|c|da|fi|k|tc|z)?sh|[gmn]?awk|bun|cmd|cscript|deno|env|node|osascript|perl|php|powershell|pwsh|python[\d.]*|ruby|wscript)(?:\.exe)?$/i;
+/** Windows `cmd.exe` always evaluates command strings and batch arguments through the shell. */
+const CMD_SHELL = /(?:^|[/\\])cmd(?:\.exe)?$/i;
+const ENV_PROGRAM = /(?:^|[/\\])env(?:\.exe)?$/i;
+const SCRIPT_HOST = /(?:^|[/\\])[cw]script(?:\.exe)?$/i;
+const POWERSHELL = /(?:^|[/\\])(?:powershell|pwsh)(?:\.exe)?$/i;
+const JS_RUNTIME_RUNNER = /(?:^|[/\\])(?:bun|deno)(?:\.exe)?$/i;
 /** Options that take code, as in `bash -lc`, `perl -ne`, `node --eval` and `env -S`. */
 const CODE_OPTION = /^(?:-[A-Za-z]{0,2}[ceES]|--(?:command|eval|exec|split-string))$/;
+const SHELL_CODE_OPTION = /^(?:-(?:command|encodedcommand|enc)|\/[ck])$/i;
 /** Options whose value could be taken for the script, as in `bash -c -o errexit` and `awk -F ,`. */
 const VALUE_OPTION = /^[-+][A-Za-z]*[oOFrv]$/;
+const POWERSHELL_VALUE_OPTION =
+  /^-(?:executionpolicy|ep|windowstyle|w|inputformat|if|outputformat|of|configurationname|workingdirectory|wd|settingsfile)$/i;
+const JS_RUNNER_SUBCOMMAND = /^(?:eval|exec|run|x)$/i;
 /** Also in a shell's script. ssh joins its arguments to a command for the shell at the other end. */
-const SSH = /(?:^|[\s/;&|(])(?:auto)?ssh(?:\s|$)/;
+const SSH = /(?:^|[\s/\\;&|(])(?:auto)?ssh(?:\.exe)?(?:\s|$)/i;
+
+function isCodeOption(flag: string): boolean {
+  return CODE_OPTION.test(flag) || SHELL_CODE_OPTION.test(flag);
+}
 
 /** Whether the command could run {title} instead of passing it to a fixed program or script. */
-function canRunTitle(command: readonly string[]): boolean {
+export function canRunTitle(command: readonly string[]): boolean {
   if (!command.some((arg) => arg.includes("{title}"))) return false;
   if (command.some((arg) => SSH.test(arg))) return true;
   let interpreter: string | null = null;
@@ -349,15 +363,21 @@ function canRunTitle(command: readonly string[]): boolean {
     const previous = command[i - 1] ?? "";
     if (arg.includes("{title}")) {
       const match = /^(?:(--?[\w-]+)=)?\{title\}$/.exec(arg);
-      if (!match || i === 0 || interpreter || CODE_OPTION.test(match[1] ?? previous)) return true;
+      if (!match || i === 0 || interpreter || isCodeOption(match[1] ?? previous)) return true;
     }
+    if (!hasScript && CMD_SHELL.test(arg)) return true;
     // Whatever comes after the script is for the script
     if (hasScript || /^(?:[-+]|\w+=)/.test(arg) || VALUE_OPTION.test(previous)) continue;
+    if (interpreter) {
+      if (SCRIPT_HOST.test(interpreter) && arg.startsWith("//")) continue;
+      if (POWERSHELL.test(interpreter) && POWERSHELL_VALUE_OPTION.test(previous)) continue;
+      if (JS_RUNTIME_RUNNER.test(interpreter) && JS_RUNNER_SUBCOMMAND.test(arg)) continue;
+    }
     if (INTERPRETER.test(arg)) {
       interpreter = arg;
     } else if (interpreter) {
       // env only starts another program, which may be the one that runs a script
-      hasScript = !interpreter.endsWith("env");
+      hasScript = !ENV_PROGRAM.test(interpreter);
       interpreter = null;
     }
   }
