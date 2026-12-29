@@ -345,8 +345,8 @@ function DayList(props: DayProps & { dateKey: string }) {
           label={`Items to add for ${day}`}
           searchLabel="Search items without a day"
           params={{ ...props.params, unscheduled: true, topLevelOnly: true }}
-          canAdd={(item) =>
-            item.scheduledFor === null && props.isShown(item, props.activeBlockerCounts)
+          canAdd={(item, activeBlockerCounts) =>
+            item.scheduledFor === null && props.isShown(item, activeBlockerCounts)
           }
           emptyText={props.noneToPlan}
           noMatchText="No items without a day match this."

@@ -38,16 +38,62 @@ import { PriorityBadge } from "./PriorityBadge.tsx";
 
 const MAX_TITLE_LENGTH = 240;
 
-function escapeAttrValue(value: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-    return CSS.escape(value);
+const UNSAFE_ATTR_SELECTOR_RE = /["\\\n\r\f]/;
+
+function findSubtaskElement(
+  root: HTMLElement | null,
+  subtaskId: string,
+  innerSelector: string,
+): HTMLElement | null {
+  if (!root) return null;
+  if (!UNSAFE_ATTR_SELECTOR_RE.test(subtaskId)) {
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(subtaskId)
+        : subtaskId;
+    try {
+      return root.querySelector<HTMLElement>(`[data-subtask-id="${escaped}"] ${innerSelector}`);
+    } catch {
+      // Fall through to attribute scan if the DOM engine rejects the selector.
+    }
   }
-  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+  for (const row of root.querySelectorAll<HTMLElement>("[data-subtask-id]")) {
+    if (row.getAttribute("data-subtask-id") === subtaskId) {
+      return row.querySelector<HTMLElement>(innerSelector);
+    }
+  }
+  return null;
 }
 
 interface SubtaskMove {
   id: string;
   siblingPosition: string;
+}
+
+interface SubtaskOrderEntry {
+  id: string;
+  siblingPosition: Item["siblingPosition"];
+}
+
+function applySubtaskOrder(
+  subtasks: readonly Item[],
+  ordered: readonly SubtaskOrderEntry[],
+): Item[] {
+  const byId = new Map(subtasks.map((s) => [s.id, s]));
+  const next: Item[] = [];
+  for (const entry of ordered) {
+    const current = byId.get(entry.id);
+    if (current) {
+      next.push(
+        current.siblingPosition === entry.siblingPosition
+          ? current
+          : { ...current, siblingPosition: entry.siblingPosition },
+      );
+      byId.delete(entry.id);
+    }
+  }
+  for (const remaining of byId.values()) next.push(remaining);
+  return next;
 }
 
 function keyOf(item: Item): string {
@@ -99,6 +145,11 @@ export function SubtaskChecklist(props: {
   const sectionRef = useRef<HTMLElement | null>(null);
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const pendingDeleteRef = useRef<{ id: string; index: number } | null>(null);
+  const submittingAddRef = useRef(false);
+  const pendingAddsRef = useRef(0);
+  const pendingScopeByParentRef = useRef(new Map<string, number>());
+  const pendingReordersByParentRef = useRef(new Map<string, number>());
+  const baselineSubtasksByParentRef = useRef(new Map<string, SubtaskOrderEntry[]>());
 
   const bootstrapCache = useQuery<BootstrapPayload>({
     queryKey: queryKeys.bootstrap(todayKey),
@@ -177,12 +228,8 @@ export function SubtaskChecklist(props: {
       const next = subtasks[Math.min(Math.max(0, pending.index), subtasks.length - 1)];
       if (next && sectionRef.current) {
         const target =
-          sectionRef.current.querySelector<HTMLElement>(
-            `[data-subtask-id="${escapeAttrValue(next.id)}"] [data-subtask-title]`,
-          ) ??
-          sectionRef.current.querySelector<HTMLElement>(
-            `[data-subtask-id="${escapeAttrValue(next.id)}"] button:not(:disabled)`,
-          );
+          findSubtaskElement(sectionRef.current, next.id, "[data-subtask-title]") ??
+          findSubtaskElement(sectionRef.current, next.id, "button:not(:disabled)");
         if (target) {
           target.focus();
           return;
@@ -192,41 +239,115 @@ export function SubtaskChecklist(props: {
     addInputRef.current?.focus();
   }, [subtasks]);
 
+  type ItemDetail = Awaited<ReturnType<typeof api.getItem>>;
+
   const add = useMutation({
     scope: { id: `subtasks:${parentItem.id}` }, // One after the other, so that they keep their order
-    mutationFn: (vars: { raw: string; fields: ReturnType<typeof capturedFields> }) =>
+    mutationFn: (vars: {
+      raw: string;
+      fields: ReturnType<typeof capturedFields>;
+      parentId: string;
+      spaceId: string | null;
+    }) =>
       api.createItem({
         ...vars.fields,
         type: "task",
-        spaceId: parentItem.spaceId,
-        parentId: parentItem.id,
+        spaceId: vars.spaceId,
+        parentId: vars.parentId,
       }),
+    onMutate: (vars) => {
+      pendingAddsRef.current += 1;
+      pendingScopeByParentRef.current.set(
+        vars.parentId,
+        (pendingScopeByParentRef.current.get(vars.parentId) ?? 0) + 1,
+      );
+    },
     onError: (_error, vars) => setNewTitle((cur) => cur || vars.raw),
-    onSettled: () => invalidateWorkspaceItemQueries(queryClient),
+    onSettled: (_data, _error, vars) => {
+      pendingAddsRef.current = Math.max(0, pendingAddsRef.current - 1);
+      if (pendingAddsRef.current === 0) {
+        submittingAddRef.current = false;
+      }
+      const nextScope = Math.max(0, (pendingScopeByParentRef.current.get(vars.parentId) ?? 1) - 1);
+      if (nextScope === 0) {
+        pendingScopeByParentRef.current.delete(vars.parentId);
+        invalidateWorkspaceItemQueries(queryClient);
+      } else {
+        pendingScopeByParentRef.current.set(vars.parentId, nextScope);
+      }
+    },
   });
 
   const reorder = useMutation({
     scope: { id: `subtasks:${parentItem.id}` },
-    mutationFn: (vars: { moves: SubtaskMove[]; nextOrder: Item[]; batchId: string }) =>
-      api.reorderItems(
-        { spaceId: parentItem.spaceId, moves: vars.moves },
-        { batchId: vars.batchId },
-      ),
-    onMutate: async ({ nextOrder }) => {
-      const key = queryKeys.item(parentItem.id);
+    mutationFn: (vars: {
+      moves: SubtaskMove[];
+      orderedEntries: SubtaskOrderEntry[];
+      batchId: string;
+      parentId: string;
+      spaceId: string | null;
+    }) => api.reorderItems({ spaceId: vars.spaceId, moves: vars.moves }, { batchId: vars.batchId }),
+    onMutate: async ({ orderedEntries, parentId }) => {
+      pendingScopeByParentRef.current.set(
+        parentId,
+        (pendingScopeByParentRef.current.get(parentId) ?? 0) + 1,
+      );
+      pendingReordersByParentRef.current.set(
+        parentId,
+        (pendingReordersByParentRef.current.get(parentId) ?? 0) + 1,
+      );
+      const key = queryKeys.item(parentId);
       await queryClient.cancelQueries({ queryKey: key });
-      const previous = queryClient.getQueryData<Awaited<ReturnType<typeof api.getItem>>>(key);
-      if (previous) {
-        queryClient.setQueryData(key, { ...previous, subtasks: nextOrder });
+      const previous = queryClient.getQueryData<ItemDetail>(key);
+      if (previous && !baselineSubtasksByParentRef.current.has(parentId)) {
+        baselineSubtasksByParentRef.current.set(
+          parentId,
+          previous.subtasks.map((s) => ({ id: s.id, siblingPosition: s.siblingPosition })),
+        );
       }
-      return { previous };
+      if (previous) {
+        queryClient.setQueryData<ItemDetail>(key, (current) =>
+          current
+            ? { ...current, subtasks: applySubtaskOrder(current.subtasks, orderedEntries) }
+            : current,
+        );
+      }
+      return { key, parentId };
+    },
+    onSuccess: (_data, vars) => {
+      baselineSubtasksByParentRef.current.set(vars.parentId, vars.orderedEntries);
     },
     onError: (_err, _vars, ctx) => {
-      if (ctx?.previous) {
-        queryClient.setQueryData(queryKeys.item(parentItem.id), ctx.previous);
+      if (ctx && (pendingReordersByParentRef.current.get(ctx.parentId) ?? 0) <= 1) {
+        const baseline = baselineSubtasksByParentRef.current.get(ctx.parentId);
+        if (baseline) {
+          queryClient.setQueryData<ItemDetail>(ctx.key, (current) =>
+            current
+              ? { ...current, subtasks: applySubtaskOrder(current.subtasks, baseline) }
+              : current,
+          );
+        }
       }
     },
-    onSettled: () => invalidateWorkspaceItemQueries(queryClient),
+    onSettled: (_data, _error, vars) => {
+      const nextReorders = Math.max(
+        0,
+        (pendingReordersByParentRef.current.get(vars.parentId) ?? 1) - 1,
+      );
+      if (nextReorders === 0) {
+        pendingReordersByParentRef.current.delete(vars.parentId);
+        baselineSubtasksByParentRef.current.delete(vars.parentId);
+      } else {
+        pendingReordersByParentRef.current.set(vars.parentId, nextReorders);
+      }
+      const nextScope = Math.max(0, (pendingScopeByParentRef.current.get(vars.parentId) ?? 1) - 1);
+      if (nextScope === 0) {
+        pendingScopeByParentRef.current.delete(vars.parentId);
+        invalidateWorkspaceItemQueries(queryClient);
+      } else {
+        pendingScopeByParentRef.current.set(vars.parentId, nextScope);
+      }
+    },
   });
 
   const sensors = useSensors(
@@ -245,11 +366,21 @@ export function SubtaskChecklist(props: {
     const moves = placeSubtaskBetween(moved, others, clamped);
     if (moves.length === 0) return;
     const moveById = new Map(moves.map((m) => [m.id, m.siblingPosition]));
-    const nextOrder = [...others.slice(0, clamped), moved, ...others.slice(clamped)].map((s) => {
-      const nextPos = moveById.get(s.id);
-      return nextPos ? { ...s, siblingPosition: nextPos } : s;
+    const orderedEntries: SubtaskOrderEntry[] = [
+      ...others.slice(0, clamped),
+      moved,
+      ...others.slice(clamped),
+    ].map((s) => ({
+      id: s.id,
+      siblingPosition: moveById.get(s.id) ?? s.siblingPosition,
+    }));
+    reorder.mutate({
+      moves,
+      orderedEntries,
+      batchId: createClientBatchId(),
+      parentId: parentItem.id,
+      spaceId: parentItem.spaceId,
     });
-    reorder.mutate({ moves, nextOrder, batchId: createClientBatchId() });
   }
 
   function onDragEnd(event: DragEndEvent): void {
@@ -339,18 +470,20 @@ export function SubtaskChecklist(props: {
                   nestedCount={nestedSubtaskCounts?.[subtask.id]}
                   isEditing={editingId === subtask.id}
                   onStartEdit={() => setEditingId(subtask.id)}
-                  onFinishEdit={(nextTitle) => {
+                  onFinishEdit={(nextTitle, reason) => {
                     setEditingId(null);
                     if (nextTitle && nextTitle !== subtask.title) {
                       update.mutate({ id: subtask.id, patch: { title: nextTitle } });
                     }
-                    requestAnimationFrame(() => {
-                      sectionRef.current
-                        ?.querySelector<HTMLElement>(
-                          `[data-subtask-id="${escapeAttrValue(subtask.id)}"] [data-subtask-title]`,
-                        )
-                        ?.focus();
-                    });
+                    if (reason === "key") {
+                      requestAnimationFrame(() => {
+                        findSubtaskElement(
+                          sectionRef.current,
+                          subtask.id,
+                          "[data-subtask-title]",
+                        )?.focus();
+                      });
+                    }
                   }}
                   onToggleDone={() => {
                     const isDone = Boolean(subtask.completedAt);
@@ -372,9 +505,15 @@ export function SubtaskChecklist(props: {
           <form
             onSubmit={(event) => {
               event.preventDefault();
-              if (!typed || !parsed.title || isTooLong) return;
+              if (!typed || !parsed.title || isTooLong || submittingAddRef.current) return;
+              submittingAddRef.current = true;
               setNewTitle("");
-              add.mutate({ raw: typed, fields: capturedFields(parsed) });
+              add.mutate({
+                raw: typed,
+                fields: capturedFields(parsed),
+                parentId: parentItem.id,
+                spaceId: parentItem.spaceId,
+              });
             }}
             className="space-y-1 pt-1.5"
           >
@@ -387,13 +526,16 @@ export function SubtaskChecklist(props: {
                 aria-label={`Add subtask to ${parentItem.title}`}
                 aria-invalid={isTooLong || undefined}
                 value={newTitle}
-                onChange={(event) => setNewTitle(event.target.value)}
+                onChange={(event) => {
+                  if (event.target.value !== newTitle) submittingAddRef.current = false;
+                  setNewTitle(event.target.value);
+                }}
                 placeholder="Add a subtask… (try tomorrow, !high or due:fri)"
                 className={`${FIELD} min-w-0 flex-1`}
               />
               <button
                 type="submit"
-                disabled={!typed || !parsed.title || isTooLong}
+                disabled={!typed || !parsed.title || isTooLong || add.isPending}
                 className={SECONDARY_BUTTON}
               >
                 Add
@@ -421,7 +563,7 @@ function SubtaskRow(props: {
   nestedCount?: SubtaskCount;
   isEditing: boolean;
   onStartEdit: () => void;
-  onFinishEdit: (nextTitle: string | null) => void;
+  onFinishEdit: (nextTitle: string | null, reason: "key" | "blur") => void;
   onToggleDone: () => void;
   onMoveBy: (delta: -1 | 1) => void;
   onOpen: () => void;
@@ -431,6 +573,7 @@ function SubtaskRow(props: {
   const isDone = Boolean(subtask.completedAt);
   const isClosed = isDone || isCanceled;
   const [draftTitle, setDraftTitle] = useState(subtask.title);
+  const finishedEditRef = useRef(false);
   const {
     attributes,
     listeners,
@@ -441,12 +584,22 @@ function SubtaskRow(props: {
     isDragging,
   } = useSortable({ id: subtask.id, disabled: isEditing || total < 2 });
 
+  useLayoutEffect(() => {
+    if (isEditing) finishedEditRef.current = false;
+  }, [isEditing]);
+
   useEffect(() => {
     if (isEditing) setDraftTitle(subtask.title);
   }, [isEditing, subtask.title]);
 
   const draftTrimmed = draftTitle.trim();
   const isDraftTooLong = draftTrimmed.length > MAX_TITLE_LENGTH;
+
+  function finishEdit(nextTitle: string | null, reason: "key" | "blur") {
+    if (finishedEditRef.current) return;
+    finishedEditRef.current = true;
+    props.onFinishEdit(nextTitle, reason);
+  }
 
   function onRowKeyDown(event: React.KeyboardEvent<HTMLElement>) {
     if (isEditing) return;
@@ -517,20 +670,21 @@ function SubtaskRow(props: {
               value={draftTitle}
               onChange={(e) => setDraftTitle(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();
-                  props.onFinishEdit(null);
+                  finishEdit(null, "key");
                 } else if (e.key === "Enter") {
                   e.preventDefault();
                   e.stopPropagation();
                   if (!draftTrimmed || isDraftTooLong) return;
-                  props.onFinishEdit(draftTrimmed);
+                  finishEdit(draftTrimmed, "key");
                 }
               }}
               onBlur={() => {
-                if (draftTrimmed && !isDraftTooLong) props.onFinishEdit(draftTrimmed);
-                else props.onFinishEdit(null);
+                if (draftTrimmed && !isDraftTooLong) finishEdit(draftTrimmed, "blur");
+                else finishEdit(null, "blur");
               }}
               className={`${FIELD} w-full py-0.5 text-xs`}
             />

@@ -43,7 +43,18 @@ export const PRIORITY_KEY_MAP: Record<string, ItemPriority> = {
   "0": "none",
 };
 
+const UNSAFE_ATTR_SELECTOR_RE = /["\\\n\r\f]/;
+
 function findRowElement(id: string): HTMLElement | null {
+  if (!UNSAFE_ATTR_SELECTOR_RE.test(id)) {
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(id) : id;
+    try {
+      return document.querySelector<HTMLElement>(`[data-kb-item-id="${escaped}"]`);
+    } catch {
+      // Fall through to attribute scan if the DOM engine rejects the selector.
+    }
+  }
   for (const el of document.querySelectorAll<HTMLElement>("[data-kb-item-id]")) {
     if (el.getAttribute("data-kb-item-id") === id) return el;
   }
