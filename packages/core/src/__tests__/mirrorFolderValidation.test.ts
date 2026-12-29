@@ -16,10 +16,15 @@ import { createSqliteBackup, syncBackupsToOffsiteDir } from "../backup.ts";
 import { B4WorkError } from "../errors.ts";
 import { exportVaultMirror, importVaultMirror } from "../mirror.ts";
 import {
+  assertNoSymlinkSegments,
   describeFolderFsError,
+  isBlockedHomeDir,
+  isBlockedSystemDir,
+  resolveSafeBackupBrowseDir,
   resolveSafeBackupCopyDir,
   resolveSafeMirrorDir,
   translateFolderFsError,
+  writeMirrorFileAtomic,
 } from "../mirrorPaths.ts";
 
 const CAN_TEST_POSIX_PERMS =
@@ -44,7 +49,7 @@ describe("Markdown folder & backup folder validation (Issue #124)", () => {
       }
     }
     for (const dir of tempDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -335,4 +340,145 @@ describe("Markdown folder & backup folder validation (Issue #124)", () => {
     expect(translateFolderFsError(existing, folder, "write")).toBe(existing);
     expect(describeFolderFsError(new Error("Plain non-fs error"), folder, "write")).toBeNull();
   });
+
+  it("blocks Windows system roots and sensitive home credential directories across mirror and backup paths", () => {
+    // Windows system roots & drive roots
+    for (const blocked of [
+      "C:\\",
+      "C:/",
+      "D:\\",
+      "C:\\Windows",
+      "C:\\Windows\\System32",
+      "c:\\windows\\temp",
+      "C:\\Program Files",
+      "C:\\Program Files\\B4Work",
+      "C:\\Program Files (x86)",
+      "C:\\Program Files (x86)\\Vault",
+      "C:\\ProgramData",
+      "C:\\ProgramData\\B4Work",
+      "C:\\Users",
+      "/Applications",
+      "/boot",
+      "/root",
+    ]) {
+      expect(isBlockedSystemDir(blocked), `expected system root to be blocked: ${blocked}`).toBe(
+        true,
+      );
+    }
+
+    // Legitimate subfolders on Windows drives remain allowed
+    for (const allowed of [
+      "C:\\Users\\alex\\Documents\\B4Work-Vault",
+      "D:\\Notes\\B4Work",
+      "/Users/alex/Documents/B4Work-Vault",
+    ]) {
+      expect(isBlockedSystemDir(allowed), `expected path to be allowed: ${allowed}`).toBe(false);
+    }
+
+    // Sensitive home credential directories (exact, nested, mixed case, and via symlinked parent)
+    const root = makeTempDir();
+    const fakeHome = join(root, "home");
+    mkdirSync(fakeHome, { recursive: true });
+    const credSubdirs = [
+      ".ssh",
+      ".gnupg",
+      ".aws",
+      ".kube",
+      ".docker",
+      ".config/gh",
+      ".config/gcloud",
+      ".azure",
+      ".password-store",
+    ];
+    for (const sub of credSubdirs) {
+      const exactDir = join(fakeHome, sub);
+      const nestedDir = join(exactDir, "vault");
+      mkdirSync(exactDir, { recursive: true });
+      expect(isBlockedHomeDir(exactDir, fakeHome)).toBe(true);
+      expect(isBlockedHomeDir(nestedDir, fakeHome)).toBe(true);
+      expect(() => resolveSafeMirrorDir(exactDir, { homeDir: fakeHome })).toThrow(
+        "B4Work can't use that private folder.",
+      );
+      expect(() => resolveSafeMirrorDir(nestedDir, { homeDir: fakeHome })).toThrow(
+        "B4Work can't use that private folder.",
+      );
+      expect(() => resolveSafeBackupCopyDir(exactDir, undefined, { homeDir: fakeHome })).toThrow(
+        "B4Work can't copy backups into that private folder.",
+      );
+      expect(() => resolveSafeBackupBrowseDir(exactDir, fakeHome)).toThrow(
+        "B4Work can't read backups from that private folder.",
+      );
+    }
+
+    // Symlinked ancestor pointing into ~/.aws cannot bypass the credential-dir blocklist
+    if (process.platform !== "win32") {
+      const sneakyLink = join(root, "sneaky-aws");
+      symlinkSync(join(fakeHome, ".aws"), sneakyLink);
+      expect(() => resolveSafeMirrorDir(join(sneakyLink, "notes"), { homeDir: fakeHome })).toThrow(
+        "B4Work can't use that private folder.",
+      );
+    }
+
+    // Ordinary ~/.config subfolders outside credential dirs stay allowed
+    const customConfigNotes = join(fakeHome, ".config", "my-notes");
+    mkdirSync(customConfigNotes, { recursive: true });
+    expect(isBlockedHomeDir(customConfigNotes, fakeHome)).toBe(false);
+    expect(resolveSafeMirrorDir(customConfigNotes, { homeDir: fakeHome })).toBe(customConfigNotes);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects dangling symlinks in assertNoSymlinkSegments, writeMirrorFileAtomic, and manifest reads",
+    () => {
+      const { root, core } = makeWorkspace();
+      try {
+        const vaultDir = join(root, "dangling-vault");
+        mkdirSync(vaultDir, { recursive: true });
+        const missingTarget = join(root, "outside-does-not-exist");
+
+        // Dangling file symlink inside vault
+        const danglingFile = join(vaultDir, "dangling.md");
+        symlinkSync(missingTarget, danglingFile);
+        expect(() => assertNoSymlinkSegments(vaultDir, danglingFile)).toThrow(
+          /Refusing to follow symbolic link inside vault/,
+        );
+        expect(() => writeMirrorFileAtomic(vaultDir, "dangling.md", "payload")).toThrow(
+          /Refusing to follow symbolic link inside vault/,
+        );
+        expect(existsSync(missingTarget)).toBe(false);
+
+        // Dangling parent directory symlink inside vault
+        const danglingDir = join(vaultDir, "Pages");
+        symlinkSync(join(root, "missing-pages-dir"), danglingDir);
+        expect(() => assertNoSymlinkSegments(vaultDir, join(danglingDir, "note.md"))).toThrow(
+          /Refusing to follow symbolic link inside vault/,
+        );
+        expect(() => writeMirrorFileAtomic(vaultDir, "Pages/note.md", "payload")).toThrow(
+          /Refusing to follow symbolic link inside vault/,
+        );
+
+        // Dangling root symlink
+        const danglingRoot = join(root, "dangling-root");
+        symlinkSync(join(root, "missing-root"), danglingRoot);
+        expect(() => assertNoSymlinkSegments(danglingRoot, join(danglingRoot, "note.md"))).toThrow(
+          /Mirror root cannot be a symbolic link/,
+        );
+
+        // Dangling .b4work-mirror.json symlink manifest is rejected instead of skipped
+        const manifestVault = join(root, "dangling-manifest-vault");
+        mkdirSync(manifestVault, { recursive: true });
+        symlinkSync(
+          join(root, "missing-manifest.json"),
+          join(manifestVault, ".b4work-mirror.json"),
+        );
+        expect(() => exportVaultMirror(core, manifestVault)).toThrow(
+          "Mirror manifest cannot be a symbolic link",
+        );
+        expect(() => importVaultMirror(core, manifestVault)).toThrow(
+          "Mirror manifest cannot be a symbolic link",
+        );
+      } finally {
+        core.close();
+      }
+    },
+  );
 });
