@@ -5,7 +5,7 @@ import {
   roundHabitValue,
 } from "@b4work/contracts/habits";
 import { Check, Plus } from "lucide-react";
-import { useState } from "react";
+import { type CSSProperties, useState } from "react";
 import { useLogHabit } from "./useLogHabit.ts";
 
 /** Habits to check off (or add daily amounts to) for one day. */
@@ -57,15 +57,12 @@ function YesNoHabitCheck(props: {
       className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border-subtle bg-surface-elevated px-3 py-2.5 text-left focus-visible:outline-hidden hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent"
     >
       <span
-        className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-2 ${
+        className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-2 border-(color:--habit-color) ${
           completed
-            ? "forced-colors:border-[Highlight] forced-colors:bg-[Highlight]"
+            ? "bg-(--habit-color) forced-colors:border-[Highlight] forced-colors:bg-[Highlight]"
             : "forced-colors:border-[ButtonText]"
         }`}
-        style={{
-          borderColor: habit.color,
-          backgroundColor: completed ? habit.color : undefined,
-        }}
+        style={{ "--habit-color": habit.color } as CSSProperties}
       >
         {completed && (
           <Check
@@ -133,19 +130,23 @@ function NumericHabitCheck(props: {
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
       >
         <span
-          className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-2 ${
+          className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-2 border-(color:--habit-color) ${
             day.completed
-              ? "forced-colors:border-[Highlight] forced-colors:bg-[Highlight]"
-              : "forced-colors:border-[ButtonText]"
-          }`}
-          style={{
-            borderColor: habit.color,
-            backgroundColor: day.completed
-              ? habit.color
+              ? "bg-(--habit-bg) forced-colors:border-[Highlight] forced-colors:bg-[Highlight]"
               : hasPartial
-                ? `${habit.color}45`
-                : undefined,
-          }}
+                ? "bg-(--habit-bg) forced-colors:border-[ButtonText]"
+                : "forced-colors:border-[ButtonText]"
+          }`}
+          style={
+            {
+              "--habit-color": habit.color,
+              ...(day.completed
+                ? { "--habit-bg": habit.color }
+                : hasPartial
+                  ? { "--habit-bg": `${habit.color}45` }
+                  : {}),
+            } as CSSProperties
+          }
         >
           {day.completed && (
             <Check
