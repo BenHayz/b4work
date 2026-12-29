@@ -1341,4 +1341,105 @@ describe("What agents read in B4Work", () => {
       "Updated bank details",
     ]);
   });
+
+  it("uses statusGroup for generic status kinds across No-Space items, >100 statuses, and strict space:null scoping", async () => {
+    const globalLabel = core.createLabel({ spaceId: null, name: "errands", color: "#22c55e" });
+    core.createLabel({ spaceId: website, name: "frontend", color: "#3b82f6" });
+    core.createCycle({
+      spaceId: website,
+      name: "Launch",
+      startDate: TODAY,
+      endDate: "2027-01-03",
+    });
+    core.createProject({ spaceId: website, name: "Redesign" });
+
+    // No-Space open & completed items alongside Space items
+    const noSpaceOpen = core.createItem({
+      title: "Buy postage stamps",
+      scheduledFor: TODAY,
+      labelIds: [globalLabel.id],
+    });
+    const noSpaceDone = core.createItem({
+      title: "Renew library card",
+      scheduledFor: TODAY,
+    });
+    core.updateItem(noSpaceDone.id, { completedAt: "2026-12-21T10:00:00.000Z" });
+    const spaceOpen = core.createItem({
+      spaceId: website,
+      title: "Write landing copy",
+      statusId: statusId("Todo"),
+    });
+    const spaceDone = core.createItem({
+      spaceId: website,
+      title: "Configure DNS",
+      statusId: statusId("Done"),
+    });
+    expect(noSpaceOpen.id && spaceOpen.id && spaceDone.id).toBeTruthy();
+
+    // Generic status kinds without a Space filter include both Space and No-Space items
+    const allDone = await agent.use("list_items", { status: "done" });
+    expect(titles(allDone.items).sort()).toEqual(["Configure DNS", "Renew library card"]);
+    const allTodo = await agent.use("list_items", { status: "To do" });
+    expect(titles(allTodo.items).sort()).toEqual(["Buy postage stamps", "Write landing copy"]);
+
+    // space: null + status: "todo" | "done" returns matching No-Space items cleanly
+    const personalDone = await agent.use("list_items", { space: null, status: "done" });
+    expect(titles(personalDone.items)).toEqual(["Renew library card"]);
+    const personalTodo = await agent.use("list_items", { space: null, status: "todo" });
+    expect(titles(personalTodo.items)).toEqual(["Buy postage stamps"]);
+    const personalBoth = await agent.use("list_items", { space: null, status: ["To do", "Done"] });
+    expect(titles(personalBoth.items).sort()).toEqual(["Buy postage stamps", "Renew library card"]);
+
+    // space: null rejects stage-only / Space-only statuses, cycles, projects, and Space-scoped labels
+    expect(await agent.fail("list_items", { space: null, status: "in_progress" })).toContain(
+      'only support "todo" and "done"',
+    );
+    expect(await agent.fail("list_items", { space: null, status: "In Progress" })).toContain(
+      'only support "todo" and "done"',
+    );
+    expect(await agent.fail("list_items", { space: null, status: "Custom Stage" })).toContain(
+      'only support "todo" and "done"',
+    );
+    expect(await agent.fail("list_items", { space: null, cycle: "Launch" })).toContain(
+      "Items without a Space have no cycles",
+    );
+    expect(await agent.fail("list_items", { space: null, project: "Redesign" })).toContain(
+      "Items without a Space have no projects",
+    );
+    expect(await agent.fail("list_items", { space: null, label: "frontend" })).toContain(
+      'There is no label called "frontend" for items without a Space',
+    );
+    // Global labels work cleanly on space: null
+    const personalLabeled = await agent.use("list_items", { space: null, label: "errands" });
+    expect(titles(personalLabeled.items)).toEqual(["Buy postage stamps"]);
+
+    // Still works cleanly with >100 statuses across many Spaces (no statusId array limit failure)
+    for (let i = 1; i <= 25; i += 1) {
+      core.createSpace({ name: `Team ${i}`, template: "project" });
+    }
+    const acrossManySpaces = await agent.use("list_items", {
+      status: ["todo", "in_progress", "done"],
+    });
+    expect(titles(acrossManySpaces.items).sort()).toEqual([
+      "Buy postage stamps",
+      "Configure DNS",
+      "Renew library card",
+      "Write landing copy",
+    ]);
+
+    // Custom status whose name collides with a generic kind in a DIFFERENT group still resolves by name
+    const oddSpace = core.createSpace({ name: "Editorial", template: "blank" });
+    const oddStatus = core.createStatus({
+      spaceId: oddSpace.space.id,
+      name: "Backlog",
+      group: "in_progress",
+    });
+    core.createItem({
+      spaceId: oddSpace.space.id,
+      title: "Draft issue",
+      statusId: oddStatus.id,
+    });
+    const oddMatched = await agent.use("list_items", { space: "Editorial", status: "Backlog" });
+    expect(titles(oddMatched.items)).toEqual(["Draft issue"]);
+  });
 });

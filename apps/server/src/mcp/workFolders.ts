@@ -244,7 +244,14 @@ export async function findWorkFolders(
 async function readRoots({ server }: McpServer): Promise<string[]> {
   if (!server.getClientCapabilities()?.roots) return [];
   const { roots } = await server.listRoots().catch(() => ({ roots: [] }));
-  return roots.flatMap(({ uri }) => (uri.startsWith("file:") ? fileURLToPath(uri) : []));
+  return roots.flatMap(({ uri }) => {
+    if (typeof uri !== "string" || !uri.startsWith("file:")) return [];
+    try {
+      return [fileURLToPath(uri)];
+    } catch {
+      return [];
+    }
+  });
 }
 
 async function realFolders(paths: readonly string[]): Promise<string[]> {
