@@ -1,22 +1,18 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  copyFileSync,
   existsSync,
   constants as fsConstants,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   readFileSync,
   renameSync,
-  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   type ActivityWindow,
@@ -109,7 +105,9 @@ import {
   listBackups,
   listPartialBackupFiles,
   parseBackupOffsiteConfig,
+  prepareIsolatedSqliteInspection,
   readBackupStatus,
+  verifyFts5Tables,
   verifySqliteBackup,
 } from "@b4work/core";
 import {
@@ -2272,7 +2270,13 @@ function checkTokenFile(tokenPath: string, id: string, label: string): DoctorChe
 export function inspectWorkspaceHealth(
   dbPath: string,
   now = new Date(),
-  options: { homeDir?: string } = {},
+  options: {
+    homeDir?: string;
+    copyThresholdBytes?: number;
+    allowCowClone?: boolean;
+    maxWalBytes?: number;
+    maxShmBytes?: number;
+  } = {},
 ): DoctorReport {
   const absDb = resolve(dbPath);
   const filesDir = getFilesDir(absDb);
@@ -2289,9 +2293,10 @@ export function inspectWorkspaceHealth(
       remediation: "Run `b4work start`, which creates it",
     });
   } else {
-    // Inspect an isolated temp copy (including any -wal / -shm sidecars) so `doctor` NEVER
-    // checkpoints a leftover WAL or modifies a single byte of the live database files on disk.
-    // Retry up to 3 times if a live writer checkpoints mid-copy (torn snapshot guard).
+    // Inspect an isolated temp copy (or zero-block CoW clone for >200 MiB DBs, safely copying any
+    // regular bounded -wal / -shm sidecars) so `doctor` NEVER checkpoints a leftover WAL or mutates
+    // a single byte of the live database files on disk. Retry up to 3 times if a live writer
+    // checkpoints mid-copy (torn snapshot guard).
     const inspectCopyOnce = (): {
       checks: DoctorCheck[];
       offsiteConfig: BackupOffsiteConfig | null;
@@ -2301,29 +2306,20 @@ export function inspectWorkspaceHealth(
       let readOffsiteConfig: BackupOffsiteConfig | null = null;
       let readFilesHealth: FilesHealthReport | null = null;
       let db: DatabaseSync | null = null;
-      let tempInspectDir: string | null = null;
+      let inspection: ReturnType<typeof prepareIsolatedSqliteInspection> | null = null;
       try {
-        const fileSize = statSync(absDb).size;
-        let targetPath = absDb;
-        let openReadOnly = false;
-        if (fileSize <= 200 * 1024 * 1024) {
-          tempInspectDir = mkdtempSync(join(tmpdir(), "b4work-doctor-"));
-          const baseName = basename(absDb);
-          targetPath = join(tempInspectDir, baseName);
-          copyFileSync(absDb, targetPath);
-          for (const suffix of ["-wal", "-shm"] as const) {
-            const sidecar = `${absDb}${suffix}`;
-            if (existsSync(sidecar)) {
-              copyFileSync(sidecar, `${targetPath}${suffix}`);
-            }
-          }
-        } else {
-          openReadOnly = true;
-        }
+        inspection = prepareIsolatedSqliteInspection(absDb, {
+          tempPrefix: "b4work-doctor-",
+          includeSidecars: true,
+          copyThresholdBytes: options.copyThresholdBytes,
+          allowCowClone: options.allowCowClone,
+          maxWalBytes: options.maxWalBytes,
+          maxShmBytes: options.maxShmBytes,
+        });
 
-        db = openReadOnly
-          ? new DatabaseSync(targetPath, { readOnly: true })
-          : new DatabaseSync(targetPath);
+        db = inspection.readOnly
+          ? new DatabaseSync(inspection.targetPath, { readOnly: true })
+          : new DatabaseSync(inspection.targetPath);
         db.exec("PRAGMA busy_timeout = 5000;");
 
         // 1. SQLite structural B-tree integrity check
@@ -2365,7 +2361,7 @@ export function inspectWorkspaceHealth(
           });
         }
 
-        // 3. FTS5 external-content checksum verification (`rank = 1` checks content tables!)
+        // 3. FTS5 external-content verification (shared SSOT helper; read-only safe on >200 MiB DBs)
         const existingTables = new Set(
           (
             db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
@@ -2373,74 +2369,39 @@ export function inspectWorkspaceHealth(
             }>
           ).map((r) => r.name),
         );
-        const ftsLabels: Record<"items_fts" | "pages_fts", string> = {
+        const ftsLabels: Record<"items_fts" | "pages_fts" | "item_comments_fts", string> = {
           items_fts: "Search index (items)",
           pages_fts: "Search index (pages)",
+          item_comments_fts: "Search index (comments)",
         };
-        for (const ftsTable of ["items_fts", "pages_fts"] as const) {
-          const ftsLabel = ftsLabels[ftsTable];
-          if (!existingTables.has(ftsTable)) {
+        const fts = verifyFts5Tables(db, existingTables, { readOnly: inspection.readOnly });
+        for (const ftsResult of fts.results) {
+          const ftsLabel = ftsLabels[ftsResult.table];
+          if (ftsResult.ok) {
             copyChecks.push({
-              id: `fts5_${ftsTable}`,
-              label: ftsLabel,
-              status: "fail",
-              detail: `Missing search index (${ftsTable})`,
-            });
-            continue;
-          }
-          try {
-            db.exec(`INSERT INTO ${ftsTable}(${ftsTable}, rank) VALUES('integrity-check', 1);`);
-            copyChecks.push({
-              id: `fts5_${ftsTable}`,
+              id: `fts5_${ftsResult.table}`,
               label: ftsLabel,
               status: "ok",
-              detail: "The search index is up to date",
+              detail: ftsResult.deepCheckSkipped
+                ? "The search index is readable (deep checksum skipped in read-only mode on large database)"
+                : "The search index is up to date",
             });
-          } catch (err) {
+          } else if (ftsResult.missing) {
             copyChecks.push({
-              id: `fts5_${ftsTable}`,
+              id: `fts5_${ftsResult.table}`,
               label: ftsLabel,
               status: "fail",
-              detail: err instanceof Error ? err.message : String(err),
-              remediation: `Rebuild the search index: INSERT INTO ${ftsTable}(${ftsTable}) VALUES('rebuild');`,
+              detail: `Missing search index (${ftsResult.table})`,
             });
-          }
-        }
-
-        // Check v0.8+ `item_comments_fts` without failing valid pre-v0.8 databases
-        const hasCore7 =
-          existingTables.has("schema_migrations") &&
-          Boolean(
-            db.prepare("SELECT 1 FROM schema_migrations WHERE namespace = 'core' AND id = 7").get(),
-          );
-        if (existingTables.has("item_comments_fts")) {
-          try {
-            db.exec(
-              "INSERT INTO item_comments_fts(item_comments_fts, rank) VALUES('integrity-check', 1);",
-            );
+          } else {
             copyChecks.push({
-              id: "fts5_item_comments_fts",
-              label: "Search index (comments)",
-              status: "ok",
-              detail: "The search index is up to date",
-            });
-          } catch (err) {
-            copyChecks.push({
-              id: "fts5_item_comments_fts",
-              label: "Search index (comments)",
+              id: `fts5_${ftsResult.table}`,
+              label: ftsLabel,
               status: "fail",
-              detail: err instanceof Error ? err.message : String(err),
-              remediation:
-                "Rebuild the search index: INSERT INTO item_comments_fts(item_comments_fts) VALUES('rebuild');",
+              detail: ftsResult.error ?? "Search index check failed",
+              remediation: `Rebuild the search index: INSERT INTO ${ftsResult.table}(${ftsResult.table}) VALUES('rebuild');`,
             });
           }
-        } else if (hasCore7) {
-          copyChecks.push({
-            id: "fts5_item_comments_fts",
-            label: "Search index (comments)",
-            status: "fail",
-            detail: "Missing search index (item_comments_fts)",
-          });
         }
 
         if (existingTables.has("app_state")) {
@@ -2468,13 +2429,7 @@ export function inspectWorkspaceHealth(
         } catch {
           // Ignore close errors on corrupt handles
         }
-        if (tempInspectDir) {
-          try {
-            rmSync(tempInspectDir, { recursive: true, force: true });
-          } catch {
-            // Ignore cleanup errors
-          }
-        }
+        inspection?.cleanup();
       }
       return {
         checks: copyChecks,

@@ -7,12 +7,14 @@ import {
   openSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import {
@@ -31,9 +33,11 @@ import {
   recordBackupFailure,
   syncBackupsToOffsiteDir,
   verifyPartialBackupFile,
+  verifySqliteBackup,
 } from "../backup.ts";
 import { B4WorkError } from "../errors.ts";
 import { restoreSqliteBackup } from "../restore.ts";
+import { prepareIsolatedSqliteInspection } from "../sqliteVerify.ts";
 
 /** Corrupts a B-tree page belonging to `tableName` inside an open WAL SQLite database. */
 function corruptOpenTablePage(core: B4WorkCore, tableName: string): void {
@@ -443,4 +447,158 @@ describe("Backup integrity, atomic creation, and failure surfacing (#173)", () =
       }
     },
   );
+
+  it("verifies backups larger than the 200 MiB threshold cleanly via CoW clone and read-only fallback without SQLITE_READONLY", () => {
+    const dir = makeTempDir("b4work-large-verify-");
+    const dbPath = join(dir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    try {
+      const sp = core.createSpace({ name: "Large DB", template: "project" });
+      const item = core.createItem({
+        spaceId: sp.space.id,
+        title: "Indexed large item",
+        description: "Searchable description",
+      });
+      core.createItemComment({ itemId: item.id, kind: "note", body: "Indexed comment" });
+      core.createPage({
+        spaceId: sp.space.id,
+        title: "Indexed page",
+        contentMd: "Searchable page body",
+      });
+      const snap = createSqliteBackup(core);
+      const snapPath = join(getBackupsDir(dbPath) ?? "", snap.filename);
+      expect(snap.sizeBytes).toBeGreaterThan(1024);
+
+      // 1. Over-threshold with CoW clone allowed (uses CoW on APFS/Btrfs/XFS, or read-only fallback on non-CoW FS)
+      const cowInspect = prepareIsolatedSqliteInspection(snapPath, {
+        copyThresholdBytes: 1024,
+        allowCowClone: true,
+      });
+      const supportsCow = cowInspect.usedCowClone;
+      cowInspect.cleanup();
+
+      const cowReport = verifySqliteBackup(snapPath, {
+        copyThresholdBytes: 1024,
+        allowCowClone: true,
+      });
+      expect(cowReport.ok).toBe(true);
+      expect(cowReport.integrityOk).toBe(true);
+      expect(cowReport.foreignKeysOk).toBe(true);
+      expect(cowReport.fts5Ok).toBe(true);
+      expect(cowReport.counts.items).toBe(1);
+      expect(cowReport.counts.pages).toBe(1);
+      if (supportsCow) {
+        expect(cowReport.fts5DeepCheckSkipped).toBeUndefined();
+      } else {
+        expect(cowReport.fts5DeepCheckSkipped).toBe(true);
+      }
+
+      // 2. Over-threshold forced into read-only fallback (never runs FTS5 INSERT integrity-check!)
+      const roReport = verifySqliteBackup(snapPath, {
+        copyThresholdBytes: 1024,
+        allowCowClone: false,
+      });
+      expect(roReport.ok).toBe(true);
+      expect(roReport.integrityOk).toBe(true);
+      expect(roReport.foreignKeysOk).toBe(true);
+      expect(roReport.fts5Ok).toBe(true);
+      expect(roReport.fts5DeepCheckSkipped).toBe(true);
+      expect(roReport.errors).toEqual([]);
+      expect(roReport.counts.items).toBe(1);
+
+      // 3. FTS5 row-count drift is still detected even in read-only fallback mode
+      const driftedPath = join(dir, "b4work-2026-12-28-120000.sqlite");
+      const raw = new DatabaseSync(snapPath);
+      try {
+        raw.exec(`VACUUM INTO '${driftedPath.replaceAll("'", "''")}';`);
+      } finally {
+        raw.close();
+      }
+      const driftedDb = new DatabaseSync(driftedPath);
+      try {
+        driftedDb.exec("PRAGMA foreign_keys = OFF; DROP TRIGGER items_ad; DELETE FROM items;");
+      } finally {
+        driftedDb.close();
+      }
+      const driftedRo = verifySqliteBackup(driftedPath, {
+        copyThresholdBytes: 1024,
+        allowCowClone: false,
+      });
+      expect(driftedRo.ok).toBe(false);
+      expect(driftedRo.fts5Ok).toBe(false);
+      expect(driftedRo.errors.some((e) => /row count mismatch/i.test(e))).toBe(true);
+
+      // 4. When CoW clone is supported, over-threshold verification runs FULL FTS5 integrity-check
+      //    and catches same-row-count text drift that read-only mode skips!
+      if (supportsCow) {
+        const textDriftPath = join(dir, "b4work-2026-12-28-120001.sqlite");
+        const raw2 = new DatabaseSync(snapPath);
+        try {
+          raw2.exec(`VACUUM INTO '${textDriftPath.replaceAll("'", "''")}';`);
+        } finally {
+          raw2.close();
+        }
+        const textDriftDb = new DatabaseSync(textDriftPath);
+        try {
+          textDriftDb.exec(
+            "DROP TRIGGER items_au; UPDATE items SET title = 'Changed without updating FTS5';",
+          );
+        } finally {
+          textDriftDb.close();
+        }
+        const driftedCow = verifySqliteBackup(textDriftPath, {
+          copyThresholdBytes: 1024,
+          allowCowClone: true,
+        });
+        expect(driftedCow.ok).toBe(false);
+        expect(driftedCow.fts5Ok).toBe(false);
+        expect(driftedCow.fts5DeepCheckSkipped).toBeUndefined();
+      }
+    } finally {
+      core.close();
+    }
+  });
+
+  it("ignores external -wal/-shm sidecars on standalone backups and rejects symlinked or oversized sidecars when includeSidecars is enabled", () => {
+    const dir = makeTempDir("b4work-sidecar-safe-");
+    const dbPath = join(dir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    try {
+      core.createItem({ title: "Standalone snapshot item" });
+      const snap = createSqliteBackup(core);
+      const snapPath = join(getBackupsDir(dbPath) ?? "", snap.filename);
+
+      // Plant a corrupt/rogue -wal next to the standalone backup: standalone verification ignores it!
+      writeFileSync(`${snapPath}-wal`, "corrupt-external-wal-bytes".repeat(20));
+      const standaloneReport = verifySqliteBackup(snapPath);
+      expect(standaloneReport.ok).toBe(true);
+      expect(standaloneReport.counts.items).toBe(1);
+      rmSync(`${snapPath}-wal`, { force: true });
+
+      // Plant a symlinked -wal next to the standalone backup: ignored for standalone verification,
+      // REJECTED when includeSidecars: true!
+      if (process.platform !== "win32") {
+        const outsideSecret = join(dir, "outside-secret.txt");
+        writeFileSync(outsideSecret, "secret-data", "utf8");
+        symlinkSync(outsideSecret, `${snapPath}-wal`);
+
+        expect(verifySqliteBackup(snapPath).ok).toBe(true);
+        const withSymlinkSidecar = verifySqliteBackup(snapPath, { includeSidecars: true });
+        expect(withSymlinkSidecar.ok).toBe(false);
+        expect(withSymlinkSidecar.errors[0]).toMatch(/symlink or non-regular SQLite sidecar/i);
+        rmSync(`${snapPath}-wal`, { force: true });
+      }
+
+      // Oversized -wal sidecar is rejected when includeSidecars: true
+      writeFileSync(`${snapPath}-wal`, Buffer.alloc(2048, 0x11));
+      const oversizedReport = verifySqliteBackup(snapPath, {
+        includeSidecars: true,
+        maxWalBytes: 1024,
+      });
+      expect(oversizedReport.ok).toBe(false);
+      expect(oversizedReport.errors[0]).toMatch(/exceeds maximum allowed size/i);
+    } finally {
+      core.close();
+    }
+  });
 });

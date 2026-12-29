@@ -94,15 +94,41 @@ interface ActiveProbe {
   dbPath?: string;
   startedAtMs: number;
   readyAtMs: number | null;
+  accessibleConfirmed: boolean;
   settled: boolean;
   promise: Promise<unknown>;
+}
+
+export interface StartOffsiteSyncInput {
+  rawTarget: string;
+  dbPath: string;
+  backupsDir: string;
+  filesDir: string;
+  computerName: string;
+  previousComputerName?: string | null;
+  homeDir?: string;
+  alreadyEstablished: boolean;
+  expectedNonEmpty: boolean;
+  localBackups: WorkerLocalFile[];
+  localFiles: WorkerLocalFile[];
+  encrypt?: boolean;
+  encryption?: OffsiteWorkerEncryptionMaterial;
+  timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 interface InternalSyncState {
   id: string;
   dbPath: string;
+  encrypt: boolean;
+  keyId: string | null;
+  computerName: string;
+  backupKeys: Set<string>;
+  fileKeys: Set<string>;
+  input: StartOffsiteSyncInput;
   folderKeys: Set<string>;
-  worker: ChildProcess;
+  worker: ChildProcess | null;
+  started: boolean;
   startedAtMs: number;
   readyAtMs: number | null;
   accessibleConfirmed: boolean;
@@ -118,15 +144,32 @@ interface InternalSyncState {
   backupsDonePromise: Promise<BackupsDoneEvent>;
   completionPromise: Promise<OffsiteSyncWorkerResult>;
   settled: boolean;
+  startWorker: () => void;
+  mergeInput: (next: StartOffsiteSyncInput) => void;
   cancel: (reason: B4WorkError) => void;
 }
+
+type QueuedMutation =
+  | {
+      kind: "sync";
+      state: InternalSyncState;
+    }
+  | {
+      kind: "apply_encryption";
+      dbPath?: string;
+      start: () => void;
+      cancel: (err: Error) => void;
+    };
 
 interface FolderTracker {
   lingeringWorkers: Set<ChildProcess>;
   lingeringHolds: number;
   activeStatus: ActiveProbe | null;
-  activeOtherProbe: ActiveProbe | null;
+  activeOtherProbes: Set<ActiveProbe>;
+  activeApplyEncryption: ActiveProbe | null;
   activeSync: InternalSyncState | null;
+  mutationQueue: QueuedMutation[];
+  draining: boolean;
 }
 
 const folderTrackers = new Map<string, FolderTracker>();
@@ -140,8 +183,11 @@ function getOrCreateTracker(folderKey: string): FolderTracker {
       lingeringWorkers: new Set(),
       lingeringHolds: 0,
       activeStatus: null,
-      activeOtherProbe: null,
+      activeOtherProbes: new Set(),
+      activeApplyEncryption: null,
       activeSync: null,
+      mutationQueue: [],
+      draining: false,
     };
     folderTrackers.set(folderKey, tracker);
   }
@@ -155,10 +201,86 @@ function pruneTrackerIfIdle(folderKey: string): void {
     tracker.lingeringWorkers.size === 0 &&
     tracker.lingeringHolds === 0 &&
     tracker.activeStatus === null &&
-    tracker.activeOtherProbe === null &&
-    tracker.activeSync === null
+    tracker.activeOtherProbes.size === 0 &&
+    tracker.activeApplyEncryption === null &&
+    tracker.activeSync === null &&
+    tracker.mutationQueue.length === 0
   ) {
     folderTrackers.delete(folderKey);
+  }
+}
+
+function buildSnapshotKeySet(files: readonly WorkerLocalFile[]): Set<string> {
+  const set = new Set<string>();
+  for (const file of files) {
+    set.add(`${file.filename}:${file.sizeBytes}`);
+  }
+  return set;
+}
+
+function mergeWorkerFileLists(
+  base: readonly WorkerLocalFile[],
+  incoming: readonly WorkerLocalFile[],
+): WorkerLocalFile[] {
+  const byName = new Map<string, WorkerLocalFile>();
+  for (const file of base) byName.set(file.filename, file);
+  for (const file of incoming) byName.set(file.filename, file);
+  return [...byName.values()];
+}
+
+function isSyncCompatible(state: InternalSyncState, input: StartOffsiteSyncInput): boolean {
+  const nextEncrypt = Boolean(input.encrypt);
+  const nextKeyId = nextEncrypt ? (input.encryption?.keyId ?? null) : null;
+  return (
+    resolve(state.dbPath) === resolve(input.dbPath) &&
+    state.encrypt === nextEncrypt &&
+    state.keyId === nextKeyId &&
+    state.computerName === input.computerName
+  );
+}
+
+function hasNewSnapshots(state: InternalSyncState, input: StartOffsiteSyncInput): boolean {
+  for (const backup of input.localBackups) {
+    if (!state.backupKeys.has(`${backup.filename}:${backup.sizeBytes}`)) return true;
+  }
+  for (const file of input.localFiles) {
+    if (!state.fileKeys.has(`${file.filename}:${file.sizeBytes}`)) return true;
+  }
+  return false;
+}
+
+function drainMutationQueue(folderKey: string): void {
+  const tracker = folderTrackers.get(folderKey);
+  if (!tracker || tracker.draining) return;
+  if (
+    (tracker.activeSync && !tracker.activeSync.settled) ||
+    (tracker.activeApplyEncryption && !tracker.activeApplyEncryption.settled)
+  ) {
+    return;
+  }
+  tracker.draining = true;
+  try {
+    while (tracker.mutationQueue.length > 0) {
+      if (
+        (tracker.activeSync && !tracker.activeSync.settled) ||
+        (tracker.activeApplyEncryption && !tracker.activeApplyEncryption.settled)
+      ) {
+        return;
+      }
+      const next = tracker.mutationQueue.shift();
+      if (!next) break;
+      if (next.kind === "sync") {
+        if (next.state.settled) continue;
+        next.state.startWorker();
+        if (tracker.activeSync && !tracker.activeSync.settled) return;
+        continue;
+      }
+      next.start();
+      if (tracker.activeApplyEncryption && !tracker.activeApplyEncryption.settled) return;
+    }
+  } finally {
+    tracker.draining = false;
+    pruneTrackerIfIdle(folderKey);
   }
 }
 
@@ -279,9 +401,24 @@ function isTrackerLingering(tracker: FolderTracker | undefined): boolean {
 
 function isProbeStalled(probe: ActiveProbe | null): boolean {
   if (!probe || probe.settled) return false;
+  if (probe.accessibleConfirmed) return false;
   if (probe.readyAtMs === null) return false;
   const threshold = testHooks?.overlapStallMs ?? OVERLAP_STALL_MS;
   return Date.now() - probe.readyAtMs >= threshold;
+}
+
+function hasAnyStalledOtherProbe(tracker: FolderTracker): boolean {
+  if (isProbeStalled(tracker.activeApplyEncryption)) return true;
+  for (const probe of tracker.activeOtherProbes) {
+    if (isProbeStalled(probe)) return true;
+  }
+  return false;
+}
+
+function isActiveSyncStalled(sync: InternalSyncState | null): boolean {
+  if (!sync || sync.settled || sync.accessibleConfirmed || sync.readyAtMs === null) return false;
+  const threshold = testHooks?.overlapStallMs ?? OVERLAP_STALL_MS;
+  return Date.now() - sync.readyAtMs >= threshold;
 }
 
 /** True when a previous call to `dir` timed out and hasn't exited, or is currently stalled. */
@@ -290,16 +427,8 @@ export function isOffsiteFolderHanging(dir: string | null | undefined, homeDir?:
   const tracker = folderTrackers.get(normalizeOffsiteFolderKey(dir, homeDir));
   if (!tracker) return false;
   if (isTrackerLingering(tracker)) return true;
-  if (isProbeStalled(tracker.activeStatus) || isProbeStalled(tracker.activeOtherProbe)) return true;
-  if (
-    tracker.activeSync &&
-    !tracker.activeSync.settled &&
-    !tracker.activeSync.accessibleConfirmed &&
-    tracker.activeSync.readyAtMs !== null
-  ) {
-    const threshold = testHooks?.overlapStallMs ?? OVERLAP_STALL_MS;
-    if (Date.now() - tracker.activeSync.readyAtMs >= threshold) return true;
-  }
+  if (isProbeStalled(tracker.activeStatus) || hasAnyStalledOtherProbe(tracker)) return true;
+  if (isActiveSyncStalled(tracker.activeSync)) return true;
   return false;
 }
 
@@ -459,7 +588,33 @@ export async function runOffsiteStatusInWorker(input: {
     });
   }
 
-  if (tracker.activeOtherProbe && !tracker.activeOtherProbe.settled) {
+  if (tracker.activeApplyEncryption && !tracker.activeApplyEncryption.settled) {
+    if (isProbeStalled(tracker.activeApplyEncryption)) {
+      return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+    }
+    const existingApply = tracker.activeApplyEncryption;
+    const waited = await new Promise<boolean>((resolveWait) => {
+      const cap = setTimeout(() => resolveWait(false), timeoutMs);
+      cap.unref();
+      existingApply.promise.then(
+        () => {
+          clearTimeout(cap);
+          resolveWait(true);
+        },
+        () => {
+          clearTimeout(cap);
+          resolveWait(true);
+        },
+      );
+    });
+    if (!waited || isTrackerLingering(tracker)) {
+      return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+    }
+    // Re-enter cleanly now that the active encryption migration has settled.
+    return runOffsiteStatusInWorker(input);
+  }
+
+  if (tracker.activeOtherProbes.size > 0) {
     return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
   }
 
@@ -479,6 +634,7 @@ export async function runOffsiteStatusInWorker(input: {
     dbPath: input.dbPath,
     startedAtMs: Date.now(),
     readyAtMs: null,
+    accessibleConfirmed: false,
     settled: false,
     promise,
   };
@@ -613,28 +769,12 @@ export async function runOffsiteStatusInWorker(input: {
 }
 
 /**
- * Starts (or joins an already-running single-flight) off-site backup sync in a dedicated killable
- * child process. Resets the inactivity timeout on every progress heartbeat (each backup/file or
- * chunk written) so copying many large pictures never spuriously times out.
+ * Starts (or joins a compatible single-flight) off-site backup sync in a dedicated killable
+ * child process. Never joins an active sync whose encryption mode, key ID, computer name, or
+ * database differs (serializing via a per-folder queue instead), and queues one coalesced
+ * follow-up sync whenever new local backups or files arrive while a compatible sync is in flight.
  */
-export function startOffsiteSyncInWorker(input: {
-  rawTarget: string;
-  dbPath: string;
-  backupsDir: string;
-  filesDir: string;
-  computerName: string;
-  previousComputerName?: string | null;
-  homeDir?: string;
-  alreadyEstablished: boolean;
-  expectedNonEmpty: boolean;
-  localBackups: WorkerLocalFile[];
-  localFiles: WorkerLocalFile[];
-  encrypt?: boolean;
-  encryption?: OffsiteWorkerEncryptionMaterial;
-  timeoutMs?: number;
-  signal?: AbortSignal;
-}): ActiveOffsiteSyncHandle {
-  const timeoutMs = input.timeoutMs ?? OFFSITE_IO_TIMEOUT_MS;
+export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOffsiteSyncHandle {
   const folderKey = normalizeOffsiteFolderKey(input.rawTarget, input.homeDir);
   const tracker = getOrCreateTracker(folderKey);
 
@@ -664,20 +804,12 @@ export function startOffsiteSyncInWorker(input: {
     completionPromise: state.completionPromise,
   });
 
-  // Single-flight: if a sync is already running for this folder and database, join it!
-  if (
-    tracker.activeSync &&
-    !tracker.activeSync.settled &&
-    resolve(tracker.activeSync.dbPath) === resolve(input.dbPath)
-  ) {
-    return makeHandle(tracker.activeSync, true);
-  }
-
-  // Never spawn an overlapping worker while a previous worker for this folder is lingering or stalled.
+  // Never spawn or queue behind a lingering or stalled folder operation.
   if (
     isTrackerLingering(tracker) ||
     isProbeStalled(tracker.activeStatus) ||
-    isProbeStalled(tracker.activeOtherProbe)
+    hasAnyStalledOtherProbe(tracker) ||
+    isActiveSyncStalled(tracker.activeSync)
   ) {
     const err = new B4WorkError("VALIDATION", OFFSITE_NOT_ANSWERING_MESSAGE);
     const rejectedBackups = Promise.reject(err);
@@ -707,7 +839,33 @@ export function startOffsiteSyncInWorker(input: {
     };
   }
 
-  const worker = spawnWorkerProcess("sync");
+  const hasActiveSync = Boolean(tracker.activeSync && !tracker.activeSync.settled);
+  const hasActiveApply = Boolean(
+    tracker.activeApplyEncryption && !tracker.activeApplyEncryption.settled,
+  );
+
+  // Single-flight: join ONLY when the active sync has matching dbPath/encrypt/keyId/computerName,
+  // no queued mutations are ahead, AND no new local backups or files arrived since it started.
+  if (
+    hasActiveSync &&
+    tracker.activeSync &&
+    tracker.mutationQueue.length === 0 &&
+    isSyncCompatible(tracker.activeSync, input) &&
+    !hasNewSnapshots(tracker.activeSync, input)
+  ) {
+    return makeHandle(tracker.activeSync, true);
+  }
+
+  // If a compatible sync is already queued at the tail of the mutation queue (not yet started),
+  // coalesce this request's snapshots into that single follow-up sync and join it.
+  if (hasActiveSync || hasActiveApply || tracker.mutationQueue.length > 0) {
+    const tail = tracker.mutationQueue.at(-1);
+    if (tail?.kind === "sync" && !tail.state.settled && isSyncCompatible(tail.state, input)) {
+      tail.state.mergeInput(input);
+      return makeHandle(tail.state, true);
+    }
+  }
+
   let resolveBackupsDone!: (ev: BackupsDoneEvent) => void;
   let rejectBackupsDone!: (err: Error) => void;
   const backupsDonePromise = new Promise<BackupsDoneEvent>((res, rej) => {
@@ -729,11 +887,24 @@ export function startOffsiteSyncInWorker(input: {
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   let backupsDoneSettled = false;
 
+  const stateInput: StartOffsiteSyncInput = {
+    ...input,
+    localBackups: [...input.localBackups],
+    localFiles: [...input.localFiles],
+  };
+
   const state: InternalSyncState = {
     id: randomUUID(),
     dbPath: input.dbPath,
+    encrypt: Boolean(input.encrypt),
+    keyId: input.encrypt ? (input.encryption?.keyId ?? null) : null,
+    computerName: input.computerName,
+    backupKeys: buildSnapshotKeySet(input.localBackups),
+    fileKeys: buildSnapshotKeySet(input.localFiles),
+    input: stateInput,
     folderKeys: new Set([folderKey]),
-    worker,
+    worker: null,
+    started: false,
     startedAtMs: Date.now(),
     readyAtMs: null,
     accessibleConfirmed: false,
@@ -755,20 +926,40 @@ export function startOffsiteSyncInWorker(input: {
     backupsDonePromise,
     completionPromise,
     settled: false,
+    startWorker: () => {},
+    mergeInput: (next) => {
+      state.input.localBackups = mergeWorkerFileLists(state.input.localBackups, next.localBackups);
+      state.input.localFiles = mergeWorkerFileLists(state.input.localFiles, next.localFiles);
+      state.backupKeys = buildSnapshotKeySet(state.input.localBackups);
+      state.fileKeys = buildSnapshotKeySet(state.input.localFiles);
+      state.input.alreadyEstablished = state.input.alreadyEstablished && next.alreadyEstablished;
+      state.input.expectedNonEmpty = state.input.expectedNonEmpty && next.expectedNonEmpty;
+      if (next.timeoutMs !== undefined) {
+        state.input.timeoutMs = Math.max(
+          state.input.timeoutMs ?? OFFSITE_IO_TIMEOUT_MS,
+          next.timeoutMs,
+        );
+      }
+      state.progress = {
+        ...state.progress,
+        totalBackups: state.input.localBackups.length,
+        totalFiles: state.input.localFiles.length,
+      };
+    },
     cancel: () => {},
   };
-
-  tracker.activeSync = state;
 
   const allTrackerEntries = () =>
     [...state.folderKeys].map((key) => ({ key, tracker: getOrCreateTracker(key) }));
 
   const registerCanonicalKey = (canonicalDir: string) => {
-    const canonKey = normalizeOffsiteFolderKey(canonicalDir, input.homeDir);
+    const canonKey = normalizeOffsiteFolderKey(canonicalDir, state.input.homeDir);
     if (state.folderKeys.has(canonKey)) return;
     state.folderKeys.add(canonKey);
     const canonTracker = getOrCreateTracker(canonKey);
-    canonTracker.activeSync = state;
+    if (state.started && !state.settled) {
+      canonTracker.activeSync = state;
+    }
   };
 
   const cleanupTimers = () => {
@@ -792,6 +983,15 @@ export function startOffsiteSyncInWorker(input: {
   let unregisterDb = () => {};
   let removeAbortListener = () => {};
 
+  const removeFromQueues = () => {
+    for (const key of state.folderKeys) {
+      const t = folderTrackers.get(key);
+      if (!t) continue;
+      const idx = t.mutationQueue.findIndex((q) => q.kind === "sync" && q.state === state);
+      if (idx !== -1) t.mutationQueue.splice(idx, 1);
+    }
+  };
+
   const finalize = (
     outcome: { ok: true; data: OffsiteSyncWorkerResult } | { ok: false; err: Error },
   ) => {
@@ -800,12 +1000,14 @@ export function startOffsiteSyncInWorker(input: {
     cleanupTimers();
     unregisterDb();
     removeAbortListener();
-    for (const key of state.folderKeys) {
+    removeFromQueues();
+
+    const keysToDrain = [...state.folderKeys];
+    for (const key of keysToDrain) {
       const t = folderTrackers.get(key);
       if (t && t.activeSync === state) {
         t.activeSync = null;
       }
-      pruneTrackerIfIdle(key);
     }
     notifyAccessibleWaiters();
 
@@ -818,7 +1020,7 @@ export function startOffsiteSyncInWorker(input: {
           copied: outcome.data.copied,
           skipped: outcome.data.skipped,
           failed: outcome.data.failed,
-          totalFiles: input.localFiles.length,
+          totalFiles: state.input.localFiles.length,
         };
         state.backupsDone = synthetic;
         resolveBackupsDone(synthetic);
@@ -831,25 +1033,21 @@ export function startOffsiteSyncInWorker(input: {
       }
       rejectComplete(outcome.err);
     }
+
+    for (const key of keysToDrain) {
+      drainMutationQueue(key);
+    }
   };
 
   const abortWith = (err: Error, trackLingering: boolean) => {
     if (state.settled) return;
-    killWorkerProcess(worker, "sync", allTrackerEntries(), trackLingering);
+    if (state.worker) {
+      killWorkerProcess(state.worker, "sync", allTrackerEntries(), trackLingering);
+    }
     finalize({ ok: false, err });
   };
 
   state.cancel = (err) => abortWith(err, false);
-
-  const resetWatchdog = () => {
-    if (watchdogTimer) clearTimeout(watchdogTimer);
-    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      watchdogTimer = setTimeout(() => {
-        abortWith(new B4WorkError("VALIDATION", OFFSITE_TIMEOUT_MESSAGE), true);
-      }, timeoutMs);
-      watchdogTimer.unref();
-    }
-  };
 
   unregisterDb = registerDbCancel(input.dbPath, () => {
     abortWith(new B4WorkError("CONFLICT", "Off-site backup copy canceled"), false);
@@ -867,159 +1065,197 @@ export function startOffsiteSyncInWorker(input: {
     removeAbortListener = () => input.signal?.removeEventListener("abort", onAbort);
   }
 
-  bootTimer = setTimeout(
-    () => {
-      abortWith(new B4WorkError("VALIDATION", OFFSITE_TIMEOUT_MESSAGE), true);
-    },
-    Math.max(timeoutMs, WORKER_BOOT_TIMEOUT_MIN_MS),
-  );
-  bootTimer.unref();
-
-  const request: OffsiteWorkerRequest = {
-    op: "sync",
-    rawTarget: input.rawTarget,
-    dbPath: input.dbPath,
-    backupsDir: input.backupsDir,
-    filesDir: input.filesDir,
-    computerName: input.computerName,
-    previousComputerName: input.previousComputerName,
-    homeDir: input.homeDir,
-    alreadyEstablished: input.alreadyEstablished,
-    expectedNonEmpty: input.expectedNonEmpty,
-    localBackups: input.localBackups,
-    localFiles: input.localFiles,
-    ...(input.encrypt ? { encrypt: true } : {}),
-    ...(input.encryption ? { encryption: input.encryption } : {}),
-    ...(testHooks?.directives ? { testDirectives: testHooks.directives } : {}),
-  };
-
-  worker.on("message", (msg: OffsiteWorkerMessage) => {
-    if (state.settled) return;
-    if (msg.type === "ready") {
-      if (bootTimer) {
-        clearTimeout(bootTimer);
-        bootTimer = null;
-      }
-      state.readyAtMs = Date.now();
-      resetWatchdog();
-      if (worker.connected) {
-        worker.send(request);
-      }
+  state.startWorker = () => {
+    if (state.settled || state.started) return;
+    if (
+      isTrackerLingering(tracker) ||
+      isProbeStalled(tracker.activeStatus) ||
+      hasAnyStalledOtherProbe(tracker)
+    ) {
+      finalize({ ok: false, err: new B4WorkError("VALIDATION", OFFSITE_NOT_ANSWERING_MESSAGE) });
       return;
     }
-    if (msg.type === "progress") {
-      resetWatchdog();
-      state.progress = {
-        phase: msg.phase,
-        copiedBackups: msg.copiedBackups,
-        totalBackups: msg.totalBackups,
-        copiedFiles: msg.copiedFiles,
-        totalFiles: msg.totalFiles,
-      };
-      if (msg.targetDir) {
+
+    state.started = true;
+    state.startedAtMs = Date.now();
+    for (const key of state.folderKeys) {
+      getOrCreateTracker(key).activeSync = state;
+    }
+
+    const timeoutMs = state.input.timeoutMs ?? OFFSITE_IO_TIMEOUT_MS;
+    const worker = spawnWorkerProcess("sync");
+    state.worker = worker;
+
+    const resetWatchdog = () => {
+      if (watchdogTimer) clearTimeout(watchdogTimer);
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        watchdogTimer = setTimeout(() => {
+          abortWith(new B4WorkError("VALIDATION", OFFSITE_TIMEOUT_MESSAGE), true);
+        }, timeoutMs);
+        watchdogTimer.unref();
+      }
+    };
+
+    bootTimer = setTimeout(
+      () => {
+        abortWith(new B4WorkError("VALIDATION", OFFSITE_TIMEOUT_MESSAGE), true);
+      },
+      Math.max(timeoutMs, WORKER_BOOT_TIMEOUT_MIN_MS),
+    );
+    bootTimer.unref();
+
+    const request: OffsiteWorkerRequest = {
+      op: "sync",
+      rawTarget: state.input.rawTarget,
+      dbPath: state.input.dbPath,
+      backupsDir: state.input.backupsDir,
+      filesDir: state.input.filesDir,
+      computerName: state.input.computerName,
+      previousComputerName: state.input.previousComputerName,
+      homeDir: state.input.homeDir,
+      alreadyEstablished: state.input.alreadyEstablished,
+      expectedNonEmpty: state.input.expectedNonEmpty,
+      localBackups: state.input.localBackups,
+      localFiles: state.input.localFiles,
+      ...(state.input.encrypt ? { encrypt: true } : {}),
+      ...(state.input.encryption ? { encryption: state.input.encryption } : {}),
+      ...(testHooks?.directives ? { testDirectives: testHooks.directives } : {}),
+    };
+
+    worker.on("message", (msg: OffsiteWorkerMessage) => {
+      if (state.settled) return;
+      if (msg.type === "ready") {
+        if (bootTimer) {
+          clearTimeout(bootTimer);
+          bootTimer = null;
+        }
+        state.readyAtMs = Date.now();
+        resetWatchdog();
+        if (worker.connected) {
+          worker.send(request);
+        }
+        return;
+      }
+      if (msg.type === "progress") {
+        resetWatchdog();
+        state.progress = {
+          phase: msg.phase,
+          copiedBackups: msg.copiedBackups,
+          totalBackups: msg.totalBackups,
+          copiedFiles: msg.copiedFiles,
+          totalFiles: msg.totalFiles,
+        };
+        if (msg.targetDir) {
+          state.targetDir = msg.targetDir;
+          registerCanonicalKey(msg.targetDir);
+        }
+        if (msg.createdFolder !== undefined) {
+          state.createdFolder = msg.createdFolder;
+        }
+        if (msg.syncedFilenames) {
+          state.syncedFilenames = msg.syncedFilenames;
+        }
+        if (msg.accessible && !state.accessibleConfirmed) {
+          state.accessibleConfirmed = true;
+          notifyAccessibleWaiters();
+        }
+        const snapshot = { ...state.progress };
+        for (const cb of [...state.progressListeners]) {
+          cb(snapshot);
+        }
+        return;
+      }
+      if (msg.type === "first_backup_landed") {
+        resetWatchdog();
         state.targetDir = msg.targetDir;
-        registerCanonicalKey(msg.targetDir);
-      }
-      if (msg.createdFolder !== undefined) {
         state.createdFolder = msg.createdFolder;
+        registerCanonicalKey(msg.targetDir);
+        if (!state.accessibleConfirmed) {
+          state.accessibleConfirmed = true;
+          notifyAccessibleWaiters();
+        }
+        const ev: FirstBackupLandedEvent = {
+          targetDir: msg.targetDir,
+          createdFolder: msg.createdFolder,
+          filename: msg.filename,
+        };
+        state.firstBackupLanded = ev;
+        for (const cb of [...state.firstBackupListeners]) {
+          cb(ev);
+        }
+        state.firstBackupListeners.clear();
+        return;
       }
-      if (msg.syncedFilenames) {
-        state.syncedFilenames = msg.syncedFilenames;
+      if (msg.type === "backups_done") {
+        resetWatchdog();
+        state.targetDir = msg.targetDir;
+        state.createdFolder = msg.createdFolder;
+        registerCanonicalKey(msg.targetDir);
+        const ev: BackupsDoneEvent = {
+          targetDir: msg.targetDir,
+          createdFolder: msg.createdFolder,
+          copied: msg.copied,
+          skipped: msg.skipped,
+          failed: msg.failed,
+          totalFiles: msg.totalFiles,
+        };
+        state.backupsDone = ev;
+        if (!backupsDoneSettled) {
+          backupsDoneSettled = true;
+          resolveBackupsDone(ev);
+        }
+        return;
       }
-      if (msg.accessible && !state.accessibleConfirmed) {
-        state.accessibleConfirmed = true;
-        notifyAccessibleWaiters();
+      if (msg.type === "result") {
+        disconnectWorkerSafely(worker);
+        finalize({ ok: true, data: msg.data as OffsiteSyncWorkerResult });
+        return;
       }
-      const snapshot = { ...state.progress };
-      for (const cb of [...state.progressListeners]) {
-        cb(snapshot);
+      if (msg.type === "error") {
+        disconnectWorkerSafely(worker);
+        finalize({ ok: false, err: reconstructWorkerError(msg) });
       }
-      return;
-    }
-    if (msg.type === "first_backup_landed") {
-      resetWatchdog();
-      state.targetDir = msg.targetDir;
-      state.createdFolder = msg.createdFolder;
-      registerCanonicalKey(msg.targetDir);
-      if (!state.accessibleConfirmed) {
-        state.accessibleConfirmed = true;
-        notifyAccessibleWaiters();
-      }
-      const ev: FirstBackupLandedEvent = {
-        targetDir: msg.targetDir,
-        createdFolder: msg.createdFolder,
-        filename: msg.filename,
-      };
-      state.firstBackupLanded = ev;
-      for (const cb of [...state.firstBackupListeners]) {
-        cb(ev);
-      }
-      state.firstBackupListeners.clear();
-      return;
-    }
-    if (msg.type === "backups_done") {
-      resetWatchdog();
-      state.targetDir = msg.targetDir;
-      state.createdFolder = msg.createdFolder;
-      registerCanonicalKey(msg.targetDir);
-      const ev: BackupsDoneEvent = {
-        targetDir: msg.targetDir,
-        createdFolder: msg.createdFolder,
-        copied: msg.copied,
-        skipped: msg.skipped,
-        failed: msg.failed,
-        totalFiles: msg.totalFiles,
-      };
-      state.backupsDone = ev;
-      if (!backupsDoneSettled) {
-        backupsDoneSettled = true;
-        resolveBackupsDone(ev);
-      }
-      return;
-    }
-    if (msg.type === "result") {
-      disconnectWorkerSafely(worker);
-      finalize({ ok: true, data: msg.data as OffsiteSyncWorkerResult });
-      return;
-    }
-    if (msg.type === "error") {
-      disconnectWorkerSafely(worker);
-      finalize({ ok: false, err: reconstructWorkerError(msg) });
-    }
-  });
-
-  worker.once("error", (err) => {
-    finalize({
-      ok: false,
-      err: new B4WorkError("STORAGE_ERROR", err.message || OFFSITE_NOT_ANSWERING_MESSAGE),
     });
-  });
 
-  // Listen to `close` (not `exit`) so all buffered Windows named-pipe IPC messages arrive first.
-  worker.once("close", (code, signal) => {
-    if (!state.settled) {
+    worker.once("error", (err) => {
       finalize({
         ok: false,
-        err: new B4WorkError(
-          "STORAGE_ERROR",
-          signal || code
-            ? OFFSITE_NOT_ANSWERING_MESSAGE
-            : "Off-site backup worker exited unexpectedly",
-        ),
+        err: new B4WorkError("STORAGE_ERROR", err.message || OFFSITE_NOT_ANSWERING_MESSAGE),
       });
-    }
-  });
+    });
+
+    // Listen to `close` (not `exit`) so all buffered Windows named-pipe IPC messages arrive first.
+    worker.once("close", (code, signal) => {
+      if (!state.settled) {
+        finalize({
+          ok: false,
+          err: new B4WorkError(
+            "STORAGE_ERROR",
+            signal || code
+              ? OFFSITE_NOT_ANSWERING_MESSAGE
+              : "Off-site backup worker exited unexpectedly",
+          ),
+        });
+      }
+    });
+  };
+
+  if (hasActiveSync || hasActiveApply || tracker.mutationQueue.length > 0) {
+    tracker.mutationQueue.push({ kind: "sync", state });
+  } else {
+    state.startWorker();
+  }
 
   return makeHandle(state, false);
 }
 
-/** Runs a one-shot probe or migration request in an isolated killable child process. */
+/** Runs a one-shot probe in an isolated killable child process. */
 async function runSimpleProbeInWorker<T>(
   request: Extract<
     OffsiteWorkerRequest,
     { op: "browse" | "validate_setup" | "inspect_unencrypted" | "apply_encryption" }
   >,
-  options: { timeoutMs?: number; dbPath?: string } = {},
+  options: { timeoutMs?: number; dbPath?: string; isApplyEncryption?: boolean } = {},
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS;
   const rawFolder = "rawDir" in request ? request.rawDir : request.dir;
@@ -1029,7 +1265,8 @@ async function runSimpleProbeInWorker<T>(
   if (
     isTrackerLingering(tracker) ||
     isProbeStalled(tracker.activeStatus) ||
-    isProbeStalled(tracker.activeOtherProbe)
+    hasAnyStalledOtherProbe(tracker) ||
+    isActiveSyncStalled(tracker.activeSync)
   ) {
     throw new B4WorkError("VALIDATION", OFFSITE_NOT_ANSWERING_MESSAGE);
   }
@@ -1050,10 +1287,15 @@ async function runSimpleProbeInWorker<T>(
     dbPath: options.dbPath,
     startedAtMs: Date.now(),
     readyAtMs: null,
+    accessibleConfirmed: false,
     settled: false,
     promise,
   };
-  tracker.activeOtherProbe = probe;
+  if (options.isApplyEncryption) {
+    tracker.activeApplyEncryption = probe;
+  } else {
+    tracker.activeOtherProbes.add(probe);
+  }
 
   const cleanupTimers = () => {
     if (bootTimer) {
@@ -1072,12 +1314,20 @@ async function runSimpleProbeInWorker<T>(
     probe.settled = true;
     cleanupTimers();
     unregisterDb();
-    if (tracker.activeOtherProbe === probe) {
-      tracker.activeOtherProbe = null;
+    if (options.isApplyEncryption) {
+      if (tracker.activeApplyEncryption === probe) {
+        tracker.activeApplyEncryption = null;
+      }
+    } else {
+      tracker.activeOtherProbes.delete(probe);
     }
-    pruneTrackerIfIdle(folderKey);
     if (outcome.ok) resolvePromise(outcome.value);
     else rejectPromise(outcome.err);
+    if (options.isApplyEncryption) {
+      drainMutationQueue(folderKey);
+    } else {
+      pruneTrackerIfIdle(folderKey);
+    }
   };
 
   const onTimeout = () => {
@@ -1123,6 +1373,9 @@ async function runSimpleProbeInWorker<T>(
     }
     if (msg.type === "progress") {
       resetWatchdog();
+      if (msg.accessible) {
+        probe.accessibleConfirmed = true;
+      }
       return;
     }
     if (msg.type === "result") {
@@ -1192,18 +1445,82 @@ export function runOffsiteApplyEncryptionInWorker(input: {
   dir: string;
   mode: "encrypt" | "delete";
   encryption: OffsiteWorkerEncryptionMaterial;
+  computerName?: string;
   dbPath?: string;
   homeDir?: string;
   timeoutMs?: number;
 }): Promise<OffsiteApplyEncryptionWorkerResult> {
-  return runSimpleProbeInWorker<OffsiteApplyEncryptionWorkerResult>(
-    {
-      op: "apply_encryption",
-      dir: input.dir,
-      mode: input.mode,
-      encryption: input.encryption,
-      homeDir: input.homeDir,
-    },
-    { timeoutMs: input.timeoutMs ?? OFFSITE_IO_TIMEOUT_MS, dbPath: input.dbPath },
-  );
+  const folderKey = normalizeOffsiteFolderKey(input.dir, input.homeDir);
+  const tracker = getOrCreateTracker(folderKey);
+
+  if (
+    isTrackerLingering(tracker) ||
+    isProbeStalled(tracker.activeStatus) ||
+    hasAnyStalledOtherProbe(tracker) ||
+    isActiveSyncStalled(tracker.activeSync)
+  ) {
+    return Promise.reject(new B4WorkError("VALIDATION", OFFSITE_NOT_ANSWERING_MESSAGE));
+  }
+
+  const request: Extract<OffsiteWorkerRequest, { op: "apply_encryption" }> = {
+    op: "apply_encryption",
+    dir: input.dir,
+    mode: input.mode,
+    encryption: input.encryption,
+    ...(input.computerName ? { computerName: input.computerName } : {}),
+    homeDir: input.homeDir,
+  };
+  const probeOptions = {
+    timeoutMs: input.timeoutMs ?? OFFSITE_IO_TIMEOUT_MS,
+    dbPath: input.dbPath,
+    isApplyEncryption: true,
+  };
+
+  const hasActiveMutation =
+    (tracker.activeSync !== null && !tracker.activeSync.settled) ||
+    (tracker.activeApplyEncryption !== null && !tracker.activeApplyEncryption.settled) ||
+    tracker.mutationQueue.length > 0;
+
+  if (!hasActiveMutation) {
+    return runSimpleProbeInWorker<OffsiteApplyEncryptionWorkerResult>(request, probeOptions);
+  }
+
+  // Serialize against active syncs and overlapping apply_encryption runs via the per-folder queue.
+  return new Promise<OffsiteApplyEncryptionWorkerResult>((resolveQueued, rejectQueued) => {
+    let settled = false;
+    let unregisterDb = () => {};
+    const entry: QueuedMutation = {
+      kind: "apply_encryption",
+      dbPath: input.dbPath,
+      start: () => {
+        if (settled) return;
+        unregisterDb();
+        runSimpleProbeInWorker<OffsiteApplyEncryptionWorkerResult>(request, probeOptions).then(
+          (res) => {
+            if (settled) return;
+            settled = true;
+            resolveQueued(res);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            rejectQueued(err);
+          },
+        );
+      },
+      cancel: (err) => {
+        if (settled) return;
+        settled = true;
+        unregisterDb();
+        const idx = tracker.mutationQueue.indexOf(entry);
+        if (idx !== -1) tracker.mutationQueue.splice(idx, 1);
+        pruneTrackerIfIdle(folderKey);
+        rejectQueued(err);
+      },
+    };
+    unregisterDb = registerDbCancel(input.dbPath, () => {
+      entry.cancel(new B4WorkError("VALIDATION", OFFSITE_NOT_ANSWERING_MESSAGE));
+    });
+    tracker.mutationQueue.push(entry);
+  });
 }

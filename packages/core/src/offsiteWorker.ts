@@ -1,6 +1,6 @@
-import { copyFileSync, existsSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
-import { access, lstat, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, lstatSync } from "node:fs";
+import { access, lstat, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
   computeContentMacChunkedAsync,
@@ -30,6 +30,7 @@ import {
   backupTime,
   copyFileChunkedAtomicAsync,
   DEFAULT_COPY_CHUNK_BYTES,
+  ensureSafeFilesDirAsync,
   hashFileChunkedAsync,
   hasSqliteMagicHeader,
   IGNORED_OS_METADATA,
@@ -37,15 +38,22 @@ import {
   isSafeComputerSubdirName,
   isValidBackupFilename,
   locationKeyForBackup,
+  MAX_STORED_FILE_BYTES,
   type OffsiteBackupEntry,
   type OffsiteBackupSource,
   offsiteCollisionCandidates,
   PLAIN_BACKUP_FILE_RE,
+  readRegularFileBoundedAsync,
   STORED_FILE_NAME_RE,
   sortBackupEntries,
   stripEncryptedBackupSuffix,
   writeBufferChunkedAtomicAsync,
 } from "./offsiteCommon.ts";
+import {
+  prepareIsolatedSqliteInspection,
+  REQUIRED_SCHEMA_TABLES,
+  verifyFts5Tables,
+} from "./sqliteVerify.ts";
 
 /*
  * Dedicated killable child process for all off-site backup folder I/O.
@@ -73,16 +81,6 @@ process.on("disconnect", () => {
   }
 });
 
-const REQUIRED_SCHEMA_TABLES = [
-  "spaces",
-  "statuses",
-  "items",
-  "pages",
-  "module_configs",
-  "event_log",
-  "proposals",
-] as const;
-
 export interface WorkerLocalFile {
   filename: string;
   sizeBytes: number;
@@ -95,7 +93,11 @@ export interface OffsiteWorkerTestDirectives {
   fileCopyDelayMs?: number;
   stallOnFileIndex?: number;
   backupCopyDelayMs?: number;
+  applyEncryptionDelayMs?: number;
   chunkBytes?: number;
+  verifyCopyThresholdBytes?: number;
+  allowCowClone?: boolean;
+  maxFileBytes?: number;
 }
 
 export type OffsiteWorkerRequest =
@@ -154,6 +156,8 @@ export type OffsiteWorkerRequest =
       dir: string;
       mode: "encrypt" | "delete";
       encryption: OffsiteWorkerEncryptionMaterial;
+      /** Current computer subfolder name so `mode: "delete"` preserves other computers' backups. */
+      computerName?: string;
       homeDir?: string;
       testDirectives?: OffsiteWorkerTestDirectives;
     };
@@ -324,11 +328,19 @@ async function ensureCloudMountRootExistsAsync(targetDir: string, home: string):
 async function hasKnownCopyInOffsiteDirAsync(
   dirPath: string,
   localBackupNames: readonly string[],
-  computerName?: string | null,
+  computerNames?: string | null | readonly (string | null | undefined)[],
 ): Promise<boolean> {
+  const namesList = Array.isArray(computerNames) ? computerNames : [computerNames];
+  const safeComputerNames = [
+    ...new Set(
+      namesList.filter(
+        (name): name is string => typeof name === "string" && isSafeComputerSubdirName(name),
+      ),
+    ),
+  ];
   for (const name of localBackupNames) {
     const namesToCheck = [name, `${name}.enc`];
-    if (computerName && isSafeComputerSubdirName(computerName)) {
+    for (const computerName of safeComputerNames) {
       for (const candidate of namesToCheck) {
         try {
           const subSt = await lstat(join(dirPath, computerName, candidate));
@@ -359,9 +371,9 @@ async function hasKnownCopyInOffsiteDirAsync(
 async function isOffsiteDirEffectivelyEmptyAsync(
   dirPath: string,
   localBackupNames: readonly string[],
-  computerName?: string | null,
+  computerNames?: string | null | readonly (string | null | undefined)[],
 ): Promise<boolean> {
-  if (await hasKnownCopyInOffsiteDirAsync(dirPath, localBackupNames, computerName)) {
+  if (await hasKnownCopyInOffsiteDirAsync(dirPath, localBackupNames, computerNames)) {
     return false;
   }
   try {
@@ -521,6 +533,7 @@ async function filterOnlyOffsiteAsync(
 /** Lazy SQLite verifier so the worker avoids loading `node:sqlite` unless verifying a backup. */
 async function verifySqliteSnapshotInWorker(
   filePath: string,
+  directives?: OffsiteWorkerTestDirectives,
 ): Promise<{ ok: boolean; integrityOk: boolean; error?: string }> {
   const absPath = resolve(filePath);
   if (!existsSync(absPath)) {
@@ -543,25 +556,20 @@ async function verifySqliteSnapshotInWorker(
   }
 
   const { DatabaseSync } = await import("node:sqlite");
-  let tempDir: string | null = null;
+  let inspection: ReturnType<typeof prepareIsolatedSqliteInspection> | null = null;
   let db: InstanceType<typeof DatabaseSync> | null = null;
   try {
-    let targetPath = absPath;
-    let readOnly = false;
-    if (lst.size <= 200 * 1024 * 1024) {
-      tempDir = mkdtempSync(join(tmpdir(), "b4work-verify-"));
-      targetPath = join(tempDir, basename(absPath));
-      copyFileSync(absPath, targetPath);
-      for (const suffix of ["-wal", "-shm"] as const) {
-        if (existsSync(`${absPath}${suffix}`)) {
-          copyFileSync(`${absPath}${suffix}`, `${targetPath}${suffix}`);
-        }
-      }
-    } else {
-      readOnly = true;
-    }
+    // Standalone backup snapshots never copy `-wal`/`-shm` sidecars.
+    inspection = prepareIsolatedSqliteInspection(absPath, {
+      tempPrefix: "b4work-verify-",
+      includeSidecars: false,
+      copyThresholdBytes: directives?.verifyCopyThresholdBytes,
+      allowCowClone: directives?.allowCowClone,
+    });
 
-    db = readOnly ? new DatabaseSync(targetPath, { readOnly: true }) : new DatabaseSync(targetPath);
+    db = inspection.readOnly
+      ? new DatabaseSync(inspection.targetPath, { readOnly: true })
+      : new DatabaseSync(inspection.targetPath);
     db.exec("PRAGMA busy_timeout = 5000;");
 
     const intRows = db.prepare("PRAGMA integrity_check;").all() as Array<{
@@ -609,24 +617,13 @@ async function verifySqliteSnapshotInWorker(
       };
     }
 
-    for (const ftsTable of ["items_fts", "pages_fts"] as const) {
-      if (!tables.has(ftsTable)) {
-        return { ok: false, integrityOk: true, error: `Missing FTS5 table: ${ftsTable}` };
-      }
-      db.exec(`INSERT INTO ${ftsTable}(${ftsTable}, rank) VALUES('integrity-check', 1);`);
-    }
-
-    const hasCore7 =
-      tables.has("schema_migrations") &&
-      Boolean(
-        db.prepare("SELECT 1 FROM schema_migrations WHERE namespace = 'core' AND id = 7").get(),
-      );
-    if (tables.has("item_comments_fts")) {
-      db.exec(
-        "INSERT INTO item_comments_fts(item_comments_fts, rank) VALUES('integrity-check', 1);",
-      );
-    } else if (hasCore7) {
-      return { ok: false, integrityOk: true, error: "Missing FTS5 table: item_comments_fts" };
+    const fts = verifyFts5Tables(db, tables, { readOnly: inspection.readOnly });
+    if (!fts.ok) {
+      return {
+        ok: false,
+        integrityOk: true,
+        error: fts.errors[0] ?? "FTS5 verification failed",
+      };
     }
 
     return { ok: true, integrityOk: true };
@@ -642,22 +639,19 @@ async function verifySqliteSnapshotInWorker(
     } catch {
       // ignore
     }
-    if (tempDir) {
-      try {
-        rmSync(tempDir, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
-    }
+    inspection?.cleanup();
   }
 }
 
-async function isCompleteSqliteFileAsync(filePath: string): Promise<boolean> {
+async function isCompleteSqliteFileAsync(
+  filePath: string,
+  directives?: OffsiteWorkerTestDirectives,
+): Promise<boolean> {
   try {
     const lst = await lstat(filePath);
     if (lst.isSymbolicLink() || !lst.isFile() || lst.size < 100) return false;
     if (!hasSqliteMagicHeader(filePath)) return false;
-    return (await verifySqliteSnapshotInWorker(filePath)).integrityOk;
+    return (await verifySqliteSnapshotInWorker(filePath, directives)).integrityOk;
   } catch {
     return false;
   }
@@ -1008,11 +1002,10 @@ async function handleSync(
     }
     if (
       req.expectedNonEmpty &&
-      (await isOffsiteDirEffectivelyEmptyAsync(
-        safeTarget,
-        localBackupNames,
-        req.previousComputerName ?? req.computerName,
-      ))
+      (await isOffsiteDirEffectivelyEmptyAsync(safeTarget, localBackupNames, [
+        req.previousComputerName,
+        req.computerName,
+      ]))
     ) {
       throw new B4WorkError(
         "VALIDATION",
@@ -1199,7 +1192,7 @@ async function handleSync(
           }
         }
 
-        if (await isCompleteSqliteFileAsync(candidatePath)) {
+        if (await isCompleteSqliteFileAsync(candidatePath, directives)) {
           continue;
         }
 
@@ -1229,7 +1222,7 @@ async function handleSync(
         continue;
       }
 
-      const check = await verifySqliteSnapshotInWorker(srcPath);
+      const check = await verifySqliteSnapshotInWorker(srcPath, directives);
       if (!check.ok) {
         failed.push({
           filename: entry.filename,
@@ -1293,7 +1286,11 @@ async function handleSync(
   // Stage 2: Copy attached pictures and files using known filenames (NO `readdir` on `files/`!)
   let newlyCopiedFiles = 0;
   if (req.localFiles.length > 0) {
+    const maxFileBytes = directives?.maxFileBytes ?? MAX_STORED_FILE_BYTES;
     const filesDst = join(safeTarget, "files");
+    assertInsideRoot(safeTarget, filesDst);
+    await ensureSafeFilesDirAsync(req.filesDir, { create: false });
+    await ensureSafeFilesDirAsync(filesDst, { create: false });
     let ensuredFilesDir = false;
     emitProgress("files");
 
@@ -1313,6 +1310,15 @@ async function handleSync(
         : file.filename;
       const dstPath = join(filesDst, dstFilename);
       try {
+        if (file.sizeBytes > maxFileBytes) {
+          failed.push({
+            filename: file.filename,
+            error: "File exceeds maximum allowed size",
+          });
+          emitProgress("files");
+          continue;
+        }
+
         let alreadyPresent = false;
         try {
           const dstLst = await lstat(dstPath);
@@ -1344,7 +1350,7 @@ async function handleSync(
         }
 
         if (!ensuredFilesDir) {
-          await mkdir(filesDst, { recursive: true, mode: 0o700 });
+          await ensureSafeFilesDirAsync(filesDst, { create: true, mode: 0o700, recursive: false });
           ensuredFilesDir = true;
         }
         if (encryption) {
@@ -1356,11 +1362,15 @@ async function handleSync(
             {
               verifyContentHash: true,
               chunkBytes,
+              maxFileBytes,
               onChunk: () => emitProgress("files"),
             },
           );
         } else {
-          const content = await readFile(join(req.filesDir, file.filename));
+          const content = await readRegularFileBoundedAsync(
+            join(req.filesDir, file.filename),
+            maxFileBytes,
+          );
           if (!file.filename.startsWith(idOfBytes(content))) {
             throw new Error("The file is damaged");
           }
@@ -1442,12 +1452,22 @@ async function handleValidateSetup(
   });
 }
 
-async function collectUnencryptedCopiesInDirAsync(dir: string): Promise<{
-  backups: Array<{ parentDir: string; filename: string; fullPath: string; sizeBytes: number }>;
+async function collectUnencryptedCopiesInDirAsync(
+  dir: string,
+  options: { onlyComputerName?: string } = {},
+): Promise<{
+  backups: Array<{
+    parentDir: string;
+    computerName: string | null;
+    filename: string;
+    fullPath: string;
+    sizeBytes: number;
+  }>;
   files: Array<{ filename: string; fullPath: string; sizeBytes: number }>;
 }> {
   const backups: Array<{
     parentDir: string;
+    computerName: string | null;
     filename: string;
     fullPath: string;
     sizeBytes: number;
@@ -1468,7 +1488,13 @@ async function collectUnencryptedCopiesInDirAsync(dir: string): Promise<{
       try {
         const lst = await lstat(fullPath);
         if (!lst.isSymbolicLink() && lst.isFile()) {
-          backups.push({ parentDir: dir, filename: name, fullPath, sizeBytes: lst.size });
+          backups.push({
+            parentDir: dir,
+            computerName: null,
+            filename: name,
+            fullPath,
+            sizeBytes: lst.size,
+          });
         }
       } catch {
         // ignore vanished file
@@ -1476,6 +1502,7 @@ async function collectUnencryptedCopiesInDirAsync(dir: string): Promise<{
       continue;
     }
     if (!isSafeComputerSubdirName(name)) continue;
+    if (options.onlyComputerName !== undefined && name !== options.onlyComputerName) continue;
     const subDir = join(dir, name);
     let subLst: Awaited<ReturnType<typeof lstat>>;
     try {
@@ -1496,7 +1523,13 @@ async function collectUnencryptedCopiesInDirAsync(dir: string): Promise<{
       try {
         const lst = await lstat(fullPath);
         if (!lst.isSymbolicLink() && lst.isFile()) {
-          backups.push({ parentDir: subDir, filename: subName, fullPath, sizeBytes: lst.size });
+          backups.push({
+            parentDir: subDir,
+            computerName: name,
+            filename: subName,
+            fullPath,
+            sizeBytes: lst.size,
+          });
         }
       } catch {
         // ignore vanished file
@@ -1592,8 +1625,14 @@ async function handleApplyEncryption(
     );
   }
 
-  const found = await collectUnencryptedCopiesInDirAsync(req.dir);
+  // Scope `mode: "delete"` to this computer's subfolder + legacy top-level copies + shared files,
+  // preserving every other computer's subfolder untouched.
+  const found = await collectUnencryptedCopiesInDirAsync(
+    req.dir,
+    req.mode === "delete" && req.computerName ? { onlyComputerName: req.computerName } : {},
+  );
   const chunkBytes = req.testDirectives?.chunkBytes ?? DEFAULT_COPY_CHUNK_BYTES;
+  const maxFileBytes = req.testDirectives?.maxFileBytes ?? MAX_STORED_FILE_BYTES;
   const masterKey = Buffer.from(req.encryption.keyBase64, "base64");
   const failed: Array<{ filename: string; error: string }> = [];
   let encryptedBackups = 0;
@@ -1612,6 +1651,14 @@ async function handleApplyEncryption(
       accessible: true,
     });
   };
+
+  // Signal immediately that the folder is accessible so concurrent status/sync callers know this
+  // worker is actively running rather than hung on a mountpoint.
+  heartbeat("backups");
+
+  if (req.testDirectives?.applyEncryptionDelayMs) {
+    await sleep(req.testDirectives.applyEncryptionDelayMs);
+  }
 
   if (req.mode === "delete") {
     for (const backup of found.backups) {
@@ -1733,9 +1780,15 @@ async function handleApplyEncryption(
   }
 
   const filesDir = join(req.dir, "files");
+  if (found.files.length > 0) {
+    await ensureSafeFilesDirAsync(filesDir, { create: false });
+  }
   for (const file of found.files) {
     try {
       assertInsideRoot(req.dir, file.fullPath);
+      if (file.sizeBytes > maxFileBytes) {
+        throw new B4WorkError("PAYLOAD_TOO_LARGE", "File exceeds maximum allowed size");
+      }
       const opaqueName = encryptedAttachmentFilename(masterKey, file.filename);
       const dstPath = join(filesDir, opaqueName);
       let alreadyPresent = false;
@@ -1764,6 +1817,7 @@ async function handleApplyEncryption(
           {
             verifyContentHash: true,
             chunkBytes,
+            maxFileBytes,
             onChunk: () => heartbeat("files"),
           },
         );

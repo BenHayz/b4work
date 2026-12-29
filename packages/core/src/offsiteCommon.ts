@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, openSync, readSync } from "node:fs";
-import { lstat, open, rename, rm } from "node:fs/promises";
+import { closeSync, constants as fsConstants, openSync, readSync } from "node:fs";
+import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { MAX_FILE_BYTES } from "@b4work/contracts/files";
 import { B4WorkError } from "./errors.ts";
 
 /*
@@ -40,6 +41,7 @@ export const OFFSITE_NOT_ANSWERING_MESSAGE =
   "The folder for backup copies isn't answering right now. Check that the disk or cloud drive is connected.";
 
 export const DEFAULT_COPY_CHUNK_BYTES = 1024 * 1024;
+export const MAX_STORED_FILE_BYTES = MAX_FILE_BYTES;
 
 const CONTROL_CHARS_RE = /[\p{Cc}\p{Cf}]/u;
 
@@ -304,6 +306,20 @@ export async function writeBufferChunkedAtomicAsync(
     }
     await handle.close();
     handle = null;
+
+    try {
+      const targetLst = await lstat(dstPath);
+      if (targetLst.isSymbolicLink() || !targetLst.isFile()) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "Refusing to overwrite symlink or non-file in destination folder",
+        );
+      }
+    } catch (err) {
+      if (err instanceof B4WorkError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+
     await renameAtomicAsync(partPath, dstPath);
   } finally {
     if (handle) {
@@ -318,5 +334,91 @@ export async function writeBufferChunkedAtomicAsync(
     } catch {
       // Ignore cleanup errors on read-only/disconnected folders
     }
+  }
+}
+
+/**
+ * Verifies with `lstat` BEFORE (and optionally AFTER `mkdir`) that a `files/` directory is a real
+ * directory and NEVER a symbolic link or regular file.
+ */
+export async function ensureSafeFilesDirAsync(
+  filesDir: string,
+  options: { create?: boolean; mode?: number; recursive?: boolean } = {},
+): Promise<void> {
+  const create = options.create ?? false;
+  const recursive = options.recursive ?? true;
+  const mode = options.mode ?? 0o700;
+
+  let exists = false;
+  try {
+    const lst = await lstat(filesDir);
+    exists = true;
+    if (lst.isSymbolicLink()) {
+      throw new B4WorkError("VALIDATION", "Refusing to use symbolic link for files folder");
+    }
+    if (!lst.isDirectory()) {
+      throw new B4WorkError("VALIDATION", "Refusing to use non-directory for files folder");
+    }
+  } catch (err) {
+    if (err instanceof B4WorkError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+
+  if (exists || !create) return;
+
+  await mkdir(filesDir, { recursive, mode });
+  const afterLst = await lstat(filesDir);
+  if (afterLst.isSymbolicLink()) {
+    throw new B4WorkError("VALIDATION", "Refusing to use symbolic link for files folder");
+  }
+  if (!afterLst.isDirectory()) {
+    throw new B4WorkError("VALIDATION", "Refusing to use non-directory for files folder");
+  }
+}
+
+/**
+ * Reads a regular non-symlink file using `O_NOFOLLOW | O_NONBLOCK` + `fstat`, enforcing a strict
+ * upper bound (`maxBytes`, defaulting to `MAX_FILE_BYTES`) before and during reading.
+ */
+export async function readRegularFileBoundedAsync(
+  filePath: string,
+  maxBytes = MAX_FILE_BYTES,
+): Promise<Buffer> {
+  const lst = await lstat(filePath);
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw new B4WorkError("VALIDATION", "Refusing to read symbolic link or non-regular file");
+  }
+  if (lst.size > maxBytes) {
+    throw new B4WorkError("PAYLOAD_TOO_LARGE", "File exceeds maximum allowed size");
+  }
+
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  const handle = await open(filePath, flags);
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new B4WorkError("VALIDATION", "Refusing to read non-regular file");
+    }
+    if (st.size > maxBytes) {
+      throw new B4WorkError("PAYLOAD_TOO_LARGE", "File exceeds maximum allowed size");
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = Math.min(DEFAULT_COPY_CHUNK_BYTES, Math.max(4096, st.size || 4096));
+    while (true) {
+      const buf = Buffer.allocUnsafe(chunkSize);
+      const { bytesRead } = await handle.read(buf, 0, chunkSize, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new B4WorkError("PAYLOAD_TOO_LARGE", "File exceeds maximum allowed size");
+      }
+      chunks.push(bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead));
+    }
+    return chunks.length === 1 ? (chunks[0] as Buffer) : Buffer.concat(chunks, total);
+  } finally {
+    await handle.close();
   }
 }

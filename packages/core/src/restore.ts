@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import {
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -39,11 +38,16 @@ import { EMAIL_SETTINGS_KEY } from "./email.ts";
 import { B4WorkError } from "./errors.ts";
 import { type CopiedFiles, copyNewFiles } from "./files.ts";
 import { isEncryptedBackupFilename } from "./offsiteCommon.ts";
+import {
+  copyRegularFileNoFollowSync,
+  copySqliteSidecarsSafelySync,
+  SQLITE_SIDECARS,
+} from "./sqliteVerify.ts";
 import { classifyStorageError } from "./storageErrors.ts";
 import { dropWaitingReplies } from "./t3.ts";
 import { T3_SETTINGS_KEY } from "./t3Settings.ts";
 
-const SIDECARS = ["-wal", "-shm"] as const;
+const SIDECARS = SQLITE_SIDECARS;
 
 /** The most pages Node can copy in one step. Newer versions no longer accept -1 for "all". */
 const EVERY_PAGE = 2 ** 31 - 1;
@@ -60,8 +64,8 @@ interface CurrentData {
   safetyCopy: string | null;
   /** False when the file is missing or isn't a database any more, so it can only be replaced. */
   isDatabase: boolean;
-  /** Null when they couldn't be read. */
-  computerSettings: StoredSetting[] | null;
+  /** This computer's own settings (empty on a fresh machine or unreadable database). */
+  computerSettings: StoredSetting[];
 }
 
 /**
@@ -124,9 +128,9 @@ export async function restoreSqliteBackup(options: {
       });
       knownKeysByKeyId.set(header.keyId, masterKey);
       checkBackup(decryptedPath);
-      copyDatabaseFiles(decryptedPath, restoredPath);
+      copyRegularFileNoFollowSync(decryptedPath, restoredPath);
     } else {
-      copyDatabaseFiles(backupPath, restoredPath);
+      copyRegularFileNoFollowSync(backupPath, restoredPath);
     }
     restored = openAndUpgrade(restoredPath);
 
@@ -138,10 +142,11 @@ export async function restoreSqliteBackup(options: {
     });
     const current = setAsideCurrentData(targetPath, options.now);
     const backupComputerSettings = readComputerSettings(restored.conn.db);
-    const notBroughtAlong = current.computerSettings
-      ? findNotBroughtAlongFeatures(backupComputerSettings, current.computerSettings)
-      : [];
-    if (current.computerSettings) replaceComputerSettings(restored, current.computerSettings);
+    const notBroughtAlong = findNotBroughtAlongFeatures(
+      backupComputerSettings,
+      current.computerSettings,
+    );
+    replaceComputerSettings(restored, current.computerSettings);
     dropWaitingReplies(restored);
     restored.recordRestore({
       at: restored.nowIso(),
@@ -151,7 +156,7 @@ export async function restoreSqliteBackup(options: {
       failedFiles: files.failed.length || undefined,
       ...(notBroughtAlong.length > 0 ? { notBroughtAlong } : {}),
     });
-    const { counts } = checkBackup(restoredPath);
+    const { counts } = checkBackup(restoredPath, { includeSidecars: true });
 
     if (current.isDatabase) {
       await overwriteDatabase(restored.conn.db, targetPath);
@@ -185,8 +190,8 @@ export async function restoreSqliteBackup(options: {
   }
 }
 
-function checkBackup(path: string) {
-  const report = verifySqliteBackup(path);
+function checkBackup(path: string, options: { includeSidecars?: boolean } = {}) {
+  const report = verifySqliteBackup(path, options);
   if (report.ok) return report;
   throw new B4WorkError("VALIDATION", `Backup verification failed: ${report.errors.join("; ")}`);
 }
@@ -200,11 +205,10 @@ function openAndUpgrade(path: string): B4WorkCore {
   }
 }
 
+/** Copies a damaged live database and any safe regular bounded `-wal`/`-shm` sidecars. */
 function copyDatabaseFiles(from: string, to: string): void {
-  copyFileSync(from, to);
-  for (const suffix of SIDECARS) {
-    if (existsSync(`${from}${suffix}`)) copyFileSync(`${from}${suffix}`, `${to}${suffix}`);
-  }
+  copyRegularFileNoFollowSync(from, to);
+  copySqliteSidecarsSafelySync(from, to, { skipUnsafe: true });
 }
 
 function resolveRealOrParent(targetPath: string): string {
@@ -378,15 +382,16 @@ function findNotBroughtAlongFeatures(
 
 /** Saves the current data among the backups, so that a restore can be taken back. */
 function setAsideCurrentData(dbPath: string, now?: Date): CurrentData {
-  if (!existsSync(dbPath)) return { safetyCopy: null, isDatabase: false, computerSettings: null };
+  if (!existsSync(dbPath)) return { safetyCopy: null, isDatabase: false, computerSettings: [] };
 
   const backupsDir = join(dirname(dbPath), "backups");
   mkdirSync(backupsDir, { recursive: true });
   const safetyCopy = newBackupPath(backupsDir, "b4work-pre-restore-", now);
   const safetyPartial = `${safetyCopy}.partial`;
-  const db = new DatabaseSync(dbPath);
+  let db: DatabaseSync | null = null;
   let isDatabase = false;
   try {
+    db = new DatabaseSync(dbPath);
     db.exec("PRAGMA busy_timeout = 5000;");
     db.prepare("PRAGMA schema_version;").get(); // Fails when the file isn't a database
     isDatabase = true;
@@ -396,14 +401,28 @@ function setAsideCurrentData(dbPath: string, now?: Date): CurrentData {
     const computerSettings = readComputerSettings(db);
     return { safetyCopy, isDatabase, computerSettings };
   } catch {
-    // Damaged, so SQLite can't copy it. Keep its files exactly as they are instead.
+    // Damaged, so SQLite can't copy it. Keep its files as they are and still try to read this
+    // computer's local settings before falling back to empty so another computer's
+    // COMPUTER_SETTING_KEYS are never silently inherited.
+    let computerSettings: StoredSetting[] = [];
+    if (db && isDatabase) {
+      try {
+        computerSettings = readComputerSettings(db);
+      } catch {
+        computerSettings = [];
+      }
+    }
     rmSync(safetyPartial, { force: true });
     rmSync(safetyCopy, { force: true });
     const damagedCopy = newBackupPath(backupsDir, "b4work-pre-restore-corrupt-", now);
     copyDatabaseFiles(dbPath, damagedCopy);
-    return { safetyCopy: damagedCopy, isDatabase, computerSettings: null };
+    return { safetyCopy: damagedCopy, isDatabase, computerSettings };
   } finally {
-    db.close();
+    try {
+      db?.close();
+    } catch {
+      // Ignore close errors on damaged handles
+    }
   }
 }
 
