@@ -698,6 +698,7 @@ class MockBrowserWindow extends EventEmitter {
   destroyed = false;
   title = "";
   backgroundColor = "";
+  bounds: { x: number; y: number; width: number; height: number };
 
   constructor(options: Record<string, unknown>) {
     super();
@@ -705,6 +706,12 @@ class MockBrowserWindow extends EventEmitter {
     this.title = typeof options.title === "string" ? options.title : "";
     this.backgroundColor =
       typeof options.backgroundColor === "string" ? options.backgroundColor : "";
+    this.bounds = {
+      x: 0,
+      y: 0,
+      width: typeof options.width === "number" ? options.width : 1280,
+      height: typeof options.height === "number" ? options.height : 860,
+    };
 
     const wc = Object.assign(new EventEmitter(), {
       url: "",
@@ -791,7 +798,13 @@ class MockBrowserWindow extends EventEmitter {
   restore = vi.fn();
   isFullScreen = () => false;
   setFullScreen = vi.fn();
-  setPosition = vi.fn();
+  setPosition = vi.fn((x: number, y: number) => {
+    this.bounds.x = x;
+    this.bounds.y = y;
+  });
+  getBounds = vi.fn(() => ({ ...this.bounds }));
+  setVisibleOnAllWorkspaces = vi.fn();
+  setAlwaysOnTop = vi.fn();
   setTitle = vi.fn((t: string) => {
     this.title = t;
   });
@@ -819,6 +832,13 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
   let fileSessionCookiesSet: ReturnType<typeof vi.fn>;
   let defaultSessionCookiesGet: ReturnType<typeof vi.fn>;
   let appEmitter: EventEmitter;
+  let powerMonitorEmitter: EventEmitter;
+  let displayWorkArea: { x: number; y: number; width: number; height: number };
+  let lastTray: {
+    setToolTip: ReturnType<typeof vi.fn>;
+    setTitle: ReturnType<typeof vi.fn>;
+    setContextMenu: ReturnType<typeof vi.fn>;
+  } | null;
   let exposedBridge: Record<string, unknown> | null;
   let ipcRendererEmitter: EventEmitter;
 
@@ -839,6 +859,9 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
     fileSessionCookiesSet = vi.fn(async () => {});
     defaultSessionCookiesGet = vi.fn(async () => [{ name: "b4work_token", value: "sess-123" }]);
     appEmitter = new EventEmitter();
+    powerMonitorEmitter = new EventEmitter();
+    displayWorkArea = { x: 0, y: 0, width: 1440, height: 900 };
+    lastTray = null;
     exposedBridge = null;
     ipcRendererEmitter = new EventEmitter();
 
@@ -871,9 +894,10 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
         setApplicationMenu: vi.fn(),
       },
       nativeTheme: Object.assign(new EventEmitter(), { shouldUseDarkColors: false }),
+      powerMonitor: powerMonitorEmitter,
       screen: {
         getPrimaryDisplay: () => ({ workAreaSize: { width: 1440, height: 900 } }),
-        getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+        getDisplayNearestPoint: () => ({ workArea: displayWorkArea }),
         getCursorScreenPoint: () => ({ x: 100, y: 100 }),
       },
       session: {
@@ -904,7 +928,14 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
         })),
       },
       shell: { openExternal: openExternalMock },
-      Tray: vi.fn(),
+      Tray: vi.fn(function MockTray() {
+        lastTray = {
+          setToolTip: vi.fn(),
+          setTitle: vi.fn(),
+          setContextMenu: vi.fn(),
+        };
+        return lastTray;
+      }),
     }));
   });
 
@@ -1295,5 +1326,258 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
     const unsubscribe = onCommand((cmd) => received.push(cmd));
     expect(received).toEqual([{ add: { text: "Draft task" } }, { item: "abc-123" }]);
     unsubscribe();
+  });
+
+  it("sizes Quick Add to 620x420 with macOS full-screen visibility and clamps position inside workArea", async () => {
+    const originalPlatform = process.platform;
+    const setPlatform = (value: NodeJS.Platform) => {
+      Object.defineProperty(process, "platform", { value, configurable: true });
+    };
+
+    try {
+      setPlatform("darwin");
+      const { createWindows } = await import("../windows.ts");
+      const windows = createWindows({ isShown: true, onLost: () => {} });
+      await windows.load(home);
+
+      const addWin = must(MockBrowserWindow.instances[1], "addWin");
+      expect(addWin.options).toMatchObject({
+        width: 620,
+        height: 420,
+        minWidth: 620,
+        minHeight: 420,
+      });
+      expect(addWin.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, {
+        visibleOnFullScreen: true,
+      });
+      expect(addWin.setAlwaysOnTop).toHaveBeenCalledWith(true, "floating");
+
+      // Normal display with macOS menu bar offset
+      displayWorkArea = { x: 0, y: 25, width: 1440, height: 875 };
+      windows.toggleAdd();
+      expect(addWin.setPosition).toHaveBeenLastCalledWith(410, 162);
+      addWin.hide();
+
+      // Tiny display smaller than Quick Add -> clamped to workArea origin, never under menu bar
+      displayWorkArea = { x: 40, y: 38, width: 500, height: 360 };
+      windows.toggleAdd();
+      expect(addWin.setPosition).toHaveBeenLastCalledWith(40, 38);
+      addWin.hide();
+
+      // Uses actual window bounds from getBounds() when clamping
+      addWin.bounds.width = 700;
+      addWin.bounds.height = 500;
+      displayWorkArea = { x: 100, y: 25, width: 650, height: 460 };
+      windows.toggleAdd();
+      expect(addWin.setPosition).toHaveBeenLastCalledWith(100, 25);
+      addWin.hide();
+
+      // Secondary display at negative X stays cleanly within its own workArea
+      addWin.bounds.width = 620;
+      addWin.bounds.height = 420;
+      displayWorkArea = { x: -1920, y: 25, width: 1920, height: 1055 };
+      windows.toggleAdd();
+      expect(addWin.setPosition).toHaveBeenLastCalledWith(-1270, 216);
+
+      // Non-macOS skips macOS-only workspace/floating calls
+      MockBrowserWindow.instances = [];
+      setPlatform("linux");
+      createWindows({ isShown: true, onLost: () => {} });
+      const linuxAddWin = must(MockBrowserWindow.instances[1], "linuxAddWin");
+      expect(linuxAddWin.setVisibleOnAllWorkspaces).not.toHaveBeenCalled();
+      expect(linuxAddWin.setAlwaysOnTop).not.toHaveBeenCalled();
+    } finally {
+      setPlatform(originalPlatform);
+    }
+  });
+
+  it("keeps menu bar focus countdown running after cancelled before-quit, refreshes on resume, and cleans up on will-quit", async () => {
+    vi.useFakeTimers();
+    const startMs = Date.parse("2026-12-28T10:00:00.000Z");
+    vi.setSystemTime(startMs);
+    try {
+      const { createMenuBarIcon } = await import("../menus.ts");
+      const stubWindows = {
+        showMain: vi.fn(),
+        toggleAdd: vi.fn(),
+        send: vi.fn(),
+        sendQuiet: vi.fn(),
+      };
+      const icon = createMenuBarIcon(stubWindows as never, "waiting");
+      const tray = must(lastTray, "tray");
+
+      icon.updateState({
+        waitingCount: 0,
+        waitingItems: [],
+        todayEnabled: true,
+        today: null,
+        focus: {
+          id: "focus-1",
+          label: "Deep work",
+          startedAt: new Date(startMs).toISOString(),
+          plannedMinutes: 25,
+          status: "running",
+        },
+        places: [],
+      });
+      expect(tray.setTitle).toHaveBeenLastCalledWith("25 min");
+
+      // Cancelled quit fires `before-quit` without `will-quit` -> timer MUST stay alive
+      appEmitter.emit("before-quit");
+      vi.advanceTimersByTime(60_000);
+      expect(tray.setTitle).toHaveBeenLastCalledWith("24 min");
+
+      // System wake (`powerMonitor` resume) immediately refreshes tray title after sleep drift
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      powerMonitorEmitter.emit("resume");
+      expect(tray.setTitle).toHaveBeenLastCalledWith("19 min");
+
+      // Real quit (`will-quit`) clears the focus timer and detaches the resume listener
+      const titleCallsBeforeQuit = tray.setTitle.mock.calls.length;
+      appEmitter.emit("will-quit");
+      vi.advanceTimersByTime(120_000);
+      powerMonitorEmitter.emit("resume");
+      expect(tray.setTitle.mock.calls.length).toBe(titleCallsBeforeQuit);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles rejected loadFile(waiting.html), shell.openExternal, and app.whenReady without unhandled rejections", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const { createWindows } = await import("../windows.ts");
+      const windows = createWindows({ isShown: true, onLost: () => {} });
+      const mainWin = must(MockBrowserWindow.instances[0], "mainWin");
+
+      // 1. Aborted waiting.html load (-3 / ERR_ABORTED) is ignored silently
+      mainWin.loadFile.mockRejectedValueOnce(
+        Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED", errno: -3 }),
+      );
+      windows.showWaiting();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // 2. Unexpected waiting.html load error logs cleanly without crashing
+      mainWin.loadFile.mockRejectedValueOnce(new Error("ENOENT: missing waiting.html"));
+      windows.showWaiting();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("failed to load waiting screen: ENOENT: missing waiting.html"),
+      );
+
+      // 3. Rejected shell.openExternal logs cleanly across navigation and openInBrowser
+      await windows.load(home);
+      errorSpy.mockClear();
+      openExternalMock.mockRejectedValue(new Error("No default browser configured"));
+
+      const extNav = { url: "https://example.com/guide", preventDefault: vi.fn() };
+      mainWin.webContents.emit("will-navigate", extNav);
+      windows.openInBrowser();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("failed to open external URL: No default browser configured"),
+      );
+
+      // 4. Fatal app.whenReady().then(run) failure in main.ts logs cleanly and quits even if dialog fails
+      errorSpy.mockClear();
+      vi.resetModules();
+      const mainQuit = vi.fn();
+      const mainDialogFail = vi.fn(async () => {
+        throw new Error("dialog unavailable");
+      });
+      const prevDbPath = process.env.B4WORK_DB_PATH;
+      process.env.B4WORK_DB_PATH = join(folder, "startup-fail.sqlite");
+      try {
+        vi.doMock("electron", () => ({
+          app: Object.assign(new EventEmitter(), {
+            name: "B4Work",
+            setPath: vi.fn(),
+            commandLine: { appendSwitch: vi.fn() },
+            requestSingleInstanceLock: () => true,
+            whenReady: () => Promise.reject(new Error("Electron boot failed")),
+            quit: mainQuit,
+          }),
+          BrowserWindow: MockBrowserWindow,
+          dialog: { showMessageBox: mainDialogFail, showMessageBoxSync: vi.fn(() => 0) },
+          globalShortcut: { register: vi.fn(), isRegistered: vi.fn(), unregisterAll: vi.fn() },
+          ipcMain: { handle: vi.fn() },
+          Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
+          nativeTheme: Object.assign(new EventEmitter(), { shouldUseDarkColors: false }),
+          powerMonitor: new EventEmitter(),
+          screen: {
+            getPrimaryDisplay: () => ({ workAreaSize: { width: 1440, height: 900 } }),
+            getDisplayNearestPoint: () => ({ workArea: displayWorkArea }),
+            getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+          },
+          session: { defaultSession: {}, fromPartition: vi.fn() },
+          shell: { openExternal: vi.fn(async () => {}) },
+          Tray: vi.fn(),
+        }));
+        await import("../main.ts");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.stringContaining("fatal startup error: Electron boot failed"),
+        );
+        expect(mainQuit).toHaveBeenCalledOnce();
+      } finally {
+        if (prevDbPath === undefined) delete process.env.B4WORK_DB_PATH;
+        else process.env.B4WORK_DB_PATH = prevDbPath;
+      }
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("routes windows.sendQuiet to the live page window that last updated the menu bar, falling back to main", async () => {
+    const { createWindows } = await import("../windows.ts");
+    const windows = createWindows({ isShown: true, onLost: () => {} });
+    await windows.load(home);
+
+    const [mainWin, addWin] = MockBrowserWindow.instances as [MockBrowserWindow, MockBrowserWindow];
+
+    // Default (before any secondary window updates menu bar) routes to main
+    windows.sendQuiet("focusStart");
+    expect(mainWin.webContents.send).toHaveBeenCalledWith("command", "focusStart");
+
+    // Open a secondary page window holding live SSE state and record it as menu bar sender
+    windows.openAnother();
+    const secondaryWin = must(MockBrowserWindow.instances.at(-1), "secondaryWin");
+    await Promise.resolve();
+    windows.noteMenuBarSender(secondaryWin.webContents as never);
+
+    mainWin.webContents.send.mockClear();
+    secondaryWin.webContents.send.mockClear();
+    windows.sendQuiet("focusPause");
+    expect(secondaryWin.webContents.send).toHaveBeenCalledWith("command", "focusPause");
+    expect(mainWin.webContents.send).not.toHaveBeenCalled();
+
+    // Quick Add and file windows are ignored by noteMenuBarSender
+    windows.noteMenuBarSender(addWin.webContents as never);
+    mainWin.webContents.windowOpenHandler?.({
+      url: `${home}/files/1234567890abcdef1234567890abcdef/plan.pdf`,
+    });
+    await Promise.resolve();
+    const fileWin = must(MockBrowserWindow.instances.at(-1), "fileWin");
+    windows.noteMenuBarSender(fileWin.webContents as never);
+
+    secondaryWin.webContents.send.mockClear();
+    windows.sendQuiet("focusExtend5");
+    expect(secondaryWin.webContents.send).toHaveBeenCalledWith("command", "focusExtend5");
+
+    // Once the secondary window closes, sendQuiet falls back cleanly to main
+    secondaryWin.destroy();
+    mainWin.webContents.send.mockClear();
+    windows.sendQuiet("focusResume");
+    expect(mainWin.webContents.send).toHaveBeenCalledWith("command", "focusResume");
   });
 });

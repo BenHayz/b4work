@@ -727,6 +727,101 @@ describe("in a window of the desktop app", () => {
     const panel = await screen.findByRole("complementary", { name: "Item" });
     await within(panel).findByDisplayValue("Renew the web address");
   });
+
+  it("resolves short hex b4work://item/<prefix> deep links and dismisses blocking shell overlays", async () => {
+    const { item } = await api.createItem({ title: "Inspect the chimney" });
+    const { item: archivedItem } = await api.createItem({ title: "Old warranty receipt" });
+    await api.updateItem(archivedItem.id, { archivedAt: new Date().toISOString() });
+
+    open("/today");
+    await screen.findByRole("navigation", { name: "Workspace navigation" });
+
+    // 1. Short 8-char hex prefix (even uppercase) resolves cleanly instead of 404ing
+    choose({ item: item.id.slice(0, 8).toUpperCase() });
+    await within(await screen.findByRole("complementary", { name: "Item" })).findByDisplayValue(
+      "Inspect the chimney",
+    );
+
+    // 2. Opening a short prefix for an archived item also resolves cleanly
+    choose({ item: archivedItem.id.slice(0, 8) });
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("complementary", { name: "Item" })).getByDisplayValue(
+          "Old warranty receipt",
+        ),
+      ).toBeTruthy(),
+    );
+
+    // 3. Open Search dialog -> { item } dismisses Search so ItemPanel isn't hidden behind it
+    choose("search");
+    await screen.findByRole("dialog", { name: "Search" });
+    choose({ item: item.id.slice(0, 8) });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull());
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("complementary", { name: "Item" })).getByDisplayValue(
+          "Inspect the chimney",
+        ),
+      ).toBeTruthy(),
+    );
+
+    // 4. Open Shortcuts dialog -> { item } dismisses Shortcuts
+    choose("help");
+    await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+    choose({ item: item.id });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull(),
+    );
+
+    // 5. Open Focus window -> { item } dismisses Focus window
+    choose("focusStart");
+    await waitFor(() => {
+      const last = app.updateMenuBar.mock.calls.at(-1)?.[0];
+      expect(last?.focus).toBeTruthy();
+    });
+    choose("focusOpen");
+    await screen.findByRole("dialog", { name: /Focus/i });
+    choose({ item: item.id.slice(0, 8) });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Focus/i })).toBeNull());
+
+    // 6. Ambiguous prefix (multiple matches) refuses guessing and shows clean not-found behavior
+    const listSpy = vi.spyOn(api, "listItems").mockResolvedValueOnce({
+      items: [item, archivedItem],
+      total: 2,
+      hasMore: false,
+      subtaskCounts: {},
+    });
+    choose({ item: "abcdef12" });
+    await waitFor(() => expect(listSpy).toHaveBeenCalledOnce());
+    await screen.findByText("There is no such item.");
+    listSpy.mockRestore();
+
+    // 7. Unknown short hex prefix shows clean not-found behavior
+    choose({ item: "deadbeef" });
+    await screen.findByText("There is no such item.");
+  });
+
+  it("ignores { item } deep links during first-run WelcomeDialog", async () => {
+    await server.stop();
+    server = await startServer();
+    vi.stubGlobal(
+      "EventSource",
+      class {
+        addEventListener() {}
+        removeEventListener() {}
+        close() {}
+      },
+    );
+    open("/");
+    await screen.findByRole("heading", { name: "Welcome to B4Work" });
+
+    choose({ item: "deadbeef" });
+    choose({ item: "item-1" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(screen.queryByRole("complementary", { name: "Item" })).toBeNull();
+    expect(window.location.search).toBe("");
+  });
 });
 
 describe("the settings of the desktop app", () => {

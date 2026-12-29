@@ -15,7 +15,7 @@ import { tryOpenActiveEditorFind, tryStepEditorFind } from "../editor/editorFind
 import { tryOpenActiveEditorLink } from "../editor/editorLinkRegistry.ts";
 import { tryRunActiveEditorHistory } from "../editor/editorUndoRegistry.ts";
 import { PanelHeader } from "../item/PanelHeader.tsx";
-import { ApiError, isNoAnswerError } from "../lib/api.ts";
+import { ApiError, api, isNoAnswerError } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
 import { useDesktopCommands } from "../lib/desktop.ts";
 import { stopStrayFiles } from "../lib/files.ts";
@@ -73,6 +73,9 @@ const LazyFocusWindow = lazyRetry(() =>
 const LazyWelcomeDialog = lazyRetry(() =>
   import("./WelcomeDialog.tsx").then((m) => ({ default: m.WelcomeDialog })),
 );
+
+/** Matches a shortened hex/hyphen item ID prefix (6–35 chars; excludes full 36-char UUIDs). */
+const SHORT_HEX_ITEM_PREFIX_RE = /^[0-9a-f][0-9a-f-]{5,34}$/i;
 
 export function preloadSearchWindow(): Promise<void> {
   return LazySearchWindow.preload().catch(() => {});
@@ -165,6 +168,9 @@ function Frame(props: ShellProps) {
     };
   });
   const searchOpeningTokenRef = useRef<number | null>(null);
+  const itemOpenRequestRef = useRef(0);
+  const latestOnOpenItemRef = useRef(props.onOpenItem);
+  latestOnOpenItemRef.current = props.onOpenItem;
   const isMountedRef = useRef(true);
   useEffect(() => {
     isMountedRef.current = true;
@@ -268,17 +274,56 @@ function Frame(props: ShellProps) {
   useWorkspaceShortcuts({ bootstrap, commands, openWindow });
   useDesktopCommands((command) => {
     if (typeof command === "object") {
-      if ("item" in command) return props.onOpenItem(command.item);
       if (bootstrap.isFirstRun) return;
-      if ("navigate" in command) {
+      if ("item" in command) {
+        const requestId = ++itemOpenRequestRef.current;
         cancelPendingSearch();
         setSearch(null);
         setOpenDialog(null);
+        closeDrawer(false);
+        if (props.focusWindowOpen) props.onCloseFocusWindow();
+        const itemId = command.item.trim();
+        if (!itemId) return;
+        if (!SHORT_HEX_ITEM_PREFIX_RE.test(itemId)) {
+          props.onOpenItem(itemId);
+          return;
+        }
+        void api
+          .listItems({
+            idPrefix: itemId.toLowerCase(),
+            includeCompleted: true,
+            includeArchived: true,
+            limit: 2,
+          })
+          .then(
+            ({ items }) => {
+              if (!isMountedRef.current || itemOpenRequestRef.current !== requestId) return;
+              const resolvedId = items.length === 1 && items[0] ? items[0].id : itemId;
+              latestOnOpenItemRef.current(resolvedId);
+            },
+            () => {
+              if (!isMountedRef.current || itemOpenRequestRef.current !== requestId) return;
+              latestOnOpenItemRef.current(itemId);
+            },
+          );
+        return;
+      }
+      if ("navigate" in command) {
+        itemOpenRequestRef.current += 1;
+        cancelPendingSearch();
+        setSearch(null);
+        setOpenDialog(null);
+        closeDrawer(false);
+        if (props.focusWindowOpen) props.onCloseFocusWindow();
         void navigate({ to: command.navigate.path, search: command.navigate.search });
         return;
       }
       if ("add" in command) {
+        itemOpenRequestRef.current += 1;
         cancelPendingSearch();
+        setOpenDialog(null);
+        closeDrawer(false);
+        if (props.focusWindowOpen) props.onCloseFocusWindow();
         setSearch({
           mode: "add",
           text: command.add.text,

@@ -55,7 +55,10 @@ if (app.requestSingleInstanceLock()) {
     .then(run)
     .catch((err) => {
       const message = err instanceof Error ? err.message : String(err);
-      void tell("B4Work couldn't start", message).finally(() => app.quit());
+      console.error(`[b4work-desktop] fatal startup error: ${message}`);
+      void tell("B4Work couldn't start", message)
+        .catch(() => {})
+        .finally(() => app.quit());
     });
 } else {
   app.quit();
@@ -206,8 +209,9 @@ async function run(): Promise<void> {
   }
   answer("showWindow", windows.showWindowOf);
   answer("showCount", (_event, count) => icon.showCount(validateCount(count)));
-  answer("updateMenuBar", (_event, state) => {
+  answer("updateMenuBar", (event, state) => {
     const safeState = validateMenuBarState(state);
+    windows.noteMenuBarSender(event.sender);
     icon.updateState(safeState);
     appMenu.updatePlaces(safeState.places);
   });
