@@ -1,15 +1,21 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { MAX_FILE_BYTES } from "@b4work/contracts";
 import { addFile, B4WorkCore, findFile } from "@b4work/core";
 import { serve } from "@hono/node-server";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
 import { connectToDaemon, openDataFile } from "../mcp/api.ts";
 import { readRegularFileNoFollow } from "../mcp/fileTools.ts";
 import { readPicture } from "../mcp/pictures.ts";
+import { createMcpServer } from "../mcp/server.ts";
+import { findWorkFolders } from "../mcp/workFolders.ts";
 import { connectAgent } from "./agent.ts";
 
 const AGENT = "a-token-for-agents-0123456789";
@@ -343,7 +349,80 @@ describe("Files for agents", () => {
       const sym = join(dir, "swapped-link.txt");
       symlinkSync(regular, sym);
       await expect(readRegularFileNoFollow(sym, sym, 1024)).rejects.toThrow(/symbolic link/i);
+
+      // Unreadable file returns a friendly message instead of a raw OS syscall error
+      if (process.getuid?.() !== 0) {
+        const unreadable = join(dir, "no-read.txt");
+        writeFileSync(unreadable, "secret");
+        chmodSync(unreadable, 0o000);
+        try {
+          await expect(readRegularFileNoFollow(unreadable, unreadable, 1024)).rejects.toThrow(
+            `Can't read the file at ${unreadable}.`,
+          );
+        } finally {
+          chmodSync(unreadable, 0o600);
+        }
+      }
     }
+
+    // Disappearing file between path check and open() returns the friendly missing-file message
+    const vanished = join(dir, "vanished.txt");
+    await expect(readRegularFileNoFollow(vanished, vanished, 1024)).rejects.toThrow(
+      `There is no file at ${vanished}.`,
+    );
+  });
+
+  it("ignores malformed or non-local file: URIs returned by MCP client listRoots()", async () => {
+    const workDir = join(dir, "client-work");
+    const tempDir = join(dir, "custom-temp");
+    mkdirSync(workDir, { recursive: true });
+    mkdirSync(tempDir, { recursive: true });
+    const notePath = join(workDir, "summary.txt");
+    writeFileSync(notePath, "valid upload");
+
+    const rawRoots = [
+      { uri: "file://%zz/broken" },
+      { uri: "file:" },
+      { uri: "file://remote-host.invalid/share/work" },
+      { uri: "file:///broken/%E0%A4%A" },
+      { uri: "https://example.com/not-a-file" },
+      { uri: pathToFileURL(workDir).href },
+    ];
+
+    // Direct findWorkFolders ignores malformed/non-local roots without crashing
+    const fakeServer = {
+      server: {
+        getClientCapabilities: () => ({ roots: {} }),
+        listRoots: async () => ({ roots: rawRoots }),
+      },
+    } as unknown as Parameters<typeof findWorkFolders>[0];
+    const folders = await findWorkFolders(fakeServer, "/", [tempDir]);
+    expect(folders.some((folder) => folder.endsWith("client-work"))).toBe(true);
+
+    // End-to-end b4work_add_file succeeds with schema-valid but malformed/non-local file:// client roots
+    const protocolRoots = [
+      { uri: "file://%zz/broken" },
+      { uri: "file://remote-host.invalid/share/work" },
+      { uri: "file:///broken/%E0%A4%A" },
+      { uri: pathToFileURL(workDir).href },
+    ];
+    const mcpServer = await createMcpServer(await openDataFile(core), {
+      startedIn: "/",
+      tempFolders: [tempDir],
+    });
+    const client = new Client(
+      { name: "root-test", version: "1.0.0" },
+      { capabilities: { roots: {} } },
+    );
+    client.setRequestHandler(ListRootsRequestSchema, () => ({ roots: protocolRoots }));
+    const [clientEnd, serverEnd] = InMemoryTransport.createLinkedPair();
+    await Promise.all([mcpServer.connect(serverEnd), client.connect(clientEnd)]);
+    cleanups.push(() => client.close());
+
+    const res = await client.callTool({ name: "b4work_add_file", arguments: { path: notePath } });
+    expect(res.isError).not.toBe(true);
+    const body = JSON.parse(((res.content as Array<{ text: string }>)[0]?.text ?? "{}") as string);
+    expect(body.markdown).toContain("[summary.txt](/files/");
   });
 });
 

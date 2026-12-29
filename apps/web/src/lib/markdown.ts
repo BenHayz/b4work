@@ -7,6 +7,8 @@ import { ITEM_MENTION_RE } from "../editor/markdown/document.ts";
 import {
   externalPictureSite,
   fileLinkAttributes,
+  isAllowedLinkHref,
+  isInternalPictureUrl,
   missingPicture,
   scrubUrlControlChars,
 } from "./files.ts";
@@ -125,18 +127,21 @@ const PREVIEW_ALLOWED_TAGS = new Set([
 
 const WIKI_LINK_SKIP_ANCESTORS = new Set(["code", "pre", "a", "kbd", "button"]);
 const SAFE_RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const TRUSTED_GUIDE_LINK_RE = /^(?:\.\/)?[a-z0-9-]+\.md(?:#[^\s#]+)?$/i;
 
-function isSafePreviewHref(raw: string): { safe: boolean; normalized: string; external: boolean } {
+function isSafePreviewHref(
+  raw: string,
+  allowGuideLinks = false,
+): { safe: boolean; normalized: string; external: boolean } {
   const normalized = scrubUrlControlChars(raw);
-  const slashNormalized = normalized.replace(/\\/g, "/");
-  if (!normalized || slashNormalized.startsWith("//")) {
-    return { safe: false, normalized: "", external: false };
+  if (isAllowedLinkHref(normalized)) {
+    const external = /^(?:https?:|mailto:|tel:)/i.test(normalized);
+    return { safe: true, normalized, external };
   }
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalized)) {
-    const allowed = /^(?:https?:|mailto:)/i.test(normalized);
-    return { safe: allowed, normalized: allowed ? normalized : "", external: allowed };
+  if (allowGuideLinks && TRUSTED_GUIDE_LINK_RE.test(normalized)) {
+    return { safe: true, normalized, external: false };
   }
-  return { safe: true, normalized, external: false };
+  return { safe: false, normalized: "", external: false };
 }
 
 type PreviewImgSrc =
@@ -156,22 +161,20 @@ function isSafePreviewImgSrc(raw: string): PreviewImgSrc {
     return { kind: "file", normalized };
   }
   if (/^https?:\/\//i.test(normalized)) {
-    if (externalPictureSite(normalized) !== null) {
-      return { kind: "remote", normalized };
+    const bracketDecoded = normalized.replace(/^(https?:\/\/)%5b([0-9a-f:.]+)%5d/i, "$1[$2]");
+    if (externalPictureSite(bracketDecoded) !== null) {
+      return { kind: "remote", normalized: bracketDecoded };
     }
-    // Same-origin http(s) URL pointing at this app itself (not a valid `/files/...` path)
-    try {
-      const url = new URL(normalized);
-      if (
-        (url.protocol === "http:" || url.protocol === "https:") &&
-        typeof window !== "undefined" &&
-        window.location?.origin &&
-        url.origin === window.location.origin
-      ) {
-        return { kind: "blocked_internal", normalized: "" };
+    // Same-origin, loopback, or private/LAN http(s) URL (not a valid `/files/...` path)
+    if (!/^https?:\/\/[/\\]/i.test(bracketDecoded)) {
+      try {
+        const url = new URL(bracketDecoded);
+        if ((url.protocol === "http:" || url.protocol === "https:") && isInternalPictureUrl(url)) {
+          return { kind: "blocked_internal", normalized: "" };
+        }
+      } catch {
+        // Malformed URL falls through to unsafe
       }
-    } catch {
-      // Malformed URL falls through to unsafe
     }
     return { kind: "unsafe", normalized: "" };
   }
@@ -189,6 +192,7 @@ function sanitizePreviewNode(
   outDoc: Document,
   gfmCheckMarker: string,
   linkRemoteImages: boolean,
+  allowGuideLinks: boolean,
 ): Node | null {
   if (node.nodeType === Node.TEXT_NODE) {
     return outDoc.createTextNode(node.textContent ?? "");
@@ -219,7 +223,13 @@ function sanitizePreviewNode(
     // Unwrap unknown non-dangerous wrapper tags into a fragment of their sanitized children
     const frag = outDoc.createDocumentFragment();
     for (const child of Array.from(el.childNodes)) {
-      const cleanChild = sanitizePreviewNode(child, outDoc, gfmCheckMarker, linkRemoteImages);
+      const cleanChild = sanitizePreviewNode(
+        child,
+        outDoc,
+        gfmCheckMarker,
+        linkRemoteImages,
+        allowGuideLinks,
+      );
       if (cleanChild) frag.appendChild(cleanChild);
     }
     return frag;
@@ -268,16 +278,28 @@ function sanitizePreviewNode(
         clean.setAttribute("data-bh-item-mention", gfmCheckMarker);
         clean.setAttribute("data-bh-item-id", mentionId);
       } else {
-        const checkedHref = isSafePreviewHref(rawHref);
-        if (checkedHref.safe) {
-          clean.setAttribute("href", checkedHref.normalized);
-          if (checkedHref.external) {
-            clean.setAttribute("target", "_blank");
-            clean.setAttribute("rel", "noopener noreferrer nofollow");
+        const checkedHref = isSafePreviewHref(rawHref, allowGuideLinks);
+        if (!checkedHref.safe) {
+          const frag = outDoc.createDocumentFragment();
+          for (const child of Array.from(el.childNodes)) {
+            const cleanChild = sanitizePreviewNode(
+              child,
+              outDoc,
+              gfmCheckMarker,
+              linkRemoteImages,
+              allowGuideLinks,
+            );
+            if (cleanChild) frag.appendChild(cleanChild);
           }
-          for (const [name, value] of Object.entries(fileLinkAttributes(checkedHref.normalized))) {
-            clean.setAttribute(name, value);
-          }
+          return frag;
+        }
+        clean.setAttribute("href", checkedHref.normalized);
+        if (checkedHref.external) {
+          clean.setAttribute("target", "_blank");
+          clean.setAttribute("rel", "noopener noreferrer nofollow");
+        }
+        for (const [name, value] of Object.entries(fileLinkAttributes(checkedHref.normalized))) {
+          clean.setAttribute(name, value);
         }
       }
     }
@@ -318,7 +340,13 @@ function sanitizePreviewNode(
   }
 
   for (const child of Array.from(el.childNodes)) {
-    const cleanChild = sanitizePreviewNode(child, outDoc, gfmCheckMarker, linkRemoteImages);
+    const cleanChild = sanitizePreviewNode(
+      child,
+      outDoc,
+      gfmCheckMarker,
+      linkRemoteImages,
+      allowGuideLinks,
+    );
     if (cleanChild) clean.appendChild(cleanChild);
   }
   if (tag === "table") {
@@ -525,6 +553,11 @@ export interface PreviewRenderOptions {
    * its address can carry data out, which matters for text that agents and emails wrote.
    */
   linkRemoteImages?: boolean;
+  /**
+   * Allow relative `*.md` cross-links for trusted, bundled offline Help guide documents only.
+   * Never enable on user-, agent-, email-, or external-authored Markdown.
+   */
+  allowGuideLinks?: boolean;
 }
 
 function hydrateInteractiveChecklists(container: HTMLElement, markdown: string): void {
@@ -874,8 +907,15 @@ export function renderSafePreviewHtml(
     const outDoc = parser.parseFromString("", "text/html");
 
     const linkRemoteImages = Boolean(options?.linkRemoteImages);
+    const allowGuideLinks = Boolean(options?.allowGuideLinks);
     for (const child of Array.from(parsedDoc.body.childNodes)) {
-      const clean = sanitizePreviewNode(child, outDoc, gfmCheckMarker, linkRemoteImages);
+      const clean = sanitizePreviewNode(
+        child,
+        outDoc,
+        gfmCheckMarker,
+        linkRemoteImages,
+        allowGuideLinks,
+      );
       if (clean) outDoc.body.appendChild(clean);
     }
 

@@ -79,10 +79,10 @@ describe.each(["is running", "is not running"])("b4work habits, while B4Work %s"
   });
 
   it("says what is wrong", async () => {
-    core.createHabit({ title: "Evening walk" });
+    const eveningWalk = core.createHabit({ title: "Evening walk" });
     expect(await log("walk")).toEqual({
       code: 1,
-      out: 'Several habits fit "walk": "Morning walk", "Evening walk". Write more of the name.\n',
+      out: `Several habits fit "walk": "Morning walk" (Health, ${walkId.slice(0, 6)}), "Evening walk" (No Space, ${eveningWalk.id.slice(0, 6)}). Pass --space <name>, use the ID, or write more of the name.\n`,
     });
     expect((await log("run")).out).toBe(
       'There is no habit called "run". Use Morning walk, Read 10 pages, or Evening walk.\n',
@@ -97,6 +97,45 @@ describe.each(["is running", "is not running"])("b4work habits, while B4Work %s"
       "A note can have 300 characters at most.\n",
     );
     expect(core.listHabits().some((entry) => entry.completedToday)).toBe(false);
+  });
+
+  it("rejects empty or whitespace habit names even with a single habit, and disambiguates duplicate titles", async () => {
+    // Remove the second habit so only "Morning walk" remains
+    const readHabit = core.listHabits().find((entry) => entry.habit.title === "Read 10 pages");
+    if (!readHabit) throw new Error("Expected Read 10 pages habit");
+    core.deleteHabit(readHabit.habit.id);
+
+    for (const empty of ["", "   "]) {
+      expect(await log(empty)).toEqual({
+        code: 1,
+        out: "Give a habit name or ID.\n",
+      });
+    }
+    expect(core.listHabits({ dateKey: TODAY })[0]?.completedToday).toBe(false);
+
+    // Duplicate exact titles across Spaces and No Space include Space name + 6-char ID
+    const { space: work } = core.createSpace({ name: "Work", template: "habits" });
+    const noSpaceWalk = core.createHabit({ title: "Morning walk" });
+    const workWalk = core.createHabit({ title: "Morning walk", spaceId: work.id });
+
+    expect(await log("Morning walk")).toEqual({
+      code: 1,
+      out: `Several habits fit "Morning walk": "Morning walk" (Health, ${walkId.slice(0, 6)}), "Morning walk" (No Space, ${noSpaceWalk.id.slice(0, 6)}), "Morning walk" (Work, ${workWalk.id.slice(0, 6)}). Pass --space <name>, use the ID, or write more of the name.\n`,
+    });
+
+    // Disambiguate by --space and by 6-char ID
+    expect(await log("Morning walk", { spaceFlag: "Work" })).toEqual({
+      code: 0,
+      out: 'Checked off "Morning walk" for Tue, Dec 22\n',
+    });
+    expect(await log(noSpaceWalk.id.slice(0, 6))).toEqual({
+      code: 0,
+      out: 'Checked off "Morning walk" for Tue, Dec 22\n',
+    });
+    const byId = new Map(core.listHabits({ dateKey: TODAY }).map((e) => [e.habit.id, e]));
+    expect(byId.get(walkId)?.completedToday).toBe(false);
+    expect(byId.get(workWalk.id)?.completedToday).toBe(true);
+    expect(byId.get(noSpaceWalk.id)?.completedToday).toBe(true);
   });
 
   it("shows archived habits only when asked", async () => {
@@ -199,6 +238,39 @@ it("b4work habits is a command of its own", async () => {
     ).stdout;
     expect(searchOut).toContain("Push-ups");
     expect(searchOut).toContain("Mon, Oct 5: Garden deck workout");
+
+    // Empty / whitespace habit names in CLI are rejected even when only one habit exists
+    const singleDir = mkdtempSync(join(tmpdir(), "b4work-cli-single-habit-"));
+    const singleDbPath = join(singleDir, "state.sqlite");
+    const singleCore = new B4WorkCore(singleDbPath);
+    try {
+      singleCore.createHabit({ title: "Stretch", targetPerWeek: 5 });
+      for (const blank of ["", "   "]) {
+        const res = await promisify(execFile)(process.execPath, [
+          cli,
+          "habits",
+          "log",
+          blank,
+          "--date",
+          TODAY,
+          "--db",
+          singleDbPath,
+        ]).then(
+          ({ stdout, stderr }) => ({ code: 0, stdout, stderr }),
+          (err: { code?: number; stdout?: string; stderr?: string }) => ({
+            code: Number(err.code ?? 1),
+            stdout: err.stdout ?? "",
+            stderr: err.stderr ?? "",
+          }),
+        );
+        expect(res.code).toBe(1);
+        expect(res.stderr).toContain("Usage: b4work habits log <name or ID>");
+      }
+      expect(singleCore.listHabits({ dateKey: TODAY })[0]?.completedToday).toBe(false);
+    } finally {
+      singleCore.close();
+      rmSync(singleDir, { recursive: true, force: true });
+    }
   } finally {
     core.close();
     rmSync(dir, { recursive: true, force: true });

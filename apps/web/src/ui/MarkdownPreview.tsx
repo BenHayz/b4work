@@ -88,6 +88,8 @@ export function MarkdownPreview(props: {
   onToggleItem?: (item: Item) => void;
   /** Links to pictures on other sites instead of loading them, which tells that site you looked. */
   linkRemoteImages?: boolean;
+  /** Allow relative `*.md` cross-links for bundled offline Help guide docs only. */
+  allowGuideLinks?: boolean;
   /** A click on the text, rather than on a link or a checkbox in it. */
   onClickText?: (e: MouseEvent<HTMLElement>) => void;
 }) {
@@ -96,7 +98,7 @@ export function MarkdownPreview(props: {
   const [openPicture, setOpenPicture] = useState<ShownPicture | null>(null);
   const [showAll, setShowAll] = useState(false);
   const updateItem = useUpdateItem();
-  const { markdown, linkRemoteImages } = props;
+  const { markdown, linkRemoteImages, allowGuideLinks } = props;
   const isLong = markdown.length > MARKDOWN_PREVIEW_LONG_THRESHOLD;
   const isTruncated = isLong && !showAll;
   const displayedMarkdown = useMemo(
@@ -112,9 +114,17 @@ export function MarkdownPreview(props: {
         interactiveChecklists,
         wikiLinks,
         linkRemoteImages,
+        allowGuideLinks,
         mentionedItem: (id) => mentionedItems.get(id.toLowerCase()),
       }),
-    [displayedMarkdown, interactiveChecklists, wikiLinks, linkRemoteImages, mentionedItems],
+    [
+      displayedMarkdown,
+      interactiveChecklists,
+      wikiLinks,
+      linkRemoteImages,
+      allowGuideLinks,
+      mentionedItems,
+    ],
   );
 
   useEffect(() => {

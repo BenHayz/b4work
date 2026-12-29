@@ -190,8 +190,7 @@ export function deleteStatus(
 
     const items = itemsWith(ctx, id);
     const isSameKind =
-      isOpenGroup(existing.group) === isOpenGroup(fallback.group) &&
-      (existing.group === "done") === (fallback.group === "done");
+      statusLifecycleBucket(existing.group) === statusLifecycleBucket(fallback.group);
     if (items.length > 0 && !fallbackStatusId && !isSameKind) {
       throw new B4WorkError(
         "VALIDATION",
@@ -339,6 +338,20 @@ function insertStatus(ctx: CoreContext, status: Status): void {
   moveInList(ctx, "statuses", status.spaceId, status.id, status.position);
 }
 
+type StatusLifecycleBucket = "open" | "done" | "canceled";
+
+function statusLifecycleBucket(group: Status["group"]): StatusLifecycleBucket {
+  if (group === "done") return "done";
+  if (group === "canceled") return "canceled";
+  return "open";
+}
+
+function describeBucketPair(from: StatusLifecycleBucket, to: StatusLifecycleBucket): string {
+  if (from !== "canceled" && to !== "canceled") return "open and done";
+  if (from !== "done" && to !== "done") return "open and canceled";
+  return "done and canceled";
+}
+
 function changeStatus(
   ctx: CoreContext,
   status: Status,
@@ -352,12 +365,14 @@ function changeStatus(
     trashedAfter: [],
   };
 
-  if ((next.group === "done") !== (status.group === "done")) {
+  const fromBucket = statusLifecycleBucket(status.group);
+  const toBucket = statusLifecycleBucket(next.group);
+  if (fromBucket !== toBucket) {
     const count = itemsWith(ctx, status.id).length;
     if (count > 0) {
       throw new B4WorkError(
         "CONFLICT",
-        `"${status.name}" has ${countOf(count, "item")}, so it can't change between open and done. Delete it instead, and choose where its items go.`,
+        `"${status.name}" has ${countOf(count, "item")}, so it can't change between ${describeBucketPair(fromBucket, toBucket)}. Delete it instead, and choose where its items go.`,
       );
     }
     trashedChange = moveTrashed(ctx, status, next, targetTrashed);

@@ -69,7 +69,7 @@ describe("serving the built web app", () => {
           "default-src 'self'",
           `script-src 'self' ${expectedHash}`,
           "style-src 'self'",
-          "img-src 'self' data: https: http:",
+          "img-src 'self' data: https:",
           "connect-src 'self'",
           "object-src 'none'",
           "base-uri 'none'",

@@ -472,7 +472,7 @@ async function runAppCommand(name: keyof typeof APP_FLAGS, args: readonly string
   const app = appCommands(conn.dbPath);
 
   if (name === "install") return app.install({ port, open: !bools.has("--no-open") });
-  if (name === "start") {
+  if (name === "start" || name === "restart") {
     const startPort =
       parseDaemonPortOrExit(process.env.B4WORK_PORT, "B4WORK_PORT") ??
       readPort(dirname(conn.dbPath));
@@ -483,7 +483,7 @@ async function runAppCommand(name: keyof typeof APP_FLAGS, args: readonly string
       installed: cliInstalledOptIn,
     });
     if (cliInstalledOptIn) process.env.B4WORK_ALLOW_INSTALLED = "1";
-    return app.start({ wait: !bools.has("--no-wait") });
+    return name === "start" ? app.start({ wait: !bools.has("--no-wait") }) : app.restart();
   }
   if (name !== "status") return app[name]();
 
@@ -1148,7 +1148,7 @@ async function main(): Promise<void> {
         );
       }
     } else {
-      if (parsed.positionals.length !== 2) {
+      if (parsed.positionals.length !== 2 || !(parsed.positionals[1] ?? "").trim()) {
         throw new CliExitError(
           1,
           'Usage: b4work habits log <name or ID> [--amount N] [--uncheck] [--date YYYY-MM-DD] [--note "..."] [--space <name>] [--json]',

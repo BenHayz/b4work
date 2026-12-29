@@ -18,7 +18,7 @@ import {
   formatLineDiffSummary,
 } from "@b4work/contracts/textDiff";
 import { countOf } from "@b4work/contracts/words";
-import type { CoreContext } from "./context.ts";
+import type { AgentSpaceScope, CoreContext } from "./context.ts";
 import { deepEqual, isStashedFieldKey, makeStashedFieldKey } from "./mappers.ts";
 import { listAllFieldDefinitions } from "./spaces.ts";
 import { diffText, excerpts, isTextEdit } from "./textEdit.ts";
@@ -126,41 +126,75 @@ export function formatItemLinkDisplay(link: { url: string; title?: string }): st
 }
 
 const NAME_QUERIES = {
-  space: "SELECT name FROM spaces WHERE id = ? AND deleted_at IS NULL",
-  project: "SELECT name FROM projects WHERE id = ? AND deleted_at IS NULL",
-  status: "SELECT name FROM statuses WHERE id = ?",
-  label: "SELECT name FROM labels WHERE id = ? AND deleted_at IS NULL",
-  cycle: "SELECT name FROM cycles WHERE id = ? AND deleted_at IS NULL",
-  item: "SELECT title AS name FROM items WHERE id = ? AND deleted_at IS NULL",
+  space: "SELECT name, id AS space_id FROM spaces WHERE id = ? AND deleted_at IS NULL",
+  project: "SELECT name, space_id FROM projects WHERE id = ? AND deleted_at IS NULL",
+  status: "SELECT name, space_id FROM statuses WHERE id = ?",
+  label: "SELECT name, space_id FROM labels WHERE id = ? AND deleted_at IS NULL",
+  cycle: "SELECT name, space_id FROM cycles WHERE id = ? AND deleted_at IS NULL",
+  item: "SELECT title AS name, space_id FROM items WHERE id = ? AND deleted_at IS NULL",
 } as const;
+
+const HIDDEN_ENTITY_NAMES: Record<keyof typeof NAME_QUERIES, string> = {
+  space: "Another Space",
+  project: "Another project",
+  status: "Another status",
+  label: "Another label",
+  cycle: "Another cycle",
+  item: "Another item",
+};
+
+function isSpaceVisible(spaceId: string | null, scope: AgentSpaceScope): boolean {
+  return spaceId === null ? scope.allowsGlobal : scope.allowedSpaceIds.includes(spaceId);
+}
 
 /** Gives the name that belongs to an id. */
 export type NameOf = (kind: keyof typeof NAME_QUERIES, id: string) => string;
 
-export function nameLookup(ctx: CoreContext): NameOf {
+export function nameLookup(ctx: CoreContext, agentSpaceScope?: AgentSpaceScope): NameOf {
   const cache = new Map<string, string>();
   return (kind, id) => {
     const cacheKey = `${kind}:${id}`;
     const cached = cache.get(cacheKey);
     if (cached !== undefined) return cached;
-    const row = ctx.conn.db.prepare(NAME_QUERIES[kind]).get(id) as { name: string } | undefined;
-    const resolved = row?.name ?? GONE;
+    const row = ctx.conn.db.prepare(NAME_QUERIES[kind]).get(id) as
+      | { name: string; space_id: string | null }
+      | undefined;
+    let resolved: string;
+    if (!row) {
+      resolved = GONE;
+    } else if (
+      agentSpaceScope &&
+      !(kind === "label" && row.space_id === null) &&
+      !isSpaceVisible(row.space_id, agentSpaceScope)
+    ) {
+      resolved = HIDDEN_ENTITY_NAMES[kind];
+    } else {
+      resolved = row.name;
+    }
     cache.set(cacheKey, resolved);
     return resolved;
   };
 }
 
 /** Formats statuses by their plain subtask kind ("To do", "In progress", "Done", "Canceled"). */
-export function subtaskStatusLookup(ctx: CoreContext, base: NameOf): NameOf {
+export function subtaskStatusLookup(
+  ctx: CoreContext,
+  base: NameOf,
+  agentSpaceScope?: AgentSpaceScope,
+): NameOf {
   const cache = new Map<string, string>();
   return (kind, id) => {
     if (kind !== "status") return base(kind, id);
     const cached = cache.get(id);
     if (cached !== undefined) return cached;
-    const row = ctx.conn.db.prepare('SELECT "group" FROM statuses WHERE id = ?').get(id) as
-      | { group: StatusGroup }
-      | undefined;
-    const resolved = row ? subtaskStatusName(row.group) : GONE;
+    const row = ctx.conn.db
+      .prepare('SELECT "group", space_id FROM statuses WHERE id = ?')
+      .get(id) as { group: StatusGroup; space_id: string } | undefined;
+    const resolved = !row
+      ? GONE
+      : agentSpaceScope && !isSpaceVisible(row.space_id, agentSpaceScope)
+        ? HIDDEN_ENTITY_NAMES.status
+        : subtaskStatusName(row.group);
     cache.set(id, resolved);
     return resolved;
   };
@@ -403,8 +437,10 @@ function resolveFieldLabels(
   ctx: CoreContext,
   spaceId: string | null,
   at?: string,
+  agentSpaceScope?: AgentSpaceScope,
 ): Map<string, string> {
   if (!spaceId) return new Map();
+  if (agentSpaceScope && !isSpaceVisible(spaceId, agentSpaceScope)) return new Map();
   const byKey = new Map<
     string,
     Array<{ label: string; createdAt: string; deletedAt: string | null }>
@@ -526,7 +562,7 @@ export function pushCustomFieldChanges(
   current: Record<string, unknown>,
   values: unknown,
   nameOf: NameOf,
-  opts?: { at?: string; spaceBefore?: string | null },
+  opts?: { at?: string; spaceBefore?: string | null; agentSpaceScope?: AgentSpaceScope },
 ): void {
   if (!values || typeof values !== "object") return;
   const nextRecord = values as Record<string, unknown>;
@@ -534,8 +570,8 @@ export function pushCustomFieldChanges(
 
   if (spaceBefore !== undefined && spaceBefore !== spaceId) {
     // Item moved Spaces: ignore internal stashed/remapped keys and only report real value edits
-    const labelsBefore = resolveFieldLabels(ctx, spaceBefore, opts?.at);
-    const labelsAfter = resolveFieldLabels(ctx, spaceId, opts?.at);
+    const labelsBefore = resolveFieldLabels(ctx, spaceBefore, opts?.at, opts?.agentSpaceScope);
+    const labelsAfter = resolveFieldLabels(ctx, spaceId, opts?.at, opts?.agentSpaceScope);
 
     const beforeByLower = new Map<string, { key: string; label: string; value: unknown }>();
     for (const [key, prev] of Object.entries(current)) {
@@ -576,7 +612,7 @@ export function pushCustomFieldChanges(
     return;
   }
 
-  const labels = resolveFieldLabels(ctx, spaceId, opts?.at);
+  const labels = resolveFieldLabels(ctx, spaceId, opts?.at, opts?.agentSpaceScope);
   for (const [key, next] of Object.entries(nextRecord)) {
     if (isStashedFieldKey(key)) continue;
     const previous = current[key] ?? null;
@@ -610,6 +646,7 @@ export function describeEventChanges(
   event: EventLogEntry,
   nameOf: NameOf,
   subtaskNameOf: NameOf,
+  agentSpaceScope?: AgentSpaceScope,
 ): FieldChange[] {
   const { patchBefore, patchAfter } = event;
   if (!patchBefore || !patchAfter) return [];
@@ -642,6 +679,7 @@ export function describeEventChanges(
       pushCustomFieldChanges(ctx, changes, spaceAfter, current, next, nameOf, {
         at: event.createdAt,
         spaceBefore,
+        agentSpaceScope,
       });
     } else if (key === "meta") {
       // Links and clock time are the parts of it that people see and change
@@ -684,6 +722,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 export function loadHistoryParentTitles(
   ctx: CoreContext,
   events: readonly EventLogEntry[],
+  agentSpaceScope?: AgentSpaceScope,
 ): Map<string, string> {
   const itemIds = new Set<string>();
   const commentIds = new Set<string>();
@@ -704,18 +743,28 @@ export function loadHistoryParentTitles(
     }
   }
 
+  const canExposeParent = (spaceId: string | null, deletedAt: string | null): boolean =>
+    !agentSpaceScope || (deletedAt === null && isSpaceVisible(spaceId, agentSpaceScope));
+
   const currentParentByItemId = new Map<string, string>();
   if (itemIds.size > 0) {
     const rows = ctx.conn.db
       .prepare(
-        `SELECT i.id, p.title AS parent_title
+        `SELECT i.id, p.title AS parent_title, p.space_id AS parent_space_id, p.deleted_at AS parent_deleted_at
          FROM items i
          JOIN items p ON p.id = i.parent_id
          WHERE i.id IN (SELECT value FROM json_each(?))`,
       )
-      .all(JSON.stringify(Array.from(itemIds))) as Array<{ id: string; parent_title: string }>;
+      .all(JSON.stringify(Array.from(itemIds))) as Array<{
+      id: string;
+      parent_title: string;
+      parent_space_id: string | null;
+      parent_deleted_at: string | null;
+    }>;
     for (const row of rows) {
-      currentParentByItemId.set(row.id, row.parent_title);
+      if (canExposeParent(row.parent_space_id, row.parent_deleted_at)) {
+        currentParentByItemId.set(row.id, row.parent_title);
+      }
     }
   }
 
@@ -723,25 +772,41 @@ export function loadHistoryParentTitles(
   if (commentIds.size > 0) {
     const rows = ctx.conn.db
       .prepare(
-        `SELECT c.id, p.title AS parent_title
+        `SELECT c.id, p.title AS parent_title, p.space_id AS parent_space_id, p.deleted_at AS parent_deleted_at
          FROM item_comments c
          JOIN items i ON i.id = c.item_id
          JOIN items p ON p.id = i.parent_id
          WHERE c.id IN (SELECT value FROM json_each(?))`,
       )
-      .all(JSON.stringify(Array.from(commentIds))) as Array<{ id: string; parent_title: string }>;
+      .all(JSON.stringify(Array.from(commentIds))) as Array<{
+      id: string;
+      parent_title: string;
+      parent_space_id: string | null;
+      parent_deleted_at: string | null;
+    }>;
     for (const row of rows) {
-      parentByCommentId.set(row.id, row.parent_title);
+      if (canExposeParent(row.parent_space_id, row.parent_deleted_at)) {
+        parentByCommentId.set(row.id, row.parent_title);
+      }
     }
   }
 
   const titleByParentId = new Map<string, string>();
   if (explicitParentIds.size > 0) {
     const rows = ctx.conn.db
-      .prepare("SELECT id, title FROM items WHERE id IN (SELECT value FROM json_each(?))")
-      .all(JSON.stringify(Array.from(explicitParentIds))) as Array<{ id: string; title: string }>;
+      .prepare(
+        "SELECT id, title, space_id, deleted_at FROM items WHERE id IN (SELECT value FROM json_each(?))",
+      )
+      .all(JSON.stringify(Array.from(explicitParentIds))) as Array<{
+      id: string;
+      title: string;
+      space_id: string | null;
+      deleted_at: string | null;
+    }>;
     for (const row of rows) {
-      titleByParentId.set(row.id, row.title);
+      if (canExposeParent(row.space_id, row.deleted_at)) {
+        titleByParentId.set(row.id, row.title);
+      }
     }
   }
 
@@ -765,17 +830,22 @@ export function loadHistoryParentTitles(
   return parentTitleByEventId;
 }
 
-export function toHistoryEntries(ctx: CoreContext, events: EventLogEntry[]): HistoryEntry[] {
-  const nameOf = nameLookup(ctx);
-  const subtaskNameOf = subtaskStatusLookup(ctx, nameOf);
-  const parentTitles = loadHistoryParentTitles(ctx, events);
+export function toHistoryEntries(
+  ctx: CoreContext,
+  events: EventLogEntry[],
+  options?: { agentSpaceScope?: AgentSpaceScope },
+): HistoryEntry[] {
+  const scope = options?.agentSpaceScope;
+  const nameOf = nameLookup(ctx, scope);
+  const subtaskNameOf = subtaskStatusLookup(ctx, nameOf, scope);
+  const parentTitles = loadHistoryParentTitles(ctx, events, scope);
   return events.map((event) => {
     const { patchBefore, patchAfter, ...entry } = event;
     const hasDetails = !event.redacted && (patchBefore !== null || patchAfter !== null);
     const parentTitle = parentTitles.get(event.id);
     return {
       ...entry,
-      changes: describeEventChanges(ctx, event, nameOf, subtaskNameOf),
+      changes: describeEventChanges(ctx, event, nameOf, subtaskNameOf, scope),
       ...(parentTitle ? { parentTitle } : {}),
       hasDetails,
     };

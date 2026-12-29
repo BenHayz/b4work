@@ -384,4 +384,85 @@ describe("Web time zone hint and live SSE refresh", () => {
       for (const fn of allLoaders) expect(fn).toHaveBeenCalledTimes(3);
     });
   });
+
+  it("invalidates bootstrap, spaces, habits, metrics, and space overview on plural spaces and habits SSE reorder events", async () => {
+    FakeEventSource.opened = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const client = createQueryClient();
+
+    const loadBootstrap = vi.fn(async () => ({ todayDateKey: TODAY }));
+    const loadSpaces = vi.fn(async () => ({ spaces: [] }));
+    const loadOverview = vi.fn(async () => ({ overview: { dateKey: TODAY } }));
+    const loadHabits = vi.fn(async () => ({ habits: [] }));
+    const loadMetrics = vi.fn(async () => ({ metrics: { total: { itemsDone: 0 } } }));
+
+    renderHook(
+      () => {
+        useQuery({ queryKey: queryKeys.bootstrap(TODAY), queryFn: loadBootstrap });
+        useQuery({ queryKey: queryKeys.spacesPrefix, queryFn: loadSpaces });
+        useQuery({ queryKey: queryKeys.spaceOverview("sp1", TODAY), queryFn: loadOverview });
+        useQuery({ queryKey: queryKeys.habitsList(TODAY), queryFn: loadHabits });
+        useQuery({ queryKey: queryKeys.metrics(14, TODAY), queryFn: loadMetrics });
+        return useLiveSync(() => {});
+      },
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(loadBootstrap).toHaveBeenCalledTimes(1);
+      expect(loadSpaces).toHaveBeenCalledTimes(1);
+      expect(loadOverview).toHaveBeenCalledTimes(1);
+      expect(loadHabits).toHaveBeenCalledTimes(1);
+      expect(loadMetrics).toHaveBeenCalledTimes(1);
+    });
+
+    const source = FakeEventSource.opened[0];
+    source?.emit("connected", { restoredAt: null, latestSeq: 0 });
+
+    // Reordering Spaces emits plural entityType: "spaces"
+    source?.emit("change", {
+      seq: 1,
+      id: "ev-spaces-reorder",
+      action: "spaces.reordered",
+      entityType: "spaces",
+      entityId: "order",
+      summary: "Reordered Spaces",
+      actorType: "user",
+      createdAt: "2026-12-26T12:00:00.000Z",
+    });
+
+    await waitFor(() => {
+      expect(loadBootstrap).toHaveBeenCalledTimes(2);
+      expect(loadSpaces).toHaveBeenCalledTimes(2);
+      expect(loadOverview).toHaveBeenCalledTimes(2);
+    });
+
+    const bootstrapAfterSpaces = loadBootstrap.mock.calls.length;
+    const habitsAfterSpaces = loadHabits.mock.calls.length;
+    const metricsAfterSpaces = loadMetrics.mock.calls.length;
+    const overviewAfterSpaces = loadOverview.mock.calls.length;
+
+    // Reordering Habits emits plural entityType: "habits"
+    source?.emit("change", {
+      seq: 2,
+      id: "ev-habits-reorder",
+      action: "habits.reordered",
+      entityType: "habits",
+      entityId: "sp1",
+      summary: "Reordered habits",
+      actorType: "user",
+      createdAt: "2026-12-26T12:01:00.000Z",
+    });
+
+    await waitFor(() => {
+      expect(loadHabits).toHaveBeenCalledTimes(habitsAfterSpaces + 1);
+      expect(loadMetrics).toHaveBeenCalledTimes(metricsAfterSpaces + 1);
+      expect(loadOverview).toHaveBeenCalledTimes(overviewAfterSpaces + 1);
+    });
+    expect(loadBootstrap).toHaveBeenCalledTimes(bootstrapAfterSpaces);
+  });
 });

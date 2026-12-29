@@ -203,11 +203,21 @@ describe("Source checkout isolation from ~/.b4work and port 4310 (#190)", () => 
     expect(cliUrl4310.code).toBe(1);
     expect(cliUrl4310.stderr).toContain("4310");
 
-    // 4. `cli.ts serve --db <customDb>` refuses default port 4310 without --port or --installed
+    // 4. `cli.ts serve --db <customDb>` and `cli.ts restart --db <customDb>` refuse default port 4310 without --port / B4WORK_PORT or --installed
     const cliServeDefaultPort = await runNode(CLI_ENTRY, ["serve", "--db", customDb], env);
     expect(cliServeDefaultPort.code).toBe(1);
     expect(cliServeDefaultPort.stderr).toContain("4310");
     expect(existsSync(customDb)).toBe(false);
+
+    const cliRestartDefaultPort = await runNode(CLI_ENTRY, ["restart", "--db", customDb], env);
+    expect(cliRestartDefaultPort.code).toBe(1);
+    expect(cliRestartDefaultPort.stderr).toContain("4310");
+    expect(existsSync(customDb)).toBe(false);
+
+    const cliRestartDefaultDb = await runNode(CLI_ENTRY, ["restart"], env);
+    expect(cliRestartDefaultDb.code).toBe(1);
+    expect(cliRestartDefaultDb.stderr).toContain("source checkout");
+    expect(existsSync(usualDir)).toBe(false);
 
     // 5. Direct `mcp-entry.ts`, `cli.ts mcp`, and `index.ts` refuse ~/.b4work without creating token files
     const mcpDirect = await runNode(MCP_ENTRY, [], env);
@@ -269,6 +279,38 @@ describe("Source checkout isolation from ~/.b4work and port 4310 (#190)", () => 
     );
     expect(leadingInstalled.code, leadingInstalled.stderr).toBe(0);
     expect(leadingInstalled.stdout).toContain("Installed data item");
+  });
+
+  it("propagates --installed to the spawned daemon on b4work restart", async () => {
+    const fakeHome = makeTempDir("b4work-restart-installed-");
+    const usualDb = join(fakeHome, ".b4work", "state.sqlite");
+    const port = await getFreePort();
+    const env = cleanEnv({
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      B4WORK_PORT: String(port),
+      B4WORK_TOKEN: "",
+      B4WORK_NO_DIALOGS: "1",
+    });
+    cleanups.push(() => stopDaemon(usualDb));
+
+    // Without --installed, restarting against ~/.b4work is blocked even on a non-4310 port
+    const blocked = await runNode(CLI_ENTRY, ["restart"], env);
+    expect(blocked.code).toBe(1);
+    expect(blocked.stderr).toContain("source checkout");
+    expect(existsSync(usualDb)).toBe(false);
+
+    // With trailing or leading --installed, B4WORK_ALLOW_INSTALLED=1 is propagated to the spawned daemon
+    const first = await runNode(CLI_ENTRY, ["restart", "--installed"], env);
+    expect(first.code, first.stderr).toBe(0);
+    expect(first.stdout).toBe(`B4Work is running at http://127.0.0.1:${port}\n`);
+    const firstPid = (JSON.parse(readFileSync(`${usualDb}.pid`, "utf8")) as { pid: number }).pid;
+
+    const second = await runNode(CLI_ENTRY, ["--installed", "restart"], env);
+    expect(second.code, second.stderr).toBe(0);
+    expect(second.stdout).toBe(`B4Work is running at http://127.0.0.1:${port}\n`);
+    const secondPid = (JSON.parse(readFileSync(`${usualDb}.pid`, "utf8")) as { pid: number }).pid;
+    expect(secondPid).not.toBe(firstPid);
   });
 
   it("refuses migrating an older DB in direct CLI/MCP commands, and migrates with a verified pre-upgrade backup when the server starts", async () => {

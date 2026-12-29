@@ -713,6 +713,28 @@ describe("Lists and boards", () => {
       fireEvent.click(screen.getByLabelText("Select all visible items"));
       expect(screen.queryByText("2 selected")).toBeNull();
     });
+
+    it("renders valid CSS column and table widths for Choice fields with empty options", async () => {
+      openSpace({
+        items: [item("Launch")],
+        view: "table",
+        fieldDefinitions: [field("Channel", "select")],
+      });
+      await screen.findByText("Launch");
+      expect(screen.getByRole("columnheader", { name: "Channel" })).toBeTruthy();
+
+      const table = screen.getByRole("table");
+      const tableStyleAttr = table.getAttribute("style") ?? "";
+      expect(tableStyleAttr).not.toContain("Infinity");
+      expect(tableStyleAttr).not.toContain("NaN");
+      expect(table.style.minWidth).toContain("max(calc(5.95ch + 2.5rem), calc(0ch + 3rem))");
+
+      for (const col of table.querySelectorAll("colgroup col")) {
+        const colStyleAttr = col.getAttribute("style") ?? "";
+        expect(colStyleAttr).not.toContain("Infinity");
+        expect(colStyleAttr).not.toContain("NaN");
+      }
+    });
   });
 
   describe.each(["list", "kanban"] as const)("Details in the %s", (view) => {

@@ -472,6 +472,9 @@ export function finishCycle(
 ): FinishCycleResult {
   return ctx.conn.transaction(() => {
     const existing = requireCycle(ctx, id);
+    if (existing.status === "completed") {
+      throw new B4WorkError("CONFLICT", `Cycle "${existing.name}" is already finished.`);
+    }
     const batchId = options.batchId ?? randomUUID();
     const inBatch: MutationOptions = { ...options, batchId };
 
