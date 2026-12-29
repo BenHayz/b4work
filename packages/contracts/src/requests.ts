@@ -1,4 +1,4 @@
-import { shiftDateKey } from "./date.ts";
+import { isValidCalendarDateKey, shiftDateKey } from "./date.ts";
 import type { RepeatRuleLike } from "./recurrence.ts";
 
 /**
@@ -44,11 +44,7 @@ export function readRequestFields(
 }
 
 export function isDateKey(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    shiftDateKey(value, 0) === value
-  );
+  return isValidCalendarDateKey(value);
 }
 
 /** The most days that many calendar months can take: 184 for six, from March 1 to September 1. */

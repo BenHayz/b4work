@@ -1,6 +1,7 @@
 import {
   type ActorType,
   type DoneItem,
+  diffDateKeys,
   getLocalDateKey,
   type MetricsFocusItem,
   type MetricsHabit,
@@ -127,9 +128,10 @@ function listFocusTime(ctx: CoreContext, { from, to, spaceId }: Period): FocusTi
               SUM(f.actual_minutes) AS minutes, COUNT(*) AS sessions
        FROM focus_sessions f
        LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
-       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id) AND s.deleted_at IS NULL
+       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id)
        WHERE f.deleted_at IS NULL
          AND f.status = 'completed'
+         AND (COALESCE(i.space_id, f.space_id) IS NULL OR (s.id IS NOT NULL AND s.deleted_at IS NULL))
          AND f.date_key >= ?
          AND f.date_key <= ?
          ${sp.sql}
@@ -161,10 +163,11 @@ function listFocusByItem(
          COUNT(*) AS sessions
        FROM focus_sessions f
        LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
-       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id) AND s.deleted_at IS NULL
+       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id)
        WHERE f.deleted_at IS NULL
          AND f.status = 'completed'
          AND f.actual_minutes > 0
+         AND (COALESCE(i.space_id, f.space_id) IS NULL OR (s.id IS NOT NULL AND s.deleted_at IS NULL))
          AND f.date_key >= ?
          AND f.date_key <= ?
          ${sp.sql}
@@ -376,16 +379,42 @@ function addUp(items: readonly DoneItem[], focus: readonly FocusTime[]): Metrics
   };
 }
 
+/**
+ * Whether agent attribution should be visible for items in `spaceId` (`null` for No Space):
+ * - Global `"disabled"`: never allowed anywhere.
+ * - Global `"per_space"`: disallowed for `null` (No Space); allowed in Spaces that enable Agents.
+ * - Global `"enabled"`: allowed unless a Space explicitly turns Agents off.
+ */
+function createAgentsAllowedChecker(ctx: CoreContext): (spaceId: string | null) => boolean {
+  const agentsGlobalMode =
+    ctx.listEffectiveModules().find(({ manifest }) => manifest.id === "agents")?.globalMode ??
+    "disabled";
+  if (agentsGlobalMode === "disabled") return () => false;
+  const cache = new Map<string, boolean>();
+  return (spaceId: string | null): boolean => {
+    if (spaceId === null) return agentsGlobalMode === "enabled";
+    const cached = cache.get(spaceId);
+    if (cached !== undefined) return cached;
+    const allowed = ctx.isModuleEnabled("agents", spaceId);
+    cache.set(spaceId, allowed);
+    return allowed;
+  };
+}
+
+function redactDoneItemsForAgents(ctx: CoreContext, items: readonly DoneItem[]): DoneItem[] {
+  const isAgentsAllowed = createAgentsAllowedChecker(ctx);
+  return items.map((item) =>
+    item.agentId === null || isAgentsAllowed(item.spaceId) ? item : { ...item, agentId: null },
+  );
+}
+
 /** What got done in one Space in this many days, the last of which is `dateKey`. */
 export function summarizeSpace(
   ctx: CoreContext,
   { spaceId, days, dateKey }: { spaceId: string; days: number; dateKey: string },
 ): Pick<MetricsSummary, "total" | "doneItems"> {
   const period: Period = { from: shiftDateKey(dateKey, 1 - days), to: dateKey, spaceId };
-  const withAgents = ctx.isModuleEnabled("agents", spaceId);
-  const items = listDoneItems(ctx, period).map((item) =>
-    withAgents ? item : { ...item, agentId: null },
-  );
+  const items = redactDoneItemsForAgents(ctx, listDoneItems(ctx, period));
   const focus = ctx.isModuleEnabled("today", spaceId) ? listFocusTime(ctx, period) : [];
   return { total: addUp(items, focus), doneItems: items.slice(0, MAX_LISTED) };
 }
@@ -408,13 +437,14 @@ export function summarizeRange(
   if (from > to) {
     throw new B4WorkError("VALIDATION", '"from" must be on or before "to".');
   }
-  const dateKeys = dateKeysInRange(from, to);
-  if (dateKeys.length === 0 || dateKeys.length > MAX_METRICS_DAYS) {
+  const dayCount = diffDateKeys(from, to) + 1;
+  if (dayCount <= 0 || dayCount > MAX_METRICS_DAYS) {
     throw new B4WorkError(
       "VALIDATION",
       `Choose a period between 1 and ${MAX_METRICS_DAYS} days long.`,
     );
   }
+  const dateKeys = dateKeysInRange(from, to, MAX_METRICS_DAYS);
 
   const modules = ctx.listEffectiveModules();
   const isUsed = (id: ModuleId) =>
@@ -428,7 +458,10 @@ export function summarizeRange(
   const combinedTo = prev.to > to ? prev.to : to;
   const combinedPeriod: Period = { from: combinedFrom, to: combinedTo, spaceId };
 
-  const allItems = listDoneItems(ctx, combinedPeriod).filter(({ spaceId: sid }) => visible(sid));
+  const allItems = redactDoneItemsForAgents(
+    ctx,
+    listDoneItems(ctx, combinedPeriod).filter(({ spaceId: sid }) => visible(sid)),
+  );
   const todayUsed = isUsed("today");
   const allFocus = todayUsed
     ? listFocusTime(ctx, combinedPeriod).filter(({ spaceId: sid }) => visible(sid))
@@ -546,6 +579,12 @@ export function summarizeDays(
     agentSpaceScope?: AgentSpaceScope;
   },
 ): MetricsSummary {
+  if (!Number.isInteger(days) || days < 1 || days > MAX_METRICS_DAYS) {
+    throw new B4WorkError(
+      "VALIDATION",
+      `Choose a period between 1 and ${MAX_METRICS_DAYS} days long.`,
+    );
+  }
   return summarizeRange(ctx, {
     from: shiftDateKey(dateKey, 1 - days),
     to: dateKey,
@@ -600,9 +639,10 @@ export function exportFocusSessionsCsv(
          f.note AS note
        FROM focus_sessions f
        LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
-       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id) AND s.deleted_at IS NULL
+       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id)
        WHERE f.deleted_at IS NULL
          AND f.status = 'completed'
+         AND (COALESCE(i.space_id, f.space_id) IS NULL OR (s.id IS NOT NULL AND s.deleted_at IS NULL))
          AND f.date_key >= ?
          AND f.date_key <= ?
          ${sp.sql}

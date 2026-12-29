@@ -501,5 +501,188 @@ describe("What got done", () => {
       expect(written.page.contentMd).toContain("- October milestone\n");
       expect(written.page.contentMd).toContain("Great October week.");
     });
+
+    it("rejects oversized ranges before allocating per-day arrays", () => {
+      const t0 = performance.now();
+      expect(() => core.getMetricsSummary({ from: "1900-01-01", to: "2100-12-31" })).toThrow(
+        /between 1 and 732 days/,
+      );
+      expect(() => core.getMetricsSummary({ from: "0001-01-01", to: "9999-12-31" })).toThrow(
+        /between 1 and 732 days/,
+      );
+      expect(() => core.getMetricsSummary({ days: 100_000, dateKey: TODAY })).toThrow(
+        /between 1 and 732 days/,
+      );
+      expect(performance.now() - t0).toBeLessThan(50);
+    });
+
+    it("excludes soft-deleted Space focus sessions instead of reclassifying them as No Space or leaking to scoped agents", () => {
+      const closed = makeSpace("Secret Project");
+      core.setModuleConfig("agents", { spaceId: closed.id, enabled: false });
+      const open = makeSpace("Public Project");
+
+      const closedItem = core.createItem({ spaceId: closed.id, title: "Secret focus item" });
+      core.logManualFocusSession({
+        actualMinutes: 45,
+        dateKey: TODAY,
+        itemId: closedItem.id,
+        note: "Confidential item note",
+      });
+      core.logManualFocusSession({
+        actualMinutes: 30,
+        dateKey: TODAY,
+        spaceId: closed.id,
+        label: "Confidential space session",
+        note: "Confidential space note",
+      });
+      core.logManualFocusSession({
+        actualMinutes: 20,
+        dateKey: TODAY,
+        spaceId: open.id,
+        label: "Open focus",
+      });
+      core.logManualFocusSession({
+        actualMinutes: 15,
+        dateKey: TODAY,
+        spaceId: null,
+        label: "Personal loose focus",
+      });
+
+      core.deleteSpace(closed.id, { batchId: "del-closed-space" });
+
+      // Global Metrics & No-Space Metrics must NOT reclassify the deleted Space's 75m under No Space
+      const allSummary = summarize();
+      expect(allSummary.total).toMatchObject({ focusMinutes: 35, focusSessions: 2 });
+      expect(spacesOf(allSummary)).toEqual([
+        ["Public Project", 0, 20],
+        [null, 0, 15],
+      ]);
+      expect(JSON.stringify(allSummary.focusByItem)).not.toContain("Secret");
+      expect(JSON.stringify(allSummary.focusByItem)).not.toContain("Confidential");
+
+      const noSpaceSummary = core.getMetricsSummary({
+        days: 14,
+        dateKey: TODAY,
+        spaceId: null,
+      });
+      expect(noSpaceSummary.total).toMatchObject({ focusMinutes: 15, focusSessions: 1 });
+      expect(noSpaceSummary.focusByItem?.map((f) => f.title)).toEqual(["Personal loose focus"]);
+
+      // Focus CSV & listFocusSessions & daily summary exclude deleted Space sessions
+      const csvAll = core.exportFocusSessionsCsv({ from: "2026-12-01", to: TODAY });
+      expect(csvAll).not.toContain("Secret");
+      expect(csvAll).not.toContain("Confidential");
+      expect(csvAll).toContain("Personal loose focus");
+      const csvNoSpace = core.exportFocusSessionsCsv({
+        from: "2026-12-01",
+        to: TODAY,
+        spaceId: null,
+      });
+      expect(csvNoSpace).not.toContain("Confidential");
+      expect(csvNoSpace).toContain("Personal loose focus");
+
+      const sessionsAll = core.listFocusSessions({ fromDateKey: "2026-12-01", toDateKey: TODAY });
+      expect(sessionsAll.map((s) => s.label).sort()).toEqual([
+        "Open focus",
+        "Personal loose focus",
+      ]);
+      const sessionsNoSpace = core.listFocusSessions({
+        fromDateKey: "2026-12-01",
+        toDateKey: TODAY,
+        spaceId: null,
+      });
+      expect(sessionsNoSpace.map((s) => s.label)).toEqual(["Personal loose focus"]);
+      expect(core.getFocusSummaryForDate(TODAY).totalMinutes).toBe(35);
+
+      // Scoped agent reading Weekly Review / Metrics / CSV sees zero deleted closed-Space data
+      const agentScope = core.getAgentAccess().scope;
+      const review = core.getWeeklyReview(
+        { date: TODAY, week: "this" },
+        { agentSpaceScope: agentScope },
+      );
+      expect(review.done.total.focusMinutes).toBe(35);
+      expect(JSON.stringify(review)).not.toContain("Secret");
+      expect(JSON.stringify(review)).not.toContain("Confidential");
+
+      const agentCsv = core.exportFocusSessionsCsv({
+        from: "2026-12-01",
+        to: TODAY,
+        agentSpaceScope: agentScope,
+      });
+      expect(agentCsv).not.toContain("Secret");
+      expect(agentCsv).not.toContain("Confidential");
+
+      // Undoing deleteSpace restores the Space's focus sessions under their original Space
+      core.undoBatch("del-closed-space");
+      const restored = summarize();
+      expect(restored.total).toMatchObject({ focusMinutes: 110, focusSessions: 4 });
+      expect(spacesOf(restored)).toContainEqual(["Secret Project", 0, 75]);
+    });
+
+    it("redacts agentId and itemsDoneByAgents in Metrics and Weekly review wherever Agents is disabled", () => {
+      const openSpace = makeSpace("Open Space");
+      const closedSpace = makeSpace("Closed Space");
+
+      // Current period + preceding period items finished by an agent across open Space, closed Space, and No Space
+      finish("Open current", at(TODAY), { actor: AGENT, spaceId: openSpace.id });
+      finish("Closed current", at(TODAY), { actor: AGENT, spaceId: closedSpace.id });
+      finish("No-space current", at(TODAY), { actor: AGENT, spaceId: null });
+      finish("Closed before", at("2026-12-05"), { actor: AGENT, spaceId: closedSpace.id });
+      finish("No-space before", at("2026-12-05"), { actor: AGENT, spaceId: null });
+
+      // 1. Global Agents = enabled, Closed Space explicitly turned off
+      core.setModuleConfig("agents", { spaceId: closedSpace.id, enabled: false });
+      const perSpaceOverride = summarize();
+      expect(perSpaceOverride.total).toMatchObject({ itemsDone: 3, itemsDoneByAgents: 2 });
+      expect(perSpaceOverride.before).toMatchObject({ itemsDone: 2, itemsDoneByAgents: 1 });
+      expect(
+        perSpaceOverride.spaces.find((s) => s.space?.id === closedSpace.id)?.itemsDoneByAgents,
+      ).toBe(0);
+      expect(
+        perSpaceOverride.spaces.find((s) => s.space?.id === openSpace.id)?.itemsDoneByAgents,
+      ).toBe(1);
+      expect(
+        perSpaceOverride.doneItems.find((i) => i.title === "Closed current")?.agentId,
+      ).toBeNull();
+      expect(perSpaceOverride.doneItems.find((i) => i.title === "Open current")?.agentId).toBe(
+        AGENT.id,
+      );
+      expect(perSpaceOverride.doneItems.find((i) => i.title === "No-space current")?.agentId).toBe(
+        AGENT.id,
+      );
+
+      // 2. Global Agents = per_space, only Open Space enabled (No Space & Closed Space redacted!)
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", { spaceId: openSpace.id, enabled: true });
+      const perSpaceMode = summarize();
+      expect(perSpaceMode.total).toMatchObject({ itemsDone: 3, itemsDoneByAgents: 1 });
+      expect(perSpaceMode.before).toMatchObject({ itemsDone: 2, itemsDoneByAgents: 0 });
+      expect(perSpaceMode.doneItems.find((i) => i.title === "Open current")?.agentId).toBe(
+        AGENT.id,
+      );
+      expect(perSpaceMode.doneItems.find((i) => i.title === "Closed current")?.agentId).toBeNull();
+      expect(
+        perSpaceMode.doneItems.find((i) => i.title === "No-space current")?.agentId,
+      ).toBeNull();
+      expect(perSpaceMode.spaces.find((s) => s.space === null)?.itemsDoneByAgents).toBe(0);
+
+      // 3. Global Agents = disabled (everything redacted across Metrics & Weekly review page!)
+      core.setModuleConfig("agents", { globalMode: "disabled" });
+      const disabledSummary = summarize();
+      expect(disabledSummary.total).toMatchObject({ itemsDone: 3, itemsDoneByAgents: 0 });
+      expect(disabledSummary.before).toMatchObject({ itemsDone: 2, itemsDoneByAgents: 0 });
+      expect(disabledSummary.days.every((d) => d.itemsDoneByAgents === 0)).toBe(true);
+      expect(disabledSummary.spaces.every((s) => s.itemsDoneByAgents === 0)).toBe(true);
+      expect(disabledSummary.doneItems.every((i) => i.agentId === null)).toBe(true);
+
+      const review = core.getWeeklyReview({ date: TODAY, week: "this" });
+      expect(review.done.total.itemsDoneByAgents).toBe(0);
+      expect(review.done.doneItems.every((i) => i.agentId === null)).toBe(true);
+
+      const weeklyPage = core.writeWeeklyPage({ date: TODAY, week: "this" }).page;
+      expect(weeklyPage.contentMd).not.toContain("Claude Code");
+      expect(weeklyPage.contentMd).not.toContain("by agents");
+      expect(weeklyPage.contentMd).not.toContain("by an agent");
+    });
   });
 });

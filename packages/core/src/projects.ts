@@ -9,6 +9,7 @@ import {
   getLocalDateKey,
   isDateKey,
   isProjectSpace,
+  isValidOrderKey,
   mondayOf,
   PROJECT_UPCOMING_DAYS,
   type Project,
@@ -343,6 +344,9 @@ export function createProject(
     const now = ctx.nowIso();
     const slug = generateUniqueProjectSlug(ctx, space.id, input.name);
 
+    if (input.position !== undefined && !isValidOrderKey(input.position)) {
+      throw new B4WorkError("VALIDATION", "Invalid order key.");
+    }
     let position = input.position;
     if (!position) {
       const lastPosRow = ctx.conn.db
@@ -352,7 +356,29 @@ export function createProject(
            ORDER BY position DESC LIMIT 1`,
         )
         .get(space.id) as { position: string } | undefined;
-      position = generateOrderKeyBetween(lastPosRow?.position ?? null, null);
+      const lastPos = lastPosRow?.position ?? null;
+      if (lastPos === null || isValidOrderKey(lastPos)) {
+        try {
+          position = generateOrderKeyBetween(lastPos, null);
+        } catch {
+          // Fall through to clean rebalance below
+        }
+      }
+      if (!position) {
+        const rows = ctx.conn.db
+          .prepare(
+            `SELECT id FROM projects
+             WHERE space_id = ? AND deleted_at IS NULL
+             ORDER BY (archived_at IS NOT NULL) ASC, position ASC, created_at ASC, rowid ASC`,
+          )
+          .all(space.id) as Array<{ id: string }>;
+        const keys = generateOrderKeysBetween(null, null, rows.length + 1);
+        const updatePos = ctx.conn.db.prepare("UPDATE projects SET position = ? WHERE id = ?");
+        for (let i = 0; i < rows.length; i += 1) {
+          updatePos.run(keys[i] as string, (rows[i] as { id: string }).id);
+        }
+        position = keys[rows.length] as string;
+      }
     }
 
     const project: Project = {
@@ -471,9 +497,14 @@ export function updateProject(
         patchAfter.targetDate = patch.targetDate;
       }
     }
-    if (patch.position !== undefined && patch.position !== existing.position) {
-      patchBefore.position = existing.position;
-      patchAfter.position = patch.position;
+    if (patch.position !== undefined) {
+      if (!isValidOrderKey(patch.position)) {
+        throw new B4WorkError("VALIDATION", "Invalid order key.");
+      }
+      if (patch.position !== existing.position) {
+        patchBefore.position = existing.position;
+        patchAfter.position = patch.position;
+      }
     }
     if (patch.archivedAt !== undefined) {
       if (options.actor?.type === "agent" && !options.humanApproved) {
@@ -905,8 +936,6 @@ export function listProjectsOverview(
   const doneItemsLast7 = listDoneItems(ctx, {
     from: shiftDateKey(dateKey, -6),
     to: dateKey,
-    spaceId: null,
-    ...(options.agentSpaceScope ? { agentSpaceScope: options.agentSpaceScope } : {}),
   });
   const doneLast7BySpace = new Map<string, number>();
   const doneLast7ByProject = new Map<string, number>();
@@ -918,10 +947,11 @@ export function listProjectsOverview(
   if (activeSpaceProjects.length > 0 && doneItemsLast7.length > 0) {
     const doneProjectRows = ctx.conn.db
       .prepare(
-        `SELECT id, project_id
-         FROM items
-         WHERE project_id IS NOT NULL
-           AND id IN (SELECT value FROM json_each(?))`,
+        `SELECT i.id, COALESCE(i.project_id, parent.project_id) AS project_id
+         FROM items i
+         LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+         WHERE COALESCE(i.project_id, parent.project_id) IS NOT NULL
+           AND i.id IN (SELECT value FROM json_each(?))`,
       )
       .all(JSON.stringify(doneItemsLast7.map((it) => it.id))) as Array<{
       id: string;
