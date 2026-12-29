@@ -1473,6 +1473,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ...(itemEffects?.archivedBecauseNoCanceledStatus
           ? { archivedBecauseNoCanceledStatus: true }
           : {}),
+        ...(itemEffects?.lastOccurrence ? { lastOccurrence: true } : {}),
         ...(itemEffects?.textEdit ? { textEdit: itemEffects.textEdit } : {}),
         ...(pageEffects?.textEdit ? { textEdit: pageEffects.textEdit } : {}),
         ...((pageEffects?.refactoredPages ?? 0) > 0
@@ -2522,6 +2523,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
       ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
+      ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
     });
   });
 
@@ -2581,6 +2583,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
       ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
+      ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
     });
   });
 
@@ -3172,6 +3175,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       afterSeq: c.req.query("afterSeq") || undefined,
       actorType: c.req.query("actorType") || undefined,
       entityType: c.req.query("entityType") || undefined,
+      threadId: c.req.query("threadId") || undefined,
+      batchId: c.req.query("batchId") || undefined,
       q: c.req.query("q") || undefined,
     });
     const events = core.listEvents({
@@ -3179,6 +3184,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       afterSeq: parsed.afterSeq,
       actorType: parsed.actorType,
       entityType: parsed.entityType,
+      threadId: parsed.threadId,
+      batchId: parsed.batchId,
       q: parsed.q,
     });
     return c.json({ events });

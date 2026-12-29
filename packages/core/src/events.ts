@@ -4,6 +4,7 @@ import {
   type ActorType,
   type AgentBatchSummary,
   type BatchCommentSummary,
+  type BatchEventEntry,
   type BatchUndoSkippedItem,
   BUILTIN_SMART_VIEW_BY_ID,
   type EventLogEntry,
@@ -14,11 +15,12 @@ import {
   type RedactEventResult,
   readSavedViews,
   type SlimEventNotification,
+  type StatusGroup,
   type UndoBatchPreview,
   type UndoBatchResult,
 } from "@b4work/contracts";
 import { foldText } from "@b4work/contracts/searchWords";
-import { countOf } from "@b4work/contracts/words";
+import { capitalize, countOf } from "@b4work/contracts/words";
 import { readBackupAwareness } from "./backup.ts";
 import { applyCommentFieldMap, getItemCommentRaw } from "./comments.ts";
 import {
@@ -30,7 +32,14 @@ import {
 import { applyCycleFieldMap, getCycleRaw } from "./cycles.ts";
 import { scrubSqliteStorage } from "./db.ts";
 import { B4WorkError } from "./errors.ts";
-import { FIELD_LABELS, NOT_IN_HISTORY } from "./fieldChanges.ts";
+import {
+  describeEventChanges,
+  FIELD_LABELS,
+  loadHistoryParentTitles,
+  NOT_IN_HISTORY,
+  nameLookup,
+  subtaskStatusLookup,
+} from "./fieldChanges.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
 import { applyFocusSessionFieldMap, getFocusSessionRaw } from "./focus.ts";
 import { applyHabitFieldMap, getHabitRaw } from "./habits.ts";
@@ -160,6 +169,8 @@ export function listEvents(
     beforeSeq?: number;
     actorType?: ActorType;
     entityType?: string;
+    threadId?: string;
+    batchId?: string;
     q?: string;
   } = {},
 ): EventLogEntry[] {
@@ -182,6 +193,14 @@ export function listEvents(
   if (options.entityType?.trim()) {
     clauses.push("entity_type = ?");
     params.push(options.entityType.trim());
+  }
+  if (options.threadId?.trim()) {
+    clauses.push("thread_id = ?");
+    params.push(options.threadId.trim());
+  }
+  if (options.batchId?.trim()) {
+    clauses.push("batch_id = ?");
+    params.push(options.batchId.trim());
   }
   const rawQ = options.q?.trim() ?? "";
   if (rawQ) {
@@ -306,7 +325,8 @@ export function listBatches(
     else eventsByBatchId.set(row.batch_id, [row]);
   }
 
-  // When filtering by spaceId, batch-resolve entity -> space_id in at most 1 IN(...) query per entity type!
+  // Always resolve page -> space_id in 1 IN(...) query so clicking a page in What agents did opens it
+  // in the right Space; when filtering by spaceId, resolve all other entity types too (zero N+1).
   const itemSpaceById = new Map<string, string | null>();
   const commentSpaceById = new Map<string, string | null>();
   const pageSpaceById = new Map<string, string | null>();
@@ -316,6 +336,8 @@ export function listBatches(
   const fieldDefSpaceById = new Map<string, string | null>();
   const focusSpaceById = new Map<string, string | null>();
 
+  const collectIds = (type: string): string[] =>
+    Array.from(new Set(allEventRows.filter((r) => r.entity_type === type).map((r) => r.entity_id)));
   const loadSpaceMap = (
     ids: readonly string[],
     sqlBuilder: (placeholders: string) => string,
@@ -331,10 +353,14 @@ export function listBatches(
       for (const r of rows) target.set(r.id, r.space_id);
     }
   };
-  const collectIds = (type: string): string[] =>
-    Array.from(new Set(allEventRows.filter((r) => r.entity_type === type).map((r) => r.entity_id)));
 
-  // Always load item -> space_id (in 1 query per 400 IDs) so uniform batch summaries can name the Space
+  // Always load page -> space_id (for clickable page links in What agents did) and item -> space_id
+  // (for uniform batch summaries naming the Space) in 1 query per 400 IDs.
+  loadSpaceMap(
+    collectIds("page"),
+    (ph) => `SELECT id, space_id FROM pages WHERE id IN (${ph})`,
+    pageSpaceById,
+  );
   loadSpaceMap(
     collectIds("item"),
     (ph) => `SELECT id, space_id FROM items WHERE id IN (${ph})`,
@@ -349,11 +375,11 @@ export function listBatches(
       }>
     ).map((r) => [r.id, r.name]),
   );
-  const statusGroupById = new Map<string, string>(
+  const statusGroupById = new Map<string, StatusGroup>(
     (
       ctx.conn.db.prepare('SELECT id, "group" FROM statuses').all() as Array<{
         id: string;
-        group: string;
+        group: StatusGroup;
       }>
     ).map((r) => [r.id, r.group]),
   );
@@ -373,11 +399,6 @@ export function listBatches(
       (ph) =>
         `SELECT c.id, i.space_id FROM item_comments c JOIN items i ON i.id = c.item_id WHERE c.id IN (${ph})`,
       commentSpaceById,
-    );
-    loadSpaceMap(
-      collectIds("page"),
-      (ph) => `SELECT id, space_id FROM pages WHERE id IN (${ph})`,
-      pageSpaceById,
     );
     loadSpaceMap(
       collectIds("cycle"),
@@ -406,38 +427,69 @@ export function listBatches(
     );
   }
 
-  const summaries: AgentBatchSummary[] = [];
-  const closingCommentRefs: Array<{ batchIndex: number; commentId: string; itemId: string }> = [];
+  const nameOf = nameLookup(ctx);
+  const subtaskNameOf = subtaskStatusLookup(ctx, nameOf);
+
+  const selectedBatches: Array<{
+    bRow: { batch_id: string; max_seq: number };
+    eventRows: EventRow[];
+    mapped: EventLogEntry[];
+  }> = [];
 
   for (const bRow of batchIdRows) {
-    if (summaries.length >= limit) break;
+    if (selectedBatches.length >= limit) break;
     const eventRows = eventsByBatchId.get(bRow.batch_id) ?? [];
 
     if (eventRows.length === 0) continue;
     const mapped = eventRows.map((r) => mapEventRow(r, undoneSeqs));
     if (options.spaceId) {
+      const targetSpaceId = options.spaceId;
       const touchesSpace = mapped.some((ev) => {
-        if (ev.entityType === "space" && ev.entityId === options.spaceId) return true;
-        if (ev.entityType === "item") return itemSpaceById.get(ev.entityId) === options.spaceId;
-        if (ev.entityType === "comment") {
-          return commentSpaceById.get(ev.entityId) === options.spaceId;
+        if (ev.entityType === "space" && ev.entityId === targetSpaceId) return true;
+        if (ev.entityType === "item") {
+          return (
+            itemSpaceById.get(ev.entityId) === targetSpaceId ||
+            ev.patchBefore?.spaceId === targetSpaceId ||
+            ev.patchAfter?.spaceId === targetSpaceId
+          );
         }
-        if (ev.entityType === "page") return pageSpaceById.get(ev.entityId) === options.spaceId;
-        if (ev.entityType === "cycle") return cycleSpaceById.get(ev.entityId) === options.spaceId;
-        if (ev.entityType === "label") return labelSpaceById.get(ev.entityId) === options.spaceId;
+        if (ev.entityType === "comment") {
+          return commentSpaceById.get(ev.entityId) === targetSpaceId;
+        }
+        if (ev.entityType === "page") {
+          return (
+            pageSpaceById.get(ev.entityId) === targetSpaceId ||
+            ev.patchBefore?.spaceId === targetSpaceId ||
+            ev.patchAfter?.spaceId === targetSpaceId
+          );
+        }
+        if (ev.entityType === "cycle") return cycleSpaceById.get(ev.entityId) === targetSpaceId;
+        if (ev.entityType === "label") return labelSpaceById.get(ev.entityId) === targetSpaceId;
         if (ev.entityType === "habit" || ev.entityType === "habit_entries") {
-          return habitSpaceById.get(ev.entityId) === options.spaceId;
+          return habitSpaceById.get(ev.entityId) === targetSpaceId;
         }
         if (ev.entityType === "field_def") {
-          return fieldDefSpaceById.get(ev.entityId) === options.spaceId;
+          return fieldDefSpaceById.get(ev.entityId) === targetSpaceId;
         }
         if (ev.entityType === "focus_session") {
-          return focusSpaceById.get(ev.entityId) === options.spaceId;
+          return focusSpaceById.get(ev.entityId) === targetSpaceId;
         }
         return false;
       });
       if (!touchesSpace) continue;
     }
+    selectedBatches.push({ bRow, eventRows, mapped });
+  }
+
+  const parentTitles = loadHistoryParentTitles(
+    ctx,
+    selectedBatches.flatMap((entry) => entry.mapped),
+  );
+
+  const summaries: AgentBatchSummary[] = [];
+  const closingCommentRefs: Array<{ batchIndex: number; commentId: string; itemId: string }> = [];
+
+  for (const { bRow, eventRows, mapped } of selectedBatches) {
     const first = mapped[0];
     const last = mapped[mapped.length - 1];
     if (!first || !last) continue;
@@ -508,6 +560,43 @@ export function listBatches(
         }
       }
     }
+    const events: BatchEventEntry[] = mapped.map((ev) => {
+      // Compute History-style field diffs BEFORE trimming large page/comment text fields!
+      const changes = ev.redacted ? [] : describeEventChanges(ctx, ev, nameOf, subtaskNameOf);
+      const parentTitle = parentTitles.get(ev.id);
+      const undoEventId = ev.isUndone ? (activeUndoIdByTargetSeq.get(ev.seq) ?? null) : null;
+      const pageSpaceId =
+        ev.entityType === "page"
+          ? pageSpaceById.has(ev.entityId)
+            ? (pageSpaceById.get(ev.entityId) ?? null)
+            : typeof ev.patchAfter?.spaceId === "string"
+              ? ev.patchAfter.spaceId
+              : null
+          : undefined;
+      const trimPatch = (p: Record<string, unknown> | null) => {
+        if (!p) return p;
+        if (
+          ev.entityType === "page" ||
+          ev.entityType === "page_template" ||
+          ev.entityType === "comment"
+        ) {
+          return omitLargeStrings(p);
+        }
+        if (ev.entityType === "habit_entries" && Array.isArray(p.entries)) {
+          return { present: Boolean(p.present), entryCount: p.entries.length };
+        }
+        return p;
+      };
+      return {
+        ...ev,
+        patchBefore: trimPatch(ev.patchBefore),
+        patchAfter: trimPatch(ev.patchAfter),
+        changes,
+        ...(parentTitle ? { parentTitle } : {}),
+        ...(pageSpaceId !== undefined ? { spaceId: pageSpaceId } : {}),
+        ...(undoEventId ? { undoEventId } : {}),
+      };
+    });
     summaries.push({
       batchId: bRow.batch_id,
       actorType: first.actorType,
@@ -526,27 +615,7 @@ export function listBatches(
       firstCreatedAt: first.createdAt,
       lastCreatedAt: last.createdAt,
       ...(undoPreview ? { undoPreview } : {}),
-      events: mapped.map((ev) => {
-        const trimPatch = (p: Record<string, unknown> | null) => {
-          if (!p) return p;
-          if (
-            ev.entityType === "page" ||
-            ev.entityType === "page_template" ||
-            ev.entityType === "comment"
-          ) {
-            return omitLargeStrings(p);
-          }
-          if (ev.entityType === "habit_entries" && Array.isArray(p.entries)) {
-            return { present: Boolean(p.present), entryCount: p.entries.length };
-          }
-          return p;
-        };
-        return {
-          ...ev,
-          patchBefore: trimPatch(ev.patchBefore),
-          patchAfter: trimPatch(ev.patchAfter),
-        };
-      }),
+      events,
     });
   }
 
@@ -1461,6 +1530,29 @@ function formatNonUndoableSummary(eventSummary: string): string {
   return `“${cleaned}” can’t be undone with ⌘Z`;
 }
 
+type BatchSummaryBucket =
+  | "deleted"
+  | "canceled"
+  | "finished"
+  | "archived"
+  | "added"
+  | "restored"
+  | "reopened"
+  | "changed"
+  | "commented";
+
+const BATCH_SUMMARY_ORDER: ReadonlyArray<{ bucket: BatchSummaryBucket; verb: string }> = [
+  { bucket: "deleted", verb: "deleted" },
+  { bucket: "canceled", verb: "canceled" },
+  { bucket: "finished", verb: "finished" },
+  { bucket: "archived", verb: "archived" },
+  { bucket: "added", verb: "added" },
+  { bucket: "restored", verb: "restored" },
+  { bucket: "reopened", verb: "reopened" },
+  { bucket: "changed", verb: "changed" },
+  { bucket: "commented", verb: "commented on" },
+];
+
 interface BatchSummaryRow {
   summary: string;
   actorType?: string;
@@ -1475,7 +1567,7 @@ interface BatchSummaryRow {
 interface BatchSummaryLookup {
   itemSpaceById?: ReadonlyMap<string, string | null>;
   spaceNameById?: ReadonlyMap<string, string>;
-  statusGroupById?: ReadonlyMap<string, string>;
+  statusGroupById?: ReadonlyMap<string, StatusGroup>;
   habitTitleById?: ReadonlyMap<string, string>;
 }
 
@@ -1484,7 +1576,7 @@ type UniformItemUpdateKind =
 
 function classifyUniformItemUpdate(
   row: BatchSummaryRow,
-  statusGroupById?: ReadonlyMap<string, string>,
+  statusGroupById?: ReadonlyMap<string, StatusGroup>,
 ): UniformItemUpdateKind | null {
   if (row.entityType !== "item" || row.action !== "item.updated" || !row.patchAfter) return null;
   const before = row.patchBefore;
@@ -1522,6 +1614,81 @@ function classifyUniformItemUpdate(
     return "schedule";
   }
   return null;
+}
+
+function classifyBatchSummaryRow(
+  row: BatchSummaryRow,
+  statusGroupById?: ReadonlyMap<string, StatusGroup>,
+): BatchSummaryBucket {
+  const { action, entityType, summary, patchBefore, patchAfter } = row;
+  if (action?.endsWith(".deleted") || summary.startsWith("Deleted ")) {
+    return "deleted";
+  }
+  if (entityType === "comment" || action?.startsWith("comment.")) {
+    return "commented";
+  }
+  if (
+    /^(Commented on |Asked on |Handed off |Replied on |Approved |Edited comment on )/.test(summary)
+  ) {
+    return "commented";
+  }
+  if (
+    summary.startsWith("Canceled ") ||
+    (entityType === "item" &&
+      action === "item.updated" &&
+      typeof patchAfter?.statusId === "string" &&
+      statusGroupById?.get(patchAfter.statusId) === "canceled")
+  ) {
+    return "canceled";
+  }
+  if (
+    summary.startsWith("Archived ") ||
+    (entityType === "item" &&
+      action === "item.updated" &&
+      typeof patchAfter?.archivedAt === "string" &&
+      patchAfter.archivedAt.length > 0 &&
+      !patchBefore?.archivedAt)
+  ) {
+    return "archived";
+  }
+  if (
+    summary.startsWith("Finished ") ||
+    (entityType === "item" &&
+      action === "item.updated" &&
+      typeof patchAfter?.completedAt === "string" &&
+      patchAfter.completedAt.length > 0 &&
+      !patchBefore?.completedAt) ||
+    (entityType === "cycle" && patchAfter?.status === "completed")
+  ) {
+    return "finished";
+  }
+  if (
+    (action?.endsWith(".created") && entityType !== "proposal") ||
+    /^(Created |Added )/.test(summary)
+  ) {
+    return "added";
+  }
+  if (
+    action?.endsWith(".restored") ||
+    summary.startsWith("Restored ") ||
+    summary.startsWith("Brought ") ||
+    (entityType === "item" &&
+      action === "item.updated" &&
+      patchAfter?.archivedAt === null &&
+      typeof patchBefore?.archivedAt === "string")
+  ) {
+    return "restored";
+  }
+  if (
+    summary.startsWith("Reopened ") ||
+    (entityType === "item" &&
+      action === "item.updated" &&
+      patchAfter?.completedAt === null &&
+      typeof patchBefore?.completedAt === "string")
+  ) {
+    return "reopened";
+  }
+  return "changed";
 }
 
 function uniformSpaceSuffix(
@@ -1574,101 +1741,134 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
     first.summary.startsWith("Deleted subtask") ||
     /^(Deleted (the )?(label|status|cycle) |Merged )/.test(last.summary);
   if (isLast) return last.summary;
+
+  // Exclude approval audit rows when real entity changes are present in the same batch
+  const entityRows = rows.filter(
+    (r) => r.entityType !== "proposal" && !r.action?.startsWith("proposal."),
+  );
+  if (entityRows.length === 0) {
+    return rows.length === 1 ? first.summary : `${first.summary} (+${rows.length - 1} more)`;
+  }
+  if (entityRows.length === 1) {
+    return entityRows[0]?.summary ?? first.summary;
+  }
+
+  const firstEntity = entityRows[0];
+  const secondEntity = entityRows[1];
+  if (!firstEntity || !secondEntity) return first.summary;
+
   // Replying, approving, or handing off updates the item first, then adds the comment that says what happened
   if (
-    rows.length === 2 &&
-    first.summary.startsWith("Updated ") &&
-    /^(Replied on |Approved |Handed off )/.test(last.summary)
+    entityRows.length === 2 &&
+    (firstEntity.action === "item.updated" ||
+      /^(Updated|Changed|Finished|Reopened|Moved|Planned|Put off|Renamed|Archived|Canceled|Brought) /.test(
+        firstEntity.summary,
+      )) &&
+    /^(Replied on |Approved |Handed off )/.test(secondEntity.summary)
   ) {
-    return last.summary;
+    return secondEntity.summary;
   }
-  // Completing a repeating item creates the next occurrence (and its subtasks) in the same batch
-  const updatedMatch = /^Updated "(.+)"$/.exec(first.summary);
-  const second = rows[1];
-  if (updatedMatch && second && second.summary === `Created task "${updatedMatch[1]}"`) {
-    const extraSubtasks = rows.length - 2;
-    return extraSubtasks > 0
-      ? `Completed "${updatedMatch[1]}" and its next occurrence (${countOf(extraSubtasks, "subtask")})`
-      : `Completed "${updatedMatch[1]}" and its next occurrence`;
-  }
-  // When a batch holds multiple changes of the exact same kind (ignoring a trailing proposal
-  // execution marker), summarize what actually happened instead of `Updated "Item 1" (+59 more)`.
-  const nonApproval = rows.filter((r) => r.action !== "proposal.executed");
-  const effective = nonApproval.length > 0 ? nonApproval : rows;
-  if (
-    effective.length > 1 &&
-    effective[0]?.summary.startsWith('Archived "') &&
-    effective.every((r) => r.summary.startsWith('Archived "') || r.summary.startsWith('Updated "'))
-  ) {
-    const archivedTop = effective.filter((r) => r.summary.startsWith('Archived "')).length;
-    const extra = effective.length - archivedTop;
-    const inSpace = uniformSpaceSuffix(effective, lookup);
-    return extra > 0
-      ? `Archived ${countOf(archivedTop, "item")} and ${countOf(extra, "subtask")}${inSpace}`
-      : `Archived ${countOf(archivedTop, "item")}${inSpace}`;
-  }
-  if (effective.length >= 2) {
-    const kinds = effective.map((row) => classifyUniformItemUpdate(row, lookup?.statusGroupById));
-    const firstKind = kinds[0];
-    if (firstKind !== null && kinds.every((k) => k === firstKind)) {
-      const count = countOf(effective.length, "item");
-      const inSpace = uniformSpaceSuffix(effective, lookup);
-      switch (firstKind) {
-        case "archive":
-          return `Archived ${count}${inSpace}`;
-        case "unarchive":
-          return `Brought ${count} back from the archive${inSpace}`;
-        case "complete":
-          return `Finished ${count}${inSpace}`;
-        case "reopen":
-          return `Reopened ${count}${inSpace}`;
-        case "cancel":
-          return `Canceled ${count}${inSpace}`;
-        case "later":
-          return `Put ${count} off to Later${inSpace}`;
-        case "schedule":
-          return `Planned ${count}${inSpace}`;
-        case "move": {
-          const dests = new Set(
-            effective.map((r) => (r.patchAfter?.spaceId as string | null | undefined) ?? null),
-          );
-          if (dests.size === 1) {
-            const [destId] = dests;
-            if (destId === null) return `Took ${count} out of their Space`;
-            if (destId) {
-              const destName = lookup?.spaceNameById?.get(destId);
-              if (destName) return `Moved ${count} to ${destName}`;
-            }
-          }
-          return `Moved ${count}`;
-        }
-      }
-    }
 
-    if (effective.every((r) => r.entityType === "item" && r.action === "item.deleted")) {
-      return `Deleted ${countOf(effective.length, "item")}${uniformSpaceSuffix(effective, lookup)}`;
-    }
-    if (
-      effective.every(
-        (r) => r.entityType === "item" && r.action === "item.created" && !r.patchAfter?.parentId,
-      )
-    ) {
-      return `Added ${countOf(effective.length, "item")}${uniformSpaceSuffix(effective, lookup)}`;
-    }
-    if (effective.every((r) => r.entityType === "habit" && r.action === "habit.logged")) {
-      const habitIds = new Set(effective.map((r) => r.entityId));
-      const states = new Set(effective.map((r) => Boolean(r.patchAfter?.completed)));
-      if (habitIds.size === 1 && states.size === 1) {
-        const [habitId] = habitIds;
-        const [done] = states;
-        const title = habitId ? lookup?.habitTitleById?.get(habitId) : undefined;
-        if (title) {
-          return `${done ? "Checked off" : "Unchecked"} "${title}" for ${countOf(effective.length, "day")}`;
+  // Completing a repeating item creates the next occurrence (and its subtasks) in the same batch
+  const completedMatch = /^(?:Finished|Updated) "(.+)"$/.exec(firstEntity.summary);
+  if (completedMatch && secondEntity.summary === `Created task "${completedMatch[1]}"`) {
+    const extraSubtasks = entityRows.filter(
+      (r, index) => index >= 2 && r.action !== "today.reordered",
+    ).length;
+    return extraSubtasks > 0
+      ? `Completed "${completedMatch[1]}" and its next occurrence (${countOf(extraSubtasks, "subtask")})`
+      : `Completed "${completedMatch[1]}" and its next occurrence`;
+  }
+  // First check uniform batches (every entity change of one kind) so we can state what happened
+  // and name the Space/habit plainly ("Archived 60 items in Workshop", "Checked off ... for 3 days").
+  const kinds = entityRows.map((row) => classifyUniformItemUpdate(row, lookup?.statusGroupById));
+  const firstKind = kinds[0];
+  if (firstKind !== null && kinds.every((k) => k === firstKind)) {
+    const count = countOf(entityRows.length, "item");
+    const inSpace = uniformSpaceSuffix(entityRows, lookup);
+    switch (firstKind) {
+      case "archive":
+        return `Archived ${count}${inSpace}`;
+      case "unarchive":
+        return `Brought ${count} back from the archive${inSpace}`;
+      case "complete":
+        return `Finished ${count}${inSpace}`;
+      case "reopen":
+        return `Reopened ${count}${inSpace}`;
+      case "cancel":
+        return `Canceled ${count}${inSpace}`;
+      case "later":
+        return `Put ${count} off to Later${inSpace}`;
+      case "schedule":
+        return `Planned ${count}${inSpace}`;
+      case "move": {
+        const dests = new Set(
+          entityRows.map((r) => (r.patchAfter?.spaceId as string | null | undefined) ?? null),
+        );
+        if (dests.size === 1) {
+          const [destId] = dests;
+          if (destId === null) return `Took ${count} out of their Space`;
+          if (destId) {
+            const destName = lookup?.spaceNameById?.get(destId);
+            if (destName) return `Moved ${count} to ${destName}`;
+          }
         }
+        return `Moved ${count}`;
       }
     }
   }
-  return rows.length === 1 ? first.summary : `${first.summary} (+${rows.length - 1} more)`;
+
+  // Redo summaries only carry summary strings (without patches); keep uniform archives plain.
+  if (entityRows.every((r) => r.summary.startsWith('Archived "'))) {
+    return `Archived ${countOf(entityRows.length, "item")}${uniformSpaceSuffix(entityRows, lookup)}`;
+  }
+
+  if (entityRows.every((r) => r.entityType === "item" && r.action === "item.deleted")) {
+    return `Deleted ${countOf(entityRows.length, "item")}${uniformSpaceSuffix(entityRows, lookup)}`;
+  }
+  if (
+    entityRows.every(
+      (r) => r.entityType === "item" && r.action === "item.created" && !r.patchAfter?.parentId,
+    )
+  ) {
+    return `Added ${countOf(entityRows.length, "item")}${uniformSpaceSuffix(entityRows, lookup)}`;
+  }
+  if (entityRows.every((r) => r.entityType === "habit" && r.action === "habit.logged")) {
+    const habitIds = new Set(entityRows.map((r) => r.entityId));
+    const states = new Set(entityRows.map((r) => Boolean(r.patchAfter?.completed)));
+    if (habitIds.size === 1 && states.size === 1) {
+      const [habitId] = habitIds;
+      const [done] = states;
+      const title = habitId ? lookup?.habitTitleById?.get(habitId) : undefined;
+      if (title) {
+        return `${done ? "Checked off" : "Unchecked"} "${title}" for ${countOf(entityRows.length, "day")}`;
+      }
+    }
+  }
+
+  // Otherwise summarize mixed batches in disappearance-first order (#144).
+  const counts: Record<BatchSummaryBucket, number> = {
+    deleted: 0,
+    canceled: 0,
+    finished: 0,
+    archived: 0,
+    added: 0,
+    restored: 0,
+    reopened: 0,
+    changed: 0,
+    commented: 0,
+  };
+  for (const row of entityRows) {
+    counts[classifyBatchSummaryRow(row, lookup?.statusGroupById)] += 1;
+  }
+
+  const parts = BATCH_SUMMARY_ORDER.filter(({ bucket }) => counts[bucket] > 0).map(
+    ({ bucket, verb }) => `${verb} ${counts[bucket]}`,
+  );
+  if (parts.length === 0) {
+    return `${firstEntity.summary} (+${entityRows.length - 1} more)`;
+  }
+  return capitalize(parts.join(", "));
 }
 
 /**
@@ -1762,7 +1962,19 @@ export function undoLatestUserAction(
 
         const summaryRows = (
           isApproval ? batchRows.filter((r) => r.action === row.action) : batchRows
-        ).map((r) => ({ summary: r.summary, actorType: r.actor_type, actorId: r.actor_id }));
+        ).map((r) => ({
+          summary: r.summary,
+          action: r.action,
+          entityType: r.entity_type,
+          actorType: r.actor_type,
+          actorId: r.actor_id,
+          patchBefore: r.patch_before_json
+            ? safeJsonParse<Record<string, unknown> | null>(r.patch_before_json, null)
+            : null,
+          patchAfter: r.patch_after_json
+            ? safeJsonParse<Record<string, unknown> | null>(r.patch_after_json, null)
+            : null,
+        }));
         const summary = summarizeBatch(summaryRows);
         try {
           const res = undoBatch(ctx, row.batch_id, options);

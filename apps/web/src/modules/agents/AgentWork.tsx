@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { BulkChangeList, useBulkChanges } from "../../history/BulkChanges.tsx";
+import { useAgentsLastVisit } from "../../lib/agentVisit.ts";
 import { api } from "../../lib/api.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useT3 } from "../../lib/t3.ts";
@@ -55,6 +56,11 @@ export function AgentWork(props: {
     [withAgentsItems, unreadAnswerIds],
   );
   const changes = useBulkChanges({ actorType: "agent", spaceId });
+  const lastVisit = useAgentsLastVisit({
+    spaceId,
+    isLoaded: Boolean(changes.data),
+    latestAt: changes.data?.batches[0]?.lastCreatedAt ?? null,
+  });
   const hasRules = Boolean(useRules(spaceId).data?.standingOrders.length);
   const actions = useItemActions();
   const { openPage } = useOpenPage({ bootstrap, spaceId: spaceId ?? null, tabSpaceId: spaceId });
@@ -145,6 +151,7 @@ export function AgentWork(props: {
           <BulkChangeList
             found={changes}
             empty="Nothing yet."
+            newSince={lastVisit}
             onOpenItem={onOpenItem}
             onOpenPage={(id, pageSpaceId) => openPage({ id, spaceId: pageSpaceId ?? null })}
           />

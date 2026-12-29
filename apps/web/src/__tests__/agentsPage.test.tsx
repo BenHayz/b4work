@@ -1200,7 +1200,7 @@ describe("the Agents page", () => {
       showPage();
       await screen.findByText("Nothing needs you right now.");
       expect(screen.getByText(/^Nothing right now\. To give an item to an agent, /)).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Undo all: Added the invoices" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Undo: Added the invoices" })).toBeTruthy();
       expect(screen.getByRole("link", { name: "Connect an agent" })).toBeTruthy();
       expect(screen.queryByText("Approved for you")).toBeNull();
     });

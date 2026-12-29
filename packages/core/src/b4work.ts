@@ -461,6 +461,8 @@ export class B4WorkCore {
       afterSeq?: number;
       actorType?: ActorType;
       entityType?: string;
+      threadId?: string;
+      batchId?: string;
       q?: string;
     } = {},
   ): EventLogEntry[] {
@@ -1634,7 +1636,7 @@ export class B4WorkCore {
   submitProposal(
     input: CreateProposalInput,
     executor: (proposal: Proposal, execOptions: MutationOptions) => unknown,
-    options: MutationOptions = {},
+    options: proposalsDomain.SubmitProposalOptions = {},
   ): proposalsDomain.SubmitProposalResult {
     return proposalsDomain.submitProposal(this.ctx, input, executor, options);
   }
@@ -1649,6 +1651,7 @@ export class B4WorkCore {
     batchId: string;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
+    lastOccurrence?: boolean;
     changesNote?: string;
     addedCount?: number;
     proposedCount?: number;

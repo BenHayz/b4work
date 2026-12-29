@@ -72,8 +72,8 @@ export const queryKeys = {
   search: (text: string, opts: object) => ["search", text, opts] as const,
   searchResults: (ids: readonly string[]) => ["search", "results", ids] as const,
   events: () => ["events"] as const,
-  history: (actorType: string, entityType: string, q: string) =>
-    ["events", "history", actorType, entityType, q] as const,
+  history: (actorType: string, entityType: string, q: string, threadId = "", batchId = "") =>
+    ["events", "history", actorType, entityType, q, threadId, batchId] as const,
   trashPrefix: ["trash"] as const,
   trash: (entityType: string, q: string) => ["trash", entityType, q] as const,
   batches: (actorType?: string) => ["batches", actorType ?? "all"] as const,
