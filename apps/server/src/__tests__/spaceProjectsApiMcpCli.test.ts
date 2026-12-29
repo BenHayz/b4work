@@ -203,7 +203,7 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       expect(allListed.projects.map((p) => p.name)).toContain("Tax prep");
       expect(allListed.projects.map((p) => p.name)).not.toContain("Secret plan");
       expect(await agent.fail("create_project", { space: "Private", name: "Leak test" })).toContain(
-        "Agents",
+        'There is no Space called "Private" that agents can use.',
       );
       expect(await agent.fail("list_items", { project: secretProj.id })).toContain("no project");
 

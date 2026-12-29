@@ -1,10 +1,10 @@
 import { readFileAddress } from "@b4work/contracts/files";
 import { wikiLinkAt } from "@b4work/contracts/wikiLinks";
 import { type Editor, getMarkRange, InputRule, Node } from "@tiptap/core";
-import { isAllowedUri, Link } from "@tiptap/extension-link";
+import { Link } from "@tiptap/extension-link";
 import type { Mark, Node as PageNode } from "@tiptap/pm/model";
 import { Plugin, TextSelection } from "@tiptap/pm/state";
-import { openFile } from "../lib/files.ts";
+import { isAllowedLinkHref, openFile, scrubUrlControlChars } from "../lib/files.ts";
 import { resolveShortcutKey } from "../lib/shortcuts.ts";
 import { readInline } from "./markdown/read.ts";
 
@@ -16,12 +16,13 @@ function readsAsLink(text: string): boolean {
 
 /** Opens a file, a site, or an email or phone app. Other addresses lead nowhere. */
 export function openAddress(address: string): boolean {
-  if (readFileAddress(address)) {
-    openFile(address);
+  const normalized = scrubUrlControlChars(address);
+  if (readFileAddress(normalized)) {
+    openFile(normalized);
     return true;
   }
-  if (!/^(?:https?:|mailto:|tel:)/i.test(address)) return false;
-  window.open(address, "_blank", "noopener,noreferrer");
+  if (!isAllowedLinkHref(normalized) || normalized.startsWith("#")) return false;
+  window.open(normalized, "_blank", "noopener,noreferrer");
   return true;
 }
 
@@ -79,6 +80,7 @@ export const WebLink = Link.extend({
 }).configure({
   openOnClick: false,
   markdownLinks: true,
+  isAllowedUri: (url) => isAllowedLinkHref(url),
   shouldAutoLink: readsAsLink,
   HTMLAttributes: { target: "_blank", rel: "noopener noreferrer", class: null },
 });
@@ -195,10 +197,10 @@ export function openLinkAtCursor(editor: Editor): boolean {
  * words, a new link shows its address. Addresses that run scripts are not possible.
  */
 export function saveWebLink(editor: Editor, address: string, words: string): boolean {
-  const isAnchor = address.startsWith("#") && address.trim().length > 1;
-  if (!address || (!isAnchor && !isAllowedUri(address))) return false;
+  const normalized = scrubUrlControlChars(address);
+  if (!isAllowedLinkHref(normalized)) return false;
   const { from, to } = linkAtCursor(editor)?.range ?? editor.state.selection;
-  const text = words || (from === to ? address.replace(/^(?:https?:\/\/|mailto:)/i, "") : "");
+  const text = words || (from === to ? normalized.replace(/^(?:https?:\/\/|mailto:)/i, "") : "");
   const chain = editor.chain().focus().setTextSelection({ from, to });
   if (text && text !== editor.state.doc.textBetween(from, to)) {
     chain.command(({ tr, state }) => {
@@ -209,7 +211,7 @@ export function saveWebLink(editor: Editor, address: string, words: string): boo
     });
   }
   return chain
-    .setLink({ href: address })
+    .setLink({ href: normalized })
     .command(({ tr }) => {
       tr.setSelection(TextSelection.create(tr.doc, tr.selection.to));
       return true;

@@ -495,12 +495,14 @@ describe("per-Space agent permission tiers (#117) and partial-workspace notices 
       );
 
       const hiddenItemErr = await agent.fail("get_item", { itemId: bookBlocker.id.slice(0, 8) });
-      expect(hiddenItemErr).toContain("Agents are switched off");
+      expect(hiddenItemErr).toBe(
+        `Error: There is no item with the ID ${bookBlocker.id.slice(0, 8)}.`,
+      );
       expect(hiddenItemErr).not.toContain("Books");
       expect(hiddenItemErr).not.toContain("Zebra cover");
 
       const hiddenPageErr = await agent.fail("get_page", { pageId: bookPage.id.slice(0, 8) });
-      expect(hiddenPageErr).toContain("Agents are switched off");
+      expect(hiddenPageErr).toBe(`Error: There is no page with the ID ${bookPage.id.slice(0, 8)}.`);
       expect(hiddenPageErr).not.toContain("Books");
       expect(hiddenPageErr).not.toContain("Reading list");
 

@@ -969,13 +969,10 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       "GET /api/spaces": [
         { path: "/api/spaces" },
         { path: "/api/spaces?archived=true" },
-        { path: "/api/spaces?name=Closed", expectClosedRefusal: true },
-        { path: `/api/spaces?name=${env.closed.slug}`, expectClosedRefusal: true },
-        { path: `/api/spaces?name=${env.closed.id.slice(0, 8)}`, expectGenericClosedRefusal: true },
-        {
-          path: `/api/spaces?archived=true&name=${env.archivedClosed.id.slice(0, 8)}`,
-          expectGenericClosedRefusal: true,
-        },
+        { path: "/api/spaces?name=Closed" },
+        { path: `/api/spaces?name=${env.closed.slug}` },
+        { path: `/api/spaces?name=${env.closed.id.slice(0, 8)}` },
+        { path: `/api/spaces?archived=true&name=${env.archivedClosed.id.slice(0, 8)}` },
       ],
       "GET /api/spaces/:id/overview": [
         { path: `/api/spaces/${env.open.id}/overview` },
@@ -1006,11 +1003,9 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: "/api/items?includeCompleted=true&includeArchived=true&includeCounts=true" },
         {
           path: `/api/items?idPrefix=${env.closedItem.id.slice(0, 8)}&includeCompleted=true&includeArchived=true`,
-          expectHiddenIdRefusal: true,
         },
         {
           path: `/api/items?idPrefix=${env.personalItem.id.slice(0, 8)}&includeCompleted=true&includeArchived=true`,
-          expectNoSpaceRefusalInPerSpace: true,
         },
         { path: `/api/items?titleContains=${CANARY}&includeCompleted=true&includeArchived=true` },
         {
@@ -1071,7 +1066,6 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/pages?q=${CANARY}&includeContent=true` },
         {
           path: `/api/pages?idPrefix=${env.closedPage.id.slice(0, 8)}&includeContent=true`,
-          expectHiddenIdRefusal: true,
         },
         {
           path: `/api/pages?spaceId=${env.closed.id}&includeContent=true`,
@@ -2526,14 +2520,14 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
 
           await use("get_space_context", { space: "Open" });
           expect(await fail("get_space_context", { space: "Closed" })).toContain(
-            "Agents are switched off in Closed.",
+            'There is no Space called "Closed" that agents can use.',
           );
 
           await use("list_items", { includeCompleted: true, archived: "also" });
           await use("list_items", { view: "Shared cross-space view" });
           await use("list_items", { view: "Archived" });
           expect(await fail("list_items", { space: "Closed" })).toContain(
-            "Agents are switched off in Closed.",
+            'There is no Space called "Closed" that agents can use.',
           );
           if (mode === "per_space") {
             expect(await fail("list_items", { space: null })).toContain(
@@ -2577,21 +2571,21 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           await use("get_item", { itemId: env.openBlockedByClosed.id, history: true });
           await use("get_item", { itemId: env.movedFromClosedToOpen.id, history: true });
           expect(await fail("get_item", { itemId: env.closedItem.id })).toContain(
-            "Agents are switched off",
+            `There is no item with the ID ${env.closedItem.id}`,
           );
           if (mode === "per_space") {
             expect(await fail("get_item", { itemId: env.personalItem.id })).toContain(
-              "outside of Spaces",
+              `There is no item with the ID ${env.personalItem.id}`,
             );
           }
 
           await use("list_pages");
           expect(await fail("list_pages", { space: "Closed" })).toContain(
-            "Agents are switched off in Closed.",
+            'There is no Space called "Closed" that agents can use.',
           );
           await use("get_page", { pageId: env.openPage.id });
           expect(await fail("get_page", { pageId: env.closedPage.id })).toContain(
-            "Agents are switched off",
+            `There is no page with the ID ${env.closedPage.id}`,
           );
           if (mode === "per_space") {
             expect(await fail("get_page", { dailyLog: "2026-12-24" })).toContain(
@@ -2601,13 +2595,13 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
 
           await use("list_habits", { from: "2026-12-21", to: "2026-12-27" });
           expect(await fail("list_habits", { space: "Closed" })).toContain(
-            "Agents are switched off in Closed.",
+            'There is no Space called "Closed" that agents can use.',
           );
 
           await use("list_projects");
           await use("list_projects", { space: "Open" });
           expect(await fail("list_projects", { space: "Closed" })).toContain(
-            "Agents are switched off in Closed.",
+            'There is no Space called "Closed" that agents can use.',
           );
 
           await use("list_proposals");
@@ -2637,14 +2631,14 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
 
           expect(
             await fail("create_project", { space: "Closed", name: "Sneaky project" }),
-          ).toContain("Agents are switched off in Closed.");
+          ).toContain('There is no Space called "Closed" that agents can use.');
           expect(
             await fail("update_project", {
               space: "Closed",
               project: env.closedProject.id,
               status: "paused",
             }),
-          ).toContain("Agents are switched off in Closed.");
+          ).toContain('There is no Space called "Closed" that agents can use.');
           expect(
             await fail("update_project", { project: env.closedProject.id, status: "paused" }),
           ).toContain("no project");
@@ -2654,9 +2648,9 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               input: { space: "Closed", project: env.closedProject.id },
               title: "Delete closed project",
             }),
-          ).toContain("Agents are switched off in Closed.");
+          ).toContain('There is no Space called "Closed" that agents can use.');
           expect(await fail("create_item", { space: "Closed", title: "Sneaky" })).toContain(
-            "Agents are switched off in Closed.",
+            'There is no Space called "Closed" that agents can use.',
           );
           expect(
             await fail("create_item", {
@@ -2665,43 +2659,43 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
                 { key: "closed-1", space: "Closed", title: "Closed step" },
               ],
             }),
-          ).toContain("Agents are switched off in Closed.");
+          ).toContain('There is no Space called "Closed" that agents can use.');
           expect(await fail("create_item", { copyOf: env.closedItem.id })).toContain(
-            "Agents are switched off",
+            `There is no item with the ID ${env.closedItem.id}`,
           );
           expect(
             await fail("update_item", { itemIds: [env.openItem.id], space: "Closed" }),
-          ).toContain("Agents are switched off in Closed.");
+          ).toContain('There is no Space called "Closed" that agents can use.');
           expect(
             await fail("update_item", { itemIds: [env.closedItem.id], priority: "low" }),
-          ).toContain("Agents are switched off");
+          ).toContain(`There is no item with the ID ${env.closedItem.id}`);
           expect(
             await fail("update_item", {
               itemIds: [env.closedItem.id],
               find: CANARY,
               replaceWith: "x",
             }),
-          ).toContain("Agents are switched off");
+          ).toContain(`There is no item with the ID ${env.closedItem.id}`);
           expect(
             await fail("add_comment", { itemId: env.closedItem.id, text: "Sneaky comment" }),
-          ).toContain("Agents are switched off");
+          ).toContain(`There is no item with the ID ${env.closedItem.id}`);
           expect(await fail("start_work", { itemId: env.closedItem.id })).toContain(
-            "Agents are switched off",
+            `There is no item with the ID ${env.closedItem.id}`,
           );
           expect(await fail("start_work", { itemId: env.openBlockedByClosed.id })).toContain(
             "an item that agents can't see",
           );
           expect(
             await fail("ask_human", { space: "Closed", title: "Sneaky", question: "Peek?" }),
-          ).toContain("Agents are switched off in Closed.");
+          ).toContain('There is no Space called "Closed" that agents can use.');
           expect(
             await fail("finish_work", { itemId: env.closedItem.id, summary: "Done" }),
-          ).toContain("Agents are switched off");
+          ).toContain(`There is no item with the ID ${env.closedItem.id}`);
           expect(
             await fail("write_page", { space: "Closed", title: "Sneaky page", text: "x" }),
-          ).toContain("Agents are switched off in Closed.");
+          ).toContain('There is no Space called "Closed" that agents can use.');
           expect(await fail("write_page", { pageId: env.openPage.id, space: "Closed" })).toContain(
-            "Agents are switched off in Closed.",
+            'There is no Space called "Closed" that agents can use.',
           );
           expect(
             await fail("write_page", {
@@ -2709,7 +2703,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               find: CANARY,
               replaceWith: "x",
             }),
-          ).toContain("Agents are switched off");
+          ).toContain(`There is no page with the ID ${env.closedPage.id}`);
           const closedHabitLogErr = await fail("log_habit", {
             habitId: env.closedHabit.title,
             date: "2026-12-24",
@@ -2726,7 +2720,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               input: { space: "Closed" },
               title: "Delete Closed",
             }),
-          ).toContain("Agents are switched off in Closed.");
+          ).toContain('There is no Space called "Closed" that agents can use.');
           expect(
             await fail("propose_action", {
               action: "delete_items",
@@ -2734,7 +2728,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               title: "Delete open based on closed",
               basedOn: env.closedItem.id,
             }),
-          ).toContain("Agents are switched off");
+          ).toContain(`There is no item with the ID ${env.closedItem.id}`);
           const closedHabitPropErr = await fail("propose_action", {
             action: "log_habit",
             input: { habitId: env.closedHabit.title, date: "2026-12-24", done: false },
@@ -2810,14 +2804,14 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
 
           await expect(
             agent.client.readResource({ uri: "b4work://spaces/closed" }),
-          ).rejects.toThrow("Agents are switched off in Closed.");
+          ).rejects.toThrow('There is no Space called "closed" that agents can use.');
           await expect(
             agent.client.readResource({ uri: `b4work://items/${env.closedItem.id}` }),
-          ).rejects.toThrow("Agents are switched off");
+          ).rejects.toThrow(`There is no item with the ID ${env.closedItem.id}`);
           if (mode === "per_space") {
             await expect(
               agent.client.readResource({ uri: `b4work://items/${env.personalItem.id}` }),
-            ).rejects.toThrow("outside of Spaces");
+            ).rejects.toThrow(`There is no item with the ID ${env.personalItem.id}`);
           }
         } finally {
           await agent.close();
@@ -3183,6 +3177,125 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         expect(text.toLowerCase(), desc).not.toContain(CANARY);
         expect(text, desc).not.toContain("Closed");
       }
+    });
+
+    it("makes closed Spaces, items, and pages indistinguishable from nonexistent records on ?name= and ?idPrefix= lookups", async () => {
+      applyMode("per_space");
+
+      // 1. GET /api/spaces?name= returns identical 200 empty arrays for closed and nonexistent Spaces (never leaking details.spaceId)
+      const missingSpaceRes = await agentRequest(env, "GET", "/api/spaces?name=Nonexistent");
+      expect(missingSpaceRes.status).toBe(200);
+      const missingSpaceBody = await missingSpaceRes.text();
+      expect(JSON.parse(missingSpaceBody)).toEqual({ spaces: [], partial: true });
+
+      for (const probe of [
+        "/api/spaces?name=Closed",
+        `/api/spaces?name=${env.closed.slug}`,
+        `/api/spaces?name=${env.closed.id.slice(0, 8)}`,
+        `/api/spaces?name=${env.closed.id}`,
+        `/api/spaces?archived=true&name=${env.archivedClosed.id.slice(0, 8)}`,
+      ]) {
+        const res = await agentRequest(env, "GET", probe);
+        expect(res.status, probe).toBe(200);
+        expect(await res.text(), probe).toBe(missingSpaceBody);
+      }
+
+      // Open Space lookup by name/slug/prefix still works cleanly
+      const openSpaceRes = await agentRequest(env, "GET", "/api/spaces?name=Open");
+      expect(openSpaceRes.status).toBe(200);
+      const openSpaceJson = (await openSpaceRes.json()) as {
+        spaces: Array<{ space: { id: string } }>;
+      };
+      expect(openSpaceJson.spaces.map((entry) => entry.space.id)).toEqual([env.open.id]);
+
+      // 2. GET /api/items?idPrefix= returns identical 200 empty results for closed, No-Space, and nonexistent prefixes
+      const missingItemRes = await agentRequest(
+        env,
+        "GET",
+        "/api/items?idPrefix=deadbeef&includeCompleted=true&includeArchived=true",
+      );
+      expect(missingItemRes.status).toBe(200);
+      const missingItemBody = await missingItemRes.text();
+      expect((JSON.parse(missingItemBody) as { items: unknown[] }).items).toEqual([]);
+
+      for (const prefix of [env.closedItem.id.slice(0, 8), env.personalItem.id.slice(0, 8)]) {
+        const res = await agentRequest(
+          env,
+          "GET",
+          `/api/items?idPrefix=${prefix}&includeCompleted=true&includeArchived=true`,
+        );
+        expect(res.status, prefix).toBe(200);
+        expect(await res.text(), prefix).toBe(missingItemBody);
+      }
+
+      // 3. GET /api/pages?idPrefix= returns identical 200 empty results for closed, No-Space, and nonexistent prefixes
+      const missingPageRes = await agentRequest(
+        env,
+        "GET",
+        "/api/pages?idPrefix=deadbeef&includeContent=true",
+      );
+      expect(missingPageRes.status).toBe(200);
+      const missingPageBody = await missingPageRes.text();
+      expect(JSON.parse(missingPageBody)).toEqual({ pages: [], total: 0, hasMore: false });
+
+      for (const prefix of [env.closedPage.id.slice(0, 8), env.personalPage.id.slice(0, 8)]) {
+        const res = await agentRequest(
+          env,
+          "GET",
+          `/api/pages?idPrefix=${prefix}&includeContent=true`,
+        );
+        expect(res.status, prefix).toBe(200);
+        expect(await res.text(), prefix).toBe(missingPageBody);
+      }
+    });
+
+    it("hides edited-then-deleted comments (including undone comment edits) from agent GET /api/items/:id/timeline", async () => {
+      applyMode("enabled_one_off");
+
+      const cmt = env.core.createItemComment({
+        itemId: env.openItem.id,
+        kind: "note",
+        body: "Original secret-pin-4411 before edit",
+      });
+      const edited = env.core.updateItemComment({
+        id: cmt.id,
+        itemId: env.openItem.id,
+        body: "Updated secret-pin-4422 before delete",
+        expectedBody: cmt.body,
+        expectedUpdatedAt: cmt.updatedAt,
+      });
+      const editEvent = env.core
+        .listEvents({ entityType: "comment", limit: 10 })
+        .find((ev) => ev.action === "comment.updated" && ev.entityId === edited.id);
+      if (!editEvent) throw new Error("Expected comment.updated event");
+      // Undo and redo the comment edit so event.undone rows also exist before deletion
+      const undoEv = env.core.undoEvent(editEvent.id);
+      env.core.undoEvent(undoEv.id);
+
+      // Soft-delete the edited comment
+      env.core.deleteItemComment(edited.id, env.openItem.id);
+
+      // Agent timeline MUST NOT contain either secret body or any deleted comment's edit/undo events
+      const agentRes = await agentRequest(env, "GET", `/api/items/${env.openItem.id}/timeline`);
+      expect(agentRes.status).toBe(200);
+      const agentText = await agentRes.text();
+      expect(agentText).not.toContain("secret-pin-4411");
+      expect(agentText).not.toContain("secret-pin-4422");
+      const agentTimeline = JSON.parse(agentText) as {
+        entries: Array<{ entryType: string; action?: string }>;
+      };
+      expect(
+        agentTimeline.entries.some(
+          (e) => e.entryType === "event" && e.action === "comment.updated",
+        ),
+      ).toBe(false);
+
+      // Human timeline preserves edit history for auditability
+      const humanRes = await env.app.request(`/api/items/${env.openItem.id}/timeline`, {
+        headers: { Authorization: `Bearer ${HUMAN_TOKEN}` },
+      });
+      expect(humanRes.status).toBe(200);
+      expect(await humanRes.text()).toContain("secret-pin-4411");
     });
   });
 });

@@ -535,7 +535,7 @@ describe("What agents ask approval for", () => {
     core.setModuleConfig("agents", { spaceId: books.id, enabled: false });
 
     expect(await agent.fail("list_habits", { space: "Books" })).toBe(
-      "Error: Agents are switched off in Books.",
+      'Error: There is no Space called "Books" that agents can use. Use Website.',
     );
     expect(
       await agent.fail("propose_action", {
@@ -543,14 +543,14 @@ describe("What agents ask approval for", () => {
         input: { space: "Books", title: "Scales" },
         title: "Add Scales",
       }),
-    ).toBe("Error: Agents are switched off in Books.");
+    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website.');
     expect(
       await agent.fail("propose_action", {
         action: "log_habit",
         input: { habitId: "Practice", space: "Books", date: TODAY, done: true },
         title: "Touch Practice",
       }),
-    ).toBe("Error: Agents are switched off in Books.");
+    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website.');
     for (const [action, input] of [
       ["log_habit", { habitId: "Practice", date: TODAY, done: true }],
       ["update_habit", { habitId: "Practice", daysPerWeek: 6 }],

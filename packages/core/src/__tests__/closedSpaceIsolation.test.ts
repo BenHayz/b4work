@@ -2,6 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  loadHistoryParentTitles,
+  nameLookup,
+  subtaskStatusLookup,
+  toHistoryEntries,
+} from "../fieldChanges.ts";
 import { addFile, B4WorkCore, CommandRegistry, isFileReadableByAgent } from "../index.ts";
 
 const CANARY = "zanzibar";
@@ -2044,5 +2050,127 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
     ).batch_id;
     env.core.updateStandingOrder(standing.id, { enabled: false });
     expect(() => env.core.undoBatch(autoBatchId2, AGENT_OPTS)).toThrow(/ask before changing/i);
+  });
+
+  it("hides edited-then-deleted comments in scoped getItemTimeline and redacts closed-Space entity names in toHistoryEntries/nameLookup/loadHistoryParentTitles", () => {
+    env.core.setModuleConfig("agents", { globalMode: "per_space" });
+    env.core.setModuleConfig("agents", { spaceId: env.open.id, enabled: true });
+    const scope = env.core.getAgentAccess().scope;
+    const ctx = (env.core as unknown as { ctx: Parameters<typeof nameLookup>[0] }).ctx;
+
+    // 1. Edited-then-deleted comments (and their undo/redo events) are hidden from scoped agents
+    const cmt = env.core.createItemComment({
+      itemId: env.openItem.id,
+      kind: "note",
+      body: "Temp note alpha-secret-771",
+    });
+    const edited = env.core.updateItemComment({
+      id: cmt.id,
+      itemId: env.openItem.id,
+      body: "Temp note beta-secret-772",
+      expectedBody: cmt.body,
+      expectedUpdatedAt: cmt.updatedAt,
+    });
+    const editEv = env.core
+      .listEvents({ entityType: "comment", limit: 10 })
+      .find((ev) => ev.action === "comment.updated" && ev.entityId === edited.id);
+    if (!editEv) throw new Error("Expected comment.updated event");
+    const undoEv = env.core.undoEvent(editEv.id);
+    env.core.undoEvent(undoEv.id);
+    env.core.deleteItemComment(edited.id, env.openItem.id);
+
+    const agentTimeline = env.core.getItemTimeline(env.openItem.id, { agentSpaceScope: scope });
+    expect(JSON.stringify(agentTimeline)).not.toContain("alpha-secret-771");
+    expect(JSON.stringify(agentTimeline)).not.toContain("beta-secret-772");
+    expect(
+      agentTimeline.entries.some(
+        (entry) => entry.entryType === "event" && entry.action === "comment.updated",
+      ),
+    ).toBe(false);
+
+    // Human timeline retains the edit audit trail
+    const humanTimeline = env.core.getItemTimeline(env.openItem.id);
+    expect(JSON.stringify(humanTimeline)).toContain("alpha-secret-771");
+
+    // 2. nameLookup / subtaskStatusLookup / loadHistoryParentTitles / toHistoryEntries mask closed-Space names
+    const closedProject = env.core.createProject({
+      spaceId: env.closed.id,
+      name: `${CANARY}-secret-project`,
+    });
+    const scopedNameOf = nameLookup(ctx, scope);
+    expect(scopedNameOf("space", env.closed.id)).toBe("Another Space");
+    expect(scopedNameOf("project", closedProject.id)).toBe("Another project");
+    expect(scopedNameOf("status", env.closedTodo.id)).toBe("Another status");
+    expect(scopedNameOf("label", env.closedLabel.id)).toBe("Another label");
+    expect(scopedNameOf("cycle", env.closedCycle.id)).toBe("Another cycle");
+    expect(scopedNameOf("item", env.closedItem.id)).toBe("Another item");
+    // Open Space entities and global shared labels stay readable
+    expect(scopedNameOf("space", env.open.id)).toBe("Open");
+    expect(scopedNameOf("item", env.openItem.id)).toBe(env.openItem.title);
+    expect(scopedNameOf("label", env.globalLabel.id)).toBe(env.globalLabel.name);
+
+    const scopedSubtaskNameOf = subtaskStatusLookup(ctx, scopedNameOf, scope);
+    expect(scopedSubtaskNameOf("status", env.closedTodo.id)).toBe("Another status");
+
+    const syntheticEvents = [
+      {
+        id: "ev-move-and-refs",
+        seq: 999_001,
+        batchId: null,
+        actorType: "user" as const,
+        actorId: "local",
+        threadId: null,
+        action: "item.updated",
+        entityType: "item",
+        entityId: env.openItem.id,
+        summary: 'Changed "Open flagship task"',
+        patchBefore: {
+          spaceId: env.closed.id,
+          projectId: closedProject.id,
+          statusId: env.closedTodo.id,
+          labelIds: [env.closedLabel.id, env.globalLabel.id],
+          cycleId: env.closedCycle.id,
+          parentId: env.closedItem.id,
+          blockedByIds: [env.closedItem.id],
+        },
+        patchAfter: {
+          spaceId: env.open.id,
+          projectId: null,
+          statusId: null,
+          labelIds: [env.globalLabel.id],
+          cycleId: null,
+          parentId: env.closedItem.id,
+          blockedByIds: [],
+        },
+        undoesSeq: null,
+        schemaVersion: 1,
+        isUndone: false,
+        undoable: false,
+        createdAt: "2026-12-24T12:00:00.000Z",
+      },
+    ];
+
+    const scopedParentTitles = loadHistoryParentTitles(ctx, syntheticEvents, scope);
+    expect(scopedParentTitles.get("ev-move-and-refs")).toBeUndefined();
+
+    const scopedEntries = toHistoryEntries(ctx, syntheticEvents, { agentSpaceScope: scope });
+    const serialized = JSON.stringify(scopedEntries);
+    expect(serialized.toLowerCase()).not.toContain(CANARY);
+    expect(serialized).not.toContain("Closed");
+    expect(scopedEntries[0]?.parentTitle).toBeUndefined();
+    expect(scopedEntries[0]?.changes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: "spaceId", before: "Another Space", after: "Open" }),
+        expect.objectContaining({ field: "projectId", before: "Another project", after: null }),
+        expect.objectContaining({ field: "statusId", before: "Another status", after: null }),
+        expect.objectContaining({
+          field: "labelIds",
+          before: `Another label, ${env.globalLabel.name}`,
+          after: env.globalLabel.name,
+        }),
+        expect.objectContaining({ field: "cycleId", before: "Another cycle", after: null }),
+        expect.objectContaining({ field: "blockedByIds", before: "Another item", after: "None" }),
+      ]),
+    );
   });
 });
