@@ -1589,6 +1589,42 @@ const MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    id: 27,
+    namespace: "core",
+    name: "habit_breaks_order_and_targets",
+    // 1. Add custom ordering (`position`), break/holiday intervals (`breaks_json`), and optional
+    //    numeric daily goal & unit (`daily_target`, `unit`) to `habits`.
+    // 2. Add optional numeric daily amount (`value`) and a partial notes index to `habit_entries`.
+    // 3. Assign distinct fractional order keys to all existing habits in their creation order.
+    sql: `
+      ALTER TABLE habits ADD COLUMN position TEXT NOT NULL DEFAULT '';
+      ALTER TABLE habits ADD COLUMN breaks_json TEXT NOT NULL DEFAULT '[]';
+      ALTER TABLE habits ADD COLUMN daily_target REAL
+        CHECK (daily_target IS NULL OR daily_target > 0);
+      ALTER TABLE habits ADD COLUMN unit TEXT NOT NULL DEFAULT '';
+
+      ALTER TABLE habit_entries ADD COLUMN value REAL
+        CHECK (value IS NULL OR value >= 0);
+
+      CREATE INDEX IF NOT EXISTS idx_habit_entries_notes
+        ON habit_entries(habit_id, date_key DESC)
+        WHERE note != '';
+    `,
+    run: (db) => {
+      const rows = db
+        .prepare("SELECT id FROM habits ORDER BY created_at ASC, rowid ASC")
+        .all() as Array<{ id: string }>;
+      if (rows.length === 0) return;
+      const keys = generateOrderKeysBetween(null, null, rows.length);
+      const stmt = db.prepare("UPDATE habits SET position = ? WHERE id = ?");
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        const key = keys[i];
+        if (row && key) stmt.run(key, row.id);
+      }
+    },
+  },
 ];
 
 export class SqliteConnection {

@@ -42,7 +42,7 @@ import {
 } from "./fieldChanges.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
 import { applyFocusSessionFieldMap, getFocusSessionRaw } from "./focus.ts";
-import { applyHabitFieldMap, getHabitRaw } from "./habits.ts";
+import { applyHabitFieldMap, applyHabitsReorderReverse, getHabitRaw } from "./habits.ts";
 import { chatIdOf, WAITING_PREFIX } from "./itemChats.ts";
 import {
   applyItemFieldMap,
@@ -468,6 +468,9 @@ export function listBatches(
         if (ev.entityType === "label") return labelSpaceById.get(ev.entityId) === targetSpaceId;
         if (ev.entityType === "habit" || ev.entityType === "habit_entries") {
           return habitSpaceById.get(ev.entityId) === targetSpaceId;
+        }
+        if (ev.entityType === "habits") {
+          return ev.entityId === options.spaceId;
         }
         if (ev.entityType === "field_def") {
           return fieldDefSpaceById.get(ev.entityId) === targetSpaceId;
@@ -971,6 +974,10 @@ function undoEventRow(
         applyHabitEntriesPatchReverse(ctx, row.entity_id, patchBefore, patchAfter);
         break;
       }
+      case "habits": {
+        applyHabitsReorderReverse(ctx, patchBefore, patchAfter);
+        break;
+      }
       case "cycle": {
         const deletedAt = applyCyclePatchReverse(
           ctx,
@@ -1048,6 +1055,7 @@ function undoEventRow(
       status: "status",
       field_def: "custom field",
       habit: "habit",
+      habits: "habit order",
       habit_entries: "habit check-ins",
       cycle: "cycle",
       label: "label",
@@ -3420,12 +3428,17 @@ function planBatchEvent(
     }
     if (dateKey) {
       const entryRow = ctx.conn.db
-        .prepare("SELECT completed, note FROM habit_entries WHERE habit_id = ? AND date_key = ?")
-        .get(row.entity_id, dateKey) as { completed: number; note: string } | undefined;
+        .prepare(
+          "SELECT completed, value, note FROM habit_entries WHERE habit_id = ? AND date_key = ?",
+        )
+        .get(row.entity_id, dateKey) as
+        | { completed: number; value: number | null; note: string }
+        | undefined;
       const curState: Record<string, unknown> = {
         dateKey,
         existed: Boolean(entryRow),
         completed: entryRow ? Boolean(entryRow.completed) : false,
+        value: entryRow?.value ?? null,
         note: entryRow?.note ?? "",
       };
       const matchesAfter = Object.entries(patchAfter).every(([k, v]) => deepEqual(curState[k], v));
@@ -3444,6 +3457,48 @@ function planBatchEvent(
           reason: `You have changed “${meta.title}” since, so it stays as it is`,
         },
       };
+    }
+  }
+
+  // 8b. Habit reorder
+  if (row.action === "habit.reordered" && patchBefore && patchAfter) {
+    const beforePos =
+      patchBefore.positions && typeof patchBefore.positions === "object"
+        ? (patchBefore.positions as Record<string, unknown>)
+        : null;
+    const afterPos =
+      patchAfter.positions && typeof patchAfter.positions === "object"
+        ? (patchAfter.positions as Record<string, unknown>)
+        : null;
+    if (beforePos && afterPos) {
+      let anyRevert = false;
+      let anyConflict = false;
+      for (const [habitId, expectedAfter] of Object.entries(afterPos)) {
+        const habit = getHabitRaw(ctx, habitId);
+        if (!habit || habit.deletedAt !== null) {
+          anyConflict = true;
+          continue;
+        }
+        const expectedBefore = beforePos[habitId];
+        if (habit.position === expectedAfter) {
+          if (habit.position !== expectedBefore) anyRevert = true;
+        } else if (habit.position !== expectedBefore) {
+          anyConflict = true;
+        }
+      }
+      if (anyConflict) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "habits",
+            title: "Habit order",
+            spaceId: row.entity_id === "all" ? null : row.entity_id,
+            reason: "Habit order changed again later, so it stays as it is",
+          },
+        };
+      }
+      return anyRevert ? { kind: "revert_full" } : { kind: "already_reverted" };
     }
   }
 
@@ -4540,13 +4595,21 @@ function applyHabitPatchReverse(
     const entryRow = ctx.conn.db
       .prepare("SELECT * FROM habit_entries WHERE habit_id = ? AND date_key = ?")
       .get(id, dateKey) as
-      | { id: string; completed: number; note: string; created_at: string; updated_at: string }
+      | {
+          id: string;
+          completed: number;
+          value: number | null;
+          note: string;
+          created_at: string;
+          updated_at: string;
+        }
       | undefined;
 
     const currentState: Record<string, unknown> = {
       dateKey,
       existed: Boolean(entryRow),
       completed: entryRow ? Boolean(entryRow.completed) : false,
+      value: entryRow?.value ?? null,
       note: entryRow?.note ?? "",
     };
     if (patchAfter) {
@@ -4556,6 +4619,12 @@ function applyHabitPatchReverse(
     const now = ctx.nowIso();
     const targetExisted = patchBefore.existed !== undefined ? Boolean(patchBefore.existed) : true;
     const targetCompleted = Boolean(patchBefore.completed);
+    const targetValue =
+      "value" in patchBefore
+        ? typeof patchBefore.value === "number"
+          ? patchBefore.value
+          : null
+        : (entryRow?.value ?? null);
     const targetNote = typeof patchBefore.note === "string" ? patchBefore.note : "";
 
     if (!targetExisted) {
@@ -4564,15 +4633,17 @@ function applyHabitPatchReverse(
       }
     } else if (entryRow) {
       ctx.conn.db
-        .prepare("UPDATE habit_entries SET completed = ?, note = ?, updated_at = ? WHERE id = ?")
-        .run(targetCompleted ? 1 : 0, targetNote, now, entryRow.id);
+        .prepare(
+          "UPDATE habit_entries SET completed = ?, value = ?, note = ?, updated_at = ? WHERE id = ?",
+        )
+        .run(targetCompleted ? 1 : 0, targetValue, targetNote, now, entryRow.id);
     } else {
       ctx.conn.db
         .prepare(
-          `INSERT INTO habit_entries (id, habit_id, date_key, completed, note, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO habit_entries (id, habit_id, date_key, completed, value, note, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(randomUUID(), id, dateKey, targetCompleted ? 1 : 0, targetNote, now, now);
+        .run(randomUUID(), id, dateKey, targetCompleted ? 1 : 0, targetValue, targetNote, now, now);
     }
     return null;
   }
@@ -4623,6 +4694,7 @@ function applyHabitEntriesPatchReverse(
     id: string;
     dateKey: string;
     completed: boolean;
+    value?: number | null;
     note: string;
   }>;
   if (!Array.isArray(rawEntries)) {
@@ -4646,9 +4718,16 @@ function applyHabitEntriesPatchReverse(
     // Verify each imported row still matches before deleting
     for (const entry of rawEntries) {
       const row = ctx.conn.db
-        .prepare("SELECT id, completed, note FROM habit_entries WHERE id = ?")
-        .get(entry.id) as { id: string; completed: number; note: string } | undefined;
-      if (!row || Boolean(row.completed) !== entry.completed || row.note !== entry.note) {
+        .prepare("SELECT id, completed, value, note FROM habit_entries WHERE id = ?")
+        .get(entry.id) as
+        | { id: string; completed: number; value: number | null; note: string }
+        | undefined;
+      if (
+        !row ||
+        Boolean(row.completed) !== entry.completed ||
+        (row.value ?? null) !== (entry.value ?? null) ||
+        row.note !== entry.note
+      ) {
         throw new B4WorkError(
           "CONFLICT",
           `Can't undo this: the habit check-in on ${formatHumanDateKey(entry.dateKey)} was changed later. Undo that first.`,
@@ -4683,11 +4762,20 @@ function applyHabitEntriesPatchReverse(
     }
     const now = ctx.nowIso();
     const insStmt = ctx.conn.db.prepare(
-      `INSERT INTO habit_entries (id, habit_id, date_key, completed, note, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO habit_entries (id, habit_id, date_key, completed, value, note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const entry of rawEntries) {
-      insStmt.run(entry.id, habitId, entry.dateKey, entry.completed ? 1 : 0, entry.note, now, now);
+      insStmt.run(
+        entry.id,
+        habitId,
+        entry.dateKey,
+        entry.completed ? 1 : 0,
+        entry.value ?? null,
+        entry.note,
+        now,
+        now,
+      );
     }
   }
   return null;
@@ -5097,6 +5185,7 @@ const ENTITY_NOUNS: Readonly<Record<string, string>> = {
   page: "Page",
   space: "Space",
   habit: "Habit",
+  habits: "Habits",
   habit_entries: "Habit log",
   cycle: "Cycle",
   label: "Label",

@@ -98,6 +98,7 @@ import type {
   RedactEventResult,
   ReminderSettings,
   RemoveSampleResult,
+  ReorderHabitsInput,
   ReorderItemsInput,
   ReorderSpacesInput,
   ReplyToItemInput,
@@ -109,6 +110,7 @@ import type {
   RunSmartViewResult,
   ScheduledRoutine,
   SearchResult,
+  SetHabitsBreakInput,
   SetModuleConfigInput,
   SlimEventNotification,
   SmartView,
@@ -1530,6 +1532,10 @@ export class B4WorkCore {
     return habitsDomain.getHabitHistory(this.ctx, habitId, options);
   }
 
+  listHabitNotes(habitId: string): HabitDayCell[] {
+    return habitsDomain.listHabitNotes(this.ctx, habitId);
+  }
+
   listHabits(
     options: {
       dateKey?: string;
@@ -1545,7 +1551,7 @@ export class B4WorkCore {
 
   listAllHabitsForExport(): Array<{
     habit: Habit;
-    entries: Array<{ dateKey: string; completed: boolean; note: string }>;
+    entries: Array<{ dateKey: string; completed: boolean; value?: number | null; note: string }>;
   }> {
     return habitsDomain.listAllHabitsForExport(this.ctx);
   }
@@ -1558,6 +1564,17 @@ export class B4WorkCore {
     return habitsDomain.updateHabit(this.ctx, id, patch, options);
   }
 
+  reorderHabits(input: ReorderHabitsInput, options: MutationOptions = {}): Habit[] {
+    return habitsDomain.reorderHabits(this.ctx, input, options);
+  }
+
+  setHabitsBreak(
+    input: SetHabitsBreakInput,
+    options: MutationOptions = {},
+  ): { habits: Habit[]; batchId: string } {
+    return habitsDomain.setHabitsBreak(this.ctx, input, options);
+  }
+
   deleteHabit(id: string, options: MutationOptions = {}): void {
     habitsDomain.deleteHabit(this.ctx, id, options);
   }
@@ -1568,7 +1585,12 @@ export class B4WorkCore {
 
   insertImportedHabitEntries(
     habitId: string,
-    entries: ReadonlyArray<{ dateKey: string; completed: boolean; note: string }>,
+    entries: ReadonlyArray<{
+      dateKey: string;
+      completed: boolean;
+      value?: number | null;
+      note: string;
+    }>,
     options: MutationOptions = {},
   ): number {
     return habitsDomain.insertImportedHabitEntries(this.ctx, habitId, entries, options);

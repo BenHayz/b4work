@@ -6,7 +6,11 @@ import {
   type HabitWithProgress,
   type SpaceWithMeta,
 } from "@b4work/contracts";
-import { describeHabitWeek } from "@b4work/contracts/habits";
+import {
+  describeHabitWeek,
+  formatHabitAmount,
+  formatHabitDailyProgress,
+} from "@b4work/contracts/habits";
 import { type CliConnectionArgs, findSpaceId, runWithCliApi, toJson } from "./cliApi.ts";
 import { isNamed, notFound } from "./mcp/names.ts";
 
@@ -17,6 +21,8 @@ export interface HabitsCommandArgs extends CliConnectionArgs {
   /** Its name, a part of it, or the first letters of its ID. */
   habit?: string;
   uncheck?: boolean;
+  /** Daily amount to log for a numeric habit (e.g. 25 for 25 push-ups). */
+  amount?: number;
   dateKey?: string;
   note?: string;
   spaceFlag?: string;
@@ -34,6 +40,12 @@ export function runHabitsCommand(args: HabitsCommandArgs): Promise<number> {
     if (args.note && args.note.trim().length > MAX_NOTE_LENGTH) {
       throw new Error(`A note can have ${MAX_NOTE_LENGTH} characters at most.`);
     }
+    if (
+      args.amount !== undefined &&
+      (!Number.isFinite(args.amount) || args.amount < 0 || args.amount > 1_000_000)
+    ) {
+      throw new Error("Amount must be a number between 0 and 1,000,000.");
+    }
 
     const { spaces } = await api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces");
     const isLog = args.subcommand === "log";
@@ -49,15 +61,33 @@ export function runHabitsCommand(args: HabitsCommandArgs): Promise<number> {
     }
 
     const { habit } = findHabit(habits, args.habit ?? "");
-    const completed = !args.uncheck;
-    const { entry } = await api.post<{ entry: HabitEntry }>(`/api/habits/${habit.id}/log`, {
+    const payload: { dateKey: string; completed?: boolean; value?: number; note?: string } = {
       dateKey,
-      completed,
       note: args.note?.trim(),
-    });
+    };
+    if (args.amount !== undefined) {
+      payload.value = args.amount;
+      if (args.uncheck) payload.completed = false;
+    } else {
+      payload.completed = !args.uncheck;
+    }
+    const { entry } = await api.post<{ entry: HabitEntry }>(`/api/habits/${habit.id}/log`, payload);
     if (args.json) return toJson({ source: api.source, habit, entry });
-    const change = `${completed ? "Checked off" : "Unchecked"} "${habit.title}"`;
     const note = entry.note ? `: ${entry.note}` : "";
+    if (args.amount !== undefined && habit.dailyTarget != null) {
+      const label =
+        entry.value !== null
+          ? `Logged ${formatHabitAmount(entry.value, habit.unit)} for "${habit.title}"`
+          : `Cleared "${habit.title}"`;
+      const status =
+        entry.value !== null
+          ? entry.completed
+            ? " (done)"
+            : ` (${formatHabitDailyProgress(entry.value, habit.dailyTarget, habit.unit)})`
+          : "";
+      return `${label} on ${formatHumanDateKey(dateKey)}${status}${note}\n`;
+    }
+    const change = `${entry.completed ? "Checked off" : "Unchecked"} "${habit.title}"`;
     return `${change} for ${formatHumanDateKey(dateKey)}${note}\n`;
   });
 }
@@ -81,14 +111,20 @@ function describeList(
 /** A habit in the list of a command, and on a second line what was noted about it. */
 export function describeHabitInList(entry: HabitWithProgress, spaceName?: string): string[] {
   const { habit, completedToday, recentDays } = entry;
-  const note = recentDays.at(-1)?.note;
+  const todayCell = recentDays.at(-1);
+  const note = todayCell?.note;
   const title = [
     `[${habit.id.slice(0, 6)}] ${habit.title}`,
     ...(spaceName ? [`(${spaceName})`] : []),
     ...(habit.archivedAt ? ["[archived]"] : []),
   ].join(" ");
+  const dailyPart =
+    habit.dailyTarget != null
+      ? [`${formatHabitDailyProgress(entry.valueToday ?? 0, habit.dailyTarget, habit.unit)} today`]
+      : [];
+  const summary = [...dailyPart, ...describeHabitWeek(entry)].join(", ");
   return [
-    `  - [${completedToday ? "x" : " "}] ${title}: ${describeHabitWeek(entry).join(", ")}`,
+    `  - [${completedToday ? "x" : " "}] ${title}: ${summary}`,
     ...(note ? [`      ↳ ${note}`] : []),
   ];
 }
