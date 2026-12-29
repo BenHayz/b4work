@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -106,6 +105,11 @@ import {
 } from "./offsiteWorkerClient.ts";
 import { MORNING_REMINDER_LAST_SENT_KEY, TIMED_ITEM_REMINDERS_SENT_KEY } from "./reminders.ts";
 import {
+  prepareIsolatedSqliteInspection,
+  REQUIRED_SCHEMA_TABLES,
+  verifyFts5Tables,
+} from "./sqliteVerify.ts";
+import {
   formatDisplayPath,
   isDatabaseCorruptionError,
   isPathOwnedByOtherAccount,
@@ -140,15 +144,6 @@ export const COMPUTER_SETTING_KEYS = [
   REQUIRE_BROWSER_TOKEN_KEY,
   UPDATE_SETTINGS_KEY,
   UPDATE_CACHE_KEY,
-] as const;
-const REQUIRED_SCHEMA_TABLES = [
-  "spaces",
-  "statuses",
-  "items",
-  "pages",
-  "module_configs",
-  "event_log",
-  "proposals",
 ] as const;
 
 const DEFAULT_COMPUTER_NAME = "This computer";
@@ -1329,6 +1324,14 @@ export interface VerifyBackupOptions {
   /** Path to this computer's database so its local `0600` `backup.key` can be tried automatically. */
   dbPath?: string;
   keyRecord?: BackupEncryptionKeyRecord | null;
+  /** Copy `-wal`/`-shm` sidecars safely (true only for live WAL DBs; false for standalone backups). */
+  includeSidecars?: boolean;
+  /** Size above which verification uses a CoW clone before falling back to read-only (default 200 MiB). */
+  copyThresholdBytes?: number;
+  /** Set false in tests to deterministically exercise the read-only fallback path on CoW filesystems. */
+  allowCowClone?: boolean;
+  maxWalBytes?: number;
+  maxShmBytes?: number;
 }
 
 /**
@@ -1429,7 +1432,11 @@ export function verifySqliteBackup(
         password: options.password,
         keyRecord,
       });
-      const inner = verifySqliteBackup(decryptedPath);
+      const inner = verifySqliteBackup(decryptedPath, {
+        includeSidecars: false,
+        copyThresholdBytes: options.copyThresholdBytes,
+        allowCowClone: options.allowCowClone,
+      });
       return {
         ...inner,
         filePath: absPath,
@@ -1494,29 +1501,27 @@ export function verifySqliteBackup(
   let integrityOk = false;
   let foreignKeysOk = false;
   let fts5Ok = true;
+  let fts5DeepCheckSkipped = false;
   let schemaValid = false;
   let counts = { ...emptyCounts };
 
-  let tempDir: string | null = null;
+  let inspection: ReturnType<typeof prepareIsolatedSqliteInspection> | null = null;
   let db: DatabaseSync | null = null;
 
   try {
-    let targetPath = absPath;
-    let readOnly = false;
-    if (sizeBytes <= 200 * 1024 * 1024) {
-      tempDir = mkdtempSync(join(tmpdir(), "b4work-verify-"));
-      targetPath = join(tempDir, basename(absPath));
-      copyFileSync(absPath, targetPath);
-      for (const suffix of ["-wal", "-shm"] as const) {
-        if (existsSync(`${absPath}${suffix}`)) {
-          copyFileSync(`${absPath}${suffix}`, `${targetPath}${suffix}`);
-        }
-      }
-    } else {
-      readOnly = true;
-    }
+    // Standalone backup files never copy `-wal`/`-shm` sidecars; live DB callers opt in explicitly.
+    inspection = prepareIsolatedSqliteInspection(absPath, {
+      tempPrefix: "b4work-verify-",
+      includeSidecars: options.includeSidecars ?? false,
+      copyThresholdBytes: options.copyThresholdBytes,
+      allowCowClone: options.allowCowClone,
+      maxWalBytes: options.maxWalBytes,
+      maxShmBytes: options.maxShmBytes,
+    });
 
-    db = readOnly ? new DatabaseSync(targetPath, { readOnly: true }) : new DatabaseSync(targetPath);
+    db = inspection.readOnly
+      ? new DatabaseSync(inspection.targetPath, { readOnly: true })
+      : new DatabaseSync(inspection.targetPath);
     db.exec("PRAGMA busy_timeout = 5000;");
 
     const intRows = db.prepare("PRAGMA integrity_check;").all() as Array<{
@@ -1560,42 +1565,11 @@ export function verifySqliteBackup(
       );
     }
 
-    for (const ftsTable of ["items_fts", "pages_fts"] as const) {
-      if (!tables.has(ftsTable)) {
-        fts5Ok = false;
-        errors.push(`Missing FTS5 table: ${ftsTable}`);
-        continue;
-      }
-      try {
-        db.exec(`INSERT INTO ${ftsTable}(${ftsTable}, rank) VALUES('integrity-check', 1);`);
-      } catch (err) {
-        fts5Ok = false;
-        errors.push(
-          `FTS5 ${ftsTable} integrity failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-
-    // Check `item_comments_fts` on v0.8+ backups without rejecting valid pre-v0.8 snapshots
-    const hasCore7 =
-      tables.has("schema_migrations") &&
-      Boolean(
-        db.prepare("SELECT 1 FROM schema_migrations WHERE namespace = 'core' AND id = 7").get(),
-      );
-    if (tables.has("item_comments_fts")) {
-      try {
-        db.exec(
-          "INSERT INTO item_comments_fts(item_comments_fts, rank) VALUES('integrity-check', 1);",
-        );
-      } catch (err) {
-        fts5Ok = false;
-        errors.push(
-          `FTS5 item_comments_fts integrity failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    } else if (hasCore7) {
-      fts5Ok = false;
-      errors.push("Missing FTS5 table: item_comments_fts");
+    const fts = verifyFts5Tables(db, tables, { readOnly: inspection.readOnly });
+    fts5Ok = fts.ok;
+    fts5DeepCheckSkipped = fts.deepCheckSkipped;
+    if (fts.errors.length > 0) {
+      errors.push(...fts.errors);
     }
 
     counts = {
@@ -1618,13 +1592,7 @@ export function verifySqliteBackup(
     } catch {
       // ignore
     }
-    if (tempDir) {
-      try {
-        rmSync(tempDir, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
-    }
+    inspection?.cleanup();
   }
 
   return {
@@ -1634,6 +1602,7 @@ export function verifySqliteBackup(
     integrityOk,
     foreignKeysOk,
     fts5Ok,
+    ...(fts5DeepCheckSkipped ? { fts5DeepCheckSkipped: true } : {}),
     schemaValid,
     counts,
     errors,
@@ -2529,13 +2498,17 @@ export async function inspectUnencryptedOffsiteCopiesAsync(
   });
 }
 
+const activeEnableEncryptionByFolder = new Map<string, Promise<unknown>>();
+
 /**
  * Enables password-encrypted off-site backup copies:
  * - Derives a 32-byte key via `scrypt` (never storing the user's password anywhere) and saves the
  *   key material in `<dbDir>/backup.key` (`0600`).
- * - Optionally encrypts or deletes pre-existing unencrypted copies in the off-site folder inside
- *   the isolated worker process.
- * - Syncs encrypted copies of local backups and obfuscated attachments (when a folder is set).
+ * - Syncs encrypted copies of local backups and obfuscated attachments FIRST (encrypted `.sqlite.enc`
+ *   and `<hmac>.b4work-enc` files never collide with plaintext copies), persists `encrypt: true`
+ *   once encrypted copies land, and ONLY THEN migrates or deletes pre-existing unencrypted copies.
+ * - Never rolls back `backup.key` once any off-site file has been encrypted with it, and serializes
+ *   concurrent calls per folder.
  */
 export async function enableOffsiteBackupEncryption(
   core: B4WorkCore,
@@ -2565,10 +2538,8 @@ export async function enableOffsiteBackupEncryption(
     );
   }
 
-  const currentConfig = core.getBackupOffsiteConfig();
-  const previousKey = readBackupKeyFile(core.dbPath);
-
-  let validatedTargetDir: string | null = currentConfig.dir;
+  const initialConfig = core.getBackupOffsiteConfig();
+  let validatedTargetDir: string | null = initialConfig.dir;
   const isNewOrChangedDir = input.dir !== undefined;
   if (input.dir !== undefined) {
     validatedTargetDir = await validateBackupOffsiteSetupDirAsync(input.dir, core.dbPath, {
@@ -2580,87 +2551,158 @@ export async function enableOffsiteBackupEncryption(
     throw new B4WorkError("VALIDATION", "Choose a folder for backup copies first.");
   }
 
-  const keyRecord = await createBackupKeyRecord(input.password, { nowIso: core.nowIso() });
-  const material = toWorkerEncryptionMaterial(keyRecord, B4WORK_VERSION);
-  writeBackupKeyFile(core.dbPath, keyRecord);
+  const targetDir = validatedTargetDir;
+  const folderKey = normalizeOffsiteFolderKey(targetDir, input.homeDir);
 
-  const rollbackKey = () => {
-    if (previousKey) {
-      writeBackupKeyFile(core.dbPath, previousKey);
-    } else {
-      deleteBackupKeyFile(core.dbPath);
+  const executeEnable = async (): Promise<{
+    config: BackupOffsiteConfig;
+    migration: BackupEncryptionMigrationResult | null;
+    syncResult: BackupOffsiteSyncResult | null;
+  }> => {
+    const currentConfig = core.getBackupOffsiteConfig();
+    const previousKey = readBackupKeyFile(core.dbPath);
+    const effectiveComputerName =
+      input.computerName !== undefined
+        ? validateComputerName(input.computerName)
+        : (currentConfig.computerName ?? defaultComputerName());
+
+    const keyRecord = await createBackupKeyRecord(input.password, { nowIso: core.nowIso() });
+    const material = toWorkerEncryptionMaterial(keyRecord, B4WORK_VERSION);
+    writeBackupKeyFile(core.dbPath, keyRecord);
+
+    let wroteAnyEncryptedCopy = false;
+    let committedKey = false;
+
+    const rollbackKey = () => {
+      // Never roll back backup.key once any off-site file has been encrypted with it.
+      if (committedKey || wroteAnyEncryptedCopy) return;
+      if (previousKey) {
+        writeBackupKeyFile(core.dbPath, previousKey);
+      } else {
+        deleteBackupKeyFile(core.dbPath);
+      }
+    };
+
+    let migration: BackupEncryptionMigrationResult | null = null;
+    try {
+      // 1. Sync encrypted copies FIRST so plaintext backups are never deleted before encrypted
+      //    copies land and legacy folders do not appear empty to `expectedNonEmpty`.
+      const syncResult = await syncBackupsToOffsiteDir(core, {
+        targetDir,
+        computerName: effectiveComputerName,
+        homeDir: input.homeDir,
+        createIfMissing: isNewOrChangedDir,
+        encrypt: true,
+        keyRecord,
+        signal: input.signal,
+        timeoutMs: input.timeoutMs,
+        recordSync: false,
+        onFirstBackupLanded: (ev) => {
+          if (ev.filename !== null) wroteAnyEncryptedCopy = true;
+        },
+        onProgress: (progress) => {
+          if (progress.copiedBackups > 0 || progress.copiedFiles > 0) {
+            wroteAnyEncryptedCopy = true;
+          }
+        },
+      });
+      if (syncResult.copied.length > 0 || syncResult.copiedFiles > 0) {
+        wroteAnyEncryptedCopy = true;
+      }
+
+      const isReplacingWorkingDir =
+        isNewOrChangedDir &&
+        currentConfig.dir !== null &&
+        currentConfig.dir !== syncResult.targetDir;
+      if (isReplacingWorkingDir && syncResult.failed.length > 0) {
+        const firstProblem = syncResult.failed[0]?.error;
+        throw new B4WorkError(
+          "VALIDATION",
+          firstProblem
+            ? firstProblem.startsWith("Couldn't ")
+              ? firstProblem
+              : `Couldn't copy backups into that folder: ${firstProblem}`
+            : "Couldn't copy backups into that folder. Your current backup folder was kept.",
+        );
+      }
+
+      if (
+        input.existingCopies === "delete" &&
+        syncResult.failed.length > 0 &&
+        !wroteAnyEncryptedCopy
+      ) {
+        const firstProblem = syncResult.failed[0]?.error;
+        throw new B4WorkError(
+          "VALIDATION",
+          firstProblem
+            ? `Couldn't copy encrypted backups before removing old copies: ${firstProblem}`
+            : "Couldn't copy encrypted backups before removing old copies.",
+        );
+      }
+
+      // 2. Persist `encrypt: true` once encrypted copies have landed and commit the key permanently.
+      const saved = core.setBackupOffsiteConfig(
+        {
+          dir: syncResult.targetDir,
+          ...(input.computerName !== undefined ? { computerName: effectiveComputerName } : {}),
+          ...(input.autoCopy !== undefined ? { autoCopy: input.autoCopy } : {}),
+          encrypt: true,
+        },
+        {
+          ...input.mutationOptions,
+          homeDir: input.homeDir,
+          skipFsValidation: true,
+        },
+      );
+      committedKey = true;
+
+      // 3. ONLY THEN encrypt or delete pre-existing unencrypted copies (never deleting old copies
+      //    when syncing local backups reported failures, and scoping `delete` to this computer +
+      //    legacy root so other computers' subfolders are preserved).
+      if (
+        input.existingCopies === "encrypt" ||
+        (input.existingCopies === "delete" && syncResult.failed.length === 0)
+      ) {
+        migration = await runOffsiteApplyEncryptionInWorker({
+          dir: syncResult.targetDir,
+          mode: input.existingCopies,
+          encryption: material,
+          computerName: effectiveComputerName,
+          dbPath: core.dbPath,
+          homeDir: input.homeDir,
+          timeoutMs: input.timeoutMs,
+        });
+      }
+
+      const hasCopies =
+        syncResult.copied.length > 0 ||
+        syncResult.skipped.length > 0 ||
+        syncResult.copiedFiles > 0 ||
+        (migration ? migration.encryptedBackups > 0 || migration.encryptedFiles > 0 : false);
+      const firstFailure = syncResult.failed[0] ?? migration?.failed[0];
+      const failureCount = syncResult.failed.length + (migration?.failed.length ?? 0);
+      const recorded = core.recordBackupOffsiteSync({
+        syncedAt: syncResult.syncedAt,
+        error: firstFailure ? `${failureCount} not copied. ${firstFailure.error}` : null,
+        hasCopies,
+      });
+
+      return { config: recorded ?? saved, migration, syncResult };
+    } catch (err) {
+      rollbackKey();
+      throw err;
     }
   };
 
-  let migration: BackupEncryptionMigrationResult | null = null;
+  const previous = activeEnableEncryptionByFolder.get(folderKey) ?? Promise.resolve();
+  const chained = previous.catch(() => {}).then(executeEnable);
+  activeEnableEncryptionByFolder.set(folderKey, chained);
   try {
-    if (input.existingCopies === "encrypt" || input.existingCopies === "delete") {
-      migration = await runOffsiteApplyEncryptionInWorker({
-        dir: validatedTargetDir,
-        mode: input.existingCopies,
-        encryption: material,
-        dbPath: core.dbPath,
-        homeDir: input.homeDir,
-        timeoutMs: input.timeoutMs,
-      });
+    return await chained;
+  } finally {
+    if (activeEnableEncryptionByFolder.get(folderKey) === chained) {
+      activeEnableEncryptionByFolder.delete(folderKey);
     }
-
-    const syncResult = await syncBackupsToOffsiteDir(core, {
-      targetDir: validatedTargetDir,
-      computerName: input.computerName,
-      homeDir: input.homeDir,
-      createIfMissing: isNewOrChangedDir,
-      encrypt: true,
-      keyRecord,
-      signal: input.signal,
-      timeoutMs: input.timeoutMs,
-      recordSync: false,
-    });
-
-    const isReplacingWorkingDir =
-      isNewOrChangedDir && currentConfig.dir !== null && currentConfig.dir !== syncResult.targetDir;
-    if (isReplacingWorkingDir && syncResult.failed.length > 0) {
-      const firstProblem = syncResult.failed[0]?.error;
-      throw new B4WorkError(
-        "VALIDATION",
-        firstProblem
-          ? firstProblem.startsWith("Couldn't ")
-            ? firstProblem
-            : `Couldn't copy backups into that folder: ${firstProblem}`
-          : "Couldn't copy backups into that folder. Your current backup folder was kept.",
-      );
-    }
-
-    const saved = core.setBackupOffsiteConfig(
-      {
-        dir: syncResult.targetDir,
-        ...(input.computerName !== undefined ? { computerName: input.computerName } : {}),
-        ...(input.autoCopy !== undefined ? { autoCopy: input.autoCopy } : {}),
-        encrypt: true,
-      },
-      {
-        ...input.mutationOptions,
-        homeDir: input.homeDir,
-        skipFsValidation: true,
-      },
-    );
-    const hasCopies =
-      syncResult.copied.length > 0 ||
-      syncResult.skipped.length > 0 ||
-      syncResult.copiedFiles > 0 ||
-      (migration ? migration.encryptedBackups > 0 || migration.encryptedFiles > 0 : false);
-    const firstFailure = syncResult.failed[0] ?? migration?.failed[0];
-    const failureCount = syncResult.failed.length + (migration?.failed.length ?? 0);
-    const recorded = core.recordBackupOffsiteSync({
-      syncedAt: syncResult.syncedAt,
-      error: firstFailure ? `${failureCount} not copied. ${firstFailure.error}` : null,
-      hasCopies,
-    });
-
-    return { config: recorded ?? saved, migration, syncResult };
-  } catch (err) {
-    rollbackKey();
-    throw err;
   }
 }
 

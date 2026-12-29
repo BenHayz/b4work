@@ -20,6 +20,8 @@ export interface Context {
   filesDir: string | null;
   /** The folders that the agent can add files from. */
   findWorkFolders: () => Promise<string[]>;
+  /** Whether a file path falls in a protected/denied directory (B4Work data, temp, credentials, OS roots). */
+  isDeniedPath: (targetPath: string) => Promise<boolean>;
 }
 
 /** An answer with a picture, for agents that can see. */

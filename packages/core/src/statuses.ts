@@ -318,7 +318,7 @@ function itemsWith(ctx: CoreContext, statusId: string): string[] {
   return rows.map(({ id }) => id);
 }
 
-function describeStatus(ctx: CoreContext, status: Status): Required<StatusChange> {
+export function describeStatus(ctx: CoreContext, status: Status): Required<StatusChange> {
   const all = listStatuses(ctx, status.spaceId);
   return {
     name: status.name,

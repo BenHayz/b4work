@@ -28,8 +28,10 @@ import { dirname, join, resolve } from "node:path";
 import { B4WorkError } from "./errors.ts";
 import {
   DEFAULT_COPY_CHUNK_BYTES,
+  ensureSafeFilesDirAsync,
   hasSqliteMagicHeader,
   isEncryptedBackupFilename,
+  MAX_STORED_FILE_BYTES,
   type OffsiteBackupInvalidReason,
   STORED_FILE_NAME_RE,
 } from "./offsiteCommon.ts";
@@ -966,6 +968,7 @@ export async function encryptAttachmentFileChunkedAtomicAsync(
   options: {
     verifyContentHash?: boolean;
     chunkBytes?: number;
+    maxFileBytes?: number;
     onChunk?: () => void;
     signal?: AbortSignal;
   } = {},
@@ -973,6 +976,15 @@ export async function encryptAttachmentFileChunkedAtomicAsync(
   if (!STORED_FILE_NAME_RE.test(storedFilename)) {
     throw new B4WorkError("VALIDATION", `Invalid stored filename: ${storedFilename}`);
   }
+  const maxFileBytes = options.maxFileBytes ?? MAX_STORED_FILE_BYTES;
+  const srcLst = await lstat(srcPath);
+  if (srcLst.isSymbolicLink() || !srcLst.isFile()) {
+    throw new B4WorkError("VALIDATION", "Refusing to encrypt symbolic link or non-regular file");
+  }
+  if (srcLst.size > maxFileBytes) {
+    throw new B4WorkError("PAYLOAD_TOO_LARGE", "File exceeds maximum allowed size");
+  }
+
   const chunkSize = Math.max(
     MIN_CHUNK_BYTES,
     Math.min(MAX_CHUNK_BYTES, options.chunkBytes ?? DEFAULT_ENCRYPTED_CHUNK_BYTES),
@@ -1003,14 +1015,25 @@ export async function encryptAttachmentFileChunkedAtomicAsync(
   let totalBytes = 0;
 
   try {
-    const openedSrc = await open(srcPath, "r");
+    const openReadFlags =
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    const openedSrc = await open(srcPath, openReadFlags);
     srcHandle = openedSrc;
+    const srcStat = await openedSrc.stat();
+    if (!srcStat.isFile()) {
+      throw new B4WorkError("VALIDATION", "Refusing to encrypt non-regular file");
+    }
+    if (srcStat.size > maxFileBytes) {
+      throw new B4WorkError("PAYLOAD_TOO_LARGE", "File exceeds maximum allowed size");
+    }
+
     dstHandle = await open(partialPath, "wx", 0o600);
     await writeAllAsync(dstHandle, lineBytes);
     totalBytes += lineBytes.byteLength;
 
     const sha256 = createHash("sha256");
     let prefixPending: Buffer | null = envelopePrefix;
+    let bodyBytesRead = 0;
 
     const readNextEnvelopeChunk = async (): Promise<Buffer> => {
       if (prefixPending) {
@@ -1019,11 +1042,23 @@ export async function encryptAttachmentFileChunkedAtomicAsync(
         const bodyCapacity = Math.max(0, chunkSize - prefix.byteLength);
         const firstBody =
           bodyCapacity > 0 ? await readUpToAsync(openedSrc, bodyCapacity) : Buffer.alloc(0);
-        if (firstBody.byteLength > 0) sha256.update(firstBody);
+        if (firstBody.byteLength > 0) {
+          bodyBytesRead += firstBody.byteLength;
+          if (bodyBytesRead > maxFileBytes) {
+            throw new B4WorkError("PAYLOAD_TOO_LARGE", "File exceeds maximum allowed size");
+          }
+          sha256.update(firstBody);
+        }
         return firstBody.byteLength > 0 ? Buffer.concat([prefix, firstBody]) : prefix;
       }
       const raw = await readUpToAsync(openedSrc, chunkSize);
-      if (raw.byteLength > 0) sha256.update(raw);
+      if (raw.byteLength > 0) {
+        bodyBytesRead += raw.byteLength;
+        if (bodyBytesRead > maxFileBytes) {
+          throw new B4WorkError("PAYLOAD_TOO_LARGE", "File exceeds maximum allowed size");
+        }
+        sha256.update(raw);
+      }
       return raw;
     };
 
@@ -1275,47 +1310,26 @@ export function decryptBackupFileToPathSync(
   }
 }
 
-async function readExactAsync(
-  handle: Awaited<ReturnType<typeof open>>,
-  target: Buffer,
-): Promise<number> {
-  let total = 0;
-  while (total < target.byteLength) {
-    const { bytesRead } = await handle.read(target, total, target.byteLength - total, null);
-    if (bytesRead === 0) break;
-    total += bytesRead;
-  }
-  return total;
-}
-
 /**
- * Decrypts a single encrypted attachment `<opaque>.enc` from an off-site `files/` folder directly
- * into `targetFilesDir/<originalStoredFilename>`, verifying AEAD authentication tags, envelope
- * filename validity, and content SHA-256 integrity before publishing atomically.
+ * Decrypts a single encrypted attachment `<opaque>.b4work-enc` from an off-site `files/` folder
+ * directly into `targetFilesDir/<originalStoredFilename>`, verifying AEAD authentication tags,
+ * envelope filename validity, content SHA-256 integrity, non-symlink directories/targets, and
+ * `MAX_FILE_BYTES` size bounds before publishing atomically.
  */
 export async function decryptAttachmentIntoDirAsync(
   srcPath: string,
   targetFilesDir: string,
   resolveKey: (header: EncryptedFileHeader) => Promise<Buffer | null>,
+  options: { maxFileBytes?: number } = {},
 ): Promise<{ status: "copied" | "skipped"; storedFilename: string }> {
-  const inspected = await inspectEncryptedHeaderAsync(srcPath);
-  if (!inspected.isEncrypted || !inspected.valid) {
-    throw new BackupCryptoError("TAMPERED", "Encrypted file is damaged or has been changed.");
-  }
-  const { header } = inspected;
-  if (header.kind !== "file") {
-    throw new BackupCryptoError("INVALID_FORMAT", "Encrypted file is not an attachment.");
+  const maxFileBytes = options.maxFileBytes ?? MAX_STORED_FILE_BYTES;
+  await ensureSafeFilesDirAsync(targetFilesDir, { create: false });
+
+  const srcLst = await lstat(srcPath);
+  if (srcLst.isSymbolicLink() || !srcLst.isFile()) {
+    throw new B4WorkError("VALIDATION", "Refusing to read symbolic link or non-regular file");
   }
 
-  const masterKey = await resolveKey(header);
-  if (!masterKey) {
-    throw new BackupCryptoError(
-      "WRONG_PASSWORD",
-      "Encrypted file could not be unlocked with this password.",
-    );
-  }
-
-  const encKey = deriveFileEncryptionKey(masterKey, Buffer.from(header.nonce, "base64"));
   const tamperedMsg = "Encrypted file is damaged or has been changed.";
 
   const state: {
@@ -1335,11 +1349,57 @@ export async function decryptAttachmentIntoDirAsync(
   };
 
   try {
-    state.srcHandle = await open(srcPath, "r");
-    const skipBuf = Buffer.allocUnsafe(header.headerByteLength);
-    if ((await readExactAsync(state.srcHandle, skipBuf)) !== header.headerByteLength) {
+    const readFlags =
+      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+    const srcHandle = await open(srcPath, readFlags);
+    state.srcHandle = srcHandle;
+    const srcStat = await srcHandle.stat();
+    if (!srcStat.isFile()) {
+      throw new B4WorkError("VALIDATION", "Refusing to read non-regular file");
+    }
+
+    const headerProbe = Buffer.allocUnsafe(MAX_HEADER_LINE_BYTES);
+    const { bytesRead: headerProbeRead } = await srcHandle.read(
+      headerProbe,
+      0,
+      MAX_HEADER_LINE_BYTES,
+      0,
+    );
+    const inspected = parseEncryptedHeaderBuffer(headerProbe.subarray(0, headerProbeRead));
+    if (!inspected.isEncrypted || !inspected.valid) {
       throw new BackupCryptoError("TAMPERED", tamperedMsg);
     }
+    const { header } = inspected;
+    if (header.kind !== "file") {
+      throw new BackupCryptoError("INVALID_FORMAT", "Encrypted file is not an attachment.");
+    }
+
+    const masterKey = await resolveKey(header);
+    if (!masterKey) {
+      throw new BackupCryptoError(
+        "WRONG_PASSWORD",
+        "Encrypted file could not be unlocked with this password.",
+      );
+    }
+
+    const encKey = deriveFileEncryptionKey(masterKey, Buffer.from(header.nonce, "base64"));
+
+    let readPos = header.headerByteLength;
+    const readExactFromSrc = async (target: Buffer): Promise<number> => {
+      let total = 0;
+      while (total < target.byteLength) {
+        const { bytesRead } = await srcHandle.read(
+          target,
+          total,
+          target.byteLength - total,
+          readPos,
+        );
+        if (bytesRead === 0) break;
+        total += bytesRead;
+        readPos += bytesRead;
+      }
+      return total;
+    };
 
     const frameHead = Buffer.allocUnsafe(CHUNK_FLAGS_BYTES + CHUNK_LEN_BYTES + IV_BYTES);
     const sha256 = createHash("sha256");
@@ -1348,9 +1408,14 @@ export async function decryptAttachmentIntoDirAsync(
 
     const ensurePartOpen = async (): Promise<Awaited<ReturnType<typeof open>>> => {
       if (state.dstHandle) return state.dstHandle;
-      mkdirSync(targetFilesDir, { recursive: true, mode: 0o700 });
+      await ensureSafeFilesDirAsync(targetFilesDir, { create: true, mode: 0o700 });
       state.partPath = join(targetFilesDir, `.decrypt-${randomUUID()}.part`);
-      state.dstHandle = await open(state.partPath, "wx", 0o600);
+      const writeFlags =
+        fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        (fsConstants.O_NOFOLLOW ?? 0);
+      state.dstHandle = await open(state.partPath, writeFlags, 0o600);
       return state.dstHandle;
     };
 
@@ -1382,6 +1447,12 @@ export async function decryptAttachmentIntoDirAsync(
         data = combined.subarray(2 + nameLen);
       }
       if (data.byteLength > 0) {
+        if (state.contentBytes + data.byteLength > maxFileBytes) {
+          throw new B4WorkError(
+            "PAYLOAD_TOO_LARGE",
+            "Encrypted attachment exceeds maximum allowed size",
+          );
+        }
         const dst = await ensurePartOpen();
         sha256.update(data);
         await writeAllAsync(dst, data);
@@ -1390,7 +1461,7 @@ export async function decryptAttachmentIntoDirAsync(
     };
 
     while (true) {
-      const headRead = await readExactAsync(state.srcHandle, frameHead);
+      const headRead = await readExactFromSrc(frameHead);
       if (headRead === 0) {
         if (!sawFinal) throw new BackupCryptoError("TAMPERED", tamperedMsg);
         break;
@@ -1410,7 +1481,7 @@ export async function decryptAttachmentIntoDirAsync(
       const iv = frameHead.subarray(5, 17);
 
       const bodyAndTag = Buffer.allocUnsafe(ctLen + AUTH_TAG_BYTES);
-      if ((await readExactAsync(state.srcHandle, bodyAndTag)) !== bodyAndTag.byteLength) {
+      if ((await readExactFromSrc(bodyAndTag)) !== bodyAndTag.byteLength) {
         throw new BackupCryptoError("TAMPERED", tamperedMsg);
       }
       const ciphertext = bodyAndTag.subarray(0, ctLen);
@@ -1461,11 +1532,18 @@ export async function decryptAttachmentIntoDirAsync(
     const finalPath = join(targetFilesDir, storedFilename);
     try {
       const existing = await lstat(finalPath);
-      if (!existing.isSymbolicLink() && existing.isFile() && existing.size === state.contentBytes) {
+      if (existing.isSymbolicLink() || !existing.isFile()) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "Refusing to overwrite symlink or non-file in files folder",
+        );
+      }
+      if (existing.size === state.contentBytes) {
         return { status: "skipped", storedFilename };
       }
-    } catch {
-      // Destination doesn't exist yet
+    } catch (err) {
+      if (err instanceof B4WorkError) throw err;
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
 
     if (!state.partPath) {

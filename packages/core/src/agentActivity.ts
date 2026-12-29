@@ -101,7 +101,7 @@ export function recordAgentSign(
             waitingNote: null,
             meta: nextMeta,
           },
-          reclaimOpts,
+          { ...reclaimOpts, allowInternalAgentFields: true },
         );
       } else if (current.waitingOn === "agent" || current.waitingOn === "me") {
         touchAgentLastSignInPlace(ctx, current, now);

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -5,7 +6,9 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
+  readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -279,5 +282,76 @@ describe("Server backup integrity, corrupt DB recovery, status counting, and doc
       status: "fail",
       detail: "Could not save a backup because the database is damaged.",
     });
+  });
+
+  it("b4work doctor handles >200 MiB databases cleanly via CoW clone and read-only fallback, and rejects symlinked or oversized -wal sidecars", () => {
+    const dir = makeTempDir("b4work-doctor-large-");
+    const dbPath = join(dir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    try {
+      const sp = core.createSpace({ name: "Doctor Large", template: "project" });
+      const item = core.createItem({
+        spaceId: sp.space.id,
+        title: "Large DB doctor item",
+        description: "Indexed body",
+      });
+      core.createItemComment({ itemId: item.id, kind: "note", body: "Indexed comment" });
+      core.createPage({ spaceId: sp.space.id, title: "Doctor Page", contentMd: "Page text" });
+      createSqliteBackup(core);
+
+      const sha = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
+      const dbHashBefore = sha(dbPath);
+      const walHashBefore = sha(`${dbPath}-wal`);
+
+      // 1. Over-threshold with CoW clone allowed -> passes cleanly without mutating DB or WAL
+      const cowReport = inspectWorkspaceHealth(dbPath, new Date(), {
+        copyThresholdBytes: 1024,
+        allowCowClone: true,
+      });
+      expect(cowReport.ok).toBe(true);
+      expect(cowReport.checks.find((c) => c.id === "fts5_items_fts")?.status).toBe("ok");
+      expect(cowReport.checks.find((c) => c.id === "fts5_pages_fts")?.status).toBe("ok");
+      expect(cowReport.checks.find((c) => c.id === "fts5_item_comments_fts")?.status).toBe("ok");
+      expect(sha(dbPath)).toBe(dbHashBefore);
+      expect(sha(`${dbPath}-wal`)).toBe(walHashBefore);
+
+      // 2. Over-threshold forced into read-only fallback -> NEVER fails with SQLITE_READONLY!
+      const roReport = inspectWorkspaceHealth(dbPath, new Date(), {
+        copyThresholdBytes: 1024,
+        allowCowClone: false,
+      });
+      expect(roReport.ok).toBe(true);
+      for (const id of ["fts5_items_fts", "fts5_pages_fts", "fts5_item_comments_fts"] as const) {
+        const check = roReport.checks.find((c) => c.id === id);
+        expect(check?.status).toBe("ok");
+        expect(check?.detail).toMatch(/deep checksum skipped in read-only mode/i);
+      }
+      expect(sha(dbPath)).toBe(dbHashBefore);
+      expect(sha(`${dbPath}-wal`)).toBe(walHashBefore);
+    } finally {
+      core.close();
+    }
+
+    // 3. Rejects oversized -wal sidecar cleanly
+    writeFileSync(`${dbPath}-wal`, Buffer.alloc(2048, 0x22));
+    const oversized = inspectWorkspaceHealth(dbPath, new Date(), { maxWalBytes: 1024 });
+    expect(oversized.ok).toBe(false);
+    expect(oversized.checks.find((c) => c.id === "sqlite_integrity")?.detail).toMatch(
+      /exceeds maximum allowed size/i,
+    );
+    rmSync(`${dbPath}-wal`, { force: true });
+
+    // 4. Rejects symlinked -wal sidecar cleanly
+    if (process.platform !== "win32") {
+      const outside = join(dir, "outside.txt");
+      writeFileSync(outside, "secret", "utf8");
+      symlinkSync(outside, `${dbPath}-wal`);
+      const symlinked = inspectWorkspaceHealth(dbPath);
+      expect(symlinked.ok).toBe(false);
+      expect(symlinked.checks.find((c) => c.id === "sqlite_integrity")?.detail).toMatch(
+        /symlink or non-regular SQLite sidecar/i,
+      );
+      rmSync(`${dbPath}-wal`, { force: true });
+    }
   });
 });

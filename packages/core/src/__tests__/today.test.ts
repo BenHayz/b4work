@@ -1,3 +1,4 @@
+import { isValidOrderKey } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 
@@ -342,6 +343,58 @@ describe("Today", () => {
 
         // Dead future bucket (whose only item was archived) was pruned
         expect(stored[deadDay]).toBeUndefined();
+      } finally {
+        dated.close();
+      }
+    });
+
+    it("recovers safely when carrying recurring Today order across corrupted legacy order keys", () => {
+      const dated = new B4WorkCore(":memory:", {
+        clock: () => new Date("2026-12-22T10:00:00"),
+      });
+      try {
+        const rep = dated.createItem({
+          title: "Daily check",
+          scheduledFor: "2026-12-22",
+          repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+        });
+        const tomorrowTask = dated.createItem({
+          title: "Tomorrow task",
+          scheduledFor: "2026-12-23",
+        });
+
+        // Inject corrupted legacy keys ("0" and "a10") directly into app_state.today_order
+        dated.conn.db
+          .prepare(
+            `INSERT INTO app_state (key, value_json, updated_at)
+             VALUES ('today_order', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
+          )
+          .run(
+            JSON.stringify({
+              "2026-12-22": { [rep.id]: "a10" },
+              "2026-12-23": { [tomorrowTask.id]: "0" },
+            }),
+            dated.nowIso(),
+          );
+
+        // Completing the repeating item carries its Today order without crashing and assigns a valid key
+        dated.updateItem(rep.id, { completedAt: dated.nowIso() });
+        const spawned = dated
+          .listItems({ scheduledFor: "2026-12-23", includeCompleted: false })
+          .find((i) => i.title === "Daily check");
+        expect(spawned).toBeDefined();
+
+        const stored = JSON.parse(
+          (
+            dated.conn.db
+              .prepare("SELECT value_json FROM app_state WHERE key = 'today_order'")
+              .get() as { value_json: string }
+          ).value_json,
+        ) as Record<string, Record<string, string>>;
+        const nextPos = stored["2026-12-23"]?.[spawned?.id ?? ""];
+        expect(nextPos).toBeDefined();
+        expect(isValidOrderKey(nextPos as string)).toBe(true);
       } finally {
         dated.close();
       }
