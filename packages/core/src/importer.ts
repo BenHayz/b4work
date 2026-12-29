@@ -6769,8 +6769,8 @@ export function commitWorkspaceImport(
 
       // Preserve exact historical completedAt (even when Space status mapped to done and defaulted to nowIso!)
       // and preserve archivedAt cleanly under the same reversible batchId!
-      // Pass `statusId: created.statusId` alongside `completedAt` so a `canceled` item with completedAt
-      // keeps its Canceled status instead of being remapped to Done!
+      // Pass `statusId: created.statusId` alongside `completedAt` so canceled items keep their
+      // Canceled status (with `completedAt: null` enforced by core) instead of remapping to Done.
       const postPatch: {
         statusId?: string | null;
         completedAt?: string;

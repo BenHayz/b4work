@@ -13,6 +13,7 @@ import {
   type CreateItemsPlanInput,
   CreateItemsPlanInputSchema,
   type CreateItemsPlanResult,
+  type DaySlot,
   type DuplicateItemInput,
   type DuplicateItemResult,
   dueDatesOf,
@@ -80,7 +81,7 @@ import type {
   ListItemsFilter,
   MutationOptions,
 } from "./context.ts";
-import { putsDeadlineOff } from "./deadlines.ts";
+import { isPutOff, putsDeadlineOff } from "./deadlines.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import { assertNotTaken } from "./itemOwnership.ts";
@@ -1250,6 +1251,14 @@ function assertAgentCanReferenceItemFields(
   }
 }
 
+/** Whether an item came from an imported calendar connector (whose clock time comes from the calendar). */
+export function isCalendarSyncedItem(item: Pick<Item, "meta" | "externalRef">): boolean {
+  return (
+    (typeof item.meta.connector === "string" && item.meta.connector.toLowerCase() === "ics") ||
+    (typeof item.externalRef === "string" && item.externalRef.toLowerCase().startsWith("ics:"))
+  );
+}
+
 function validateAndNormalizeRepeatRule(rule: RepeatRule | null | undefined): RepeatRule | null {
   if (rule === null || rule === undefined) return null;
   const checked = validateRepeatRule(rule);
@@ -1451,6 +1460,36 @@ function createItemInternal(
       meta = restMeta;
     }
 
+    const parentId = input.parentId ?? null;
+    const repeatRule =
+      internal.preserveExistingRepeatRule && input.repeatRule
+        ? input.repeatRule
+        : validateAndNormalizeRepeatRule(input.repeatRule);
+    if (repeatRule !== null && parentId !== null) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Subtasks can't repeat on their own. Put the repeat on the parent item, or make this subtask an item of its own first.",
+      );
+    }
+
+    let daySlot: DaySlot | null = input.daySlot ?? null;
+    const isCalendarItem = isCalendarSyncedItem({ meta, externalRef });
+    if (scheduledFor === null) {
+      daySlot = null;
+      if ("startTime" in meta) {
+        const { startTime: _omitStartTime, ...restMeta } = meta;
+        meta = restMeta;
+      }
+    } else if (
+      daySlot !== null &&
+      explicitStartTime === undefined &&
+      !isCalendarItem &&
+      "startTime" in meta
+    ) {
+      const { startTime: _omitStartTime, ...restMeta } = meta;
+      meta = restMeta;
+    }
+
     const item: Item = {
       id,
       spaceId,
@@ -1462,10 +1501,7 @@ function createItemInternal(
       waitingOn,
       waitingNote,
       agentRef: input.agentRef ?? null,
-      repeatRule:
-        internal.preserveExistingRepeatRule && input.repeatRule
-          ? input.repeatRule
-          : validateAndNormalizeRepeatRule(input.repeatRule),
+      repeatRule,
       projectId,
       cycleId,
       labelIds,
@@ -1473,8 +1509,8 @@ function createItemInternal(
       scheduledFor,
       dueAt: normalizeItemDueAt(input.dueAt),
       estimatedMinutes: input.estimatedMinutes ?? null,
-      daySlot: input.daySlot ?? null,
-      parentId: input.parentId ?? null,
+      daySlot,
+      parentId,
       position,
       siblingPosition,
       fields: input.fields ?? {},
@@ -2001,15 +2037,23 @@ function updateItemInternal(
       const group = nextStatusId ? getStatusGroup(ctx, nextStatusId) : null;
       if (group === "done" && nextCompletedAt === null) {
         nextCompletedAt = existing.completedAt ?? ctx.nowIso();
+      } else if (group === "canceled" && nextCompletedAt !== null) {
+        nextCompletedAt = null;
       } else if (
         group !== null &&
         group !== "done" &&
-        group !== "canceled" &&
         nextCompletedAt !== null &&
         findStatusInSpaceByGroup(ctx, nextSpaceId, "done") !== null
       ) {
         nextCompletedAt = null;
       }
+    }
+    if (
+      nextStatusId &&
+      getStatusGroup(ctx, nextStatusId) === "canceled" &&
+      nextCompletedAt !== null
+    ) {
+      nextCompletedAt = null;
     }
 
     // Remap custom fields by name+kind when changing Spaces, then apply per-key merge (null deletes key)
@@ -2165,10 +2209,18 @@ function updateItemInternal(
         ? validateAndNormalizeRepeatRule(patch.repeatRule)
         : existing.repeatRule;
 
+    const willSpawnNext =
+      transitionedToDone &&
+      nextRepeatRule !== null &&
+      existing.archivedAt === null &&
+      nextArchivedAt === null &&
+      prevStatusGroup !== "canceled" &&
+      nextStatusGroup !== "canceled";
+
     // Allocate a fresh trailing fractional key whenever moving across status columns or Spaces
     // without an explicit position (or completing a repeating item in place, such as No Space, so
     // its old key is freed for the next occurrence without collisions or key growth).
-    const movedCompletedRepeat = transitionedToDone && nextRepeatRule !== null && !bucketChanged;
+    const movedCompletedRepeat = willSpawnNext && !bucketChanged;
     const nextPosition =
       patch.position ??
       (bucketChanged || movedCompletedRepeat
@@ -2176,7 +2228,7 @@ function updateItemInternal(
         : existing.position);
 
     // A live repeat ends when an open repeating item transitions to canceled or archived without
-    // being completed (completed items already spawned their next occurrence).
+    // spawning a next occurrence (completed open items that are not archived already spawn their next round).
     const hadLiveRepeat =
       existing.repeatRule !== null &&
       nextRepeatRule !== null &&
@@ -2185,10 +2237,7 @@ function updateItemInternal(
       prevStatusGroup !== "done" &&
       prevStatusGroup !== "canceled";
     const endedThisItemRepeat =
-      hadLiveRepeat &&
-      nextCompletedAt === null &&
-      nextStatusGroup !== "done" &&
-      (transitionedToCanceled || transitionedToArchived);
+      hadLiveRepeat && !willSpawnNext && (transitionedToCanceled || transitionedToArchived);
 
     // Clear projectId automatically if item moves to another Space unless explicitly reassigned,
     // and inherit the new parent's projectId when re-parenting without an explicit projectId.
@@ -2464,8 +2513,65 @@ function updateItemInternal(
       }
     }
 
+    if (
+      nextRepeatRule !== null &&
+      nextParentId !== null &&
+      (patch.repeatRule !== undefined || patch.parentId !== undefined)
+    ) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Subtasks can't repeat on their own. Put the repeat on the parent item, or clear Repeat first.",
+      );
+    }
+
     if (nextCycleId !== existing.cycleId) {
       nextMeta = updateCycleTrackingMeta(nextMeta, existing.cycleId, nextCycleId, todayKey);
+    }
+
+    const isCalendarItem = isCalendarSyncedItem({
+      meta: nextMeta,
+      externalRef: existing.externalRef,
+    });
+    let nextDaySlot: DaySlot | null =
+      patch.daySlot !== undefined
+        ? patch.daySlot
+        : explicitPatchStartTime !== undefined && explicitPatchStartTime !== null
+          ? null
+          : existing.daySlot;
+    if (nextScheduledFor === null) {
+      nextDaySlot = null;
+      if ("startTime" in nextMeta) {
+        const { startTime: _omitStartTime, ...restMeta } = nextMeta;
+        nextMeta = restMeta;
+      }
+    } else if (
+      patch.daySlot !== undefined &&
+      explicitPatchStartTime === undefined &&
+      !isCalendarItem &&
+      "startTime" in nextMeta
+    ) {
+      const { startTime: _omitStartTime, ...restMeta } = nextMeta;
+      nextMeta = restMeta;
+    }
+
+    const putOffNow = putsDeadlineOff(patch, nextDueAt, todayKey, options);
+    if (putOffNow) {
+      nextMeta = { ...nextMeta, putOffOn: todayKey };
+    } else if (
+      "putOffOn" in nextMeta &&
+      (nextDueAt !== existing.dueAt ||
+        !isPutOff(
+          {
+            dueAt: nextDueAt,
+            scheduledFor: nextScheduledFor,
+            waitingOn: nextWaitingOn,
+            meta: nextMeta,
+          },
+          todayKey,
+        ))
+    ) {
+      const { putOffOn: _omitPutOffOn, ...restMeta } = nextMeta;
+      nextMeta = restMeta;
     }
 
     const nextSiblingPositionValue =
@@ -2496,19 +2602,12 @@ function updateItemInternal(
       dueAt: nextDueAt,
       estimatedMinutes:
         patch.estimatedMinutes !== undefined ? patch.estimatedMinutes : existing.estimatedMinutes,
-      daySlot:
-        patch.daySlot !== undefined
-          ? patch.daySlot
-          : explicitPatchStartTime !== undefined && explicitPatchStartTime !== null
-            ? null
-            : existing.daySlot,
+      daySlot: nextDaySlot,
       parentId: nextParentId,
       position: nextPosition,
       siblingPosition: nextSiblingPositionValue,
       fields: nextFields,
-      meta: putsDeadlineOff(patch, nextDueAt, todayKey, options)
-        ? { ...nextMeta, putOffOn: todayKey }
-        : nextMeta,
+      meta: nextMeta,
       completedAt: nextCompletedAt,
       archivedAt: nextArchivedAt,
     };
@@ -2585,7 +2684,7 @@ function updateItemInternal(
         ? descendants.filter((sub) => (sub.projectId ?? null) !== nextProjectId)
         : [];
     const archiveSubtasks = transitionedToArchived
-      ? descendants.filter((sub) => sub.archivedAt === null && isItemOpen(ctx, sub))
+      ? descendants.filter((sub) => sub.archivedAt === null)
       : [];
     const unarchiveSubtasks = transitionedToUnarchived
       ? descendants.filter(
@@ -2623,7 +2722,6 @@ function updateItemInternal(
 
     // Group recurring completion, arrival follow-ups, subtask cascades, linked page moves, and
     // snapshotting an already-auto-completed cycle before a membership/status change under one batchId
-    const willSpawnNext = transitionedToDone && nextRepeatRule !== null;
     const arrivalCorrected =
       requests !== null &&
       existing.completedAt !== null &&
@@ -3043,7 +3141,7 @@ function resolveCarriedProjectId(
 /**
  * Collects the full descendant subtask tree to respawn on the next round (parent-first BFS,
  * preserving sibling order). Includes subtasks that were completed and archived, while keeping
- * subtasks archived without being done (and soft-deleted subtasks) excluded.
+ * canceled subtasks, subtasks archived without being done, and soft-deleted subtasks excluded.
  */
 function collectRecurringSubtasksToSpawn(ctx: CoreContext, rootParentId: string): Item[] {
   const collected: Item[] = [];
@@ -3053,10 +3151,12 @@ function collectRecurringSubtasksToSpawn(ctx: CoreContext, rootParentId: string)
     `SELECT ${ITEM_COLUMNS_SQL}
      FROM items i
      LEFT JOIN spaces s ON s.id = i.space_id
+     LEFT JOIN statuses st ON st.id = i.status_id
      WHERE i.parent_id = ?
        AND i.deleted_at IS NULL
        AND (i.archived_at IS NULL OR i.completed_at IS NOT NULL)
        AND (i.space_id IS NULL OR s.deleted_at IS NULL)
+       AND (st."group" IS NULL OR st."group" != 'canceled')
      ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC`,
   );
 
@@ -4676,7 +4776,7 @@ export function duplicateItem(
         cycleId: targetCycleId,
         labelIds: parentLabels,
         blockedByIds: [],
-        repeatRule: source.repeatRule,
+        repeatRule: targetParentId !== null ? null : source.repeatRule,
         scheduledFor,
         dueAt: source.dueAt,
         estimatedMinutes: source.estimatedMinutes,
@@ -4837,6 +4937,38 @@ export function upsertExternalItem(
       { scheduledFor: null, waitingOn: null },
       { scheduledFor: incomingScheduledFor, waitingOn: input.waitingOn ?? null },
     );
+    const hasIncomingEndDate =
+      input.meta !== undefined &&
+      Object.hasOwn(input.meta, "endDate") &&
+      input.meta.endDate !== undefined;
+    const incomingEndDate: string | null =
+      hasIncomingEndDate && typeof input.meta?.endDate === "string" && input.meta.endDate.length > 0
+        ? input.meta.endDate
+        : null;
+
+    const hasIncomingStartTime =
+      input.startTime !== undefined ||
+      (parsedIncomingSchedule?.startTime !== undefined &&
+        parsedIncomingSchedule.startTime !== null) ||
+      (input.meta !== undefined &&
+        Object.hasOwn(input.meta, "startTime") &&
+        input.meta.startTime !== undefined);
+    let incomingStartTime: string | null = null;
+    if (input.startTime !== undefined) {
+      incomingStartTime =
+        input.startTime === null ? null : (normalizeStartTime(input.startTime) ?? input.startTime);
+    } else if (parsedIncomingSchedule?.startTime) {
+      incomingStartTime = parsedIncomingSchedule.startTime;
+    } else if (input.meta && Object.hasOwn(input.meta, "startTime")) {
+      const raw = input.meta.startTime;
+      incomingStartTime =
+        raw === null || raw === undefined || raw === ""
+          ? null
+          : typeof raw === "string"
+            ? (normalizeStartTime(raw) ?? raw)
+            : null;
+    }
+
     const incomingSnapshot: Record<string, unknown> = {
       title: input.title,
       description: input.description ?? "",
@@ -4845,6 +4977,8 @@ export function upsertExternalItem(
       waitingNote: input.waitingNote ?? null,
       agentRef: input.agentRef ?? null,
       ...(hasEstimatedMinutes ? { estimatedMinutes: input.estimatedMinutes } : {}),
+      ...(hasIncomingEndDate ? { endDate: incomingEndDate } : {}),
+      ...(hasIncomingStartTime ? { startTime: incomingStartTime } : {}),
     };
 
     const existingRow =
@@ -4956,18 +5090,52 @@ export function upsertExternalItem(
         if (v !== undefined) incomingMetaClean[k] = v;
       }
     }
-    if (input.startTime !== undefined) {
-      incomingMetaClean.startTime = input.startTime;
-    } else if (parsedIncomingSchedule?.startTime) {
-      incomingMetaClean.startTime = parsedIncomingSchedule.startTime;
+    delete incomingMetaClean.endDate;
+    delete incomingMetaClean.startTime;
+
+    const existingEndDate =
+      typeof existing.meta.endDate === "string" && existing.meta.endDate.length > 0
+        ? existing.meta.endDate
+        : null;
+    const hadTrackedEndDate = prevSnap !== null && Object.hasOwn(prevSnap, "endDate");
+    let deleteMergedEndDate = false;
+    if (hasIncomingEndDate) {
+      const canSyncEndDate = hadTrackedEndDate
+        ? !deepEqual(incomingEndDate, prevSnap.endDate)
+        : prevSnap === null || (existingEndDate === null && incomingEndDate !== null);
+      if (canSyncEndDate) {
+        incomingMetaClean.endDate = incomingEndDate;
+      }
+    } else if (hadTrackedEndDate && prevSnap.endDate !== null) {
+      deleteMergedEndDate = true;
     }
-    const nextMeta = normalizeItemMeta(
-      { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot },
-      {
-        allowAppSchemes: (options.actor?.type ?? "user") === "user",
-        existingLinks: readItemLinks(existing.meta),
-      },
-    );
+
+    const existingStartTime = readItemStartTime(existing.meta);
+    const hadTrackedStartTime = prevSnap !== null && Object.hasOwn(prevSnap, "startTime");
+    if (hasIncomingStartTime) {
+      const canSyncStartTime = hadTrackedStartTime
+        ? !deepEqual(incomingStartTime, prevSnap.startTime)
+        : prevSnap === null || (existingStartTime === null && incomingStartTime !== null);
+      if (canSyncStartTime) {
+        incomingMetaClean.startTime = incomingStartTime;
+      }
+    } else if (hadTrackedStartTime && prevSnap.startTime !== null) {
+      incomingMetaClean.startTime = null;
+    }
+
+    const mergedMeta: Record<string, unknown> = {
+      ...existing.meta,
+      ...incomingMetaClean,
+      _syncedSnapshot: incomingSnapshot,
+    };
+    if (deleteMergedEndDate) {
+      delete mergedMeta.endDate;
+    }
+
+    const nextMeta = normalizeItemMeta(mergedMeta, {
+      allowAppSchemes: (options.actor?.type ?? "user") === "user",
+      existingLinks: readItemLinks(existing.meta),
+    });
     if (!deepEqual(nextMeta, existing.meta)) {
       patch.meta = nextMeta;
       changed = true;

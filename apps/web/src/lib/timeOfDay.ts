@@ -49,9 +49,9 @@ export function compareByStartTime(a: Pick<Item, "meta">, b: Pick<Item, "meta">)
   return aRank - bRank;
 }
 
-/** What someone can choose from. A timed item can go back to its clock time. */
-export function timeChoices(item: Pick<Item, "meta">) {
-  const startTime = startTimeOf(item);
+/** What someone can choose from. A timed calendar event can go back to its clock time. */
+export function timeChoices(item: Pick<Item, "meta" | "externalRef">) {
+  const startTime = isCalendarEvent(item) ? startTimeOf(item) : null;
   return TIMES_OF_DAY.map(({ value, label }) => ({
     value,
     label: value === "any" && startTime ? `At ${startTime}` : label,
@@ -59,7 +59,7 @@ export function timeChoices(item: Pick<Item, "meta">) {
 }
 
 /** A time in a sentence, after "for": "the morning", "any time" or "10:30". */
-export function timeInWords(time: TimeOfDay, item?: Pick<Item, "meta">): string {
+export function timeInWords(time: TimeOfDay, item?: Pick<Item, "meta" | "externalRef">): string {
   if (time !== "any") return `the ${time}`;
-  return (item && startTimeOf(item)) ?? "any time";
+  return (item && isCalendarEvent(item) && startTimeOf(item)) || "any time";
 }

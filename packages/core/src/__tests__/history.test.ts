@@ -56,11 +56,11 @@ describe("The history", () => {
     core.updateItem(item.id, { statusId: done?.id });
     expect(latestChanges()).toEqual(["Status: To do → Done"]);
 
-    core.updateItem(item.id, {
+    core.updateItem(parent.id, {
       repeatRule: { frequency: "weekly", interval: 2, from: "scheduled" },
     });
     expect(latestChanges()).toEqual(["Repeat: none → Every 2 weeks"]);
-    core.updateItem(item.id, {
+    core.updateItem(parent.id, {
       repeatRule: { frequency: "weekly", interval: 2, from: "completion" },
     });
     expect(latestChanges()).toEqual([
