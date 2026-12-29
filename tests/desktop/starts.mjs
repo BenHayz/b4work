@@ -23,7 +23,20 @@ test("the app starts B4Work, and again after it stopped", async (t) => {
   const folder = makeDataDir(t);
   const { dbPath } = folder;
   const processId = () => JSON.parse(readFileSync(`${dbPath}.pid`, "utf8")).pid;
-  const stop = () => process.kill(processId(), "SIGKILL");
+  const stop = () => {
+    try {
+      process.kill(processId(), "SIGKILL");
+    } catch (err) {
+      if (err?.code !== "ENOENT" && err?.code !== "ESRCH") throw err;
+    }
+  };
+  folder.cleanups.push(() => {
+    try {
+      chmodSync(dbPath, 0o600);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+  });
   folder.cleanups.push(stop); // It goes on without the app
 
   const { asked, pageAt } = await startDesktop({ ...folder, port: await getFreePort() });

@@ -136,7 +136,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   publish-npm:
-    if: github.event_name == 'release' && github.event.action == 'published'
+    if: github.event_name == 'release' && github.event.action == 'published' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -177,13 +177,24 @@ jobs:
           fi
 
           # Trusted Publishing (OIDC) requires npm >= 11.5.1 when no NPM_TOKEN secret is used.
+          # Never install unpinned `npm@latest` under `id-token: write`; verify the bundled npm instead.
           if [ "$NPM_TOKEN_PRESENT" != "true" ]; then
-            npm install -g npm@latest
+            npm_version="$(env -u NODE_AUTH_TOKEN -u NPM_CONFIG_USERCONFIG npm --version)"
+            node -e '
+              const parts = process.argv[1].split("-")[0].split(".").map(Number);
+              const [maj, min, pat] = parts;
+              const valid = parts.length >= 3 && parts.slice(0, 3).every(Number.isInteger);
+              const ok = valid && (maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1))));
+              if (!ok) {
+                console.error(`Refusing to publish via OIDC: npm >= 11.5.1 is required, found ${process.argv[1]}`);
+                process.exit(1);
+              }
+            ' "$npm_version"
           fi
 
           if [ "$NPM_TOKEN_PRESENT" = "true" ]; then
             npm publish b4work.tgz --access public --provenance
           else
-            env -u NODE_AUTH_TOKEN npm publish b4work.tgz --access public --provenance
+            env -u NODE_AUTH_TOKEN -u NPM_CONFIG_USERCONFIG npm publish b4work.tgz --registry https://registry.npmjs.org --access public --provenance
           fi
           echo "Published b4work@$expected_version to npm." >> "$GITHUB_STEP_SUMMARY"
