@@ -1146,15 +1146,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     } catch {
       // Read-only or unavailable DB should still allow bootstrap error handling below
     }
+    const agentAccess = principal === "agent" ? core.getAgentAccess() : null;
     const payload = core.getBootstrap({
       dateKey: query.date,
       activeCommands: commands.listActiveCommands(),
       backupHomeDir: options.backupHomeDir,
       checkOffsiteFilesystem: false,
+      ...(agentAccess ? { agentSpaceScope: agentAccess.scope } : {}),
     });
-    if (principal === "agent") {
+    if (agentAccess) {
       return c.json(
-        filterBootstrapForAgent(core, payload, core.getAgentAccess(), resolveActor(c.req.raw).id),
+        filterBootstrapForAgent(core, payload, agentAccess, resolveActor(c.req.raw).id, {
+          preScoped: true,
+        }),
       );
     }
     return c.json(payload);
@@ -2923,14 +2927,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.get("/api/today", (c) => {
     const query = BootstrapQuerySchema.parse({ date: c.req.query("date") || undefined });
-    const summary = core.getTodaySummary(query.date);
-    if (requestPrincipal.get(c.req.raw) === "agent") {
+    const agentAccess = requestPrincipal.get(c.req.raw) === "agent" ? core.getAgentAccess() : null;
+    const summary = core.getTodaySummary(
+      query.date,
+      agentAccess ? { agentSpaceScope: agentAccess.scope } : undefined,
+    );
+    if (agentAccess) {
       return c.json({
         summary: filterTodaySummaryForAgent(
           core,
           summary,
-          core.getAgentAccess(),
+          agentAccess,
           resolveActor(c.req.raw).id,
+          { preScoped: true },
         ),
       });
     }
