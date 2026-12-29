@@ -431,7 +431,7 @@ describe("Issue #104: older comments, history pagination, comment editing & huma
           },
           agentOpts,
         ),
-      ).toThrow(/http:\/\/ and https:\/\//);
+      ).toThrow(/cannot set item meta directly/i);
 
       expect(() =>
         core.updateItem(

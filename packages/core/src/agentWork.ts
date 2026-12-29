@@ -304,7 +304,9 @@ export function startAgentWork(
         ...(nextStatusId ? { statusId: nextStatusId } : {}),
         ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
       },
-      input.takeover ? { ...batchOpts, skipAgentOwnershipCheck: true } : batchOpts,
+      input.takeover
+        ? { ...batchOpts, skipAgentOwnershipCheck: true, allowInternalAgentFields: true }
+        : { ...batchOpts, allowInternalAgentFields: true },
     );
     const comment =
       existingStartComment ??
@@ -395,7 +397,7 @@ export function askHuman(
             waitingSince: now,
           },
         },
-        batchOpts,
+        { ...batchOpts, allowInternalAgentFields: true },
       );
     } else {
       if (actor.type === "agent" && !options.humanApproved) {
@@ -419,7 +421,7 @@ export function askHuman(
           ),
           source: "agent",
         },
-        batchOpts,
+        { ...batchOpts, allowInternalAgentFields: true },
       );
     }
     const body = [input.question, input.details].filter(Boolean).join("\n\n");
@@ -572,7 +574,7 @@ export function finishAgentWork(
               }
             : { waitingOn: null, waitingNote: null, completedAt: now }),
       },
-      batchOpts,
+      { ...batchOpts, allowInternalAgentFields: true },
     );
     const body = [input.summary, input.details].filter(Boolean).join("\n\n");
     createItemComment(ctx, { itemId: item.id, kind: "handoff", body }, batchOpts);

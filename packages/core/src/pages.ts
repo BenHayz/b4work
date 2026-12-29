@@ -758,6 +758,13 @@ export function createPage(
   input: CreatePageInput,
   options: MutationOptions = {},
 ): Page {
+  if (
+    options.actor?.type === "agent" &&
+    !options.allowInternalAgentFields &&
+    input.id !== undefined
+  ) {
+    throw new B4WorkError("FORBIDDEN", "Agents cannot specify an explicit page ID.");
+  }
   const spaceId = input.spaceId ?? null;
   if (options.actor?.type === "agent" && !options.humanApproved) {
     ctx.assertAgentsAllowedForAgent(spaceId);
