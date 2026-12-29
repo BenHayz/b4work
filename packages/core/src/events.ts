@@ -73,7 +73,13 @@ import { applyPageFieldMap, getPageRaw } from "./pages.ts";
 import { applyPageTemplatePatchReverse } from "./pageTemplates.ts";
 import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts";
 import { applyProjectFieldMap, applyProjectsOrderPatchReverse, getProjectRaw } from "./projects.ts";
-import { applySmartViewPatchReverse, getSmartView, normalizeSmartViewPatch } from "./smartViews.ts";
+import {
+  applySmartViewPatchReverse,
+  getSmartView,
+  getSmartViewRaw,
+  normalizeSmartViewPatch,
+  SMART_VIEW_PATCH_KEYS,
+} from "./smartViews.ts";
 import {
   applyFieldDefFieldMap,
   applySpaceFieldMap,
@@ -84,7 +90,7 @@ import {
   getSpaceRaw,
   listFieldDefinitions,
 } from "./spaces.ts";
-import { applyStatusPatchReverse, getStatus } from "./statuses.ts";
+import { applyStatusPatchReverse, describeStatus, getStatus } from "./statuses.ts";
 import { hashText, isTextEdit, revertText } from "./textEdit.ts";
 import { applyTodayPatchReverse, getTodayOrderBucket } from "./today.ts";
 import {
@@ -711,21 +717,47 @@ export function undoEvent(
   });
 }
 
-/** Whether an event (or the root event of its undo chain) was written by `system/upgrade`. */
-function isUpgradeOriginEvent(ctx: CoreContext, row: EventRow): boolean {
-  let cursor: Pick<EventRow, "actor_type" | "actor_id" | "action" | "undoes_seq"> | undefined = row;
+type OriginEventRow = Pick<
+  EventRow,
+  | "seq"
+  | "action"
+  | "entity_type"
+  | "entity_id"
+  | "actor_type"
+  | "actor_id"
+  | "thread_id"
+  | "batch_id"
+  | "summary"
+  | "undoes_seq"
+>;
+
+/** Walks `undoes_seq` links back to the original non-undo event row (or `null` if broken/cyclic). */
+function resolveRootOriginEvent(ctx: CoreContext, row: EventRow): OriginEventRow | null {
+  let cursor: OriginEventRow | undefined = row;
   for (let hops = 0; hops < 32 && cursor; hops += 1) {
     if (cursor.action !== "event.undone") {
-      return cursor.actor_type === "system" && cursor.actor_id === "upgrade";
+      return cursor;
     }
-    if (cursor.undoes_seq === null) return false;
+    if (cursor.undoes_seq === null) return null;
     cursor = ctx.conn.db
-      .prepare("SELECT actor_type, actor_id, action, undoes_seq FROM event_log WHERE seq = ?")
-      .get(cursor.undoes_seq) as
-      | Pick<EventRow, "actor_type" | "actor_id" | "action" | "undoes_seq">
-      | undefined;
+      .prepare(
+        `SELECT seq, action, entity_type, entity_id, actor_type, actor_id, thread_id, batch_id, summary, undoes_seq
+         FROM event_log WHERE seq = ?`,
+      )
+      .get(cursor.undoes_seq) as OriginEventRow | undefined;
   }
-  return false;
+  return null;
+}
+
+/** Returns the root non-undo action of an event (walking `undoes_seq` for `event.undone` rows). */
+function resolveRootOriginAction(ctx: CoreContext, row: EventRow): string {
+  return resolveRootOriginEvent(ctx, row)?.action ?? row.action;
+}
+
+/** Whether an event (or the root event of its undo chain) was written by `system/upgrade`. */
+function isUpgradeOriginEvent(ctx: CoreContext, row: EventRow): boolean {
+  const origin = resolveRootOriginEvent(ctx, row);
+  return Boolean(origin && origin.actor_type === "system" && origin.actor_id === "upgrade");
 }
 
 /** Whether an event (or its root undo-chain event) is a wiki-link refactor that only rewrote text on a trashed item or page. */
@@ -740,17 +772,8 @@ function isWikiLinkTextRefactorEvent(
     row.entity_type === "item" ? "description" : row.entity_type === "page" ? "contentMd" : null;
   if (!allowedField || keys.length !== 1 || keys[0] !== allowedField) return false;
 
-  let cursor: Pick<EventRow, "action" | "summary" | "undoes_seq"> | undefined = row;
-  for (let hops = 0; hops < 32 && cursor; hops += 1) {
-    if (cursor.action !== "event.undone") {
-      return cursor.summary.startsWith("Updated wiki-link in ");
-    }
-    if (cursor.undoes_seq === null) return false;
-    cursor = ctx.conn.db
-      .prepare("SELECT action, summary, undoes_seq FROM event_log WHERE seq = ?")
-      .get(cursor.undoes_seq) as Pick<EventRow, "action" | "summary" | "undoes_seq"> | undefined;
-  }
-  return false;
+  const origin = resolveRootOriginEvent(ctx, row);
+  return Boolean(origin?.summary.startsWith("Updated wiki-link in "));
 }
 
 /** Whether `itemId` currently has an undone `system/upgrade` repair waiting in the redo stack. */
@@ -853,6 +876,7 @@ function undoEventRow(
 
   let reverseBefore = patchAfter;
   let reverseAfter = patchBefore;
+  let mintedBatchId: string | undefined;
   let followSubtasks: {
     subtasks: ReturnType<typeof collectDescendantSubtasks>;
     targetSpaceId: string | null;
@@ -1037,17 +1061,21 @@ function undoEventRow(
         break;
       }
       case "label": {
-        const deletedAt = applyLabelPatchReverse(
+        const labelRev = applyLabelPatchReverse(
           ctx,
           row.entity_id,
           row.action,
+          resolveRootOriginAction(ctx, row),
           patchBefore,
           patchAfter,
           options,
         );
-        if (deletedAt) {
+        if (labelRev.deletedAt) {
           reverseBefore = { deletedAt: null };
-          reverseAfter = { deletedAt };
+          reverseAfter = { deletedAt: labelRev.deletedAt };
+        }
+        if (labelRev.batchId) {
+          mintedBatchId = labelRev.batchId;
         }
         break;
       }
@@ -1056,6 +1084,7 @@ function undoEventRow(
           ctx,
           row.entity_id,
           row.action,
+          resolveRootOriginAction(ctx, row),
           patchBefore,
           patchAfter,
         );
@@ -1130,8 +1159,11 @@ function undoEventRow(
   const chainDepth = computeUndoChainDepth(ctx, row.seq, row.undoes_seq);
   const verb = chainDepth % 2 === 1 ? "Undid" : "Redid";
   const baseSummary = row.summary.replace(/^(?:Undid|Redid):\s+/, "");
-  const effectiveOptions: MutationOptions =
-    followSubtasks && !options.batchId ? { ...options, batchId: randomUUID() } : options;
+  const effectiveBatchId =
+    options.batchId ?? mintedBatchId ?? (followSubtasks ? randomUUID() : undefined);
+  const effectiveOptions: MutationOptions = effectiveBatchId
+    ? { ...options, batchId: effectiveBatchId }
+    : options;
   const recorded = ctx.recordEvent({
     options: effectiveOptions,
     action: "event.undone",
@@ -1237,6 +1269,21 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         if (row.actor_type === "system" && row.actor_id === "undo") {
           if (row.entity_type === "item" && followItemIds?.has(row.entity_id)) return true;
           if (row.entity_type === "page" && followPageIds?.has(row.entity_id)) return true;
+          if (change.entity_type === "label" && row.action === "item.updated") {
+            const beforeObj = row.patch_before_json
+              ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+              : null;
+            const afterObj = row.patch_after_json
+              ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+              : null;
+            if (
+              Array.isArray(beforeObj?.labelIds) &&
+              beforeObj.labelIds.includes(id) &&
+              (!Array.isArray(afterObj?.labelIds) || !afterObj.labelIds.includes(id))
+            ) {
+              return true;
+            }
+          }
         }
         return false;
       });
@@ -1496,7 +1543,9 @@ export function undoChange(
         continue;
       }
       try {
-        undoEventRow(ctx, row, batch, undefined, pendingSpaceByItemId, pendingDeletedSpaceIds);
+        ctx.conn.transaction(() =>
+          undoEventRow(ctx, row, batch, undefined, pendingSpaceByItemId, pendingDeletedSpaceIds),
+        );
       } catch (error) {
         if (!(error instanceof B4WorkError)) throw error;
         if (row.entity_type === "item") pendingSpaceByItemId.delete(row.entity_id);
@@ -2031,19 +2080,22 @@ export function undoLatestUserAction(
         const remainingRows = reversibleRows.filter((r) => !undoneSeqs.has(r.seq));
         if (remainingRows.length === 0) continue;
 
-        // If a partial undo already reverted everything undoable in this batch, move past it.
-        if (remainingRows.length < reversibleRows.length) {
-          const preview = previewUndoBatchFromRows(
-            ctx,
-            row.batch_id,
-            [...batchRows].reverse(),
-            undoneSeqs,
-            new Set(),
-          );
-          if (preview.undoableCount === 0) {
-            seenSkippedBatches.add(row.batch_id);
-            continue;
-          }
+        // Skip batches already back as before (nothing undoable, nothing skipped or kept)
+        // or where a prior partial undo already reverted everything undoable.
+        const preview = previewUndoBatchFromRows(
+          ctx,
+          row.batch_id,
+          [...batchRows].reverse(),
+          undoneSeqs,
+          new Set(),
+        );
+        if (
+          preview.undoableCount === 0 &&
+          (remainingRows.length < reversibleRows.length ||
+            (preview.skipped.length === 0 && preview.keptCreated.length === 0))
+        ) {
+          seenSkippedBatches.add(row.batch_id);
+          continue;
         }
 
         const summaryRows = (
@@ -2099,12 +2151,12 @@ export function undoLatestUserAction(
         const undoEv = undoEvent(ctx, row.id, options);
         return {
           status: "undone",
-          kind: "event",
+          kind: undoEv.batchId ? "batch" : "event",
           targetKey,
           summary: row.summary,
           batchId: null,
-          undoBatchId: null,
-          undoEventId: undoEv.id,
+          undoBatchId: undoEv.batchId ?? null,
+          undoEventId: undoEv.batchId ? null : undoEv.id,
           events: [undoEv],
         };
       } catch (err) {
@@ -2636,10 +2688,12 @@ function loadEntityRecordRaw(
       return (
         (getItemCommentRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null
       );
-    case "status":
-      return (getStatus(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
+    case "status": {
+      const status = getStatus(ctx, entityId);
+      return status ? { ...describeStatus(ctx, status), spaceId: status.spaceId } : null;
+    }
     case "smart_view":
-      return (getSmartView(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
+      return (getSmartViewRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
     default:
       return null;
   }
@@ -2920,6 +2974,8 @@ const FIELD_PATCH_UPDATE_ACTIONS = new Set([
   "label.updated",
   "field_def.updated",
   "comment.updated",
+  "status.updated",
+  "smart_view.updated",
   "focus.paused",
   "focus.resumed",
   "focus.checked_in",
@@ -2947,6 +3003,21 @@ function applyVirtualPatch(
   const prev = virtual.states.get(key);
   if (prev) {
     virtual.states.set(key, { ...prev, ...patch });
+    if (entityType === "status" && "defaultStatusId" in patch && typeof prev.spaceId === "string") {
+      for (const [otherKey, otherState] of virtual.states) {
+        if (
+          otherKey !== key &&
+          otherKey.startsWith("status:") &&
+          otherState &&
+          otherState.spaceId === prev.spaceId
+        ) {
+          virtual.states.set(otherKey, {
+            ...otherState,
+            defaultStatusId: patch.defaultStatusId,
+          });
+        }
+      }
+    }
   }
   if (markDeleted) {
     virtual.deletedIds.add(key);
@@ -3218,13 +3289,10 @@ function planBatchEvent(
       return { kind: "revert_full" };
     }
 
+    const isDeleted = typeof current.deletedAt === "string" && current.deletedAt.length > 0;
     const isRestoringDeleted =
-      current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
-    if (
-      current.deletedAt !== null &&
-      !isRestoringDeleted &&
-      !isWikiLinkTextRefactorEvent(ctx, row, patchBefore)
-    ) {
+      isDeleted && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
+    if (isDeleted && !isRestoringDeleted && !isWikiLinkTextRefactorEvent(ctx, row, patchBefore)) {
       return {
         kind: "skipped",
         item: {
@@ -3361,7 +3429,7 @@ function planBatchEvent(
       };
     }
 
-    // General field-by-field analysis for item, page, habit, cycle, label, field_def, comment, focus_session, smart_view
+    // General field-by-field analysis for item, page, habit, cycle, label, field_def, comment, focus_session, status, smart_view
     const effectivePatchBefore =
       row.entity_type === "smart_view" ? normalizeSmartViewPatch(patchBefore) : patchBefore;
     const effectivePatchAfter =
@@ -3371,23 +3439,41 @@ function planBatchEvent(
     const conflictedKeys = new Set<string>();
     let itemPositionTolerated = false;
 
-    for (const [k, expAfter] of Object.entries(effectivePatchAfter)) {
-      if (k === "deletedAt" && expAfter === "NON_NULL") {
-        if (current.deletedAt !== null) revertableKeys.add(k);
-        else alreadyRevertedKeys.add(k);
-        continue;
+    if (row.entity_type === "smart_view") {
+      // Smart view update events store full snapshots; compare only mutable fields that actually changed.
+      for (const k of SMART_VIEW_PATCH_KEYS) {
+        const expBefore = effectivePatchBefore[k] ?? null;
+        const expAfter = effectivePatchAfter[k] ?? null;
+        if (deepEqual(expBefore, expAfter)) continue;
+        const actual = current[k] ?? null;
+        if (matchesAfterValue(actual, expAfter, k)) {
+          revertableKeys.add(k);
+        } else if (matchesBeforeValue(k, actual, expBefore)) {
+          alreadyRevertedKeys.add(k);
+        } else {
+          conflictedKeys.add(k);
+        }
       }
-      const actual = current[k] ?? null;
-      const expBefore = effectivePatchBefore[k] ?? null;
-      if (matchesAfterValue(actual, expAfter, k)) {
-        revertableKeys.add(k);
-      } else if (matchesBeforeValue(k, actual, expBefore)) {
-        alreadyRevertedKeys.add(k);
-      } else if (row.entity_type === "item" && k === "position") {
-        // Position-only drift (e.g. key compaction or later drags) never blocks item Undo (#143).
-        itemPositionTolerated = true;
-      } else {
-        conflictedKeys.add(k);
+    } else {
+      for (const [k, expAfter] of Object.entries(effectivePatchAfter)) {
+        if (row.entity_type === "status" && k === "trashedItems") continue;
+        if (k === "deletedAt" && expAfter === "NON_NULL") {
+          if (current.deletedAt !== null) revertableKeys.add(k);
+          else alreadyRevertedKeys.add(k);
+          continue;
+        }
+        const actual = current[k] ?? null;
+        const expBefore = effectivePatchBefore[k] ?? null;
+        if (matchesAfterValue(actual, expAfter, k)) {
+          revertableKeys.add(k);
+        } else if (matchesBeforeValue(k, actual, expBefore)) {
+          alreadyRevertedKeys.add(k);
+        } else if (row.entity_type === "item" && k === "position") {
+          // Position-only drift (e.g. key compaction or later drags) never blocks item Undo (#143).
+          itemPositionTolerated = true;
+        } else {
+          conflictedKeys.add(k);
+        }
       }
     }
 
@@ -3494,7 +3580,11 @@ function planBatchEvent(
       return out;
     };
 
-    if (conflictedKeys.size === 0 && alreadyRevertedKeys.size === 0) {
+    if (
+      conflictedKeys.size === 0 &&
+      alreadyRevertedKeys.size === 0 &&
+      row.entity_type !== "smart_view"
+    ) {
       applyVirtualPatch(
         virtual,
         row.entity_type,
@@ -3507,8 +3597,24 @@ function planBatchEvent(
     const filteredBefore: Record<string, unknown> = {};
     const filteredAfter: Record<string, unknown> = {};
     for (const k of revertableKeys) {
-      filteredBefore[k] = effectivePatchBefore[k];
-      filteredAfter[k] = effectivePatchAfter[k];
+      filteredBefore[k] =
+        row.entity_type === "smart_view"
+          ? (effectivePatchBefore[k] ?? null)
+          : effectivePatchBefore[k];
+      filteredAfter[k] =
+        row.entity_type === "smart_view"
+          ? (effectivePatchAfter[k] ?? null)
+          : effectivePatchAfter[k];
+    }
+    if (
+      row.entity_type === "status" &&
+      revertableKeys.has("group") &&
+      "trashedItems" in effectivePatchBefore
+    ) {
+      filteredBefore.trashedItems = effectivePatchBefore.trashedItems;
+      if ("trashedItems" in effectivePatchAfter) {
+        filteredAfter.trashedItems = effectivePatchAfter.trashedItems;
+      }
     }
     applyVirtualPatch(
       virtual,
@@ -3700,7 +3806,7 @@ function buildBatchRefusalMessage(skipped: readonly BatchUndoSkippedItem[]): str
   const allSameReason = skipped.every((s) => s.reason === first.reason);
   if (skipped.length === 1 || allSameReason) {
     if (
-      first.reason.startsWith("Can't undo") ||
+      first.reason.startsWith("Can't ") ||
       first.reason.startsWith("Cannot ") ||
       first.reason.startsWith("The agent ") ||
       first.reason.startsWith("An agent ")
@@ -3942,8 +4048,7 @@ export function undoBatch(
     const keptCreated: BatchUndoSkippedItem[] = [];
     let alreadyRevertedCount = 0;
 
-    for (let idx = 0; idx < targets.length; idx += 1) {
-      const target = targets[idx] as EventRow;
+    for (const target of targets) {
       const plan = planBatchEvent(ctx, target, batchId, undoneSeqs, forceDeleteSet);
       if (plan.kind === "already_reverted") {
         alreadyRevertedCount += 1;
@@ -3959,10 +4064,8 @@ export function undoBatch(
         continue;
       }
 
-      const savepoint = `undo_batch_ev_${idx}`;
-      ctx.conn.db.exec(`SAVEPOINT ${savepoint}`);
       try {
-        const undone =
+        const undone = ctx.conn.transaction(() =>
           plan.kind === "revert_partial"
             ? undoEventRow(
                 ctx,
@@ -3982,16 +4085,14 @@ export function undoBatch(
                 undefined,
                 pendingSpaceByItemId,
                 pendingDeletedSpaceIds,
-              );
-        ctx.conn.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+              ),
+        );
         undoneEvents.push(undone);
         if (plan.kind === "revert_partial" && plan.skippedItem) {
           addDedupedSkippedItem(skipped, plan.skippedItem);
         }
       } catch (err) {
         if (err instanceof B4WorkError) {
-          ctx.conn.db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-          ctx.conn.db.exec(`RELEASE SAVEPOINT ${savepoint}`);
           if (target.entity_type === "item") pendingSpaceByItemId.delete(target.entity_id);
           const current = loadEntityRecordRaw(ctx, target.entity_type, target.entity_id);
           const meta = resolveEventEntityMeta(ctx, target, current);
@@ -4009,12 +4110,7 @@ export function undoBatch(
       }
     }
 
-    if (
-      undoneEvents.length === 0 &&
-      keptCreated.length === 0 &&
-      alreadyRevertedCount === 0 &&
-      skipped.length > 0
-    ) {
+    if (undoneEvents.length === 0 && keptCreated.length === 0 && skipped.length > 0) {
       throw new B4WorkError("CONFLICT", buildBatchRefusalMessage(skipped), {
         skipped,
         keptCreated,
@@ -4156,12 +4252,31 @@ function applyItemPatchReverse(
       "Can't undo or redo a change on a deleted item. Restore it from Trash first.",
     );
   }
-  const restoreTargetSpaceId: string | null =
+  // When re-soft-deleting an item (or putting its Space back into Trash in the same undo batch),
+  // skip active-item label/relation pruning so restored state survives re-hiding cleanly.
+  const willBeDeleted =
+    typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
+  const targetSpaceId: string | null =
     "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
-  if (isRestoringDeleted && restoreTargetSpaceId !== null && !ctx.getSpace(restoreTargetSpaceId)) {
+  const willBeHiddenInDeletedSpace =
+    willBeDeleted ||
+    (targetSpaceId !== null && Boolean(pendingDeletedSpaceIds?.has(targetSpaceId)));
+  if (isRestoringDeleted && targetSpaceId !== null && !ctx.getSpace(targetSpaceId)) {
     throw new B4WorkError(
       "CONFLICT",
       "Can't put this item back because its Space is in the Trash. Restore the Space first.",
+    );
+  }
+  if (
+    !isRestoringDeleted &&
+    !willBeHiddenInDeletedSpace &&
+    targetSpaceId !== null &&
+    targetSpaceId !== current.spaceId &&
+    !ctx.getSpace(targetSpaceId)
+  ) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't move this item back because that Space is in the Trash. Restore the Space first.",
     );
   }
   if (isRestoringDeleted) {
@@ -4193,18 +4308,8 @@ function applyItemPatchReverse(
     }
   }
 
-  // When re-soft-deleting an item (or putting its Space back into Trash in the same undo batch),
-  // skip active-item label/relation pruning so restored state survives re-hiding cleanly.
-  const willBeDeleted =
-    typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
-
   // Guard label, parent, cycle, and status invariants on undo/redo:
   // Record any healed fields in effectiveAfter/effectiveBefore so subsequent Redo matches!
-  const targetSpaceId: string | null =
-    "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
-  const willBeHiddenInDeletedSpace =
-    willBeDeleted ||
-    (targetSpaceId !== null && Boolean(pendingDeletedSpaceIds?.has(targetSpaceId)));
   const appliedPatch: Record<string, unknown> = { ...patchBefore };
   let effectiveBefore: Record<string, unknown> | undefined;
   let effectiveAfter: Record<string, unknown> | undefined;
@@ -4850,15 +4955,27 @@ function applyHabitPatchReverse(
       "Can't undo or redo a change on a deleted habit. Restore it from Trash first.",
     );
   }
+  const willBeDeleted =
+    typeof patchBefore.deletedAt === "string" && patchBefore.deletedAt.length > 0;
+  const targetSpaceId: string | null =
+    "spaceId" in patchBefore ? ((patchBefore.spaceId as string | null) ?? null) : current.spaceId;
   if (isRestoringDeleted) {
-    const targetSpaceId =
-      "spaceId" in patchBefore ? (patchBefore.spaceId as string | null) : current.spaceId;
     if (targetSpaceId !== null && !ctx.getSpace(targetSpaceId)) {
       throw new B4WorkError(
         "CONFLICT",
         "Can't put this habit back because its Space is in the Trash. Restore the Space first.",
       );
     }
+  } else if (
+    !willBeDeleted &&
+    targetSpaceId !== null &&
+    targetSpaceId !== current.spaceId &&
+    !ctx.getSpace(targetSpaceId)
+  ) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't move this habit back because that Space is in the Trash. Restore the Space first.",
+    );
   }
   if (patchAfter) {
     assertNoPatchConflict(current as unknown as Record<string, unknown>, patchAfter, current.title);
@@ -5099,38 +5216,58 @@ function applyLabelPatchReverse(
   ctx: CoreContext,
   id: string,
   action: string,
+  originAction: string,
   patchBefore: Record<string, unknown> | null,
   patchAfter: Record<string, unknown> | null,
   options: MutationOptions = {},
-): string | null {
+): { deletedAt: string | null; batchId?: string } {
   const current = getLabelRaw(ctx, id);
   if (!current) {
     throw new B4WorkError("NOT_FOUND", "That label no longer exists.");
   }
-  if (action === "label.created") {
+  const willBeDeleted =
+    typeof patchBefore?.deletedAt === "string" && patchBefore.deletedAt.length > 0;
+  const isUndoingCreation =
+    action === "label.created" || (originAction === "label.created" && willBeDeleted);
+  if (isUndoingCreation) {
     if (current.deletedAt !== null) {
       throw new B4WorkError("CONFLICT", "That label was already deleted.");
     }
     // Detach the label from any active items BEFORE soft-deleting it so no item retains a stale ID!
     const taggedRows = ctx.conn.db
       .prepare(
-        `SELECT i.id, i.label_ids_json
+        `SELECT i.id, i.space_id, i.label_ids_json
          FROM items i
          LEFT JOIN spaces s ON s.id = i.space_id
          WHERE i.deleted_at IS NULL
            AND (i.space_id IS NULL OR s.deleted_at IS NULL)
            AND EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value = ?)`,
       )
-      .all(id) as Array<{ id: string; label_ids_json: string }>;
-    for (const row of taggedRows) {
-      const existingIds = safeJsonParse<string[]>(row.label_ids_json, []);
-      const nextIds = existingIds.filter((lid) => lid !== id);
-      ctx.updateItem(row.id, { labelIds: nextIds }, options);
+      .all(id) as Array<{ id: string; space_id: string | null; label_ids_json: string }>;
+    let detachBatchId: string | undefined;
+    if (taggedRows.length > 0) {
+      if (options.actor?.type === "agent" && !options.humanApproved) {
+        for (const tagged of taggedRows) {
+          ctx.assertAgentsAllowedForAgent(tagged.space_id);
+        }
+      }
+      detachBatchId = options.batchId ?? randomUUID();
+      const detachOpts: MutationOptions = {
+        actor: { type: "system", id: "undo" },
+        batchId: detachBatchId,
+        threadId: options.threadId,
+        humanApproved: true,
+      };
+      for (const row of taggedRows) {
+        const existingIds = safeJsonParse<string[]>(row.label_ids_json, []);
+        const nextIds = existingIds.filter((lid) => lid !== id);
+        ctx.updateItem(row.id, { labelIds: nextIds }, detachOpts);
+      }
     }
 
     const deletedAt = ctx.nowIso();
     applyLabelFieldMap(ctx, current, { deletedAt });
-    return deletedAt;
+    return { deletedAt, ...(detachBatchId ? { batchId: detachBatchId } : {}) };
   }
   if (!patchBefore) {
     throw new B4WorkError(
@@ -5205,13 +5342,14 @@ function applyLabelPatchReverse(
     }
   }
   applyLabelFieldMap(ctx, current, patchBefore);
-  return null;
+  return { deletedAt: null };
 }
 
 function applyFocusSessionPatchReverse(
   ctx: CoreContext,
   id: string,
   action: string,
+  originAction: string,
   patchBefore: Record<string, unknown> | null,
   patchAfter: Record<string, unknown> | null,
 ): string | null {
@@ -5219,15 +5357,21 @@ function applyFocusSessionPatchReverse(
   if (!current) {
     throw new B4WorkError("NOT_FOUND", "That focus session no longer exists.");
   }
-  if (
-    action === "focus.started" ||
-    action === "focus.logged_manual" ||
-    action === "focus.imported"
-  ) {
+  const willBeDeleted =
+    typeof patchBefore?.deletedAt === "string" && patchBefore.deletedAt.length > 0;
+  const isCreationAction = (a: string) =>
+    a === "focus.started" || a === "focus.logged_manual" || a === "focus.imported";
+  const isUndoingCreation =
+    isCreationAction(action) || (isCreationAction(originAction) && willBeDeleted);
+  if (isUndoingCreation) {
     if (current.deletedAt !== null) {
       throw new B4WorkError("CONFLICT", "That focus session was already deleted.");
     }
-    if (action === "focus.started" && current.status !== "running" && current.status !== "paused") {
+    if (
+      originAction === "focus.started" &&
+      current.status !== "running" &&
+      current.status !== "paused"
+    ) {
       throw new B4WorkError(
         "CONFLICT",
         "Can't undo starting this focus timer because it has already ended. Undo finishing or stopping it first.",
@@ -5328,7 +5472,15 @@ function applyFocusSessionPatchReverse(
 
 /** An agent goes on with a reply or started chat in T3 Code, whatever becomes of it here. */
 function assertUnsent(ctx: CoreContext, row: EventRow): void {
-  const { action, entity_type, entity_id, thread_id, actor_type, batch_id, summary } = row;
+  if (
+    row.action === "event.undone" &&
+    computeUndoChainDepth(ctx, row.seq, row.undoes_seq) % 2 === 0
+  ) {
+    return;
+  }
+  const origin = resolveRootOriginEvent(ctx, row);
+  if (!origin) return;
+  const { action, entity_type, entity_id, thread_id, actor_type, batch_id, summary } = origin;
   if (entity_type === "comment" && action === "comment.created") {
     if (thread_id?.startsWith(WAITING_PREFIX)) {
       const comment = getItemCommentRaw(ctx, entity_id);
