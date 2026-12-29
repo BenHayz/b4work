@@ -162,6 +162,16 @@ export const openImapMailbox: OpenMailbox = async (login, signal) => {
     return found?.path ?? null;
   };
 
+  /** Full path to pass to `CREATE`, respecting the server's IMAP `NAMESPACE` prefix. */
+  const folderCreatePath = (folder: string): string => {
+    const prefix = client.namespace?.prefix ?? "";
+    if (!prefix) return folder;
+    if (folder.toLowerCase().startsWith(prefix.toLowerCase())) {
+      return `${prefix}${folder.slice(prefix.length)}`;
+    }
+    return `${prefix}${folder}`;
+  };
+
   return {
     list: (senders, since) =>
       attempt(async () => {
@@ -233,7 +243,8 @@ export const openImapMailbox: OpenMailbox = async (login, signal) => {
 
     file: (uids, folder) =>
       attempt(async () => {
-        const path = (await findFolder(folder)) ?? (await client.mailboxCreate(folder)).path;
+        const path =
+          (await findFolder(folder)) ?? (await client.mailboxCreate(folderCreatePath(folder))).path;
         await openInbox(false);
         if (!(await client.messageMove([...uids], path, { uid: true }))) {
           throw new Error(`The mail server refused to move an email to "${folder}".`);
