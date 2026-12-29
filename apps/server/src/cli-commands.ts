@@ -68,6 +68,7 @@ import {
   type ReplyToItemResult,
   type RestoreTrashResult,
   readItemLinks,
+  readItemStartTime,
   readOpenQuestions,
   readSuggestedAnswers,
   type SearchEntityFilter,
@@ -76,6 +77,7 @@ import {
   type SearchWaitingFilter,
   type SpaceWithMeta,
   type StatusGroup,
+  shortAddress,
   type T3Delivery,
   type TodaySummary,
   type TrashEntityType,
@@ -410,10 +412,16 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
     for (const it of summary.scheduledItems) {
       const mark = it.completedAt ? "x" : " ";
       const estTag = it.estimatedMinutes !== null ? ` [~${it.estimatedMinutes}m]` : "";
-      const slotTag = it.daySlot ? ` [${it.daySlot}]` : "";
+      const startTime = readItemStartTime(it.meta);
+      const timeTag =
+        startTime && !it.title.includes(startTime)
+          ? ` [${startTime}]`
+          : it.daySlot
+            ? ` [${it.daySlot}]`
+            : "";
       const waitTag = it.waitingOn ? ` [${formatWaitingLabel(it.waitingOn)}]` : "";
       lines.push(
-        `  - [${mark}] [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}${estTag}${slotTag}${waitTag}`,
+        `  - [${mark}] [${it.id.slice(0, 6)}] ${fmtPriority(it.priority)}${fmtTitle(it)}${fmtSpace(it.spaceId)}${estTag}${timeTag}${waitTag}`,
       );
     }
     pushMore(summary.scheduledItems.length, summary.scheduledTotal);
@@ -523,12 +531,15 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       spaceId: string | null;
       labelIds?: string[];
       scheduledFor: string | null;
+      startTime?: string | null;
       dueAt?: string | null;
       estimatedMinutes?: number | null;
       daySlot?: "morning" | "afternoon" | "evening" | null;
       repeatRule?: RepeatRule | null;
       priority: ItemPriority;
       waitingOn: "me" | "agent" | "other" | "date" | null;
+      waitingNote?: string | null;
+      meta?: Record<string, unknown>;
     }) => Promise<Item>,
   ): Promise<number> => {
     const activeSpaces = spaces.filter((s) => s.archivedAt === null);
@@ -585,6 +596,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       .filter((n): n is string => Boolean(n));
 
     const scheduledFor = args.todayFlag ? todayKey : (parsed.scheduledFor ?? null);
+    const startTime = parsed.startTime ?? null;
     const dueAt = parsed.dueAt ?? null;
     const estimatedMinutes = parsed.estimatedMinutes ?? null;
     const daySlot = parsed.daySlot ?? null;
@@ -592,6 +604,17 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     const priority: ItemPriority = explicitPriority ?? parsed.priority ?? "none";
     const waitingOn = parsed.waitingOn ?? null;
     const waitingNote = parsed.waitingNote ?? null;
+    const meta =
+      parsed.links.length > 0
+        ? {
+            links: parsed.links.map((link) => ({
+              id: randomUUID().slice(0, 12),
+              url: link.url,
+              title: link.title,
+              kind: link.kind,
+            })),
+          }
+        : undefined;
     const type: "task" | "intake" = spaceId || scheduledFor ? "task" : "intake";
 
     const payload = {
@@ -600,6 +623,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       spaceId,
       ...(labelIds.length > 0 ? { labelIds } : {}),
       scheduledFor,
+      ...(startTime ? { startTime } : {}),
       ...(dueAt ? { dueAt } : {}),
       ...(estimatedMinutes !== null ? { estimatedMinutes } : {}),
       ...(daySlot ? { daySlot } : {}),
@@ -607,6 +631,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       priority,
       waitingOn,
       ...(waitingNote ? { waitingNote } : {}),
+      ...(meta ? { meta } : {}),
     };
     const checked = CreateItemInputSchema.safeParse(payload);
     if (!checked.success) {
@@ -621,6 +646,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       spaceId,
       ...(labelIds.length > 0 ? { labelIds } : {}),
       scheduledFor,
+      ...(startTime ? { startTime } : {}),
       ...(dueAt ? { dueAt } : {}),
       ...(estimatedMinutes !== null ? { estimatedMinutes } : {}),
       ...(daySlot ? { daySlot } : {}),
@@ -628,6 +654,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       priority,
       waitingOn,
       ...(waitingNote ? { waitingNote } : {}),
+      ...(meta ? { meta } : {}),
     });
 
     if (args.json) {
@@ -637,8 +664,13 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
 
     const dest = spaceName ?? (type === "intake" ? "Intake" : "No Space");
     const extras: string[] = [dest];
+    const savedStartTime = readItemStartTime(item.meta);
     for (const ln of labelNames) extras.push(`#${ln}`);
-    if (item.scheduledFor) extras.push(item.scheduledFor);
+    if (item.scheduledFor) {
+      extras.push(savedStartTime ? `${item.scheduledFor} ${savedStartTime}` : item.scheduledFor);
+    } else if (savedStartTime) {
+      extras.push(`at ${savedStartTime}`);
+    }
     if (item.dueAt) extras.push(`due:${item.dueAt.slice(0, 10)}`);
     if (item.estimatedMinutes !== null) extras.push(`~${item.estimatedMinutes}m`);
     if (item.daySlot) extras.push(`@${item.daySlot}`);
@@ -650,6 +682,9 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
           ? `waiting for ${item.waitingNote}`
           : `@${item.waitingOn}`,
       );
+    }
+    for (const link of readItemLinks(item.meta)) {
+      extras.push(shortAddress(link.url));
     }
     io.stdout(`Added [${item.id.slice(0, 6)}] "${item.title}" [${extras.join(" · ")}]\n`);
     for (const warning of parsed.warnings) {
@@ -3671,11 +3706,17 @@ export async function runShowCommand(args: ShowCommandArgs): Promise<number> {
     ].filter(Boolean);
     lines.push(`  ${parts.join(" · ")}`);
   }
+  const startTime = readItemStartTime(item.meta);
   if (item.priority !== "none") lines.push(`  Priority:  ${item.priority}`);
-  if (item.scheduledFor) lines.push(`  Scheduled: ${formatHumanDateKey(item.scheduledFor)}`);
+  if (item.scheduledFor) {
+    lines.push(
+      `  Scheduled: ${formatHumanDateKey(item.scheduledFor)}${startTime ? ` at ${startTime}` : ""}`,
+    );
+  }
   if (item.dueAt) lines.push(`  Due:       ${formatHumanDateKey(item.dueAt.slice(0, 10))}`);
   if (item.estimatedMinutes !== null) lines.push(`  Estimate:  ~${item.estimatedMinutes}m`);
   if (item.daySlot) lines.push(`  Time:      ${item.daySlot}`);
+  else if (startTime && !item.scheduledFor) lines.push(`  Time:      ${startTime}`);
   if (item.waitingOn) {
     const waitingLabel = formatWaitingLabel(item.waitingOn);
     const openQuestions = readOpenQuestions(item);

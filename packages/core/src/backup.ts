@@ -37,6 +37,7 @@ import {
   type Label,
   type Proposal,
   readItemLinks,
+  readItemStartTime,
   readSpaceAgentInstructions,
   type ScheduledRoutine,
   type SmartView,
@@ -101,7 +102,7 @@ import {
   runOffsiteValidateSetupInWorker,
   startOffsiteSyncInWorker,
 } from "./offsiteWorkerClient.ts";
-import { MORNING_REMINDER_LAST_SENT_KEY } from "./reminders.ts";
+import { MORNING_REMINDER_LAST_SENT_KEY, TIMED_ITEM_REMINDERS_SENT_KEY } from "./reminders.ts";
 import {
   formatDisplayPath,
   isDatabaseCorruptionError,
@@ -1670,7 +1671,12 @@ export function buildWorkspaceJsonExport(
 ): WorkspaceJsonExport {
   const includeHistory = options.includeHistory === true;
   const appState = core.listAllAppStateForExport();
-  for (const key of [...COMPUTER_SETTING_KEYS, "last_restore", MORNING_REMINDER_LAST_SENT_KEY]) {
+  for (const key of [
+    ...COMPUTER_SETTING_KEYS,
+    "last_restore",
+    MORNING_REMINDER_LAST_SENT_KEY,
+    TIMED_ITEM_REMINDERS_SENT_KEY,
+  ]) {
     delete appState[key];
   }
   const smartViews = core.listSmartViews();
@@ -1767,7 +1773,9 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
       if (item.statusId) meta.push(statusNameById.get(item.statusId) ?? item.statusId);
       if (item.priority !== "none") meta.push(`priority:${item.priority}`);
       if (item.waitingOn) meta.push(`waiting:${item.waitingOn}`);
+      const startTime = readItemStartTime(item.meta);
       if (item.scheduledFor) meta.push(`scheduled:${item.scheduledFor}`);
+      if (startTime) meta.push(`at:${startTime}`);
       if (item.dueAt) meta.push(`due:${item.dueAt.slice(0, 10)}`);
       if (item.estimatedMinutes !== null) meta.push(`~${item.estimatedMinutes}m`);
       if (item.daySlot) meta.push(`slot:${item.daySlot}`);

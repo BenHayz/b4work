@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   cleanLine,
   cleanText,
+  extractLinksFromTitle,
   type FieldDefinition,
   type Item,
   type ItemLink,
   type ItemLinkInput,
   inferItemLinkKind,
   isDateKey,
+  MAX_ITEM_LINKS,
   MAX_REPEAT_BREAKS,
   MAX_REPEAT_COUNT,
   MAX_REPEAT_INTERVAL,
@@ -26,7 +28,17 @@ import type { AgentApi, Command } from "./api.ts";
 import { WAITING_ON } from "./describe.ts";
 import { findItem, findItemId } from "./ids.ts";
 import { fieldsOf, findField, isNamed, type Names, notFound } from "./names.ts";
-import { day, type Input, line, listOf, markdown, name, version } from "./tool.ts";
+import {
+  clockTime,
+  day,
+  dayOrTime,
+  type Input,
+  line,
+  listOf,
+  markdown,
+  name,
+  version,
+} from "./tool.ts";
 
 const PRIORITIES = ["none", "low", "medium", "high", "urgent"] as const;
 const WAITING = Object.values(WAITING_ON) as [AgentWaitingOn, ...AgentWaitingOn[]];
@@ -120,7 +132,12 @@ const planSubtaskShape = {
   priority: priority().optional(),
   labels: listOf(name(), 20).optional(),
   cycle: name().optional(),
-  scheduledFor: day().optional().describe("Day to work on it, such as 2026-12-24"),
+  scheduledFor: dayOrTime()
+    .optional()
+    .describe(
+      "Day to work on it, such as 2026-12-24, or with a local time such as 2026-12-24T14:30",
+    ),
+  startTime: clockTime().optional().describe("Optional local 24-hour time, such as 14:30"),
   daySlot: daySlot().optional(),
   dueOn: day().optional().describe("Deadline"),
   estimatedMinutes: minutes().optional(),
@@ -168,7 +185,12 @@ export function createItemInput(maxPlanItems = 25) {
     priority: priority().optional(),
     labels: listOf(name(), 20).optional(),
     cycle: name().optional(),
-    scheduledFor: day().optional().describe("Day to work on it, such as 2026-12-24"),
+    scheduledFor: dayOrTime()
+      .optional()
+      .describe(
+        "Day to work on it, such as 2026-12-24, or with a local time such as 2026-12-24T14:30",
+      ),
+    startTime: clockTime().optional().describe("Optional local 24-hour time, such as 14:30"),
     daySlot: daySlot().optional(),
     dueOn: day().optional().describe("Deadline"),
     estimatedMinutes: minutes().optional(),
@@ -233,7 +255,16 @@ export function updateItemInput(maxItems: number) {
     removeLabels: listOf(name(), 20).optional(),
     labels: listOf(name(), 20).optional().describe("Replaces all labels"),
     cycle: name().nullable().optional(),
-    scheduledFor: day().nullable().optional().describe("Day to work on it, such as 2026-12-24"),
+    scheduledFor: dayOrTime()
+      .nullable()
+      .optional()
+      .describe(
+        "Day to work on it, such as 2026-12-24, or with a local time such as 2026-12-24T14:30",
+      ),
+    startTime: clockTime()
+      .nullable()
+      .optional()
+      .describe("Optional local 24-hour time, such as 14:30, or null to clear"),
     daySlot: daySlot().nullable().optional(),
     dueOn: day().nullable().optional().describe("Deadline"),
     estimatedMinutes: minutes().nullable().optional(),
@@ -500,9 +531,9 @@ async function toCreatePlanCommand(
       const space =
         entry.space === undefined && parent ? names.space(parent.spaceId) : requestedSpace;
       const { key, links, blockedBy, subtasks, space: _space, ...rest } = entry;
-      const meta = toMetaLinks(links);
+      const { title: cleanTitle, meta } = extractTitleAndMetaLinks(rest.title, links);
       const payload = await toPayload(
-        { ...rest, blockedBy: undefined },
+        { ...rest, title: cleanTitle, blockedBy: undefined },
         space,
         names,
         api,
@@ -514,9 +545,12 @@ async function toCreatePlanCommand(
       for (const sub of subtasks) {
         try {
           const { key: subKey, links: subLinks, blockedBy: subBlockedBy, ...subRest } = sub;
-          const subMeta = toMetaLinks(subLinks);
+          const { title: cleanSubTitle, meta: subMeta } = extractTitleAndMetaLinks(
+            subRest.title,
+            subLinks,
+          );
           const subPayload = await toPayload(
-            { ...subRest, blockedBy: undefined },
+            { ...subRest, title: cleanSubTitle, blockedBy: undefined },
             space,
             names,
             api,
@@ -624,11 +658,32 @@ export async function toCreateCommand(
   }
 
   const { links, subtasks: _emptySubtasks, items: _omitItems, ...rest } = input;
-  const meta = toMetaLinks(links);
-  const payload = await toPayload(rest, space, names, api, rest.parentId !== undefined);
+  const { title: cleanTitle, meta } = extractTitleAndMetaLinks(title, links);
+  const payload = await toPayload(
+    { ...rest, title: cleanTitle },
+    space,
+    names,
+    api,
+    rest.parentId !== undefined,
+  );
   return {
     commandId: "items.create",
     payload: { ...payload, spaceId: space?.space.id ?? null, ...(meta ? { meta } : {}) },
+  };
+}
+
+function extractTitleAndMetaLinks(
+  title: string,
+  links: ReadonlyArray<{ url: string; title?: string }> | undefined,
+): { title: string; meta: { links: ItemLink[] } | undefined } {
+  const extracted = extractLinksFromTitle(title);
+  const combinedLinks = [
+    ...(links ?? []),
+    ...extracted.links.map((link) => ({ url: link.url, title: link.title })),
+  ];
+  return {
+    title: extracted.title,
+    meta: toMetaLinks(combinedLinks),
   };
 }
 
@@ -639,6 +694,7 @@ function toMetaLinks(
   const seen = new Set<string>();
   const out: ItemLink[] = [];
   for (const { url, title } of given) {
+    if (out.length >= MAX_ITEM_LINKS) break;
     const check = validateItemLinkUrl(url);
     if (!check.ok) throw new Error(check.error);
     const key = normalizeItemLinkKey(check.url);

@@ -13,7 +13,6 @@ import {
   type CreateItemsPlanInput,
   CreateItemsPlanInputSchema,
   type CreateItemsPlanResult,
-  DateKeySchema,
   type DuplicateItemInput,
   type DuplicateItemResult,
   dueDatesOf,
@@ -42,6 +41,8 @@ import {
   nextRequestDates,
   normalizeDueAtToDayIso,
   normalizeItemLinkKey,
+  normalizeStartTime,
+  parseScheduledForInput,
   plannedBoundsOf,
   type ReorderItemsInput,
   type RepeatRule,
@@ -49,6 +50,7 @@ import {
   readAgentSilentSince,
   readAgentStartedAt,
   readItemLinks,
+  readItemStartTime,
   readRequestFields,
   reconcileScheduleAndWaiting,
   type Status,
@@ -164,6 +166,20 @@ function normalizeItemMeta(
       throw new B4WorkError("VALIDATION", "That internal detail can't be changed directly.");
     }
     next[k] = v;
+  }
+  if (Object.hasOwn(next, "startTime")) {
+    const rawStartTime = next.startTime;
+    if (rawStartTime === null || rawStartTime === undefined || rawStartTime === "") {
+      delete next.startTime;
+    } else if (typeof rawStartTime === "string") {
+      const normalized = normalizeStartTime(rawStartTime);
+      if (!normalized) {
+        throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+      }
+      next.startTime = normalized;
+    } else {
+      throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+    }
   }
   if (Object.hasOwn(next, "links")) {
     const rawLinks = next.links;
@@ -1137,19 +1153,38 @@ function createItemInternal(
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
 
+    let parsedScheduledFor: string | null = null;
+    let parsedInlineStartTime: string | null = null;
     if (input.scheduledFor !== undefined && input.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(input.scheduledFor);
-      if (!dkCheck.success) {
+      const parsed = parseScheduledForInput(input.scheduledFor);
+      if (!parsed) {
         throw new B4WorkError(
           "VALIDATION",
-          `"${input.scheduledFor}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
+          `"${input.scheduledFor}" isn't a valid date. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM, such as 2026-12-30 or 2026-12-30T14:30.`,
         );
       }
+      parsedScheduledFor = parsed.dateKey;
+      parsedInlineStartTime = parsed.startTime;
+    }
+
+    let explicitStartTime: string | null | undefined;
+    if (input.startTime !== undefined) {
+      if (input.startTime === null) {
+        explicitStartTime = null;
+      } else {
+        const normalized = normalizeStartTime(input.startTime);
+        if (!normalized) {
+          throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+        }
+        explicitStartTime = normalized;
+      }
+    } else if (parsedInlineStartTime !== null) {
+      explicitStartTime = parsedInlineStartTime;
     }
 
     const { scheduledFor, waitingOn } = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
-      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+      { scheduledFor: parsedScheduledFor, waitingOn: input.waitingOn ?? null },
     );
 
     // Clean rule: Intake means an un-triaged inbox item (no Space, no scheduled day, not put off to Later).
@@ -1216,10 +1251,18 @@ function createItemInternal(
     }
     const rawMeta = normalizeItemMeta(input.meta, { allowAppSchemes });
     let meta = rawMeta;
-    if (waitingOn !== null && rawMeta.waitingSince === undefined) {
-      meta = { ...rawMeta, waitingSince: now };
-    } else if (waitingOn === null && "waitingSince" in rawMeta) {
-      const { waitingSince: _omitWaitingSince, ...restMeta } = rawMeta;
+    if (explicitStartTime !== undefined) {
+      if (explicitStartTime === null) {
+        const { startTime: _omitStartTime, ...restMeta } = meta;
+        meta = restMeta;
+      } else {
+        meta = { ...meta, startTime: explicitStartTime };
+      }
+    }
+    if (waitingOn !== null && meta.waitingSince === undefined) {
+      meta = { ...meta, waitingSince: now };
+    } else if (waitingOn === null && "waitingSince" in meta) {
+      const { waitingSince: _omitWaitingSince, ...restMeta } = meta;
       meta = restMeta;
     }
 
@@ -1813,14 +1856,37 @@ function updateItemInternal(
             ? null
             : existing.archivedAt;
 
-    if (patch.scheduledFor !== undefined && patch.scheduledFor !== null) {
-      const dkCheck = DateKeySchema.safeParse(patch.scheduledFor);
-      if (!dkCheck.success) {
-        throw new B4WorkError(
-          "VALIDATION",
-          `"${patch.scheduledFor}" isn't a valid date. Use YYYY-MM-DD, such as 2026-12-30.`,
-        );
+    let parsedPatchScheduledFor: string | null | undefined;
+    let parsedPatchInlineStartTime: string | null = null;
+    if (patch.scheduledFor !== undefined) {
+      if (patch.scheduledFor === null) {
+        parsedPatchScheduledFor = null;
+      } else {
+        const parsed = parseScheduledForInput(patch.scheduledFor);
+        if (!parsed) {
+          throw new B4WorkError(
+            "VALIDATION",
+            `"${patch.scheduledFor}" isn't a valid date. Use YYYY-MM-DD or YYYY-MM-DDTHH:MM, such as 2026-12-30 or 2026-12-30T14:30.`,
+          );
+        }
+        parsedPatchScheduledFor = parsed.dateKey;
+        parsedPatchInlineStartTime = parsed.startTime;
       }
+    }
+
+    let explicitPatchStartTime: string | null | undefined;
+    if (patch.startTime !== undefined) {
+      if (patch.startTime === null) {
+        explicitPatchStartTime = null;
+      } else {
+        const normalized = normalizeStartTime(patch.startTime);
+        if (!normalized) {
+          throw new B4WorkError("VALIDATION", "Use a 24-hour time such as 14:30.");
+        }
+        explicitPatchStartTime = normalized;
+      }
+    } else if (parsedPatchInlineStartTime !== null) {
+      explicitPatchStartTime = parsedPatchInlineStartTime;
     }
 
     // Clear waitingOn & waitingNote automatically when completing, archiving, or canceling an item
@@ -1865,7 +1931,9 @@ function updateItemInternal(
       reconcileScheduleAndWaiting(
         { scheduledFor: existing.scheduledFor, waitingOn: existing.waitingOn },
         {
-          ...(patch.scheduledFor !== undefined ? { scheduledFor: patch.scheduledFor } : {}),
+          ...(parsedPatchScheduledFor !== undefined
+            ? { scheduledFor: parsedPatchScheduledFor }
+            : {}),
           ...(patch.waitingOn !== undefined
             ? { waitingOn: patch.waitingOn }
             : autoClearWaiting
@@ -2012,6 +2080,14 @@ function updateItemInternal(
       patch,
       { allowAppSchemes },
     );
+    if (explicitPatchStartTime !== undefined) {
+      if (explicitPatchStartTime === null) {
+        const { startTime: _omitStartTime, ...restMeta } = nextMeta;
+        nextMeta = restMeta;
+      } else {
+        nextMeta = { ...nextMeta, startTime: explicitPatchStartTime };
+      }
+    }
     const hasExplicitWaitingSince =
       patch.meta !== undefined &&
       Object.hasOwn(patch.meta, "waitingSince") &&
@@ -2185,7 +2261,12 @@ function updateItemInternal(
       dueAt: nextDueAt,
       estimatedMinutes:
         patch.estimatedMinutes !== undefined ? patch.estimatedMinutes : existing.estimatedMinutes,
-      daySlot: patch.daySlot !== undefined ? patch.daySlot : existing.daySlot,
+      daySlot:
+        patch.daySlot !== undefined
+          ? patch.daySlot
+          : explicitPatchStartTime !== undefined && explicitPatchStartTime !== null
+            ? null
+            : existing.daySlot,
       parentId: nextParentId,
       position: nextPosition,
       siblingPosition: nextSiblingPositionValue,
@@ -2640,11 +2721,16 @@ function getNextOccurrence(ctx: CoreContext, itemId: string): Item | null {
  * round. Everything else (links, answers, waitingSince, putOffOn, leftAsItIsOn, T3/GitHub sync
  * markers, agent questions, etc.) belongs to one round only and stays with the completed item.
  */
-const CARRIED_RECURRENCE_META_KEYS = ["templateId", "templateName"] as const;
+const CARRIED_RECURRENCE_META_KEYS = ["templateId", "templateName", "startTime"] as const;
 
 function pickCarriedRecurrenceMeta(meta: Record<string, unknown>): Record<string, unknown> {
   const carried: Record<string, unknown> = {};
   for (const key of CARRIED_RECURRENCE_META_KEYS) {
+    if (key === "startTime") {
+      const startTime = readItemStartTime(meta);
+      if (startTime) carried.startTime = startTime;
+      continue;
+    }
     const val = meta[key];
     if (typeof val === "string" && val.length > 0) {
       carried[key] = val;
@@ -3226,6 +3312,7 @@ function spawnNextRecurringOccurrence(
         ? internalOldBlockers.map((bid) => oldToNewId.get(bid) as string)
         : [];
 
+      const subStartTime = readItemStartTime(sub.meta);
       const createdSub = createItem(
         ctx,
         {
@@ -3239,6 +3326,7 @@ function spawnNextRecurringOccurrence(
           labelIds: filterValidLabelsForSpaceMove(ctx, sub.labelIds, completedItem.spaceId),
           blockedByIds: inlineBlockedByIds,
           scheduledFor: nextSubScheduledFor,
+          ...(subStartTime ? { startTime: subStartTime } : {}),
           dueAt: nextSubDueAt,
           estimatedMinutes: sub.estimatedMinutes,
           daySlot: sub.daySlot,
@@ -4220,6 +4308,7 @@ export function duplicateItem(
     // guardrails (`tainted=true`) are never bypassed by duplicating a synced external item!
     const parentSource = source.source === "sense" ? "sense" : defaultSource;
 
+    const sourceStartTime = readItemStartTime(source.meta);
     // 1. Create parent FIRST
     const duplicatedParent = createItemInternal(
       ctx,
@@ -4245,6 +4334,7 @@ export function duplicateItem(
         fields: targetFields,
         meta: {
           duplicatedFromItemId: source.id,
+          ...(sourceStartTime ? { startTime: sourceStartTime } : {}),
           ...(readItemLinks(source.meta).length > 0 ? { links: readItemLinks(source.meta) } : {}),
         },
         source: parentSource,
@@ -4381,9 +4471,17 @@ export function upsertExternalItem(
 
     const hasEstimatedMinutes =
       Object.hasOwn(input, "estimatedMinutes") && input.estimatedMinutes !== undefined;
+    const parsedIncomingSchedule =
+      input.scheduledFor !== undefined && input.scheduledFor !== null
+        ? parseScheduledForInput(input.scheduledFor)
+        : null;
+    const incomingScheduledFor =
+      input.scheduledFor === undefined || input.scheduledFor === null
+        ? null
+        : (parsedIncomingSchedule?.dateKey ?? input.scheduledFor);
     const reconciledIncoming = reconcileScheduleAndWaiting(
       { scheduledFor: null, waitingOn: null },
-      { scheduledFor: input.scheduledFor ?? null, waitingOn: input.waitingOn ?? null },
+      { scheduledFor: incomingScheduledFor, waitingOn: input.waitingOn ?? null },
     );
     const incomingSnapshot: Record<string, unknown> = {
       title: input.title,
@@ -4472,7 +4570,7 @@ export function upsertExternalItem(
       input.scheduledFor !== undefined &&
       shouldSyncField("scheduledFor", existing.scheduledFor)
     ) {
-      patch.scheduledFor = input.scheduledFor;
+      patch.scheduledFor = incomingScheduledFor;
       changed = true;
     }
     if (input.waitingOn !== undefined && shouldSyncField("waitingOn", existing.waitingOn)) {
@@ -4504,7 +4602,18 @@ export function upsertExternalItem(
         if (v !== undefined) incomingMetaClean[k] = v;
       }
     }
-    const nextMeta = { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot };
+    if (input.startTime !== undefined) {
+      incomingMetaClean.startTime = input.startTime;
+    } else if (parsedIncomingSchedule?.startTime) {
+      incomingMetaClean.startTime = parsedIncomingSchedule.startTime;
+    }
+    const nextMeta = normalizeItemMeta(
+      { ...existing.meta, ...incomingMetaClean, _syncedSnapshot: incomingSnapshot },
+      {
+        allowAppSchemes: (options.actor?.type ?? "user") === "user",
+        existingLinks: readItemLinks(existing.meta),
+      },
+    );
     if (!deepEqual(nextMeta, existing.meta)) {
       patch.meta = nextMeta;
       changed = true;
@@ -5083,6 +5192,7 @@ export function createItemsPlan(
     blockedByIds?: string[];
     blockedByKeys: string[];
     scheduledFor?: string | null;
+    startTime?: string | null;
     dueAt?: string | null;
     estimatedMinutes?: number | null;
     daySlot?: CreateItemInput["daySlot"];
@@ -5130,6 +5240,7 @@ export function createItemsPlan(
         blockedByIds: rawItem.blockedByIds,
         blockedByKeys: rawItem.blockedByKeys ?? [],
         scheduledFor: rawItem.scheduledFor,
+        startTime: rawItem.startTime,
         dueAt: rawItem.dueAt,
         estimatedMinutes: rawItem.estimatedMinutes,
         daySlot: rawItem.daySlot,
@@ -5163,6 +5274,7 @@ export function createItemsPlan(
           blockedByIds: rawSub.blockedByIds,
           blockedByKeys: rawSub.blockedByKeys ?? [],
           scheduledFor: rawSub.scheduledFor,
+          startTime: rawSub.startTime,
           dueAt: rawSub.dueAt,
           estimatedMinutes: rawSub.estimatedMinutes,
           daySlot: rawSub.daySlot,
@@ -5362,6 +5474,7 @@ export function createItemsPlan(
           labelIds: node.labelIds,
           blockedByIds: resolvedBlockedByIds.length > 0 ? resolvedBlockedByIds : undefined,
           scheduledFor: node.scheduledFor,
+          startTime: node.startTime,
           dueAt: node.dueAt,
           estimatedMinutes: node.estimatedMinutes,
           daySlot: node.daySlot,

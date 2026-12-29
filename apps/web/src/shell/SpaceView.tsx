@@ -13,6 +13,7 @@ import { api } from "../lib/api.ts";
 import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/date.ts";
 import { readItemTemplates } from "../lib/itemTemplates.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { useLinkDrop } from "../lib/useLinkDrop.ts";
 import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { readStored, writeStored } from "../lib/useStoredState.ts";
 import { AddItemForm } from "../modules/board/AddItemForm.tsx";
@@ -151,6 +152,13 @@ export function SpaceView(props: {
   );
   const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
 
+  const linkDrop = useLinkDrop({
+    enabled: showsItems || activeViewId === "overview",
+    spaceId: space.id,
+    placeLabel: `to ${space.name}`,
+    onOpenItem: props.onOpenItem,
+  });
+
   const { initialSavedViewId, onSavedViewApplied } = props;
   const appliedSavedViewRef = useRef<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: applies a saved view link once per id
@@ -180,7 +188,22 @@ export function SpaceView(props: {
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4">
+    <div
+      {...linkDrop.dropProps}
+      className={`mx-auto max-w-6xl space-y-4 ${
+        linkDrop.isDraggingLink
+          ? "rounded-xl ring-2 ring-accent/60 ring-offset-4 ring-offset-surface-base"
+          : ""
+      }`}
+    >
+      {linkDrop.isDraggingLink && (
+        <div
+          role="status"
+          className="rounded-lg border border-accent/50 bg-accent/10 px-3.5 py-2 text-xs font-medium text-ink-primary"
+        >
+          Drop link to add to {space.name}
+        </div>
+      )}
       <header className="space-y-3">
         {Boolean(space.archivedAt) && (
           <div

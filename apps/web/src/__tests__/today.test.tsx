@@ -347,6 +347,37 @@ describe("Today", () => {
       expect(byTime()[0]).toEqual(["Read the mail", "10:30 Dentist"]);
     });
 
+    it("sorts timed items chronologically in Time of day view while preserving order in List view (#122)", async () => {
+      const mixed = [
+        planned("Late sync", { meta: { connector: "ics", startTime: "15:00" } }),
+        planned("Dentist", { meta: { startTime: "14:30" } }),
+        planned("09:05 Standup", { meta: { connector: "ics", startTime: "09:05" } }),
+        planned("Train to Lyon", { meta: { startTime: "08:05" } }),
+        planned("Read the mail", { daySlot: "morning" }),
+      ];
+      showToday({ scheduledItems: mixed });
+      await screen.findByText("Dentist");
+
+      // List ("in my order") keeps the exact order and shows clock-time badges
+      expect(itemsIn("Plan for today")).toEqual([
+        "Late sync",
+        "Dentist",
+        "09:05 Standup",
+        "Train to Lyon",
+        "Read the mail",
+      ]);
+      expect(badgesOf("Dentist")).toBe("14:30");
+      expect(badgesOf("09:05 Standup")).toBe("");
+
+      // Time of day places timed items in their matching slot sorted chronologically alongside calendar events
+      showByTime();
+      expect(itemsIn("Morning")).toEqual(["Read the mail", "Train to Lyon", "09:05 Standup"]);
+      expect(itemsIn("Afternoon")).toEqual(["Dentist", "Late sync"]);
+      expect(itemsIn("Evening")).toEqual([]);
+      expect(itemsIn("Any time")).toEqual([]);
+      expect(badgesOf("Dentist")).toBe("14:30");
+    });
+
     it("where every item can get another time", async () => {
       showToday({ scheduledItems: items });
       await screen.findByText("Sweep");
@@ -402,6 +433,18 @@ describe("Today", () => {
       // What goes to another day says so
       add("Buy flour tomorrow");
       await screen.findByText('Added "Buy flour" for tomorrow');
+      // Clock times parse cleanly and forward startTime
+      add("Dentist tomorrow 14:30");
+      await waitFor(() =>
+        expect(create).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            title: "Dentist",
+            scheduledFor: TOMORROW,
+            startTime: "14:30",
+          }),
+          BATCH,
+        ),
+      );
     });
 
     it("that the keyboard can go through", async () => {

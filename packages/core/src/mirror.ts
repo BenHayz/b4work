@@ -15,8 +15,10 @@ import {
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINKS,
   normalizeDueAtToDayIso,
+  normalizeStartTime,
   type Page,
   readItemLinks,
+  readItemStartTime,
   type UpdateItemInput,
   type VaultMirrorConflict,
   type VaultMirrorExportResult,
@@ -710,6 +712,7 @@ function renderItemMarkdown(
       status: statusName,
       priority: item.priority,
       scheduled_for: item.scheduledFor,
+      start_time: readItemStartTime(item.meta),
       due_at: formatMirrorDueAt(item.dueAt),
       estimate_min: item.estimatedMinutes,
       day_slot: item.daySlot,
@@ -1993,6 +1996,31 @@ export function importVaultMirror(
       ) {
         itemPatch.estimatedMinutes = null;
         metaChanged = true;
+      }
+
+      if (!metaError && "start_time" in parsed.meta) {
+        const rawTime = parsed.meta.start_time;
+        const timeVal =
+          rawTime === "" || rawTime === "null" || rawTime === "~" || rawTime === null
+            ? null
+            : rawTime;
+        const existingTime = readItemStartTime(existing.meta);
+        if (timeVal === null) {
+          if (existingTime !== null) {
+            itemPatch.startTime = null;
+            metaChanged = true;
+          }
+        } else {
+          const normalized = normalizeStartTime(
+            typeof timeVal === "string" ? timeVal.trim() : String(timeVal),
+          );
+          if (!normalized) {
+            metaError = `Invalid start_time "${String(rawTime)}" (expected 24-hour HH:MM such as 14:30)`;
+          } else if (normalized !== existingTime) {
+            itemPatch.startTime = normalized;
+            metaChanged = true;
+          }
+        }
       }
 
       if (!metaError && "day_slot" in parsed.meta) {

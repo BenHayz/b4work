@@ -55,8 +55,9 @@ export function startRoutineScheduler(
       if (!options.onlyEmitMorningReminderWhenListening || core.hasAlertListeners()) {
         try {
           core.checkMorningReminder(now);
+          core.checkTimedItemReminders(now);
         } catch (err) {
-          console.warn("[b4work-routine] morning reminder check failed:", err);
+          console.warn("[b4work-routine] reminder check failed:", err);
         }
       }
       const routines = core.listRoutines();

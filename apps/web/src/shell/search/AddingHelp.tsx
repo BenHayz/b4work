@@ -12,11 +12,13 @@ export function AddingHelp(props: {
   const { bootstrap, place } = props;
   const slug = activeSpaces(bootstrap.spaces)[0]?.space.slug;
   const todayOn = isModuleOn(bootstrap, "today");
+  const calendarOn = isModuleOn(bootstrap, "calendar");
   const agentsOn = isModuleOnAnywhere(bootstrap, "agents");
 
   const details: [examples: readonly string[], meaning: string][] = QUICK_CAPTURE_SYNTAX.flatMap(
     (entry): [examples: readonly string[], meaning: string][] => {
       if (entry.id === "day_slot" && !todayOn) return [];
+      if (entry.id === "start_time" && !todayOn && !calendarOn) return [];
       if (entry.id === "space_or_label") {
         return [[slug ? [`#${slug}`] : entry.shortExamples, entry.meaning]];
       }

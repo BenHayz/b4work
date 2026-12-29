@@ -105,12 +105,14 @@ function MorningReminderRow(props: { notificationsOn: boolean; initial: Reminder
       morningReminderEnabled: props.initial.morningReminderEnabled,
       morningReminderTime: props.initial.morningReminderTime,
       calendarFeedReminders: props.initial.calendarFeedReminders,
+      timedItemReminderEnabled: props.initial.timedItemReminderEnabled,
     });
     setTimeDraft(props.initial.morningReminderTime);
   }, [
     props.initial.morningReminderEnabled,
     props.initial.morningReminderTime,
     props.initial.calendarFeedReminders,
+    props.initial.timedItemReminderEnabled,
   ]);
 
   const save = useMutation({
@@ -124,49 +126,66 @@ function MorningReminderRow(props: { notificationsOn: boolean; initial: Reminder
     meta: { showsOwnError: true },
   });
 
-  const canToggle = props.notificationsOn || settings.morningReminderEnabled;
+  const canToggleMorning = props.notificationsOn || settings.morningReminderEnabled;
+  const canToggleTimed = props.notificationsOn || settings.timedItemReminderEnabled;
 
   return (
-    <div className="space-y-2.5 border-t border-border-subtle pt-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="font-medium text-ink-primary">Morning reminder</div>
-          <p className="text-ink-secondary">
-            Once a day when something is due or left from earlier.
-          </p>
-        </div>
-        <Switch
-          checked={settings.morningReminderEnabled}
-          label="Morning reminder"
-          disabled={save.isPending || !canToggle}
-          onChange={(morningReminderEnabled) => save.mutate({ morningReminderEnabled })}
-        />
-      </div>
-      {!props.notificationsOn && (
-        <p className="text-ink-secondary">Turn on notifications above to get a morning reminder.</p>
-      )}
-      {settings.morningReminderEnabled && (
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor={timeId} className="text-ink-secondary">
-            Start time
-          </label>
-          <input
-            id={timeId}
-            type="time"
-            aria-label="Morning reminder time"
-            value={timeDraft}
-            disabled={save.isPending}
-            onChange={(e) => {
-              const next = e.target.value;
-              setTimeDraft(next);
-              if (isValidReminderTime(next) && next !== settings.morningReminderTime) {
-                save.mutate({ morningReminderTime: next });
-              }
-            }}
-            className={`${FIELD} w-auto`}
+    <div className="space-y-3 border-t border-border-subtle pt-3 text-xs">
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="font-medium text-ink-primary">Morning reminder</div>
+            <p className="text-ink-secondary">
+              Once a day when something is due or left from earlier.
+            </p>
+          </div>
+          <Switch
+            checked={settings.morningReminderEnabled}
+            label="Morning reminder"
+            disabled={save.isPending || !canToggleMorning}
+            onChange={(morningReminderEnabled) => save.mutate({ morningReminderEnabled })}
           />
         </div>
-      )}
+        {!props.notificationsOn && (
+          <p className="text-ink-secondary">
+            Turn on notifications above to get a morning reminder.
+          </p>
+        )}
+        {settings.morningReminderEnabled && (
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor={timeId} className="text-ink-secondary">
+              Start time
+            </label>
+            <input
+              id={timeId}
+              type="time"
+              aria-label="Morning reminder time"
+              value={timeDraft}
+              disabled={save.isPending}
+              onChange={(e) => {
+                const next = e.target.value;
+                setTimeDraft(next);
+                if (isValidReminderTime(next) && next !== settings.morningReminderTime) {
+                  save.mutate({ morningReminderTime: next });
+                }
+              }}
+              className={`${FIELD} w-auto`}
+            />
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle pt-3">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="font-medium text-ink-primary">Before items with a time</div>
+          <p className="text-ink-secondary">Ten minutes before an item with a clock time.</p>
+        </div>
+        <Switch
+          checked={settings.timedItemReminderEnabled}
+          label="Before items with a time"
+          disabled={save.isPending || !canToggleTimed}
+          onChange={(timedItemReminderEnabled) => save.mutate({ timedItemReminderEnabled })}
+        />
+      </div>
       {save.error && (
         <p role="alert" className="text-danger">
           {save.error.message}

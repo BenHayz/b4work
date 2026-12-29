@@ -1,6 +1,6 @@
 import type { BootstrapPayload, Item, ItemComment, ItemTimelineResponse } from "@b4work/contracts";
 import { getLocalDateKey } from "@b4work/contracts/date";
-import { readItemLinks } from "@b4work/contracts/itemLinks";
+import { findWebUrlsInText, readItemLinks, shortAddress } from "@b4work/contracts/itemLinks";
 import { replaceWikiLinkWithItemMention } from "@b4work/contracts/itemMentions";
 import { subtaskStatusName } from "@b4work/contracts/statuses";
 import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,11 +11,13 @@ import {
   Bot,
   Copy,
   CornerLeftUp,
+  ExternalLink,
   Files,
   FileText,
   GitBranch,
   Hash,
   LayoutTemplate,
+  Link2,
   Play,
   Timer,
   Trash2,
@@ -39,7 +41,7 @@ import {
 } from "../lib/shortcutState.ts";
 import { plainShortcutKey } from "../lib/shortcuts.ts";
 import { useT3 } from "../lib/t3.ts";
-import { timeOfDay } from "../lib/timeOfDay.ts";
+import { startTimeOf, timeOfDay } from "../lib/timeOfDay.ts";
 import { useCopyText } from "../lib/useCopyText.ts";
 import { useIsWide } from "../lib/useIsWide.ts";
 import { useItemActions } from "../lib/useItemActions.ts";
@@ -281,7 +283,7 @@ export function OpenItem(props: {
     links: readItemLinks(item.meta).length > 0,
     labels: item.labelIds.length > 0,
     estimate: item.estimatedMinutes !== null,
-    time: timeOfDay(item) !== "any",
+    time: timeOfDay(item) !== "any" || startTimeOf(item) !== null,
     repeat: item.repeatRule !== null,
     cycle: item.cycleId !== null,
     note: (item.waitingOn !== null && item.waitingOn !== "date") || item.waitingNote !== null,
@@ -396,6 +398,7 @@ export function OpenItem(props: {
 
   const titleLength = state.title.trim().length;
   const isTitleTooLong = titleLength > MOST_LETTERS_IN_TITLE;
+  const titleUrls = useMemo(() => findWebUrlsInText(state.title), [state.title]);
 
   function onTitleKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing) return;
@@ -535,6 +538,16 @@ export function OpenItem(props: {
                   onSelect: () => void copyItem(shown, describeMore()),
                 },
                 {
+                  label: "Copy link",
+                  icon: Link2,
+                  onSelect: () => {
+                    const address = window.b4workDesktop
+                      ? `b4work://item/${item.id}`
+                      : `${window.location.origin}/?item=${encodeURIComponent(item.id)}`;
+                    void copyText(address, "the link", `It is ${address}.`);
+                  },
+                },
+                {
                   label: "Copy the ID",
                   icon: Hash,
                   onSelect: () => void copyText(item.id, "the ID", `It is ${item.id}.`),
@@ -623,6 +636,23 @@ export function OpenItem(props: {
             label="A title"
             className="mt-1 pl-7"
           />
+          {titleUrls.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 pl-7">
+              {titleUrls.map((found) => (
+                <a
+                  key={found.url}
+                  href={found.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={found.url}
+                  className="inline-flex max-w-full items-center gap-1 rounded text-xs text-link focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="b4-bidi truncate">{found.label ?? shortAddress(found.url)}</span>
+                </a>
+              ))}
+            </div>
+          )}
         </div>
         <div>
           <ItemFields
