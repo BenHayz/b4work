@@ -1,4 +1,7 @@
 import type { BootstrapPayload, ModuleId } from "@b4work/contracts";
+import type { DesktopCaptureDraft } from "@b4work/contracts/desktop";
+import { stripTrackingParams, validateItemLinkUrl } from "@b4work/contracts/itemLinks";
+import { cleanLine, cleanText } from "@b4work/contracts/text";
 import { REVIEWED_WEEKS, weekToReview } from "@b4work/contracts/weeklyReview";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -177,6 +180,8 @@ interface RootSearch {
   thread?: string;
   batch?: string;
   capture?: string;
+  url?: string;
+  notes?: string;
 }
 
 function isValidCalendarDateKey(value: string): boolean {
@@ -203,7 +208,25 @@ function RootLayout() {
   const navigate = useNavigate();
   const search = useSearch({ from: "__root__" });
   // Read once: the redirect from "/" to the start page drops it from the address
-  const [linkedCapture] = useState(search.capture);
+  const [linkedCapture] = useState<DesktopCaptureDraft | undefined>(() => {
+    if (search.capture === undefined && search.url === undefined && search.notes === undefined) {
+      return undefined;
+    }
+    const text = search.capture ? cleanLine(search.capture).trim().slice(0, 1000) : "";
+    let url: string | undefined;
+    if (search.url) {
+      const checked = validateItemLinkUrl(stripTrackingParams(search.url));
+      if (checked.ok) url = checked.url;
+    }
+    const notes = search.notes
+      ? cleanText(search.notes).trim().slice(0, 10_000) || undefined
+      : undefined;
+    return {
+      text,
+      ...(url ? { url } : {}),
+      ...(notes ? { notes } : {}),
+    };
+  });
   const [focusWindowOpen, setFocusWindowOpen] = useState(false);
 
   const openFocusWindow = useCallback(() => {
@@ -261,13 +284,20 @@ function RootLayout() {
 
   // Reloading the page must not offer the same text again
   useEffect(() => {
-    if (search.capture === undefined) return;
+    if (search.capture === undefined && search.url === undefined && search.notes === undefined) {
+      return;
+    }
     void navigate({
       to: ".",
       replace: true,
-      search: (prev: Record<string, unknown>) => ({ ...prev, capture: undefined }),
+      search: (prev: Record<string, unknown>) => ({
+        ...prev,
+        capture: undefined,
+        url: undefined,
+        notes: undefined,
+      }),
     });
-  }, [navigate, search.capture]);
+  }, [navigate, search.capture, search.url, search.notes]);
 
   const closeItem = useCallback(() => {
     void navigate({
@@ -857,6 +887,8 @@ const rootRoute = createRootRoute({
     batch: typeof search.batch === "string" && search.batch.length > 0 ? search.batch : undefined,
     // `?capture=42` arrives as a number
     capture: search.capture === undefined ? undefined : String(search.capture),
+    url: typeof search.url === "string" && search.url.length > 0 ? search.url : undefined,
+    notes: search.notes === undefined ? undefined : String(search.notes),
   }),
   component: Root,
 });

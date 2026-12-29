@@ -75,6 +75,7 @@ import {
   type SearchWaitingFilter,
   type SpaceWithMeta,
   type StatusGroup,
+  shortAddress,
   type T3Delivery,
   type TodaySummary,
   type TrashEntityType,
@@ -551,6 +552,8 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       repeatRule?: RepeatRule | null;
       priority: ItemPriority;
       waitingOn: "me" | "agent" | "other" | "date" | null;
+      waitingNote?: string | null;
+      meta?: Record<string, unknown>;
     }) => Promise<Item>,
   ): Promise<number> => {
     const activeSpaces = spaces.filter((s) => s.archivedAt === null);
@@ -615,6 +618,17 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     const priority: ItemPriority = explicitPriority ?? parsed.priority ?? "none";
     const waitingOn = parsed.waitingOn ?? null;
     const waitingNote = parsed.waitingNote ?? null;
+    const meta =
+      parsed.links.length > 0
+        ? {
+            links: parsed.links.map((link) => ({
+              id: randomUUID().slice(0, 12),
+              url: link.url,
+              title: link.title,
+              kind: link.kind,
+            })),
+          }
+        : undefined;
     const type: "task" | "intake" = spaceId || scheduledFor ? "task" : "intake";
 
     const payload = {
@@ -631,6 +645,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       priority,
       waitingOn,
       ...(waitingNote ? { waitingNote } : {}),
+      ...(meta ? { meta } : {}),
     };
     const checked = CreateItemInputSchema.safeParse(payload);
     if (!checked.success) {
@@ -653,6 +668,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       priority,
       waitingOn,
       ...(waitingNote ? { waitingNote } : {}),
+      ...(meta ? { meta } : {}),
     });
 
     if (args.json) {
@@ -680,6 +696,9 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
           ? `waiting for ${item.waitingNote}`
           : `@${item.waitingOn}`,
       );
+    }
+    for (const link of readItemLinks(item.meta)) {
+      extras.push(shortAddress(link.url));
     }
     io.stdout(`Added [${item.id.slice(0, 6)}] "${item.title}" [${extras.join(" · ")}]\n`);
     for (const warning of parsed.warnings) {

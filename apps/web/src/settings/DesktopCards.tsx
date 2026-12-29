@@ -1,11 +1,13 @@
 import {
   type DesktopApp,
   type DesktopSettingsChange,
+  type MenuBarBadgeMode,
   USUAL_ADD_KEYS,
 } from "@b4work/contracts/desktop";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { Key } from "../ui/Key.tsx";
+import { SegmentedControl } from "../ui/SegmentedControl.tsx";
 import { Switch } from "../ui/Switch.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
 
@@ -18,6 +20,12 @@ const inSymbols = (keys: string) =>
     .map((key) => SYMBOLS[key] ?? key)
     .join("");
 
+const MENU_BAR_BADGE_OPTIONS: readonly { value: MenuBarBadgeMode; label: string }[] = [
+  { value: "waiting", label: "What waits" },
+  { value: "today", label: "Left today" },
+  { value: "none", label: "Nothing" },
+];
+
 /** What the desktop app does while someone uses another app. */
 export function DesktopCards({ app }: { app: DesktopApp }) {
   const queryClient = useQueryClient();
@@ -29,7 +37,7 @@ export function DesktopCards({ app }: { app: DesktopApp }) {
     onSuccess: (settings) => queryClient.setQueryData(queryKey, settings),
   });
   if (!data) return null;
-  const { addKeys, areAddKeysTaken, atLogin } = data;
+  const { addKeys, areAddKeysTaken, atLogin, menuBarBadge } = data;
   return (
     <>
       <SettingsCard
@@ -52,6 +60,18 @@ export function DesktopCards({ app }: { app: DesktopApp }) {
           <Problem>Another app uses these keys already, so B4Work doesn't get them.</Problem>
         )}
       </SettingsCard>
+      <SettingsCard
+        title="Menu bar number"
+        description="What the number next to the icon in the menu bar counts. While a focus timer runs, the time left shows instead."
+        action={
+          <SegmentedControl
+            label="Menu bar number"
+            value={menuBarBadge}
+            onChange={(next) => change.mutate({ menuBarBadge: next })}
+            options={MENU_BAR_BADGE_OPTIONS}
+          />
+        }
+      />
       <SettingsCard
         title="Open at login"
         description="Only in the menu bar, without a window. Then B4Work can always tell you when something needs you."

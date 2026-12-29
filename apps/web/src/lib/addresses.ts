@@ -1,26 +1,4 @@
-/** What a link is called if nobody gives it a name, such as "example.com/plan". */
-export function shortAddress(url: string): string {
-  const parsed = new URL(url);
-  if (parsed.protocol === "message:") return "Email message";
-  if (parsed.protocol === "obsidian:") {
-    const file = parsed.searchParams.get("file") ?? parsed.searchParams.get("name");
-    const leaf = file?.split("/").filter(Boolean).at(-1);
-    const vault = parsed.searchParams.get("vault");
-    if (leaf) return `Obsidian: ${leaf}`;
-    if (vault) return `Obsidian: ${vault}`;
-    return "Obsidian";
-  }
-  if (parsed.protocol === "notion:") {
-    const end = parsed.pathname.split("/").filter(Boolean).slice(-1).join("/");
-    if (end) return `Notion: ${end}`;
-    return parsed.hostname && parsed.hostname !== "www.notion.so"
-      ? `Notion: ${parsed.hostname}`
-      : "Notion";
-  }
-  const { hostname, pathname } = parsed;
-  const end = pathname.split("/").filter(Boolean).slice(-2).join("/");
-  return end ? `${hostname}/${end}` : hostname;
-}
+export { shortAddress } from "@b4work/contracts/itemLinks";
 
 /** What someone means by an address that they typed, such as "example.com/menu" or "me@example.com". */
 export function completeAddress(typed: string): string {

@@ -24,7 +24,7 @@ What B4Work needs before someone who has never seen it can pick it up smoothly. 
 - **Projects and planning (`#137`):** shifting a late plan forward together with its subtasks and deadlines *(archiving and reordering Spaces shipped in `#59`, optional target dates / all-projects overview / quiet projects in Weekly review shipped in `#120`, and taming old completed items shipped in `#145`)*
 - **Live calendar sync (opt-in):** automatic read-only `.ics` URL, CalDAV or Apple Calendar subscriptions so meetings stay current on Today and Calendar without manual file imports
 - **First-class custom fields, filters and Metrics (`#46`, `#57`, `#98`, `#99`):** filter, sort, group and bulk-edit by custom fields; richer everyday filters (in progress, unscheduled, added this week, quick tasks); and custom date ranges and yearly views in Metrics
-- **Mac menu bar and quick capture (`#108`, `#119`):** a richer menu bar showing waiting items by name, today's next items and live focus timer controls, plus native `b4work://` links and quick browser capture
+- **macOS Share / Services integration:** optional native macOS Share / Services menu integration (`Services → Add to B4Work`) alongside the existing `b4work://` capture links and menu bar controls
 - **Mail page and email upgrades (`#11`):** an optional Mail module showing everything that arrives at the B4Work mailbox, what happened to it and expiring links, plus saving attachments, Google sign-in instead of an app password and testing non-Gmail mail services ([how email works now](ARCHITECTURE.md#email-optional))
 
 ---

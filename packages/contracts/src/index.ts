@@ -95,6 +95,8 @@ export {
   planFocusExtension,
 } from "./focus.ts";
 export {
+  type FoundWebUrl,
+  findWebUrlsInText,
   HUMAN_ITEM_LINK_SCHEMES,
   ITEM_LINK_KINDS,
   type ItemLink,
@@ -105,6 +107,9 @@ export {
   MAX_ITEM_LINKS,
   normalizeItemLinkKey,
   readItemLinks,
+  shortAddress,
+  stripTrackingParams,
+  trimTrailingUrlPunctuation,
   type ValidateItemLinkUrlOptions,
   validateItemLinkUrl,
 } from "./itemLinks.ts";
@@ -176,9 +181,11 @@ export {
   type ProposalTextDiffLike,
 } from "./proposalSummary.ts";
 export {
+  extractLinksFromTitle,
   formatQuickCaptureCliHelp,
   formatQuickCaptureMarkdownTable,
   type ParsedQuickCapture,
+  type ParsedQuickLink,
   parseQuickCapture,
   QUICK_CAPTURE_SYNTAX,
   type QuickCaptureSyntaxEntry,
