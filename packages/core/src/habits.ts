@@ -18,6 +18,7 @@ import {
   generateOrderKeyBetween,
   generateOrderKeysBetween,
   getLocalDateKey,
+  isValidOrderKey,
   MAX_HABIT_HISTORY_DAYS,
   mondayOf,
   recentDateKeys,
@@ -87,6 +88,9 @@ export function habitStartDateKey(
   return firstDoneDateKey && firstDoneDateKey < createdDay ? firstDoneDateKey : createdDay;
 }
 
+/** Maximum number of weeks `describeWeeks` scans so legacy extreme dates can never hang the daemon. */
+const MAX_STREAK_WEEKS = 10_500;
+
 /**
  * How a habit is going, from the days it was done in each week (Monday to Sunday), accounting for:
  * - historical weekly targets (`targetHistory`)
@@ -94,7 +98,7 @@ export function habitStartDateKey(
  * - breaks and archived periods (`breaks` / `archivedAt`): full-break weeks neither add to nor end
  *   the streak, and partial-break weeks ask for their rounded share of the remaining active days.
  */
-function describeWeeks(
+export function describeWeeks(
   daysByWeek: ReadonlyMap<string, number>,
   habit: Pick<Habit, "targetPerWeek" | "targetHistory" | "createdAt" | "archivedAt" | "breaks">,
   today: string,
@@ -113,11 +117,23 @@ function describeWeeks(
   let weeksInARow = 0;
   let mostWeeksInARow = 0;
 
-  if (firstWeek <= thisWeek) {
-    let week = firstWeek;
-    while (week <= thisWeek) {
+  if (thisWeek.length === 10 && (firstWeek.length !== 10 || firstWeek <= thisWeek)) {
+    const spanWeeks =
+      firstWeek.length === 10 ? Math.floor(diffDateKeys(firstWeek, thisWeek) / 7) + 1 : 1;
+    let week =
+      firstWeek.length !== 10
+        ? thisWeek
+        : spanWeeks > MAX_STREAK_WEEKS
+          ? shiftDateKey(thisWeek, -7 * (MAX_STREAK_WEEKS - 1))
+          : firstWeek;
+    if (week.length !== 10 || week > thisWeek) {
+      week = thisWeek;
+    }
+
+    for (let iter = 0; iter < MAX_STREAK_WEEKS && week <= thisWeek; iter += 1) {
       const done = daysByWeek.get(week) ?? 0;
-      const activeDays = habitActiveDaysInWeek(week, began, breaks);
+      const activeDays =
+        breaks.length === 0 && week > began ? 7 : habitActiveDaysInWeek(week, began, breaks);
       const baseGoal = habitTargetForWeek(habit, week);
       const { goal, isNeutral } = habitEffectiveWeekGoal(baseGoal, activeDays);
       const isCurrentWeek = week === thisWeek;
@@ -133,7 +149,9 @@ function describeWeeks(
         weeksInARow = 0;
       }
 
-      week = shiftDateKey(week, 7);
+      const nextWeek = shiftDateKey(week, 7);
+      if (nextWeek.length !== 10 || nextWeek <= week) break;
+      week = nextWeek;
     }
   }
 
@@ -543,7 +561,26 @@ function nextHabitPosition(ctx: CoreContext): string {
        LIMIT 1`,
     )
     .get() as { position: string } | undefined;
-  return generateOrderKeyBetween(lastRow?.position ?? null, null);
+  const lastPos = lastRow?.position ?? null;
+  if (lastPos === null || isValidOrderKey(lastPos)) {
+    try {
+      return generateOrderKeyBetween(lastPos, null);
+    } catch {
+      // Fall through to clean rebalance below
+    }
+  }
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT id FROM habits
+       ORDER BY CASE WHEN position = '' THEN 1 ELSE 0 END, position ASC, created_at ASC, rowid ASC`,
+    )
+    .all() as Array<{ id: string }>;
+  const keys = generateOrderKeysBetween(null, null, rows.length + 1);
+  const updatePos = ctx.conn.db.prepare("UPDATE habits SET position = ? WHERE id = ?");
+  for (let i = 0; i < rows.length; i += 1) {
+    updatePos.run(keys[i] as string, (rows[i] as { id: string }).id);
+  }
+  return keys[rows.length] as string;
 }
 
 export function createHabit(
@@ -578,7 +615,10 @@ export function createHabit(
         ? roundHabitValue(input.dailyTarget)
         : null;
     const unit = dailyTarget !== null ? (input.unit ?? "").trim() : "";
-    const position = input.position || nextHabitPosition(ctx);
+    if (input.position !== undefined && !isValidOrderKey(input.position)) {
+      throw new B4WorkError("VALIDATION", "Invalid order key.");
+    }
+    const position = input.position ?? nextHabitPosition(ctx);
     const habit: Habit = {
       id,
       spaceId,
@@ -710,6 +750,10 @@ export function updateHabit(
     const nextUnit =
       nextDailyTarget === null ? "" : patch.unit !== undefined ? patch.unit.trim() : existing.unit;
 
+    if (patch.position !== undefined && !isValidOrderKey(patch.position)) {
+      throw new B4WorkError("VALIDATION", "Invalid order key.");
+    }
+
     const candidate: Record<string, unknown> = {
       spaceId: nextSpaceId,
       title: patch.title ?? existing.title,
@@ -790,7 +834,7 @@ export function reorderHabits(
 
     // Reuse the sorted set of existing order keys held by these habits so Space-scoped reorders
     // never scramble habits from other Spaces. If any keys are missing or collided, generate fresh ones.
-    const existingPositions = habits.map((h) => h.position).filter(Boolean);
+    const existingPositions = habits.map((h) => h.position).filter((pos) => isValidOrderKey(pos));
     const uniqueSorted = [...new Set(existingPositions)].sort();
     const targetSlots =
       uniqueSorted.length === habits.length

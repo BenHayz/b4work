@@ -28,6 +28,8 @@ export interface StoredEmailMeta {
   wrote?: string;
   /** Forwarded, quoted, or un-separable email text (treated as untrusted information). */
   forwarded?: string;
+  /** True when any follow-up email on this thread had forwarded, quoted, or un-separable text. */
+  hasForwardedFollowup?: boolean;
   /** Parsed calendar invitation details when the email carried a `text/calendar` part. */
   invitation?: EmailInvitation;
 }
@@ -36,11 +38,15 @@ export interface StoredEmailMeta {
 const MAX_QUOTE_INTRO_LEN = 500;
 /** Trailing signatures after a quoted reply are short; cap the scan from the bottom. */
 const MAX_SIGNATURE_LINES = 25;
+/** Legitimate top notes on a forwarded email are short; deeper banners fail closed as decoys. */
+const MAX_FORWARD_TOP_NOTE_LINES = 10;
+const MAX_FORWARD_TOP_NOTE_CHARS = 800;
+const MAX_FORWARD_TOP_NOTE_PARAGRAPHS = 3;
 
 const LEADING_PREFIX_TOKEN_RE =
-  /^\s*(re|fwd?|aw|wg|sv|vs|vb|tr|rv|enc|antw|doorst)(?:\[\d+\])?\s*:/i;
+  /^\s*(res|re|fwd?|aw|wg|sv|vs|vb|tr|rv|enc|antw|doorst)(?:\[\d+\])?\s*:/i;
 const SUBJECT_PREFIX_RE =
-  /^(?:\s*(?:re|fwd?|aw|wg|sv|vs|vb|tr|rv|enc|antw|doorst)(?:\[\d+\])?\s*:)+/i;
+  /^(?:\s*(?:res|re|fwd?|aw|wg|sv|vs|vb|tr|rv|enc|antw|doorst)(?:\[\d+\])?\s*:)+/i;
 const FORWARD_PREFIXES = new Set(["fw", "fwd", "wg", "tr", "rv", "vb", "enc", "doorst"]);
 
 const FORWARD_BANNER_RE =
@@ -55,13 +61,17 @@ const SIGNATURE_DELIMITER_RE = /^--[ \t]*$/;
 const HEADER_FROM_RE =
   /^(?:from|von|de|da|van|fr[aå]n|fra|l[aä]hett[aä]j[aä]|od|от|差出人|发件人|寄件人|보낸\s*사람|kimden)\s*[:：]\s*(.+)$/i;
 const HEADER_SENT_RE =
-  /^(?:sent|gesendet|envoy[eé]|enviado|enviada\s+em|inviato|verzonden|skickat|sendt|l[aä]hetetty|wys[lł]ano|odesl[aá]no|отправлено|送信日時|发送时间|傳送日期|보낸\s*날짜|g[oö]nderildi)\s*[:：]\s*(.+)$/i;
+  /^(?:sent|gesendet|envoy[eé](?:\s+le)?|enviad[oa](?:\s+(?:el|em))?|inviato|verzonden|skickat|sendt|l[aä]hetetty|wys[lł]ano|odesl[aá]no|отправлено|送信日時|发送时间|傳送日期|보낸\s*날짜|g[oö]nderildi)\s*[:：]\s*(.+)$/i;
 const HEADER_DATE_RE =
   /^(?:date|datum|fecha|data|dato|p[aä]iv[aä]m[aä][aä]r[aä]|дата|日付|日期|날짜|tarih)\s*[:：]\s*(.+)$/i;
 const HEADER_SUBJECT_RE =
-  /^(?:subject|betreff|objet|sujet|asunto|oggetto|onderwerp|[aä]mne|emne|aihe|temat|p[rř]edm[eě]t|тема|件名|主题|主旨|제목|konu)\s*[:：]\s*(.+)$/i;
+  /^(?:subject|betreff|objet|sujet|asunto|assunto|oggetto|onderwerp|[aä]mne|emne|aihe|temat|p[rř]edm[eě]t|тема|件名|主题|主旨|제목|konu)\s*[:：]\s*(.+)$/i;
 const HEADER_OTHER_RE =
-  /^(?:to|cc|bcc|reply-to|an|antwort\s+an|[aà]|r[eé]pondre\s+[aà]|para|responder\s+a|aan|till|til|kopia|kopi|vastaanottaja|kopio|do|dw|komu|kopie|кому|копия|宛先|收件人|抄送|副本|받는\s*사람|참조|kime|bilgi)\s*[:：]\s*(.+)$/i;
+  /^(?:to|cc|bcc|cci|cco|reply-to|an|antwort\s+an|[aà]|r[eé]pondre\s+[aà]|para|responder\s+a|aan|till|til|kopia|kopi|vastaanottaja|kopio|do|dw|komu|kopie|кому|копия|宛先|收件人|抄送|副本|받는\s*사람|참조|kime|bilgi)\s*[:：]\s*(.*)$/i;
+const HEADER_META_RE =
+  /^(?:importance|import[aâ]ncia|wichtigkeit|belangrijkheid|priority|priorit[eéaà]|prioridade?|prioriteit|prioritet|sensitivity|sensibilit[eé]|sensibilidad|sensibilidade|vertraulichkeit|attachments?|anlagen|pi[eè]ces?\s+jointes?|adjuntos|archivos\s+adjuntos|anexos|allegati|bijlagen|categories|kategorien|cat[eé]gories|categor[ií]as)\s*[:：]\s*(.*)$/i;
+
+const SUSPICIOUS_BANNER_OR_DIVIDER_RE = /^(?:[_=*~-]{5,}|[-=]{3,}\s*\S.*\S\s*[-=]{3,})$/;
 
 const QUOTE_INTRO_RE = /\d[:.h]\d\d\b.*[:：]$/;
 
@@ -124,14 +134,18 @@ function stripOneQuotePrefix(line: string): string {
   return line.replace(/^\s*>\s?/, "");
 }
 
-function classifyHeaderLine(raw: string): "from" | "sent" | "date" | "subject" | "other" | null {
+function classifyHeaderLine(
+  raw: string,
+): "from" | "sent" | "date" | "subject" | "other" | "meta" | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   if (HEADER_FROM_RE.test(trimmed)) return "from";
   if (HEADER_SENT_RE.test(trimmed)) return "sent";
   if (HEADER_DATE_RE.test(trimmed)) return "date";
   if (HEADER_SUBJECT_RE.test(trimmed)) return "subject";
-  if (HEADER_OTHER_RE.test(trimmed)) return "other";
+  const other = HEADER_OTHER_RE.exec(trimmed);
+  if (other) return other[1]?.trim() ? "other" : "meta";
+  if (HEADER_META_RE.test(trimmed)) return "meta";
   return null;
 }
 
@@ -157,7 +171,7 @@ function matchHeaderBlock(
   let consecutiveBlanks = 0;
   let continuationsSinceHeader = 0;
 
-  const maxEnd = Math.min(lines.length, startIdx + 14);
+  const maxEnd = Math.min(lines.length, startIdx + 20);
   for (let i = startIdx + 1; i < maxEnd; i += 1) {
     const raw = lines[i] ?? "";
     const line = (isQuoted ? stripOneQuotePrefix(raw) : raw).trim();
@@ -195,6 +209,11 @@ function matchHeaderBlock(
     }
     if (kind === "other") {
       otherCount += 1;
+      endIdx = i;
+      continuationsSinceHeader = 0;
+      continue;
+    }
+    if (kind === "meta") {
       endIdx = i;
       continuationsSinceHeader = 0;
       continue;
@@ -277,8 +296,9 @@ function findTrailingQuotedReply(
   // 1. Standard unquoted intro line (1 or 2 lines immediately before the quote block)
   const unquotedIntroLen = [1, 2].find((count) => {
     if (end - count < 0) return false;
-    const intro = lines.slice(end - count, end).join(" ");
-    return isQuoteIntroText(intro);
+    const candidate = lines.slice(end - count, end);
+    if (candidate.some((line) => !line.trim() || line.trimStart().startsWith(">"))) return false;
+    return isQuoteIntroText(candidate.join(" "));
   });
   if (unquotedIntroLen) {
     const wroteEnd = end - unquotedIntroLen;
@@ -410,11 +430,178 @@ function unwrapUniformQuote(text: string): string {
     .trim();
 }
 
+function firstQuotedLineIndex(lines: readonly string[], limit = lines.length): number {
+  const stop = Math.min(limit, lines.length);
+  for (let i = 0; i < stop; i += 1) {
+    if ((lines[i] ?? "").trimStart().startsWith(">")) return i;
+  }
+  return -1;
+}
+
+/**
+ * Finds an unambiguous quote attribution line (`On ..., X wrote:`) immediately above or at
+ * `firstQuoted` (supporting both standard unquoted intros and iPhone/Apple Mail level-1 quoted
+ * intros). Returns the start index of the quoted section, or null when ambiguous.
+ */
+function findQuoteIntroAbove(lines: readonly string[], firstQuoted: number): number | null {
+  let introEnd = firstQuoted;
+  if (introEnd > 0 && !(lines[introEnd - 1] ?? "").trim()) {
+    introEnd -= 1;
+  }
+  for (const count of [1, 2]) {
+    if (introEnd - count < 0) continue;
+    const candidate = lines.slice(introEnd - count, introEnd);
+    if (candidate.some((line) => !line.trim() || line.trimStart().startsWith(">"))) continue;
+    if (isQuoteIntroText(candidate.join(" "))) {
+      return introEnd - count;
+    }
+  }
+  for (const count of [1, 2]) {
+    if (firstQuoted + count >= lines.length) continue;
+    const candidateLines: string[] = [];
+    let valid = true;
+    for (let i = 0; i < count; i += 1) {
+      const raw = lines[firstQuoted + i] ?? "";
+      if (!/^\s*>(?!\s*>)/.test(raw)) {
+        valid = false;
+        break;
+      }
+      candidateLines.push(stripOneQuotePrefix(raw).trim());
+    }
+    if (!valid) continue;
+    if (
+      isQuoteIntroText(candidateLines.join(" ")) &&
+      lines.slice(firstQuoted + count).some((line) => line.trimStart().startsWith(">"))
+    ) {
+      return firstQuoted;
+    }
+  }
+  return null;
+}
+
+/** Whether the lines right after a forward banner begin with a recognized embedded email header. */
+function startsWithRecognizedHeader(afterLines: readonly string[]): boolean {
+  let checked = 0;
+  for (const raw of afterLines) {
+    const unquoted = stripOneQuotePrefix(raw).trim();
+    if (!unquoted) continue;
+    const kind = classifyHeaderLine(unquoted);
+    if (kind && kind !== "meta") return true;
+    checked += 1;
+    if (checked >= 2) break;
+  }
+  return false;
+}
+
+/**
+ * Detects suspicious prior content or deep decoy banners before a candidate split when the email
+ * subject (or `message/rfc822` attachment) already identifies it as a forward.
+ */
+function isSuspiciousForwardPrefix(beforeLines: readonly string[], wrote: string): boolean {
+  const nonEmptyLines = wrote.split("\n").filter((line) => line.trim().length > 0);
+  const paragraphs = wrote.split(/\n\s*\n/).filter((part) => part.trim().length > 0);
+  if (
+    nonEmptyLines.length > MAX_FORWARD_TOP_NOTE_LINES ||
+    wrote.length > MAX_FORWARD_TOP_NOTE_CHARS ||
+    paragraphs.length > MAX_FORWARD_TOP_NOTE_PARAGRAPHS
+  ) {
+    return true;
+  }
+
+  let sawSignature = false;
+  let blankAfterSignature = false;
+  for (let i = 0; i < beforeLines.length; i += 1) {
+    const raw = beforeLines[i] ?? "";
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      if (sawSignature) blankAfterSignature = true;
+      continue;
+    }
+    if (sawSignature && blankAfterSignature) {
+      // Content after a finished signature block before a forward banner looks like an unseparated body
+      return true;
+    }
+    if (SIGNATURE_DELIMITER_RE.test(raw)) {
+      if (sawSignature) return true;
+      sawSignature = true;
+      blankAfterSignature = false;
+      continue;
+    }
+    if (
+      SUSPICIOUS_BANNER_OR_DIVIDER_RE.test(trimmed) ||
+      HEADER_FROM_RE.test(trimmed) ||
+      isQuoteIntroText(trimmed)
+    ) {
+      return true;
+    }
+    if (i > 0) {
+      const prev = (beforeLines[i - 1] ?? "").trim();
+      if (prev && isQuoteIntroText(`${prev} ${trimmed}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function resolveSplitBefore(
+  lines: readonly string[],
+  cutAt: number,
+  candidateForwarded: string,
+  options: {
+    cleaned: string;
+    strictForward: boolean;
+    isBanner?: boolean;
+    afterLines?: readonly string[];
+  },
+): { wrote: string; forwarded: string } {
+  const failClosed = () => ({ wrote: "", forwarded: options.cleaned });
+
+  // Never permit ANY `>`-quoted line inside `wrote`.
+  const firstQuote = firstQuotedLineIndex(lines, cutAt);
+  if (firstQuote !== -1) {
+    if (options.strictForward) return failClosed();
+    const quoteBoundary = findQuoteIntroAbove(lines, firstQuote);
+    if (quoteBoundary === null) return failClosed();
+    const earlierWrote = stripStandaloneSignature(lines.slice(0, quoteBoundary).join("\n"));
+    if (!earlierWrote || firstQuotedLineIndex(earlierWrote.split("\n")) !== -1) {
+      return failClosed();
+    }
+    return {
+      wrote: earlierWrote,
+      forwarded: lines.slice(quoteBoundary).join("\n").trim(),
+    };
+  }
+
+  const beforeLines = lines.slice(0, cutAt);
+  const wrote = stripStandaloneSignature(beforeLines.join("\n"));
+  if (!wrote) {
+    return { wrote: "", forwarded: candidateForwarded || options.cleaned };
+  }
+
+  if (options.isBanner) {
+    const afterLines = options.afterLines ?? [];
+    if (afterLines.every((line) => !line.trim())) return failClosed();
+    if (options.strictForward && !startsWithRecognizedHeader(afterLines)) return failClosed();
+  }
+
+  if (options.strictForward && isSuspiciousForwardPrefix(beforeLines, wrote)) {
+    return failClosed();
+  }
+
+  if (firstQuotedLineIndex(wrote.split("\n")) !== -1) {
+    return failClosed();
+  }
+
+  return { wrote, forwarded: candidateForwarded };
+}
+
 /**
  * Separates what an approved sender wrote themselves (`wrote`) from forwarded or quoted text
  * (`forwarded`). Always splits at the FIRST boundary so forwarded content can never break back
- * into `wrote`. Whenever the email looks forwarded or quoted but no reliable boundary is found,
- * fails closed by placing all text in `forwarded`.
+ * into `wrote`, and never permits any `>`-quoted line in `wrote`. Whenever the email looks
+ * forwarded or quoted but no reliable boundary is found, fails closed by placing all text in
+ * `forwarded`.
  */
 export function splitForwardedEmail(
   text: string,
@@ -425,6 +612,7 @@ export function splitForwardedEmail(
 
   const lines = cleaned.split("\n");
   const forwardSubject = Boolean(options.subject && isForwardSubject(options.subject));
+  const strictForward = forwardSubject || Boolean(options.hasRfc822Attachment);
 
   // Scan top-down and take the FIRST explicit forward banner or embedded email header block.
   for (let i = 0; i < lines.length; i += 1) {
@@ -433,13 +621,15 @@ export function splitForwardedEmail(
 
     // 1. Explicit forward banner (Gmail, Apple Mail, Thunderbird, localized)
     if (FORWARD_BANNER_RE.test(trimmed) || ORIGINAL_MESSAGE_BANNER_RE.test(trimmed)) {
-      const wrote = stripStandaloneSignature(lines.slice(0, i).join("\n"));
-      const afterBanner = lines
-        .slice(i + 1)
-        .join("\n")
-        .trim();
+      const afterLines = lines.slice(i + 1);
+      const afterBanner = afterLines.join("\n").trim();
       const forwarded = afterBanner ? unwrapUniformQuote(afterBanner) : trimmed;
-      return { wrote, forwarded };
+      return resolveSplitBefore(lines, i, forwarded, {
+        cleaned,
+        strictForward,
+        isBanner: true,
+        afterLines,
+      });
     }
 
     // 2. Embedded email header block (Outlook with/without ____, Apple Mail bare headers, postal-mime rfc822)
@@ -456,38 +646,46 @@ export function splitForwardedEmail(
 
       if (isStrongForwardHeader) {
         const cutAt = hasDividerAbove && leadIn ? leadIn.index : i;
-        const wrote = stripStandaloneSignature(lines.slice(0, cutAt).join("\n"));
         const forwarded = unwrapUniformQuote(lines.slice(i).join("\n"));
-        return { wrote, forwarded };
+        return resolveSplitBefore(lines, cutAt, forwarded, {
+          cleaned,
+          strictForward,
+        });
       }
     }
   }
 
   // No explicit forward banner or header block found.
   // If the subject says it's a forward or a nested rfc822 attachment was present, fail closed!
-  if (forwardSubject || options.hasRfc822Attachment) {
+  if (strictForward) {
     return { wrote: "", forwarded: cleaned };
   }
 
   // Check for a clean trailing `>`-quoted reply block (with or without Gmail signature below it)
   const directQuote = findTrailingQuotedReply(lines, lines.length);
   if (directQuote) {
-    const wrote = stripStandaloneSignature(lines.slice(0, directQuote.wroteEnd).join("\n"));
-    const forwarded = lines.slice(directQuote.quoteStart).join("\n").trim();
-    return { wrote, forwarded };
+    return resolveSplitBefore(
+      lines,
+      directQuote.wroteEnd,
+      lines.slice(directQuote.quoteStart).join("\n").trim(),
+      { cleaned, strictForward: false },
+    );
   }
   const sigIdx = findTrailingSignatureIndex(lines);
   if (sigIdx > 0) {
     const quoteBeforeSig = findTrailingQuotedReply(lines, sigIdx);
     if (quoteBeforeSig) {
-      const wrote = stripStandaloneSignature(lines.slice(0, quoteBeforeSig.wroteEnd).join("\n"));
-      const forwarded = lines.slice(quoteBeforeSig.quoteStart).join("\n").trim();
-      return { wrote, forwarded };
+      return resolveSplitBefore(
+        lines,
+        quoteBeforeSig.wroteEnd,
+        lines.slice(quoteBeforeSig.quoteStart).join("\n").trim(),
+        { cleaned, strictForward: false },
+      );
     }
   }
 
   // If the email contains any `>`-quoted lines we couldn't cleanly separate, fail closed!
-  if (lines.some((line) => line.trimStart().startsWith(">"))) {
+  if (firstQuotedLineIndex(lines) !== -1) {
     return { wrote: "", forwarded: cleaned };
   }
 
@@ -579,6 +777,9 @@ export function readItemEmailMeta(
       }
       if (typeof rec.forwarded === "string" && rec.forwarded.trim()) {
         out.forwarded = cleanText(rec.forwarded).trim();
+      }
+      if (rec.hasForwardedFollowup === true) {
+        out.hasForwardedFollowup = true;
       }
       if (rec.invitation && typeof rec.invitation === "object" && !Array.isArray(rec.invitation)) {
         const inv = rec.invitation as Record<string, unknown>;

@@ -9,6 +9,7 @@ import {
   type ItemBacklinksResponse,
   type ItemFocusSummary,
   type ItemTimelineEntry,
+  MAX_DATE_KEY,
   type ModuleId,
   type SearchResult,
   type SmartView,
@@ -137,7 +138,7 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
     excludeType: input.intake === false ? "intake" : undefined,
     // Only with both days does B4Work count the due date too
     scheduledFrom: from ?? (to && "1970-01-01"),
-    scheduledTo: to ?? (from && "2999-12-31"),
+    scheduledTo: to ?? (from && MAX_DATE_KEY),
     dueAfter: input.dueFrom,
     dueBefore: input.dueTo,
     completedFrom: input.completedFrom,

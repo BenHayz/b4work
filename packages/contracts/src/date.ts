@@ -3,9 +3,30 @@
  */
 export function getLocalDateKey(date: Date = new Date()): string {
   const year = date.getFullYear();
+  const yearStr = year >= 0 ? String(year).padStart(4, "0") : String(year);
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return `${yearStr}-${month}-${day}`;
+}
+
+export const MIN_DATE_KEY_YEAR = 1900;
+export const MAX_DATE_KEY_YEAR = 2100;
+export const MIN_DATE_KEY = "1900-01-01";
+export const MAX_DATE_KEY = "2100-12-31";
+
+const CALENDAR_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Whether `value` is a valid YYYY-MM-DD calendar date within 1900-01-01..2100-12-31. */
+export function isValidCalendarDateKey(value: unknown): value is string {
+  if (typeof value !== "string" || !CALENDAR_DATE_KEY_RE.test(value)) return false;
+  const y = Number(value.slice(0, 4));
+  const m = Number(value.slice(5, 7));
+  const d = Number(value.slice(8, 10));
+  if (y < MIN_DATE_KEY_YEAR || y > MAX_DATE_KEY_YEAR || m < 1 || m > 12 || d < 1 || d > 31) {
+    return false;
+  }
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 
 export interface NormalizedDueAt {
@@ -20,8 +41,8 @@ function formatValidCalendarDateKey(year: number, month: number, day: number): s
     !Number.isInteger(year) ||
     !Number.isInteger(month) ||
     !Number.isInteger(day) ||
-    year < 1000 ||
-    year > 9999 ||
+    year < MIN_DATE_KEY_YEAR ||
+    year > MAX_DATE_KEY_YEAR ||
     month < 1 ||
     month > 12 ||
     day < 1 ||
@@ -125,9 +146,16 @@ export function shiftDateKey(dateKey: string, deltaDays: number): string {
   const month = parts[1];
   const day = parts[2];
   if (!year || !month || !day) return dateKey;
-  const local = new Date(year, month - 1, day, 12, 0, 0);
+  const local = new Date(2000, 0, 1, 12, 0, 0);
+  local.setFullYear(year, month - 1, day);
   local.setDate(local.getDate() + deltaDays);
   return getLocalDateKey(local);
+}
+
+function utcCalendarMs(year: number, month: number, day: number): number {
+  const dt = new Date(0);
+  dt.setUTCFullYear(year, month - 1, day);
+  return dt.getTime();
 }
 
 /** Whole calendar days from `fromDateKey` to `toDateKey` (positive when `toDateKey` is later). */
@@ -135,7 +163,7 @@ export function diffDateKeys(fromDateKey: string, toDateKey: string): number {
   const [y1, m1, d1] = fromDateKey.split("-").map(Number);
   const [y2, m2, d2] = toDateKey.split("-").map(Number);
   if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
-  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86_400_000);
+  return Math.round((utcCalendarMs(y2, m2, d2) - utcCalendarMs(y1, m1, d1)) / 86_400_000);
 }
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -216,7 +244,8 @@ export function nextMondayDateKey(todayKey: string): string {
   const month = parts[1];
   const day = parts[2];
   if (!year || !month || !day) return todayKey;
-  const local = new Date(year, month - 1, day, 12, 0, 0);
+  const local = new Date(2000, 0, 1, 12, 0, 0);
+  local.setFullYear(year, month - 1, day);
   const delta = (1 - local.getDay() + 7) % 7 || 7;
   return shiftDateKey(todayKey, delta);
 }
