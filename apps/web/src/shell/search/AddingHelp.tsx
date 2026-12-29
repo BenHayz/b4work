@@ -1,6 +1,7 @@
 import type { BootstrapPayload } from "@b4work/contracts";
 import { QUICK_CAPTURE_SYNTAX } from "@b4work/contracts/quickParse";
 import { isModuleOn, isModuleOnAnywhere } from "../../lib/modules.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 
 /** What someone can write in the line besides the title. */
 export function AddingHelp(props: {
@@ -9,7 +10,7 @@ export function AddingHelp(props: {
   place?: string;
 }) {
   const { bootstrap, place } = props;
-  const slug = bootstrap.spaces[0]?.space.slug;
+  const slug = activeSpaces(bootstrap.spaces)[0]?.space.slug;
   const todayOn = isModuleOn(bootstrap, "today");
   const calendarOn = isModuleOn(bootstrap, "calendar");
   const agentsOn = isModuleOnAnywhere(bootstrap, "agents");

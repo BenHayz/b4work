@@ -70,6 +70,7 @@ function describeWaitingItem(ctx: CoreContext, event: SlimEventNotification): Al
 
   const item = ctx.getItem(event.entityId);
   if (item?.waitingOn !== "me" || isClosed(ctx, item)) return null;
+  if (item.spaceId !== null && ctx.getSpace(item.spaceId)?.archivedAt !== null) return null;
 
   const { title, waitingNote: note } = item;
   const { id: itemId, spaceId } = item;
@@ -137,7 +138,7 @@ export function evaluateMorningReminder(
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND i.completed_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
          AND i.scheduled_for IS NOT NULL
          AND i.scheduled_for < ?
@@ -248,7 +249,7 @@ export function evaluateTimedItemReminders(ctx: CoreContext, now?: Date): TimedI
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND i.completed_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
          AND i.scheduled_for IN (?, ?)
        ORDER BY i.scheduled_for ASC, i.position ASC, i.id ASC`,

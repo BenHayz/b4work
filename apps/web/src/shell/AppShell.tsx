@@ -18,6 +18,7 @@ import {
   markInputOpening,
 } from "../lib/shortcutState.ts";
 import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
+import { activeSpaces } from "../lib/spaces.ts";
 import { useDocumentTitle } from "../lib/useDocumentTitle.ts";
 import { useIsWide } from "../lib/useIsWide.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
@@ -533,7 +534,7 @@ function Frame(props: ShellProps) {
           <LazyWelcomeDialog
             bootstrap={bootstrap}
             onDone={(next) => {
-              const firstSpace = next.spaces[0]?.space;
+              const firstSpace = activeSpaces(next.spaces)[0]?.space;
               if (isModuleOn(next, "today")) void navigate({ to: "/today" });
               else if (firstSpace) {
                 void navigate({ to: "/s/$slug", params: { slug: firstSpace.slug } });

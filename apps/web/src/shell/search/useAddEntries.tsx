@@ -7,6 +7,7 @@ import { createClientBatchId } from "../../lib/batchId.ts";
 import { dayInWords, useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { capturedFields, useQuickCapture } from "../../lib/quickCapture.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import { invalidateWorkspaceItemQueries } from "../../lib/useItemMutations.ts";
 import { useOfferUndo } from "../../lib/useUndoableChange.ts";
 import { CaptureDetails } from "../../ui/CaptureDetails.tsx";
@@ -71,14 +72,18 @@ export function useAddEntries(props: {
     },
   });
 
+  const hereTarget: Target = {
+    space: here.space && !here.space.archivedAt ? here.space : undefined,
+    dateKey: here.dateKey,
+  };
   const usual: Target[] = [
-    ...(here.space || here.dateKey ? [here] : []),
+    ...(hereTarget.space || hereTarget.dateKey ? [hereTarget] : []),
     ...(isModuleOn(bootstrap, "intake") ? [{}] : []),
     ...(isModuleOn(bootstrap, "today") && here.dateKey !== todayKey ? [{ dateKey: todayKey }] : []),
   ];
   // Without Intake and Today, only Spaces show new items
   const targets: Target[] =
-    usual.length > 0 ? usual : bootstrap.spaces.map(({ space }) => ({ space }));
+    usual.length > 0 ? usual : activeSpaces(bootstrap.spaces).map(({ space }) => ({ space }));
 
   const describe = ({ space, dateKey }: Target): string =>
     [

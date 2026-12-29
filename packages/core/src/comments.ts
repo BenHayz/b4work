@@ -34,6 +34,7 @@ import {
   mapItemCommentRow,
   toIdRange,
 } from "./mappers.ts";
+import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 import { getT3Settings } from "./t3Settings.ts";
 import { getActiveUndoneSeqs } from "./undoState.ts";
 
@@ -339,6 +340,7 @@ export function createItemComment(
     }
     if (actor.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(item.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, item.spaceId, options);
     }
 
     // When an agent resumes by posting a comment on an item still showing the user's answer

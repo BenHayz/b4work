@@ -2,6 +2,7 @@ import type { SpaceWithMeta } from "@b4work/contracts";
 import { type ReactNode, useId, useState } from "react";
 import { useTodayDateKey } from "../lib/date.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../lib/numbers.ts";
+import { activeSpaces } from "../lib/spaces.ts";
 import { MAX_FOCUS_MINUTES, useFocusTimer } from "../lib/useFocusTimer.ts";
 import { PRIMARY_BUTTON } from "./buttonStyles.ts";
 import { Dialog } from "./Dialog.tsx";
@@ -163,12 +164,12 @@ export function AddFocusDialog(props: {
           </p>
         )}
       </div>
-      {spaces.length > 0 && (
+      {activeSpaces(spaces).length > 0 && (
         <label className="grid gap-1">
           <span>Space</span>
           <select value={spaceId} onChange={(e) => setSpaceId(e.target.value)} className={FIELD}>
             <option value="">No Space</option>
-            {spaces.map(({ space }) => (
+            {activeSpaces(spaces).map(({ space }) => (
               <option key={space.id} value={space.id}>
                 {space.name}
               </option>

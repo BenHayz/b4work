@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   ACTIVE_CYCLE_FILTER,
+  type ArchiveDoneItemsInput,
+  type ArchiveDoneItemsPreview,
+  type ArchiveDoneItemsResult,
   agentIdFromClient,
   type BulkDeleteItemsInput,
   type BulkDeleteItemsResult,
@@ -52,6 +55,7 @@ import {
   type StatusGroup,
   type SubtaskCount,
   shiftDateKey,
+  shiftDateKeyMonths,
   type UpdateItemInput,
   uncheckChecklistBoxes,
   validateItemLinkUrl,
@@ -64,6 +68,7 @@ import {
   recordAgentSign,
 } from "./agentActivity.ts";
 import { recordAgentItemRead } from "./agentReads.ts";
+import { readAppState } from "./appState.ts";
 import type {
   CoreContext,
   ItemUpdateEffects,
@@ -107,7 +112,11 @@ import {
   shiftIsoByDays,
   validateRepeatRule,
 } from "./recurrence.ts";
-import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
+import {
+  assertSpaceNotArchivedForAgent,
+  listFieldDefinitions,
+  listSpaceItemTemplates,
+} from "./spaces.ts";
 import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 import { carryRecurringTodayOrder } from "./todayOrder.ts";
 import { restoreConnectorCanceledItem } from "./trash.ts";
@@ -311,6 +320,18 @@ function buildItemFilterClauses(
   } else if (!filter.includeArchived) {
     clauses.push("i.archived_at IS NULL");
   }
+  const includeArchivedSpaces =
+    filter.includeArchivedSpaces === true ||
+    filter.spaceId !== undefined ||
+    filter.idPrefix !== undefined ||
+    filter.parentId !== undefined ||
+    filter.archivedOnly === true ||
+    filter.includeArchived === true ||
+    filter.completedFrom !== undefined ||
+    filter.completedTo !== undefined;
+  if (!includeArchivedSpaces) {
+    clauses.push("(i.space_id IS NULL OR s.archived_at IS NULL)");
+  }
   if (filter.idPrefix !== undefined) {
     clauses.push("i.id >= ? AND i.id < ?");
     params.push(...toIdRange(filter.idPrefix));
@@ -467,6 +488,10 @@ function buildItemFilterClauses(
     clauses.push("i.completed_at < ?");
     params.push(startOfDay(shiftDateKey(filter.completedTo, 1)));
   }
+  if (filter.recentCompletedFrom) {
+    clauses.push("(i.completed_at IS NULL OR i.completed_at >= ?)");
+    params.push(startOfDay(filter.recentCompletedFrom));
+  }
   if (filter.unscheduled === true) {
     clauses.push("i.scheduled_for IS NULL");
   } else if (filter.unscheduled === false) {
@@ -500,6 +525,13 @@ function buildItemFilterClauses(
   return { where: `WHERE ${clauses.join(" AND ")}`, params };
 }
 
+export interface ItemStateTotals {
+  total: number;
+  openCount: number;
+  doneCount: number;
+  canceledCount: number;
+}
+
 export function countItems(ctx: CoreContext, filter: ListItemsFilter = {}): number {
   const { where, params } = buildItemFilterClauses(filter, ctx.todayDateKey());
   const row = ctx.conn.db
@@ -515,11 +547,81 @@ export function countItems(ctx: CoreContext, filter: ListItemsFilter = {}): numb
   return row.cnt;
 }
 
+export function countItemTotals(
+  ctx: CoreContext,
+  filter: ListItemsFilter = {},
+  options: { dateKey?: string } = {},
+): ItemStateTotals {
+  const todayKey = options.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(filter, todayKey);
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT
+         COUNT(*) AS total,
+         COALESCE(SUM(CASE WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS openCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 1 ELSE 0 END), 0) AS doneCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NULL AND st."group" = 'canceled' THEN 1 ELSE 0 END), 0) AS canceledCount
+       FROM items i
+       LEFT JOIN spaces s ON s.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       ${where}`,
+    )
+    .get(...params) as {
+    total: number;
+    openCount: number;
+    doneCount: number;
+    canceledCount: number;
+  };
+  return {
+    total: row.total,
+    openCount: row.openCount,
+    doneCount: row.doneCount,
+    canceledCount: row.canceledCount,
+  };
+}
+
+/** Counts completed items omitted by `filter.recentCompletedFrom`, grouped by status ID. */
+export function countHiddenCompleted(
+  ctx: CoreContext,
+  filter: ListItemsFilter = {},
+  options: { dateKey?: string } = {},
+): { count: number; byStatus: Record<string, number> } {
+  if (!filter.recentCompletedFrom || filter.includeCompleted === false) {
+    return { count: 0, byStatus: {} };
+  }
+  const { recentCompletedFrom: cutoff, ...baseFilter } = filter;
+  const todayKey = options.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(baseFilter, todayKey);
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT COALESCE(i.status_id, 'no-status') AS statusKey, COUNT(*) AS cnt
+       FROM items i
+       LEFT JOIN spaces s ON s.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       ${where}
+         AND i.completed_at IS NOT NULL
+         AND i.completed_at < ?
+       GROUP BY 1`,
+    )
+    .all(...params, startOfDay(cutoff)) as Array<{ statusKey: string; cnt: number }>;
+
+  let count = 0;
+  const byStatus: Record<string, number> = {};
+  for (const row of rows) {
+    if (row.cnt <= 0) continue;
+    count += row.cnt;
+    byStatus[row.statusKey] = row.cnt;
+  }
+  return { count, byStatus };
+}
+
 export function countItemGroups(
   ctx: CoreContext,
   filter: ListItemsFilter = {},
   options: { dateKey?: string } = {},
-): { total: number; groupCounts: ItemGroupCounts } {
+): ItemStateTotals & { groupCounts: ItemGroupCounts } {
   const todayKey = options.dateKey ?? ctx.todayDateKey();
   const { where, params } = buildItemFilterClauses(filter, todayKey);
   const tomorrowKey = shiftDateKey(todayKey, 1);
@@ -551,6 +653,11 @@ export function countItemGroups(
            WHEN cyc.id IS NOT NULL THEN cyc.id
            ELSE 'none'
          END AS cycleKey,
+         CASE
+           WHEN ${IS_OPEN_SQL} THEN 'open'
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           ELSE 'canceled'
+         END AS stateKey,
          COUNT(*) AS cnt
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
@@ -558,7 +665,7 @@ export function countItemGroups(
        LEFT JOIN items parent ON parent.id = i.parent_id
        LEFT JOIN cycles cyc ON cyc.id = i.cycle_id AND cyc.deleted_at IS NULL
        ${where}
-       GROUP BY 1, 2, 3, 4, 5`,
+       GROUP BY 1, 2, 3, 4, 5, 6`,
     )
     .all(todayKey, tomorrowKey, tomorrowKey, ...params) as Array<{
     statusKey: string;
@@ -566,6 +673,7 @@ export function countItemGroups(
     waitingOnKey: string;
     scheduleKey: string;
     cycleKey: string;
+    stateKey: "open" | "done" | "canceled";
     cnt: number;
   }>;
 
@@ -578,8 +686,14 @@ export function countItemGroups(
     cycle: cycleCounts,
   };
   let total = 0;
+  let openCount = 0;
+  let doneCount = 0;
+  let canceledCount = 0;
   for (const row of rows) {
     total += row.cnt;
+    if (row.stateKey === "open") openCount += row.cnt;
+    else if (row.stateKey === "done") doneCount += row.cnt;
+    else canceledCount += row.cnt;
     groupCounts.status[row.statusKey] = (groupCounts.status[row.statusKey] ?? 0) + row.cnt;
     groupCounts.priority[row.priorityKey] = (groupCounts.priority[row.priorityKey] ?? 0) + row.cnt;
     groupCounts.waitingOn[row.waitingOnKey] =
@@ -587,7 +701,7 @@ export function countItemGroups(
     groupCounts.schedule[row.scheduleKey] = (groupCounts.schedule[row.scheduleKey] ?? 0) + row.cnt;
     cycleCounts[row.cycleKey] = (cycleCounts[row.cycleKey] ?? 0) + row.cnt;
   }
-  return { total, groupCounts };
+  return { total, openCount, doneCount, canceledCount, groupCounts };
 }
 
 function itemOrderBy(filter: ListItemsFilter): string {
@@ -918,6 +1032,7 @@ function createItemInternal(
           if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
         }
       }
+      assertSpaceNotArchivedForAgent(ctx, spaceId, options);
     }
 
     if (spaceId !== null && !ctx.getSpace(spaceId)) {
@@ -1362,6 +1477,79 @@ export function moveSubtaskWithParent(
   });
 }
 
+function describeItemUpdateSummary(
+  ctx: CoreContext,
+  params: {
+    existing: Item;
+    updated: Item;
+    patchAfter: Record<string, unknown>;
+    prevStatusGroup: StatusGroup | null;
+    nextStatusGroup: StatusGroup | null;
+    transitionedToArchived: boolean;
+    transitionedToUnarchived: boolean;
+    transitionedToCanceled: boolean;
+    transitionedToDone: boolean;
+    spaceChanged: boolean;
+    todayKey: string;
+  },
+): string {
+  const {
+    existing,
+    updated,
+    patchAfter,
+    prevStatusGroup,
+    nextStatusGroup,
+    transitionedToArchived,
+    transitionedToUnarchived,
+    transitionedToCanceled,
+    transitionedToDone,
+    spaceChanged,
+    todayKey,
+  } = params;
+  const title = updated.title;
+
+  if (transitionedToArchived) {
+    return `Archived "${title}"`;
+  }
+  if (transitionedToUnarchived) {
+    return `Brought "${title}" back from the archive`;
+  }
+  if (transitionedToCanceled) {
+    return `Canceled "${title}"`;
+  }
+  if (transitionedToDone) {
+    return `Finished "${title}"`;
+  }
+  const transitionedToReopened =
+    (existing.completedAt !== null && updated.completedAt === null) ||
+    (prevStatusGroup === "canceled" &&
+      nextStatusGroup !== "canceled" &&
+      nextStatusGroup !== "done");
+  if (transitionedToReopened) {
+    return `Reopened "${title}"`;
+  }
+  if (spaceChanged) {
+    if (updated.spaceId !== null) {
+      const destSpace = ctx.getSpace(updated.spaceId);
+      if (destSpace) return `Moved "${title}" to ${destSpace.name}`;
+    }
+    return `Moved "${title}" to No Space`;
+  }
+  if ("scheduledFor" in patchAfter && updated.scheduledFor !== null) {
+    return `Planned "${title}" for ${formatHumanDateKey(updated.scheduledFor, todayKey)}`;
+  }
+  if ("waitingOn" in patchAfter && updated.waitingOn === "date" && updated.scheduledFor === null) {
+    return `Put off "${title}" to Later`;
+  }
+  if ("title" in patchAfter) {
+    return `Renamed "${title}"`;
+  }
+  if ("description" in patchAfter) {
+    return `Changed the notes of "${title}"`;
+  }
+  return `Changed "${title}"`;
+}
+
 export function updateItem(
   ctx: CoreContext,
   id: string,
@@ -1397,6 +1585,10 @@ function updateItemInternal(
           const blocker = getItem(ctx, blockerId);
           if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
         }
+      }
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
+      if (nextSpaceId !== existing.spaceId) {
+        assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
       }
     }
 
@@ -2114,7 +2306,21 @@ function updateItemInternal(
       action: "item.updated",
       entityType: "item",
       entityId: id,
-      summary: effectiveOptions.eventSummary ?? `Updated "${updated.title}"`,
+      summary:
+        effectiveOptions.eventSummary ??
+        describeItemUpdateSummary(ctx, {
+          existing,
+          updated,
+          patchAfter,
+          prevStatusGroup,
+          nextStatusGroup,
+          transitionedToArchived,
+          transitionedToUnarchived,
+          transitionedToCanceled,
+          transitionedToDone,
+          spaceChanged,
+          todayKey,
+        }),
       patchBefore,
       patchAfter,
     });
@@ -2144,7 +2350,11 @@ function updateItemInternal(
     }
 
     if (willCascadeSubtasks) {
-      const { itemEffects: _omitEffects, ...childOpts } = effectiveOptions;
+      const {
+        itemEffects: _omitEffects,
+        eventSummary: _omitSummary,
+        ...childOpts
+      } = effectiveOptions;
       const changedSubtaskIds = new Set<string>();
 
       if (moveSubtasks.length > 0) {
@@ -3315,6 +3525,10 @@ export function bulkUpdateItems(
     if (options.actor?.type === "agent" && !options.humanApproved) {
       if (input.spaceId !== undefined) ctx.assertAgentsAllowedForAgent(input.spaceId);
       if (input.patch.spaceId !== undefined) ctx.assertAgentsAllowedForAgent(input.patch.spaceId);
+      if (input.spaceId !== undefined) assertSpaceNotArchivedForAgent(ctx, input.spaceId, options);
+      if (input.patch.spaceId !== undefined) {
+        assertSpaceNotArchivedForAgent(ctx, input.patch.spaceId, options);
+      }
     }
     if (
       input.patch.spaceId !== undefined &&
@@ -3479,6 +3693,162 @@ export function bulkUpdateItems(
       ...(archivedCanceledCount > 0 ? { archivedCanceledCount } : {}),
       ...(endedRepeatCount > 0 ? { endedRepeatCount } : {}),
       ...(openSubtaskIds.length > 0 ? { openSubtaskIds } : {}),
+    };
+  });
+}
+
+function assertDoneStatusInSpace(ctx: CoreContext, spaceId: string, statusId: string): Status {
+  const space = ctx.getSpace(spaceId);
+  if (!space) {
+    throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
+  }
+  const row = ctx.conn.db
+    .prepare("SELECT * FROM statuses WHERE id = ? AND space_id = ?")
+    .get(statusId, spaceId) as unknown as StatusRow | undefined;
+  if (!row) {
+    throw new B4WorkError("NOT_FOUND", `Status not found in this Space: ${statusId}`);
+  }
+  const status = mapStatusRow(row);
+  if (status.group !== "done") {
+    throw new B4WorkError("VALIDATION", `“${status.name}” isn't a finished status.`);
+  }
+  return status;
+}
+
+function archiveDoneCutoffs(dateKey: string) {
+  return {
+    week: shiftDateKey(dateKey, -7),
+    month: shiftDateKeyMonths(dateKey, -1),
+    three_months: shiftDateKeyMonths(dateKey, -3),
+  };
+}
+
+export function previewArchiveDoneItems(
+  ctx: CoreContext,
+  input: { spaceId: string; statusId: string; dateKey?: string },
+): ArchiveDoneItemsPreview {
+  const status = assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
+  const dateKey = input.dateKey ?? ctx.todayDateKey();
+  const cutoffs = archiveDoneCutoffs(dateKey);
+  const row = ctx.conn.db
+    .prepare(
+      `SELECT
+         COUNT(*) AS allCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS weekCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS monthCount,
+         COALESCE(SUM(CASE WHEN i.completed_at IS NOT NULL AND i.completed_at < ? THEN 1 ELSE 0 END), 0) AS threeMonthsCount
+       FROM items i
+       LEFT JOIN items parent ON parent.id = i.parent_id
+       WHERE i.deleted_at IS NULL
+         AND i.archived_at IS NULL
+         AND i.space_id = ?
+         AND i.status_id = ?
+         AND ${IS_TOP_LEVEL_SQL}`,
+    )
+    .get(
+      startOfDay(cutoffs.week),
+      startOfDay(cutoffs.month),
+      startOfDay(cutoffs.three_months),
+      input.spaceId,
+      input.statusId,
+    ) as {
+    allCount: number;
+    weekCount: number;
+    monthCount: number;
+    threeMonthsCount: number;
+  };
+  const mirrorDir = readAppState<unknown>(ctx, "vault_mirror_dir");
+  return {
+    spaceId: input.spaceId,
+    statusId: status.id,
+    statusName: status.name,
+    dateKey,
+    counts: {
+      week: row.weekCount,
+      month: row.monthCount,
+      three_months: row.threeMonthsCount,
+      all: row.allCount,
+    },
+    cutoffs,
+    hasMarkdownFolder: typeof mirrorDir === "string" && mirrorDir.trim().length > 0,
+  };
+}
+
+export function archiveDoneItems(
+  ctx: CoreContext,
+  input: ArchiveDoneItemsInput,
+  options: MutationOptions = {},
+): ArchiveDoneItemsResult {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can archive finished items in bulk.");
+  }
+  return ctx.conn.transaction(() => {
+    assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
+    const dateKey = input.dateKey ?? ctx.todayDateKey();
+    const cutoffs = archiveDoneCutoffs(dateKey);
+    const cutoffDateKey = input.olderThan === "all" ? null : cutoffs[input.olderThan];
+    const cutoffIso = cutoffDateKey ? startOfDay(cutoffDateKey) : null;
+
+    const rows = ctx.conn.db
+      .prepare(
+        `SELECT i.id, i.title, i.version
+         FROM items i
+         LEFT JOIN items parent ON parent.id = i.parent_id
+         WHERE i.deleted_at IS NULL
+           AND i.archived_at IS NULL
+           AND i.space_id = ?
+           AND i.status_id = ?
+           AND ${IS_TOP_LEVEL_SQL}
+           ${cutoffIso ? "AND i.completed_at IS NOT NULL AND i.completed_at < ?" : ""}
+         ORDER BY i.completed_at ASC, i.id ASC`,
+      )
+      .all(
+        ...(cutoffIso
+          ? [input.spaceId, input.statusId, cutoffIso]
+          : [input.spaceId, input.statusId]),
+      ) as Array<{ id: string; title: string; version: number }>;
+
+    if (rows.length === 0) {
+      return { batchId: "", archivedCount: 0 };
+    }
+
+    const batchId = options.batchId ?? randomUUID();
+    const archivedAt = ctx.nowIso();
+    const targetIdSet = new Set(rows.map((r) => r.id));
+    const cascadedIds = new Set<string>();
+    let archivedCount = 0;
+
+    for (const row of rows) {
+      const perItemEffects: ItemUpdateEffects = {
+        affectedSubtasks: 0,
+        archivedBecauseNoCanceledStatus: false,
+        openSubtaskIds: [],
+        cascadedIds,
+      };
+      const updated = updateItemInternal(
+        ctx,
+        row.id,
+        { archivedAt, waitingOn: null },
+        {
+          ...options,
+          batchId,
+          eventSummary: `Archived "${row.title}"`,
+          itemEffects: perItemEffects,
+        },
+      );
+      if (updated.version !== row.version) {
+        archivedCount += 1;
+      }
+    }
+
+    const extraCascadedSubtasks = Array.from(cascadedIds).filter(
+      (sid) => !targetIdSet.has(sid),
+    ).length;
+
+    return {
+      batchId: archivedCount > 0 || extraCascadedSubtasks > 0 ? batchId : "",
+      archivedCount,
+      ...(extraCascadedSubtasks > 0 ? { affectedSubtasks: extraCascadedSubtasks } : {}),
     };
   });
 }
@@ -3752,6 +4122,7 @@ export function duplicateItem(
     }
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(source.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, source.spaceId, options);
     }
 
     let defaultOpenStatusId: string | null = null;

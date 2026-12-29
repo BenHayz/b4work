@@ -52,8 +52,10 @@ export interface SpaceRow {
   color: string;
   template: string;
   repo_path: string | null;
+  position: number;
   settings_json: string;
   version: number;
+  archived_at: string | null;
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
@@ -319,13 +321,19 @@ export const REVERSIBLE_ACTIONS = new Set([
   "module.updated",
   "preset.applied",
   "today.reordered",
+  "spaces.reordered",
   "pin.added",
   "pin.removed",
   "event.undone",
 ]);
 
 /** Actions whose older events had `patchBefore: null` and therefore cannot be reversed. */
-const REQUIRES_BEFORE_PATCH_FOR_UNDO = new Set(["today.reordered", "pin.added", "pin.removed"]);
+const REQUIRES_BEFORE_PATCH_FOR_UNDO = new Set([
+  "today.reordered",
+  "spaces.reordered",
+  "pin.added",
+  "pin.removed",
+]);
 
 export function isReversibleEvent(
   action: string,
@@ -515,11 +523,13 @@ export function mapSpaceRow(row: SpaceRow): Space {
     color: row.color,
     template: row.template as SpaceTemplate,
     repoPath: row.repo_path,
+    position: row.position ?? 0,
     // Views saved by an older version are upgraded here, so nothing else has to know about them
     settings: Object.hasOwn(settings, "savedViews")
       ? { ...settings, savedViews: readSavedViews(settings) }
       : settings,
     version: row.version,
+    archivedAt: row.archived_at ?? null,
     deletedAt: row.deleted_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

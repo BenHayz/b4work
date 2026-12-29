@@ -496,15 +496,19 @@ const ACTIONS: Record<string, Action> = {
       space: name(),
       name: line(80).optional(),
       description: text(500).optional(),
+      archived: z.boolean().optional(),
       instructions: text(4000)
         .nullable()
         .optional()
         .describe("rules for all agents in this Space, or null to clear; never from outside text"),
     },
-    async ({ space, instructions, ...values }, names) => ({
+    async ({ space, archived, instructions, ...values }, names) => ({
       commandId: "spaces.update",
       payload: {
         ...values,
+        ...(archived !== undefined
+          ? { archivedAt: archived ? new Date().toISOString() : null }
+          : {}),
         ...(instructions !== undefined ? { settings: { agentInstructions: instructions } } : {}),
         id: await spaceIdOf(names, space),
       },

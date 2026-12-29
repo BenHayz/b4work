@@ -17,6 +17,8 @@ const TABS = [
 export function HistoryView(props: {
   modules: EffectiveModuleState[];
   section?: string;
+  threadId?: string;
+  batchId?: string;
   onOpenItem?: (itemId: string) => void;
   onOpenPage?: (pageId: string, spaceId?: string | null) => void;
 }) {
@@ -32,7 +34,12 @@ export function HistoryView(props: {
           <Link
             key={label}
             to="/activity"
-            search={(prev: Record<string, unknown>) => ({ ...prev, section })}
+            search={(prev: Record<string, unknown>) => ({
+              ...prev,
+              section,
+              thread: undefined,
+              batch: undefined,
+            })}
             aria-current={label === tab.label ? "page" : undefined}
             className={`-mb-px text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
               label === tab.label
@@ -49,7 +56,7 @@ export function HistoryView(props: {
       ) : tab.section === "bulk" ? (
         <BulkChanges onOpenItem={props.onOpenItem} onOpenPage={props.onOpenPage} />
       ) : (
-        <ChangeLog isModuleOn={isModuleOn} />
+        <ChangeLog isModuleOn={isModuleOn} threadId={props.threadId} batchId={props.batchId} />
       )}
     </div>
   );

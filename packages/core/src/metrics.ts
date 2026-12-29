@@ -255,7 +255,13 @@ export function summarizeDays(
         const isInSpace = (entry: { spaceId: string | null }) =>
           entry.spaceId === (space?.id ?? null);
         return {
-          space: space && { id: space.id, name: space.name, slug: space.slug, color: space.color },
+          space: space && {
+            id: space.id,
+            name: space.name,
+            slug: space.slug,
+            color: space.color,
+            archivedAt: space.archivedAt,
+          },
           ...addUp(items.filter(isInSpace), focus.filter(isInSpace)),
         };
       })

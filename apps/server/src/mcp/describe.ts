@@ -421,6 +421,8 @@ export function describeSpace(entry: SpaceWithMeta, names: Names) {
   return {
     name: cleanOptionalLine(names.spaceName(space.id)),
     description: cleanText(space.description),
+    archived: space.archivedAt !== null || undefined,
+    archivedAt: toLocalTime(space.archivedAt),
     access: access === "ask" ? ASK_FIRST_SPACE_ACCESS_MESSAGE : undefined,
     instructions: isOn(entry, "agents") ? readSpaceAgentInstructions(space.settings) : null,
     openItems: entry.itemCount,

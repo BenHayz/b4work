@@ -2,6 +2,7 @@ import type { BootstrapPayload, CreateItemInput } from "@b4work/contracts";
 import { useCallback } from "react";
 import { useTodayDateKey } from "./date.ts";
 import { type ParsedQuickCapture, parseQuickCapture } from "./quickParse.ts";
+import { activeSpaces } from "./spaces.ts";
 
 /**
  * Reads a line like "Order tiles #home !high due:fri", with the Spaces and labels of this person.
@@ -14,11 +15,12 @@ export function useQuickCapture(
   const todayKey = useTodayDateKey();
   return useCallback(
     (text, forSpaceId, defaultDateKey) => {
+      const openSpaces = activeSpaces(spaces);
       const parse = (allowAgent: boolean) =>
         parseQuickCapture(
           text,
           todayKey,
-          spaces.map((s) => s.space),
+          openSpaces.map((s) => s.space),
           labels,
           { allowAgent, defaultSpaceId: forSpaceId, defaultDateKey },
         );

@@ -469,6 +469,15 @@ describe("opt-in ten-minute-before notification for timed items (#122)", () => {
         // Past start time never fires retroactively
         core2.createItem({ title: "Past call", scheduledFor: "2026-12-27T13:00" });
         expect(core2.checkTimedItemReminders(local(27, 16, 5))).toEqual([]);
+        // Items in archived Spaces stay silent (#59)
+        const archivedSp = core2.createSpace({ name: "Old Project", template: "project" });
+        core2.createItem({
+          spaceId: archivedSp.space.id,
+          title: "Archived Space Meeting",
+          scheduledFor: "2026-12-27T17:00",
+        });
+        core2.updateSpace(archivedSp.space.id, { archivedAt: "2026-12-27T12:00:00.000Z" });
+        expect(core2.checkTimedItemReminders(local(27, 16, 55))).toEqual([]);
         // Midnight crossing: 00:05 tomorrow checked at 23:55 today fires cleanly
         const midnight = core2.createItem({
           title: "Flight check-in",
