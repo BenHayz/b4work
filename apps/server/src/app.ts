@@ -1178,6 +1178,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         externalEventTicks += 1;
         if (externalEventTicks % MORNING_REMINDER_CHECK_EVERY_TICKS === 0) {
           core.checkMorningReminder();
+          core.checkTimedItemReminders();
           core.checkFocusSession();
         }
       } catch (err) {
@@ -1402,8 +1403,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       bufferedDuringReplay.length = 0;
       try {
         core.checkMorningReminder();
+        core.checkTimedItemReminders();
       } catch (err) {
-        console.error("[b4work-daemon] morning reminder check failed:", err);
+        console.error("[b4work-daemon] reminder check failed:", err);
       }
 
       keepalive = setInterval(() => {

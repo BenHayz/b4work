@@ -20,6 +20,7 @@ import {
   validateRepeatRule,
 } from "./recurrence.ts";
 import { REMINDER_TIME_RE } from "./reminders.ts";
+import { normalizeStartTime, parseScheduledForInput } from "./schedule.ts";
 import { STANDING_ORDER_ALLOWED_COMMANDS } from "./standingOrders.ts";
 import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
@@ -223,9 +224,16 @@ export {
   readRequestFields,
 } from "./requests.ts";
 export {
+  daySlotForStartTime,
+  formatScheduledWithTime,
+  normalizeStartTime,
+  type ParsedScheduledFor,
+  parseScheduledForInput,
+  readItemStartTime,
   reconcileScheduleAndWaiting,
   type ScheduleWaitingPatch,
   type ScheduleWaitingState,
+  startTimeToMinutes,
 } from "./schedule.ts";
 export {
   BUILTIN_SMART_VIEW_BY_ID,
@@ -977,6 +985,17 @@ export type SubtaskCount = z.infer<typeof SubtaskCountSchema>;
 export const DaySlotSchema = z.enum(["morning", "afternoon", "evening"]);
 export type DaySlot = z.infer<typeof DaySlotSchema>;
 
+export const StartTimeInputSchema = z
+  .string()
+  .refine((val) => normalizeStartTime(val) !== null, "Use a 24-hour time such as 14:30");
+
+export const ScheduledForInputSchema = z
+  .string()
+  .refine(
+    (val) => parseScheduledForInput(val) !== null,
+    "Use a date such as 2026-12-30, or a date and time such as 2026-12-30T14:30",
+  );
+
 export const EstimatedMinutesSchema = z.number().int().min(1).max(480);
 
 export const ItemSchema = z.object({
@@ -1035,7 +1054,8 @@ export const CreateItemInputSchema = z.object({
   cycleId: z.string().nullable().optional(),
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
@@ -1068,7 +1088,8 @@ export const PlanSubtaskInputSchema = z.object({
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByKeys: z.array(PlanKeySchema).max(20).optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
@@ -1168,7 +1189,8 @@ export const UpdateItemInputSchema = z.object({
   addLabelIds: z.array(z.string().min(1)).max(20).optional(),
   removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
@@ -1221,7 +1243,8 @@ export const BulkUpdateItemPatchSchema = z
     cycleId: z.string().nullable().optional(),
     addLabelIds: z.array(z.string().min(1)).max(20).optional(),
     removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
-    scheduledFor: DateKeySchema.nullable().optional(),
+    scheduledFor: ScheduledForInputSchema.nullable().optional(),
+    startTime: StartTimeInputSchema.nullable().optional(),
     dueAt: DueAtInputSchema.nullable().optional(),
     estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
     daySlot: DaySlotSchema.nullable().optional(),
@@ -1381,7 +1404,7 @@ export const InstantiateItemTemplateInputSchema = z.object({
   title: z.string().trim().min(1).max(240).optional(),
   statusId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
   waitingNote: z.string().max(500).nullable().optional(),
@@ -1402,7 +1425,7 @@ export const DuplicateItemInputSchema = z.object({
   id: z.string().min(1),
   title: z.string().trim().min(1).max(240).optional(),
   includeSubtasks: z.boolean().default(true),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
 });
 export type DuplicateItemInput = z.infer<typeof DuplicateItemInputSchema>;
 
@@ -3024,6 +3047,7 @@ export const ReminderSettingsSchema = z.object({
   morningReminderEnabled: z.boolean(),
   morningReminderTime: ReminderTimeSchema,
   calendarFeedReminders: z.boolean(),
+  timedItemReminderEnabled: z.boolean(),
 });
 
 export const UpdateReminderSettingsInputSchema = z
@@ -3031,6 +3055,7 @@ export const UpdateReminderSettingsInputSchema = z
     morningReminderEnabled: z.boolean().optional(),
     morningReminderTime: ReminderTimeSchema.optional(),
     calendarFeedReminders: z.boolean().optional(),
+    timedItemReminderEnabled: z.boolean().optional(),
   })
   .strict();
 

@@ -709,6 +709,202 @@ describe("an item typed in one line", () => {
     });
   });
 
+  it("parses clock times next to a day or at the end of the line, without touching ordinary numbers (#122)", () => {
+    expect(parse("Dentist tomorrow 14:30")).toMatchObject({
+      title: "Dentist",
+      scheduledFor: "2026-12-23",
+      startTime: "14:30",
+      daySlot: undefined,
+      hasMetadata: true,
+    });
+    expect(parse("Dentist 14:30 tomorrow")).toMatchObject({
+      title: "Dentist",
+      scheduledFor: "2026-12-23",
+      startTime: "14:30",
+      hasMetadata: true,
+    });
+    expect(parse("Call the bank today at 3pm")).toMatchObject({
+      title: "Call the bank",
+      scheduledFor: TODAY,
+      startTime: "15:00",
+      hasMetadata: true,
+    });
+    expect(parse("Dentist 3 pm")).toMatchObject({
+      title: "Dentist",
+      scheduledFor: TODAY,
+      startTime: "15:00",
+      hasMetadata: true,
+    });
+    expect(parse("Dentist 2:30pm")).toMatchObject({
+      title: "Dentist",
+      scheduledFor: TODAY,
+      startTime: "14:30",
+      hasMetadata: true,
+    });
+    expect(parse("Dentist 9:00")).toMatchObject({
+      title: "Dentist",
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      hasMetadata: true,
+    });
+    expect(parse("Dentist at 9")).toMatchObject({
+      title: "Dentist",
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      hasMetadata: true,
+    });
+    expect(parse("Midnight deploy 12am")).toMatchObject({
+      title: "Midnight deploy",
+      scheduledFor: TODAY,
+      startTime: "00:00",
+      hasMetadata: true,
+    });
+    expect(parse("Lunch 12pm")).toMatchObject({
+      title: "Lunch",
+      scheduledFor: TODAY,
+      startTime: "12:00",
+      hasMetadata: true,
+    });
+    expect(parse("Call the bank at 3pm #work ~30m")).toMatchObject({
+      title: "Call the bank",
+      spaceId: "work",
+      scheduledFor: TODAY,
+      startTime: "15:00",
+      estimatedMinutes: 30,
+      hasMetadata: true,
+    });
+    expect(parse("Standup 9:00 every weekday #work")).toMatchObject({
+      title: "Standup",
+      spaceId: "work",
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      repeatRule: { frequency: "weekdays", interval: 1, from: "scheduled" },
+      hasMetadata: true,
+    });
+    expect(parse("Standup 9:00 every mon and thu")).toMatchObject({
+      title: "Standup",
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      repeatRule: { frequency: "weekly", interval: 1, from: "scheduled", weekdays: ["mon", "thu"] },
+      hasMetadata: true,
+    });
+    expect(parse("Standup 9:00 daily")).toMatchObject({
+      title: "Standup",
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      hasMetadata: true,
+    });
+    expect(parse("Standup daily 9:00")).toMatchObject({
+      title: "Standup",
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      hasMetadata: true,
+    });
+    expect(parse("Take pills every day at 9 until jan 10")).toMatchObject({
+      title: "Take pills",
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled", until: "2027-01-10" },
+      hasMetadata: true,
+    });
+    expect(parse("Check the 14:30 train daily")).toMatchObject({
+      title: "Check the 14:30 train",
+      scheduledFor: undefined,
+      startTime: undefined,
+      repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      hasMetadata: true,
+    });
+    expect(parse("Call Alex 14:30 waiting for Kim")).toMatchObject({
+      title: "Call Alex",
+      scheduledFor: TODAY,
+      startTime: "14:30",
+      waitingOn: "other",
+      waitingNote: "Kim",
+      hasMetadata: true,
+    });
+
+    // Respects defaultDateKey when adding onto a specific calendar/Today day without typing a day
+    expect(parse("Dentist 14:30", { defaultDateKey: "2026-12-29" })).toMatchObject({
+      title: "Dentist",
+      scheduledFor: "2026-12-29",
+      startTime: "14:30",
+      hasMetadata: true,
+    });
+    expect(parse("Dentist tomorrow 14:30", { defaultDateKey: "2026-12-29" })).toMatchObject({
+      title: "Dentist",
+      scheduledFor: "2026-12-23",
+      startTime: "14:30",
+      hasMetadata: true,
+    });
+
+    // Keeps titles with numbers or middle-of-sentence times intact
+    expect(parse("Read 1984 at 9")).toMatchObject({
+      title: "Read 1984",
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      hasMetadata: true,
+    });
+    for (const title of [
+      "Watch 24",
+      "Buy 9",
+      "Read 1984",
+      "Look at 9 options",
+      "Check the 14:30 train",
+      "Meet at 25:00",
+      "Call 13pm",
+    ]) {
+      expect(parse(title), title).toMatchObject({
+        title,
+        scheduledFor: undefined,
+        startTime: undefined,
+        hasMetadata: false,
+      });
+    }
+    expect(parse("Catch the 14:30 train tomorrow")).toMatchObject({
+      title: "Catch the 14:30 train",
+      scheduledFor: "2026-12-23",
+      startTime: undefined,
+      hasMetadata: true,
+    });
+
+    // Escaping a clock time with double quotes strips protective quotes while keeping ordinary quotes
+    expect(parse('Dentist tomorrow "14:30"')).toMatchObject({
+      title: "Dentist 14:30",
+      scheduledFor: "2026-12-23",
+      startTime: undefined,
+      hasMetadata: true,
+    });
+    expect(parse('Read 1984 "at 9"')).toMatchObject({
+      title: "Read 1984 at 9",
+      scheduledFor: undefined,
+      startTime: undefined,
+      hasMetadata: false,
+    });
+    expect(parse('Read "1984" at 9')).toMatchObject({
+      title: 'Read "1984"',
+      scheduledFor: TODAY,
+      startTime: "09:00",
+      hasMetadata: true,
+    });
+    expect(parse('Check the "14:30" train')).toMatchObject({
+      title: 'Check the "14:30" train',
+      scheduledFor: undefined,
+      startTime: undefined,
+      hasMetadata: false,
+    });
+
+    // Bare time with no remaining title stays literal
+    expect(parse("tomorrow 14:30")).toEqual({
+      title: "tomorrow 14:30",
+      labelIds: [],
+      labelNames: [],
+      warnings: [],
+      hasMetadata: false,
+    });
+  });
+
   it("understands weekdays, monthly ordinals, yearly, ends, breaks, and trailing single-word repeats (#100)", () => {
     expect(parse("The bins every mon, thu")).toMatchObject({
       title: "The bins",

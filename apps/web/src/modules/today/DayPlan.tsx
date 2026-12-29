@@ -21,6 +21,7 @@ import { queryKeys } from "../../lib/queryKeys.ts";
 import { capturedFields } from "../../lib/quickCapture.ts";
 import { canSkip } from "../../lib/requests.ts";
 import {
+  compareByStartTime,
   startTimeOf,
   TIMES_OF_DAY,
   type TimeOfDay,
@@ -126,7 +127,7 @@ export function DayPlan(props: {
         : new Map<string, readonly Item[]>(
             TIMES_OF_DAY.map(({ value }) => [
               value,
-              open.filter((item) => timeOfDay(item) === value),
+              open.filter((item) => timeOfDay(item) === value).sort(compareByStartTime),
             ]),
           ),
     [open, layout],
@@ -280,9 +281,10 @@ export function DayPlan(props: {
         <CaptureForm
           bootstrap={bootstrap}
           label={`Add something for ${day}`}
-          placeholder={`Add something for ${day}… (try #space, !high, ~30m or @morning)`}
+          placeholder={`Add something for ${day}… (try #space, !high, 14:30 or ~30m)`}
           submitLabel="Add"
           inputRef={props.addRef}
+          defaultDateKey={dateKey}
           toItem={(parsed) => ({
             type: "task",
             ...capturedFields(parsed),
@@ -506,11 +508,14 @@ function PlanRow(props: {
   const span = multiDayPositionOn(item, summary.dateKey);
   const displayTitle = span ? formatMultiDayTitle(item.title, span) : undefined;
   const startTime = !span || span.day === 1 ? startTimeOf(item) : null;
+  // The title of an event starts with its time, unless someone changed it
+  const visibleStartTime = startTime && !item.title.includes(startTime) ? startTime : null;
   const time =
     item.daySlot && row.layout === "list"
-      ? timeChoices(item).find(({ value }) => value === item.daySlot)?.label
-      : // The title of an event starts with its time, unless someone changed it
-        startTime && !item.title.includes(startTime) && startTime;
+      ? [timeChoices(item).find(({ value }) => value === item.daySlot)?.label, visibleStartTime]
+          .filter(Boolean)
+          .join(" · ")
+      : visibleStartTime;
 
   const isFollowUp = !closed && item.waitingOn === "other" && !/^ask again\b/i.test(item.title);
 

@@ -1,6 +1,7 @@
 import { actorName, knownAgentName } from "./agents.ts";
 import { getLocalDateKey } from "./date.ts";
 import { readItemLinks } from "./itemLinks.ts";
+import { readItemStartTime } from "./schedule.ts";
 import { cleanLine, cleanText } from "./text.ts";
 
 export const MAX_SPACE_AGENT_INSTRUCTIONS_LEN = 4000;
@@ -114,12 +115,16 @@ export function buildItemHandoffPrompt(input: ItemPromptInput): string {
     return cleanWaitingNote ? `${who} (${cleanWaitingNote})` : who;
   };
   const status = input.statusName ? cleanLine(input.statusName) : item.completedAt ? "Done" : null;
+  const startTime = readItemStartTime(item.meta);
+  const plannedTime = [startTime ? `at ${startTime}` : null, item.daySlot]
+    .filter(Boolean)
+    .join(", ");
   const facts = {
     Space: spaceName,
     Status: [status, item.archivedAt && "archived"].filter(Boolean).join(", "),
     Priority: item.priority === "none" ? null : item.priority,
     Estimate: item.estimatedMinutes ? formatEffort(item.estimatedMinutes) : null,
-    Planned: item.scheduledFor && [item.scheduledFor, item.daySlot].filter(Boolean).join(", "),
+    Planned: item.scheduledFor && [item.scheduledFor, plannedTime].filter(Boolean).join(", "),
     Due: item.dueAt?.slice(0, 10),
     "Waiting on": getWaitingOn(),
     Labels: input.labelNames?.map(cleanLine).filter(Boolean).join(", "),

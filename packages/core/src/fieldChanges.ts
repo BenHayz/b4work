@@ -6,6 +6,7 @@ import {
   type HistoryEntry,
   type RepeatRule,
   readItemLinks,
+  readItemStartTime,
   type StatusGroup,
 } from "@b4work/contracts";
 import { COLORS } from "@b4work/contracts/labels";
@@ -31,6 +32,7 @@ export const FIELD_LABELS: Record<string, string> = {
   statusId: "Status",
   priority: "Priority",
   scheduledFor: "Scheduled",
+  startTime: "Time",
   dueAt: "Due date",
   estimatedMinutes: "Estimate",
   daySlot: "Time of day",
@@ -628,10 +630,15 @@ export function describeEventChanges(
         spaceBefore,
       });
     } else if (key === "meta") {
-      // Links are the only part of it that people know
+      // Links and clock time are the parts of it that people see and change
       const links = (meta: unknown) =>
         formatFieldValue("meta", { links: asRecord(meta).links ?? [] }, nameOf);
       add(links(was), links(is), "Links");
+      const prevTime = readItemStartTime(asRecord(was));
+      const nextTime = readItemStartTime(asRecord(is));
+      if (prevTime !== nextTime) {
+        changes.push({ field: "startTime", label: "Time", before: prevTime, after: nextTime });
+      }
     } else if (key === "settings") {
       const [before, after] = [asRecord(was), asRecord(is)];
       for (const part of Object.keys({ ...before, ...after })) {

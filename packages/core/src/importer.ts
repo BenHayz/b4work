@@ -27,9 +27,11 @@ import {
   type ModuleConfigRecord,
   type ModuleId,
   normalizeDueAtToDayIso,
+  normalizeStartTime,
   OrderKeySchema,
   PAGE_TEMPLATE_ICON_IDS,
   type PageTemplateIcon,
+  parseScheduledForInput,
   REQUEST_FIELD_TYPES,
   type RepeatRule,
   RepeatRuleSchema,
@@ -379,6 +381,7 @@ interface PlannedItem {
   statusGroup: StatusGroup | null;
   priority: ItemPriority;
   scheduledFor: string | null;
+  startTime?: string | null;
   dueAt: string | null;
   dueHadTimeOfDay?: boolean;
   estimatedMinutes?: number | null;
@@ -3484,7 +3487,8 @@ function parseB4WorkJson(
         : null;
 
     const rawScheduled = typeof it.scheduledFor === "string" ? it.scheduledFor : null;
-    const scheduledFor = extractDateKey(rawScheduled);
+    const parsedScheduled = rawScheduled ? parseScheduledForInput(rawScheduled) : null;
+    const scheduledFor = parsedScheduled?.dateKey ?? extractDateKey(rawScheduled);
     if (rawScheduled && !scheduledFor) {
       warnings.push(`Skipped invalid scheduledFor "${rawScheduled}" on "${title}".`);
     }
@@ -3578,6 +3582,17 @@ function parseB4WorkJson(
       it.meta && typeof it.meta === "object" && !Array.isArray(it.meta)
         ? (it.meta as Record<string, unknown>)
         : null;
+    let startTime: string | null = parsedScheduled?.startTime ?? null;
+    const rawStartTime =
+      rawMetaObj && rawMetaObj.startTime !== undefined ? rawMetaObj.startTime : it.startTime;
+    if (rawStartTime !== undefined && rawStartTime !== null && rawStartTime !== "") {
+      const normalized = normalizeStartTime(rawStartTime);
+      if (normalized) {
+        startTime = normalized;
+      } else {
+        warnings.push(`Skipped invalid startTime "${String(rawStartTime)}" on "${title}".`);
+      }
+    }
     if (rawMetaObj && Array.isArray(rawMetaObj.links)) {
       const seenLinkIds = new Set<string>();
       for (const rawLk of rawMetaObj.links) {
@@ -3621,6 +3636,7 @@ function parseB4WorkJson(
       statusGroup: statusInfo?.group ?? null,
       priority: mapPriority(typeof it.priority === "string" ? it.priority : null, false),
       scheduledFor,
+      ...(startTime ? { startTime } : {}),
       dueAt,
       ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       estimatedMinutes,
@@ -6434,6 +6450,7 @@ export function commitWorkspaceImport(
           priority: it.priority,
           labelIds: validLabelIds,
           scheduledFor: it.scheduledFor,
+          ...(it.startTime ? { startTime: it.startTime } : {}),
           dueAt: it.dueAt,
           estimatedMinutes: it.estimatedMinutes ?? null,
           daySlot: it.daySlot ?? null,
