@@ -1712,6 +1712,7 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "focus.delete",
   "trash.restore",
   "spaces.reorder",
+  "projects.reorder",
   "items.update_comment",
   "items.delete_comment",
   "items.reply_and_handback",

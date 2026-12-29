@@ -251,20 +251,20 @@ export default function SpaceOverviewView(props: {
           )}
         </div>
         <div className="min-w-0 space-y-6">
-          <Section
-            title="Projects"
-            action={
-              <button
-                type="button"
-                onClick={() => setCreatingProject(true)}
-                className={QUIET_BUTTON}
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New project
-              </button>
-            }
-          >
-            {(overview.projects ?? []).length > 0 ? (
+          {(overview.projects ?? []).length > 0 && (
+            <Section
+              title="Projects"
+              action={
+                <button
+                  type="button"
+                  onClick={() => setCreatingProject(true)}
+                  className={QUIET_BUTTON}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New project
+                </button>
+              }
+            >
               <ul className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-surface-elevated">
                 {(overview.projects ?? []).map((entry) => {
                   const { project } = entry;
@@ -301,13 +301,8 @@ export default function SpaceOverviewView(props: {
                   );
                 })}
               </ul>
-            ) : (
-              <p className="text-sm text-ink-secondary">
-                No projects yet. Group related items in {space.name} into a project to track their
-                progress and target date.
-              </p>
-            )}
-          </Section>
+            </Section>
+          )}
           {cycles.length > 0 && (
             <Section title="Cycles">
               <CycleSummaries

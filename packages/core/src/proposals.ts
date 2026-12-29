@@ -137,8 +137,25 @@ function proposalSpaceMatchClause(spaceId: string): { clause: string; params: st
         WHERE pg.id = json_extract(p.payload_json, '$.id')
         AND pg.space_id = ?
       )
+      OR EXISTS (
+        SELECT 1
+        FROM projects pr
+        WHERE pr.id = json_extract(p.payload_json, '$.id')
+        AND pr.space_id = ?
+      )
     )`,
-    params: [spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId, spaceId],
+    params: [
+      spaceId,
+      spaceId,
+      spaceId,
+      spaceId,
+      spaceId,
+      spaceId,
+      spaceId,
+      spaceId,
+      spaceId,
+      spaceId,
+    ],
   };
 }
 
@@ -1600,7 +1617,9 @@ function computeSingleProposalDiff(
           ? item.spaceId
           : item.parentId
             ? (ctx.getItem(item.parentId)?.spaceId ?? null)
-            : null;
+            : item.projectId
+              ? (ctx.getProject(item.projectId)?.spaceId ?? null)
+              : null;
       distinctSpaces.add(resolvedSpaceId);
       const spaceName = resolvedSpaceId ? nameOf("space", resolvedSpaceId) : null;
       const statusName = item.statusId ? nameOf("status", item.statusId) : null;
@@ -1707,6 +1726,7 @@ function computeSingleProposalDiff(
       "waitingOn",
       "waitingNote",
       "statusId",
+      "projectId",
       "cycleId",
       "labelIds",
       "blockedByIds",
@@ -3260,6 +3280,14 @@ function computeSingleProposalDiff(
         if (action === "create" && k === "description" && typeof v === "string" && !v.trim()) {
           continue;
         }
+        if (k === "archivedAt") {
+          const before = existing?.archivedAt ? "Archived" : "Active";
+          const after = v ? "Archived" : "Active";
+          if (before !== after) {
+            fields.push({ field: "archivedAt", label: "State", before, after });
+          }
+          continue;
+        }
         pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
       }
     }
@@ -3842,6 +3870,7 @@ export function resolveProposalSpaceIds(
       touched.add(patch.spaceId);
     }
     addFromTable("statuses", patch.statusId);
+    addFromTable("projects", patch.projectId);
     addFromTable("cycles", patch.cycleId);
     addFromIds("labels", patch.labelIds, true);
     addFromIds("labels", patch.addLabelIds, true);
@@ -3854,6 +3883,7 @@ export function resolveProposalSpaceIds(
   addFromTable("items", payload.linkedItemId);
   addFromTable("statuses", payload.statusId);
   addFromTable("statuses", payload.fallbackStatusId);
+  addFromTable("projects", payload.projectId);
   addFromTable("cycles", payload.cycleId);
   addFromTable("cycles", payload.moveOpenItemsTo);
   addFromIds("items", payload.ids);
@@ -3880,10 +3910,13 @@ export function resolveProposalSpaceIds(
         touched.add(itemObj.spaceId);
       } else if (typeof itemObj.parentId === "string") {
         addFromTable("items", itemObj.parentId);
+      } else if (typeof itemObj.projectId === "string") {
+        addFromTable("projects", itemObj.projectId);
       } else {
         touched.add(null);
       }
       addFromTable("items", itemObj.parentId);
+      addFromTable("projects", itemObj.projectId);
       addFromTable("statuses", itemObj.statusId);
       addFromTable("cycles", itemObj.cycleId);
       addFromIds("labels", itemObj.labelIds, true);
@@ -3892,6 +3925,7 @@ export function resolveProposalSpaceIds(
         for (const rawSub of itemObj.subtasks) {
           if (!rawSub || typeof rawSub !== "object") continue;
           const subObj = rawSub as Record<string, unknown>;
+          addFromTable("projects", subObj.projectId);
           addFromTable("statuses", subObj.statusId);
           addFromIds("labels", subObj.labelIds, true);
           addFromIds("items", subObj.blockedByIds);
@@ -3903,6 +3937,8 @@ export function resolveProposalSpaceIds(
   if (typeof payload.id === "string" && payload.id) {
     if (cmd === "spaces.update" || cmd === "spaces.delete") {
       touched.add(payload.id);
+    } else if (cmd.startsWith("projects.")) {
+      addFromTable("projects", payload.id);
     } else if (cmd.startsWith("pages.")) {
       addFromTable("pages", payload.id);
     } else if (cmd.startsWith("habits.")) {
