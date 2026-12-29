@@ -83,6 +83,8 @@ export interface T3Work {
   /** Sends what is left to send, and gives items back whose agent has stopped. */
   check(): Promise<void>;
   stop(): void;
+  /** Stops polling and resolves once any in-flight check, sync, or delivery has finished. */
+  drain(): Promise<void>;
 }
 
 const CHECK_INTERVAL_MS = 60_000;
@@ -119,6 +121,7 @@ export function createT3Work(
   let isAway = false;
   let timer: NodeJS.Timeout | undefined;
   let isChecking = false;
+  let inFlightCheck: Promise<void> | null = null;
   let syncInFlight: Promise<T3SyncResult | null> | null = null;
   let stopped = false;
   let cachedProjects: T3ProjectDetails[] = [];
@@ -598,12 +601,17 @@ export function createT3Work(
   async function check(): Promise<void> {
     if (stopped || isChecking) return;
     isChecking = true;
-    try {
+    const run = (async () => {
       await sendReplies();
       if (!stopped) await lookAfterChats();
       if (!stopped) await syncWithT3({ manual: false });
+    })();
+    inFlightCheck = run;
+    try {
+      await run;
     } finally {
       isChecking = false;
+      if (inFlightCheck === run) inFlightCheck = null;
     }
   }
 
@@ -627,6 +635,14 @@ export function createT3Work(
     // T3 Code most likely still isn't open, so the reply waits on (unless T3 Code was switched off)
     if (onItsWay && isAway && getT3Settings(core).enabled) putReplyBack(core, onItsWay);
   };
+
+  const drain = async (): Promise<void> => {
+    stop();
+    const pending: Array<Promise<unknown>> = [lastDelivery.catch(() => {})];
+    if (inFlightCheck) pending.push(inFlightCheck.catch(() => {}));
+    if (syncInFlight) pending.push(syncInFlight.catch(() => {}));
+    await Promise.allSettled(pending);
+  };
   options.shutdownSignal?.addEventListener("abort", stop, { once: true });
 
   return {
@@ -642,6 +658,7 @@ export function createT3Work(
     start,
     check,
     stop,
+    drain,
   };
 }
 
