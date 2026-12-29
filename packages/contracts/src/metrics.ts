@@ -6,9 +6,12 @@ import { countOf } from "./words.ts";
 export const MAX_METRICS_DAYS = 732;
 
 /** Returns every YYYY-MM-DD calendar day from `from` through `to` (inclusive), oldest first. */
-export function dateKeysInRange(from: string, to: string): string[] {
+export function dateKeysInRange(from: string, to: string, maxDays?: number): string[] {
   const count = diffDateKeys(from, to) + 1;
   if (count <= 0) return [];
+  if (maxDays !== undefined && count > maxDays) {
+    throw new RangeError(`Date range of ${count} days exceeds the maximum of ${maxDays} days.`);
+  }
   const out: string[] = [];
   for (let i = 0; i < count; i += 1) {
     out.push(shiftDateKey(from, i));
