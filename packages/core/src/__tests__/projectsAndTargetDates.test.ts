@@ -1,0 +1,410 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  describeItemsDueAfterTarget,
+  describeProjectProgress,
+  describeQuietProject,
+  describeTargetDate,
+  readSpaceTargetDate,
+} from "@b4work/contracts/projects";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { B4WorkCore } from "../b4work.ts";
+import { buildWorkspaceJsonExport, buildWorkspaceMarkdownExport } from "../backup.ts";
+import { commitWorkspaceImport } from "../importer.ts";
+import { exportVaultMirror } from "../mirror.ts";
+
+const at = (dateKey: string, time = "12:00") => new Date(`${dateKey}T${time}:00`);
+const due = (dateKey: string) => `${dateKey}T23:59:59.000Z`;
+
+describe("project target dates, all-projects overview, and quiet projects (#120)", () => {
+  let core: B4WorkCore;
+  let now: Date;
+
+  beforeEach(() => {
+    now = at("2026-12-26");
+    core = new B4WorkCore(":memory:", { clock: () => now });
+  });
+
+  afterEach(() => core.close());
+
+  function on<T>(dateKey: string, fn: () => T): T {
+    const prev = now;
+    now = at(dateKey);
+    const result = fn();
+    now = prev;
+    return result;
+  }
+
+  it("formats target dates, late deadlines, progress, and quiet projects in plain words", () => {
+    expect(describeTargetDate("2027-03-01", "2026-12-26")).toMatchObject({
+      daysRemaining: 65,
+      relativeLabel: "in 65 days",
+      label: "Done by March 1 · in 65 days",
+    });
+    expect(describeTargetDate("2026-12-26", "2026-12-26").label).toBe(
+      "Done by December 26 · today",
+    );
+    expect(describeTargetDate("2026-12-27", "2026-12-26").label).toBe(
+      "Done by December 27 · tomorrow",
+    );
+    expect(describeTargetDate("2026-12-24", "2026-12-26").label).toBe(
+      "Target was December 24 · 2 days ago",
+    );
+    expect(describeItemsDueAfterTarget(0)).toBe("nothing has a deadline after that");
+    expect(describeItemsDueAfterTarget(1)).toBe("1 item is due later");
+    expect(describeItemsDueAfterTarget(2)).toBe("2 items are due later");
+    expect(describeProjectProgress(0, 0)).toBeNull();
+    expect(describeProjectProgress(2, 10)).toBe("2 of 10 done");
+    expect(
+      describeQuietProject(
+        { lastDoneAt: "2026-12-26T12:00:00.000Z", lastActivityAt: "2026-12-26T12:00:00.000Z" },
+        "2027-01-16",
+      ),
+    ).toMatch(/^Nothing done since Dec 26, 2026, and nothing planned$/);
+  });
+
+  it("stores targetDate on project Spaces only, preserves it across Undo/Redo, and logs it in History", () => {
+    const { space: project } = core.createSpace({
+      name: "Moving house",
+      template: "project",
+      targetDate: "2027-03-01",
+    });
+    expect(readSpaceTargetDate(project.settings)).toBe("2027-03-01");
+
+    // Non-project Spaces cannot have a target date
+    expect(() =>
+      core.createSpace({ name: "Health", template: "life_area", targetDate: "2027-03-01" }),
+    ).toThrow(/Only project Spaces/);
+    const { space: area } = core.createSpace({ name: "Health", template: "life_area" });
+    expect(() => core.updateSpace(area.id, { settings: { targetDate: "2027-03-01" } })).toThrow(
+      /Only project Spaces/,
+    );
+    expect(() => core.updateSpace(area.id, { targetDate: "2027-03-01" })).toThrow(
+      /Only project Spaces/,
+    );
+
+    // Update, History field diff, Undo, Redo, and clear
+    const batchId = "set-target";
+    core.updateSpace(project.id, { settings: { targetDate: "2027-04-15" } }, { batchId });
+    expect(readSpaceTargetDate(core.getSpace(project.id)?.settings)).toBe("2027-04-15");
+
+    const history = core.listHistory({ entityType: "space", limit: 10 });
+    const updateEntry = history.find((entry) => entry.batchId === batchId);
+    expect(updateEntry?.changes).toContainEqual({
+      field: "targetDate",
+      label: "Target date",
+      before: "2027-03-01",
+      after: "2027-04-15",
+    });
+
+    core.undoBatch(batchId);
+    expect(readSpaceTargetDate(core.getSpace(project.id)?.settings)).toBe("2027-03-01");
+
+    core.redoBatch(batchId);
+    expect(readSpaceTargetDate(core.getSpace(project.id)?.settings)).toBe("2027-04-15");
+
+    core.updateSpace(project.id, { targetDate: null });
+    expect(readSpaceTargetDate(core.getSpace(project.id)?.settings)).toBeNull();
+  });
+
+  it("reports Space Overview progress (including archived completions) and items due after targetDate", () => {
+    const { space, statuses } = core.createSpace({
+      name: "Moving house",
+      template: "project",
+      targetDate: "2027-03-01",
+    });
+    const canceledStatusId = statuses.find((s) => s.group === "canceled")?.id;
+
+    // 8 open top-level, 2 done top-level (1 archived), 1 canceled, 1 open-archived
+    const keys = core.createItem({
+      spaceId: space.id,
+      title: "Hand over keys",
+      dueAt: due("2027-03-10"),
+    });
+    core.createItem({
+      spaceId: space.id,
+      parentId: keys.id,
+      title: "Return spare key",
+      dueAt: due("2027-03-12"),
+    });
+    core.createItem({
+      spaceId: space.id,
+      title: "Book movers",
+      dueAt: due("2027-02-20"),
+    });
+    for (let i = 0; i < 6; i += 1) {
+      core.createItem({ spaceId: space.id, title: `Pack room ${i + 1}` });
+    }
+    const done1 = core.createItem({ spaceId: space.id, title: "Sign lease" });
+    core.updateItem(done1.id, { completedAt: now.toISOString() });
+    const done2 = core.createItem({ spaceId: space.id, title: "Pay deposit" });
+    core.updateItem(done2.id, { completedAt: now.toISOString() });
+    core.updateItem(done2.id, { archivedAt: now.toISOString() });
+    core.createItem({
+      spaceId: space.id,
+      title: "Cancel old plan",
+      statusId: canceledStatusId,
+    });
+    const dropped = core.createItem({ spaceId: space.id, title: "Maybe repaint" });
+    core.updateItem(dropped.id, { archivedAt: now.toISOString() });
+
+    const overview = core.getSpaceOverview(space.id);
+    expect(overview?.targetDate).toBe("2027-03-01");
+    expect(overview?.progress).toEqual({ done: 2, total: 10 });
+    expect(overview?.dueAfterTargetCount).toBe(2);
+    expect(overview?.dueAfterTargetItems.map((i) => i.title)).toEqual([
+      "Hand over keys",
+      "Return spare key",
+    ]);
+    expect(overview?.dueAfterTargetItems[1]?.parentTitle).toBe("Hand over keys");
+  });
+
+  it("shows upcoming project target dates on Today in the last 7 days and exports them in .ics", () => {
+    const { space: soon } = core.createSpace({
+      name: "Moving house",
+      template: "project",
+      targetDate: "2027-01-02",
+    });
+    core.createItem({ spaceId: soon.id, title: "Pack kitchen", dueAt: due("2027-01-05") });
+
+    const { space: far } = core.createSpace({
+      name: "Book launch",
+      template: "project",
+      targetDate: "2027-03-01",
+    });
+    core.createItem({ spaceId: far.id, title: "Edit chapter 1" });
+
+    // On 2026-12-26: Moving house is 7 days away (shown), Book launch is 65 days away (not shown)
+    const todaySummary = core.getTodaySummary("2026-12-26");
+    expect(todaySummary.upcomingProjects).toEqual([
+      {
+        spaceId: soon.id,
+        spaceName: "Moving house",
+        spaceSlug: soon.slug,
+        spaceColor: soon.color,
+        targetDate: "2027-01-02",
+        doneItems: 0,
+        totalItems: 1,
+        openItems: 1,
+        dueAfterTargetCount: 1,
+      },
+    ]);
+
+    // Calendar .ics feed includes both projects' target dates without attaching VALARM
+    const ics = core.exportCalendarIcs({
+      summaryOnly: false,
+      includeReminders: true,
+      now,
+    });
+    expect(ics).toContain(`UID:b4work-space-target-${soon.id}@local`);
+    expect(ics).toContain("DTSTART;VALUE=DATE:20270102");
+    expect(ics).toContain("SUMMARY:Moving house (target day)");
+    expect(ics).toContain(`/s/${soon.slug}?view=overview`);
+    expect(ics).toContain("DESCRIPTION:0 of 1 done");
+    expect(ics).toContain(`UID:b4work-space-target-${far.id}@local`);
+    // Only the due item gets a VALARM, not project target events
+    expect(ics.match(/BEGIN:VALARM/g)).toHaveLength(1);
+  });
+
+  it("preserves targetDate across JSON export/import, Markdown export, and Markdown vault folder", () => {
+    const { space } = core.createSpace({
+      name: "Moving house",
+      template: "project",
+      targetDate: "2027-03-01",
+    });
+    core.createItem({ spaceId: space.id, title: "Pack boxes" });
+
+    // JSON export -> fresh workspace import
+    const exportedJson = JSON.stringify(buildWorkspaceJsonExport(core));
+    const dest = new B4WorkCore(":memory:", { clock: () => now });
+    try {
+      commitWorkspaceImport(dest, { format: "b4work_json", content: exportedJson });
+      const imported = dest.listSpaces().find((s) => s.name === "Moving house");
+      expect(imported).toBeDefined();
+      expect(readSpaceTargetDate(imported?.settings)).toBe("2027-03-01");
+    } finally {
+      dest.close();
+    }
+
+    // Markdown export includes Target date
+    const md = buildWorkspaceMarkdownExport(core);
+    expect(md).toContain("- Target date: 2027-03-01");
+
+    // Markdown vault folder index includes project target date
+    const tempDir = mkdtempSync(join(tmpdir(), "b4work-target-mirror-"));
+    try {
+      const vaultDir = join(tempDir, "vault");
+      exportVaultMirror(core, vaultDir);
+      const indexPath = join(vaultDir, "B4WORK_INDEX.md");
+      expect(existsSync(indexPath)).toBe(true);
+      const indexMd = readFileSync(indexPath, "utf8");
+      expect(indexMd).toContain("Moving house");
+      expect(indexMd).toContain("Target date: 2027-03-01");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("summarizes all projects and surfaces stalled projects in Weekly review (excluding life areas)", () => {
+    // Day 0: 2026-12-26 — create 3 projects + 1 life area (matching issue #120)
+    const { space: moving, statuses: movingStatuses } = core.createSpace({
+      name: "Moving house",
+      template: "project",
+      targetDate: "2027-03-01",
+    });
+    const { space: kitchen } = core.createSpace({
+      name: "Kitchen renovation",
+      template: "project",
+      targetDate: "2027-02-15",
+    });
+    const { space: garden } = core.createSpace({
+      name: "Garden beds",
+      template: "project",
+    });
+    const { space: health } = core.createSpace({
+      name: "Health",
+      template: "life_area",
+    });
+
+    // Moving house: 1 item in progress, 1 done
+    const movingInProg = movingStatuses.find((s) => s.group === "in_progress")?.id;
+    core.createItem({
+      spaceId: moving.id,
+      title: "Sort boxes",
+      statusId: movingInProg,
+      dueAt: due("2027-02-01"),
+    });
+    const movingDone = core.createItem({ spaceId: moving.id, title: "Sign contract" });
+    core.updateItem(movingDone.id, { completedAt: now.toISOString() });
+
+    // Kitchen renovation: 1 completed on Dec 26, 2 still in Todo, nothing planned or in progress
+    const kitchenDone = core.createItem({ spaceId: kitchen.id, title: "Measure cabinets" });
+    core.updateItem(kitchenDone.id, { completedAt: now.toISOString() });
+    core.createItem({ spaceId: kitchen.id, title: "Pick tiles", dueAt: due("2027-02-20") });
+    core.createItem({ spaceId: kitchen.id, title: "Order sink" });
+
+    // Garden beds: 1 item planned for next week
+    core.createItem({ spaceId: garden.id, title: "Order soil", scheduledFor: "2027-01-20" });
+
+    // Health (life area): open item untouched for 3 weeks — must NOT appear in Weekly review
+    core.createItem({ spaceId: health.id, title: "Book dentist" });
+
+    // Advance clock 3 weeks ahead to 2027-01-16
+    now = at("2027-01-16");
+
+    // 1. All-projects overview (projects only by default, or all Spaces with includeAllSpaces)
+    const projectsOnly = core.listProjectsOverview({ dateKey: "2027-01-16" });
+    expect(projectsOnly.map((p) => p.space.name)).toEqual([
+      "Kitchen renovation",
+      "Moving house",
+      "Garden beds",
+    ]);
+    const kitchenRow = projectsOnly.find((p) => p.space.id === kitchen.id);
+    expect(kitchenRow).toMatchObject({
+      targetDate: "2027-02-15",
+      openItems: 2,
+      doneItems: 1,
+      totalItems: 3,
+      doneLast7Days: 0,
+      dueAfterTargetCount: 1,
+      isQuiet: true,
+      nextDue: { title: "Pick tiles" },
+    });
+    const allSpaces = core.listProjectsOverview({
+      dateKey: "2027-01-16",
+      includeAllSpaces: true,
+    });
+    expect(allSpaces.map((p) => p.space.name)).toContain("Health");
+    expect(allSpaces.find((p) => p.space.id === health.id)?.isQuiet).toBe(false);
+
+    // 2. Weekly review surfaces ONLY Kitchen renovation (not Moving house, Garden beds, or Health)
+    const review = core.getWeeklyReview({ date: "2027-01-16", week: "this" });
+    expect(review.quietProjects.map((p) => p.spaceName)).toEqual(["Kitchen renovation"]);
+    expect(review.quietProjects[0]).toMatchObject({
+      openItems: 2,
+      doneItems: 1,
+      totalItems: 3,
+      targetDate: "2027-02-15",
+    });
+
+    // Weekly review page documents Projects standing still
+    const { page } = core.writeWeeklyPage({ date: "2027-01-16", week: "this" });
+    expect(page.contentMd).toContain("## Projects standing still");
+    expect(page.contentMd).toContain("**Kitchen renovation:**");
+
+    // 3. "Leave as is" hides Kitchen renovation for 7 days without faking lastActivityAt, and Undo restores it
+    const leaveBatch = "leave-kitchen";
+    core.updateSpace(
+      kitchen.id,
+      { settings: { leftAsItIsOn: "2027-01-16" } },
+      { batchId: leaveBatch },
+    );
+    expect(core.getWeeklyReview({ date: "2027-01-16" }).quietProjects).toEqual([]);
+    expect(
+      core.listProjectsOverview({ dateKey: "2027-01-16" }).find((p) => p.space.id === kitchen.id)
+        ?.lastActivityAt,
+    ).toBe(at("2026-12-26").toISOString());
+
+    core.undoBatch(leaveBatch);
+    expect(
+      core.getWeeklyReview({ date: "2027-01-16" }).quietProjects.map((p) => p.spaceName),
+    ).toEqual(["Kitchen renovation"]);
+
+    core.redoBatch(leaveBatch);
+    on("2027-01-22", () => {
+      expect(core.getWeeklyReview({ date: "2027-01-22" }).quietProjects).toEqual([]);
+    });
+    on("2027-01-23", () => {
+      expect(
+        core.getWeeklyReview({ date: "2027-01-23" }).quietProjects.map((p) => p.spaceName),
+      ).toEqual(["Kitchen renovation"]);
+    });
+  });
+
+  it("excludes archived Spaces from active Projects overview, Today, Weekly review, and global .ics, and follows Space order", () => {
+    const { space: zebra } = core.createSpace({
+      name: "Zebra project",
+      template: "project",
+    });
+    const { space: alpha } = core.createSpace({
+      name: "Alpha project",
+      template: "project",
+    });
+    const { space: soon } = core.createSpace({
+      name: "Quick launch",
+      template: "project",
+      targetDate: "2026-12-30",
+    });
+    core.createItem({ spaceId: soon.id, title: "Ship release" });
+
+    // Reorder undated Spaces: Zebra before Alpha (reversing alphabetical)
+    core.reorderSpaces({ spaceIds: [zebra.id, alpha.id, soon.id] });
+    expect(core.listProjectsOverview({ dateKey: "2026-12-26" }).map((p) => p.space.name)).toEqual([
+      "Quick launch",
+      "Zebra project",
+      "Alpha project",
+    ]);
+
+    // Archiving Quick launch hides it from Projects overview, Today upcoming projects, global .ics, and quiet projects
+    core.updateSpace(soon.id, { archivedAt: now.toISOString() });
+    expect(core.listProjectsOverview({ dateKey: "2026-12-26" }).map((p) => p.space.name)).toEqual([
+      "Zebra project",
+      "Alpha project",
+    ]);
+    expect(core.getTodaySummary("2026-12-26").upcomingProjects ?? []).toEqual([]);
+    const ics = core.exportCalendarIcs({ now });
+    expect(ics).not.toContain(`UID:b4work-space-target-${soon.id}@local`);
+
+    now = at("2027-01-16");
+    expect(core.getWeeklyReview({ date: "2027-01-16" }).quietProjects).toEqual([]);
+
+    // Unarchiving brings it back cleanly
+    core.updateSpace(soon.id, { archivedAt: null });
+    expect(core.listProjectsOverview({ dateKey: "2027-01-16" }).map((p) => p.space.name)).toEqual([
+      "Quick launch",
+      "Zebra project",
+      "Alpha project",
+    ]);
+  });
+});

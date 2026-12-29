@@ -24,6 +24,7 @@ import {
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 import { listDoneItems } from "./metrics.ts";
 import { toMarkdown } from "./plainText.ts";
+import { listUpcomingProjectTargets } from "./projects.ts";
 import { listSpaces } from "./spaces.ts";
 import {
   applyTodayPatchReverse,
@@ -307,6 +308,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
     ctx,
     waitingOnAgentItems.map((i) => i.id),
   );
+  const upcomingProjects = listUpcomingProjectTargets(ctx, targetDate);
 
   return {
     dateKey: targetDate,
@@ -325,6 +327,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
     waitingOnAgentTotal,
     ...(unreadAnswerItemIds.length > 0 ? { unreadAnswerItemIds } : {}),
     laterCount,
+    ...(upcomingProjects.length > 0 ? { upcomingProjects } : {}),
     activeBlockerCounts,
     activeBlockingCounts,
     subtaskCounts,

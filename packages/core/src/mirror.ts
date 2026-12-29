@@ -12,6 +12,7 @@ import {
   type ItemPriority,
   ItemPrioritySchema,
   inferItemLinkKind,
+  isProjectSpace,
   MAX_ITEM_LINK_TITLE_LEN,
   MAX_ITEM_LINKS,
   normalizeDueAtToDayIso,
@@ -19,6 +20,7 @@ import {
   type Page,
   readItemLinks,
   readItemStartTime,
+  readSpaceTargetDate,
   type UpdateItemInput,
   type VaultMirrorConflict,
   type VaultMirrorExportResult,
@@ -1374,6 +1376,16 @@ export function exportVaultMirror(
 
   // Write B4Work-owned index file (NEVER overwrites a project's README.md!)
   if (!dryRun && !onlySet) {
+    const projectTargets = spaces
+      .filter((entry) => entry.space.archivedAt === null && isProjectSpace(entry.space))
+      .flatMap((entry) => {
+        const targetDate = readSpaceTargetDate(entry.space.settings);
+        return targetDate
+          ? [
+              `- **${entry.space.name}** (\`Spaces/${slugifyFileSegment(entry.space.slug, "space")}/\`) — Target date: ${targetDate}`,
+            ]
+          : [];
+      });
     const indexLines = [
       "# B4Work",
       "",
@@ -1382,6 +1394,7 @@ export function exportVaultMirror(
       "You can change them with any editor: their text, and at the top of each file its `title`, `priority`, `status`, `scheduled_for`, `due_at`, `estimate_min`, `day_slot`, `waiting_on`, `waiting_note` and `completed`. To bring your changes into B4Work, open Settings > Import & export > Markdown folder there, or run `b4work mirror import <this folder>`. Until then, B4Work leaves the files alone that you changed.",
       "",
       `Pictures and other files that are part of a text are in the folder \`${COPIES}\`.`,
+      ...(projectTargets.length > 0 ? ["", "## Projects", "", ...projectTargets] : []),
       "",
     ];
     writeMirrorFileAtomic(root, INDEX_FILENAME, indexLines.join("\n"));

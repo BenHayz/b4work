@@ -136,8 +136,18 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       summary: "How a Space is doing, and what is next in it",
       usage: ["<name>"],
       options: {
+        "--target-date YYYY-MM-DD": "Set the day a project should be done",
+        "--clear-target-date": "Remove the project's target date",
         "--archive": "Put this Space away (keeps its work in Metrics and search)",
         "--unarchive": "Bring an archived Space back to the sidebar",
+        ...JSON_OUTPUT,
+      },
+    },
+    projects: {
+      summary: "All your projects, how far each one is, and when it last moved",
+      options: {
+        "--sort target|activity|name": "Order by target date (default), last change, or name",
+        "--all": "Include life areas and other non-project Spaces",
         ...JSON_OUTPUT,
       },
     },
