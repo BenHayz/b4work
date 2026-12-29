@@ -518,4 +518,56 @@ describe("silent agent tracking, last sign, and 24-hour return (#91)", () => {
       noSpaceItem.id,
     );
   });
+
+  it("allows undoing Leave-it after in-place agentSilentLeftAt removal and preserves newer agentLastSignAt on meta Undo", () => {
+    const item = core.createItem({ spaceId, title: "Build the bookshelf" });
+    core.startAgentWork({ itemId: item.id }, CLAUDE_1);
+
+    // Trigger silent return after 24h, then user clicks "Leave it" (records meta.agentSilentLeftAt)
+    advance(25 * HOUR_MS);
+    expect(core.returnSilentAgentItems().map((i) => i.id)).toEqual([item.id]);
+    advance(15 * MINUTE_MS);
+    const leaveBatch = "leave-it-batch";
+    const left = core.updateItem(
+      item.id,
+      { waitingOn: "agent", waitingNote: null },
+      { batchId: leaveBatch },
+    );
+    expect(readAgentSilentLeftAt(left.meta)).toBe(now.toISOString());
+
+    // Agent shows a sign of life via comment -> touchAgentLastSignInPlace strips agentSilentLeftAt
+    // and advances agentLastSignAt WITHOUT writing an event_log row
+    advance(30 * MINUTE_MS);
+    const signIso = now.toISOString();
+    core.createItemComment({ itemId: item.id, kind: "note", body: "Back on it" }, CLAUDE_1);
+    const afterSign = core.getItem(item.id);
+    expect(readAgentSilentLeftAt(afterSign?.meta ?? {})).toBeNull();
+    expect(readAgentLastSignAt(afterSign?.meta ?? {})).toBe(signIso);
+
+    // 1) Undoing a link edit recorded BEFORE the agent's sign-of-life preserves newer agentLastSignAt!
+    const linkBatch = "add-link-batch";
+    core.updateItem(
+      item.id,
+      { addLinks: [{ url: "https://example.com/spec", title: "Spec" }] },
+      { batchId: linkBatch },
+    );
+    advance(20 * MINUTE_MS);
+    const newerSignIso = now.toISOString();
+    core.createItemComment({ itemId: item.id, kind: "note", body: "Reading spec" }, CLAUDE_1);
+    expect(readAgentLastSignAt(core.getItem(item.id)?.meta ?? {})).toBe(newerSignIso);
+
+    const undoneLink = core.undoBatch(linkBatch);
+    expect(undoneLink.skipped).toEqual([]);
+    const afterLinkUndo = core.getItem(item.id);
+    expect(afterLinkUndo?.meta.links).toBeUndefined();
+    expect(readAgentLastSignAt(afterLinkUndo?.meta ?? {})).toBe(newerSignIso);
+
+    // 2) Undoing Leave-it ALSO succeeds (normalizeMetaForUndoCompare ignores agentSilentLeftAt)
+    //    and preserves the newer agentLastSignAt while returning the item to waitingOn="me"!
+    const undoneLeave = core.undoBatch(leaveBatch);
+    expect(undoneLeave.skipped).toEqual([]);
+    const afterLeaveUndo = core.getItem(item.id);
+    expect(afterLeaveUndo?.waitingOn).toBe("me");
+    expect(readAgentLastSignAt(afterLeaveUndo?.meta ?? {})).toBe(newerSignIso);
+  });
 });

@@ -1037,19 +1037,19 @@ function itemOrderBy(
     }
   }
   if (filter.archivedOnly) {
-    return { sql: "ORDER BY i.archived_at DESC, i.updated_at DESC", params: [] };
+    return { sql: "ORDER BY i.archived_at DESC, i.updated_at DESC, i.rowid ASC", params: [] };
   }
   if (filter.openFirst) {
     return {
       sql: `ORDER BY (i.completed_at IS NOT NULL OR COALESCE(st."group", '') IN ('done', 'canceled')),
-                i.completed_at DESC, i.position ASC, i.created_at DESC`,
+                i.completed_at DESC, i.position ASC, i.created_at DESC, i.rowid ASC`,
       params: [],
     };
   }
   if (filter.urgentFirst) {
     return {
       sql: `ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
-                WHEN 'low' THEN 3 ELSE 4 END, i.position ASC, i.created_at DESC`,
+                WHEN 'low' THEN 3 ELSE 4 END, i.position ASC, i.created_at DESC, i.rowid ASC`,
       params: [],
     };
   }
@@ -1059,7 +1059,7 @@ function itemOrderBy(
       params: [],
     };
   }
-  return { sql: "ORDER BY i.position ASC, i.created_at DESC", params: [] };
+  return { sql: "ORDER BY i.position ASC, i.created_at DESC, i.rowid ASC", params: [] };
 }
 
 export function listItems(ctx: CoreContext, filter: ListItemsFilter = {}): Item[] {

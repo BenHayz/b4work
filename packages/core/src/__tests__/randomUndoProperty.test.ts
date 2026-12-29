@@ -1,4 +1,5 @@
 import type { Item, Label, Page, SpaceTemplate, Status, StatusGroup } from "@b4work/contracts";
+import { isValidOrderKey } from "@b4work/contracts";
 import { generateOrderKeyBetween } from "@b4work/contracts/order";
 import { isOpenGroup } from "@b4work/contracts/statuses";
 import { describe, expect, it } from "vitest";
@@ -89,7 +90,8 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
   const spaces: Record<string, Record<string, unknown>> = {};
   for (const r of db
     .prepare(
-      `SELECT id, slug, name, description, icon, color, template, repo_path, settings_json
+      `SELECT id, slug, name, description, icon, color, template, repo_path,
+              position, archived_at, settings_json
        FROM spaces WHERE deleted_at IS NULL ORDER BY id ASC`,
     )
     .all() as Array<Record<string, unknown>>) {
@@ -102,6 +104,8 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
       color: r.color,
       template: r.template,
       repoPath: r.repo_path,
+      position: r.position,
+      archivedAt: r.archived_at,
       settings: parseJson(r.settings_json as string),
     };
   }
@@ -169,7 +173,8 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
   const cycles: Record<string, Record<string, unknown>> = {};
   for (const r of db
     .prepare(
-      `SELECT c.id, c.space_id, c.name, c.description, c.start_date, c.end_date, c.status
+      `SELECT c.id, c.space_id, c.name, c.description, c.start_date, c.end_date, c.status,
+              c.finished_summary_json
        FROM cycles c
        JOIN spaces s ON s.id = c.space_id
        WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL
@@ -184,6 +189,7 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
       startDate: r.start_date,
       endDate: r.end_date,
       status: r.status,
+      finishedSummary: parseJson(r.finished_summary_json as string | null),
     };
   }
 
@@ -193,8 +199,8 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
       `SELECT i.id, i.space_id, i.type, i.title, i.description, i.status_id, i.priority,
               i.waiting_on, i.waiting_note, i.agent_ref, i.repeat_rule_json, i.cycle_id,
               i.label_ids_json, i.blocked_by_ids_json, i.scheduled_for, i.due_at,
-              i.estimated_minutes, i.day_slot, i.parent_id, i.position, i.fields_json,
-              i.meta_json, i.source, i.external_ref, i.completed_at, i.archived_at
+              i.estimated_minutes, i.day_slot, i.parent_id, i.position, i.sibling_position,
+              i.fields_json, i.meta_json, i.source, i.external_ref, i.completed_at, i.archived_at
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
        WHERE i.deleted_at IS NULL AND (i.space_id IS NULL OR s.deleted_at IS NULL)
@@ -222,6 +228,7 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
       daySlot: r.day_slot,
       parentId: r.parent_id,
       position: r.position,
+      siblingPosition: r.sibling_position,
       fields: parseJson(r.fields_json as string),
       meta: parseJson(r.meta_json as string),
       source: r.source,
@@ -293,7 +300,9 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
   const habits: Record<string, Record<string, unknown>> = {};
   for (const r of db
     .prepare(
-      `SELECT h.id, h.space_id, h.title, h.description, h.cadence, h.target_per_week, h.target_history_json, h.color, h.archived_at
+      `SELECT h.id, h.space_id, h.title, h.description, h.cadence, h.target_per_week,
+              h.target_history_json, h.position, h.breaks_json, h.daily_target, h.unit,
+              h.color, h.archived_at
        FROM habits h
        LEFT JOIN spaces s ON s.id = h.space_id
        WHERE h.deleted_at IS NULL AND (h.space_id IS NULL OR s.deleted_at IS NULL)
@@ -308,6 +317,10 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
       cadence: r.cadence,
       targetPerWeek: r.target_per_week,
       targetHistory: JSON.parse(String(r.target_history_json ?? "[]")),
+      position: r.position,
+      breaks: JSON.parse(String(r.breaks_json ?? "[]")),
+      dailyTarget: r.daily_target,
+      unit: r.unit,
       color: r.color,
       archivedAt: r.archived_at,
     };
@@ -316,7 +329,7 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
   const habitEntries: Record<string, Record<string, unknown>> = {};
   for (const r of db
     .prepare(
-      `SELECT he.habit_id, he.date_key, he.completed, he.note
+      `SELECT he.habit_id, he.date_key, he.completed, he.value, he.note
        FROM habit_entries he
        JOIN habits h ON h.id = he.habit_id
        LEFT JOIN spaces s ON s.id = h.space_id
@@ -328,6 +341,7 @@ function captureSnapshot(core: B4WorkCore): DbSnapshot {
       habitId: r.habit_id,
       dateKey: r.date_key,
       completed: Boolean(r.completed),
+      value: r.value,
       note: r.note,
     };
   }
@@ -448,12 +462,17 @@ function assertInvariants(
   const fkErrors = db.prepare("PRAGMA foreign_key_check").all();
   expect(fkErrors, `${context}: foreign_key_check failed`).toEqual([]);
 
-  // 2. Active Spaces & statuses invariants
-  const activeSpaceIds = new Set(
-    (
-      db.prepare("SELECT id FROM spaces WHERE deleted_at IS NULL").all() as Array<{ id: string }>
-    ).map((r) => r.id),
-  );
+  // 2. Active Spaces & statuses invariants (including core:26 Space ordering)
+  const activeSpaceRows = db
+    .prepare("SELECT id, position, archived_at FROM spaces WHERE deleted_at IS NULL")
+    .all() as Array<{ id: string; position: number; archived_at: string | null }>;
+  const activeSpaceIds = new Set(activeSpaceRows.map((r) => r.id));
+  for (const sp of activeSpaceRows) {
+    expect(
+      Number.isInteger(sp.position) && sp.position >= 0,
+      `${context}: Space ${sp.id} has invalid position ${sp.position}`,
+    ).toBe(true);
+  }
   const allStatuses = db
     .prepare('SELECT id, space_id, "group", is_default FROM statuses')
     .all() as Array<{ id: string; space_id: string; group: StatusGroup; is_default: number }>;
@@ -501,7 +520,7 @@ function assertInvariants(
   // 4. Items invariants (active rows in active Spaces or No Space)
   const nonDeletedItems = db
     .prepare(
-      `SELECT id, space_id, status_id, parent_id, cycle_id, label_ids_json,
+      `SELECT id, space_id, status_id, parent_id, sibling_position, cycle_id, label_ids_json,
               blocked_by_ids_json, scheduled_for, waiting_on, completed_at
        FROM items WHERE deleted_at IS NULL`,
     )
@@ -510,6 +529,7 @@ function assertInvariants(
     space_id: string | null;
     status_id: string | null;
     parent_id: string | null;
+    sibling_position: string | null;
     cycle_id: string | null;
     label_ids_json: string;
     blocked_by_ids_json: string;
@@ -547,8 +567,14 @@ function assertInvariants(
       }
     }
 
-    // Subtask Space always matches live parent Space
+    // Subtask Space always matches live parent Space & carries a valid sibling_position
     if (it.parent_id !== null) {
+      expect(
+        typeof it.sibling_position === "string" &&
+          it.sibling_position.length > 0 &&
+          isValidOrderKey(it.sibling_position),
+        `${context}: subtask ${it.id} has invalid sibling_position ${String(it.sibling_position)}`,
+      ).toBe(true);
       const parent = liveItemById.get(it.parent_id);
       if (parent) {
         expect(
@@ -616,6 +642,103 @@ function assertInvariants(
   for (const row of nonDeletedItems) {
     if (!visitState.has(row.id)) dfsBlockers(row.id);
   }
+
+  // 5. Cycles invariants (endDate >= startDate, status <-> finishedSummary consistency)
+  const liveCycles = db
+    .prepare(
+      `SELECT c.id, c.start_date, c.end_date, c.status, c.finished_summary_json
+       FROM cycles c
+       JOIN spaces s ON s.id = c.space_id
+       WHERE c.deleted_at IS NULL AND s.deleted_at IS NULL`,
+    )
+    .all() as Array<{
+    id: string;
+    start_date: string;
+    end_date: string;
+    status: string;
+    finished_summary_json: string | null;
+  }>;
+  for (const cyc of liveCycles) {
+    expect(cyc.end_date >= cyc.start_date, `${context}: cycle ${cyc.id} inverted dates`).toBe(true);
+    if (cyc.status !== "completed") {
+      expect(
+        cyc.finished_summary_json,
+        `${context}: non-completed cycle ${cyc.id} has finishedSummary`,
+      ).toBeNull();
+    }
+  }
+
+  // 6. Active habits invariants (valid order keys, dailyTarget <-> unit, valid breaks)
+  const liveHabits = db
+    .prepare(
+      `SELECT h.id, h.position, h.daily_target, h.unit, h.breaks_json
+       FROM habits h
+       LEFT JOIN spaces s ON s.id = h.space_id
+       WHERE h.deleted_at IS NULL AND (h.space_id IS NULL OR s.deleted_at IS NULL)`,
+    )
+    .all() as Array<{
+    id: string;
+    position: string;
+    daily_target: number | null;
+    unit: string;
+    breaks_json: string;
+  }>;
+  for (const h of liveHabits) {
+    expect(
+      typeof h.position === "string" && h.position.length > 0 && isValidOrderKey(h.position),
+      `${context}: habit ${h.id} has invalid position "${h.position}"`,
+    ).toBe(true);
+    if (h.daily_target === null) {
+      expect(h.unit, `${context}: boolean habit ${h.id} has non-empty unit`).toBe("");
+    } else {
+      expect(h.daily_target, `${context}: numeric habit ${h.id} dailyTarget <= 0`).toBeGreaterThan(
+        0,
+      );
+    }
+    const breaks = JSON.parse(h.breaks_json) as Array<{ from: string; to: string | null }>;
+    for (const brk of breaks) {
+      if (brk.to !== null) {
+        expect(brk.to >= brk.from, `${context}: habit ${h.id} break inverted`).toBe(true);
+      }
+    }
+  }
+
+  // 7. Focus session status / pausedAt / endedAt consistency & at most one active session
+  const liveFocus = db
+    .prepare(
+      `SELECT id, status, planned_minutes, actual_minutes, ended_at, paused_at, paused_ms
+       FROM focus_sessions WHERE deleted_at IS NULL`,
+    )
+    .all() as Array<{
+    id: string;
+    status: string;
+    planned_minutes: number | null;
+    actual_minutes: number;
+    ended_at: string | null;
+    paused_at: string | null;
+    paused_ms: number;
+  }>;
+  let activeFocusCount = 0;
+  for (const f of liveFocus) {
+    expect(f.paused_ms, `${context}: focus ${f.id} negative pausedMs`).toBeGreaterThanOrEqual(0);
+    expect(
+      f.actual_minutes,
+      `${context}: focus ${f.id} negative actualMinutes`,
+    ).toBeGreaterThanOrEqual(0);
+    if (f.status === "running") {
+      activeFocusCount += 1;
+      expect(f.paused_at, `${context}: running focus ${f.id} has pausedAt`).toBeNull();
+      expect(f.ended_at, `${context}: running focus ${f.id} has endedAt`).toBeNull();
+    } else if (f.status === "paused") {
+      activeFocusCount += 1;
+      expect(f.paused_at, `${context}: paused focus ${f.id} missing pausedAt`).not.toBeNull();
+      expect(f.ended_at, `${context}: paused focus ${f.id} has endedAt`).toBeNull();
+    } else if (f.status === "completed" || f.status === "canceled") {
+      expect(f.paused_at, `${context}: ended focus ${f.id} has pausedAt`).toBeNull();
+      expect(f.ended_at, `${context}: ended focus ${f.id} missing endedAt`).not.toBeNull();
+    }
+  }
+  expect(activeFocusCount, `${context}: multiple active focus sessions`).toBeLessThanOrEqual(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -629,6 +752,7 @@ interface GeneratorState {
   knownPageIds: string[];
   knownHabitIds: string[];
   knownCycleIds: string[];
+  advanceMs: (ms: number) => void;
 }
 
 interface RandomAction {
@@ -711,6 +835,32 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
       const n = nextTag(state);
       core.updateSpace(sp.id, { name: `Space ${n}`, color: rng.pick(COLORS) });
       return `updateSpace(${sp.id.slice(0, 6)})`;
+    },
+  },
+  {
+    name: "space.toggleArchive",
+    weight: 2,
+    run(core, rng) {
+      const spaces = core.listSpaces({ includeArchived: true });
+      if (spaces.length === 0) return null;
+      const activeSpaces = spaces.filter((s) => s.archivedAt === null);
+      const sp = rng.pick(spaces);
+      if (sp.archivedAt === null && activeSpaces.length <= 1) return null;
+      const nextArchivedAt = sp.archivedAt === null ? core.nowIso() : null;
+      core.updateSpace(sp.id, { archivedAt: nextArchivedAt });
+      return `${nextArchivedAt ? "archiveSpace" : "unarchiveSpace"}(${sp.name})`;
+    },
+  },
+  {
+    name: "space.reorder",
+    weight: 2,
+    run(core, rng) {
+      const spaces = core.listSpaces({ includeArchived: false });
+      if (spaces.length < 2) return null;
+      const ids = spaces.map((s) => s.id);
+      const nextIds = rng.bool(0.5) ? [...ids].reverse() : [...ids.slice(1), ids[0] as string];
+      core.reorderSpaces({ spaceIds: nextIds, movedSpaceId: nextIds[0] });
+      return `reorderSpaces(${nextIds.length})`;
     },
   },
   {
@@ -1194,6 +1344,79 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
     },
   },
   {
+    name: "item.reorderSubtasks",
+    weight: 3,
+    run(core, rng) {
+      const all = getActiveItems(core);
+      const byParent = new Map<string, Item[]>();
+      for (const it of all) {
+        if (!it.parentId) continue;
+        const list = byParent.get(it.parentId) ?? [];
+        list.push(it);
+        byParent.set(it.parentId, list);
+      }
+      const multiParents = Array.from(byParent.entries()).filter(([, subs]) => subs.length >= 2);
+      if (multiParents.length === 0) return null;
+      const [, subs] = rng.pick(multiParents);
+      const sorted = [...subs].sort((a, b) =>
+        (a.siblingPosition ?? "").localeCompare(b.siblingPosition ?? ""),
+      );
+      const target = rng.pick(sorted);
+      const others = sorted.filter((s) => s.id !== target.id);
+      const siblingPosition = rng.bool(0.5)
+        ? generateOrderKeyBetween(null, others[0]?.siblingPosition ?? null)
+        : generateOrderKeyBetween(others.at(-1)?.siblingPosition ?? null, null);
+      core.reorderItems({ moves: [{ id: target.id, siblingPosition }] });
+      return `reorderSubtasks(${target.title})`;
+    },
+  },
+  {
+    name: "item.createPlan",
+    weight: 2,
+    run(core, rng, state) {
+      const spaces = core.listSpaces({ includeArchived: false });
+      const spaceId = spaces.length > 0 && rng.bool(0.75) ? rng.pick(spaces).id : null;
+      if (getActiveItems(core).length > 35) return null;
+      const n1 = nextTag(state);
+      const n2 = nextTag(state);
+      const n3 = nextTag(state);
+      const plan = core.createItemsPlan({
+        items: [
+          {
+            key: `p${n1}`,
+            spaceId,
+            title: `Plan ${n1}`,
+            priority: rng.pick(PRIORITIES),
+            subtasks: [
+              { key: `s${n2}`, title: `Step ${n2}` },
+              { key: `s${n3}`, title: `Step ${n3}` },
+            ],
+          },
+        ],
+      });
+      state.knownItemIds.push(...plan.items.map((i) => i.id), ...plan.subtasks.map((s) => s.id));
+      return `createItemsPlan(Plan ${n1})`;
+    },
+  },
+  {
+    name: "item.archiveDone",
+    weight: 2,
+    run(core, rng) {
+      const spaces = core.listSpaces({ includeArchived: false });
+      if (spaces.length === 0) return null;
+      const sp = rng.pick(spaces);
+      const doneStatuses = core.listStatuses(sp.id).filter((st) => st.group === "done");
+      if (doneStatuses.length === 0) return null;
+      const st = rng.pick(doneStatuses);
+      const res = core.archiveDoneItems({
+        spaceId: sp.id,
+        statusId: st.id,
+        olderThan: "all",
+      });
+      return res.archivedCount > 0 ? `archiveDoneItems(${sp.name}:${res.archivedCount})` : null;
+    },
+  },
+  {
     name: "item.duplicate",
     weight: 2,
     run(core, rng, state) {
@@ -1307,15 +1530,35 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
             ? rng.pick(spaces).id
             : null;
       const n = nextTag(state);
+      const existingPages = getActivePages(core);
+      const linkTarget =
+        existingPages.length > 0 && rng.bool(0.45) ? rng.pick(existingPages) : null;
       const pg = core.createPage({
         spaceId,
         kind: "doc",
         title: `Page ${n}`,
-        contentMd: `# Heading ${n}\nBody text ${n}`,
+        contentMd: linkTarget
+          ? `# Heading ${n}\nSee [[${linkTarget.title}]] for details.`
+          : `# Heading ${n}\nBody text ${n}`,
         linkedItemId: linked?.id ?? null,
       });
       state.knownPageIds.push(pg.id);
       return `createPage(${pg.title},linked=${linked?.title ?? "none"})`;
+    },
+  },
+  {
+    name: "page.refactor",
+    weight: 2,
+    run(core, rng, state) {
+      const pages = getActivePages(core).filter((p) => p.kind === "doc");
+      if (pages.length === 0) return null;
+      const pg = rng.pick(pages);
+      const n = nextTag(state);
+      const res = core.updatePageWithRefactor(pg.id, {
+        title: `Renamed Page ${n}`,
+        refactorWikiLinks: true,
+      });
+      return `updatePageWithRefactor(${pg.title}->${res.page.title},refs=${res.refactoredPages + res.refactoredItems + res.refactoredComments})`;
     },
   },
   {
@@ -1374,39 +1617,116 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
   // --- Habits ---
   {
     name: "habit.create",
-    weight: 2,
+    weight: 3,
     run(core, rng, state) {
-      const spaces = core.listSpaces();
+      const spaces = core.listSpaces({ includeArchived: false });
       const spaceId = spaces.length > 0 && rng.bool(0.6) ? rng.pick(spaces).id : null;
       const n = nextTag(state);
+      const numeric = rng.bool(0.45);
       const h = core.createHabit({
         spaceId,
         title: `Habit ${n}`,
         targetPerWeek: 1 + rng.int(7),
+        ...(numeric
+          ? {
+              dailyTarget: rng.pick([10, 20, 30]),
+              unit: rng.pick(["pages", "min", "reps"]),
+            }
+          : {}),
       });
       state.knownHabitIds.push(h.id);
-      return `createHabit(${h.title})`;
+      return `createHabit(${h.title}${numeric ? ",numeric" : ""})`;
     },
   },
   {
     name: "habit.update",
-    weight: 1,
+    weight: 2,
     run(core, rng, state) {
       const habits = core.listHabits().map((h) => h.habit);
       if (habits.length === 0) return null;
       const h = rng.pick(habits);
       const n = nextTag(state);
-      core.updateHabit(h.id, { title: `Habit ${n}`, targetPerWeek: 1 + rng.int(7) });
-      return `updateHabit(${h.title})`;
+      const mode = rng.int(3);
+      if (mode === 0) {
+        core.updateHabit(h.id, { title: `Habit ${n}`, targetPerWeek: 1 + rng.int(7) });
+        return `updateHabit(${h.title})`;
+      }
+      if (mode === 1) {
+        const enableNumeric = h.dailyTarget === null;
+        core.updateHabit(
+          h.id,
+          enableNumeric
+            ? { dailyTarget: rng.pick([15, 25]), unit: rng.pick(["pages", "min"]) }
+            : { dailyTarget: null, unit: "" },
+        );
+        return `updateHabit(${enableNumeric ? "numeric" : "bool"}:${h.title})`;
+      }
+      core.updateHabit(h.id, {
+        dailyTarget: h.dailyTarget !== null ? h.dailyTarget + 5 : 20,
+        unit: rng.pick(["pages", "min", "steps"]),
+      });
+      return `updateHabit(target:${h.title})`;
+    },
+  },
+  {
+    name: "habit.reorder",
+    weight: 2,
+    run(core, rng) {
+      const habits = core
+        .listHabits()
+        .map((h) => h.habit)
+        .filter((h) => h.archivedAt === null);
+      if (habits.length < 2) return null;
+      const ids = habits.map((h) => h.id);
+      const nextIds = rng.bool(0.5) ? [...ids].reverse() : [...ids.slice(1), ids[0] as string];
+      core.reorderHabits({ ids: nextIds });
+      return `reorderHabits(${nextIds.length})`;
+    },
+  },
+  {
+    name: "habit.setBreak",
+    weight: 2,
+    run(core, rng) {
+      const habits = core
+        .listHabits()
+        .map((h) => h.habit)
+        .filter((h) => h.archivedAt === null);
+      if (habits.length === 0) return null;
+      const h = rng.pick(habits);
+      const hasOpenOrRecentBreak = h.breaks.length > 0 && rng.bool(0.5);
+      if (hasOpenOrRecentBreak) {
+        core.setHabitsBreak({ habitIds: [h.id], action: "end" });
+        return `endHabitBreak(${h.title})`;
+      }
+      core.setHabitsBreak({
+        habitIds: [h.id],
+        action: "start",
+        from: "2026-12-22",
+        to: rng.bool(0.6) ? "2026-12-28" : null,
+      });
+      return `startHabitBreak(${h.title})`;
     },
   },
   {
     name: "habit.log",
-    weight: 2,
+    weight: 3,
     run(core, rng) {
-      const habits = core.listHabits().map((h) => h.habit);
+      const habits = core
+        .listHabits()
+        .map((h) => h.habit)
+        .filter((h) => h.archivedAt === null);
       if (habits.length === 0) return null;
       const h = rng.pick(habits);
+      if (h.dailyTarget !== null && rng.bool(0.75)) {
+        const value = rng.pick([null, Math.max(1, Math.floor(h.dailyTarget / 2)), h.dailyTarget]);
+        core.logHabit({
+          habitId: h.id,
+          dateKey: rng.pick(DATES),
+          value,
+          note: rng.bool(0.3) ? "Logged amount" : "",
+        });
+        return `logHabit(${h.title},val=${value})`;
+      }
       core.logHabit({
         habitId: h.id,
         dateKey: rng.pick(DATES),
@@ -1481,32 +1801,73 @@ const RANDOM_ACTIONS: readonly RandomAction[] = [
   // --- Focus sessions ---
   {
     name: "focus.step",
-    weight: 2,
-    run(core, rng) {
+    weight: 4,
+    run(core, rng, state) {
       const active = core.getActiveFocusSession();
       if (active) {
-        const mode = rng.int(3);
+        if (active.status === "paused") {
+          const mode = rng.int(3);
+          if (mode === 0) {
+            state.advanceMs(60_000);
+            core.resumeFocusSession(active.id);
+            return "resumeFocus";
+          }
+          if (mode === 1) {
+            core.completeFocusSession({ id: active.id, actualMinutes: 15 });
+            return "completePausedFocus";
+          }
+          core.cancelFocusSession(active.id);
+          return "cancelPausedFocus";
+        }
+        // Running focus session
+        if (active.plannedMinutes === null && active.checkedInAt === null && rng.bool(0.45)) {
+          state.advanceMs(3 * 60 * 60 * 1000 + 60_000);
+          core.checkInFocusSession(active.id);
+          return "checkInFocus";
+        }
+        const mode = rng.int(4);
         if (mode === 0) {
+          state.advanceMs(60_000);
+          core.pauseFocusSession(active.id);
+          return "pauseFocus";
+        }
+        if (mode === 1 && active.plannedMinutes !== null) {
           core.extendFocusSession({ id: active.id, addMinutes: 5 });
           return "extendFocus";
         }
-        if (mode === 1) {
+        if (mode === 2) {
           core.completeFocusSession({ id: active.id, actualMinutes: 15 });
           return "completeFocus";
         }
         core.cancelFocusSession(active.id);
         return "cancelFocus";
       }
-      if (rng.bool(0.5)) {
+      const mode = rng.int(3);
+      if (mode === 0) {
         const items = getActiveItems(core).filter((i) => i.archivedAt === null);
         const it = items.length > 0 && rng.bool(0.6) ? rng.pick(items) : null;
+        const openEnded = rng.bool(0.45);
         core.startFocusSession({
-          plannedMinutes: 25,
-          label: "Deep work",
+          plannedMinutes: openEnded ? null : 25,
+          label: openEnded ? "Open focus" : "Deep work",
           itemId: it?.id ?? null,
           spaceId: it?.spaceId ?? null,
         });
-        return "startFocus";
+        return openEnded ? "startOpenFocus" : "startFocus";
+      }
+      if (mode === 1) {
+        const completed = core
+          .listFocusSessions({ limit: 20 })
+          .filter((s) => s.status === "completed");
+        if (completed.length > 0) {
+          const sess = rng.pick(completed);
+          const n = nextTag(state);
+          core.updateFocusSession(sess.id, {
+            actualMinutes: 10 + rng.int(50),
+            note: `Updated focus note ${n}`,
+          });
+          return `updateFocus(${sess.id.slice(0, 6)})`;
+        }
       }
       core.logManualFocusSession({
         actualMinutes: 20,
@@ -1584,7 +1945,7 @@ function pickAction(rng: Rng): RandomAction {
 
 function createPreparedCore(startMs = Date.UTC(2026, 11, 22, 10, 0, 0)): {
   core: B4WorkCore;
-  advanceClock: () => void;
+  advanceClock: (ms?: number) => void;
 } {
   let currentMs = startMs;
   const core = new B4WorkCore(":memory:", {
@@ -1602,8 +1963,8 @@ function createPreparedCore(startMs = Date.UTC(2026, 11, 22, 10, 0, 0)): {
   core.conn.db.exec("DELETE FROM event_log");
   return {
     core,
-    advanceClock: () => {
-      currentMs += 1000;
+    advanceClock: (ms = 1000) => {
+      currentMs += ms;
     },
   };
 }
@@ -1968,7 +2329,9 @@ describe("Seeded random undo/redo property tests (#66)", () => {
     for (let run = 0; run < RUNS; run += 1) {
       const seed = BASE_SEED + run * 7919;
       const rng = createRng(seed);
-      const { core } = createPreparedCore(Date.UTC(2026, 11, 22, 10, 0, 0) + run * 86_400_000);
+      const { core, advanceClock } = createPreparedCore(
+        Date.UTC(2026, 11, 22, 10, 0, 0) + run * 86_400_000,
+      );
       const state: GeneratorState = {
         counter: 0,
         knownSpaceIds: [],
@@ -1976,6 +2339,7 @@ describe("Seeded random undo/redo property tests (#66)", () => {
         knownPageIds: [],
         knownHabitIds: [],
         knownCycleIds: [],
+        advanceMs: advanceClock,
       };
 
       const snapshots: DbSnapshot[] = [captureSnapshot(core)];
@@ -2077,7 +2441,9 @@ describe("Seeded random undo/redo property tests (#66)", () => {
     for (let run = 0; run < RUNS; run += 1) {
       const seed = BASE_SEED + 100_000 + run * 7919;
       const rng = createRng(seed);
-      const { core } = createPreparedCore(Date.UTC(2026, 11, 22, 10, 0, 0) + run * 86_400_000);
+      const { core, advanceClock } = createPreparedCore(
+        Date.UTC(2026, 11, 22, 10, 0, 0) + run * 86_400_000,
+      );
       const state: GeneratorState = {
         counter: 0,
         knownSpaceIds: [],
@@ -2085,6 +2451,7 @@ describe("Seeded random undo/redo property tests (#66)", () => {
         knownPageIds: [],
         knownHabitIds: [],
         knownCycleIds: [],
+        advanceMs: advanceClock,
       };
       const trace: string[] = [];
       const completedWithoutDoneIds = new Set<string>();

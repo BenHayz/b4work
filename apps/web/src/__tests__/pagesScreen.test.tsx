@@ -830,4 +830,15 @@ describe("a page", () => {
     expect((await saved(article)).contentMd).toContain("Changed again by agent.");
     expect((await saved(article)).contentMd).toContain("User local line 2.");
   });
+
+  it("shows a clean empty state instead of hanging on Loading... when a page has no saved versions", async () => {
+    const emptyRevPage = await addPage("Empty revisions", "Hello");
+    await open(emptyRevPage);
+    vi.spyOn(api, "listPageRevisions").mockResolvedValueOnce({ revisions: [] });
+
+    await pick("More actions", "Versions");
+    const dialog = within(await screen.findByRole("dialog", { name: "Versions" }));
+    await dialog.findByText("There are no saved versions yet.");
+    expect(dialog.queryByText("Loading...")).toBeNull();
+  });
 });

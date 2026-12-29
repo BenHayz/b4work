@@ -2439,6 +2439,8 @@ export const AgentBatchSummarySchema = z.object({
   firstCreatedAt: z.string(),
   lastCreatedAt: z.string(),
   events: z.array(BatchEventEntrySchema),
+  /** True when `events` was capped to keep large batch lists responsive (full list is in History). */
+  eventsTruncated: z.boolean().optional(),
   undoPreview: UndoBatchPreviewSchema.optional(),
   /** Comments written by an agent on items it finished in the same batch, shown under What agents did. */
   comments: z.array(BatchCommentSummarySchema).optional(),

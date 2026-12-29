@@ -7,7 +7,7 @@ import type {
 import { isNewerVersion } from "@b4work/contracts/updates";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import { hasUnloadBlocker } from "./beforeUnload.ts";
 import { queryKeys } from "./queryKeys.ts";
@@ -39,6 +39,8 @@ let dismissed = readStorage(DISMISSED_KEY);
 let awaitingRestart = false;
 let installStartedAt = 0;
 let initialKnownVersion: string | null = null;
+let pendingReloadVersion: string | null = null;
+let reloadTriggered = false;
 let reloadHandler: () => void = () => window.location.reload();
 
 function notifyListeners(): void {
@@ -72,11 +74,33 @@ function setAwaitingRestart(next: boolean): void {
   notifyListeners();
 }
 
+/** Records the initial daemon version observed on first connect so later upgrades are detected. */
+export function recordInitialAppVersion(version: string): void {
+  if (initialKnownVersion === null && version) {
+    initialKnownVersion = version;
+  }
+}
+
+/** Defers reloading to `version` and surfaces the manual reload banner across all mounted hooks. */
+export function deferAppReload(version: string): void {
+  const changed = pendingReloadVersion !== version || awaitingRestart;
+  awaitingRestart = false;
+  pendingReloadVersion = version;
+  if (changed) notifyListeners();
+}
+
+/** Currently deferred target version waiting for an explicit user reload, if any. */
+export function getPendingReloadVersion(): string | null {
+  return pendingReloadVersion;
+}
+
 /** Overrides the page reload callback and resets module state in unit tests. */
 export function configureAppUpdateForTests(options?: { onReload?: () => void }): void {
   awaitingRestart = false;
   installStartedAt = 0;
   initialKnownVersion = null;
+  pendingReloadVersion = null;
+  reloadTriggered = false;
   dismissed = readStorage(DISMISSED_KEY);
   reloadHandler = options?.onReload ?? (() => window.location.reload());
   notifyListeners();
@@ -123,8 +147,7 @@ export function useAppUpdate() {
   const queryClient = useQueryClient();
   const isWaitingForRestart = useSyncExternalStore(subscribe, () => awaitingRestart);
   const dismissedVersion = useSyncExternalStore(subscribe, () => dismissed);
-  const [pendingReloadVersion, setPendingReloadVersion] = useState<string | null>(null);
-  const reloadTriggeredRef = useRef(false);
+  const sharedPendingReloadVersion = useSyncExternalStore(subscribe, () => pendingReloadVersion);
 
   const setUpdateInCache = useCallback(
     (update: UpdateStatus) => {
@@ -159,12 +182,13 @@ export function useAppUpdate() {
       initialKnownVersion = data.version;
       return;
     }
-    if (data.version !== initialKnownVersion && !reloadTriggeredRef.current) {
+    if (data.version !== initialKnownVersion) {
       setAwaitingRestart(false);
+      if (reloadTriggered || pendingReloadVersion === data.version) return;
       if (hasUnloadBlocker()) {
-        setPendingReloadVersion(data.version);
+        deferAppReload(data.version);
       } else {
-        reloadTriggeredRef.current = true;
+        reloadTriggered = true;
         reloadHandler();
       }
       return;
@@ -222,7 +246,7 @@ export function useAppUpdate() {
   }, [update?.latestVersion, install?.targetVersion, isInstalling]);
 
   const reloadNow = useCallback(() => {
-    reloadTriggeredRef.current = true;
+    reloadTriggered = true;
     reloadHandler();
   }, []);
 
@@ -243,7 +267,7 @@ export function useAppUpdate() {
     availableVersion,
     isInstalling,
     installPhaseLabel,
-    pendingReloadVersion,
+    pendingReloadVersion: sharedPendingReloadVersion,
     checkForUpdates,
     installUpdate,
     dismiss,
