@@ -32,6 +32,11 @@ function readState(): NotificationState {
   return Notification.permission === "granted" ? "on" : "blocked";
 }
 
+/** True only when this browser context has notifications actively enabled and granted. */
+export function canReceiveAlerts(): boolean {
+  return readState() === "on";
+}
+
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {

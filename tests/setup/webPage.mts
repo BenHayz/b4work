@@ -1,5 +1,8 @@
 import { configure } from "@testing-library/react";
-import { beforeEach } from "vitest";
+import { afterEach, beforeEach } from "vitest";
+import { configureAppUpdateForTests } from "../../apps/web/src/lib/useAppUpdate.ts";
+import { resetLiveSyncStateForTests } from "../../apps/web/src/lib/useLiveSync.ts";
+import { resetOpenDraftsForTests } from "../../apps/web/src/lib/useTextDraft.ts";
 
 // A busy machine can take seconds for what is done in a moment otherwise
 configure({ asyncUtilTimeout: 10_000 });
@@ -10,4 +13,10 @@ configure({ asyncUtilTimeout: 10_000 });
  */
 beforeEach(() => {
   Object.defineProperty(globalThis, "localStorage", { value: new Storage(), configurable: true });
+});
+
+afterEach(() => {
+  resetLiveSyncStateForTests();
+  configureAppUpdateForTests();
+  resetOpenDraftsForTests();
 });
