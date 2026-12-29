@@ -47,8 +47,11 @@ const BLOCKED_ROOTS_LOWER = [
   "/usr",
   "/bin",
   "/sbin",
+  "/boot",
+  "/root",
   "/system",
   "/library",
+  "/applications",
   "/var/db",
   "/var/root",
   "/var/run",
@@ -58,9 +61,26 @@ const BLOCKED_ROOTS_LOWER = [
   "/dev",
   "/proc",
   "/sys",
-];
+  "c:/users",
+  "c:/windows",
+  "c:/program files",
+  "c:/program files (x86)",
+  "c:/programdata",
+] as const;
 
-const EXACT_ONLY_BLOCKED_ROOTS_LOWER = new Set(["/", "/users", "/home", "/volumes"]);
+const EXACT_ONLY_BLOCKED_ROOTS_LOWER = new Set(["/", "/users", "/home", "/volumes", "c:/users"]);
+
+const BLOCKED_HOME_SUBDIRS_LOWER = [
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".kube",
+  ".docker",
+  ".config/gh",
+  ".config/gcloud",
+  ".azure",
+  ".password-store",
+] as const;
 
 export type UserFolderPurpose = "mirror" | "backup-copy";
 
@@ -102,12 +122,32 @@ function resolveRealPathWithUncreatedSuffix(absPath: string): string {
   return missingSegments.length > 0 ? join(realBase, ...missingSegments) : realBase;
 }
 
-function isBlockedSystemDir(realAbsLower: string): boolean {
+function normalizePathForCompare(p: string): string {
+  const slashNorm = p.replaceAll("\\", "/").replace(/\/+$/, "");
+  return (slashNorm || "/").toLowerCase();
+}
+
+export function isBlockedSystemDir(absPath: string): boolean {
+  const norm = normalizePathForCompare(absPath);
+  if (norm === "/" || /^[a-z]:$/.test(norm)) return true;
   for (const blocked of BLOCKED_ROOTS_LOWER) {
     if (
-      realAbsLower === blocked ||
-      (!EXACT_ONLY_BLOCKED_ROOTS_LOWER.has(blocked) && realAbsLower.startsWith(`${blocked}${sep}`))
+      norm === blocked ||
+      (!EXACT_ONLY_BLOCKED_ROOTS_LOWER.has(blocked) && norm.startsWith(`${blocked}/`))
     ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isBlockedHomeDir(realAbs: string, realHome: string): boolean {
+  const targetNorm = normalizePathForCompare(realAbs);
+  const homeNorm = normalizePathForCompare(realHome);
+  const homePrefix = homeNorm === "/" ? "" : homeNorm;
+  for (const sub of BLOCKED_HOME_SUBDIRS_LOWER) {
+    const blocked = `${homePrefix}/${sub}`;
+    if (targetNorm === blocked || targetNorm.startsWith(`${blocked}/`)) {
       return true;
     }
   }
@@ -325,14 +365,15 @@ function resolveSafeUserFolderDir(
     }
   }
 
-  const realAbsLower = realAbs.toLowerCase();
-  const realHomeLower = resolveRealPathWithUncreatedSuffix(baseHome).toLowerCase();
+  const realHome = resolveRealPathWithUncreatedSuffix(baseHome);
+  const realAbsNorm = normalizePathForCompare(realAbs);
+  const realHomeNorm = normalizePathForCompare(realHome);
 
-  if (realAbsLower === realHomeLower) {
+  if (realAbsNorm === realHomeNorm) {
     throw new B4WorkError("VALIDATION", "Choose a subfolder instead of your whole home folder.");
   }
 
-  if (isBlockedSystemDir(realAbsLower)) {
+  if (isBlockedSystemDir(realAbs)) {
     throw new B4WorkError(
       "VALIDATION",
       options.purpose === "backup-copy"
@@ -341,10 +382,19 @@ function resolveSafeUserFolderDir(
     );
   }
 
+  if (isBlockedHomeDir(realAbs, realHome)) {
+    throw new B4WorkError(
+      "VALIDATION",
+      options.purpose === "backup-copy"
+        ? "B4Work can't copy backups into that private folder."
+        : "B4Work can't use that private folder.",
+    );
+  }
+
   if (options.dbPath && options.dbPath !== ":memory:") {
     const dbDir = resolveRealPathWithUncreatedSuffix(dirname(resolve(options.dbPath)));
-    const dbDirLower = dbDir.toLowerCase();
-    if (realAbsLower === dbDirLower || realAbsLower.startsWith(`${dbDirLower}${sep}`)) {
+    const dbDirNorm = normalizePathForCompare(dbDir);
+    if (realAbsNorm === dbDirNorm || realAbsNorm.startsWith(`${dbDirNorm}/`)) {
       throw new B4WorkError("VALIDATION", "Choose a folder outside B4Work's own data folder.");
     }
   }
@@ -564,9 +614,12 @@ export function resolveSafeBackupBrowseDir(rawDir: string, homeDir?: string): st
   }
 
   const realAbs = wrapFolderFsError(abs, "read", () => realpathSync(abs));
-  const realAbsLower = realAbs.toLowerCase();
-  if (isBlockedSystemDir(realAbsLower)) {
+  const realHome = resolveRealPathWithUncreatedSuffix(baseHome);
+  if (isBlockedSystemDir(realAbs)) {
     throw new B4WorkError("VALIDATION", "B4Work can't read backups from that system folder.");
+  }
+  if (isBlockedHomeDir(realAbs, realHome)) {
+    throw new B4WorkError("VALIDATION", "B4Work can't read backups from that private folder.");
   }
 
   if (!isReadableDirectoryAccess(realAbs)) {
@@ -584,28 +637,29 @@ export function assertInsideRoot(root: string, candidate: string): string {
   return abs;
 }
 
-/** Reject any symbolic link anywhere along the path from `root` to `targetPath`. */
+/** Reject any symbolic link anywhere along the path from `root` to `targetPath` (including dangling links). */
 export function assertNoSymlinkSegments(root: string, targetPath: string): void {
+  const rootStat = lstatSync(root, { throwIfNoEntry: false });
+  if (rootStat?.isSymbolicLink()) {
+    throw new B4WorkError("VALIDATION", "Mirror root cannot be a symbolic link");
+  }
   const rel = relative(root, targetPath);
   if (rel.startsWith("..") || rel === "") {
-    if (existsSync(root) && lstatSync(root).isSymbolicLink()) {
-      throw new B4WorkError("VALIDATION", "Mirror root cannot be a symbolic link");
-    }
     return;
   }
   const segments = rel.split(sep).filter(Boolean);
   let cursor = root;
   for (const seg of segments) {
     cursor = join(cursor, seg);
-    if (existsSync(cursor)) {
-      const st = lstatSync(cursor);
-      if (st.isSymbolicLink()) {
-        throw new B4WorkError(
-          "VALIDATION",
-          `Refusing to follow symbolic link inside vault: ${relative(root, cursor)}`,
-        );
-      }
+    const st = lstatSync(cursor, { throwIfNoEntry: false });
+    if (!st) break;
+    if (st.isSymbolicLink()) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Refusing to follow symbolic link inside vault: ${relative(root, cursor)}`,
+      );
     }
+    if (!st.isDirectory()) break;
   }
 }
 
@@ -660,8 +714,9 @@ export function writeMirrorFileAtomic(root: string, relPath: string, content: st
   }
 
   try {
-    // Re-check target right before rename so no symlink race can redirect overwrite
-    if (existsSync(fullPath) && lstatSync(fullPath).isSymbolicLink()) {
+    // Re-check target right before rename so no symlink (including dangling) can redirect overwrite
+    const targetStat = lstatSync(fullPath, { throwIfNoEntry: false });
+    if (targetStat?.isSymbolicLink()) {
       throw new B4WorkError("VALIDATION", `Target path is a symbolic link: ${relPath}`);
     }
     renameSync(tmpPath, fullPath);

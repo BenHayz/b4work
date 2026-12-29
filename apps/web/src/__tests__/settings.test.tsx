@@ -1226,13 +1226,91 @@ describe("Settings", () => {
     await card.findByText("1 file belongs to an item that this B4Work doesn't have.");
     expect(card.queryByRole("button", { name: "Add the pages" })).toBeNull();
 
-    // Multiple diverged files show Overwrite all and clear the list in one click
+    // Multiple diverged files show Overwrite all scoped strictly to changedFiles and clear the list in one click
     const overwriteAll = card.getByRole("button", { name: "Overwrite all" });
     fireEvent.click(overwriteAll);
     await waitFor(() =>
-      expect(writeFolder).toHaveBeenLastCalledWith("~/Notes", { overwriteDirty: true }),
+      expect(writeFolder).toHaveBeenLastCalledWith("~/Notes", {
+        overwriteDirty: true,
+        onlyFiles: ["Pages/Plan-11111111.md", "Pages/Notes-22222222.md"],
+      }),
     );
     await waitFor(() => expect(card.queryByText("Pages/Plan-11111111.md")).toBeNull());
+  });
+
+  it("scopes Overwrite all on dirty Markdown folder files to onlyFiles without clearing unresolved conflicts", async () => {
+    vi.spyOn(api, "getVaultMirrorConfig").mockResolvedValue({ dir: "~/Notes" });
+    const writeFolder = vi.spyOn(api, "exportVaultMirror").mockImplementation(
+      async (_dir, options) =>
+        ({
+          result: {
+            targetDir: "~/Notes",
+            dryRun: options?.dryRun ?? false,
+            pagesWritten: options?.onlyFiles?.length ?? 1,
+            itemsWritten: 0,
+            filesCopied: 0,
+            totalFiles: options?.onlyFiles?.length ?? 1,
+            preservedDirtyFiles: options?.overwriteDirty
+              ? []
+              : ["Pages/Dirty-A.md", "Pages/Dirty-B.md", "Pages/Conflict-C.md"],
+            skippedForeignFiles: [],
+            removedStaleFiles: [],
+            renamedFiles: [],
+            unknownPageFiles: [],
+            unknownItemFiles: [],
+          },
+        }) as unknown as Awaited<ReturnType<typeof api.exportVaultMirror>>,
+    );
+    vi.spyOn(api, "importVaultMirror").mockImplementation(
+      async (_dir, options) =>
+        ({
+          result: {
+            sourceDir: "~/Notes",
+            dryRun: options?.dryRun ?? false,
+            pagesUpdated: 0,
+            pagesCreated: 0,
+            itemsUpdated: 0,
+            filesAdded: 0,
+            unchanged: 0,
+            skipped: 0,
+            conflicts: [{ file: "Pages/Conflict-C.md", reason: "Changed twice" }],
+            unknownPageFiles: [],
+            unknownItemFiles: [],
+            warnings: [],
+            batchId: null,
+          },
+        }) as unknown as Awaited<ReturnType<typeof api.importVaultMirror>>,
+    );
+
+    openSettings("data");
+    const card = within(await screen.findByRole("region", { name: "Markdown folder" }));
+
+    // 1. Write files surfaces 3 dirty files
+    fireEvent.click(await card.findByRole("button", { name: "Write files" }));
+    await card.findByText("Pages/Dirty-A.md");
+    expect(card.getByText("Pages/Dirty-B.md")).toBeTruthy();
+    expect(card.getByText("Pages/Conflict-C.md")).toBeTruthy();
+
+    // 2. Bringing in Pages/Conflict-C.md moves it into the unresolved conflicts list,
+    // leaving 2 dirty files (Dirty-A, Dirty-B) alongside 1 unresolved conflict (Conflict-C)
+    fireEvent.click(card.getByRole("button", { name: "Bring in: Pages/Conflict-C.md" }));
+    await card.findByText("Changed twice");
+    expect(card.getByText("Pages/Dirty-A.md")).toBeTruthy();
+    expect(card.getByText("Pages/Dirty-B.md")).toBeTruthy();
+
+    // 3. Clicking Overwrite all on the dirty list MUST pass onlyFiles: [Dirty-A, Dirty-B]
+    // and MUST preserve the unresolved conflict (Conflict-C) untouched
+    fireEvent.click(card.getByRole("button", { name: "Overwrite all" }));
+    await waitFor(() =>
+      expect(writeFolder).toHaveBeenLastCalledWith("~/Notes", {
+        overwriteDirty: true,
+        onlyFiles: ["Pages/Dirty-A.md", "Pages/Dirty-B.md"],
+      }),
+    );
+    await waitFor(() => expect(card.queryByText("Pages/Dirty-A.md")).toBeNull());
+    expect(card.queryByText("Pages/Dirty-B.md")).toBeNull();
+    expect(card.getByText("Pages/Conflict-C.md")).toBeTruthy();
+    expect(card.getByText("Changed twice")).toBeTruthy();
   });
 
   it("writes a page about every week for those who want it", async () => {
