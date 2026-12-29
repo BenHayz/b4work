@@ -1,5 +1,6 @@
 import {
   type BootstrapActiveCycle,
+  type BootstrapSpaceProject,
   cleanLine,
   type FieldDefinition,
   type Label,
@@ -121,6 +122,48 @@ export class Names {
 
   cycleName(id: string | null): string | undefined {
     return this.cycles.find((cycle) => cycle.id === id)?.name;
+  }
+
+  projectsFor(space: SpaceWithMeta | undefined): BootstrapSpaceProject[] {
+    if (space) return [...(space.projects ?? [])];
+    return this.spaces.flatMap((entry) => entry.projects ?? []);
+  }
+
+  project(id: string | null): BootstrapSpaceProject | undefined {
+    if (!id) return undefined;
+    for (const entry of this.spaces) {
+      const found = entry.projects?.find((project) => project.id === id);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  projectName(id: string | null): string | undefined {
+    return this.project(id)?.name;
+  }
+
+  /** Finds a project by ID, slug, or name in `space` (or across accessible Spaces if clear). */
+  findProject(space: SpaceWithMeta | undefined, given: string): BootstrapSpaceProject {
+    const projects = this.projectsFor(space);
+    const byId = projects.filter((project) => isId(project.id, given));
+    if (byId.length === 1 && byId[0]) return byId[0];
+    if (byId.length > 1) {
+      throw new Error(`Several projects match "${given}". Use more characters of the ID.`);
+    }
+    const matched = projects.filter(
+      (project) => project.slug === given || isNamed(project.name, given),
+    );
+    if (new Set(matched.map((project) => project.spaceId)).size > 1) {
+      throw new Error(`Several Spaces have a project called "${given}". Say which Space you mean.`);
+    }
+    const found = matched.find((project) => project.archivedAt === null) ?? matched[0];
+    if (found) return found;
+    throw notFound(
+      "project",
+      given,
+      projects.filter((project) => project.archivedAt === null).map((project) => project.name),
+      space ? ` in ${space.space.name}` : "",
+    );
   }
 
   async findSpace(given: string): Promise<SpaceWithMeta> {

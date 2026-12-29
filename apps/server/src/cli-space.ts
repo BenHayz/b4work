@@ -2,8 +2,10 @@ import {
   formatHumanDateKey,
   getLocalDateKey,
   type Item,
+  PROJECT_STATUS_LABELS,
   type ProjectSummary,
   type ProjectsOverviewResponse,
+  type ProjectWithProgress,
   type Space,
   type SpaceOverview,
   type SpaceWithMeta,
@@ -39,6 +41,7 @@ export interface SpaceCommandArgs extends CliConnectionArgs {
 export type ProjectsSortBy = "target" | "activity" | "name";
 
 export interface ProjectsCommandArgs extends CliConnectionArgs {
+  space?: string;
   sort?: ProjectsSortBy;
   includeAll?: boolean;
   json?: boolean;
@@ -76,9 +79,45 @@ export function runSpaceCommand(args: SpaceCommandArgs): Promise<number> {
   });
 }
 
-/** Lists all projects (or all Spaces with `--all`) with progress, target date, and last activity. */
+/** Lists all projects (or all Spaces with `--all`, or one Space's projects with `--space`). */
 export function runProjectsCommand(args: ProjectsCommandArgs): Promise<number> {
   return runWithCliApi(args, async (api) => {
+    if (args.space) {
+      const { spaces } = await api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces");
+      const spaceId = findSpaceId(spaces, args.space);
+      const spaceName = spaces.find(({ space }) => space.id === spaceId)?.space.name ?? args.space;
+      const { projects: rawProjects } = await api.get<{ projects: ProjectWithProgress[] }>(
+        `/api/spaces/${spaceId}/projects`,
+        { includeArchived: args.includeAll ? "true" : undefined },
+      );
+      const projects = args.sort ? sortSpaceProjects(rawProjects, args.sort) : rawProjects;
+      const todayKey = getLocalDateKey(new Date());
+      if (args.json) {
+        return toJson({ source: api.source, spaceId, projects });
+      }
+      if (projects.length === 0) {
+        return `Projects in ${spaceName} (0)\n  (none)\n`;
+      }
+      const lines = [`Projects in ${spaceName} (${projects.length})`];
+      for (const entry of projects) {
+        const parts: string[] = [PROJECT_STATUS_LABELS[entry.project.status]];
+        const progress = describeProjectProgress(entry.doneItems, entry.totalItems);
+        if (progress) parts.push(progress);
+        parts.push(countOf(entry.openItems, "open item"));
+        if (entry.project.targetDate) {
+          const target = describeTargetDate(entry.project.targetDate, todayKey, { style: "short" });
+          parts.push(target.label);
+          if ((entry.dueAfterTargetCount ?? 0) > 0) {
+            parts.push(describeItemsDueAfterTarget(entry.dueAfterTargetCount ?? 0));
+          }
+        }
+        if (entry.project.archivedAt) parts.push("archived");
+        lines.push(
+          `  - [${entry.project.id.slice(0, 6)}] ${entry.project.name}: ${parts.join(" · ")}`,
+        );
+      }
+      return `${lines.join("\n")}\n`;
+    }
     const response = await api.get<ProjectsOverviewResponse>("/api/projects", {
       includeAll: args.includeAll ? "true" : undefined,
     });
@@ -88,6 +127,41 @@ export function runProjectsCommand(args: ProjectsCommandArgs): Promise<number> {
     }
     return describeProjectsList(sorted, response.dateKey, Boolean(args.includeAll));
   });
+}
+
+function sortSpaceProjects(
+  projects: readonly ProjectWithProgress[],
+  sortBy: ProjectsSortBy,
+): ProjectWithProgress[] {
+  const list = [...projects];
+  const indexById = new Map(projects.map((p, idx) => [p.project.id, idx]));
+  if (sortBy === "name") {
+    return list.sort((a, b) => a.project.name.localeCompare(b.project.name));
+  }
+  if (sortBy === "activity") {
+    return list.sort((a, b) => {
+      const aTs = a.project.updatedAt ?? "";
+      const bTs = b.project.updatedAt ?? "";
+      if (aTs !== bTs) return aTs.localeCompare(bTs);
+      return (indexById.get(a.project.id) ?? 0) - (indexById.get(b.project.id) ?? 0);
+    });
+  }
+  return list.sort((a, b) => {
+    const aTarget = a.project.targetDate;
+    const bTarget = b.project.targetDate;
+    if (aTarget && bTarget && aTarget !== bTarget) return aTarget.localeCompare(bTarget);
+    if (aTarget && !bTarget) return -1;
+    if (!aTarget && bTarget) return 1;
+    return (indexById.get(a.project.id) ?? 0) - (indexById.get(b.project.id) ?? 0);
+  });
+}
+
+function projectSummaryKey(p: ProjectSummary): string {
+  return p.project ? `project:${p.project.id}` : `space:${p.space.id}`;
+}
+
+function projectDisplayName(p: ProjectSummary): string {
+  return p.project ? p.project.name : p.space.name;
 }
 
 function sortProjects(
@@ -100,14 +174,16 @@ function sortProjects(
     return list;
   }
   if (sortBy === "name") {
-    return list.sort((a, b) => a.space.name.localeCompare(b.space.name));
+    return list.sort((a, b) => projectDisplayName(a).localeCompare(projectDisplayName(b)));
   }
-  const indexById = new Map(projects.map((p, idx) => [p.space.id, idx]));
+  const indexByKey = new Map(projects.map((p, idx) => [projectSummaryKey(p), idx]));
   return list.sort((a, b) => {
     const aTs = a.lastActivityAt ?? "";
     const bTs = b.lastActivityAt ?? "";
     if (aTs !== bTs) return aTs.localeCompare(bTs);
-    return (indexById.get(a.space.id) ?? 0) - (indexById.get(b.space.id) ?? 0);
+    return (
+      (indexByKey.get(projectSummaryKey(a)) ?? 0) - (indexByKey.get(projectSummaryKey(b)) ?? 0)
+    );
   });
 }
 
@@ -131,6 +207,9 @@ function describeProjectsList(
   const lines = [`${heading} (${projects.length})`];
   for (const project of projects) {
     const parts: string[] = [];
+    if (project.project) {
+      parts.push(PROJECT_STATUS_LABELS[project.project.status]);
+    }
     const progress = describeProjectProgress(project.doneItems, project.totalItems);
     if (progress) parts.push(progress);
     parts.push(countOf(project.openItems, "open item"));
@@ -147,7 +226,10 @@ function describeProjectsList(
       }
     }
     parts.push(formatActivityDate(project.lastActivityAt, todayKey));
-    lines.push(`  - ${project.space.name}: ${parts.join(" · ")}`);
+    const label = project.project
+      ? `[${project.project.id.slice(0, 6)}] ${project.project.name} (${project.space.name})`
+      : project.space.name;
+    lines.push(`  - ${label}: ${parts.join(" · ")}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -200,6 +282,19 @@ function describeOverview(overview: SpaceOverview): string {
     ...section(
       "In the last 7 days",
       describeWork(overview.last7Days.total).map((words) => `  ${words}`),
+    ),
+    ...section(
+      "Projects",
+      (overview.projects ?? []).map((entry) => {
+        const parts = [
+          PROJECT_STATUS_LABELS[entry.project.status],
+          describeProjectProgress(entry.doneItems, entry.totalItems),
+          entry.project.targetDate
+            ? describeTargetDate(entry.project.targetDate, todayKey, { style: "short" }).label
+            : null,
+        ].filter((part): part is string => Boolean(part));
+        return `  - [${entry.project.id.slice(0, 6)}] ${entry.project.name}: ${parts.join(" · ")}`;
+      }),
     ),
     ...section(
       "Cycles",

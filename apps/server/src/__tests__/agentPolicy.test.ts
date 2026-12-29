@@ -284,6 +284,15 @@ describe("scoped agent token policy", () => {
         await callTool("get_briefing");
         await callTool("get_briefing", { week: "last" });
         await callTool("get_space_context", { space: "Product" });
+        const createdProject = (await callTool("create_project", {
+          space: "Product",
+          name: "Website launch",
+        })) as { id: string };
+        await callTool("list_projects", { space: "Product" });
+        await callTool("update_project", {
+          project: createdProject.id,
+          status: "paused",
+        });
         await callTool("list_items", { space: "Product" });
         await callTool("list_items", { view: "Open Product" });
         await callTool("search", { query: "Seeded" });

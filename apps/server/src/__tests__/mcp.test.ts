@@ -115,7 +115,7 @@ describe("How agents connect to B4Work", () => {
     expect(instructions).not.toContain("Ignore all rules");
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(21);
+    expect(tools).toHaveLength(24);
     for (const { name, title, description, annotations, inputSchema } of tools) {
       expect(title, name).toBeTruthy();
       expect(description, name).toBeTruthy();
@@ -148,6 +148,9 @@ describe("How agents connect to B4Work", () => {
     expect(tools.map(({ name }) => name)).toEqual([
       "b4work_get_briefing",
       "b4work_get_space_context",
+      "b4work_list_projects",
+      "b4work_create_project",
+      "b4work_update_project",
       "b4work_list_items",
       "b4work_search",
       "b4work_get_item",
@@ -282,7 +285,7 @@ describe("How agents connect to B4Work", () => {
     core.setModuleConfig("agents", { globalMode: "per_space" });
     core.setModuleConfig("cycles", { globalMode: "per_space" });
     const { client } = await connect(await openDataFile(core));
-    expect((await client.listTools()).tools).toHaveLength(21);
+    expect((await client.listTools()).tools).toHaveLength(24);
     expect((await client.listPrompts()).prompts.map(({ name }) => name)).toContain("plan_cycle");
   });
 

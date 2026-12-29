@@ -159,7 +159,7 @@ describe("Wave 21B & 21C (v1.4.0) Agent Playbooks, Links, Habits 12w & Metrics I
       const mdFile = readFileSync(itemAbs, "utf8");
       expect(mdFile).toContain("b4work_links:");
       expect(mdFile).toContain("[pr] PR #42 | https://github.com/org/repo/pull/42");
-      expect(manifestRaw.files[itemRel as string].fmVersion).toBe(4);
+      expect(manifestRaw.files[itemRel as string].fmVersion).toBe(5);
 
       // Modify link in vault markdown & import back
       const updatedMd = mdFile.replace(

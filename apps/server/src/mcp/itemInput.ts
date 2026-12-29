@@ -131,6 +131,7 @@ const planSubtaskShape = {
   status: name().optional(),
   priority: priority().optional(),
   labels: listOf(name(), 20).optional(),
+  project: name().optional().describe("Project name or ID in the Space"),
   cycle: name().optional(),
   scheduledFor: dayOrTime()
     .optional()
@@ -184,6 +185,7 @@ export function createItemInput(maxPlanItems = 25) {
     status: name().optional(),
     priority: priority().optional(),
     labels: listOf(name(), 20).optional(),
+    project: name().optional().describe("Project name or ID in the Space"),
     cycle: name().optional(),
     scheduledFor: dayOrTime()
       .optional()
@@ -254,6 +256,10 @@ export function updateItemInput(maxItems: number) {
     addLabels: listOf(name(), 20).optional(),
     removeLabels: listOf(name(), 20).optional(),
     labels: listOf(name(), 20).optional().describe("Replaces all labels"),
+    project: name()
+      .nullable()
+      .optional()
+      .describe("Project name or ID in the Space, or null to clear"),
     cycle: name().nullable().optional(),
     scheduledFor: dayOrTime()
       .nullable()
@@ -324,6 +330,7 @@ async function toPayload(
     labels,
     addLabels: _add,
     removeLabels: _remove,
+    project,
     cycle,
     dueOn,
     waitingOn,
@@ -341,11 +348,18 @@ async function toPayload(
     if (!checked.ok) throw new Error(checked.error);
     validatedRepeatRule = checked.value;
   }
+  const projectId =
+    project === null
+      ? null
+      : project !== undefined
+        ? names.findProject(space, project).id
+        : undefined;
   return {
     ...rest,
     ...(validatedRepeatRule !== undefined ? { repeatRule: validatedRepeatRule } : {}),
     statusId: status && names.findStatus(space, status, forSubtask).id,
     labelIds: labels?.map((label) => names.findLabel(space, label).id),
+    ...(projectId !== undefined ? { projectId } : {}),
     cycleId: cycle && names.findCycle(space, cycle).id,
     dueAt: dueOn && `${dueOn}T23:59:59.000Z`,
     waitingOn: waitingOn && toWaitingOn(waitingOn),
@@ -452,6 +466,7 @@ async function resolvePlanBlockers(
 async function toCreatePlanCommand(
   rawEntries: readonly PlanItemInputEntry[],
   defaultSpaceName: string | undefined,
+  defaultProjectName: string | undefined,
   names: Names,
   api: AgentApi,
   maxPlanItems: number,
@@ -516,6 +531,10 @@ async function toCreatePlanCommand(
 
   const resolvedDefaultSpace =
     defaultSpaceName !== undefined ? await names.findSpace(defaultSpaceName) : undefined;
+  const resolvedDefaultProject =
+    defaultProjectName !== undefined
+      ? names.findProject(resolvedDefaultSpace, defaultProjectName)
+      : undefined;
 
   const resolvedItems = [];
   for (let i = 0; i < assigned.length; i += 1) {
@@ -524,16 +543,31 @@ async function toCreatePlanCommand(
     try {
       const parent = entry.parentId !== undefined ? await findItem(api, entry.parentId) : null;
       const requestedSpace =
-        entry.space !== undefined ? await names.findSpace(entry.space) : resolvedDefaultSpace;
+        entry.space !== undefined
+          ? await names.findSpace(entry.space)
+          : (resolvedDefaultSpace ??
+            (resolvedDefaultProject ? names.space(resolvedDefaultProject.spaceId) : undefined));
       if (parent && requestedSpace && requestedSpace.space.id !== parent.spaceId) {
         throw new Error(crossSpaceSubtaskMessage(parent.spaceId, names));
       }
+      const effectiveProjectName = entry.project ?? defaultProjectName;
+      const inferredSpaceFromProject =
+        !requestedSpace && !parent && effectiveProjectName !== undefined
+          ? names.space(names.findProject(undefined, effectiveProjectName).spaceId)
+          : undefined;
       const space =
-        entry.space === undefined && parent ? names.space(parent.spaceId) : requestedSpace;
+        entry.space === undefined && parent
+          ? names.space(parent.spaceId)
+          : (requestedSpace ?? inferredSpaceFromProject);
       const { key, links, blockedBy, subtasks, space: _space, ...rest } = entry;
       const { title: cleanTitle, meta } = extractTitleAndMetaLinks(rest.title, links);
       const payload = await toPayload(
-        { ...rest, title: cleanTitle, blockedBy: undefined },
+        {
+          ...rest,
+          ...(effectiveProjectName !== undefined ? { project: effectiveProjectName } : {}),
+          title: cleanTitle,
+          blockedBy: undefined,
+        },
         space,
         names,
         api,
@@ -596,10 +630,10 @@ export async function toCreateCommand(
   if (items !== undefined) {
     assertOnly(
       input,
-      ["items", "space"],
-      "When using items, put each item's fields inside items (only space can also be set at the top level)",
+      ["items", "space", "project"],
+      "When using items, put each item's fields inside items (only space and project can also be set at the top level)",
     );
-    return toCreatePlanCommand(items, input.space, names, api, maxPlanItems);
+    return toCreatePlanCommand(items, input.space, input.project, names, api, maxPlanItems);
   }
   if (copyOf !== undefined) {
     assertOnly(
@@ -617,10 +651,25 @@ export async function toCreateCommand(
   if (parent && requestedSpace && requestedSpace.space.id !== parent.spaceId) {
     throw new Error(crossSpaceSubtaskMessage(parent.spaceId, names));
   }
-  const space = input.space === undefined ? names.space(parent?.spaceId ?? null) : requestedSpace;
+  const inferredSpaceFromProject =
+    input.space === undefined && !parent && input.project !== undefined
+      ? names.space(names.findProject(undefined, input.project).spaceId)
+      : undefined;
+  const space =
+    input.space === undefined
+      ? (names.space(parent?.spaceId ?? null) ?? inferredSpaceFromProject)
+      : requestedSpace;
 
   if (template !== undefined) {
-    const fromTemplate = ["template", "title", "space", "status", "cycle", "scheduledFor"];
+    const fromTemplate = [
+      "template",
+      "title",
+      "space",
+      "project",
+      "status",
+      "cycle",
+      "scheduledFor",
+    ];
     assertOnly(
       input,
       [...fromTemplate, "dueOn", "waitingOn", "waitingNote"],
@@ -650,6 +699,7 @@ export async function toCreateCommand(
     const { template: _t, copyOf: _c, items: _i, ...singleItem } = input;
     return toCreatePlanCommand(
       [{ ...singleItem, title, subtasks }],
+      undefined,
       undefined,
       names,
       api,
@@ -852,7 +902,9 @@ export async function toUpdateCommands(
   if (single.length > 0) {
     throw new Error(`These can only be changed for one item at a time: ${single.join(", ")}.`);
   }
-  const hasNames = Boolean(changes.status ?? changes.cycle ?? changes.addLabels ?? removeLabels[0]);
+  const hasNames = Boolean(
+    changes.status ?? changes.project ?? changes.cycle ?? changes.addLabels ?? removeLabels[0],
+  );
   const groups = new Map<
     string,
     { space: SpaceWithMeta | undefined; forSubtask: boolean; ids: string[] }

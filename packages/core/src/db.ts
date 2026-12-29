@@ -1625,6 +1625,40 @@ const MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    id: 28,
+    namespace: "core",
+    name: "space_projects",
+    // First-class Projects inside any Space (Space -> optional Project -> Item -> Subtask).
+    sql: `
+      CREATE TABLE projects (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '#6366f1',
+        status TEXT NOT NULL DEFAULT 'active'
+          CHECK (status IN ('planned', 'active', 'paused', 'done', 'canceled')),
+        target_date TEXT,
+        position TEXT NOT NULL DEFAULT 'aV',
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        version INTEGER NOT NULL DEFAULT 1,
+        archived_at TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_projects_space_pos
+        ON projects(space_id, position) WHERE deleted_at IS NULL;
+      CREATE UNIQUE INDEX idx_projects_space_slug
+        ON projects(space_id, slug) WHERE deleted_at IS NULL;
+
+      ALTER TABLE items ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+      CREATE INDEX idx_items_project
+        ON items(project_id) WHERE deleted_at IS NULL;
+    `,
+  },
 ];
 
 export class SqliteConnection {

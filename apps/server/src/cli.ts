@@ -69,6 +69,7 @@ import { runCyclesCommand } from "./cli-cycles.ts";
 import { EMAIL_VALUE_FLAGS, runEmailCommand } from "./cli-email.ts";
 import { runHabitsCommand } from "./cli-habits.ts";
 import { helpText } from "./cli-help.ts";
+import { runEditCommand, runListCommand, runProjectCommand } from "./cli-projects.ts";
 import { type ProjectsSortBy, runProjectsCommand, runSpaceCommand } from "./cli-space.ts";
 import { runUpdateCommand } from "./cli-update.ts";
 import { createTerminalIo } from "./cliApi.ts";
@@ -564,14 +565,106 @@ async function main(): Promise<void> {
     const parsed = parseFlagsAndPositionals(
       args,
       "add",
-      new Set(["--db", "--port", "--host", "--space", "--priority"]),
+      new Set(["--db", "--port", "--host", "--space", "--project", "--priority"]),
       new Set(["--today", "--json"]),
     );
     const code = await runAddCommand({
       rawText: parsed.positionals.join(" "),
       spaceFlag: parsed.flags.get("--space"),
+      projectFlag: parsed.flags.get("--project"),
       todayFlag: parsed.bools.has("--today"),
       priorityFlag: parsed.flags.get("--priority"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "list") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "list",
+      new Set([
+        "--db",
+        "--port",
+        "--host",
+        "--space",
+        "--project",
+        "--status",
+        "--priority",
+        "--waiting",
+        "--limit",
+      ]),
+      new Set(["--done", "--all", "--json"]),
+    );
+    if (parsed.positionals.length > 0) {
+      throw new CliExitError(
+        1,
+        "Usage: b4work list [--space <name|none>] [--project <name|id|none>] [--status <status>] [--priority <level>] [--waiting <who>] [--done] [--all] [--limit <n>] [--json]",
+      );
+    }
+    const rawLimit = parsed.flags.get("--limit");
+    let limit: number | undefined;
+    if (rawLimit !== undefined) {
+      if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 200) {
+        throw new CliExitError(1, `Invalid --limit "${rawLimit}". Expected an integer 1..200.`);
+      }
+      limit = Number(rawLimit);
+    }
+    const code = await runListCommand({
+      space: parsed.flags.get("--space"),
+      project: parsed.flags.get("--project"),
+      status: parsed.flags.get("--status"),
+      priority: parsed.flags.get("--priority"),
+      waitingOn: parsed.flags.get("--waiting"),
+      done: parsed.bools.has("--done"),
+      all: parsed.bools.has("--all"),
+      limit,
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "edit") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "edit",
+      new Set([
+        "--db",
+        "--port",
+        "--host",
+        "--title",
+        "--space",
+        "--project",
+        "--status",
+        "--priority",
+        "--scheduled",
+        "--due",
+      ]),
+      new Set(["--clear-project", "--today", "--clear-scheduled", "--clear-due", "--json"]),
+    );
+    if (parsed.positionals.length !== 1) {
+      throw new CliExitError(
+        1,
+        'Usage: b4work edit <id> [--title "<text>"] [--space <name|none>] [--project <name|id|none> | --clear-project] [--status <status>] [--priority <level>] [--today | --scheduled YYYY-MM-DD | --clear-scheduled] [--due YYYY-MM-DD | --clear-due] [--json]',
+      );
+    }
+    const code = await runEditCommand({
+      idOrPrefix: parsed.positionals[0] ?? "",
+      title: parsed.flags.get("--title"),
+      space: parsed.flags.get("--space"),
+      project: parsed.flags.get("--project"),
+      clearProject: parsed.bools.has("--clear-project"),
+      status: parsed.flags.get("--status"),
+      priority: parsed.flags.get("--priority"),
+      today: parsed.bools.has("--today"),
+      scheduledFor: parsed.flags.get("--scheduled"),
+      clearScheduled: parsed.bools.has("--clear-scheduled"),
+      dueOn: parsed.flags.get("--due"),
+      clearDue: parsed.bools.has("--clear-due"),
       json: parsed.bools.has("--json"),
       ...buildCliConnArgs(parsed.flags),
     });
@@ -664,13 +757,13 @@ async function main(): Promise<void> {
     const parsed = parseFlagsAndPositionals(
       args,
       "projects",
-      new Set(["--db", "--port", "--host", "--sort"]),
+      new Set(["--db", "--port", "--host", "--space", "--sort"]),
       new Set(["--all", "--json"]),
     );
     if (parsed.positionals.length > 0) {
       throw new CliExitError(
         1,
-        "Usage: b4work projects [--sort target|activity|name] [--all] [--json]",
+        "Usage: b4work projects [--space <name>] [--sort target|activity|name] [--all] [--json]",
       );
     }
     const rawSort = parsed.flags.get("--sort");
@@ -683,8 +776,58 @@ async function main(): Promise<void> {
       throw new CliExitError(1, `Invalid --sort "${rawSort}". Use target, activity, or name.`);
     }
     const code = await runProjectsCommand({
+      space: parsed.flags.get("--space"),
       sort: rawSort as ProjectsSortBy | undefined,
       includeAll: parsed.bools.has("--all"),
+      json: parsed.bools.has("--json"),
+      ...buildCliConnArgs(parsed.flags),
+    });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (command === "project") {
+    const parsed = parseFlagsAndPositionals(
+      args,
+      "project",
+      new Set([
+        "--db",
+        "--port",
+        "--host",
+        "--space",
+        "--name",
+        "--status",
+        "--target-date",
+        "--description",
+        "--color",
+      ]),
+      new Set(["--clear-target-date", "--unarchive", "--json"]),
+    );
+    const [subcommand, ...rest] = parsed.positionals;
+    if (
+      (subcommand !== "add" &&
+        subcommand !== "edit" &&
+        subcommand !== "archive" &&
+        subcommand !== "unarchive" &&
+        subcommand !== "delete") ||
+      rest.length === 0
+    ) {
+      throw new CliExitError(
+        1,
+        'Usage: b4work project add "<name>" --space <space> [--status <status>] [--target-date YYYY-MM-DD] [--description "<text>"] [--color <#hex>]\n       b4work project edit <project> [--space <space>] [--name "<name>"] [--status <status>] [--target-date YYYY-MM-DD | --clear-target-date] [--description "<text>"] [--color <#hex>]\n       b4work project archive <project> [--space <space>] [--unarchive]\n       b4work project delete <project> [--space <space>]',
+      );
+    }
+    const code = await runProjectCommand({
+      action: subcommand,
+      target: rest.join(" "),
+      space: parsed.flags.get("--space"),
+      name: parsed.flags.get("--name"),
+      description: parsed.flags.get("--description"),
+      status: parsed.flags.get("--status"),
+      targetDate: parsed.flags.get("--target-date"),
+      clearTargetDate: parsed.bools.has("--clear-target-date"),
+      color: parsed.flags.get("--color"),
+      unarchive: parsed.bools.has("--unarchive"),
       json: parsed.bools.has("--json"),
       ...buildCliConnArgs(parsed.flags),
     });

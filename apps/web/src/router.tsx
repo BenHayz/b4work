@@ -63,6 +63,9 @@ const LazySettingsView = lazyRetry(() =>
 const LazySpaceView = lazyRetry(() =>
   import("./shell/SpaceView.tsx").then((m) => ({ default: m.SpaceView })),
 );
+const LazySpaceProjectView = lazyRetry(() =>
+  import("./projects/SpaceProjectView.tsx").then((m) => ({ default: m.SpaceProjectView })),
+);
 const LazyArchivedSpacesPage = lazyRetry(() =>
   import("./shell/ArchivedSpacesPage.tsx").then((m) => ({ default: m.ArchivedSpacesPage })),
 );
@@ -88,6 +91,7 @@ export function preloadRouteViews(): void {
     LazyHelpView.preload(),
     LazySettingsView.preload(),
     LazySpaceView.preload(),
+    LazySpaceProjectView.preload(),
     LazyArchivedSpacesPage.preload(),
     LazySpaceSettingsPage.preload(),
     LazyWeeklyReviewPage.preload(),
@@ -129,6 +133,8 @@ export async function preloadInitialRoute(
       tasks.push(LazyArchivedSpacesPage.preload());
     } else if (/^\/s\/[^/]+\/settings(?:\/|$)/.test(pathname)) {
       tasks.push(LazySpaceSettingsPage.preload());
+    } else if (/^\/s\/[^/]+\/p\/[^/]+\/?$/.test(pathname)) {
+      tasks.push(LazySpaceProjectView.preload(), preloadSpaceView("list"));
     } else if (/^\/s\/[^/]+\/?$/.test(pathname)) {
       const view = params.get("view") ?? undefined;
       tasks.push(LazySpaceView.preload(), preloadSpaceView(view));
@@ -695,6 +701,71 @@ function SpaceRoutePage() {
   );
 }
 
+function SpaceProjectRoutePage() {
+  const { slug, projectSlug } = useParams({ from: "/s/$slug/p/$projectSlug" });
+  const navigate = useNavigate();
+  const { bootstrap, openItem } = useShell();
+  const entry = bootstrap.spaces.find((s) => s.space.slug === slug);
+  if (!entry) return <SpaceNotFound />;
+  const project = (entry.projects ?? []).find((p) => p.slug === projectSlug);
+  if (!project) {
+    return (
+      <div className="mx-auto max-w-xl space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6">
+        <h1 className="text-lg font-semibold text-ink-primary">This project isn't here</h1>
+        <p className="text-sm text-ink-secondary">
+          It may have been renamed or deleted. You can check the Projects tab in {entry.space.name}{" "}
+          or restore it from the trash.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to="/s/$slug"
+            params={{ slug: entry.space.slug }}
+            search={{ view: "projects" }}
+            className={SECONDARY_BUTTON}
+          >
+            Back to {entry.space.name}
+          </Link>
+          <Link to="/activity" search={{ section: "trash" }} className={SECONDARY_BUTTON}>
+            Open the trash
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ErrorBoundary key={`${entry.space.id}:${project.id}`} label={project.name}>
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading project...</p>}>
+        <LazySpaceProjectView
+          key={project.id}
+          entry={entry}
+          project={project}
+          spaces={bootstrap.spaces}
+          labels={bootstrap.labels}
+          pins={bootstrap.pins}
+          hasActiveFocus={Boolean(bootstrap.activeFocusSession)}
+          dailyCapacityMinutes={bootstrap.dailyCapacityMinutes ?? null}
+          onProjectDeleted={() => {
+            void navigate({
+              to: "/s/$slug",
+              params: { slug: entry.space.slug },
+              search: { view: "projects" },
+            });
+          }}
+          onProjectRenamed={(nextSlug) => {
+            void navigate({
+              to: "/s/$slug/p/$projectSlug",
+              params: { slug: entry.space.slug, projectSlug: nextSlug },
+              replace: true,
+            });
+          }}
+          onOpenItem={openItem}
+        />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
 function SpaceSettingsRoutePage() {
   const { slug, section } = useParams({ from: "/s/$slug/settings/$section" });
   const { bootstrap } = useShell();
@@ -963,6 +1034,12 @@ const spaceRoute = createRoute({
   component: SpaceRoutePage,
 });
 
+const spaceProjectRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/s/$slug/p/$projectSlug",
+  component: SpaceProjectRoutePage,
+});
+
 const archivedSpacesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/spaces/archived",
@@ -1005,6 +1082,7 @@ const routeTree = rootRoute.addChildren([
   reviewRoute,
   archivedSpacesRoute,
   spaceRoute,
+  spaceProjectRoute,
   spaceSettingsRoute,
   spaceSettingsSectionRoute,
   ...moduleRoutes,

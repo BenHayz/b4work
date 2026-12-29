@@ -72,6 +72,7 @@ import { applyModulePatchReverse, applyPresetPatchReverse } from "./modules.ts";
 import { applyPageFieldMap, getPageRaw } from "./pages.ts";
 import { applyPageTemplatePatchReverse } from "./pageTemplates.ts";
 import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts";
+import { applyProjectFieldMap, applyProjectsOrderPatchReverse, getProjectRaw } from "./projects.ts";
 import { applySmartViewPatchReverse, getSmartView, normalizeSmartViewPatch } from "./smartViews.ts";
 import {
   applyFieldDefFieldMap,
@@ -331,6 +332,7 @@ export function listBatches(
   const itemSpaceById = new Map<string, string | null>();
   const commentSpaceById = new Map<string, string | null>();
   const pageSpaceById = new Map<string, string | null>();
+  const projectSpaceById = new Map<string, string | null>();
   const cycleSpaceById = new Map<string, string | null>();
   const labelSpaceById = new Map<string, string | null>();
   const habitSpaceById = new Map<string, string | null>();
@@ -402,6 +404,11 @@ export function listBatches(
       commentSpaceById,
     );
     loadSpaceMap(
+      collectIds("project"),
+      (ph) => `SELECT id, space_id FROM projects WHERE id IN (${ph})`,
+      projectSpaceById,
+    );
+    loadSpaceMap(
       collectIds("cycle"),
       (ph) => `SELECT id, space_id FROM cycles WHERE id IN (${ph})`,
       cycleSpaceById,
@@ -463,6 +470,12 @@ export function listBatches(
             ev.patchBefore?.spaceId === targetSpaceId ||
             ev.patchAfter?.spaceId === targetSpaceId
           );
+        }
+        if (ev.entityType === "project") {
+          return projectSpaceById.get(ev.entityId) === targetSpaceId;
+        }
+        if (ev.entityType === "projects") {
+          return ev.entityId === targetSpaceId;
         }
         if (ev.entityType === "cycle") return cycleSpaceById.get(ev.entityId) === targetSpaceId;
         if (ev.entityType === "label") return labelSpaceById.get(ev.entityId) === targetSpaceId;
@@ -991,6 +1004,24 @@ function undoEventRow(
         applyHabitsReorderReverse(ctx, patchBefore, patchAfter);
         break;
       }
+      case "project": {
+        const deletedAt = applyProjectPatchReverse(
+          ctx,
+          row.entity_id,
+          row.action,
+          patchBefore,
+          patchAfter,
+        );
+        if (deletedAt) {
+          reverseBefore = { deletedAt: null };
+          reverseAfter = { deletedAt };
+        }
+        break;
+      }
+      case "projects": {
+        applyProjectsOrderPatchReverse(ctx, patchBefore, patchAfter);
+        break;
+      }
       case "cycle": {
         const deletedAt = applyCyclePatchReverse(
           ctx,
@@ -1065,6 +1096,8 @@ function undoEventRow(
       item: "item",
       page: "page",
       space: "Space",
+      project: "project",
+      projects: "project order",
       status: "status",
       field_def: "custom field",
       habit: "habit",
@@ -1140,6 +1173,18 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         row.patch_before_json?.includes(id) &&
         !row.patch_after_json?.includes(id),
     );
+  const listItemsThatLostProject = () =>
+    others.filter((row) => {
+      if (row.action !== "item.updated") return false;
+      const beforeObj = row.patch_before_json
+        ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+        : null;
+      const afterObj = row.patch_after_json
+        ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+        : null;
+      return beforeObj?.projectId === id && afterObj?.projectId !== id;
+    });
+
   const listItemsThatLostCycle = () =>
     others.filter((row) => {
       if (row.action !== "item.updated") return false;
@@ -1362,6 +1407,19 @@ function listBroughtAlong(ctx: CoreContext, change: EventRow): EventRow[] {
         return others;
       }
       return listItemsThatLostIt();
+    case "project.deleted":
+      return listItemsThatLostProject();
+    case "project.restored":
+      return others.filter((row) => {
+        if (row.action !== "item.updated") return false;
+        const beforeObj = row.patch_before_json
+          ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+          : null;
+        const afterObj = row.patch_after_json
+          ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+          : null;
+        return afterObj?.projectId === id && beforeObj?.projectId !== id;
+      });
     case "cycle.deleted":
       return listItemsThatLostCycle();
     case "cycle.restored":
@@ -1764,10 +1822,10 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
       return `Detached ${countOf(detached, "subtask")} that moved to another Space`;
     }
   }
-  // An item is deleted after its subtasks, and a label, status or cycle after its items lost it
+  // An item is deleted after its subtasks, and a label, status, cycle, or project after its items lost it
   const isLast =
     first.summary.startsWith("Deleted subtask") ||
-    /^(Deleted (the )?(label|status|cycle) |Merged )/.test(last.summary);
+    /^(Deleted (the )?(label|status|cycle|project) |Merged )/.test(last.summary);
   if (isLast) return last.summary;
 
   // Exclude approval audit rows when real entity changes are present in the same batch
@@ -2345,6 +2403,15 @@ export function resolveEntitySpaceIds(
         | undefined;
       return row ? [row.space_id] : [];
     }
+    case "project": {
+      const row = ctx.conn.db.prepare("SELECT space_id FROM projects WHERE id = ?").get(entityId) as
+        | { space_id: string | null }
+        | undefined;
+      return row ? [row.space_id] : [];
+    }
+    case "projects": {
+      return entityId ? [entityId] : [];
+    }
     case "cycle": {
       const row = ctx.conn.db.prepare("SELECT space_id FROM cycles WHERE id = ?").get(entityId) as
         | { space_id: string | null }
@@ -2545,6 +2612,8 @@ function loadEntityRecordRaw(
       return (getPageRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
     case "space":
       return (getSpaceRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
+    case "project":
+      return (getProjectRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
     case "habit":
       return (getHabitRaw(ctx, entityId) as unknown as Record<string, unknown> | null) ?? null;
     case "cycle":
@@ -2791,6 +2860,7 @@ function findUserCreationProtection(
     if (
       hasRemaining("items", "item") ||
       hasRemaining("pages", "page") ||
+      hasRemaining("projects", "project") ||
       hasRemaining("habits", "habit") ||
       hasRemaining("cycles", "cycle")
     ) {
@@ -2812,6 +2882,7 @@ const SOFT_DELETE_CREATE_ACTIONS = new Set([
   "item.created",
   "page.created",
   "space.created",
+  "project.created",
   "habit.created",
   "cycle.created",
   "label.created",
@@ -2828,6 +2899,7 @@ const SOFT_DELETE_ACTIONS = new Set([
   "item.deleted",
   "page.deleted",
   "space.deleted",
+  "project.deleted",
   "habit.deleted",
   "cycle.deleted",
   "label.deleted",
@@ -2842,6 +2914,7 @@ const FIELD_PATCH_UPDATE_ACTIONS = new Set([
   "item.updated",
   "page.updated",
   "space.updated",
+  "project.updated",
   "habit.updated",
   "cycle.updated",
   "label.updated",
@@ -2857,6 +2930,7 @@ const FIELD_PATCH_UPDATE_ACTIONS = new Set([
   "item.restored",
   "page.restored",
   "space.restored",
+  "project.restored",
   "habit.restored",
   "cycle.restored",
 ]);
@@ -3163,19 +3237,21 @@ function planBatchEvent(
       };
     }
 
-    // Space settings are compared key-by-key so unrelated settings changes never conflict
-    if (row.entity_type === "space") {
+    // Space and Project settings are compared key-by-key so unrelated settings changes never conflict
+    if (row.entity_type === "space" || row.entity_type === "project") {
       const { settings: settingsBefore, ...beforeTop } = patchBefore;
       const { settings: settingsAfter, ...afterTop } = patchAfter;
       const settingsDiff = changedSettings(
         (settingsBefore ?? {}) as Record<string, unknown>,
         (settingsAfter ?? {}) as Record<string, unknown>,
       );
-      if (settingsDiff?.after.savedViews) {
-        settingsDiff.after.savedViews = readSavedViews(settingsDiff.after);
-      }
-      if (settingsDiff?.before.savedViews) {
-        settingsDiff.before.savedViews = readSavedViews(settingsDiff.before);
+      if (row.entity_type === "space") {
+        if (settingsDiff?.after.savedViews) {
+          settingsDiff.after.savedViews = readSavedViews(settingsDiff.after);
+        }
+        if (settingsDiff?.before.savedViews) {
+          settingsDiff.before.savedViews = readSavedViews(settingsDiff.before);
+        }
       }
       const revertableBefore: Record<string, unknown> = {};
       const revertableAfter: Record<string, unknown> = {};
@@ -3217,6 +3293,7 @@ function planBatchEvent(
         }
       }
 
+      const entitySpaceId = row.entity_type === "space" ? row.entity_id : meta.spaceId;
       const revCount = Object.keys(revertableAfter).length;
       if (revCount === 0 && conflictedKeys.length === 0) {
         return { kind: "already_reverted" };
@@ -3228,18 +3305,42 @@ function planBatchEvent(
             id: row.entity_id,
             entityType: row.entity_type,
             title: meta.title,
-            spaceId: row.entity_id,
+            spaceId: entitySpaceId,
             fields: conflictedKeys,
             partiallyReverted: false,
             reason: formatChangedSinceReason(meta.title, conflictedKeys, false),
           },
         };
       }
+      const nextVirtualPatch = (
+        top: Record<string, unknown>,
+        settingsPatch: unknown,
+      ): Record<string, unknown> => {
+        if (!settingsPatch || typeof settingsPatch !== "object") return top;
+        const mergedSettings: Record<string, unknown> = {
+          ...((current.settings ?? {}) as Record<string, unknown>),
+        };
+        for (const [sk, sv] of Object.entries(settingsPatch as Record<string, unknown>)) {
+          if (sv === null || sv === undefined) delete mergedSettings[sk];
+          else mergedSettings[sk] = sv;
+        }
+        return { ...top, settings: mergedSettings };
+      };
       if (conflictedKeys.length === 0 && alreadyRevertedFieldCount === 0) {
-        applyVirtualPatch(virtual, "space", row.entity_id, beforeTop);
+        applyVirtualPatch(
+          virtual,
+          row.entity_type,
+          row.entity_id,
+          nextVirtualPatch(beforeTop, settingsDiff?.before),
+        );
         return { kind: "revert_full" };
       }
-      applyVirtualPatch(virtual, "space", row.entity_id, revertableBefore);
+      applyVirtualPatch(
+        virtual,
+        row.entity_type,
+        row.entity_id,
+        nextVirtualPatch(revertableBefore, revertableBefore.settings),
+      );
       return {
         kind: "revert_partial",
         patchBefore: revertableBefore,
@@ -3250,7 +3351,7 @@ function planBatchEvent(
                 id: row.entity_id,
                 entityType: row.entity_type,
                 title: meta.title,
-                spaceId: row.entity_id,
+                spaceId: entitySpaceId,
                 fields: conflictedKeys,
                 partiallyReverted: true,
                 reason: formatChangedSinceReason(meta.title, conflictedKeys, true),
@@ -3290,15 +3391,24 @@ function planBatchEvent(
       }
     }
 
-    // Preserve Space <-> Status/Cycle/Label and Status <-> completedAt invariants on items
+    // Preserve Space <-> Status/Cycle/Label/Project and Status <-> completedAt invariants on items
     if (row.entity_type === "item") {
+      if (conflictedKeys.has("statusId") && revertableKeys.delete("spaceId")) {
+        conflictedKeys.add("spaceId");
+      }
+      if (conflictedKeys.has("projectId") && revertableKeys.delete("spaceId")) {
+        conflictedKeys.add("spaceId");
+      }
       if (conflictedKeys.has("spaceId")) {
-        for (const coupled of ["statusId", "cycleId", "labelIds"] as const) {
+        for (const coupled of ["statusId", "cycleId", "labelIds", "projectId"] as const) {
           if (revertableKeys.delete(coupled)) conflictedKeys.add(coupled);
         }
       }
-      if (conflictedKeys.has("statusId") && revertableKeys.delete("spaceId")) {
-        conflictedKeys.add("spaceId");
+      if (
+        (conflictedKeys.has("spaceId") || conflictedKeys.has("statusId")) &&
+        revertableKeys.delete("position")
+      ) {
+        alreadyRevertedKeys.add("position");
       }
       if (conflictedKeys.has("statusId") && revertableKeys.delete("completedAt")) {
         conflictedKeys.add("completedAt");
@@ -3516,6 +3626,48 @@ function planBatchEvent(
             title: "Habit order",
             spaceId: row.entity_id === "all" ? null : row.entity_id,
             reason: "Habit order changed again later, so it stays as it is",
+          },
+        };
+      }
+      return anyRevert ? { kind: "revert_full" } : { kind: "already_reverted" };
+    }
+  }
+
+  // 8c. Project reorder
+  if (row.action === "projects.reordered" && patchBefore && patchAfter) {
+    const beforePos =
+      patchBefore.positions && typeof patchBefore.positions === "object"
+        ? (patchBefore.positions as Record<string, unknown>)
+        : null;
+    const afterPos =
+      patchAfter.positions && typeof patchAfter.positions === "object"
+        ? (patchAfter.positions as Record<string, unknown>)
+        : null;
+    if (beforePos && afterPos) {
+      let anyRevert = false;
+      let anyConflict = false;
+      for (const [projectId, expectedAfter] of Object.entries(afterPos)) {
+        const project = getProjectRaw(ctx, projectId);
+        if (!project || project.deletedAt !== null) {
+          anyConflict = true;
+          continue;
+        }
+        const expectedBefore = beforePos[projectId];
+        if (project.position === expectedAfter) {
+          if (project.position !== expectedBefore) anyRevert = true;
+        } else if (project.position !== expectedBefore) {
+          anyConflict = true;
+        }
+      }
+      if (anyConflict) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "projects",
+            title: "Project order",
+            spaceId: row.entity_id,
+            reason: "Project order changed again later, so it stays as it is",
           },
         };
       }
@@ -4086,6 +4238,26 @@ function applyItemPatchReverse(
           effectiveBefore = {
             ...(effectiveBefore ?? patchAfter ?? {}),
             parentId: current.parentId,
+          };
+        }
+      }
+      const effectiveProjectId =
+        "projectId" in appliedPatch
+          ? (appliedPatch.projectId as string | null)
+          : (current.projectId ?? null);
+      if (typeof effectiveProjectId === "string" && effectiveProjectId) {
+        const project = getProjectRaw(ctx, effectiveProjectId);
+        const projectValid =
+          Boolean(project) &&
+          project?.deletedAt === null &&
+          targetSpaceId !== null &&
+          project?.spaceId === targetSpaceId;
+        if (!projectValid) {
+          appliedPatch.projectId = null;
+          effectiveAfter = appliedPatch;
+          effectiveBefore = {
+            ...(effectiveBefore ?? patchAfter ?? {}),
+            projectId: current.projectId ?? null,
           };
         }
       }
@@ -4803,6 +4975,80 @@ function applyHabitEntriesPatchReverse(
   return null;
 }
 
+function applyProjectPatchReverse(
+  ctx: CoreContext,
+  id: string,
+  action: string,
+  patchBefore: Record<string, unknown> | null,
+  patchAfter: Record<string, unknown> | null,
+): string | null {
+  const current = getProjectRaw(ctx, id);
+  if (!current) {
+    throw new B4WorkError("NOT_FOUND", "That project no longer exists.");
+  }
+  if (action === "project.created") {
+    if (current.deletedAt !== null) {
+      throw new B4WorkError("CONFLICT", "That project is already in the Trash.");
+    }
+    const deletedAt = ctx.nowIso();
+    applyProjectFieldMap(ctx, current, { deletedAt });
+    return deletedAt;
+  }
+  if (!patchBefore) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this because the previous state of the project wasn't saved.",
+    );
+  }
+  const isRestoringDeleted =
+    current.deletedAt !== null && "deletedAt" in patchBefore && patchBefore.deletedAt === null;
+  if (current.deletedAt !== null && !isRestoringDeleted) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't undo or redo a change on a deleted project. Restore it from Trash first.",
+    );
+  }
+  if (isRestoringDeleted && !ctx.getSpace(current.spaceId)) {
+    throw new B4WorkError(
+      "CONFLICT",
+      "Can't put this project back because its Space is in the Trash. Restore the Space first.",
+    );
+  }
+  if (isRestoringDeleted) {
+    const slugCollision = ctx.conn.db
+      .prepare(
+        "SELECT id FROM projects WHERE space_id = ? AND slug = ? AND deleted_at IS NULL AND id != ? LIMIT 1",
+      )
+      .get(current.spaceId, current.slug, current.id) as { id: string } | undefined;
+    if (slugCollision) {
+      throw new B4WorkError(
+        "CONFLICT",
+        `Can't put "${current.name}" back because another project in this Space already uses that address.`,
+      );
+    }
+  }
+  const { settings: settingsBefore, ...before } = patchBefore;
+  const { settings: settingsAfter, ...after } = patchAfter ?? {};
+  const settings =
+    settingsBefore !== undefined || settingsAfter !== undefined
+      ? changedSettings(
+          (settingsBefore ?? {}) as Record<string, unknown>,
+          (settingsAfter ?? {}) as Record<string, unknown>,
+        )
+      : null;
+  if (patchAfter) {
+    assertNoPatchConflict(current as unknown as Record<string, unknown>, after, current.name);
+    if (settings) {
+      assertNoPatchConflict(current.settings, settings.after, current.name);
+    }
+  }
+  applyProjectFieldMap(ctx, current, {
+    ...before,
+    ...(settings ? { settings: settings.before } : {}),
+  });
+  return null;
+}
+
 function applyCyclePatchReverse(
   ctx: CoreContext,
   id: string,
@@ -5205,6 +5451,8 @@ const ENTITY_NOUNS: Readonly<Record<string, string>> = {
   comment: "Comment",
   page: "Page",
   space: "Space",
+  project: "Project",
+  projects: "Projects",
   habit: "Habit",
   habits: "Habits",
   habit_entries: "Habit log",
@@ -5286,7 +5534,15 @@ function buildRedactedSummary(
   return `${noun} changed`;
 }
 
-const SNAPSHOT_ENTITY_TYPES = new Set(["item", "comment", "page", "space", "habit", "cycle"]);
+const SNAPSHOT_ENTITY_TYPES = new Set([
+  "item",
+  "comment",
+  "page",
+  "space",
+  "project",
+  "habit",
+  "cycle",
+]);
 
 /**
  * Permanently erases stored text/patches from a single history event while keeping the row,

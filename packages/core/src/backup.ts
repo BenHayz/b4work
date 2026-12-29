@@ -1600,6 +1600,7 @@ export function verifySqliteBackup(
 
     counts = {
       spaces: safeTableCount(db, tables, "spaces", "deleted_at IS NULL"),
+      projects: safeTableCount(db, tables, "projects", "deleted_at IS NULL"),
       items: safeTableCount(db, tables, "items", "deleted_at IS NULL"),
       pages: safeTableCount(db, tables, "pages", "deleted_at IS NULL"),
       habits: safeTableCount(db, tables, "habits", "deleted_at IS NULL"),
@@ -1650,6 +1651,7 @@ export interface WorkspaceJsonExport {
   pageTemplates: UserPageTemplate[];
   modules: ReturnType<B4WorkCore["listEffectiveModules"]>;
   spaces: ExportedSpace[];
+  projects?: ReturnType<B4WorkCore["listAllProjectsForExport"]>;
   labels: Label[];
   cycles: ReturnType<B4WorkCore["listAllCyclesForExport"]>;
   items: ReturnType<B4WorkCore["listItems"]>;
@@ -1686,6 +1688,7 @@ export function buildWorkspaceJsonExport(
   const spaces: ExportedSpace[] = core
     .listSpacesWithMeta()
     .map(({ modules: _modules, ...rest }) => rest);
+  const projects = core.listAllProjectsForExport();
   const labels = core.listAllLabelsForExport();
   const cycles = core.listAllCyclesForExport();
   const items = core
@@ -1708,6 +1711,7 @@ export function buildWorkspaceJsonExport(
     pageTemplates,
     modules: core.listEffectiveModules(),
     spaces,
+    projects,
     labels,
     cycles,
     items,
@@ -1759,6 +1763,15 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
         ? readSpaceTargetDate(entry.space.settings)
         : null;
       if (targetDate) lines.push(`- Target date: ${targetDate}`);
+      if (entry.projects && entry.projects.length > 0) {
+        const projList = entry.projects
+          .map(
+            (p) =>
+              `${p.name} (${p.status}${p.targetDate ? `, target ${p.targetDate}` : ""}${p.archivedAt ? ", archived" : ""})`,
+          )
+          .join(", ");
+        lines.push(`- Projects: ${projList}`);
+      }
       if (entry.space.repoPath) lines.push(`- Repo: \`${entry.space.repoPath}\``);
       const instr = readSpaceAgentInstructions(entry.space.settings);
       if (instr) {

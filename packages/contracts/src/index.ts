@@ -184,8 +184,14 @@ export {
   describeTargetDate,
   formatTargetDateLabel,
   INVALID_TARGET_DATE_MESSAGE,
+  isOpenProjectStatus,
   isProjectSpace,
+  NO_PROJECT_FILTER,
+  PROJECT_STATUS_LABELS,
+  PROJECT_STATUSES,
   PROJECT_UPCOMING_DAYS,
+  type ProjectStatusValue,
+  readProjectLeftAsItIsOn,
   readSpaceLeftAsItIsOn,
   readSpaceTargetDate,
   type TargetDateDescription,
@@ -1093,6 +1099,7 @@ export const ItemSchema = z.object({
   waitingNote: z.string().nullable(),
   agentRef: z.string().nullable(),
   repeatRule: RepeatRuleSchema.nullable(),
+  projectId: z.string().nullable().optional(),
   cycleId: z.string().nullable(),
   labelIds: z.array(z.string()),
   blockedByIds: z.array(z.string()),
@@ -1134,6 +1141,7 @@ export const CreateItemInputSchema = z.object({
   waitingNote: z.string().max(500).nullable().optional(),
   agentRef: z.string().max(500).nullable().optional(),
   repeatRule: RepeatRuleSchema.nullable().optional(),
+  projectId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
@@ -1167,6 +1175,7 @@ export const PlanSubtaskInputSchema = z.object({
   waitingNote: z.string().max(500).nullable().optional(),
   agentRef: z.string().max(500).nullable().optional(),
   repeatRule: RepeatRuleSchema.nullable().optional(),
+  projectId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
@@ -1267,6 +1276,7 @@ export const UpdateItemInputSchema = z.object({
   waitingNote: z.string().max(500).nullable().optional(),
   agentRef: z.string().max(500).nullable().optional(),
   repeatRule: RepeatRuleSchema.nullable().optional(),
+  projectId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   addLabelIds: z.array(z.string().min(1)).max(20).optional(),
@@ -1319,10 +1329,12 @@ export type ReorderItemsInput = z.infer<typeof ReorderItemsInputSchema>;
 export const BulkUpdateItemPatchSchema = z
   .object({
     spaceId: z.string().nullable().optional(),
+    parentId: z.string().nullable().optional(),
     statusId: z.string().nullable().optional(),
     priority: ItemPrioritySchema.optional(),
     waitingOn: WaitingOnSchema.nullable().optional(),
     waitingNote: z.string().max(500).nullable().optional(),
+    projectId: z.string().nullable().optional(),
     cycleId: z.string().nullable().optional(),
     addLabelIds: z.array(z.string().min(1)).max(20).optional(),
     removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
@@ -1375,6 +1387,7 @@ export const BulkUpdateItemsResultSchema = z.object({
   movedPagesCount: z.number().int().min(0).optional(),
   droppedLabels: z.array(z.string()).optional(),
   droppedCycles: z.array(z.string()).optional(),
+  droppedProjects: z.array(z.string()).optional(),
   detachedParents: z.array(z.string()).optional(),
   archivedCanceledCount: z.number().int().min(0).optional(),
   endedRepeatCount: z.number().int().min(0).optional(),
@@ -1394,6 +1407,7 @@ export type ArchiveDoneAge = z.infer<typeof ArchiveDoneAgeSchema>;
 export const ArchiveDoneItemsInputSchema = z.object({
   spaceId: z.string().min(1),
   statusId: z.string().min(1),
+  projectId: z.string().min(1).optional(),
   olderThan: ArchiveDoneAgeSchema,
   dateKey: DateKeySchema.optional(),
 });
@@ -1403,6 +1417,7 @@ export const ArchiveDoneItemsPreviewSchema = z.object({
   spaceId: z.string(),
   statusId: z.string(),
   statusName: z.string(),
+  projectId: z.string().nullable().optional(),
   dateKey: DateKeySchema,
   counts: z.object({
     week: z.number().int().min(0),
@@ -1486,6 +1501,7 @@ export const InstantiateItemTemplateInputSchema = z.object({
   templateId: z.string().min(1),
   title: z.string().trim().min(1).max(240).optional(),
   statusId: z.string().nullable().optional(),
+  projectId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
   scheduledFor: ScheduledForInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
@@ -1673,6 +1689,11 @@ export const UpcomingProjectTargetSchema = z.object({
   spaceName: z.string(),
   spaceSlug: z.string(),
   spaceColor: z.string(),
+  projectId: z.string().nullable().optional(),
+  projectName: z.string().nullable().optional(),
+  projectSlug: z.string().nullable().optional(),
+  projectColor: z.string().nullable().optional(),
+  projectStatus: z.enum(["planned", "active", "paused", "done", "canceled"]).nullable().optional(),
   targetDate: DateKeySchema,
   doneItems: z.number().int().min(0),
   totalItems: z.number().int().min(0),
@@ -2226,6 +2247,7 @@ export const ProposalDiffSummarySchema = z.object({
     "item",
     "page",
     "space",
+    "project",
     "status",
     "template",
     "label",
@@ -2624,6 +2646,119 @@ export const BackupOffsiteStatusSchema = z.object({
 });
 export type BackupOffsiteStatus = z.infer<typeof BackupOffsiteStatusSchema>;
 
+// ---------------------------------------------------------------------------
+// Projects inside Spaces (Space -> optional Project -> Item -> Subtask)
+// ---------------------------------------------------------------------------
+
+export const ProjectStatusSchema = z.enum(["planned", "active", "paused", "done", "canceled"]);
+export type ProjectStatus = z.infer<typeof ProjectStatusSchema>;
+
+export const ProjectSettingsPatchSchema = createSafeRecordSchema("settings").superRefine(
+  (val, ctx) => {
+    if (Object.hasOwn(val, "leftAsItIsOn")) {
+      const raw = val.leftAsItIsOn;
+      if (raw !== null && raw !== undefined) {
+        const parsed = DateKeySchema.safeParse(raw);
+        if (!parsed.success) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["leftAsItIsOn"],
+            message: "Expected YYYY-MM-DD",
+          });
+        }
+      }
+    }
+  },
+);
+
+export const ProjectSchema = z.object({
+  id: z.string(),
+  spaceId: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  color: z.string(),
+  status: ProjectStatusSchema,
+  targetDate: DateKeySchema.nullable(),
+  position: z.string(),
+  settings: z.record(z.string(), z.unknown()),
+  version: z.number().int(),
+  archivedAt: IsoTimestampSchema.nullable(),
+  deletedAt: IsoTimestampSchema.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Project = z.infer<typeof ProjectSchema>;
+
+export const ProjectWithProgressSchema = z.object({
+  project: ProjectSchema,
+  openItems: z.number().int().min(0),
+  doneItems: z.number().int().min(0),
+  totalItems: z.number().int().min(0),
+  inProgressItems: z.number().int().min(0),
+  dueAfterTargetCount: z.number().int().min(0).optional(),
+});
+export type ProjectWithProgress = z.infer<typeof ProjectWithProgressSchema>;
+
+export const CreateProjectInputSchema = z.object({
+  id: ExplicitEntityIdSchema.optional(),
+  spaceId: z.string().min(1),
+  name: z.string().trim().min(1).max(100),
+  description: z.string().max(2000).optional(),
+  color: z.string().trim().min(1).max(32).optional(),
+  status: ProjectStatusSchema.optional(),
+  targetDate: DateKeySchema.nullable().optional(),
+  position: OrderKeySchema.optional(),
+});
+export type CreateProjectInput = z.infer<typeof CreateProjectInputSchema>;
+
+export const UpdateProjectInputSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  description: z.string().max(2000).optional(),
+  color: z.string().trim().min(1).max(32).optional(),
+  status: ProjectStatusSchema.optional(),
+  targetDate: DateKeySchema.nullable().optional(),
+  position: OrderKeySchema.optional(),
+  archivedAt: IsoTimestampSchema.nullable().optional(),
+  settings: ProjectSettingsPatchSchema.optional(),
+  expectedVersion: z.number().int().positive().optional(),
+});
+export type UpdateProjectInput = z.infer<typeof UpdateProjectInputSchema>;
+
+export const DeleteProjectInputSchema = z.object({
+  id: z.string().min(1),
+});
+export type DeleteProjectInput = z.infer<typeof DeleteProjectInputSchema>;
+
+export const ReorderProjectsInputSchema = z.object({
+  spaceId: z.string().min(1),
+  ids: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(500)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate project IDs are not allowed"),
+});
+export type ReorderProjectsInput = z.infer<typeof ReorderProjectsInputSchema>;
+
+export const BootstrapSpaceProjectSchema = z.object({
+  id: z.string(),
+  spaceId: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  color: z.string(),
+  status: ProjectStatusSchema,
+  targetDate: DateKeySchema.nullable(),
+  position: z.string(),
+  version: z.number().int(),
+  archivedAt: IsoTimestampSchema.nullable(),
+  openItems: z.number().int().min(0),
+  doneItems: z.number().int().min(0),
+  totalItems: z.number().int().min(0),
+  inProgressItems: z.number().int().min(0),
+});
+export type BootstrapSpaceProject = z.infer<typeof BootstrapSpaceProjectSchema>;
+
 /** What is saved. Only "completed" counts from then on: until someone finishes it, the dates decide. */
 export const SavedCycleStatusSchema = z.enum(["upcoming", "active", "completed"]);
 /** Where a cycle is today. "overdue": its time is up, items in it are open, and nobody finished it. */
@@ -2745,6 +2880,7 @@ export const ItemGroupCountsSchema = z.object({
   waitingOn: z.record(z.string(), z.number().int().min(0)),
   schedule: z.record(z.string(), z.number().int().min(0)),
   cycle: z.record(z.string(), z.number().int().min(0)).optional(),
+  project: z.record(z.string(), z.number().int().min(0)).optional(),
 });
 export type ItemGroupCounts = z.infer<typeof ItemGroupCountsSchema>;
 
@@ -2769,6 +2905,7 @@ export const UpdatedWindowSchema = z.enum(["any", "today", "last_7d", "last_30d"
 export const ListItemsQuerySchema = z.object({
   idPrefix: ItemIdPrefixSchema.optional(),
   spaceId: commaList(z.string(), 100).optional(),
+  projectId: commaList(z.string().min(1), 100).optional(),
   cycleId: commaList(z.string().min(1), 100).optional(),
   labelId: commaList(z.string(), 100).optional(),
   noLabel: z.enum(["true", "false"]).optional(),
@@ -2893,6 +3030,7 @@ export const SearchQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
   offset: z.coerce.number().int().min(0).max(10_000).optional(),
   spaceId: commaList(z.string(), 100).optional(),
+  projectId: commaList(z.string().min(1), 100).optional(),
   entityType: z.enum(["all", "item", "page", "habit"]).optional(),
   status: z.enum(["all", "open", "done"]).optional(),
   statusGroup: commaList(StatusGroupSchema, 5).optional(),
@@ -2966,12 +3104,15 @@ export const SpaceWithMetaSchema = z.object({
   statuses: z.array(StatusSchema),
   modules: z.array(EffectiveModuleStateSchema),
   fieldDefinitions: z.array(FieldDefinitionSchema),
+  /** Active and archived Projects belonging to this Space. */
+  projects: z.array(BootstrapSpaceProjectSchema).optional(),
   /** Open ones, without subtasks, as in the list of the Space. */
   itemCount: z.number().int(),
   /** Completed top-level items (including archived completions, excluding canceled). */
   doneItemCount: z.number().int().min(0).optional(),
 });
 export type SpaceWithMeta = z.infer<typeof SpaceWithMetaSchema>;
+export type BootstrapSpaceEntry = SpaceWithMeta;
 
 export const PinEntityTypeSchema = z.enum(["item", "page", "smart_view"]);
 export type PinEntityType = z.infer<typeof PinEntityTypeSchema>;
@@ -3111,6 +3252,7 @@ export const SpaceSavedViewSchema = z.preprocess(
     waitingOn: z.array(WaitingOnFilterSchema).max(5).default([]),
     labelIds: FilterIdsSchema.default([]),
     noLabel: z.boolean().default(false),
+    projectIds: FilterIdsSchema.default([]),
     cycleIds: FilterIdsSchema.default([]),
     planned: z.array(PlannedWindowSchema).max(4).default([]),
     dueWindows: z.array(DueWindowSchema).max(6).default([]),
@@ -3219,6 +3361,7 @@ export const SmartViewFilterSchema = z.preprocess(
   upgradeSmartViewFilter,
   z.object({
     spaceIds: z.array(z.string().min(1).nullable()).max(100).default([]),
+    projectIds: FilterIdsSchema.optional(),
     statusGroups: z.array(StatusGroupSchema).max(5).default([]),
     priorities: z.array(ItemPrioritySchema).max(5).default([]),
     waitingOn: z
@@ -3561,12 +3704,17 @@ export const LaterReviewItemSchema = z.object({
 });
 export type LaterReviewItem = z.infer<typeof LaterReviewItemSchema>;
 
-/** A project Space that has open items, nothing in progress, nothing planned, and no recent activity. */
+/** A project Space or Space Project that has open items, nothing in progress, nothing planned, and no recent activity. */
 export const QuietProjectSchema = z.object({
   spaceId: z.string(),
   spaceName: z.string(),
   spaceSlug: z.string(),
   spaceColor: z.string(),
+  projectId: z.string().nullable().optional(),
+  projectName: z.string().nullable().optional(),
+  projectSlug: z.string().nullable().optional(),
+  projectColor: z.string().nullable().optional(),
+  projectStatus: ProjectStatusSchema.nullable().optional(),
   openItems: CountSchema,
   doneItems: CountSchema,
   totalItems: CountSchema,
@@ -3576,7 +3724,7 @@ export const QuietProjectSchema = z.object({
 });
 export type QuietProject = z.infer<typeof QuietProjectSchema>;
 
-/** One row in the all-projects overview across Spaces. */
+/** One row in the all-projects overview across Spaces (either a Space Project or a project Space). */
 export const ProjectSummarySchema = z.object({
   space: SpaceSchema.pick({
     id: true,
@@ -3586,6 +3734,16 @@ export const ProjectSummarySchema = z.object({
     color: true,
     template: true,
   }),
+  project: ProjectSchema.pick({
+    id: true,
+    slug: true,
+    name: true,
+    description: true,
+    color: true,
+    status: true,
+  })
+    .nullable()
+    .optional(),
   isProject: z.boolean(),
   targetDate: DateKeySchema.nullable(),
   openItems: CountSchema,
@@ -3770,6 +3928,7 @@ export interface BackupVerifyResult {
   schemaValid: boolean;
   counts: {
     spaces: number;
+    projects?: number;
     items: number;
     pages: number;
     habits: number;
@@ -3932,6 +4091,7 @@ export const WorkspaceImportPreviewSchema = z.object({
     spacesToCreate: z.number().int().min(0),
     labelsToCreate: z.number().int().min(0),
     fieldDefinitions: z.number().int().min(0).optional(),
+    projects: z.number().int().min(0).optional(),
     cycles: z.number().int().min(0).optional(),
     items: z.number().int().min(0),
     subtasks: z.number().int().min(0),
@@ -3998,6 +4158,7 @@ export const WorkspaceImportCommitResultSchema = z.object({
     spaces: z.number().int().min(0),
     labels: z.number().int().min(0),
     fieldDefinitions: z.number().int().min(0).optional(),
+    projects: z.number().int().min(0).optional(),
     cycles: z.number().int().min(0).optional(),
     items: z.number().int().min(0),
     subtasks: z.number().int().min(0),
@@ -4221,7 +4382,7 @@ export const ExtendFocusSessionInputSchema = z.object({
 });
 export type ExtendFocusSessionInput = z.infer<typeof ExtendFocusSessionInputSchema>;
 
-export const TrashEntityTypeSchema = z.enum(["item", "page", "space", "habit", "cycle"]);
+export const TrashEntityTypeSchema = z.enum(["item", "page", "space", "project", "habit", "cycle"]);
 export type TrashEntityType = z.infer<typeof TrashEntityTypeSchema>;
 
 export const TrashEntrySchema = z.object({
@@ -4383,6 +4544,8 @@ export const SpaceOverviewSchema = z.object({
   activeBlockerCounts: z.record(z.string(), CountSchema),
   activeBlockingCounts: z.record(z.string(), CountSchema),
   last7Days: MetricsSummarySchema.pick({ total: true, doneItems: true }),
+  /** Active projects belonging to this Space. */
+  projects: z.array(ProjectWithProgressSchema).optional(),
   /** All but the finished ones. */
   cycles: z.array(CycleWithProgressSchema),
   pages: z.array(LinkedPageSummarySchema),

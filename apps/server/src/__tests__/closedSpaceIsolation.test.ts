@@ -229,6 +229,20 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     endDate: "2026-12-27",
   });
 
+  // Space Projects
+  const openProject = core.createProject({
+    spaceId: open.id,
+    name: "Open Launch",
+    description: "Public launch project",
+    targetDate: "2026-12-29",
+  });
+  const closedProject = core.createProject({
+    spaceId: closed.id,
+    name: `${CANARY}-project`,
+    description: `Confidential ${CANARY} project notes`,
+    targetDate: "2026-12-29",
+  });
+
   // Old Later (105 days ago) + untouched Backlog (105 days ago)
   const openOldLater = core.createItem({
     spaceId: open.id,
@@ -627,6 +641,15 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
       includeCompleted: false,
     },
   });
+  const closedProjectView = core.createSmartView({
+    name: `Closed ${CANARY} Project View`,
+    filter: {
+      projectIds: [closedProject.id],
+      blockedState: "all",
+      dueWindow: "any",
+      includeCompleted: false,
+    },
+  });
   const personalView = core.createSmartView({
     name: `Personal ${PERSONAL_CANARY} No-Space View`,
     filter: {
@@ -660,6 +683,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
   core.togglePin({ entityType: "page", id: closedPage.id });
   core.togglePin({ entityType: "smart_view", id: closedSpaceView.id });
   core.togglePin({ entityType: "smart_view", id: closedLabelView.id });
+  core.togglePin({ entityType: "smart_view", id: closedProjectView.id });
   core.togglePin({ entityType: "item", id: personalItem.id });
   core.togglePin({ entityType: "page", id: personalPage.id });
   core.togglePin({ entityType: "smart_view", id: personalView.id });
@@ -807,6 +831,8 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     closedTemplate,
     openCycle,
     closedCycle,
+    openProject,
+    closedProject,
     openOldLater,
     closedOldLater,
     personalOldLater,
@@ -850,6 +876,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     openView,
     closedSpaceView,
     closedLabelView,
+    closedProjectView,
     mixedSpaceView,
     personalView,
     crossSpaceView,
@@ -958,6 +985,11 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/spaces/${env.open.id}/repo` },
         { path: `/api/spaces/${env.closed.id}/repo`, expectClosedRefusal: true },
       ],
+      "GET /api/spaces/:spaceId/projects": [
+        { path: `/api/spaces/${env.open.id}/projects` },
+        { path: `/api/spaces/${env.open.id}/projects?includeArchived=true` },
+        { path: `/api/spaces/${env.closed.id}/projects`, expectClosedRefusal: true },
+      ],
       "GET /api/cycles": [
         { path: "/api/cycles?includeCompleted=true" },
         { path: `/api/cycles?spaceId=${env.open.id}&includeCompleted=true` },
@@ -999,6 +1031,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           path: "/api/items?noLabel=true&planned=none&dueWindow=overdue,next_7d&estimate=none&includeCompleted=true",
         },
         { path: `/api/items?parentId=${env.closedItem.id}`, expectClosedRefusal: true },
+        { path: `/api/items?projectId=${env.closedProject.id}`, expectClosedRefusal: true },
         { path: `/api/items?cycleId=${env.closedCycle.id}`, expectClosedRefusal: true },
         { path: "/api/items?spaceId=null", expectNoSpaceRefusalInPerSpace: true },
       ],
@@ -1087,6 +1120,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/smart-views/${env.crossSpaceView.id}/items?date=2026-12-24` },
         { path: `/api/smart-views/${env.closedSpaceView.id}/items`, expectClosedRefusal: true },
         { path: `/api/smart-views/${env.closedLabelView.id}/items`, expectClosedRefusal: true },
+        { path: `/api/smart-views/${env.closedProjectView.id}/items`, expectClosedRefusal: true },
         { path: `/api/smart-views/${env.mixedSpaceView.id}/items`, expectClosedRefusal: true },
         {
           path: `/api/smart-views/${env.personalView.id}/items`,
@@ -1112,6 +1146,10 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         },
         { path: `/api/search?q=&labelId=${env.closedLabel.id}&includeArchived=true` },
         { path: `/api/search?q=${CANARY}&spaceId=${env.closed.id}`, expectClosedRefusal: true },
+        {
+          path: `/api/search?q=${CANARY}&projectId=${env.closedProject.id}`,
+          expectClosedRefusal: true,
+        },
         {
           path: `/api/search?q=${CANARY}&spaceId=${env.open.id},${env.closed.id}`,
           expectClosedRefusal: true,
@@ -1574,6 +1612,15 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           expectedError: closedErr,
         },
         {
+          name: "items.bulk_update Open with Closed patch.parentId",
+          method: "POST",
+          path: "/api/commands/items.bulk_update",
+          commandId: "items.bulk_update",
+          routeKey: "POST /api/commands/:commandId",
+          body: { ids: [env.openItem.id], patch: { parentId: env.closedItem.id } },
+          expectedError: closedErr,
+        },
+        {
           name: "items.duplicate Closed item",
           method: "POST",
           path: "/api/commands/items.duplicate",
@@ -1864,6 +1911,73 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
             commandId: "spaces.delete",
             title: "Delete space",
             payload: { id: env.closed.id },
+          },
+          expectedError: closedErr,
+        },
+        {
+          name: "projects.create Closed",
+          method: "POST",
+          path: "/api/commands/projects.create",
+          commandId: "projects.create",
+          routeKey: "POST /api/commands/:commandId",
+          body: { spaceId: env.closed.id, name: "Sneaky project" },
+          expectedError: closedErr,
+        },
+        {
+          name: "projects.update Closed",
+          method: "POST",
+          path: "/api/commands/projects.update",
+          commandId: "projects.update",
+          routeKey: "POST /api/commands/:commandId",
+          body: { id: env.closedProject.id, name: "Hijacked project" },
+          expectedError: closedErr,
+        },
+        {
+          name: "propose projects.create Closed",
+          method: "POST",
+          path: "/api/proposals",
+          routeKey: "POST /api/proposals",
+          body: {
+            commandId: "projects.create",
+            title: "Add project in closed",
+            payload: { spaceId: env.closed.id, name: "Proposed project" },
+          },
+          expectedError: closedErr,
+        },
+        {
+          name: "propose projects.update Closed",
+          method: "POST",
+          path: "/api/proposals",
+          routeKey: "POST /api/proposals",
+          body: {
+            commandId: "projects.update",
+            title: "Update closed project",
+            payload: { id: env.closedProject.id, status: "paused" },
+          },
+          expectedError: closedErr,
+        },
+        {
+          name: "propose projects.delete Closed",
+          method: "POST",
+          path: "/api/proposals",
+          routeKey: "POST /api/proposals",
+          body: {
+            commandId: "projects.delete",
+            title: "Delete closed project",
+            payload: { id: env.closedProject.id },
+          },
+          expectedError: closedErr,
+        },
+        {
+          name: "propose items.bulk_update Open with Closed patch.parentId",
+          method: "POST",
+          path: "/api/proposals",
+          routeKey: "POST /api/proposals",
+          body: {
+            spaceId: env.open.id,
+            commandId: "items.bulk_update",
+            title: "Attach open item to closed parent",
+            payload: { ids: [env.openItem.id], patch: { parentId: env.closedItem.id } },
           },
           expectedError: closedErr,
         },
@@ -2185,6 +2299,26 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { method: "DELETE" as const, path: "/api/backups/offsite/encryption", body: undefined },
         {
           method: "POST" as const,
+          path: `/api/spaces/${env.closed.id}/projects`,
+          body: { name: "Bypass" },
+        },
+        {
+          method: "POST" as const,
+          path: `/api/spaces/${env.closed.id}/projects/reorder`,
+          body: { ids: [env.closedProject.id] },
+        },
+        {
+          method: "PATCH" as const,
+          path: `/api/projects/${env.closedProject.id}`,
+          body: { name: "Bypass" },
+        },
+        {
+          method: "DELETE" as const,
+          path: `/api/projects/${env.closedProject.id}`,
+          body: undefined,
+        },
+        {
+          method: "POST" as const,
           path: "/api/spaces/reorder",
           body: { spaceIds: [env.open.id, env.closed.id] },
         },
@@ -2460,6 +2594,12 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
             "Agents are switched off in Closed.",
           );
 
+          await use("list_projects");
+          await use("list_projects", { space: "Open" });
+          expect(await fail("list_projects", { space: "Closed" })).toContain(
+            "Agents are switched off in Closed.",
+          );
+
           await use("list_proposals");
           await use("list_proposals", { status: "waiting" });
           await use("list_proposals", { status: "rejected" });
@@ -2485,6 +2625,26 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           // 2. Write tools targeting Closed Space (and No Space under per_space)
           const beforeClosedSnapshot = snapshotAllTables(env.core);
 
+          expect(
+            await fail("create_project", { space: "Closed", name: "Sneaky project" }),
+          ).toContain("Agents are switched off in Closed.");
+          expect(
+            await fail("update_project", {
+              space: "Closed",
+              project: env.closedProject.id,
+              status: "paused",
+            }),
+          ).toContain("Agents are switched off in Closed.");
+          expect(
+            await fail("update_project", { project: env.closedProject.id, status: "paused" }),
+          ).toContain("no project");
+          expect(
+            await fail("propose_action", {
+              action: "delete_project",
+              input: { space: "Closed", project: env.closedProject.id },
+              title: "Delete closed project",
+            }),
+          ).toContain("Agents are switched off in Closed.");
           expect(await fail("create_item", { space: "Closed", title: "Sneaky" })).toContain(
             "Agents are switched off in Closed.",
           );

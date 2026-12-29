@@ -64,6 +64,8 @@ describe("What agents ask approval for", () => {
   it("can ask for everything that it lists, by name", async () => {
     core.createLabel({ spaceId, name: "bug", color: "#ef4444" });
     core.createLabel({ spaceId, name: "old", color: "#ef4444" });
+    core.createProject({ spaceId, name: "Redesign", targetDate: "2027-02-01" });
+    core.createProject({ spaceId, name: "Old plan" });
     core.createCycle({ spaceId, name: "Launch", startDate: TODAY, endDate: "2027-01-03" });
     const party = { name: "Party", startDate: "2027-01-04", endDate: "2027-01-10" };
     core.createCycle({ spaceId, ...party });
@@ -98,6 +100,19 @@ describe("What agents ask approval for", () => {
       update_cycle: { cycle: "Launch", to: "2027-01-02" },
       finish_cycle: { cycle: "Texts", moveOpenItemsTo: "Launch" },
       delete_cycle: { cycle: "Party" },
+      create_project: {
+        space: "Website",
+        name: "Q2 cleanup",
+        status: "planned",
+        targetDate: "2027-04-01",
+      },
+      update_project: {
+        space: "Website",
+        project: "Redesign",
+        status: "paused",
+        targetDate: "2027-03-15",
+      },
+      delete_project: { space: "Website", project: "Old plan" },
       log_habit: { habitId: "Read", date: TODAY, done: true },
       create_habit: { title: "Stretch", daysPerWeek: 7 },
       update_habit: { habitId: "Read", daysPerWeek: 4 },
@@ -130,6 +145,15 @@ describe("What agents ask approval for", () => {
       expect({ title, status, error }).toEqual({ title, status: "executed", error: null });
     }
 
+    expect(
+      core
+        .listProjects(spaceId)
+        .map(({ name, status, targetDate }) => [name, status, targetDate])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ["Q2 cleanup", "planned", "2027-04-01"],
+      ["Redesign", "paused", "2027-03-15"],
+    ]);
     expect(
       core
         .listCyclesWithProgress(spaceId)

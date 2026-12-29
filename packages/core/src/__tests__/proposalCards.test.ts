@@ -63,6 +63,11 @@ describe("what an approval card tells the reviewer", () => {
       return match;
     };
     const label = core.createLabel({ spaceId: space.id, name: "Urgent" });
+    const project = core.createProject({
+      spaceId: space.id,
+      name: "Website launch",
+      targetDate: "2027-01-15",
+    });
     const cycle = core.createCycle({
       spaceId: space.id,
       name: "Week 52",
@@ -82,6 +87,7 @@ describe("what an approval card tells the reviewer", () => {
       statusId: status("in_progress").id,
       scheduledFor: TODAY,
       labelIds: [label.id],
+      projectId: project.id,
       cycleId: cycle.id,
       fields: { [field.key]: "Small" },
     });
@@ -112,6 +118,7 @@ describe("what an approval card tells the reviewer", () => {
       space,
       status,
       label,
+      project,
       cycle,
       field,
       template: template.template,
@@ -136,6 +143,14 @@ describe("what an approval card tells the reviewer", () => {
       "spaces.create": { name: "Garden", template: "project" },
       "spaces.update": { id: spaceId, name: "Work 2027" },
       "spaces.delete": { id: spaceId },
+      "projects.create": {
+        spaceId,
+        name: "Q2 cleanup",
+        status: "planned",
+        targetDate: "2027-03-01",
+      },
+      "projects.update": { id: w.project.id, name: "Site relaunch", status: "paused" },
+      "projects.delete": { id: w.project.id },
       "labels.create": { spaceId, name: "Waiting" },
       "labels.update": { id: w.label.id, name: "Soon" },
       "labels.delete": { id: w.label.id },
@@ -143,6 +158,7 @@ describe("what an approval card tells the reviewer", () => {
         spaceId,
         title: "Order parts",
         statusId: w.status("todo").id,
+        projectId: w.project.id,
         cycleId: w.cycle.id,
         parentId: itemId,
         labelIds: [w.label.id],
@@ -192,6 +208,7 @@ describe("what an approval card tells the reviewer", () => {
       "items.update": {
         id: itemId,
         statusId: w.status("done").id,
+        projectId: null,
         cycleId: null,
         labelIds: [],
         blockedByIds: [w.invoices.id],
@@ -202,6 +219,7 @@ describe("what an approval card tells the reviewer", () => {
         ids: [itemId, w.invoices.id],
         patch: {
           statusId: w.status("done").id,
+          projectId: w.project.id,
           cycleId: w.cycle.id,
           addLabelIds: [w.label.id],
         },
@@ -374,6 +392,16 @@ describe("what an approval card tells the reviewer", () => {
     const cycle = cardFor(propose("cycles.delete", { id: w.cycle.id }));
     expect(cycle.affected?.label).toBe("Takes 1 item out of this cycle");
     expect(listed(cycle)).toEqual(["Renew certificates"]);
+
+    const project = cardFor(propose("projects.delete", { id: w.project.id }));
+    expect(project).toMatchObject({
+      entityType: "project",
+      entityTitle: "Website launch",
+      entityScope: "in Work",
+      action: "delete",
+    });
+    expect(project.affected?.label).toBe("Takes 2 items out of this project");
+    expect(listed(project)).toEqual(["Renew certificates", "Test on staging"]);
 
     const field = cardFor(propose("fields.delete_definition", { id: w.field.id }));
     expect(field).toMatchObject({ entityType: "field", entityTitle: "Effort", action: "delete" });
@@ -625,6 +653,7 @@ describe("what an approval card tells the reviewer", () => {
     "board.reorder_items",
     "items.reorder_subtasks",
     "labels.delete",
+    "projects.delete",
     "cycles.finish",
     "cycles.delete",
   ])("lists exactly the items that approving %s changes", (commandId) => {
@@ -977,6 +1006,19 @@ describe("what an approval card tells the reviewer", () => {
       // Moving across Spaces is NOT harmless when it drops Space-local labels!
       expect(core.findHarmlessProposals([moveProposal])).toEqual([]);
 
+      // Moving with a project is also NOT harmless
+      const project = core.createProject({ spaceId: workshop.id, name: "Shop remodel" });
+      const inProject = core.createItem({
+        spaceId: workshop.id,
+        title: "Order lumber",
+        projectId: project.id,
+      });
+      const moveInProject = propose("items.update", { id: inProject.id, spaceId: household.id });
+      expect(describeProposalSummary(cardFor(moveInProject)).consequence).toBe(
+        "The project “Shop remodel” stays in Workshop",
+      );
+      expect(core.findHarmlessProposals([moveInProject])).toEqual([]);
+
       // Moving with a cycle is also NOT harmless; moving with only a global label IS harmless
       const cycled = core.createItem({
         spaceId: workshop.id,
@@ -1122,6 +1164,7 @@ describe("what an approval card tells the reviewer", () => {
         waitingNote: { waitingNote: "Need confirmation" },
         agentRef: { agentRef: "codex" },
         repeatRule: { repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" } },
+        projectId: { projectId: w.project.id },
         cycleId: { cycleId: w.cycle.id },
         labelIds: { labelIds: [extraLabel.id] },
         addLabelIds: { addLabelIds: [extraLabel.id] },
@@ -1160,10 +1203,12 @@ describe("what an approval card tells the reviewer", () => {
 
       const bulkValues: Record<string, Record<string, unknown>> = {
         spaceId: { spaceId: otherSpace.id },
+        parentId: { parentId: w.certificates.id },
         statusId: { statusId: w.status("in_progress").id },
         priority: { priority: "high" },
         waitingOn: { waitingOn: "me" },
         waitingNote: { waitingNote: "Need confirmation" },
+        projectId: { projectId: w.project.id },
         cycleId: { cycleId: w.cycle.id },
         addLabelIds: { addLabelIds: [extraLabel.id] },
         removeLabelIds: { removeLabelIds: [w.label.id] },
@@ -1187,6 +1232,25 @@ describe("what an approval card tells the reviewer", () => {
           `bulk field "${key}" must appear in card rows or headline`,
         ).toBe(true);
       }
+
+      // Single and bulk projectId diffs always show the human-readable project name, never a raw UUID
+      const singleProjectCard = cardFor(
+        propose("items.update", { id: base.id, projectId: w.project.id }),
+      );
+      expect(describeProposalSummary(singleProjectCard).rows).toEqual([
+        { field: "projectId", label: "Project", before: null, after: "Website launch" },
+      ]);
+      const bulkProjectCard = cardFor(
+        propose("items.bulk_update", {
+          ids: [base.id, second.id],
+          patch: { projectId: w.project.id },
+        }),
+      );
+      expect(describeProposalSummary(bulkProjectCard).rows).toEqual([
+        { field: "projectId", label: "Project", before: null, after: "Website launch" },
+      ]);
+      expect(JSON.stringify(singleProjectCard.fields)).not.toMatch(UUID);
+      expect(JSON.stringify(bulkProjectCard.fields)).not.toMatch(UUID);
     });
   });
 

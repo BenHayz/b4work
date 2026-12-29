@@ -174,6 +174,8 @@ export function ItemBadges(props: {
   labelById: ReadonlyMap<string, Label>;
   /** For a list with items of several Spaces. */
   space?: Pick<Space, "name" | "color">;
+  /** The project inside the Space this item belongs to, if any. */
+  project?: { name: string; color: string };
   /** For a list that shows no other sign of it. */
   status?: Pick<Status, "name" | "color"> & { group?: Status["group"] };
   /** The cycle this item belongs to, if any. */
@@ -216,6 +218,7 @@ export function ItemBadges(props: {
       {(
         [
           ["space", props.space],
+          ["project", props.project],
           ["status", shownStatus],
         ] as const
       ).map(

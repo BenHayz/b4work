@@ -14,19 +14,31 @@ export const queryKeys = {
   waitingItems: (who: string, spaceId?: string | null) =>
     ["items", "waiting", who, spaceId ?? "all"] as const,
   spaceItems: (spaceId: string) => ["items", "space", spaceId] as const,
+  projectItems: (spaceId: string, projectId: string) =>
+    ["items", "project", spaceId, projectId] as const,
   cycleItems: (cycleId: string) => ["items", "cycle", cycleId] as const,
   spacesPrefix: ["spaces"] as const,
   projectsPrefix: ["projects"] as const,
   projects: (dateKey: string, includeAll = false) =>
     ["projects", dateKey, includeAll ? "all" : "projects"] as const,
+  spaceProjectsPrefix: ["space_projects"] as const,
+  spaceProjects: (spaceId: string) => ["space_projects", spaceId] as const,
   spaceOverviewPrefix: ["spaces", "overview"] as const,
   spaceOverview: (spaceId: string, dateKey: string) =>
     ["spaces", "overview", spaceId, dateKey] as const,
   spaceRepo: (spaceId: string, path: string | null) => ["spaces", spaceId, "repo", path] as const,
   spaceDeleteInfo: (spaceId: string) => ["spaces", spaceId, "delete_info"] as const,
   spaceDeletedFields: (spaceId: string) => ["spaces", spaceId, "deleted_fields"] as const,
-  archiveDonePreview: (spaceId: string, statusId: string, dateKey: string) =>
-    ["items", "space", spaceId, "archive_done_preview", statusId, dateKey] as const,
+  archiveDonePreview: (spaceId: string, statusId: string, dateKey: string, projectId?: string) =>
+    [
+      "items",
+      "space",
+      spaceId,
+      "archive_done_preview",
+      statusId,
+      dateKey,
+      projectId ?? null,
+    ] as const,
   calendarDaysPrefix: ["items", "calendar", "days"] as const,
   calendarDays: (place: string, from: string, to: string) =>
     ["items", "calendar", "days", place, from, to] as const,

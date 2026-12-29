@@ -30,6 +30,7 @@ import type {
   CreateItemsPlanResult,
   CreateLabelInput,
   CreatePageInput,
+  CreateProjectInput,
   CreateProposalInput,
   CreateSmartViewInput,
   CreateSpaceInput,
@@ -89,7 +90,9 @@ import type {
   PagesGraphResponse,
   PinnedEntry,
   PresetId,
+  Project,
   ProjectSummary,
+  ProjectWithProgress,
   PromoteLabelInput,
   Proposal,
   ProposalDiffSummary,
@@ -101,6 +104,7 @@ import type {
   RemoveSampleResult,
   ReorderHabitsInput,
   ReorderItemsInput,
+  ReorderProjectsInput,
   ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
@@ -143,6 +147,7 @@ import type {
   UpdateItemInput,
   UpdateLabelInput,
   UpdatePageInput,
+  UpdateProjectInput,
   UpdateReminderSettingsInput,
   UpdateRoutineInput,
   UpdateSmartViewInput,
@@ -208,7 +213,7 @@ import { cancelOffsiteWorkersForDb } from "./offsiteWorkerClient.ts";
 import * as pagesDomain from "./pages.ts";
 import * as pageTemplatesDomain from "./pageTemplates.ts";
 import * as pinsDomain from "./pins.ts";
-import { listProjectsOverview } from "./projects.ts";
+import * as projectsDomain from "./projects.ts";
 import * as proposalsDomain from "./proposals.ts";
 import { getReminderSettings, updateReminderSettings } from "./reminders.ts";
 import { restoreSqliteBackup } from "./restore.ts";
@@ -307,6 +312,7 @@ export class B4WorkCore {
         modulesDomain.getAgentAccess(this.ctx).canAccessSpace(spaceId),
       listEffectiveModules: (spaceId) => modulesDomain.listEffectiveModules(this.ctx, spaceId),
       getSpace: (id) => spacesDomain.getSpace(this.ctx, id),
+      getProject: (id) => projectsDomain.getProject(this.ctx, id),
       getItem: (id) => itemsDomain.getItem(this.ctx, id),
       getPage: (id) => pagesDomain.getPage(this.ctx, id),
       getCycle: (id) => cyclesDomain.getCycle(this.ctx, id),
@@ -677,7 +683,49 @@ export class B4WorkCore {
       agentSpaceScope?: AgentSpaceScope;
     } = {},
   ): ProjectSummary[] {
-    return listProjectsOverview(this.ctx, options);
+    return projectsDomain.listProjectsOverview(this.ctx, options);
+  }
+
+  listProjects(spaceId: string, options?: projectsDomain.ListProjectsOptions): Project[] {
+    return projectsDomain.listProjects(this.ctx, spaceId, options);
+  }
+
+  listProjectsWithProgress(
+    spaceId: string,
+    options?: projectsDomain.ListProjectsOptions,
+  ): ProjectWithProgress[] {
+    return projectsDomain.listProjectsWithProgress(this.ctx, spaceId, options);
+  }
+
+  listAllProjectsForExport(): Project[] {
+    return projectsDomain.listAllProjectsForExport(this.ctx);
+  }
+
+  getProject(id: string): Project | null {
+    return projectsDomain.getProject(this.ctx, id);
+  }
+
+  getProjectBySlug(spaceId: string, slug: string): Project | null {
+    return projectsDomain.getProjectBySlug(this.ctx, spaceId, slug);
+  }
+
+  createProject(input: CreateProjectInput, options: MutationOptions = {}): Project {
+    return projectsDomain.createProject(this.ctx, input, options);
+  }
+
+  updateProject(id: string, patch: UpdateProjectInput, options: MutationOptions = {}): Project {
+    return projectsDomain.updateProject(this.ctx, id, patch, options);
+  }
+
+  reorderProjects(input: ReorderProjectsInput, options: MutationOptions = {}): Project[] {
+    return projectsDomain.reorderProjects(this.ctx, input, options);
+  }
+
+  deleteProject(
+    id: string,
+    options: MutationOptions = {},
+  ): { deleted: true; batchId: string; detachedItemIds: string[]; affectedItems: number } {
+    return projectsDomain.deleteProject(this.ctx, id, options);
   }
 
   createSpace(
@@ -975,6 +1023,7 @@ export class B4WorkCore {
   previewArchiveDoneItems(input: {
     spaceId: string;
     statusId: string;
+    projectId?: string;
     dateKey?: string;
   }): ArchiveDoneItemsPreview {
     return itemsDomain.previewArchiveDoneItems(this.ctx, input);

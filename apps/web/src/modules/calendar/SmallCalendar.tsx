@@ -278,24 +278,47 @@ function DayList(props: DayProps & { dateKey: string }) {
       </div>
       {(dayCycles.length > 0 || dayTargets.length > 0) && (
         <div className="flex flex-wrap gap-1.5">
-          {dayTargets.map((target) => (
-            <Link
-              key={target.spaceId}
-              to="/s/$slug"
-              params={{ slug: target.spaceSlug }}
-              search={{ view: "overview" }}
-              data-project-target={target.spaceId}
-              className="inline-flex items-center gap-1.5 rounded border border-border-subtle bg-surface-elevated px-2 py-1 text-xs text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
-            >
-              <Flag
-                aria-hidden="true"
-                className="h-3 w-3 shrink-0"
-                style={{ color: target.spaceColor }}
-              />
-              <span className="b4-bidi font-medium text-ink-primary">{target.spaceName}</span>
-              <span className="text-ink-muted">target day</span>
-            </Link>
-          ))}
+          {dayTargets.map((target) => {
+            const key = target.projectId
+              ? `project:${target.projectId}`
+              : `space:${target.spaceId}`;
+            const color = target.projectColor ?? target.spaceColor;
+            const title = target.projectName ?? target.spaceName;
+            const chipClass =
+              "inline-flex items-center gap-1.5 rounded border border-border-subtle bg-surface-elevated px-2 py-1 text-xs text-ink-secondary hover:bg-surface-hover hover:text-ink-primary";
+            const inner = (
+              <>
+                <Flag aria-hidden="true" className="h-3 w-3 shrink-0" style={{ color }} />
+                <span className="b4-bidi font-medium text-ink-primary">{title}</span>
+                {target.projectName && (
+                  <span className="b4-bidi text-ink-muted">({target.spaceName})</span>
+                )}
+                <span className="text-ink-muted">target day</span>
+              </>
+            );
+            return target.projectSlug ? (
+              <Link
+                key={key}
+                to="/s/$slug/p/$projectSlug"
+                params={{ slug: target.spaceSlug, projectSlug: target.projectSlug }}
+                data-project-target={target.projectId ?? target.spaceId}
+                className={chipClass}
+              >
+                {inner}
+              </Link>
+            ) : (
+              <Link
+                key={key}
+                to="/s/$slug"
+                params={{ slug: target.spaceSlug }}
+                search={{ view: "overview" }}
+                data-project-target={target.spaceId}
+                className={chipClass}
+              >
+                {inner}
+              </Link>
+            );
+          })}
           {dayCycles.map((cycle) => (
             <Link
               key={cycle.id}

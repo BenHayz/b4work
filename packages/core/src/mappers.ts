@@ -24,6 +24,8 @@ import {
   type Page,
   type PageKind,
   type PageRevision,
+  type Project,
+  type ProjectStatus,
   type Proposal,
   type ProposalStatus,
   type RepeatRule,
@@ -125,6 +127,24 @@ export interface PageRevisionRow {
   created_at: string;
 }
 
+export interface ProjectRow {
+  id: string;
+  space_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  color: string;
+  status: string;
+  target_date: string | null;
+  position: string;
+  settings_json: string;
+  version: number;
+  archived_at: string | null;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CycleRow {
   id: string;
   space_id: string;
@@ -193,6 +213,7 @@ export interface ItemRow {
   waiting_note: string | null;
   agent_ref: string | null;
   repeat_rule_json: string | null;
+  project_id?: string | null;
   cycle_id: string | null;
   label_ids_json: string;
   blocked_by_ids_json: string;
@@ -289,6 +310,11 @@ export const REVERSIBLE_ACTIONS = new Set([
   "space.updated",
   "space.deleted",
   "space.restored",
+  "project.created",
+  "project.updated",
+  "project.deleted",
+  "project.restored",
+  "projects.reordered",
   "status.created",
   "status.updated",
   "status.deleted",
@@ -339,6 +365,7 @@ export const REVERSIBLE_ACTIONS = new Set([
 const REQUIRES_BEFORE_PATCH_FOR_UNDO = new Set([
   "today.reordered",
   "spaces.reordered",
+  "projects.reordered",
   "pin.added",
   "pin.removed",
 ]);
@@ -598,6 +625,7 @@ export function mapItemRow(row: ItemRow): Item {
     repeatRule: row.repeat_rule_json
       ? safeJsonParse<RepeatRule | null>(row.repeat_rule_json, null)
       : null,
+    projectId: row.project_id ?? null,
     cycleId: row.cycle_id ?? null,
     labelIds: row.label_ids_json ? safeJsonParse<string[]>(row.label_ids_json, []) : [],
     blockedByIds: row.blocked_by_ids_json
@@ -650,6 +678,26 @@ export function mapPageRevisionRow(row: PageRevisionRow): PageRevision {
     actorType: row.actor_type as Actor["type"],
     actorId: row.actor_id,
     createdAt: row.created_at,
+  };
+}
+
+export function mapProjectRow(row: ProjectRow): Project {
+  return {
+    id: row.id,
+    spaceId: row.space_id,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    color: row.color,
+    status: row.status as ProjectStatus,
+    targetDate: row.target_date ?? null,
+    position: row.position ?? "aV",
+    settings: safeJsonParse<Record<string, unknown>>(row.settings_json, {}),
+    version: row.version,
+    archivedAt: row.archived_at ?? null,
+    deletedAt: row.deleted_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   };
 }
 

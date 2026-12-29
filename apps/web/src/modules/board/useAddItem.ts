@@ -45,7 +45,9 @@ export function useAddItem(
       const spaceId = input.spaceId === undefined ? homeId : input.spaceId;
       // The statuses and labels of this Space mean nothing in another one
       const defaults =
-        spaceId === homeId ? newItemDefaults(filters, statuses, filtering?.labels, cycles) : {};
+        spaceId === homeId
+          ? newItemDefaults(filters, statuses, filtering?.labels, cycles, filtering?.projects)
+          : {};
       const labelIds = new Set([...(defaults.labelIds ?? []), ...(input.labelIds ?? [])]);
       const batchId = createClientBatchId();
       const { item } = await api.createItem(
@@ -56,6 +58,7 @@ export function useAddItem(
           statusId: input.statusId !== undefined ? input.statusId : defaults.statusId,
           priority: input.priority ?? defaults.priority,
           waitingOn: input.waitingOn !== undefined ? input.waitingOn : defaults.waitingOn,
+          projectId: input.projectId !== undefined ? input.projectId : defaults.projectId,
           cycleId: input.cycleId !== undefined ? input.cycleId : defaults.cycleId,
           labelIds: labelIds.size > 0 ? [...labelIds] : undefined,
         },

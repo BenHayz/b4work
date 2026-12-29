@@ -69,12 +69,16 @@ interface Followed {
 const FOLLOWS = 3000;
 const SHOWS = 300;
 
-/** A project Space whose target date falls on a calendar day. */
+/** A project Space or Space Project whose target date falls on a calendar day. */
 export interface ProjectTargetMilestone {
   spaceId: string;
   spaceName: string;
   spaceSlug: string;
   spaceColor: string;
+  projectId?: string;
+  projectName?: string;
+  projectSlug?: string;
+  projectColor?: string;
   targetDate: string;
 }
 
@@ -561,26 +565,54 @@ function Day(props: {
       {projectTargets.length > 0 && (
         <ul className="mb-0.5 space-y-0.5">
           {projectTargets.map((target) => {
-            const label = context.hidesSpaces ? "Target day" : `${target.spaceName} · target day`;
+            const key = target.projectId
+              ? `project:${target.projectId}`
+              : `space:${target.spaceId}`;
+            const color = target.projectColor ?? target.spaceColor;
+            const title = target.projectName ?? target.spaceName;
+            const label = target.projectName
+              ? context.hidesSpaces
+                ? `${target.projectName} · target day`
+                : `${target.projectName} (${target.spaceName}) · target day`
+              : context.hidesSpaces
+                ? "Target day"
+                : `${target.spaceName} · target day`;
+            const targetClass =
+              "flex min-h-[1.375rem] w-full items-center gap-1 rounded border-l-2 border-l-(--target-tint) bg-[color-mix(in_oklab,var(--target-tint)_12%,var(--color-surface-elevated))] px-1 py-0.5 text-2xs leading-tight text-ink-primary transition-colors focus-visible:outline-hidden hover:bg-[color-mix(in_oklab,var(--target-tint)_22%,var(--color-surface-elevated))] focus-visible:ring-2 focus-visible:ring-accent";
+            const inner = (
+              <>
+                <Flag aria-hidden="true" className="h-3 w-3 shrink-0" style={{ color }} />
+                <span className="b4-bidi min-w-0 flex-1 truncate font-medium">{label}</span>
+              </>
+            );
             return (
-              <li key={target.spaceId}>
-                <Link
-                  to="/s/$slug"
-                  params={{ slug: target.spaceSlug }}
-                  search={{ view: "overview" }}
-                  data-project-target={target.spaceId}
-                  title={`${target.spaceName} · Done by ${day}`}
-                  aria-label={`${target.spaceName}, target day`}
-                  style={{ "--target-tint": target.spaceColor } as CSSProperties}
-                  className="flex min-h-[1.375rem] w-full items-center gap-1 rounded border-l-2 border-l-(--target-tint) bg-[color-mix(in_oklab,var(--target-tint)_12%,var(--color-surface-elevated))] px-1 py-0.5 text-2xs leading-tight text-ink-primary transition-colors focus-visible:outline-hidden hover:bg-[color-mix(in_oklab,var(--target-tint)_22%,var(--color-surface-elevated))] focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  <Flag
-                    aria-hidden="true"
-                    className="h-3 w-3 shrink-0"
-                    style={{ color: target.spaceColor }}
-                  />
-                  <span className="b4-bidi min-w-0 flex-1 truncate font-medium">{label}</span>
-                </Link>
+              <li key={key}>
+                {target.projectSlug ? (
+                  <Link
+                    to="/s/$slug/p/$projectSlug"
+                    params={{ slug: target.spaceSlug, projectSlug: target.projectSlug }}
+                    data-project-target={target.projectId ?? target.spaceId}
+                    title={`${title} (${target.spaceName}) · Done by ${day}`}
+                    aria-label={`${title} in ${target.spaceName}, target day`}
+                    style={{ "--target-tint": color } as CSSProperties}
+                    className={targetClass}
+                  >
+                    {inner}
+                  </Link>
+                ) : (
+                  <Link
+                    to="/s/$slug"
+                    params={{ slug: target.spaceSlug }}
+                    search={{ view: "overview" }}
+                    data-project-target={target.spaceId}
+                    title={`${target.spaceName} · Done by ${day}`}
+                    aria-label={`${target.spaceName}, target day`}
+                    style={{ "--target-tint": color } as CSSProperties}
+                    className={targetClass}
+                  >
+                    {inner}
+                  </Link>
+                )}
               </li>
             );
           })}

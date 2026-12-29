@@ -44,6 +44,12 @@ export function SpaceItemRow(props: {
     props.showsCycle !== false && item.cycleId
       ? view.cycles?.find(({ cycle }) => cycle.id === item.cycleId)?.cycle.name
       : undefined;
+  const lockedSingleProjectId =
+    view.filtering?.filters.projectIds.length === 1 ? view.filtering.filters.projectIds[0] : null;
+  const projectBadge =
+    item.projectId && item.projectId !== lockedSingleProjectId
+      ? view.space.projects?.find((p) => p.id === item.projectId)
+      : undefined;
   return (
     <div>
       <ItemRow
@@ -67,6 +73,9 @@ export function SpaceItemRow(props: {
               closed={Boolean(item.completedAt) || isCanceled}
               todayKey={actions.todayKey}
               labelById={list.labelById}
+              project={
+                projectBadge ? { name: projectBadge.name, color: projectBadge.color } : undefined
+              }
               cycleName={cycleName}
               hideCycle={props.showsCycle === false}
               onOpenParent={view.onOpenItem}

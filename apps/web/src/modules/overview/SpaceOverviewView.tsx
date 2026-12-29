@@ -8,13 +8,15 @@ import {
 } from "@b4work/contracts/projects";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Calendar, ChevronDown, ChevronRight, Flag, Pencil } from "lucide-react";
+import { Calendar, ChevronDown, ChevronRight, Flag, Pencil, Plus } from "lucide-react";
 import { useId, useState } from "react";
 import { api } from "../../lib/api.ts";
 import { formatHumanDateKey, formatSinceDate, useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { useSaveSpace } from "../../lib/useSaveSpace.ts";
+import { SpaceProjectDialog } from "../../projects/SpaceProjectDialog.tsx";
+import { ProjectStatusBadge } from "../../projects/SpaceProjectsPanel.tsx";
 import { spaceSettingsPath } from "../../space-settings/sections.ts";
 import { Bidi } from "../../ui/BidiText.tsx";
 import { QUIET_BUTTON } from "../../ui/buttonStyles.ts";
@@ -45,6 +47,7 @@ export default function SpaceOverviewView(props: {
   const { save } = useSaveSpace(space);
   const [editingTarget, setEditingTarget] = useState(false);
   const [showLateItems, setShowLateItems] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
 
   const { data: bootstrap } = useQuery({
     queryKey: queryKeys.bootstrap(todayKey),
@@ -248,6 +251,58 @@ export default function SpaceOverviewView(props: {
           )}
         </div>
         <div className="min-w-0 space-y-6">
+          {(overview.projects ?? []).length > 0 && (
+            <Section
+              title="Projects"
+              action={
+                <button
+                  type="button"
+                  onClick={() => setCreatingProject(true)}
+                  className={QUIET_BUTTON}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New project
+                </button>
+              }
+            >
+              <ul className="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-surface-elevated">
+                {(overview.projects ?? []).map((entry) => {
+                  const { project } = entry;
+                  const progress = describeProjectProgress(entry.doneItems, entry.totalItems);
+                  const target = project.targetDate
+                    ? describeTargetDate(project.targetDate, todayKey, { style: "short" })
+                    : null;
+                  return (
+                    <li key={project.id} className="p-2.5">
+                      <Link
+                        to="/s/$slug/p/$projectSlug"
+                        params={{ slug: space.slug, projectSlug: project.slug }}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-ink-primary">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: project.color }}
+                          />
+                          <Bidi className="b4-bidi truncate">{project.name}</Bidi>
+                        </span>
+                        <ProjectStatusBadge status={project.status} />
+                      </Link>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 text-2xs text-ink-muted tabular-nums">
+                        <span>{progress ?? "No items yet"}</span>
+                        {target && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{target.label}</span>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Section>
+          )}
           {cycles.length > 0 && (
             <Section title="Cycles">
               <CycleSummaries
@@ -293,6 +348,14 @@ export default function SpaceOverviewView(props: {
           )}
         </div>
       </div>
+      {creatingProject && (
+        <SpaceProjectDialog
+          spaceId={space.id}
+          spaceName={space.name}
+          defaultColor={space.color}
+          onClose={() => setCreatingProject(false)}
+        />
+      )}
     </div>
   );
 }

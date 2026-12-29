@@ -60,6 +60,10 @@ const filters = {
     ),
   priority: listOf(priority(), 5).optional(),
   label: listOf(name(), 20).optional(),
+  project: name()
+    .nullable()
+    .optional()
+    .describe('Project name or ID in the Space, or "none" / null for items without a project'),
   cycle: name().nullable().optional(),
   waitingOn: listOf(z.enum([...waitingOn().options, "nobody"]), 5).optional(),
   intake: z.boolean().optional().describe("true: only what is in Intake; false: leave out Intake"),
@@ -115,8 +119,15 @@ async function toQuery(input: Input<typeof filters>, names: Names, api: AgentApi
       statusId?.some((id) => ["done", "canceled"].includes(names.status(id)?.group ?? "")),
   );
   const { from, to } = input;
+  const projectId =
+    input.project === undefined
+      ? undefined
+      : input.project === null || input.project.trim().toLowerCase() === "none"
+        ? null
+        : names.findProject(space, input.project).id;
   return {
     spaceId: input.space === null ? null : space?.space.id,
+    projectId,
     statusId,
     priority: input.priority,
     labelId: input.label && names.labelIds(space, input.label),

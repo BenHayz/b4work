@@ -38,6 +38,7 @@ import type {
   CreateItemInput,
   CreateLabelInput,
   CreatePageInput,
+  CreateProjectInput,
   CreateSmartViewInput,
   CreateSpaceInput,
   CreateSpaceItemTemplateInput,
@@ -106,7 +107,9 @@ import type {
   PinnedEntry,
   PlannedWindow,
   PresetId,
+  Project,
   ProjectsOverviewResponse,
+  ProjectWithProgress,
   PromoteLabelInput,
   Proposal,
   ProposalDiffSummary,
@@ -118,6 +121,7 @@ import type {
   RemoveSampleResult,
   ReorderHabitsInput,
   ReorderItemsInput,
+  ReorderProjectsInput,
   ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
@@ -167,6 +171,7 @@ import type {
   UpdateItemInput,
   UpdateLabelInput,
   UpdatePageInput,
+  UpdateProjectInput,
   UpdateReminderSettingsInput,
   UpdateRoutineInput,
   UpdateSettingsPatch,
@@ -203,6 +208,7 @@ export interface ListItemsParams {
   /** The first characters of an ID, at least six */
   idPrefix?: string;
   spaceId?: string | null | ReadonlyArray<string | null>;
+  projectId?: string | null | readonly string[];
   cycleId?: string | null | readonly string[];
   labelId?: string | readonly string[];
   noLabel?: boolean;
@@ -714,6 +720,61 @@ export const api = {
       headers: batchHeaders(options),
     }),
 
+  listSpaceProjects: (
+    spaceId: string,
+    params?: { includeArchived?: boolean; includeClosed?: boolean },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.includeArchived) qs.set("includeArchived", "true");
+    if (params?.includeClosed === false) qs.set("includeClosed", "false");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{ projects: ProjectWithProgress[] }>(
+      `/api/spaces/${spaceId}/projects${suffix}`,
+    );
+  },
+
+  createProject: (
+    spaceId: string,
+    input: Omit<CreateProjectInput, "spaceId">,
+    options?: { batchId?: string },
+  ) =>
+    apiFetch<{ project: Project }>(`/api/spaces/${spaceId}/projects`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
+    }),
+
+  updateProject: (
+    id: string,
+    patch: Omit<UpdateProjectInput, "id">,
+    options?: { batchId?: string },
+  ) =>
+    apiFetch<{ project: Project }>(`/api/projects/${id}`, {
+      method: "PATCH",
+      headers: batchHeaders(options),
+      body: JSON.stringify(patch),
+    }),
+
+  reorderProjects: (
+    spaceId: string,
+    input: Omit<ReorderProjectsInput, "spaceId">,
+    options?: { batchId?: string },
+  ) =>
+    apiFetch<{ projects: Project[] }>(`/api/spaces/${spaceId}/projects/reorder`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
+    }),
+
+  deleteProject: (id: string, options?: { batchId?: string }) =>
+    apiFetch<{ deleted: boolean; affectedItems?: number; batchId?: string }>(
+      `/api/projects/${id}`,
+      {
+        method: "DELETE",
+        headers: batchHeaders(options),
+      },
+    ),
+
   listCycles: (spaceId: string) =>
     apiFetch<{ cycles: CycleWithProgress[] }>(`/api/spaces/${spaceId}/cycles`),
 
@@ -962,6 +1023,8 @@ export const api = {
       droppedLabels?: string[];
       droppedCycleName?: string;
       droppedCycles?: string[];
+      droppedProjectName?: string;
+      droppedProjects?: string[];
       detachedFromParentTitle?: string;
       archivedBecauseNoCanceledStatus?: boolean;
       endedRepeat?: boolean;
@@ -1006,9 +1069,15 @@ export const api = {
       body: JSON.stringify({ action: "delete", ...input }),
     }),
 
-  previewArchiveDoneItems: (spaceId: string, statusId: string, dateKey?: string) => {
+  previewArchiveDoneItems: (
+    spaceId: string,
+    statusId: string,
+    dateKey?: string,
+    projectId?: string,
+  ) => {
     const qs = new URLSearchParams({ statusId });
     if (dateKey) qs.set("date", dateKey);
+    if (projectId) qs.set("projectId", projectId);
     return apiFetch<ArchiveDoneItemsPreview>(
       `/api/spaces/${encodeURIComponent(spaceId)}/archive-done/preview?${qs.toString()}`,
     );

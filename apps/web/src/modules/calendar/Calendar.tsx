@@ -1,6 +1,10 @@
 import type { BootstrapPayload, Item, SpaceWithMeta } from "@b4work/contracts";
 import { diffDateKeys, multiDaySpanOf, shiftDateKey } from "@b4work/contracts/date";
-import { isProjectSpace, readSpaceTargetDate } from "@b4work/contracts/projects";
+import {
+  isOpenProjectStatus,
+  isProjectSpace,
+  readSpaceTargetDate,
+} from "@b4work/contracts/projects";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -186,29 +190,56 @@ export function Calendar(props: {
 
   const projectTargetsByDay = useMemo(() => {
     const map = new Map<string, ProjectTargetMilestone[]>();
+    const addMilestone = (milestone: ProjectTargetMilestone) => {
+      const existing = map.get(milestone.targetDate);
+      if (existing) existing.push(milestone);
+      else map.set(milestone.targetDate, [milestone]);
+    };
     for (const entry of spaces) {
-      if (
-        !isProjectSpace(entry.space) ||
-        (shownSpaceId === null && entry.space.archivedAt !== null) ||
-        !shows(entry.space.id)
-      ) {
+      if ((shownSpaceId === null && entry.space.archivedAt !== null) || !shows(entry.space.id)) {
         continue;
       }
-      const targetDate = readSpaceTargetDate(entry.space.settings);
-      if (!targetDate || targetDate < period.from || targetDate > period.to) continue;
-      const milestone: ProjectTargetMilestone = {
-        spaceId: entry.space.id,
-        spaceName: entry.space.name,
-        spaceSlug: entry.space.slug,
-        spaceColor: entry.space.color,
-        targetDate,
-      };
-      const existing = map.get(targetDate);
-      if (existing) existing.push(milestone);
-      else map.set(targetDate, [milestone]);
+      if (isProjectSpace(entry.space)) {
+        const targetDate = readSpaceTargetDate(entry.space.settings);
+        if (targetDate && targetDate >= period.from && targetDate <= period.to) {
+          addMilestone({
+            spaceId: entry.space.id,
+            spaceName: entry.space.name,
+            spaceSlug: entry.space.slug,
+            spaceColor: entry.space.color,
+            targetDate,
+          });
+        }
+      }
+      for (const project of entry.projects ?? []) {
+        if (
+          project.archivedAt !== null ||
+          !isOpenProjectStatus(project.status) ||
+          !project.targetDate ||
+          project.targetDate < period.from ||
+          project.targetDate > period.to
+        ) {
+          continue;
+        }
+        addMilestone({
+          spaceId: entry.space.id,
+          spaceName: entry.space.name,
+          spaceSlug: entry.space.slug,
+          spaceColor: entry.space.color,
+          projectId: project.id,
+          projectName: project.name,
+          projectSlug: project.slug,
+          projectColor: project.color,
+          targetDate: project.targetDate,
+        });
+      }
     }
     for (const list of map.values()) {
-      list.sort((a, b) => a.spaceName.localeCompare(b.spaceName, undefined, { numeric: true }));
+      list.sort((a, b) =>
+        (a.projectName ?? a.spaceName).localeCompare(b.projectName ?? b.spaceName, undefined, {
+          numeric: true,
+        }),
+      );
     }
     return map;
   }, [spaces, shows, period.from, period.to, shownSpaceId]);

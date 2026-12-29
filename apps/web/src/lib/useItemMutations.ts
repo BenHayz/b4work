@@ -194,7 +194,7 @@ function withChange(item: Item, change: ItemChange): Item {
   }
   return {
     ...item,
-    ...(isMoving ? { statusId: null } : {}), // Every Space has its own
+    ...(isMoving ? { statusId: null, projectId: null } : {}), // Every Space has its own
     ...(parentChanged ? { parentTitle: null } : {}),
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
     ...(rest.daySlot === undefined && resolvedStartTime !== undefined && resolvedStartTime !== null
@@ -325,6 +325,8 @@ export function invalidateWorkspaceItemQueries(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: queryKeys.pageBacklinksPrefix });
   void queryClient.invalidateQueries({ queryKey: queryKeys.trashPrefix });
   void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
+  void queryClient.invalidateQueries({ queryKey: queryKeys.spaceProjectsPrefix });
 }
 
 /** For what says that something isn't saved yet. */

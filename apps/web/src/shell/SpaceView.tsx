@@ -22,7 +22,12 @@ import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
 import { NO_FILTERS } from "../modules/board/spaceFilters.ts";
 import { useSpaceFilters } from "../modules/board/useSpaceFilters.ts";
 import { useSpaceItems } from "../modules/board/useSpaceItems.ts";
-import { SpaceOverviewView, spaceTabs, spaceViews } from "../modules/registry.ts";
+import {
+  SpaceOverviewView,
+  SpaceProjectsPanel,
+  spaceTabs,
+  spaceViews,
+} from "../modules/registry.ts";
 import { spaceSettingsPath } from "../space-settings/sections.ts";
 import { SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
@@ -308,6 +313,7 @@ export function SpaceView(props: {
           filtering={filtering}
           statuses={statuses}
           labels={labels}
+          projects={props.entry.projects}
           cycles={cycles}
           cyclesEnabled={cyclesEnabled}
           cyclesLoaded={cyclesLoaded}
@@ -350,6 +356,12 @@ export function SpaceView(props: {
                 selectView("list");
               }}
             />
+          </Suspense>
+        </ErrorBoundary>
+      ) : activeViewId === "projects" ? (
+        <ErrorBoundary label="Projects">
+          <Suspense fallback={<p className="text-sm text-ink-secondary">Loading projects...</p>}>
+            <SpaceProjectsPanel entry={props.entry} />
           </Suspense>
         </ErrorBoundary>
       ) : !activeView ? (

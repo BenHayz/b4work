@@ -1,4 +1,10 @@
-import type { BootstrapPayload, Cycle, Item, SpaceWithMeta } from "@b4work/contracts";
+import type {
+  BootstrapPayload,
+  BootstrapSpaceProject,
+  Cycle,
+  Item,
+  SpaceWithMeta,
+} from "@b4work/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { areAgentsOn } from "../lib/agents.ts";
 import { api } from "../lib/api.ts";
@@ -11,6 +17,8 @@ export interface ItemPlace {
   hasAgents: boolean;
   hasPages: boolean;
   hasToday: boolean;
+  /** Projects in this Space that the item can belong to. */
+  projects: readonly BootstrapSpaceProject[];
   /** Those that the item can be in. */
   cycles: readonly Cycle[];
   /** What the code of the Space is on right now, if that says something. */
@@ -41,6 +49,9 @@ export function useItemPlace(item: Item, bootstrap: BootstrapPayload): ItemPlace
     hasAgents: areAgentsOn(bootstrap, spaceId),
     hasPages: isModuleOn(entry ?? bootstrap, "pages"),
     hasToday: isModuleOn(bootstrap, "today"),
+    projects: (entry?.projects ?? []).filter(
+      (project) => project.archivedAt === null || project.id === item.projectId,
+    ),
     cycles: (withCycles?.cycles ?? [])
       .map(({ cycle }) => cycle)
       .filter(({ id, status }) => status !== "completed" || id === item.cycleId),

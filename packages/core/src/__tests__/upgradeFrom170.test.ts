@@ -97,7 +97,18 @@ describe("Upgrading from the real v1.7.0 release fixture (#141, #143, #154)", ()
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(37);
+      expect(liveMigs).toBe(38);
+      // Verify core:28 added projects table and items.project_id cleanly
+      expect(
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
+          .get(),
+      ).toBeTruthy();
+      expect(
+        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
+          (col) => col.name === "project_id",
+        ),
+      ).toBe(true);
       // Verify core:26 backfilled archived_at and sequential Space positions cleanly
       const upgradedSpaces = core.listSpaces();
       expect(upgradedSpaces.every((s) => s.archivedAt === null)).toBe(true);

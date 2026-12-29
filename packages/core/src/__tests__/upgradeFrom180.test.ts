@@ -76,7 +76,18 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(37);
+      expect(liveMigs).toBe(38);
+      // Verify core:28 added projects table and items.project_id cleanly
+      expect(
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
+          .get(),
+      ).toBeTruthy();
+      expect(
+        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
+          (col) => col.name === "project_id",
+        ),
+      ).toBe(true);
 
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-28" });
       expect(bootstrap.spaces.map((s) => s.space.name)).toEqual(
@@ -249,7 +260,18 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(37);
+      expect(liveMigs).toBe(38);
+      // Verify core:28 added projects table and items.project_id cleanly
+      expect(
+        core.conn.db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'projects'")
+          .get(),
+      ).toBeTruthy();
+      expect(
+        (core.conn.db.prepare("PRAGMA table_info(items)").all() as Array<{ name: string }>).some(
+          (col) => col.name === "project_id",
+        ),
+      ).toBe(true);
       const habits = core.listHabits({ dateKey: "2026-12-28", includeArchived: true });
       expect(habits.length).toBeGreaterThanOrEqual(2);
       expect(new Set(habits.map((h) => h.habit.position)).size).toBe(habits.length);

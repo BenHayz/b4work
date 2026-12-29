@@ -262,6 +262,19 @@ describe("the overview of a Space", () => {
     });
   });
 
+  it("shows active projects when the Space has them, and links to each project", async () => {
+    const { project } = await api.createProject(spaceId, {
+      name: "Website launch",
+      targetDate: "2027-01-03",
+    });
+    await addItem("Choose photos", { projectId: project.id });
+    const { history } = await open();
+    const projectsRegion = part("Projects");
+    projectsRegion.getByText("0 of 1 done");
+    fireEvent.click(projectsRegion.getByRole("link", { name: /^Website launch/ }));
+    await waitFor(() => expect(history.location.href).toBe(`/s/website/p/${project.slug}`));
+  });
+
   it("shows what agents are told, and leads to where it is written", async () => {
     const { sync } = await open();
     const instructions = () => part("Instructions for agents");

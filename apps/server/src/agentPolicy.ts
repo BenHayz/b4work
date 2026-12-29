@@ -17,6 +17,7 @@ export const AGENT_ROUTES: ReadonlySet<string> = new Set([
   "GET /api/spaces",
   "GET /api/spaces/:id/overview",
   "GET /api/spaces/:id/repo",
+  "GET /api/spaces/:spaceId/projects",
   "GET /api/cycles",
   "GET /api/labels",
   "GET /api/items",
@@ -57,6 +58,8 @@ export const AGENT_COMMAND_IDS: ReadonlySet<string> = new Set([
   "pages.update",
   "pages.upsert_daily_log",
   "habits.log",
+  "projects.create",
+  "projects.update",
 ]);
 
 /**

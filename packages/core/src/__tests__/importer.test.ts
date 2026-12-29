@@ -1209,6 +1209,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       const upgradedDefaults = {
         statusGroups: [],
         noLabel: false,
+        projectIds: [],
         planned: [],
         dueWindows: ["overdue"],
         estimates: [],
@@ -1222,7 +1223,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       ]);
       expect(warnings).toEqual([
         'Skipped invalid saved view in Space "Garden".',
-        'The view "Lost" in Space "Garden" no longer filters by a status or label that wasn\'t found.',
+        'The view "Lost" in Space "Garden" no longer filters by a status, label, or project that wasn\'t found.',
       ]);
     } finally {
       src.close();

@@ -27,6 +27,7 @@ const RECORD = {
 export const makeItem = (title: string, overrides: Partial<Item> = {}): Item => ({
   id: title,
   spaceId: null,
+  projectId: null,
   cycleId: null,
   type: "task",
   title,

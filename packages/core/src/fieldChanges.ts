@@ -39,6 +39,7 @@ export const FIELD_LABELS: Record<string, string> = {
   waitingOn: "Waiting on",
   waitingNote: "What for",
   agentRef: "Agent",
+  projectId: "Project",
   cycleId: "Cycle",
   parentId: "Part of",
   labelIds: "Labels",
@@ -126,6 +127,7 @@ export function formatItemLinkDisplay(link: { url: string; title?: string }): st
 
 const NAME_QUERIES = {
   space: "SELECT name FROM spaces WHERE id = ? AND deleted_at IS NULL",
+  project: "SELECT name FROM projects WHERE id = ? AND deleted_at IS NULL",
   status: "SELECT name FROM statuses WHERE id = ?",
   label: "SELECT name FROM labels WHERE id = ? AND deleted_at IS NULL",
   cycle: "SELECT name FROM cycles WHERE id = ? AND deleted_at IS NULL",
@@ -197,7 +199,15 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
     if (key === "color") {
       return COLORS.find(({ value }) => value === trimmed.toLowerCase())?.name ?? "Another color";
     }
+    if (key === "projectId") return nameOf("project", trimmed);
     if (key === "cycleId") return nameOf("cycle", trimmed);
+    if (key === "status") {
+      if (trimmed === "planned") return "Planned";
+      if (trimmed === "active") return "Active";
+      if (trimmed === "paused") return "Paused";
+      if (trimmed === "done") return "Done";
+      if (trimmed === "canceled") return "Canceled";
+    }
     if (key === "parentId" || key === "linkedItemId" || key === "itemId") {
       return nameOf("item", trimmed);
     }

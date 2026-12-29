@@ -32,6 +32,8 @@ import {
   OrderKeySchema,
   PAGE_TEMPLATE_ICON_IDS,
   type PageTemplateIcon,
+  type ProjectStatus,
+  ProjectStatusSchema,
   parseScheduledForInput,
   REQUEST_FIELD_TYPES,
   type RepeatRule,
@@ -342,6 +344,7 @@ interface PlannedSavedView {
   /** What it filters by, looked up by name because the ids are new in this workspace. */
   statuses: Array<{ name: string; group: StatusGroup } | undefined>;
   labelRefKeys: Array<string | undefined>;
+  projectRefKeys: Array<string | undefined>;
 }
 
 interface PlannedSpace {
@@ -371,6 +374,19 @@ interface PlannedLabel {
   spaceRefKey: string | null;
 }
 
+interface PlannedProject {
+  refKey: string;
+  originalId?: string;
+  spaceRefKey: string | null;
+  name: string;
+  description: string;
+  color?: string;
+  status?: ProjectStatus;
+  targetDate?: string | null;
+  position?: string;
+  archivedAt?: string | null;
+}
+
 interface PlannedItem {
   refKey: string;
   originalId?: string;
@@ -378,6 +394,7 @@ interface PlannedItem {
   spaceRefKey: string | null;
   /** Original Space ref in the file (`bh_sp_<oldId>`), kept even when importing into another target Space. */
   sourceSpaceKey?: string | null;
+  projectRefKey?: string | null;
   cycleRefKey?: string | null;
   title: string;
   description: string;
@@ -447,10 +464,11 @@ interface PlannedSmartView {
   color: string;
   spaceRefKeys: Array<string | null>;
   labelRefKeys: string[];
+  projectRefKeys: string[];
   groupBy?: SmartView["groupBy"];
   sortBy?: SmartView["sortBy"];
   sortDir?: SmartView["sortDir"];
-  filter: Omit<SmartViewFilter, "spaceIds" | "labelIds">;
+  filter: Omit<SmartViewFilter, "spaceIds" | "labelIds" | "projectIds">;
 }
 
 interface PlannedPageTemplate {
@@ -462,6 +480,7 @@ interface PlannedPageTemplate {
 
 interface PlanInFileCounts {
   spaces: number;
+  projects?: number;
   labels: number;
   fieldDefinitions: number;
   cycles: number;
@@ -479,6 +498,7 @@ interface NormalizedImportPlan {
   spaces: PlannedSpace[];
   /** Custom field definitions per original file Space key (`bh_sp_<oldId>`), also kept when targeting another Space. */
   sourceFieldDefsBySpaceKey?: Map<string, PlannedFieldDef[]>;
+  projects?: PlannedProject[];
   labels: PlannedLabel[];
   cycles?: PlannedCycle[];
   items: PlannedItem[];
@@ -3201,7 +3221,12 @@ function parseB4WorkJson(
         rawItemTemplates: Array.isArray(rawSettings?.itemTemplates)
           ? rawSettings.itemTemplates
           : undefined,
-        savedViews: savedViews.map((view) => ({ view, statuses: [], labelRefKeys: [] })),
+        savedViews: savedViews.map((view) => ({
+          view,
+          statuses: [],
+          labelRefKeys: [],
+          projectRefKeys: [],
+        })),
         ...(fieldDefinitions.length > 0 ? { fieldDefinitions } : {}),
       });
 
@@ -3292,6 +3317,79 @@ function parseB4WorkJson(
     for (const planned of sp.savedViews ?? []) {
       planned.statuses = planned.view.statusIds.map((id) => oldStatusIdToInfo.get(id));
       planned.labelRefKeys = planned.view.labelIds.map((id) => oldLabelIdToRef.get(id));
+    }
+  }
+
+  // Space Projects (core:28 lossless JSON v2)
+  const projects: PlannedProject[] = [];
+  const oldProjectIdToRef = new Map<string, string>();
+  const seenProjectOriginalIds = new Set<string>();
+  if (Array.isArray(obj.projects)) {
+    for (const rawProj of obj.projects) {
+      if (!rawProj || typeof rawProj !== "object") continue;
+      const p = rawProj as Record<string, unknown>;
+      if (p.deletedAt) continue;
+      const oldId = typeof p.id === "string" && p.id.trim() ? p.id.trim() : "";
+      const name = typeof p.name === "string" ? sanitizeImportedLine(p.name).slice(0, 100) : "";
+      if (!name) {
+        skipped += 1;
+        continue;
+      }
+      inFile.projects = (inFile.projects ?? 0) + 1;
+      const spaceRes = resolveSpaceRef(p.spaceId);
+      if (!spaceRes.ok) {
+        skipped += 1;
+        continue;
+      }
+      if (explicitTargetSpaceId === undefined && !spaceRes.spaceRefKey) {
+        warnings.push(`Skipped project "${name}": referenced Space is not in the import.`);
+        skipped += 1;
+        continue;
+      }
+      if (explicitTargetSpaceId === null) {
+        warnings.push(`Skipped project "${name}": projects require a Space.`);
+        skipped += 1;
+        continue;
+      }
+      const refKey = `bh_proj_${oldId || projects.length}`;
+      if (oldId) oldProjectIdToRef.set(oldId, refKey);
+      const originalId =
+        oldId && isValidExplicitEntityId(oldId) && !seenProjectOriginalIds.has(oldId)
+          ? oldId
+          : undefined;
+      if (originalId) seenProjectOriginalIds.add(originalId);
+      const targetDate = extractDateKey(typeof p.targetDate === "string" ? p.targetDate : null);
+      const parsedStatus = ProjectStatusSchema.safeParse(p.status);
+      const rawArchived = typeof p.archivedAt === "string" ? p.archivedAt.trim() : "";
+      const archivedAt = rawArchived ? parseStrictIsoTimestamp(rawArchived) : null;
+      const position =
+        typeof p.position === "string" && OrderKeySchema.safeParse(p.position).success
+          ? p.position
+          : undefined;
+      projects.push({
+        refKey,
+        ...(originalId ? { originalId } : {}),
+        spaceRefKey: spaceRes.spaceRefKey,
+        name,
+        description:
+          typeof p.description === "string" ? cleanText(p.description).slice(0, 2000) : "",
+        ...(typeof p.color === "string" && p.color.trim()
+          ? { color: sanitizeLabelColor(p.color) }
+          : {}),
+        ...(parsedStatus.success ? { status: parsedStatus.data } : {}),
+        ...(targetDate ? { targetDate } : {}),
+        ...(position ? { position } : {}),
+        ...(archivedAt ? { archivedAt } : {}),
+      });
+    }
+  }
+
+  // Remap Space saved view projectIds now that oldProjectIdToRef is populated.
+  for (const sp of spaces) {
+    for (const planned of sp.savedViews ?? []) {
+      planned.projectRefKeys = (planned.view.projectIds ?? []).map((id) =>
+        id === "none" || id === "null" ? "none" : oldProjectIdToRef.get(id),
+      );
     }
   }
 
@@ -3560,6 +3658,9 @@ function parseB4WorkJson(
       }
     }
 
+    const projectRefKey =
+      typeof it.projectId === "string" ? (oldProjectIdToRef.get(it.projectId) ?? null) : null;
+
     const cycleRefKey =
       typeof it.cycleId === "string" ? (oldCycleIdToRef.get(it.cycleId) ?? null) : null;
 
@@ -3636,6 +3737,7 @@ function parseB4WorkJson(
       parentRefKey,
       spaceRefKey: resolvedSpaceRef,
       ...(sourceSpaceKey ? { sourceSpaceKey } : {}),
+      ...(projectRefKey ? { projectRefKey } : {}),
       ...(cycleRefKey ? { cycleRefKey } : {}),
       title,
       description:
@@ -4059,7 +4161,12 @@ function parseB4WorkJson(
       warnings.push(`Left out the view "${name}": its filters can't be read.`);
       continue;
     }
-    const { spaceIds: rawSpaceIds, labelIds: rawLabelIds, ...restFilter } = parsedFilter.data;
+    const {
+      spaceIds: rawSpaceIds,
+      labelIds: rawLabelIds,
+      projectIds: rawProjectIds,
+      ...restFilter
+    } = parsedFilter.data;
     const spaceRefKeys: Array<string | null> = [];
     let missingSpace = false;
     for (const rawSpaceId of rawSpaceIds) {
@@ -4094,6 +4201,25 @@ function parseB4WorkJson(
       skipped += 1;
       continue;
     }
+    const projectRefKeys: string[] = [];
+    let missingProject = false;
+    for (const rawProjectId of rawProjectIds ?? []) {
+      if (rawProjectId === "none" || rawProjectId === "null") {
+        projectRefKeys.push("none");
+      } else {
+        const mappedProjectRef = oldProjectIdToRef.get(rawProjectId);
+        if (!mappedProjectRef) {
+          missingProject = true;
+          break;
+        }
+        projectRefKeys.push(mappedProjectRef);
+      }
+    }
+    if (missingProject) {
+      warnings.push(`Left out the view "${name}": its project is not in the file.`);
+      skipped += 1;
+      continue;
+    }
     seenSvNames.add(name.toLowerCase());
     smartViews.push({
       name,
@@ -4101,6 +4227,7 @@ function parseB4WorkJson(
       color: typeof sv.color === "string" ? sanitizeLabelColor(sv.color) : "#6366f1",
       spaceRefKeys,
       labelRefKeys,
+      projectRefKeys,
       ...(typeof sv.groupBy === "string" ? { groupBy: sv.groupBy as SmartView["groupBy"] } : {}),
       ...(sv.sortBy === null || typeof sv.sortBy === "string"
         ? { sortBy: sv.sortBy as SmartView["sortBy"] }
@@ -4196,6 +4323,7 @@ function parseB4WorkJson(
     spaces,
     ...(sourceFieldDefsBySpaceKey.size > 0 ? { sourceFieldDefsBySpaceKey } : {}),
     labels,
+    ...(projects.length > 0 ? { projects } : {}),
     ...(cycles.length > 0 ? { cycles } : {}),
     items,
     pages,
@@ -4463,7 +4591,7 @@ type ExistingEntityState = "active" | "in_trash";
 
 function loadExistingStatesById(
   core: B4WorkCore,
-  table: "items" | "pages" | "habits" | "cycles" | "item_comments" | "focus_sessions",
+  table: "items" | "pages" | "habits" | "projects" | "cycles" | "item_comments" | "focus_sessions",
   ids: readonly string[],
   trashedSpaceIds: ReadonlySet<string>,
   hasSpaceIdColumn: boolean,
@@ -5461,6 +5589,48 @@ export function previewWorkspaceImport(
     }
   }
 
+  // Space Projects
+  let previewProjects = 0;
+  if (plan.projects?.length) {
+    const existingProjectStates = loadExistingStatesById(
+      core,
+      "projects",
+      plan.projects.flatMap((p) => (p.originalId ? [p.originalId] : [])),
+      spaceRes.trashedSpaceIds,
+      true,
+    );
+    const existingProjectNamesByScope = new Map<string, Set<string>>();
+    for (const proj of plan.projects) {
+      if (proj.spaceRefKey && trashedSpaceRefs.has(proj.spaceRefKey)) {
+        previewSkipped += 1;
+        continue;
+      }
+      if (proj.originalId && existingProjectStates.has(proj.originalId)) {
+        previewSkipped += 1;
+        continue;
+      }
+      const targetScopeKey = proj.spaceRefKey ?? "__target__";
+      const resolvedSpaceId = proj.spaceRefKey
+        ? (matchedSpaceIdByRef.get(proj.spaceRefKey) ?? null)
+        : (input.targetSpaceId ?? null);
+      let names = existingProjectNamesByScope.get(targetScopeKey);
+      if (!names) {
+        names = new Set(
+          resolvedSpaceId
+            ? core
+                .listProjects(resolvedSpaceId, { includeArchived: true })
+                .map((p) => p.name.trim().toLowerCase())
+            : [],
+        );
+        existingProjectNamesByScope.set(targetScopeKey, names);
+      }
+      const key = proj.name.trim().toLowerCase();
+      if (names.has(key)) continue;
+      names.add(key);
+      previewProjects += 1;
+    }
+  }
+
   // Cycles
   let previewCycles = 0;
   if (plan.cycles?.length) {
@@ -5832,6 +6002,7 @@ export function previewWorkspaceImport(
       spacesToCreate: spacesToCreate.length,
       labelsToCreate: labelsToCreate.length,
       ...(previewFieldDefs > 0 ? { fieldDefinitions: previewFieldDefs } : {}),
+      ...(previewProjects > 0 ? { projects: previewProjects } : {}),
       ...(previewCycles > 0 ? { cycles: previewCycles } : {}),
       items: previewTopItems,
       subtasks: previewSubtasks,
@@ -5849,6 +6020,7 @@ export function previewWorkspaceImport(
       ...(plan.inFile.fieldDefinitions > 0
         ? { fieldDefinitions: plan.inFile.fieldDefinitions }
         : {}),
+      ...((plan.inFile.projects ?? 0) > 0 ? { projects: plan.inFile.projects } : {}),
       ...(plan.inFile.cycles > 0 ? { cycles: plan.inFile.cycles } : {}),
       items: plan.inFile.items,
       pages: plan.inFile.pages,
@@ -5938,6 +6110,7 @@ export function commitWorkspaceImport(
   let createdSpaces = 0;
   let createdLabels = 0;
   let createdFieldDefs = 0;
+  let createdProjects = 0;
   let createdCycles = 0;
   let createdTopItems = 0;
   let createdSubtasks = 0;
@@ -6117,8 +6290,84 @@ export function commitWorkspaceImport(
       createdFieldDefs += 1;
     }
 
-    // 2c. Restore Space settings (`itemTemplates`, `savedViews`, `agentInstructions`, `targetDate`, & `requests`)
-    // with remapped label IDs and remapped custom field keys
+    // 2c-a. Space Projects (ID-preserving & deduplicated by ID or name in Space) — created before
+    // Space settings so imported Saved Views can remap `projectIds` cleanly!
+    const projectRefToInfo = new Map<string, { id: string; spaceId: string }>();
+    if (plan.projects?.length) {
+      const existingProjectStates = loadExistingStatesById(
+        core,
+        "projects",
+        plan.projects.flatMap((p) => (p.originalId ? [p.originalId] : [])),
+        spaceRes.trashedSpaceIds,
+        true,
+      );
+      const existingProjectByKey = new Map<string, string>();
+      const loadedProjSpaces = new Set<string>();
+      const usedProjectIds = new Set<string>();
+
+      for (const proj of plan.projects) {
+        if (proj.spaceRefKey && trashedSpaceRefs.has(proj.spaceRefKey)) {
+          skipped += 1;
+          continue;
+        }
+        if (proj.originalId) {
+          const existing = existingProjectStates.get(proj.originalId);
+          if (existing) {
+            if (existing.state === "active" && existing.spaceId) {
+              projectRefToInfo.set(proj.refKey, { id: proj.originalId, spaceId: existing.spaceId });
+            }
+            skipped += 1;
+            continue;
+          }
+        }
+        const targetSpaceId = resolveTargetSpaceId(proj.spaceRefKey);
+        if (!targetSpaceId) {
+          warnings.push(`Skipped project "${proj.name}": target Space could not be resolved.`);
+          skipped += 1;
+          continue;
+        }
+        if (!loadedProjSpaces.has(targetSpaceId)) {
+          loadedProjSpaces.add(targetSpaceId);
+          for (const existing of core.listProjects(targetSpaceId, { includeArchived: true })) {
+            existingProjectByKey.set(
+              `${targetSpaceId}::${existing.name.trim().toLowerCase()}`,
+              existing.id,
+            );
+          }
+        }
+        const dedupKey = `${targetSpaceId}::${proj.name.trim().toLowerCase()}`;
+        const existingId = existingProjectByKey.get(dedupKey);
+        if (existingId) {
+          projectRefToInfo.set(proj.refKey, { id: existingId, spaceId: targetSpaceId });
+        } else {
+          const createId =
+            proj.originalId && !usedProjectIds.has(proj.originalId) ? proj.originalId : undefined;
+          const createdProject = core.createProject(
+            {
+              ...(createId ? { id: createId } : {}),
+              spaceId: targetSpaceId,
+              name: proj.name,
+              description: proj.description,
+              ...(proj.color ? { color: proj.color } : {}),
+              ...(proj.status ? { status: proj.status } : {}),
+              ...(proj.targetDate !== undefined ? { targetDate: proj.targetDate } : {}),
+              ...(proj.position ? { position: proj.position } : {}),
+            },
+            batchOpts,
+          );
+          if (proj.archivedAt) {
+            core.updateProject(createdProject.id, { archivedAt: proj.archivedAt }, batchOpts);
+          }
+          usedProjectIds.add(createdProject.id);
+          existingProjectByKey.set(dedupKey, createdProject.id);
+          projectRefToInfo.set(proj.refKey, { id: createdProject.id, spaceId: targetSpaceId });
+          createdProjects += 1;
+        }
+      }
+    }
+
+    // 2c-b. Restore Space settings (`itemTemplates`, `savedViews`, `agentInstructions`, `targetDate`, & `requests`)
+    // with remapped label IDs, project IDs, and custom field keys
     for (const sp of plan.spaces) {
       if (
         !sp.rawItemTemplates?.length &&
@@ -6223,7 +6472,7 @@ export function commitWorkspaceImport(
         const seenViewNames = new Set(mergedViews.map((v) => v.name.toLowerCase()));
         const dstStatuses = spaceStatusesById.get(targetSpaceId) ?? [];
 
-        for (const { view, statuses, labelRefKeys } of sp.savedViews) {
+        for (const { view, statuses, labelRefKeys, projectRefKeys = [] } of sp.savedViews) {
           if (seenViewNames.has(view.name.toLowerCase())) continue;
           if (mergedViews.length >= MAX_SPACE_SAVED_VIEWS) {
             warnings.push(
@@ -6240,9 +6489,18 @@ export function commitWorkspaceImport(
             const fits = label && (label.spaceId === null || label.spaceId === targetSpaceId);
             return fits ? [label.id] : [];
           });
-          if (statusIds.length < statuses.length || labelIds.length < labelRefKeys.length) {
+          const projectIds = projectRefKeys.flatMap((refKey) => {
+            if (refKey === "none") return ["none"];
+            const info = refKey ? projectRefToInfo.get(refKey) : undefined;
+            return info && info.spaceId === targetSpaceId ? [info.id] : [];
+          });
+          if (
+            statusIds.length < statuses.length ||
+            labelIds.length < labelRefKeys.length ||
+            projectIds.length < projectRefKeys.length
+          ) {
             warnings.push(
-              `The view "${view.name}" in Space "${sp.name}" no longer filters by a status or label that wasn't found.`,
+              `The view "${view.name}" in Space "${sp.name}" no longer filters by a status, label, or project that wasn't found.`,
             );
           }
           const id = seenViewIds.has(view.id) ? randomUUID() : view.id;
@@ -6253,6 +6511,7 @@ export function commitWorkspaceImport(
             id,
             statusIds: [...new Set(statusIds)],
             labelIds: [...new Set(labelIds)],
+            projectIds: [...new Set(projectIds)],
           });
           nextSettings.savedViews = mergedViews;
           settingsChanged = true;
@@ -6444,6 +6703,12 @@ export function commitWorkspaceImport(
         }
       }
 
+      const mappedProject = it.projectRefKey ? projectRefToInfo.get(it.projectRefKey) : undefined;
+      const validProjectId =
+        mappedProject && spaceId !== null && mappedProject.spaceId === spaceId
+          ? mappedProject.id
+          : null;
+
       const mappedCycle = it.cycleRefKey ? cycleRefToInfo.get(it.cycleRefKey) : undefined;
       const validCycleId =
         mappedCycle &&
@@ -6466,6 +6731,7 @@ export function commitWorkspaceImport(
           id: res.assignedId,
           spaceId,
           parentId,
+          projectId: validProjectId,
           cycleId: validCycleId,
           type:
             spaceId === null &&
@@ -6899,6 +7165,25 @@ export function commitWorkspaceImport(
           skipped += 1;
           continue;
         }
+        const remappedProjectIds: string[] = [];
+        let projectNotImported = false;
+        for (const ref of sv.projectRefKeys ?? []) {
+          if (ref === "none") {
+            remappedProjectIds.push("none");
+          } else {
+            const info = projectRefToInfo.get(ref);
+            if (!info) {
+              projectNotImported = true;
+              break;
+            }
+            remappedProjectIds.push(info.id);
+          }
+        }
+        if (projectNotImported) {
+          warnings.push(`Left out the view "${sv.name}": its project was not imported.`);
+          skipped += 1;
+          continue;
+        }
         core.createSmartView(
           {
             name: sv.name,
@@ -6911,6 +7196,7 @@ export function commitWorkspaceImport(
               ...sv.filter,
               spaceIds: remappedSpaceIds,
               labelIds: remappedLabelIds,
+              projectIds: remappedProjectIds,
             },
           },
           batchOpts,
@@ -6993,6 +7279,7 @@ export function commitWorkspaceImport(
       spaces: createdSpaces,
       labels: createdLabels,
       ...(createdFieldDefs > 0 ? { fieldDefinitions: createdFieldDefs } : {}),
+      ...(createdProjects > 0 ? { projects: createdProjects } : {}),
       ...(createdCycles > 0 ? { cycles: createdCycles } : {}),
       items: createdTopItems,
       subtasks: createdSubtasks,

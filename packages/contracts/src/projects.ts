@@ -4,6 +4,25 @@ import { isDateKey } from "./requests.ts";
 /** Show a project's target date on Today starting this many days ahead of it. */
 export const PROJECT_UPCOMING_DAYS = 7;
 
+/** Filter sentinel matching items in a Space that are not assigned to any Project. */
+export const NO_PROJECT_FILTER = "none";
+
+export const PROJECT_STATUSES = ["planned", "active", "paused", "done", "canceled"] as const;
+export type ProjectStatusValue = (typeof PROJECT_STATUSES)[number];
+
+export const PROJECT_STATUS_LABELS: Record<ProjectStatusValue, string> = {
+  planned: "Planned",
+  active: "Active",
+  paused: "Paused",
+  done: "Done",
+  canceled: "Canceled",
+};
+
+/** Whether a Space Project is still open (not finished or canceled). */
+export function isOpenProjectStatus(status: string): boolean {
+  return status !== "done" && status !== "canceled";
+}
+
 export const INVALID_TARGET_DATE_MESSAGE =
   "Invalid target date. Use YYYY-MM-DD, such as 2027-03-01.";
 
@@ -33,6 +52,9 @@ export function readSpaceLeftAsItIsOn(
   const trimmed = raw.trim();
   return isDateKey(trimmed) ? trimmed : null;
 }
+
+/** Alias for Space Projects using the same `settings.leftAsItIsOn` field. */
+export const readProjectLeftAsItIsOn = readSpaceLeftAsItIsOn;
 
 /** Formats a target day as "March 1" / "Mar 1", adding the year when far from `todayKey`. */
 export function formatTargetDateLabel(

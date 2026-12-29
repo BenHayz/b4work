@@ -19,6 +19,7 @@ import { KindSelect, SearchBox } from "./parts.tsx";
 const KINDS: ReadonlyArray<{ value: TrashEntityType; name: string; module?: ModuleId }> = [
   { value: "item", name: "Item" },
   { value: "page", name: "Page", module: "pages" },
+  { value: "project", name: "Project" },
   { value: "habit", name: "Habit", module: "habits" },
   { value: "cycle", name: "Cycle", module: "cycles" },
   { value: "space", name: "Space" },
@@ -35,7 +36,9 @@ function purgeExplanation(entry: TrashEntry): string {
     case "page":
       return "This permanently removes this page, all of its versions, its history, and any files that nothing else uses. It can't be undone.";
     case "space":
-      return "This permanently removes this Space and everything inside it — its items, pages, habits, cycles, history, and any files that nothing else uses. It can't be undone.";
+      return "This permanently removes this Space and everything inside it — its projects, items, pages, habits, cycles, history, and any files that nothing else uses. It can't be undone.";
+    case "project":
+      return "This permanently removes this project and its history. Its items stay in their Space without a project. It can't be undone.";
     case "habit":
       return "This permanently removes this habit, its logged days, and its history. It can't be undone.";
     case "cycle":
