@@ -277,12 +277,17 @@ export class ApiError extends Error {
   }
 }
 
-/** Browsers finish a request after their window has closed, but only one of up to 64 KB. */
-const MOST_LETTERS_WHEN_CLOSED = 20_000;
+/** Browsers finish a keepalive request after their window closes only up to 64 KiB. */
+export const MAX_KEEPALIVE_BYTES = 60_000;
+const utf8Encoder = new TextEncoder();
 
-/** Whether this text would still be saved if the window closed right now. */
-export function savesWhenClosed(text: string | undefined): boolean {
-  return (text ?? "").length <= MOST_LETTERS_WHEN_CLOSED;
+/**
+ * Whether a serialized JSON body (or payload object to serialize) fits safely within the
+ * browser's 64 KiB `fetch(..., { keepalive: true })` limit in UTF-8 bytes.
+ */
+export function fitsKeepaliveJson(payloadOrBody: unknown): boolean {
+  const body = typeof payloadOrBody === "string" ? payloadOrBody : JSON.stringify(payloadOrBody);
+  return utf8Encoder.encode(body).byteLength <= MAX_KEEPALIVE_BYTES;
 }
 
 /** Puts everything that one request changes into a batch, which can then be undone in one go. */
@@ -322,9 +327,18 @@ export function resetDaemonReachabilityForTests(): void {
 const NETWORK_ERROR_RE =
   /failed to fetch|load failed|networkerror|fetch failed|network request failed/i;
 
+function isAbortError(error: unknown): boolean {
+  return (
+    (typeof DOMException !== "undefined" &&
+      error instanceof DOMException &&
+      error.name === "AbortError") ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}
+
 /** Whether an error means B4Work could not be reached over the network. */
 export function isUnreachableError(error: unknown): boolean {
-  if (error instanceof ApiError) return false;
+  if (error instanceof ApiError || isAbortError(error)) return false;
   return error instanceof Error && NETWORK_ERROR_RE.test(error.message);
 }
 
@@ -409,11 +423,29 @@ async function sendOnceReachable(path: string, init?: RequestInit): Promise<Resp
     try {
       return await sendWithSession(path, init);
     } catch (err) {
+      if (init?.signal?.aborted || isAbortError(err) || !isUnreachableError(err)) {
+        throw err;
+      }
       if (daemonOffline || Date.now() + RESTART_RETRY_MS > giveUpAt) {
         markDaemonOffline();
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, RESTART_RETRY_MS));
+      await new Promise<void>((resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) {
+          reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+          return;
+        }
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, RESTART_RETRY_MS);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
     }
   }
 }
@@ -585,7 +617,7 @@ export const api = {
     const body = JSON.stringify(patch);
     return apiFetch<{ space: Space }>(
       `/api/spaces/${encodeURIComponent(id)}`,
-      { method: "PATCH", headers: batchHeaders(options), body, keepalive: savesWhenClosed(body) },
+      { method: "PATCH", headers: batchHeaders(options), body, keepalive: fitsKeepaliveJson(body) },
       { waitForRestart: true },
     );
   },
@@ -1015,8 +1047,9 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  updateItem: (id: string, patch: UpdateItemInput, options?: { batchId?: string }) =>
-    apiFetch<{
+  updateItem: (id: string, patch: UpdateItemInput, options?: { batchId?: string }) => {
+    const body = JSON.stringify(patch);
+    return apiFetch<{
       item: Item;
       affectedSubtasks?: number;
       movedPagesCount?: number;
@@ -1036,11 +1069,12 @@ export const api = {
       {
         method: "PATCH",
         headers: batchHeaders(options),
-        body: JSON.stringify(patch),
-        keepalive: savesWhenClosed(patch.description),
+        body,
+        keepalive: fitsKeepaliveJson(body),
       },
-      { waitForRestart: true },
-    ),
+      { waitForRestart: patch.find === undefined },
+    );
+  },
 
   reorderItems: (input: ReorderItemsInput, options?: { batchId?: string }) =>
     apiFetch<{
@@ -1422,8 +1456,9 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  updatePage: (id: string, patch: UpdatePageInput, options?: { batchId?: string }) =>
-    apiFetch<{
+  updatePage: (id: string, patch: UpdatePageInput, options?: { batchId?: string }) => {
+    const body = JSON.stringify(patch);
+    return apiFetch<{
       page: Page;
       refactoredPages?: number;
       refactoredItems?: number;
@@ -1437,11 +1472,15 @@ export const api = {
       {
         method: "PATCH",
         headers: batchHeaders(options),
-        body: JSON.stringify(patch),
-        keepalive: savesWhenClosed(patch.contentMd),
+        body,
+        keepalive: fitsKeepaliveJson(body),
       },
-      { waitForRestart: patch.mode !== "append" },
-    ),
+      {
+        waitForRestart:
+          patch.mode !== "append" && patch.mode !== "patch" && patch.find === undefined,
+      },
+    );
+  },
 
   deletePage: (id: string, options?: { batchId?: string }) =>
     apiFetch<{ deleted: boolean }>(`/api/pages/${id}`, {
@@ -1449,18 +1488,26 @@ export const api = {
       headers: batchHeaders(options),
     }),
 
-  upsertDailyLog: (input: UpsertDailyLogInput, options?: { batchId?: string }) =>
-    apiFetch<{ page: Page }>(
+  upsertDailyLog: (input: UpsertDailyLogInput, options?: { batchId?: string }) => {
+    const body = JSON.stringify(input);
+    return apiFetch<{ page: Page }>(
       "/api/pages/daily",
       {
         method: "POST",
         headers: batchHeaders(options),
-        body: JSON.stringify(input),
-        keepalive: savesWhenClosed(input.contentMd),
+        body,
+        keepalive: fitsKeepaliveJson(body),
       },
       // Without text this only opens the log, and nothing is lost if that fails right away
-      { waitForRestart: input.contentMd !== undefined && input.mode !== "append" },
-    ),
+      {
+        waitForRestart:
+          input.contentMd !== undefined &&
+          input.mode !== "append" &&
+          input.mode !== "patch" &&
+          input.find === undefined,
+      },
+    );
+  },
 
   listPageRevisions: (pageId: string, limit?: number) => {
     const qs = limit !== undefined ? `?limit=${encodeURIComponent(String(limit))}` : "";

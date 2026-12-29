@@ -95,6 +95,17 @@ describe("Files over HTTP", () => {
     expect(headers.get("x-content-type-options")).toBe("nosniff");
     expect(headers.get("x-frame-options")).toBe("DENY");
     expect(headers.get("cross-origin-resource-policy")).toBe("same-origin");
+
+    // PDFs omit `sandbox` so the built-in PDF viewer loads, while keeping a strict CSP
+    const pdf = await add("offer.pdf", "%PDF-1.4\n%%EOF\n");
+    const pdfRes = await get(pdf.address);
+    expect(pdfRes.headers.get("content-type")).toBe("application/pdf");
+    expect(pdfRes.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    );
+    expect(pdfRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(pdfRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(pdfRes.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   });
 
   it("only shows files to those who are signed in", async () => {

@@ -171,6 +171,31 @@ describe("the weekly review", () => {
         { item: { title: "Also started", waitingOn: null } },
       ]);
     });
+
+    it("hides and redacts No-Space agent items in stuck when Agents is set to per_space", () => {
+      const { space } = createSpace("Work");
+      on("2026-12-10", () => {
+        core.createItem({ title: "Work agent task", spaceId: space.id, waitingOn: "agent" });
+        core.createItem({ title: "No-Space stuck agent task", spaceId: null, waitingOn: "agent" });
+        core.createItem({
+          title: "No-Space silent agent task",
+          spaceId: null,
+          waitingOn: "agent",
+          meta: { agentStartedAt: at("2026-12-20").toISOString() },
+        });
+      });
+
+      expect(stuck().sort()).toEqual([
+        "No-Space silent agent task",
+        "No-Space stuck agent task",
+        "Work agent task",
+      ]);
+
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", { spaceId: space.id, enabled: true });
+
+      expect(stuck()).toEqual(["Work agent task"]);
+    });
   });
 
   describe("resurfaces old Later items and counts untouched Backlog/Todo items", () => {
