@@ -221,6 +221,7 @@ function describeEmailProvenance(item: Item, includeText: boolean) {
     approvedSender: email.approvedSender,
     wrote: email.wrote ? cleanText(email.wrote) : undefined,
     forwarded: email.forwarded ? cleanText(email.forwarded) : undefined,
+    ...(email.hasForwardedFollowup ? { hasForwardedFollowup: true } : {}),
     invitation: email.invitation
       ? {
           date: email.invitation.dateKey,
