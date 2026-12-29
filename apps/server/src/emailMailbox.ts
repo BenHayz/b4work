@@ -42,6 +42,9 @@ export type OpenMailbox = (login: MailboxLogin, signal?: AbortSignal) => Promise
 
 export class MailboxLoginError extends Error {}
 
+/** Thrown when the Inbox UIDVALIDITY changes mid-check so stale UIDs are never read or moved. */
+export class MailboxChangedError extends Error {}
+
 /** Email services allow about 25 MB of attachments, which take up a third more in transit. */
 const MAX_EMAIL_BYTES = 40 * 1024 * 1024;
 
@@ -96,9 +99,34 @@ export const openImapMailbox: OpenMailbox = async (login, signal) => {
 
   /** The server's own thread ids, by the key B4Work uses for the thread. */
   const serverThreadIds = new Map<string, string>();
+  /** Tracks Inbox UIDVALIDITY across EXAMINE/SELECT calls within one check session. */
+  let expectedUidValidity: bigint | null = null;
+  let uidValidityChanged = false;
 
   /** Read-only, so looking at an email never changes it. */
-  const openInbox = (readOnly: boolean) => client.mailboxOpen("INBOX", { readOnly });
+  const openInbox = async (readOnly: boolean) => {
+    if (uidValidityChanged) {
+      throw new MailboxChangedError(
+        "The Inbox UIDVALIDITY changed while B4Work was checking mail. B4Work will retry on the next check.",
+      );
+    }
+    const inbox = await client.mailboxOpen("INBOX", { readOnly });
+    if (typeof inbox.uidValidity !== "bigint") {
+      uidValidityChanged = true;
+      throw new MailboxChangedError(
+        "The mail server didn't report a valid Inbox UIDVALIDITY. B4Work will retry on the next check.",
+      );
+    }
+    if (expectedUidValidity === null) {
+      expectedUidValidity = inbox.uidValidity;
+    } else if (inbox.uidValidity !== expectedUidValidity) {
+      uidValidityChanged = true;
+      throw new MailboxChangedError(
+        "The Inbox UIDVALIDITY changed while B4Work was checking mail. B4Work will retry on the next check.",
+      );
+    }
+    return inbox;
+  };
 
   const attempt = async <T>(work: () => Promise<T>): Promise<T> => {
     try {
@@ -269,6 +297,7 @@ function toIso(date: Date | string | undefined): string | null {
 }
 
 function describeMailError(err: unknown, host: string): Error {
+  if (err instanceof MailboxChangedError) return err;
   const error = err as Error & {
     authenticationFailed?: boolean;
     code?: string;
