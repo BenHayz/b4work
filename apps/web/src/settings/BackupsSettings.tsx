@@ -90,6 +90,7 @@ export function BackupsSettings(props?: {
       {storage && (
         <FilesStorageCard
           storage={storage}
+          bootstrap={props?.bootstrap}
           onOpenItem={props?.onOpenItem}
           onOpenPage={props?.onOpenPage}
         />

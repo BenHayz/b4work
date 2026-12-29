@@ -171,17 +171,69 @@ export function assertDistinctTokens(tokens: {
   }
 }
 
+// RFC 9110 §7.2: Host = uri-host [ ":" port ]
+const VALID_HOST_REGNAME_RE = /^[a-z0-9.-]+$/i;
+const VALID_IPV6_LITERAL_RE = /^\[[0-9a-f:.]+\]$/i;
+
+function isValidHostPort(rawPort: string): boolean {
+  if (!/^[1-9]\d{0,4}$/.test(rawPort)) return false;
+  const port = Number(rawPort);
+  return Number.isInteger(port) && port >= 1 && port <= 65_535;
+}
+
+function hasForbiddenHostChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /[@/\\?#]/.test(value);
+}
+
 export function extractHostnameFromHostHeader(hostHeader: string | undefined): string | null {
   if (!hostHeader) return null;
   const trimmed = hostHeader.trim();
   if (!trimmed) return null;
+  // Reject control characters, whitespace, userinfo (@), paths (/ \), query (?), and fragment (#)
+  if (hasForbiddenHostChar(trimmed)) return null;
+
+  let host: string;
+  let portPart: string | undefined;
+
   if (trimmed.startsWith("[")) {
     const end = trimmed.indexOf("]");
     if (end === -1) return null;
-    return trimmed.slice(0, end + 1).toLowerCase();
+    host = trimmed.slice(0, end + 1);
+    const rest = trimmed.slice(end + 1);
+    if (rest !== "") {
+      if (!rest.startsWith(":")) return null;
+      portPart = rest.slice(1);
+    }
+    if (!VALID_IPV6_LITERAL_RE.test(host) || !host.includes(":")) return null;
+  } else {
+    const firstColon = trimmed.indexOf(":");
+    if (firstColon === -1) {
+      host = trimmed;
+    } else {
+      // Multiple colons outside brackets (e.g. unbracketed IPv6 or extra colons) are invalid
+      if (trimmed.indexOf(":", firstColon + 1) !== -1) return null;
+      host = trimmed.slice(0, firstColon);
+      portPart = trimmed.slice(firstColon + 1);
+    }
+    if (!host || !VALID_HOST_REGNAME_RE.test(host)) return null;
   }
-  const colonIdx = trimmed.indexOf(":");
-  return (colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx)).toLowerCase();
+
+  if (portPart !== undefined && !isValidHostPort(portPart)) return null;
+
+  try {
+    const candidate = portPart !== undefined ? `${host}:${portPart}` : host;
+    const parsed = new URL(`http://${candidate}`);
+    if (parsed.username !== "" || parsed.password !== "") return null;
+    if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") return null;
+  } catch {
+    return null;
+  }
+
+  return host.toLowerCase();
 }
 
 export interface AllowedOriginOptions {
@@ -207,12 +259,16 @@ function resolveDevVitePort(port: number | string | undefined): string {
 
 /** True when `origin` is exactly the origin the request's own `Host` header names (host AND port). */
 function isOwnHostOrigin(origin: string, hostHeader: string | undefined): boolean {
-  if (!hostHeader?.trim()) return false;
+  const trimmedHost = hostHeader?.trim();
+  if (!trimmedHost || extractHostnameFromHostHeader(trimmedHost) === null) return false;
   try {
     const url = new URL(origin);
     if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    if (url.username !== "" || url.password !== "") return false;
     // Parse Host with the Origin's scheme so default ports (:80 / :443) normalize identically.
-    return new URL(`${url.protocol}//${hostHeader.trim()}`).host === url.host;
+    const hostUrl = new URL(`${url.protocol}//${trimmedHost}`);
+    if (hostUrl.username !== "" || hostUrl.password !== "") return false;
+    return hostUrl.host === url.host;
   } catch {
     return false;
   }
@@ -297,8 +353,9 @@ export function extractInlineScriptHashes(html: string): string[] {
  * - Scripts may load only from `'self'` plus exact SHA-256 hashes of inline `<script>` blocks
  *   present in the served HTML (such as the theme bootstrap in `index.html`).
  * - Styles load only from `'self'` (no inline `<style>` tags or `style="..."` HTML attributes).
- * - Pictures allow `'self'`, `data:` (for CSS SVG masks and inline raster previews), and `https:` /
- *   `http:` so pages can load external web pictures after the user explicitly opts in per site.
+ * - Pictures allow `'self'`, `data:` (for CSS SVG masks and inline raster previews), and `https:`
+ *   so pages can load external HTTPS web pictures after the user explicitly opts in per site while
+ *   blocking cleartext `http:` tracking and cross-loopback/LAN fetches.
  */
 export function buildAppContentSecurityPolicy(html: string): string {
   const scriptSources = ["'self'", ...extractInlineScriptHashes(html)].join(" ");
@@ -306,7 +363,7 @@ export function buildAppContentSecurityPolicy(html: string): string {
     "default-src 'self'",
     `script-src ${scriptSources}`,
     "style-src 'self'",
-    "img-src 'self' data: https: http:",
+    "img-src 'self' data: https:",
     "connect-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",

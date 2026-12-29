@@ -57,7 +57,14 @@ const WORDS = [
 ];
 const ADDRESSES = [
   ...["https://example.com", "https://example.com/a b", "https://example.com/?a=1&copy;=2"],
-  ...["mailto:alex@example.com", "/x(y)", "a)b", "x_y*z", "c:\\dir"],
+  ...[
+    "mailto:alex@example.com",
+    "tel:+1-555-0100",
+    "#section(1)",
+    "/files/0123456789abcdef0123456789abcdef/a(b).pdf",
+    "https://example.com/a)b",
+    "https://example.com/x_y*z",
+  ],
 ];
 const CODE = [
   ...["", "a", "a\n", "a\n\nb", "\n", "  indented\n\n", "```\nx\n```", "~~~", "<b>", "- a\n- b"],

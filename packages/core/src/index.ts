@@ -148,11 +148,17 @@ export {
   validateCustomFieldValue,
   validateCustomFieldValuesForDefinitions,
 } from "./customFields.ts";
-export type { SqliteConnectionOptions } from "./db.ts";
+export type {
+  ScrubSqliteStorageOptions,
+  ScrubSqliteStorageResult,
+  SqliteConnectionOptions,
+} from "./db.ts";
 export {
   OLDER_SCHEMA_ERROR_MESSAGE,
   SqliteConnection,
   SqliteTransactionAbortedError,
+  scrubSqliteStorage,
+  withSecureDelete,
 } from "./db.ts";
 export type { ApprovedEmail, EmailAgentStart } from "./email.ts";
 export {
@@ -242,6 +248,8 @@ export {
 } from "./mirrorPaths.ts";
 export type { ModuleDisabledMessageOptions } from "./modules.ts";
 export { formatModuleDisabledMessage, isActiveAgentScope } from "./modules.ts";
+export { OFFSITE_NOT_ANSWERING_MESSAGE } from "./offsiteCommon.ts";
+export type { OffsiteStageBackupWorkerResult } from "./offsiteWorker.ts";
 export type {
   BackupsDoneEvent,
   FirstBackupLandedEvent,
@@ -251,6 +259,7 @@ export {
   cancelOffsiteWorkersForDb,
   getActiveOffsiteSyncProgress,
   isOffsiteFolderHanging,
+  runOffsiteStageBackupInWorker,
   setOffsiteWorkerTestHooks,
   shutdownOffsiteWorkers,
 } from "./offsiteWorkerClient.ts";

@@ -74,9 +74,11 @@ import {
 import { isOpenGroup } from "@b4work/contracts/statuses";
 import { z } from "zod";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
+import type { CoreContext } from "./context.ts";
 import { validateCustomFieldValuesForDefinitions } from "./customFields.ts";
 import { B4WorkError } from "./errors.ts";
 import { crossSpaceSubtaskError } from "./items.ts";
+import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 
 export interface CommandDefinition<TInput = unknown, TOutput = unknown> {
@@ -2031,6 +2033,15 @@ export class CommandRegistry {
     }
     if (options?.checkAgentAccess) {
       this.assertAgentAccessForCommand(commandId, parsed);
+      const touched = this.collectTouchedSpacesForCommand(commandId, parsed);
+      const agentOptions: MutationOptions = { actor: { type: "agent", id: "agent" } };
+      for (const spaceId of touched) {
+        assertSpaceNotArchivedForAgent(
+          { conn: this.core.conn } as CoreContext,
+          spaceId,
+          agentOptions,
+        );
+      }
     }
     def.validate?.(parsed, this.core);
     const targetSpaceId = def.resolveSpaceId ? def.resolveSpaceId(parsed, this.core) : null;

@@ -38,7 +38,7 @@ import {
   type ListPagesFilter,
   type MutationOptions,
 } from "./context.ts";
-import { scrubSqliteStorage } from "./db.ts";
+import { scrubSqliteStorage, withSecureDelete } from "./db.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { excerptAroundLink } from "./excerpts.ts";
 import { cleanupUnreferencedFiles, extractStoredFileNames } from "./files.ts";
@@ -1767,42 +1767,43 @@ export function deletePageRevision(
     throw new B4WorkError("FORBIDDEN", "Only a human user can remove page versions from history");
   }
 
-  ctx.conn.db.exec("PRAGMA secure_delete = ON;");
   const candidateFiles = new Set<string>();
 
-  ctx.conn.transaction(() => {
-    const page = getPage(ctx, pageId);
-    if (!page) throw new B4WorkError("NOT_FOUND", `Page not found: ${pageId}`);
-    assertPagesEnabledForScope(ctx, page.spaceId);
+  withSecureDelete(ctx.conn, () =>
+    ctx.conn.transaction(() => {
+      const page = getPage(ctx, pageId);
+      if (!page) throw new B4WorkError("NOT_FOUND", `Page not found: ${pageId}`);
+      assertPagesEnabledForScope(ctx, page.spaceId);
 
-    const rev = ctx.conn.db
-      .prepare("SELECT * FROM page_revisions WHERE id = ? AND page_id = ?")
-      .get(revisionId, pageId) as unknown as PageRevisionRow | undefined;
-    if (!rev) {
-      throw new B4WorkError("NOT_FOUND", `Page version not found: ${revisionId}`);
-    }
-    const latestRev = ctx.conn.db
-      .prepare("SELECT MAX(version) AS max_version FROM page_revisions WHERE page_id = ?")
-      .get(pageId) as { max_version: number | null } | undefined;
-    if (
-      rev.version >= page.version ||
-      (latestRev?.max_version !== null &&
-        latestRev?.max_version !== undefined &&
-        rev.version >= latestRev.max_version)
-    ) {
-      throw new B4WorkError(
-        "CONFLICT",
-        "The current version can't be removed from history; edit or delete the page first.",
-      );
-    }
+      const rev = ctx.conn.db
+        .prepare("SELECT * FROM page_revisions WHERE id = ? AND page_id = ?")
+        .get(revisionId, pageId) as unknown as PageRevisionRow | undefined;
+      if (!rev) {
+        throw new B4WorkError("NOT_FOUND", `Page version not found: ${revisionId}`);
+      }
+      const latestRev = ctx.conn.db
+        .prepare("SELECT MAX(version) AS max_version FROM page_revisions WHERE page_id = ?")
+        .get(pageId) as { max_version: number | null } | undefined;
+      if (
+        rev.version >= page.version ||
+        (latestRev?.max_version !== null &&
+          latestRev?.max_version !== undefined &&
+          rev.version >= latestRev.max_version)
+      ) {
+        throw new B4WorkError(
+          "CONFLICT",
+          "The current version can't be removed from history; edit or delete the page first.",
+        );
+      }
 
-    extractStoredFileNames(rev.title, candidateFiles);
-    extractStoredFileNames(rev.content_md, candidateFiles);
-    ctx.conn.db.prepare("DELETE FROM page_revisions WHERE id = ?").run(rev.id);
-  });
+      extractStoredFileNames(rev.title, candidateFiles);
+      extractStoredFileNames(rev.content_md, candidateFiles);
+      ctx.conn.db.prepare("DELETE FROM page_revisions WHERE id = ?").run(rev.id);
+    }),
+  );
 
   const deletedFiles = cleanupUnreferencedFiles(ctx.conn.db, ctx.filesDir, candidateFiles);
-  scrubSqliteStorage(ctx.conn.db, ctx.conn.dbPath);
+  scrubSqliteStorage(ctx.conn);
   const backupAwareness = readBackupAwareness(ctx.conn.db, ctx.conn.dbPath);
 
   return {

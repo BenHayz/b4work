@@ -1765,4 +1765,318 @@ describe("Wave 12D: Universal Local Importer", () => {
       targetSpaceDst.close();
     }
   });
+
+  it("infers custom CSV status groups, parses Linear Canceled column, and never reopens completed items on open custom statuses", () => {
+    const csv = [
+      "ID,Team,Title,Status,Completed,Canceled",
+      "APP-1,Platform,Ship v2 API,Released,2026-12-12T15:00:00.000Z,",
+      "APP-2,Platform,Legacy XML export,Won't Fix,,2026-12-10T10:00:00.000Z",
+      "APP-3,Platform,Verify checkout flow,In Progress - QA,,",
+    ].join("\n");
+
+    // 1. Fresh import into new Space: infers Released -> done, Won't Fix -> canceled, In Progress - QA -> in_progress
+    const fresh = new B4WorkCore(":memory:");
+    try {
+      const prev = previewWorkspaceImport(fresh, { format: "auto", content: csv });
+      expect(prev.sampleItems.find((s) => s.title === "APP-1 Ship v2 API")?.statusHint).toBe(
+        "Released",
+      );
+      expect(prev.sampleItems.find((s) => s.title === "APP-2 Legacy XML export")?.statusHint).toBe(
+        "Won't Fix",
+      );
+      expect(
+        prev.sampleItems.find((s) => s.title === "APP-3 Verify checkout flow")?.statusHint,
+      ).toBe("In Progress - QA");
+
+      commitWorkspaceImport(fresh, { format: "auto", content: csv });
+      const space = fresh.listSpaces().find((s) => s.name === "Platform");
+      expect(space).toBeTruthy();
+      if (!space) return;
+      const statuses = fresh.listStatuses(space.id);
+      const statusById = new Map(statuses.map((s) => [s.id, s]));
+
+      const items = fresh.listItems({
+        spaceId: space.id,
+        includeCompleted: true,
+        includeArchived: true,
+      });
+      const released = items.find((i) => i.title === "APP-1 Ship v2 API");
+      expect(statusById.get(released?.statusId ?? "")).toMatchObject({
+        name: "Released",
+        group: "done",
+      });
+      expect(released?.completedAt).toBe("2026-12-12T15:00:00.000Z");
+
+      const wontFix = items.find((i) => i.title === "APP-2 Legacy XML export");
+      expect(statusById.get(wontFix?.statusId ?? "")).toMatchObject({
+        name: "Won't Fix",
+        group: "canceled",
+      });
+      expect(wontFix?.completedAt).toBeNull();
+      expect(wontFix?.archivedAt).toBeNull();
+      expect(
+        fresh
+          .listItems({ spaceId: space.id, statusGroup: ["backlog", "todo", "in_progress"] })
+          .some((i) => i.title === "APP-2 Legacy XML export"),
+      ).toBe(false);
+
+      const qa = items.find((i) => i.title === "APP-3 Verify checkout flow");
+      expect(statusById.get(qa?.statusId ?? "")).toMatchObject({
+        name: "In Progress - QA",
+        group: "in_progress",
+      });
+      expect(qa?.completedAt).toBeNull();
+    } finally {
+      fresh.close();
+    }
+
+    // 2. Existing Space where "Released" is an OPEN (todo) status: completed items fall back to Done instead of reopening!
+    const existing = new B4WorkCore(":memory:");
+    try {
+      const sp = existing.createSpace({ name: "Platform", template: "project" });
+      existing.createStatus({ spaceId: sp.space.id, name: "Released", group: "todo" });
+      existing.createStatus({ spaceId: sp.space.id, name: "Won't Fix", group: "todo" });
+
+      const prev = previewWorkspaceImport(existing, {
+        format: "auto",
+        content: csv,
+        targetSpaceId: sp.space.id,
+      });
+      expect(prev.sampleItems.find((s) => s.title === "APP-1 Ship v2 API")?.statusHint).toBe(
+        "Done",
+      );
+      expect(prev.sampleItems.find((s) => s.title === "APP-2 Legacy XML export")?.statusHint).toBe(
+        "Canceled",
+      );
+      expect(
+        prev.sampleItems.find((s) => s.title === "APP-3 Verify checkout flow")?.statusHint,
+      ).toBe("In Progress");
+
+      commitWorkspaceImport(existing, {
+        format: "auto",
+        content: csv,
+        targetSpaceId: sp.space.id,
+      });
+      const statusById = new Map(existing.listStatuses(sp.space.id).map((s) => [s.id, s]));
+      const items = existing.listItems({
+        spaceId: sp.space.id,
+        includeCompleted: true,
+        includeArchived: true,
+      });
+
+      const released = items.find((i) => i.title === "APP-1 Ship v2 API");
+      expect(statusById.get(released?.statusId ?? "")?.group).toBe("done");
+      expect(released?.completedAt).toBe("2026-12-12T15:00:00.000Z");
+
+      const wontFix = items.find((i) => i.title === "APP-2 Legacy XML export");
+      expect(statusById.get(wontFix?.statusId ?? "")?.group).toBe("canceled");
+      expect(wontFix?.completedAt).toBeNull();
+
+      const qa = items.find((i) => i.title === "APP-3 Verify checkout flow");
+      expect(statusById.get(qa?.statusId ?? "")?.group).toBe("in_progress");
+    } finally {
+      existing.close();
+    }
+
+    // 3. Generic CSV with canceled_at and no Space archives canceled items cleanly with completedAt: null
+    const noSpace = new B4WorkCore(":memory:");
+    try {
+      const genericCsv = [
+        "Title,Status,Completed At,Canceled At",
+        "Shipped item,Released,2026-12-12T15:00:00.000Z,",
+        "Dropped item,Won't Fix,,2026-12-10T10:00:00.000Z",
+      ].join("\n");
+      const prev = previewWorkspaceImport(noSpace, {
+        format: "generic_csv",
+        content: genericCsv,
+        targetSpaceId: null,
+      });
+      expect(prev.sampleItems.find((s) => s.title === "Dropped item")?.statusHint).toBe("Archived");
+      expect(prev.warnings.some((w) => w.includes("canceled item can't stay Canceled"))).toBe(true);
+
+      commitWorkspaceImport(noSpace, {
+        format: "generic_csv",
+        content: genericCsv,
+        targetSpaceId: null,
+      });
+      const all = noSpace.listItems({
+        spaceId: null,
+        includeCompleted: true,
+        includeArchived: true,
+      });
+      const shipped = all.find((i) => i.title === "Shipped item");
+      expect(shipped?.completedAt).toBe("2026-12-12T15:00:00.000Z");
+      const dropped = all.find((i) => i.title === "Dropped item");
+      expect(dropped?.completedAt).toBeNull();
+      expect(dropped?.archivedAt).toBeTruthy();
+      expect(dropped?.meta.canceledStatusFallback).toBe(true);
+    } finally {
+      noSpace.close();
+    }
+  });
+
+  it("warns and skips truncated Teams when Linear CSV exceeds 20 Teams without dumping issues into Intake", () => {
+    const rows = ["ID,Team,Title,Status,Parent issue"];
+    for (let i = 1; i <= 22; i += 1) {
+      rows.push(`T${i}-1,Team ${i},Issue for Team ${i},Todo,`);
+    }
+    // Sub-issue in Team 1 whose parent belongs to truncated Team 21 should also be skipped (not orphaned!)
+    rows.push("T1-2,Team 1,Orphaned subtask of truncated Team 21,Todo,T21-1");
+    const csv = rows.join("\n");
+
+    const core = new B4WorkCore(":memory:");
+    try {
+      const preview = previewWorkspaceImport(core, { format: "auto", content: csv });
+      expect(preview.detectedFormat).toBe("linear_csv");
+      expect(preview.truncated).toBe(true);
+      expect(preview.inFile?.spaces).toBe(22);
+      expect(preview.inFile?.items).toBe(23);
+      expect(preview.counts.spacesToCreate).toBe(20);
+      expect(preview.counts.items).toBe(20);
+      expect(preview.counts.subtasks).toBe(0);
+      expect(preview.warnings[0]).toBe("2 Spaces were left out (limit is 20 per import).");
+      expect(preview.warnings[1]).toBe("3 items were left out because their Space was skipped.");
+
+      const committed = commitWorkspaceImport(core, { format: "auto", content: csv });
+      expect(committed.created.spaces).toBe(20);
+      expect(committed.created.items).toBe(20);
+      expect(committed.created.subtasks).toBe(0);
+      expect(committed.warnings[0]).toBe("2 Spaces were left out (limit is 20 per import).");
+      expect(committed.warnings[1]).toBe("3 items were left out because their Space was skipped.");
+      // ZERO issues silently dumped into Intake (No Space)!
+      expect(
+        core.listItems({ spaceId: null, includeCompleted: true, includeArchived: true }),
+      ).toEqual([]);
+      expect(core.listSpaces()).toHaveLength(20);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("preserves subtask labels, cycles, Estimates, and custom statuses across Linear cross-Team parent links and breaks cycles safely", () => {
+    const csv = [
+      "ID,Team,Title,Status,Estimate,Priority,Project,Labels,Cycle Name,Cycle Start,Cycle End,Parent issue",
+      // Sub-issue and grandchild appear BEFORE parent in the CSV to verify order-independence!
+      "QA-3,QA,Run regression suite,In Progress - QA,1,Medium,,Regression,Sprint 4,2027-01-04,2027-01-17,DES-2",
+      'DES-2,Design,Polish checkout UI,In Progress,2,High,Redesign,"UI, Polish",Sprint 4,2027-01-04,2027-01-17,ENG-1',
+      "ENG-1,Engineering,Checkout v2,In Progress,,High,,,,,",
+      // Cyclic cross-Team parent links must break cleanly without infinite recursion
+      "CYC-1,Engineering,Cycle A,Todo,5,,LoopProj,LoopTag,,,,CYC-2",
+      "CYC-2,Design,Cycle B,Todo,3,,LoopProj,LoopTag,,,,CYC-1",
+    ].join("\n");
+
+    const core = new B4WorkCore(":memory:");
+    try {
+      const preview = previewWorkspaceImport(core, { format: "auto", content: csv });
+      expect(preview.warnings.some((w) => w.includes("Broke cyclic parent reference"))).toBe(true);
+
+      commitWorkspaceImport(core, { format: "auto", content: csv });
+      const eng = core.listSpaces().find((s) => s.name === "Engineering");
+      expect(eng).toBeTruthy();
+      if (!eng) return;
+
+      const engStatuses = new Map(core.listStatuses(eng.id).map((s) => [s.id, s]));
+      const engLabels = new Map(core.listLabels({ spaceId: eng.id }).map((l) => [l.id, l.name]));
+      const engCycles = core.listCyclesWithProgress(eng.id);
+      expect(engCycles.map((c) => c.cycle.name)).toContain("Sprint 4");
+      const sprint4 = engCycles.find((c) => c.cycle.name === "Sprint 4")?.cycle;
+
+      const engItems = core.listItems({
+        spaceId: eng.id,
+        includeCompleted: true,
+        includeArchived: true,
+      });
+      const parent = engItems.find((i) => i.title === "ENG-1 Checkout v2");
+      const child = engItems.find((i) => i.title === "DES-2 Polish checkout UI");
+      const grandchild = engItems.find((i) => i.title === "QA-3 Run regression suite");
+
+      expect(parent).toBeTruthy();
+      expect(child?.parentId).toBe(parent?.id);
+      expect(grandchild?.parentId).toBe(child?.id);
+
+      // Cross-Team subtask & grandchild kept labels, Project label, Cycle, Estimate, and custom status in Engineering!
+      expect(child?.labelIds.map((id) => engLabels.get(id)).sort()).toEqual([
+        "Polish",
+        "Redesign",
+        "UI",
+      ]);
+      expect(child?.cycleId).toBe(sprint4?.id);
+      expect(child?.fields.estimate).toBe(2);
+
+      expect(grandchild?.labelIds.map((id) => engLabels.get(id))).toEqual(["Regression"]);
+      expect(grandchild?.cycleId).toBe(sprint4?.id);
+      expect(grandchild?.fields.estimate).toBe(1);
+      expect(
+        Array.from(engStatuses.values()).some(
+          (s) => s.name === "In Progress - QA" && s.group === "in_progress",
+        ),
+      ).toBe(true);
+      expect(engStatuses.get(grandchild?.statusId ?? "")?.group).toBe("in_progress");
+    } finally {
+      core.close();
+    }
+  });
+
+  it("ignores sub-cent habit dailyTarget and entry values in B4Work JSON imports instead of crashing SQLite CHECK", () => {
+    const payload = {
+      schemaVersion: 2,
+      b4workVersion: "1.8.0",
+      exportedAt: "2026-12-22T12:00:00.000Z",
+      spaces: [],
+      labels: [],
+      items: [],
+      pages: [],
+      habits: [
+        {
+          id: "hab-subcent",
+          spaceId: null,
+          title: "Tiny drops",
+          targetPerWeek: 5,
+          dailyTarget: 0.001,
+          unit: "drops",
+          color: "#10b981",
+          entries: [
+            { dateKey: "2026-12-21", completed: false, value: 0.004, note: "Almost nothing" },
+          ],
+        },
+        {
+          id: "hab-valid-cent",
+          spaceId: null,
+          title: "Precise dose",
+          targetPerWeek: 7,
+          dailyTarget: 0.01,
+          unit: "ml",
+          color: "#3b82f6",
+          entries: [{ dateKey: "2026-12-21", completed: true, value: 0.01, note: "Exact" }],
+        },
+      ],
+    };
+
+    const core = new B4WorkCore(":memory:");
+    try {
+      const committed = commitWorkspaceImport(core, {
+        format: "b4work_json",
+        content: JSON.stringify(payload),
+      });
+      expect(committed.created.habits).toBe(2);
+      const subcent = core.getHabit("hab-subcent");
+      expect(subcent?.dailyTarget).toBeNull();
+      expect(subcent?.unit).toBe("");
+      const subcentDay = core
+        .getHabitHistory("hab-subcent", { dateKey: "2026-12-22", days: 3 })
+        .find((d) => d.dateKey === "2026-12-21");
+      expect(subcentDay?.value).toBeUndefined();
+      expect(subcentDay?.note).toBe("Almost nothing");
+
+      const valid = core.getHabit("hab-valid-cent");
+      expect(valid?.dailyTarget).toBe(0.01);
+      expect(valid?.unit).toBe("ml");
+      const validDay = core
+        .getHabitHistory("hab-valid-cent", { dateKey: "2026-12-22", days: 3 })
+        .find((d) => d.dateKey === "2026-12-21");
+      expect(validDay?.value).toBe(0.01);
+    } finally {
+      core.close();
+    }
+  });
 });

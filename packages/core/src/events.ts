@@ -32,7 +32,7 @@ import {
   type RecordEventParams,
 } from "./context.ts";
 import { applyCycleFieldMap, assertDates, getCycleRaw } from "./cycles.ts";
-import { scrubSqliteStorage } from "./db.ts";
+import { scrubSqliteStorage, withSecureDelete } from "./db.ts";
 import { B4WorkError } from "./errors.ts";
 import {
   describeEventChanges,
@@ -7763,283 +7763,289 @@ export function redactEvent(
     throw new B4WorkError("FORBIDDEN", "Only a human user can remove details from history");
   }
 
-  ctx.conn.db.exec("PRAGMA secure_delete = ON;");
   const candidateFiles = new Set<string>();
 
-  const event = ctx.conn.transaction(() => {
-    const row = ctx.conn.db
-      .prepare("SELECT * FROM event_log WHERE id = ?")
-      .get(eventId) as unknown as EventRow | undefined;
-    if (!row) {
-      throw new B4WorkError("NOT_FOUND", "That history entry doesn't exist.");
-    }
-    if (row.redacted_at !== null) {
-      throw new B4WorkError("CONFLICT", "Details were already removed from this history entry");
-    }
-
-    extractStoredFileNames(row.summary, candidateFiles);
-    extractStoredFileNames(row.patch_before_json, candidateFiles);
-    extractStoredFileNames(row.patch_after_json, candidateFiles);
-
-    const patchBefore = row.patch_before_json
-      ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
-      : null;
-    const patchAfter = row.patch_after_json
-      ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
-      : null;
-
-    const redactedSummary = buildRedactedSummary(row, patchBefore, patchAfter);
-    const redactedAt = ctx.nowIso();
-
-    ctx.conn.db
-      .prepare(
-        `UPDATE event_log
-         SET summary = ?, patch_before_json = NULL, patch_after_json = NULL, redacted_at = ?
-         WHERE id = ?`,
-      )
-      .run(redactedSummary, redactedAt, eventId);
-
-    // Creation events store full snapshots in `patch_after_json` that aren't displayed as field
-    // diffs in the History UI. If this redacted event replaced (or undid) a value that came
-    // directly from the entity's creation snapshot, scrub that hidden field from the creation
-    // event too so the erased secret does not linger invisibly in `event_log`.
-    const creationActions = SNAPSHOT_CREATION_ACTIONS[row.entity_type];
-    const snapshotRefPatches = [
-      ...(isPlainRecord(patchBefore) ? [patchBefore] : []),
-      ...(row.action === "event.undone" && isPlainRecord(patchAfter) ? [patchAfter] : []),
-    ];
-    if (creationActions && snapshotRefPatches.length > 0) {
-      const placeholders = creationActions.map(() => "?").join(", ");
-      const createdRows = ctx.conn.db
-        .prepare(
-          `SELECT * FROM event_log
-           WHERE entity_type = ? AND entity_id = ? AND action IN (${placeholders}) AND seq < ?
-             AND redacted_at IS NULL AND patch_after_json IS NOT NULL`,
-        )
-        .all(row.entity_type, row.entity_id, ...creationActions, row.seq) as unknown as EventRow[];
-
-      for (const created of createdRows) {
-        const createdAfter = created.patch_after_json
-          ? safeJsonParse<Record<string, unknown> | null>(created.patch_after_json, null)
-          : null;
-        if (!createdAfter) continue;
-
-        const { nextPatch, changed, scrubbedSummaryField } = scrubMatchingPatchFields(
-          createdAfter,
-          snapshotRefPatches,
-          candidateFiles,
-        );
-        if (changed) {
-          let nextSummary = created.summary;
-          if (scrubbedSummaryField) {
-            extractStoredFileNames(created.summary, candidateFiles);
-            nextSummary = buildRedactedSummary(created, null, null);
-          }
-          ctx.conn.db
-            .prepare("UPDATE event_log SET summary = ?, patch_after_json = ? WHERE id = ?")
-            .run(nextSummary, serializeScrubbedPatch(nextPatch), created.id);
-        }
+  const event = withSecureDelete(ctx.conn, () =>
+    ctx.conn.transaction(() => {
+      const row = ctx.conn.db
+        .prepare("SELECT * FROM event_log WHERE id = ?")
+        .get(eventId) as unknown as EventRow | undefined;
+      if (!row) {
+        throw new B4WorkError("NOT_FOUND", "That history entry doesn't exist.");
       }
-    }
-
-    // Scrub matching redacted values and summaries in paired undo/redo chain rows
-    // (`WHERE undoes_seq = cur.seq` and `WHERE seq = cur.undoes_seq`) so erased secrets
-    // do not survive in an undo or redo mirror of the redacted event.
-    const linkedRefPatches = [
-      ...(isPlainRecord(patchBefore) ? [patchBefore] : []),
-      ...(isPlainRecord(patchAfter) ? [patchAfter] : []),
-    ];
-    const rowBaseSummary = row.summary.replace(/^(?:Undid|Redid):\s+/, "");
-    const redactedBaseSummary = redactedSummary.replace(/^(?:Undid|Redid):\s+/, "");
-    const visitedSeqs = new Set<number>([row.seq]);
-    const queue: EventRow[] = [row];
-    const linkedRows: EventRow[] = [];
-    const selectLinkedStmt = ctx.conn.db.prepare(
-      `SELECT * FROM event_log
-       WHERE undoes_seq = ? OR (? IS NOT NULL AND seq = ?)`,
-    );
-
-    while (queue.length > 0 && visitedSeqs.size < 64) {
-      const cur = queue.shift();
-      if (!cur) break;
-      const neighbors = selectLinkedStmt.all(
-        cur.seq,
-        cur.undoes_seq,
-        cur.undoes_seq,
-      ) as unknown as EventRow[];
-      for (const neighbor of neighbors) {
-        if (visitedSeqs.has(neighbor.seq)) continue;
-        visitedSeqs.add(neighbor.seq);
-        queue.push(neighbor);
-        if (neighbor.redacted_at === null) {
-          linkedRows.push(neighbor);
-        }
+      if (row.redacted_at !== null) {
+        throw new B4WorkError("CONFLICT", "Details were already removed from this history entry");
       }
-    }
 
-    for (const linked of linkedRows) {
-      const linkedBefore = linked.patch_before_json
-        ? safeJsonParse<Record<string, unknown> | null>(linked.patch_before_json, null)
+      extractStoredFileNames(row.summary, candidateFiles);
+      extractStoredFileNames(row.patch_before_json, candidateFiles);
+      extractStoredFileNames(row.patch_after_json, candidateFiles);
+
+      const patchBefore = row.patch_before_json
+        ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
         : null;
-      const linkedAfter = linked.patch_after_json
-        ? safeJsonParse<Record<string, unknown> | null>(linked.patch_after_json, null)
+      const patchAfter = row.patch_after_json
+        ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
         : null;
-      const hadPatch = Boolean(
-        (isPlainRecord(linkedBefore) && Object.keys(linkedBefore).length > 0) ||
-          (isPlainRecord(linkedAfter) && Object.keys(linkedAfter).length > 0),
-      );
 
-      let beforeResult = {
-        nextPatch: linkedBefore,
-        changed: false,
-        scrubbedSummaryField: false,
-      };
-      if (isPlainRecord(linkedBefore) && linkedRefPatches.length > 0) {
-        const res = scrubMatchingPatchFields(linkedBefore, linkedRefPatches, candidateFiles);
-        beforeResult = {
-          nextPatch: res.nextPatch,
-          changed: res.changed,
-          scrubbedSummaryField: res.scrubbedSummaryField,
-        };
-      }
+      const redactedSummary = buildRedactedSummary(row, patchBefore, patchAfter);
+      const redactedAt = ctx.nowIso();
 
-      let afterResult = {
-        nextPatch: linkedAfter,
-        changed: false,
-        scrubbedSummaryField: false,
-      };
-      if (isPlainRecord(linkedAfter) && linkedRefPatches.length > 0) {
-        const res = scrubMatchingPatchFields(linkedAfter, linkedRefPatches, candidateFiles);
-        afterResult = {
-          nextPatch: res.nextPatch,
-          changed: res.changed,
-          scrubbedSummaryField: res.scrubbedSummaryField,
-        };
-      }
-
-      const linkedPrefixMatch = /^(Undid|Redid):\s+/.exec(linked.summary);
-      const linkedBaseSummary = linked.summary.replace(/^(?:Undid|Redid):\s+/, "");
-      const summaryMatchesRedacted =
-        linkedBaseSummary === rowBaseSummary ||
-        beforeResult.scrubbedSummaryField ||
-        afterResult.scrubbedSummaryField;
-
-      if (!beforeResult.changed && !afterResult.changed && !summaryMatchesRedacted) {
-        continue;
-      }
-
-      const nextBeforeJson = beforeResult.changed
-        ? serializeScrubbedPatch(beforeResult.nextPatch)
-        : linked.patch_before_json;
-      const nextAfterJson = afterResult.changed
-        ? serializeScrubbedPatch(afterResult.nextPatch)
-        : linked.patch_after_json;
-
-      let nextSummary = linked.summary;
-      if (summaryMatchesRedacted) {
-        extractStoredFileNames(linked.summary, candidateFiles);
-        if (linked.action === "event.undone" && linkedPrefixMatch?.[1]) {
-          nextSummary = `${linkedPrefixMatch[1]}: ${redactedBaseSummary}`;
-        } else {
-          nextSummary = buildRedactedSummary(linked, linkedBefore, linkedAfter);
-        }
-      }
-
-      const fullyScrubbed = hadPatch && nextBeforeJson === null && nextAfterJson === null;
       ctx.conn.db
         .prepare(
           `UPDATE event_log
-           SET summary = ?, patch_before_json = ?, patch_after_json = ?, redacted_at = ?
-           WHERE id = ?`,
+         SET summary = ?, patch_before_json = NULL, patch_after_json = NULL, redacted_at = ?
+         WHERE id = ?`,
         )
-        .run(
-          nextSummary,
-          nextBeforeJson,
-          nextAfterJson,
-          fullyScrubbed ? redactedAt : null,
-          linked.id,
-        );
-    }
+        .run(redactedSummary, redactedAt, eventId);
 
-    // For page creations, edits, and undo/redo entries, also remove any older (non-current)
-    // page_revisions row that still holds the redacted text/title.
-    if (
-      row.entity_type === "page" &&
-      (row.action === "page.updated" ||
-        row.action === "page.created" ||
-        row.action === "event.undone")
-    ) {
-      const pageRow = ctx.conn.db
-        .prepare("SELECT version, title, content_md FROM pages WHERE id = ?")
-        .get(row.entity_id) as { version: number; title: string; content_md: string } | undefined;
-      if (pageRow) {
-        const olderRevs = ctx.conn.db
+      // Creation events store full snapshots in `patch_after_json` that aren't displayed as field
+      // diffs in the History UI. If this redacted event replaced (or undid) a value that came
+      // directly from the entity's creation snapshot, scrub that hidden field from the creation
+      // event too so the erased secret does not linger invisibly in `event_log`.
+      const creationActions = SNAPSHOT_CREATION_ACTIONS[row.entity_type];
+      const snapshotRefPatches = [
+        ...(isPlainRecord(patchBefore) ? [patchBefore] : []),
+        ...(row.action === "event.undone" && isPlainRecord(patchAfter) ? [patchAfter] : []),
+      ];
+      if (creationActions && snapshotRefPatches.length > 0) {
+        const placeholders = creationActions.map(() => "?").join(", ");
+        const createdRows = ctx.conn.db
           .prepare(
-            "SELECT id, version, title, content_md FROM page_revisions WHERE page_id = ? AND version < ?",
+            `SELECT * FROM event_log
+           WHERE entity_type = ? AND entity_id = ? AND action IN (${placeholders}) AND seq < ?
+             AND redacted_at IS NULL AND patch_after_json IS NOT NULL`,
           )
-          .all(row.entity_id, pageRow.version) as Array<{
-          id: string;
-          version: number;
-          title: string;
-          content_md: string;
-        }>;
-        const delRev = ctx.conn.db.prepare("DELETE FROM page_revisions WHERE id = ?");
-        for (const rev of olderRevs) {
-          // Never delete a revision whose text and title already match the current live page
-          // (for example, after an undo/redo bumped pages.version without writing a new revision).
-          if (rev.title === pageRow.title && rev.content_md === pageRow.content_md) continue;
-          const matchesCreated = row.action === "page.created" && rev.version === 1;
-          const matchesContent =
-            matchesContentMdValue(rev.content_md, patchBefore?.contentMd) ||
-            matchesContentMdValue(rev.content_md, patchAfter?.contentMd);
-          const matchesTitle =
-            (typeof patchBefore?.title === "string" && rev.title === patchBefore.title) ||
-            (typeof patchAfter?.title === "string" && rev.title === patchAfter.title);
-          if (matchesCreated || matchesContent || matchesTitle) {
-            extractStoredFileNames(rev.title, candidateFiles);
-            extractStoredFileNames(rev.content_md, candidateFiles);
-            delRev.run(rev.id);
+          .all(
+            row.entity_type,
+            row.entity_id,
+            ...creationActions,
+            row.seq,
+          ) as unknown as EventRow[];
+
+        for (const created of createdRows) {
+          const createdAfter = created.patch_after_json
+            ? safeJsonParse<Record<string, unknown> | null>(created.patch_after_json, null)
+            : null;
+          if (!createdAfter) continue;
+
+          const { nextPatch, changed, scrubbedSummaryField } = scrubMatchingPatchFields(
+            createdAfter,
+            snapshotRefPatches,
+            candidateFiles,
+          );
+          if (changed) {
+            let nextSummary = created.summary;
+            if (scrubbedSummaryField) {
+              extractStoredFileNames(created.summary, candidateFiles);
+              nextSummary = buildRedactedSummary(created, null, null);
+            }
+            ctx.conn.db
+              .prepare("UPDATE event_log SET summary = ?, patch_after_json = ? WHERE id = ?")
+              .run(nextSummary, serializeScrubbedPatch(nextPatch), created.id);
           }
         }
       }
-    }
 
-    // If redacting ANY comment event whose comment is already soft-deleted, hard-delete the
-    // soft-deleted comment row so its text cannot linger in item_comments / item_comments_fts.
-    if (row.entity_type === "comment") {
-      const deletedComment = ctx.conn.db
-        .prepare("SELECT id, body FROM item_comments WHERE id = ? AND deleted_at IS NOT NULL")
-        .get(row.entity_id) as { id: string; body: string } | undefined;
-      if (deletedComment) {
-        extractStoredFileNames(deletedComment.body, candidateFiles);
-        ctx.conn.db.prepare("DELETE FROM item_comments WHERE id = ?").run(deletedComment.id);
-        ctx.conn.db.exec("INSERT INTO item_comments_fts(item_comments_fts) VALUES('optimize');");
+      // Scrub matching redacted values and summaries in paired undo/redo chain rows
+      // (`WHERE undoes_seq = cur.seq` and `WHERE seq = cur.undoes_seq`) so erased secrets
+      // do not survive in an undo or redo mirror of the redacted event.
+      const linkedRefPatches = [
+        ...(isPlainRecord(patchBefore) ? [patchBefore] : []),
+        ...(isPlainRecord(patchAfter) ? [patchAfter] : []),
+      ];
+      const rowBaseSummary = row.summary.replace(/^(?:Undid|Redid):\s+/, "");
+      const redactedBaseSummary = redactedSummary.replace(/^(?:Undid|Redid):\s+/, "");
+      const visitedSeqs = new Set<number>([row.seq]);
+      const queue: EventRow[] = [row];
+      const linkedRows: EventRow[] = [];
+      const selectLinkedStmt = ctx.conn.db.prepare(
+        `SELECT * FROM event_log
+       WHERE undoes_seq = ? OR (? IS NOT NULL AND seq = ?)`,
+      );
+
+      while (queue.length > 0 && visitedSeqs.size < 64) {
+        const cur = queue.shift();
+        if (!cur) break;
+        const neighbors = selectLinkedStmt.all(
+          cur.seq,
+          cur.undoes_seq,
+          cur.undoes_seq,
+        ) as unknown as EventRow[];
+        for (const neighbor of neighbors) {
+          if (visitedSeqs.has(neighbor.seq)) continue;
+          visitedSeqs.add(neighbor.seq);
+          queue.push(neighbor);
+          if (neighbor.redacted_at === null) {
+            linkedRows.push(neighbor);
+          }
+        }
       }
-    }
 
-    // If redacting ANY focus_session event whose session is already soft-deleted, hard-delete the
-    // soft-deleted focus session row so its label/note cannot linger in focus_sessions.
-    if (row.entity_type === "focus_session") {
-      const deletedFocus = ctx.conn.db
-        .prepare(
-          "SELECT id, label, note FROM focus_sessions WHERE id = ? AND deleted_at IS NOT NULL",
-        )
-        .get(row.entity_id) as { id: string; label: string; note: string } | undefined;
-      if (deletedFocus) {
-        extractStoredFileNames(deletedFocus.label, candidateFiles);
-        extractStoredFileNames(deletedFocus.note, candidateFiles);
-        ctx.conn.db.prepare("DELETE FROM focus_sessions WHERE id = ?").run(deletedFocus.id);
+      for (const linked of linkedRows) {
+        const linkedBefore = linked.patch_before_json
+          ? safeJsonParse<Record<string, unknown> | null>(linked.patch_before_json, null)
+          : null;
+        const linkedAfter = linked.patch_after_json
+          ? safeJsonParse<Record<string, unknown> | null>(linked.patch_after_json, null)
+          : null;
+        const hadPatch = Boolean(
+          (isPlainRecord(linkedBefore) && Object.keys(linkedBefore).length > 0) ||
+            (isPlainRecord(linkedAfter) && Object.keys(linkedAfter).length > 0),
+        );
+
+        let beforeResult = {
+          nextPatch: linkedBefore,
+          changed: false,
+          scrubbedSummaryField: false,
+        };
+        if (isPlainRecord(linkedBefore) && linkedRefPatches.length > 0) {
+          const res = scrubMatchingPatchFields(linkedBefore, linkedRefPatches, candidateFiles);
+          beforeResult = {
+            nextPatch: res.nextPatch,
+            changed: res.changed,
+            scrubbedSummaryField: res.scrubbedSummaryField,
+          };
+        }
+
+        let afterResult = {
+          nextPatch: linkedAfter,
+          changed: false,
+          scrubbedSummaryField: false,
+        };
+        if (isPlainRecord(linkedAfter) && linkedRefPatches.length > 0) {
+          const res = scrubMatchingPatchFields(linkedAfter, linkedRefPatches, candidateFiles);
+          afterResult = {
+            nextPatch: res.nextPatch,
+            changed: res.changed,
+            scrubbedSummaryField: res.scrubbedSummaryField,
+          };
+        }
+
+        const linkedPrefixMatch = /^(Undid|Redid):\s+/.exec(linked.summary);
+        const linkedBaseSummary = linked.summary.replace(/^(?:Undid|Redid):\s+/, "");
+        const summaryMatchesRedacted =
+          linkedBaseSummary === rowBaseSummary ||
+          beforeResult.scrubbedSummaryField ||
+          afterResult.scrubbedSummaryField;
+
+        if (!beforeResult.changed && !afterResult.changed && !summaryMatchesRedacted) {
+          continue;
+        }
+
+        const nextBeforeJson = beforeResult.changed
+          ? serializeScrubbedPatch(beforeResult.nextPatch)
+          : linked.patch_before_json;
+        const nextAfterJson = afterResult.changed
+          ? serializeScrubbedPatch(afterResult.nextPatch)
+          : linked.patch_after_json;
+
+        let nextSummary = linked.summary;
+        if (summaryMatchesRedacted) {
+          extractStoredFileNames(linked.summary, candidateFiles);
+          if (linked.action === "event.undone" && linkedPrefixMatch?.[1]) {
+            nextSummary = `${linkedPrefixMatch[1]}: ${redactedBaseSummary}`;
+          } else {
+            nextSummary = buildRedactedSummary(linked, linkedBefore, linkedAfter);
+          }
+        }
+
+        const fullyScrubbed = hadPatch && nextBeforeJson === null && nextAfterJson === null;
+        ctx.conn.db
+          .prepare(
+            `UPDATE event_log
+           SET summary = ?, patch_before_json = ?, patch_after_json = ?, redacted_at = ?
+           WHERE id = ?`,
+          )
+          .run(
+            nextSummary,
+            nextBeforeJson,
+            nextAfterJson,
+            fullyScrubbed ? redactedAt : null,
+            linked.id,
+          );
       }
-    }
 
-    const updatedRow = ctx.conn.db
-      .prepare("SELECT * FROM event_log WHERE id = ?")
-      .get(eventId) as unknown as EventRow;
-    return mapEventRow(updatedRow, getActiveUndoneSeqs(ctx));
-  });
+      // For page creations, edits, and undo/redo entries, also remove any older (non-current)
+      // page_revisions row that still holds the redacted text/title.
+      if (
+        row.entity_type === "page" &&
+        (row.action === "page.updated" ||
+          row.action === "page.created" ||
+          row.action === "event.undone")
+      ) {
+        const pageRow = ctx.conn.db
+          .prepare("SELECT version, title, content_md FROM pages WHERE id = ?")
+          .get(row.entity_id) as { version: number; title: string; content_md: string } | undefined;
+        if (pageRow) {
+          const olderRevs = ctx.conn.db
+            .prepare(
+              "SELECT id, version, title, content_md FROM page_revisions WHERE page_id = ? AND version < ?",
+            )
+            .all(row.entity_id, pageRow.version) as Array<{
+            id: string;
+            version: number;
+            title: string;
+            content_md: string;
+          }>;
+          const delRev = ctx.conn.db.prepare("DELETE FROM page_revisions WHERE id = ?");
+          for (const rev of olderRevs) {
+            // Never delete a revision whose text and title already match the current live page
+            // (for example, after an undo/redo bumped pages.version without writing a new revision).
+            if (rev.title === pageRow.title && rev.content_md === pageRow.content_md) continue;
+            const matchesCreated = row.action === "page.created" && rev.version === 1;
+            const matchesContent =
+              matchesContentMdValue(rev.content_md, patchBefore?.contentMd) ||
+              matchesContentMdValue(rev.content_md, patchAfter?.contentMd);
+            const matchesTitle =
+              (typeof patchBefore?.title === "string" && rev.title === patchBefore.title) ||
+              (typeof patchAfter?.title === "string" && rev.title === patchAfter.title);
+            if (matchesCreated || matchesContent || matchesTitle) {
+              extractStoredFileNames(rev.title, candidateFiles);
+              extractStoredFileNames(rev.content_md, candidateFiles);
+              delRev.run(rev.id);
+            }
+          }
+        }
+      }
+
+      // If redacting ANY comment event whose comment is already soft-deleted, hard-delete the
+      // soft-deleted comment row so its text cannot linger in item_comments / item_comments_fts.
+      if (row.entity_type === "comment") {
+        const deletedComment = ctx.conn.db
+          .prepare("SELECT id, body FROM item_comments WHERE id = ? AND deleted_at IS NOT NULL")
+          .get(row.entity_id) as { id: string; body: string } | undefined;
+        if (deletedComment) {
+          extractStoredFileNames(deletedComment.body, candidateFiles);
+          ctx.conn.db.prepare("DELETE FROM item_comments WHERE id = ?").run(deletedComment.id);
+          ctx.conn.db.exec("INSERT INTO item_comments_fts(item_comments_fts) VALUES('optimize');");
+        }
+      }
+
+      // If redacting ANY focus_session event whose session is already soft-deleted, hard-delete the
+      // soft-deleted focus session row so its label/note cannot linger in focus_sessions.
+      if (row.entity_type === "focus_session") {
+        const deletedFocus = ctx.conn.db
+          .prepare(
+            "SELECT id, label, note FROM focus_sessions WHERE id = ? AND deleted_at IS NOT NULL",
+          )
+          .get(row.entity_id) as { id: string; label: string; note: string } | undefined;
+        if (deletedFocus) {
+          extractStoredFileNames(deletedFocus.label, candidateFiles);
+          extractStoredFileNames(deletedFocus.note, candidateFiles);
+          ctx.conn.db.prepare("DELETE FROM focus_sessions WHERE id = ?").run(deletedFocus.id);
+        }
+      }
+
+      const updatedRow = ctx.conn.db
+        .prepare("SELECT * FROM event_log WHERE id = ?")
+        .get(eventId) as unknown as EventRow;
+      return mapEventRow(updatedRow, getActiveUndoneSeqs(ctx));
+    }),
+  );
 
   const deletedFiles = cleanupUnreferencedFiles(ctx.conn.db, ctx.filesDir, candidateFiles);
-  scrubSqliteStorage(ctx.conn.db, ctx.conn.dbPath);
+  scrubSqliteStorage(ctx.conn);
   const backupAwareness = readBackupAwareness(ctx.conn.db, ctx.conn.dbPath);
 
   return {

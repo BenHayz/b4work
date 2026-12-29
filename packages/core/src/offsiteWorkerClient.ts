@@ -15,6 +15,7 @@ import type {
   OffsiteApplyEncryptionWorkerResult,
   OffsiteBrowseWorkerResult,
   OffsiteInspectUnencryptedWorkerResult,
+  OffsiteStageBackupWorkerResult,
   OffsiteStatusWorkerResult,
   OffsiteSyncWorkerResult,
   OffsiteWorkerMessage,
@@ -73,6 +74,8 @@ export interface OffsiteWorkerTestHooks {
   directives?: OffsiteWorkerTestDirectives;
   /** Override how long an active probe waits before overlapping calls report not answering. */
   overlapStallMs?: number;
+  /** Delay worker boot (`ready` IPC) in ms to deterministically test boot-window overlap handling. */
+  bootDelayMs?: number;
   /** Keep a timed-out worker marked lingering until this promise resolves (simulates kernel D-state). */
   holdLingeringUntil?: () => Promise<void>;
   /** Called whenever a worker child process is spawned (useful for verifying single-flight & kill). */
@@ -89,13 +92,22 @@ export function setOffsiteWorkerTestHooks(hooks: OffsiteWorkerTestHooks | null):
 }
 
 interface ActiveProbe {
-  op: "status" | "browse" | "validate_setup" | "inspect_unencrypted" | "apply_encryption";
+  op:
+    | "status"
+    | "browse"
+    | "validate_setup"
+    | "inspect_unencrypted"
+    | "apply_encryption"
+    | "stage_backup";
   worker: ChildProcess;
   dbPath?: string;
   startedAtMs: number;
   readyAtMs: number | null;
+  lastProgressAtMs: number | null;
   accessibleConfirmed: boolean;
   settled: boolean;
+  readyListeners: Set<() => void>;
+  accessibleListeners: Set<() => void>;
   promise: Promise<unknown>;
 }
 
@@ -131,6 +143,7 @@ interface InternalSyncState {
   started: boolean;
   startedAtMs: number;
   readyAtMs: number | null;
+  lastProgressAtMs: number | null;
   accessibleConfirmed: boolean;
   targetDir: string | null;
   createdFolder: boolean;
@@ -140,6 +153,7 @@ interface InternalSyncState {
   backupsDone: BackupsDoneEvent | null;
   firstBackupListeners: Set<(ev: FirstBackupLandedEvent) => void>;
   progressListeners: Set<(progress: BackupOffsiteCopyProgress) => void>;
+  readyListeners: Set<() => void>;
   accessibleListeners: Set<() => void>;
   backupsDonePromise: Promise<BackupsDoneEvent>;
   completionPromise: Promise<OffsiteSyncWorkerResult>;
@@ -328,6 +342,15 @@ function spawnWorkerProcess(op: OffsiteWorkerRequest["op"]): ChildProcess {
   if (process.versions.electron) {
     env.ELECTRON_RUN_AS_NODE = "1";
   }
+  if (
+    testHooks?.bootDelayMs !== undefined &&
+    Number.isFinite(testHooks.bootDelayMs) &&
+    testHooks.bootDelayMs > 0
+  ) {
+    env.B4WORK_TEST_WORKER_BOOT_DELAY_MS = String(Math.floor(testHooks.bootDelayMs));
+  } else {
+    delete env.B4WORK_TEST_WORKER_BOOT_DELAY_MS;
+  }
   const child = spawn(process.execPath, [scriptPath], {
     stdio: ["ignore", "ignore", "pipe", "ipc"],
     windowsHide: true,
@@ -404,7 +427,8 @@ function isProbeStalled(probe: ActiveProbe | null): boolean {
   if (probe.accessibleConfirmed) return false;
   if (probe.readyAtMs === null) return false;
   const threshold = testHooks?.overlapStallMs ?? OVERLAP_STALL_MS;
-  return Date.now() - probe.readyAtMs >= threshold;
+  const referenceMs = probe.lastProgressAtMs ?? probe.readyAtMs;
+  return Date.now() - referenceMs >= threshold;
 }
 
 function hasAnyStalledOtherProbe(tracker: FolderTracker): boolean {
@@ -418,7 +442,115 @@ function hasAnyStalledOtherProbe(tracker: FolderTracker): boolean {
 function isActiveSyncStalled(sync: InternalSyncState | null): boolean {
   if (!sync || sync.settled || sync.accessibleConfirmed || sync.readyAtMs === null) return false;
   const threshold = testHooks?.overlapStallMs ?? OVERLAP_STALL_MS;
-  return Date.now() - sync.readyAtMs >= threshold;
+  const referenceMs = sync.lastProgressAtMs ?? sync.readyAtMs;
+  return Date.now() - referenceMs >= threshold;
+}
+
+interface AccessWaitTarget {
+  readyAtMs: number | null;
+  lastProgressAtMs: number | null;
+  accessibleConfirmed: boolean;
+  settled: boolean;
+  readyListeners: Set<() => void>;
+  accessibleListeners: Set<() => void>;
+}
+
+function isTargetHealthy(target: AccessWaitTarget): boolean {
+  return target.accessibleConfirmed || target.lastProgressAtMs !== null;
+}
+
+/**
+ * Waits for an active worker (`sync` or probe) to confirm folder access or settle, deferring
+ * the `OVERLAP_STALL_MS` overlap stall timer until the worker has finished booting (`readyAtMs !== null`).
+ */
+async function waitForAccessWithBootGrace(
+  target: AccessWaitTarget,
+  timeoutMs: number,
+): Promise<"accessible" | "settled" | "stalled"> {
+  if (isTargetHealthy(target)) return "accessible";
+  if (target.settled) return "settled";
+
+  const stallThreshold = testHooks?.overlapStallMs ?? OVERLAP_STALL_MS;
+  const stallWindowMs = Math.min(timeoutMs, stallThreshold);
+  const bootCapMs = Math.max(timeoutMs, WORKER_BOOT_TIMEOUT_MIN_MS);
+
+  return new Promise<"accessible" | "settled" | "stalled">((resolveWait) => {
+    if (isTargetHealthy(target)) {
+      resolveWait("accessible");
+      return;
+    }
+    if (target.settled) {
+      resolveWait("settled");
+      return;
+    }
+
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let bootTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+      if (bootTimer) {
+        clearTimeout(bootTimer);
+        bootTimer = null;
+      }
+      target.accessibleListeners.delete(onAccessOrSettle);
+      target.readyListeners.delete(onReady);
+    };
+
+    const onAccessOrSettle = () => {
+      cleanup();
+      if (isTargetHealthy(target)) resolveWait("accessible");
+      else resolveWait("settled");
+    };
+
+    const armStallTimer = () => {
+      if (stallTimer || isTargetHealthy(target) || target.settled) return;
+      if (bootTimer) {
+        clearTimeout(bootTimer);
+        bootTimer = null;
+      }
+      const refMs = target.lastProgressAtMs ?? target.readyAtMs;
+      const elapsed = refMs !== null ? Date.now() - refMs : 0;
+      const remaining = Math.max(0, stallWindowMs - elapsed);
+      if (remaining === 0) {
+        cleanup();
+        resolveWait("stalled");
+        return;
+      }
+      stallTimer = setTimeout(() => {
+        cleanup();
+        resolveWait(
+          isTargetHealthy(target) ? "accessible" : target.settled ? "settled" : "stalled",
+        );
+      }, remaining);
+      stallTimer.unref();
+    };
+
+    const onReady = () => {
+      if (isTargetHealthy(target) || target.settled) {
+        onAccessOrSettle();
+        return;
+      }
+      armStallTimer();
+    };
+
+    target.accessibleListeners.add(onAccessOrSettle);
+    if (target.readyAtMs !== null) {
+      armStallTimer();
+    } else {
+      target.readyListeners.add(onReady);
+      bootTimer = setTimeout(() => {
+        cleanup();
+        resolveWait(
+          isTargetHealthy(target) ? "accessible" : target.settled ? "settled" : "stalled",
+        );
+      }, bootCapMs);
+      bootTimer.unref();
+    }
+  });
 }
 
 /** True when a previous call to `dir` timed out and hasn't exited, or is currently stalled. */
@@ -518,40 +650,8 @@ export async function runOffsiteStatusInWorker(input: {
   // 2. If a sync is currently running for this folder, do not spawn an overlapping worker!
   if (tracker.activeSync && !tracker.activeSync.settled) {
     const sync = tracker.activeSync;
-    if (sync.accessibleConfirmed) {
-      return {
-        destinationAccessible: true,
-        statusError: null,
-        syncedFilenames: [...sync.syncedFilenames],
-        syncedFiles: sync.progress.copiedFiles,
-        onlyOffsite: [],
-      };
-    }
-    // Sync hasn't confirmed folder access yet — don't spawn a second worker!
-    const elapsed = sync.readyAtMs !== null ? Date.now() - sync.readyAtMs : 0;
-    const stallThreshold = testHooks?.overlapStallMs ?? OVERLAP_STALL_MS;
-    if (sync.readyAtMs !== null && elapsed >= Math.min(timeoutMs, stallThreshold)) {
-      return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
-    }
-    const waitMs = Math.max(0, Math.min(timeoutMs, stallThreshold) - elapsed);
-    const confirmed = await new Promise<boolean>((resolveWait) => {
-      if (sync.accessibleConfirmed || sync.settled) {
-        resolveWait(sync.accessibleConfirmed);
-        return;
-      }
-      const timer = setTimeout(() => {
-        sync.accessibleListeners.delete(onAccess);
-        resolveWait(false);
-      }, waitMs);
-      timer.unref();
-      const onAccess = () => {
-        clearTimeout(timer);
-        sync.accessibleListeners.delete(onAccess);
-        resolveWait(sync.accessibleConfirmed);
-      };
-      sync.accessibleListeners.add(onAccess);
-    });
-    if (confirmed) {
+    const outcome = await waitForAccessWithBootGrace(sync, timeoutMs);
+    if (outcome === "accessible" || sync.accessibleConfirmed) {
       return {
         destinationAccessible: true,
         statusError: null,
@@ -589,25 +689,48 @@ export async function runOffsiteStatusInWorker(input: {
   }
 
   if (tracker.activeApplyEncryption && !tracker.activeApplyEncryption.settled) {
-    if (isProbeStalled(tracker.activeApplyEncryption)) {
+    const existingApply = tracker.activeApplyEncryption;
+    if (isProbeStalled(existingApply)) {
       return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
     }
-    const existingApply = tracker.activeApplyEncryption;
-    const waited = await new Promise<boolean>((resolveWait) => {
-      const cap = setTimeout(() => resolveWait(false), timeoutMs);
-      cap.unref();
-      existingApply.promise.then(
-        () => {
-          clearTimeout(cap);
-          resolveWait(true);
-        },
-        () => {
-          clearTimeout(cap);
-          resolveWait(true);
-        },
-      );
-    });
-    if (!waited || isTrackerLingering(tracker)) {
+    const accessOutcome = await waitForAccessWithBootGrace(existingApply, timeoutMs);
+    if (accessOutcome === "stalled") {
+      return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+    }
+    if (accessOutcome === "accessible" && !existingApply.settled) {
+      const settledInTime = await new Promise<boolean>((resolveWait) => {
+        const cap = setTimeout(() => resolveWait(false), timeoutMs);
+        cap.unref();
+        existingApply.promise.then(
+          () => {
+            clearTimeout(cap);
+            resolveWait(true);
+          },
+          () => {
+            clearTimeout(cap);
+            resolveWait(true);
+          },
+        );
+      });
+      if (!settledInTime) {
+        if (
+          !isTrackerLingering(tracker) &&
+          !isProbeStalled(existingApply) &&
+          isTargetHealthy(existingApply)
+        ) {
+          return {
+            destinationAccessible: true,
+            statusError: null,
+            syncedFilenames: [],
+            syncedFiles: 0,
+            onlyOffsite: [],
+            filesCountUnknown: true,
+          };
+        }
+        return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+      }
+    }
+    if (isTrackerLingering(tracker)) {
       return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
     }
     // Re-enter cleanly now that the active encryption migration has settled.
@@ -615,7 +738,53 @@ export async function runOffsiteStatusInWorker(input: {
   }
 
   if (tracker.activeOtherProbes.size > 0) {
-    return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+    if (hasAnyStalledOtherProbe(tracker)) {
+      return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+    }
+    const activeProbe = [...tracker.activeOtherProbes].find((p) => !p.settled);
+    if (activeProbe) {
+      const accessOutcome = await waitForAccessWithBootGrace(activeProbe, timeoutMs);
+      if (accessOutcome === "stalled") {
+        return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+      }
+      if (accessOutcome === "accessible" && !activeProbe.settled) {
+        const settledInTime = await new Promise<boolean>((resolveWait) => {
+          const cap = setTimeout(() => resolveWait(false), timeoutMs);
+          cap.unref();
+          activeProbe.promise.then(
+            () => {
+              clearTimeout(cap);
+              resolveWait(true);
+            },
+            () => {
+              clearTimeout(cap);
+              resolveWait(true);
+            },
+          );
+        });
+        if (!settledInTime) {
+          if (
+            !isTrackerLingering(tracker) &&
+            !hasAnyStalledOtherProbe(tracker) &&
+            isTargetHealthy(activeProbe)
+          ) {
+            return {
+              destinationAccessible: true,
+              statusError: null,
+              syncedFilenames: [],
+              syncedFiles: 0,
+              onlyOffsite: [],
+              filesCountUnknown: true,
+            };
+          }
+          return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+        }
+      }
+      if (isTrackerLingering(tracker) || hasAnyStalledOtherProbe(tracker)) {
+        return unresponsiveStatusResult(OFFSITE_NOT_ANSWERING_MESSAGE);
+      }
+      return runOffsiteStatusInWorker(input);
+    }
   }
 
   // 4. Spawn a dedicated killable worker for this status check.
@@ -634,8 +803,11 @@ export async function runOffsiteStatusInWorker(input: {
     dbPath: input.dbPath,
     startedAtMs: Date.now(),
     readyAtMs: null,
+    lastProgressAtMs: null,
     accessibleConfirmed: false,
     settled: false,
+    readyListeners: new Set(),
+    accessibleListeners: new Set(),
     promise,
   };
   tracker.activeStatus = probe;
@@ -907,6 +1079,7 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
     started: false,
     startedAtMs: Date.now(),
     readyAtMs: null,
+    lastProgressAtMs: null,
     accessibleConfirmed: false,
     targetDir: null,
     createdFolder: false,
@@ -922,6 +1095,7 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
     backupsDone: null,
     firstBackupListeners: new Set(),
     progressListeners: new Set(),
+    readyListeners: new Set(),
     accessibleListeners: new Set(),
     backupsDonePromise,
     completionPromise,
@@ -973,6 +1147,13 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
     }
   };
 
+  const notifyReadyWaiters = () => {
+    for (const cb of [...state.readyListeners]) {
+      cb();
+    }
+    state.readyListeners.clear();
+  };
+
   const notifyAccessibleWaiters = () => {
     for (const cb of [...state.accessibleListeners]) {
       cb();
@@ -1009,6 +1190,7 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
         t.activeSync = null;
       }
     }
+    notifyReadyWaiters();
     notifyAccessibleWaiters();
 
     if (outcome.ok) {
@@ -1070,7 +1252,8 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
     if (
       isTrackerLingering(tracker) ||
       isProbeStalled(tracker.activeStatus) ||
-      hasAnyStalledOtherProbe(tracker)
+      hasAnyStalledOtherProbe(tracker) ||
+      isActiveSyncStalled(tracker.activeSync)
     ) {
       finalize({ ok: false, err: new B4WorkError("VALIDATION", OFFSITE_NOT_ANSWERING_MESSAGE) });
       return;
@@ -1130,6 +1313,7 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
           bootTimer = null;
         }
         state.readyAtMs = Date.now();
+        notifyReadyWaiters();
         resetWatchdog();
         if (worker.connected) {
           worker.send(request);
@@ -1137,6 +1321,7 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
         return;
       }
       if (msg.type === "progress") {
+        state.lastProgressAtMs = Date.now();
         resetWatchdog();
         state.progress = {
           phase: msg.phase,
@@ -1166,6 +1351,7 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
         return;
       }
       if (msg.type === "first_backup_landed") {
+        state.lastProgressAtMs = Date.now();
         resetWatchdog();
         state.targetDir = msg.targetDir;
         state.createdFolder = msg.createdFolder;
@@ -1187,6 +1373,7 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
         return;
       }
       if (msg.type === "backups_done") {
+        state.lastProgressAtMs = Date.now();
         resetWatchdog();
         state.targetDir = msg.targetDir;
         state.createdFolder = msg.createdFolder;
@@ -1253,7 +1440,9 @@ export function startOffsiteSyncInWorker(input: StartOffsiteSyncInput): ActiveOf
 async function runSimpleProbeInWorker<T>(
   request: Extract<
     OffsiteWorkerRequest,
-    { op: "browse" | "validate_setup" | "inspect_unencrypted" | "apply_encryption" }
+    {
+      op: "browse" | "validate_setup" | "inspect_unencrypted" | "apply_encryption" | "stage_backup";
+    }
   >,
   options: { timeoutMs?: number; dbPath?: string; isApplyEncryption?: boolean } = {},
 ): Promise<T> {
@@ -1287,8 +1476,11 @@ async function runSimpleProbeInWorker<T>(
     dbPath: options.dbPath,
     startedAtMs: Date.now(),
     readyAtMs: null,
+    lastProgressAtMs: null,
     accessibleConfirmed: false,
     settled: false,
+    readyListeners: new Set(),
+    accessibleListeners: new Set(),
     promise,
   };
   if (options.isApplyEncryption) {
@@ -1296,6 +1488,16 @@ async function runSimpleProbeInWorker<T>(
   } else {
     tracker.activeOtherProbes.add(probe);
   }
+
+  const notifyProbeReady = () => {
+    for (const cb of [...probe.readyListeners]) cb();
+    probe.readyListeners.clear();
+  };
+
+  const notifyProbeAccessible = () => {
+    for (const cb of [...probe.accessibleListeners]) cb();
+    probe.accessibleListeners.clear();
+  };
 
   const cleanupTimers = () => {
     if (bootTimer) {
@@ -1321,6 +1523,8 @@ async function runSimpleProbeInWorker<T>(
     } else {
       tracker.activeOtherProbes.delete(probe);
     }
+    notifyProbeReady();
+    notifyProbeAccessible();
     if (outcome.ok) resolvePromise(outcome.value);
     else rejectPromise(outcome.err);
     if (options.isApplyEncryption) {
@@ -1365,6 +1569,7 @@ async function runSimpleProbeInWorker<T>(
         bootTimer = null;
       }
       probe.readyAtMs = Date.now();
+      notifyProbeReady();
       resetWatchdog();
       if (worker.connected) {
         worker.send(wireRequest);
@@ -1372,10 +1577,12 @@ async function runSimpleProbeInWorker<T>(
       return;
     }
     if (msg.type === "progress") {
+      probe.lastProgressAtMs = Date.now();
       resetWatchdog();
       if (msg.accessible) {
         probe.accessibleConfirmed = true;
       }
+      notifyProbeAccessible();
       return;
     }
     if (msg.type === "result") {
@@ -1438,6 +1645,38 @@ export function runOffsiteInspectUnencryptedInWorker(input: {
   return runSimpleProbeInWorker<OffsiteInspectUnencryptedWorkerResult>(
     { op: "inspect_unencrypted", dir: input.dir, homeDir: input.homeDir },
     { timeoutMs: input.timeoutMs ?? OFFSITE_STATUS_TIMEOUT_MS, dbPath: input.dbPath },
+  );
+}
+
+export function runOffsiteStageBackupInWorker(input: {
+  rawDir: string;
+  isBrowseDir?: boolean;
+  filename: string;
+  computerName?: string | null;
+  preferredComputerName?: string | null;
+  stageDir: string;
+  includeFiles?: boolean;
+  targetFilesDir?: string;
+  existingLocalFiles?: string[];
+  dbPath?: string;
+  homeDir?: string;
+  timeoutMs?: number;
+}): Promise<OffsiteStageBackupWorkerResult> {
+  return runSimpleProbeInWorker<OffsiteStageBackupWorkerResult>(
+    {
+      op: "stage_backup",
+      rawDir: input.rawDir,
+      isBrowseDir: input.isBrowseDir,
+      filename: input.filename,
+      computerName: input.computerName,
+      preferredComputerName: input.preferredComputerName,
+      stageDir: input.stageDir,
+      includeFiles: input.includeFiles,
+      targetFilesDir: input.targetFilesDir,
+      existingLocalFiles: input.existingLocalFiles,
+      homeDir: input.homeDir,
+    },
+    { timeoutMs: input.timeoutMs ?? OFFSITE_IO_TIMEOUT_MS, dbPath: input.dbPath },
   );
 }
 

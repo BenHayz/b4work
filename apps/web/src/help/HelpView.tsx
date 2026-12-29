@@ -139,7 +139,7 @@ export function HelpView(props: { topicId: HelpTopicId }) {
             ref={articleRef}
             className="rounded-xl border border-border-subtle bg-surface-elevated p-5 text-sm text-ink-primary sm:p-6"
           >
-            <MarkdownPreview markdown={markdown} linkRemoteImages />
+            <MarkdownPreview markdown={markdown} linkRemoteImages allowGuideLinks />
           </article>
 
           {(prevTopic || nextTopic) && (

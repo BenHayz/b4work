@@ -535,7 +535,7 @@ describe("What agents ask approval for", () => {
     core.setModuleConfig("agents", { spaceId: books.id, enabled: false });
 
     expect(await agent.fail("list_habits", { space: "Books" })).toBe(
-      "Error: Agents are switched off in Books.",
+      'Error: There is no Space called "Books" that agents can use. Use Website.',
     );
     expect(
       await agent.fail("propose_action", {
@@ -543,14 +543,14 @@ describe("What agents ask approval for", () => {
         input: { space: "Books", title: "Scales" },
         title: "Add Scales",
       }),
-    ).toBe("Error: Agents are switched off in Books.");
+    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website.');
     expect(
       await agent.fail("propose_action", {
         action: "log_habit",
         input: { habitId: "Practice", space: "Books", date: TODAY, done: true },
         title: "Touch Practice",
       }),
-    ).toBe("Error: Agents are switched off in Books.");
+    ).toBe('Error: There is no Space called "Books" that agents can use. Use Website.');
     for (const [action, input] of [
       ["log_habit", { habitId: "Practice", date: TODAY, done: true }],
       ["update_habit", { habitId: "Practice", daysPerWeek: 6 }],
@@ -689,6 +689,34 @@ describe("What agents ask approval for", () => {
     approveAll();
     expect(core.getHabit(created?.habit.id ?? "")).toMatchObject({
       dailyTarget: 40,
+      unit: "reps",
+    });
+
+    // Sub-cent dailyTarget (< 0.01) is rejected upfront on both create_habit and update_habit proposals
+    expect(
+      await agent.fail("propose_action", {
+        action: "create_habit",
+        input: { title: "Tiny habit", dailyTarget: 0.001, unit: "drops" },
+        title: "Create tiny habit",
+      }),
+    ).toContain("at least 0.01");
+    expect(
+      await agent.fail("propose_action", {
+        action: "update_habit",
+        input: { habitId: "Push-ups", dailyTarget: 0.004 },
+        title: "Lower push-up target below 0.01",
+      }),
+    ).toContain("at least 0.01");
+
+    // 0.01 is accepted cleanly
+    await ask(
+      "update_habit",
+      { habitId: "Push-ups", dailyTarget: 0.01, unit: "reps" },
+      "Set minimum target",
+    );
+    approveAll();
+    expect(core.getHabit(created?.habit.id ?? "")).toMatchObject({
+      dailyTarget: 0.01,
       unit: "reps",
     });
   });

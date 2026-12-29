@@ -253,7 +253,10 @@ describe("what the editor writes", () => {
     ["``a`b``", [text("a`b", CODE)]],
     ["[a link](https://example.com)", [text("a link", link("https://example.com"))]],
     ["https://example.com/a_b", [text("https://example.com/a_b", link("https://example.com/a_b"))]],
-    ['[a](<my file.md> "The \\"file\\"")', [text("a", link("my file.md", 'The "file"'))]],
+    [
+      '[a](<https://example.com/my file.md> "The \\"file\\"")',
+      [text("a", link("https://example.com/my file.md", 'The "file"'))],
+    ],
     ["One\ntwo", [text("One"), { type: "hardBreak" }, text("two")]],
     [
       "See `task:1234abcd`",
@@ -385,5 +388,63 @@ describe("what the editor writes", () => {
     const cell: DocNode = { type: "tableHeader", content: [paragraph(text("a\\|b", CODE))] };
     const table: DocNode = { type: "table", content: [{ type: "tableRow", content: [cell] }] };
     expect(written(table)).toBe("| a\\\\\\|b |\n| --- |");
+  });
+
+  it("strips disallowed URI schemes and relative app links while keeping safe links", () => {
+    const fileAddr = "/files/0123456789abcdef0123456789abcdef/offer.pdf";
+    const disallowed = readNodes(
+      [
+        "[js](javascript:alert(1))",
+        "[ftp](ftp://attacker.example/file)",
+        "[ftps](ftps://attacker.example/file)",
+        "[call](callto:123)",
+        "[sms](sms:+15550100)",
+        "[cid](cid:abc)",
+        "[xmpp](xmpp:a@example.com)",
+        "[proto](//attacker.example/path)",
+        "[slash](/\\attacker.example/path)",
+        "[scheme](http:/api/export?format=json)",
+        "[api](/api/export?format=json)",
+        "[csv](/api/metrics/sessions.csv)",
+        "[capture](/?capture=evil)",
+        "[b4](b4work://add?title=evil)",
+      ].join(" "),
+    );
+    const hasAnyLinkMark = (nodes: readonly DocNode[]): boolean =>
+      nodes.some(
+        (node) =>
+          Boolean(node.marks?.some((m) => m.type === "link")) ||
+          (node.content ? hasAnyLinkMark(node.content) : false),
+      );
+    expect(hasAnyLinkMark(disallowed)).toBe(false);
+
+    const allowed = readNodes(
+      [
+        "[https](https://example.com/ok)",
+        "[http](http://example.com/ok)",
+        "[mail](mailto:alex@example.com)",
+        "[phone](tel:+1-555-0100)",
+        "[heading](#notes)",
+        `[file](${fileAddr})`,
+      ].join(" "),
+    );
+    const hrefs: string[] = [];
+    const walk = (nodes: readonly DocNode[]) => {
+      for (const node of nodes) {
+        for (const mark of node.marks ?? []) {
+          if (mark.type === "link") hrefs.push(String(mark.attrs?.href ?? ""));
+        }
+        if (node.content) walk(node.content);
+      }
+    };
+    walk(allowed);
+    expect(hrefs).toEqual([
+      "https://example.com/ok",
+      "http://example.com/ok",
+      "mailto:alex@example.com",
+      "tel:+1-555-0100",
+      "#notes",
+      fileAddr,
+    ]);
   });
 });
