@@ -460,7 +460,7 @@ function listAllOpenNonCanceledItems(core: B4WorkCore): Item[] {
   return out;
 }
 
-function hasOpenDescendantSubtasks(core: B4WorkCore, parentId: string): boolean {
+export function hasOpenDescendantSubtasks(core: B4WorkCore, parentId: string): boolean {
   const row = core.conn.db
     .prepare(
       `WITH RECURSIVE sub(id) AS (
@@ -488,13 +488,14 @@ function hasOpenDescendantSubtasks(core: B4WorkCore, parentId: string): boolean 
 function trimAutoCompletedMap(
   map: Record<string, string>,
   openItemIds: ReadonlySet<string>,
+  openExternalRefs: ReadonlySet<string>,
 ): Record<string, string> {
   const pinned: Array<[string, string]> = [];
   const evictable: Array<[string, string]> = [];
   for (const entry of Object.entries(map)) {
     const [key] = entry;
     const match = key.match(/^item:([^:]+):/);
-    if (match?.[1] && openItemIds.has(match[1])) {
+    if ((match?.[1] && openItemIds.has(match[1])) || openExternalRefs.has(key)) {
       pinned.push(entry);
     } else {
       evictable.push(entry);
@@ -1161,18 +1162,13 @@ export function syncT3SnapshotToCore(
           !thread.settled &&
           !thread.snoozed &&
           (needsInput || Boolean(secondaryWaiting) || (openPrs.length > 0 && !working));
-        const workingWithPr =
-          !thread.settled &&
-          !thread.snoozed &&
-          !needsInput &&
-          !secondaryWaiting &&
-          working &&
-          openPrs.length > 0;
+        const workingActive =
+          !thread.settled && !thread.snoozed && !needsInput && !secondaryWaiting && working;
 
-        if (!needsUser && !workingWithPr) continue;
+        if (!needsUser && !workingActive) continue;
 
         const existingSynced = core.findExternalItemByRef("sense", extRef);
-        if (workingWithPr) {
+        if (workingActive) {
           if (
             !existingSynced ||
             existingSynced.deletedAt !== null ||
@@ -1183,6 +1179,10 @@ export function syncT3SnapshotToCore(
             continue;
           }
           seenActiveRefs.add(extRef);
+          if (waitingReplyIds.has(existingSynced.id)) {
+            skipped += 1;
+            continue;
+          }
           const prevSnap =
             existingSynced.meta._syncedSnapshot &&
             typeof existingSynced.meta._syncedSnapshot === "object"
@@ -1469,8 +1469,9 @@ export function syncT3SnapshotToCore(
           .filter((pr) => pr.state === "merged")
           .map((pr) => normalizePrUrl(pr.url))
           .filter((u): u is string => u !== null);
+        const unknownPrCount = thread.pullRequests.filter((pr) => pr.state === null).length;
 
-        if (closedPrUrls.length > 0 && mergedPrUrls.length === 0) {
+        if (closedPrUrls.length > 0 && mergedPrUrls.length === 0 && unknownPrCount === 0) {
           const firstNum =
             prNumberByUrl.get(closedPrUrls[0] ?? "") ?? prNumberFromUrl(closedPrUrls[0] ?? "");
           const reason = firstNum
@@ -1482,6 +1483,18 @@ export function syncT3SnapshotToCore(
             `“${item.title}” was canceled, because ${reason.charAt(0).toLowerCase()}${reason.slice(1, -1)}`,
           );
           updated += 1;
+          continue;
+        }
+
+        // Only auto-complete when PRs actually merged (with none still unknown) or the chat was settled.
+        // Never falsely auto-complete an unsettled chat or one whose PR state temporarily returned null.
+        const allPrsKnownAndMerged = mergedPrUrls.length > 0 && unknownPrCount === 0;
+        if (!allPrsKnownAndMerged && !thread.settled) {
+          continue;
+        }
+
+        // Never auto-complete repeating items or parents with open descendant subtasks (matching Phase 1).
+        if (item.repeatRule !== null || hasOpenDescendantSubtasks(core, item.id)) {
           continue;
         }
 
@@ -1507,6 +1520,7 @@ export function syncT3SnapshotToCore(
         );
         autoCompletedMap[item.externalRef] = nowIso;
         autoCompletedDirty = true;
+        openItemIds.delete(item.id);
         completed += 1;
       }
 
@@ -1525,9 +1539,15 @@ export function syncT3SnapshotToCore(
     }
 
     if (autoCompletedDirty) {
+      const openExternalRefs = new Set(
+        core
+          .listActiveExternalItemsByPrefix("sense", T3_THREAD_REF_PREFIX)
+          .filter((item) => !isCanceledItem(item) && Boolean(item.externalRef))
+          .map((item) => item.externalRef as string),
+      );
       core.setAppStateJson(
         T3_AUTO_COMPLETED_STATE_KEY,
-        trimAutoCompletedMap(autoCompletedMap, openItemIds),
+        trimAutoCompletedMap(autoCompletedMap, openItemIds, openExternalRefs),
       );
     }
     if (absentCompletedDirty) {

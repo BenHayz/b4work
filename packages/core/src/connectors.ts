@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { cleanLine, cleanText, getLocalDateKey, shiftDateKey } from "@b4work/contracts";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
 import { B4WorkError } from "./errors.ts";
-import { hasItemCoveringPrUrl, normalizePrUrl } from "./t3Sync.ts";
+import { hasItemCoveringPrUrl, hasOpenDescendantSubtasks, normalizePrUrl } from "./t3Sync.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -1612,6 +1612,7 @@ export async function syncGithubToCore(
   const seenIssueRefs = new Set<string>();
 
   core.runInTransaction(() => {
+    const targetSpaceId = input.spaceId && core.getSpace(input.spaceId) ? input.spaceId : null;
     const autoCompletedMap = {
       ...core.getAppStateJson<Record<string, string>>(GH_AUTO_COMPLETED_STATE_KEY, {}),
     };
@@ -1693,7 +1694,7 @@ export async function syncGithubToCore(
         {
           source: "sense",
           externalRef: extRef,
-          spaceId: input.spaceId ?? null,
+          spaceId: targetSpaceId,
           type: "task",
           title: cleanLine(`Review PR #${pr.number}: ${prTitle}`).slice(0, 240),
           waitingOn: "me",
@@ -1722,8 +1723,8 @@ export async function syncGithubToCore(
         {
           source: "sense",
           externalRef: extRef,
-          spaceId: input.spaceId ?? null,
-          type: input.spaceId ? "task" : "intake",
+          spaceId: targetSpaceId,
+          type: targetSpaceId ? "task" : "intake",
           title: cleanLine(`Issue #${issue.number}: ${issueTitle}`).slice(0, 240),
           agentRef: issueUrl,
           meta: { connector: "github", kind: "issue", repo, number: issue.number, url: issueUrl },
@@ -1761,6 +1762,7 @@ export async function syncGithubToCore(
           item.externalRef.startsWith("gh:issue:") &&
           !seenIssueRefs.has(item.externalRef);
         if (!isStalePr && !isStaleIssue) continue;
+        if (item.repeatRule !== null || hasOpenDescendantSubtasks(core, item.id)) continue;
 
         core.updateItem(
           item.id,
@@ -1799,11 +1801,32 @@ export async function syncGithubToCore(
     }
 
     if (autoCompletedDirty) {
-      // Bound persisted map to the 500 most recent auto-completed refs
-      const entries = Object.entries(autoCompletedMap)
-        .sort((a, b) => (a[1] > b[1] ? -1 : 1))
-        .slice(0, 500);
-      core.setAppStateJson(GH_AUTO_COMPLETED_STATE_KEY, Object.fromEntries(entries));
+      // Bound persisted map to the 500 most recent auto-completed refs while NEVER evicting
+      // refs of currently open gh: items (so reopened/undone items are never re-completed).
+      const openGhRefs = new Set(
+        core
+          .listActiveExternalItemsByPrefix("sense", "gh:")
+          .filter(
+            (item) =>
+              Boolean(item.externalRef) &&
+              !(item.spaceId && item.statusId && getCanceledIds(item.spaceId).has(item.statusId)),
+          )
+          .map((item) => item.externalRef as string),
+      );
+      const pinned: Array<[string, string]> = [];
+      const evictable: Array<[string, string]> = [];
+      for (const entry of Object.entries(autoCompletedMap)) {
+        if (openGhRefs.has(entry[0])) {
+          pinned.push(entry);
+        } else {
+          evictable.push(entry);
+        }
+      }
+      evictable.sort((a, b) => (a[1] > b[1] ? -1 : 1));
+      core.setAppStateJson(
+        GH_AUTO_COMPLETED_STATE_KEY,
+        Object.fromEntries([...pinned, ...evictable.slice(0, 500)]),
+      );
     }
     if (absentCompletedDirty) {
       const entries = Object.entries(absentCompletedMap)

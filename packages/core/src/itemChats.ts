@@ -9,6 +9,7 @@ import {
 } from "@b4work/contracts";
 import type { CoreContext } from "./context.ts";
 import { IS_OPEN_SQL } from "./itemSql.ts";
+import { isActiveAgentScope } from "./modules.ts";
 
 // Which chat of T3 Code an item is in. Agents work there, each in a chat of its own.
 
@@ -126,10 +127,10 @@ export function listChatItemIds(ctx: Pick<CoreContext, "conn">): string[] {
 }
 
 /** Open items waiting on an agent that have a reply still queued for T3 Code (excluding brief Undo pauses). */
-export function listWaitingReplyItemIds(ctx: Pick<CoreContext, "conn">): string[] {
+export function listWaitingReplyItemIds(ctx: Pick<CoreContext, "conn" | "getSpace">): string[] {
   const rows = ctx.conn.db
     .prepare(
-      `SELECT DISTINCT c.item_id AS itemId
+      `SELECT DISTINCT c.item_id AS itemId, i.space_id AS spaceId
        FROM item_comments c
        JOIN items i ON i.id = c.item_id
        LEFT JOIN spaces sp ON sp.id = i.space_id
@@ -138,7 +139,7 @@ export function listWaitingReplyItemIds(ctx: Pick<CoreContext, "conn">): string[
          AND c.thread_id LIKE '${WAITING_PREFIX}%'
          AND i.deleted_at IS NULL
          AND i.archived_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND ${IS_OPEN_SQL}
          AND i.waiting_on = 'agent'
          AND NOT EXISTS (
@@ -147,6 +148,15 @@ export function listWaitingReplyItemIds(ctx: Pick<CoreContext, "conn">): string[
              AND (later.created_at, later.rowid) > (c.created_at, c.rowid)
          )`,
     )
-    .all() as Array<{ itemId: string }>;
-  return rows.map(({ itemId }) => itemId);
+    .all() as Array<{ itemId: string; spaceId: string | null }>;
+  if (rows.length === 0) return [];
+  const scopeCache = new Map<string | null, boolean>();
+  return rows.flatMap(({ itemId, spaceId }) => {
+    let allowed = scopeCache.get(spaceId);
+    if (allowed === undefined) {
+      allowed = isActiveAgentScope(ctx, spaceId);
+      scopeCache.set(spaceId, allowed);
+    }
+    return allowed ? [itemId] : [];
+  });
 }

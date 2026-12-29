@@ -230,7 +230,7 @@ export {
   validateMirrorImportDir,
 } from "./mirrorPaths.ts";
 export type { ModuleDisabledMessageOptions } from "./modules.ts";
-export { formatModuleDisabledMessage } from "./modules.ts";
+export { formatModuleDisabledMessage, isActiveAgentScope } from "./modules.ts";
 export type {
   BackupsDoneEvent,
   FirstBackupLandedEvent,
