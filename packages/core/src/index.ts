@@ -271,6 +271,23 @@ export type { SearchOptions, TrashSearchCountOptions } from "./search.ts";
 export { returnSilentAgentItems } from "./silentAgents.ts";
 export { parseSpaceItemTemplates } from "./spaces.ts";
 export type {
+  CopySqliteSidecarsOptions,
+  Fts5TableCheckResult,
+  Fts5TableName,
+  Fts5VerificationResult,
+  IsolatedSqliteInspection,
+  PrepareIsolatedSqliteOptions,
+} from "./sqliteVerify.ts";
+export {
+  copyRegularFileNoFollowSync,
+  copySqliteSidecarsSafelySync,
+  DEFAULT_MAX_SHM_SIDECAR_BYTES,
+  DEFAULT_MAX_WAL_SIDECAR_BYTES,
+  DEFAULT_SQLITE_COPY_THRESHOLD_BYTES,
+  prepareIsolatedSqliteInspection,
+  verifyFts5Tables,
+} from "./sqliteVerify.ts";
+export type {
   ClassifiedStorageError,
   StorageErrorContext,
   StorageErrorKind,

@@ -9,7 +9,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { lstat, mkdir, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -30,7 +30,12 @@ import { B4WorkError } from "./errors.ts";
 import { isReversibleEvent, safeJsonParse } from "./mappers.ts";
 import { describeFolderFsError, translateFolderFsError } from "./mirrorPaths.ts";
 import type { AgentAccess } from "./modules.ts";
-import { STORED_FILE_NAME_RE, writeBufferChunkedAtomicAsync } from "./offsiteCommon.ts";
+import {
+  ensureSafeFilesDirAsync,
+  readRegularFileBoundedAsync,
+  STORED_FILE_NAME_RE,
+  writeBufferChunkedAtomicAsync,
+} from "./offsiteCommon.ts";
 
 /*
  * Pictures and other files that are part of a text, in a folder beside the database. Each one is
@@ -448,14 +453,19 @@ export function listFiles(dir: string): string[] {
   return readdirSync(dir).filter((name) => STORED_NAME_RE.test(name));
 }
 
-/** The names and sizes of all files in a local folder. */
-export function listFilesWithSizes(dir: string): Array<{ filename: string; sizeBytes: number }> {
-  if (!existsSync(dir)) return [];
+/** The names and sizes of all valid regular files (within `MAX_FILE_BYTES`) in a local folder. */
+export function listFilesWithSizes(
+  dir: string,
+  options: { maxBytes?: number } = {},
+): Array<{ filename: string; sizeBytes: number }> {
+  const dirLst = lstatSync(dir, { throwIfNoEntry: false });
+  if (!dirLst || dirLst.isSymbolicLink() || !dirLst.isDirectory()) return [];
+  const maxBytes = options.maxBytes ?? MAX_FILE_BYTES;
   const files: Array<{ filename: string; sizeBytes: number }> = [];
   for (const name of readdirSync(dir)) {
     if (!STORED_NAME_RE.test(name)) continue;
     const lst = lstatSync(join(dir, name), { throwIfNoEntry: false });
-    if (lst && !lst.isSymbolicLink() && lst.isFile()) {
+    if (lst && !lst.isSymbolicLink() && lst.isFile() && lst.size <= maxBytes) {
       files.push({ filename: name, sizeBytes: lst.size });
     }
   }
@@ -488,6 +498,8 @@ export interface CopyNewFilesOptions {
   signal?: AbortSignal;
   /** Chunk size in bytes for progress-reporting atomic writes (default 1 MiB). */
   chunkBytes?: number;
+  /** Upper bound per attachment in bytes (defaults to `MAX_FILE_BYTES`). */
+  maxFileBytes?: number;
 }
 
 export interface CopiedFiles {
@@ -499,13 +511,43 @@ export interface CopiedFiles {
  * Copies the files that another folder doesn't have yet.
  * Checks each known filename with `lstat` instead of listing `to` with `readdir`, so cloud drives
  * where directory listing stalls still work reliably and truncated copies are replaced atomically.
+ * Refuses symlinked or non-directory `from`/`to` folders and enforces `MAX_FILE_BYTES` via
+ * `O_NOFOLLOW` + `fstat` and bounded reads.
  */
 export async function copyNewFiles(
   from: string,
   to: string,
   options: CopyNewFilesOptions = {},
 ): Promise<CopiedFiles> {
-  const localFiles = listFilesWithSizes(from);
+  const maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES;
+  await ensureSafeFilesDirAsync(to, { create: false });
+
+  try {
+    const fromLst = await lstat(from);
+    if (fromLst.isSymbolicLink()) {
+      throw new B4WorkError("VALIDATION", "Refusing to use symbolic link for files folder");
+    }
+    if (!fromLst.isDirectory()) {
+      throw new B4WorkError("VALIDATION", "Refusing to use non-directory for files folder");
+    }
+  } catch (err) {
+    if (err instanceof B4WorkError) throw err;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { copied: 0, failed: [] };
+    throw err;
+  }
+
+  const candidateNames = (await readdir(from)).filter((name) => STORED_NAME_RE.test(name));
+  const localFiles: Array<{ filename: string; sizeBytes: number }> = [];
+  for (const name of candidateNames) {
+    try {
+      const lst = await lstat(join(from, name));
+      if (!lst.isSymbolicLink() && lst.isFile()) {
+        localFiles.push({ filename: name, sizeBytes: lst.size });
+      }
+    } catch {
+      // Skip vanished entries cleanly
+    }
+  }
   if (localFiles.length === 0) return { copied: 0, failed: [] };
 
   const failed: CopiedFiles["failed"] = [];
@@ -527,6 +569,12 @@ export async function copyNewFiles(
     if (options.signal?.aborted) break;
     const dstPath = join(to, name);
     try {
+      if (sizeBytes > maxFileBytes) {
+        failed.push({ filename: name, error: "File exceeds maximum allowed size" });
+        emitProgress(name);
+        continue;
+      }
+
       let alreadyThere = false;
       try {
         const dstLst = await lstat(dstPath);
@@ -554,10 +602,10 @@ export async function copyNewFiles(
         continue;
       }
 
-      const content = await readFile(join(from, name));
+      const content = await readRegularFileBoundedAsync(join(from, name), maxFileBytes);
       if (!name.startsWith(idOf(content))) throw new Error("The file is damaged");
       if (!ensuredDir) {
-        await mkdir(to, { recursive: true, mode: 0o700 });
+        await ensureSafeFilesDirAsync(to, { create: true, mode: 0o700 });
         ensuredDir = true;
       }
       await writeBufferChunkedAtomicAsync(dstPath, content, {

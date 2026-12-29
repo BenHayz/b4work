@@ -26,9 +26,11 @@ import {
   getBackupOffsiteStatus,
   getBackupOffsiteStatusAsync,
   listBackups,
+  startOffsiteBackupSync,
   syncBackupsToOffsiteDir,
   validateComputerName,
 } from "../backup.ts";
+import { createBackupKeyRecord } from "../backupCrypto.ts";
 import { B4WorkError } from "../errors.ts";
 import { addFile } from "../files.ts";
 import { resolveSafeBackupCopyDir } from "../mirrorPaths.ts";
@@ -780,6 +782,179 @@ describe("Off-site backup folder safety and failure visibility", () => {
       const copiedSoFar = readdirSync(join(stallCopiesDir, "files"));
       expect(copiedSoFar).toHaveLength(2);
       expect(copiedSoFar.some((name) => name.endsWith(".part"))).toBe(false);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("never joins single-flight sync when encryption/key/computerName differs, and queues one coalesced follow-up sync for snapshots arriving after Stage 1", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data");
+    const copiesDir = join(root, "copies");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(copiesDir, { recursive: true });
+
+    let now = new Date("2026-12-20T09:00:00.000Z");
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"), { clock: () => now });
+    try {
+      const snap1 = createSqliteBackup(core);
+      for (let i = 0; i < 4; i += 1) {
+        addFile(core, {
+          name: `slow-${i}.bin`,
+          content: new TextEncoder().encode(`slow-payload-${i}`),
+        });
+      }
+      core.setBackupOffsiteConfig({ dir: copiesDir, autoCopy: true, computerName: "Laptop A" });
+
+      // 1. New snapshots arriving while a compatible sync is in Stage 2 queue ONE coalesced follow-up sync!
+      let syncSpawns = 0;
+      setOffsiteWorkerTestHooks({
+        directives: { fileCopyDelayMs: 70 },
+        onSpawn: ({ op }) => {
+          if (op === "sync") syncSpawns += 1;
+        },
+      });
+
+      const session1 = startOffsiteBackupSync(core);
+      await session1.backupsDonePromise; // Stage 1 finished; worker is now in Stage 2 copying slow files
+
+      now = new Date("2026-12-20T09:05:00.000Z");
+      const snap2 = createSqliteBackup(core);
+      addFile(core, { name: "late-photo.txt", content: new TextEncoder().encode("late-bytes") });
+      const session2 = startOffsiteBackupSync(core);
+      expect(session2.isJoined).toBe(false);
+      expect(session2.id).not.toBe(session1.id);
+
+      // A third arrival while session2 is still queued coalesces into session2 (still 2 workers total!)
+      now = new Date("2026-12-20T09:06:00.000Z");
+      const snap3 = createSqliteBackup(core);
+      const session3 = startOffsiteBackupSync(core);
+      expect(session3.isJoined).toBe(true);
+      expect(session3.id).toBe(session2.id);
+
+      const [res1, res2, res3] = await Promise.all([
+        session1.completionPromise,
+        session2.completionPromise,
+        session3.completionPromise,
+      ]);
+      expect(syncSpawns).toBe(2);
+      expect(res1.copied).toEqual([snap1.filename]);
+      expect(res2.copied.sort()).toEqual([snap2.filename, snap3.filename].sort());
+      expect(res3).toEqual(res2);
+      expect(existsSync(join(copiesDir, "Laptop A", snap2.filename))).toBe(true);
+      expect(existsSync(join(copiesDir, "Laptop A", snap3.filename))).toBe(true);
+      expect(readdirSync(join(copiesDir, "files"))).toHaveLength(5);
+
+      // 2. Mismatched computerName or encrypt/keyId MUST NOT join the in-flight sync!
+      now = new Date("2026-12-20T09:10:00.000Z");
+      const snap4 = createSqliteBackup(core);
+      addFile(core, { name: "extra-1.txt", content: new TextEncoder().encode("extra-1") });
+      addFile(core, { name: "extra-2.txt", content: new TextEncoder().encode("extra-2") });
+
+      const key1 = await createBackupKeyRecord("first-password-123");
+      const key2 = await createBackupKeyRecord("second-password-456");
+
+      let mismatchSpawns = 0;
+      setOffsiteWorkerTestHooks({
+        directives: { fileCopyDelayMs: 60 },
+        onSpawn: ({ op }) => {
+          if (op === "sync") mismatchSpawns += 1;
+        },
+      });
+
+      const plainSession = startOffsiteBackupSync(core, {
+        computerName: "Laptop A",
+        encrypt: false,
+      });
+      const renamedSession = startOffsiteBackupSync(core, {
+        computerName: "Laptop B",
+        encrypt: false,
+      });
+      const encKey1Session = startOffsiteBackupSync(core, {
+        computerName: "Laptop B",
+        encrypt: true,
+        keyRecord: key1,
+      });
+      const encKey2Session = startOffsiteBackupSync(core, {
+        computerName: "Laptop B",
+        encrypt: true,
+        keyRecord: key2,
+      });
+
+      expect(renamedSession.isJoined).toBe(false);
+      expect(encKey1Session.isJoined).toBe(false);
+      expect(encKey2Session.isJoined).toBe(false);
+      expect(
+        new Set([plainSession.id, renamedSession.id, encKey1Session.id, encKey2Session.id]).size,
+      ).toBe(4);
+
+      const [plainRes, renamedRes, enc1Res, enc2Res] = await Promise.all([
+        plainSession.completionPromise,
+        renamedSession.completionPromise,
+        encKey1Session.completionPromise,
+        encKey2Session.completionPromise,
+      ]);
+      expect(mismatchSpawns).toBe(4);
+      expect(plainRes.copied).toContain(snap4.filename);
+      expect(renamedRes.copied).toContain(snap4.filename);
+      expect(enc1Res.copied.some((f) => f.endsWith(".sqlite.enc"))).toBe(true);
+      expect(enc2Res.copied.some((f) => f.endsWith(".sqlite.enc"))).toBe(true);
+      expect(existsSync(join(copiesDir, "Laptop B", snap4.filename))).toBe(true);
+      expect(existsSync(join(copiesDir, "Laptop B", `${snap4.filename}.enc`))).toBe(true);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("syncs backups over the 200 MiB verification threshold in read-only fallback mode, rejects symlinked files/ dirs, and enforces maxFileBytes", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data");
+    const largeCopiesDir = join(root, "large-copies");
+    const symlinkCopiesDir = join(root, "symlink-copies");
+    const outsideFilesDir = join(root, "outside-files");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(largeCopiesDir, { recursive: true });
+    mkdirSync(symlinkCopiesDir, { recursive: true });
+    mkdirSync(outsideFilesDir, { recursive: true });
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"));
+    try {
+      core.createItem({ title: "Large DB sync item" });
+      const snap = createSqliteBackup(core);
+      addFile(core, { name: "small.txt", content: new TextEncoder().encode("small-ok") });
+      addFile(core, { name: "oversize.bin", content: Buffer.alloc(256, 0x55) });
+
+      // 1. Over-threshold read-only fallback in worker + maxFileBytes bound
+      setOffsiteWorkerTestHooks({
+        directives: {
+          verifyCopyThresholdBytes: 1024,
+          allowCowClone: false,
+          maxFileBytes: 128,
+        },
+      });
+      const res = await syncBackupsToOffsiteDir(core, {
+        targetDir: largeCopiesDir,
+        createIfMissing: true,
+        computerName: "BigMac",
+      });
+      expect(res.copied).toEqual([snap.filename]);
+      expect(res.copiedFiles).toBe(1);
+      expect(res.failed).toHaveLength(1);
+      expect(res.failed[0]?.error).toMatch(/maximum allowed size/i);
+
+      // 2. Symlinked `<offsiteDir>/files` MUST be rejected before mkdir/writes
+      if (process.platform !== "win32") {
+        setOffsiteWorkerTestHooks(null);
+        symlinkSync(outsideFilesDir, join(symlinkCopiesDir, "files"));
+        await expect(
+          syncBackupsToOffsiteDir(core, {
+            targetDir: symlinkCopiesDir,
+            createIfMissing: true,
+            computerName: "SafeMac",
+          }),
+        ).rejects.toThrow(/symbolic link/i);
+        expect(readdirSync(outsideFilesDir)).toEqual([]);
+      }
     } finally {
       core.close();
     }
