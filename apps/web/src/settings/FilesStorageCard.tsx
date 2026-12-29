@@ -1,4 +1,10 @@
-import type { FileStorageSummary, FileUsageRef, StoredFileEntry } from "@b4work/contracts";
+import type {
+  BootstrapPayload,
+  FileStorageSummary,
+  FileUsageRef,
+  ModuleId,
+  StoredFileEntry,
+} from "@b4work/contracts";
 import { fileEnding, isPicture } from "@b4work/contracts/files";
 import { countOf, formatByteSize } from "@b4work/contracts/words";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -63,6 +69,7 @@ function matchesSearch(file: StoredFileEntry, query: string, todayKey: string): 
 
 export function FilesStorageCard(props: {
   storage: FileStorageSummary;
+  bootstrap?: BootstrapPayload;
   onOpenItem?: (itemId: string) => void;
   onOpenPage?: (pageId: string, spaceId?: string | null) => void;
 }) {
@@ -219,6 +226,7 @@ export function FilesStorageCard(props: {
                     </div>
                     <FileUsageLine
                       file={file}
+                      bootstrap={props.bootstrap}
                       unusedMinAgeDays={storage.unusedMinAgeDays}
                       onOpenItem={props.onOpenItem}
                       onOpenPage={props.onOpenPage}
@@ -279,6 +287,7 @@ export function FilesStorageCard(props: {
 
 function FileUsageLine(props: {
   file: StoredFileEntry;
+  bootstrap?: BootstrapPayload;
   unusedMinAgeDays: number;
   onOpenItem?: (itemId: string) => void;
   onOpenPage?: (pageId: string, spaceId?: string | null) => void;
@@ -302,11 +311,37 @@ function FileUsageLine(props: {
       {file.usages.map((usage, index) => (
         <span key={`${usage.kind}:${usage.id}`} className="inline-flex items-center gap-1">
           {index > 0 && <span aria-hidden="true">·</span>}
-          <UsageTarget usage={usage} onOpenItem={props.onOpenItem} onOpenPage={props.onOpenPage} />
+          <UsageTarget
+            usage={usage}
+            bootstrap={props.bootstrap}
+            onOpenItem={props.onOpenItem}
+            onOpenPage={props.onOpenPage}
+          />
         </span>
       ))}
     </div>
   );
+}
+
+function isGlobalModuleEnabled(bootstrap: BootstrapPayload | undefined, id: ModuleId): boolean {
+  if (!bootstrap) return true;
+  return bootstrap.modules.some(
+    (m) => m.manifest.id === id && m.globalMode === "enabled" && m.effectiveEnabled,
+  );
+}
+
+function isSpaceModuleEnabled(
+  bootstrap: BootstrapPayload | undefined,
+  usage: Pick<FileUsageRef, "spaceId" | "spaceSlug">,
+  id: ModuleId,
+): boolean {
+  if (!usage.spaceSlug) return false;
+  if (!bootstrap) return true;
+  const entry = bootstrap.spaces.find(
+    ({ space }) =>
+      (usage.spaceId ? space.id === usage.spaceId : false) || space.slug === usage.spaceSlug,
+  );
+  return Boolean(entry?.modules?.some((m) => m.manifest.id === id && m.effectiveEnabled));
 }
 
 const LINK_STYLE =
@@ -314,10 +349,11 @@ const LINK_STYLE =
 
 function UsageTarget(props: {
   usage: FileUsageRef;
+  bootstrap?: BootstrapPayload;
   onOpenItem?: (itemId: string) => void;
   onOpenPage?: (pageId: string, spaceId?: string | null) => void;
 }) {
-  const { usage } = props;
+  const { usage, bootstrap } = props;
   const spaceSuffix = usage.spaceName ? ` (${usage.spaceName})` : "";
 
   if (usage.inTrash) {
@@ -371,20 +407,39 @@ function UsageTarget(props: {
     );
   }
 
-  if (usage.kind === "item_template" && usage.spaceSlug) {
+  if (usage.kind === "item_template") {
+    if (usage.spaceSlug) {
+      return (
+        <Link
+          to="/s/$slug/settings/$section"
+          params={{ slug: usage.spaceSlug, section: "templates" }}
+          className={LINK_STYLE}
+        >
+          Template: <Bidi>{usage.title}</Bidi>
+          {spaceSuffix}
+        </Link>
+      );
+    }
     return (
-      <Link to="/s/$slug" params={{ slug: usage.spaceSlug }} className={LINK_STYLE}>
+      <span>
         Template: <Bidi>{usage.title}</Bidi>
         {spaceSuffix}
-      </Link>
+      </span>
     );
   }
 
   if (usage.kind === "page_template") {
+    if (isGlobalModuleEnabled(bootstrap, "pages")) {
+      return (
+        <Link to="/pages" className={LINK_STYLE}>
+          Page template: <Bidi>{usage.title}</Bidi>
+        </Link>
+      );
+    }
     return (
-      <Link to="/pages" className={LINK_STYLE}>
+      <span>
         Page template: <Bidi>{usage.title}</Bidi>
-      </Link>
+      </span>
     );
   }
 
@@ -397,28 +452,84 @@ function UsageTarget(props: {
   }
 
   if (usage.kind === "proposal") {
+    if (isGlobalModuleEnabled(bootstrap, "agents")) {
+      return (
+        <Link to="/agents" className={LINK_STYLE}>
+          Approval: <Bidi>{usage.title}</Bidi>
+          {spaceSuffix}
+        </Link>
+      );
+    }
+    if (usage.spaceSlug && isSpaceModuleEnabled(bootstrap, usage, "agents")) {
+      return (
+        <Link
+          to="/s/$slug"
+          params={{ slug: usage.spaceSlug }}
+          search={{ view: "agents" }}
+          className={LINK_STYLE}
+        >
+          Approval: <Bidi>{usage.title}</Bidi>
+          {spaceSuffix}
+        </Link>
+      );
+    }
     return (
-      <Link to="/agents" className={LINK_STYLE}>
+      <span>
         Approval: <Bidi>{usage.title}</Bidi>
-      </Link>
+        {spaceSuffix}
+      </span>
     );
   }
 
   if (usage.kind === "habit") {
+    if (isGlobalModuleEnabled(bootstrap, "habits")) {
+      return (
+        <Link to="/habits" search={{ habit: usage.id }} className={LINK_STYLE}>
+          Habit: <Bidi>{usage.title}</Bidi>
+          {spaceSuffix}
+        </Link>
+      );
+    }
+    if (usage.spaceSlug && isSpaceModuleEnabled(bootstrap, usage, "habits")) {
+      return (
+        <Link
+          to="/s/$slug"
+          params={{ slug: usage.spaceSlug }}
+          search={{ view: "habits", habit: usage.id }}
+          className={LINK_STYLE}
+        >
+          Habit: <Bidi>{usage.title}</Bidi>
+          {spaceSuffix}
+        </Link>
+      );
+    }
     return (
-      <Link to="/habits" className={LINK_STYLE}>
+      <span>
         Habit: <Bidi>{usage.title}</Bidi>
         {spaceSuffix}
-      </Link>
+      </span>
     );
   }
 
-  if (usage.kind === "cycle" && usage.spaceSlug) {
+  if (usage.kind === "cycle") {
+    if (usage.spaceSlug && isSpaceModuleEnabled(bootstrap, usage, "cycles")) {
+      return (
+        <Link
+          to="/s/$slug"
+          params={{ slug: usage.spaceSlug }}
+          search={{ view: "cycles", cycle: usage.id }}
+          className={LINK_STYLE}
+        >
+          Cycle: <Bidi>{usage.title}</Bidi>
+          {spaceSuffix}
+        </Link>
+      );
+    }
     return (
-      <Link to="/s/$slug" params={{ slug: usage.spaceSlug }} className={LINK_STYLE}>
+      <span>
         Cycle: <Bidi>{usage.title}</Bidi>
         {spaceSuffix}
-      </Link>
+      </span>
     );
   }
 

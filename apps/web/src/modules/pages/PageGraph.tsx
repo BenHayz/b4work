@@ -30,13 +30,17 @@ export function PageGraph(props: {
     queryFn: () => api.getPagesGraph(params),
     placeholderData: keepPreviousData,
   });
-  const linked = useMemo(() => data?.nodes.filter(({ isOrphan }) => !isOrphan) ?? [], [data]);
+  const graphData = isError ? undefined : data;
+  const linked = useMemo(
+    () => graphData?.nodes.filter(({ isOrphan }) => !isOrphan) ?? [],
+    [graphData],
+  );
   // With more pages than the answer has room for, those without links are left out
-  const alone = data?.truncated
+  const alone = graphData?.truncated
     ? []
-    : (data?.nodes.filter(({ isOrphan, kind }) => isOrphan && kind === "doc") ?? []);
-  const isCut = data?.truncated && linked.length === data.nodes.length;
-  const openIsAlone = data?.nodes.some(({ id, isOrphan }) => id === openId && isOrphan);
+    : (graphData?.nodes.filter(({ isOrphan, kind }) => isOrphan && kind === "doc") ?? []);
+  const isCut = graphData?.truncated && linked.length === graphData.nodes.length;
+  const openIsAlone = graphData?.nodes.some(({ id, isOrphan }) => id === openId && isOrphan);
   const spaces = [...new Map(linked.map((node) => [node.spaceName ?? "No Space", node])).entries()];
 
   const open: OpenPage = (page) => {
@@ -65,12 +69,12 @@ export function PageGraph(props: {
           />
         )}
       </div>
-      {isError && !data ? (
+      {isError ? (
         <LoadError message="Could not load the pages." onRetry={() => void refetch()} />
-      ) : !data ? (
+      ) : !graphData ? (
         <p>Loading...</p>
       ) : linked.length > 0 ? (
-        <Picture nodes={linked} edges={data.edges} openId={openId} onOpenPage={open} />
+        <Picture nodes={linked} edges={graphData.edges} openId={openId} onOpenPage={open} />
       ) : (
         <p className="rounded-md border border-border-subtle bg-surface-base p-6 text-center">
           No page links to another one yet. To link to one, type [[ in a page.

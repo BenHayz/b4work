@@ -168,6 +168,27 @@ describe("the list of pages", () => {
     await waitFor(() => expect(rows()).toEqual(["Untitled", "Plan"]));
     expect(address()).toMatch(/^\/s\/bakery\?page=/);
   });
+
+  it("shows a retryable error instead of stale pages when changing a list filter fails", async () => {
+    await addPage("Plan");
+    await addPage("Shopping");
+    await open();
+    await waitFor(() => expect(rows()).toEqual(["Shopping", "Plan"]));
+
+    server.answerInstead = (request) =>
+      request.startsWith("GET /api/pages")
+        ? Response.json({ error: "Busy", code: "INTERNAL" }, { status: 500 })
+        : undefined;
+    await pick("Sort by: Last changed", "Title");
+
+    await screen.findByText("Could not load the pages.");
+    expect(screen.queryByRole("link", { name: /^Shopping/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /^Plan/ })).toBeNull();
+
+    server.answerInstead = null;
+    await click("Try again");
+    await waitFor(() => expect(rows()).toEqual(["Plan", "Shopping"]));
+  });
 });
 
 describe("a new page", () => {

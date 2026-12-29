@@ -251,6 +251,25 @@ describe("the weekly review", () => {
     await screen.findByRole("region", { name: "Done this week" });
   });
 
+  it("shows a retryable error instead of stale previous week data when switching weeks fails", async () => {
+    await addDone("Draw the logo", "2026-12-18");
+    await open();
+    part("Done this week").getByText("Nothing yet.");
+
+    server.answerInstead = (request) =>
+      request.startsWith("GET /api/weekly-review")
+        ? Response.json({ error: "Busy", code: "INTERNAL" }, { status: 500 })
+        : undefined;
+    fireEvent.click(screen.getByRole("radio", { name: "Last week" }));
+    await screen.findByText("Could not load your review.");
+    expect(screen.queryByRole("region", { name: "Done this week" })).toBeNull();
+
+    server.answerInstead = null;
+    click("Try again");
+    const lastWeek = await screen.findByRole("region", { name: "Done last week" });
+    within(lastWeek).getByText("Draw the logo");
+  });
+
   it("resurfaces up to 5 old Later items with calm actions and links to 90-day untouched Backlog/Todo items", async () => {
     const work = await addSpace("Website");
     // 6 old Later items (all 28+ days before TODAY = 2026-12-22)
