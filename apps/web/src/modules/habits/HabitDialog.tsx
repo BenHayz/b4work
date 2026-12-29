@@ -41,14 +41,18 @@ export function HabitDialog(props: {
 
   const trimmedTarget = targetText.trim();
   const parsedNumber = trimmedTarget === "" ? null : Number(trimmedTarget);
+  const roundedNumber =
+    parsedNumber !== null && Number.isFinite(parsedNumber) ? roundHabitValue(parsedNumber) : null;
   const hasInvalidTarget =
     trimmedTarget !== "" &&
     (parsedNumber === null ||
       !Number.isFinite(parsedNumber) ||
-      parsedNumber <= 0 ||
-      parsedNumber > 1_000_000);
-  const nextDailyTarget =
-    !hasInvalidTarget && parsedNumber !== null ? roundHabitValue(parsedNumber) : null;
+      parsedNumber < 0.01 ||
+      parsedNumber > 1_000_000 ||
+      roundedNumber === null ||
+      roundedNumber < 0.01 ||
+      roundedNumber > 1_000_000);
+  const nextDailyTarget = !hasInvalidTarget ? roundedNumber : null;
   const nextUnit = nextDailyTarget !== null ? draft.unit.trim() : "";
 
   const isDirty =
@@ -182,7 +186,7 @@ export function HabitDialog(props: {
         </div>
         {hasInvalidTarget && (
           <p role="alert" className="text-xs text-danger">
-            Daily amount must be a number greater than 0.
+            Daily amount must be at least 0.01 (up to 1,000,000).
           </p>
         )}
         {spaces.length > 1 && (

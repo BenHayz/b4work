@@ -1845,4 +1845,77 @@ describe("Settings", () => {
     fireEvent.click(configured.getByRole("button", { name: "Clear" }));
     await waitFor(() => expect(updateCapacity).toHaveBeenLastCalledWith(null));
   });
+
+  it("does not loop preview or disable Import on single-team Linear CSVs when clearing the Space name or switching destination", async () => {
+    const linearPreview: WorkspaceImportPreview = {
+      detectedFormat: "linear_csv",
+      counts: {
+        items: 2,
+        subtasks: 0,
+        spacesToCreate: 1,
+        labelsToCreate: 0,
+        pages: 0,
+        habits: 0,
+        skipped: 0,
+      },
+      suggestedSpaceName: "Platform",
+      spaceNames: ["Platform"],
+      labelNames: [],
+      sampleItems: [],
+      warnings: [],
+    };
+    const check = vi.spyOn(api, "previewImport").mockResolvedValue({ preview: linearPreview });
+    vi.spyOn(api, "getVaultMirrorConfig").mockResolvedValue({ dir: null });
+    openSettings("data");
+
+    const importCard = within(screen.getByRole("region", { name: "Import tasks" }));
+    fireEvent.click(importCard.getByRole("button", { name: "Paste text" }));
+    fireEvent.change(importCard.getByLabelText("Text to import"), {
+      target: { value: "ID,Team,Title,Status\nPLT-1,Platform,Ship API,Todo" },
+    });
+
+    // Auto-select switches to New Space: Platform and settles with Import enabled
+    const importBtn = () => importCard.getByRole<HTMLButtonElement>("button", { name: "Import" });
+    await waitFor(() => expect(importBtn().disabled).toBe(false));
+    await waitFor(() =>
+      expect(check).toHaveBeenLastCalledWith(
+        expect.objectContaining({ createSpaceName: "Platform" }),
+      ),
+    );
+    expect(importCard.getByLabelText<HTMLInputElement>("New Space name").value).toBe("Platform");
+
+    // 1. Clearing New Space name fires preview ONCE with fallback "Imported tasks" and re-enables Import (no loop!)
+    check.mockClear();
+    fireEvent.change(importCard.getByLabelText("New Space name"), { target: { value: "" } });
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    expect(check).toHaveBeenLastCalledWith(
+      expect.objectContaining({ createSpaceName: "Imported tasks" }),
+    );
+    await waitFor(() => expect(importBtn().disabled).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(importBtn().disabled).toBe(false);
+
+    // 2. Switching destination to an existing Space fires preview ONCE and keeps Import enabled (no loop!)
+    check.mockClear();
+    fireEvent.change(importCard.getByLabelText("Add to"), { target: { value: "garden" } });
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    expect(check).toHaveBeenLastCalledWith(expect.objectContaining({ targetSpaceId: "garden" }));
+    expect(check.mock.calls[0]?.[0]).not.toHaveProperty("createSpaceName");
+    await waitFor(() => expect(importBtn().disabled).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(importBtn().disabled).toBe(false);
+
+    // 3. Switching destination to Intake (no Space) fires preview ONCE and keeps Import enabled (no loop!)
+    check.mockClear();
+    fireEvent.change(importCard.getByLabelText("Add to"), { target: { value: "" } });
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+    expect(check).toHaveBeenLastCalledWith(expect.objectContaining({ targetSpaceId: null }));
+    expect(check.mock.calls[0]?.[0]).not.toHaveProperty("createSpaceName");
+    await waitFor(() => expect(importBtn().disabled).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(importBtn().disabled).toBe(false);
+  });
 });
