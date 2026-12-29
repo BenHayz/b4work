@@ -44,7 +44,7 @@ import {
   Settings2,
   X,
 } from "lucide-react";
-import { type ReactNode, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
 import { isModuleOn } from "../lib/modules.ts";
 import { isAt, listPlaces, type Place } from "../lib/places.ts";
@@ -62,7 +62,71 @@ import { Menu } from "../ui/Menu.tsx";
 import { NavItem } from "../ui/NavItem.tsx";
 import { PlaceIcon } from "../ui/PlaceIcon.tsx";
 import { ThingIcon } from "../ui/ThingIcon.tsx";
+import { isModalOpen } from "../ui/useModal.ts";
 import { SyncStatus } from "./SyncStatus.tsx";
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "summary",
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+function isVisibleFocusable(el: HTMLElement, root: HTMLElement | null): boolean {
+  if (el.closest("[hidden], [inert]") !== null) return false;
+  if (el.getAttribute("aria-hidden") === "true") return false;
+  if (el.tabIndex < 0) return false;
+  const elStyle = window.getComputedStyle(el);
+  if (elStyle.display === "none" || elStyle.visibility === "hidden") return false;
+  for (let node = el.parentElement; node && node !== root; node = node.parentElement) {
+    if (window.getComputedStyle(node).display === "none") return false;
+  }
+  return true;
+}
+
+export function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) =>
+    isVisibleFocusable(el, container),
+  );
+}
+
+/** Keeps Tab / Shift+Tab cycling inside a modal overlay container while allowing native inner navigation. */
+export function trapTabKeyInContainer(container: HTMLElement | null, event: KeyboardEvent): void {
+  if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.defaultPrevented || isModalOpen() || !container) return;
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (active?.closest("[data-find-bar]")) return;
+  const focusables = getFocusableElements(container);
+  if (focusables.length === 0) {
+    event.preventDefault();
+    container.focus({ preventScroll: true });
+    return;
+  }
+  const first = focusables[0] as HTMLElement;
+  const last = focusables[focusables.length - 1] as HTMLElement;
+  if (!active || !container.contains(active)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus({ preventScroll: true });
+    return;
+  }
+  if (event.shiftKey) {
+    if (active === first || active === container) {
+      event.preventDefault();
+      last.focus({ preventScroll: true });
+    }
+  } else if (active === last) {
+    event.preventDefault();
+    first.focus({ preventScroll: true });
+  } else if (active === container) {
+    event.preventDefault();
+    first.focus({ preventScroll: true });
+  }
+}
 
 const ICON_BUTTON =
   "rounded-md p-1 text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent";
@@ -71,12 +135,16 @@ const ICON_BUTTON =
 export function Sidebar(props: {
   bootstrap: BootstrapPayload;
   syncStatus: LiveSyncStatus;
-  /** On a phone. */
+  /** On a phone or narrow/zoomed window. */
   isDrawerOpen: boolean;
   onCloseDrawer: () => void;
+  /** Closes the drawer when navigating to a page or opening an item. */
+  onNavigateDrawer?: () => void;
   /** Everywhere else. */
   isCollapsed: boolean;
   onCollapse: () => void;
+  /** Prevents interaction when an overlay panel covers the shell. */
+  inert?: boolean;
   onSearch: () => void;
   onNewSpace: () => void;
   onShowShortcuts: () => void;
@@ -85,7 +153,34 @@ export function Sidebar(props: {
   timer: ReactNode;
 }) {
   const { bootstrap } = props;
+  const onNavigate = props.onNavigateDrawer ?? props.onCloseDrawer;
+  const asideRef = useRef<HTMLElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasDrawerOpenRef = useRef(false);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+
+  useLayoutEffect(() => {
+    const wasOpen = wasDrawerOpenRef.current;
+    wasDrawerOpenRef.current = props.isDrawerOpen;
+    if (!props.isDrawerOpen || wasOpen) return;
+    const aside = asideRef.current;
+    const closeButton = closeButtonRef.current;
+    if (closeButton && isVisibleFocusable(closeButton, aside)) {
+      closeButton.focus({ preventScroll: true });
+      return;
+    }
+    const first = aside ? getFocusableElements(aside)[0] : undefined;
+    (first ?? aside)?.focus({ preventScroll: true });
+  }, [props.isDrawerOpen]);
+
+  useEffect(() => {
+    if (!props.isDrawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      trapTabKeyInContainer(asideRef.current, event);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [props.isDrawerOpen]);
   const places = listPlaces(bootstrap);
   const pins = bootstrap.pins ?? [];
   const openSpaces = useMemo(() => activeSpaces(bootstrap.spaces), [bootstrap.spaces]);
@@ -119,10 +214,17 @@ export function Sidebar(props: {
       ));
 
   return (
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal is only set when role="dialog" is active in drawer mode
     <aside
+      ref={asideRef}
+      tabIndex={props.isDrawerOpen ? -1 : undefined}
+      role={props.isDrawerOpen ? "dialog" : undefined}
+      aria-modal={props.isDrawerOpen ? true : undefined}
+      aria-label={props.isDrawerOpen ? "Navigation" : undefined}
+      inert={props.inert || undefined}
       className={`${
         props.isDrawerOpen ? "fixed inset-y-0 left-0 z-40 flex shadow-2xl" : "hidden"
-      } w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-elevated md:static md:z-auto md:shadow-none ${
+      } w-64 shrink-0 flex-col border-r border-border-subtle bg-surface-elevated focus-visible:outline-hidden md:static md:z-auto md:shadow-none ${
         props.isCollapsed ? "md:hidden" : "md:flex"
       }`}
     >
@@ -135,12 +237,14 @@ export function Sidebar(props: {
           type="button"
           aria-label="Collapse sidebar"
           title={`Hide the sidebar (${keyLabels("sidebar").join(" or ")})`}
+          tabIndex={props.isDrawerOpen ? -1 : undefined}
           onClick={props.onCollapse}
           className={`${ICON_BUTTON} max-md:hidden`}
         >
           <PanelLeftClose className="h-4 w-4" />
         </button>
         <button
+          ref={closeButtonRef}
           type="button"
           aria-label="Close navigation"
           onClick={props.onCloseDrawer}
@@ -176,7 +280,7 @@ export function Sidebar(props: {
                 bootstrap={bootstrap}
                 pin={pin}
                 onOpenItem={props.onOpenItem}
-                onOpened={props.onCloseDrawer}
+                onOpened={onNavigate}
               />
             ))}
           </div>
@@ -202,7 +306,7 @@ export function Sidebar(props: {
             bootstrap={bootstrap}
             spaces={openSpaces}
             pathname={pathname}
-            onNavigate={props.onCloseDrawer}
+            onNavigate={onNavigate}
           />
           {putAwaySpaces.length > 0 && (
             <NavItem
@@ -234,13 +338,14 @@ export function Sidebar(props: {
         onInstall={() => installUpdate.mutate()}
         onDismiss={dismissUpdate}
         onReload={reloadNow}
-        onNavigate={props.onCloseDrawer}
+        onNavigate={onNavigate}
       />
 
       <div className="space-y-0.5 border-t border-border-subtle p-3">
         {listOf("bottom")}
         <button
           type="button"
+          tabIndex={props.isDrawerOpen ? -1 : undefined}
           onClick={props.onShowShortcuts}
           className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-compact text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover/60 hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent max-md:hidden"
         >

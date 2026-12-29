@@ -16,7 +16,10 @@ async function openPanel(t, item, { preset = "custom", phone } = {}) {
       waitUntil: "networkidle",
     });
   await open();
-  const panel = app.page.getByRole("complementary", { name: "Item", exact: true });
+  const panel = app.page.getByRole(phone ? "dialog" : "complementary", {
+    name: "Item",
+    exact: true,
+  });
   await panel.waitFor();
   return { ...app, item: created.item, open, panel, readItem };
 }
@@ -228,11 +231,13 @@ test("in a half-screen window, an open item overlays the page and updates its re
   await shows(() => edge.getAttribute("aria-valuemax"), "640");
   await shows(() => edge.getAttribute("aria-valuenow"), "384");
 
-  // At 900 with sidebar open, room is 644 (< 768) -> item overlays, main keeps full 644px
+  // At 900 with sidebar open, room is 644 (< 768) -> item overlays as a modal dialog, main keeps full 644px
   await page.setViewportSize({ width: 900, height: 860 });
-  await shows(() => panel.getAttribute("data-overlay"), "true");
+  const overlayPanel = page.getByRole("dialog", { name: "Item", exact: true });
+  await shows(() => overlayPanel.getAttribute("data-overlay"), "true");
+  await shows(() => overlayPanel.getAttribute("aria-modal"), "true");
   await shows(() => edge.count(), 0);
-  const mainBox = await page.getByRole("main").boundingBox();
+  const mainBox = await page.locator("main").boundingBox();
   assert.equal(Math.round(mainBox.width), 644);
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -240,8 +245,8 @@ test("in a half-screen window, an open item overlays the page and updates its re
   assert.equal(overflow, 0);
 
   // Collapsing the sidebar at 900 gives 900px room -> switches back to split mode cleanly
-  await page.getByRole("button", { name: "Close the item" }).click();
-  await panel.waitFor({ state: "detached" });
+  await overlayPanel.getByRole("button", { name: "Close the item" }).click();
+  await overlayPanel.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Collapse sidebar" }).click();
   await page.getByRole("button", { name: "Plan the trip", exact: true }).click();
   await panel.waitFor();
