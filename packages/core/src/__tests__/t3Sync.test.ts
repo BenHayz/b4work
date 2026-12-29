@@ -1064,6 +1064,303 @@ describe("data-driven T3 Code sync", () => {
       expect(ghDoneRes.created).toBe(0);
       expect(core.findExternalItemByRef("sense", "gh:pr:acme/shop#44")).toBeNull();
     });
+
+    it("keeps unsettled running chats (without PRs) and null-state PRs open instead of falsely completing them", () => {
+      const pr55 = "https://github.com/acme/shop/pull/55";
+      const pr56 = "https://github.com/acme/shop/pull/56";
+      const sync = (threads: T3SnapshotThread[]) =>
+        syncT3SnapshotToCore(core, {
+          projects: [SHOP_PROJECT],
+          threads,
+          syncThreads: true,
+        });
+
+      // 1. Waiting chat without any PR yet -> imported into Needs me
+      sync([
+        makeThread({
+          id: "t-no-pr",
+          title: "Investigate flaky build",
+          waitingForInput: true,
+          lastMessage: "Should I upgrade Node?",
+        }),
+      ]);
+      const noPrItem = core.findExternalItemByRef("sense", "t3:thread:t-no-pr");
+      if (!noPrItem) throw new Error("Expected noPrItem");
+      expect(noPrItem.waitingOn).toBe("me");
+
+      // User answers in T3 Code -> chat is now running with no open PRs and unsettled -> stays open as Working!
+      tick();
+      const runningRes = sync([
+        makeThread({
+          id: "t-no-pr",
+          title: "Investigate flaky build",
+          status: "running",
+          waitingForInput: false,
+          settled: false,
+          pullRequests: [],
+        }),
+      ]);
+      expect(runningRes.completed).toBe(0);
+      expect(core.getItem(noPrItem.id)).toMatchObject({
+        completedAt: null,
+        waitingOn: "agent",
+        waitingNote: "Working in T3 Code",
+      });
+
+      // Chat pauses idle without being settled -> STILL stays open (never falsely marked done!)
+      tick();
+      const idleRes = sync([
+        makeThread({
+          id: "t-no-pr",
+          title: "Investigate flaky build",
+          status: "idle",
+          waitingForInput: false,
+          settled: false,
+          pullRequests: [],
+        }),
+      ]);
+      expect(idleRes.completed).toBe(0);
+      expect(core.getItem(noPrItem.id)?.completedAt).toBeNull();
+
+      // Explicit settle -> now auto-completes cleanly
+      tick();
+      const settledRes = sync([
+        makeThread({
+          id: "t-no-pr",
+          title: "Investigate flaky build",
+          status: "idle",
+          settled: true,
+          settledAt: now,
+        }),
+      ]);
+      expect(settledRes.completed).toBe(1);
+      expect(core.getItem(noPrItem.id)?.completedAt).toBe(now);
+
+      // 2. Synced PR chat whose PR state temporarily returns null -> stays open (neither completed nor canceled)
+      tick();
+      sync([
+        makeThread({
+          id: "t-null-pr",
+          title: "Ship PR 55 & 56",
+          pullRequests: [
+            { url: pr55, number: 55, state: "open" },
+            { url: pr56, number: 56, state: "open" },
+          ],
+        }),
+      ]);
+      const nullPrItem = core.findExternalItemByRef("sense", "t3:thread:t-null-pr");
+      if (!nullPrItem) throw new Error("Expected nullPrItem");
+
+      // PR state lookup transiently returns null for both, or merged + null -> stays open!
+      tick();
+      expect(
+        sync([
+          makeThread({
+            id: "t-null-pr",
+            title: "Ship PR 55 & 56",
+            pullRequests: [
+              { url: pr55, number: 55, state: null },
+              { url: pr56, number: 56, state: null },
+            ],
+          }),
+        ]).completed,
+      ).toBe(0);
+      expect(core.getItem(nullPrItem.id)?.completedAt).toBeNull();
+
+      tick();
+      expect(
+        sync([
+          makeThread({
+            id: "t-null-pr",
+            title: "Ship PR 55 & 56",
+            pullRequests: [
+              { url: pr55, number: 55, state: "merged" },
+              { url: pr56, number: 56, state: null },
+            ],
+          }),
+        ]).completed,
+      ).toBe(0);
+      expect(core.getItem(nullPrItem.id)?.completedAt).toBeNull();
+
+      // Once both PR states resolve to merged -> auto-completes!
+      tick();
+      expect(
+        sync([
+          makeThread({
+            id: "t-null-pr",
+            title: "Ship PR 55 & 56",
+            pullRequests: [
+              { url: pr55, number: 55, state: "merged" },
+              { url: pr56, number: 56, state: "merged" },
+            ],
+          }),
+        ]).completed,
+      ).toBe(1);
+      expect(core.getItem(nullPrItem.id)?.completedAt).toBe(now);
+    });
+
+    it("never auto-completes Phase 2 repeating items or parents with open subtasks, and pins undone t3:thread:* keys past 500 entries", () => {
+      const prRep = "https://github.com/acme/shop/pull/61";
+      const prParent = "https://github.com/acme/shop/pull/62";
+      const prPinned = "https://github.com/acme/shop/pull/63";
+      const prTrigger = "https://github.com/acme/shop/pull/64";
+      const sync = (threads: T3SnapshotThread[]) =>
+        syncT3SnapshotToCore(core, {
+          projects: [SHOP_PROJECT],
+          threads,
+          syncThreads: true,
+        });
+
+      sync([
+        makeThread({
+          id: "t-rep",
+          title: "Weekly release check",
+          pullRequests: [{ url: prRep, number: 61, state: "open" }],
+        }),
+        makeThread({
+          id: "t-parent",
+          title: "Launch feature",
+          pullRequests: [{ url: prParent, number: 62, state: "open" }],
+        }),
+        makeThread({
+          id: "t-pinned",
+          title: "Keep open after undo",
+          pullRequests: [{ url: prPinned, number: 63, state: "open" }],
+        }),
+        makeThread({
+          id: "t-trigger",
+          title: "Trigger trim",
+          pullRequests: [{ url: prTrigger, number: 64, state: "open" }],
+        }),
+      ]);
+
+      const repItem = core.findExternalItemByRef("sense", "t3:thread:t-rep");
+      const parentItem = core.findExternalItemByRef("sense", "t3:thread:t-parent");
+      const pinnedItem = core.findExternalItemByRef("sense", "t3:thread:t-pinned");
+      const triggerItem = core.findExternalItemByRef("sense", "t3:thread:t-trigger");
+      if (!repItem || !parentItem || !pinnedItem || !triggerItem) {
+        throw new Error("Expected synced items");
+      }
+
+      // 1. Add repeatRule to repItem and a nested open subtask under parentItem
+      core.updateItem(repItem.id, {
+        scheduledFor: "2026-12-22",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      });
+      const sub = core.createItem({ spaceId, parentId: parentItem.id, title: "QA pass" });
+      const nestedSub = core.createItem({ spaceId, parentId: sub.id, title: "Verify billing" });
+      core.updateItem(sub.id, { completedAt: now });
+
+      // All PRs merge & threads settle -> repItem and parentItem stay OPEN, pinnedItem completes
+      tick();
+      const firstMerge = sync([
+        makeThread({
+          id: "t-rep",
+          title: "Weekly release check",
+          settled: true,
+          settledAt: now,
+          pullRequests: [{ url: prRep, number: 61, state: "merged" }],
+        }),
+        makeThread({
+          id: "t-parent",
+          title: "Launch feature",
+          settled: true,
+          settledAt: now,
+          pullRequests: [{ url: prParent, number: 62, state: "merged" }],
+        }),
+        makeThread({
+          id: "t-pinned",
+          title: "Keep open after undo",
+          settled: true,
+          settledAt: now,
+          pullRequests: [{ url: prPinned, number: 63, state: "merged" }],
+        }),
+        makeThread({
+          id: "t-trigger",
+          title: "Trigger trim",
+          pullRequests: [{ url: prTrigger, number: 64, state: "open" }],
+        }),
+      ]);
+      expect(firstMerge.completed).toBe(1);
+      expect(core.getItem(repItem.id)?.completedAt).toBeNull();
+      expect(core.getItem(parentItem.id)?.completedAt).toBeNull();
+      expect(core.getItem(pinnedItem.id)?.completedAt).toBe(now);
+
+      // Completing the nested subtask lets parentItem auto-complete on the next sync
+      core.updateItem(nestedSub.id, { completedAt: now });
+      // Human undoes auto-completion of pinnedItem
+      if (!firstMerge.batchId) throw new Error("Expected batchId");
+      core.undoBatch(firstMerge.batchId);
+      expect(core.getItem(pinnedItem.id)?.completedAt).toBeNull();
+
+      // 2. Seed >500 newer auto-completed entries so trimAutoCompletedMap must evict old keys
+      const existingMap = core.getAppStateJson<Record<string, string>>(
+        "t3_auto_completed_keys",
+        {},
+      );
+      const flooded: Record<string, string> = { ...existingMap };
+      for (let i = 0; i < 520; i += 1) {
+        flooded[`t3:thread:older-done-${i}`] = new Date(
+          Date.parse(now) + (i + 10) * 1000,
+        ).toISOString();
+      }
+      core.setAppStateJson("t3_auto_completed_keys", flooded);
+
+      // Merge t-trigger (plus t-parent now that nestedSub is done) to trigger trimAutoCompletedMap
+      tick(20);
+      const afterFlood = sync([
+        makeThread({
+          id: "t-rep",
+          title: "Weekly release check",
+          settled: true,
+          settledAt: now,
+          pullRequests: [{ url: prRep, number: 61, state: "merged" }],
+        }),
+        makeThread({
+          id: "t-parent",
+          title: "Launch feature",
+          settled: true,
+          settledAt: now,
+          pullRequests: [{ url: prParent, number: 62, state: "merged" }],
+        }),
+        makeThread({
+          id: "t-pinned",
+          title: "Keep open after undo",
+          settled: true,
+          settledAt: now,
+          pullRequests: [{ url: prPinned, number: 63, state: "merged" }],
+        }),
+        makeThread({
+          id: "t-trigger",
+          title: "Trigger trim",
+          settled: true,
+          settledAt: now,
+          pullRequests: [{ url: prTrigger, number: 64, state: "merged" }],
+        }),
+      ]);
+      expect(afterFlood.completed).toBe(2); // parentItem + triggerItem only
+      expect(core.getItem(parentItem.id)?.completedAt).toBe(now);
+      expect(core.getItem(triggerItem.id)?.completedAt).toBe(now);
+      expect(core.getItem(repItem.id)?.completedAt).toBeNull();
+      expect(core.getItem(pinnedItem.id)?.completedAt).toBeNull();
+
+      // Verify t3:thread:t-pinned survived >500-key trim and still won't re-complete
+      const trimmedMap = core.getAppStateJson<Record<string, string>>("t3_auto_completed_keys", {});
+      expect(trimmedMap["t3:thread:t-pinned"]).toBeDefined();
+      tick();
+      expect(
+        sync([
+          makeThread({
+            id: "t-pinned",
+            title: "Keep open after undo",
+            settled: true,
+            settledAt: now,
+            pullRequests: [{ url: prPinned, number: 63, state: "merged" }],
+          }),
+        ]).completed,
+      ).toBe(0);
+      expect(core.getItem(pinnedItem.id)?.completedAt).toBeNull();
+    });
   });
 
   it("normalizes PR URLs safely including subpaths like /files and rejects non-PR URLs", () => {

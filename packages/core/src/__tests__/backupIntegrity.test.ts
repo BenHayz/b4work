@@ -135,10 +135,11 @@ describe("Backup integrity, atomic creation, and failure surfacing (#173)", () =
         },
       });
 
-      // Restoring the last good backup heals the DB and clears backup-status.json
+      // Restoring the last good backup while `core` is open heals the DB and clears backup-status.json
       await restoreSqliteBackup({
         backupPath: join(backupsDir, goodBackup.filename),
         targetDbPath: dbPath,
+        isOpen: true,
       });
       expect(readBackupStatus(dbPath)).toBeNull();
       expect(existsSync(join(dir, "backup-status.json"))).toBe(false);

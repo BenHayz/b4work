@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  DaySlot,
   EveningDraft,
   Item,
   RolloverItemInput,
@@ -7,7 +8,13 @@ import type {
   TodaySummary,
   WelcomeBackClearInput,
 } from "@b4work/contracts";
-import { agentName, formatDuration, getLocalDateKey, shiftDateKey } from "@b4work/contracts";
+import {
+  agentName,
+  formatDuration,
+  getLocalDateKey,
+  readItemStartTime,
+  shiftDateKey,
+} from "@b4work/contracts";
 import { countOf } from "@b4work/contracts/words";
 import { getUnreadAnswerItemIds } from "./agentReads.ts";
 import type { CoreContext, ItemUpdateEffects, MutationOptions } from "./context.ts";
@@ -19,6 +26,7 @@ import {
   getActiveBlockerCounts,
   getActiveBlockingCounts,
   getSubtaskCounts,
+  isCalendarSyncedItem,
   startOfDay,
 } from "./items.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
@@ -357,6 +365,12 @@ export function reorderTodayItems(
   }
 
   return ctx.conn.transaction(() => {
+    const moveChangesTime = (mv: { daySlot?: DaySlot | null }, existing: Item): boolean => {
+      if (mv.daySlot === undefined) return false;
+      if (mv.daySlot !== existing.daySlot) return true;
+      return !isCalendarSyncedItem(existing) && readItemStartTime(existing.meta) !== null;
+    };
+
     const existingById = new Map<string, Item>();
     let hasDaySlotChange = false;
     for (const mv of input.moves) {
@@ -387,7 +401,7 @@ export function reorderTodayItems(
         );
       }
       existingById.set(mv.id, existing);
-      if (mv.daySlot !== undefined && mv.daySlot !== existing.daySlot) {
+      if (moveChangesTime(mv, existing)) {
         hasDaySlotChange = true;
       }
     }
@@ -398,7 +412,7 @@ export function reorderTodayItems(
     const items: Item[] = [];
     for (const mv of input.moves) {
       const existing = existingById.get(mv.id) as Item;
-      const staysInTime = mv.daySlot === undefined || mv.daySlot === existing.daySlot;
+      const staysInTime = !moveChangesTime(mv, existing);
       items.push(
         staysInTime ? existing : ctx.updateItem(mv.id, { daySlot: mv.daySlot }, effectiveOptions),
       );

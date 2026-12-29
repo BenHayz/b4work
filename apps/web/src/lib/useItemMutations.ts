@@ -8,6 +8,7 @@ import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-q
 import { ApiError, api, type UndoBatchResponse } from "./api.ts";
 import { describeBatchUndoOutcome, normalizeUndoBatchResponse } from "./batchUndoText.ts";
 import { queryKeys } from "./queryKeys.ts";
+import { isCalendarEvent } from "./timeOfDay.ts";
 import { useToast } from "./toast.tsx";
 
 /**
@@ -179,6 +180,21 @@ function withChange(item: Item, change: ItemChange): Item {
       ...(rest.waitingOn !== undefined ? { waitingOn: rest.waitingOn } : {}),
     },
   );
+  const clearedScheduleOptimistically =
+    scheduleWaiting.scheduledFor === null &&
+    (resolvedScheduledFor === null || rest.waitingOn === "date");
+  if (clearedScheduleOptimistically && "startTime" in nextMeta) {
+    const { startTime: _omitStartTime, ...restMeta } = nextMeta;
+    nextMeta = restMeta;
+  } else if (
+    rest.daySlot !== undefined &&
+    resolvedStartTime === undefined &&
+    !isCalendarEvent({ meta: nextMeta, externalRef: item.externalRef }) &&
+    "startTime" in nextMeta
+  ) {
+    const { startTime: _omitStartTime, ...restMeta } = nextMeta;
+    nextMeta = restMeta;
+  }
   const clearedWaitingOptimistically =
     rest.waitingNote === undefined &&
     scheduleWaiting.waitingOn === null &&
@@ -197,9 +213,11 @@ function withChange(item: Item, change: ItemChange): Item {
     ...(isMoving ? { statusId: null, projectId: null } : {}), // Every Space has its own
     ...(parentChanged ? { parentTitle: null } : {}),
     ...Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined)),
-    ...(rest.daySlot === undefined && resolvedStartTime !== undefined && resolvedStartTime !== null
+    ...(clearedScheduleOptimistically
       ? { daySlot: null }
-      : {}),
+      : rest.daySlot === undefined && resolvedStartTime !== undefined && resolvedStartTime !== null
+        ? { daySlot: null }
+        : {}),
     ...scheduleWaiting,
     ...(clearedWaitingOptimistically ? { waitingNote: null } : {}),
     meta: nextMeta,

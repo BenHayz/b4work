@@ -828,6 +828,149 @@ describe("Wave 23 (v1.6.0) Core: Hardening, Structured Search, Space Overview, F
       // Once sync succeeds, githubSyncProblem stays clear!
       await core.runRoutine("routine-github-sync", { githubRunner: async () => "[]" });
       expect(core.getBootstrap().githubSyncProblem).toBeNull();
+
+      // 6. Routine spaceId validation, deleted-Space cleanup & fallback, unsafe auto-complete guards, and >500-key pinning
+      expect(() =>
+        core.updateRoutine("routine-github-sync", { config: { spaceId: "missing-space-id" } }),
+      ).toThrow(/Space not found/);
+      expect(() => core.updateRoutine("routine-github-sync", { config: { spaceId: "" } })).toThrow(
+        /valid Space ID/,
+      );
+
+      const tempSpace = core.createSpace({ name: "TempGH", template: "project" }).space;
+      core.updateRoutine("routine-github-sync", { config: { spaceId: tempSpace.id } });
+      expect(core.listRoutines().find((r) => r.id === "routine-github-sync")?.config.spaceId).toBe(
+        tempSpace.id,
+      );
+
+      // Deleting the target Space resets routine config.spaceId to null and rejects re-selecting it
+      core.deleteSpace(tempSpace.id);
+      expect(
+        core.listRoutines().find((r) => r.id === "routine-github-sync")?.config.spaceId,
+      ).toBeNull();
+      expect(() =>
+        core.updateRoutine("routine-github-sync", { config: { spaceId: tempSpace.id } }),
+      ).toThrow(/Space not found/);
+
+      // Direct syncGithubToCore with a deleted spaceId falls back safely to No Space instead of crashing
+      const prFallback = {
+        number: 801,
+        title: "Fallback PR",
+        url: "https://github.com/acme/shop/pull/801",
+        repository: { nameWithOwner: "acme/shop" },
+      };
+      const issueFallback = {
+        number: 802,
+        title: "Fallback issue",
+        url: "https://github.com/acme/shop/issues/802",
+        repository: { nameWithOwner: "acme/shop" },
+      };
+      const fallbackRes = await syncGithubToCore(core, {
+        spaceId: tempSpace.id,
+        runner: async (args) =>
+          args[1] === "prs" ? JSON.stringify([prFallback]) : JSON.stringify([issueFallback]),
+      });
+      expect(fallbackRes.created).toBe(2);
+      expect(core.findExternalItemByRef("sense", "gh:pr:acme/shop#801")).toMatchObject({
+        spaceId: null,
+        type: "task",
+      });
+      expect(core.findExternalItemByRef("sense", "gh:issue:acme/shop#802")).toMatchObject({
+        spaceId: null,
+        type: "intake",
+      });
+
+      // Repeating GitHub item and parent with open nested subtask are NOT auto-completed when stale
+      const prGuardRep = {
+        number: 810,
+        title: "Weekly dep check",
+        url: "https://github.com/acme/shop/pull/810",
+        repository: { nameWithOwner: "acme/shop" },
+      };
+      const prGuardSub = {
+        number: 811,
+        title: "Release checklist",
+        url: "https://github.com/acme/shop/pull/811",
+        repository: { nameWithOwner: "acme/shop" },
+      };
+      const prGuardPin = {
+        number: 812,
+        title: "Pinned after undo",
+        url: "https://github.com/acme/shop/pull/812",
+        repository: { nameWithOwner: "acme/shop" },
+      };
+      const prGuardTrim = {
+        number: 813,
+        title: "Trigger trim",
+        url: "https://github.com/acme/shop/pull/813",
+        repository: { nameWithOwner: "acme/shop" },
+      };
+      await syncGithubToCore(core, {
+        spaceId: blog.id,
+        runner: async (args) =>
+          args[1] === "prs"
+            ? JSON.stringify([prGuardRep, prGuardSub, prGuardPin, prGuardTrim])
+            : "[]",
+      });
+      const repGh = core.findExternalItemByRef("sense", "gh:pr:acme/shop#810");
+      const subGh = core.findExternalItemByRef("sense", "gh:pr:acme/shop#811");
+      const pinGh = core.findExternalItemByRef("sense", "gh:pr:acme/shop#812");
+      const trimGh = core.findExternalItemByRef("sense", "gh:pr:acme/shop#813");
+      if (!repGh || !subGh || !pinGh || !trimGh) throw new Error("Expected GH items");
+
+      core.updateItem(repGh.id, {
+        scheduledFor: "2026-12-23",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      });
+      const ghSub = core.createItem({ spaceId: blog.id, parentId: subGh.id, title: "Child" });
+      const ghNested = core.createItem({
+        spaceId: blog.id,
+        parentId: ghSub.id,
+        title: "Grandchild",
+      });
+      core.updateItem(ghSub.id, { completedAt: now });
+
+      // Remove rep, sub, and pin from open PRs (keep trim open for now)
+      const guardSync = await syncGithubToCore(core, {
+        spaceId: blog.id,
+        runner: async (args) => (args[1] === "prs" ? JSON.stringify([prGuardTrim]) : "[]"),
+      });
+      expect(core.getItem(repGh.id)?.completedAt).toBeNull();
+      expect(core.getItem(subGh.id)?.completedAt).toBeNull();
+      expect(core.getItem(pinGh.id)?.completedAt).not.toBeNull();
+
+      // Complete the nested subtask, and undo pinGh's auto-completion
+      core.updateItem(ghNested.id, { completedAt: now });
+      if (!guardSync.batchId) throw new Error("Expected guardSync batchId");
+      core.undoBatch(guardSync.batchId);
+      expect(core.getItem(pinGh.id)?.completedAt).toBeNull();
+
+      // Flood gh_auto_completed_refs with >500 newer entries, then auto-complete subGh & trimGh to trigger trim
+      const prevGhAuto = core.getAppStateJson<Record<string, string>>("gh_auto_completed_refs", {});
+      const floodedGh: Record<string, string> = { ...prevGhAuto };
+      for (let i = 0; i < 520; i += 1) {
+        floodedGh[`gh:pr:acme/older#${i}`] = new Date(
+          Date.parse(now) + (i + 10) * 1000,
+        ).toISOString();
+      }
+      core.setAppStateJson("gh_auto_completed_refs", floodedGh);
+
+      advanceHours(1);
+      await syncGithubToCore(core, { spaceId: blog.id, runner: async () => "[]" });
+      expect(core.getItem(subGh.id)?.completedAt).not.toBeNull();
+      expect(core.getItem(trimGh.id)?.completedAt).not.toBeNull();
+      expect(core.getItem(repGh.id)?.completedAt).toBeNull();
+      expect(core.getItem(pinGh.id)?.completedAt).toBeNull();
+
+      // Pinned open ref survived the 500-entry trim and stays open on subsequent syncs!
+      const trimmedGhMap = core.getAppStateJson<Record<string, string>>(
+        "gh_auto_completed_refs",
+        {},
+      );
+      expect(trimmedGhMap["gh:pr:acme/shop#812"]).toBeDefined();
+      advanceHours(1);
+      await syncGithubToCore(core, { spaceId: blog.id, runner: async () => "[]" });
+      expect(core.getItem(pinGh.id)?.completedAt).toBeNull();
     } finally {
       core.close();
     }

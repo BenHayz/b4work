@@ -215,6 +215,87 @@ describe("calendar multi-day .ics events, ongoing spans, and daily capacity (#10
     expect(core.getItem(item.id)?.estimatedMinutes).toBe(180);
   });
 
+  it("preserves manual user edits to meta.endDate and meta.startTime on unchanged re-imports while applying genuine upstream changes", () => {
+    const ics1 = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:coastal-trip@example.com",
+      "DTSTART;VALUE=DATE:20270104",
+      "DTEND;VALUE=DATE:20270109",
+      "SUMMARY:Coastal trip",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:dentist-visit@example.com",
+      "DTSTART:20261229T090000",
+      "DTEND:20261229T100000",
+      "SUMMARY:Dentist visit",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    expect(syncIcsToCore(core, { icsText: ics1, spaceId }).created).toBe(2);
+    const items = core.listItems({ spaceId });
+    const trip = items.find((i) => i.externalRef === "ics:coastal-trip@example.com");
+    const dentist = items.find((i) => i.externalRef === "ics:dentist-visit@example.com");
+    if (!trip || !dentist) throw new Error("Expected synced items");
+    expect(trip.meta.endDate).toBe("2027-01-08");
+    expect(dentist.meta.startTime).toBe("09:00");
+
+    // User manually reschedules trip endDate and dentist startTime
+    core.updateItem(trip.id, {
+      scheduledFor: "2027-01-05",
+      meta: { ...trip.meta, endDate: "2027-01-10" },
+    });
+    core.updateItem(dentist.id, { startTime: "11:15" });
+
+    // Unchanged ICS re-import MUST NOT overwrite manual endDate or startTime
+    const unchanged = syncIcsToCore(core, { icsText: ics1, spaceId });
+    expect(unchanged.updated).toBe(0);
+    expect(unchanged.skipped).toBe(2);
+    expect(core.getItem(trip.id)?.scheduledFor).toBe("2027-01-05");
+    expect(core.getItem(trip.id)?.meta.endDate).toBe("2027-01-10");
+    expect(core.getItem(dentist.id)?.meta.startTime).toBe("11:15");
+
+    // Also preserves user clearing startTime on unchanged re-import
+    core.updateItem(dentist.id, { startTime: null });
+    const unchangedAfterClear = syncIcsToCore(core, { icsText: ics1, spaceId });
+    expect(unchangedAfterClear.updated).toBe(0);
+    expect(core.getItem(dentist.id)?.meta.startTime).toBeUndefined();
+
+    // Genuine upstream changes to endDate and startTime DO propagate
+    const ics2 = ics1
+      .replace("DTEND;VALUE=DATE:20270109", "DTEND;VALUE=DATE:20270113")
+      .replace("DTSTART:20261229T090000", "DTSTART:20261229T133000")
+      .replace("DTEND:20261229T100000", "DTEND:20261229T143000");
+    const upstreamChanged = syncIcsToCore(core, { icsText: ics2, spaceId });
+    expect(upstreamChanged.updated).toBe(2);
+    expect(core.getItem(trip.id)?.meta.endDate).toBe("2027-01-12");
+    expect(core.getItem(dentist.id)?.meta.startTime).toBe("13:30");
+
+    // Upstream turning multi-day -> single-day clears endDate, and timed -> all-day clears startTime
+    const ics3 = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:coastal-trip@example.com",
+      "DTSTART;VALUE=DATE:20270104",
+      "DTEND;VALUE=DATE:20270105",
+      "SUMMARY:Coastal trip",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:dentist-visit@example.com",
+      "DTSTART;VALUE=DATE:20261229",
+      "SUMMARY:Dentist visit",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const upstreamCleared = syncIcsToCore(core, { icsText: ics3, spaceId });
+    expect(upstreamCleared.updated).toBe(2);
+    expect(core.getItem(trip.id)?.meta.endDate).toBeNull();
+    expect(core.getItem(dentist.id)?.meta.startTime).toBeUndefined();
+  });
+
   it("includes ongoing multi-day events in Today, listItems range queries, and bootstrap without treating them as rollover", () => {
     const ics = [
       "BEGIN:VCALENDAR",

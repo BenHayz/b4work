@@ -404,6 +404,7 @@ describe("the day of an item", () => {
     cleanup();
 
     const event = await addItem("Meet the miller", {
+      scheduledFor: TODAY,
       meta: { connector: "ics", startTime: "10:30" },
     });
     await openPanel(event.id);

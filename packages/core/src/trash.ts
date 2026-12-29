@@ -1538,6 +1538,184 @@ function pruneTodayOrder(ctx: CoreContext, purgedItemIds: ReadonlySet<string>): 
   }
 }
 
+function pruneTodayEventLog(
+  ctx: CoreContext,
+  purgedItemIds: ReadonlySet<string>,
+  purgedSpaceIds: ReadonlySet<string>,
+  eventSeqsToDelete: Set<number>,
+): void {
+  if (purgedItemIds.size === 0 && purgedSpaceIds.size === 0) return;
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT seq, id, action, summary, patch_before_json, patch_after_json
+       FROM event_log
+       WHERE entity_type = 'today'`,
+    )
+    .all() as Array<{
+    seq: number;
+    id: string;
+    action: string;
+    summary: string;
+    patch_before_json: string | null;
+    patch_after_json: string | null;
+  }>;
+
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === "object" && !Array.isArray(v);
+
+  const upd = ctx.conn.db.prepare(
+    "UPDATE event_log SET summary = ?, patch_before_json = ?, patch_after_json = ? WHERE seq = ?",
+  );
+
+  for (const row of rows) {
+    const before = row.patch_before_json
+      ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+      : null;
+    const after = row.patch_after_json
+      ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+      : null;
+
+    const beforeSpaceId = typeof before?.spaceId === "string" ? before.spaceId : null;
+    const afterSpaceId = typeof after?.spaceId === "string" ? after.spaceId : null;
+    if (
+      (beforeSpaceId !== null && purgedSpaceIds.has(beforeSpaceId)) ||
+      (afterSpaceId !== null && purgedSpaceIds.has(afterSpaceId))
+    ) {
+      eventSeqsToDelete.add(row.seq);
+      continue;
+    }
+
+    const beforePos = isRecord(before?.positions) ? before.positions : null;
+    const afterPos = isRecord(after?.positions) ? after.positions : null;
+    const hasPurgedBefore = Boolean(
+      beforePos && Object.keys(beforePos).some((id) => purgedItemIds.has(id)),
+    );
+    const hasPurgedAfter = Boolean(
+      afterPos && Object.keys(afterPos).some((id) => purgedItemIds.has(id)),
+    );
+    if (!hasPurgedBefore && !hasPurgedAfter) continue;
+
+    const nextBeforePos: Record<string, unknown> = {};
+    if (beforePos) {
+      for (const [id, pos] of Object.entries(beforePos)) {
+        if (!purgedItemIds.has(id)) nextBeforePos[id] = pos;
+      }
+    }
+    const nextAfterPos: Record<string, unknown> = {};
+    if (afterPos) {
+      for (const [id, pos] of Object.entries(afterPos)) {
+        if (!purgedItemIds.has(id)) nextAfterPos[id] = pos;
+      }
+    }
+
+    const remainingCount = Math.max(
+      Object.keys(nextBeforePos).length,
+      Object.keys(nextAfterPos).length,
+    );
+    const baseSummary = row.summary.replace(/^(?:Undid|Redid):\s+/, "");
+    const isCarryRow = baseSummary.startsWith('Kept "') && baseSummary.endsWith('" in Today order');
+    if (remainingCount === 0 || isCarryRow) {
+      eventSeqsToDelete.add(row.seq);
+      continue;
+    }
+
+    const nextBefore: Record<string, unknown> | null = before
+      ? { ...before, positions: nextBeforePos }
+      : null;
+    if (nextBefore && typeof nextBefore.count === "number") {
+      nextBefore.count = Object.keys(nextBeforePos).length;
+    }
+    const nextAfter: Record<string, unknown> | null = after
+      ? { ...after, positions: nextAfterPos }
+      : null;
+    if (nextAfter && typeof nextAfter.count === "number") {
+      nextAfter.count = Object.keys(nextAfterPos).length;
+    }
+
+    let nextSummary = row.summary;
+    const prefixMatch = /^(Undid|Redid):\s+/.exec(row.summary);
+    if (/^Reordered \d+ items? on Today$/.test(baseSummary)) {
+      const updatedBase = `Reordered ${countOf(remainingCount, "item")} on Today`;
+      nextSummary = prefixMatch?.[1] ? `${prefixMatch[1]}: ${updatedBase}` : updatedBase;
+    }
+
+    upd.run(
+      nextSummary,
+      nextBefore ? JSON.stringify(nextBefore) : row.patch_before_json,
+      nextAfter ? JSON.stringify(nextAfter) : row.patch_after_json,
+      row.seq,
+    );
+  }
+}
+
+function pruneSpaceReorderEventLog(
+  ctx: CoreContext,
+  spaceId: string,
+  eventSeqsToDelete: Set<number>,
+): void {
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT seq, summary, patch_before_json, patch_after_json
+       FROM event_log
+       WHERE entity_type = 'spaces'`,
+    )
+    .all() as Array<{
+    seq: number;
+    summary: string;
+    patch_before_json: string | null;
+    patch_after_json: string | null;
+  }>;
+
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    v !== null && typeof v === "object" && !Array.isArray(v);
+
+  const upd = ctx.conn.db.prepare(
+    "UPDATE event_log SET summary = ?, patch_before_json = ?, patch_after_json = ? WHERE seq = ?",
+  );
+
+  for (const row of rows) {
+    const before = row.patch_before_json
+      ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+      : null;
+    const after = row.patch_after_json
+      ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+      : null;
+    const beforePos = isRecord(before?.positions) ? before.positions : null;
+    const afterPos = isRecord(after?.positions) ? after.positions : null;
+    const hasSpaceBefore = Boolean(beforePos && Object.hasOwn(beforePos, spaceId));
+    const hasSpaceAfter = Boolean(afterPos && Object.hasOwn(afterPos, spaceId));
+    if (!hasSpaceBefore && !hasSpaceAfter) continue;
+
+    const nextBeforePos: Record<string, unknown> = {};
+    if (beforePos) {
+      for (const [id, pos] of Object.entries(beforePos)) {
+        if (id !== spaceId) nextBeforePos[id] = pos;
+      }
+    }
+    const nextAfterPos: Record<string, unknown> = {};
+    if (afterPos) {
+      for (const [id, pos] of Object.entries(afterPos)) {
+        if (id !== spaceId) nextAfterPos[id] = pos;
+      }
+    }
+    if (Object.keys(nextBeforePos).length === 0 && Object.keys(nextAfterPos).length === 0) {
+      eventSeqsToDelete.add(row.seq);
+      continue;
+    }
+
+    const prefixMatch = /^(Undid|Redid):\s+/.exec(row.summary);
+    const nextSummary = prefixMatch?.[1]
+      ? `${prefixMatch[1]}: Reordered Spaces`
+      : "Reordered Spaces";
+    upd.run(
+      nextSummary,
+      before ? JSON.stringify({ ...before, positions: nextBeforePos }) : row.patch_before_json,
+      after ? JSON.stringify({ ...after, positions: nextAfterPos }) : row.patch_after_json,
+      row.seq,
+    );
+  }
+}
+
 function pruneItemReferences(
   ctx: CoreContext,
   purgedItemIds: ReadonlySet<string>,
@@ -1655,6 +1833,7 @@ export function purgeFromTrash(
           { entityType: "pin", ids: itemIds },
           { entityType: "proposal", ids: purgedProposalIds },
         ]);
+        pruneTodayEventLog(ctx, itemIdSet, new Set(), eventSeqs);
         deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
 
         if (focusIds.length > 0) {
@@ -2028,6 +2207,41 @@ export function purgeFromTrash(
           candidateFiles,
         );
 
+        // Collect Space-scoped module events plus any previously hard-deleted statuses or
+        // standing orders whose historical events still reference this Space.
+        const allStatusIds = new Set<string>(statusIds);
+        const allStandingOrderIds = new Set<string>(standingOrderIds);
+        const spaceModuleEventSeqs: number[] = [];
+        const spaceScopedEventRows = ctx.conn.db
+          .prepare(
+            `SELECT seq, entity_type, entity_id, patch_before_json, patch_after_json
+             FROM event_log
+             WHERE entity_type IN ('module', 'status', 'standing_order')`,
+          )
+          .all() as Array<{
+          seq: number;
+          entity_type: string;
+          entity_id: string;
+          patch_before_json: string | null;
+          patch_after_json: string | null;
+        }>;
+        for (const ev of spaceScopedEventRows) {
+          const before = ev.patch_before_json
+            ? safeJsonParse<Record<string, unknown> | null>(ev.patch_before_json, null)
+            : null;
+          const after = ev.patch_after_json
+            ? safeJsonParse<Record<string, unknown> | null>(ev.patch_after_json, null)
+            : null;
+          if (before?.spaceId !== space.id && after?.spaceId !== space.id) continue;
+          if (ev.entity_type === "module") {
+            spaceModuleEventSeqs.push(ev.seq);
+          } else if (ev.entity_type === "status") {
+            allStatusIds.add(ev.entity_id);
+          } else if (ev.entity_type === "standing_order") {
+            allStandingOrderIds.add(ev.entity_id);
+          }
+        }
+
         const eventSeqs = collectEventSeqsForEntities(ctx, [
           { entityType: "space", ids: [space.id] },
           { entityType: "item", ids: itemIds },
@@ -2035,17 +2249,21 @@ export function purgeFromTrash(
           { entityType: "page", ids: pageIds },
           { entityType: "habit", ids: habitIds },
           { entityType: "habit_entries", ids: habitIds },
+          { entityType: "habits", ids: [space.id] },
           { entityType: "project", ids: projectIds },
           { entityType: "projects", ids: [space.id] },
           { entityType: "cycle", ids: cycleIds },
           { entityType: "label", ids: labelIds },
-          { entityType: "status", ids: statusIds },
+          { entityType: "status", ids: Array.from(allStatusIds) },
           { entityType: "field_def", ids: fieldDefIds },
-          { entityType: "standing_order", ids: standingOrderIds },
+          { entityType: "standing_order", ids: Array.from(allStandingOrderIds) },
           { entityType: "focus_session", ids: focusIds },
           { entityType: "pin", ids: [...itemIds, ...pageIds] },
           { entityType: "proposal", ids: purgedProposalIds },
         ]);
+        for (const seq of spaceModuleEventSeqs) eventSeqs.add(seq);
+        pruneTodayEventLog(ctx, itemIdSet, new Set([space.id]), eventSeqs);
+        pruneSpaceReorderEventLog(ctx, space.id, eventSeqs);
         deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
 
         if (focusIds.length > 0) {

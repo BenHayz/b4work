@@ -723,5 +723,88 @@ describe("Safe targeted edits (#140), wiki-link rename refactor (#139), and reli
         "Boat Hub",
       ]);
     });
+
+    it("resolves titleExact pages in archived Spaces, prefers active Spaces on ties, and keeps closed Spaces hidden from agents", async () => {
+      const archivedSpace = core.createSpace({ name: "Old Barn", template: "project" });
+      const archivedOnly = core.createPage({
+        spaceId: archivedSpace.space.id,
+        title: "Barn Spec",
+        contentMd: "# Barn Spec\n\n## Timber\nOak beams",
+      });
+      const activeNotes = core.createPage({
+        spaceId: house.space.id,
+        title: "Shared Notes",
+        contentMd: "Active house notes",
+      });
+      const archivedNotes = core.createPage({
+        spaceId: archivedSpace.space.id,
+        title: "Shared Notes",
+        contentMd: "Old barn notes",
+      });
+      // Give archivedNotes a newer updatedAt so sorting must explicitly prefer active Spaces
+      core.conn.db
+        .prepare("UPDATE pages SET updated_at = ? WHERE id = ?")
+        .run("2026-12-25T10:00:00.000Z", activeNotes.id);
+      core.conn.db
+        .prepare("UPDATE pages SET updated_at = ? WHERE id = ?")
+        .run("2026-12-26T10:00:00.000Z", archivedNotes.id);
+
+      const closedArchived = core.createSpace({ name: "Secret Vault", template: "project" });
+      core.setModuleConfig("agents", { spaceId: closedArchived.space.id, enabled: false });
+      core.createPage({
+        spaceId: closedArchived.space.id,
+        title: "Vault Blueprint",
+        contentMd: "Top secret",
+      });
+
+      core.updateSpace(archivedSpace.space.id, { archivedAt: "2026-12-27T00:00:00.000Z" });
+      core.updateSpace(closedArchived.space.id, { archivedAt: "2026-12-27T00:00:00.000Z" });
+
+      // 1. titleExact finds the archived Space page, while general listing/titleContains still hide it
+      expect(core.listPages({ titleExact: "Barn Spec" }).map((p) => p.id)).toEqual([
+        archivedOnly.id,
+      ]);
+      expect(core.listPages({ titleContains: "Barn Spec" })).toEqual([]);
+
+      // 2. Active Space wins ahead of archived Space even with older updatedAt, while same-Space still wins first
+      expect(
+        core
+          .listPages({ titleExact: "Shared Notes", preferSpaceId: boat.space.id })
+          .map((p) => p.id),
+      ).toEqual([activeNotes.id, archivedNotes.id]);
+      expect(
+        core
+          .listPages({ titleExact: "Shared Notes", preferSpaceId: archivedSpace.space.id })
+          .map((p) => p.id),
+      ).toEqual([archivedNotes.id, activeNotes.id]);
+
+      // Backlinks resolve identically: link from Boat resolves to activeNotes ahead of archivedNotes
+      const boatLinkPage = core.createPage({
+        spaceId: boat.space.id,
+        title: "Boat Links",
+        contentMd: "See [[Shared Notes]] and [[Barn Spec]].",
+      });
+      const outgoing = core.getPageBacklinks(boatLinkPage.id).outgoing;
+      expect(outgoing.find((o) => o.target === "Shared Notes")?.pageId).toBe(activeNotes.id);
+      expect(outgoing.find((o) => o.target === "Barn Spec")?.pageId).toBe(archivedOnly.id);
+
+      // 3. Closed Spaces (even archived ones) stay hidden from agents under GET /api/pages?titleExact=...
+      const app = createApp(core, { authToken: "human-token", agentToken: "agent-token" });
+      const humanRes = await app.request(
+        `/api/pages?titleExact=${encodeURIComponent("Vault Blueprint")}`,
+        { headers: { authorization: "Bearer human-token" } },
+      );
+      expect(humanRes.status).toBe(200);
+      expect(((await humanRes.json()) as { pages: Array<{ title: string }> }).pages).toHaveLength(
+        1,
+      );
+
+      const agentRes = await app.request(
+        `/api/pages?titleExact=${encodeURIComponent("Vault Blueprint")}`,
+        { headers: { authorization: "Bearer agent-token" } },
+      );
+      expect(agentRes.status).toBe(200);
+      expect(((await agentRes.json()) as { pages: Array<{ title: string }> }).pages).toEqual([]);
+    });
   });
 });

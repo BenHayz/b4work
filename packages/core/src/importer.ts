@@ -54,6 +54,7 @@ import {
   type SpaceTemplate,
   type Status,
   type StatusGroup,
+  StatusGroupSchema,
   shiftDateKey,
   validateItemLinkUrl,
   type WaitingOn,
@@ -62,6 +63,7 @@ import {
   type WorkspaceImportPreview,
   type WorkspaceImportSpaceDestination,
 } from "@b4work/contracts";
+import { ACTIVE_CYCLE_FILTER, NO_CYCLE_FILTER } from "@b4work/contracts/cycles";
 import {
   normalizeHabitBreaks,
   normalizeHabitTargetHistory,
@@ -69,6 +71,7 @@ import {
 } from "@b4work/contracts/habits";
 import { extractItemMentions, rewriteItemMentionIds } from "@b4work/contracts/itemMentions";
 import {
+  isValidHexColor,
   LABEL_COLOR_PALETTE,
   normalizeLabelName,
   sanitizeLabelColor,
@@ -345,6 +348,7 @@ interface PlannedSavedView {
   statuses: Array<{ name: string; group: StatusGroup } | undefined>;
   labelRefKeys: Array<string | undefined>;
   projectRefKeys: Array<string | undefined>;
+  cycleRefKeys: Array<string | undefined>;
 }
 
 interface PlannedSpace {
@@ -396,13 +400,19 @@ interface PlannedItem {
   sourceSpaceKey?: string | null;
   projectRefKey?: string | null;
   cycleRefKey?: string | null;
+  /** Preserved B4Work item type (`task`, `intake`, or `goal`) when present in B4Work JSON. */
+  itemType?: "task" | "intake" | "goal";
   title: string;
   description: string;
   statusName: string | null;
   statusGroup: StatusGroup | null;
   priority: ItemPriority;
   scheduledFor: string | null;
+  /** Inclusive multi-day end date (`meta.endDate >= scheduledFor`). */
+  endDate?: string | null;
   startTime?: string | null;
+  /** Optional end clock time (`meta.endTime`, 24-hour `HH:MM`) for multi-day timed items. */
+  endTime?: string | null;
   dueAt: string | null;
   dueHadTimeOfDay?: boolean;
   estimatedMinutes?: number | null;
@@ -413,6 +423,16 @@ interface PlannedItem {
   undatedCompletion?: boolean;
   archivedAt: string | null;
   repeatRule: RepeatRule | null;
+  /** Remembered day-of-month anchor (`1..31`) for clamped monthly/yearly repeats. */
+  recurrenceAnchorDay?: number;
+  /** Next request date (`YYYY-MM-DD`) stored in `meta.requestOn`. */
+  requestOn?: string;
+  /** Reference (`bh_it_<oldId>`) for `meta.recurrenceSeriesId` when present in the file. */
+  recurrenceSeriesRefKey?: string;
+  /** Preserved valid explicit ID for `meta.recurrenceSeriesId` when the original root isn't in the file. */
+  recurrenceSeriesRawId?: string;
+  /** Reference (`bh_it_<oldId>`) for `meta.spawnedFromItemId` when present in the file. */
+  spawnedFromRefKey?: string;
   fields: Record<string, unknown>;
   links?: ItemLink[];
   waitingOn: WaitingOn | null;
@@ -3106,6 +3126,84 @@ function parseB4WorkJson(
     return parsedDefs;
   };
 
+  const registerStatusesForSpace = (rawList: unknown): InitialSpaceStatusSpec[] | undefined => {
+    if (!Array.isArray(rawList)) return undefined;
+    const indexed: Array<{
+      idx: number;
+      position: number;
+      name: string;
+      group: StatusGroup;
+      color: string;
+      isDefault: boolean;
+    }> = [];
+
+    for (let idx = 0; idx < rawList.length; idx += 1) {
+      const st = rawList[idx];
+      if (!st || typeof st !== "object") continue;
+      const s = st as Record<string, unknown>;
+      if (typeof s.name !== "string" || typeof s.group !== "string") continue;
+      const cleanName = sanitizeImportedLine(s.name).slice(0, 48);
+      if (!cleanName) continue;
+      const parsedGroup = StatusGroupSchema.safeParse(s.group);
+      const grp: StatusGroup = parsedGroup.success
+        ? parsedGroup.data
+        : (mapStatusGroup(s.group) ?? "todo");
+      const id = typeof s.id === "string" ? s.id.trim() : "";
+      if (id) {
+        oldStatusIdToInfo.set(id, { name: cleanName, group: grp });
+      }
+      const position =
+        typeof s.position === "number" && Number.isFinite(s.position) ? s.position : idx;
+      const color =
+        typeof s.color === "string" && isValidHexColor(s.color)
+          ? s.color.trim().toLowerCase()
+          : statusKind(grp).color;
+      indexed.push({
+        idx,
+        position,
+        name: cleanName,
+        group: grp,
+        color,
+        isDefault: s.isDefault === true && isOpenGroup(grp),
+      });
+    }
+
+    if (indexed.length === 0) return undefined;
+    indexed.sort((a, b) => a.position - b.position || a.idx - b.idx);
+
+    const seenNames = new Set<string>();
+    const specs: InitialSpaceStatusSpec[] = [];
+    for (const entry of indexed) {
+      const normName = entry.name.toLowerCase();
+      if (seenNames.has(normName)) continue;
+      seenNames.add(normName);
+      specs.push({
+        group: entry.group,
+        name: entry.name,
+        color: entry.color,
+        isDefault: entry.isDefault,
+      });
+    }
+
+    if (specs.length === 0) return undefined;
+    if (!specs.some((st) => isOpenGroup(st.group))) {
+      specs.unshift({
+        group: "todo",
+        name: "To do",
+        color: statusKind("todo").color,
+        isDefault: true,
+      });
+    }
+    const explicitDefaultIdx = specs.findIndex((st) => st.isDefault && isOpenGroup(st.group));
+    const effectiveDefaultIdx =
+      explicitDefaultIdx !== -1
+        ? explicitDefaultIdx
+        : specs.findIndex((st) => st.group === "todo") !== -1
+          ? specs.findIndex((st) => st.group === "todo")
+          : specs.findIndex((st) => isOpenGroup(st.group));
+    return specs.map((st, i) => ({ ...st, isDefault: i === effectiveDefaultIdx }));
+  };
+
   if (Array.isArray(obj.spaces)) {
     for (const rawEntry of obj.spaces) {
       if (!rawEntry || typeof rawEntry !== "object") continue;
@@ -3120,6 +3218,10 @@ function parseB4WorkJson(
         typeof spObj.name === "string" ? sanitizeImportedLine(spObj.name).slice(0, 80) : "";
       if (!oldId || !name) continue;
       const refKey = `bh_sp_${oldId}`;
+
+      // Register status ID -> { name, group } BEFORE explicitTargetSpaceId short-circuit so
+      // importing into a chosen Space (or No Space) preserves Backlog/In Progress/custom/Canceled states!
+      const initialStatuses = registerStatusesForSpace(entry.statuses);
 
       if (explicitTargetSpaceId !== undefined) {
         parseFieldDefsForSpace(refKey, entry.fieldDefinitions);
@@ -3226,24 +3328,11 @@ function parseB4WorkJson(
           statuses: [],
           labelRefKeys: [],
           projectRefKeys: [],
+          cycleRefKeys: [],
         })),
         ...(fieldDefinitions.length > 0 ? { fieldDefinitions } : {}),
+        ...(initialStatuses && initialStatuses.length > 0 ? { initialStatuses } : {}),
       });
-
-      if (Array.isArray(entry.statuses)) {
-        for (const st of entry.statuses) {
-          if (!st || typeof st !== "object") continue;
-          const s = st as Record<string, unknown>;
-          if (
-            typeof s.id === "string" &&
-            typeof s.name === "string" &&
-            typeof s.group === "string"
-          ) {
-            const grp = mapStatusGroup(s.group) ?? "todo";
-            oldStatusIdToInfo.set(s.id, { name: s.name, group: grp });
-          }
-        }
-      }
     }
     spaces.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   }
@@ -3453,6 +3542,15 @@ function parseB4WorkJson(
         status: SavedCycleStatusSchema.safeParse(c.status).data,
         ...(parsedSummary.success ? { finishedSummary: parsedSummary.data } : {}),
       });
+    }
+  }
+
+  // Remap Space saved view cycleIds now that oldCycleIdToRef is populated (preserving "active" / "none").
+  for (const sp of spaces) {
+    for (const planned of sp.savedViews ?? []) {
+      planned.cycleRefKeys = (planned.view.cycleIds ?? []).map((id) =>
+        id === ACTIVE_CYCLE_FILTER || id === NO_CYCLE_FILTER ? id : oldCycleIdToRef.get(id),
+      );
     }
   }
 
@@ -3693,6 +3791,8 @@ function parseB4WorkJson(
       it.meta && typeof it.meta === "object" && !Array.isArray(it.meta)
         ? (it.meta as Record<string, unknown>)
         : null;
+    const itemType: "task" | "intake" | "goal" | undefined =
+      it.type === "task" || it.type === "intake" || it.type === "goal" ? it.type : undefined;
     let startTime: string | null = parsedScheduled?.startTime ?? null;
     const rawStartTime =
       rawMetaObj && rawMetaObj.startTime !== undefined ? rawMetaObj.startTime : it.startTime;
@@ -3702,6 +3802,71 @@ function parseB4WorkJson(
         startTime = normalized;
       } else {
         warnings.push(`Skipped invalid startTime "${String(rawStartTime)}" on "${title}".`);
+      }
+    }
+    let endDate: string | null = null;
+    if (
+      rawMetaObj &&
+      rawMetaObj.endDate !== undefined &&
+      rawMetaObj.endDate !== null &&
+      rawMetaObj.endDate !== ""
+    ) {
+      const parsedEnd =
+        typeof rawMetaObj.endDate === "string" ? extractDateKey(rawMetaObj.endDate) : null;
+      if (parsedEnd && scheduledFor && parsedEnd >= scheduledFor) {
+        endDate = parsedEnd;
+      } else {
+        warnings.push(`Skipped invalid endDate "${String(rawMetaObj.endDate)}" on "${title}".`);
+      }
+    }
+    let endTime: string | null = null;
+    if (
+      rawMetaObj &&
+      rawMetaObj.endTime !== undefined &&
+      rawMetaObj.endTime !== null &&
+      rawMetaObj.endTime !== ""
+    ) {
+      const normalizedEnd = normalizeStartTime(rawMetaObj.endTime);
+      if (normalizedEnd) endTime = normalizedEnd;
+    }
+    let recurrenceAnchorDay: number | undefined;
+    if (
+      rawMetaObj &&
+      typeof rawMetaObj.recurrenceAnchorDay === "number" &&
+      Number.isInteger(rawMetaObj.recurrenceAnchorDay) &&
+      rawMetaObj.recurrenceAnchorDay >= 1 &&
+      rawMetaObj.recurrenceAnchorDay <= 31
+    ) {
+      recurrenceAnchorDay = rawMetaObj.recurrenceAnchorDay;
+    }
+    let requestOn: string | undefined;
+    if (rawMetaObj && typeof rawMetaObj.requestOn === "string" && rawMetaObj.requestOn.trim()) {
+      const parsedReqOn = extractDateKey(rawMetaObj.requestOn);
+      if (parsedReqOn) requestOn = parsedReqOn;
+    }
+    let recurrenceSeriesRefKey: string | undefined;
+    let recurrenceSeriesRawId: string | undefined;
+    if (
+      rawMetaObj &&
+      typeof rawMetaObj.recurrenceSeriesId === "string" &&
+      rawMetaObj.recurrenceSeriesId.trim()
+    ) {
+      const oldSeriesId = rawMetaObj.recurrenceSeriesId.trim();
+      if (validItemIds.has(oldSeriesId)) {
+        recurrenceSeriesRefKey = `bh_it_${oldSeriesId}`;
+      } else if (isValidExplicitEntityId(oldSeriesId)) {
+        recurrenceSeriesRawId = oldSeriesId;
+      }
+    }
+    let spawnedFromRefKey: string | undefined;
+    if (
+      rawMetaObj &&
+      typeof rawMetaObj.spawnedFromItemId === "string" &&
+      rawMetaObj.spawnedFromItemId.trim()
+    ) {
+      const oldSpawnedId = rawMetaObj.spawnedFromItemId.trim();
+      if (oldSpawnedId !== rawOldId && validItemIds.has(oldSpawnedId)) {
+        spawnedFromRefKey = `bh_it_${oldSpawnedId}`;
       }
     }
     if (rawMetaObj && Array.isArray(rawMetaObj.links)) {
@@ -3739,6 +3904,7 @@ function parseB4WorkJson(
       ...(sourceSpaceKey ? { sourceSpaceKey } : {}),
       ...(projectRefKey ? { projectRefKey } : {}),
       ...(cycleRefKey ? { cycleRefKey } : {}),
+      ...(itemType ? { itemType } : {}),
       title,
       description:
         typeof it.description === "string"
@@ -3748,7 +3914,9 @@ function parseB4WorkJson(
       statusGroup: statusInfo?.group ?? null,
       priority: mapPriority(typeof it.priority === "string" ? it.priority : null, false),
       scheduledFor,
+      ...(endDate ? { endDate } : {}),
       ...(startTime ? { startTime } : {}),
+      ...(endTime ? { endTime } : {}),
       dueAt,
       ...(dueRes?.hadTimeOfDay ? { dueHadTimeOfDay: true } : {}),
       estimatedMinutes,
@@ -3761,6 +3929,11 @@ function parseB4WorkJson(
       ...(rawMetaObj?.undatedCompletion === true ? { undatedCompletion: true } : {}),
       archivedAt,
       repeatRule,
+      ...(recurrenceAnchorDay !== undefined ? { recurrenceAnchorDay } : {}),
+      ...(requestOn ? { requestOn } : {}),
+      ...(recurrenceSeriesRefKey ? { recurrenceSeriesRefKey } : {}),
+      ...(recurrenceSeriesRawId ? { recurrenceSeriesRawId } : {}),
+      ...(spawnedFromRefKey ? { spawnedFromRefKey } : {}),
       fields,
       ...(importedLinks.length > 0 ? { links: importedLinks } : {}),
       waitingOn,
@@ -5545,52 +5718,9 @@ export function previewWorkspaceImport(
   const previewFieldNames = previewCustomFields.fieldNames;
   previewWarnings.push(...previewCustomFields.warnings);
 
-  // Saved Views warnings
-  const plannedLabelByRef = new Map(plan.labels.map((l) => [l.refKey, l]));
-  for (const sp of plan.spaces) {
-    if (trashedSpaceRefs.has(sp.refKey)) continue;
-    if (!sp.savedViews?.length) continue;
-    const matchedSpaceId = matchedSpaceIdByRef.get(sp.refKey) ?? null;
-    const liveSpace = matchedSpaceId ? core.getSpace(matchedSpaceId) : null;
-    const existingViews = liveSpace ? readSavedViews(liveSpace.settings) : [];
-    const seenViewNames = new Set(existingViews.map((v) => v.name.toLowerCase()));
-    let viewCount = existingViews.length;
-    const dstStatuses: Array<{ id: string; name: string; group: StatusGroup }> = matchedSpaceId
-      ? core.listStatuses(matchedSpaceId)
-      : (SPACE_TEMPLATES[sp.template ?? "project"]?.statuses ?? []).map((st, idx) => ({
-          id: `tpl:${idx}`,
-          name: st.name,
-          group: st.group,
-        }));
-    for (const { view, statuses, labelRefKeys } of sp.savedViews) {
-      if (seenViewNames.has(view.name.toLowerCase())) continue;
-      if (viewCount >= MAX_SPACE_SAVED_VIEWS) {
-        previewWarnings.push(
-          `Truncated saved views in Space "${sp.name}" to ${MAX_SPACE_SAVED_VIEWS} maximum.`,
-        );
-        break;
-      }
-      const matchedStatusCount = statuses.filter(
-        (st) => st && matchSpaceStatus(dstStatuses as Status[], st.name, st.group),
-      ).length;
-      const matchedLabelCount = labelRefKeys.filter((refKey) => {
-        if (!refKey) return false;
-        const lbl = plannedLabelByRef.get(refKey);
-        if (!lbl) return false;
-        return lbl.spaceRefKey === null || lbl.spaceRefKey === sp.refKey;
-      }).length;
-      if (matchedStatusCount < statuses.length || matchedLabelCount < labelRefKeys.length) {
-        previewWarnings.push(
-          `The view "${view.name}" in Space "${sp.name}" no longer filters by a status or label that wasn't found.`,
-        );
-      }
-      seenViewNames.add(view.name.toLowerCase());
-      viewCount += 1;
-    }
-  }
-
   // Space Projects
   let previewProjects = 0;
+  const previewActiveProjectSpaceRefByRef = new Map<string, string | null>();
   if (plan.projects?.length) {
     const existingProjectStates = loadExistingStatesById(
       core,
@@ -5606,6 +5736,15 @@ export function previewWorkspaceImport(
         continue;
       }
       if (proj.originalId && existingProjectStates.has(proj.originalId)) {
+        const existing = existingProjectStates.get(proj.originalId);
+        if (existing?.state === "active") {
+          const matchedSpaceId = proj.spaceRefKey
+            ? (matchedSpaceIdByRef.get(proj.spaceRefKey) ?? null)
+            : (input.targetSpaceId ?? null);
+          if (existing.spaceId && existing.spaceId === matchedSpaceId) {
+            previewActiveProjectSpaceRefByRef.set(proj.refKey, proj.spaceRefKey);
+          }
+        }
         previewSkipped += 1;
         continue;
       }
@@ -5625,6 +5764,7 @@ export function previewWorkspaceImport(
         existingProjectNamesByScope.set(targetScopeKey, names);
       }
       const key = proj.name.trim().toLowerCase();
+      previewActiveProjectSpaceRefByRef.set(proj.refKey, proj.spaceRefKey);
       if (names.has(key)) continue;
       names.add(key);
       previewProjects += 1;
@@ -5633,6 +5773,7 @@ export function previewWorkspaceImport(
 
   // Cycles
   let previewCycles = 0;
+  const previewActiveCycleSpaceRefByRef = new Map<string, string | null>();
   if (plan.cycles?.length) {
     const existingCycleStates = loadExistingStatesById(
       core,
@@ -5649,6 +5790,15 @@ export function previewWorkspaceImport(
         continue;
       }
       if (cyc.originalId && existingCycleStates.has(cyc.originalId)) {
+        const existing = existingCycleStates.get(cyc.originalId);
+        if (existing?.state === "active") {
+          const matchedSpaceId = cyc.spaceRefKey
+            ? (matchedSpaceIdByRef.get(cyc.spaceRefKey) ?? null)
+            : (input.targetSpaceId ?? null);
+          if (existing.spaceId && existing.spaceId === matchedSpaceId) {
+            previewActiveCycleSpaceRefByRef.set(cyc.refKey, cyc.spaceRefKey);
+          }
+        }
         previewSkipped += 1;
         continue;
       }
@@ -5673,6 +5823,7 @@ export function previewWorkspaceImport(
         existingCycleKeysByScope.set(scope.scopeKey, keys);
       }
       const key = `${cyc.name.trim().toLowerCase()}::${cyc.startDate}::${cyc.endDate}`;
+      previewActiveCycleSpaceRefByRef.set(cyc.refKey, cyc.spaceRefKey);
       if (keys.has(key)) continue;
       keys.add(key);
       previewCycles += 1;
@@ -5685,6 +5836,77 @@ export function previewWorkspaceImport(
       (count) =>
         `Will skip ${fmtCountOf(count, "cycle")} — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
     );
+  }
+
+  // Saved Views warnings (evaluated after Projects and Cycles so all filter references match commit 1-for-1)
+  const plannedLabelByRef = new Map(plan.labels.map((l) => [l.refKey, l]));
+  for (const sp of plan.spaces) {
+    if (trashedSpaceRefs.has(sp.refKey)) continue;
+    if (!sp.savedViews?.length) continue;
+    const matchedSpaceId = matchedSpaceIdByRef.get(sp.refKey) ?? null;
+    const liveSpace = matchedSpaceId ? core.getSpace(matchedSpaceId) : null;
+    const existingViews = liveSpace ? readSavedViews(liveSpace.settings) : [];
+    const seenViewNames = new Set(existingViews.map((v) => v.name.toLowerCase()));
+    let viewCount = existingViews.length;
+    const newSpaceStatusSpecs =
+      sp.initialStatuses && sp.initialStatuses.length > 0
+        ? sp.initialStatuses
+        : (SPACE_TEMPLATES[sp.template ?? "project"]?.statuses ?? []);
+    const dstStatuses: Array<{ id: string; name: string; group: StatusGroup }> = matchedSpaceId
+      ? core.listStatuses(matchedSpaceId)
+      : newSpaceStatusSpecs.map((st, idx) => ({
+          id: `tpl:${idx}`,
+          name: st.name,
+          group: st.group,
+        }));
+    const cyclesEnabledForSpace = isModuleEnabledForPreviewRef("cycles", sp.refKey).enabled;
+    for (const {
+      view,
+      statuses,
+      labelRefKeys,
+      projectRefKeys = [],
+      cycleRefKeys = [],
+    } of sp.savedViews) {
+      if (seenViewNames.has(view.name.toLowerCase())) continue;
+      if (viewCount >= MAX_SPACE_SAVED_VIEWS) {
+        previewWarnings.push(
+          `Truncated saved views in Space "${sp.name}" to ${MAX_SPACE_SAVED_VIEWS} maximum.`,
+        );
+        break;
+      }
+      const matchedStatusCount = statuses.filter(
+        (st) => st && matchSpaceStatus(dstStatuses as Status[], st.name, st.group),
+      ).length;
+      const matchedLabelCount = labelRefKeys.filter((refKey) => {
+        if (!refKey) return false;
+        const lbl = plannedLabelByRef.get(refKey);
+        if (!lbl) return false;
+        return lbl.spaceRefKey === null || lbl.spaceRefKey === sp.refKey;
+      }).length;
+      const matchedProjectCount = projectRefKeys.filter((refKey) => {
+        if (!refKey) return false;
+        if (refKey === "none") return true;
+        return previewActiveProjectSpaceRefByRef.get(refKey) === sp.refKey;
+      }).length;
+      const matchedCycleCount = cycleRefKeys.filter((refKey) => {
+        if (!refKey) return false;
+        if (refKey === ACTIVE_CYCLE_FILTER || refKey === NO_CYCLE_FILTER) return true;
+        if (!cyclesEnabledForSpace) return false;
+        return previewActiveCycleSpaceRefByRef.get(refKey) === sp.refKey;
+      }).length;
+      if (
+        matchedStatusCount < statuses.length ||
+        matchedLabelCount < labelRefKeys.length ||
+        matchedProjectCount < projectRefKeys.length ||
+        matchedCycleCount < cycleRefKeys.length
+      ) {
+        previewWarnings.push(
+          `The view "${view.name}" in Space "${sp.name}" no longer filters by a status, label, project, or cycle that wasn't found.`,
+        );
+      }
+      seenViewNames.add(view.name.toLowerCase());
+      viewCount += 1;
+    }
   }
 
   // Focus Sessions
@@ -6366,8 +6588,95 @@ export function commitWorkspaceImport(
       }
     }
 
-    // 2c-b. Restore Space settings (`itemTemplates`, `savedViews`, `agentInstructions`, `targetDate`, & `requests`)
-    // with remapped label IDs, project IDs, and custom field keys
+    // 2c-b. Space Focus Cycles (module-gated, ID-preserving, & deduplicated by ID or name + date window)
+    // Created BEFORE Space settings so imported Saved Views can remap `cycleIds` cleanly!
+    const cycleRefToInfo = new Map<string, { id: string; spaceId: string }>();
+    if (plan.cycles?.length) {
+      const existingCycleStates = loadExistingStatesById(
+        core,
+        "cycles",
+        plan.cycles.flatMap((c) => (c.originalId ? [c.originalId] : [])),
+        spaceRes.trashedSpaceIds,
+        true,
+      );
+      const existingCycleByKey = new Map<string, string>();
+      const loadedSpaces = new Set<string>();
+      const skippedDisabledCycleNames: string[] = [];
+      const usedCycleIds = new Set<string>();
+
+      for (const cyc of plan.cycles) {
+        if (cyc.spaceRefKey && trashedSpaceRefs.has(cyc.spaceRefKey)) {
+          skipped += 1;
+          continue;
+        }
+        if (cyc.originalId) {
+          const existing = existingCycleStates.get(cyc.originalId);
+          if (existing) {
+            if (existing.state === "active" && existing.spaceId) {
+              cycleRefToInfo.set(cyc.refKey, { id: cyc.originalId, spaceId: existing.spaceId });
+            }
+            skipped += 1;
+            continue;
+          }
+        }
+        const targetSpaceId = resolveTargetSpaceId(cyc.spaceRefKey);
+        if (!targetSpaceId) {
+          warnings.push(`Skipped cycle "${cyc.name}": target Space could not be resolved.`);
+          skipped += 1;
+          continue;
+        }
+        if (!core.isModuleEnabled("cycles", targetSpaceId)) {
+          skippedDisabledCycleNames.push(cyc.name);
+          skipped += 1;
+          continue;
+        }
+        if (!loadedSpaces.has(targetSpaceId)) {
+          loadedSpaces.add(targetSpaceId);
+          for (const existing of core.listCyclesWithProgress(targetSpaceId)) {
+            existingCycleByKey.set(
+              `${targetSpaceId}::${existing.cycle.name.trim().toLowerCase()}::${existing.cycle.startDate}::${existing.cycle.endDate}`,
+              existing.cycle.id,
+            );
+          }
+        }
+        const dedupKey = `${targetSpaceId}::${cyc.name.trim().toLowerCase()}::${cyc.startDate}::${cyc.endDate}`;
+        const existingId = existingCycleByKey.get(dedupKey);
+        if (existingId) {
+          cycleRefToInfo.set(cyc.refKey, { id: existingId, spaceId: targetSpaceId });
+        } else {
+          const createId =
+            cyc.originalId && !usedCycleIds.has(cyc.originalId) ? cyc.originalId : undefined;
+          const createdCycle = core.createCycle(
+            {
+              ...(createId ? { id: createId } : {}),
+              spaceId: targetSpaceId,
+              name: cyc.name,
+              description: cyc.description,
+              startDate: cyc.startDate,
+              endDate: cyc.endDate,
+              status: cyc.status,
+              ...(cyc.finishedSummary ? { finishedSummary: cyc.finishedSummary } : {}),
+            },
+            batchOpts,
+          );
+          usedCycleIds.add(createdCycle.id);
+          existingCycleByKey.set(dedupKey, createdCycle.id);
+          cycleRefToInfo.set(cyc.refKey, { id: createdCycle.id, spaceId: targetSpaceId });
+          createdCycles += 1;
+        }
+      }
+      pushGroupedSkipWarning(
+        warnings,
+        skippedDisabledCycleNames,
+        (name) =>
+          `Skipped cycle "${name}" — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
+        (count) =>
+          `Skipped ${fmtCountOf(count, "cycle")} — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
+      );
+    }
+
+    // 2c-c. Restore Space settings (`itemTemplates`, `savedViews`, `agentInstructions`, `targetDate`, & `requests`)
+    // with remapped label IDs, project IDs, cycle IDs, and custom field keys
     for (const sp of plan.spaces) {
       if (
         !sp.rawItemTemplates?.length &&
@@ -6471,8 +6780,15 @@ export function commitWorkspaceImport(
         const seenViewIds = new Set(mergedViews.map((v) => v.id));
         const seenViewNames = new Set(mergedViews.map((v) => v.name.toLowerCase()));
         const dstStatuses = spaceStatusesById.get(targetSpaceId) ?? [];
+        const cyclesEnabled = core.isModuleEnabled("cycles", targetSpaceId);
 
-        for (const { view, statuses, labelRefKeys, projectRefKeys = [] } of sp.savedViews) {
+        for (const {
+          view,
+          statuses,
+          labelRefKeys,
+          projectRefKeys = [],
+          cycleRefKeys = [],
+        } of sp.savedViews) {
           if (seenViewNames.has(view.name.toLowerCase())) continue;
           if (mergedViews.length >= MAX_SPACE_SAVED_VIEWS) {
             warnings.push(
@@ -6494,13 +6810,20 @@ export function commitWorkspaceImport(
             const info = refKey ? projectRefToInfo.get(refKey) : undefined;
             return info && info.spaceId === targetSpaceId ? [info.id] : [];
           });
+          const cycleIds = cycleRefKeys.flatMap((refKey) => {
+            if (refKey === ACTIVE_CYCLE_FILTER || refKey === NO_CYCLE_FILTER) return [refKey];
+            if (!cyclesEnabled) return [];
+            const info = refKey ? cycleRefToInfo.get(refKey) : undefined;
+            return info && info.spaceId === targetSpaceId ? [info.id] : [];
+          });
           if (
             statusIds.length < statuses.length ||
             labelIds.length < labelRefKeys.length ||
-            projectIds.length < projectRefKeys.length
+            projectIds.length < projectRefKeys.length ||
+            cycleIds.length < cycleRefKeys.length
           ) {
             warnings.push(
-              `The view "${view.name}" in Space "${sp.name}" no longer filters by a status, label, or project that wasn't found.`,
+              `The view "${view.name}" in Space "${sp.name}" no longer filters by a status, label, project, or cycle that wasn't found.`,
             );
           }
           const id = seenViewIds.has(view.id) ? randomUUID() : view.id;
@@ -6512,6 +6835,7 @@ export function commitWorkspaceImport(
             statusIds: [...new Set(statusIds)],
             labelIds: [...new Set(labelIds)],
             projectIds: [...new Set(projectIds)],
+            cycleIds: [...new Set(cycleIds)],
           });
           nextSettings.savedViews = mergedViews;
           settingsChanged = true;
@@ -6562,93 +6886,14 @@ export function commitWorkspaceImport(
       }
     }
 
-    // 2d. Space Focus Cycles (module-gated, ID-preserving, & deduplicated by ID or name + date window)
-    const cycleRefToInfo = new Map<string, { id: string; spaceId: string }>();
-    if (plan.cycles?.length) {
-      const existingCycleStates = loadExistingStatesById(
-        core,
-        "cycles",
-        plan.cycles.flatMap((c) => (c.originalId ? [c.originalId] : [])),
-        spaceRes.trashedSpaceIds,
-        true,
-      );
-      const existingCycleByKey = new Map<string, string>();
-      const loadedSpaces = new Set<string>();
-      const skippedDisabledCycleNames: string[] = [];
-      const usedCycleIds = new Set<string>();
-
-      for (const cyc of plan.cycles) {
-        if (cyc.spaceRefKey && trashedSpaceRefs.has(cyc.spaceRefKey)) {
-          skipped += 1;
-          continue;
-        }
-        if (cyc.originalId) {
-          const existing = existingCycleStates.get(cyc.originalId);
-          if (existing) {
-            if (existing.state === "active" && existing.spaceId) {
-              cycleRefToInfo.set(cyc.refKey, { id: cyc.originalId, spaceId: existing.spaceId });
-            }
-            skipped += 1;
-            continue;
-          }
-        }
-        const targetSpaceId = resolveTargetSpaceId(cyc.spaceRefKey);
-        if (!targetSpaceId) {
-          warnings.push(`Skipped cycle "${cyc.name}": target Space could not be resolved.`);
-          skipped += 1;
-          continue;
-        }
-        if (!core.isModuleEnabled("cycles", targetSpaceId)) {
-          skippedDisabledCycleNames.push(cyc.name);
-          skipped += 1;
-          continue;
-        }
-        if (!loadedSpaces.has(targetSpaceId)) {
-          loadedSpaces.add(targetSpaceId);
-          for (const existing of core.listCyclesWithProgress(targetSpaceId)) {
-            existingCycleByKey.set(
-              `${targetSpaceId}::${existing.cycle.name.trim().toLowerCase()}::${existing.cycle.startDate}::${existing.cycle.endDate}`,
-              existing.cycle.id,
-            );
-          }
-        }
-        const dedupKey = `${targetSpaceId}::${cyc.name.trim().toLowerCase()}::${cyc.startDate}::${cyc.endDate}`;
-        const existingId = existingCycleByKey.get(dedupKey);
-        if (existingId) {
-          cycleRefToInfo.set(cyc.refKey, { id: existingId, spaceId: targetSpaceId });
-        } else {
-          const createId =
-            cyc.originalId && !usedCycleIds.has(cyc.originalId) ? cyc.originalId : undefined;
-          const createdCycle = core.createCycle(
-            {
-              ...(createId ? { id: createId } : {}),
-              spaceId: targetSpaceId,
-              name: cyc.name,
-              description: cyc.description,
-              startDate: cyc.startDate,
-              endDate: cyc.endDate,
-              status: cyc.status,
-              ...(cyc.finishedSummary ? { finishedSummary: cyc.finishedSummary } : {}),
-            },
-            batchOpts,
-          );
-          usedCycleIds.add(createdCycle.id);
-          existingCycleByKey.set(dedupKey, createdCycle.id);
-          cycleRefToInfo.set(cyc.refKey, { id: createdCycle.id, spaceId: targetSpaceId });
-          createdCycles += 1;
-        }
-      }
-      pushGroupedSkipWarning(
-        warnings,
-        skippedDisabledCycleNames,
-        (name) =>
-          `Skipped cycle "${name}" — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
-        (count) =>
-          `Skipped ${fmtCountOf(count, "cycle")} — Cycles is off there. Turn it on in the app, under Settings → Modules.`,
-      );
-    }
-
     // 3 & 4. Items (strictly topological: parent items first, then subtasks; preserves free IDs & remaps collisions)
+    const plannedFinalItemIdByRef = new Map<string, string>();
+    for (const [refKey, res] of itemPlan.byRef.entries()) {
+      if (res.action === "create") plannedFinalItemIdByRef.set(refKey, res.assignedId);
+      else if (res.action === "already_present") {
+        plannedFinalItemIdByRef.set(refKey, res.existingId);
+      }
+    }
     const itemRefToId = new Map<string, string>();
     const itemRefToSpaceId = new Map<string, string | null>();
     const createdItemRefs = new Set<string>();
@@ -6725,6 +6970,46 @@ export function commitWorkspaceImport(
       if (it.links && it.links.length > 0) initialMeta.links = it.links;
       if (it.undatedCompletion) initialMeta.undatedCompletion = true;
       if (needsCanceledFallbackArchive) initialMeta.canceledStatusFallback = true;
+      if (it.endDate && it.scheduledFor && it.endDate >= it.scheduledFor) {
+        initialMeta.endDate = it.endDate;
+      }
+      if (it.endTime) initialMeta.endTime = it.endTime;
+      if (it.recurrenceAnchorDay !== undefined && !(it.completedAt && it.repeatRule)) {
+        initialMeta.recurrenceAnchorDay = it.recurrenceAnchorDay;
+      }
+      if (it.requestOn) initialMeta.requestOn = it.requestOn;
+      const mappedSeriesId = it.recurrenceSeriesRefKey
+        ? (itemRefToId.get(it.recurrenceSeriesRefKey) ??
+          plannedFinalItemIdByRef.get(it.recurrenceSeriesRefKey))
+        : it.recurrenceSeriesRawId;
+      if (mappedSeriesId) initialMeta.recurrenceSeriesId = mappedSeriesId;
+      const mappedSpawnedFromId = it.spawnedFromRefKey
+        ? (itemRefToId.get(it.spawnedFromRefKey) ??
+          plannedFinalItemIdByRef.get(it.spawnedFromRefKey))
+        : undefined;
+      if (mappedSpawnedFromId && mappedSpawnedFromId !== res.assignedId) {
+        initialMeta.spawnedFromItemId = mappedSpawnedFromId;
+      }
+
+      const defaultItemType: "task" | "intake" =
+        spaceId === null && !it.scheduledFor && !parentId && !it.completedAt && !effectiveArchivedAt
+          ? "intake"
+          : "task";
+      const effectiveItemType: "task" | "intake" | "goal" =
+        it.itemType === "goal"
+          ? "goal"
+          : it.itemType === "task"
+            ? "task"
+            : it.itemType === "intake"
+              ? spaceId === null &&
+                !it.scheduledFor &&
+                !parentId &&
+                !it.completedAt &&
+                !effectiveArchivedAt &&
+                it.waitingOn !== "date"
+                ? "intake"
+                : "task"
+              : defaultItemType;
 
       const created = core.createItem(
         {
@@ -6733,14 +7018,7 @@ export function commitWorkspaceImport(
           parentId,
           projectId: validProjectId,
           cycleId: validCycleId,
-          type:
-            spaceId === null &&
-            !it.scheduledFor &&
-            !parentId &&
-            !it.completedAt &&
-            !effectiveArchivedAt
-              ? "intake"
-              : "task",
+          type: effectiveItemType,
           title: it.title,
           description: rewriteMentions(it.description),
           statusId,
@@ -6769,8 +7047,8 @@ export function commitWorkspaceImport(
 
       // Preserve exact historical completedAt (even when Space status mapped to done and defaulted to nowIso!)
       // and preserve archivedAt cleanly under the same reversible batchId!
-      // Pass `statusId: created.statusId` alongside `completedAt` so a `canceled` item with completedAt
-      // keeps its Canceled status instead of being remapped to Done!
+      // Pass `statusId: created.statusId` alongside `completedAt` so canceled items keep their
+      // Canceled status (with `completedAt: null` enforced by core) instead of remapping to Done.
       const postPatch: {
         statusId?: string | null;
         completedAt?: string;
@@ -6796,7 +7074,18 @@ export function commitWorkspaceImport(
       // Attach repeatRule to already-completed items in a second patch after completedAt is stored
       // so `transitionedToDone` is false and zero duplicate recurring occurrences spawn!
       if (it.completedAt && it.repeatRule) {
-        core.updateItem(created.id, { repeatRule: it.repeatRule }, batchOpts);
+        const updatedWithRepeat = core.updateItem(
+          created.id,
+          { repeatRule: it.repeatRule },
+          batchOpts,
+        );
+        if (it.recurrenceAnchorDay !== undefined) {
+          core.updateItem(
+            created.id,
+            { meta: { ...updatedWithRepeat.meta, recurrenceAnchorDay: it.recurrenceAnchorDay } },
+            batchOpts,
+          );
+        }
       }
 
       createdItemRefs.add(it.refKey);

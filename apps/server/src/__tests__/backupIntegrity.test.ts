@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -14,13 +15,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   B4WorkCore,
   createPreUpgradeBackup,
   createSqliteBackup,
   getBackupsDir,
+  prepareLiveSqliteInspection,
   readBackupStatus,
   recordBackupFailure,
+  snapshotLiveSqliteDatabaseSync,
 } from "@b4work/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.ts";
@@ -67,7 +71,7 @@ describe("Server backup integrity, corrupt DB recovery, status counting, and doc
 
   afterEach(() => {
     for (const dir of tempDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -352,6 +356,103 @@ describe("Server backup integrity, corrupt DB recovery, status counting, and doc
         /symlink or non-regular SQLite sidecar/i,
       );
       rmSync(`${dbPath}-wal`, { force: true });
+    }
+  });
+
+  it("snapshots live WAL databases consistently without copying -shm and falls back to raw DB+WAL copy only on genuine corruption", () => {
+    const dir = makeTempDir("b4work-live-snap-");
+    const dbPath = join(dir, "state.sqlite");
+    const core = new B4WorkCore(dbPath);
+    const sha = (p: string) =>
+      existsSync(p) ? createHash("sha256").update(readFileSync(p)).digest("hex") : null;
+
+    try {
+      core.conn.db.exec("PRAGMA wal_autocheckpoint = 0;");
+      core.createItem({ title: "Committed WAL task" });
+      createSqliteBackup(core);
+
+      // Hold an active uncommitted write transaction while inspecting & snapshotting
+      core.conn.db.exec("BEGIN IMMEDIATE;");
+      core.conn.db
+        .prepare(
+          `INSERT INTO items (id, title, created_at, updated_at)
+           VALUES ('uncommitted-id', 'Uncommitted WAL task', '2026-12-28T00:00:00.000Z', '2026-12-28T00:00:00.000Z')`,
+        )
+        .run();
+
+      const dbHashBefore = sha(dbPath);
+      const walHashBefore = sha(`${dbPath}-wal`);
+      expect(walHashBefore).not.toBeNull();
+      expect(existsSync(`${dbPath}-shm`)).toBe(true);
+
+      // 1. Live snapshot via VACUUM INTO never copies -shm, sees committed WAL rows, excludes uncommitted tx,
+      //    and never mutates a byte of dbPath or dbPath-wal.
+      const snapPath = join(dir, "isolated-snap.sqlite");
+      const snapRes = snapshotLiveSqliteDatabaseSync(dbPath, snapPath, {
+        fallbackToRawCopyOnCorrupt: false,
+      });
+      expect(snapRes.usedRawFallback).toBe(false);
+      expect(existsSync(`${snapPath}-shm`)).toBe(false);
+      expect(existsSync(`${snapPath}-wal`)).toBe(false);
+
+      const snapDb = new DatabaseSync(snapPath, { readOnly: true });
+      try {
+        const titles = (
+          snapDb.prepare("SELECT title FROM items ORDER BY title").all() as Array<{ title: string }>
+        ).map((r) => r.title);
+        expect(titles).toEqual(["Committed WAL task"]);
+      } finally {
+        snapDb.close();
+      }
+
+      // 2. b4work doctor reports healthy on live WAL DB with active write tx without mutating live files
+      const liveReport = inspectWorkspaceHealth(dbPath);
+      expect(liveReport.ok).toBe(true);
+      expect(liveReport.checks.find((c) => c.id === "sqlite_integrity")?.status).toBe("ok");
+      expect(sha(dbPath)).toBe(dbHashBefore);
+      expect(sha(`${dbPath}-wal`)).toBe(walHashBefore);
+
+      core.conn.db.exec("ROLLBACK;");
+    } finally {
+      core.close();
+    }
+
+    // 3. Genuine corruption falls back to raw DB + WAL copy (NEVER copying -shm!) so doctor diagnoses it
+    const corruptDir = makeTempDir("b4work-corrupt-snap-");
+    const corruptDb = join(corruptDir, "state.sqlite");
+    const cCore = new B4WorkCore(corruptDb);
+    try {
+      for (let i = 0; i < 60; i += 1) {
+        cCore.createItem({ title: `Corrupt probe ${i} ${"payload ".repeat(25)}` });
+      }
+      corruptOpenTablePage(cCore, "items");
+      // The live WAL handle already has an active `-shm` sidecar on disk; avoid overwriting it
+      // directly (Windows locks memory-mapped `-shm` exclusively) and verify it is never copied.
+      expect(existsSync(`${corruptDb}-shm`)).toBe(true);
+
+      const inspected = prepareLiveSqliteInspection(corruptDb, {
+        fallbackToRawCopyOnCorrupt: true,
+        checkSourceIntegrity: true,
+      });
+      try {
+        expect(inspected.usedRawFallback).toBe(true);
+        expect(existsSync(`${inspected.targetPath}-shm`)).toBe(false);
+      } finally {
+        inspected.cleanup();
+      }
+
+      const doctorCorrupt = inspectWorkspaceHealth(corruptDb);
+      expect(doctorCorrupt.ok).toBe(false);
+      expect(doctorCorrupt.checks.find((c) => c.id === "sqlite_integrity")?.status).toBe("fail");
+
+      // Without fallbackToRawCopyOnCorrupt (as used by --dry-run), corruption throws immediately!
+      expect(() =>
+        snapshotLiveSqliteDatabaseSync(corruptDb, join(corruptDir, "dryrun.sqlite"), {
+          fallbackToRawCopyOnCorrupt: false,
+        }),
+      ).toThrow(/malformed|corrupt/i);
+    } finally {
+      cCore.close();
     }
   });
 });

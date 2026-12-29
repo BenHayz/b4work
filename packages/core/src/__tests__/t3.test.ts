@@ -631,6 +631,60 @@ describe("agents in T3 Code", () => {
       expect(get(done.id).waitingOn).toBeNull();
       expect(get(moved.id).waitingOn).toBe("agent");
     });
+
+    it("excludes archived Spaces and Agents-disabled or per_space No-Space scopes from waiting replies, takeReply, bootstrap, and watched chats", () => {
+      const archivedSpace = core.createSpace({ name: "Old Site" }).space;
+      const agentsOffSpace = core.createSpace({ name: "Private Notes" }).space;
+
+      const activeWaiting = addAsked("Active waiting", "chat-active-w");
+      const activeChat = addItem("Active chat");
+      startChat(activeChat.id, "chat-active-c");
+
+      const archivedWaiting = core.createItem({
+        spaceId: archivedSpace.id,
+        title: "Archived waiting",
+      });
+      ask(archivedWaiting.id, "chat-arch-w");
+      const archivedChat = core.createItem({ spaceId: archivedSpace.id, title: "Archived chat" });
+      startChat(archivedChat.id, "chat-arch-c");
+
+      const offWaiting = core.createItem({ spaceId: agentsOffSpace.id, title: "Off waiting" });
+      ask(offWaiting.id, "chat-off-w");
+      const offChat = core.createItem({ spaceId: agentsOffSpace.id, title: "Off chat" });
+      startChat(offChat.id, "chat-off-c");
+
+      const noSpaceWaiting = core.createItem({ spaceId: null, title: "No space waiting" });
+      ask(noSpaceWaiting.id, "chat-ns-w");
+      const noSpaceChat = core.createItem({ spaceId: null, title: "No space chat" });
+      startChat(noSpaceChat.id, "chat-ns-c");
+
+      // Queue replies while everything is active and Agents is globally enabled
+      reply(activeWaiting.id, "Reply active");
+      reply(archivedWaiting.id, "Reply archived");
+      reply(offWaiting.id, "Reply off");
+      reply(noSpaceWaiting.id, "Reply no space");
+
+      // Archive archivedSpace, turn Agents off in agentsOffSpace, and switch Agents to per_space (enabling only Website)
+      core.updateSpace(archivedSpace.id, { archivedAt: now });
+      core.setModuleConfig("agents", { spaceId: agentsOffSpace.id, enabled: false });
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", { spaceId, enabled: true });
+
+      // Only activeWaiting and activeChat remain visible/dispatchable
+      expect(waiting()).toEqual(["Reply active -> chat-active-w"]);
+      expect(core.getBootstrap().t3?.waitingReplyItemIds).toEqual([activeWaiting.id]);
+      expect(watched()).toEqual({ "chat-active-c": ["Active chat"] });
+      expect(take()).toMatchObject({ itemId: activeWaiting.id, body: "Reply active" });
+      expect(takeReply(core)).toBeNull();
+
+      // Turning Agents globally off excludes even the active Space
+      reply(activeWaiting.id, "Reply when disabled");
+      core.setModuleConfig("agents", { globalMode: "disabled" });
+      expect(waiting()).toEqual([]);
+      expect(core.getBootstrap().t3?.waitingReplyItemIds).toEqual([]);
+      expect(watched()).toEqual({});
+      expect(takeReply(core)).toBeNull();
+    });
   });
 
   describe("an item whose agent stopped", () => {

@@ -460,4 +460,62 @@ describe("silent agent tracking, last sign, and 24-hour return (#91)", () => {
     expect(nextRound?.meta.agentActorId).toBeUndefined();
     expect(readAgentSilentSince(nextRound?.meta ?? {})).toBeNull();
   });
+
+  it("detects waitingOn cleared to null after an email-agent run so later MCP runs use the 24h timeout instead of 2h", () => {
+    const email: ApprovedEmail = {
+      messageKey: "msg-clear-null",
+      threadKey: "thread-clear-null",
+      messageId: "<msg-clear-null@example.com>",
+      from: "Alex <alex@example.com>",
+      subject: "Audit supplier list",
+      receivedAt: now.toISOString(),
+      text: "Check the supplier sheet.",
+      replyText: "Check the supplier sheet.",
+      attachments: [],
+      url: null,
+    };
+    const emailItem = addEmail(core, email, { spaceId, agentSince: now.toISOString() }).item;
+    expect(emailItem).not.toBeNull();
+    if (!emailItem) return;
+
+    // 1. Email agent starts on the item
+    expect(takeEmailAgentStarts(core, { since: now.toISOString(), maxPerHour: 5 })).toHaveLength(1);
+    advance(15 * MINUTE_MS);
+
+    // 2. Email agent finishes by clearing waitingOn to null (or human clears waitingOn to null)
+    core.updateItem(emailItem.id, { waitingOn: null, waitingNote: null });
+    advance(15 * MINUTE_MS);
+
+    // 3. Later, an interactive MCP agent takes the item on
+    core.startAgentWork({ itemId: emailItem.id }, CLAUDE_1);
+
+    // After 3 hours: returnSilentEmailItems must NOT prematurely return the interactive MCP run!
+    advance(3 * HOUR_MS);
+    returnSilentEmailItems(core);
+    expect(core.getItem(emailItem.id)?.waitingOn).toBe("agent");
+
+    // After 24 hours total: returnSilentAgentItems DOES return it (waitingOn=null transition ended the email run)
+    advance(21 * HOUR_MS);
+    const returned = core.returnSilentAgentItems();
+    expect(returned.map((i) => i.id)).toEqual([emailItem.id]);
+    expect(core.getItem(emailItem.id)?.waitingOn).toBe("me");
+    expect(core.getItem(emailItem.id)?.waitingNote).toContain("Claude Code hasn't been heard of");
+  });
+
+  it("respects per_space Agents scope for No-Space items in returnSilentAgentItems and Weekly review", () => {
+    const noSpaceItem = core.createItem({ spaceId: null, title: "Untriaged MCP task" });
+    core.startAgentWork({ itemId: noSpaceItem.id }, CLAUDE_1);
+
+    // Switch Agents to per_space and enable only Workshop
+    core.setModuleConfig("agents", { globalMode: "per_space" });
+    core.setModuleConfig("agents", { spaceId, enabled: true });
+
+    // After 3 days: returnSilentAgentItems must skip the No-Space item, and Weekly review must not surface it as an active silent agent item
+    advance(72 * HOUR_MS);
+    expect(core.returnSilentAgentItems()).toEqual([]);
+    expect(core.getItem(noSpaceItem.id)?.waitingOn).toBe("agent");
+    expect(core.getWeeklyReview().stuck.items.map(({ item }) => item.id)).not.toContain(
+      noSpaceItem.id,
+    );
+  });
 });

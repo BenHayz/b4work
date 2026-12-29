@@ -26,7 +26,7 @@ export function putsDeadlineOff(
 ): boolean {
   if ((options.actor ?? DEFAULT_ACTOR).type !== "user") return false;
   if (!dueAt || dueAt.slice(0, 10) > shiftDateKey(todayKey, DUE_SOON_DAYS)) return false;
-  if (patch.scheduledFor) return patch.scheduledFor > todayKey;
+  if (patch.scheduledFor) return patch.scheduledFor.slice(0, 10) > todayKey;
   const toLater =
     patch.scheduledFor === null && (patch.waitingOn === "agent" || patch.waitingOn === "other");
   return patch.waitingOn === "date" || toLater;
@@ -37,7 +37,10 @@ export function putsDeadlineOff(
  * comes back on the due day. Put off on the due day or after, it stays away until the day the user
  * picked, or for as long as it is in Later.
  */
-function isPutOff(item: Item, todayKey: string): boolean {
+export function isPutOff(
+  item: Pick<Item, "dueAt" | "scheduledFor" | "waitingOn" | "meta">,
+  todayKey: string,
+): boolean {
   const putOffOn = item.meta.putOffOn;
   if (typeof putOffOn !== "string" || !item.dueAt) return false;
   const stillWaiting = item.scheduledFor ? item.scheduledFor > todayKey : item.waitingOn !== null;

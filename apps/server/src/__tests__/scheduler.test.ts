@@ -26,29 +26,64 @@ describe("startRoutineScheduler", () => {
     // It is due at once when that was before this week
     core.conn.db.prepare("UPDATE scheduled_routines SET updated_at = '2026-12-01'").run();
 
-    const runSpy = vi.spyOn(core, "runRoutine");
+    let releaseRun!: () => void;
+    const runGate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    let inFlight = 0;
+    let maxConcurrent = 0;
+    const origRunRoutine = core.runRoutine.bind(core);
+    const listSpy = vi.spyOn(core, "listRoutines");
+    const runSpy = vi.spyOn(core, "runRoutine").mockImplementation(async (id, opts) => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      try {
+        // Suspend mid-flight BEFORE updating last_run_at so a missing `if (running) return;`
+        // guard would re-list due routines and double-execute `runRoutine`.
+        await runGate;
+        return await origRunRoutine(id, opts);
+      } finally {
+        inFlight -= 1;
+      }
+    });
     const controller = new AbortController();
     const handle = startRoutineScheduler(core, {
       intervalMs: 60_000,
       shutdownSignal: controller.signal,
     });
 
-    // 1. Concurrent tickNow() calls while first tick is running MUST NOT double-execute!
-    await Promise.all([handle.tickNow(), handle.tickNow()]);
+    // 1. Start first tick and verify it is suspended mid-flight inside runRoutine()
+    const firstTick = handle.tickNow();
+    expect(listSpy).toHaveBeenCalledTimes(1);
     expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(inFlight).toBe(1);
+
+    // 2. Concurrent tickNow() while first tick is in flight MUST exit immediately without
+    //    re-listing or double-executing routines!
+    await handle.tickNow();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(runSpy).toHaveBeenCalledTimes(1);
+    expect(maxConcurrent).toBe(1);
+
+    // Release the suspended routine and let first tick finish cleanly
+    releaseRun();
+    await firstTick;
+    expect(inFlight).toBe(0);
     expect(core.listRoutineRuns(5).some((r) => r.routineId === weekly.id)).toBe(true);
 
-    // 2. Subsequent tick skips because routine just ran (no longer due)
+    // 3. Subsequent tick skips because routine just ran (no longer due)
     await handle.tickNow();
+    expect(listSpy).toHaveBeenCalledTimes(2);
     expect(runSpy).toHaveBeenCalledTimes(1);
 
-    // 3. Aborting shutdownSignal stops scheduler so future tickNow() is a no-op
+    // 4. Aborting shutdownSignal stops scheduler so future tickNow() is a no-op
     controller.abort();
     core.updateRoutine(weekly.id, { enabled: true });
     await handle.tickNow();
+    expect(listSpy).toHaveBeenCalledTimes(2);
     expect(runSpy).toHaveBeenCalledTimes(1);
 
-    // 4. Explicit stop() is idempotent
+    // 5. Explicit stop() is idempotent
     handle.stop();
     handle.stop();
   });

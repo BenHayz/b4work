@@ -12,6 +12,7 @@ import type { B4WorkCore } from "./b4work.ts";
 import { AGENT_WATCH_ACTOR, getSetBy, getUndoneItemSeqs } from "./itemEvents.ts";
 import { IS_OPEN_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
+import { isActiveAgentScope } from "./modules.ts";
 import { listItemsInChats } from "./t3.ts";
 
 function parseTimestampMs(value: unknown): number | null {
@@ -24,7 +25,7 @@ function parseTimestampMs(value: unknown): number | null {
  * Whether this item is still inside an active email-started agent run (which keeps its own
  * 2-hour timeout in `returnSilentEmailItems`).
  */
-function isActiveEmailAgentStart(core: B4WorkCore, item: Item): boolean {
+export function isActiveEmailAgentStart(core: B4WorkCore, item: Item): boolean {
   if (getSetBy(core, item, "agentRef")?.type === "user") return false;
   const latest = core.conn.db
     .prepare("SELECT started_at FROM email_agent_starts WHERE item_id = ? ORDER BY id DESC LIMIT 1")
@@ -38,7 +39,7 @@ function isActiveEmailAgentStart(core: B4WorkCore, item: Item): boolean {
        WHERE entity_type = 'item' AND entity_id = ? AND undoes_seq IS NULL
          AND created_at > ?
          AND json_type(patch_after_json, '$.waitingOn') IS NOT NULL
-         AND json_extract(patch_after_json, '$.waitingOn') != 'agent'
+         AND json_extract(patch_after_json, '$.waitingOn') IS NOT 'agent'
        ORDER BY seq DESC`,
     )
     .all(item.id, latest.started_at) as Array<{ seq: number }>;
@@ -87,7 +88,7 @@ export function returnSilentAgentItems(core: B4WorkCore): Item[] {
     for (const row of rows) {
       const item = mapItemRow(row);
       if (inChats.has(item.id)) continue;
-      if (!core.isModuleEnabled("agents", item.spaceId)) continue;
+      if (!isActiveAgentScope(core, item.spaceId)) continue;
       if (isActiveEmailAgentStart(core, item)) continue;
 
       const startedAt = readAgentStartedAt(item.meta);
