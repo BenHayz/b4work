@@ -1,11 +1,21 @@
 import type { FieldDefinition } from "@b4work/contracts";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { type ComponentProps, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatNumberDisplay } from "../lib/numbers.ts";
+import { ToastProvider } from "../lib/toast.tsx";
 import { FieldValue } from "../modules/custom-fields/FieldValue.tsx";
 import { DateField } from "../ui/DateField.tsx";
 import { SavedInput } from "../ui/SavedInput.tsx";
+import { useSavedText } from "../ui/useSavedText.ts";
 
 afterEach(cleanup);
 
@@ -280,6 +290,132 @@ describe("a quiet field for a text", () => {
     type("1234567890OVER");
     unmount();
     expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores out-of-order failed or resolved saves so stale text never overwrites newer edits", async () => {
+    const onProblem = vi.fn();
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: () => void;
+    onSave
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const { unmount } = render(<Field multiline onProblem={onProblem} />);
+
+    // First save starts and hangs
+    type("First version");
+    leave(field());
+    expect(onSave).toHaveBeenNthCalledWith(1, "First version");
+
+    // User makes a second edit and saves it while the first save is still in flight
+    type("Second version");
+    leave(field());
+    expect(onSave).toHaveBeenNthCalledWith(2, "Second version");
+
+    // Second save succeeds and parent updates value
+    await act(async () => {
+      resolveSecond();
+      changeElsewhere("Second version");
+    });
+    expect(field().value).toBe("Second version");
+
+    // First save now fails out of order — must NOT resurrect "First version" or trigger onProblem
+    await act(async () => {
+      rejectFirst(new Error("Stale failure"));
+    });
+    expect(field().value).toBe("Second version");
+    expect(onProblem).not.toHaveBeenCalledWith("Stale failure");
+
+    // Blurring or unmounting must NOT re-save "First version" over "Second version"
+    field().focus();
+    leave(field());
+    unmount();
+    expect(onSave).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears shown text immediately on cancel() and ignores a superseded in-flight failure", async () => {
+    const onProblem = vi.fn();
+    let rejectFirst!: (err: Error) => void;
+    const save = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        }),
+    );
+
+    const { result } = renderHook(() =>
+      useSavedText({ value: "Original", onSave: save, onProblem }),
+    );
+
+    act(() => {
+      result.current.change("Edited");
+      result.current.finish();
+    });
+    expect(result.current.text).toBe("Edited");
+
+    // cancel() clears shown text right away (even without blur) and bumps save sequence
+    act(() => {
+      result.current.cancel();
+    });
+    expect(result.current.text).toBe("Original");
+
+    // Late rejection from the canceled save is ignored
+    await act(async () => {
+      rejectFirst(new Error("Canceled save failed"));
+    });
+    expect(result.current.text).toBe("Original");
+    expect(onProblem).not.toHaveBeenCalledWith("Canceled save failed");
+  });
+
+  it("toasts only if the latest save fails after unmount, and never for a superseded one", async () => {
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: () => void;
+    const save = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const onProblem = vi.fn();
+
+    const { result, unmount } = renderHook(
+      () => useSavedText({ value: "Start", onSave: save, onProblem }),
+      { wrapper: ({ children }) => <ToastProvider>{children}</ToastProvider> },
+    );
+
+    act(() => {
+      result.current.change("Stale");
+      result.current.finish();
+      result.current.change("Final");
+    });
+    // Unmounting triggers finish() for "Final" (seq 2), superseding "Stale" (seq 1)
+    unmount();
+    expect(save.mock.calls).toEqual([["Stale"], ["Final"]]);
+
+    await act(async () => {
+      resolveSecond();
+      rejectFirst(new Error("Stale error"));
+    });
+    expect(onProblem).not.toHaveBeenCalledWith("Stale error");
+    expect(screen.queryByText("Stale error")).toBeNull();
   });
 });
 

@@ -191,8 +191,9 @@ export function useDesktopMenuBar(bootstrap: BootstrapPayload): void {
   });
   const waitingFallbackQuery = useQuery({
     enabled: enabled && !todayEnabled && agentsActive,
-    queryKey: queryKeys.waitingItems("me"),
-    queryFn: () => api.listItems({ waitingOn: "me", includeCompleted: false, limit: 10 }),
+    queryKey: queryKeys.desktopMenuBarWaitingItems(),
+    queryFn: () =>
+      api.listItems({ waitingOn: "me", includeCompleted: false, urgentFirst: true, limit: 10 }),
   });
   const proposalsQuery = useQuery({
     enabled: enabled && agentsActive,

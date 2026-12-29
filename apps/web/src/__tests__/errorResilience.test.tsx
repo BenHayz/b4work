@@ -1,10 +1,19 @@
 import type { Page } from "@b4work/contracts";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../lib/api.ts";
+import { RawMarkdownRecovery } from "../editor/RawMarkdownRecovery.tsx";
+import { ApiError, api } from "../lib/api.ts";
+import { createQueryClient } from "../lib/queryClient.ts";
+import { TextDraft } from "../lib/textDraft.ts";
+import { ToastProvider } from "../lib/toast.tsx";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
+import { resetOpenDraftsForTests } from "../lib/useTextDraft.ts";
 import { PagesScreen } from "../modules/pages/PagesView.tsx";
-import { TODAY } from "./fixtures.tsx";
+import TodayDailyLogSection from "../modules/pages/TodayDailyLogSection.tsx";
+import { DraftProblem } from "../ui/DraftProblem.tsx";
+import { makeBootstrap, TODAY } from "./fixtures.tsx";
 import { click, openPanel, textbox } from "./openPanel.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 import { showAt } from "./showAt.tsx";
@@ -19,8 +28,10 @@ afterEach(async () => {
   cleanup();
   localStorage.clear();
   await server.stop();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   resetItemMutationStateForTests();
+  resetOpenDraftsForTests();
 });
 
 const DEEP_QUOTES = "> ".repeat(9_000);
@@ -77,6 +88,247 @@ describe("resilient items and comments on pathological Markdown", () => {
     await waitFor(async () => {
       expect((await api.getItem(item.id)).item.description).toBe("Clean notes");
     });
+  });
+
+  it("keeps Item Notes recovery open with an inline error when saving fails, then recovers on retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { item } = await api.createItem({
+      title: "Fix notes when disk full",
+      type: "task",
+      description: DEEP_QUOTES,
+    });
+
+    await openPanel(item.id);
+    expect(await screen.findByText("This text can't be shown with its formatting.")).toBeTruthy();
+
+    click("Edit notes");
+    const editor = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: "Notes, as Markdown",
+    });
+    fireEvent.change(editor, { target: { value: "Repaired item notes" } });
+
+    server.answerInstead = (request) =>
+      request.startsWith("PATCH /api/items/")
+        ? Response.json({ error: "The disk is full.", code: "DISK_FULL" }, { status: 507 })
+        : undefined;
+
+    click("Save");
+
+    // Recovery mode stays open and shows the inline save error without switching back to formatted
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((el) => el.textContent?.includes("The disk is full."))).toBe(true);
+    expect(screen.getByRole("textbox", { name: "Notes, as Markdown" })).toBeTruthy();
+
+    // Save button stays enabled so the user can retry once space returns
+    const saveButton = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    expect(saveButton.disabled).toBe(false);
+
+    server.answerInstead = null;
+    fireEvent.click(saveButton);
+
+    await waitFor(async () => {
+      expect((await api.getItem(item.id)).item.description).toBe("Repaired item notes");
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("heading", { name: "This text can't be shown with its formatting" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("keeps Daily Log recovery open with an inline error when saving fails, then recovers on retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await api.upsertDailyLog({ dateKey: TODAY, spaceId: null, contentMd: DEEP_QUOTES });
+
+    showAt(
+      `/today?date=${TODAY}`,
+      <TodayDailyLogSection
+        dateKey={TODAY}
+        todayKey={TODAY}
+        bootstrap={makeBootstrap()}
+        onOpenItem={() => {}}
+      />,
+    );
+
+    expect(await screen.findByText("This text can't be shown with its formatting.")).toBeTruthy();
+    click("Edit the daily log");
+    const editor = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: "Daily log, as Markdown",
+    });
+    fireEvent.change(editor, { target: { value: "Repaired daily log" } });
+
+    server.answerInstead = (request) =>
+      request.startsWith("POST /api/pages/daily")
+        ? Response.json({ error: "The disk is full.", code: "DISK_FULL" }, { status: 507 })
+        : undefined;
+
+    click("Save");
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts.some((el) => el.textContent?.includes("The disk is full."))).toBe(true);
+    });
+    expect(screen.getByRole("textbox", { name: "Daily log, as Markdown" })).toBeTruthy();
+
+    const saveButton = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    expect(saveButton.disabled).toBe(false);
+
+    server.answerInstead = null;
+    fireEvent.click(saveButton);
+
+    await waitFor(async () => {
+      const { pages } = await api.listPages({
+        kind: "daily_log",
+        dateKey: TODAY,
+        spaceId: null,
+        includeContent: true,
+      });
+      expect(pages[0]?.contentMd).toBe("Repaired daily log");
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("heading", { name: "This text can't be shown with its formatting" }),
+      ).toBeNull(),
+    );
+  });
+
+  it("supports Cmd/Ctrl+S in RawMarkdownRecovery on non-Latin keyboards while ignoring Shift/AltGr", async () => {
+    const onSave = vi.fn(async () => {});
+    const onRetry = vi.fn();
+
+    // macOS with Russian layout (key: "ы", code: "KeyS")
+    vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)" });
+    const { rerender } = render(
+      <RawMarkdownRecovery label="Notes" value="Before" onSave={onSave} onRetry={onRetry} />,
+    );
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Notes, as Markdown" });
+    fireEvent.change(box, { target: { value: "After Cyrillic" } });
+
+    // Cmd+Shift+S and Ctrl+S on Mac should NOT save
+    fireEvent.keyDown(box, { key: "ы", code: "KeyS", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(box, { key: "ы", code: "KeyS", ctrlKey: true });
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Cmd+S on Russian layout saves
+    fireEvent.keyDown(box, { key: "ы", code: "KeyS", metaKey: true });
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith("After Cyrillic"));
+    await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+
+    // Windows with Greek layout (key: "σ", code: "KeyS")
+    onSave.mockClear();
+    onRetry.mockClear();
+    vi.stubGlobal("navigator", { platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0)" });
+    rerender(
+      <RawMarkdownRecovery
+        label="Notes"
+        value="After Cyrillic"
+        onSave={onSave}
+        onRetry={onRetry}
+      />,
+    );
+    fireEvent.change(box, { target: { value: "After Greek" } });
+    // AltGr (Ctrl+Alt) must NOT trigger save
+    fireEvent.keyDown(box, { key: "σ", code: "KeyS", ctrlKey: true, altKey: true });
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: "σ", code: "KeyS", ctrlKey: true });
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith("After Greek"));
+    await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+  });
+
+  it("disables DraftProblem choice buttons while saving and shows an inline error when choose fails", async () => {
+    let remote = { title: "Plan", contentMd: "Line A\nLine B", version: 1 };
+    let resolveSave!: () => void;
+    let rejectSave!: (err: Error) => void;
+    let mode: "pend" | "ok" = "pend";
+
+    const draft = new TextDraft(remote, {
+      load: async () => remote,
+      saveText: async (contentMd, { expectedVersion }) => {
+        if (expectedVersion !== remote.version) throw new ApiError("Changed", 409, "CONFLICT");
+        if (mode === "pend") {
+          await new Promise<void>((resolve, reject) => {
+            resolveSave = resolve;
+            rejectSave = reject;
+          });
+        }
+        remote = { ...remote, contentMd, version: remote.version + 1 };
+        return remote;
+      },
+    });
+
+    // Create a conflict on Line A
+    draft.writeText("Line A (mine)\nLine B");
+    remote = { ...remote, contentMd: "Line A (theirs)\nLine B", version: 2 };
+    draft.receive(remote);
+    await waitFor(() => expect(draft.getState().clashes).toHaveLength(1));
+    draft.askToChoose(true);
+
+    const queryClient = createQueryClient();
+    function Harness() {
+      const state = useSyncExternalStore(draft.subscribe, draft.getState);
+      return (
+        <DraftProblem
+          draft={draft}
+          state={state}
+          lastEdit={{ data: { actorType: "user", actorId: "local" }, refetch: () => {} }}
+          history="the versions of this page"
+        />
+      );
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <Harness />
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+
+    const dlg = screen.getByRole<HTMLDialogElement>("dialog", {
+      name: "Which lines do you want to keep?",
+    });
+    const useOther = within(dlg).getByRole<HTMLButtonElement>("button", {
+      name: "Use the other ones",
+    });
+    const keepMine = within(dlg).getByRole<HTMLButtonElement>("button", { name: "Keep mine" });
+    const later = within(dlg).getByRole<HTMLButtonElement>("button", { name: "Later" });
+
+    // Clicking "Use the other ones" marks the dialog busy and disables all buttons while saving
+    fireEvent.click(useOther);
+    await waitFor(() => {
+      expect(useOther.disabled).toBe(true);
+      expect(keepMine.disabled).toBe(true);
+      expect(later.disabled).toBe(true);
+    });
+    const escapeEvent = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      dlg.dispatchEvent(escapeEvent);
+    });
+    expect(escapeEvent.defaultPrevented).toBe(true);
+
+    // Rejecting the save keeps the dialog open, shows an inline alert, and preserves user edits
+    await act(async () => {
+      rejectSave(new ApiError("The disk is full.", 507, "DISK_FULL"));
+    });
+    const alert = await within(dlg).findByRole("alert");
+    expect(alert.textContent).toContain("Not saved. The disk is full.");
+    expect(draft.getState().contentMd).toBe("Line A (mine)\nLine B");
+    expect(draft.getState().clashes).toHaveLength(1);
+    expect(useOther.disabled).toBe(false);
+    expect(keepMine.disabled).toBe(false);
+
+    // Retrying once storage works completes the resolution and closes the dialog
+    mode = "ok";
+    fireEvent.click(useOther);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(remote.contentMd).toBe("Line A (theirs)\nLine B");
+    expect(draft.isSaved).toBe(true);
+    // Keep reference used so TS doesn't complain about resolveSave
+    expect(typeof resolveSave).toBe("function");
   });
 
   it("truncates notes and comments over 50,000 characters until Show all is clicked", async () => {
