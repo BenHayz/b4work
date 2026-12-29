@@ -45,6 +45,7 @@ import { B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import { deepEqual, type HabitEntryRow, type HabitRow, mapHabitRow } from "./mappers.ts";
 import { formatModuleDisabledMessage } from "./modules.ts";
+import { assertSpaceNotArchivedForAgent } from "./spaces.ts";
 
 function assertValidDateKey(dateKey: string): void {
   const parsed = DateKeySchema.safeParse(dateKey);
@@ -334,6 +335,7 @@ export function listHabits(
     spaceId?: string | null;
     includeArchived?: boolean;
     archivedOnly?: boolean;
+    includeArchivedSpaces?: boolean;
     from?: string;
     to?: string;
   } = {},
@@ -366,6 +368,9 @@ export function listHabits(
     "h.deleted_at IS NULL",
     "(h.space_id IS NULL OR s.deleted_at IS NULL)",
   ];
+  if (options.spaceId === undefined && !options.includeArchivedSpaces) {
+    clauses.push("(h.space_id IS NULL OR s.archived_at IS NULL)");
+  }
   if (options.archivedOnly) {
     clauses.push("h.archived_at IS NOT NULL");
   } else if (!options.includeArchived) {
@@ -549,6 +554,7 @@ export function createHabit(
   const spaceId = input.spaceId ?? null;
   if (options.actor?.type === "agent" && !options.humanApproved) {
     ctx.assertAgentsAllowedForAgent(spaceId);
+    assertSpaceNotArchivedForAgent(ctx, spaceId, options);
   }
   assertHabitsEnabledForScope(ctx, spaceId);
 
@@ -643,6 +649,10 @@ export function updateHabit(
       ctx.assertAgentsAllowedForAgent(existing.spaceId);
       if (nextSpaceId !== existing.spaceId) {
         ctx.assertAgentsAllowedForAgent(nextSpaceId);
+      }
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
+      if (nextSpaceId !== existing.spaceId) {
+        assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
       }
     }
     assertHabitsEnabledForScope(ctx, existing.spaceId);
@@ -980,17 +990,23 @@ export function logHabit(
   input: LogHabitInput,
   options: MutationOptions = {},
 ): HabitEntry {
-  if (!DateKeySchema.safeParse(input.dateKey).success) {
-    throw new B4WorkError(
-      "VALIDATION",
-      `"${input.dateKey}" is not a valid calendar date. Use YYYY-MM-DD, such as 2026-12-30.`,
-    );
+  const days = input.dateKeys?.length
+    ? Array.from(new Set(input.dateKeys)).sort()
+    : [input.dateKey];
+  for (const dk of days) {
+    if (!DateKeySchema.safeParse(dk).success) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `"${dk}" is not a valid calendar date. Use YYYY-MM-DD, such as 2026-12-30.`,
+      );
+    }
   }
   return ctx.conn.transaction(() => {
     const habit = getHabit(ctx, input.habitId);
     if (!habit) throw new B4WorkError("NOT_FOUND", `Habit not found: ${input.habitId}`);
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(habit.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, habit.spaceId, options);
     }
     if (habit.archivedAt !== null) {
       throw new B4WorkError(
@@ -1007,128 +1023,140 @@ export function logHabit(
       );
     }
 
+    const effectiveOptions: MutationOptions =
+      days.length > 1 && !options.batchId ? { ...options, batchId: randomUUID() } : options;
     const now = ctx.nowIso();
-    const existing = ctx.conn.db
-      .prepare("SELECT * FROM habit_entries WHERE habit_id = ? AND date_key = ?")
-      .get(input.habitId, input.dateKey) as unknown as HabitEntryRow | undefined;
+    const today = ctx.todayDateKey();
+    let lastEntry: HabitEntry | null = null;
 
-    const prevCompleted = Boolean(existing?.completed);
-    const prevValue =
-      typeof existing?.value === "number" && Number.isFinite(existing.value)
-        ? roundHabitValue(existing.value)
-        : null;
-    const prevNote = existing?.note ?? "";
+    for (const dateKey of days) {
+      const existing = ctx.conn.db
+        .prepare("SELECT * FROM habit_entries WHERE habit_id = ? AND date_key = ?")
+        .get(input.habitId, dateKey) as unknown as HabitEntryRow | undefined;
 
-    let nextValue = prevValue;
-    let nextCompleted = prevCompleted;
+      const prevCompleted = Boolean(existing?.completed);
+      const prevValue =
+        typeof existing?.value === "number" && Number.isFinite(existing.value)
+          ? roundHabitValue(existing.value)
+          : null;
+      const prevNote = existing?.note ?? "";
 
-    if (input.value !== undefined) {
-      nextValue = input.value === null || input.value <= 0 ? null : roundHabitValue(input.value);
-      if (habit.dailyTarget !== null) {
-        nextCompleted =
-          input.completed !== undefined
-            ? input.completed
-            : nextValue !== null && nextValue >= habit.dailyTarget;
-      } else {
-        nextCompleted = input.completed ?? prevCompleted;
-      }
-    } else if (input.completed !== undefined) {
-      nextCompleted = input.completed;
-      if (habit.dailyTarget !== null && nextCompleted !== prevCompleted) {
-        if (nextCompleted) {
-          nextValue =
-            prevValue !== null && prevValue >= habit.dailyTarget ? prevValue : habit.dailyTarget;
+      let nextValue = prevValue;
+      let nextCompleted = prevCompleted;
+
+      if (input.value !== undefined) {
+        nextValue = input.value === null || input.value <= 0 ? null : roundHabitValue(input.value);
+        if (habit.dailyTarget !== null) {
+          nextCompleted =
+            input.completed !== undefined
+              ? input.completed
+              : nextValue !== null && nextValue >= habit.dailyTarget;
         } else {
-          nextValue = null;
+          nextCompleted = input.completed ?? prevCompleted;
+        }
+      } else if (input.completed !== undefined) {
+        nextCompleted = input.completed;
+        if (habit.dailyTarget !== null && nextCompleted !== prevCompleted) {
+          if (nextCompleted) {
+            nextValue =
+              prevValue !== null && prevValue >= habit.dailyTarget ? prevValue : habit.dailyTarget;
+          } else {
+            nextValue = null;
+          }
         }
       }
+
+      const note = input.note !== undefined ? input.note.trim() : prevNote;
+
+      if (
+        existing &&
+        prevCompleted === nextCompleted &&
+        prevValue === nextValue &&
+        prevNote === note
+      ) {
+        lastEntry = {
+          id: existing.id,
+          habitId: existing.habit_id,
+          dateKey: existing.date_key,
+          completed: prevCompleted,
+          value: prevValue,
+          note: prevNote,
+          createdAt: existing.created_at,
+          updatedAt: existing.updated_at,
+        };
+        continue;
+      }
+
+      let entry: HabitEntry;
+
+      if (existing) {
+        ctx.conn.db
+          .prepare(
+            "UPDATE habit_entries SET completed = ?, value = ?, note = ?, updated_at = ? WHERE id = ?",
+          )
+          .run(nextCompleted ? 1 : 0, nextValue, note, now, existing.id);
+        entry = {
+          id: existing.id,
+          habitId: existing.habit_id,
+          dateKey: existing.date_key,
+          completed: nextCompleted,
+          value: nextValue,
+          note,
+          createdAt: existing.created_at,
+          updatedAt: now,
+        };
+      } else {
+        const id = randomUUID();
+        ctx.conn.db
+          .prepare(
+            `INSERT INTO habit_entries (id, habit_id, date_key, completed, value, note, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(id, input.habitId, dateKey, nextCompleted ? 1 : 0, nextValue, note, now, now);
+        entry = {
+          id,
+          habitId: input.habitId,
+          dateKey,
+          completed: nextCompleted,
+          value: nextValue,
+          note,
+          createdAt: now,
+          updatedAt: now,
+        };
+      }
+
+      const daySuffix = dateKey === today ? "" : ` for ${formatHumanDateKey(dateKey)}`;
+      const includeValueInPatch =
+        habit.dailyTarget !== null || prevValue !== null || nextValue !== null;
+      ctx.recordEvent({
+        options: effectiveOptions,
+        action: "habit.logged",
+        entityType: "habit",
+        entityId: habit.id,
+        summary: `${describeLog(habit, nextCompleted, prevCompleted, nextValue, prevValue)}${daySuffix}`,
+        patchBefore: {
+          dateKey,
+          existed: Boolean(existing),
+          completed: prevCompleted,
+          ...(includeValueInPatch ? { value: prevValue } : {}),
+          note: prevNote,
+        },
+        patchAfter: {
+          dateKey,
+          existed: true,
+          completed: nextCompleted,
+          ...(includeValueInPatch ? { value: nextValue } : {}),
+          note,
+        },
+      });
+
+      lastEntry = entry;
     }
 
-    const note = input.note !== undefined ? input.note.trim() : prevNote;
-
-    if (
-      existing &&
-      prevCompleted === nextCompleted &&
-      prevValue === nextValue &&
-      prevNote === note
-    ) {
-      return {
-        id: existing.id,
-        habitId: existing.habit_id,
-        dateKey: existing.date_key,
-        completed: prevCompleted,
-        value: prevValue,
-        note: prevNote,
-        createdAt: existing.created_at,
-        updatedAt: existing.updated_at,
-      };
+    if (!lastEntry) {
+      throw new B4WorkError("VALIDATION", "Give at least one date to log.");
     }
-
-    let entry: HabitEntry;
-
-    if (existing) {
-      ctx.conn.db
-        .prepare(
-          "UPDATE habit_entries SET completed = ?, value = ?, note = ?, updated_at = ? WHERE id = ?",
-        )
-        .run(nextCompleted ? 1 : 0, nextValue, note, now, existing.id);
-      entry = {
-        id: existing.id,
-        habitId: existing.habit_id,
-        dateKey: existing.date_key,
-        completed: nextCompleted,
-        value: nextValue,
-        note,
-        createdAt: existing.created_at,
-        updatedAt: now,
-      };
-    } else {
-      const id = randomUUID();
-      ctx.conn.db
-        .prepare(
-          `INSERT INTO habit_entries (id, habit_id, date_key, completed, value, note, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(id, input.habitId, input.dateKey, nextCompleted ? 1 : 0, nextValue, note, now, now);
-      entry = {
-        id,
-        habitId: input.habitId,
-        dateKey: input.dateKey,
-        completed: nextCompleted,
-        value: nextValue,
-        note,
-        createdAt: now,
-        updatedAt: now,
-      };
-    }
-
-    const daySuffix =
-      input.dateKey === ctx.todayDateKey() ? "" : ` for ${formatHumanDateKey(input.dateKey)}`;
-    const includeValueInPatch =
-      habit.dailyTarget !== null || prevValue !== null || nextValue !== null;
-    ctx.recordEvent({
-      options,
-      action: "habit.logged",
-      entityType: "habit",
-      entityId: habit.id,
-      summary: `${describeLog(habit, nextCompleted, prevCompleted, nextValue, prevValue)}${daySuffix}`,
-      patchBefore: {
-        dateKey: input.dateKey,
-        existed: Boolean(existing),
-        completed: prevCompleted,
-        ...(includeValueInPatch ? { value: prevValue } : {}),
-        note: prevNote,
-      },
-      patchAfter: {
-        dateKey: input.dateKey,
-        existed: true,
-        completed: nextCompleted,
-        ...(includeValueInPatch ? { value: nextValue } : {}),
-        note,
-      },
-    });
-
-    return entry;
+    return lastEntry;
   });
 }
 

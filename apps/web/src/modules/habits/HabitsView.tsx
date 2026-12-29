@@ -11,6 +11,7 @@ import { createClientBatchId } from "../../lib/batchId.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import { useToast } from "../../lib/toast.tsx";
 import { useGroupDrag } from "../../lib/useGroupDrag.ts";
 import { invalidateUndoableQueries } from "../../lib/useItemMutations.ts";
@@ -85,7 +86,7 @@ export function HabitsScreen(props: {
     () => data?.habits.filter(({ habit }) => habit.archivedAt) ?? [],
     [data],
   );
-  const spaces = props.spaces.filter((entry) => isModuleOn(entry, "habits"));
+  const spaces = activeSpaces(props.spaces).filter((entry) => isModuleOn(entry, "habits"));
   const allOnBreak = habits.length > 0 && habits.every((entry) => entry.onBreak);
 
   const reorder = useMutation({

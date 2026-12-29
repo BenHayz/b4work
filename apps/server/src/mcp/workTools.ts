@@ -1,4 +1,7 @@
 import {
+  ASK_FIRST_SPACE_ACCESS_MESSAGE,
+  agentAccessLevel,
+  type BootstrapPayload,
   type Item,
   MAX_ANSWER_LEN,
   MAX_ANSWERS,
@@ -48,12 +51,31 @@ export const startWork = defineTool({
   },
   async run(input, { api, changes }) {
     const id = await findItemId(api, input.itemId);
-    const { result, batchId } = await changes.run<StartAgentWorkResult>(
+    const change = await changes.run<StartAgentWorkResult>(
       { commandId: "agents.start_work", payload: { ...input, itemId: id } },
       { apart: true },
     );
-    const item = await readItem(api, id, await Names.load(api));
-    return { ...item, instructions: result.spaceInstructions, batchId };
+    if (change.queued) {
+      return { id: change.requestId, status: change.status, message: "Waits for approval." };
+    }
+    const { result, batchId } = change;
+    const names = await Names.load(api);
+    const item = await readItem(api, id, names);
+    let askFirst = false;
+    if (result.item.spaceId !== null) {
+      const spaceEntry = names.space(result.item.spaceId);
+      const agentsMod = spaceEntry?.modules.find((mod) => mod.manifest.id === "agents");
+      askFirst = agentsMod !== undefined && agentAccessLevel(agentsMod) === "ask";
+    } else {
+      const bootstrap = await api.get<BootstrapPayload>("/api/bootstrap");
+      askFirst = bootstrap.agentScope?.globalLevel === "ask";
+    }
+    return {
+      ...item,
+      ...(askFirst ? { access: ASK_FIRST_SPACE_ACCESS_MESSAGE } : {}),
+      instructions: result.spaceInstructions,
+      batchId,
+    };
   },
 });
 
@@ -80,7 +102,7 @@ export const askHuman = defineTool({
   },
   async run({ space, links: addLinks, ...input }, { api, changes }) {
     const names = await Names.load(api);
-    const { result, batchId } = await changes.run<Item>({
+    const change = await changes.run<Item>({
       commandId: "agents.ask_human",
       payload: {
         ...input,
@@ -89,6 +111,10 @@ export const askHuman = defineTool({
         addLinks,
       },
     });
+    if (change.queued) {
+      return { id: change.requestId, status: change.status, message: "Waits for approval." };
+    }
+    const { result, batchId } = change;
     changes.end();
     const waitCommand = `b4work wait ${shortId(result.id)}`;
     return {
@@ -125,10 +151,14 @@ export const finishWork = defineTool({
   },
   async run({ links: addLinks, ...input }, { api, changes }) {
     const names = await Names.load(api);
-    const { result, batchId } = await changes.run<Item>({
+    const change = await changes.run<Item>({
       commandId: "agents.finish_work",
       payload: { ...input, itemId: await findItemId(api, input.itemId), addLinks },
     });
+    if (change.queued) {
+      return { id: change.requestId, status: change.status, message: "Waits for approval." };
+    }
+    const { result, batchId } = change;
     changes.end();
     const waitCommand =
       input.needsReview !== false && result.waitingOn === "me"

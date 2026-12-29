@@ -6,6 +6,7 @@ import { Client } from "../../apps/server/node_modules/@modelcontextprotocol/sdk
 import { StdioClientTransport } from "../../apps/server/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
 import { asAgent } from "./support/agents.mjs";
 import { startApp } from "./support/app.mjs";
+import { shows } from "./support/lists.mjs";
 
 test("an agent that is connected in the settings can work in B4Work", async (t) => {
   const { baseUrl, home, page } = await startApp(t, { preset: "builder_pm" });
@@ -69,21 +70,24 @@ test("a person answers what agents want to do, and undoes what they did", async 
   assert.deepEqual(await titles(), ["Paint the fence", "Paint the gate"]);
   await email.getByRole("button", { name: "Yes, approve: From an email" }).click();
   await email.waitFor({ state: "detached" });
-  assert.deepEqual(await titles(), ["Paint the fence", "Paint the gate", "Pay the invoice"]);
+  await shows(titles, ["Paint the fence", "Paint the gate", "Pay the invoice"]);
 
   // Whatever the agent calls it, the card says what it does
   const tidyUp = page.getByRole("article", { name: "Tidy up" });
   await tidyUp.getByText("Deletes the item").waitFor();
   await tidyUp.getByRole("button", { name: "Paint the fence" }).click();
-  await page.getByRole("complementary", { name: "Item", exact: true }).waitFor();
+  const itemPanel = page.getByRole("complementary", { name: "Item", exact: true });
+  await itemPanel.waitFor();
   await page.keyboard.press("Escape");
+  await itemPanel.waitFor({ state: "detached" });
+  // Wait past useApprovals' intentional 700ms double-click cooldown after the previous approval
   await page.waitForTimeout(800);
   await tidyUp.getByRole("button", { name: "Reject: Tidy up" }).click();
   await page.getByText("Nothing needs you right now.").waitFor();
 
-  await page.getByRole("button", { name: 'Undo all: Created task "Paint the gate"' }).click();
+  await page.getByRole("button", { name: 'Undo: Created task "Paint the gate"' }).click();
   await page.getByText("Undid 1 change").waitFor();
-  assert.deepEqual(await titles(), ["Paint the fence", "Pay the invoice"]);
+  await shows(titles, ["Paint the fence", "Pay the invoice"]);
 });
 
 test("a request can be auto-approved once a rule is saved", async (t) => {
@@ -91,22 +95,20 @@ test("a request can be auto-approved once a rule is saved", async (t) => {
   const { baseUrl, page } = app;
   const codex = asAgent(app, "codex");
   const addTask = async (title) =>
-    (await codex("/api/proposals", { title, commandId: "intake.capture", payload: { title } }))
+    (await codex("/api/proposals", { title, commandId: "items.create", payload: { title } }))
       .proposal.status;
 
   assert.equal(await addTask("Buy paint"), "pending");
   await page.goto(`${baseUrl}/agents`);
   await page.getByRole("button", { name: "Auto-approve: Buy paint" }).click();
   const dialog = page.getByRole("dialog", { name: "Approve requests like this?" });
-  await dialog
-    .getByText("When Codex asks to add things to Intake, B4Work says yes for you.")
-    .waitFor();
+  await dialog.getByText("Codex may add items anywhere without asking.").waitFor();
   await dialog.getByRole("button", { name: "Auto-approve and approve" }).click();
   await page.getByRole("status").getByText('Added "Buy paint"').waitFor();
 
   assert.equal(await addTask("Buy a brush"), "executed");
   await page.getByText(/ · Used 1 time, last /).waitFor();
-  await page.getByRole("switch", { name: "When Codex asks to add things to Intake" }).click();
+  await page.getByRole("switch", { name: "Codex may add items anywhere without asking" }).click();
   await page.getByText("Off, so B4Work asks you").waitFor();
   assert.equal(await addTask("Buy tape"), "pending");
   await page.getByRole("article", { name: "Buy tape" }).waitFor();

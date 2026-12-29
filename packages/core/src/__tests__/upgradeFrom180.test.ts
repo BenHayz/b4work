@@ -71,9 +71,21 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
     try {
       expect(core.conn.db.prepare("PRAGMA foreign_key_check;").all()).toEqual([]);
 
+      const liveMigs = (
+        core.conn.db.prepare("SELECT COUNT(*) AS cnt FROM schema_migrations").get() as {
+          cnt: number;
+        }
+      ).cnt;
+      expect(liveMigs).toBe(37);
+
       const bootstrap = core.getBootstrap({ dateKey: "2026-12-28" });
       expect(bootstrap.spaces.map((s) => s.space.name)).toEqual(
         expect.arrayContaining(["House", "Shop", "Morning Routine"]),
+      );
+      // core:26 backfills archived_at = null and sequential positions matching created_at order
+      expect(bootstrap.spaces.every((s) => s.space.archivedAt === null)).toBe(true);
+      expect(bootstrap.spaces.map((s) => s.space.position)).toEqual(
+        bootstrap.spaces.map((_, idx) => idx),
       );
       expect(bootstrap.pins.length).toBe(3);
       expect((bootstrap.smartViews ?? []).map((v) => v.name)).toContain("House Errands");
@@ -101,7 +113,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
       expect(must(subCounts, "paintCounter subtask counts").completed).toBe(2);
       expect(must(subCounts, "paintCounter subtask counts").total).toBe(4);
 
-      // Habit weekly target history (core:22) and core:24 columns (position, breaks, dailyTarget, unit)
+      // Habit weekly target history (core:22) and core:27 columns (position, breaks, dailyTarget, unit)
       const upgradedHabits = core.listHabits({ dateKey: "2026-12-28" });
       expect(new Set(upgradedHabits.map((h) => h.habit.position)).size).toBe(upgradedHabits.length);
       expect(
@@ -214,7 +226,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
     const dir = makeTempDir();
     const dbPath = load180FixtureDb(dir);
 
-    // v1.8.0 baseline (30 migrations) has pending upgrades (core:23, today:2, core:24)
+    // v1.8.0 baseline (30 migrations) now has pending upgrades (core:23, today:2, agents:2, core:24, core:25, core:26, core:27)
     const hashBefore = sha256(dbPath);
     expect(() => new B4WorkCore(dbPath)).toThrow(OLDER_SCHEMA_ERROR_MESSAGE);
     expect(sha256(dbPath)).toBe(hashBefore);
@@ -237,7 +249,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(33);
+      expect(liveMigs).toBe(37);
       const habits = core.listHabits({ dateKey: "2026-12-28", includeArchived: true });
       expect(habits.length).toBeGreaterThanOrEqual(2);
       expect(new Set(habits.map((h) => h.habit.position)).size).toBe(habits.length);

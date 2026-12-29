@@ -46,7 +46,9 @@ export function CaptureDetails(props: { parsed: ParsedQuickCapture }) {
     });
   }
   if (parsed.repeatRule) {
-    const label = formatRepeatRuleLabel(parsed.repeatRule);
+    const label = formatRepeatRuleLabel(parsed.repeatRule, {
+      refYear: Number(todayKey.slice(0, 4)),
+    });
     details.push({ key: `repeat:${label}`, content: `Repeat: ${label}` });
   }
   if (parsed.waitingOn) {

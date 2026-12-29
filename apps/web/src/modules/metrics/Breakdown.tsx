@@ -104,7 +104,14 @@ export function BySpace(props: {
       title="By Space"
       bars={rows.map(({ space, values, total }) => ({
         key: space?.id ?? "",
-        name: space ? <WithDot color={space.color} name={space.name} /> : "No Space",
+        name: space ? (
+          <>
+            <WithDot color={space.color} name={space.name} />
+            {space.archivedAt && <span className="ml-1.5 text-2xs text-ink-muted">(archived)</span>}
+          </>
+        ) : (
+          "No Space"
+        ),
         parts: toParts(series, values),
         text: wording.short(total),
       }))}

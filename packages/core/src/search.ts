@@ -67,6 +67,7 @@ interface ItemRow {
   text: string;
   completed_at: string | null;
   archived_at: string | null;
+  space_archived_at: string | null;
   status_group: string | null;
   priority: ItemPriority;
   waiting_on: WaitingOn | null;
@@ -78,6 +79,7 @@ interface ItemRow {
 interface PageRow {
   id: string;
   space_id: string | null;
+  space_archived_at: string | null;
   title: string;
   text: string;
   kind: PageKind;
@@ -87,6 +89,7 @@ interface PageRow {
 interface HabitSearchRow {
   id: string;
   space_id: string | null;
+  space_archived_at: string | null;
   title: string;
   description: string;
   unit: string;
@@ -95,12 +98,13 @@ interface HabitSearchRow {
 }
 
 const ITEM_COLUMNS = `i.id, i.space_id, i.parent_id, ${ITEM_PARENT_TITLE_SQL}, i.title, i.completed_at, i.archived_at,
+  s.archived_at AS space_archived_at,
   st."group" AS status_group, i.priority, i.waiting_on, i.scheduled_for, i.due_at, i.updated_at`;
 const ITEM_JOINS = `LEFT JOIN spaces s ON s.id = i.space_id
   LEFT JOIN statuses st ON st.id = i.status_id`;
 /** Words in the title count for more, and so does what is still to do. Lower comes first. */
 const ITEM_RANK = `bm25(items_fts, 10, 1) *
-  CASE WHEN i.archived_at IS NOT NULL THEN 0.25 WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0.5 END`;
+  CASE WHEN i.archived_at IS NOT NULL OR s.archived_at IS NOT NULL THEN 0.25 WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0.5 END`;
 
 /**
  * Finds items, comments, pages, habits, and habit daily notes by the words in them. Without
@@ -159,7 +163,10 @@ export function searchWithTotal(
       ...habits.map((row) => toResult.habit(row)),
     ].sort(
       (a, b) =>
-        (options.archivedLast ? Number(Boolean(a.archived)) - Number(Boolean(b.archived)) : 0) ||
+        (options.archivedLast
+          ? Number(Boolean(a.archived || a.spaceArchived)) -
+            Number(Boolean(b.archived || b.spaceArchived))
+          : 0) ||
         (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") ||
         (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     );
@@ -286,10 +293,10 @@ function rank(
   const turns = new Map<string, number>();
   return results
     .map((result) => {
-      // What is done comes after what is open, and archived items/habits after that
-      const archivedBucket = archivedLast && result.archived ? 1 : 0;
-      const order =
-        fitOf(result.title, typed) * 3 + (result.archived ? 2 : result.completed ? 1 : 0);
+      // What is done comes after what is open, and archived items/habits/Spaces after that
+      const isArchived = Boolean(result.archived || result.spaceArchived);
+      const archivedBucket = archivedLast && isArchived ? 1 : 0;
+      const order = fitOf(result.title, typed) * 3 + (isArchived ? 2 : result.completed ? 1 : 0);
       const key = `${archivedBucket} ${order} ${result.entityType}`;
       const turn = turns.get(key) ?? 0;
       turns.set(key, turn + 1);
@@ -322,6 +329,7 @@ function resultReader(
       completed:
         row.completed_at !== null || row.status_group === "done" || row.status_group === "canceled",
       ...(row.archived_at ? { archived: true } : {}),
+      ...(row.space_archived_at ? { spaceArchived: true } : {}),
       priority: row.priority,
       waitingOn:
         row.waiting_on === "agent" && !agentScope.includes(row.space_id) ? null : row.waiting_on,
@@ -335,6 +343,7 @@ function resultReader(
       title: row.title,
       snippet: excerpt(row.title, row.text),
       spaceId: row.space_id,
+      ...(row.space_archived_at ? { spaceArchived: true } : {}),
       pageKind: row.kind,
       updatedAt: row.updated_at,
     }),
@@ -353,6 +362,7 @@ function resultReader(
           matchSource: "habit_note",
           dateKey: noteMatch.dateKey,
           ...(row.archived_at ? { archived: true } : {}),
+          ...(row.space_archived_at ? { spaceArchived: true } : {}),
           updatedAt: noteMatch.updatedAt > row.updated_at ? noteMatch.updatedAt : row.updated_at,
         };
       }
@@ -369,6 +379,7 @@ function resultReader(
         snippet: excerpt(row.title, metaText),
         spaceId: row.space_id,
         ...(row.archived_at ? { archived: true } : {}),
+        ...(row.space_archived_at ? { spaceArchived: true } : {}),
         updatedAt: row.updated_at,
       };
     },
@@ -537,8 +548,9 @@ function findComments(
 function listPages(ctx: CoreContext, filter: Condition, limit: number): PageRow[] {
   return ctx.conn.db
     .prepare(
-      `SELECT p.id, p.space_id, p.title, '' AS text, p.kind, p.updated_at
+      `SELECT p.id, p.space_id, s.archived_at AS space_archived_at, p.title, '' AS text, p.kind, p.updated_at
        FROM pages p
+       LEFT JOIN spaces s ON s.id = p.space_id
        WHERE ${filter.sql}
        ORDER BY p.updated_at DESC, p.id ASC
        LIMIT ?`,
@@ -549,11 +561,12 @@ function listPages(ctx: CoreContext, filter: Condition, limit: number): PageRow[
 function findPages(ctx: CoreContext, filter: Condition, query: string, limit: number): PageRow[] {
   return ctx.conn.db
     .prepare(
-      `SELECT p.id, p.space_id, p.title, p.content_md AS text, p.kind, p.updated_at
+      `SELECT p.id, p.space_id, s.archived_at AS space_archived_at, p.title, p.content_md AS text, p.kind, p.updated_at
        FROM pages_fts
        JOIN pages p ON p.rowid = pages_fts.rowid
+       LEFT JOIN spaces s ON s.id = p.space_id
        WHERE pages_fts MATCH ? AND ${filter.sql}
-       ORDER BY bm25(pages_fts, 10, 1), p.updated_at DESC, p.id ASC
+       ORDER BY bm25(pages_fts, 10, 1) * CASE WHEN s.archived_at IS NOT NULL THEN 0.25 ELSE 1 END, p.updated_at DESC, p.id ASC
        LIMIT ?`,
     )
     .all(query, ...filter.values, limit) as unknown as PageRow[];
@@ -562,11 +575,11 @@ function findPages(ctx: CoreContext, filter: Condition, query: string, limit: nu
 function listHabitsForSearch(ctx: CoreContext, filter: Condition, limit: number): HabitSearchRow[] {
   return ctx.conn.db
     .prepare(
-      `SELECT h.id, h.space_id, h.title, h.description, h.unit, h.archived_at, h.updated_at
+      `SELECT h.id, h.space_id, s.archived_at AS space_archived_at, h.title, h.description, h.unit, h.archived_at, h.updated_at
        FROM habits h
        LEFT JOIN spaces s ON s.id = h.space_id
        WHERE ${filter.sql}
-       ORDER BY (h.archived_at IS NOT NULL) ASC, h.updated_at DESC
+       ORDER BY (h.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, h.updated_at DESC
        LIMIT ?`,
     )
     .all(...filter.values, limit) as unknown as HabitSearchRow[];
@@ -583,11 +596,11 @@ function findHabits(
   if (words.length === 0) return [];
   const habits = ctx.conn.db
     .prepare(
-      `SELECT h.id, h.space_id, h.title, h.description, h.unit, h.archived_at, h.updated_at
+      `SELECT h.id, h.space_id, s.archived_at AS space_archived_at, h.title, h.description, h.unit, h.archived_at, h.updated_at
        FROM habits h
        LEFT JOIN spaces s ON s.id = h.space_id
        WHERE ${filter.sql}
-       ORDER BY (h.archived_at IS NOT NULL) ASC, h.updated_at DESC`,
+       ORDER BY (h.archived_at IS NOT NULL OR s.archived_at IS NOT NULL) ASC, h.updated_at DESC`,
     )
     .all(...filter.values) as unknown as HabitSearchRow[];
   if (habits.length === 0) return [];
@@ -864,7 +877,11 @@ function whereItems(
   if (!ctx.isModuleEnabled("intake")) add("i.space_id IS NOT NULL OR i.type != 'intake'");
   if (spaceId === null) add("i.space_id IS NULL");
   else if (spaceId !== undefined) add("i.space_id = ?", spaceId);
-  if (status === "open") add(`${IS_OPEN_SQL} AND i.archived_at IS NULL`);
+  if (status === "open") {
+    add(
+      `${IS_OPEN_SQL} AND i.archived_at IS NULL AND (i.space_id IS NULL OR s.archived_at IS NULL)`,
+    );
+  }
   if (status === "done") add(`NOT ${IS_OPEN_SQL}`);
   if (priority !== undefined) add("i.priority = ?", priority);
   if (labelIds.length === 1) {

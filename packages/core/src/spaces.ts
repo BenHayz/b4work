@@ -8,8 +8,11 @@ import {
   type FieldType,
   MAX_SPACE_ITEM_TEMPLATES,
   type ModuleConfigRecord,
+  normalizeLabelName,
+  type ReorderSpacesInput,
   RequestFieldsSchema,
   type Space,
+  SpaceAgentInstructionsSchema,
   type SpaceDeleteInfo,
   type SpaceItemTemplate,
   SpaceItemTemplateSchema,
@@ -32,7 +35,7 @@ import type { CoreContext, MutationOptions } from "./context.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
 import { resolveEntityId } from "./ids.ts";
 import { IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
-import { validateLabelIdsForSpace } from "./labels.ts";
+import { createLabel, listLabels, validateLabelIdsForSpace } from "./labels.ts";
 import { closeGaps, moveInList, placeInList } from "./listOrder.ts";
 import {
   deepEqual,
@@ -48,20 +51,41 @@ import {
   type SpaceRow,
   type StatusRow,
 } from "./mappers.ts";
+import { listEffectiveModules, setModuleConfig } from "./modules.ts";
 
 // ---------------------------------------------------------------------------
 // Spaces
 // ---------------------------------------------------------------------------
 
-export function listSpaces(ctx: CoreContext): Space[] {
+export interface ListSpacesOptions {
+  /** Defaults to `true` so lookups, Metrics, Weekly review, search, and exports resolve archived Spaces. */
+  includeArchived?: boolean;
+  /** Return only archived Spaces. */
+  archivedOnly?: boolean;
+}
+
+export function listSpaces(ctx: CoreContext, options: ListSpacesOptions = {}): Space[] {
+  const clauses = ["deleted_at IS NULL"];
+  if (options.archivedOnly) {
+    clauses.push("archived_at IS NOT NULL");
+  } else if (options.includeArchived === false) {
+    clauses.push("archived_at IS NULL");
+  }
   const rows = ctx.conn.db
-    .prepare("SELECT * FROM spaces WHERE deleted_at IS NULL ORDER BY created_at ASC")
+    .prepare(
+      `SELECT * FROM spaces
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY position ASC, created_at ASC, rowid ASC`,
+    )
     .all() as unknown as SpaceRow[];
   return rows.map(mapSpaceRow);
 }
 
-export function listSpacesWithMeta(ctx: CoreContext): SpaceWithMeta[] {
-  const spaces = listSpaces(ctx);
+export function listSpacesWithMeta(
+  ctx: CoreContext,
+  options: ListSpacesOptions = {},
+): SpaceWithMeta[] {
+  const spaces = listSpaces(ctx, options);
   if (spaces.length === 0) return [];
 
   const globalConfigRows = ctx.conn.db
@@ -151,6 +175,26 @@ export function getSpaceBySlug(ctx: CoreContext, slug: string): Space | null {
   return row ? mapSpaceRow(row) : null;
 }
 
+/**
+ * Refuses direct agent mutations targeting an archived Space.
+ * Always call strictly AFTER `ctx.assertAgentsAllowedForAgent(spaceId)` so closed Spaces never
+ * reveal whether they are archived.
+ */
+export function assertSpaceNotArchivedForAgent(
+  ctx: CoreContext,
+  spaceId: string | null,
+  options: MutationOptions,
+): void {
+  if (options.actor?.type !== "agent" || options.humanApproved || spaceId === null) return;
+  const space = getSpace(ctx, spaceId);
+  if (space && space.archivedAt !== null) {
+    throw new B4WorkError(
+      "VALIDATION",
+      `The Space "${space.name}" is archived. Unarchive it first.`,
+    );
+  }
+}
+
 export interface InitialSpaceStatusSpec {
   group: Status["group"];
   name: string;
@@ -165,6 +209,18 @@ export function createSpace(
 ): SpaceWithMeta {
   if (options.actor?.type === "agent" && input.repoPath !== undefined) {
     throw new B4WorkError("FORBIDDEN", "Agents can't choose the project folder of a Space");
+  }
+  if (
+    options.actor?.type === "agent" &&
+    !options.humanApproved &&
+    (input.statuses !== undefined ||
+      input.templates !== undefined ||
+      input.instructions !== undefined)
+  ) {
+    throw new B4WorkError(
+      "FORBIDDEN",
+      "Agents can only propose Space statuses, templates, or instructions for human approval",
+    );
   }
   const templateKey: SpaceTemplate = input.template ?? "project";
   const templateSpec = SPACE_TEMPLATES[templateKey];
@@ -181,64 +237,244 @@ export function createSpace(
     const icon = input.icon ?? templateSpec.icon;
     const color = input.color ?? templateSpec.color;
     const repoPath = input.repoPath ?? null;
+    const nextPosRow = ctx.conn.db
+      .prepare(
+        "SELECT COALESCE(MAX(position) + 1, 0) AS next_pos FROM spaces WHERE deleted_at IS NULL",
+      )
+      .get() as { next_pos: number };
+    const position = Number(nextPosRow.next_pos ?? 0);
+
+    // Validate optional statuses before writing anything
+    let statusSpecs: Array<{
+      group: Status["group"];
+      name: string;
+      color: string;
+      isDefault: boolean;
+    }>;
+    if (input.statuses !== undefined) {
+      if (input.statuses.length === 0) {
+        throw new B4WorkError("VALIDATION", "A Space needs at least one open status.");
+      }
+      const seenStatusNames = new Set<string>();
+      let defaultCount = 0;
+      for (const spec of input.statuses) {
+        const norm = spec.name.trim().toLowerCase();
+        if (seenStatusNames.has(norm)) {
+          throw new B4WorkError("VALIDATION", `Duplicate status name "${spec.name.trim()}"`);
+        }
+        seenStatusNames.add(norm);
+        if (spec.isDefault) {
+          defaultCount += 1;
+          if (!isOpenGroup(spec.group)) {
+            throw new B4WorkError(
+              "VALIDATION",
+              "New items must start in an open status (backlog, todo, or in_progress).",
+            );
+          }
+        }
+      }
+      if (defaultCount > 1) {
+        throw new B4WorkError("VALIDATION", "Only one status can be the default for new items.");
+      }
+      const hasOpen = input.statuses.some((s) => isOpenGroup(s.group));
+      if (!hasOpen) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "A Space needs at least one open status (backlog, todo, or in_progress).",
+        );
+      }
+      const autoDefaultIndex =
+        defaultCount === 1
+          ? -1
+          : input.statuses.findIndex((s) => s.group === "todo") !== -1
+            ? input.statuses.findIndex((s) => s.group === "todo")
+            : input.statuses.findIndex((s) => isOpenGroup(s.group));
+      statusSpecs = input.statuses.map((spec, idx) => ({
+        group: spec.group,
+        name: spec.name.trim(),
+        color: spec.color ?? statusKind(spec.group).color,
+        isDefault: Boolean(spec.isDefault) || idx === autoDefaultIndex,
+      }));
+    } else if (options.initialStatuses && options.initialStatuses.length > 0) {
+      statusSpecs = options.initialStatuses.map((spec) => ({
+        group: spec.group,
+        name: spec.name,
+        color: spec.color ?? statusKind(spec.group).color,
+        isDefault: Boolean(spec.isDefault),
+      }));
+      if (!statusSpecs.some((spec) => isOpenGroup(spec.group))) {
+        statusSpecs.unshift({
+          group: "todo",
+          name: "To do",
+          color: statusKind("todo").color,
+          isDefault: true,
+        });
+      }
+      const defaultOpenIdx = statusSpecs.findIndex(
+        (spec) => spec.isDefault && isOpenGroup(spec.group),
+      );
+      const effectiveDefaultIdx =
+        defaultOpenIdx !== -1
+          ? defaultOpenIdx
+          : statusSpecs.findIndex((spec) => isOpenGroup(spec.group));
+      statusSpecs = statusSpecs.map((spec, idx) => ({
+        ...spec,
+        isDefault: idx === effectiveDefaultIdx,
+      }));
+    } else {
+      statusSpecs = templateSpec.statuses.map((spec) => ({
+        group: spec.group,
+        name: spec.name,
+        color: spec.color,
+        isDefault: Boolean(spec.isDefault),
+      }));
+      const defaultOpenIdx = statusSpecs.findIndex(
+        (spec) => spec.isDefault && isOpenGroup(spec.group),
+      );
+      const effectiveDefaultIdx =
+        defaultOpenIdx !== -1
+          ? defaultOpenIdx
+          : statusSpecs.findIndex((spec) => isOpenGroup(spec.group));
+      statusSpecs = statusSpecs.map((spec, idx) => ({
+        ...spec,
+        isDefault: idx === effectiveDefaultIdx,
+      }));
+    }
+
+    // Validate optional Space labels and pre-allocate IDs so templates can reference them cleanly
+    const preparedLabels: Array<{ id: string; name: string; color?: string }> = [];
+    const newLabelIdByNorm = new Map<string, string>();
+    if (input.labels && input.labels.length > 0) {
+      for (const lbl of input.labels) {
+        const trimmed = lbl.name.trim();
+        const norm = normalizeLabelName(trimmed);
+        if (newLabelIdByNorm.has(norm)) {
+          throw new B4WorkError("VALIDATION", `Duplicate label name "${trimmed}"`);
+        }
+        const labelId = randomUUID();
+        newLabelIdByNorm.set(norm, labelId);
+        preparedLabels.push({ id: labelId, name: trimmed, color: lbl.color });
+      }
+    }
+
+    // Validate optional custom fields before creating anything
+    const preparedFields = input.fields ?? [];
+    if (preparedFields.length > 0) {
+      const globalFieldsMod = listEffectiveModules(ctx).find(
+        (m) => m.manifest.id === "custom_fields",
+      );
+      if (!globalFieldsMod || globalFieldsMod.globalMode === "disabled") {
+        ctx.assertModuleEnabled("custom_fields", null);
+      }
+      const seenFieldLabels = new Set<string>();
+      for (const field of preparedFields) {
+        const norm = field.label.trim().toLowerCase();
+        if (seenFieldLabels.has(norm)) {
+          throw new B4WorkError("VALIDATION", `Duplicate field name "${field.label.trim()}"`);
+        }
+        seenFieldLabels.add(norm);
+      }
+    }
+
+    // Validate optional templates (resolving labelNames against new Space labels + active global labels)
+    const builtTemplates: SpaceItemTemplate[] = [];
+    if (input.templates && input.templates.length > 0) {
+      if (input.templates.length > MAX_SPACE_ITEM_TEMPLATES) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `A Space can have at most ${MAX_SPACE_ITEM_TEMPLATES} item templates`,
+        );
+      }
+      const globalLabels = listLabels(ctx, { spaceId: null });
+      const globalLabelIdByNorm = new Map(
+        globalLabels.map((l) => [normalizeLabelName(l.name), l.id]),
+      );
+      const seenTemplateNames = new Set<string>();
+      for (const tpl of input.templates) {
+        const normName = tpl.name.trim().toLowerCase();
+        if (seenTemplateNames.has(normName)) {
+          throw new B4WorkError("VALIDATION", `Duplicate template name "${tpl.name.trim()}"`);
+        }
+        seenTemplateNames.add(normName);
+        const labelIds: string[] = [];
+        for (const rawName of tpl.labelNames ?? []) {
+          const norm = normalizeLabelName(rawName);
+          const resolvedId = newLabelIdByNorm.get(norm) ?? globalLabelIdByNorm.get(norm);
+          if (!resolvedId) {
+            throw new B4WorkError(
+              "VALIDATION",
+              `Template "${tpl.name}": there is no label called "${rawName}"`,
+            );
+          }
+          if (!labelIds.includes(resolvedId)) labelIds.push(resolvedId);
+        }
+        builtTemplates.push(
+          SpaceItemTemplateSchema.parse({
+            id: `tpl_${randomUUID().slice(0, 12)}`,
+            name: tpl.name,
+            title: tpl.title,
+            description: uncheckChecklistBoxes(tpl.description ?? ""),
+            priority: tpl.priority ?? "none",
+            labelIds,
+            subtasks: tpl.subtasks ?? [],
+          }),
+        );
+      }
+    }
+
+    // Validate optional agent instructions
+    const settings: Record<string, unknown> = {};
+    if (input.instructions !== undefined) {
+      const checked = SpaceAgentInstructionsSchema.parse(input.instructions);
+      const cleaned = checked.replace(/\r\n?/g, "\n").trim();
+      if (cleaned) settings.agentInstructions = cleaned;
+    }
+    if (builtTemplates.length > 0) {
+      settings.itemTemplates = builtTemplates;
+    }
+
+    const hasExtras = preparedLabels.length > 0 || preparedFields.length > 0;
+    const batchOpts: MutationOptions = hasExtras
+      ? { ...options, batchId: options.batchId ?? randomUUID() }
+      : options;
 
     ctx.conn.db
       .prepare(
         `INSERT INTO spaces
-          (id, slug, name, description, icon, color, template, repo_path, settings_json, version, deleted_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', 1, NULL, ?, ?)`,
+          (id, slug, name, description, icon, color, template, repo_path, position, settings_json, version, archived_at, deleted_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, NULL, ?, ?)`,
       )
-      .run(id, slug, input.name, description, icon, color, templateKey, repoPath, now, now);
-
-    const statusSpecs: InitialSpaceStatusSpec[] =
-      options.initialStatuses && options.initialStatuses.length > 0
-        ? options.initialStatuses.map((spec) => ({
-            group: spec.group,
-            name: spec.name,
-            color: spec.color ?? statusKind(spec.group).color,
-            isDefault: Boolean(spec.isDefault),
-          }))
-        : templateSpec.statuses.map((spec) => ({
-            group: spec.group,
-            name: spec.name,
-            color: spec.color,
-            isDefault: Boolean(spec.isDefault),
-          }));
-
-    if (!statusSpecs.some((spec) => isOpenGroup(spec.group))) {
-      statusSpecs.unshift({
-        group: "todo",
-        name: "To do",
-        color: statusKind("todo").color,
-        isDefault: true,
-      });
-    }
-    const defaultOpenIdx = statusSpecs.findIndex(
-      (spec) => spec.isDefault && isOpenGroup(spec.group),
-    );
-    const effectiveDefaultIdx =
-      defaultOpenIdx !== -1
-        ? defaultOpenIdx
-        : statusSpecs.findIndex((spec) => isOpenGroup(spec.group));
+      .run(
+        id,
+        slug,
+        input.name,
+        description,
+        icon,
+        color,
+        templateKey,
+        repoPath,
+        position,
+        JSON.stringify(settings),
+        now,
+        now,
+      );
 
     const statuses: Status[] = statusSpecs.map((spec, idx) => {
       const statusId = randomUUID();
-      const isDefault = idx === effectiveDefaultIdx;
-      const statusColor = spec.color ?? statusKind(spec.group).color;
       ctx.conn.db
         .prepare(
           `INSERT INTO statuses (id, space_id, "group", name, color, position, is_default)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(statusId, id, spec.group, spec.name, statusColor, idx, isDefault ? 1 : 0);
+        .run(statusId, id, spec.group, spec.name, spec.color, idx, spec.isDefault ? 1 : 0);
       return {
         id: statusId,
         spaceId: id,
         group: spec.group,
         name: spec.name,
-        color: statusColor,
+        color: spec.color,
         position: idx,
-        isDefault,
+        isDefault: spec.isDefault,
       };
     });
 
@@ -253,15 +489,17 @@ export function createSpace(
       color,
       template: templateKey,
       repoPath,
-      settings: {},
+      position,
+      settings,
       version: 1,
+      archivedAt: null,
       deletedAt: null,
       createdAt: now,
       updatedAt: now,
     };
 
     ctx.recordEvent({
-      options,
+      options: batchOpts,
       action: "space.created",
       entityType: "space",
       entityId: id,
@@ -270,11 +508,35 @@ export function createSpace(
       patchAfter: space as unknown as Record<string, unknown>,
     });
 
+    for (const lbl of preparedLabels) {
+      createLabel(
+        ctx,
+        { spaceId: id, name: lbl.name, color: lbl.color },
+        { ...batchOpts, explicitId: lbl.id },
+      );
+    }
+
+    const fieldDefinitions: FieldDefinition[] = [];
+    if (preparedFields.length > 0) {
+      if (!ctx.isModuleEnabled("custom_fields", id)) {
+        setModuleConfig(ctx, "custom_fields", { spaceId: id, enabled: true }, batchOpts);
+      }
+      for (const field of preparedFields) {
+        fieldDefinitions.push(
+          createFieldDefinition(
+            ctx,
+            { spaceId: id, label: field.label, type: field.type, options: field.options },
+            batchOpts,
+          ),
+        );
+      }
+    }
+
     return {
       space,
       statuses,
       modules: ctx.listEffectiveModules(id),
-      fieldDefinitions: [],
+      fieldDefinitions,
       itemCount: 0,
     };
   });
@@ -360,9 +622,29 @@ export function updateSpace(
         patchAfter.repoPath = patch.repoPath;
       }
     }
+    if (patch.archivedAt !== undefined) {
+      if (options.actor?.type === "agent" && !options.humanApproved) {
+        throw new B4WorkError("FORBIDDEN", "Only a human user can archive or unarchive a Space");
+      }
+      if (patch.archivedAt !== existing.archivedAt) {
+        patchBefore.archivedAt = existing.archivedAt;
+        patchAfter.archivedAt = patch.archivedAt;
+      }
+    }
     if (patch.settings !== undefined) {
       if (options.actor?.type === "agent") {
-        throw new B4WorkError("FORBIDDEN", "Agents cannot modify Space settings or item templates");
+        if (!options.humanApproved) {
+          throw new B4WorkError(
+            "FORBIDDEN",
+            "Agents cannot modify Space settings or item templates",
+          );
+        }
+        const disallowedKeys = Object.keys(patch.settings).filter(
+          (k) => k !== "agentInstructions" && k !== "itemTemplates",
+        );
+        if (disallowedKeys.length > 0) {
+          throw new B4WorkError("FORBIDDEN", "Agents cannot modify these Space settings");
+        }
       }
       const next = Object.entries(SpaceSettingsPatchSchema.parse(patch.settings)).map(
         ([key, value]) => [key, readSetting(key, value)],
@@ -382,19 +664,163 @@ export function updateSpace(
     }
 
     const updated = applySpaceFieldMap(ctx, existing, patchAfter);
+    const changedKeys = Object.keys(patchAfter);
+    const summary =
+      changedKeys.length === 1 && changedKeys[0] === "archivedAt"
+        ? updated.archivedAt !== null
+          ? `Archived the Space "${updated.name}"`
+          : `Unarchived the Space "${updated.name}"`
+        : `Updated the Space "${updated.name}"`;
 
     ctx.recordEvent({
       options,
       action: "space.updated",
       entityType: "space",
       entityId: id,
-      summary: `Updated the Space "${updated.name}"`,
+      summary,
       patchBefore,
       patchAfter,
     });
 
     return updated;
   });
+}
+
+export function reorderSpaces(
+  ctx: CoreContext,
+  input: ReorderSpacesInput,
+  options: MutationOptions = {},
+): Space[] {
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can reorder Spaces");
+  }
+  const seen = new Set<string>();
+  for (const id of input.spaceIds) {
+    if (seen.has(id)) {
+      throw new B4WorkError("VALIDATION", `Duplicate Space ID in reorder list: ${id}`);
+    }
+    seen.add(id);
+  }
+
+  return ctx.conn.transaction(() => {
+    const allSpaces = listSpaces(ctx);
+    const byId = new Map(allSpaces.map((sp) => [sp.id, sp]));
+    for (const id of input.spaceIds) {
+      const sp = byId.get(id);
+      if (!sp) throw new B4WorkError("NOT_FOUND", `Space not found: ${id}`);
+      if (sp.archivedAt !== null) {
+        throw new B4WorkError("VALIDATION", `Cannot reorder archived Space "${sp.name}"`);
+      }
+    }
+
+    const activeIds = allSpaces.filter((sp) => sp.archivedAt === null).map((sp) => sp.id);
+    const orderedActiveIds = [...input.spaceIds, ...activeIds.filter((id) => !seen.has(id))];
+
+    // Assign dense slots 0..N-1 keeping archived Spaces at their current slot index so
+    // unarchiving a Space later returns it near where it lived without disturbing active drags.
+    let activeCursor = 0;
+    const nextOrder = allSpaces.map((sp) => {
+      if (sp.archivedAt !== null) return sp.id;
+      const nextId = orderedActiveIds[activeCursor] ?? sp.id;
+      activeCursor += 1;
+      return nextId;
+    });
+
+    const positionsBefore: Record<string, number> = {};
+    const positionsAfter: Record<string, number> = {};
+    for (let slot = 0; slot < nextOrder.length; slot += 1) {
+      const id = nextOrder[slot] as string;
+      const current = byId.get(id) as Space;
+      if (current.position !== slot) {
+        positionsBefore[id] = current.position;
+        positionsAfter[id] = slot;
+      }
+    }
+
+    const changedIds = Object.keys(positionsAfter);
+    if (changedIds.length === 0) {
+      return listSpaces(ctx, { includeArchived: false });
+    }
+
+    const now = ctx.nowIso();
+    const stmt = ctx.conn.db.prepare(
+      "UPDATE spaces SET position = ?, version = version + 1, updated_at = ? WHERE id = ?",
+    );
+    for (const id of changedIds) {
+      stmt.run(positionsAfter[id] as number, now, id);
+    }
+
+    const movedSpace =
+      input.movedSpaceId && Object.hasOwn(positionsAfter, input.movedSpaceId)
+        ? byId.get(input.movedSpaceId)
+        : undefined;
+    const summary = movedSpace ? `Moved the Space "${movedSpace.name}"` : "Reordered Spaces";
+
+    ctx.recordEvent({
+      options,
+      action: "spaces.reordered",
+      entityType: "spaces",
+      entityId: "order",
+      summary,
+      patchBefore: { positions: positionsBefore },
+      patchAfter: { positions: positionsAfter },
+    });
+
+    return listSpaces(ctx, { includeArchived: false });
+  });
+}
+
+export function applySpacesOrderPatchReverse(
+  ctx: CoreContext,
+  patchBefore: Record<string, unknown> | null,
+  patchAfter: Record<string, unknown> | null,
+): void {
+  const beforePos =
+    patchBefore?.positions && typeof patchBefore.positions === "object"
+      ? (patchBefore.positions as Record<string, unknown>)
+      : null;
+  const afterPos =
+    patchAfter?.positions && typeof patchAfter.positions === "object"
+      ? (patchAfter.positions as Record<string, unknown>)
+      : null;
+  if (!beforePos || !afterPos) {
+    throw new B4WorkError(
+      "VALIDATION",
+      "Can't undo this: this Space order change was saved without the previous order.",
+    );
+  }
+
+  const ids = Object.keys(beforePos);
+  if (ids.length === 0) return;
+
+  for (const id of ids) {
+    const current = getSpaceRaw(ctx, id);
+    if (!current || current.deletedAt !== null) {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't undo this: one of those Spaces is in the Trash. Restore it first.",
+      );
+    }
+    const expectedAfter = afterPos[id];
+    if (typeof expectedAfter === "number" && current.position !== expectedAfter) {
+      throw new B4WorkError(
+        "CONFLICT",
+        "Can't undo this: the order of Spaces was changed again later. Undo that first.",
+        { field: "position", entityTitle: current.name },
+      );
+    }
+  }
+
+  const now = ctx.nowIso();
+  const stmt = ctx.conn.db.prepare(
+    "UPDATE spaces SET position = ?, version = version + 1, updated_at = ? WHERE id = ?",
+  );
+  for (const id of ids) {
+    const targetPos = beforePos[id];
+    if (typeof targetPos === "number" && Number.isInteger(targetPos) && targetPos >= 0) {
+      stmt.run(targetPos, now, id);
+    }
+  }
 }
 
 export function getSpaceDeleteInfo(ctx: CoreContext, id: string): SpaceDeleteInfo {
@@ -426,6 +852,24 @@ export function getSpaceDeleteInfo(ctx: CoreContext, id: string): SpaceDeleteInf
     item_count: number;
   }>;
 
+  const completedRow = ctx.conn.db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM items
+       WHERE space_id = ? AND deleted_at IS NULL AND completed_at IS NOT NULL`,
+    )
+    .get(id) as { cnt: number };
+  const focusRow = ctx.conn.db
+    .prepare(
+      `SELECT COALESCE(SUM(f.actual_minutes), 0) AS minutes
+       FROM focus_sessions f
+       LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
+       WHERE f.deleted_at IS NULL
+         AND f.status = 'completed'
+         AND COALESCE(i.space_id, f.space_id) = ?`,
+    )
+    .get(id) as { minutes: number };
+
   return {
     externalLinkedPages: rows
       .map((row) => ({
@@ -444,6 +888,8 @@ export function getSpaceDeleteInfo(ctx: CoreContext, id: string): SpaceDeleteInf
               ? 1
               : 0),
       ),
+    completedItemsCount: Number(completedRow.cnt ?? 0),
+    focusMinutes: Number(focusRow.minutes ?? 0),
   };
 }
 
@@ -489,7 +935,7 @@ export function applySpaceFieldMap(
     .prepare(
       `UPDATE spaces
        SET name = ?, description = ?, icon = ?, color = ?, repo_path = ?,
-           settings_json = ?, deleted_at = ?, version = ?, updated_at = ?
+           position = ?, settings_json = ?, archived_at = ?, deleted_at = ?, version = ?, updated_at = ?
        WHERE id = ?`,
     )
     .run(
@@ -498,7 +944,9 @@ export function applySpaceFieldMap(
       updated.icon,
       updated.color,
       updated.repoPath,
+      updated.position,
       JSON.stringify(updated.settings),
+      updated.archivedAt,
       updated.deletedAt,
       updated.version,
       updated.updatedAt,
@@ -539,7 +987,7 @@ export function createSpaceItemTemplate(
   input: CreateSpaceItemTemplateInput,
   options: MutationOptions = {},
 ): { template: SpaceItemTemplate; space: Space } {
-  if (options.actor?.type === "agent") {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
     throw new B4WorkError("FORBIDDEN", "Only a human user may create Space item templates");
   }
   return ctx.conn.transaction(() => {
@@ -576,7 +1024,7 @@ export function updateSpaceItemTemplate(
   input: UpdateSpaceItemTemplateInput,
   options: MutationOptions = {},
 ): { template: SpaceItemTemplate; space: Space } {
-  if (options.actor?.type === "agent") {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
     throw new B4WorkError("FORBIDDEN", "Only a human user may update Space item templates");
   }
   return ctx.conn.transaction(() => {
@@ -615,7 +1063,7 @@ export function deleteSpaceItemTemplate(
   templateId: string,
   options: MutationOptions = {},
 ): { deleted: true; space: Space } {
-  if (options.actor?.type === "agent") {
+  if (options.actor?.type === "agent" && !options.humanApproved) {
     throw new B4WorkError("FORBIDDEN", "Only a human user may delete Space item templates");
   }
   return ctx.conn.transaction(() => {

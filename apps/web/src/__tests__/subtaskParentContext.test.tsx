@@ -285,7 +285,7 @@ describe("Subtasks show their parent and Space filters/search find them (#146)",
     await api.updateItem(museumHelpers.id, { priority: "high" });
     await api.updateItem(tennisHelpers.id, { priority: "urgent" });
     showAt("/activity", <HistoryView modules={bootstrap.modules} />);
-    const updatedBookHelpers = await screen.findAllByText('Updated "Book helpers"');
+    const updatedBookHelpers = await screen.findAllByText('Changed "Book helpers"');
     const rows = updatedBookHelpers.map((el) => el.closest("li")?.textContent ?? "");
     expect(rows.some((text) => text.includes("Museum event"))).toBe(true);
     expect(rows.some((text) => text.includes("Tennis club event"))).toBe(true);

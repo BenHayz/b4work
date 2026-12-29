@@ -1,4 +1,5 @@
 import type { Cycle } from "@b4work/contracts";
+import { describeRecentCyclePace } from "@b4work/contracts/cycles";
 import { formatDateRange } from "@b4work/contracts/date";
 import { countOf } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,6 +26,7 @@ const SAME_CYCLE = "same";
 export function FinishCycleDialog(props: {
   cycle: Pick<Cycle, "id" | "spaceId" | "name">;
   openItems: number;
+  paceHint?: string | null;
   /** Gets the cycle that the items are in now, if there is one. */
   onFinished?: (nextId: string | undefined) => void;
   onClose: () => void;
@@ -40,6 +42,15 @@ export function FinishCycleDialog(props: {
     queryFn: () => api.listCycles(spaceId),
   });
   const cycles = (data?.cycles ?? []).map(({ cycle }) => cycle);
+  const recentPace =
+    props.paceHint ??
+    describeRecentCyclePace(
+      (data?.cycles ?? []).map(({ cycle, totalItems, completedItems }) => ({
+        status: cycle.status,
+        totalItems,
+        completedItems,
+      })),
+    );
   const others = cycles.filter(
     (cycle) => cycle.id !== id && (cycle.status === "active" || cycle.status === "upcoming"),
   );
@@ -155,7 +166,10 @@ export function FinishCycleDialog(props: {
                 NEW_CYCLE,
                 `Move ${them} to a new cycle`,
                 undefined,
-                <CycleFields draft={draft} onChange={setTyped} />,
+                <>
+                  {recentPace && <p className="text-xs text-ink-secondary">{recentPace}</p>}
+                  <CycleFields draft={draft} onChange={setTyped} />
+                </>,
               )}
             {option(NO_CYCLE, `Take ${them} out of the cycle`)}
             {option(SAME_CYCLE, `Leave ${them} in it`)}

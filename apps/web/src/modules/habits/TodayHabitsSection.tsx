@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { api } from "../../lib/api.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import { LoadError } from "../../ui/LoadError.tsx";
 import type { TodaySectionProps } from "../types.ts";
 import { HabitChecks } from "./HabitChecks.tsx";
@@ -26,7 +27,9 @@ export default function TodayHabitsSection({ dateKey, bootstrap }: TodaySectionP
 
   if (data.habits.length === 0) {
     // Habits can be switched on in some Spaces only
-    const space = bootstrap.spaces.find((entry) => isModuleOn(entry, "habits"))?.space;
+    const space = activeSpaces(bootstrap.spaces).find((entry) =>
+      isModuleOn(entry, "habits"),
+    )?.space;
     return (
       <p className="text-sm text-ink-secondary">
         No habits yet.{" "}

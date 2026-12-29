@@ -91,6 +91,7 @@ export function addSample(ctx: CoreContext, options: MutationOptions = {}): AddS
       priorities: [],
       waitingOn: [],
       labelIds: [quickWin],
+      cycleIds: [],
       dueWindow: "any",
       blockedState: "all",
       showCompleted: false,

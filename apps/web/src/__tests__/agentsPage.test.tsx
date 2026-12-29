@@ -841,24 +841,17 @@ describe("the Agents page", () => {
         (await card("Add a task")).getByRole("button", { name: "Auto-approve: Add a task" }),
       );
       const dialog = within(screen.getByRole("dialog", { name: "Approve requests like this?" }));
-      const sentence = () => dialog.getByText(/, B4Work says yes for you\.$/).textContent;
-      expect(sentence()).toBe("When Codex asks to add items in Website, B4Work says yes for you.");
+      const sentence = () => dialog.getByText(/ without asking\.$/).textContent;
+      expect(sentence()).toBe("Codex may add items in Website without asking.");
       expect(
         dialog.getByText(
-          /^Agents can add, change, finish and archive things without asking, and you can undo all of that under What agents did\. Deleting and requests based on text from outside/,
+          /Deleting, finishing or archiving items, overwriting existing descriptions or pages, new or changed labels, habits, cycles, custom fields and Spaces, changes to more than 25 items, and requests based on text from outside/,
         ),
       ).toBeTruthy();
-      expect(
-        dialog.queryByText(/before something gets deleted, finished or overwritten/),
-      ).toBeNull();
       fireEvent.change(dialog.getByLabelText("Who"), { target: { value: "" } });
-      expect(sentence()).toBe(
-        "When any agent asks to add items in Website, B4Work says yes for you.",
-      );
+      expect(sentence()).toBe("Agents may add items in Website without asking.");
       fireEvent.change(dialog.getByLabelText("Where"), { target: { value: "" } });
-      expect(sentence()).toBe(
-        "When any agent asks to add items anywhere, B4Work says yes for you.",
-      );
+      expect(sentence()).toBe("Agents may add items anywhere without asking.");
 
       const allow = dialog.getByRole<HTMLButtonElement>("button", {
         name: "Auto-approve and approve",
@@ -873,7 +866,7 @@ describe("the Agents page", () => {
       fireEvent.click(allow);
       await screen.findByText('Approved "Add a task"');
       expect(create).toHaveBeenCalledWith({
-        name: "When any agent asks to add items anywhere",
+        name: "Agents may add items anywhere without asking",
         commandId: "items.create",
         actorId: null,
         spaceId: null,
@@ -888,7 +881,9 @@ describe("the Agents page", () => {
       harmlessIds = ["Add a task"];
       rules = [makeRule("tasks", { spaceId: "site" })];
       showPage();
-      await screen.findByRole("switch", { name: "When any agent asks to add items in Website" });
+      await screen.findByRole("switch", {
+        name: "Agents may add items in Website without asking",
+      });
       expect((await card("Add a task")).queryByText("Auto-approve…")).toBeNull();
     });
 
@@ -916,8 +911,8 @@ describe("the Agents page", () => {
     it("says how much a rule was used, and changes or removes it", async () => {
       rules = [
         makeRule("tasks", { spaceId: "site", actorId: "codex" }),
-        makeRule("ideas", { commandId: "intake.capture", maxPerHour: 5 }),
-        makeRule("sort", { commandId: "intake.triage", maxPerHour: 1 }),
+        makeRule("daily", { commandId: "pages.upsert_daily_log", maxPerHour: 5 }),
+        makeRule("habits", { commandId: "habits.log", maxPerHour: 1 }),
       ];
       vi.mocked(api.listStandingOrders).mockImplementation(async () => ({
         standingOrders: rules,
@@ -928,7 +923,7 @@ describe("the Agents page", () => {
             totalApproved: 12,
             lastTriggeredAt: "2026-12-22T09:00:00.000Z",
           },
-          ideas: {
+          daily: {
             lastHourCount: 5,
             last24hCount: 5,
             totalApproved: 5,
@@ -956,17 +951,19 @@ describe("the Agents page", () => {
       ).toBeTruthy();
 
       fireEvent.click(
-        allowed.getByRole("switch", { name: "When any agent asks to add things to Intake" }),
+        allowed.getByRole("switch", {
+          name: "Agents may add to the daily log without asking",
+        }),
       );
       await allowed.findByText("Off, so B4Work asks you");
 
-      click("Change: When Codex asks to add items in Website");
+      click("Change: Codex may add items in Website without asking");
       const dialog = within(screen.getByRole("dialog", { name: "Change auto-approval rule" }));
       fireEvent.change(dialog.getByLabelText("Where"), { target: { value: "" } });
       fireEvent.click(dialog.getByRole("button", { name: "Save" }));
-      await allowed.findByText("When Codex asks to add items anywhere");
+      await allowed.findByText("Codex may add items anywhere without asking");
       expect(update).toHaveBeenLastCalledWith("tasks", {
-        name: "When Codex asks to add items anywhere",
+        name: "Codex may add items anywhere without asking",
         commandId: "items.create",
         actorId: "codex",
         spaceId: null,
@@ -974,7 +971,7 @@ describe("the Agents page", () => {
         enabled: true,
       });
 
-      click("Remove: When any agent asks to sort what is in Intake into any Space");
+      click("Remove: Agents may check off habits anywhere without asking");
       await waitFor(() => expect(allowed.getAllByRole("switch")).toHaveLength(2));
     });
   });
@@ -1203,7 +1200,7 @@ describe("the Agents page", () => {
       showPage();
       await screen.findByText("Nothing needs you right now.");
       expect(screen.getByText(/^Nothing right now\. To give an item to an agent, /)).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Undo all: Added the invoices" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Undo: Added the invoices" })).toBeTruthy();
       expect(screen.getByRole("link", { name: "Connect an agent" })).toBeTruthy();
       expect(screen.queryByText("Approved for you")).toBeNull();
     });
@@ -1239,6 +1236,231 @@ describe("the Agents page", () => {
       );
       expect(api.listBatches).toHaveBeenCalledWith(expect.objectContaining({ spaceId: "site" }));
       expect(api.listStandingOrders).toHaveBeenCalledWith({ spaceId: "site", includeGlobal: true });
+    });
+
+    it("lets the user untick, rename, and reschedule steps in a plan approval card before approving (#138)", async () => {
+      requests = [
+        makeRequest("Plan the opening party", {
+          commandId: "items.create_plan",
+          payload: {
+            items: [
+              { key: "guests", spaceId: "site", title: "Guest list", scheduledFor: "2026-03-18" },
+              {
+                key: "invites",
+                spaceId: "site",
+                title: "Send invitations",
+                scheduledFor: "2026-03-24",
+                blockedByKeys: ["guests"],
+                subtasks: [
+                  { key: "text", title: "Write the text" },
+                  { key: "posters", title: "Print posters" },
+                ],
+              },
+              { key: "band", spaceId: "site", title: "Hire a band", scheduledFor: "2026-03-25" },
+            ],
+          },
+        }),
+      ];
+      diffs = {
+        "Plan the opening party": {
+          entityType: "item",
+          entityId: null,
+          entityTitle: "5 items",
+          action: "create",
+          fields: [],
+          plan: {
+            spaceName: "Website",
+            totalItems: 5,
+            items: [
+              {
+                key: "guests",
+                title: "Guest list",
+                spaceName: "Website",
+                statusName: "Todo",
+                priority: null,
+                scheduledFor: "2026-03-18",
+                dueOn: null,
+                blockedByKeys: [],
+                existingBlockedByTitles: [],
+                subtasks: [],
+              },
+              {
+                key: "invites",
+                title: "Send invitations",
+                spaceName: "Website",
+                statusName: "Todo",
+                priority: "high",
+                scheduledFor: "2026-03-24",
+                dueOn: null,
+                blockedByKeys: ["guests"],
+                existingBlockedByTitles: [],
+                subtasks: [
+                  {
+                    key: "text",
+                    title: "Write the text",
+                    priority: null,
+                    scheduledFor: null,
+                    dueOn: null,
+                    blockedByKeys: [],
+                    existingBlockedByTitles: [],
+                  },
+                  {
+                    key: "posters",
+                    title: "Print posters",
+                    priority: null,
+                    scheduledFor: null,
+                    dueOn: null,
+                    blockedByKeys: [],
+                    existingBlockedByTitles: [],
+                  },
+                ],
+              },
+              {
+                key: "band",
+                title: "Hire a band",
+                spaceName: "Website",
+                statusName: "Todo",
+                priority: null,
+                scheduledFor: "2026-03-25",
+                dueOn: null,
+                blockedByKeys: [],
+                existingBlockedByTitles: [],
+                subtasks: [],
+              },
+            ],
+          },
+        },
+      };
+      vi.mocked(api.approveProposal).mockResolvedValue({
+        proposal: makeRequest("Plan the opening party", { status: "executed" }),
+        result: { addedCount: 3, proposedCount: 5 },
+        batchId: "batch-plan",
+        addedCount: 3,
+        proposedCount: 5,
+      });
+
+      showPage();
+      const planCard = await card("Plan the opening party");
+      expect(planCard.getByText("Adds a plan of 5 items in Website")).toBeTruthy();
+      expect(
+        planCard.getByText(
+          (_, element) => element?.tagName === "SPAN" && element.textContent === "after Guest list",
+        ),
+      ).toBeTruthy();
+      expect(
+        planCard.getByRole("button", { name: "Approve: Plan the opening party" }).textContent,
+      ).toBe("Add 5 items");
+
+      // Rename step 1 and verify "after ..." updates live
+      fireEvent.change(planCard.getByRole("textbox", { name: "Title for step 1" }), {
+        target: { value: "Finalize guest list" },
+      });
+      expect(
+        planCard.getByText(
+          (_, element) =>
+            element?.tagName === "SPAN" && element.textContent === "after Finalize guest list",
+        ),
+      ).toBeTruthy();
+
+      // Untick "Hire a band" and subtask "Print posters" -> button says "Add 3 of 5 items"
+      fireEvent.click(planCard.getByRole("checkbox", { name: "Include step 3: Hire a band" }));
+      fireEvent.click(planCard.getByRole("checkbox", { name: "Include subtask: Print posters" }));
+      expect(
+        planCard.getByRole("button", { name: "Approve: Plan the opening party" }).textContent,
+      ).toBe("Add 3 of 5 items");
+
+      // Reschedule "Send invitations" to March 20
+      const dayInput = planCard.getByLabelText("Day for Send invitations") as HTMLInputElement;
+      fireEvent.change(dayInput, { target: { value: "2026-03-20" } });
+
+      fireEvent.click(planCard.getByRole("button", { name: "Approve: Plan the opening party" }));
+      await waitFor(() =>
+        expect(api.approveProposal).toHaveBeenCalledWith("Plan the opening party", {
+          planEdits: [
+            { key: "guests", title: "Finalize guest list" },
+            { key: "invites", scheduledFor: "2026-03-20" },
+            { key: "posters", included: false },
+            { key: "band", included: false },
+          ],
+        }),
+      );
+      await screen.findByText("Added 3 of 5 items");
+    });
+
+    it("shows one-card Space setup summary and full unclipped instructions without raw JSON dump (#147)", async () => {
+      const fullInstructions =
+        "In Catering you may draft menus and texts, but never change a price without asking.\nAlways keep guest counts up to date.";
+      requests = [
+        makeRequest("Set up Catering", {
+          commandId: "spaces.create",
+          payload: {
+            name: "Catering",
+            statuses: [
+              { name: "Inquiry", group: "backlog" },
+              { name: "Offer sent", group: "todo" },
+              { name: "Booked", group: "in_progress" },
+              { name: "Done", group: "done" },
+              { name: "Canceled", group: "canceled" },
+            ],
+            fields: [
+              { label: "Guests", type: "number" },
+              { label: "Location", type: "text" },
+            ],
+            templates: [{ name: "Catering event", title: "Event", subtasks: ["Step 1", "Step 2"] }],
+            instructions: fullInstructions,
+          },
+        }),
+      ];
+      diffs = {
+        "Set up Catering": {
+          entityType: "space",
+          entityId: null,
+          entityTitle: "Catering",
+          entityScope:
+            ", with 5 statuses, 2 fields, a template with 2 steps and instructions for agents",
+          action: "create",
+          fields: [
+            {
+              field: "statuses",
+              label: "Statuses",
+              before: null,
+              after: "Inquiry, Offer sent, Booked, Done, Canceled",
+            },
+            {
+              field: "fields",
+              label: "Custom fields",
+              before: null,
+              after: "Guests (number), Location (text)",
+            },
+            {
+              field: "instructions",
+              label: "Instructions for agents",
+              before: null,
+              after: "In Catering you may draft menus...",
+            },
+          ],
+          fullTexts: [
+            {
+              field: "instructions",
+              label: "Instructions for agents",
+              caption: "Every agent in this Space will follow these instructions.",
+              text: fullInstructions,
+            },
+          ],
+        },
+      };
+
+      showPage();
+      const setupCard = await card("Set up Catering");
+      expect(
+        setupCard.getByText(/Adds the Space "Catering", with 5 statuses, 2 fields/),
+      ).toBeTruthy();
+      expect(setupCard.getByText(fullInstructions, { normalizer: (text) => text })).toBeTruthy();
+      expect(
+        setupCard.getByText("Every agent in this Space will follow these instructions."),
+      ).toBeTruthy();
+      // Raw JSON stays tucked behind Show everything
+      expect(setupCard.queryByText("statuses")).toBeNull();
     });
   });
 });

@@ -135,7 +135,11 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
     space: {
       summary: "How a Space is doing, and what is next in it",
       usage: ["<name>"],
-      options: JSON_OUTPUT,
+      options: {
+        "--archive": "Put this Space away (keeps its work in Metrics and search)",
+        "--unarchive": "Bring an archived Space back to the sidebar",
+        ...JSON_OUTPUT,
+      },
     },
     cycles: {
       summary: "Your cycles, and how far each one is",
@@ -251,7 +255,13 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
     backup: {
       summary: "Make, list, check and restore backups",
       usage: ["", "list", "verify <file>", "restore <file>"],
-      options: { "--force": "Restore although B4Work seems to be running", ...JSON_OUTPUT },
+      options: {
+        "--password-file <file>":
+          "A file with the backup password, when checking or restoring an encrypted copy",
+        "--password-stdin": "Read the backup password from standard input",
+        "--force": "Restore although B4Work seems to be running",
+        ...JSON_OUTPUT,
+      },
     },
     export: {
       summary: "Save everything as JSON or Markdown",

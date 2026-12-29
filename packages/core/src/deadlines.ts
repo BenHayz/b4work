@@ -60,7 +60,7 @@ export function listDueItems(ctx: CoreContext, todayKey: string, throughKey: str
          AND i.completed_at IS NULL
          AND i.due_at IS NOT NULL
          AND i.due_at < ?
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
        ORDER BY i.due_at ASC, i.position ASC`,
     )

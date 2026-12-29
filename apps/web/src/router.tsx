@@ -30,6 +30,7 @@ import { lazyRetry } from "./lib/lazyRetry.tsx";
 import { isModuleOn } from "./lib/modules.ts";
 import { queryKeys } from "./lib/queryKeys.ts";
 import { rememberOpened } from "./lib/recentlyOpened.ts";
+import { activeSpaces } from "./lib/spaces.ts";
 import { useFirstStepOpened } from "./lib/useFirstSteps.ts";
 import { reconnectLiveSync, useLiveSync } from "./lib/useLiveSync.ts";
 import { useNotifications } from "./lib/useNotifications.ts";
@@ -59,6 +60,9 @@ const LazySettingsView = lazyRetry(() =>
 const LazySpaceView = lazyRetry(() =>
   import("./shell/SpaceView.tsx").then((m) => ({ default: m.SpaceView })),
 );
+const LazyArchivedSpacesPage = lazyRetry(() =>
+  import("./shell/ArchivedSpacesPage.tsx").then((m) => ({ default: m.ArchivedSpacesPage })),
+);
 const LazySpaceSettingsPage = lazyRetry(() =>
   import("./space-settings/SpaceSettingsPage.tsx").then((m) => ({ default: m.SpaceSettingsPage })),
 );
@@ -81,6 +85,7 @@ export function preloadRouteViews(): void {
     LazyHelpView.preload(),
     LazySettingsView.preload(),
     LazySpaceView.preload(),
+    LazyArchivedSpacesPage.preload(),
     LazySpaceSettingsPage.preload(),
     LazyWeeklyReviewPage.preload(),
     LazyViewsPage.preload(),
@@ -117,6 +122,8 @@ export async function preloadInitialRoute(
       tasks.push(LazyWeeklyReviewPage.preload());
     } else if (pathname === "/settings" || pathname.startsWith("/settings/")) {
       tasks.push(LazySettingsView.preload());
+    } else if (pathname === "/spaces/archived") {
+      tasks.push(LazyArchivedSpacesPage.preload());
     } else if (/^\/s\/[^/]+\/settings(?:\/|$)/.test(pathname)) {
       tasks.push(LazySpaceSettingsPage.preload());
     } else if (/^\/s\/[^/]+\/?$/.test(pathname)) {
@@ -164,8 +171,11 @@ interface RootSearch {
   cycle?: string;
   habit?: string;
   habitDate?: string;
+  savedView?: string;
   date?: string;
   section?: string;
+  thread?: string;
+  batch?: string;
   capture?: string;
 }
 
@@ -474,7 +484,7 @@ function IndexRedirect() {
   if (todayEnabled) {
     return <Navigate to="/today" search={keepItem} replace />;
   }
-  const firstSpace = bootstrap.spaces[0];
+  const firstSpace = activeSpaces(bootstrap.spaces)[0];
   if (firstSpace) {
     return (
       <Navigate to="/s/$slug" params={{ slug: firstSpace.space.slug }} search={keepItem} replace />
@@ -558,7 +568,7 @@ function useLeaveSpace(): (spaceId: string) => void {
   const { bootstrap } = useShell();
   const navigate = useNavigate();
   return (spaceId) => {
-    const other = bootstrap.spaces.find(({ space }) => space.id !== spaceId);
+    const other = activeSpaces(bootstrap.spaces).find(({ space }) => space.id !== spaceId);
     void navigate({
       to: isModuleOn(bootstrap, "today")
         ? "/today"
@@ -569,6 +579,17 @@ function useLeaveSpace(): (spaceId: string) => void {
   };
 }
 
+function ArchivedSpacesRoutePage() {
+  const { bootstrap } = useShell();
+  return (
+    <ErrorBoundary label="Archived Spaces">
+      <Suspense fallback={<p className="text-sm text-ink-secondary">Loading archived Spaces...</p>}>
+        <LazyArchivedSpacesPage bootstrap={bootstrap} />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
 function SpaceRoutePage() {
   const { slug } = useParams({ from: "/s/$slug" });
   const search = useSearch({ from: "__root__" });
@@ -577,6 +598,19 @@ function SpaceRoutePage() {
   const leaveSpace = useLeaveSpace();
   const entry = bootstrap.spaces.find((s) => s.space.slug === slug);
   useFirstStepOpened(bootstrap, "open_space", entry !== undefined);
+  const handleSavedViewApplied = useCallback(
+    (switchToViewId?: string) => {
+      void navigate({
+        to: ".",
+        replace: true,
+        search: (prev: Record<string, unknown>) => {
+          const { savedView: _removedSavedView, ...rest } = prev;
+          return switchToViewId ? { ...rest, view: switchToViewId } : rest;
+        },
+      });
+    },
+    [navigate],
+  );
 
   if (!entry) return <SpaceNotFound />;
 
@@ -584,7 +618,14 @@ function SpaceRoutePage() {
     void navigate({
       to: ".",
       search: (prev: Record<string, unknown>) => {
-        const { cycle, habit, habitDate, date: _removedDate, ...rest } = prev;
+        const {
+          cycle,
+          habit,
+          habitDate,
+          date: _removedDate,
+          savedView: _removedSavedView,
+          ...rest
+        } = prev;
         return {
           ...rest,
           ...(viewId === "cycles" ? { cycle } : {}),
@@ -613,6 +654,8 @@ function SpaceRoutePage() {
           initialCycleId={search.cycle}
           initialHabitId={search.habit}
           initialHabitDate={search.habitDate}
+          initialSavedViewId={search.savedView}
+          onSavedViewApplied={handleSavedViewApplied}
           onChangeView={handleChangeView}
           onSpaceDeleted={() => leaveSpace(entry.space.id)}
           onOpenItem={openItem}
@@ -698,11 +741,16 @@ function HistoryRoutePage() {
   const { openPage } = useOpenPage({ bootstrap, spaceId: null });
   const search = useSearch({ from: "__root__" });
   return (
-    <ErrorBoundary resetKey={search.section ?? "all"} label="History">
+    <ErrorBoundary
+      resetKey={`${search.section ?? "all"}:${search.thread ?? ""}:${search.batch ?? ""}`}
+      label="History"
+    >
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading history...</p>}>
         <LazyHistoryView
           modules={bootstrap.modules}
           section={search.section}
+          threadId={search.thread}
+          batchId={search.batch}
           onOpenItem={openItem}
           onOpenPage={(id, spaceId) => openPage({ id, spaceId: spaceId ?? null })}
         />
@@ -794,12 +842,19 @@ const rootRoute = createRootRoute({
       typeof search.habitDate === "string" && isValidCalendarDateKey(search.habitDate)
         ? search.habitDate
         : undefined,
+    savedView:
+      typeof search.savedView === "string" && search.savedView.length > 0
+        ? search.savedView
+        : undefined,
     date:
       typeof search.date === "string" && isValidCalendarDateKey(search.date)
         ? search.date
         : undefined,
     section:
       typeof search.section === "string" && search.section.length > 0 ? search.section : undefined,
+    thread:
+      typeof search.thread === "string" && search.thread.length > 0 ? search.thread : undefined,
+    batch: typeof search.batch === "string" && search.batch.length > 0 ? search.batch : undefined,
     // `?capture=42` arrives as a number
     capture: search.capture === undefined ? undefined : String(search.capture),
   }),
@@ -866,6 +921,12 @@ const spaceRoute = createRoute({
   component: SpaceRoutePage,
 });
 
+const archivedSpacesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/spaces/archived",
+  component: ArchivedSpacesRoutePage,
+});
+
 const spaceSettingsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/s/$slug/settings",
@@ -900,6 +961,7 @@ const routeTree = rootRoute.addChildren([
   historyRoute,
   viewsRoute,
   reviewRoute,
+  archivedSpacesRoute,
   spaceRoute,
   spaceSettingsRoute,
   spaceSettingsSectionRoute,

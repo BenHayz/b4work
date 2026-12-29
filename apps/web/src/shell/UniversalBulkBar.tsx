@@ -22,6 +22,7 @@ import { isDuplicateGlobalLabel } from "../lib/labels.ts";
 import { formatDetachedFromParents, formatStayedBehind } from "../lib/moveToast.ts";
 import { PRIORITIES } from "../lib/priority.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { activeSpaces } from "../lib/spaces.ts";
 import { TIMES_OF_DAY, type TimeOfDay, timeInWords, toDaySlot } from "../lib/timeOfDay.ts";
 import { useToast } from "../lib/toast.tsx";
 import { useCompleteOpenSubtasks } from "../lib/useCompleteOpenSubtasks.ts";
@@ -238,7 +239,9 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
   const change = (patch: BulkUpdateItemPatch, message: string) => update.mutate({ patch, message });
   const schedule = (dateKey: string) =>
     change({ scheduledFor: dateKey }, `Scheduled for ${dayInWords(dateKey, todayKey)}`);
-  const otherSpaces = props.spaces.filter((s) => s.space.id !== sharedSpace?.space.id);
+  const otherSpaces = activeSpaces(props.spaces).filter(
+    (s) => s.space.id !== sharedSpace?.space.id,
+  );
   const cycles = (cyclesQuery.data?.cycles ?? []).filter(
     ({ cycle }) => cycle.status !== "completed",
   );

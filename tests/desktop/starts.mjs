@@ -44,12 +44,19 @@ test("the app starts B4Work, and again after it stopped", async (t) => {
 
 test("the app asks nothing when B4Work is only away for a moment", async (t) => {
   let isAway = true;
+  let loaded = false;
   const standIn = await startStandIn(t, (request, response) => {
     if (isAway) request.socket.destroy();
-    else response.setHeader("content-type", "text/html").end("B4Work");
+    else {
+      response.setHeader("content-type", "text/html").end("B4Work");
+      loaded = true;
+    }
     isAway = false;
   });
-  const { asked } = await startDesktop(standIn);
+  const { asked, pageAt } = await startDesktop(standIn);
+  await until("B4Work loads on retry", () => loaded);
+  const main = await pageAt("/");
+  await main.getByText("B4Work").waitFor();
   assert.equal(isAway, false);
   assert.deepEqual(await asked(), []);
 });

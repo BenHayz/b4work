@@ -68,9 +68,20 @@ export function useThingEntries(props: {
   }
 
   function toEntry(result: SearchResult, find?: string): Entry {
-    const { entityType, id, title, snippet, spaceId, completed, archived, waitingOn } = result;
+    const {
+      entityType,
+      id,
+      title,
+      snippet,
+      spaceId,
+      completed,
+      archived,
+      spaceArchived,
+      waitingOn,
+    } = result;
     const space = bootstrap.spaces.find((entry) => entry.space.id === spaceId)?.space;
-    const isOpenItem = entityType === "item" && !completed && !archived;
+    const isInArchivedSpace = Boolean(spaceArchived || space?.archivedAt);
+    const isOpenItem = entityType === "item" && !completed && !archived && !isInArchivedSpace;
     const isPlanned = result.scheduledFor === todayKey && waitingOn !== "date";
     return {
       id: `${entityType}:${id}`,
@@ -93,7 +104,7 @@ export function useThingEntries(props: {
         : undefined,
       badges: (
         <>
-          {archived && <Badge>Archived</Badge>}
+          {(archived || isInArchivedSpace) && <Badge>Archived</Badge>}
           {isOpenItem && (result.priority === "urgent" || result.priority === "high") && (
             <PriorityBadge priority={result.priority} />
           )}

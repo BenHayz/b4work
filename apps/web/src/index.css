@@ -405,6 +405,17 @@ dialog,
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-warning) 35%, transparent);
 }
 
+/* Marks matches for interactive Find & replace inside pages and item notes */
+.b4-find-match {
+  border-radius: 0.15rem;
+  background-color: color-mix(in srgb, var(--color-warning) 28%, transparent);
+}
+.b4-find-match-current {
+  background-color: color-mix(in srgb, var(--color-warning) 62%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-warning) 62%, transparent);
+  color: var(--color-ink-primary);
+}
+
 @media (forced-colors: active) {
   :root {
     --color-picture-backdrop: transparent;
@@ -415,8 +426,15 @@ dialog,
     outline-offset: 2px;
   }
 
-  .b4-search-hit {
+  .b4-search-hit,
+  .b4-find-match {
     background-color: Mark;
     color: MarkText;
+  }
+
+  .b4-find-match-current {
+    background-color: Highlight;
+    color: HighlightText;
+    outline: 2px solid Highlight;
   }
 }
