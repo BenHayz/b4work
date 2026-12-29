@@ -171,7 +171,15 @@ describe("repeating requests", () => {
       fields: { target: "2027-02-01", last: "2026-12-15" },
     });
 
-    const notADate = createRequest({ fields: { arrived: "2026-02-31" } });
+    expect(() => createRequest({ fields: { arrived: "2026-02-31" } })).toThrow(
+      '"arrived" is a date, such as 2026-12-24.',
+    );
+
+    // A legacy item whose stored arrival date isn't a valid calendar date still heals to today on complete.
+    const notADate = createRequest();
+    core.conn.db
+      .prepare("UPDATE items SET fields_json = ? WHERE id = ?")
+      .run(JSON.stringify({ ...notADate.fields, arrived: "2026-02-31" }), notADate.id);
     expect(complete(notADate.id).fields.arrived).toBe(today);
   });
 

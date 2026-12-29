@@ -216,6 +216,67 @@ describe("P1 daily-driver fixes (#95, #104, #75, #91)", () => {
       }
     });
 
+    it("clears parentId when moving a subtask whose parent is in Trash to another Space so restoring the parent never creates a cross-Space subtask", () => {
+      const core = new B4WorkCore(":memory:");
+      try {
+        const spA = core.createSpace({ name: "Space A", template: "project" });
+        const spB = core.createSpace({ name: "Space B", template: "project" });
+        const parent = core.createItem({ spaceId: spA.space.id, title: "Trashed parent" });
+        const sub = core.createItem({
+          spaceId: spA.space.id,
+          parentId: parent.id,
+          title: "Child subtask",
+        });
+
+        // Put parent in Trash while child remains active
+        core.conn.db
+          .prepare("UPDATE items SET deleted_at = ? WHERE id = ?")
+          .run(core.nowIso(), parent.id);
+
+        const effects = {
+          affectedSubtasks: 0,
+          detachedFromParentTitle: null as string | null,
+          archivedBecauseNoCanceledStatus: false,
+          openSubtaskIds: [] as string[],
+        };
+        const moved = core.updateItem(sub.id, { spaceId: spB.space.id }, { itemEffects: effects });
+        expect(moved.spaceId).toBe(spB.space.id);
+        expect(moved.parentId).toBeNull();
+        // Trashed parent should not be reported as an active detached parent title
+        expect(effects.detachedFromParentTitle).toBeNull();
+
+        // Restoring the parent later must not leave a cross-Space parent/subtask pair
+        core.restoreFromTrash({ entityType: "item", id: parent.id });
+        expect(core.getItem(parent.id)?.spaceId).toBe(spA.space.id);
+        expect(core.listSubtasks(parent.id)).toEqual([]);
+        expect(core.getItem(sub.id)?.parentId).toBeNull();
+        expect(core.getItem(sub.id)?.spaceId).toBe(spB.space.id);
+
+        // Contrast: moving a subtask whose parent IS active clears parentId AND sets detachedFromParentTitle
+        const activeParent = core.createItem({ spaceId: spA.space.id, title: "Active parent" });
+        const activeSub = core.createItem({
+          spaceId: spA.space.id,
+          parentId: activeParent.id,
+          title: "Active child",
+        });
+        const activeEffects = {
+          affectedSubtasks: 0,
+          detachedFromParentTitle: null as string | null,
+          archivedBecauseNoCanceledStatus: false,
+          openSubtaskIds: [] as string[],
+        };
+        const detached = core.updateItem(
+          activeSub.id,
+          { spaceId: spB.space.id },
+          { itemEffects: activeEffects },
+        );
+        expect(detached.parentId).toBeNull();
+        expect(activeEffects.detachedFromParentTitle).toBe("Active parent");
+      } finally {
+        core.close();
+      }
+    });
+
     it("migration core:13 repairs legacy subtasks stranded in a different Space from their parent", () => {
       const dir = makeTempDir("b4work-mig13-");
       const dbPath = join(dir, "state.sqlite");
