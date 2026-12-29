@@ -14,7 +14,6 @@ import type {
   SpaceWithMeta,
   WaitingOn,
 } from "../../packages/contracts/src/index.ts";
-import { getLocalDateKey } from "../../packages/contracts/src/index.ts";
 import { B4WorkCore } from "../../packages/core/src/index.ts";
 
 const DAYS = 730;
@@ -98,12 +97,19 @@ function makeRandom(seed: number) {
   };
 }
 
+function getUtcDateKey(date: Date): string {
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export function fillBigWorkspace(dbPath: string, itemCount = 10_000): Record<string, number> {
   const { chance, between, pick } = makeRandom(20_000);
   const end = new Date();
   let now = end;
   const core = new B4WorkCore(dbPath, { clock: () => now });
-  const today = () => getLocalDateKey(now);
+  const today = () => getUtcDateKey(now);
 
   const title = () => [pick(VERBS), pick(THINGS), pick(DETAILS)].filter(Boolean).join(" ");
   const text = (min: number, max: number) =>
@@ -114,7 +120,7 @@ export function fillBigWorkspace(dbPath: string, itemCount = 10_000): Record<str
   // The first day
   // -------------------------------------------------------------------------
 
-  now = new Date(end.getFullYear(), end.getMonth(), end.getDate() - DAYS, 8);
+  now = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate() - DAYS, 8));
   core.completeOnboarding({ presetId: "life_os", seedStarterSpaces: false });
   const globalLabels = ["Phone", "Errand", "Quick win", "Waiting", "Idea", "Money"].map((name) =>
     core.createLabel({ name }),
@@ -321,7 +327,7 @@ export function fillBigWorkspace(dbPath: string, itemCount = 10_000): Record<str
   }
 
   function spendDay(ago: number): void {
-    now = new Date(end.getFullYear(), end.getMonth(), end.getDate() - ago, 9);
+    now = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate() - ago, 9));
     startCycles(ago);
     const wanted = Math.round((itemCount * (DAYS - ago + 1)) / (DAYS + 1));
     while (created < wanted) addItem();

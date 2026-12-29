@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,6 +54,11 @@ describe("findPrivateInfo", () => {
       `home folder ${REAL_TILDE_HOME.slice(0, -10)}`,
     ],
     ["a private key", ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" "), "a private key"],
+    [
+      "a PGP private key block",
+      ["-----BEGIN PGP", "PRIVATE KEY BLOCK-----"].join(" "),
+      "a private key",
+    ],
     ["a GitHub token", GITHUB_TOKEN, "a GitHub token"],
     ["an AI provider key", `sk-ant-${"a1".repeat(20)}`, "an AI provider key"],
     ["a Stripe key", STRIPE_KEY, "a Stripe key"],
@@ -128,11 +133,21 @@ describe("isPrivateFile", () => {
     "secrets.yaml",
     "token.txt",
     "dump.sql",
+    "email.password",
+    "config/email.password",
+    "smtp.password",
+    ".password",
+    "backup.sqlite.enc",
+    "backups/2026-12-22.sqlite.enc",
+    "a1b2c3d4.b4work-enc",
+    "state.sqlite-journal",
   ])("refuses %s", (path) => expect(isPrivateFile(path)).toBe(true));
 
   it.each([
     ".env.example",
     "src/env.ts",
+    "src/password.ts",
+    "docs/email-password.md",
     "docs/tokens.md",
     "src/csv.ts",
     "package.json",
@@ -285,5 +300,33 @@ describe("the check itself", () => {
     const result = check(repo, join(lists, "words.txt"));
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('a.md:1: "acme widgets" from your private word list');
+  });
+
+  it("checks symlinks (including dangling symlinks) for private file names, paths, and targets", () => {
+    const { repo } = makeRepo({ "a.md": "Write to alex@example.com\n" });
+    symlinkSync("a.md", join(repo, "clean-link.md"));
+    expect(check(repo).status).toBe(0);
+
+    const lists = mkdtempSync(join(tmpdir(), "b4work-private-words-"));
+    folders.push(lists);
+    writeFileSync(join(lists, "words.txt"), "Acme Widgets\n");
+
+    symlinkSync("a.md", join(repo, "email.password"));
+    symlinkSync("a.md", join(repo, REAL_EMAIL));
+    symlinkSync(`${REAL_HOME}/notes.txt`, join(repo, "dangling-home-link"));
+    symlinkSync("../backup.sqlite.enc", join(repo, "backup-link"));
+    symlinkSync("../Acme Widgets/plan.md", join(repo, "client-link"));
+
+    const result = check(repo, join(lists, "words.txt"));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("email.password: data and key files don't belong in the repo");
+    expect(result.stderr).toContain(`${REAL_EMAIL}: email address ${REAL_EMAIL} (name)`);
+    expect(result.stderr).toContain(
+      `dangling-home-link: home folder ${REAL_HOME} (symlink target)`,
+    );
+    expect(result.stderr).toContain("backup-link: symlink target points to a private file");
+    expect(result.stderr).toContain(
+      'client-link: "Acme Widgets" from your private word list (symlink target)',
+    );
   });
 });
