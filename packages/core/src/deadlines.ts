@@ -48,7 +48,9 @@ export function isPutOff(
 ): boolean {
   const putOffOn = item.meta.putOffOn;
   if (typeof putOffOn !== "string" || !item.dueAt) return false;
-  const stillWaiting = item.scheduledFor ? item.scheduledFor > todayKey : item.waitingOn !== null;
+  const stillWaiting = item.scheduledFor
+    ? item.scheduledFor.slice(0, 10) > todayKey
+    : item.waitingOn !== null;
   if (!stillWaiting) return false;
   const dueKey = item.dueAt.slice(0, 10);
   const showingSince = dueKey <= todayKey ? dueKey : shiftDateKey(dueKey, -DUE_SOON_DAYS);

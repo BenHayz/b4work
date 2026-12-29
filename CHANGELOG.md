@@ -4,6 +4,10 @@ What's new for people who use B4Work, newest version first.
 
 ## Unreleased
 
+- **Sidebar pins, finished-cycle protection, MCP item/file reliability, and Space/Habit reorder live-sync fixes:**
+  - **Accurate sidebar pin caps and restore consistency:** hidden module-disabled pinned pages and agent views no longer count toward the 12-pin cap (preventing pin lockout when `pages` or `agents` is disabled or set to *Per Space*), and restoring or unarchiving a previously pinned item or re-enabling a module no longer silently drops active pins past 12 from the sidebar
+  - **Protected finished cycle snapshots:** calling `finishCycle` on an already-completed cycle now returns a `409 Conflict` error instead of overwriting its saved completion snapshot (`movedItems` and completion counts)
+  - **Reliable `b4work_list_items` status/No-Space filters and MCP file roots:** `b4work_list_items` now passes `statusGroup` for generic status kinds (`backlog`, `todo`, `in_progress`, `done`, `canceled`) so cross-Space queries include No-Space items and work past 100 statuses, supports `{ space: null, status: "todo" | "done" }` while cleanly rejecting Space-only statuses, cycles, projects, and Space-scoped labels on `space: null`; `b4work_add_file` now ignores malformed or non-local `file:` URIs from MCP client roots and returns clear messages when files vanish or can't be read; and live sync across open tabs now refreshes Space and Habit order on plural `"spaces"` and `"habits"` reorder events
 - **Core data-integrity fixes across custom fields, statuses, recurrence, subtasks, and daily logs:**
   - Unified typed custom-field validation across `createItem`, `updateItem`, `fields.set_values`, plans, proposals, and MCP so malformed values (`checkbox`, finite `number`, 1–5 `rating`, calendar `date`, `select` option, `url`, and `text`) are rejected consistently with `422` validation errors while preserving `null` clearing and stashed cross-Space values
   - Guarded all three status lifecycle buckets (`open`, `done`, and `canceled`) when changing a status's group while active items remain in it, preventing items from flipping silently between open and canceled

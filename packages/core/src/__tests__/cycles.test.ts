@@ -159,6 +159,43 @@ describe("Cycles", () => {
       expect(states()).toMatchObject({ "Sprint 12": "active" });
       expect(itemsIn(sprint)).toHaveLength(4);
     });
+
+    it("refuses to finish an already-completed cycle so its snapshot is never overwritten", () => {
+      const first = core.finishCycle(sprint.id, { moveOpenItemsTo: next.id });
+      const originalSummary = first.cycle.finishedSummary;
+      expect(originalSummary).toMatchObject({
+        totalItems: 3,
+        completedItems: 1,
+        canceledItems: 1,
+        movedItems: 2,
+        movedToCycleId: next.id,
+        movedToCycleName: next.name,
+      });
+
+      const eventsBefore = core.listEvents().length;
+      expect(() => core.finishCycle(sprint.id, {})).toThrowError(
+        expect.objectContaining({
+          code: "CONFLICT",
+          message: 'Cycle "Sprint 12" is already finished.',
+        }),
+      );
+      expect(() => core.finishCycle(sprint.id, { moveOpenItemsTo: null })).toThrowError(
+        expect.objectContaining({
+          code: "CONFLICT",
+          message: 'Cycle "Sprint 12" is already finished.',
+        }),
+      );
+
+      // Snapshot and event log remain completely untouched
+      expect(core.getCycle(sprint.id)?.finishedSummary).toEqual(originalSummary);
+      expect(core.listEvents()).toHaveLength(eventsBefore);
+
+      // Reopening the cycle explicitly allows finishing it again
+      core.updateCycle(sprint.id, { status: "active" });
+      const refinalized = core.finishCycle(sprint.id, {});
+      expect(refinalized.cycle.status).toBe("completed");
+      expect(refinalized.movedItems).toBe(0);
+    });
   });
 
   it("go on when a finished one gets a later end", () => {

@@ -32,6 +32,7 @@ export function getLastSseUserMutationSeq(): number {
 const BOOTSTRAP_SENSITIVE_ENTITIES = new Set([
   "item",
   "space",
+  "spaces",
   "project",
   "projects",
   "status",
@@ -269,10 +270,12 @@ export function useLiveSync(
         types.has("projects") ||
         types.has("cycle") ||
         types.has("habit") ||
+        types.has("habits") ||
         types.has("habit_entries") ||
         types.has("focus_session") ||
         types.has("proposal") ||
         types.has("space") ||
+        types.has("spaces") ||
         types.has("status") ||
         types.has("module") ||
         types.has("preset")
@@ -323,7 +326,7 @@ export function useLiveSync(
         reload(queryKeys.itemsPrefix);
         reload(queryKeys.todayPrefix);
       }
-      if (types.has("habit") || types.has("habit_entries") || hasWildcard) {
+      if (types.has("habit") || types.has("habits") || types.has("habit_entries") || hasWildcard) {
         reload(queryKeys.habitsPrefix);
         reload(queryKeys.metricsPrefix);
       }
@@ -381,7 +384,7 @@ export function useLiveSync(
       if (types.has("smart_view") || hasWildcard) {
         reload(queryKeys.smartViews());
       }
-      if (types.has("space") || hasWildcard) {
+      if (types.has("space") || types.has("spaces") || hasWildcard) {
         reload(queryKeys.spacesPrefix);
         reload(queryKeys.itemsPrefix);
         reload(queryKeys.todayPrefix);

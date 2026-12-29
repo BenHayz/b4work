@@ -48,18 +48,21 @@ export async function readRegularFileNoFollow(
     if (code === "ELOOP") {
       throw new Error(`Refusing to follow symbolic link at ${displayPath}.`);
     }
-    if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
-      const info = await stat(filePath).catch(() => null);
-      if (info && !info.isFile()) {
-        throw new Error(`There is no file at ${displayPath}.`);
+    if (code === "EPERM" || code === "EACCES") {
+      if (process.platform === "win32") {
+        const info = await stat(filePath).catch(() => null);
+        if (info && !info.isFile()) {
+          throw new Error(`There is no file at ${displayPath}.`);
+        }
       }
+      throw new Error(`Can't read the file at ${displayPath}.`);
     }
     throw err;
   }
 
   try {
-    const info = await handle.stat();
-    if (!info.isFile()) {
+    const info = await handle.stat().catch(() => null);
+    if (!info?.isFile()) {
       throw new Error(`There is no file at ${displayPath}.`);
     }
     if (info.size > maxBytes) {

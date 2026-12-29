@@ -91,14 +91,113 @@ function isAgentsVisibleForPins(ctx: CoreContext): boolean {
   return Boolean(mod && mod.globalMode !== "disabled");
 }
 
-function isSmartViewVisibleForPin(ctx: CoreContext, sv: SmartView): boolean {
+function isSmartViewVisibleForPin(
+  ctx: CoreContext,
+  sv: SmartView,
+  agentsVisible = isAgentsVisibleForPins(ctx),
+): boolean {
   if (sv.missingSpace) return false;
-  if (!isAgentsVisibleForPins(ctx)) {
+  if (!agentsVisible) {
     if (sv.filter.waitingOn.includes("agent") || sv.filter.hasAgentRef === true) {
       return false;
     }
   }
   return true;
+}
+
+interface PinVisibilityLookup {
+  spaceMap: ReadonlyMap<string, Space>;
+  smartViewMap: ReadonlyMap<string, SmartView> | null;
+  agentsVisible: boolean;
+}
+
+function buildPinVisibilityLookup(
+  ctx: CoreContext,
+  refs: readonly RawPinRef[],
+  spacesById?: ReadonlyMap<string, Space>,
+): PinVisibilityLookup {
+  const hasSpaceEntity = refs.some((r) => r.entityType === "item" || r.entityType === "page");
+  const spaceMap =
+    spacesById ??
+    (hasSpaceEntity
+      ? new Map<string, Space>(listSpaces(ctx).map((sp) => [sp.id, sp]))
+      : new Map<string, Space>());
+  const hasSmartViewRef = refs.some((r) => r.entityType === "smart_view");
+  const smartViewMap = hasSmartViewRef
+    ? new Map<string, SmartView>(listSmartViews(ctx).map((sv) => [sv.id, sv]))
+    : null;
+  const agentsVisible = hasSmartViewRef ? isAgentsVisibleForPins(ctx) : true;
+  return { spaceMap, smartViewMap, agentsVisible };
+}
+
+/**
+ * Single visibility + hydration predicate shared by `listHydratedPins` and `pruneDeadPinRefs`
+ * so module-disabled, archived, or deleted pins never consume active cap slots or diverge from
+ * what is shown in the sidebar.
+ */
+function hydratePinRef(
+  ctx: CoreContext,
+  ref: RawPinRef,
+  lookup: PinVisibilityLookup,
+): PinnedEntry | null {
+  if (ref.entityType === "item") {
+    const item = ctx.getItem(ref.id);
+    if (!item || item.archivedAt !== null) return null;
+    const sp = item.spaceId ? (lookup.spaceMap.get(item.spaceId) ?? null) : null;
+    if (item.spaceId !== null && (!sp || sp.archivedAt !== null)) return null;
+    return {
+      entityType: "item",
+      id: item.id,
+      title: item.title,
+      spaceId: item.spaceId,
+      spaceSlug: sp?.slug ?? null,
+      spaceColor: sp?.color ?? null,
+      ...(item.parentTitle ? { parentTitle: item.parentTitle } : {}),
+      completed: Boolean(item.completedAt),
+      pinnedAt: ref.pinnedAt,
+    };
+  }
+  if (ref.entityType === "page") {
+    const page = ctx.getPage(ref.id);
+    if (!page) return null;
+    if (!isPageVisibleForPin(ctx, page.spaceId)) return null;
+    const sp = page.spaceId ? (lookup.spaceMap.get(page.spaceId) ?? null) : null;
+    if (page.spaceId !== null && (!sp || sp.archivedAt !== null)) return null;
+    return {
+      entityType: "page",
+      id: page.id,
+      title: page.title,
+      spaceId: page.spaceId,
+      spaceSlug: sp?.slug ?? null,
+      spaceColor: sp?.color ?? null,
+      kind: page.kind as PageKind,
+      pinnedAt: ref.pinnedAt,
+    };
+  }
+  const builtin = BUILTIN_SMART_VIEW_BY_ID.get(ref.id);
+  if (builtin) {
+    if (builtin.requiresAgents && !lookup.agentsVisible) return null;
+    return {
+      entityType: "smart_view",
+      id: builtin.id,
+      title: builtin.name,
+      icon: builtin.icon,
+      color: null,
+      isBuiltin: true,
+      pinnedAt: ref.pinnedAt,
+    };
+  }
+  const sv = lookup.smartViewMap?.get(ref.id);
+  if (!sv || !isSmartViewVisibleForPin(ctx, sv, lookup.agentsVisible)) return null;
+  return {
+    entityType: "smart_view",
+    id: sv.id,
+    title: sv.name,
+    icon: sv.icon,
+    color: sv.color,
+    isBuiltin: false,
+    pinnedAt: ref.pinnedAt,
+  };
 }
 
 export function listHydratedPins(
@@ -108,76 +207,12 @@ export function listHydratedPins(
   const refs = loadRawPinRefs(ctx);
   if (refs.length === 0) return [];
 
-  const spaceMap = spacesById ?? new Map<string, Space>(listSpaces(ctx).map((sp) => [sp.id, sp]));
-  const hasSmartViewRef = refs.some((r) => r.entityType === "smart_view");
-  const smartViewMap = hasSmartViewRef
-    ? new Map<string, SmartView>(listSmartViews(ctx).map((sv) => [sv.id, sv]))
-    : null;
-  const agentsVisible = hasSmartViewRef ? isAgentsVisibleForPins(ctx) : true;
+  const lookup = buildPinVisibilityLookup(ctx, refs, spacesById);
   const result: PinnedEntry[] = [];
 
   for (const ref of refs) {
-    if (result.length >= MAX_PINNED_ENTRIES) break;
-
-    if (ref.entityType === "item") {
-      const item = ctx.getItem(ref.id);
-      if (!item || item.archivedAt !== null) continue;
-      const sp = item.spaceId ? (spaceMap.get(item.spaceId) ?? null) : null;
-      if (sp?.archivedAt !== null && sp !== null) continue;
-      result.push({
-        entityType: "item",
-        id: item.id,
-        title: item.title,
-        spaceId: item.spaceId,
-        spaceSlug: sp?.slug ?? null,
-        spaceColor: sp?.color ?? null,
-        ...(item.parentTitle ? { parentTitle: item.parentTitle } : {}),
-        completed: Boolean(item.completedAt),
-        pinnedAt: ref.pinnedAt,
-      });
-    } else if (ref.entityType === "page") {
-      const page = ctx.getPage(ref.id);
-      if (!page) continue;
-      if (!isPageVisibleForPin(ctx, page.spaceId)) continue;
-      const sp = page.spaceId ? (spaceMap.get(page.spaceId) ?? null) : null;
-      if (sp?.archivedAt !== null && sp !== null) continue;
-      result.push({
-        entityType: "page",
-        id: page.id,
-        title: page.title,
-        spaceId: page.spaceId,
-        spaceSlug: sp?.slug ?? null,
-        spaceColor: sp?.color ?? null,
-        kind: page.kind as PageKind,
-        pinnedAt: ref.pinnedAt,
-      });
-    } else {
-      const builtin = BUILTIN_SMART_VIEW_BY_ID.get(ref.id);
-      if (builtin) {
-        if (builtin.requiresAgents && !agentsVisible) continue;
-        result.push({
-          entityType: "smart_view",
-          id: builtin.id,
-          title: builtin.name,
-          icon: builtin.icon,
-          color: null,
-          isBuiltin: true,
-          pinnedAt: ref.pinnedAt,
-        });
-        continue;
-      }
-      const sv = smartViewMap?.get(ref.id);
-      if (!sv || !isSmartViewVisibleForPin(ctx, sv)) continue;
-      result.push({
-        entityType: "smart_view",
-        id: sv.id,
-        title: sv.name,
-        icon: sv.icon,
-        color: sv.color,
-        isBuiltin: false,
-        pinnedAt: ref.pinnedAt,
-      });
-    }
+    const entry = hydratePinRef(ctx, ref, lookup);
+    if (entry) result.push(entry);
   }
 
   return result;
@@ -200,23 +235,9 @@ export function isEntityPinned(ctx: CoreContext, entityType: PinEntityType, id: 
 }
 
 function pruneDeadPinRefs(ctx: CoreContext, refs: readonly RawPinRef[]): RawPinRef[] {
-  return refs.filter((r) => {
-    if (r.entityType === "item") {
-      const it = ctx.getItem(r.id);
-      if (!it || it.archivedAt !== null) return false;
-      if (it.spaceId && ctx.getSpace(it.spaceId)?.archivedAt !== null) return false;
-      return true;
-    }
-    if (r.entityType === "page") {
-      const pg = ctx.getPage(r.id);
-      if (!pg) return false;
-      if (pg.spaceId && ctx.getSpace(pg.spaceId)?.archivedAt !== null) return false;
-      return true;
-    }
-    if (BUILTIN_SMART_VIEW_BY_ID.has(r.id)) return true;
-    const sv = getSmartView(ctx, r.id);
-    return Boolean(sv && !sv.missingSpace);
-  });
+  if (refs.length === 0) return [];
+  const lookup = buildPinVisibilityLookup(ctx, refs);
+  return refs.filter((ref) => hydratePinRef(ctx, ref, lookup) !== null);
 }
 
 export function togglePin(
