@@ -5,7 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { CalendarCheck } from "lucide-react";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../lib/api.ts";
-import { formatMoment, useTodayDateKey } from "../../lib/date.ts";
+import { dayInWords, formatMoment, useTodayDateKey } from "../../lib/date.ts";
 import { isItemPanelOpen } from "../../lib/itemPanel.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import {
@@ -17,6 +17,7 @@ import {
   isModalOrDialogOpen,
 } from "../../lib/shortcutState.ts";
 import { matchesShortcut } from "../../lib/shortcuts.ts";
+import { useLinkDrop } from "../../lib/useLinkDrop.ts";
 import { useWorkspaceIndex } from "../../lib/useWorkspaceIndex.ts";
 import { RestoreBackupDialog } from "../../settings/RestoreBackupDialog.tsx";
 import { readCorruptDatabaseError } from "../../shell/DamagedDatabaseScreen.tsx";
@@ -103,6 +104,12 @@ export default function TodayView(props: ModuleRouteProps) {
   }, [summary, canceledStatusIds, isToday, dateKey]);
 
   const showDay = (day: string) => onChangeDateKey?.(day === todayKey ? undefined : day);
+  const dropDateKey = isPast ? todayKey : dateKey;
+  const linkDrop = useLinkDrop({
+    scheduledFor: dropDateKey,
+    placeLabel: `for ${dayInWords(dropDateKey, todayKey)}`,
+    onOpenItem,
+  });
   const onAction = (action: "prev" | "next" | "pick") => {
     if (action === "prev") showDay(shiftDateKey(dateKey, -1));
     else if (action === "next") showDay(shiftDateKey(dateKey, 1));
@@ -136,7 +143,22 @@ export default function TodayView(props: ModuleRouteProps) {
   }, []);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 has-data-bulk-bar:pb-28">
+    <div
+      {...linkDrop.dropProps}
+      className={`mx-auto max-w-3xl space-y-6 has-data-bulk-bar:pb-28 ${
+        linkDrop.isDraggingLink
+          ? "rounded-xl ring-2 ring-accent/60 ring-offset-4 ring-offset-surface-base"
+          : ""
+      }`}
+    >
+      {linkDrop.isDraggingLink && (
+        <div
+          role="status"
+          className="rounded-lg border border-accent/50 bg-accent/10 px-3.5 py-2 text-xs font-medium text-ink-primary"
+        >
+          Drop link to add for {dayInWords(dropDateKey, todayKey)}
+        </div>
+      )}
       <TodayHeader
         bootstrap={bootstrap}
         dateKey={dateKey}

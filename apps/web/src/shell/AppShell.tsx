@@ -1,4 +1,5 @@
 import type { BackupInfo, BootstrapPayload } from "@b4work/contracts";
+import { type DesktopCaptureDraft, isFocusSessionPaused } from "@b4work/contracts/desktop";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Menu, PanelLeftOpen, Search } from "lucide-react";
 import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -19,7 +20,9 @@ import {
 } from "../lib/shortcutState.ts";
 import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
 import { activeSpaces } from "../lib/spaces.ts";
+import { useDesktopMenuBar } from "../lib/useDesktopMenuBar.ts";
 import { useDocumentTitle } from "../lib/useDocumentTitle.ts";
+import { useFocusTimer } from "../lib/useFocusTimer.ts";
 import { useIsWide } from "../lib/useIsWide.ts";
 import type { LiveSyncStatus } from "../lib/useLiveSync.ts";
 import { useOpenPage } from "../lib/useOpenPage.ts";
@@ -101,8 +104,8 @@ interface ShellProps {
   onRetryBootstrap: () => void;
   /** Additional lightweight route chunks to preload once the shell is idle. */
   onLoadAhead?: () => void;
-  /** Text to capture from a link such as `/?capture=Buy%20milk`. Nothing is saved until Enter. */
-  linkedCapture?: string;
+  /** Text (and optional URL/notes) to capture from a link such as `/?capture=Buy%20milk&url=…`. Nothing is saved until Enter. */
+  linkedCapture?: DesktopCaptureDraft | string;
   selectedItemId?: string;
   selectedItemFind?: string;
   onClearItemFind?: () => void;
@@ -131,12 +134,21 @@ function Frame(props: ShellProps) {
   const [search, setSearch] = useState<{
     mode: SearchMode;
     text?: string;
+    url?: string;
+    notes?: string;
     openingToken?: number;
-  } | null>(() =>
-    linkedCapture !== undefined && !bootstrap.isFirstRun
-      ? { mode: "add", text: linkedCapture }
-      : null,
-  );
+  } | null>(() => {
+    if (linkedCapture === undefined || bootstrap.isFirstRun) return null;
+    if (typeof linkedCapture === "string") {
+      return { mode: "add", text: linkedCapture };
+    }
+    return {
+      mode: "add",
+      text: linkedCapture.text,
+      url: linkedCapture.url,
+      notes: linkedCapture.notes,
+    };
+  });
   const searchOpeningTokenRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   useEffect(() => {
@@ -206,6 +218,8 @@ function Frame(props: ShellProps) {
   };
 
   const { openPage } = useOpenPage({ bootstrap, spaceId: null });
+  const focusTimer = useFocusTimer();
+  const session = isModuleOn(bootstrap, "today") ? bootstrap.activeFocusSession : null;
   const commands = {
     search: () => {
       if (search || searchOpeningTokenRef.current !== null) {
@@ -227,9 +241,65 @@ function Frame(props: ShellProps) {
   const openWindow = search ? "search" : openDialog === "help" ? "help" : undefined;
   useWorkspaceShortcuts({ bootstrap, commands, openWindow });
   useDesktopCommands((command) => {
-    if (typeof command === "object") return props.onOpenItem(command.item);
+    if (typeof command === "object") {
+      if ("item" in command) return props.onOpenItem(command.item);
+      if (bootstrap.isFirstRun) return;
+      if ("navigate" in command) {
+        cancelPendingSearch();
+        setSearch(null);
+        setOpenDialog(null);
+        void navigate({ to: command.navigate.path, search: command.navigate.search });
+        return;
+      }
+      if ("add" in command) {
+        cancelPendingSearch();
+        setSearch({
+          mode: "add",
+          text: command.add.text,
+          url: command.add.url,
+          notes: command.add.notes,
+        });
+        return;
+      }
+      return;
+    }
+    if (bootstrap.isFirstRun) return;
+    if (command === "focusOpen") {
+      if (session) props.onOpenFocusWindow();
+      return;
+    }
+    if (command === "focusStart") {
+      if (isModuleOn(bootstrap, "today") && !session && !focusTimer.isBusy) {
+        void focusTimer.start({ plannedMinutes: 25 });
+      }
+      return;
+    }
+    if (command === "focusPause") {
+      if (session && !isFocusSessionPaused(session) && !focusTimer.isBusy) {
+        void focusTimer.pause(session);
+      }
+      return;
+    }
+    if (command === "focusResume") {
+      if (session && isFocusSessionPaused(session) && !focusTimer.isBusy) {
+        void focusTimer.resume(session);
+      }
+      return;
+    }
+    if (command === "focusExtend5") {
+      if (session && session.plannedMinutes !== null && !focusTimer.isBusy) {
+        void focusTimer.extend(session, 5);
+      }
+      return;
+    }
+    if (command === "focusStop") {
+      if (session && !focusTimer.isBusy) {
+        void focusTimer.finish(session);
+      }
+      return;
+    }
     // The same as for the keys: nothing happens behind a dialog, or before the first steps
-    if (bootstrap.isFirstRun || (isModalOpen() && command !== openWindow)) return;
+    if (isModalOpen() && command !== openWindow) return;
     if (command === "settings") void navigate({ to: "/settings" });
     else if (command === "find") {
       if (tryOpenActiveEditorFind()) findBarRef.current?.close();
@@ -240,6 +310,7 @@ function Frame(props: ShellProps) {
       if (!tryStepEditorFind(false)) findBarRef.current?.step(false);
     } else commands[command]();
   });
+  useDesktopMenuBar(bootstrap);
   useDocumentTitle(pathname, bootstrap);
   useLoadAhead(props.onLoadAhead);
   useEffect(stopStrayFiles, []);
@@ -263,7 +334,6 @@ function Frame(props: ShellProps) {
     run();
   };
 
-  const session = isModuleOn(bootstrap, "today") ? bootstrap.activeFocusSession : null;
   const isBarShown = !isWide || isCollapsed;
   const isOffline = props.syncStatus === "offline";
   const corruptRefetch = readCorruptDatabaseError(props.refetchError);
@@ -479,6 +549,8 @@ function Frame(props: ShellProps) {
           <LazySearchWindow
             mode={search.mode}
             text={search.text}
+            initialUrl={search.url}
+            initialNotes={search.notes}
             openingToken={search.openingToken}
             bootstrap={bootstrap}
             commands={{
