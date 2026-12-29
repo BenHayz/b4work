@@ -285,8 +285,9 @@ function RootLayout() {
     if (search.page) rememberOpened(search.page);
   }, [search.page]);
 
+  const isAuthRequired = bootstrap.error instanceof ApiError && bootstrap.error.status === 401;
   const onAlert = useNotifications(data, openItem);
-  const syncStatus = useLiveSync(onAlert);
+  const syncStatus = useLiveSync(onAlert, { enabled: !isAuthRequired });
 
   // Reloading the page must not offer the same text again
   useEffect(() => {

@@ -20,6 +20,7 @@ import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } 
 import { BackupNotice, type BackupNoticeInfo } from "../history/BackupNotice.tsx";
 import { FieldChanges, RedactedTag, UndoneTag } from "../history/parts.tsx";
 import { ApiError, api } from "../lib/api.ts";
+import { useWarnBeforeUnload } from "../lib/beforeUnload.ts";
 import { formatMoment, shortMoment } from "../lib/date.ts";
 import { type Clash, mergeTexts } from "../lib/mergeTexts.ts";
 import { shortcutLabel } from "../lib/platform.ts";
@@ -577,6 +578,7 @@ function EditComment(props: {
   });
 
   const save = useUndoableChange({ showsOwnError: true });
+  useWarnBeforeUnload(text !== base.body || Boolean(conflict) || save.isPending);
   const trimmed = text.trim();
   const isTooLong = trimmed.length > MAX_COMMENT_LENGTH;
   const canSave = !save.isPending && trimmed !== "" && !isTooLong && files.status === "";

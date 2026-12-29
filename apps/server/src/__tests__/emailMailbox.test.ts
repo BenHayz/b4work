@@ -99,9 +99,14 @@ class FakeImapServer {
             ([path, flags]) => `* LIST (${flags}) "${this.prefix ? "." : "/"}" "${path}"`,
           ),
         };
-      case "CREATE":
-        this.folders.push([command.slice("CREATE ".length).replaceAll('"', ""), ""]);
+      case "CREATE": {
+        const created = command.slice("CREATE ".length).replaceAll('"', "");
+        if (this.prefix && !created.toLowerCase().startsWith(this.prefix.toLowerCase())) {
+          return { status: "NO Invalid mailbox name: outside namespace prefix" };
+        }
+        this.folders.push([created, ""]);
         return {};
+      }
       case "EXAMINE":
       case "SELECT":
         return {
@@ -327,15 +332,36 @@ describe("IMAP mailbox", () => {
     );
   });
 
-  it("knows a server's folders by their short names", async () => {
+  it("knows a server's folders by their short names and prepends namespace prefix when creating missing folders", async () => {
     server.capabilities = "IMAP4rev1 MOVE NAMESPACE";
     server.prefix = "INBOX.";
     server.folders.splice(1, 2, ["INBOX.Trash", ""], ["INBOX.Complete", ""]);
-    const email = server.add({});
+    const [first, second, third, fourth] = [
+      server.add({}),
+      server.add({}),
+      server.add({}),
+      server.add({}),
+    ];
     const mailbox = await open();
     await expect(mailbox.checkFolder("trash")).rejects.toThrow(/deleted emails/);
-    await mailbox.file([email.uid], "Complete");
-    expect(email.folder).toBe("INBOX.Complete");
+    await mailbox.file([first.uid], "Complete");
+    expect(first.folder).toBe("INBOX.Complete");
+
+    // Auto-creating a missing folder prepends `INBOX.` once
+    await mailbox.file([second.uid], "Finished");
+    expect(second.folder).toBe("INBOX.Finished");
+    expect(server.folders.map(([path]) => path)).toContain("INBOX.Finished");
+
+    // Folders that already include the prefix (in any case) are NOT double-prefixed
+    await mailbox.file([third.uid], "INBOX.Archive");
+    expect(third.folder).toBe("INBOX.Archive");
+    expect(server.folders.map(([path]) => path)).toContain("INBOX.Archive");
+    expect(server.folders.map(([path]) => path)).not.toContain("INBOX.INBOX.Archive");
+
+    await mailbox.file([fourth.uid], "inbox.Later");
+    expect(fourth.folder).toBe("INBOX.Later");
+    expect(server.folders.map(([path]) => path)).toContain("INBOX.Later");
+    expect(server.folders.map(([path]) => path)).not.toContain("INBOX.inbox.Later");
     await mailbox.close();
   });
 

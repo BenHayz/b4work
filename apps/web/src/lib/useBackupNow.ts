@@ -1,3 +1,4 @@
+import type { BackupInfo, LastRestore } from "@b4work/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, explainError } from "./api.ts";
 import { queryKeys } from "./queryKeys.ts";
@@ -10,7 +11,26 @@ export function useBackupNow() {
   return useMutation({
     mutationFn: () => api.createBackup(),
     meta: { showsOwnError: true },
-    onSuccess: ({ offsiteSync, offsiteError }) => {
+    onSuccess: ({ backup, offsiteSync, offsiteError }) => {
+      if (backup) {
+        queryClient.setQueryData<{ backups: BackupInfo[]; lastRestore: LastRestore | null }>(
+          queryKeys.backups(),
+          (prev) => {
+            if (!prev) return prev;
+            const entry: BackupInfo = {
+              source: "local",
+              locationKey: `local:${backup.filename}`,
+              ...backup,
+            };
+            const rest = prev.backups.filter(
+              (existing) =>
+                (existing.locationKey ?? `${existing.source ?? "local"}:${existing.filename}`) !==
+                entry.locationKey,
+            );
+            return { ...prev, backups: [entry, ...rest] };
+          },
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.backups() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.backupOffsite() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.routines() });

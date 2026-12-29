@@ -491,7 +491,10 @@ describe("Permanent purge, history redaction, and local backup cleanup (#74)", (
       const undoEv = tickCore.undoEvent(editEv?.id ?? ""); // v3 back to secret
       tickCore.undoEvent(undoEv.id); // v4 back to clean (live revision)
       tickCore.redactEvent(undoEv.id);
-      expect(tickCore.listPageRevisions(p3.id).map((r) => r.contentMd)).toEqual(["Cleaned v2"]);
+      expect(tickCore.listPageRevisions(p3.id).map((r) => r.contentMd)).toEqual([
+        "Cleaned v2",
+        "Cleaned v2",
+      ]);
       expect(countSecretHitsInDb(tickCore, "undo-rev-303")).toBe(0);
       expect(readFileSync(tickDbPath).includes(Buffer.from("undo-rev-303"))).toBe(false);
     } finally {

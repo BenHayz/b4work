@@ -1,9 +1,8 @@
-import type { BootstrapPayload, Item, SmartView } from "@b4work/contracts";
+import type { BootstrapPayload, Item, SmartView, SortDir } from "@b4work/contracts";
 import {
   BUILTIN_SMART_VIEWS,
   EMPTY_SMART_VIEW_FILTER,
   normalizeSmartViewFilter,
-  resolveSmartViewFilterToListQuery,
 } from "@b4work/contracts/smartViews";
 import { formatWaitingDuration } from "@b4work/contracts/waiting";
 import { countOf } from "@b4work/contracts/words";
@@ -239,7 +238,15 @@ export function ViewsPage(props: {
 
   // Each built-in view keeps its own order and grouping locally; each saved view stores them on the view.
   const [builtinPrefs, setBuiltinPrefs] = useStoredState("b4work-views-prefs", readPrefsMap);
+  const pendingOrderSavesRef = useRef(0);
+  const orderTokenRef = useRef(0);
+  const latestOrderTokenByViewRef = useRef(new Map<string, number>());
+  const orderBaselineByViewRef = useRef(
+    new Map<string, Pick<SmartView, "groupBy" | "sortBy" | "sortDir">>(),
+  );
+  const hadOrderSaveErrorRef = useRef(false);
   const saveOrderMutation = useMutation({
+    scope: { id: "views-order" },
     mutationFn: ({
       id,
       patch,
@@ -247,10 +254,22 @@ export function ViewsPage(props: {
       id: string;
       patch: { groupBy?: Grouping; sortBy?: SortKey | null; sortDir?: "asc" | "desc" };
     }) => api.updateSmartView(id, patch),
-    onMutate: ({ id, patch }) => {
-      const previous = queryClient.getQueryData<{ smartViews: SmartView[] }>(
-        queryKeys.smartViews(),
-      );
+    onMutate: async ({ id, patch }) => {
+      pendingOrderSavesRef.current += 1;
+      const token = ++orderTokenRef.current;
+      latestOrderTokenByViewRef.current.set(id, token);
+      await queryClient.cancelQueries({ queryKey: queryKeys.smartViews() });
+      const current = queryClient.getQueryData<{ smartViews: SmartView[] }>(queryKeys.smartViews());
+      if (!orderBaselineByViewRef.current.has(id)) {
+        const existing = current?.smartViews.find((entry) => entry.id === id);
+        if (existing) {
+          orderBaselineByViewRef.current.set(id, {
+            groupBy: existing.groupBy,
+            sortBy: existing.sortBy,
+            sortDir: existing.sortDir,
+          });
+        }
+      }
       queryClient.setQueryData(
         queryKeys.smartViews(),
         (prev: { smartViews: SmartView[] } | undefined) => {
@@ -262,26 +281,62 @@ export function ViewsPage(props: {
           };
         },
       );
-      return { previous };
+      return { id, token };
     },
     onError: (_err, _vars, context) => {
-      if (context?.previous) {
-        queryClient.setQueryData(queryKeys.smartViews(), context.previous);
+      hadOrderSaveErrorRef.current = true;
+      if (context && latestOrderTokenByViewRef.current.get(context.id) === context.token) {
+        const baseline = orderBaselineByViewRef.current.get(context.id);
+        if (baseline) {
+          queryClient.setQueryData(
+            queryKeys.smartViews(),
+            (prev: { smartViews: SmartView[] } | undefined) =>
+              prev
+                ? {
+                    smartViews: prev.smartViews.map((entry) =>
+                      entry.id === context.id ? { ...entry, ...baseline } : entry,
+                    ),
+                  }
+                : prev,
+          );
+        }
       }
     },
-    onSuccess: ({ smartView }) => {
-      queryClient.setQueryData(
-        queryKeys.smartViews(),
-        (prev: { smartViews: SmartView[] } | undefined) =>
-          prev
-            ? {
-                smartViews: prev.smartViews.map((entry) =>
-                  entry.id === smartView.id ? smartView : entry,
-                ),
-              }
-            : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    onSuccess: ({ smartView }, _vars, context) => {
+      orderBaselineByViewRef.current.set(smartView.id, {
+        groupBy: smartView.groupBy,
+        sortBy: smartView.sortBy,
+        sortDir: smartView.sortDir,
+      });
+      if (context && latestOrderTokenByViewRef.current.get(smartView.id) === context.token) {
+        queryClient.setQueryData(
+          queryKeys.smartViews(),
+          (prev: { smartViews: SmartView[] } | undefined) =>
+            prev
+              ? {
+                  smartViews: prev.smartViews.map((entry) =>
+                    entry.id === smartView.id ? smartView : entry,
+                  ),
+                }
+              : prev,
+        );
+      }
+    },
+    onSettled: (_data, _err, vars) => {
+      pendingOrderSavesRef.current = Math.max(0, pendingOrderSavesRef.current - 1);
+      if (pendingOrderSavesRef.current === 0) {
+        const shouldRefetchViews = hadOrderSaveErrorRef.current;
+        hadOrderSaveErrorRef.current = false;
+        orderBaselineByViewRef.current.clear();
+        latestOrderTokenByViewRef.current.clear();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+        if (vars.patch.sortBy === null || shouldRefetchViews) {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.smartViewItemsPrefix });
+        }
+        if (shouldRefetchViews) {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.smartViews() });
+        }
+      }
     },
   });
 
@@ -324,9 +379,26 @@ export function ViewsPage(props: {
 
   const [searchText, setSearchText] = useState("");
 
+  const sortParams = useMemo(
+    () =>
+      sort
+        ? { sortBy: sort.key, sortDir: (sort.ascending ? "asc" : "desc") as SortDir }
+        : undefined,
+    [sort],
+  );
+  const smartViewParams = useMemo(
+    () => ({
+      date: todayKey,
+      ...(sortParams ?? {}),
+    }),
+    [todayKey, sortParams],
+  );
+
   const found = useItemPages({
-    queryKey: queryKeys.smartViewItems(viewId, todayKey),
-    params: resolveSmartViewFilterToListQuery(filter, todayKey, isArchive),
+    queryKey: queryKeys.smartViewItems(viewId, todayKey, sortParams),
+    params: smartViewParams,
+    fetchPage: ({ limit, offset }) =>
+      api.runSmartView(viewId, { ...smartViewParams, limit, offset }),
     enabled: !isSpaceDeleted && !isProjectsView,
   });
   const spaceById = useMemo(

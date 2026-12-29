@@ -178,6 +178,34 @@ export const itemPage = (items: Item[]) => ({
   subtaskCounts: {},
 });
 
+/** A Smart View item page for mocked `api.runSmartView` responses. */
+export const smartViewPage = (
+  items: Item[],
+  overrides: Partial<{
+    viewId: string;
+    name: string;
+    builtin: boolean;
+    missingSpace: boolean;
+    total: number;
+    hasMore: boolean;
+    activeBlockerCounts: Record<string, number>;
+    activeBlockingCounts: Record<string, number>;
+  }> = {},
+) => ({
+  viewId: overrides.viewId ?? "builtin:high_priority",
+  name: overrides.name ?? "High priority",
+  builtin: overrides.builtin ?? true,
+  missingSpace: overrides.missingSpace ?? false,
+  items,
+  total: overrides.total ?? items.length,
+  hasMore: overrides.hasMore ?? false,
+  subtaskCounts: {},
+  activeBlockerCounts: overrides.activeBlockerCounts ?? {},
+  ...(overrides.activeBlockingCounts
+    ? { activeBlockingCounts: overrides.activeBlockingCounts }
+    : {}),
+});
+
 /** Shows something as in the app, with its messages. */
 export function show(ui: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -9,7 +9,7 @@ import type {
 import { currentSubtaskStatusChoice, subtaskStatusChoices } from "@b4work/contracts/statuses";
 import { capitalize } from "@b4work/contracts/words";
 import { ArrowDown, ArrowUp, Columns3 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { dayInWords, formatDoneDate, formatDoneTooltip, useTodayDateKey } from "../../lib/date.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { sortItems } from "../../lib/sortItems.ts";
@@ -31,7 +31,7 @@ import type { SpaceViewProps } from "../types.ts";
 import { BulkSelectionBar } from "./BulkSelectionBar.tsx";
 import { OlderDoneLine } from "./OlderDoneLine.tsx";
 import { DEFAULT_SORT } from "./spaceFilters.ts";
-import { type SpaceList, useSpaceList } from "./useSpaceList.ts";
+import { type SpaceListShared, useSpaceList } from "./useSpaceList.ts";
 import { ViewOptions } from "./ViewOptions.tsx";
 
 const COLUMNS: ReadonlyArray<{ key: TableSortKey; label: string }> = [
@@ -88,10 +88,17 @@ export default function BoardTableView(props: SpaceViewProps) {
   );
 
   const [fieldIds, setFieldIds] = useStoredState(`b4work-table-fields:${space.id}`, readFieldIds);
-  const allFields = props.customFieldsEnabled ? props.space.fieldDefinitions : [];
-  const fields = fieldIds
-    ? allFields.filter((field) => fieldIds.includes(field.id))
-    : allFields.slice(0, DEFAULT_FIELD_COUNT);
+  const allFields = useMemo(
+    () => (props.customFieldsEnabled ? props.space.fieldDefinitions : []),
+    [props.customFieldsEnabled, props.space.fieldDefinitions],
+  );
+  const fields = useMemo(
+    () =>
+      fieldIds
+        ? allFields.filter((field) => fieldIds.includes(field.id))
+        : allFields.slice(0, DEFAULT_FIELD_COUNT),
+    [allFields, fieldIds],
+  );
 
   const list = useSpaceList(props, items);
   const { selection } = list;
@@ -107,16 +114,32 @@ export default function BoardTableView(props: SpaceViewProps) {
 
   // Without these, the browser goes through the whole table whenever something in it changes, to find
   // out how wide the columns have to be. The title gets what is left.
-  const widths: Array<[key: string, width: string]> = [
-    ["status", roomFor(["Status", ...statuses.map((status) => status.name)])],
-    ["priority", roomFor(["Priority"])],
-    ["waitingOn", roomFor(waitingOnChoices(true).map(({ label }) => label))],
-    ["scheduledFor", ROOM_FOR_A_DAY],
-    ["dueAt", ROOM_FOR_A_DAY],
-    ...fields.map((field): [string, string] => [field.id, widthOfField(field)]),
-  ];
+  const widths = useMemo<Array<[key: string, width: string]>>(
+    () => [
+      ["status", roomFor(["Status", ...statuses.map((status) => status.name)])],
+      ["priority", roomFor(["Priority"])],
+      ["waitingOn", roomFor(waitingOnChoices(true).map(({ label }) => label))],
+      ["scheduledFor", ROOM_FOR_A_DAY],
+      ["dueAt", ROOM_FOR_A_DAY],
+      ...fields.map((field): [string, string] => [field.id, widthOfField(field)]),
+    ],
+    [statuses, fields],
+  );
 
-  const table: Table = { view: props, list, update, fields, todayKey };
+  const updateRef = useRef(update);
+  updateRef.current = update;
+  const savePatch = useMemo(
+    () => (id: string, patch: UpdateItemInput) => updateRef.current.mutate({ id, patch }),
+    [],
+  );
+  const savePatchAsync = useMemo(
+    () => (id: string, patch: UpdateItemInput) => updateRef.current.mutateAsync({ id, patch }),
+    [],
+  );
+  const table = useMemo<Table>(
+    () => ({ view: props, shared: list.shared, savePatch, savePatchAsync, fields, todayKey }),
+    [props, list.shared, savePatch, savePatchAsync, fields, todayKey],
+  );
   return (
     <div className={`space-y-3 ${selection.selectedCount > 0 ? "pb-20" : ""}`}>
       {allFields.length > 0 && (
@@ -221,7 +244,14 @@ export default function BoardTableView(props: SpaceViewProps) {
               </tr>
             )}
             {items.map((item) => (
-              <TableRow key={item.id} item={item} table={table} />
+              <TableRow
+                key={item.id}
+                item={item}
+                table={table}
+                rowIndex={list.places.get(item.id)}
+                isFocused={list.focusedId === item.id}
+                isSelected={selection.isSelected(item.id)}
+              />
             ))}
           </tbody>
         </table>
@@ -244,21 +274,24 @@ export default function BoardTableView(props: SpaceViewProps) {
 /** What every row needs to know. */
 interface Table {
   view: SpaceViewProps;
-  list: SpaceList;
-  update: ReturnType<typeof useUpdateItem>;
+  shared: SpaceListShared;
+  savePatch: (id: string, patch: UpdateItemInput) => void;
+  savePatchAsync: (id: string, patch: UpdateItemInput) => Promise<unknown>;
   fields: readonly FieldDefinition[];
   todayKey: string;
 }
 
-function TableRow(props: { item: Item; table: Table }) {
-  const { item } = props;
-  const { view, list, fields, todayKey } = props.table;
-  const { statuses } = view.space;
-  const { selection } = list;
-  const { ref, isNear, style } = useNearScreen(list.places.get(item.id));
-  const isSelected = selection.isSelected(item.id);
-  const isFocused = list.focusedId === item.id;
-  const isCanceled = statuses.find((st) => st.id === item.statusId)?.group === "canceled";
+const TableRow = memo(function TableRow(props: {
+  item: Item;
+  table: Table;
+  rowIndex?: number;
+  isFocused: boolean;
+  isSelected: boolean;
+}) {
+  const { item, rowIndex, isFocused, isSelected } = props;
+  const { view, shared, fields, todayKey } = props.table;
+  const { ref, isNear, style } = useNearScreen(rowIndex);
+  const isCanceled = shared.statusById.get(item.statusId ?? "")?.group === "canceled";
   const isClosed = Boolean(item.completedAt) || isCanceled;
   const doneLabel = item.completedAt ? formatDoneDate(item.completedAt, todayKey) : null;
   const doneTooltip = item.completedAt ? formatDoneTooltip(item.completedAt) : undefined;
@@ -287,7 +320,7 @@ function TableRow(props: { item: Item; table: Table }) {
             title={item.title}
             checked={isSelected}
             selecting={true}
-            onToggle={(shiftKey) => selection.toggleItem(item.id, shiftKey)}
+            onToggle={(shiftKey) => shared.toggleItem(item.id, shiftKey)}
           />
         </td>
       )}
@@ -305,7 +338,7 @@ function TableRow(props: { item: Item; table: Table }) {
               title={item.title}
               done={Boolean(item.completedAt)}
               canceled={isCanceled}
-              onToggle={() => list.actions.toggleDone(item)}
+              onToggle={() => shared.actions.toggleDone(item)}
             />
           )}
           <div className="min-w-0 flex-1">
@@ -337,12 +370,8 @@ function TableRow(props: { item: Item; table: Table }) {
                   }}
                   closed={isClosed}
                   todayKey={todayKey}
-                  labelById={list.labelById}
-                  cycleName={
-                    item.cycleId
-                      ? view.cycles?.find(({ cycle }) => cycle.id === item.cycleId)?.cycle.name
-                      : undefined
-                  }
+                  labelById={shared.labelById}
+                  cycleName={item.cycleId ? shared.cycleNameById.get(item.cycleId) : undefined}
                   blockerCount={view.activeBlockerCounts?.[item.id]}
                   blockingCount={view.activeBlockingCounts?.[item.id]}
                   subtaskCount={view.subtaskCounts[item.id]}
@@ -360,13 +389,13 @@ function TableRow(props: { item: Item; table: Table }) {
       {isNear && <TableFields item={item} table={props.table} />}
     </tr>
   );
-}
+});
 
 /** The cells after the title, to change something right there. */
 function TableFields(props: { item: Item; table: Table }) {
   const { item } = props;
-  const { view, list, update, fields, todayKey } = props.table;
-  const save = (patch: UpdateItemInput) => update.mutate({ id: item.id, patch });
+  const { view, shared, savePatch, savePatchAsync, fields, todayKey } = props.table;
+  const save = (patch: UpdateItemInput) => savePatch(item.id, patch);
   const inWords = (dateKey: string | undefined) =>
     dateKey ? capitalize(dayInWords(dateKey, todayKey)) : "—";
   const nameCell = (what: string) => `Table ${what} for "${item.title}"`;
@@ -383,8 +412,8 @@ function TableFields(props: { item: Item; table: Table }) {
           aria-label={nameCell("status")}
           value={selectedStatusId}
           onChange={(e) => {
-            const status = statusChoices.find((st) => st.id === e.target.value);
-            if (status) list.actions.setStatus(item, status);
+            const status = shared.statusById.get(e.target.value);
+            if (status) shared.actions.setStatus(item, status);
           }}
         >
           {statusChoices.map((st) => (
@@ -465,9 +494,7 @@ function TableFields(props: { item: Item; table: Table }) {
             value={item.fields[field.key]}
             todayKey={todayKey}
             compact
-            onSave={(value) =>
-              update.mutateAsync({ id: item.id, patch: { fields: { [field.key]: value } } })
-            }
+            onSave={(value) => savePatchAsync(item.id, { fields: { [field.key]: value } })}
           />
         </td>
       ))}

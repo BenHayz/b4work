@@ -44,7 +44,7 @@ export function PageVersions(props: {
   );
   const [versionToRemove, setVersionToRemove] = useState<PageRevision | null>(null);
   const [backupNotice, setBackupNotice] = useState<BackupNoticeInfo | null>(null);
-  const { data, isError, refetch } = useQuery({
+  const { data, isPending, isError, refetch } = useQuery({
     queryKey: queryKeys.pageVersions(pageId),
     // One more than shows, to say what the last one changed
     queryFn: () => api.listPageRevisions(pageId, MOST_SHOWN + 1),
@@ -181,8 +181,10 @@ export function PageVersions(props: {
         )}
         {isError ? (
           <LoadError message="Could not load the versions." onRetry={() => void refetch()} />
+        ) : isPending ? (
+          <p className="text-sm text-ink-secondary">Loading...</p>
         ) : !chosen ? (
-          <p>Loading...</p>
+          <p className="text-sm text-ink-secondary">There are no saved versions yet.</p>
         ) : (
           <div className="grid gap-3 sm:grid-cols-[11rem_minmax(0,1fr)]">
             <ul className="max-h-36 overflow-y-auto sm:max-h-[50dvh]">

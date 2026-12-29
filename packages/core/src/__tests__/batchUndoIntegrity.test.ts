@@ -1048,4 +1048,410 @@ describe("Batch Undo & Redo integrity regressions", () => {
       expect(readCycleRaw(pastCycle.id)?.finishedSummary).toBeNull();
     });
   });
+
+  describe("7. planBatchEvent preconditions for *.restored, SOFT_DELETE_ACTIONS, and unhandled actions", () => {
+    it("detects edited healed fields on *.restored and keeps batch-paired parent/subtask restores atomic", () => {
+      const sp = core.createSpace({ name: "RestoreLab", template: "project" });
+      const label1 = core.createLabel({ spaceId: sp.space.id, name: "TempTag" });
+      const label2 = core.createLabel({ spaceId: sp.space.id, name: "NewTag" });
+
+      const parent = core.createItem({
+        spaceId: sp.space.id,
+        title: "Parent item",
+        labelIds: [label1.id],
+      });
+      const sub = core.createItem({
+        parentId: parent.id,
+        title: "Child item",
+      });
+
+      // Delete parent+subtask together, then delete label1 so restoring heals parent.labelIds -> []
+      core.deleteItem(parent.id);
+      core.deleteLabel(label1.id);
+
+      const restoreBatch = "restore-parent-and-sub";
+      const restored = core.restoreFromTrash(
+        { entityType: "item", id: parent.id },
+        { batchId: restoreBatch },
+      );
+      expect(restored.restoredSubtaskCount).toBe(1);
+      expect(core.getItem(parent.id)?.labelIds).toEqual([]);
+
+      // User edits parent's healed labelIds after restore
+      core.updateItem(parent.id, { labelIds: [label2.id] });
+
+      // previewUndoBatch must detect the healed-field conflict on parent AND refuse re-trashing subtask!
+      const preview = core.previewUndoBatch(restoreBatch);
+      expect(preview.undoableCount).toBe(0);
+      expect(preview.skipped.map((s) => s.id).sort()).toEqual([parent.id, sub.id].sort());
+
+      // undoBatch refuses cleanly and leaves BOTH parent and subtask active!
+      expect(() => core.undoBatch(restoreBatch)).toThrow(B4WorkError);
+      expect(core.getItem(parent.id)?.deletedAt).toBeNull();
+      expect(core.getItem(sub.id)?.deletedAt).toBeNull();
+      expect(core.getItem(sub.id)?.parentId).toBe(parent.id);
+
+      // Page restore with healed linkedItemId also reports conflict cleanly in previewUndoBatch
+      const linkItem = core.createItem({ spaceId: sp.space.id, title: "Target item" });
+      const otherItem = core.createItem({ spaceId: sp.space.id, title: "Other item" });
+      const page = core.createPage({
+        spaceId: sp.space.id,
+        title: "Spec page",
+        contentMd: "Details",
+        linkedItemId: linkItem.id,
+      });
+      core.deletePage(page.id);
+      // Simulate a legacy dangling linked_item_id on the trashed page so restoreFromTrash heals it
+      core.conn.db.exec("PRAGMA foreign_keys = OFF;");
+      core.conn.db
+        .prepare("UPDATE pages SET linked_item_id = 'deleted-legacy-item' WHERE id = ?")
+        .run(page.id);
+      core.conn.db.exec("PRAGMA foreign_keys = ON;");
+      const pageRestoreBatch = "restore-page-healed-link";
+      core.restoreFromTrash({ entityType: "page", id: page.id }, { batchId: pageRestoreBatch });
+      expect(core.getPage(page.id)?.linkedItemId).toBeNull();
+
+      core.updatePage(page.id, { linkedItemId: otherItem.id });
+      const pagePreview = core.previewUndoBatch(pageRestoreBatch);
+      expect(pagePreview.undoableCount).toBe(0);
+      expect(pagePreview.skipped).toHaveLength(1);
+      expect(pagePreview.skipped[0]?.fields).toContain("linkedItemId");
+      expect(() => core.undoBatch(pageRestoreBatch)).toThrow(B4WorkError);
+      expect(core.getPage(page.id)?.deletedAt).toBeNull();
+    });
+
+    it("enforces re-delete, Space, duplicate, recurring, and parent-subtask preconditions on SOFT_DELETE_ACTIONS", () => {
+      const sp = core.createSpace({ name: "SoftDelLab", template: "project" });
+
+      // 1) Batch-paired parent skipped (recurring conflict) must NOT orphan subtask top-level!
+      const recParent = core.createItem({
+        spaceId: sp.space.id,
+        title: "Weekly review",
+        scheduledFor: "2026-12-26",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      });
+      const recSub = core.createItem({ parentId: recParent.id, title: "Check inbox" });
+      const recDelBatch = "delete-rec-parent-sub";
+      core.deleteItem(recParent.id, { batchId: recDelBatch });
+      // Spawn/create a conflicting occurrence for the same recurrence series + date after deletion
+      core.createItem({
+        spaceId: sp.space.id,
+        title: "Weekly review",
+        scheduledFor: "2026-12-26",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+        meta: { recurrenceSeriesId: recParent.id },
+      });
+
+      const recPreview = core.previewUndoBatch(recDelBatch);
+      expect(recPreview.undoableCount).toBe(0);
+      expect(recPreview.skipped.map((s) => s.id).sort()).toEqual([recParent.id, recSub.id].sort());
+      expect(() => core.undoBatch(recDelBatch)).toThrow(B4WorkError);
+      // Subtask remains in Trash with its parentId intact — NEVER orphaned as an active top-level item!
+      expect(core.getItem(recSub.id)).toBeNull();
+      const rawRecSub = core.conn.db
+        .prepare("SELECT parent_id, deleted_at FROM items WHERE id = ?")
+        .get(recSub.id) as { parent_id: string | null; deleted_at: string | null };
+      expect(rawRecSub.deleted_at).not.toBeNull();
+      expect(rawRecSub.parent_id).toBe(recParent.id);
+
+      // 2) Re-delete timestamp mismatch detected in previewUndoBatch
+      const solo = core.createItem({ spaceId: sp.space.id, title: "Solo item" });
+      const delBatch1 = "del-solo-1";
+      core.deleteItem(solo.id, { batchId: delBatch1 });
+      advanceMs(5_000);
+      core.restoreFromTrash({ entityType: "item", id: solo.id });
+      advanceMs(5_000);
+      core.deleteItem(solo.id);
+
+      const reDelPreview = core.previewUndoBatch(delBatch1);
+      expect(reDelPreview.undoableCount).toBe(0);
+      expect(reDelPreview.skipped).toHaveLength(1);
+      expect(reDelPreview.skipped[0]?.reason).toContain("was deleted again later");
+
+      // 3) Duplicate label precondition detected in previewUndoBatch
+      const lbl = core.createLabel({ spaceId: sp.space.id, name: "Urgent" });
+      const lblDelBatch = "del-label-dup";
+      core.deleteLabel(lbl.id, { batchId: lblDelBatch });
+      core.createLabel({ spaceId: sp.space.id, name: "urgent" });
+      const lblPreview = core.previewUndoBatch(lblDelBatch);
+      expect(lblPreview.undoableCount).toBe(0);
+      expect(lblPreview.skipped).toHaveLength(1);
+      expect(lblPreview.skipped[0]?.reason).toContain("already a label");
+
+      // 4) Trashed Space precondition detected in previewUndoBatch
+      const tempSpace = core.createSpace({ name: "TempSpace", template: "project" });
+      const inTemp = core.createItem({ spaceId: tempSpace.space.id, title: "Temp item" });
+      const tempDelBatch = "del-in-temp";
+      core.deleteItem(inTemp.id, { batchId: tempDelBatch });
+      core.deleteSpace(tempSpace.space.id);
+      const tempPreview = core.previewUndoBatch(tempDelBatch);
+      expect(tempPreview.undoableCount).toBe(0);
+      expect(tempPreview.skipped).toHaveLength(1);
+      expect(tempPreview.skipped[0]?.reason).toContain("Space is in the Trash");
+    });
+
+    it("plans conflicts and already_reverted cleanly for status.created, module.updated, preset.applied, and habit_entries.imported", () => {
+      const sp = core.createSpace({ name: "PlanLab", template: "project" });
+
+      // 1) status.created with active item using it -> skipped in previewUndoBatch
+      const statusBatch = "create-status-batch";
+      const st = core.createStatus(
+        { spaceId: sp.space.id, name: "QA", group: "in_progress" },
+        { batchId: statusBatch },
+      );
+      core.createItem({ spaceId: sp.space.id, title: "Test item", statusId: st.id });
+      const statusPreview = core.previewUndoBatch(statusBatch);
+      expect(statusPreview.undoableCount).toBe(0);
+      expect(statusPreview.skipped).toHaveLength(1);
+      expect(statusPreview.skipped[0]?.reason).toContain("QA");
+      expect(() => core.undoBatch(statusBatch)).toThrow(B4WorkError);
+
+      // 2) module.updated -> later edit skips; manual revert reports already_reverted
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      const modBatch = "mod-update-batch";
+      core.setModuleConfig("habits", { globalMode: "per_space" }, { batchId: modBatch });
+      core.setModuleConfig("habits", { globalMode: "disabled" });
+      const modConflict = core.previewUndoBatch(modBatch);
+      expect(modConflict.undoableCount).toBe(0);
+      expect(modConflict.skipped).toHaveLength(1);
+      expect(modConflict.skipped[0]?.reason).toContain("Habits was changed again later");
+
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      const modAlready = core.previewUndoBatch(modBatch);
+      expect(modAlready.undoableCount).toBe(0);
+      expect(modAlready.alreadyRevertedCount).toBe(1);
+      expect(modAlready.skipped).toEqual([]);
+
+      // 3) preset.applied -> later module edit skips in previewUndoBatch
+      const presetBatch = "preset-batch";
+      core.applyPreset("minimal_daily", { batchId: presetBatch });
+      core.setModuleConfig("cycles", { globalMode: "enabled" });
+      const presetPreview = core.previewUndoBatch(presetBatch);
+      expect(presetPreview.undoableCount).toBe(0);
+      expect(presetPreview.skipped).toHaveLength(1);
+      expect(presetPreview.skipped[0]?.reason).toContain("Cycles was changed again later");
+
+      // 4) habit_entries.imported -> edited entry skips; manually deleted entries report already_reverted
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      const habit = core.createHabit({ title: "Read", targetPerWeek: 5 });
+      const impBatch = "import-habit-entries-batch";
+      core.insertImportedHabitEntries(
+        habit.id,
+        [{ dateKey: "2026-12-20", completed: true, note: "Chapter 1" }],
+        { batchId: impBatch },
+      );
+      core.logHabit({ habitId: habit.id, dateKey: "2026-12-20", completed: true, note: "Edited" });
+      const impConflict = core.previewUndoBatch(impBatch);
+      expect(impConflict.undoableCount).toBe(0);
+      expect(impConflict.skipped).toHaveLength(1);
+      expect(impConflict.skipped[0]?.reason).toContain("was changed later");
+      expect(() => core.undoBatch(impBatch)).toThrow(B4WorkError);
+
+      core.conn.db.prepare("DELETE FROM habit_entries WHERE habit_id = ?").run(habit.id);
+      const impAlready = core.previewUndoBatch(impBatch);
+      expect(impAlready.undoableCount).toBe(0);
+      expect(impAlready.alreadyRevertedCount).toBe(1);
+      expect(impAlready.skipped).toEqual([]);
+    });
+  });
+
+  describe("8. Habits dailyTarget <-> unit partial Undo coupling & habit.logged numeric value preservation", () => {
+    it("couples dailyTarget <-> unit bidirectionally in partial batch Undo and direct Undo so kept unit edits are never wiped", () => {
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      const h = core.createHabit({ title: "Stretch", targetPerWeek: 5 });
+
+      const batch1 = "habit-to-numeric";
+      core.updateHabit(
+        h.id,
+        { title: "Daily Reading", dailyTarget: 30, unit: "pages" },
+        { batchId: batch1 },
+      );
+
+      // User changes ONLY unit -> partial batch undo reverts title, keeps dailyTarget=30 AND unit="minutes"!
+      core.updateHabit(h.id, { unit: "minutes" });
+      const preview = core.previewUndoBatch(batch1);
+      expect(preview.undoableCount).toBe(1);
+      expect(preview.skipped).toHaveLength(1);
+      expect(preview.skipped[0]?.partiallyReverted).toBe(true);
+      expect(preview.skipped[0]?.fields?.sort()).toEqual(["dailyTarget", "unit"]);
+
+      const undone = core.undoBatch(batch1);
+      expect(undone.undoneCount).toBe(1);
+      const after = core.getHabit(h.id);
+      expect(after?.title).toBe("Stretch");
+      expect(after?.dailyTarget).toBe(30);
+      expect(after?.unit).toBe("minutes");
+
+      // Direct single-event undo of dailyTarget (without unit in patch) also refuses when a unit was added later
+      const h2 = core.createHabit({ title: "Push-ups", targetPerWeek: 5 });
+      core.updateHabit(h2.id, { dailyTarget: 20 });
+      const setTargetEv = core.listEvents({ limit: 1 })[0];
+      expect(setTargetEv?.action).toBe("habit.updated");
+      core.updateHabit(h2.id, { unit: "reps" });
+      expect(() => core.undoEvent(setTargetEv?.id ?? "")).toThrow(B4WorkError);
+      expect(core.getHabit(h2.id)?.dailyTarget).toBe(20);
+      expect(core.getHabit(h2.id)?.unit).toBe("reps");
+    });
+
+    it("always records value on habit.logged and preserves logged numeric values on Undo (including legacy rows omitting value)", () => {
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      const h = core.createHabit({ title: "Hydrate", targetPerWeek: 7 });
+
+      // 1) Modern logHabit on boolean habit explicitly records value: null in patchBefore/patchAfter
+      const logBatch = "bool-habit-log";
+      core.logHabit(
+        { habitId: h.id, dateKey: "2026-12-24", completed: true },
+        { batchId: logBatch },
+      );
+      const logEv = core.listEvents({ limit: 1 })[0];
+      expect(logEv?.patchBefore).toMatchObject({ value: null });
+      expect(logEv?.patchAfter).toMatchObject({ value: null });
+
+      // Upgrade habit to numeric and log value=8 (completed stays true, note stays "")
+      core.updateHabit(h.id, { dailyTarget: 8, unit: "glasses" });
+      core.logHabit({ habitId: h.id, dateKey: "2026-12-24", value: 8 });
+
+      // Both previewUndoBatch/undoBatch and direct undoEvent detect value conflict and preserve value=8!
+      const previewModern = core.previewUndoBatch(logBatch);
+      expect(previewModern.undoableCount).toBe(0);
+      expect(previewModern.skipped).toHaveLength(1);
+      expect(() => core.undoBatch(logBatch)).toThrow(B4WorkError);
+      expect(() => core.undoEvent(logEv?.id ?? "")).toThrow(B4WorkError);
+
+      // 2) Legacy habit.logged row omitting `value` from JSON also detects value=8 conflict!
+      core.conn.db
+        .prepare("UPDATE event_log SET patch_before_json = ?, patch_after_json = ? WHERE id = ?")
+        .run(
+          JSON.stringify({ dateKey: "2026-12-24", existed: false, completed: false, note: "" }),
+          JSON.stringify({ dateKey: "2026-12-24", existed: true, completed: true, note: "" }),
+          logEv?.id ?? "",
+        );
+      const previewLegacy = core.previewUndoBatch(logBatch);
+      expect(previewLegacy.undoableCount).toBe(0);
+      expect(previewLegacy.skipped).toHaveLength(1);
+      expect(() => core.undoBatch(logBatch)).toThrow(B4WorkError);
+      expect(() => core.undoEvent(logEv?.id ?? "")).toThrow(B4WorkError);
+
+      const entryRow = core.conn.db
+        .prepare("SELECT completed, value FROM habit_entries WHERE habit_id = ? AND date_key = ?")
+        .get(h.id, "2026-12-24") as { completed: number; value: number | null };
+      expect(entryRow.completed).toBe(1);
+      expect(entryRow.value).toBe(8);
+    });
+  });
+
+  describe("9. Space resolution SSOT (smart_view, habits, listBatches) & large-batch scaling", () => {
+    it("resolves smart_view spaceIds/labelIds/legacy spaceId, habits reorders, and unifies listBatches({ spaceId }) with resolveEventSpaceIds", () => {
+      core.setModuleConfig("habits", { globalMode: "enabled" });
+      core.setModuleConfig("agents", { globalMode: "enabled" });
+
+      const spA = core.createSpace({ name: "Alpha", template: "project" }).space;
+      const spB = core.createSpace({ name: "Beta", template: "project" }).space;
+      core.setModuleConfig("habits", { spaceId: spA.id, enabled: true });
+      core.setModuleConfig("habits", { spaceId: spB.id, enabled: true });
+      const lblA = core.createLabel({ spaceId: spA.id, name: "AlphaOnly" });
+
+      // 1) Smart view scoped by spaceIds AND smart view scoped ONLY by a Space-scoped label
+      const svSpace = core.createSmartView(
+        { name: "Alpha view", filter: { spaceIds: [spA.id] } },
+        { batchId: "batch-sv-space" },
+      );
+      const svLabel = core.createSmartView(
+        { name: "Label view", filter: { spaceIds: [], labelIds: [lblA.id] } },
+        { batchId: "batch-sv-label" },
+      );
+      expect(core.resolveEntitySpaceIds("smart_view", svSpace.id)).toEqual([spA.id]);
+      expect(core.resolveEntitySpaceIds("smart_view", svLabel.id)).toEqual([spA.id]);
+      // Legacy single-spaceId filter patch also resolves cleanly
+      expect(
+        core.resolveEventSpaceIds({
+          entityType: "smart_view",
+          entityId: "deleted-legacy-view",
+          patchAfter: { filter: { spaceId: spA.id } },
+        }),
+      ).toEqual([spA.id]);
+
+      // 2) Habit Space move (A -> B) appears in Space A's batches via patchBefore.spaceId!
+      const habitA = core.createHabit({ spaceId: spA.id, title: "Stretch A" });
+      const habitA2 = core.createHabit({ spaceId: spA.id, title: "Stretch A2" });
+      const reorderBatch = "batch-habits-reorder";
+      core.reorderHabits(
+        { spaceId: spA.id, ids: [habitA2.id, habitA.id] },
+        { batchId: reorderBatch },
+      );
+      expect(core.resolveEntitySpaceIds("habits", spA.id)).toEqual([spA.id]);
+      const globalReorderSpaces = core.resolveEventSpaceIds({
+        entityType: "habits",
+        entityId: "all",
+        patchAfter: { positions: { [habitA.id]: "a0" } },
+      });
+      expect(globalReorderSpaces).toEqual([spA.id]);
+
+      const moveHabitBatch = "batch-habit-move";
+      core.updateHabit(
+        habitA.id,
+        { spaceId: spB.id },
+        { actor: { type: "agent", id: "bot" }, batchId: moveHabitBatch, humanApproved: true },
+      );
+
+      // 3) Status, module, standing_order, pin, and linked-item focus_session appear in Space A's listBatches!
+      const statusBatch = "batch-status-a";
+      core.createStatus(
+        { spaceId: spA.id, name: "Verify", group: "in_progress" },
+        { batchId: statusBatch },
+      );
+      // Add a 2nd event so user batch qualifies for HAVING COUNT(*) > 1 in listBatches
+      core.setModuleConfig("pages", { spaceId: spA.id, enabled: false }, { batchId: statusBatch });
+
+      const itemA = core.createItem({ spaceId: spA.id, title: "Focus target" });
+      const focusBatch = "batch-focus-linked";
+      const sess = core.startFocusSession(
+        { label: "Linked focus", plannedMinutes: 25, itemId: itemA.id, spaceId: spA.id },
+        { batchId: focusBatch },
+      );
+      // Simulate focus session row whose own space_id is null while item_id belongs to spA
+      core.conn.db.prepare("UPDATE focus_sessions SET space_id = NULL WHERE id = ?").run(sess.id);
+      core.cancelFocusSession(sess.id, { batchId: focusBatch });
+
+      const alphaBatchIds = core.listBatches({ spaceId: spA.id, limit: 50 }).map((b) => b.batchId);
+      const betaBatchIds = core.listBatches({ spaceId: spB.id, limit: 50 }).map((b) => b.batchId);
+      expect(alphaBatchIds).toContain(moveHabitBatch);
+      expect(betaBatchIds).toContain(moveHabitBatch);
+      expect(alphaBatchIds).toContain(statusBatch);
+      expect(betaBatchIds).not.toContain(statusBatch);
+      expect(alphaBatchIds).toContain(focusBatch);
+      expect(betaBatchIds).not.toContain(focusBatch);
+    });
+
+    it("caps inline events & preview in listBatches for large batches while preserving exact counts and redoBatch/loadHistoryParentTitles scaling", () => {
+      const sp = core.createSpace({ name: "ScaleLab", template: "project" }).space;
+      const bigBatch = "big-batch-130";
+      const parent = core.createItem({ spaceId: sp.id, title: "Batch parent" });
+      core.conn.transaction(() => {
+        for (let i = 0; i < 130; i += 1) {
+          core.createItem(
+            { spaceId: sp.id, parentId: i % 2 === 0 ? parent.id : undefined, title: `Bulk ${i}` },
+            { batchId: bigBatch },
+          );
+        }
+      });
+
+      const batches = core.listBatches({ limit: 5 });
+      const summary = batches.find((b) => b.batchId === bigBatch);
+      expect(summary).toBeDefined();
+      expect(summary?.eventCount).toBe(130);
+      expect(summary?.undoableCount).toBe(130);
+      expect(summary?.events).toHaveLength(100);
+      expect(summary?.eventsTruncated).toBe(true);
+      expect(summary?.undoPreview).toBeUndefined();
+      expect(summary?.events[0]?.parentTitle).toBe("Batch parent");
+
+      // Undo + Redo of all 130 events via json_each completes cleanly
+      const undone = core.undoBatch(bigBatch);
+      expect(undone.undoneCount).toBe(130);
+      const redone = core.redoBatch(bigBatch);
+      expect(redone).toHaveLength(130);
+      expect(core.listHistory({ batchId: bigBatch, limit: 100 })).toHaveLength(100);
+    });
+  });
 });

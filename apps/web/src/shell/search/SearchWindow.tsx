@@ -247,8 +247,7 @@ export function SearchWindow(props: {
     };
     const heading = { text: capitalize(joinKinds(kinds, "and")) };
     if (!results && !found.error) {
-      const note = <Note isLate>Searching…</Note>;
-      return [byName, { id: "found", heading, entries: [], note }];
+      return [byName];
     }
     const more: Entry = {
       id: "more",
@@ -271,19 +270,6 @@ export function SearchWindow(props: {
           ...withoutRepeats(results ?? [], names),
           ...(results?.length === FEW && longList !== question ? [more] : []),
         ],
-        note: isInputTooLong ? undefined : found.error ? (
-          <LoadError message="The search doesn't work right now." onRetry={found.retry} />
-        ) : results?.length === 0 && names.length === 0 ? (
-          <Note>
-            {textQuery
-              ? `No ${joinKinds(kinds, "or")} with these words.`
-              : `There are no ${joinKinds(kinds, "or")} like that.`}
-          </Note>
-        ) : (
-          results?.length === MANY && (
-            <Note>These are the first {MANY}. Another word would narrow it down.</Note>
-          )
-        ),
       },
       {
         id: "others",
@@ -298,11 +284,32 @@ export function SearchWindow(props: {
     ];
   }
 
-  const groups = listGroups().filter(({ entries, note }) => entries.length > 0 || note);
+  const groups = listGroups().filter(({ entries }) => entries.length > 0);
   const entries = groups.flatMap((group) => group.entries);
   const picked = pick?.question === question && entries.find(({ id }) => id === pick.id);
   const selected = picked || entries[0];
   const domId = ({ id }: Entry) => `${listId}-${id}`;
+  const hasNameMatches = groups.some(({ id }) => id === "names");
+  const searchStatusNotice =
+    !isAdding && isAsking ? (
+      !results && !found.error ? (
+        <Note isLate>Searching…</Note>
+      ) : isInputTooLong ? null : found.error ? (
+        <div className="mb-2">
+          <LoadError message="The search doesn't work right now." onRetry={found.retry} />
+        </div>
+      ) : results?.length === 0 && !hasNameMatches ? (
+        <Note>
+          {textQuery
+            ? `No ${joinKinds(kinds, "or")} with these words.`
+            : `There are no ${joinKinds(kinds, "or")} like that.`}
+        </Note>
+      ) : null
+    ) : null;
+  const searchOverflowNotice =
+    !isAdding && isAsking && !isInputTooLong && results?.length === MANY ? (
+      <Note>These are the first {MANY}. Another word would narrow it down.</Note>
+    ) : null;
 
   function change(next: string): void {
     setText(next);
@@ -407,7 +414,7 @@ export function SearchWindow(props: {
           dir="auto"
           role="combobox"
           aria-label={label}
-          aria-expanded="true"
+          aria-expanded={entries.length > 0}
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={selected && domId(selected)}
@@ -541,8 +548,16 @@ export function SearchWindow(props: {
           {isAdding && !typed && !attachedUrl && (
             <AddingHelp bootstrap={bootstrap} place={adding.place} />
           )}
-          <div id={listId} role="listbox" aria-label={label} tabIndex={-1} className="outline-none">
-            {groups.map(({ id, heading, entries, note }) => (
+          {searchStatusNotice}
+          <div
+            id={listId}
+            role="listbox"
+            aria-label={label}
+            tabIndex={-1}
+            hidden={entries.length === 0}
+            className="focus-visible:outline-hidden"
+          >
+            {groups.map(({ id, heading, entries }) => (
               // biome-ignore lint/a11y/useSemanticElements: a <fieldset> is for a form
               <div key={id} role="group" aria-label={heading.text} className="mb-2">
                 {!heading.isHidden && (
@@ -560,10 +575,10 @@ export function SearchWindow(props: {
                     onPoint={() => setPick({ question, id: entry.id })}
                   />
                 ))}
-                {note}
               </div>
             ))}
           </div>
+          {searchOverflowNotice}
         </div>
         {(selected || stayOpenOnAdd) && (
           <div className="flex items-center gap-4 border-t border-border-subtle px-3.5 py-2 text-xs text-ink-secondary pointer-coarse:hidden">
@@ -573,9 +588,16 @@ export function SearchWindow(props: {
                   <Key>↵</Key> {ENTER_DOES[selected.kind]}
                 </span>
                 {selected.alternative && (
-                  <span>
-                    <Key>{shortcutLabel("↵")}</Key> {selected.alternative.name}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={selected.alternative.run}
+                    className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-ink-secondary transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <span aria-hidden="true">
+                      <Key>{shortcutLabel("↵")}</Key>
+                    </span>
+                    {selected.alternative.name}
+                  </button>
                 )}
               </>
             )}
