@@ -27,6 +27,8 @@ export function getLastSseUserMutationSeq(): number {
 const BOOTSTRAP_SENSITIVE_ENTITIES = new Set([
   "item",
   "space",
+  "project",
+  "projects",
   "status",
   "field_def",
   "module",
@@ -54,6 +56,7 @@ const PROPOSAL_CARD_ENTITIES = new Set([
   "item",
   "page",
   "space",
+  "project",
   "status",
   "label",
   "cycle",
@@ -170,6 +173,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       reload(queryKeys.weeklyReviewPrefix);
       reload(queryKeys.spaceOverviewPrefix);
       reload(queryKeys.projectsPrefix);
+      reload(queryKeys.spaceProjectsPrefix);
       reload(queryKeys.itemsPrefix);
       reload(queryKeys.habitsPrefix);
       reload(queryKeys.cyclesPrefix);
@@ -208,6 +212,7 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
         types.has("item") ||
         types.has("page") ||
         types.has("space") ||
+        types.has("project") ||
         types.has("habit") ||
         types.has("cycle") ||
         types.has("module") ||
@@ -220,6 +225,8 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
         types.has("item") ||
         types.has("comment") ||
         types.has("page") ||
+        types.has("project") ||
+        types.has("projects") ||
         types.has("cycle") ||
         types.has("habit") ||
         types.has("habit_entries") ||
@@ -232,6 +239,13 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       ) {
         reload(queryKeys.spaceOverviewPrefix);
         reload(queryKeys.projectsPrefix);
+        reload(queryKeys.spaceProjectsPrefix);
+      }
+
+      if (types.has("project") || types.has("projects") || hasWildcard) {
+        reload(queryKeys.spaceProjectsPrefix);
+        reload(queryKeys.itemsPrefix);
+        reload(queryKeys.todayPrefix);
       }
 
       if (types.has("item") || hasWildcard) {

@@ -3228,6 +3228,52 @@ function computeSingleProposalDiff(
     };
   }
 
+  if (cmd.startsWith("projects.")) {
+    const id = getStringProp(payload, "id");
+    const existing = id ? ctx.getProject(id) : null;
+    const action = cmd.endsWith("delete")
+      ? "delete"
+      : cmd.endsWith("create")
+        ? "create"
+        : payload.archivedAt !== undefined && payload.archivedAt !== null && !existing?.archivedAt
+          ? "archive"
+          : payload.archivedAt === null && existing?.archivedAt
+            ? "restore"
+            : "update";
+    const existingRec = existing ? (existing as unknown as Record<string, unknown>) : null;
+    const stale =
+      existing !== null &&
+      typeof payload.expectedVersion === "number" &&
+      existing.version !== payload.expectedVersion;
+    if (action === "delete") {
+      fields.push({ field: "deletedAt", label: "State", before: "Active", after: "Deleted" });
+    } else {
+      for (const [k, v] of Object.entries(payload)) {
+        if (v === undefined || k === "id" || k === "expectedVersion" || k === "patch") continue;
+        if (action === "create" && k === "spaceId") continue;
+        if (action === "create" && k === "description" && typeof v === "string" && !v.trim()) {
+          continue;
+        }
+        pushChangedField(fields, k, existingRec ? existingRec[k] : null, v, nameOf);
+      }
+    }
+    const projectSpaceId = existing
+      ? existing.spaceId
+      : typeof payload.spaceId === "string"
+        ? payload.spaceId
+        : null;
+    const entityScope = projectSpaceId ? `in ${nameOf("space", projectSpaceId)}` : undefined;
+    return {
+      entityType: "project",
+      entityId: id,
+      entityTitle: targetTitle(id, existing?.name, payload, "name"),
+      ...(entityScope ? { entityScope } : {}),
+      action,
+      fields,
+      ...(stale ? { stale: true } : {}),
+    };
+  }
+
   if (cmd.startsWith("cycles.")) {
     const id = getStringProp(payload, "id");
     const existing = id ? ctx.getCycle(id) : null;

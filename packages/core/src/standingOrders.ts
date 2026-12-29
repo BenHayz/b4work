@@ -274,6 +274,10 @@ function passesSpaceOwnershipCheck(
     const linked = ctx.getItem(payload.linkedItemId);
     if (!linked || linked.spaceId !== order.spaceId) return false;
   }
+  if (typeof payload.projectId === "string" && payload.projectId.length > 0) {
+    const project = ctx.getProject(payload.projectId);
+    if (!project || project.spaceId !== order.spaceId) return false;
+  }
 
   switch (proposal.commandId) {
     case "items.create":
@@ -374,6 +378,7 @@ export function isProposalPayloadSafeForAutoApprove(ctx: CoreContext, proposal: 
       if (existing && payload.spaceId !== existing.spaceId) {
         const drops = findSpaceMoveDrops(ctx, [existing], payload.spaceId, {
           explicitCycleId: typeof payload.cycleId === "string",
+          explicitProjectId: typeof payload.projectId === "string",
         });
         if (drops.hasDrops) {
           return false;

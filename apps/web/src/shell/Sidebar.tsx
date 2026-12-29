@@ -1,4 +1,5 @@
 import type { BootstrapPayload, PinnedEntry, SpaceWithMeta } from "@b4work/contracts";
+import { isOpenProjectStatus } from "@b4work/contracts/projects";
 import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
 import {
   type Announcements,
@@ -31,6 +32,8 @@ import {
   ArrowUp,
   ArrowUpCircle,
   Check,
+  ChevronDown,
+  ChevronRight,
   GripVertical,
   Keyboard,
   Loader2,
@@ -274,6 +277,7 @@ function SidebarSpacesList(props: {
   const navigate = useNavigate();
   const change = useUndoableChange();
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [collapsedSpaces, setCollapsedSpaces] = useState<Record<string, boolean>>({});
   const spacesRef = useRef(spaces);
   spacesRef.current = spaces;
 
@@ -440,7 +444,18 @@ function SidebarSpacesList(props: {
               entry={entry}
               index={index}
               count={spaces.length}
-              active={isAt(pathname, { path: `/s/${entry.space.slug}` })}
+              pathname={pathname}
+              active={
+                pathname === `/s/${entry.space.slug}` ||
+                pathname.startsWith(`/s/${entry.space.slug}/settings`)
+              }
+              projectsExpanded={!collapsedSpaces[entry.space.id]}
+              onToggleProjects={() =>
+                setCollapsedSpaces((prev) => ({
+                  ...prev,
+                  [entry.space.id]: !prev[entry.space.id],
+                }))
+              }
               onNavigate={onNavigate}
               onMoveUp={() => moveSpaceBy(entry.space.id, -1)}
               onMoveDown={() => moveSpaceBy(entry.space.id, 1)}
@@ -478,15 +493,23 @@ function SortableSpaceRow(props: {
   entry: SpaceWithMeta;
   index: number;
   count: number;
+  pathname: string;
   active: boolean;
+  projectsExpanded: boolean;
+  onToggleProjects: () => void;
   onNavigate: () => void;
   onMoveUp: () => void;
   onMoveDown: () => void;
   onOpenSettings: () => void;
   onArchive: () => void;
 }) {
-  const { entry, index, count, active } = props;
+  const { entry, index, count, pathname, active, projectsExpanded } = props;
   const { space, itemCount } = entry;
+  const visibleProjects = (entry.projects ?? []).filter(
+    (project) =>
+      (project.archivedAt === null && isOpenProjectStatus(project.status)) ||
+      pathname === `/s/${space.slug}/p/${project.slug}`,
+  );
   const rowRef = useRef<HTMLDivElement | null>(null);
   const {
     attributes,
@@ -513,90 +536,152 @@ function SortableSpaceRow(props: {
         setNodeRef(node);
       }}
       style={style}
-      className={`group relative flex items-center rounded-lg pr-1 text-compact transition-colors ${
-        isDragging ? "opacity-40" : ""
-      } ${
-        active
-          ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-          : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
-      }`}
+      className={isDragging ? "opacity-40" : undefined}
     >
-      <button
-        ref={setActivatorNodeRef}
-        type="button"
-        {...attributes}
-        {...listeners}
-        aria-roledescription={undefined}
-        aria-label={`Drag "${space.name}"`}
-        title="Drag, or press Space and use the arrow keys"
-        className={`absolute top-1 left-0 z-10 flex h-6 w-3 cursor-grab items-center justify-center rounded text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden ${
-          active ? "forced-colors:text-[HighlightText]" : ""
-        }`}
-      >
-        <GripVertical className="h-3 w-3" />
-      </button>
-      <Link
-        to="/s/$slug"
-        params={{ slug: space.slug }}
-        aria-current={active ? "page" : undefined}
-        onClick={props.onNavigate}
-        onContextMenu={(e) => {
-          const trigger = rowRef.current?.querySelector<HTMLButtonElement>(
-            'button[aria-haspopup="menu"]',
-          );
-          if (!trigger) return;
-          e.preventDefault();
-          trigger.click();
-        }}
-        {...pointerListeners}
-        className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md py-1.5 pr-1.5 pl-2.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
-          active ? "forced-colors:text-[HighlightText]" : ""
-        }`}
-      >
-        <span className="flex min-w-0 items-center gap-2.5">
-          <span className="shrink-0">
-            <PlaceIcon color={space.color} />
-          </span>
-          <span className="b4-bidi truncate">{space.name}</span>
-        </span>
-        {itemCount > 0 && (
-          <span
-            className={`rounded-md bg-surface-card px-1.5 py-0.5 text-2xs tabular-nums text-ink-muted ${
-              active
-                ? "forced-colors:border forced-colors:border-[HighlightText] forced-colors:bg-transparent forced-colors:text-[HighlightText]"
-                : ""
-            }`}
-          >
-            {itemCount}
-          </span>
-        )}
-      </Link>
       <div
-        className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100"
-        onPointerDown={(e) => e.stopPropagation()}
+        className={`group relative flex items-center rounded-lg pr-1 text-compact transition-colors ${
+          active
+            ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+            : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
+        }`}
       >
-        <Menu
-          label={`Options for ${space.name}`}
-          groups={[
-            {
-              entries: [
-                ...(index > 0
-                  ? [{ label: "Move up", icon: ArrowUp, onSelect: props.onMoveUp }]
-                  : []),
-                ...(index < count - 1
-                  ? [{ label: "Move down", icon: ArrowDown, onSelect: props.onMoveDown }]
-                  : []),
-              ],
-            },
-            {
-              entries: [
-                { label: "Settings", icon: Settings2, onSelect: props.onOpenSettings },
-                { label: "Archive Space", icon: Archive, onSelect: props.onArchive },
-              ],
-            },
-          ]}
-        />
+        <button
+          ref={setActivatorNodeRef}
+          type="button"
+          {...attributes}
+          {...listeners}
+          aria-roledescription={undefined}
+          aria-label={`Drag "${space.name}"`}
+          title="Drag, or press Space and use the arrow keys"
+          className={`absolute top-1 left-0 z-10 flex h-6 w-3 cursor-grab items-center justify-center rounded text-ink-muted opacity-0 focus-visible:outline-hidden group-hover:opacity-100 hover:text-ink-primary focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing pointer-coarse:hidden ${
+            active ? "forced-colors:text-[HighlightText]" : ""
+          }`}
+        >
+          <GripVertical className="h-3 w-3" />
+        </button>
+        <Link
+          to="/s/$slug"
+          params={{ slug: space.slug }}
+          aria-current={active ? "page" : undefined}
+          onClick={props.onNavigate}
+          onContextMenu={(e) => {
+            const trigger = rowRef.current?.querySelector<HTMLButtonElement>(
+              'button[aria-haspopup="menu"]',
+            );
+            if (!trigger) return;
+            e.preventDefault();
+            trigger.click();
+          }}
+          {...pointerListeners}
+          className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md py-1.5 pr-1.5 pl-2.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+            active ? "forced-colors:text-[HighlightText]" : ""
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-2.5">
+            <span className="shrink-0">
+              <PlaceIcon color={space.color} />
+            </span>
+            <span className="b4-bidi truncate">{space.name}</span>
+          </span>
+          {itemCount > 0 && (
+            <span
+              className={`rounded-md bg-surface-card px-1.5 py-0.5 text-2xs tabular-nums text-ink-muted ${
+                active
+                  ? "forced-colors:border forced-colors:border-[HighlightText] forced-colors:bg-transparent forced-colors:text-[HighlightText]"
+                  : ""
+              }`}
+            >
+              {itemCount}
+            </span>
+          )}
+        </Link>
+        {visibleProjects.length > 0 && (
+          <button
+            type="button"
+            aria-label={
+              projectsExpanded ? `Hide projects in ${space.name}` : `Show projects in ${space.name}`
+            }
+            aria-expanded={projectsExpanded}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={props.onToggleProjects}
+            className="shrink-0 rounded p-0.5 text-ink-muted transition-colors focus-visible:outline-hidden hover:bg-surface-hover hover:text-ink-primary focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            {projectsExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+          </button>
+        )}
+        <div
+          className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 max-md:opacity-100"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <Menu
+            label={`Options for ${space.name}`}
+            groups={[
+              {
+                entries: [
+                  ...(index > 0
+                    ? [{ label: "Move up", icon: ArrowUp, onSelect: props.onMoveUp }]
+                    : []),
+                  ...(index < count - 1
+                    ? [{ label: "Move down", icon: ArrowDown, onSelect: props.onMoveDown }]
+                    : []),
+                ],
+              },
+              {
+                entries: [
+                  { label: "Settings", icon: Settings2, onSelect: props.onOpenSettings },
+                  { label: "Archive Space", icon: Archive, onSelect: props.onArchive },
+                ],
+              },
+            ]}
+          />
+        </div>
       </div>
+      {visibleProjects.length > 0 && projectsExpanded && (
+        <ul aria-label={`Projects in ${space.name}`} className="mt-0.5 space-y-0.5 pl-5">
+          {visibleProjects.map((project) => {
+            const projectPath = `/s/${space.slug}/p/${project.slug}`;
+            const isProjectActive = pathname === projectPath;
+            const badge =
+              project.totalItems > 0
+                ? `${project.doneItems}/${project.totalItems}`
+                : project.openItems > 0
+                  ? String(project.openItems)
+                  : null;
+            return (
+              <li key={project.id}>
+                <Link
+                  to="/s/$slug/p/$projectSlug"
+                  params={{ slug: space.slug, projectSlug: project.slug }}
+                  aria-current={isProjectActive ? "page" : undefined}
+                  onClick={props.onNavigate}
+                  className={`flex items-center justify-between gap-2 rounded-md py-1 pr-2 pl-2 text-xs transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${
+                    isProjectActive
+                      ? "bg-surface-hover font-medium text-ink-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+                      : "text-ink-secondary hover:bg-surface-hover/60 hover:text-ink-primary"
+                  }`}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: project.color }}
+                    />
+                    <span className="b4-bidi truncate">{project.name}</span>
+                  </span>
+                  {badge && (
+                    <span className="shrink-0 rounded bg-surface-card px-1.5 py-0.5 text-2xs tabular-nums text-ink-muted">
+                      {badge}
+                    </span>
+                  )}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }

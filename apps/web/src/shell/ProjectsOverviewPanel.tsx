@@ -15,6 +15,7 @@ import { api } from "../lib/api.ts";
 import { formatSinceDate, getLocalDateKey } from "../lib/date.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
 import { useStoredState } from "../lib/useStoredState.ts";
+import { ProjectStatusBadge } from "../projects/SpaceProjectsPanel.tsx";
 import { Bidi } from "../ui/BidiText.tsx";
 import { LoadError } from "../ui/LoadError.tsx";
 import { SearchField } from "../ui/SearchField.tsx";
@@ -46,6 +47,10 @@ function readProjectSort(stored: unknown): ProjectSort {
   return { key: "targetDate", ascending: true };
 }
 
+function displayNameOf(summary: ProjectSummary): string {
+  return summary.project ? summary.project.name : summary.space.name;
+}
+
 function compareProjects(
   a: ProjectSummary,
   b: ProjectSummary,
@@ -54,13 +59,13 @@ function compareProjects(
 ): number {
   const dir = sort.ascending ? 1 : -1;
   if (sort.key === "name") {
-    return a.space.name.localeCompare(b.space.name, undefined, { numeric: true }) * dir;
+    return displayNameOf(a).localeCompare(displayNameOf(b), undefined, { numeric: true }) * dir;
   }
   const tieBreak = () => {
     const aPos = orderBySpaceId.get(a.space.id) ?? Number.MAX_SAFE_INTEGER;
     const bPos = orderBySpaceId.get(b.space.id) ?? Number.MAX_SAFE_INTEGER;
     if (aPos !== bPos) return aPos - bPos;
-    return a.space.name.localeCompare(b.space.name, undefined, { numeric: true });
+    return displayNameOf(a).localeCompare(displayNameOf(b), undefined, { numeric: true });
   };
   if (sort.key === "lastActivity") {
     const aHas = a.lastActivityAt !== null ? 0 : 1;
@@ -120,7 +125,9 @@ export function ProjectsOverviewPanel(props: {
       ? projects.filter(
           (project) =>
             project.space.name.toLowerCase().includes(needle) ||
-            project.space.description.toLowerCase().includes(needle),
+            project.space.description.toLowerCase().includes(needle) ||
+            (project.project?.name.toLowerCase().includes(needle) ?? false) ||
+            (project.project?.description.toLowerCase().includes(needle) ?? false),
         )
       : projects;
     return [...filtered].sort((a, b) => compareProjects(a, b, sort, orderBySpaceId));
@@ -210,7 +217,8 @@ export function ProjectsOverviewPanel(props: {
         <p className="p-6 text-sm text-ink-secondary">Loading projects...</p>
       ) : projects.length === 0 ? (
         <p className="p-6 text-sm text-ink-secondary">
-          No project Spaces yet. Create a Space with the Project template to track it here.
+          No projects yet. Create a project inside any Space, or create a Space with the Project
+          template, to track it here.
         </p>
       ) : visible.length === 0 ? (
         <p className="p-6 text-sm text-ink-secondary">
@@ -246,6 +254,8 @@ export function ProjectsOverviewPanel(props: {
             </thead>
             <tbody className="divide-y divide-border-subtle">
               {visible.map((project) => {
+                const sub = project.project ?? null;
+                const rowKey = sub ? `project:${sub.id}` : `space:${project.space.id}`;
                 const progress = describeProjectProgress(project.doneItems, project.totalItems);
                 const target = project.targetDate
                   ? describeTargetDate(project.targetDate, todayKey, { style: "short" })
@@ -253,20 +263,52 @@ export function ProjectsOverviewPanel(props: {
                 const nextDueDay = project.nextDue?.dueAt.slice(0, 10) ?? null;
                 const nextDueOverdue = nextDueDay !== null && nextDueDay < todayKey;
                 return (
-                  <tr key={project.space.id} className="align-top hover:bg-surface-hover/30">
+                  <tr key={rowKey} className="align-top hover:bg-surface-hover/30">
                     <td className="px-3 py-2.5">
-                      <Link
-                        to="/s/$slug"
-                        params={{ slug: project.space.slug }}
-                        search={{ view: "overview" }}
-                        className="inline-flex max-w-full items-center gap-2 font-medium text-ink-primary focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
-                      >
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: project.space.color }}
-                        />
-                        <Bidi className="b4-bidi truncate">{project.space.name}</Bidi>
-                      </Link>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {sub ? (
+                          <Link
+                            to="/s/$slug/p/$projectSlug"
+                            params={{ slug: project.space.slug, projectSlug: sub.slug }}
+                            className="inline-flex max-w-full items-center gap-2 font-medium text-ink-primary focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: sub.color }}
+                            />
+                            <Bidi className="b4-bidi truncate">{sub.name}</Bidi>
+                          </Link>
+                        ) : (
+                          <Link
+                            to="/s/$slug"
+                            params={{ slug: project.space.slug }}
+                            search={{ view: "overview" }}
+                            className="inline-flex max-w-full items-center gap-2 font-medium text-ink-primary focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                          >
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: project.space.color }}
+                            />
+                            <Bidi className="b4-bidi truncate">{project.space.name}</Bidi>
+                          </Link>
+                        )}
+                        {sub && (
+                          <>
+                            <Link
+                              to="/s/$slug"
+                              params={{ slug: project.space.slug }}
+                              className="inline-flex items-center gap-1 rounded-full border border-border-subtle bg-surface-card px-1.5 py-0.5 text-2xs text-ink-secondary hover:border-border-strong hover:text-ink-primary"
+                            >
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: project.space.color }}
+                              />
+                              <Bidi className="b4-bidi truncate">{project.space.name}</Bidi>
+                            </Link>
+                            <ProjectStatusBadge status={sub.status} />
+                          </>
+                        )}
+                      </div>
                       <p className="mt-0.5 text-2xs text-ink-secondary">
                         <span className="tabular-nums">{progress ?? "No items yet"}</span>
                         {project.isQuiet && (

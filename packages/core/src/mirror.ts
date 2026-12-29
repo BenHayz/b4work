@@ -512,6 +512,7 @@ const MANAGED_FM_KEYS = new Set([
   "waiting_on",
   "waiting_note",
   "completed",
+  "b4work_project",
   "b4work_labels",
   "b4work_links",
 ]);
@@ -523,6 +524,7 @@ const NULLABLE_SCALAR_FM_KEYS = new Set([
   "day_slot",
   "waiting_on",
   "waiting_note",
+  "b4work_project",
 ]);
 
 function formatFrontmatter(
@@ -702,6 +704,7 @@ function renderItemMarkdown(
   statusName: string | null,
   labelNames: readonly string[] = [],
   extraFmLines: readonly string[] = [],
+  projectName: string | null = null,
 ): string {
   const linkLines = formatMirrorItemLinks(item);
   const fm = formatFrontmatter(
@@ -711,6 +714,7 @@ function renderItemMarkdown(
       b4work_version: item.version,
       type: item.type,
       space: spaceSlug ?? NO_SPACE_LABEL,
+      b4work_project: projectName,
       status: statusName,
       priority: item.priority,
       scheduled_for: item.scheduledFor,
@@ -1281,6 +1285,7 @@ export function exportVaultMirror(
   // Export ALL non-archived Items (uncapped!)
   const allLabels = core.listLabels();
   const labelNameById = new Map(allLabels.map((l) => [l.id, l.name]));
+  const projectNameById = new Map(core.listAllProjectsForExport().map((p) => [p.id, p.name]));
   const items = core.listAllItemsForExport({ includeArchived: false });
   for (const item of items) {
     const spaceSlug = item.spaceId ? (slugBySpaceId.get(item.spaceId) ?? "space") : null;
@@ -1292,6 +1297,7 @@ export function exportVaultMirror(
     const legacyInboxRel = spaceSlug ? undefined : join(LEGACY_INBOX_DIR, filename);
 
     const statusName = item.statusId ? (statusById.get(item.statusId) ?? null) : null;
+    const projectName = item.projectId ? (projectNameById.get(item.projectId) ?? null) : null;
     const labelNames = item.labelIds
       .map((lid) => labelNameById.get(lid))
       .filter((n): n is string => Boolean(n))
@@ -1310,6 +1316,7 @@ export function exportVaultMirror(
             statusName,
             labelNames,
             extra,
+            projectName,
           ),
         legacyInboxRel,
       )
@@ -2115,6 +2122,32 @@ export function importVaultMirror(
         }
       }
 
+      if (!metaError && "b4work_project" in parsed.meta && existing.spaceId) {
+        const rawProj = parsed.meta.b4work_project;
+        const projVal = typeof rawProj === "string" ? rawProj.trim() : "";
+        if (!projVal) {
+          if ((existing.projectId ?? null) !== null) {
+            itemPatch.projectId = null;
+            metaChanged = true;
+          }
+        } else {
+          const spaceProjects = core.listProjects(existing.spaceId, { includeArchived: true });
+          const lowerProj = projVal.toLowerCase();
+          const matchedProject = spaceProjects.find(
+            (p) =>
+              p.name.trim().toLowerCase() === lowerProj ||
+              p.slug.toLowerCase() === lowerProj ||
+              p.id === projVal,
+          );
+          if (!matchedProject) {
+            metaError = `Unknown project "${projVal}" for this Space`;
+          } else if (matchedProject.id !== (existing.projectId ?? null)) {
+            itemPatch.projectId = matchedProject.id;
+            metaChanged = true;
+          }
+        }
+      }
+
       if (!metaError && "b4work_labels" in parsed.meta) {
         const rawLabels = Array.isArray(parsed.meta.b4work_labels) ? parsed.meta.b4work_labels : [];
         const resolvedIds: string[] = [];
@@ -2541,13 +2574,23 @@ export function importVaultMirror(
       }
       const slug = rec.item.spaceId ? (slugBySpaceId.get(rec.item.spaceId) ?? "space") : null;
       const statusName = rec.item.statusId ? (statusById.get(rec.item.statusId) ?? null) : null;
+      const projectName = rec.item.projectId
+        ? (core.getProject(rec.item.projectId)?.name ?? null)
+        : null;
       const labelNames = rec.item.labelIds
         .map((lid) => latestLabelNameById.get(lid))
         .filter((n): n is string => Boolean(n))
         .sort((a, b) => a.localeCompare(b));
       const description = files.toFolder(rec.item.description, toPosixPath(rec.rel));
       const item = { ...rec.item, description };
-      const content = renderItemMarkdown(item, slug, statusName, labelNames, rec.extraFmLines);
+      const content = renderItemMarkdown(
+        item,
+        slug,
+        statusName,
+        labelNames,
+        rec.extraFmLines,
+        projectName,
+      );
       files.copyFilesOf(rec.item.description);
       writeMirrorFileAtomic(root, rec.rel, content);
       const stampedHash = sha256Hex(content);

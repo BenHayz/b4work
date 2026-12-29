@@ -5,14 +5,15 @@ import { capitalize, countOf } from "@b4work/contracts/words";
 const listFormat = new Intl.ListFormat("en");
 const quote = (name: string) => `"${name}"`;
 
-/** Plain-language sentence for Space-local labels and/or cycles that stayed in the old Space. */
+/** Plain-language sentence for Space-local labels, projects, and/or cycles that stayed in the old Space. */
 export function formatStayedBehind(
   droppedLabels: readonly string[] | undefined,
   droppedCycles: readonly string[] | undefined,
   oldSpaceName: string | null | undefined,
-  options: { multipleSpaces?: boolean } = {},
+  options: { multipleSpaces?: boolean; droppedProjects?: readonly string[] } = {},
 ): string | null {
   const labels = droppedLabels ?? [];
+  const projects = options.droppedProjects ?? [];
   const cycles = droppedCycles ?? [];
   const parts: string[] = [];
 
@@ -20,6 +21,12 @@ export function formatStayedBehind(
     parts.push(`the label ${quote(labels[0] as string)}`);
   } else if (labels.length > 1) {
     parts.push(`the labels ${listFormat.format(labels.map(quote))}`);
+  }
+
+  if (projects.length === 1) {
+    parts.push(`the project ${quote(projects[0] as string)}`);
+  } else if (projects.length > 1) {
+    parts.push(`the projects ${listFormat.format(projects.map(quote))}`);
   }
 
   if (cycles.length === 1) {
@@ -35,7 +42,7 @@ export function formatStayedBehind(
     : options.multipleSpaces
       ? "in their previous Spaces"
       : "in the old Space";
-  return `${capitalize(parts.join(" and "))} stayed ${where}.`;
+  return `${capitalize(listFormat.format(parts))} stayed ${where}.`;
 }
 
 /** Plain-language sentence for parent item(s) a moved subtask was detached from. */
@@ -63,6 +70,8 @@ export function formatMoveItemToast(params: {
   droppedLabels?: readonly string[];
   droppedCycleName?: string | null;
   droppedCycles?: readonly string[];
+  droppedProjectName?: string | null;
+  droppedProjects?: readonly string[];
   detachedFromParentTitle?: string | null;
   archivedBecauseNoCanceledStatus?: boolean;
   endedRepeat?: boolean;
@@ -108,7 +117,15 @@ export function formatMoveItemToast(params: {
       : params.droppedCycleName
         ? [params.droppedCycleName]
         : [];
-  const stayed = formatStayedBehind(params.droppedLabels, cycles, params.oldSpaceName);
+  const projects =
+    params.droppedProjects && params.droppedProjects.length > 0
+      ? params.droppedProjects
+      : params.droppedProjectName
+        ? [params.droppedProjectName]
+        : [];
+  const stayed = formatStayedBehind(params.droppedLabels, cycles, params.oldSpaceName, {
+    droppedProjects: projects,
+  });
   if (stayed) notes.push(stayed);
 
   return notes.length > 0 ? `${base}. ${notes.join(" ")}` : base;

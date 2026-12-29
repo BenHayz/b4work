@@ -60,6 +60,7 @@ function action<Shape extends ToolShape>(
 
 const spaceIdOf = async (names: Names, given: string) => (await names.findSpace(given)).space.id;
 const color = () => z.string().regex(/^#[0-9a-f]{6}$/i, "Use a color such as #4f46e5");
+const projectStatus = () => z.enum(["planned", "active", "paused", "done", "canceled"]);
 const cycleStatus = () => z.enum(["upcoming", "active", "completed"]);
 const daysPerWeek = () => z.number().int().min(1).max(7);
 const fieldType = () => z.enum(["text", "number", "select", "date", "checkbox", "url", "rating"]);
@@ -99,6 +100,15 @@ async function findCycleId(
   given: string,
 ): Promise<string> {
   return names.findCycle(space === undefined ? undefined : await names.findSpace(space), given).id;
+}
+
+async function findProjectId(
+  names: Names,
+  space: string | undefined,
+  given: string,
+): Promise<string> {
+  return names.findProject(space === undefined ? undefined : await names.findSpace(space), given)
+    .id;
 }
 
 async function findFieldId(names: Names, space: string, given: string): Promise<string> {
@@ -242,6 +252,49 @@ const ACTIONS: Record<string, Action> = {
       payload: { id: await findCycleId(names, space, cycle) },
     }),
     { moduleId: "cycles" },
+  ),
+  create_project: action(
+    {
+      space: name(),
+      name: line(120),
+      description: text(2000).optional(),
+      status: projectStatus().optional(),
+      targetDate: day().optional().describe("Optional target date, YYYY-MM-DD"),
+      color: color().optional(),
+    },
+    async ({ space, ...values }, names) => ({
+      commandId: "projects.create",
+      payload: { ...values, spaceId: await spaceIdOf(names, space) },
+    }),
+  ),
+  update_project: action(
+    {
+      project: name(),
+      space: name().optional(),
+      name: line(120).optional(),
+      description: z.string().max(2000).transform(cleanText).optional(),
+      status: projectStatus().optional(),
+      targetDate: day().nullable().optional().describe("Optional target date, YYYY-MM-DD, or null"),
+      color: color().optional(),
+      archived: z.boolean().optional(),
+    },
+    async ({ project, space, archived, ...values }, names) => ({
+      commandId: "projects.update",
+      payload: {
+        ...values,
+        ...(archived !== undefined
+          ? { archivedAt: archived ? new Date().toISOString() : null }
+          : {}),
+        id: await findProjectId(names, space, project),
+      },
+    }),
+  ),
+  delete_project: action(
+    { project: name(), space: name().optional() },
+    async ({ project, space }, names) => ({
+      commandId: "projects.delete",
+      payload: { id: await findProjectId(names, space, project) },
+    }),
   ),
   log_habit: action(logHabitInput, toLogHabitCommand, { moduleId: "habits", likeTool: true }),
   create_habit: action(

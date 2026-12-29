@@ -152,6 +152,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
         movedPagesCount: res.movedPagesCount ?? 0,
         droppedLabels: res.droppedLabels ?? [],
         droppedCycles: res.droppedCycles ?? [],
+        droppedProjects: res.droppedProjects ?? [],
         detachedParents: res.detachedParents ?? [],
         sourceSpaceName: sharedSpace?.space.name ?? null,
         multipleSpaces: !sharedSpace,
@@ -168,6 +169,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
         movedPagesCount,
         droppedLabels,
         droppedCycles,
+        droppedProjects,
         detachedParents,
         sourceSpaceName,
         multipleSpaces,
@@ -205,6 +207,7 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
           fullMessage,
           formatStayedBehind(droppedLabels, droppedCycles, sourceSpaceName, {
             multipleSpaces,
+            droppedProjects,
           }),
         );
         let next: { label: string; run: () => void } | undefined;
@@ -245,6 +248,10 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
   const cycles = (cyclesQuery.data?.cycles ?? []).filter(
     ({ cycle }) => cycle.status !== "completed",
   );
+  const spaceProjects = (sharedSpace?.projects ?? []).filter(
+    (project) => project.archivedAt === null,
+  );
+  const allAreSubtasks = selectedItems.every((item) => item.parentId !== null);
   const visibleLabels = (props.labels ?? []).filter(
     (label) => label.spaceId === null || label.spaceId === sharedSpace?.space.id,
   );
@@ -407,6 +414,37 @@ export function UniversalBulkBar(props: UniversalBulkBarProps) {
                   }
                 />
               </>
+            )}
+
+            {sharedSpace && spaceProjects.length > 0 && (
+              <BulkSelect
+                label="Bulk set project"
+                placeholder="Project…"
+                disabled={busy}
+                options={[
+                  ...spaceProjects.map((project) => ({
+                    value: project.id,
+                    label: project.name,
+                    color: project.color,
+                  })),
+                  { value: "clear", label: "No project" },
+                ]}
+                onPick={(projectId) => {
+                  const project = spaceProjects.find((p) => p.id === projectId);
+                  if (project) {
+                    change(
+                      allAreSubtasks
+                        ? { parentId: null, projectId: project.id }
+                        : { projectId: project.id },
+                      allAreSubtasks
+                        ? `Promoted to project "${project.name}"`
+                        : `Added to project "${project.name}"`,
+                    );
+                  } else {
+                    change({ projectId: null }, "Removed from project");
+                  }
+                }}
+              />
             )}
 
             {sharedSpace && cyclesEnabled && (

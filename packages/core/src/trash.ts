@@ -33,6 +33,7 @@ import {
 import { filterValidLabelsForSpaceMove } from "./labels.ts";
 import { type ModuleConfigRow, mapModuleConfigRow, safeJsonParse } from "./mappers.ts";
 import { applyPageFieldMap, assertPagesEnabledForScope, getPageRaw } from "./pages.ts";
+import { applyProjectFieldMap, getProjectRaw } from "./projects.ts";
 import { applySpaceFieldMap, getSpaceRaw } from "./spaces.ts";
 import { getStatus, listStatuses } from "./statuses.ts";
 
@@ -429,6 +430,51 @@ export function listTrash(
     }
   }
 
+  if (!filter.entityType || filter.entityType === "project") {
+    const where: string[] = ["p.deleted_at IS NOT NULL"];
+    const params: Array<string | number> = [];
+    if (prefixLike) {
+      where.push("LOWER(p.id) LIKE ? ESCAPE '\\'");
+      params.push(prefixLike);
+    }
+    if (likeParam) {
+      where.push(
+        `(fold_search(p.id) LIKE ? ESCAPE '\\' OR fold_search(p.name) LIKE ? ESCAPE '\\' OR fold_search(COALESCE(s.name, '')) LIKE ? ESCAPE '\\' OR fold_search(p.status) LIKE ? ESCAPE '\\' OR 'project' LIKE ? ESCAPE '\\')`,
+      );
+      params.push(likeParam, likeParam, likeParam, likeParam, likeParam);
+    }
+    const sql = `SELECT p.id, p.name, p.space_id, p.status, p.target_date, p.deleted_at
+       FROM projects p
+       LEFT JOIN spaces s ON s.id = p.space_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY p.deleted_at DESC
+       LIMIT ?`;
+    params.push(limit);
+    const rows = ctx.conn.db.prepare(sql).all(...params) as Array<{
+      id: string;
+      name: string;
+      space_id: string;
+      status: string;
+      target_date: string | null;
+      deleted_at: string;
+    }>;
+
+    for (const r of rows) {
+      const sp = spaceMap.get(r.space_id);
+      entries.push({
+        entityType: "project",
+        id: r.id,
+        title: r.name,
+        spaceId: r.space_id,
+        spaceName: sp?.name ?? null,
+        spaceColor: sp?.color ?? null,
+        parentSpaceDeleted: Boolean(!sp || sp.deleted_at !== null),
+        deletedAt: r.deleted_at,
+        meta: r.target_date ? `${r.status} · ${r.target_date}` : r.status,
+      });
+    }
+  }
+
   entries.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
   return entries.slice(0, limit);
 }
@@ -704,6 +750,85 @@ export function restoreFromTrash(
           return { entityType: "habit", id: habit.id, title: habit.title, warnings: [] };
         }
 
+        case "project": {
+          const project = getProjectRaw(ctx, input.id);
+          if (!project) {
+            throw new B4WorkError("NOT_FOUND", `Project not found: ${input.id}`);
+          }
+          if (project.deletedAt === null) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `"${project.name}" is already active, not in the Trash.`,
+            );
+          }
+          if (!ctx.getSpace(project.spaceId)) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `Can't restore "${project.name}" while its Space is in the Trash. Restore its Space first.`,
+            );
+          }
+          const slugCollision = ctx.conn.db
+            .prepare(
+              "SELECT id FROM projects WHERE space_id = ? AND slug = ? AND deleted_at IS NULL AND id != ? LIMIT 1",
+            )
+            .get(project.spaceId, project.slug, project.id) as { id: string } | undefined;
+          if (slugCollision) {
+            throw new B4WorkError(
+              "CONFLICT",
+              `Can't restore "${project.name}": another project in this Space already uses that address ("${project.slug}").`,
+            );
+          }
+
+          const itemsToRelink = findItemsDetachedWithProjectDelete(
+            ctx,
+            project.id,
+            project.spaceId,
+          );
+          const willRelink = itemsToRelink.length > 0;
+          const effectiveBatchId = willRelink
+            ? (options.batchId ?? randomUUID())
+            : (options.batchId ?? null);
+          const effectiveOpts: MutationOptions = effectiveBatchId
+            ? { ...options, batchId: effectiveBatchId }
+            : options;
+
+          const patchBefore = { deletedAt: project.deletedAt };
+          const patchAfter = { deletedAt: null };
+          applyProjectFieldMap(ctx, project, patchAfter);
+          ctx.recordEvent({
+            options: effectiveOpts,
+            action: "project.restored",
+            entityType: "project",
+            entityId: project.id,
+            summary: `Restored project "${project.name}"`,
+            patchBefore,
+            patchAfter,
+          });
+
+          let relinkedItemCount = 0;
+          for (const itemId of itemsToRelink) {
+            const current = ctx.getItem(itemId);
+            if (
+              !current ||
+              current.spaceId !== project.spaceId ||
+              (current.projectId ?? null) !== null
+            ) {
+              continue;
+            }
+            ctx.updateItem(itemId, { projectId: project.id }, effectiveOpts);
+            relinkedItemCount += 1;
+          }
+
+          return {
+            entityType: "project",
+            id: project.id,
+            title: project.name,
+            warnings: [],
+            ...(relinkedItemCount > 0 ? { relinkedItemCount } : {}),
+            ...(relinkedItemCount > 0 && effectiveBatchId ? { batchId: effectiveBatchId } : {}),
+          };
+        }
+
         case "cycle": {
           const cycle = getCycleRaw(ctx, input.id);
           if (!cycle) {
@@ -781,10 +906,15 @@ export function restoreFromTrash(
 
 function findLatestDeleteBatchId(
   ctx: CoreContext,
-  entityType: "item" | "cycle",
+  entityType: "item" | "cycle" | "project",
   entityId: string,
 ): string | null {
-  const action = entityType === "item" ? "item.deleted" : "cycle.deleted";
+  const action =
+    entityType === "item"
+      ? "item.deleted"
+      : entityType === "project"
+        ? "project.deleted"
+        : "cycle.deleted";
   const row = ctx.conn.db
     .prepare(
       `SELECT batch_id FROM event_log
@@ -826,6 +956,46 @@ function findCoDeletedSubtasks(ctx: CoreContext, parentId: string): Item[] {
     }
   }
   return descendants;
+}
+
+function findItemsDetachedWithProjectDelete(
+  ctx: CoreContext,
+  projectId: string,
+  spaceId: string,
+): string[] {
+  const deleteBatchId = findLatestDeleteBatchId(ctx, "project", projectId);
+  if (!deleteBatchId) return [];
+
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT entity_id, patch_before_json, patch_after_json
+       FROM event_log
+       WHERE batch_id = ? AND entity_type = 'item' AND action = 'item.updated'
+       ORDER BY seq ASC`,
+    )
+    .all(deleteBatchId) as Array<{
+    entity_id: string;
+    patch_before_json: string | null;
+    patch_after_json: string | null;
+  }>;
+
+  const itemIds: string[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (seen.has(row.entity_id)) continue;
+    const before = row.patch_before_json
+      ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+      : null;
+    const after = row.patch_after_json
+      ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+      : null;
+    if (before?.projectId !== projectId || after?.projectId !== null) continue;
+    const current = ctx.getItem(row.entity_id);
+    if (!current || current.spaceId !== spaceId || (current.projectId ?? null) !== null) continue;
+    seen.add(row.entity_id);
+    itemIds.push(row.entity_id);
+  }
+  return itemIds;
 }
 
 /**
@@ -996,6 +1166,25 @@ function restoreSingleItemRecord(
           ? `It was a subtask of "${liveParent.title}", which left this Space. It's an item of its own now.`
           : `It was a subtask of "${liveParent.title}", which moved to another Space. It's an item of its own now.`,
       );
+    }
+  }
+
+  // 2b) Heal projectId if project is deleted or belongs to a different Space
+  if (item.projectId !== null && item.projectId !== undefined) {
+    const project = getProjectRaw(ctx, item.projectId);
+    const projectValid =
+      Boolean(project) &&
+      project?.deletedAt === null &&
+      item.spaceId !== null &&
+      project?.spaceId === item.spaceId;
+    if (!projectValid) {
+      patchBefore.projectId = item.projectId;
+      patchAfter.projectId = null;
+      if (project) {
+        warnings.push(`Its project "${project.name}" is gone, so it's in no project.`);
+      } else {
+        warnings.push("Its project is gone, so it's in no project.");
+      }
     }
   }
 
@@ -1601,6 +1790,41 @@ export function purgeFromTrash(
         return { entityType: "habit" as const, id: habit.id, title: habit.title };
       }
 
+      case "project": {
+        const project = getProjectRaw(ctx, input.id);
+        if (!project) {
+          throw new B4WorkError("NOT_FOUND", `Project not found: ${input.id}`);
+        }
+        if (project.deletedAt === null) {
+          throw new B4WorkError(
+            "CONFLICT",
+            `Project "${project.name}" is still active; move it to Trash before deleting it for good`,
+          );
+        }
+
+        extractStoredFileNames(project.name, candidateFiles);
+        extractStoredFileNames(project.description, candidateFiles);
+
+        const purgedProposalIds = purgeMatchingProposals(
+          ctx,
+          new Set([project.id]),
+          new Set(),
+          candidateFiles,
+        );
+        const eventSeqs = collectEventSeqsForEntities(ctx, [
+          { entityType: "project", ids: [project.id] },
+          { entityType: "proposal", ids: purgedProposalIds },
+        ]);
+        deleteEventsBySeqs(ctx, eventSeqs, candidateFiles);
+
+        ctx.conn.db
+          .prepare("UPDATE items SET project_id = NULL WHERE project_id = ?")
+          .run(project.id);
+        ctx.conn.db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
+
+        return { entityType: "project" as const, id: project.id, title: project.name };
+      }
+
       case "cycle": {
         const cycle = getCycleRaw(ctx, input.id);
         if (!cycle) {
@@ -1725,6 +1949,15 @@ export function purgeFromTrash(
           for (const r of heRows) extractStoredFileNames(r.note, candidateFiles);
         }
 
+        const projectRows = ctx.conn.db
+          .prepare("SELECT id, name, description FROM projects WHERE space_id = ?")
+          .all(space.id) as Array<{ id: string; name: string; description: string }>;
+        const projectIds = projectRows.map((r) => r.id);
+        for (const r of projectRows) {
+          extractStoredFileNames(r.name, candidateFiles);
+          extractStoredFileNames(r.description, candidateFiles);
+        }
+
         const cycleRows = ctx.conn.db
           .prepare("SELECT id, name, description FROM cycles WHERE space_id = ?")
           .all(space.id) as Array<{ id: string; name: string; description: string }>;
@@ -1780,6 +2013,7 @@ export function purgeFromTrash(
           ...commentIds,
           ...pageIds,
           ...habitIds,
+          ...projectIds,
           ...cycleIds,
           ...labelIds,
           ...statusIds,
@@ -1801,6 +2035,8 @@ export function purgeFromTrash(
           { entityType: "page", ids: pageIds },
           { entityType: "habit", ids: habitIds },
           { entityType: "habit_entries", ids: habitIds },
+          { entityType: "project", ids: projectIds },
+          { entityType: "projects", ids: [space.id] },
           { entityType: "cycle", ids: cycleIds },
           { entityType: "label", ids: labelIds },
           { entityType: "status", ids: statusIds },
@@ -1855,6 +2091,13 @@ export function purgeFromTrash(
             )
             .run(itemIdsJson);
         }
+        if (projectIds.length > 0) {
+          ctx.conn.db
+            .prepare(
+              "UPDATE items SET project_id = NULL WHERE project_id IN (SELECT value FROM json_each(?))",
+            )
+            .run(JSON.stringify(projectIds));
+        }
         if (cycleIds.length > 0) {
           ctx.conn.db
             .prepare(
@@ -1885,6 +2128,9 @@ export function purgeFromTrash(
           ctx.conn.db
             .prepare("DELETE FROM habits WHERE id IN (SELECT value FROM json_each(?))")
             .run(habitIdsJson);
+        }
+        if (projectIds.length > 0) {
+          ctx.conn.db.prepare("DELETE FROM projects WHERE space_id = ?").run(space.id);
         }
         if (cycleIds.length > 0) {
           ctx.conn.db.prepare("DELETE FROM cycles WHERE space_id = ?").run(space.id);

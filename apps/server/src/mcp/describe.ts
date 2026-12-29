@@ -15,6 +15,7 @@ import {
   type ItemBacklink,
   type ItemComment,
   type ItemTimelineEntry,
+  isOpenProjectStatus,
   isProjectSpace,
   type LinkedPageSummary,
   type RepeatRule,
@@ -247,6 +248,7 @@ export function describeItem(
     fromOutside: item.source === "sense" || undefined,
     email: describeEmailProvenance(item, Boolean(options.includeEmailText)),
     space: cleanOptionalLine(names.spaceName(item.spaceId)),
+    project: cleanOptionalLine(names.projectName(item.projectId ?? null)),
     status: cleanOptionalLine(itemStatusName(item, names.status(item.statusId))),
     priority: item.priority === "none" ? undefined : item.priority,
     waitingOn: item.waitingOn && WAITING_ON[item.waitingOn],
@@ -446,6 +448,16 @@ export function describeSpace(entry: SpaceWithMeta, names: Names) {
     cycles: names.cycles
       .filter(({ spaceId, status }) => spaceId === space.id && status !== "completed")
       .map(({ name }) => cleanLine(name)),
+    projects: (entry.projects ?? [])
+      .filter((project) => project.archivedAt === null && isOpenProjectStatus(project.status))
+      .map((project) => ({
+        id: shortId(project.id),
+        name: cleanLine(project.name),
+        status: project.status,
+        targetDate: project.targetDate ?? undefined,
+        progress: describeProjectProgress(project.doneItems, project.totalItems) ?? undefined,
+        openItems: project.openItems,
+      })),
     hasRepository: entry.hasRepo || undefined,
   };
 }

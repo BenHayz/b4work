@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
+  type BootstrapSpaceProject,
   DEFAULT_DAEMON_PORT,
   type SpaceWithMeta,
   stripTerminalControlChars,
 } from "@b4work/contracts";
 import { B4WorkCore, classifyStorageError } from "@b4work/core";
 import { findDaemon, type LiveDaemon, probeDaemon } from "./daemonDiscovery.ts";
+import { isId } from "./mcp/ids.ts";
 import { isNamed, notFound } from "./mcp/names.ts";
 
 export interface CliConnectionInfo {
@@ -182,6 +184,7 @@ export interface CliApi {
   get<T>(path: string, query?: Record<string, string | undefined>): Promise<T>;
   post<T>(path: string, body: unknown): Promise<T>;
   patch<T>(path: string, body: unknown): Promise<T>;
+  delete<T>(path: string): Promise<T>;
   close(): void;
 }
 
@@ -217,6 +220,7 @@ function createCliApi(conn: CliConnectionInfo, close: () => void): CliApi {
     },
     post: (path, body) => httpJson(conn, path, { method: "POST", body: JSON.stringify(body) }),
     patch: (path, body) => httpJson(conn, path, { method: "PATCH", body: JSON.stringify(body) }),
+    delete: (path) => httpJson(conn, path, { method: "DELETE" }),
     close,
   };
 }
@@ -253,6 +257,36 @@ export function findSpaceId(spaces: readonly SpaceWithMeta[], given: string): st
     "Space",
     given,
     spaces.map(({ space }) => space.name),
+  );
+}
+
+/** The Project someone means by its ID/prefix, slug, or name (optionally narrowed to one Space). */
+export function findProjectInSpaces(
+  spaces: readonly SpaceWithMeta[],
+  given: string,
+  spaceId?: string,
+): BootstrapSpaceProject {
+  const scopedSpaces = spaceId ? spaces.filter(({ space }) => space.id === spaceId) : spaces;
+  const projects = scopedSpaces.flatMap((entry) => entry.projects ?? []);
+  const byId = projects.filter((p) => isId(p.id, given));
+  if (byId.length === 1 && byId[0]) return byId[0];
+  if (byId.length > 1) {
+    throw new Error(`Several projects match "${given}". Use more characters of the ID.`);
+  }
+  const matched = projects.filter((p) => p.slug === given || isNamed(p.name, given));
+  if (new Set(matched.map((p) => p.spaceId)).size > 1) {
+    throw new Error(`Several Spaces have a project called "${given}". Pass --space <name>.`);
+  }
+  const found = matched.find((p) => p.archivedAt === null) ?? matched[0];
+  if (found) return found;
+  const spaceName = spaceId
+    ? spaces.find(({ space }) => space.id === spaceId)?.space.name
+    : undefined;
+  throw notFound(
+    "project",
+    given,
+    projects.filter((p) => p.archivedAt === null).map((p) => p.name),
+    spaceName ? ` in ${spaceName}` : "",
   );
 }
 

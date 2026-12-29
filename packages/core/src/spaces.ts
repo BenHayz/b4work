@@ -54,6 +54,7 @@ import {
   type StatusRow,
 } from "./mappers.ts";
 import { listEffectiveModules, setModuleConfig } from "./modules.ts";
+import { listBootstrapProjectsBySpace } from "./projects.ts";
 
 // ---------------------------------------------------------------------------
 // Spaces
@@ -148,6 +149,7 @@ export function listSpacesWithMeta(
     .all() as Array<{ space_id: string; open_cnt: number; done_cnt: number }>;
   const openCountBySpace = new Map(itemCountsRows.map((r) => [r.space_id, Number(r.open_cnt)]));
   const doneCountBySpace = new Map(itemCountsRows.map((r) => [r.space_id, Number(r.done_cnt)]));
+  const projectsBySpace = listBootstrapProjectsBySpace(ctx);
 
   return spaces.map((space) => ({
     space,
@@ -157,6 +159,7 @@ export function listSpacesWithMeta(
       spaceConfigs: configsBySpace.get(space.id) ?? [],
     }),
     fieldDefinitions: fieldDefsBySpace.get(space.id) ?? [],
+    projects: projectsBySpace.get(space.id) ?? [],
     itemCount: openCountBySpace.get(space.id) ?? 0,
     doneItemCount: doneCountBySpace.get(space.id) ?? 0,
   }));

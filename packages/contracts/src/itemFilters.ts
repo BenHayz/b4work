@@ -99,6 +99,7 @@ export type WaitingOnQueryValue = WaitingOnFilter | "any";
 export interface UnifiedItemFilter {
   filterText?: string;
   spaceIds?: ReadonlyArray<string | null>;
+  projectIds?: readonly string[];
   statusIds?: readonly string[];
   statusGroups?: readonly StatusGroup[];
   priorities?: readonly ItemPriority[];
@@ -122,6 +123,7 @@ export interface UnifiedItemFilter {
 
 export interface ResolvedItemListQuery {
   spaceId?: string | null | Array<string | null>;
+  projectId?: string | null | string[];
   statusId?: string[];
   statusGroup?: StatusGroup[];
   titleContains?: string;
@@ -292,6 +294,9 @@ export function resolveItemFilterToListQuery(
   if (filter.spaceIds && filter.spaceIds.length > 0) {
     out.spaceId = filter.spaceIds.length === 1 ? filter.spaceIds[0] : [...filter.spaceIds];
   }
+  if (filter.projectIds && filter.projectIds.length > 0) {
+    out.projectId = [...filter.projectIds];
+  }
   if (filter.statusIds && filter.statusIds.length > 0) {
     out.statusId = [...filter.statusIds];
     out.topLevelOnly = true;
@@ -453,6 +458,13 @@ export function matchesItemFilter(
 
   if (filter.spaceIds && filter.spaceIds.length > 0) {
     if (!filter.spaceIds.includes(item.spaceId)) return false;
+  }
+
+  if (filter.projectIds && filter.projectIds.length > 0) {
+    const matchesProject = filter.projectIds.some((id) =>
+      id === "none" ? (item.projectId ?? null) === null : item.projectId === id,
+    );
+    if (!matchesProject) return false;
   }
 
   if (filter.statusIds && filter.statusIds.length > 0) {
@@ -657,6 +669,7 @@ export function readSpaceSavedViews(settings: Record<string, unknown>): SpaceSav
       waitingOn,
       labelIds,
       noLabel: raw.noLabel === true,
+      projectIds: readValidArray<string>(raw.projectIds),
       cycleIds: readValidArray<string>(raw.cycleIds),
       planned: readValidArray<PlannedWindow>(raw.planned, VALID_SAVED_PLANNED),
       dueWindows,

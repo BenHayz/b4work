@@ -37,6 +37,7 @@ export function useSpaceItems(
     doneStatusIds?: ReadonlySet<string>;
     showOlderCompleted?: boolean;
     cycles?: readonly CycleWithProgress[];
+    queryKeyOverride?: readonly unknown[];
   },
 ) {
   const allowSubtasks = options?.allowSubtasks ?? false;
@@ -44,6 +45,7 @@ export function useSpaceItems(
   const doneStatusIds = options?.doneStatusIds;
   const showOlderCompleted = options?.showOlderCompleted ?? false;
   const cycles = options?.cycles;
+  const queryKey = options?.queryKeyOverride ?? queryKeys.spaceItems(spaceId);
   const todayKey = useTodayDateKey();
   const typedText = filters.filterText.trim();
   const settledText = useSettled(typedText);
@@ -109,7 +111,7 @@ export function useSpaceItems(
       queryRecentCompletedFrom,
     ],
   );
-  const found = useItemPages({ queryKey: queryKeys.spaceItems(spaceId), params, enabled });
+  const found = useItemPages({ queryKey, params, enabled });
 
   // While the answer for other filters is on its way, the last one stays on screen
   const lastFound = useRef(found);

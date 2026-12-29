@@ -24,7 +24,7 @@ import {
 } from "./items.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 import { summarizeSpace } from "./metrics.ts";
-import { countSpaceProgress } from "./projects.ts";
+import { countSpaceProgress, listProjectsWithProgress } from "./projects.ts";
 import { countWaitingProposalsForSpace } from "./proposals.ts";
 import { getSpaceBySlug, listSpaceItemTemplates } from "./spaces.ts";
 import { listStatuses } from "./statuses.ts";
@@ -120,6 +120,7 @@ export function getSpaceOverview(
     activeBlockerCounts: getActiveBlockerCounts(ctx, shownIds),
     activeBlockingCounts: getActiveBlockingCounts(ctx, shownIds),
     last7Days: summarizeSpace(ctx, { spaceId, days: 7, dateKey }),
+    projects: listProjectsWithProgress(ctx, spaceId, { includeArchived: false }),
     cycles: isOn("cycles")
       ? listCyclesWithProgress(ctx, spaceId).filter(({ cycle }) => cycle.status !== "completed")
       : [],

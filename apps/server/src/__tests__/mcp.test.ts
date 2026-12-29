@@ -282,7 +282,7 @@ describe("How agents connect to B4Work", () => {
     core.setModuleConfig("agents", { globalMode: "per_space" });
     core.setModuleConfig("cycles", { globalMode: "per_space" });
     const { client } = await connect(await openDataFile(core));
-    expect((await client.listTools()).tools).toHaveLength(21);
+    expect((await client.listTools()).tools).toHaveLength(24);
     expect((await client.listPrompts()).prompts.map(({ name }) => name)).toContain("plan_cycle");
   });
 

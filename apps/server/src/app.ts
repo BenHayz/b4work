@@ -419,6 +419,21 @@ function describeAgentCommandProposalTitle(
       const item = typeof payload.itemId === "string" ? core.getItem(payload.itemId) : null;
       return clipTitle(item ? `Finish "${item.title}"` : "Finish item");
     }
+    case "projects.create": {
+      const name = typeof payload.name === "string" ? payload.name.trim() : "";
+      return clipTitle(name ? `Add project "${name}"` : "Add project");
+    }
+    case "projects.update": {
+      const project = typeof payload.id === "string" ? core.getProject(payload.id) : null;
+      const label = project ? `"${project.name}"` : "project";
+      if (typeof payload.archivedAt === "string" && payload.archivedAt) {
+        return clipTitle(`Archive project ${label}`);
+      }
+      if (payload.archivedAt === null && project?.archivedAt) {
+        return clipTitle(`Unarchive project ${label}`);
+      }
+      return clipTitle(`Update project ${label}`);
+    }
     default:
       return clipTitle(`Run ${commandId}`);
   }
@@ -1759,6 +1774,70 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({ dateKey, projects });
   });
 
+  // -------------------------------------------------------------------------
+  // Space Projects
+  // -------------------------------------------------------------------------
+
+  app.get("/api/spaces/:spaceId/projects", (c) => {
+    const spaceId = c.req.param("spaceId");
+    const isAgent = requestPrincipal.get(c.req.raw) === "agent";
+    if (isAgent) {
+      core.assertAgentsAllowedForAgent(spaceId);
+    }
+    if (!core.getSpace(spaceId)) {
+      return c.json({ error: `Space not found: ${spaceId}`, code: "NOT_FOUND" }, 404);
+    }
+    const includeArchived = c.req.query("includeArchived") === "true";
+    const includeClosed = c.req.query("includeClosed") !== "false";
+    const projects = core.listProjectsWithProgress(spaceId, {
+      includeArchived,
+      includeClosed,
+    });
+    return c.json({ projects });
+  });
+
+  app.post("/api/spaces/:spaceId/projects", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const project = commands.execute(
+      "projects.create",
+      { ...body, spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ project }, 201);
+  });
+
+  app.post("/api/spaces/:spaceId/projects/reorder", async (c) => {
+    const spaceId = c.req.param("spaceId");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const projects = commands.execute(
+      "projects.reorder",
+      { ...body, spaceId },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ projects });
+  });
+
+  app.patch("/api/projects/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const project = commands.execute(
+      "projects.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ project });
+  });
+
+  app.delete("/api/projects/:id", (c) => {
+    const result = commands.execute(
+      "projects.delete",
+      { id: c.req.param("id") },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json(result);
+  });
+
   app.post("/api/spaces", async (c) => {
     const body = await readJsonBody(c.req.raw);
     const created = commands.execute("spaces.create", body, resolveMutationOptions(c.req.raw));
@@ -2085,16 +2164,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.get("/api/items", (c) => {
     const rawIdPrefix = c.req.query("idPrefix");
     const rawSpaceId = c.req.query("spaceId");
+    const rawProjectId = c.req.query("projectId");
     const rawCycleId = c.req.query("cycleId");
     const rawLabelId = c.req.query("labelId");
     const rawStatusId = c.req.query("statusId");
     const rawParentId = c.req.query("parentId");
-    if ([rawSpaceId, rawCycleId, rawLabelId, rawStatusId, rawParentId].includes("")) {
+    if ([rawSpaceId, rawProjectId, rawCycleId, rawLabelId, rawStatusId, rawParentId].includes("")) {
       throw new B4WorkError("VALIDATION", "Filter ID query parameters must be non-empty or 'null'");
     }
     const parsed = ListItemsQuerySchema.parse({
       idPrefix: rawIdPrefix !== undefined ? rawIdPrefix : undefined,
       spaceId: rawSpaceId,
+      projectId: rawProjectId,
       cycleId: rawCycleId,
       labelId: rawLabelId,
       noLabel: c.req.query("noLabel") || undefined,
@@ -2156,6 +2237,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           : parsed.cycleId.length === 1
             ? parsed.cycleId[0]
             : parsed.cycleId;
+    const projectId: string | null | string[] | undefined =
+      parsed.projectId === undefined
+        ? undefined
+        : parsed.projectId.length === 1 &&
+            (parsed.projectId[0] === "null" || parsed.projectId[0] === "none")
+          ? null
+          : parsed.projectId.length === 1
+            ? parsed.projectId[0]
+            : parsed.projectId;
     const parentId =
       parsed.parentId === undefined
         ? undefined
@@ -2178,6 +2268,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         const parent = core.getItem(parentId);
         if (parent) core.assertAgentsAllowedForAgent(parent.spaceId);
       }
+      if (parsed.projectId) {
+        for (const pid of parsed.projectId) {
+          if (pid === "null" || pid === "none") continue;
+          const project = core.getProject(pid);
+          if (project) core.assertAgentsAllowedForAgent(project.spaceId);
+        }
+      }
       if (parsed.cycleId) {
         for (const cid of parsed.cycleId) {
           if (cid === "null" || cid === "none" || cid === "active") continue;
@@ -2192,6 +2289,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       idPrefix: parsed.idPrefix,
       spaceId,
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
+      projectId,
       cycleId,
       labelId: parsed.labelId,
       noLabel: parsed.noLabel === "true",
@@ -2621,6 +2719,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(itemEffects.droppedCycleName ? { droppedCycleName: itemEffects.droppedCycleName } : {}),
       ...((itemEffects.droppedCycles?.length ?? 0) > 1
         ? { droppedCycles: itemEffects.droppedCycles }
+        : {}),
+      ...(itemEffects.droppedProjectName
+        ? { droppedProjectName: itemEffects.droppedProjectName }
+        : {}),
+      ...((itemEffects.droppedProjects?.length ?? 0) > 1
+        ? { droppedProjects: itemEffects.droppedProjects }
         : {}),
       ...(itemEffects.detachedFromParentTitle
         ? { detachedFromParentTitle: itemEffects.detachedFromParentTitle }
@@ -3173,9 +3277,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.get("/api/search", (c) => {
     const rawSpaceId = c.req.query("spaceId");
+    const rawProjectId = c.req.query("projectId");
     const rawLabelId = c.req.query("labelId");
     const rawLabelIds = c.req.queries("labelIds");
-    if (rawSpaceId === "" || rawLabelId === "" || rawLabelIds?.some((v) => v === "")) {
+    if (
+      rawSpaceId === "" ||
+      rawProjectId === "" ||
+      rawLabelId === "" ||
+      rawLabelIds?.some((v) => v === "")
+    ) {
       throw new B4WorkError("VALIDATION", "Filter ID query parameters must be non-empty or 'null'");
     }
     const joinedLabelIds =
@@ -3185,6 +3295,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       limit: c.req.query("limit") || undefined,
       offset: c.req.query("offset") || undefined,
       spaceId: rawSpaceId,
+      projectId: rawProjectId,
       entityType: c.req.query("entityType") || undefined,
       status: c.req.query("status") || undefined,
       statusGroup: c.req.query("statusGroup") || undefined,
@@ -3217,6 +3328,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           core.assertAgentsAllowedForAgent(sid);
         }
       }
+      if (parsed.projectId) {
+        for (const pid of parsed.projectId) {
+          if (pid === "null" || pid === "none") continue;
+          const project = core.getProject(pid);
+          if (project) core.assertAgentsAllowedForAgent(project.spaceId);
+        }
+      }
       agentSpaceScope = core.getAgentAccess().scope;
     }
     const searchOptions = {
@@ -3227,6 +3345,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           ? { spaceId: searchSpaceIds[0] }
           : { spaceIds: searchSpaceIds }
         : {}),
+      ...(parsed.projectId && parsed.projectId.length > 0 ? { projectIds: parsed.projectId } : {}),
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
       entityType: parsed.entityType,
       status: parsed.status,

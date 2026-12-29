@@ -380,7 +380,10 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
           ? describeItemsDueAfterTarget(project.dueAfterTargetCount)
           : null,
       ].filter((part): part is string => Boolean(part));
-      lines.push(`  - ${project.spaceName} · ${parts.join(" · ")}`);
+      const label = project.projectName
+        ? `${project.projectName} (${project.spaceName})`
+        : project.spaceName;
+      lines.push(`  - ${label} · ${parts.join(" · ")}`);
     }
   }
 
@@ -493,6 +496,7 @@ export async function runTodayCommand(args: TodayCommandArgs): Promise<number> {
 export interface AddCommandArgs extends CliConnectionArgs {
   rawText: string;
   spaceFlag?: string;
+  projectFlag?: string;
   todayFlag?: boolean;
   priorityFlag?: string;
   json?: boolean;
@@ -504,7 +508,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
   const rawText = args.rawText.trim();
   if (!rawText) {
     io.stderr(
-      'Usage: b4work add "<text>" [--space <name|none>] [--today] [--priority <p>] [--json] [--db <path>]\n',
+      'Usage: b4work add "<text>" [--space <name|none>] [--project <name|id>] [--today] [--priority <p>] [--json] [--db <path>]\n',
     );
     return 1;
   }
@@ -543,12 +547,20 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
 
   const runWithSpaces = async (
     spaces: Array<{ id: string; slug: string; name: string; archivedAt: string | null }>,
+    projects: Array<{
+      id: string;
+      spaceId: string;
+      slug: string;
+      name: string;
+      archivedAt: string | null;
+    }>,
     labels: Array<{ id: string; name: string; spaceId: string | null }>,
     allowAgent: boolean,
     createFn: (payload: {
       title: string;
       type: "task" | "intake";
       spaceId: string | null;
+      projectId?: string | null;
       labelIds?: string[];
       scheduledFor: string | null;
       startTime?: string | null;
@@ -588,6 +600,65 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       }
     }
 
+    let explicitProject: { id: string; spaceId: string; name: string } | null = null;
+    if (args.projectFlag !== undefined) {
+      const trimmedProj = args.projectFlag.trim();
+      const projNeedle = trimmedProj.toLowerCase();
+      if (projNeedle !== "none") {
+        if (explicitNoSpace) {
+          io.stderr("Items without a Space cannot belong to a project. Leave out --space none.\n");
+          return 1;
+        }
+        const candidates = explicitSpace
+          ? projects.filter((p) => p.spaceId === explicitSpace?.id)
+          : projects;
+        const byId = candidates.filter(
+          (p) => p.id === trimmedProj || (trimmedProj.length >= 6 && p.id.startsWith(trimmedProj)),
+        );
+        const byName = candidates.filter(
+          (p) => p.slug.toLowerCase() === projNeedle || p.name.toLowerCase() === projNeedle,
+        );
+        let matched: (typeof projects)[number] | undefined;
+        if (byId.length === 1) {
+          matched = byId[0];
+        } else if (byId.length > 1) {
+          io.stderr(
+            `Several projects match "${args.projectFlag}". Give more characters of the ID.\n`,
+          );
+          return 1;
+        } else if (new Set(byName.map((p) => p.spaceId)).size > 1) {
+          io.stderr(
+            `Several Spaces have a project called "${args.projectFlag}". Pass --space <name>.\n`,
+          );
+          return 1;
+        } else {
+          matched = byName.find((p) => p.archivedAt === null) ?? byName[0];
+        }
+        if (!matched) {
+          const names = candidates
+            .filter((p) => p.archivedAt === null)
+            .map((p) => p.name)
+            .join(", ");
+          const where = explicitSpace ? ` in ${explicitSpace.name}` : "";
+          io.stderr(
+            `There is no project called "${args.projectFlag}"${where}.${names ? ` Available projects: ${names}.` : ""}\n`,
+          );
+          return 1;
+        }
+        explicitProject = matched;
+        if (!explicitSpace) {
+          const owningSpace = spaces.find((s) => s.id === matched.spaceId);
+          if (owningSpace) {
+            if (owningSpace.archivedAt !== null) {
+              io.stderr(`The Space "${owningSpace.name}" is archived. Unarchive it first.\n`);
+              return 1;
+            }
+            explicitSpace = owningSpace;
+          }
+        }
+      }
+    }
+
     const scopedLabels = explicitNoSpace
       ? labels.filter((l) => l.spaceId === null)
       : explicitSpace
@@ -604,6 +675,10 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     const spaceName: string | null = explicitNoSpace
       ? null
       : (explicitSpace?.name ?? parsed.spaceName ?? null);
+    const projectId: string | null | undefined =
+      explicitProject && explicitProject.spaceId === spaceId ? explicitProject.id : undefined;
+    const projectName: string | null =
+      explicitProject && explicitProject.spaceId === spaceId ? explicitProject.name : null;
 
     // Filter out any parsed Space-scoped labels that don't belong to the final resolved spaceId
     const labelById = new Map(labels.map((l) => [l.id, l]));
@@ -641,6 +716,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       title: parsed.title,
       type,
       spaceId,
+      ...(projectId !== undefined ? { projectId } : {}),
       ...(labelIds.length > 0 ? { labelIds } : {}),
       scheduledFor,
       ...(startTime ? { startTime } : {}),
@@ -664,6 +740,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
       title: checked.data.title,
       type,
       spaceId,
+      ...(projectId !== undefined ? { projectId } : {}),
       ...(labelIds.length > 0 ? { labelIds } : {}),
       scheduledFor,
       ...(startTime ? { startTime } : {}),
@@ -684,6 +761,7 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
 
     const dest = spaceName ?? (type === "intake" ? "Intake" : "No Space");
     const extras: string[] = [dest];
+    if (projectName) extras.push(projectName);
     const savedStartTime = readItemStartTime(item.meta);
     for (const ln of labelNames) extras.push(`#${ln}`);
     if (item.scheduledFor) {
@@ -731,16 +809,31 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
         name: s.space.name,
         archivedAt: s.space.archivedAt,
       }));
+      const projects = spacesRes.spaces.flatMap((s) =>
+        (s.projects ?? []).map((p) => ({
+          id: p.id,
+          spaceId: p.spaceId,
+          slug: p.slug,
+          name: p.name,
+          archivedAt: p.archivedAt,
+        })),
+      );
       const allowAgent = conn.nonDisabledModules
         ? conn.nonDisabledModules.includes("agents")
         : true;
-      return await runWithSpaces(spaces, labelsRes.labels, allowAgent, async (payload) => {
-        const created = await httpJson<{ item: Item }>(conn, "/api/items", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-        return created.item;
-      });
+      return await runWithSpaces(
+        spaces,
+        projects,
+        labelsRes.labels,
+        allowAgent,
+        async (payload) => {
+          const created = await httpJson<{ item: Item }>(conn, "/api/items", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          return created.item;
+        },
+      );
     } catch (err) {
       io.stderr(`${err instanceof Error ? err.message : String(err)}\n`);
       return 1;
@@ -753,9 +846,18 @@ export async function runAddCommand(args: AddCommandArgs): Promise<number> {
     const spaces = core
       .listSpaces()
       .map((s) => ({ id: s.id, slug: s.slug, name: s.name, archivedAt: s.archivedAt }));
+    const projects = spaces.flatMap((s) =>
+      core.listProjects(s.id, { includeArchived: true, includeClosed: true }).map((p) => ({
+        id: p.id,
+        spaceId: p.spaceId,
+        slug: p.slug,
+        name: p.name,
+        archivedAt: p.archivedAt,
+      })),
+    );
     const labels = core.listLabels().map((l) => ({ id: l.id, name: l.name, spaceId: l.spaceId }));
     const allowAgent = core.isModuleEnabled("agents");
-    return await runWithSpaces(spaces, labels, allowAgent, async (payload) =>
+    return await runWithSpaces(spaces, projects, labels, allowAgent, async (payload) =>
       core.createItem(payload, { actor: { type: "user", id: "cli" } }),
     );
   } catch (err) {

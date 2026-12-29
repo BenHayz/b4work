@@ -14,11 +14,15 @@ export const queryKeys = {
   waitingItems: (who: string, spaceId?: string | null) =>
     ["items", "waiting", who, spaceId ?? "all"] as const,
   spaceItems: (spaceId: string) => ["items", "space", spaceId] as const,
+  projectItems: (spaceId: string, projectId: string) =>
+    ["items", "project", spaceId, projectId] as const,
   cycleItems: (cycleId: string) => ["items", "cycle", cycleId] as const,
   spacesPrefix: ["spaces"] as const,
   projectsPrefix: ["projects"] as const,
   projects: (dateKey: string, includeAll = false) =>
     ["projects", dateKey, includeAll ? "all" : "projects"] as const,
+  spaceProjectsPrefix: ["space_projects"] as const,
+  spaceProjects: (spaceId: string) => ["space_projects", spaceId] as const,
   spaceOverviewPrefix: ["spaces", "overview"] as const,
   spaceOverview: (spaceId: string, dateKey: string) =>
     ["spaces", "overview", spaceId, dateKey] as const,

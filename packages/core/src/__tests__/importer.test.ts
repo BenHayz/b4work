@@ -1209,6 +1209,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       const upgradedDefaults = {
         statusGroups: [],
         noLabel: false,
+        projectIds: [],
         planned: [],
         dueWindows: ["overdue"],
         estimates: [],

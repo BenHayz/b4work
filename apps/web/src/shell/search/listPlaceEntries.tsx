@@ -1,6 +1,6 @@
 import type { BootstrapPayload } from "@b4work/contracts";
 import { BUILTIN_SMART_VIEWS } from "@b4work/contracts/smartViews";
-import { RefreshCw } from "lucide-react";
+import { FolderKanban, RefreshCw } from "lucide-react";
 import { isModuleOn, isModuleOnAnywhere } from "../../lib/modules.ts";
 import { listPlaces, type Place } from "../../lib/places.ts";
 import { activeSpaces } from "../../lib/spaces.ts";
@@ -28,6 +28,19 @@ function listInnerPlaces(bootstrap: BootstrapPayload): Place[] {
       icon: viewIcon(icon),
       words: description,
     })),
+    ...activeSpaces(spaces).flatMap((entry) =>
+      (entry.projects ?? [])
+        .filter((project) => project.archivedAt === null)
+        .map((project) => ({
+          id: `project:${project.id}`,
+          name: project.name,
+          partOf: `Project in ${entry.space.name}`,
+          path: `/s/${entry.space.slug}/p/${project.slug}`,
+          icon: FolderKanban,
+          color: project.color,
+          words: `project ${entry.space.name} ${project.status}`,
+        })),
+    ),
     ...activeCycles.map(({ id, name, spaceName, spaceSlug }) => ({
       id: `cycle:${id}`,
       name,

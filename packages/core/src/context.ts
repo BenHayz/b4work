@@ -14,6 +14,7 @@ import type {
   PageKind,
   PageSort,
   PlannedWindow,
+  Project,
   SortDir,
   Space,
   StatusGroup,
@@ -39,6 +40,7 @@ export interface ListItemsFilter {
   idPrefix?: string;
   spaceId?: string | null | ReadonlyArray<string | null>;
   agentSpaceScope?: AgentSpaceScope;
+  projectId?: string | null | readonly string[];
   cycleId?: string | null | readonly string[];
   /** A filter with several values asks for items with any of them. */
   labelId?: string | readonly string[];
@@ -136,6 +138,8 @@ export interface ItemUpdateEffects {
   droppedLabels?: string[];
   droppedCycleName?: string | null;
   droppedCycles?: string[];
+  droppedProjectName?: string | null;
+  droppedProjects?: string[];
   detachedFromParentTitle?: string | null;
   archivedBecauseNoCanceledStatus: boolean;
   /** True when the directly updated item had a live repeat that ended (canceled or archived). */
@@ -227,6 +231,7 @@ export interface CoreContext {
   canAgentAccessSpace(spaceId: string | null): boolean;
   listEffectiveModules(spaceId?: string | null): EffectiveModuleState[];
   getSpace(id: string): Space | null;
+  getProject(id: string): Project | null;
   getItem(id: string): Item | null;
   getPage(id: string): Page | null;
   getCycle(id: string): Cycle | null;

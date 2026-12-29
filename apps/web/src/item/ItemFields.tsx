@@ -24,7 +24,7 @@ export function ItemFields(
   },
 ) {
   const { item, place, bootstrap, parts, customFields, actions, save } = props;
-  const { entry, cycles } = place;
+  const { entry, projects, cycles } = place;
   const isSubtask = item.parentId !== null;
   const statusChoices = entry
     ? isSubtask
@@ -68,6 +68,32 @@ export function ItemFields(
               onSelect={(spaceId) => {
                 const chosen = bootstrap.spaces.find(({ space }) => space.id === spaceId);
                 actions.moveToSpace(item, chosen?.space ?? null, entry?.space ?? null);
+              }}
+            />
+          )}
+        </Field>
+      )}
+      {entry && projects.length > 0 && (
+        <Field label="Project">
+          {(id) => (
+            <ActionPicker
+              id={id}
+              label="Project"
+              placeholder="No project"
+              searchPlaceholder="Filter projects…"
+              variant="quiet"
+              isEmpty={!item.projectId}
+              value={item.projectId ?? ""}
+              options={[
+                { value: "", label: "No project" },
+                ...projects.map((project) => ({
+                  value: project.id,
+                  label: project.archivedAt ? `${project.name} (archived)` : project.name,
+                  color: project.color,
+                })),
+              ]}
+              onSelect={(projectId) => {
+                void save({ projectId: projectId || null });
               }}
             />
           )}
