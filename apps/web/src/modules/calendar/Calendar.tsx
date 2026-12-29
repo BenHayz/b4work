@@ -123,6 +123,10 @@ export function Calendar(props: {
       ),
     [spaces],
   );
+  const statusGroupById = useMemo(
+    () => new Map(spaces.flatMap(({ statuses }) => statuses).map(({ id, group }) => [id, group])),
+    [spaces],
+  );
   const filters = filtering?.filters;
   const activeCycleIds = useMemo(
     () =>
@@ -145,6 +149,7 @@ export function Calendar(props: {
     (filters
       ? matchesFilters(item, filters, {
           todayKey,
+          statusGroupById,
           closedStatusIds,
           activeBlockerCounts,
           activeCycleIds,
@@ -279,7 +284,7 @@ export function Calendar(props: {
   };
   /** Where the items without a day come from. */
   const params = {
-    ...(filters ? toListParams(filters, todayKey) : {}),
+    ...(filters ? toListParams(filters, todayKey, closedStatusIds) : {}),
     spaceId: shownSpaceId,
   };
 

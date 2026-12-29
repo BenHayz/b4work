@@ -172,7 +172,7 @@ export function useItemPages(options: {
         queryFn: () =>
           api.listItems({
             ...params,
-            ...(page > 0 ? { includeCounts: undefined, date: undefined } : {}),
+            ...(page > 0 ? { includeCounts: undefined } : {}),
             limit: PAGE_SIZE,
             offset: page * PAGE_SIZE,
           }),
@@ -185,7 +185,6 @@ export function useItemPages(options: {
             ...params,
             ...spec.filter,
             includeCounts: undefined,
-            date: undefined,
             limit: PAGE_SIZE,
             offset: spec.page * PAGE_SIZE,
           }),

@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  ChevronRight,
   ListFilter,
   Pencil,
   RefreshCw,
@@ -12,7 +13,14 @@ import {
   X,
 } from "lucide-react";
 import { useState } from "react";
-import { BLOCKED_STATES, DUE_WINDOWS } from "../../lib/filterChoices.ts";
+import {
+  ACTIVITY_WINDOWS,
+  BLOCKED_STATES,
+  DUE_WINDOWS,
+  ESTIMATE_FILTERS,
+  PLANNED_WINDOWS,
+  UPDATED_WINDOWS,
+} from "../../lib/filterChoices.ts";
 import { isDuplicateGlobalLabel } from "../../lib/labels.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
@@ -27,6 +35,7 @@ import {
   type ActiveFilter,
   describeFilters,
   describeMissingFilterRefs,
+  hasMoreFilters,
   viewHasMissingRefs,
 } from "./spaceFilters.ts";
 import type { SaveViewNameResult, SpaceFiltersController } from "./useSpaceFilters.ts";
@@ -39,6 +48,8 @@ export function formatSpaceItemCounts(counts: SpaceItemCounts): string {
   if (counts.canceled > 0) parts.push(`${counts.canceled} canceled`);
   return parts.length > 0 ? parts.join(" · ") : "0 items";
 }
+
+const NO_LABEL_VALUE = "__no_label__";
 
 /** What shows on the page of a Space: a search, filters, saved views, and the view's own controls. */
 export function SpaceFilterBar(props: {
@@ -178,6 +189,17 @@ function FilterMenu(props: {
 }) {
   const { open, setOpen, rootRef, triggerRef } = usePopover();
   const { filters, setFilters } = props.filtering;
+  const labelOptions = [
+    ...props.labels.map((label) => ({
+      value: label.id,
+      label: isDuplicateGlobalLabel(label, props.labels)
+        ? `${label.name} (In all Spaces)`
+        : label.name,
+      color: sanitizeLabelColor(label.color),
+    })),
+    { value: NO_LABEL_VALUE, label: "No label" },
+  ];
+  const chosenLabels = [...filters.labelIds, ...(filters.noLabel ? [NO_LABEL_VALUE] : [])];
   const cycleOptions =
     props.cyclesEnabled && (props.cycles.length > 0 || filters.cycleIds.length > 0)
       ? [
@@ -189,6 +211,12 @@ function FilterMenu(props: {
           { value: NO_CYCLE_FILTER, label: "No cycle" },
         ]
       : [];
+  const moreActiveCount =
+    (filters.planned.length > 0 ? 1 : 0) +
+    (filters.estimates.length > 0 ? 1 : 0) +
+    (filters.createdWindow !== "any" ? 1 : 0) +
+    (filters.updatedWindow !== "any" ? 1 : 0) +
+    (filters.completedWindow !== "any" ? 1 : 0);
 
   return (
     <div ref={rootRef} className="relative">
@@ -223,7 +251,7 @@ function FilterMenu(props: {
           <dialog
             open
             aria-label="Filter items"
-            className="fixed inset-x-0 top-auto bottom-0 z-40 m-0 max-h-[75dvh] w-auto space-y-4 overflow-y-auto rounded-t-xl border border-border-strong bg-surface-elevated p-4 text-xs text-ink-primary shadow-2xl sm:absolute sm:inset-x-auto sm:top-full sm:bottom-auto sm:left-0 sm:mt-1 sm:w-88 sm:max-w-[calc(100vw-2rem)] sm:rounded-lg"
+            className="fixed inset-x-0 top-auto bottom-0 z-40 m-0 max-h-[75dvh] w-auto space-y-4 overflow-y-auto rounded-t-xl border border-border-strong bg-surface-elevated p-4 text-xs text-ink-primary shadow-2xl sm:absolute sm:inset-x-auto sm:top-full sm:bottom-auto sm:left-0 sm:mt-1 sm:w-96 sm:max-w-[calc(100vw-2rem)] sm:rounded-lg"
           >
             <Choices
               name="Status"
@@ -249,15 +277,14 @@ function FilterMenu(props: {
             />
             <Choices
               name="Labels"
-              options={props.labels.map((label) => ({
-                value: label.id,
-                label: isDuplicateGlobalLabel(label, props.labels)
-                  ? `${label.name} (In all Spaces)`
-                  : label.name,
-                color: sanitizeLabelColor(label.color),
-              }))}
-              chosen={filters.labelIds}
-              onChange={(labelIds) => setFilters({ labelIds })}
+              options={labelOptions}
+              chosen={chosenLabels}
+              onChange={(next) =>
+                setFilters({
+                  labelIds: next.filter((value) => value !== NO_LABEL_VALUE),
+                  noLabel: next.includes(NO_LABEL_VALUE),
+                })
+              }
             />
             <Choices
               name="Cycle"
@@ -268,8 +295,8 @@ function FilterMenu(props: {
             <Choices
               name="Due"
               options={DUE_WINDOWS}
-              chosen={filters.dueWindow === "any" ? [] : [filters.dueWindow]}
-              onChange={(windows) => setFilters({ dueWindow: windows.at(-1) ?? "any" })}
+              chosen={filters.dueWindows}
+              onChange={(dueWindows) => setFilters({ dueWindows })}
             />
             <Choices
               name="Blocked by other items"
@@ -277,6 +304,55 @@ function FilterMenu(props: {
               chosen={filters.blockedState === "all" ? [] : [filters.blockedState]}
               onChange={(states) => setFilters({ blockedState: states.at(-1) ?? "all" })}
             />
+            <details
+              open={hasMoreFilters(filters)}
+              className="group border-t border-border-subtle pt-3"
+            >
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-ink-secondary hover:text-ink-primary [&::-webkit-details-marker]:hidden">
+                <ChevronRight
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 transition-transform group-open:rotate-90"
+                />
+                More filters
+                {moreActiveCount > 0 && (
+                  <span className="rounded-full bg-accent px-1.5 text-2xs text-white">
+                    {moreActiveCount}
+                  </span>
+                )}
+              </summary>
+              <div className="mt-3 space-y-4">
+                <Choices
+                  name="Planned"
+                  options={PLANNED_WINDOWS}
+                  chosen={filters.planned}
+                  onChange={(planned) => setFilters({ planned })}
+                />
+                <Choices
+                  name="Estimate"
+                  options={ESTIMATE_FILTERS}
+                  chosen={filters.estimates}
+                  onChange={(estimates) => setFilters({ estimates })}
+                />
+                <Choices
+                  name="Added"
+                  options={ACTIVITY_WINDOWS}
+                  chosen={filters.createdWindow === "any" ? [] : [filters.createdWindow]}
+                  onChange={(windows) => setFilters({ createdWindow: windows.at(-1) ?? "any" })}
+                />
+                <Choices
+                  name="Changed"
+                  options={UPDATED_WINDOWS}
+                  chosen={filters.updatedWindow === "any" ? [] : [filters.updatedWindow]}
+                  onChange={(windows) => setFilters({ updatedWindow: windows.at(-1) ?? "any" })}
+                />
+                <Choices
+                  name="Finished"
+                  options={ACTIVITY_WINDOWS}
+                  chosen={filters.completedWindow === "any" ? [] : [filters.completedWindow]}
+                  onChange={(windows) => setFilters({ completedWindow: windows.at(-1) ?? "any" })}
+                />
+              </div>
+            </details>
             <div className="flex items-center justify-between gap-3 border-t border-border-subtle pt-3 text-ink-primary">
               Show completed
               <Switch

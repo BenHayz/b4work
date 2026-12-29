@@ -1,15 +1,28 @@
 import type {
   CycleWithProgress,
+  DueWindow,
+  EstimateFilter,
   ItemPriority,
   Label,
+  PlannedWindow,
   SpaceSavedView,
   SpaceWithMeta,
+  StatusGroup,
   TableSortKey,
   WaitingOnFilter,
 } from "@b4work/contracts";
+import { readSpaceSavedViews } from "@b4work/contracts/itemFilters";
+import { STATUS_KINDS } from "@b4work/contracts/statuses";
 import { useEffect, useMemo, useState } from "react";
 import { createClientBatchId } from "../../lib/batchId.ts";
-import { BLOCKED_STATES, DUE_WINDOWS } from "../../lib/filterChoices.ts";
+import {
+  ACTIVITY_WINDOWS,
+  BLOCKED_STATES,
+  DUE_WINDOWS,
+  ESTIMATE_FILTERS,
+  PLANNED_WINDOWS,
+  UPDATED_WINDOWS,
+} from "../../lib/filterChoices.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { useSaveSpace } from "../../lib/useSaveSpace.ts";
 import { readStored, writeStored } from "../../lib/useStoredState.ts";
@@ -35,8 +48,12 @@ const EVERYTHING: ShownState = { filters: NO_FILTERS, sort: DEFAULT_SORT, viewId
 
 const storageKey = (spaceId: string) => `b4work-space-filters:${spaceId}`;
 
+const VALID_STATUS_GROUPS = new Set<string>(STATUS_KINDS.map((k) => k.group));
 const VALID_PRIORITIES = new Set<string>(PRIORITIES.map((p) => p.value));
 const VALID_WAITING_ON = new Set<string>(waitingOnChoices(true).map((w) => w.value));
+const VALID_PLANNED = new Set<string>(PLANNED_WINDOWS.map((w) => w.value));
+const VALID_DUE_WINDOWS = new Set<string>(DUE_WINDOWS.map((w) => w.value));
+const VALID_ESTIMATES = new Set<string>(ESTIMATE_FILTERS.map((w) => w.value));
 const readChoice = <Value extends string>(
   choices: ReadonlyArray<{ value: Value }>,
   stored: unknown,
@@ -58,7 +75,7 @@ function readStringArray(value: unknown, allowed?: ReadonlySet<string>): string[
   );
 }
 
-/** A Space opens the way it was left, except for an unsaved search. */
+/** A Space opens the way it was left, except for an unsaved search. Upgrades older saved filters. */
 function readShown(spaceId: string): ShownState {
   const stored = readStored(storageKey(spaceId));
   if (!stored || typeof stored !== "object" || Array.isArray(stored)) return EVERYTHING;
@@ -76,15 +93,32 @@ function readShown(spaceId: string): ShownState {
     typeof rawSort.key === "string" && VALID_SORT_KEYS.has(rawSort.key as TableSortKey)
       ? (rawSort.key as TableSortKey)
       : DEFAULT_SORT.key;
+
+  // Upgrade older single-value `dueWindow` stored in localStorage into `dueWindows`
+  const dueWindowsFromArray = readStringArray(
+    rawFilters.dueWindows,
+    VALID_DUE_WINDOWS,
+  ) as DueWindow[];
+  const legacyDue = readChoice(DUE_WINDOWS, rawFilters.dueWindow);
+  const dueWindows =
+    dueWindowsFromArray.length > 0 ? dueWindowsFromArray : legacyDue ? [legacyDue] : [];
+
   return {
     filters: {
       filterText: viewId && typeof rawFilters.filterText === "string" ? rawFilters.filterText : "",
       statusIds: readStringArray(rawFilters.statusIds),
+      statusGroups: readStringArray(rawFilters.statusGroups, VALID_STATUS_GROUPS) as StatusGroup[],
       priorities: readStringArray(rawFilters.priorities, VALID_PRIORITIES) as ItemPriority[],
       waitingOn: readStringArray(rawFilters.waitingOn, VALID_WAITING_ON) as WaitingOnFilter[],
       labelIds: readStringArray(rawFilters.labelIds),
+      noLabel: rawFilters.noLabel === true,
       cycleIds: readStringArray(rawFilters.cycleIds),
-      dueWindow: readChoice(DUE_WINDOWS, rawFilters.dueWindow) ?? "any",
+      planned: readStringArray(rawFilters.planned, VALID_PLANNED) as PlannedWindow[],
+      dueWindows,
+      estimates: readStringArray(rawFilters.estimates, VALID_ESTIMATES) as EstimateFilter[],
+      createdWindow: readChoice(ACTIVITY_WINDOWS, rawFilters.createdWindow) ?? "any",
+      updatedWindow: readChoice(UPDATED_WINDOWS, rawFilters.updatedWindow) ?? "any",
+      completedWindow: readChoice(ACTIVITY_WINDOWS, rawFilters.completedWindow) ?? "any",
       // Older versions could only hide them
       blockedState:
         readChoice(BLOCKED_STATES, rawFilters.blockedState) ??
@@ -129,8 +163,8 @@ export function useSpaceFilters(
     () => findMissingFilterRefs(filters, statuses, labels, cycles, cyclesLoaded),
     [filters, statuses, labels, cycles, cyclesLoaded],
   );
-  // The server has checked these
-  const savedViews = (space.settings.savedViews ?? []) as SpaceSavedView[];
+  // Upgrades any pre-#98 saved views on read too (Zod-free for strict web CSP)
+  const savedViews = useMemo(() => readSpaceSavedViews(space.settings), [space.settings]);
   const activeView = savedViews.find((view) => view.id === shown.viewId) ?? null;
   const starting = activeView ? toShown(activeView) : EVERYTHING;
   const isChanged =

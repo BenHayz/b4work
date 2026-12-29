@@ -1,5 +1,6 @@
 import type {
   AboutPayload,
+  ActivityWindow,
   ActorType,
   AddedFile,
   AddSampleResult,
@@ -50,12 +51,14 @@ import type {
   DeleteOlderBackupsInput,
   DeleteOlderBackupsResult,
   DeletePageRevisionResult,
+  DueWindow,
   DuplicateItemInput,
   DuplicateItemResult,
   EffectiveModuleState,
   EmailCheckResult,
   EmailSetupInput,
   EmailStatus,
+  EstimateFilter,
   EveningDraft,
   EventLogEntry,
   FieldDefinition,
@@ -101,6 +104,7 @@ import type {
   PagesGraphQuery,
   PagesGraphResponse,
   PinnedEntry,
+  PlannedWindow,
   PresetId,
   ProjectsOverviewResponse,
   PromoteLabelInput,
@@ -155,8 +159,10 @@ import type {
   UnencryptedOffsiteSummary,
   UpdateBrowserAccessSettingsInput,
   UpdateCycleInput,
+  UpdatedWindow,
   UpdateFieldDefinitionInput,
   UpdateFirstStepsInput,
+  UpdateFocusSessionInput,
   UpdateHabitInput,
   UpdateItemInput,
   UpdateLabelInput,
@@ -196,9 +202,10 @@ import { describeValidationError, type ValidationIssue } from "./validationError
 export interface ListItemsParams {
   /** The first characters of an ID, at least six */
   idPrefix?: string;
-  spaceId?: string | null;
+  spaceId?: string | null | ReadonlyArray<string | null>;
   cycleId?: string | null | readonly string[];
   labelId?: string | readonly string[];
+  noLabel?: boolean;
   statusId?: readonly string[];
   statusGroup?: StatusGroup | readonly StatusGroup[];
   titleContains?: string;
@@ -209,11 +216,20 @@ export interface ListItemsParams {
   scheduledFor?: string;
   scheduledFrom?: string;
   scheduledTo?: string;
+  planned?: PlannedWindow | readonly PlannedWindow[];
+  dueWindow?: DueWindow | readonly DueWindow[];
   dueBefore?: string;
   dueAfter?: string;
+  estimate?: EstimateFilter | readonly EstimateFilter[];
+  createdFrom?: string;
+  createdTo?: string;
+  updatedFrom?: string;
+  updatedTo?: string;
   updatedBefore?: string;
+  completedFrom?: string;
+  completedTo?: string;
   recentCompletedFrom?: string;
-  waitingOn?: WaitingOn | "any" | "none" | readonly WaitingOnFilter[];
+  waitingOn?: WaitingOn | "any" | "none" | readonly (WaitingOnFilter | "any")[];
   unscheduled?: boolean;
   repeating?: boolean;
   includeArchived?: boolean;
@@ -227,7 +243,7 @@ export interface ListItemsParams {
   sortBy?: ItemSortBy;
   sortDir?: SortDir;
   includeCounts?: boolean;
-  /** Local day (YYYY-MM-DD) for schedule group counts when `includeCounts` is true. */
+  /** Local day (YYYY-MM-DD) for relative date filters and schedule group counts. */
   date?: string;
   limit?: number;
   offset?: number;
@@ -807,7 +823,9 @@ export const api = {
     for (const [name, value] of Object.entries(params)) {
       if (value === undefined || value === "") continue;
       if (!Array.isArray(value)) qs.set(name, String(value));
-      else if (value.length > 0) qs.set(name, value.join(","));
+      else if (value.length > 0) {
+        qs.set(name, value.map((entry) => (entry === null ? "null" : String(entry))).join(","));
+      }
     }
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return apiFetch<{
@@ -1036,25 +1054,51 @@ export const api = {
     opts: {
       limit?: number;
       spaceId?: string | null;
+      spaceIds?: ReadonlyArray<string | null>;
       entityType?: SearchEntityFilter;
       status?: SearchStatusFilter;
+      statusGroups?: readonly StatusGroup[];
       priority?: ItemPriority;
+      priorities?: readonly ItemPriority[];
       waitingOn?: SearchWaitingFilter;
+      waitingOnList?: readonly SearchWaitingFilter[];
       labelId?: string;
       labelIds?: readonly string[];
+      noLabel?: boolean;
+      planned?: readonly PlannedWindow[];
+      dueWindows?: readonly DueWindow[];
+      estimates?: readonly EstimateFilter[];
+      createdWindow?: ActivityWindow;
+      updatedWindow?: UpdatedWindow;
+      completedWindow?: ActivityWindow;
+      blockedState?: "all" | "blocked" | "unblocked";
+      date?: string;
       includeArchived?: boolean;
     } = {},
   ) => {
     const qs = new URLSearchParams();
     qs.set("q", query);
     if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
-    if (opts.spaceId !== undefined) {
+    if (opts.spaceIds && opts.spaceIds.length > 0) {
+      qs.set("spaceId", opts.spaceIds.map((id) => (id === null ? "null" : id)).join(","));
+    } else if (opts.spaceId !== undefined) {
       qs.set("spaceId", opts.spaceId === null ? "null" : opts.spaceId);
     }
     if (opts.entityType && opts.entityType !== "all") qs.set("entityType", opts.entityType);
     if (opts.status && opts.status !== "all") qs.set("status", opts.status);
-    if (opts.priority) qs.set("priority", opts.priority);
-    if (opts.waitingOn) qs.set("waitingOn", opts.waitingOn);
+    if (opts.statusGroups && opts.statusGroups.length > 0) {
+      qs.set("statusGroup", opts.statusGroups.join(","));
+    }
+    if (opts.priorities && opts.priorities.length > 0) {
+      qs.set("priority", opts.priorities.join(","));
+    } else if (opts.priority) {
+      qs.set("priority", opts.priority);
+    }
+    if (opts.waitingOnList && opts.waitingOnList.length > 0) {
+      qs.set("waitingOn", opts.waitingOnList.join(","));
+    } else if (opts.waitingOn) {
+      qs.set("waitingOn", opts.waitingOn);
+    }
     const effectiveLabelIds = Array.from(
       new Set([...(opts.labelIds ?? []), ...(opts.labelId ? [opts.labelId] : [])]),
     );
@@ -1063,6 +1107,25 @@ export const api = {
     } else if (effectiveLabelIds.length > 1) {
       qs.set("labelIds", effectiveLabelIds.join(","));
     }
+    if (opts.noLabel) qs.set("noLabel", "true");
+    if (opts.planned && opts.planned.length > 0) qs.set("planned", opts.planned.join(","));
+    if (opts.dueWindows && opts.dueWindows.length > 0) {
+      qs.set("dueWindow", opts.dueWindows.join(","));
+    }
+    if (opts.estimates && opts.estimates.length > 0) qs.set("estimate", opts.estimates.join(","));
+    if (opts.createdWindow && opts.createdWindow !== "any") {
+      qs.set("createdWindow", opts.createdWindow);
+    }
+    if (opts.updatedWindow && opts.updatedWindow !== "any") {
+      qs.set("updatedWindow", opts.updatedWindow);
+    }
+    if (opts.completedWindow && opts.completedWindow !== "any") {
+      qs.set("completedWindow", opts.completedWindow);
+    }
+    if (opts.blockedState && opts.blockedState !== "all") {
+      qs.set("blockedState", opts.blockedState);
+    }
+    if (opts.date) qs.set("date", opts.date);
     if (opts.includeArchived) qs.set("includeArchived", "true");
     return apiFetch<{ query: string; results: SearchResult[] }>(`/api/search?${qs.toString()}`);
   },
@@ -1120,8 +1183,14 @@ export const api = {
       body: JSON.stringify(input),
     }),
 
-  getWeeklyReview: ({ date, week }: Required<WeeklyReviewQuery>) =>
-    apiFetch<{ review: WeeklyReview }>(`/api/weekly-review?date=${date}&week=${week}`),
+  getWeeklyReview: ({ date, week, weekStart }: WeeklyReviewQuery) => {
+    const qs = new URLSearchParams();
+    if (date) qs.set("date", date);
+    if (week) qs.set("week", week);
+    if (weekStart) qs.set("weekStart", weekStart);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return apiFetch<{ review: WeeklyReview }>(`/api/weekly-review${suffix}`);
+  },
 
   writeWeeklyPage: (input: WriteWeeklyPageInput) =>
     apiFetch<WrittenWeeklyPage>("/api/weekly-review/page", {
@@ -1593,11 +1662,20 @@ export const api = {
       todaySessionsCount: number;
     }>(`/api/focus?date=${encodeURIComponent(dateKey)}`),
 
-  listFocusSessions: (params: { dateKey?: string; from?: string; to?: string; limit?: number }) => {
+  listFocusSessions: (params: {
+    dateKey?: string;
+    from?: string;
+    to?: string;
+    spaceId?: string | null;
+    limit?: number;
+  }) => {
     const qs = new URLSearchParams();
     if (params.dateKey) qs.set("date", params.dateKey);
     if (params.from) qs.set("from", params.from);
     if (params.to) qs.set("to", params.to);
+    if (params.spaceId !== undefined) {
+      qs.set("spaceId", params.spaceId === null ? "null" : params.spaceId);
+    }
     if (params.limit !== undefined) qs.set("limit", String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return apiFetch<{
@@ -1608,6 +1686,13 @@ export const api = {
       todaySessionsCount: number;
     }>(`/api/focus${suffix}`);
   },
+
+  updateFocus: (id: string, patch: UpdateFocusSessionInput, options?: { batchId?: string }) =>
+    apiFetch<{ session: FocusSession }>(`/api/focus/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: batchHeaders(options),
+      body: JSON.stringify(patch),
+    }),
 
   logManualFocus: (input: LogManualFocusSessionInput, options?: { batchId?: string }) =>
     apiFetch<{ session: FocusSession }>("/api/focus/log", {
@@ -1875,10 +1960,53 @@ export const api = {
   syncT3: () => apiFetch<{ result: T3SyncResult }>("/api/t3/sync", { method: "POST", body: "{}" }),
 
   // Calm Metrics & Two-Way Markdown Vault Mirror
-  getMetrics: (days: number, dateKey: string) =>
-    apiFetch<{ metrics: MetricsSummary }>(
-      `/api/metrics?days=${days}&date=${encodeURIComponent(dateKey)}`,
-    ),
+  getMetrics: (
+    daysOrParams:
+      | number
+      | {
+          days?: number;
+          dateKey?: string;
+          from?: string;
+          to?: string;
+          spaceId?: string | null;
+        },
+    dateKeyArg?: string,
+  ) => {
+    const qs = new URLSearchParams();
+    if (typeof daysOrParams === "number") {
+      qs.set("days", String(daysOrParams));
+      if (dateKeyArg) qs.set("date", dateKeyArg);
+    } else {
+      if (daysOrParams.from && daysOrParams.to) {
+        qs.set("from", daysOrParams.from);
+        qs.set("to", daysOrParams.to);
+      } else if (daysOrParams.days !== undefined) {
+        qs.set("days", String(daysOrParams.days));
+      }
+      if (daysOrParams.dateKey) qs.set("date", daysOrParams.dateKey);
+      if (daysOrParams.spaceId !== undefined) {
+        qs.set("spaceId", daysOrParams.spaceId === null ? "null" : daysOrParams.spaceId);
+      }
+    }
+    return apiFetch<{ metrics: MetricsSummary }>(`/api/metrics?${qs.toString()}`);
+  },
+
+  downloadFocusSessionsCsv: async (params: {
+    from: string;
+    to: string;
+    spaceId?: string | null;
+  }): Promise<string> => {
+    const qs = new URLSearchParams({ from: params.from, to: params.to });
+    if (params.spaceId !== undefined) {
+      qs.set("spaceId", params.spaceId === null ? "null" : params.spaceId);
+    }
+    const res = await sendWithSession(`/api/metrics/sessions.csv?${qs.toString()}`);
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      throw new ApiError(body.error ?? `Request failed (${res.status})`, res.status, body.code);
+    }
+    return res.text();
+  },
 
   getVaultMirrorConfig: () => apiFetch<{ dir: string | null }>("/api/mirror/config"),
 

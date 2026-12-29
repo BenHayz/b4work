@@ -72,7 +72,7 @@ import { applyModulePatchReverse, applyPresetPatchReverse } from "./modules.ts";
 import { applyPageFieldMap, getPageRaw } from "./pages.ts";
 import { applyPageTemplatePatchReverse } from "./pageTemplates.ts";
 import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts";
-import { applySmartViewPatchReverse, getSmartView } from "./smartViews.ts";
+import { applySmartViewPatchReverse, getSmartView, normalizeSmartViewPatch } from "./smartViews.ts";
 import {
   applyFieldDefFieldMap,
   applySpaceFieldMap,
@@ -2386,7 +2386,7 @@ export function resolveEntitySpaceIds(
       if (BUILTIN_SMART_VIEW_BY_ID.has(entityId)) return [null];
       const view = getSmartView(ctx, entityId);
       if (!view) return [];
-      return [view.filter.spaceId ?? null];
+      return view.filter.spaceIds.length > 0 ? view.filter.spaceIds : [null];
     }
     case "pin": {
       const rawTargetType =
@@ -2838,6 +2838,7 @@ const FIELD_PATCH_UPDATE_ACTIONS = new Set([
   "focus.resumed",
   "focus.checked_in",
   "focus.extended",
+  "focus.updated",
   "focus.completed",
   "focus.canceled",
   "item.restored",
@@ -3160,6 +3161,9 @@ function planBatchEvent(
       if (settingsDiff?.after.savedViews) {
         settingsDiff.after.savedViews = readSavedViews(settingsDiff.after);
       }
+      if (settingsDiff?.before.savedViews) {
+        settingsDiff.before.savedViews = readSavedViews(settingsDiff.before);
+      }
       const revertableBefore: Record<string, unknown> = {};
       const revertableAfter: Record<string, unknown> = {};
       const conflictedKeys: string[] = [];
@@ -3243,20 +3247,24 @@ function planBatchEvent(
       };
     }
 
-    // General field-by-field analysis for item, page, habit, cycle, label, field_def, comment, focus_session
+    // General field-by-field analysis for item, page, habit, cycle, label, field_def, comment, focus_session, smart_view
+    const effectivePatchBefore =
+      row.entity_type === "smart_view" ? normalizeSmartViewPatch(patchBefore) : patchBefore;
+    const effectivePatchAfter =
+      row.entity_type === "smart_view" ? normalizeSmartViewPatch(patchAfter) : patchAfter;
     const revertableKeys = new Set<string>();
     const alreadyRevertedKeys = new Set<string>();
     const conflictedKeys = new Set<string>();
     let itemPositionTolerated = false;
 
-    for (const [k, expAfter] of Object.entries(patchAfter)) {
+    for (const [k, expAfter] of Object.entries(effectivePatchAfter)) {
       if (k === "deletedAt" && expAfter === "NON_NULL") {
         if (current.deletedAt !== null) revertableKeys.add(k);
         else alreadyRevertedKeys.add(k);
         continue;
       }
       const actual = current[k] ?? null;
-      const expBefore = patchBefore[k] ?? null;
+      const expBefore = effectivePatchBefore[k] ?? null;
       if (matchesAfterValue(actual, expAfter, k)) {
         revertableKeys.add(k);
       } else if (matchesBeforeValue(k, actual, expBefore)) {
@@ -3347,15 +3355,15 @@ function planBatchEvent(
     const buildVirtualAfterRevert = (keys: Iterable<string>): Record<string, unknown> => {
       const out: Record<string, unknown> = {};
       for (const k of keys) {
-        const beforeVal = patchBefore[k];
+        const beforeVal = effectivePatchBefore[k];
         if (
           row.entity_type === "page" &&
           k === "contentMd" &&
           isTextEdit(beforeVal) &&
-          isTextEdit(patchAfter.contentMd) &&
+          isTextEdit(effectivePatchAfter.contentMd) &&
           typeof current.contentMd === "string"
         ) {
-          out[k] = revertText(current.contentMd, beforeVal, patchAfter.contentMd);
+          out[k] = revertText(current.contentMd, beforeVal, effectivePatchAfter.contentMd);
         } else {
           out[k] = beforeVal;
         }
@@ -3376,8 +3384,8 @@ function planBatchEvent(
     const filteredBefore: Record<string, unknown> = {};
     const filteredAfter: Record<string, unknown> = {};
     for (const k of revertableKeys) {
-      filteredBefore[k] = patchBefore[k];
-      filteredAfter[k] = patchAfter[k];
+      filteredBefore[k] = effectivePatchBefore[k];
+      filteredAfter[k] = effectivePatchAfter[k];
     }
     applyVirtualPatch(
       virtual,
@@ -4476,6 +4484,7 @@ function applySpacePatchReverse(
     (settingsAfter ?? {}) as Record<string, unknown>,
   );
   if (settings?.after.savedViews) settings.after.savedViews = readSavedViews(settings.after);
+  if (settings?.before.savedViews) settings.before.savedViews = readSavedViews(settings.before);
   assertNoPatchConflict(current as unknown as Record<string, unknown>, after, current.name);
   assertNoPatchConflict(current.settings, settings?.after ?? {}, current.name);
   applySpaceFieldMap(ctx, current, { ...before, settings: settings?.before });
@@ -4986,9 +4995,8 @@ function applyFocusSessionPatchReverse(
   const isFocusExtendUndoOrRedo =
     action === "focus.extended" ||
     (action === "event.undone" &&
-      "plannedMinutes" in patchBefore &&
-      !("status" in patchBefore) &&
-      !("deletedAt" in patchBefore));
+      Object.keys(patchBefore).length === 1 &&
+      "plannedMinutes" in patchBefore);
   if (isFocusExtendUndoOrRedo && !isActiveStatus) {
     throw new B4WorkError(
       "CONFLICT",

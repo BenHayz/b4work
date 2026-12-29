@@ -312,7 +312,7 @@ describe("Labels: multi-label search, Space-move remapping, counts, promote & me
     expect(core.listSpaceItemTemplates(shop.id)).toMatchObject([
       { id: shopTemplate.template.id, labelIds: [homePhone.id] },
     ]);
-    expect(core.getSmartView(smartView.id)?.filter.labelId).toBe(homePhone.id);
+    expect(core.getSmartView(smartView.id)?.filter.labelIds).toEqual([homePhone.id]);
 
     // One Cmd+Z cleanly reverses EVERYTHING: labels, items, saved views, templates, and smart views!
     const undoRes = core.undoLatestUserAction();
@@ -328,7 +328,7 @@ describe("Labels: multi-label search, Space-move remapping, counts, promote & me
     expect(core.listSpaceItemTemplates(shop.id)).toMatchObject([
       { id: shopTemplate.template.id, labelIds: [shopPhone.id] },
     ]);
-    expect(core.getSmartView(smartView.id)?.filter.labelId).toBe(shopPhone.id);
+    expect(core.getSmartView(smartView.id)?.filter.labelIds).toEqual([shopPhone.id]);
 
     // One Shift+Cmd+Z cleanly reapplies EVERYTHING!
     const redoRes = core.redoLatestUserAction();
@@ -339,7 +339,7 @@ describe("Labels: multi-label search, Space-move remapping, counts, promote & me
     expect(core.getSpace(shop.id)?.settings.savedViews).toMatchObject([
       { id: "shop-calls", labelIds: [homePhone.id] },
     ]);
-    expect(core.getSmartView(smartView.id)?.filter.labelId).toBe(homePhone.id);
+    expect(core.getSmartView(smartView.id)?.filter.labelIds).toEqual([homePhone.id]);
   });
 
   it("merges a Space label into an existing global label when promoting with mergeMatching, and merges same-scope labels with deduplication + Undo/Redo", () => {
@@ -408,7 +408,7 @@ describe("Labels: multi-label search, Space-move remapping, counts, promote & me
     expect(core.getLabel(homeCalls.id)).toBeNull();
     expect(core.getItem(onlyCalls.id)?.labelIds).toEqual([homePhone.id]);
     expect(core.getItem(bothLabels.id)?.labelIds).toEqual([homePhone.id]);
-    expect(core.getSmartView(sv.id)?.filter.labelId).toBe(homePhone.id);
+    expect(core.getSmartView(sv.id)?.filter.labelIds).toEqual([homePhone.id]);
 
     // Single-event Undo from History (undoChange) reverses the entire merge batch too!
     const deleteEv = core
@@ -421,7 +421,7 @@ describe("Labels: multi-label search, Space-move remapping, counts, promote & me
     expect(core.getItem(bothLabels.id)?.labelIds.sort()).toEqual(
       [homeCalls.id, homePhone.id].sort(),
     );
-    expect(core.getSmartView(sv.id)?.filter.labelId).toBe(homeCalls.id);
+    expect(core.getSmartView(sv.id)?.filter.labelIds).toEqual([homeCalls.id]);
   });
 
   it("refuses undoing a Space-to-all-Spaces promotion if an item in another Space later uses that label", () => {

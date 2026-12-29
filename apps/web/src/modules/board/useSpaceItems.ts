@@ -1,4 +1,4 @@
-import type { CycleWithProgress } from "@b4work/contracts";
+import type { CycleWithProgress, StatusGroup } from "@b4work/contracts";
 import { NO_CYCLE_FILTER } from "@b4work/contracts/cycles";
 import { shiftDateKey } from "@b4work/contracts/date";
 import { useMemo, useRef } from "react";
@@ -11,6 +11,7 @@ import {
   matchesFilters,
   type SpaceFilters,
   type SpaceSort,
+  showsClosed,
   toListParams,
 } from "./spaceFilters.ts";
 
@@ -32,12 +33,14 @@ export function useSpaceItems(
   sort?: SpaceSort,
   options?: {
     allowSubtasks?: boolean;
+    statusGroupById?: ReadonlyMap<string, StatusGroup>;
     doneStatusIds?: ReadonlySet<string>;
     showOlderCompleted?: boolean;
     cycles?: readonly CycleWithProgress[];
   },
 ) {
   const allowSubtasks = options?.allowSubtasks ?? false;
+  const statusGroupById = options?.statusGroupById;
   const doneStatusIds = options?.doneStatusIds;
   const showOlderCompleted = options?.showOlderCompleted ?? false;
   const cycles = options?.cycles;
@@ -47,9 +50,10 @@ export function useSpaceItems(
   const filterText = typedText && settledText;
   const queryIncludesSubtasks = allowSubtasks && includesSubtasks({ ...filters, filterText });
   const wantsSubtasks = allowSubtasks && includesSubtasks(filters);
-  const wantsClosed =
-    filters.showCompleted && filters.dueWindow === "any" && filters.blockedState !== "blocked";
+  const wantsClosed = showsClosed(filters, closedStatusIds);
   const asksForDoneStatus = filters.statusIds.some((id) => doneStatusIds?.has(id));
+  const asksForDoneGroup = filters.statusGroups.includes("done");
+  const asksForFinishedWindow = filters.completedWindow !== "any";
   const asksForSpecificCycle = filters.cycleIds.some((id) => id !== NO_CYCLE_FILTER);
   const recentCompletedCutoff = shiftDateKey(todayKey, -RECENT_COMPLETED_DAYS);
   const usesRecentWindow =
@@ -57,12 +61,16 @@ export function useSpaceItems(
     !showOlderCompleted &&
     typedText === "" &&
     !asksForDoneStatus &&
+    !asksForDoneGroup &&
+    !asksForFinishedWindow &&
     !asksForSpecificCycle;
   const queryRecentCompletedFrom =
     wantsClosed &&
     !showOlderCompleted &&
     filterText === "" &&
     !asksForDoneStatus &&
+    !asksForDoneGroup &&
+    !asksForFinishedWindow &&
     !asksForSpecificCycle
       ? recentCompletedCutoff
       : undefined;
@@ -82,7 +90,7 @@ export function useSpaceItems(
   );
   const params = useMemo(
     () => ({
-      ...toListParams({ ...filters, filterText }, todayKey),
+      ...toListParams({ ...filters, filterText }, todayKey, closedStatusIds),
       spaceId,
       topLevelOnly: !queryIncludesSubtasks,
       ...(queryRecentCompletedFrom ? { recentCompletedFrom: queryRecentCompletedFrom } : {}),
@@ -90,7 +98,16 @@ export function useSpaceItems(
         ? { sortBy: sort.key, sortDir: (sort.ascending ? "asc" : "desc") as "asc" | "desc" }
         : { openFirst: true, includeCounts: true, date: todayKey }),
     }),
-    [filters, filterText, todayKey, spaceId, sort, queryIncludesSubtasks, queryRecentCompletedFrom],
+    [
+      filters,
+      filterText,
+      todayKey,
+      spaceId,
+      sort,
+      queryIncludesSubtasks,
+      closedStatusIds,
+      queryRecentCompletedFrom,
+    ],
   );
   const found = useItemPages({ queryKey: queryKeys.spaceItems(spaceId), params, enabled });
 
@@ -107,6 +124,7 @@ export function useSpaceItems(
         !(wantsSubtasks || item.parentId === null) ||
         !matchesFilters(item, filters, {
           todayKey,
+          statusGroupById,
           closedStatusIds,
           activeBlockerCounts: shown.activeBlockerCounts,
           activeCycleIds,
@@ -132,6 +150,7 @@ export function useSpaceItems(
     shown.activeBlockerCounts,
     filters,
     todayKey,
+    statusGroupById,
     closedStatusIds,
     wantsSubtasks,
     activeCycleIds,

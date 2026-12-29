@@ -52,11 +52,8 @@ export function filterBootstrapForAgent(
   const activeCycles = payload.activeCycles?.filter((cycle) =>
     access.canAccessSpace(cycle.spaceId),
   );
-  const smartViews = payload.smartViews?.filter(
-    (view) =>
-      view.filter.spaceId === undefined ||
-      view.filter.spaceId === null ||
-      access.canAccessSpace(view.filter.spaceId),
+  const smartViews = payload.smartViews?.filter((view) =>
+    view.filter.spaceIds.every((spaceId) => spaceId === null || access.canAccessSpace(spaceId)),
   );
   const smartViewById = new Map((smartViews ?? []).map((v) => [v.id, v]));
   const pins = payload.pins.filter((pin) => {

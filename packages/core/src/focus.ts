@@ -8,6 +8,7 @@ import {
   type ItemFocusSummary,
   type LogManualFocusSessionInput,
   type StartFocusSessionInput,
+  type UpdateFocusSessionInput,
 } from "@b4work/contracts";
 import {
   computeFocusState,
@@ -170,36 +171,48 @@ export function listFocusSessions(
     fromDateKey?: string;
     toDateKey?: string;
     itemId?: string;
+    spaceId?: string | null;
     limit?: number;
   } = {},
 ): FocusSession[] {
   ctx.assertModuleEnabled("today");
-  const clauses: string[] = ["deleted_at IS NULL"];
+  const clauses: string[] = ["f.deleted_at IS NULL"];
   const params: Array<string | number> = [];
 
   if (filter.dateKey) {
-    clauses.push("date_key = ?");
+    clauses.push("f.date_key = ?");
     params.push(filter.dateKey);
   }
   if (filter.fromDateKey) {
-    clauses.push("date_key >= ?");
+    clauses.push("f.date_key >= ?");
     params.push(filter.fromDateKey);
   }
   if (filter.toDateKey) {
-    clauses.push("date_key <= ?");
+    clauses.push("f.date_key <= ?");
     params.push(filter.toDateKey);
   }
   if (filter.itemId) {
-    clauses.push("item_id = ?");
+    clauses.push("f.item_id = ?");
     params.push(filter.itemId);
   }
+  if (filter.spaceId !== undefined) {
+    if (filter.spaceId === null) {
+      clauses.push("s.id IS NULL");
+    } else {
+      clauses.push("s.id = ?");
+      params.push(filter.spaceId);
+    }
+  }
 
-  const limit = Math.max(1, Math.min(filter.limit ?? 50, 200));
+  const limit = Math.max(1, Math.min(filter.limit ?? 50, 500));
   const rows = ctx.conn.db
     .prepare(
-      `SELECT * FROM focus_sessions
+      `SELECT f.*
+       FROM focus_sessions f
+       LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
+       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id) AND s.deleted_at IS NULL
        WHERE ${clauses.join(" AND ")}
-       ORDER BY started_at DESC
+       ORDER BY f.date_key DESC, f.started_at DESC
        LIMIT ?`,
     )
     .all(...params, limit) as unknown as FocusSessionRow[];
@@ -760,6 +773,144 @@ export function deleteFocusSession(
       patchBefore: { deletedAt: null },
       patchAfter: { deletedAt },
     });
+  });
+}
+
+export function updateFocusSession(
+  ctx: CoreContext,
+  id: string,
+  input: UpdateFocusSessionInput,
+  options: MutationOptions = {},
+): FocusSession {
+  ctx.assertModuleEnabled("today");
+  if (options.actor && options.actor.type !== "user") {
+    throw new B4WorkError("FORBIDDEN", "Only a human user can edit focus sessions");
+  }
+
+  return ctx.conn.transaction(() => {
+    const existing = getFocusSession(ctx, id);
+    if (!existing) {
+      throw new B4WorkError("NOT_FOUND", `Focus session not found: ${id}`);
+    }
+    if (existing.status !== "completed") {
+      throw new B4WorkError("CONFLICT", "Only finished focus sessions can be edited.");
+    }
+
+    let nextActualMinutes = existing.actualMinutes;
+    if (input.actualMinutes !== undefined) {
+      if (
+        !Number.isInteger(input.actualMinutes) ||
+        input.actualMinutes < 1 ||
+        input.actualMinutes > MAX_FOCUS_MINUTES
+      ) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `Focus minutes must be between 1 and ${MAX_FOCUS_MINUTES}.`,
+        );
+      }
+      nextActualMinutes = input.actualMinutes;
+    }
+
+    let nextDateKey = existing.dateKey;
+    let nextStartedAt = existing.startedAt;
+    let nextEndedAt = existing.endedAt;
+    if (input.dateKey !== undefined) {
+      const dkCheck = DateKeySchema.safeParse(input.dateKey);
+      if (!dkCheck.success) {
+        throw new B4WorkError(
+          "VALIDATION",
+          `Invalid focus dateKey "${input.dateKey}" (expected valid YYYY-MM-DD)`,
+        );
+      }
+      nextDateKey = dkCheck.data;
+      if (nextDateKey !== existing.dateKey) {
+        nextStartedAt = `${nextDateKey}T12:00:00.000Z`;
+        nextEndedAt = new Date(
+          Date.parse(nextStartedAt) + nextActualMinutes * 60_000,
+        ).toISOString();
+      }
+    }
+    if (
+      nextDateKey === existing.dateKey &&
+      nextActualMinutes !== existing.actualMinutes &&
+      nextEndedAt
+    ) {
+      const startMs = Date.parse(nextStartedAt);
+      if (!Number.isNaN(startMs)) {
+        nextEndedAt = new Date(startMs + nextActualMinutes * 60_000).toISOString();
+      }
+    }
+
+    let nextItemId = existing.itemId;
+    let nextSpaceId = existing.spaceId;
+    let nextLabel = existing.label;
+
+    if (input.itemId !== undefined) {
+      if (input.itemId !== null) {
+        const item = ctx.getItem(input.itemId);
+        if (!item) {
+          throw new B4WorkError("NOT_FOUND", `Item not found: ${input.itemId}`);
+        }
+        nextItemId = item.id;
+        nextSpaceId = item.spaceId;
+        if (input.label === undefined) {
+          nextLabel = item.title.slice(0, 200);
+        }
+      } else {
+        nextItemId = null;
+        if (input.spaceId !== undefined) {
+          if (input.spaceId !== null && !ctx.getSpace(input.spaceId)) {
+            throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+          }
+          nextSpaceId = input.spaceId;
+        }
+      }
+    } else if (input.spaceId !== undefined && existing.itemId === null) {
+      if (input.spaceId !== null && !ctx.getSpace(input.spaceId)) {
+        throw new B4WorkError("NOT_FOUND", `Space not found: ${input.spaceId}`);
+      }
+      nextSpaceId = input.spaceId;
+    }
+
+    if (input.label !== undefined) {
+      nextLabel = (input.label.trim() || "Focus session").slice(0, 200);
+    }
+
+    const nextNote = input.note !== undefined ? input.note.trim().slice(0, 500) : existing.note;
+
+    const patchBefore: Record<string, unknown> = {};
+    const patchAfter: Record<string, unknown> = {};
+    const compare = <K extends keyof FocusSession>(key: K, nextVal: FocusSession[K]) => {
+      if (existing[key] !== nextVal) {
+        patchBefore[key] = existing[key];
+        patchAfter[key] = nextVal;
+      }
+    };
+
+    compare("actualMinutes", nextActualMinutes);
+    compare("dateKey", nextDateKey);
+    compare("startedAt", nextStartedAt);
+    compare("endedAt", nextEndedAt);
+    compare("itemId", nextItemId);
+    compare("spaceId", nextSpaceId);
+    compare("label", nextLabel);
+    compare("note", nextNote);
+
+    if (Object.keys(patchAfter).length === 0) return existing;
+
+    const updated = applyFocusSessionFieldMap(ctx, existing, patchAfter);
+
+    ctx.recordEvent({
+      options,
+      action: "focus.updated",
+      entityType: "focus_session",
+      entityId: existing.id,
+      summary: `Updated focus session "${updated.label}"`,
+      patchBefore,
+      patchAfter,
+    });
+
+    return updated;
   });
 }
 

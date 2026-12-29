@@ -5,13 +5,25 @@ import type {
   Label,
   SpaceSavedView,
   Status,
+  StatusGroup,
   TableSortKey,
-  WaitingOnFilter,
 } from "@b4work/contracts";
 import { ACTIVE_CYCLE_FILTER, NO_CYCLE_FILTER } from "@b4work/contracts/cycles";
-import { dueDatesOf } from "@b4work/contracts/smartViews";
+import {
+  ACTIVITY_WINDOWS,
+  BLOCKED_STATES,
+  DUE_WINDOWS,
+  ESTIMATE_FILTERS,
+  filterIncludesClosed,
+  matchesItemFilter,
+  PLANNED_WINDOWS,
+  readSpaceSavedViews,
+  resolveItemFilterToListQuery,
+  type UnifiedItemFilter,
+  UPDATED_WINDOWS,
+} from "@b4work/contracts/itemFilters";
+import { STATUS_KINDS } from "@b4work/contracts/statuses";
 import type { ListItemsParams } from "../../lib/api.ts";
-import { BLOCKED_STATES, DUE_WINDOWS } from "../../lib/filterChoices.ts";
 import { PRIORITIES } from "../../lib/priority.ts";
 import { waitingOnChoices } from "../../lib/waitingOn.ts";
 
@@ -26,11 +38,18 @@ export interface SpaceSort {
 export const NO_FILTERS: SpaceFilters = {
   filterText: "",
   statusIds: [],
+  statusGroups: [],
   priorities: [],
   waitingOn: [],
   labelIds: [],
+  noLabel: false,
   cycleIds: [],
-  dueWindow: "any",
+  planned: [],
+  dueWindows: [],
+  estimates: [],
+  createdWindow: "any",
+  updatedWindow: "any",
+  completedWindow: "any",
   blockedState: "all",
   showCompleted: true,
 };
@@ -42,27 +61,7 @@ export const DEFAULT_SORT: SpaceSort = { key: "status", ascending: true };
  * validates and upgrades saved views via `readSavedViews`).
  */
 export function readSavedViewsFromSettings(settings: Record<string, unknown>): SpaceSavedView[] {
-  const raw = settings.savedViews;
-  if (!Array.isArray(raw)) return [];
-  const views: SpaceSavedView[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const obj = entry as Record<string, unknown>;
-    if (typeof obj.id !== "string" || !obj.id.trim()) continue;
-    if (typeof obj.name !== "string" || !obj.name.trim()) continue;
-    views.push({
-      ...NO_FILTERS,
-      sortKey: DEFAULT_SORT.key,
-      sortAsc: DEFAULT_SORT.ascending,
-      ...(obj as Partial<SpaceSavedView>),
-      id: obj.id,
-      name: obj.name,
-      statusIds: Array.isArray(obj.statusIds) ? (obj.statusIds as string[]) : [],
-      labelIds: Array.isArray(obj.labelIds) ? (obj.labelIds as string[]) : [],
-      cycleIds: Array.isArray(obj.cycleIds) ? (obj.cycleIds as string[]) : [],
-    });
-  }
-  return views;
+  return readSpaceSavedViews(settings);
 }
 
 /** Leaves out statuses and labels that were deleted since. Kept for callers that need clean IDs. */
@@ -99,7 +98,8 @@ export interface MissingFilterRefs {
 
 /** Finds status, label, or cycle IDs referenced by filters that have since been deleted. */
 export function findMissingFilterRefs(
-  filters: Pick<SpaceFilters, "statusIds" | "labelIds" | "cycleIds">,
+  filters: Pick<SpaceFilters, "statusIds" | "labelIds" | "cycleIds"> &
+    Partial<Pick<SpaceFilters, "noLabel">>,
   statuses: readonly Status[],
   labels: readonly Label[],
   cycles: readonly CycleWithProgress[] = [],
@@ -118,7 +118,9 @@ export function findMissingFilterRefs(
   const hasMissing = statusIds.length > 0 || labelIds.length > 0 || cycleIds.length > 0;
   const matchesNothing =
     (filters.statusIds.length > 0 && statusIds.length === filters.statusIds.length) ||
-    (filters.labelIds.length > 0 && labelIds.length === filters.labelIds.length) ||
+    (!filters.noLabel &&
+      filters.labelIds.length > 0 &&
+      labelIds.length === filters.labelIds.length) ||
     (cyclesLoaded && filters.cycleIds.length > 0 && cycleIds.length === filters.cycleIds.length);
   return { statusIds, labelIds, cycleIds, hasMissing, matchesNothing };
 }
@@ -166,26 +168,65 @@ export function sameFilters(a: SpaceFilters, b: SpaceFilters): boolean {
   );
 }
 
-/** Nothing that is completed is still due or blocked, so these filters are about open items only. */
-const showsClosed = ({ showCompleted, dueWindow, blockedState }: SpaceFilters) =>
-  showCompleted && dueWindow === "any" && blockedState !== "blocked";
+/** Whether any of the secondary filters inside "More filters" are active. */
+export function hasMoreFilters(filters: SpaceFilters): boolean {
+  return (
+    filters.planned.length > 0 ||
+    filters.estimates.length > 0 ||
+    filters.createdWindow !== "any" ||
+    filters.updatedWindow !== "any" ||
+    filters.completedWindow !== "any"
+  );
+}
+
+function toUnifiedFilter(filters: SpaceFilters): UnifiedItemFilter {
+  return {
+    filterText: filters.filterText,
+    statusIds: filters.statusIds,
+    statusGroups: filters.statusGroups,
+    priorities: filters.priorities,
+    waitingOn: filters.waitingOn,
+    labelIds: filters.labelIds,
+    noLabel: filters.noLabel,
+    planned: filters.planned,
+    dueWindows: filters.dueWindows,
+    estimates: filters.estimates,
+    createdWindow: filters.createdWindow,
+    updatedWindow: filters.updatedWindow,
+    completedWindow: filters.completedWindow,
+    blockedState: filters.blockedState,
+    includeCompleted: filters.showCompleted,
+  };
+}
+
+/** Whether finished/closed items are allowed through the active Space filters. */
+export function showsClosed(filters: SpaceFilters, closedStatusIds?: ReadonlySet<string>): boolean {
+  return filterIncludesClosed(toUnifiedFilter(filters), closedStatusIds);
+}
 
 /**
  * Whether Space filters should also include matching subtasks (in List and Table views).
- * Text search, labels, priority, waiting-on, blocked, due-date, and cycle filters bring in matching
- * subtasks — unless a Space workflow stage status filter is active (subtasks don't use stages).
+ * Non-status filters (including cycles) and text search bring in matching subtasks — unless a
+ * Space workflow stage status filter is active (subtasks don't use Space stages).
  * A status filter alone, hiding completed items alone, or no filters stay top-level only.
  */
 export function includesSubtasks(filters: SpaceFilters): boolean {
   if (filters.statusIds.length > 0) return false;
   return (
     filters.filterText.trim() !== "" ||
+    filters.statusGroups.length > 0 ||
     filters.labelIds.length > 0 ||
+    filters.noLabel ||
     filters.cycleIds.length > 0 ||
     filters.priorities.length > 0 ||
     filters.waitingOn.length > 0 ||
-    filters.blockedState !== "all" ||
-    filters.dueWindow !== "any"
+    filters.planned.length > 0 ||
+    filters.dueWindows.length > 0 ||
+    filters.estimates.length > 0 ||
+    filters.createdWindow !== "any" ||
+    filters.updatedWindow !== "any" ||
+    filters.completedWindow !== "any" ||
+    filters.blockedState !== "all"
   );
 }
 
@@ -212,53 +253,44 @@ function matchesCycleFilter(
   });
 }
 
-/** Whether filters let an item through, as far as the app can tell without asking the server. */
+/** Whether filters let an item through, using the shared filter rules. */
 export function matchesFilters(
   item: Item,
   filters: SpaceFilters,
   known: {
     todayKey: string;
+    statusGroupById?: ReadonlyMap<string, StatusGroup>;
     closedStatusIds?: ReadonlySet<string>;
     activeBlockerCounts?: Record<string, number>;
     activeCycleIds?: ReadonlySet<string>;
     validCycleIds?: ReadonlySet<string>;
   },
 ): boolean {
-  const isAnyOf = <T>(chosen: readonly T[], value: T) =>
-    chosen.length === 0 || chosen.includes(value);
-  const isClosed =
-    item.completedAt !== null || Boolean(known.closedStatusIds?.has(item.statusId ?? ""));
-  const isBlocked = !isClosed && (known.activeBlockerCounts?.[item.id] ?? 0) > 0;
-  const { dueAfter, dueBefore } = dueDatesOf(filters.dueWindow, known.todayKey);
-  const dueKey = item.dueAt?.slice(0, 10);
   return (
-    item.title.toLowerCase().includes(filters.filterText.trim().toLowerCase()) &&
-    (filters.statusIds.length === 0 ||
-      (item.parentId === null && filters.statusIds.includes(item.statusId ?? ""))) &&
-    isAnyOf(filters.priorities, item.priority) &&
-    isAnyOf<WaitingOnFilter>(filters.waitingOn, item.waitingOn ?? "none") &&
-    (filters.labelIds.length === 0 || item.labelIds.some((id) => filters.labelIds.includes(id))) &&
-    matchesCycleFilter(item, filters.cycleIds, known) &&
-    (showsClosed(filters) || !isClosed) &&
-    (!dueAfter || (dueKey !== undefined && dueKey >= dueAfter)) &&
-    (!dueBefore || (dueKey !== undefined && dueKey <= dueBefore)) &&
-    (filters.blockedState === "all" || isBlocked === (filters.blockedState === "blocked"))
+    matchesItemFilter(item, toUnifiedFilter(filters), known) &&
+    matchesCycleFilter(item, filters.cycleIds, known)
   );
 }
 
-export function toListParams(filters: SpaceFilters, todayKey: string): ListItemsParams {
+export function toListParams(
+  filters: SpaceFilters,
+  todayKey: string,
+  closedStatusIds?: ReadonlySet<string>,
+): ListItemsParams {
+  const resolved = resolveItemFilterToListQuery(toUnifiedFilter(filters), todayKey, {
+    closedStatusIds,
+  });
   return {
     titleContains: filters.filterText.trim(),
     statusId: filters.statusIds,
-    ...(filters.statusIds.length > 0 ? { topLevelOnly: true } : {}),
     priority: filters.priorities,
     waitingOn: filters.waitingOn,
     labelId: filters.labelIds,
     ...(filters.cycleIds.length > 0 ? { cycleId: filters.cycleIds } : {}),
-    ...dueDatesOf(filters.dueWindow, todayKey),
-    includeCompleted: showsClosed(filters),
+    ...(filters.cycleIds.includes(ACTIVE_CYCLE_FILTER) ? { date: todayKey } : {}),
     blockedOnly: filters.blockedState === "blocked",
     unblockedOnly: filters.blockedState === "unblocked",
+    ...resolved,
   };
 }
 
@@ -294,7 +326,7 @@ export function newItemDefaults(
     ...(status ? { statusId: status.id } : {}),
     ...(priority ? { priority } : {}),
     ...(waitingOn && waitingOn !== "none" ? { waitingOn } : {}),
-    ...(validLabelIds.length === 1 ? { labelIds: validLabelIds } : {}),
+    ...(!filters.noLabel && validLabelIds.length === 1 ? { labelIds: validLabelIds } : {}),
     ...(cycleId ? { cycleId } : {}),
   };
 }
@@ -345,6 +377,14 @@ export function describeFilters(
     });
   }
 
+  add(
+    "statusGroups",
+    "How far",
+    STATUS_KINDS.filter((kind) => filters.statusGroups.includes(kind.group)).map(
+      (kind) => kind.name,
+    ),
+    { statusGroups: [] },
+  );
   add("priority", "Priority", namesOf(PRIORITIES, filters.priorities), { priorities: [] });
   add("waitingOn", "Waiting on", namesOf(waitingOnChoices(true), filters.waitingOn), {
     waitingOn: [],
@@ -352,12 +392,11 @@ export function describeFilters(
 
   const liveLabelIds = filters.labelIds.filter((id) => labels.some((label) => label.id === id));
   const missingLabelIds = filters.labelIds.filter((id) => !labels.some((label) => label.id === id));
-  add(
-    "label",
-    "Label",
-    labels.filter((label) => liveLabelIds.includes(label.id)).map((label) => label.name),
-    { labelIds: missingLabelIds },
-  );
+  const liveLabelNames = labels
+    .filter((label) => liveLabelIds.includes(label.id))
+    .map((label) => label.name);
+  if (filters.noLabel) liveLabelNames.push("No label");
+  add("label", "Label", liveLabelNames, { labelIds: missingLabelIds, noLabel: false });
   if (missingLabelIds.length > 0) {
     active.push({
       key: "label:missing",
@@ -400,7 +439,18 @@ export function describeFilters(
     });
   }
 
-  add("due", "Due", namesOf(DUE_WINDOWS, [filters.dueWindow]), { dueWindow: "any" });
+  add("due", "Due", namesOf(DUE_WINDOWS, filters.dueWindows), { dueWindows: [] });
+  add("planned", "Planned", namesOf(PLANNED_WINDOWS, filters.planned), { planned: [] });
+  add("estimate", "Estimate", namesOf(ESTIMATE_FILTERS, filters.estimates), { estimates: [] });
+  add("created", "Added", namesOf(ACTIVITY_WINDOWS, [filters.createdWindow]), {
+    createdWindow: "any",
+  });
+  add("updated", "Changed", namesOf(UPDATED_WINDOWS, [filters.updatedWindow]), {
+    updatedWindow: "any",
+  });
+  add("finished", "Finished", namesOf(ACTIVITY_WINDOWS, [filters.completedWindow]), {
+    completedWindow: "any",
+  });
   const blocked = BLOCKED_STATES.find(({ value }) => value === filters.blockedState);
   if (blocked) active.push({ key: "blocked", field: blocked.label, off: { blockedState: "all" } });
   if (!filters.showCompleted) {

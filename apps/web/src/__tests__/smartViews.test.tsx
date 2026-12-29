@@ -1,5 +1,9 @@
 import type { SmartView } from "@b4work/contracts";
-import { resolveSmartViewFilterToListQuery } from "@b4work/contracts/smartViews";
+import {
+  EMPTY_SMART_VIEW_FILTER,
+  normalizeSmartViewFilter,
+  resolveSmartViewFilterToListQuery,
+} from "@b4work/contracts/smartViews";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +28,10 @@ const REPLIES: SmartView = {
   name: "Waiting for a reply",
   icon: "filter",
   color: "#6366f1",
-  filter: { waitingOn: "other", blockedState: "all", dueWindow: "any", includeCompleted: false },
+  filter: { ...EMPTY_SMART_VIEW_FILTER, waitingOn: ["other"] },
+  groupBy: "none",
+  sortBy: null,
+  sortDir: "asc",
   createdAt: "2026-12-20T09:00:00.000Z",
   updatedAt: "2026-12-20T09:00:00.000Z",
 };
@@ -64,6 +71,7 @@ const choose = (field: string, value: string) =>
 describe("Views", () => {
   afterEach(() => {
     cleanup();
+    localStorage.clear();
     vi.restoreAllMocks();
     resetItemMutationStateForTests();
   });
@@ -79,32 +87,50 @@ describe("Views", () => {
         }),
     );
     const createView = vi.spyOn(api, "createSmartView").mockImplementation(async (input) => {
-      created = { ...REPLIES, ...input, id: "new" };
+      created = {
+        ...REPLIES,
+        ...input,
+        filter: normalizeSmartViewFilter(input.filter),
+        id: "new",
+      };
       return { smartView: created };
     });
     fireEvent.click(button("New view"));
     const form = within(screen.getByLabelText("View name").closest("form") as HTMLElement);
     expect((button("Save view") as HTMLButtonElement).disabled).toBe(true);
     choose("View name", " Bugs to fix ");
-    choose("Space", "app");
+    fireEvent.click(
+      within(form.getByRole("group", { name: "Spaces" })).getByRole("button", { name: "App" }),
+    );
     // Labels of other Spaces would only make the view empty
-    expect(form.queryByRole("option", { name: "Errand" })).toBeNull();
-    choose("Label", "bug");
-    choose("Due", "next_7d");
-    fireEvent.click(form.getByRole("button", { name: "Urgent" }));
-    fireEvent.click(form.getByRole("button", { name: "High" }));
+    expect(
+      within(form.getByRole("group", { name: "Labels" })).queryByRole("button", { name: /Errand/ }),
+    ).toBeNull();
+    fireEvent.click(
+      within(form.getByRole("group", { name: "Labels" })).getByRole("button", { name: "Bug" }),
+    );
+    fireEvent.click(
+      within(form.getByRole("group", { name: "Due" })).getByRole("button", {
+        name: "In the next 7 days",
+      }),
+    );
+    fireEvent.click(
+      within(form.getByRole("group", { name: "Priority" })).getByRole("button", { name: "Urgent" }),
+    );
+    fireEvent.click(
+      within(form.getByRole("group", { name: "Priority" })).getByRole("button", { name: "High" }),
+    );
     fireEvent.click(button("Save view"));
 
     await screen.findByText('Created view "Bugs to fix"');
     expect(createView.mock.lastCall?.[0]).toEqual({
       name: "Bugs to fix",
       filter: {
-        spaceId: "app",
-        labelId: "bug",
-        dueWindow: "next_7d",
+        ...EMPTY_SMART_VIEW_FILTER,
+        spaceIds: ["app"],
+        labelIds: ["bug"],
+        dueWindows: ["next_7d"],
         priorities: ["urgent", "high"],
-        blockedState: "all",
-        includeCompleted: false,
       },
     });
     expect(screen.queryByLabelText("View name")).toBeNull();
@@ -116,9 +142,13 @@ describe("Views", () => {
 
   it("changes a view that was saved, and leaves with Escape", async () => {
     openViews({ viewId: "replies" });
-    const updateView = vi
-      .spyOn(api, "updateSmartView")
-      .mockImplementation(async (_id, patch) => ({ smartView: { ...REPLIES, ...patch } }));
+    const updateView = vi.spyOn(api, "updateSmartView").mockImplementation(async (_id, patch) => ({
+      smartView: {
+        ...REPLIES,
+        ...patch,
+        filter: patch.filter ? normalizeSmartViewFilter(patch.filter) : REPLIES.filter,
+      },
+    }));
     fireEvent.click(button('Edit view "Waiting for a reply"'));
     fireEvent.keyDown(screen.getByLabelText("View name"), { key: "Escape" });
     expect(screen.queryByLabelText("View name")).toBeNull();
@@ -152,7 +182,13 @@ describe("Views", () => {
 
   it("says what to do when the Space of a view was deleted", async () => {
     const { listItems } = openViews({
-      saved: [{ ...REPLIES, missingSpace: true, filter: { ...REPLIES.filter, spaceId: "gone" } }],
+      saved: [
+        {
+          ...REPLIES,
+          missingSpace: true,
+          filter: { ...REPLIES.filter, spaceIds: ["gone"] },
+        },
+      ],
       viewId: "replies",
     });
     expect(screen.getByText(/The Space of this view was deleted/)).toBeTruthy();
@@ -161,15 +197,19 @@ describe("Views", () => {
       .spyOn(api, "updateSmartView")
       .mockResolvedValue({ smartView: { ...REPLIES, name: "Old" } });
     fireEvent.click(button('Edit view "Waiting for a reply"'));
-    expect((screen.getByLabelText("Due") as HTMLSelectElement).disabled).toBe(true);
+    const dueFieldset = screen.getByRole("group", { name: "Due" }) as HTMLFieldSetElement;
+    expect(dueFieldset.disabled).toBe(true);
     choose("View name", "Old");
     fireEvent.click(button("Save changes"));
     // The server would refuse a filter with a Space that is gone
     await waitFor(() => expect(updateView.mock.lastCall?.[1]).toEqual({ name: "Old" }));
   });
 
-  it("groups and sorts the items, and remembers it", async () => {
+  it("keeps each view's own order and grouping independently, persisting saved views", async () => {
     openViews();
+    const updateView = vi.spyOn(api, "updateSmartView").mockImplementation(async (_id, patch) => ({
+      smartView: { ...REPLIES, ...patch, filter: REPLIES.filter },
+    }));
     await screen.findByText("Crash report");
     expect(shownItems()).toEqual(["Ask for a quote", "Renew passport", "Crash report"]);
     choose("Sort view items by", "priority");
@@ -180,13 +220,42 @@ describe("Views", () => {
     const headings = () =>
       screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
     expect(headings()).toEqual(["Overdue1", "Due later1", "No due date1"]);
+
+    // Switching to another built-in view starts with its own independent defaults
+    fireEvent.click(button("Started"));
+    await screen.findByText("Crash report");
+    expect(screen.queryAllByRole("heading", { level: 3 })).toEqual([]);
+    expect((screen.getByLabelText("Sort view items by") as HTMLSelectElement).value).toBe("none");
+
+    // Switching to a saved view persists its sort/group on the view via updateSmartView
+    fireEvent.click(button("Waiting for a reply"));
+    await screen.findByText("Crash report");
+    choose("Group view items by", "person");
+    await waitFor(() => expect(updateView).toHaveBeenCalledWith("replies", { groupBy: "person" }));
     cleanup();
 
+    // High priority still remembers its own grouping and sort after reopening
     openViews();
     await screen.findByText("Crash report");
     expect(headings()).toEqual(["Overdue1", "Due later1", "No due date1"]);
     choose("Group view items by", "none");
     expect(shownItems()).toEqual(["Ask for a quote", "Renew passport", "Crash report"]);
+  });
+
+  it("includes built-in Started and No day yet views (#98)", async () => {
+    const { listItems } = openViews({ viewId: "builtin:started" });
+    await screen.findByText("Crash report");
+    expect(button("Started").getAttribute("aria-pressed")).toBe("true");
+    expect(listItems).toHaveBeenCalledWith(
+      expect.objectContaining({ statusGroup: ["in_progress"], includeCompleted: false }),
+    );
+
+    fireEvent.click(button("No day yet"));
+    await waitFor(() =>
+      expect(listItems).toHaveBeenCalledWith(
+        expect.objectContaining({ planned: ["none"], includeCompleted: false }),
+      ),
+    );
   });
 
   it("finds items by their title, Space or label", async () => {
@@ -236,14 +305,14 @@ describe("Views", () => {
     expect(overdue.unscheduled).toBe(false);
   });
 
-  it("includes the built-in Untouched for a long time view and saves Not changed for filters", async () => {
+  it("includes the built-in Untouched for a long time view and saves Changed: Not changed for 30 days", async () => {
     const { listItems } = openViews({ viewId: "builtin:untouched" });
     await screen.findByText("Crash report");
     expect(button("Untouched for a long time").getAttribute("aria-pressed")).toBe("true");
     expect(listItems).toHaveBeenCalledWith(
       expect.objectContaining({
         statusGroup: ["backlog", "todo"],
-        waitingOn: "none",
+        waitingOn: ["none"],
         updatedBefore: "2026-09-23",
         sortBy: "updatedAt",
         sortDir: "asc",
@@ -253,21 +322,29 @@ describe("Views", () => {
     expect(screen.getAllByText(/Last change Dec 20/).length).toBeGreaterThan(0);
 
     const createView = vi.spyOn(api, "createSmartView").mockImplementation(async (input) => ({
-      smartView: { ...REPLIES, ...input, id: "stale-30" },
+      smartView: {
+        ...REPLIES,
+        ...input,
+        filter: normalizeSmartViewFilter(input.filter),
+        id: "stale-30",
+      },
     }));
     fireEvent.click(button("New view"));
+    const form = within(screen.getByLabelText("View name").closest("form") as HTMLElement);
     choose("View name", "Stale 30d");
-    choose("Not changed for", "30");
+    fireEvent.click(form.getByText("More filters"));
+    fireEvent.click(
+      within(form.getByRole("group", { name: "Changed" })).getByRole("button", {
+        name: "Not changed for 30 days",
+      }),
+    );
     fireEvent.click(button("Save view"));
     await screen.findByText('Created view "Stale 30d"');
     expect(createView.mock.lastCall?.[0]).toEqual({
       name: "Stale 30d",
       filter: {
-        spaceId: undefined,
-        blockedState: "all",
-        dueWindow: "any",
-        untouchedDays: 30,
-        includeCompleted: false,
+        ...EMPTY_SMART_VIEW_FILTER,
+        updatedWindow: "not_30d",
       },
     });
   });

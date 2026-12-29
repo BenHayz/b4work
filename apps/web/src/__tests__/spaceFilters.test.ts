@@ -79,7 +79,13 @@ describe("Space status filters (#148)", () => {
     expect(includesSubtasks({ ...NO_FILTERS, waitingOn: ["other"] })).toBe(true);
     expect(includesSubtasks({ ...NO_FILTERS, blockedState: "blocked" })).toBe(true);
     expect(includesSubtasks({ ...NO_FILTERS, blockedState: "unblocked" })).toBe(true);
-    expect(includesSubtasks({ ...NO_FILTERS, dueWindow: "overdue" })).toBe(true);
-    expect(includesSubtasks({ ...NO_FILTERS, dueWindow: "next_7d" })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, dueWindows: ["overdue"] })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, dueWindows: ["next_7d"] })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, noLabel: true })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, planned: ["none"] })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, estimates: ["up_to_15m"] })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, createdWindow: "last_7d" })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, updatedWindow: "not_30d" })).toBe(true);
+    expect(includesSubtasks({ ...NO_FILTERS, completedWindow: "last_7d" })).toBe(true);
   });
 });

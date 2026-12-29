@@ -76,3 +76,38 @@ describe("parseSearchQuery multi-label #name resolution (#103)", () => {
     expect(inNone.labelIds).toEqual([GLOBAL_PHONE.id]);
   });
 });
+
+describe("parseSearchQuery everyday filters (#98)", () => {
+  const KITCHEN = { id: "sp-kitchen", slug: "kitchen", name: "Kitchen" };
+  const GARDEN = { id: "sp-garden", slug: "garden", name: "Garden" };
+  const PHONE = { id: "lbl-phone", name: "phone", spaceId: null };
+
+  it("parses everyday filter tokens and multi-value combinations", () => {
+    const parsed = parseSearchQuery(
+      "is:started planned:none due:overdue due:week estimate:15m added:week changed:stale finished:today label:none #phone in:kitchen in:garden paint",
+      [KITCHEN, GARDEN],
+      [PHONE],
+    );
+    expect(parsed.textQuery).toBe("paint");
+    expect(parsed.statusGroups).toEqual(["in_progress"]);
+    expect(parsed.planned).toEqual(["none"]);
+    expect(parsed.dueWindows).toEqual(["overdue", "next_7d"]);
+    expect(parsed.estimates).toEqual(["up_to_15m"]);
+    expect(parsed.createdWindow).toBe("last_7d");
+    expect(parsed.updatedWindow).toBe("not_30d");
+    expect(parsed.completedWindow).toBe("today");
+    expect(parsed.noLabel).toBe(true);
+    expect(parsed.labelIds).toEqual([PHONE.id]);
+    expect(parsed.spaceIds).toEqual([KITCHEN.id, GARDEN.id]);
+    expect(parsed.hasFilters).toBe(true);
+  });
+
+  it("supports shorthand aliases like is:unscheduled, is:quick, is:blocked, and no:due", () => {
+    const parsed = parseSearchQuery("is:unscheduled is:quick is:blocked no:due", [], []);
+    expect(parsed.planned).toEqual(["none"]);
+    expect(parsed.estimates).toEqual(["up_to_15m"]);
+    expect(parsed.blockedState).toBe("blocked");
+    expect(parsed.dueWindows).toEqual(["none"]);
+    expect(parsed.textQuery).toBe("");
+  });
+});

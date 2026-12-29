@@ -1,85 +1,81 @@
-import { shiftDateKey } from "./date.ts";
-import type {
-  ItemPriority,
-  ItemSortBy,
-  SmartViewDueWindow,
-  SmartViewFilter,
-  SortDir,
-  StatusGroup,
-  WaitingOn,
-} from "./index.ts";
+import type { ItemSortBy, SmartViewFilter, SmartViewFilterInput, SortDir } from "./index.ts";
+import {
+  type DueWindow,
+  dueDatesOf,
+  type PlannedWindow,
+  type ResolvedItemListQuery,
+  resolveItemFilterToListQuery,
+  type UnifiedItemFilter,
+  type WaitingOnQueryValue,
+} from "./itemFilters.ts";
 
-export interface SmartViewListQueryParams {
-  spaceId?: string | null;
-  statusGroup?: StatusGroup[];
-  priority?: ItemPriority[];
-  waitingOn?: WaitingOn | "any" | "none";
-  labelId?: string;
-  blockedOnly?: boolean;
-  unblockedOnly?: boolean;
-  dueBefore?: string;
-  dueAfter?: string;
-  updatedBefore?: string;
-  unscheduled?: boolean;
-  hasAgentRef?: boolean;
-  includeCompleted?: boolean;
-  archivedOnly?: boolean;
-  sortBy?: ItemSortBy;
-  sortDir?: SortDir;
-}
+export { dueDatesOf };
 
-/** The first and the last due date of items that are due then. */
-export function dueDatesOf(
-  window: SmartViewDueWindow,
-  todayKey: string,
-): { dueAfter?: string; dueBefore?: string } {
-  switch (window) {
-    case "overdue":
-      return { dueBefore: shiftDateKey(todayKey, -1) };
-    case "today":
-      return { dueAfter: todayKey, dueBefore: todayKey };
-    case "next_7d":
-      return { dueAfter: todayKey, dueBefore: shiftDateKey(todayKey, 7) };
-    default:
-      return {};
-  }
+export type SmartViewListQueryParams = ResolvedItemListQuery;
+
+/** Normalizes both canonical and pre-#98 legacy SmartView filter inputs without needing Zod. */
+export function normalizeSmartViewFilter(filter: SmartViewFilterInput): SmartViewFilter {
+  const spaceIds =
+    filter.spaceIds !== undefined
+      ? [...filter.spaceIds]
+      : filter.spaceId !== undefined
+        ? [filter.spaceId]
+        : [];
+  const labelIds =
+    filter.labelIds !== undefined ? [...filter.labelIds] : filter.labelId ? [filter.labelId] : [];
+  const waitingOn: WaitingOnQueryValue[] = Array.isArray(filter.waitingOn)
+    ? [...filter.waitingOn]
+    : typeof filter.waitingOn === "string"
+      ? [filter.waitingOn]
+      : [];
+  const dueWindows: DueWindow[] =
+    filter.dueWindows !== undefined
+      ? [...filter.dueWindows]
+      : filter.dueWindow && filter.dueWindow !== "any"
+        ? [filter.dueWindow]
+        : [];
+  const planned: PlannedWindow[] =
+    filter.planned !== undefined
+      ? [...filter.planned]
+      : filter.unscheduled === true
+        ? ["none"]
+        : [];
+  return {
+    spaceIds,
+    statusGroups: filter.statusGroups ? [...filter.statusGroups] : [],
+    priorities: filter.priorities ? [...filter.priorities] : [],
+    waitingOn,
+    labelIds,
+    noLabel: Boolean(filter.noLabel),
+    planned,
+    dueWindows,
+    ...(filter.dueBefore !== undefined ? { dueBefore: filter.dueBefore } : {}),
+    ...(filter.dueAfter !== undefined ? { dueAfter: filter.dueAfter } : {}),
+    estimates: filter.estimates ? [...filter.estimates] : [],
+    createdWindow: filter.createdWindow ?? "any",
+    updatedWindow: filter.updatedWindow ?? "any",
+    completedWindow: filter.completedWindow ?? "any",
+    ...(filter.untouchedDays !== undefined ? { untouchedDays: filter.untouchedDays } : {}),
+    ...(filter.unscheduled === false ? { unscheduled: false } : {}),
+    ...(filter.hasAgentRef !== undefined ? { hasAgentRef: filter.hasAgentRef } : {}),
+    blockedState: filter.blockedState ?? "all",
+    includeCompleted: Boolean(filter.includeCompleted),
+  };
 }
 
 /** What to ask `listItems` for a view. The page and agents both use it, so they agree. */
 export function resolveSmartViewFilterToListQuery(
-  filter: SmartViewFilter,
+  filter: SmartViewFilterInput,
   todayKey: string,
   archivedOnly = false,
+  options: { sortBy?: ItemSortBy | null; sortDir?: SortDir } = {},
 ): SmartViewListQueryParams {
-  const out: SmartViewListQueryParams = {};
-  if (archivedOnly) {
-    out.archivedOnly = true;
-    out.includeCompleted = true;
-    return out;
-  }
-  if (filter.spaceId !== undefined) out.spaceId = filter.spaceId;
-  if (filter.statusGroups && filter.statusGroups.length > 0) {
-    out.statusGroup = [...filter.statusGroups];
-  }
-  if (filter.priorities && filter.priorities.length > 0) out.priority = [...filter.priorities];
-  if (filter.waitingOn) out.waitingOn = filter.waitingOn;
-  if (filter.labelId) out.labelId = filter.labelId;
-  if (filter.blockedState === "blocked") out.blockedOnly = true;
-  if (filter.blockedState === "unblocked") out.unblockedOnly = true;
-  if (filter.unscheduled !== undefined) out.unscheduled = filter.unscheduled;
-  // Only the API can set dueBefore/dueAfter directly. A window such as "in the next 7 days" wins over them.
-  const { dueAfter, dueBefore } =
-    filter.dueWindow === "any" ? filter : dueDatesOf(filter.dueWindow, todayKey);
-  if (dueAfter) out.dueAfter = dueAfter;
-  if (dueBefore) out.dueBefore = dueBefore;
-  if (filter.untouchedDays !== undefined) {
-    out.updatedBefore = shiftDateKey(todayKey, -filter.untouchedDays);
-    out.sortBy = "updatedAt";
-    out.sortDir = "asc";
-  }
-  if (filter.hasAgentRef === true) out.hasAgentRef = true;
-  out.includeCompleted = Boolean(filter.includeCompleted);
-  return out;
+  const normalized: UnifiedItemFilter = normalizeSmartViewFilter(filter);
+  return resolveItemFilterToListQuery(normalized, todayKey, {
+    archivedOnly,
+    sortBy: options.sortBy,
+    sortDir: options.sortDir,
+  });
 }
 
 export interface BuiltinSmartViewDef {
@@ -92,7 +88,22 @@ export interface BuiltinSmartViewDef {
   filter: SmartViewFilter;
 }
 
-const OPEN: SmartViewFilter = { blockedState: "all", dueWindow: "any", includeCompleted: false };
+export const EMPTY_SMART_VIEW_FILTER: SmartViewFilter = {
+  spaceIds: [],
+  statusGroups: [],
+  priorities: [],
+  waitingOn: [],
+  labelIds: [],
+  noLabel: false,
+  planned: [],
+  dueWindows: [],
+  estimates: [],
+  createdWindow: "any",
+  updatedWindow: "any",
+  completedWindow: "any",
+  blockedState: "all",
+  includeCompleted: false,
+};
 
 /** The views everyone has. The overview of a Space uses the same names for the same items. */
 export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
@@ -102,7 +113,23 @@ export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
     description: "Open items with the priority Urgent or High",
     icon: "flame",
     requiresAgents: false,
-    filter: { ...OPEN, priorities: ["urgent", "high"] },
+    filter: { ...EMPTY_SMART_VIEW_FILTER, priorities: ["urgent", "high"] },
+  },
+  {
+    id: "builtin:started",
+    name: "Started",
+    description: "Open items that are in progress",
+    icon: "play",
+    requiresAgents: false,
+    filter: { ...EMPTY_SMART_VIEW_FILTER, statusGroups: ["in_progress"] },
+  },
+  {
+    id: "builtin:no_day",
+    name: "No day yet",
+    description: "Open items without a planned day",
+    icon: "calendar-off",
+    requiresAgents: false,
+    filter: { ...EMPTY_SMART_VIEW_FILTER, planned: ["none"] },
   },
   {
     id: "builtin:overdue",
@@ -110,15 +137,15 @@ export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
     description: "Open items whose due date has passed",
     icon: "calendar",
     requiresAgents: false,
-    filter: { ...OPEN, dueWindow: "overdue" },
+    filter: { ...EMPTY_SMART_VIEW_FILTER, dueWindows: ["overdue"] },
   },
   {
     id: "builtin:due_soon",
     name: "Due in the next 7 days",
-    description: "Open items that are due today or in the week after",
+    description: "Open items due within the next 7 days",
     icon: "calendar",
     requiresAgents: false,
-    filter: { ...OPEN, dueWindow: "next_7d" },
+    filter: { ...EMPTY_SMART_VIEW_FILTER, dueWindows: ["next_7d"] },
   },
   {
     id: "builtin:blocked",
@@ -126,7 +153,7 @@ export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
     description: "Open items that can't start before another one is done",
     icon: "lock",
     requiresAgents: false,
-    filter: { ...OPEN, blockedState: "blocked" },
+    filter: { ...EMPTY_SMART_VIEW_FILTER, blockedState: "blocked" },
   },
   {
     id: "builtin:with_agents",
@@ -134,7 +161,7 @@ export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
     description: "Open items that agents have to work on",
     icon: "bot",
     requiresAgents: true,
-    filter: { ...OPEN, waitingOn: "agent" },
+    filter: { ...EMPTY_SMART_VIEW_FILTER, waitingOn: ["agent"] },
   },
   {
     id: "builtin:waiting_other",
@@ -142,7 +169,7 @@ export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
     description: "Open items where the next step is up to another person",
     icon: "clock",
     requiresAgents: false,
-    filter: { ...OPEN, waitingOn: "other" },
+    filter: { ...EMPTY_SMART_VIEW_FILTER, waitingOn: ["other"] },
   },
   {
     id: "builtin:untouched",
@@ -151,9 +178,9 @@ export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
     icon: "hourglass",
     requiresAgents: false,
     filter: {
-      ...OPEN,
+      ...EMPTY_SMART_VIEW_FILTER,
       statusGroups: ["backlog", "todo"],
-      waitingOn: "none",
+      waitingOn: ["none"],
       untouchedDays: 90,
     },
   },
@@ -164,7 +191,7 @@ export const BUILTIN_SMART_VIEWS: readonly BuiltinSmartViewDef[] = [
     icon: "archive",
     requiresAgents: false,
     archivedOnly: true,
-    filter: { ...OPEN, includeCompleted: true },
+    filter: { ...EMPTY_SMART_VIEW_FILTER, includeCompleted: true },
   },
 ];
 
