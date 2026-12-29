@@ -13,7 +13,12 @@ test-results/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite-journal
+*.sqlite.enc
+*.b4work-enc
 *.token
+email.password
+*.password
 .b4work/
 
 # Environment and keys

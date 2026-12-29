@@ -7,7 +7,7 @@
 // Your own names and clients go in a private list (one per line) that must stay out of the repo:
 // ~/.config/b4work/private-words.txt, or the file named by B4WORK_PRIVATE_WORDS.
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,7 +42,7 @@ const EXAMPLE_USERS = new Set(
 );
 
 const KEYS = [
-  ["a private key", /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/],
+  ["a private key", /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----/],
   ["a GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40})/],
   ["an AI provider key", /\bsk-[A-Za-z0-9_-]{32}/],
   ["a Stripe key", /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/],
@@ -56,7 +56,7 @@ const KEYS = [
 ];
 
 const PRIVATE_FILE =
-  /(?:^|\/)(?:\.env(?!\.example$)(?:\.[^/]*)?|\.npmrc|id_(?:rsa|ed25519|ecdsa|dsa)|credentials\.json|service[-_]account\.json|secrets\.(?:ya?ml|json)|tokens?\.txt|dump\.sql)$|\.(?:env|token|pem|key|p12|pfx|sqlite3?|sqlite-(?:shm|wal)|db|dump|bak|eml|mbox|csv|tsv|jsonl|xlsx|parquet)$/i;
+  /(?:^|\/)(?:\.env(?!\.example$)(?:\.[^/]*)?|\.npmrc|id_(?:rsa|ed25519|ecdsa|dsa)|credentials\.json|service[-_]account\.json|secrets\.(?:ya?ml|json)|tokens?\.txt|dump\.sql|email\.password)$|\.(?:env|token|password|pem|key|p12|pfx|sqlite3?(?:\.enc)?|sqlite3?-(?:shm|wal|journal)|b4work-enc|db|dump|bak|eml|mbox|csv|tsv|jsonl|xlsx|parquet)$/i;
 
 /** True for files that hold data or keys and so never belong in the repo, whatever is in them. */
 export function isPrivateFile(path) {
@@ -216,20 +216,40 @@ function readGithubEvent(eventPath) {
   }
 }
 
+function statEntry(path) {
+  try {
+    return lstatSync(path);
+  } catch {
+    return null;
+  }
+}
+
 function main() {
   process.chdir(git("rev-parse", "--show-toplevel").trim());
   const words = readWords();
   const problems = [];
 
-  const paths = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+  const entries = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
     .split("\0")
-    .filter((path) => path && existsSync(path) && lstatSync(path).isFile());
-  for (const path of paths) {
+    .filter(Boolean)
+    .map((path) => ({ path, stat: statEntry(path) }))
+    .filter(({ stat }) => stat && (stat.isFile() || stat.isSymbolicLink()));
+  for (const { path, stat } of entries) {
     if (isPrivateFile(path)) {
       problems.push(`${path}: data and key files don't belong in the repo`);
       continue;
     }
     for (const { what } of findPrivateInfo(path, words)) problems.push(`${path}: ${what} (name)`);
+    if (stat.isSymbolicLink()) {
+      const target = readlinkSync(path);
+      if (isPrivateFile(target)) {
+        problems.push(`${path}: symlink target points to a private file`);
+      }
+      for (const { what } of findPrivateInfo(target, words)) {
+        problems.push(`${path}: ${what} (symlink target)`);
+      }
+      continue;
+    }
     const content = readFileSync(path);
     if (content.includes(0)) continue; // Binary, such as an image.
     for (const { line, what } of findPrivateInfo(content.toString("utf8"), words)) {
@@ -267,7 +287,7 @@ function main() {
     process.exit(1);
   }
   const checked = [
-    `files: ${paths.length}`,
+    `files: ${entries.length}`,
     `branches: ${branches.length}`,
     `new commit messages: ${commits ? commits.length : "not checked, no origin/main"}`,
     ...(githubEvent?.pull_request ? ["PR metadata: checked"] : []),
