@@ -172,11 +172,15 @@ export function createWindows(options: {
       if (decision !== "allow") event.preventDefault();
     });
     win.webContents.on("will-frame-navigate", (event) => {
+      // Electron fires `will-frame-navigate` before `will-navigate`; cancelling a main-frame
+      // navigation here suppresses `will-navigate` (and prevents opening outside/file links).
+      // Let `will-navigate` handle main-frame navigations, and constrain subframes here.
+      if (event.isMainFrame) return;
       const decision = decideNavigation({
         windowKind,
         eventKind: "will-frame-navigate",
         url: event.url,
-        isMainFrame: event.isMainFrame,
+        isMainFrame: false,
         home,
       });
       if (decision !== "allow") event.preventDefault();

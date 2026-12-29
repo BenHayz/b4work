@@ -1003,15 +1003,62 @@ describe("Electron integration behavior (windows, contextMenu, preload, menus)",
     fileWin.webContents.emit("will-frame-navigate", frameEv);
     expect(frameEv.preventDefault).toHaveBeenCalledOnce();
 
-    // Main window external navigation triggers openExternal once even when both events fire
+    // Realistic Electron ordering: `will-frame-navigate` fires BEFORE `will-navigate`.
+    // Main-frame `will-frame-navigate` must NOT preventDefault() (which would suppress
+    // `will-navigate`) and must NOT duplicate external opens.
+    let extFramePrevented = false;
+    const extFrame = {
+      url: "https://example.com/out",
+      isMainFrame: true,
+      preventDefault: vi.fn(() => {
+        extFramePrevented = true;
+      }),
+    };
     const extNav = { url: "https://example.com/out", preventDefault: vi.fn() };
-    const extFrame = { url: "https://example.com/out", isMainFrame: true, preventDefault: vi.fn() };
-    mainWin.webContents.emit("will-navigate", extNav);
     mainWin.webContents.emit("will-frame-navigate", extFrame);
+    expect(extFrame.preventDefault).not.toHaveBeenCalled();
+    if (!extFramePrevented) mainWin.webContents.emit("will-navigate", extNav);
     expect(extNav.preventDefault).toHaveBeenCalledOnce();
-    expect(extFrame.preventDefault).toHaveBeenCalledOnce();
     expect(openExternalMock).toHaveBeenCalledTimes(1);
     expect(openExternalMock).toHaveBeenCalledWith("https://example.com/out");
+
+    // Subframe `will-frame-navigate` IS prevented immediately without opening externally
+    const subFrame = {
+      url: "https://evil.example/subframe",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    mainWin.webContents.emit("will-frame-navigate", subFrame);
+    expect(subFrame.preventDefault).toHaveBeenCalledOnce();
+    expect(openExternalMock).toHaveBeenCalledTimes(1);
+
+    // 3xx redirects to external URLs are prevented without calling openExternal
+    const extRedir = {
+      url: "https://evil.example/redirect",
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    mainWin.webContents.emit("will-redirect", extRedir);
+    expect(extRedir.preventDefault).toHaveBeenCalledOnce();
+    expect(openExternalMock).toHaveBeenCalledTimes(1);
+
+    // File window: main-frame `will-frame-navigate` defers to `will-navigate`, which opens
+    // external http(s) links once and denies "page" navigations without calling openExternal
+    let fileExtPrevented = false;
+    const fileExtFrame = {
+      url: "https://example.com/from-pdf",
+      isMainFrame: true,
+      preventDefault: vi.fn(() => {
+        fileExtPrevented = true;
+      }),
+    };
+    const fileExtNav = { url: "https://example.com/from-pdf", preventDefault: vi.fn() };
+    fileWin.webContents.emit("will-frame-navigate", fileExtFrame);
+    expect(fileExtFrame.preventDefault).not.toHaveBeenCalled();
+    if (!fileExtPrevented) fileWin.webContents.emit("will-navigate", fileExtNav);
+    expect(fileExtNav.preventDefault).toHaveBeenCalledOnce();
+    expect(openExternalMock).toHaveBeenCalledTimes(2);
+    expect(openExternalMock).toHaveBeenLastCalledWith("https://example.com/from-pdf");
   });
 
   it("wires View -> Back and Forward in menus.ts through windows.goBack/goForward", async () => {
