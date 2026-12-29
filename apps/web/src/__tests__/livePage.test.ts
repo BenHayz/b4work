@@ -263,4 +263,79 @@ describe("a page in the editor", () => {
       hasItem: true,
     });
   });
+
+  it("persists code-block leading indentation edits (2->4 spaces and tabs->spaces)", () => {
+    const onChange = vi.fn();
+    const page = openPage("```python\ndef f():\n  return 1\n```", onChange);
+    clickOn(page, "return 1");
+    page.editor.commands.insertContent("  ");
+    expect(page.markdown).toBe("```python\ndef f():\n    return 1\n```");
+    expect(onChange).toHaveBeenCalledWith("```python\ndef f():\n    return 1\n```");
+    // Reloading the saved Markdown keeps the edited indentation
+    expect(openPage(page.markdown).markdown).toBe("```python\ndef f():\n    return 1\n```");
+
+    const tabbed = openPage("```go\n\tfmt.Println(1)\n```");
+    const { state, view } = tabbed.editor;
+    let tabPos = -1;
+    state.doc.descendants((node, start) => {
+      const idx = node.isText ? (node.text ?? "").indexOf("\t") : -1;
+      if (idx >= 0 && tabPos < 0) tabPos = start + idx;
+    });
+    view.dispatch(state.tr.insertText("  ", tabPos, tabPos + 1));
+    expect(tabbed.markdown).toBe("```go\n  fmt.Println(1)\n```");
+  });
+
+  it("maps compound position-shifted checklist toggles, syncs markdown without echo loops, and reconciles undo", async () => {
+    const id = "2a1ced57-1111-4000-8000-000000000001";
+    const onChange = vi.fn();
+    const onToggleLinkedItem = vi.fn();
+    const page = new LivePage(`Intro\n\n- [ ] Task [Task](b4work://item/${id})`, {
+      onChange,
+      onToggleLinkedItem,
+    });
+    open.push(page);
+
+    // 1. Compound transaction: insert text above AND toggle the taskItem in one dispatch
+    let taskPos = -1;
+    page.editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "taskItem") taskPos = pos;
+    });
+    const tr = page.editor.state.tr;
+    tr.insertText("Expanded ", 1);
+    const shiftedPos = tr.mapping.map(taskPos, 1);
+    const taskNode = tr.doc.nodeAt(shiftedPos);
+    tr.setNodeMarkup(shiftedPos, undefined, { ...taskNode?.attrs, checked: true });
+    page.editor.view.dispatch(tr);
+    await Promise.resolve();
+    expect(onToggleLinkedItem).toHaveBeenCalledExactlyOnceWith(id, true);
+    expect(page.markdown).toBe(`Expanded Intro\n\n- [x] Task [Task](b4work://item/${id})`);
+
+    // 2. ProseMirror undo reconciles the linked item toggle and keeps live.markdown in sync
+    onToggleLinkedItem.mockClear();
+    page.editor.commands.undo();
+    await Promise.resolve();
+    expect(onToggleLinkedItem).toHaveBeenCalledExactlyOnceWith(id, false);
+    expect(page.markdown).toBe(`Intro\n\n- [ ] Task [Task](b4work://item/${id})`);
+
+    // 3. Authoritative itemSync (editable) updates live.markdown + onChange WITHOUT firing onToggleLinkedItem
+    onChange.mockClear();
+    onToggleLinkedItem.mockClear();
+    const doneMap = new Map([[id, { completedAt: "2026-12-22T10:00:00.000Z" }]]);
+    expect(page.syncLinkedCheckboxes(doneMap, { persist: true })).toBe(true);
+    await Promise.resolve();
+    expect(page.markdown).toBe(`Intro\n\n- [x] Task [Task](b4work://item/${id})`);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(
+      `Intro\n\n- [x] Task [Task](b4work://item/${id})`,
+    );
+    expect(onToggleLinkedItem).not.toHaveBeenCalled();
+
+    // 4. Authoritative itemSync (readOnly / persist: false) still keeps live.markdown synced without onChange
+    onChange.mockClear();
+    const openMap = new Map([[id, { completedAt: null }]]);
+    expect(page.syncLinkedCheckboxes(openMap, { persist: false })).toBe(true);
+    await Promise.resolve();
+    expect(page.markdown).toBe(`Intro\n\n- [ ] Task [Task](b4work://item/${id})`);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onToggleLinkedItem).not.toHaveBeenCalled();
+  });
 });
