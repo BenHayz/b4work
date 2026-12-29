@@ -185,59 +185,103 @@ export function tooLarge(name: string): B4WorkError {
 }
 
 /**
- * Checks whether an agent with `access` is allowed to read the file at `address` (#62).
- * When the agent sees only part of the workspace (closed Spaces or `per_space` mode), at least one
- * active text the agent is allowed to read must reference `/files/<id>/`. When the agent has full
- * workspace access, files that live ONLY in soft-deleted Trash records or older page revisions are
- * still refused, while freshly uploaded unreferenced files stay readable.
+ * Checks whether an agent with `access` is allowed to read the file at `address` (#62, #123).
+ * - Checks active readable references across items, comments, pages (when Pages is on), Spaces,
+ *   habits & habit entries (when Habits is on), cycles (when Cycles is on), focus sessions, and
+ *   proposals (resolving every touched Space via `resolveProposalSpaceIds` across multi-Space bulk,
+ *   plan, `basedOnItemId`, and moved-entity proposals), matching the exact stored filename.
+ * - Under partial access (closed Spaces or `per_space` mode), requires an active readable reference
+ *   and fails closed (`false`) without revealing closed Space names.
+ * - Under full access, refuses files referenced ONLY in Trash, older page revisions, raw event
+ *   history, or app state (`findReferencedStoredFiles`), while keeping freshly uploaded unreferenced
+ *   files readable.
  */
 export function isFileReadableByAgent(
   core: B4WorkCore,
   address: string,
   access: AgentAccess,
 ): boolean {
+  if (!access.allowsGlobal && access.allowedSpaceIds.size === 0) return false;
   const parsed = readFileAddress(address);
   if (!parsed) return false;
+  const stored = `${parsed.id}${fileEnding(parsed.name)}`;
+  if (!STORED_NAME_RE.test(stored)) return false;
   const pattern = `%/files/${parsed.id}/%`;
   const db = core.conn.db;
+
+  const rowMatchesStored = (texts: ReadonlyArray<unknown>): boolean =>
+    texts.some((val) => typeof val === "string" && extractStoredFileNames(val).has(stored));
 
   const hasReadableReference = (): boolean => {
     const itemRows = db
       .prepare(
-        `SELECT i.space_id FROM items i
+        `SELECT i.space_id, i.title, i.description, i.waiting_note, i.fields_json, i.meta_json
+         FROM items i
          LEFT JOIN spaces sp ON sp.id = i.space_id
          WHERE i.deleted_at IS NULL
            AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
            AND (i.title LIKE ? OR i.description LIKE ? OR i.waiting_note LIKE ?
                 OR i.fields_json LIKE ? OR i.meta_json LIKE ?)`,
       )
-      .all(pattern, pattern, pattern, pattern, pattern) as Array<{ space_id: string | null }>;
-    if (itemRows.some((row) => access.canAccessSpace(row.space_id))) return true;
+      .all(pattern, pattern, pattern, pattern, pattern) as Array<{
+      space_id: string | null;
+      title: string;
+      description: string;
+      waiting_note: string | null;
+      fields_json: string;
+      meta_json: string;
+    }>;
+    if (
+      itemRows.some(
+        (row) =>
+          access.canAccessSpace(row.space_id) &&
+          rowMatchesStored([
+            row.title,
+            row.description,
+            row.waiting_note,
+            row.fields_json,
+            row.meta_json,
+          ]),
+      )
+    ) {
+      return true;
+    }
 
     const commentRows = db
       .prepare(
-        `SELECT i.space_id FROM item_comments c
+        `SELECT i.space_id, c.body FROM item_comments c
          JOIN items i ON i.id = c.item_id
          LEFT JOIN spaces sp ON sp.id = i.space_id
          WHERE c.deleted_at IS NULL AND i.deleted_at IS NULL
            AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
            AND c.body LIKE ?`,
       )
-      .all(pattern) as Array<{ space_id: string | null }>;
-    if (commentRows.some((row) => access.canAccessSpace(row.space_id))) return true;
+      .all(pattern) as Array<{ space_id: string | null; body: string }>;
+    if (
+      commentRows.some((row) => access.canAccessSpace(row.space_id) && rowMatchesStored([row.body]))
+    ) {
+      return true;
+    }
 
     const pageRows = db
       .prepare(
-        `SELECT p.space_id FROM pages p
+        `SELECT p.space_id, p.title, p.content_md FROM pages p
          LEFT JOIN spaces sp ON sp.id = p.space_id
          WHERE p.deleted_at IS NULL
            AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
            AND (p.title LIKE ? OR p.content_md LIKE ?)`,
       )
-      .all(pattern, pattern) as Array<{ space_id: string | null }>;
+      .all(pattern, pattern) as Array<{
+      space_id: string | null;
+      title: string;
+      content_md: string;
+    }>;
     if (
       pageRows.some(
-        (row) => access.canAccessSpace(row.space_id) && core.isModuleEnabled("pages", row.space_id),
+        (row) =>
+          access.canAccessSpace(row.space_id) &&
+          core.isModuleEnabled("pages", row.space_id) &&
+          rowMatchesStored([row.title, row.content_md]),
       )
     ) {
       return true;
@@ -245,25 +289,38 @@ export function isFileReadableByAgent(
 
     const spaceRows = db
       .prepare(
-        `SELECT id FROM spaces
+        `SELECT id, description, settings_json FROM spaces
          WHERE deleted_at IS NULL AND (description LIKE ? OR settings_json LIKE ?)`,
       )
-      .all(pattern, pattern) as Array<{ id: string }>;
-    if (spaceRows.some((row) => access.canAccessSpace(row.id))) return true;
+      .all(pattern, pattern) as Array<{ id: string; description: string; settings_json: string }>;
+    if (
+      spaceRows.some(
+        (row) =>
+          access.canAccessSpace(row.id) && rowMatchesStored([row.description, row.settings_json]),
+      )
+    ) {
+      return true;
+    }
 
     const habitRows = db
       .prepare(
-        `SELECT h.space_id FROM habits h
+        `SELECT h.space_id, h.title, h.description FROM habits h
          LEFT JOIN spaces sp ON sp.id = h.space_id
          WHERE h.deleted_at IS NULL
            AND (h.space_id IS NULL OR sp.deleted_at IS NULL)
            AND (h.title LIKE ? OR h.description LIKE ?)`,
       )
-      .all(pattern, pattern) as Array<{ space_id: string | null }>;
+      .all(pattern, pattern) as Array<{
+      space_id: string | null;
+      title: string;
+      description: string;
+    }>;
     if (
       habitRows.some(
         (row) =>
-          access.canAccessSpace(row.space_id) && core.isModuleEnabled("habits", row.space_id),
+          access.canAccessSpace(row.space_id) &&
+          core.isModuleEnabled("habits", row.space_id) &&
+          rowMatchesStored([row.title, row.description]),
       )
     ) {
       return true;
@@ -271,18 +328,20 @@ export function isFileReadableByAgent(
 
     const habitEntryRows = db
       .prepare(
-        `SELECT h.space_id FROM habit_entries e
+        `SELECT h.space_id, e.note FROM habit_entries e
          JOIN habits h ON h.id = e.habit_id
          LEFT JOIN spaces sp ON sp.id = h.space_id
          WHERE h.deleted_at IS NULL
            AND (h.space_id IS NULL OR sp.deleted_at IS NULL)
            AND e.note LIKE ?`,
       )
-      .all(pattern) as Array<{ space_id: string | null }>;
+      .all(pattern) as Array<{ space_id: string | null; note: string }>;
     if (
       habitEntryRows.some(
         (row) =>
-          access.canAccessSpace(row.space_id) && core.isModuleEnabled("habits", row.space_id),
+          access.canAccessSpace(row.space_id) &&
+          core.isModuleEnabled("habits", row.space_id) &&
+          rowMatchesStored([row.note]),
       )
     ) {
       return true;
@@ -290,16 +349,37 @@ export function isFileReadableByAgent(
 
     const cycleRows = db
       .prepare(
-        `SELECT c.space_id FROM cycles c
+        `SELECT c.space_id, c.name, c.description FROM cycles c
          JOIN spaces sp ON sp.id = c.space_id
          WHERE c.deleted_at IS NULL AND sp.deleted_at IS NULL
            AND (c.name LIKE ? OR c.description LIKE ?)`,
       )
-      .all(pattern, pattern) as Array<{ space_id: string }>;
+      .all(pattern, pattern) as Array<{ space_id: string; name: string; description: string }>;
     if (
       cycleRows.some(
         (row) =>
-          access.canAccessSpace(row.space_id) && core.isModuleEnabled("cycles", row.space_id),
+          access.canAccessSpace(row.space_id) &&
+          core.isModuleEnabled("cycles", row.space_id) &&
+          rowMatchesStored([row.name, row.description]),
+      )
+    ) {
+      return true;
+    }
+
+    const focusRows = db
+      .prepare(
+        `SELECT COALESCE(i.space_id, f.space_id) AS space_id, f.label, f.note
+         FROM focus_sessions f
+         LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
+         LEFT JOIN spaces sp ON sp.id = COALESCE(i.space_id, f.space_id)
+         WHERE f.deleted_at IS NULL
+           AND (COALESCE(i.space_id, f.space_id) IS NULL OR sp.deleted_at IS NULL)
+           AND (f.label LIKE ? OR f.note LIKE ?)`,
+      )
+      .all(pattern, pattern) as Array<{ space_id: string | null; label: string; note: string }>;
+    if (
+      focusRows.some(
+        (row) => access.canAccessSpace(row.space_id) && rowMatchesStored([row.label, row.note]),
       )
     ) {
       return true;
@@ -307,13 +387,37 @@ export function isFileReadableByAgent(
 
     const proposalRows = db
       .prepare(
-        `SELECT p.space_id FROM proposals p
+        `SELECT p.space_id, p.command_id, p.title, p.payload_json, p.result_json, p.based_on_item_id
+         FROM proposals p
          LEFT JOIN spaces sp ON sp.id = p.space_id
          WHERE (p.space_id IS NULL OR sp.deleted_at IS NULL)
-           AND (p.title LIKE ? OR p.payload_json LIKE ?)`,
+           AND (p.title LIKE ? OR p.payload_json LIKE ? OR p.result_json LIKE ?)`,
       )
-      .all(pattern, pattern) as Array<{ space_id: string | null }>;
-    if (proposalRows.some((row) => access.canAccessSpace(row.space_id))) return true;
+      .all(pattern, pattern, pattern) as Array<{
+      space_id: string | null;
+      command_id: string;
+      title: string;
+      payload_json: string;
+      result_json: string | null;
+      based_on_item_id: string | null;
+    }>;
+    for (const row of proposalRows) {
+      if (!rowMatchesStored([row.title, row.payload_json, row.result_json])) continue;
+      const decoded = safeJsonParse<unknown>(row.payload_json, {});
+      const payloadObj =
+        decoded && typeof decoded === "object" && !Array.isArray(decoded)
+          ? (decoded as Record<string, unknown>)
+          : {};
+      const spaceIds = core.resolveProposalSpaceIds({
+        spaceId: row.space_id,
+        commandId: row.command_id,
+        payload: payloadObj,
+        basedOnItemId: row.based_on_item_id,
+      });
+      if (spaceIds.length > 0 && spaceIds.every((sid) => access.canAccessSpace(sid))) {
+        return true;
+      }
+    }
 
     return false;
   };
@@ -325,31 +429,9 @@ export function isFileReadableByAgent(
     return false;
   }
 
-  // Under full access, still refuse files that are referenced ONLY in soft-deleted records or
-  // older page revisions, while letting freshly uploaded unreferenced files stay readable.
-  const hiddenOnly = Boolean(
-    db
-      .prepare(
-        `SELECT 1 FROM items
-         WHERE deleted_at IS NOT NULL
-           AND (title LIKE ? OR description LIKE ? OR waiting_note LIKE ?
-                OR fields_json LIKE ? OR meta_json LIKE ?)
-         LIMIT 1`,
-      )
-      .get(pattern, pattern, pattern, pattern, pattern) ||
-      db
-        .prepare("SELECT 1 FROM item_comments WHERE deleted_at IS NOT NULL AND body LIKE ? LIMIT 1")
-        .get(pattern) ||
-      db
-        .prepare(
-          "SELECT 1 FROM pages WHERE deleted_at IS NOT NULL AND (title LIKE ? OR content_md LIKE ?) LIMIT 1",
-        )
-        .get(pattern, pattern) ||
-      db
-        .prepare("SELECT 1 FROM page_revisions WHERE title LIKE ? OR content_md LIKE ? LIMIT 1")
-        .get(pattern, pattern),
-  );
-  return !hiddenOnly;
+  // Under full access, refuse files referenced ONLY in Trash, older page revisions, raw event
+  // history, or internal app state, while letting freshly uploaded unreferenced files stay readable.
+  return !findReferencedStoredFiles(db, new Set([stored])).has(stored);
 }
 
 /** Where a file is on this computer, or null when it isn't here. */

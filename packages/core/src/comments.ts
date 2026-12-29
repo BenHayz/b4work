@@ -17,13 +17,14 @@ import {
 import { recordAgentSign } from "./agentActivity.ts";
 import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.ts";
 import {
+  type AgentSpaceScope,
   type CoreContext,
   DEFAULT_ACTOR,
   type ItemUpdateEffects,
   type MutationOptions,
 } from "./context.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
-import { toHistoryEntries } from "./fieldChanges.ts";
+import { resolveItemSpaceAtEvent, toHistoryEntries } from "./fieldChanges.ts";
 import { resolveEntityId } from "./ids.ts";
 import { getItemChats, WAITING_PREFIX, waitingChatIdOf } from "./itemChats.ts";
 import { isTakenByAnother } from "./itemOwnership.ts";
@@ -167,6 +168,63 @@ export interface GetItemTimelineOptions {
   commentLimit?: number;
   commentsBefore?: string;
   eventsBefore?: number;
+  agentSpaceScope?: AgentSpaceScope;
+}
+
+function isSpaceVisibleInScope(spaceId: string | null, scope: AgentSpaceScope): boolean {
+  return spaceId === null ? scope.allowsGlobal : scope.allowedSpaceIds.includes(spaceId);
+}
+
+function isTimelineEventVisibleToAgent(
+  ctx: CoreContext,
+  itemId: string,
+  event: ReturnType<typeof mapEventRow>,
+  scope: AgentSpaceScope,
+): boolean {
+  const spaceLookupEvent =
+    event.entityType === "item"
+      ? event
+      : { ...event, entityType: "item", entityId: itemId, patchBefore: null, patchAfter: null };
+  const { spaceBefore, spaceAfter } = resolveItemSpaceAtEvent(ctx, spaceLookupEvent);
+  if (!isSpaceVisibleInScope(spaceBefore, scope) || !isSpaceVisibleInScope(spaceAfter, scope)) {
+    return false;
+  }
+  for (const patch of [event.patchBefore, event.patchAfter]) {
+    if (!patch) continue;
+    if (Array.isArray(patch.blockedByIds)) {
+      for (const rawId of patch.blockedByIds) {
+        if (typeof rawId !== "string") continue;
+        const row = ctx.conn.db.prepare("SELECT space_id FROM items WHERE id = ?").get(rawId) as
+          | { space_id: string | null }
+          | undefined;
+        if (row && !isSpaceVisibleInScope(row.space_id, scope)) return false;
+      }
+    }
+    if (Array.isArray(patch.labelIds)) {
+      for (const rawId of patch.labelIds) {
+        if (typeof rawId !== "string") continue;
+        const row = ctx.conn.db.prepare("SELECT space_id FROM labels WHERE id = ?").get(rawId) as
+          | { space_id: string | null }
+          | undefined;
+        if (row && row.space_id !== null && !isSpaceVisibleInScope(row.space_id, scope)) {
+          return false;
+        }
+      }
+    }
+    if (typeof patch.cycleId === "string") {
+      const row = ctx.conn.db
+        .prepare("SELECT space_id FROM cycles WHERE id = ?")
+        .get(patch.cycleId) as { space_id: string } | undefined;
+      if (row && !isSpaceVisibleInScope(row.space_id, scope)) return false;
+    }
+    if (typeof patch.statusId === "string") {
+      const row = ctx.conn.db
+        .prepare("SELECT space_id FROM statuses WHERE id = ?")
+        .get(patch.statusId) as { space_id: string } | undefined;
+      if (row && !isSpaceVisibleInScope(row.space_id, scope)) return false;
+    }
+  }
+  return true;
 }
 
 export function getItemTimeline(
@@ -256,10 +314,20 @@ export function getItemTimeline(
       }) as unknown as EventRow[];
 
     hasMoreEvents = rows.length > eventLimit;
-    const keptEvents = rows
+    const rawKeptEvents = rows
       .slice(0, eventLimit)
       .map((r) => mapEventRow(r, undoneSeqs))
       .reverse();
+    const keptEvents = options.agentSpaceScope
+      ? rawKeptEvents.filter((ev) =>
+          isTimelineEventVisibleToAgent(
+            ctx,
+            itemId,
+            ev,
+            options.agentSpaceScope as AgentSpaceScope,
+          ),
+        )
+      : rawKeptEvents;
 
     eventEntries = toHistoryEntries(ctx, keptEvents).map(
       (event): Extract<ItemTimelineEntry, { entryType: "event" }> => ({

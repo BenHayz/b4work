@@ -482,8 +482,14 @@ function buildPendingProposal(
   }
 
   const basedOnItemId = input.basedOnItemId ?? null;
-  if (basedOnItemId !== null && !ctx.getItem(basedOnItemId)) {
-    throw new B4WorkError("NOT_FOUND", `Item not found: ${basedOnItemId}`);
+  if (basedOnItemId !== null) {
+    const sourceItem = ctx.getItem(basedOnItemId);
+    if (!sourceItem) {
+      throw new B4WorkError("NOT_FOUND", `Item not found: ${basedOnItemId}`);
+    }
+    if (options.actor?.type === "agent") {
+      ctx.assertAgentsAllowedForAgent(sourceItem.spaceId);
+    }
   }
 
   const now = ctx.nowIso();
@@ -3736,4 +3742,146 @@ export function approveSafeProposals(
     skipped,
     failed,
   };
+}
+
+/**
+ * Resolves every Space ID touched by `proposal` (both its recorded `spaceId` and every entity or
+ * destination Space referenced in `proposal.payload`). Used so multi-Space proposals or proposals
+ * whose target later moved into a closed Space never leak to scoped agent callers.
+ */
+export function resolveProposalSpaceIds(
+  ctx: CoreContext,
+  proposal: Pick<Proposal, "spaceId" | "commandId" | "payload"> & {
+    basedOnItemId?: string | null;
+  },
+): Array<string | null> {
+  const touched = new Set<string | null>();
+  const payload = proposal.payload;
+  const cmd = proposal.commandId;
+  const isMultiSpaceBulk =
+    cmd === "items.bulk_update" ||
+    cmd === "items.bulk_delete" ||
+    cmd === "items.create_plan" ||
+    cmd === "board.reorder_items" ||
+    cmd === "items.reorder_subtasks";
+
+  if (!isMultiSpaceBulk || proposal.spaceId !== null) {
+    touched.add(proposal.spaceId);
+  }
+
+  const lookupSpaceId = (table: string, id: unknown): string | null | undefined => {
+    if (typeof id !== "string" || !id) return undefined;
+    const row = ctx.conn.db.prepare(`SELECT space_id FROM ${table} WHERE id = ?`).get(id) as
+      | { space_id: string | null }
+      | undefined;
+    return row ? row.space_id : undefined;
+  };
+  const addFromTable = (table: string, id: unknown, ignoreNull = false) => {
+    const sid = lookupSpaceId(table, id);
+    if (sid !== undefined && (!ignoreNull || sid !== null)) {
+      touched.add(sid);
+    }
+  };
+  const addFromIds = (table: string, value: unknown, ignoreNull = false) => {
+    if (!Array.isArray(value)) return;
+    for (const id of value) addFromTable(table, id, ignoreNull);
+  };
+
+  if (typeof payload.spaceId === "string" || payload.spaceId === null) {
+    touched.add(payload.spaceId);
+  }
+  if (payload.patch && typeof payload.patch === "object" && !Array.isArray(payload.patch)) {
+    const patch = payload.patch as Record<string, unknown>;
+    if (typeof patch.spaceId === "string" || patch.spaceId === null) {
+      touched.add(patch.spaceId);
+    }
+    addFromTable("statuses", patch.statusId);
+    addFromTable("cycles", patch.cycleId);
+    addFromIds("labels", patch.labelIds, true);
+    addFromIds("labels", patch.addLabelIds, true);
+    addFromIds("labels", patch.removeLabelIds, true);
+  }
+
+  addFromTable("items", payload.itemId);
+  addFromTable("items", proposal.basedOnItemId);
+  addFromTable("items", payload.parentId);
+  addFromTable("items", payload.linkedItemId);
+  addFromTable("statuses", payload.statusId);
+  addFromTable("statuses", payload.fallbackStatusId);
+  addFromTable("cycles", payload.cycleId);
+  addFromTable("cycles", payload.moveOpenItemsTo);
+  addFromIds("items", payload.ids);
+  addFromIds("items", payload.itemIds);
+  addFromIds("items", payload.blockedByIds);
+  addFromIds("labels", payload.labelIds, true);
+  addFromIds("labels", payload.addLabelIds, true);
+  addFromIds("labels", payload.removeLabelIds, true);
+
+  if (Array.isArray(payload.moves)) {
+    for (const move of payload.moves) {
+      if (!move || typeof move !== "object") continue;
+      const moveObj = move as Record<string, unknown>;
+      addFromTable("items", moveObj.id);
+      addFromTable("statuses", moveObj.statusId);
+    }
+  }
+
+  if (cmd === "items.create_plan" && Array.isArray(payload.items)) {
+    for (const rawItem of payload.items) {
+      if (!rawItem || typeof rawItem !== "object") continue;
+      const itemObj = rawItem as Record<string, unknown>;
+      if (typeof itemObj.spaceId === "string" || itemObj.spaceId === null) {
+        touched.add(itemObj.spaceId);
+      } else if (typeof itemObj.parentId === "string") {
+        addFromTable("items", itemObj.parentId);
+      } else {
+        touched.add(null);
+      }
+      addFromTable("items", itemObj.parentId);
+      addFromTable("statuses", itemObj.statusId);
+      addFromTable("cycles", itemObj.cycleId);
+      addFromIds("labels", itemObj.labelIds, true);
+      addFromIds("items", itemObj.blockedByIds);
+      if (Array.isArray(itemObj.subtasks)) {
+        for (const rawSub of itemObj.subtasks) {
+          if (!rawSub || typeof rawSub !== "object") continue;
+          const subObj = rawSub as Record<string, unknown>;
+          addFromTable("statuses", subObj.statusId);
+          addFromIds("labels", subObj.labelIds, true);
+          addFromIds("items", subObj.blockedByIds);
+        }
+      }
+    }
+  }
+
+  if (typeof payload.id === "string" && payload.id) {
+    if (cmd === "spaces.update" || cmd === "spaces.delete") {
+      touched.add(payload.id);
+    } else if (cmd.startsWith("pages.")) {
+      addFromTable("pages", payload.id);
+    } else if (cmd.startsWith("habits.")) {
+      addFromTable("habits", payload.id);
+    } else if (cmd.startsWith("cycles.")) {
+      addFromTable("cycles", payload.id);
+    } else if (cmd.startsWith("labels.")) {
+      addFromTable("labels", payload.id);
+    } else if (cmd.startsWith("statuses.")) {
+      addFromTable("statuses", payload.id);
+    } else if (cmd === "fields.update_definition" || cmd === "fields.delete_definition") {
+      addFromTable("field_definitions", payload.id);
+    } else if (cmd.startsWith("standing_orders.")) {
+      addFromTable("standing_orders", payload.id);
+    } else {
+      addFromTable("items", payload.id);
+    }
+  }
+
+  if (typeof payload.habitId === "string" && payload.habitId) {
+    addFromTable("habits", payload.habitId);
+  }
+
+  if (touched.size === 0) {
+    touched.add(proposal.spaceId);
+  }
+  return Array.from(touched);
 }

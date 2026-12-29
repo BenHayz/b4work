@@ -423,7 +423,7 @@ function resolveFieldLabels(
 }
 
 /** Finds the Space an item lived in before and after an event, so History keeps historical field names. */
-function resolveItemSpaceAtEvent(
+export function resolveItemSpaceAtEvent(
   ctx: CoreContext,
   event: EventLogEntry,
 ): { spaceBefore: string | null; spaceAfter: string | null } {
