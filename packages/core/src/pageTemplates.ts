@@ -67,6 +67,12 @@ export function listAllUserPageTemplatesForExport(ctx: CoreContext): UserPageTem
   return loadRawUserPageTemplates(ctx);
 }
 
+export const PAGE_TEMPLATE_PATCH_KEYS = ["name", "description", "icon", "contentMd"] as const;
+
+export function getUserPageTemplateRaw(ctx: CoreContext, id: string): UserPageTemplate | null {
+  return loadRawUserPageTemplates(ctx).find((t) => t.id === id) ?? null;
+}
+
 export function getUserPageTemplate(ctx: CoreContext, id: string): UserPageTemplate | null {
   ctx.assertModuleEnabled("pages");
   return loadRawUserPageTemplates(ctx).find((t) => t.id === id) ?? null;
@@ -235,7 +241,7 @@ function assertPageTemplateMatchesExpected(
   current: UserPageTemplate,
   expected: Record<string, unknown>,
 ): void {
-  for (const key of ["name", "description", "icon", "contentMd"] as const) {
+  for (const key of PAGE_TEMPLATE_PATCH_KEYS) {
     if (key in expected && !deepEqual(current[key], expected[key])) {
       const fieldName = FIELD_LABELS[key] ?? key;
       throw new B4WorkError(
@@ -275,16 +281,6 @@ export function applyPageTemplatePatchReverse(
   }
 
   if (patchBefore) {
-    const parsed = UserPageTemplateSchema.safeParse(patchBefore);
-    if (!parsed.success) {
-      throw new B4WorkError(
-        "VALIDATION",
-        "Can't undo this because the previous page template couldn't be read.",
-      );
-    }
-    const restored = parsed.data;
-    const normRestoredName = restored.name.trim().toLowerCase();
-
     if (patchAfter !== null) {
       if (!current) {
         throw new B4WorkError(
@@ -293,6 +289,26 @@ export function applyPageTemplatePatchReverse(
         );
       }
       assertPageTemplateMatchesExpected(current, patchAfter);
+      const fullParsed = UserPageTemplateSchema.safeParse(patchBefore);
+      const parsed = fullParsed.success
+        ? fullParsed
+        : (() => {
+            const candidate: Record<string, unknown> = { ...current, updatedAt: ctx.nowIso() };
+            for (const key of PAGE_TEMPLATE_PATCH_KEYS) {
+              if (key in patchBefore) {
+                candidate[key] = patchBefore[key];
+              }
+            }
+            return UserPageTemplateSchema.safeParse(candidate);
+          })();
+      if (!parsed.success) {
+        throw new B4WorkError(
+          "VALIDATION",
+          "Can't undo this because the previous page template couldn't be read.",
+        );
+      }
+      const restored = parsed.data;
+      const normRestoredName = restored.name.trim().toLowerCase();
       if (existing.some((t) => t.id !== id && t.name.trim().toLowerCase() === normRestoredName)) {
         throw new B4WorkError(
           "CONFLICT",
@@ -305,6 +321,16 @@ export function applyPageTemplatePatchReverse(
       );
       return;
     }
+
+    const parsed = UserPageTemplateSchema.safeParse(patchBefore);
+    if (!parsed.success) {
+      throw new B4WorkError(
+        "VALIDATION",
+        "Can't undo this because the previous page template couldn't be read.",
+      );
+    }
+    const restored = parsed.data;
+    const normRestoredName = restored.name.trim().toLowerCase();
 
     if (current) {
       throw new B4WorkError(
