@@ -7,7 +7,7 @@ import { B4WorkCore } from "@b4work/core";
 import { serve } from "@hono/node-server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
-import { runEmailCommand } from "../cli-email.ts";
+import { canRunTitle, runEmailCommand } from "../cli-email.ts";
 import { readEmailAgent } from "../emailAgent.ts";
 import type { InboxEmail, MailboxLogin } from "../emailMailbox.ts";
 import { createEmailWatcher, type EmailWatcher } from "../emailWatcher.ts";
@@ -288,6 +288,47 @@ describe("b4work email", () => {
       ["node", "run.js", "--title={title}"],
     ]) {
       expect(await run(["agent", ...command])).toMatchObject({ code: 0 });
+    }
+  });
+
+  it("blocks Windows paths, case variants, and Windows/modern shells and interpreters in canRunTitle on all platforms", () => {
+    for (const unsafe of [
+      ["cmd", "/c", "{title}"],
+      ["CMD.EXE", "/d", "/s", "/c", "{title}"],
+      ["C:\\Windows\\System32\\cmd.exe", "/k", "echo", "{title}"],
+      ["powershell", "-Command", "{title}"],
+      ["PowerShell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "{title}"],
+      ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-c", "{title}"],
+      ["pwsh", "-EncodedCommand", "{title}"],
+      ["pwsh", "-File", "{title}"],
+      ["cscript", "//Nologo", "{title}"],
+      ["C:\\Windows\\System32\\wscript.exe", "//E:jscript", "{title}"],
+      ["bun", "{title}"],
+      ["bun.exe", "-e", "{title}"],
+      ["bun", "run", "{title}"],
+      ["bun", "x", "{title}"],
+      ["deno", "{title}"],
+      ["deno.exe", "eval", "{title}"],
+      ["deno", "run", "--allow-read", "{title}"],
+      ["C:\\Program Files\\nodejs\\node.exe", "-e", "{title}"],
+      ["C:\\Python312\\python3.exe", "-c", "{title}"],
+      ["C:\\Git\\bin\\bash.exe", "-lc", "{title}"],
+      ["C:\\Windows\\System32\\OpenSSH\\ssh.exe", "box", "run", "{title}"],
+      ["ENV", "{title}"],
+      ["C:\\tools\\env.exe", "NODE", "-e", "{title}"],
+    ]) {
+      expect(canRunTitle(unsafe), JSON.stringify(unsafe)).toBe(true);
+    }
+
+    for (const safe of [
+      ["bun", "run", "agent.ts", "--title", "{title}"],
+      ["deno", "run", "--allow-read", "agent.ts", "{title}"],
+      ["pwsh", "-NoProfile", "-File", "agent.ps1", "--title", "{title}"],
+      ["cscript", "//Nologo", "agent.js", "{title}"],
+      ["C:\\Program Files\\nodejs\\node.exe", "run.js", "--title", "{title}"],
+      ["my-agent", "-s", "{title}"],
+    ]) {
+      expect(canRunTitle(safe), JSON.stringify(safe)).toBe(false);
     }
   });
 

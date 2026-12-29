@@ -207,8 +207,9 @@ export function htmlToText(html: string): string {
       /^<(\/?)([a-z][a-z0-9-]*)/.exec(lower.slice(tagStart, tagStart + 32)) ?? [];
 
     if (HIDDEN_TAGS.has(name) && !slash) {
-      const close = lower.indexOf(`</${name}`, position);
-      position = close === -1 ? html.length : close;
+      if (!/\/\s*>$/.test(tag)) {
+        position = findHiddenTagClose(lower, name, position);
+      }
     } else if (name === "a") {
       endLink();
       const url = slash ? null : readHref(tag);
@@ -233,6 +234,21 @@ export function htmlToText(html: string): string {
   endLink();
   if (line) endLine();
   return cleanEmailText(lines.join("\n"));
+}
+
+function findHiddenTagClose(lower: string, name: string, from: number): number {
+  const needle = `</${name}`;
+  let searchFrom = from;
+  while (searchFrom < lower.length) {
+    const idx = lower.indexOf(needle, searchFrom);
+    if (idx === -1) return lower.length;
+    const next = lower[idx + needle.length] ?? "";
+    if (next === ">" || /\s/.test(next)) {
+      return idx;
+    }
+    searchFrom = idx + needle.length;
+  }
+  return lower.length;
 }
 
 function readHref(tag: string): string | null {
