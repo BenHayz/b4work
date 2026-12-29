@@ -4,6 +4,9 @@ What's new for people who use B4Work, newest version first.
 
 ## Unreleased
 
+- **Safer active focus timers across Trash/Space archiving and clean background-job reset during backup restore:**
+  - Trashing an item (including subtasks and bulk deletes), trashing a Space, or archiving a Space now cleanly unlinks any running or paused focus timer in the same undoable batch so tracked focus time is never lost, Undo restores the link cleanly, and the focus window renders gracefully without 404 item lookups; permanently deleting an item or Space from Trash also refuses cleanly with a conflict if a pre-existing active focus timer is still linked instead of hard-deleting a live timer out from under the UI
+  - Restoring a backup now clears stale `email_messages.needs_agent` flags (safely supporting older backups without `email_messages`), and online HTTP restore pauses and resets the email watcher and T3 Code sync around the restore — aborting in-flight email checks, clearing cached skipped-mail state, and cancelling pending 10-second T3 reply undo timers so stale background work never writes into the restored database
 - **More reliable T3 Code sync, silent-agent checks, multi-question replies, and GitHub sync:**
   - T3 Code thread sync now keeps actively running, unsettled chats (even without an open pull request) open under *With agents* instead of falsely marking them done, never auto-completes threads with temporarily unknown PR states, repeating items, or parents with open subtasks, and pins open synced items so undone auto-completions are never re-completed after 500 newer completions
   - Queued T3 Code replies and live chat monitoring now respect archived Spaces and disabled or *Per Space* Agents settings so replies for archived or Agents-off Spaces are never sent and background polling stops touching them

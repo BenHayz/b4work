@@ -153,6 +153,7 @@ export async function restoreSqliteBackup(options: {
     );
     replaceComputerSettings(restored, current.computerSettings);
     dropWaitingReplies(restored);
+    clearPendingEmailAgentStarts(restored);
     restored.recordRestore({
       at: restored.nowIso(),
       backupFilename: basename(backupPath),
@@ -472,6 +473,24 @@ export function setAsideCurrentData(
       // Ignore close errors on damaged handles
     }
   }
+}
+
+/**
+ * Clears stale email-agent start flags from a restored backup so past emails do not automatically
+ * launch agents again after restore. Safe on older schemas that predate `email_messages`.
+ */
+export function clearPendingEmailAgentStarts(core: B4WorkCore): void {
+  const hasTable = Boolean(
+    core.conn.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'email_messages'")
+      .get(),
+  );
+  if (!hasTable) return;
+  const columns = core.conn.db.prepare("PRAGMA table_info(email_messages)").all() as Array<{
+    name: string;
+  }>;
+  if (!columns.some((col) => col.name === "needs_agent")) return;
+  core.conn.db.prepare("UPDATE email_messages SET needs_agent = 0 WHERE needs_agent = 1").run();
 }
 
 /** The backup's folders may be from another computer, or from before they were chosen here. */

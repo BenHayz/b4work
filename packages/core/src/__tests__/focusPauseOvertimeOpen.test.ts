@@ -389,4 +389,157 @@ describe("Focus timer pause, overtime, open-ended sessions, and forgotten timers
       core.close();
     }
   });
+
+  it("unlinks active focus timers cleanly on item trash, subtask cascade, bulk trash, Space trash, and Space archive with full Undo/Redo", () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const advanceMin = (mins: number) => {
+      now = new Date(now.getTime() + mins * 60_000);
+    };
+    const core = new B4WorkCore(":memory:", { clock: () => now });
+    try {
+      const { space } = core.createSpace({ name: "Workshop", template: "project" });
+      const item = core.createItem({ spaceId: space.id, title: "Sand the workbench" });
+
+      // 1. Single item trash unlinks running timer in the same undoable batch (keeping Space & tracked time)
+      const s1 = core.startFocusSession({ itemId: item.id, plannedMinutes: 25 });
+      advanceMin(5);
+      const del1 = core.deleteItem(item.id);
+      expect(del1.batchId).not.toBe("");
+      const afterItemTrash = core.getActiveFocusSession();
+      expect(afterItemTrash).toMatchObject({
+        id: s1.id,
+        status: "running",
+        itemId: null,
+        spaceId: space.id,
+        label: "Sand the workbench",
+      });
+
+      // Undo restores item AND relinks active focus timer cleanly; Redo unlinks and re-trashes
+      const undo1 = core.undoLatestUserAction();
+      expect(undo1?.status).toBe("undone");
+      expect(core.getItem(item.id)).not.toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s1.id,
+        itemId: item.id,
+        spaceId: space.id,
+      });
+      const redo1 = core.redoLatestUserAction();
+      expect(redo1?.status).toBe("redone");
+      expect(core.getItem(item.id)).toBeNull();
+      expect(core.getActiveFocusSession()?.itemId).toBeNull();
+      // Undo once more so item is active again before testing subtask cascade
+      core.undoLatestUserAction();
+      expect(core.getActiveFocusSession()?.itemId).toBe(item.id);
+      core.cancelFocusSession(s1.id);
+
+      // 2. Deleting a parent unlinks a paused timer on a descendant subtask, and Undo restores both
+      const child = core.createItem({
+        spaceId: space.id,
+        parentId: item.id,
+        title: "Buy sandpaper",
+      });
+      const s2 = core.startFocusSession({ itemId: child.id, plannedMinutes: 25 });
+      advanceMin(4);
+      core.pauseFocusSession(s2.id);
+      const delParent = core.deleteItem(item.id);
+      expect(delParent.deletedCount).toBe(2);
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s2.id,
+        status: "paused",
+        itemId: null,
+        spaceId: space.id,
+      });
+      core.undoBatch(delParent.batchId);
+      expect(core.getItem(item.id)).not.toBeNull();
+      expect(core.getItem(child.id)).not.toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s2.id,
+        status: "paused",
+        itemId: child.id,
+        spaceId: space.id,
+      });
+      core.cancelFocusSession(s2.id);
+
+      // 3. Bulk item trash unlinks active focus session in the same batch and Undo restores it
+      const extra = core.createItem({ spaceId: space.id, title: "Oil the top" });
+      const s3 = core.startFocusSession({ itemId: extra.id, plannedMinutes: 25 });
+      const bulkDel = core.bulkDeleteItems({ ids: [child.id, extra.id] });
+      expect(bulkDel.deletedCount).toBe(2);
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        status: "running",
+        itemId: null,
+        spaceId: space.id,
+      });
+      core.undoBatch(bulkDel.batchId);
+      expect(core.getItem(extra.id)).not.toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: extra.id,
+        spaceId: space.id,
+      });
+
+      // 4. Archiving the Space unlinks both itemId and spaceId, and Undo/Redo restores/unlinks cleanly
+      const archivedAt = now.toISOString();
+      core.updateSpace(space.id, { archivedAt });
+      expect(core.getSpace(space.id)?.archivedAt).toBe(archivedAt);
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        status: "running",
+        itemId: null,
+        spaceId: null,
+      });
+      core.undoLatestUserAction();
+      expect(core.getSpace(space.id)?.archivedAt).toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: extra.id,
+        spaceId: space.id,
+      });
+      core.redoLatestUserAction();
+      expect(core.getSpace(space.id)?.archivedAt).toBe(archivedAt);
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: null,
+        spaceId: null,
+      });
+      core.undoLatestUserAction();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: extra.id,
+        spaceId: space.id,
+      });
+
+      // 5. Trashing the Space unlinks both itemId and spaceId, Undo restores both, and completing still logs time
+      core.deleteSpace(space.id);
+      expect(core.getSpace(space.id)).toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        status: "running",
+        itemId: null,
+        spaceId: null,
+      });
+      core.undoLatestUserAction();
+      expect(core.getSpace(space.id)).not.toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: extra.id,
+        spaceId: space.id,
+      });
+
+      // Trash Space again, complete the still-running timer, and confirm tracked focus minutes are kept
+      advanceMin(10);
+      core.deleteSpace(space.id);
+      const completed = core.completeFocusSession({ id: s3.id });
+      expect(completed.status).toBe("completed");
+      expect(completed.actualMinutes).toBe(10);
+      expect(completed.spaceId).toBeNull();
+      expect(completed.itemId).toBeNull();
+      expect(core.listFocusSessions({ dateKey: getLocalDateKey(now) })).toContainEqual(
+        expect.objectContaining({ id: s3.id, actualMinutes: 10 }),
+      );
+    } finally {
+      core.close();
+    }
+  });
 });

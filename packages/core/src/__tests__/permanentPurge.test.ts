@@ -841,4 +841,104 @@ describe("Permanent purge, history redaction, and local backup cleanup (#74)", (
     expect(core.getSpace(keepSpace.id)?.name).toBe("Keep Space");
     expect(core.getItem(keepItem.id)?.title).toBe("Surviving today item");
   });
+
+  it("never hard-deletes an active focus timer during Trash purge and guards pre-existing linked active timers with CONFLICT", () => {
+    const { space } = core.createSpace({ name: "Focus Space", template: "project" });
+    const item = core.createItem({ spaceId: space.id, title: "Active focus task" });
+    const subtask = core.createItem({
+      spaceId: space.id,
+      parentId: item.id,
+      title: "Active focus subtask",
+    });
+
+    // 1. Normal trash flow unlinks active focus timer, so purging the trashed item leaves the timer alive
+    const running = core.startFocusSession({ itemId: item.id, plannedMinutes: 25 });
+    core.deleteItem(item.id);
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: running.id,
+      status: "running",
+      itemId: null,
+      spaceId: space.id,
+    });
+    core.purgeFromTrash({ entityType: "item", id: item.id });
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: running.id,
+      status: "running",
+      itemId: null,
+      spaceId: space.id,
+    });
+    expect(
+      core.conn.db.prepare("SELECT id FROM items WHERE id = ?").get(subtask.id),
+    ).toBeUndefined();
+    core.cancelFocusSession(running.id);
+
+    // 2. Defensive guard: pre-existing trashed item (or co-deleted subtask) still linked to an active
+    //    (running or paused) focus session refuses purge with 409 CONFLICT without deleting the timer
+    const legacyParent = core.createItem({ spaceId: space.id, title: "Legacy trashed parent" });
+    const legacySub = core.createItem({
+      spaceId: space.id,
+      parentId: legacyParent.id,
+      title: "Legacy trashed child",
+    });
+    const legacyTimer = core.startFocusSession({ itemId: legacySub.id, plannedMinutes: 25 });
+    core.pauseFocusSession(legacyTimer.id);
+    core.deleteItem(legacyParent.id);
+    // Simulate a pre-existing DB row where the trashed child still has a linked paused focus session
+    core.conn.db
+      .prepare("UPDATE focus_sessions SET item_id = ? WHERE id = ?")
+      .run(legacySub.id, legacyTimer.id);
+
+    expect(() => core.purgeFromTrash({ entityType: "item", id: legacyParent.id })).toThrow(
+      /focus timer/i,
+    );
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: legacyTimer.id,
+      status: "paused",
+      itemId: legacySub.id,
+    });
+    expect(
+      core.conn.db.prepare("SELECT id FROM items WHERE id = ?").get(legacyParent.id),
+    ).toBeDefined();
+
+    // Once the timer is finished, purgeFromTrash succeeds cleanly
+    core.completeFocusSession({ id: legacyTimer.id, actualMinutes: 5 });
+    core.purgeFromTrash({ entityType: "item", id: legacyParent.id });
+    expect(
+      core.conn.db.prepare("SELECT id FROM focus_sessions WHERE id = ?").get(legacyTimer.id),
+    ).toBeUndefined();
+
+    // 3. Defensive guard for Space purge: pre-existing active focus timer linked via space_id refuses CONFLICT
+    const spaceTimer = core.startFocusSession({ spaceId: space.id, plannedMinutes: 25 });
+    core.deleteSpace(space.id);
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: spaceTimer.id,
+      status: "running",
+      spaceId: null,
+    });
+    // Simulate a pre-existing DB row where the trashed Space still has a linked running focus session
+    core.conn.db
+      .prepare("UPDATE focus_sessions SET space_id = ? WHERE id = ?")
+      .run(space.id, spaceTimer.id);
+
+    expect(() => core.purgeFromTrash({ entityType: "space", id: space.id })).toThrow(
+      /focus timer/i,
+    );
+    expect(core.getActiveFocusSession()).toMatchObject({
+      id: spaceTimer.id,
+      status: "running",
+      spaceId: space.id,
+    });
+    expect(core.conn.db.prepare("SELECT id FROM spaces WHERE id = ?").get(space.id)).toBeDefined();
+
+    // Soft-deleted (non-active) running focus row does NOT block purge and is removed
+    core.deleteFocusSession(spaceTimer.id);
+    expect(core.getActiveFocusSession()).toBeNull();
+    core.purgeFromTrash({ entityType: "space", id: space.id });
+    expect(
+      core.conn.db.prepare("SELECT id FROM spaces WHERE id = ?").get(space.id),
+    ).toBeUndefined();
+    expect(
+      core.conn.db.prepare("SELECT id FROM focus_sessions WHERE id = ?").get(spaceTimer.id),
+    ).toBeUndefined();
+  });
 });
