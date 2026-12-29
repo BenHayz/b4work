@@ -1,11 +1,23 @@
 import { type BrowserWindow, clipboard, Menu, type MenuItemConstructorOptions } from "electron";
+import { isSafeDownloadUrl } from "./addresses.ts";
+
+export interface ContextMenuOptions {
+  getHome?: () => string | null;
+  isFileWindow?: boolean;
+}
 
 /** What a right-click offers in a browser, as far as it makes sense here. */
-export function addContextMenu(win: BrowserWindow): void {
+export function addContextMenu(win: BrowserWindow, options?: ContextMenuOptions): void {
   const { webContents: contents } = win;
   contents.on("context-menu", (_event, params) => {
     const { dictionarySuggestions, frame, isEditable, linkURL, misspelledWord, selectionText } =
       params;
+    const canSavePicture =
+      params.mediaType === "image" &&
+      isSafeDownloadUrl(params.srcURL, {
+        home: options?.getHome?.() ?? null,
+        fileOnly: options?.isFileWindow,
+      });
     const groups: MenuItemConstructorOptions[][] = [
       misspelledWord
         ? [
@@ -23,7 +35,23 @@ export function addContextMenu(win: BrowserWindow): void {
       params.mediaType === "image"
         ? [
             { label: "Copy Picture", click: () => contents.copyImageAt(params.x, params.y) },
-            { label: "Save Picture…", click: () => contents.downloadURL(params.srcURL) },
+            ...(canSavePicture
+              ? [
+                  {
+                    label: "Save Picture…",
+                    click: () => {
+                      if (
+                        isSafeDownloadUrl(params.srcURL, {
+                          home: options?.getHome?.() ?? null,
+                          fileOnly: options?.isFileWindow,
+                        })
+                      ) {
+                        contents.downloadURL(params.srcURL);
+                      }
+                    },
+                  },
+                ]
+              : []),
           ]
         : [],
       isEditable

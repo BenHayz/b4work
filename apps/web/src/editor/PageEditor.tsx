@@ -101,7 +101,7 @@ export interface PageEditorProps {
   heading?: string;
   /** Called once `heading` has been applied so the URL can drop the one-shot query param. */
   onHeadingConsumed?: () => void;
-  onSave?: () => void;
+  onSave?: () => unknown;
   /** Without it, links to pages do nothing and are not suggested */
   onOpenPage?: (title: string) => void;
   onOpenItem?: (id: string) => void;
@@ -393,7 +393,11 @@ function LiveText(props: ModeProps & { live: LivePage }) {
           });
         }
       },
-      onSave: props.onSave,
+      onSave: props.onSave
+        ? () => {
+            void Promise.resolve(props.onSave?.()).catch(() => {});
+          }
+        : undefined,
       onEditLink: () => setDialog("link"),
       onOpenPicture: () => setDialog("viewer"),
     };
@@ -1124,7 +1128,7 @@ function MarkdownText(props: ModeProps) {
             resolveShortcutKey(event) === "s"
           ) {
             event.preventDefault();
-            props.onSave?.();
+            void Promise.resolve(props.onSave?.()).catch(() => {});
           }
           continueListOnEnter(event);
         }}

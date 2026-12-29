@@ -1,6 +1,8 @@
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../lib/api.ts";
+import { ApiError, api } from "../lib/api.ts";
 import { type SaveOptions, TextDraft, type TextStore } from "../lib/textDraft.ts";
+import { pageStore } from "../modules/pages/pageStore.ts";
 
 const PLAN = "Pack the kitchen last.\n\n- [ ] Find boxes\n- [ ] Call the movers";
 
@@ -172,9 +174,16 @@ describe("TextDraft", () => {
       draft.askToChoose(true);
       expect(state().isChoosing).toBe(true);
       const chosen = draft.choose("mine");
-      expect(state()).toMatchObject({ clashes: [], isChoosing: false });
+      await vi.advanceTimersByTimeAsync(10);
+      // Clashes and dialog state remain intact until the save succeeds
+      expect(state()).toMatchObject({
+        status: "saving",
+        isChoosing: true,
+        clashes: [{ mine: "Pack the kitchen first.", theirs: "Pack the kitchen on Friday." }],
+      });
       await pause();
       await chosen;
+      expect(state()).toMatchObject({ clashes: [], isChoosing: false, status: "saved" });
       expect(server.contentMd).toBe(mine.replace("movers", "movers again"));
       expect(draft.isSaved).toBe(true);
     });
@@ -188,6 +197,93 @@ describe("TextDraft", () => {
         theirs.replace("Find", "Buy"),
       ]);
       expect(server.contentMd).toBe(theirs.replace("Find", "Buy"));
+    });
+
+    it("preserves conflicting edits and clashes when choosing 'theirs' fails before history is saved", async () => {
+      draft.askToChoose(true);
+      const diskFull = new ApiError("The disk is full.", 507, "DISK_FULL");
+      const origSaveText = store.saveText;
+      let shouldFail = true;
+      const saveSpy = vi.spyOn(store, "saveText").mockImplementation(async (contentMd, opts) => {
+        if (shouldFail) throw diskFull;
+        return origSaveText(contentMd, opts);
+      });
+
+      const failed = draft.choose("theirs").catch((err: unknown) => err);
+      await pause();
+      expect(await failed).toBe(diskFull);
+
+      // User's conflicting edits, clash state, and dialog stay intact — nothing destroyed!
+      expect(state()).toMatchObject({
+        contentMd: mine,
+        status: "stuck",
+        isChoosing: true,
+        clashes: [{ mine: "Pack the kitchen first.", theirs: "Pack the kitchen on Friday." }],
+      });
+      expect(draft.canClose).toBe(false);
+      expect(server.contentMd).toBe(theirs);
+
+      // Once saving works again, retrying "theirs" preserves mine in history then saves theirs
+      shouldFail = false;
+      const retried = draft.choose("theirs");
+      await pause();
+      await retried;
+      expect(sent.slice(1).map(([text]) => text)).toEqual([
+        mine.replace("movers", "movers again"),
+        theirs.replace("Find", "Buy"),
+      ]);
+      expect(server.contentMd).toBe(theirs.replace("Find", "Buy"));
+      expect(state()).toMatchObject({ clashes: [], isChoosing: false, status: "saved" });
+      saveSpy.mockRestore();
+    });
+
+    it("preserves mine in server history and retries when the second save of 'theirs' fails", async () => {
+      const diskFull = new ApiError("The disk is full.", 507, "DISK_FULL");
+      const origSaveText = store.saveText;
+      let calls = 0;
+      const saveSpy = vi.spyOn(store, "saveText").mockImplementation(async (contentMd, opts) => {
+        calls += 1;
+        if (calls === 2) throw diskFull;
+        return origSaveText(contentMd, opts);
+      });
+
+      const failed = draft.choose("theirs").catch((err: unknown) => err);
+      await pause();
+      expect(await failed).toBe(diskFull);
+
+      // Step 1 already saved mine into server history, and local text holds chosen resolution
+      expect(server.contentMd).toBe(mine.replace("movers", "movers again"));
+      expect(state()).toMatchObject({
+        contentMd: theirs.replace("Find", "Buy"),
+        status: "stuck",
+        error: diskFull,
+        clashes: [],
+        isChoosing: false,
+      });
+
+      // Automatic disk-full retry completes Step 2
+      await vi.advanceTimersByTimeAsync(5_200);
+      expect(server.contentMd).toBe(theirs.replace("Find", "Buy"));
+      expect(state()).toMatchObject({ status: "saved", error: null });
+      saveSpy.mockRestore();
+    });
+
+    it("reloads updated clashes if someone else edits again during choose()", async () => {
+      draft.askToChoose(true);
+      byOthers({
+        contentMd: PLAN.replace("last.", "on Sunday.").replace("movers", "movers again"),
+      });
+      const failed = draft.choose("mine").catch((err: Error) => err.message);
+      await pause();
+      expect(await failed).toBe(
+        "Someone else has changed the same lines. Choose which ones to keep first.",
+      );
+      expect(state()).toMatchObject({
+        contentMd: mine,
+        status: "stuck",
+        isChoosing: true,
+        clashes: [{ mine: "Pack the kitchen first.", theirs: "Pack the kitchen on Sunday." }],
+      });
     });
 
     it("asks no more once the lines are the same, or the other change is gone", async () => {
@@ -290,6 +386,26 @@ describe("TextDraft", () => {
     saveText.mockRestore();
   });
 
+  it("clears stale #sent after a save resolves so a remote revert never resurrects deleted lines", async () => {
+    draft.writeText("Line 1\nLine 2");
+    await pause();
+    expect(server).toMatchObject({ contentMd: "Line 1\nLine 2", version: 4 });
+
+    // Another window adds Line 3
+    byOthers({ contentMd: "Line 1\nLine 2\nLine 3" });
+    draft.receive(server);
+    await pause();
+    expect(state()).toMatchObject({ contentMd: "Line 1\nLine 2\nLine 3", status: "saved" });
+
+    // Another window reverts back to the exact earlier saved text ("Line 1\nLine 2")
+    byOthers({ contentMd: "Line 1\nLine 2" });
+    draft.receive(server);
+    await pause();
+    expect(state()).toMatchObject({ contentMd: "Line 1\nLine 2", status: "saved", clashes: [] });
+    expect(server.contentMd).toBe("Line 1\nLine 2");
+    expect(sent).toHaveLength(1);
+  });
+
   it("knows whether the window can close without losing anything", async () => {
     expect(draft.canClose).toBe(true);
     draft.writeText("Short"); // The browser still finishes one request of this size
@@ -301,7 +417,23 @@ describe("TextDraft", () => {
     expect(draft.canClose).toBe(false);
     await pause();
     expect(draft.canClose).toBe(true);
-    draft.writeText("Long ".repeat(10_000));
+    // An unsaved title alone (such as a 2-step page rename) must still block closing
+    draft.writeTitle("Moving [2026]");
+    expect(draft.canClose).toBe(false);
+    const savedTitle = draft.finishTitle();
+    await pause();
+    await savedTitle;
+    expect(draft.canClose).toBe(true);
+    // Over 60,000 UTF-8 JSON bytes blocks closing (both ASCII and multibyte/escaped under 20k chars)
+    draft.writeText("Long ".repeat(13_000));
+    expect(draft.canClose).toBe(false);
+    await pause();
+    expect(draft.canClose).toBe(true);
+    draft.writeText("\u0001".repeat(10_500));
+    expect(draft.canClose).toBe(false);
+    await pause();
+    expect(draft.canClose).toBe(true);
+    draft.writeText("あ".repeat(20_001));
     expect(draft.canClose).toBe(false);
     await pause();
     expect(draft.canClose).toBe(true);
@@ -309,6 +441,50 @@ describe("TextDraft", () => {
     draft.writeText("Short");
     await pause();
     expect(draft.canClose).toBe(false);
+  });
+
+  it("blocks closing during an unsaved 2-step pageStore rename with wiki-link-breaking characters", async () => {
+    const queryClient = new QueryClient();
+    const backlinksSpy = vi
+      .spyOn(api, "getPageBacklinks")
+      .mockResolvedValue({ backlinks: [], outgoing: [] });
+    const updateSpy = vi.spyOn(api, "updatePage").mockResolvedValue({
+      page: {
+        id: "p1",
+        spaceId: null,
+        kind: "doc",
+        title: "Notes [2026]",
+        contentMd: "Saved body",
+        dateKey: null,
+        linkedItemId: null,
+        version: 2,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-02T00:00:00.000Z",
+        deletedAt: null,
+      },
+    });
+    const pageDraft = new TextDraft(
+      { title: "Notes", contentMd: "Saved body", version: 1 },
+      pageStore("p1", queryClient, vi.fn()),
+    );
+
+    expect(pageDraft.canClose).toBe(true);
+    pageDraft.writeTitle("Notes [2026]");
+    expect(pageDraft.canClose).toBe(false);
+
+    const saving = pageDraft.finishTitle();
+    await vi.advanceTimersByTimeAsync(10);
+    await saving;
+    expect(backlinksSpy).toHaveBeenCalledWith("p1");
+    expect(updateSpy).toHaveBeenCalledWith(
+      "p1",
+      { title: "Notes [2026]", refactorWikiLinks: false },
+      { batchId: expect.any(String) },
+    );
+    expect(pageDraft.canClose).toBe(true);
+
+    backlinksSpy.mockRestore();
+    updateSpy.mockRestore();
   });
 
   it("forgets what isn't saved when the page is deleted", async () => {
