@@ -296,6 +296,7 @@ export function getItemTimeline(
            CROSS JOIN event_log e
              ON e.entity_type = 'comment' AND e.entity_id = c.id
            WHERE c.item_id = :itemId
+             AND (:hideDeletedComments = 0 OR c.deleted_at IS NULL)
              AND (:beforeSeq IS NULL OR e.seq < :beforeSeq)
              AND (
                e.action = 'comment.updated'
@@ -315,6 +316,7 @@ export function getItemTimeline(
       .all({
         itemId,
         beforeSeq,
+        hideDeletedComments: options.agentSpaceScope ? 1 : 0,
         limitPlusOne: eventLimit + 1,
       }) as unknown as EventRow[];
 
@@ -334,7 +336,11 @@ export function getItemTimeline(
         )
       : rawKeptEvents;
 
-    eventEntries = toHistoryEntries(ctx, keptEvents).map(
+    eventEntries = toHistoryEntries(
+      ctx,
+      keptEvents,
+      options.agentSpaceScope ? { agentSpaceScope: options.agentSpaceScope } : undefined,
+    ).map(
       (event): Extract<ItemTimelineEntry, { entryType: "event" }> => ({
         entryType: "event",
         id: event.id,

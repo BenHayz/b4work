@@ -505,6 +505,69 @@ describe("links", () => {
     expect(page.markdown).toBe("See [example.com](https://example.com)");
   });
 
+  it("rejects unsafe URI schemes, protocol-relative URLs, and relative /api/* links across WebLink, paste, and Markdown load", () => {
+    const fileAddr = `/files/${"c".repeat(32)}/offer.pdf`;
+    const page = openPage("See ");
+
+    for (const badHref of [
+      "ftp://attacker.example/file",
+      "ftps://attacker.example/file",
+      "callto:12345",
+      "sms:+15550100",
+      "cid:part1",
+      "xmpp:user@example.com",
+      "//attacker.example/track",
+      "/\\attacker.example/track",
+      "http:/api/export?format=json",
+      "/api/export?format=json",
+      "/api/metrics/sessions.csv",
+      "/?capture=evil",
+      "#",
+      "data:text/html,<script>alert(1)</script>",
+    ]) {
+      expect(saveWebLink(page.editor, badHref, "bad"), badHref).toBe(false);
+    }
+    expect(page.markdown).toBe("See ");
+
+    // Allowed link types still save cleanly
+    for (const [goodHref, label] of [
+      ["https://example.com/a", "HTTPS"],
+      ["http://example.com/b", "HTTP"],
+      ["mailto:alex@example.com", "Mail"],
+      ["tel:+1-555-0100", "Phone"],
+      ["#heading", "Jump"],
+      [fileAddr, "Offer"],
+    ] as const) {
+      const p = openPage("Go ");
+      expect(saveWebLink(p.editor, goodHref, label), goodHref).toBe(true);
+      expect(p.editor.view.dom.querySelector(`a[href="${goodHref}"]`), goodHref).toBeTruthy();
+    }
+
+    // Loading Markdown with disallowed link targets renders plain text with zero <a href>
+    const loaded = openPage(
+      "[export](/api/export?format=json) [ftp](ftp://attacker.example/x) [proto](//attacker.example)",
+    );
+    expect(loaded.editor.view.dom.querySelector("a[href]")).toBeNull();
+    expect(loaded.editor.view.dom.textContent).toContain("export");
+
+    // Pasting raw HTML drops disallowed <a href> marks while preserving safe links
+    const pasted = openPage();
+    paste(pasted, {
+      "text/html": [
+        '<p><a href="/api/export?format=json">exp</a> ',
+        '<a href="ftp://attacker.example/x">ftp</a> ',
+        '<a href="//attacker.example">proto</a> ',
+        '<a href="https://example.com/ok">ok</a> ',
+        `<a href="${fileAddr}">file</a> `,
+        '<a href="#sec">sec</a></p>',
+      ].join(""),
+    });
+    const renderedHrefs = [...pasted.editor.view.dom.querySelectorAll("a[href]")].map((a) =>
+      a.getAttribute("href"),
+    );
+    expect(renderedHrefs).toEqual(["https://example.com/ok", fileAddr, "#sec"]);
+  });
+
   it("lead to pages between double brackets", () => {
     const page = openPage();
     type(page, "See [[Recipe ideas]] and [[Shops|some shops]].");
@@ -640,6 +703,27 @@ describe("pictures", () => {
       ["![](/api/export?format=json)", "Could not load this picture"],
       ["![Export](/files/../api/export?format=json)", "Could not load this picture: Export"],
       [`![Loopback](${sameOrigin})`, "Could not load this picture: Loopback"],
+      ["![Localhost](http://localhost:4310/api/export)", "Could not load this picture: Localhost"],
+      ["![SubLocal](http://app.localhost/api/export)", "Could not load this picture: SubLocal"],
+      ["![OtherPort](http://127.0.0.1:9999/secret.png)", "Could not load this picture: OtherPort"],
+      ["![LoopRange](http://127.0.0.2/secret.png)", "Could not load this picture: LoopRange"],
+      ["![ZeroHost](http://0.0.0.0:4310/api/export)", "Could not load this picture: ZeroHost"],
+      ["![Ipv6Loop](http://[::1]:4310/api/export)", "Could not load this picture: Ipv6Loop"],
+      [
+        "![Ipv4Mapped](http://[::ffff:127.0.0.1]:4310/api/export)",
+        "Could not load this picture: Ipv4Mapped",
+      ],
+      ["![Lan10](http://10.0.0.1/img.png)", "Could not load this picture: Lan10"],
+      ["![Lan172](http://172.16.0.1/img.png)", "Could not load this picture: Lan172"],
+      ["![Lan192](https://192.168.1.50/img.png)", "Could not load this picture: Lan192"],
+      [
+        "![LinkLocal](http://169.254.169.254/latest/meta-data/)",
+        "Could not load this picture: LinkLocal",
+      ],
+      ["![Ula6](https://[fc00::1]/img.png)", "Could not load this picture: Ula6"],
+      ["![Link6](http://[fe80::1]/img.png)", "Could not load this picture: Link6"],
+      ["![Mdns](https://printer.local/img.png)", "Could not load this picture: Mdns"],
+      ["![Http](http://example.com/pixel.gif)", "Could not load this picture: Http"],
       ["![Bad](javascript:alert(1))", "Could not load this picture: Bad"],
       ["![Proto](//evil.test/x.png)", "Could not load this picture: Proto"],
     ] as const) {
@@ -656,12 +740,20 @@ describe("pictures", () => {
     expect(canOpenPicture(`/files/${id}/plan.png`)).toBe(true);
     expect(canOpenPicture("/api/export?format=json")).toBe(false);
     expect(canOpenPicture(sameOrigin)).toBe(false);
+    expect(canOpenPicture("http://localhost:4310/api/export")).toBe(false);
+    expect(canOpenPicture("https://192.168.1.1/pic.png")).toBe(false);
     expect(canOpenPicture("https://unapproved.example.com/x.png")).toBe(false);
 
-    // savePicture refuses relative and same-origin addresses
+    // savePicture refuses relative, same-origin, loopback, private/LAN, and cleartext http addresses
     const editorPage = openPage("Here: ");
     expect(savePicture(editorPage.editor, "/api/export?format=json", "")).toBe(false);
     expect(savePicture(editorPage.editor, sameOrigin, "")).toBe(false);
+    expect(savePicture(editorPage.editor, "http://localhost:4310/api/export", "")).toBe(false);
+    expect(savePicture(editorPage.editor, "https://[::1]:8443/x.png", "")).toBe(false);
+    expect(savePicture(editorPage.editor, "https://192.168.1.50/x.png", "")).toBe(false);
+    expect(savePicture(editorPage.editor, "http://example.com/x.png", "")).toBe(false);
+    // Public HTTPS IP outside RFC 1918 remains allowed
+    expect(savePicture(editorPage.editor, "https://172.32.0.1/ok.png", "Public")).toBe(true);
 
     // Pasting raw HTML with internal/same-origin img drops it
     const pasted = openPage();

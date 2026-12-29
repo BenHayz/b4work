@@ -1029,7 +1029,7 @@ describe("What agents read in B4Work", () => {
     });
     expect(await agent.use("search", { query: "walk", kind: "item" })).toEqual({ found: 0 });
     expect(await agent.fail("search", { query: "walk", space: "Books" })).toBe(
-      "Error: Agents are switched off in Books.",
+      'Error: There is no Space called "Books" that agents can use. Use Website or Health.',
     );
 
     // When Habits module is switched off, search does not expose or return habits

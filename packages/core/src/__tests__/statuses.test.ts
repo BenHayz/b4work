@@ -141,6 +141,59 @@ describe("the statuses of a Space", () => {
     expect(() => core.undoEvent(becameDone)).toThrow("can't change between open and done");
   });
 
+  it("refuse changing between open, done, and canceled while active items have them", () => {
+    const inProgress = status("In Progress");
+    const done = status("Done");
+    const canceled = status("Canceled");
+
+    // 1. Open -> Canceled blocked when an active item uses the status
+    const openItem = add("Knead dough", "In Progress");
+    expect(() => core.updateStatus(inProgress.id, { group: "canceled" })).toThrow(
+      `"In Progress" has 1 item, so it can't change between open and canceled. Delete it instead, and choose where its items go.`,
+    );
+
+    // 2. Canceled -> Open and Canceled -> Done blocked when an active item uses the status
+    const canceledItem = add("Old menu", "Canceled");
+    expect(() => core.updateStatus(canceled.id, { group: "todo" })).toThrow(
+      `"Canceled" has 1 item, so it can't change between open and canceled. Delete it instead, and choose where its items go.`,
+    );
+    expect(() => core.updateStatus(canceled.id, { group: "in_progress" })).toThrow(
+      "can't change between open and canceled",
+    );
+    expect(() => core.updateStatus(canceled.id, { group: "backlog" })).toThrow(
+      "can't change between open and canceled",
+    );
+    expect(() => core.updateStatus(canceled.id, { group: "done" })).toThrow(
+      `"Canceled" has 1 item, so it can't change between done and canceled. Delete it instead, and choose where its items go.`,
+    );
+
+    // 3. Done -> Canceled blocked when an active item uses the status
+    const doneItem = add("Bake loaf", "Done");
+    expect(() => core.updateStatus(done.id, { group: "canceled" })).toThrow(
+      `"Done" has 1 item, so it can't change between done and canceled. Delete it instead, and choose where its items go.`,
+    );
+
+    // 4. Moving active items off the statuses allows regrouping, handles trashed items, and still guards Undo
+    core.deleteItem(doneItem.id);
+    core.updateItem(canceledItem.id, { statusId: status("Todo").id });
+    core.updateItem(openItem.id, { statusId: status("Todo").id });
+
+    // Changing Done -> Canceled with a trashed done item clears its completedAt and restores it on Undo
+    core.updateStatus(done.id, { group: "canceled" });
+    expect(core.getStatus(done.id)?.group).toBe("canceled");
+    core.restoreFromTrash({ entityType: "item", id: doneItem.id });
+    expect(core.getItem(doneItem.id)?.completedAt).toBeNull();
+    core.deleteItem(doneItem.id);
+    // Re-check empty status flipping Open <-> Canceled and guarding Undo when a new active item lands on it
+    core.updateStatus(inProgress.id, { group: "canceled" });
+    const flippedEventId = core.listEvents({ limit: 1 })[0]?.id ?? "";
+    const nowCanceled = add("Dropped idea", "In Progress");
+    expect(() => core.undoEvent(flippedEventId)).toThrow("can't change between open and canceled");
+    core.updateItem(nowCanceled.id, { statusId: status("Todo").id });
+    core.undoEvent(flippedEventId);
+    expect(core.getStatus(inProgress.id)?.group).toBe("in_progress");
+  });
+
   describe("when one is removed", () => {
     it("give its items another one, and an undo brings all of it back", () => {
       core.createStatus({ spaceId, name: "Sold", group: "done" });

@@ -278,7 +278,7 @@ describe("Items that repeat", () => {
     expect(leapMar.meta.recurrenceAnchorDay).toBeUndefined();
   });
 
-  it("clears stored recurrenceAnchorDay when repeat settings or dates change via update, bulk update, or proposals", () => {
+  it("preserves recurrenceAnchorDay on interval/limit edits and clears it when anchor semantics or dates change via update, bulk update, or proposals", () => {
     today = "2027-01-31";
     const makeClampedFeb28 = (title: string): Item => {
       const jan = core.createItem({
@@ -293,13 +293,21 @@ describe("Items that repeat", () => {
       return feb;
     };
 
-    // 1. Changing interval forgets anchor day
+    // 1. Changing interval keeps anchor day so the series stays anchored to the 31st
     const intervalItem = makeClampedFeb28("Change interval");
     const everyTwo = core.updateItem(intervalItem.id, {
       repeatRule: { frequency: "monthly", interval: 2, from: "scheduled" },
     });
-    expect(everyTwo.meta.recurrenceAnchorDay).toBeUndefined();
-    expect(completeOn(everyTwo, "2027-02-28").scheduledFor).toBe("2027-04-28");
+    expect(everyTwo.meta.recurrenceAnchorDay).toBe(31);
+    const apr = completeOn(everyTwo, "2027-02-28");
+    expect(apr.scheduledFor).toBe("2027-04-30");
+    expect(apr.meta.recurrenceAnchorDay).toBe(31);
+    const jun = completeOn(apr, "2027-04-30");
+    expect(jun.scheduledFor).toBe("2027-06-30");
+    expect(jun.meta.recurrenceAnchorDay).toBe(31);
+    const aug = completeOn(jun, "2027-06-30");
+    expect(aug.scheduledFor).toBe("2027-08-31");
+    expect(aug.meta.recurrenceAnchorDay).toBeUndefined();
 
     // 2. Switching counted-from forgets anchor day (and Undo restores it)
     const fromItem = makeClampedFeb28("Change from");
@@ -315,16 +323,16 @@ describe("Items that repeat", () => {
     core.bulkUpdateItems({ ids: [bulkItem.id], patch: { scheduledFor: "2027-02-15" } });
     expect(core.getItem(bulkItem.id)?.meta.recurrenceAnchorDay).toBeUndefined();
 
-    // 4. Approving an items.update proposal that changes repeatRule clears anchor day
+    // 4. Approving an items.update proposal that changes anchor semantics clears anchor day
     const proposalItem = makeClampedFeb28("Proposal repeat change");
     const commands = new CommandRegistry(core);
     const proposal = core.createProposal({
       kind: "command",
       commandId: "items.update",
-      title: "Switch to every 2 months",
+      title: "Switch to last day of month",
       payload: {
         id: proposalItem.id,
-        repeatRule: { frequency: "monthly", interval: 2, from: "scheduled" },
+        repeatRule: { frequency: "monthly", interval: 1, from: "scheduled", monthLastDay: true },
       },
     });
     core.approveProposal(proposal.id, (prop, execOpts) =>
@@ -2270,6 +2278,237 @@ describe("Items that repeat", () => {
       } finally {
         dest.close();
       }
+    });
+
+    it("preserves recurrenceAnchorDay when editing breaks, until, count, or interval on clamped monthly and Feb-29 yearly items, and clears it on semantic changes", () => {
+      // A. Monthly Jan-31 -> Feb-28 clamped item (recurrenceAnchorDay: 31)
+      today = "2027-01-31";
+      const makeMonthlyClamped = (title: string): Item => {
+        const jan = core.createItem({
+          title,
+          type: "task",
+          scheduledFor: "2027-01-31",
+          repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+        });
+        const feb = completeOn(jan, "2027-01-31");
+        expect(feb.scheduledFor).toBe("2027-02-28");
+        expect(feb.meta.recurrenceAnchorDay).toBe(31);
+        return feb;
+      };
+
+      // Adding breaks keeps anchor 31 and lands on Mar 31 after an early-March break
+      const withBreaks = makeMonthlyClamped("Monthly breaks");
+      const updatedBreaks = core.updateItem(withBreaks.id, {
+        repeatRule: {
+          frequency: "monthly",
+          interval: 1,
+          from: "scheduled",
+          breaks: [{ from: "2027-03-01", to: "2027-03-10" }],
+        },
+      });
+      expect(updatedBreaks.meta.recurrenceAnchorDay).toBe(31);
+      expect(completeOn(updatedBreaks, "2027-02-28").scheduledFor).toBe("2027-03-31");
+
+      // Adding until keeps anchor 31
+      const withUntil = makeMonthlyClamped("Monthly until");
+      const updatedUntil = core.updateItem(withUntil.id, {
+        repeatRule: {
+          frequency: "monthly",
+          interval: 1,
+          from: "scheduled",
+          until: "2027-12-31",
+        },
+      });
+      expect(updatedUntil.meta.recurrenceAnchorDay).toBe(31);
+      expect(completeOn(updatedUntil, "2027-02-28").scheduledFor).toBe("2027-03-31");
+
+      // Adding count keeps anchor 31
+      const withCount = makeMonthlyClamped("Monthly count");
+      const updatedCount = core.updateItem(withCount.id, {
+        repeatRule: {
+          frequency: "monthly",
+          interval: 1,
+          from: "scheduled",
+          count: 4,
+        },
+      });
+      expect(updatedCount.meta.recurrenceAnchorDay).toBe(31);
+      const nextCount = completeOn(updatedCount, "2027-02-28");
+      expect(nextCount.scheduledFor).toBe("2027-03-31");
+      expect(nextCount.repeatRule?.count).toBe(3);
+
+      // Switching monthly -> yearly (even on Feb 28), monthWeekday, or clearing repeatRule discards anchor
+      const toYearly = makeMonthlyClamped("Monthly to yearly");
+      expect(
+        core.updateItem(toYearly.id, {
+          repeatRule: { frequency: "yearly", interval: 1, from: "scheduled" },
+        }).meta.recurrenceAnchorDay,
+      ).toBeUndefined();
+
+      const toWeekday = makeMonthlyClamped("Monthly to weekday");
+      expect(
+        core.updateItem(toWeekday.id, {
+          repeatRule: {
+            frequency: "monthly",
+            interval: 1,
+            from: "scheduled",
+            monthWeekday: { week: -1, weekday: "sun" },
+          },
+        }).meta.recurrenceAnchorDay,
+      ).toBeUndefined();
+
+      const cleared = makeMonthlyClamped("Clear repeat");
+      expect(
+        core.updateItem(cleared.id, { repeatRule: null }).meta.recurrenceAnchorDay,
+      ).toBeUndefined();
+
+      // B. Yearly Feb-29 -> Feb-28 clamped item (recurrenceAnchorDay: 29)
+      today = "2024-02-29";
+      const makeYearlyClamped = (title: string): Item => {
+        const leap = core.createItem({
+          title,
+          type: "task",
+          scheduledFor: "2024-02-29",
+          repeatRule: { frequency: "yearly", interval: 1, from: "scheduled" },
+        });
+        const nonLeap = completeOn(leap, "2024-02-29");
+        expect(nonLeap.scheduledFor).toBe("2025-02-28");
+        expect(nonLeap.meta.recurrenceAnchorDay).toBe(29);
+        return nonLeap;
+      };
+
+      const yearlyBreaks = makeYearlyClamped("Yearly breaks");
+      expect(
+        core.updateItem(yearlyBreaks.id, {
+          repeatRule: {
+            frequency: "yearly",
+            interval: 1,
+            from: "scheduled",
+            breaks: [{ from: "2026-01-01", to: "2026-01-10" }],
+          },
+        }).meta.recurrenceAnchorDay,
+      ).toBe(29);
+
+      const yearlyUntil = makeYearlyClamped("Yearly until");
+      expect(
+        core.updateItem(yearlyUntil.id, {
+          repeatRule: {
+            frequency: "yearly",
+            interval: 1,
+            from: "scheduled",
+            until: "2032-12-31",
+          },
+        }).meta.recurrenceAnchorDay,
+      ).toBe(29);
+
+      const yearlyCount = makeYearlyClamped("Yearly count");
+      expect(
+        core.updateItem(yearlyCount.id, {
+          repeatRule: { frequency: "yearly", interval: 1, from: "scheduled", count: 5 },
+        }).meta.recurrenceAnchorDay,
+      ).toBe(29);
+
+      // Changing yearly interval from 1 -> 3 keeps anchor 29 so 2025-02-28 advances directly to 2028-02-29
+      const yearlyInterval = makeYearlyClamped("Yearly interval");
+      const everyThreeYears = core.updateItem(yearlyInterval.id, {
+        repeatRule: { frequency: "yearly", interval: 3, from: "scheduled" },
+      });
+      expect(everyThreeYears.meta.recurrenceAnchorDay).toBe(29);
+      const nextLeap = completeOn(everyThreeYears, "2025-02-28");
+      expect(nextLeap.scheduledFor).toBe("2028-02-29");
+      expect(nextLeap.meta.recurrenceAnchorDay).toBeUndefined();
+
+      // Switching yearly -> monthly on Feb 28 discards anchor 29
+      const yearlyToMonthly = makeYearlyClamped("Yearly to monthly");
+      expect(
+        core.updateItem(yearlyToMonthly.id, {
+          repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+        }).meta.recurrenceAnchorDay,
+      ).toBeUndefined();
+    });
+
+    it("excludes canceled and done status groups in recurring restore conflict checks", () => {
+      today = "2027-03-01";
+      const { space, statuses } = core.createSpace({ name: "Ops", template: "project" });
+      const todoStatus = statuses.find((s) => s.group === "todo");
+      const canceledStatus = statuses.find((s) => s.group === "canceled");
+      expect(todoStatus && canceledStatus).toBeTruthy();
+
+      // Scenario 1: Restoring a trashed active occurrence succeeds when another occurrence in the series is canceled
+      const root1 = core.createItem({
+        spaceId: space.id,
+        title: "Weekly standup",
+        scheduledFor: "2027-03-01",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      });
+      const occ1 = completeOn(root1, "2027-03-01");
+      expect(occ1.scheduledFor).toBe("2027-03-08");
+      core.deleteItem(occ1.id);
+
+      // A later occurrence in the same series was created and then canceled (completedAt stays null)
+      const canceledLater = core.createItem({
+        spaceId: space.id,
+        title: "Weekly standup",
+        statusId: canceledStatus?.id,
+        scheduledFor: "2027-03-15",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+        meta: { recurrenceSeriesId: root1.id, spawnedFromItemId: "round-other" },
+      });
+      expect(canceledLater.completedAt).toBeNull();
+
+      // Must restore cleanly instead of failing with 409 CONFLICT
+      core.restoreFromTrash({ entityType: "item", id: occ1.id });
+      expect(core.getItem(occ1.id)?.deletedAt).toBeNull();
+
+      // Scenario 2: Restoring a trashed canceled occurrence succeeds when an active occurrence exists in the series
+      const root2 = core.createItem({
+        spaceId: space.id,
+        title: "Weekly review",
+        scheduledFor: "2027-03-01",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      });
+      const occ2 = completeOn(root2, "2027-03-01");
+      core.updateItem(occ2.id, { statusId: canceledStatus?.id });
+      core.deleteItem(occ2.id);
+
+      // An active open occurrence now exists in the same series for a later date
+      const liveLater = core.createItem({
+        spaceId: space.id,
+        title: "Weekly review",
+        statusId: todoStatus?.id,
+        scheduledFor: "2027-03-15",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+        meta: { recurrenceSeriesId: root2.id, spawnedFromItemId: "round-other-2" },
+      });
+      expect(liveLater.completedAt).toBeNull();
+
+      // Restoring the trashed canceled occurrence must succeed (it has no live repeat)
+      core.restoreFromTrash({ entityType: "item", id: occ2.id });
+      expect(core.getItem(occ2.id)?.deletedAt).toBeNull();
+      expect(core.getItem(occ2.id)?.statusId).toBe(canceledStatus?.id);
+
+      // Scenario 3: Restoring a trashed ACTIVE occurrence still fails with 409 CONFLICT when another LIVE OPEN occurrence exists
+      const root3 = core.createItem({
+        spaceId: space.id,
+        title: "Weekly sync",
+        scheduledFor: "2027-03-01",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+      });
+      const occ3 = completeOn(root3, "2027-03-01");
+      core.deleteItem(occ3.id);
+
+      core.createItem({
+        spaceId: space.id,
+        title: "Weekly sync",
+        statusId: todoStatus?.id,
+        scheduledFor: "2027-03-15",
+        repeatRule: { frequency: "weekly", interval: 1, from: "scheduled" },
+        meta: { recurrenceSeriesId: root3.id, spawnedFromItemId: "round-other-3" },
+      });
+
+      expect(() => core.restoreFromTrash({ entityType: "item", id: occ3.id })).toThrow(
+        /Cannot restore "Weekly sync"/,
+      );
     });
   });
 });

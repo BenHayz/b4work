@@ -753,11 +753,11 @@ describe("What agents change in B4Work", () => {
         "Website deploy verified",
       );
       expect(await agent.fail("get_page", { dailyLog: TODAY, space: "Private" })).toContain(
-        "Agents are switched off in Private.",
+        'There is no Space called "Private" that agents can use.',
       );
       expect(
         await agent.fail("write_page", { dailyLog: TODAY, space: "Private", text: "Blocked" }),
-      ).toContain("Agents are switched off in Private.");
+      ).toContain('There is no Space called "Private" that agents can use.');
     });
   });
 
@@ -919,7 +919,7 @@ describe("What agents change in B4Work", () => {
       core.setModuleConfig("agents", { spaceId: website.space.id, enabled: false });
       expect(await agent.fail("start_work", { itemId: menu.id })).toMatch(/^Error: .+/);
       expect(await agent.fail("get_space_context", { space: "Website" })).toBe(
-        "Error: Agents are switched off in Website.",
+        'Error: There is no Space called "Website" that agents can use. There are none yet.',
       );
       expect(await agent.fail("update_item", { itemIds: [menu.id], priority: "high" })).toMatch(
         /^Error: .+/i,

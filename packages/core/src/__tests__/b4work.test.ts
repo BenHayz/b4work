@@ -47,6 +47,7 @@ import { B4WorkError } from "../errors.ts";
 import { commitWorkspaceImport } from "../importer.ts";
 import { exportVaultMirror, importVaultMirror } from "../mirror.ts";
 import { resolveSafeMirrorDir } from "../mirrorPaths.ts";
+import { applyPageFieldMap } from "../pages.ts";
 import { computeNextOccurrenceDate } from "../recurrence.ts";
 import { restoreSqliteBackup } from "../restore.ts";
 import { isRoutineDue } from "../routines.ts";
@@ -337,6 +338,82 @@ describe("B4WorkCore (hardened)", () => {
     expect(() =>
       core.createPage({ kind: "daily_log", dateKey: "2026-12-20", title: "Duplicate Log" }),
     ).toThrowError(B4WorkError);
+
+    // Moving a daily_log into a Space (or No Space) that already has an active daily_log for that date returns 409 CONFLICT
+    const spA = core.createSpace({ name: "Log Space A", template: "project" });
+    const spB = core.createSpace({ name: "Log Space B", template: "project" });
+    const spC = core.createSpace({ name: "Log Space C", template: "project" });
+    const globalLog = core.listPages({
+      kind: "daily_log",
+      spaceId: null,
+      dateKey: "2026-12-20",
+    })[0];
+    expect(globalLog).toBeTruthy();
+    const logA = core.createPage({
+      spaceId: spA.space.id,
+      kind: "daily_log",
+      dateKey: "2026-12-20",
+      title: "Space A Dec 20",
+    });
+    const logB = core.createPage({
+      spaceId: spB.space.id,
+      kind: "daily_log",
+      dateKey: "2026-12-20",
+      title: "Space B Dec 20",
+    });
+
+    try {
+      core.updatePage(logA.id, { spaceId: spB.space.id });
+      throw new Error("Expected CONFLICT when moving daily_log onto existing Space daily_log");
+    } catch (err) {
+      expect(err).toBeInstanceOf(B4WorkError);
+      expect((err as B4WorkError).code).toBe("CONFLICT");
+      expect((err as B4WorkError).httpStatus).toBe(409);
+      expect((err as B4WorkError).details?.existingPageId).toBe(logB.id);
+    }
+
+    try {
+      core.updatePage(logA.id, { spaceId: null });
+      throw new Error("Expected CONFLICT when moving daily_log onto existing global daily_log");
+    } catch (err) {
+      expect(err).toBeInstanceOf(B4WorkError);
+      expect((err as B4WorkError).code).toBe("CONFLICT");
+      expect((err as B4WorkError).httpStatus).toBe(409);
+    }
+
+    try {
+      core.updatePage(globalLog?.id ?? "", { spaceId: spA.space.id });
+      throw new Error("Expected CONFLICT when moving global daily_log onto Space daily_log");
+    } catch (err) {
+      expect(err).toBeInstanceOf(B4WorkError);
+      expect((err as B4WorkError).code).toBe("CONFLICT");
+      expect((err as B4WorkError).httpStatus).toBe(409);
+    }
+
+    // Moving into a Space whose daily_log for that date is in Trash succeeds cleanly
+    const trashedLogC = core.createPage({
+      spaceId: spC.space.id,
+      kind: "daily_log",
+      dateKey: "2026-12-20",
+      title: "Trashed Space C Dec 20",
+    });
+    core.deletePage(trashedLogC.id);
+    const movedToC = core.updatePage(logA.id, { spaceId: spC.space.id });
+    expect(movedToC.spaceId).toBe(spC.space.id);
+
+    // Direct applyPageFieldMap collision maps SQLite UNIQUE constraint failure to 409 CONFLICT
+    try {
+      applyPageFieldMap(
+        { conn: core.conn, nowIso: () => core.nowIso() } as Parameters<typeof applyPageFieldMap>[0],
+        movedToC,
+        { spaceId: spB.space.id },
+      );
+      throw new Error("Expected applyPageFieldMap to map UNIQUE constraint failure to CONFLICT");
+    } catch (err) {
+      expect(err).toBeInstanceOf(B4WorkError);
+      expect((err as B4WorkError).code).toBe("CONFLICT");
+      expect((err as B4WorkError).httpStatus).toBe(409);
+    }
   });
 
   it("uses local calendar date (injectable clock) and persists cleanly across file DB reopens", () => {
@@ -723,6 +800,7 @@ describe("B4WorkCore (hardened)", () => {
       commandId: "items.create",
       title: "Create follow-up task from PR comment",
       payload: { spaceId: work.space.id, title: "Fix edge case #42", priority: "high" },
+      requestedBy: "claude-agent",
       idempotencyKey: "prop-dedupe-1",
     });
     expect(p1Dup.id).toBe(p1.id);
@@ -756,6 +834,7 @@ describe("B4WorkCore (hardened)", () => {
     ).toThrow(B4WorkError);
 
     // Undoing the approval batch cleanly reverts the created item!
+    if (!approved.batchId) throw new Error("Expected batchId on executed proposal");
     core.undoBatch(approved.batchId);
     expect(core.listItems({ spaceId: work.space.id })).toHaveLength(0);
 

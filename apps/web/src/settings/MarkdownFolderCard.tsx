@@ -267,7 +267,9 @@ function MarkdownFolder(props: { savedDir: string }) {
         onUseFile={(file) => read.mutate({ onlyFiles: [file] })}
         onUseOurs={(file) => write.mutate({ overwriteDirty: true, onlyFiles: [file] })}
         onOverwriteAll={
-          changedFiles.length > 1 ? () => write.mutate({ overwriteDirty: true }) : undefined
+          changedFiles.length > 1
+            ? () => write.mutate({ overwriteDirty: true, onlyFiles: changedFiles })
+            : undefined
         }
       />
       <FileList

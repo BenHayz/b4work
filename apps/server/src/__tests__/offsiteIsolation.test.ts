@@ -5,7 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BackupOffsiteStatus, BackupOffsiteSyncResult } from "@b4work/contracts";
-import { B4WorkCore, setOffsiteWorkerTestHooks } from "@b4work/core";
+import {
+  addFile,
+  B4WorkCore,
+  createSqliteBackup,
+  findFile,
+  isOffsiteFolderHanging,
+  setOffsiteWorkerTestHooks,
+  syncBackupsToOffsiteDir,
+} from "@b4work/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.ts";
 
@@ -152,6 +160,136 @@ describe("Off-site backup process isolation, staged progress, and daemon shutdow
       // Clean up the hanging status worker via core.close() in finally
       core.close();
       await hangingStatusReq;
+    } finally {
+      try {
+        core.close();
+      } catch {
+        // Already closed above
+      }
+    }
+  });
+
+  it("isolates off-site/folder verify and restore in the killable worker, rejects immediately when hanging, and stages attachments cleanly", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "db");
+    const offsiteDir = join(root, "copies");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(offsiteDir, { recursive: true });
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"));
+    try {
+      const app = createApp(core, { authToken: TEST_TOKEN });
+      const attachment = addFile(core, {
+        name: "receipt.txt",
+        content: new TextEncoder().encode("remote-receipt-body"),
+      });
+      core.createItem({
+        title: "Keep remote receipt",
+        description: `Attached: [receipt.txt](${attachment.address})`,
+      });
+      const snap = createSqliteBackup(core);
+      core.setBackupOffsiteConfig({ dir: offsiteDir, autoCopy: true, computerName: "WorkMac" });
+      await syncBackupsToOffsiteDir(core);
+
+      // Remove local backup & local attachment so verify/restore MUST read from offsiteDir
+      rmSync(join(dbDir, "backups"), { recursive: true, force: true });
+      rmSync(join(dbDir, "files"), { recursive: true, force: true });
+      core.createItem({ title: "Added after backup" });
+
+      // 1. Verify and restore via source=offsite stage through the worker and restore attachments!
+      const stageOps: string[] = [];
+      setOffsiteWorkerTestHooks({
+        onSpawn: ({ op }) => stageOps.push(op),
+      });
+
+      const verifyRes = await app.request(
+        `/api/backups/${encodeURIComponent(snap.filename)}/verify?source=offsite&computer=WorkMac`,
+        { headers: authHeaders() },
+      );
+      expect(verifyRes.status).toBe(200);
+      const verifyBody = await verifyRes.text();
+      expect(verifyBody).not.toContain(offsiteDir);
+      expect(verifyBody).not.toContain("b4work-stage-");
+      expect(JSON.parse(verifyBody)).toMatchObject({
+        verification: { ok: true, filePath: snap.filename, counts: { items: 1 } },
+      });
+
+      const restoreRes = await app.request(
+        `/api/backups/${encodeURIComponent(snap.filename)}/restore`,
+        {
+          method: "POST",
+          headers: authHeaders("application/json"),
+          body: JSON.stringify({ source: "offsite", computerName: "WorkMac" }),
+        },
+      );
+      expect(restoreRes.status).toBe(200);
+      expect(stageOps).toEqual(["stage_backup", "stage_backup"]);
+      expect(core.listItems().map((i) => i.title)).toEqual(["Keep remote receipt"]);
+      expect(findFile(core.filesDir, attachment.address)).not.toBeNull();
+      const restoredFileRes = await app.request(attachment.address, { headers: authHeaders() });
+      expect(restoredFileRes.status).toBe(200);
+      expect(await restoredFileRes.text()).toBe("remote-receipt-body");
+
+      // 2. When the off-site folder hangs on verify, `/files/*` and `/api/bootstrap` stay instant,
+      //    and subsequent GET/POST verify + POST restore fail fast with 422 without spawning extra workers!
+      let hangSpawns = 0;
+      setOffsiteWorkerTestHooks({
+        overlapStallMs: 60,
+        directives: { hangAccess: true },
+        onSpawn: () => {
+          hangSpawns += 1;
+        },
+      });
+
+      const hangingVerify = app.request(
+        `/api/backups/${encodeURIComponent(snap.filename)}/verify?source=offsite&computer=WorkMac`,
+        { headers: authHeaders() },
+      );
+      await vi.waitFor(() => expect(isOffsiteFolderHanging(offsiteDir)).toBe(true), {
+        timeout: 3_000,
+        interval: 15,
+      });
+      expect(hangSpawns).toBe(1);
+
+      // Local files and bootstrap stay completely responsive while verify worker is hung!
+      const [fileDuringHang, bootDuringHang] = await Promise.all([
+        app.request(attachment.address, { headers: authHeaders() }),
+        app.request("/api/bootstrap", { headers: authHeaders() }),
+      ]);
+      expect(fileDuringHang.status).toBe(200);
+      expect(bootDuringHang.status).toBe(200);
+
+      // Overlapping GET verify, POST verify, POST restore, and source=folder verify all reject immediately!
+      const startedRejectMs = Date.now();
+      const [getReject, postReject, restoreReject, folderReject] = await Promise.all([
+        app.request(
+          `/api/backups/${encodeURIComponent(snap.filename)}/verify?source=offsite&computer=WorkMac`,
+          { headers: authHeaders() },
+        ),
+        app.request(`/api/backups/${encodeURIComponent(snap.filename)}/verify`, {
+          method: "POST",
+          headers: authHeaders("application/json"),
+          body: JSON.stringify({ source: "offsite", computerName: "WorkMac" }),
+        }),
+        app.request(`/api/backups/${encodeURIComponent(snap.filename)}/restore`, {
+          method: "POST",
+          headers: authHeaders("application/json"),
+          body: JSON.stringify({ source: "offsite", computerName: "WorkMac" }),
+        }),
+        app.request(
+          `/api/backups/${encodeURIComponent(snap.filename)}/verify?source=folder&computer=WorkMac&dir=${encodeURIComponent(offsiteDir)}`,
+          { headers: authHeaders() },
+        ),
+      ]);
+      expect(Date.now() - startedRejectMs).toBeLessThan(500);
+      for (const rejected of [getReject, postReject, restoreReject, folderReject]) {
+        expect(rejected.status).toBe(422);
+        expect(await rejected.text()).toMatch(/isn't answering/i);
+      }
+      expect(hangSpawns).toBe(1);
+
+      core.close();
+      await hangingVerify;
     } finally {
       try {
         core.close();

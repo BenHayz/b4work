@@ -1,7 +1,16 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addFile,
   B4WorkCore,
@@ -10,8 +19,10 @@ import {
   deleteOlderLocalBackups,
   findFile,
   listBackups,
+  scrubSqliteStorage,
   syncBackupsToOffsiteDir,
   verifySqliteBackup,
+  withSecureDelete,
 } from "../index.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -943,5 +954,280 @@ describe("Permanent purge, history redaction, and local backup cleanup (#74)", (
     expect(
       core.conn.db.prepare("SELECT id FROM focus_sessions WHERE id = ?").get(spaceTimer.id),
     ).toBeUndefined();
+  });
+
+  it("permanently purges co-deleted subtasks trashed via Undo (Duplicate batch) without leaving orphans in Trash", () => {
+    const { space } = core.createSpace({ name: "Private", template: "project" });
+    const orig = core.createItem({ spaceId: space.id, title: "Original template task" });
+    core.createItem({ spaceId: space.id, parentId: orig.id, title: "Original child step" });
+
+    const dup = core.duplicateItem({
+      id: orig.id,
+      title: "Secret duplicate undo-purge-901",
+      includeSubtasks: true,
+    });
+    const dupSub = dup.subtasks[0];
+    if (!dupSub) throw new Error("Expected duplicated subtask");
+    const dupBatchId = core
+      .listEvents({ limit: 10 })
+      .find((e) => e.entityId === dup.item.id && e.action === "item.created")?.batchId;
+    expect(dupBatchId).toBeTruthy();
+
+    // Soft-delete the duplicated parent + subtask together via Undo (`event.undone`)
+    core.undoBatch(dupBatchId ?? "");
+    expect(
+      core
+        .listTrash({ entityType: "item" })
+        .map((e) => e.id)
+        .sort(),
+    ).toEqual([dup.item.id, dupSub.id].sort());
+
+    // Permanently purging the parent must purge its Undo-trashed subtask too!
+    const purged = core.purgeFromTrash({ entityType: "item", id: dup.item.id });
+    expect(purged.purgedSubtaskCount).toBe(1);
+    expect(core.listTrash({ entityType: "item" })).toEqual([]);
+    expect(
+      core.conn.db.prepare("SELECT id FROM items WHERE id = ?").get(dupSub.id),
+    ).toBeUndefined();
+    expect(countSecretHitsInDb(core, "undo-purge-901")).toBe(0);
+    expect(readFileSync(dbPath).includes(Buffer.from("undo-purge-901"))).toBe(false);
+  });
+
+  it("purges tainted proposals matched via proposals.based_on_item_id (including pending bulk proposals) without leaving orphaned provenance", () => {
+    const { space: spaceA } = core.createSpace({ name: "Inbox Space", template: "project" });
+    const { space: spaceB } = core.createSpace({ name: "Other Space", template: "project" });
+    core.setModuleConfig("agents", {
+      spaceId: spaceB.id,
+      enabled: true,
+      settings: { access: "ask" },
+    });
+
+    // External email-like item in Space A containing a secret
+    const mailItem = core.createItem({
+      spaceId: spaceA.id,
+      title: "Email with account-secret-9921",
+      description: "Forwarded details account-secret-9921",
+      source: "sense",
+    });
+    const survivingItem = core.createItem({
+      spaceId: spaceB.id,
+      title: "Surviving target item",
+    });
+
+    const commands = new CommandRegistry(core);
+    const execProposal = (
+      proposal: Parameters<Parameters<B4WorkCore["submitProposal"]>[1]>[0],
+      opts: Parameters<Parameters<B4WorkCore["submitProposal"]>[1]>[1],
+    ) => commands.execute(proposal.commandId, proposal.payload, opts);
+
+    // 1. Tainted proposal targeting Space B with basedOnItemId = mailItem.id and NO mention of mailItem.id in payload/result!
+    const { proposal: taintedProposal } = core.submitProposal(
+      {
+        spaceId: spaceB.id,
+        kind: "command",
+        commandId: "items.create",
+        title: "Follow up on account-secret-9921",
+        payload: { spaceId: spaceB.id, title: "Derived task quoting account-secret-9921" },
+        requestedBy: "codex",
+        basedOnItemId: mailItem.id,
+      },
+      execProposal,
+    );
+    expect(taintedProposal.tainted).toBe(true);
+    expect(taintedProposal.basedOnItemId).toBe(mailItem.id);
+
+    // 2. Pending bulk proposal with basedOnItemId = mailItem.id targeting [survivingItem.id, mailItem.id]
+    //    must be purged completely (not stripped and left behind with based_on_item_id = NULL!)
+    const { proposal: taintedBulk } = core.submitProposal(
+      {
+        spaceId: spaceB.id,
+        kind: "command",
+        commandId: "items.bulk_update",
+        title: "Bulk act on account-secret-9921",
+        payload: { ids: [survivingItem.id, mailItem.id], patch: { priority: "high" } },
+        requestedBy: "codex",
+        basedOnItemId: mailItem.id,
+      },
+      execProposal,
+    );
+    expect(taintedBulk.basedOnItemId).toBe(mailItem.id);
+
+    // 3. Unrelated pending bulk proposal WITHOUT basedOnItemId pointing to mailItem still keeps survivingItem
+    const { proposal: unrelatedBulk } = core.submitProposal(
+      {
+        spaceId: spaceB.id,
+        kind: "command",
+        commandId: "items.bulk_update",
+        title: "Unrelated priority update",
+        payload: { ids: [survivingItem.id, mailItem.id], patch: { priority: "low" } },
+        requestedBy: "codex",
+      },
+      execProposal,
+    );
+
+    core.deleteItem(mailItem.id);
+    core.purgeFromTrash({ entityType: "item", id: mailItem.id });
+
+    // Both based_on_item_id proposals and their events are completely purged!
+    expect(
+      core.conn.db.prepare("SELECT id FROM proposals WHERE id = ?").get(taintedProposal.id),
+    ).toBeUndefined();
+    expect(
+      core.conn.db.prepare("SELECT id FROM proposals WHERE id = ?").get(taintedBulk.id),
+    ).toBeUndefined();
+    expect(countSecretHitsInDb(core, "account-secret-9921")).toBe(0);
+    expect(readFileSync(dbPath).includes(Buffer.from("account-secret-9921"))).toBe(false);
+
+    // Unrelated bulk proposal survived with only mailItem.id stripped
+    const keptBulk = core.conn.db
+      .prepare("SELECT payload_json FROM proposals WHERE id = ?")
+      .get(unrelatedBulk.id) as { payload_json: string } | undefined;
+    expect(keptBulk).toBeDefined();
+    expect(JSON.parse(keptBulk?.payload_json ?? "{}")).toMatchObject({
+      ids: [survivingItem.id],
+    });
+  });
+
+  it("restores PRAGMA secure_delete after purge/redact/deletePageRevision and retries busy/failed SQLite storage scrubs cleanly", async () => {
+    const readSecureDelete = () =>
+      (core.conn.db.prepare("PRAGMA secure_delete;").get() as { secure_delete: number })
+        .secure_delete;
+
+    expect(readSecureDelete()).toBe(0);
+
+    // 1. purgeFromTrash, redactEvent, deletePageRevision, and failing calls always restore PRAGMA secure_delete
+    const activeItem = core.createItem({
+      title: "Secure delete check",
+      description: "redact-me-sec-111",
+    });
+    expect(() => core.purgeFromTrash({ entityType: "item", id: activeItem.id })).toThrow(/Trash/i);
+    expect(readSecureDelete()).toBe(0);
+
+    core.updateItem(activeItem.id, { description: "Cleaned description" });
+    const [editEv] = core.listEvents({ limit: 1 });
+    core.redactEvent(editEv?.id ?? "");
+    expect(readSecureDelete()).toBe(0);
+
+    const page = core.createPage({ title: "Rev page", contentMd: "v1" });
+    now = new Date("2026-12-26T12:10:00.000Z");
+    core.updatePage(page.id, { contentMd: "v2" });
+    const olderRev = core.listPageRevisions(page.id)[1];
+    core.deletePageRevision(page.id, olderRev?.id ?? "");
+    expect(readSecureDelete()).toBe(0);
+
+    core.deleteItem(activeItem.id);
+    core.purgeFromTrash({ entityType: "item", id: activeItem.id });
+    expect(readSecureDelete()).toBe(0);
+
+    // Custom prior PRAGMA secure_delete = FAST (2) is preserved across withSecureDelete (even on throw)
+    core.conn.db.exec("PRAGMA secure_delete = FAST;");
+    expect(readSecureDelete()).toBe(2);
+    expect(() =>
+      withSecureDelete(core.conn, () => {
+        expect(readSecureDelete()).toBe(1);
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    expect(readSecureDelete()).toBe(2);
+    core.conn.db.exec("PRAGMA secure_delete = OFF;");
+
+    // 2. When VACUUM fails (e.g. SQLITE_FULL), WAL truncation still runs in its separate try block
+    //    and schedules a single-flight retry
+    core.createItem({ title: "Wal check item", description: "wal-vacuum-fail-secret" });
+    const origExec = core.conn.db.exec.bind(core.conn.db);
+    let failNextVacuum = true;
+    const execSpy = vi.spyOn(core.conn.db, "exec").mockImplementation((sql: string) => {
+      if (failNextVacuum && sql.trim().toUpperCase().startsWith("VACUUM")) {
+        failNextVacuum = false;
+        throw new Error("database or disk is full");
+      }
+      return origExec(sql);
+    });
+    try {
+      const res = scrubSqliteStorage(core.conn, {
+        deferVacuum: false,
+        retryDelaysMs: [30, 60],
+      });
+      expect(res).toEqual({
+        vacuumed: false,
+        checkpointed: true,
+        busy: false,
+        retryScheduled: true,
+      });
+      expect(statSync(`${dbPath}-wal`).size).toBe(0);
+      await vi.waitFor(() => expect(core.conn.hasPendingScrub()).toBe(false), { timeout: 2_000 });
+    } finally {
+      execSpy.mockRestore();
+    }
+
+    // 3. When another connection holds a WAL read snapshot so wal_checkpoint(TRUNCATE) returns { busy: 1 },
+    //    scrubSqliteStorage returns promptly without waiting 5s, retries on a deferred single-flight timer,
+    //    and truncates the WAL + scrubs plaintext once the reader finishes!
+    const secretItem = core.createItem({
+      title: "Busy wal item",
+      description: "busy-wal-secret-8842",
+    });
+    core.deleteItem(secretItem.id);
+
+    const reader = new DatabaseSync(dbPath);
+    try {
+      reader.exec("BEGIN; SELECT id FROM items LIMIT 1;");
+      const startedMs = Date.now();
+      // Delete the item with secure_delete, then run scrub with short retry delays while reader holds snapshot
+      withSecureDelete(core.conn, () =>
+        core.conn.transaction(() => {
+          core.conn.db.prepare("DELETE FROM event_log WHERE entity_id = ?").run(secretItem.id);
+          core.conn.db.prepare("DELETE FROM items WHERE id = ?").run(secretItem.id);
+          core.conn.db.exec("INSERT INTO items_fts(items_fts) VALUES('optimize');");
+        }),
+      );
+      const busyRes = scrubSqliteStorage(core.conn, {
+        deferVacuum: false,
+        busyTimeoutMs: 20,
+        retryDelaysMs: [40, 40, 40, 80, 120],
+      });
+      const elapsedMs = Date.now() - startedMs;
+      expect(elapsedMs).toBeLessThan(1_000);
+      expect(busyRes.busy).toBe(true);
+      expect(busyRes.checkpointed).toBe(false);
+      expect(busyRes.retryScheduled).toBe(true);
+      expect(core.conn.hasPendingScrub()).toBe(true);
+      // Plaintext is still lingering in the un-truncated WAL while reader holds the lock
+      expect(statSync(`${dbPath}-wal`).size).toBeGreaterThan(0);
+
+      // Release the reader -> deferred single-flight retry completes VACUUM + WAL truncation!
+      reader.exec("COMMIT;");
+      await vi.waitFor(() => expect(core.conn.hasPendingScrub()).toBe(false), { timeout: 3_000 });
+      expect(statSync(`${dbPath}-wal`).size).toBe(0);
+      expect(readFileSync(dbPath).includes(Buffer.from("busy-wal-secret-8842"))).toBe(false);
+      expect(readFileSync(`${dbPath}-wal`).includes(Buffer.from("busy-wal-secret-8842"))).toBe(
+        false,
+      );
+    } finally {
+      reader.close();
+    }
+
+    // 4. deferVacuum: true skips synchronous VACUUM inline while truncating WAL immediately,
+    //    and conn.close() cancels any pending deferred scrub timer cleanly
+    const deferredCore = new B4WorkCore(join(dir, "deferred", "state.sqlite"), {
+      clock: () => now,
+    });
+    try {
+      deferredCore.createItem({ title: "Deferred scrub check" });
+      const deferredRes = scrubSqliteStorage(deferredCore.conn, {
+        deferVacuum: true,
+        deferDelayMs: 5_000,
+      });
+      expect(deferredRes).toEqual({
+        vacuumed: false,
+        checkpointed: true,
+        busy: false,
+        retryScheduled: true,
+      });
+      expect(deferredCore.conn.hasPendingScrub()).toBe(true);
+    } finally {
+      deferredCore.close();
+    }
+    expect(deferredCore.conn.hasPendingScrub()).toBe(false);
   });
 });

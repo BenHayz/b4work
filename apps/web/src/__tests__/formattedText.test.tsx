@@ -94,11 +94,27 @@ describe("formatted Markdown", () => {
       "![Relative](api/export?format=json)",
       "![Parent](../api/export?format=json)",
       `![SameOrigin](${sameOrigin})`,
+      "![Localhost](http://localhost:4310/api/export?format=json)",
+      "![SubLocal](http://app.localhost/api/export)",
+      "![OtherPort](http://127.0.0.1:9999/secret.png)",
+      "![LoopRange](http://127.1/secret.png)",
+      "![Zero](http://0.0.0.0:4310/api/export)",
+      "![Ipv6Loop](http://[::1]:4310/api/export)",
+      "![Ipv4Mapped](http://[::ffff:127.0.0.1]:4310/api/export)",
+      "![Lan10](http://10.0.0.1/img.png)",
+      "![Lan172](http://172.16.0.1/img.png)",
+      "![Lan192](https://192.168.1.50/img.png)",
+      "![LinkLocal](http://169.254.169.254/latest/meta-data/)",
+      "![Ula6](https://[fc00::1]/img.png)",
+      "![Link6](http://[fe80::1]/img.png)",
+      '<img src="http://[::1]:4310/api/export" alt="RawIpv6">',
+      "![Mdns](https://nas.local/img.png)",
       '<img src="/api/export?format=json" alt="[[Not a page]]">',
     ];
     const droppedSources = [
       '<img src="//evil.test/track.png">',
       '<img src="/\\evil.test/track.png">',
+      '<img src="http://example.com/pixel.gif">',
       '<img src="javascript:alert(1)">',
       '<img src="file:///etc/passwd">',
       '<img src="blob:http://127.0.0.1:4310/abc">',
@@ -109,11 +125,12 @@ describe("formatted Markdown", () => {
 
     const text = formatted(markdown, { linkRemoteImages: true });
 
-    // Only the genuine /files/<32hex>/<name> picture stays an <img>
+    // Only the genuine /files/<32hex>/<name> picture stays an <img>, and no blocked host becomes a link
     const imgs = [...text.querySelectorAll("img")];
     expect(imgs.map((img) => img.getAttribute("src"))).toEqual([`/files/${id}/plan.png`]);
+    expect(text.querySelectorAll("a")).toHaveLength(0);
 
-    // Every blocked internal address renders the same placeholder as a broken picture, never a fetch
+    // Every blocked internal/loopback/LAN address renders the same placeholder as a broken picture
     const notices = [...text.querySelectorAll(".picture > span")].map((el) => el.textContent);
     expect(notices).toEqual([
       "Could not load this picture",
@@ -129,6 +146,21 @@ describe("formatted Markdown", () => {
       "Could not load this picture: Relative",
       "Could not load this picture: Parent",
       "Could not load this picture: SameOrigin",
+      "Could not load this picture: Localhost",
+      "Could not load this picture: SubLocal",
+      "Could not load this picture: OtherPort",
+      "Could not load this picture: LoopRange",
+      "Could not load this picture: Zero",
+      "Could not load this picture: Ipv6Loop",
+      "Could not load this picture: Ipv4Mapped",
+      "Could not load this picture: Lan10",
+      "Could not load this picture: Lan172",
+      "Could not load this picture: Lan192",
+      "Could not load this picture: LinkLocal",
+      "Could not load this picture: Ula6",
+      "Could not load this picture: Link6",
+      "Could not load this picture: RawIpv6",
+      "Could not load this picture: Mdns",
       "Could not load this picture: [[Not a page]]",
     ]);
     // Wiki-link syntax inside a blocked picture's alt text must stay plain text
@@ -318,20 +350,44 @@ describe("text that people read", () => {
     }
   });
 
-  it("opens files beside the app, or saves those that browsers cannot show", () => {
+  it("opens files beside the app, keeps safe links, and strips relative /api/* and unsafe hrefs", () => {
     const id = "0".repeat(32);
     const text = formatted(
-      `[Offer](/files/${id}/offer.pdf), [plan](/files/${id}/plan.dwg) and [today](/today)`,
+      [
+        `[Offer](/files/${id}/offer.pdf), [plan](/files/${id}/plan.dwg),`,
+        "[section](#notes), [mail](mailto:alex@example.com), [call](tel:+1-555-0100),",
+        "[export](/api/export?format=json), [cal](/api/calendar.ics), [cap](/?capture=evil),",
+        "[today](/today), [proto](//attacker.example), [ftp](ftp://attacker.example/a),",
+        "[scheme](http:/api/export?format=json)",
+      ].join(" "),
     );
-    const links = [...text.querySelectorAll("a")];
-    expect(
-      links.map(({ textContent, target, download }) => [textContent, target, download]),
-    ).toEqual([
-      ["Offer", "_blank", ""],
-      ["plan", "", ""],
-      ["today", "", ""],
+    const clickableLinks = [...text.querySelectorAll<HTMLAnchorElement>("a[href]")];
+    expect(clickableLinks.map(({ textContent, target }) => [textContent, target])).toEqual([
+      ["Offer", "_blank"],
+      ["plan", ""],
+      ["section", ""],
+      ["mail", "_blank"],
+      ["call", "_blank"],
     ]);
-    expect(links.map((link) => link.hasAttribute("download"))).toEqual([false, true, false]);
+    expect(clickableLinks.map((link) => link.getAttribute("href"))).toEqual([
+      `/files/${id}/offer.pdf`,
+      `/files/${id}/plan.dwg`,
+      "#notes",
+      "mailto:alex@example.com",
+      "tel:+1-555-0100",
+    ]);
+    expect(clickableLinks.map((link) => link.hasAttribute("download"))).toEqual([
+      false,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    // Disallowed relative/unsafe links are unwrapped to plain text (no <a> element at all)
+    expect(text.querySelectorAll("a")).toHaveLength(5);
+    for (const label of ["export", "cal", "cap", "today", "proto", "ftp", "scheme"]) {
+      expect(text.textContent, label).toContain(label);
+    }
   });
 
   it("opens pages and links without taking that for a click on the text", () => {

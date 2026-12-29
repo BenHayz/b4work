@@ -136,7 +136,7 @@ describe("Server, MCP, and CLI Space archiving and ordering (#59)", () => {
       const ctx = await agent.use("get_space_context", { space: "Kitchen renovation" });
       expect(ctx.archived).toBe(true);
       await expect(agent.use("get_space_context", { space: "Secret diary" })).rejects.toThrow(
-        /Agents are switched off in Secret diary/i,
+        /There is no Space called "Secret diary" that agents can use/i,
       );
 
       // Proposing to archive Garden requires human approval

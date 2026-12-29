@@ -1,14 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
-  cleanLine,
-  cleanText,
   extractLinksFromTitle,
-  type FieldDefinition,
   type Item,
   type ItemLink,
   type ItemLinkInput,
   inferItemLinkKind,
-  isDateKey,
   MAX_ITEM_LINKS,
   MAX_REPEAT_BREAKS,
   MAX_REPEAT_COUNT,
@@ -22,7 +18,7 @@ import {
   validateRepeatRule,
   type WaitingOn,
 } from "@b4work/contracts";
-import { parseSpaceItemTemplates } from "@b4work/core";
+import { parseSpaceItemTemplates, validateCustomFieldValue } from "@b4work/core";
 import { z } from "zod";
 import type { AgentApi, Command } from "./api.ts";
 import { WAITING_ON } from "./describe.ts";
@@ -382,37 +378,9 @@ function toFieldValues(space: SpaceWithMeta | undefined, given: Record<string, u
         where,
       );
     }
-    return [field.key, value === null ? null : toFieldValue(field, value)];
+    return [field.key, value === null ? null : validateCustomFieldValue(field, value)];
   });
   return Object.fromEntries(entries);
-}
-
-function toFieldValue({ label, type, options }: FieldDefinition, value: unknown): unknown {
-  switch (type) {
-    case "checkbox":
-      if (typeof value === "boolean") return value;
-      throw new Error(`"${label}" is true or false.`);
-    case "number":
-      if (typeof value === "number") return value;
-      throw new Error(`"${label}" is a number.`);
-    case "rating":
-      if ([1, 2, 3, 4, 5].includes(value as number)) return value;
-      throw new Error(`"${label}" is a number from 1 to 5.`);
-    case "date":
-      if (isDateKey(value)) return value;
-      throw new Error(`"${label}" is a date, such as 2026-12-24.`);
-    case "select": {
-      const option = options.find((entry) => isNamed(entry, String(value)));
-      if (option !== undefined) return option;
-      throw notFound("option", String(value), options, ` for "${label}"`);
-    }
-    case "url":
-      if (typeof value === "string") return cleanLine(value);
-      throw new Error(`"${label}" is a text.`);
-    default:
-      if (typeof value === "string") return cleanText(value);
-      throw new Error(`"${label}" is a text.`);
-  }
 }
 
 /** Without what an agent left out. */

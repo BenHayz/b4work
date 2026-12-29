@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
   computeContentMacChunkedAsync,
+  ENCRYPTED_ATTACHMENT_FILE_RE,
   encryptAttachmentFileChunkedAtomicAsync,
   encryptBackupFileChunkedAtomicAsync,
   encryptedAttachmentFilename,
@@ -162,7 +163,27 @@ export type OffsiteWorkerRequest =
       computerName?: string;
       homeDir?: string;
       testDirectives?: OffsiteWorkerTestDirectives;
+    }
+  | {
+      op: "stage_backup";
+      rawDir: string;
+      isBrowseDir?: boolean;
+      filename: string;
+      computerName?: string | null;
+      preferredComputerName?: string | null;
+      stageDir: string;
+      includeFiles?: boolean;
+      targetFilesDir?: string;
+      existingLocalFiles?: string[];
+      homeDir?: string;
+      testDirectives?: OffsiteWorkerTestDirectives;
     };
+
+export interface OffsiteStageBackupWorkerResult {
+  stagedPath: string;
+  resolvedDir: string;
+  computerName: string | null;
+}
 
 export interface OffsiteInspectUnencryptedWorkerResult {
   unencryptedBackups: number;
@@ -1655,6 +1676,18 @@ async function handleApplyEncryption(
     );
   }
 
+  // Signal immediately once the root folder responds so concurrent status/sync callers treat a
+  // healthy directory scan and multi-second encryption run as active rather than hung on mount.
+  send({
+    type: "progress",
+    phase: "preparing",
+    copiedBackups: 0,
+    totalBackups: 0,
+    copiedFiles: 0,
+    totalFiles: 0,
+    accessible: true,
+  });
+
   // Scope `mode: "delete"` to this computer's subfolder + legacy top-level copies + shared files,
   // preserving every other computer's subfolder untouched.
   const found = await collectUnencryptedCopiesInDirAsync(
@@ -1881,6 +1914,249 @@ async function handleApplyEncryption(
   return { encryptedBackups, encryptedFiles, deletedBackups, deletedFiles, failed };
 }
 
+async function findBackupFileInDirAsync(
+  rootDir: string,
+  filename: string,
+  computerName?: string | null,
+): Promise<{ fullPath: string; computerName: string | null } | null> {
+  if (!isValidBackupFilename(filename)) return null;
+  try {
+    const rootLst = await lstat(rootDir);
+    if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+
+  let targetDir = rootDir;
+  let resolvedComputer: string | null = null;
+  if (computerName) {
+    if (!isSafeComputerSubdirName(computerName)) return null;
+    targetDir = join(rootDir, computerName);
+    try {
+      const subLst = await lstat(targetDir);
+      if (subLst.isSymbolicLink() || !subLst.isDirectory()) return null;
+    } catch {
+      return null;
+    }
+    resolvedComputer = computerName;
+  }
+
+  const fullPath = join(targetDir, filename);
+  try {
+    assertInsideRoot(resolve(rootDir), fullPath);
+    const fileLst = await lstat(fullPath);
+    if (fileLst.isSymbolicLink() || !fileLst.isFile()) return null;
+    return { fullPath, computerName: resolvedComputer };
+  } catch {
+    return null;
+  }
+}
+
+async function findBackupFileAnySubfolderAsync(
+  rootDir: string,
+  filename: string,
+  preferredComputer?: string | null,
+): Promise<{ fullPath: string; computerName: string | null } | null> {
+  if (preferredComputer) {
+    const preferred = await findBackupFileInDirAsync(rootDir, filename, preferredComputer);
+    if (preferred) return preferred;
+  }
+  const legacyRoot = await findBackupFileInDirAsync(rootDir, filename, null);
+  if (legacyRoot) return legacyRoot;
+
+  let entries: string[];
+  try {
+    entries = (await readdir(rootDir)).sort();
+  } catch {
+    return null;
+  }
+  for (const name of entries) {
+    if (!isSafeComputerSubdirName(name) || name === preferredComputer) continue;
+    const hit = await findBackupFileInDirAsync(rootDir, filename, name);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function handleStageBackup(
+  req: Extract<OffsiteWorkerRequest, { op: "stage_backup" }>,
+): Promise<OffsiteStageBackupWorkerResult> {
+  const directives = req.testDirectives;
+  if (directives?.hangAccess) {
+    return hangForever();
+  }
+  if (!isValidBackupFilename(req.filename)) {
+    throw new B4WorkError("VALIDATION", "Invalid backup filename");
+  }
+  if (req.computerName && !isSafeComputerSubdirName(req.computerName)) {
+    throw new B4WorkError("VALIDATION", "Invalid computer folder name");
+  }
+
+  const home = resolve(req.homeDir ?? homedir());
+  let safeDir: string;
+  if (req.isBrowseDir) {
+    const trimmed = req.rawDir.trim();
+    if (trimmed) {
+      const expanded =
+        trimmed === "~"
+          ? home
+          : trimmed.startsWith("~/") || trimmed.startsWith(`~${sep}`)
+            ? join(home, trimmed.slice(2))
+            : trimmed;
+      if (expanded.startsWith(sep)) {
+        await ensureCloudMountRootExistsAsync(resolve(expanded), home);
+      }
+    }
+    safeDir = resolveSafeBackupBrowseDir(req.rawDir, req.homeDir);
+  } else {
+    safeDir = resolve(req.rawDir);
+    await ensureCloudMountRootExistsAsync(safeDir, home);
+    try {
+      const lst = await lstat(safeDir);
+      if (lst.isSymbolicLink() || !lst.isDirectory()) {
+        throw new B4WorkError("NOT_FOUND", `Backup not found: ${req.filename}`);
+      }
+    } catch (err) {
+      if (err instanceof B4WorkError) throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        throw new B4WorkError("NOT_FOUND", `Backup not found: ${req.filename}`);
+      }
+      throw translateFolderFsError(err, safeDir, "read");
+    }
+  }
+
+  const found =
+    req.computerName !== undefined
+      ? await findBackupFileInDirAsync(safeDir, req.filename, req.computerName || null)
+      : await findBackupFileAnySubfolderAsync(safeDir, req.filename, req.preferredComputerName);
+  if (!found) {
+    throw new B4WorkError("NOT_FOUND", `Backup not found: ${req.filename}`);
+  }
+
+  const chunkBytes = directives?.chunkBytes ?? DEFAULT_COPY_CHUNK_BYTES;
+  const emitStageProgress = (
+    phase: "backups" | "files",
+    copiedBackups: number,
+    totalBackups: number,
+    copiedFiles: number,
+    totalFiles: number,
+  ) => {
+    send({
+      type: "progress",
+      phase,
+      copiedBackups,
+      totalBackups,
+      copiedFiles,
+      totalFiles,
+      accessible: true,
+    });
+  };
+
+  emitStageProgress("backups", 0, 1, 0, 0);
+  if (directives?.backupCopyDelayMs) {
+    await sleep(directives.backupCopyDelayMs);
+  }
+
+  const stagedPath = join(req.stageDir, req.filename);
+  assertInsideRoot(resolve(req.stageDir), stagedPath);
+  await copyFileChunkedAtomicAsync(found.fullPath, stagedPath, {
+    chunkBytes,
+    onChunk: () => emitStageProgress("backups", 0, 1, 0, 0),
+  });
+  emitStageProgress("backups", 1, 1, 0, 0);
+
+  if (req.includeFiles) {
+    const resolvedRoot = resolve(safeDir);
+    const parentOfFound = dirname(found.fullPath);
+    const grandparentOfFound = dirname(parentOfFound);
+    const rawCandidates = [join(parentOfFound, "files"), join(grandparentOfFound, "files")];
+    const seenCandidates = new Set<string>();
+    const targetFilesReal = req.targetFilesDir
+      ? await realpath(req.targetFilesDir).catch(() => resolve(req.targetFilesDir as string))
+      : null;
+    const existingLocalSet = new Set(req.existingLocalFiles ?? []);
+    const maxPlainFileBytes = directives?.maxFileBytes ?? MAX_STORED_FILE_BYTES;
+    const maxEncryptedFileBytes = maxPlainFileBytes + 2 * 1024 * 1024;
+
+    for (const candidate of rawCandidates) {
+      const resolvedCandidate = resolve(candidate);
+      if (seenCandidates.has(resolvedCandidate)) continue;
+      seenCandidates.add(resolvedCandidate);
+      try {
+        assertInsideRoot(resolvedRoot, resolvedCandidate);
+      } catch {
+        continue;
+      }
+      let candLst: Awaited<ReturnType<typeof lstat>>;
+      try {
+        candLst = await lstat(resolvedCandidate);
+      } catch {
+        continue;
+      }
+      if (candLst.isSymbolicLink() || !candLst.isDirectory()) continue;
+      if (targetFilesReal) {
+        const candReal = await realpath(resolvedCandidate).catch(() => resolvedCandidate);
+        if (candReal === targetFilesReal) continue;
+      }
+
+      let entries: string[];
+      try {
+        entries = await readdir(resolvedCandidate);
+      } catch {
+        continue;
+      }
+      const filesToStage = entries.filter(
+        (name) =>
+          (STORED_FILE_NAME_RE.test(name) && !existingLocalSet.has(name)) ||
+          ENCRYPTED_ATTACHMENT_FILE_RE.test(name),
+      );
+      if (filesToStage.length > 0) {
+        const stagedFilesDir = join(req.stageDir, "files");
+        await mkdir(stagedFilesDir, { recursive: true, mode: 0o700 });
+        let stagedFiles = 0;
+        for (let i = 0; i < filesToStage.length; i += 1) {
+          const name = filesToStage[i];
+          if (!name) continue;
+          if (directives?.stallOnFileIndex === i) {
+            return hangForever();
+          }
+          if (directives?.fileCopyDelayMs) {
+            await sleep(directives.fileCopyDelayMs);
+          }
+          const srcFile = join(resolvedCandidate, name);
+          try {
+            assertInsideRoot(resolvedCandidate, srcFile);
+            const flst = await lstat(srcFile);
+            if (flst.isSymbolicLink() || !flst.isFile()) continue;
+            const maxAllowed = ENCRYPTED_ATTACHMENT_FILE_RE.test(name)
+              ? maxEncryptedFileBytes
+              : maxPlainFileBytes;
+            if (flst.size > maxAllowed) continue;
+            const dstFile = join(stagedFilesDir, name);
+            assertInsideRoot(resolve(stagedFilesDir), dstFile);
+            await copyFileChunkedAtomicAsync(srcFile, dstFile, {
+              chunkBytes,
+              onChunk: () => emitStageProgress("files", 1, 1, stagedFiles, filesToStage.length),
+            });
+            stagedFiles += 1;
+            emitStageProgress("files", 1, 1, stagedFiles, filesToStage.length);
+          } catch {
+            // Skip unreadable/vanished entries cleanly; restore.ts flags any missing referenced files.
+          }
+        }
+      }
+      break;
+    }
+  }
+
+  return {
+    stagedPath,
+    resolvedDir: safeDir,
+    computerName: found.computerName,
+  };
+}
+
 async function runRequest(req: OffsiteWorkerRequest): Promise<void> {
   try {
     let data: unknown;
@@ -1902,6 +2178,9 @@ async function runRequest(req: OffsiteWorkerRequest): Promise<void> {
         break;
       case "apply_encryption":
         data = await handleApplyEncryption(req);
+        break;
+      case "stage_backup":
+        data = await handleStageBackup(req);
         break;
       default:
         throw new B4WorkError("VALIDATION", "Unknown off-site backup worker operation");
@@ -1932,4 +2211,9 @@ process.once("message", (msg: OffsiteWorkerRequest) => {
 });
 
 // Signal parent only after Node and this module have booted, so startup cost doesn't skew short test timeouts.
-send({ type: "ready" });
+const testBootDelayMs = Number(process.env.B4WORK_TEST_WORKER_BOOT_DELAY_MS ?? "0");
+if (Number.isFinite(testBootDelayMs) && testBootDelayMs > 0) {
+  setTimeout(() => send({ type: "ready" }), Math.min(testBootDelayMs, 5_000));
+} else {
+  send({ type: "ready" });
+}
