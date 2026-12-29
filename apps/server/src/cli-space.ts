@@ -4,6 +4,7 @@ import {
   type Item,
   type ProjectSummary,
   type ProjectsOverviewResponse,
+  type Space,
   type SpaceOverview,
   type SpaceWithMeta,
 } from "@b4work/contracts";
@@ -30,6 +31,8 @@ export interface SpaceCommandArgs extends CliConnectionArgs {
   targetDate?: string;
   /** Remove any target date from the Space. */
   clearTargetDate?: boolean;
+  archive?: boolean;
+  unarchive?: boolean;
   json?: boolean;
 }
 
@@ -41,11 +44,27 @@ export interface ProjectsCommandArgs extends CliConnectionArgs {
   json?: boolean;
 }
 
-/** Shows how a Space is doing, and what is next in it — or updates its target date. */
+/** Shows how a Space is doing, and what is next in it (or updates its target date / archive state). */
 export function runSpaceCommand(args: SpaceCommandArgs): Promise<number> {
   return runWithCliApi(args, async (api) => {
+    if (args.archive && args.unarchive) {
+      throw new Error("Choose either --archive or --unarchive, not both.");
+    }
     const { spaces } = await api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces");
     const spaceId = findSpaceId(spaces, args.space);
+    if (args.targetDate !== undefined && args.clearTargetDate) {
+      throw new Error("Use either --target-date or --clear-target-date, not both.");
+    }
+    if (args.archive || args.unarchive) {
+      const archivedAt = args.archive ? new Date().toISOString() : null;
+      const { space } = await api.patch<{ space: Space }>(`/api/spaces/${spaceId}`, {
+        archivedAt,
+      });
+      if (args.targetDate === undefined && !args.clearTargetDate) {
+        if (args.json) return toJson({ source: api.source, space });
+        return `${args.archive ? "Archived" : "Unarchived"} the Space "${space.name}"\n`;
+      }
+    }
     if (args.targetDate !== undefined || args.clearTargetDate) {
       const nextTarget = args.clearTargetDate ? null : (args.targetDate ?? null);
       await api.patch(`/api/spaces/${spaceId}`, { targetDate: nextTarget });
@@ -76,25 +95,19 @@ function sortProjects(
   sortBy: ProjectsSortBy,
 ): ProjectSummary[] {
   const list = [...projects];
+  if (sortBy === "target") {
+    // The server already orders by target date first, then the user's Space order.
+    return list;
+  }
   if (sortBy === "name") {
     return list.sort((a, b) => a.space.name.localeCompare(b.space.name));
   }
-  if (sortBy === "activity") {
-    return list.sort((a, b) => {
-      const aTs = a.lastActivityAt ?? "";
-      const bTs = b.lastActivityAt ?? "";
-      if (aTs !== bTs) return aTs.localeCompare(bTs);
-      return a.space.name.localeCompare(b.space.name);
-    });
-  }
+  const indexById = new Map(projects.map((p, idx) => [p.space.id, idx]));
   return list.sort((a, b) => {
-    const aHas = a.targetDate !== null ? 0 : 1;
-    const bHas = b.targetDate !== null ? 0 : 1;
-    if (aHas !== bHas) return aHas - bHas;
-    if (a.targetDate && b.targetDate && a.targetDate !== b.targetDate) {
-      return a.targetDate.localeCompare(b.targetDate);
-    }
-    return a.space.name.localeCompare(b.space.name);
+    const aTs = a.lastActivityAt ?? "";
+    const bTs = b.lastActivityAt ?? "";
+    if (aTs !== bTs) return aTs.localeCompare(bTs);
+    return (indexById.get(a.space.id) ?? 0) - (indexById.get(b.space.id) ?? 0);
   });
 }
 
@@ -163,8 +176,9 @@ function describeOverview(overview: SpaceOverview): string {
     .filter(({ items }) => items > 0)
     .map(({ name, items }) => `${name} ${items}`);
   const instructions = overview.agentInstructions?.replace(/\s+/g, " ").trim() ?? "";
+  const title = space.archivedAt ? `${space.name} (archived)` : space.name;
   return [
-    `${space.name}, ${formatHumanDateKey(todayKey)}`,
+    `${title}, ${formatHumanDateKey(todayKey)}`,
     ...(description ? [description] : []),
     ...(targetLine ? [targetLine] : []),
     "",

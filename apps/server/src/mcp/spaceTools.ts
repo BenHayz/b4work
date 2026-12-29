@@ -356,7 +356,12 @@ export async function readBriefing(api: AgentApi, week?: ReviewedWeek, agentId?:
       title: cleanLine(pin.title),
       partOf: pin.entityType === "item" && pin.parentTitle ? cleanLine(pin.parentTitle) : undefined,
     })),
-    spaces: names.spaces.map((space) => describeSpace(space, names)),
+    spaces: names.spaces
+      .filter(({ space }) => space.archivedAt === null)
+      .map((space) => describeSpace(space, names)),
+    archivedSpaces: names.spaces
+      .filter(({ space }) => space.archivedAt !== null)
+      .map(({ space }) => cleanLine(names.spaceName(space.id) ?? space.name)),
     labels: names.labelsFor(undefined).map((label) => cleanLine(label.name)),
     views: bootstrap.smartViews?.map((view) => cleanLine(view.name)),
   };

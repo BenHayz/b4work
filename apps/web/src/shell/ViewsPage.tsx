@@ -227,10 +227,16 @@ export function ViewsPage(props: {
     [bootstrap.labels],
   );
 
-  const canceledStatusIds = useMemo(() => {
+  const closedStatuses = useMemo(() => {
     const statuses = bootstrap.spaces.flatMap((space) => space.statuses);
-    return new Set(statuses.filter((st) => st.group === "canceled").map((st) => st.id));
+    return {
+      doneStatusIds: new Set(statuses.filter((st) => st.group === "done").map((st) => st.id)),
+      canceledStatusIds: new Set(
+        statuses.filter((st) => st.group === "canceled").map((st) => st.id),
+      ),
+    };
   }, [bootstrap.spaces]);
+  const { canceledStatusIds } = closedStatuses;
 
   const text = searchText.trim().toLowerCase();
   const matching = useMemo(
@@ -253,15 +259,15 @@ export function ViewsPage(props: {
       none: () => [{ key: "all", label: "", color: "", matches: () => true }],
       person: () => byPerson(matching),
       space: () => bySpace(bootstrap.spaces),
-      priority: byPriority,
-      waitingOn: byWaitingOn,
-      due: () => byDueDate(todayKey),
+      priority: () => byPriority(closedStatuses),
+      waitingOn: () => byWaitingOn(closedStatuses),
+      due: () => byDueDate(todayKey, closedStatuses),
     };
     const sorted = sort ? sortItems(matching, sort) : matching;
     return splitIntoSections(sorted, rules[effectiveGrouping]()).filter(
       ({ items }) => items.length > 0,
     );
-  }, [matching, sort, effectiveGrouping, bootstrap.spaces, todayKey]);
+  }, [matching, sort, effectiveGrouping, bootstrap.spaces, todayKey, closedStatuses]);
   const visibleItems = useMemo(() => sections.flatMap((section) => section.items), [sections]);
   const visibleItemIds = useMemo(() => visibleItems.map((item) => item.id), [visibleItems]);
   const places = useMemo(() => placesInLongList(visibleItems), [visibleItems]);

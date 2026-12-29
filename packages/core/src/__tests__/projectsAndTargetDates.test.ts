@@ -361,4 +361,50 @@ describe("project target dates, all-projects overview, and quiet projects (#120)
       ).toEqual(["Kitchen renovation"]);
     });
   });
+
+  it("excludes archived Spaces from active Projects overview, Today, Weekly review, and global .ics, and follows Space order", () => {
+    const { space: zebra } = core.createSpace({
+      name: "Zebra project",
+      template: "project",
+    });
+    const { space: alpha } = core.createSpace({
+      name: "Alpha project",
+      template: "project",
+    });
+    const { space: soon } = core.createSpace({
+      name: "Quick launch",
+      template: "project",
+      targetDate: "2026-12-30",
+    });
+    core.createItem({ spaceId: soon.id, title: "Ship release" });
+
+    // Reorder undated Spaces: Zebra before Alpha (reversing alphabetical)
+    core.reorderSpaces({ spaceIds: [zebra.id, alpha.id, soon.id] });
+    expect(core.listProjectsOverview({ dateKey: "2026-12-26" }).map((p) => p.space.name)).toEqual([
+      "Quick launch",
+      "Zebra project",
+      "Alpha project",
+    ]);
+
+    // Archiving Quick launch hides it from Projects overview, Today upcoming projects, global .ics, and quiet projects
+    core.updateSpace(soon.id, { archivedAt: now.toISOString() });
+    expect(core.listProjectsOverview({ dateKey: "2026-12-26" }).map((p) => p.space.name)).toEqual([
+      "Zebra project",
+      "Alpha project",
+    ]);
+    expect(core.getTodaySummary("2026-12-26").upcomingProjects ?? []).toEqual([]);
+    const ics = core.exportCalendarIcs({ now });
+    expect(ics).not.toContain(`UID:b4work-space-target-${soon.id}@local`);
+
+    now = at("2027-01-16");
+    expect(core.getWeeklyReview({ date: "2027-01-16" }).quietProjects).toEqual([]);
+
+    // Unarchiving brings it back cleanly
+    core.updateSpace(soon.id, { archivedAt: null });
+    expect(core.listProjectsOverview({ dateKey: "2027-01-16" }).map((p) => p.space.name)).toEqual([
+      "Quick launch",
+      "Zebra project",
+      "Alpha project",
+    ]);
+  });
 });

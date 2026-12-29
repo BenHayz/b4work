@@ -113,7 +113,7 @@ export function listProjectsOverview(
 ): ProjectSummary[] {
   const dateKey = options.dateKey ?? ctx.todayDateKey();
   const includeAllSpaces = options.includeAllSpaces === true;
-  const allSpaces = listSpaces(ctx).filter(
+  const allSpaces = listSpaces(ctx, { includeArchived: false }).filter(
     (space) =>
       isSpaceVisible(space.id, options.agentSpaceScope) &&
       (includeAllSpaces || isProjectSpace(space)),
@@ -343,6 +343,7 @@ export function listProjectsOverview(
     };
   });
 
+  const orderBySpace = new Map(allSpaces.map((space, idx) => [space.id, idx]));
   summaries.sort((a, b) => {
     const aHas = a.targetDate !== null ? 0 : 1;
     const bHas = b.targetDate !== null ? 0 : 1;
@@ -350,6 +351,9 @@ export function listProjectsOverview(
     if (a.targetDate && b.targetDate && a.targetDate !== b.targetDate) {
       return a.targetDate.localeCompare(b.targetDate);
     }
+    const aPos = orderBySpace.get(a.space.id) ?? 0;
+    const bPos = orderBySpace.get(b.space.id) ?? 0;
+    if (aPos !== bPos) return aPos - bPos;
     return compareNames(a.space.name, b.space.name) || a.space.id.localeCompare(b.space.id);
   });
 
@@ -396,7 +400,9 @@ export function listQuietProjects(
   todayKey: string,
   options: { agentSpaceScope?: AgentSpaceScope } = {},
 ): QuietProject[] {
-  const spacesById = new Map(listSpaces(ctx).map((space) => [space.id, space]));
+  const spacesById = new Map(
+    listSpaces(ctx, { includeArchived: false }).map((space) => [space.id, space]),
+  );
   const projects = listProjectsOverview(ctx, {
     dateKey: todayKey,
     includeAllSpaces: false,

@@ -137,6 +137,8 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
       options: {
         "--target-date YYYY-MM-DD": "Set the day a project should be done",
         "--clear-target-date": "Remove the project's target date",
+        "--archive": "Put this Space away (keeps its work in Metrics and search)",
+        "--unarchive": "Bring an archived Space back to the sidebar",
         ...JSON_OUTPUT,
       },
     },

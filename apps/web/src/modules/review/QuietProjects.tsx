@@ -7,7 +7,7 @@ import {
 import { countOf } from "@b4work/contracts/words";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CalendarCheck, Compass, Trash2 } from "lucide-react";
+import { Archive, CalendarCheck, Compass } from "lucide-react";
 import { useState } from "react";
 import { api } from "../../lib/api.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
@@ -48,6 +48,20 @@ export function QuietProjects(props: {
         void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
         void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
         return `Left “${project.spaceName}” as it is`;
+      },
+    });
+  }
+
+  function archiveProject(project: QuietProject) {
+    leaveChange.mutate({
+      topic: `space:${project.spaceId}:archive`,
+      run: async (batch) => {
+        await api.updateSpace(project.spaceId, { archivedAt: new Date().toISOString() }, batch);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.weeklyReviewPrefix });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.spacesPrefix });
+        return `Archived the Space “${project.spaceName}”`;
       },
     });
   }
@@ -112,11 +126,11 @@ export function QuietProjects(props: {
                     <button
                       type="button"
                       aria-label={`Put away "${project.spaceName}"`}
-                      title="Move this project to the trash"
+                      title="Archive or delete this project"
                       onClick={() => setDeletingProject(project)}
                       className={QUIET_BUTTON}
                     >
-                      <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                      <Archive aria-hidden="true" className="h-3.5 w-3.5" />
                       Put away...
                     </button>
                   </div>
@@ -168,11 +182,17 @@ export function QuietProjects(props: {
       {deletingProject && (
         <DeleteSpaceDialog
           space={{ id: deletingProject.spaceId, name: deletingProject.spaceName }}
+          onArchive={() => {
+            const target = deletingProject;
+            setDeletingProject(null);
+            archiveProject(target);
+          }}
           onDeleted={() => {
             setDeletingProject(null);
             void queryClient.invalidateQueries({ queryKey: queryKeys.weeklyReviewPrefix });
             void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
             void queryClient.invalidateQueries({ queryKey: queryKeys.projectsPrefix });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.spacesPrefix });
           }}
           onClose={() => setDeletingProject(null)}
         />

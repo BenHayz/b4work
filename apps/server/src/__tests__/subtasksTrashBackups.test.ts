@@ -316,6 +316,8 @@ describe("HTTP routes for subtasks cascades, Trash restore, and Backup deletion"
         externalLinkedPages: [
           { spaceId: newFlat.space.id, spaceName: "New flat", pageCount: 1, itemCount: 1 },
         ],
+        completedItemsCount: 0,
+        focusMinutes: 0,
       });
     } finally {
       core.close();

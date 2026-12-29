@@ -137,7 +137,7 @@ describe("What agents ask approval for", () => {
     ).toEqual([
       ["Launch", "active", "2027-01-02", 1],
       ["Spring", "upcoming", "2027-03-14", 0],
-      ["Texts", "completed", "2026-12-20", 0],
+      ["Texts", "completed", "2026-12-20", 1],
     ]);
     const { space, statuses } = core.listSpacesWithMeta().find((s) => s.space.id === spaceId) ?? {};
     expect(space?.description).toBe("example.com");
@@ -204,6 +204,77 @@ describe("What agents ask approval for", () => {
       "Error: These items are in several Spaces. Ask for each Space on its own.",
     );
     expect(core.listProposals()).toEqual([]);
+  });
+
+  it("refuses requests that cannot run before queueing them for approval, without changing data (#18)", async () => {
+    core.createLabel({ spaceId, name: "Bug", color: "#ef4444" });
+    core.createFieldDefinition({ spaceId, label: "Effort", type: "number" });
+    const doneCycle = core.createCycle({
+      spaceId,
+      name: "Old sprint",
+      startDate: "2026-12-01",
+      endDate: "2026-12-10",
+    });
+    core.finishCycle(doneCycle.id, {});
+    core.createCycle({
+      spaceId,
+      name: "Active sprint",
+      startDate: "2026-12-20",
+      endDate: "2027-01-03",
+    });
+    const item = core.createItem({ spaceId, title: "Write tests" });
+    const otherItem = core.createItem({ spaceId, title: "Deploy" });
+    core.updateItem(item.id, { blockedByIds: [otherItem.id] });
+
+    const fail = (action: string, input: object) =>
+      agent.fail("propose_action", { action, input, title: "Please" });
+
+    // Cycle ending before start
+    expect(
+      await fail("create_cycle", {
+        space: "Website",
+        name: "Backwards",
+        from: "2026-12-28",
+        to: "2026-12-21",
+      }),
+    ).toBe("Error: A cycle can't end before it starts");
+
+    // Duplicate label in the same Space
+    expect(await fail("create_label", { space: "Website", name: "Bug" })).toBe(
+      'Error: There is already a label "Bug"',
+    );
+
+    // Duplicate custom field in the same Space
+    expect(await fail("create_field", { space: "Website", name: "Effort", type: "number" })).toBe(
+      'Error: There is already a field "Effort"',
+    );
+
+    // Circular blocker dependency
+    expect(await fail("update_item", { itemIds: [otherItem.id], blockedBy: [item.id] })).toMatch(
+      /circular|itself|block/i,
+    );
+
+    // Finishing a cycle and moving open items into an already-finished cycle
+    expect(
+      await fail("finish_cycle", { cycle: "Active sprint", moveOpenItemsTo: "Old sprint" }),
+    ).toBe(
+      'Error: Items can\'t move to "Old sprint". Choose a cycle of the same Space that is running or still to come.',
+    );
+
+    // Nothing was queued and no data changed
+    expect(core.listProposals()).toEqual([]);
+    expect(
+      core
+        .listCycles({ spaceId, includeCompleted: true })
+        .map((c) => c.name)
+        .sort(),
+    ).toEqual(["Active sprint", "Old sprint"]);
+
+    // A valid request is accepted and still does not take effect until approved
+    const ok = await ask("create_label", { space: "Website", name: "Feature" }, "Add Feature");
+    expect(ok).toMatchObject({ status: "waiting" });
+    expect(core.listLabels({ spaceId }).map((l) => l.name)).toEqual(["Bug"]);
+    expect(core.listProposals({ status: "pending" })).toHaveLength(1);
   });
 
   it("does at once what the user allows without being asked, unless it comes from outside", async () => {

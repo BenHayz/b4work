@@ -110,6 +110,7 @@ import type {
   ReminderSettings,
   RemoveSampleResult,
   ReorderItemsInput,
+  ReorderSpacesInput,
   ReplyToItemInput,
   ReplyToItemResult,
   RestoreTrashInput,
@@ -191,7 +192,7 @@ export interface ListItemsParams {
   /** The first characters of an ID, at least six */
   idPrefix?: string;
   spaceId?: string | null;
-  cycleId?: string | null;
+  cycleId?: string | null | readonly string[];
   labelId?: string | readonly string[];
   statusId?: readonly string[];
   statusGroup?: StatusGroup | readonly StatusGroup[];
@@ -561,6 +562,13 @@ export const api = {
     );
   },
 
+  reorderSpaces: (input: ReorderSpacesInput, options?: { batchId?: string }) =>
+    apiFetch<{ spaces: Space[] }>("/api/spaces/reorder", {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
+    }),
+
   getSpaceDeleteInfo: (id: string) =>
     apiFetch<SpaceDeleteInfo>(`/api/spaces/${encodeURIComponent(id)}/delete-info`),
 
@@ -644,7 +652,12 @@ export const api = {
     fallbackStatusId: string,
     options?: { batchId?: string },
   ) =>
-    apiFetch<{ deleted: boolean; batchId?: string }>(
+    apiFetch<{
+      deleted: boolean;
+      batchId?: string;
+      affectedSavedViewCount?: number;
+      affectedSavedViewNames?: string[];
+    }>(
       `/api/spaces/${spaceId}/statuses/${id}?fallbackStatusId=${encodeURIComponent(fallbackStatusId)}`,
       { method: "DELETE", headers: batchHeaders(options) },
     ),
@@ -758,13 +771,16 @@ export const api = {
     }),
 
   deleteLabel: (id: string, options?: { batchId?: string }) =>
-    apiFetch<{ deleted: boolean; batchId?: string; affectedItemCount?: number }>(
-      `/api/labels/${encodeURIComponent(id)}`,
-      {
-        method: "DELETE",
-        headers: batchHeaders(options),
-      },
-    ),
+    apiFetch<{
+      deleted: boolean;
+      batchId?: string;
+      affectedItemCount?: number;
+      affectedSavedViewCount?: number;
+      affectedSavedViewNames?: string[];
+    }>(`/api/labels/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: batchHeaders(options),
+    }),
 
   mergeLabels: (input: MergeLabelsInput, options?: { batchId?: string }) =>
     apiFetch<MergeLabelsResult>("/api/labels/merge", {
@@ -804,6 +820,7 @@ export const api = {
     apiFetch<{
       item: Item;
       subtasks: Item[];
+      subtaskCounts?: Record<string, SubtaskCount>;
       parent: Item | null;
       blockedBy?: Item[];
       blocking?: Item[];
@@ -921,6 +938,7 @@ export const api = {
       endedRepeat?: boolean;
       endedRepeatCount?: number;
       openSubtaskIds?: string[];
+      lastOccurrence?: boolean;
     }>(
       `/api/items/${id}`,
       {
@@ -939,6 +957,7 @@ export const api = {
       endedRepeat?: boolean;
       endedRepeatCount?: number;
       openSubtaskIds?: string[];
+      lastOccurrence?: boolean;
     }>("/api/items/reorder", {
       method: "POST",
       headers: batchHeaders(options),

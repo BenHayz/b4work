@@ -1,5 +1,6 @@
 import type { BootstrapPayload } from "@b4work/contracts";
 import {
+  Archive,
   CalendarCheck,
   CircleHelp,
   Filter,
@@ -14,6 +15,7 @@ import { getWebModule } from "../modules/registry.ts";
 import { SETTINGS_SECTIONS } from "../settings/sections.ts";
 import { spaceSettingsPath, spaceSettingsSections } from "../space-settings/sections.ts";
 import { isModuleOn } from "./modules.ts";
+import { activeSpaces, archivedSpaces } from "./spaces.ts";
 
 /** Somewhere to go that is there for everyone, or a Space. */
 export interface Place {
@@ -64,7 +66,9 @@ export function listPlaces(bootstrap: BootstrapPayload): Place[] {
       },
     ];
   });
-  const spaces = bootstrap.spaces.map(
+  const openSpaces = activeSpaces(bootstrap.spaces);
+  const putAwaySpaces = archivedSpaces(bootstrap.spaces);
+  const spaces = openSpaces.map(
     ({ space, itemCount }, index): Place => ({
       id: `space:${space.id}`,
       name: space.name,
@@ -76,7 +80,18 @@ export function listPlaces(bootstrap: BootstrapPayload): Place[] {
       words: "space project",
     }),
   );
-  const spaceSettings = bootstrap.spaces.flatMap((entry) =>
+  const archivedSpacePlaces = putAwaySpaces.map(
+    ({ space }): Place => ({
+      id: `space:${space.id}`,
+      name: space.name,
+      partOf: "Archived Spaces",
+      path: `/s/${space.slug}`,
+      color: space.color,
+      words: "space project archived",
+      isMinor: true,
+    }),
+  );
+  const spaceSettings = openSpaces.flatMap((entry) =>
     spaceSettingsSections(entry).map(
       ({ id, label, icon }): Place => ({
         id: `space:${entry.space.id}:${id}`,
@@ -119,6 +134,19 @@ export function listPlaces(bootstrap: BootstrapPayload): Place[] {
     },
     ...(isModuleOn(bootstrap, "today") ? [review] : []),
     ...spaces,
+    ...(putAwaySpaces.length > 0
+      ? [
+          {
+            id: "archived-spaces",
+            name: "Archived Spaces",
+            path: "/spaces/archived",
+            icon: Archive,
+            count: putAwaySpaces.length,
+            words: "archived spaces put away finished projects",
+          } satisfies Place,
+        ]
+      : []),
+    ...archivedSpacePlaces,
     {
       id: "settings",
       name: "Settings",

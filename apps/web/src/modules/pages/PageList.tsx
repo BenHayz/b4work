@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { api } from "../../lib/api.ts";
 import { shortMoment } from "../../lib/date.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { pickableSpaces } from "../../lib/spaces.ts";
 import { useSettled } from "../../lib/useSettled.ts";
 import { Bidi } from "../../ui/BidiText.tsx";
 import { QUIET_BUTTON } from "../../ui/buttonStyles.ts";
@@ -138,12 +139,14 @@ export function PageList(props: {
                       checked: filter.spaceId === null,
                       onSelect: showOnly({ spaceId: null }),
                     },
-                    ...spaces.map(({ space: { id, name, color } }) => ({
-                      label: name,
-                      color,
-                      checked: filter.spaceId === id,
-                      onSelect: showOnly({ spaceId: id }),
-                    })),
+                    ...pickableSpaces(spaces, filter.spaceId).map(
+                      ({ space: { id, name, color, archivedAt } }) => ({
+                        label: archivedAt ? `${name} (archived)` : name,
+                        color,
+                        checked: filter.spaceId === id,
+                        onSelect: showOnly({ spaceId: id }),
+                      }),
+                    ),
                   ]
                 : [],
             },

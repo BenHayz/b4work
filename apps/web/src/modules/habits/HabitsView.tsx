@@ -8,6 +8,7 @@ import { api } from "../../lib/api.ts";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { isModuleOn } from "../../lib/modules.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import { useUndoableChange } from "../../lib/useUndoableChange.ts";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../../ui/buttonStyles.ts";
 import { LoadError } from "../../ui/LoadError.tsx";
@@ -54,7 +55,7 @@ export function HabitsScreen(props: {
   });
   const habits = data?.habits.filter(({ habit }) => !habit.archivedAt) ?? [];
   const archived = data?.habits.filter(({ habit }) => habit.archivedAt) ?? [];
-  const spaces = props.spaces.filter((entry) => isModuleOn(entry, "habits"));
+  const spaces = activeSpaces(props.spaces).filter((entry) => isModuleOn(entry, "habits"));
 
   function startNew(idea = { title: "", targetPerWeek: 7 }) {
     const used = new Set(habits.map(({ habit }) => habit.color));

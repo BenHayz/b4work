@@ -1374,7 +1374,7 @@ export function exportVaultMirror(
   // Write B4Work-owned index file (NEVER overwrites a project's README.md!)
   if (!dryRun && !onlySet) {
     const projectTargets = spaces
-      .filter((entry) => isProjectSpace(entry.space))
+      .filter((entry) => entry.space.archivedAt === null && isProjectSpace(entry.space))
       .flatMap((entry) => {
         const targetDate = readSpaceTargetDate(entry.space.settings);
         return targetDate

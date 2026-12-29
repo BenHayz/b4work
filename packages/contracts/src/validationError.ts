@@ -62,6 +62,12 @@ const FIELD_LABELS: Record<string, string> = {
   commandId: "Action",
   token: "Token",
   code: "Sign-in code",
+  frequency: "Repeat frequency",
+  interval: "Repeat interval",
+  weekdays: "Repeat days",
+  until: "The repeat end date",
+  count: "The number of times",
+  breaks: "Repeat breaks",
 };
 
 const DATE_FIELDS = new Set([
@@ -78,6 +84,7 @@ const DATE_FIELDS = new Set([
   "dueAfter",
   "from",
   "to",
+  "until",
 ]);
 
 const RAW_ZOD_MESSAGE_RE =

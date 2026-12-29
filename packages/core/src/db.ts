@@ -1514,6 +1514,81 @@ const MIGRATIONS: readonly Migration[] = [
         ON standing_orders(enabled, command_id, space_id, actor_id);
     `,
   },
+  {
+    id: 24,
+    namespace: "core",
+    name: "item_sibling_position",
+    // Subtasks keep their own checklist order (sibling_position), separate from board column
+    // position, so ticking, unticking, or changing a subtask's status never moves it in its
+    // checklist. Existing subtasks are ordered by the order in which they were added.
+    sql: `
+      ALTER TABLE items ADD COLUMN sibling_position TEXT;
+      CREATE INDEX IF NOT EXISTS idx_items_parent_sibling_pos
+        ON items(parent_id, sibling_position)
+        WHERE deleted_at IS NULL AND parent_id IS NOT NULL;
+    `,
+    run: (db) => {
+      const parentRows = db
+        .prepare("SELECT DISTINCT parent_id FROM items WHERE parent_id IS NOT NULL")
+        .all() as Array<{ parent_id: string }>;
+      const selectChildren = db.prepare(
+        `SELECT id
+         FROM items
+         WHERE parent_id = ?
+         ORDER BY created_at ASC, rowid ASC`,
+      );
+      const updateSiblingPos = db.prepare("UPDATE items SET sibling_position = ? WHERE id = ?");
+      for (const { parent_id } of parentRows) {
+        const children = selectChildren.all(parent_id) as Array<{ id: string }>;
+        if (children.length === 0) continue;
+        const keys = generateOrderKeysBetween(null, null, children.length);
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i];
+          const key = keys[i];
+          if (child && key) {
+            updateSiblingPos.run(key, child.id);
+          }
+        }
+      }
+    },
+  },
+  {
+    id: 25,
+    namespace: "core",
+    name: "cycle_finished_summary",
+    // Snapshot a finished cycle's item counts and carry-over destination so moving, archiving,
+    // deleting, or reopening items later never rewrites what the finished cycle achieved.
+    sql: `
+      ALTER TABLE cycles ADD COLUMN finished_summary_json TEXT;
+    `,
+  },
+  {
+    id: 26,
+    namespace: "core",
+    name: "space_archive_and_order",
+    // First-class Space archiving (hides finished Spaces from active lists while keeping
+    // completed work, focus time, and pages in Metrics, Weekly review, and search) and
+    // custom Space ordering.
+    sql: `
+      ALTER TABLE spaces ADD COLUMN archived_at TEXT;
+      ALTER TABLE spaces ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS idx_spaces_order
+        ON spaces(position, created_at) WHERE deleted_at IS NULL;
+    `,
+    run: (db) => {
+      const rows = db
+        .prepare(
+          `SELECT id FROM spaces
+           ORDER BY (deleted_at IS NOT NULL) ASC, created_at ASC, rowid ASC`,
+        )
+        .all() as Array<{ id: string }>;
+      const stmt = db.prepare("UPDATE spaces SET position = ? WHERE id = ?");
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        if (row) stmt.run(i, row.id);
+      }
+    },
+  },
 ];
 
 export class SqliteConnection {
@@ -1749,6 +1824,33 @@ export class SqliteConnection {
         // Connection may have already reset the transaction
       }
       throw err;
+    }
+  }
+
+  /**
+   * Runs `fn` inside a SQLite transaction or savepoint and unconditionally rolls it back,
+   * discarding all database mutations and `afterCommit` callbacks. Any error thrown by `fn`
+   * propagates unchanged so callers can validate preconditions against the live execution path.
+   */
+  dryRun<T>(fn: () => T): T {
+    const depth = this.commitFrames.length;
+    const isOuter = depth === 0;
+    const savepoint = `sp_dry_${depth}`;
+    this.db.exec(isOuter ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
+    this.commitFrames.push([]);
+
+    try {
+      return fn();
+    } finally {
+      this.commitFrames.pop();
+      try {
+        this.db.exec(isOuter ? "ROLLBACK;" : `ROLLBACK TO SAVEPOINT ${savepoint};`);
+        if (!isOuter) {
+          this.db.exec(`RELEASE SAVEPOINT ${savepoint};`);
+        }
+      } catch {
+        // Connection may have already reset the transaction
+      }
     }
   }
 

@@ -183,10 +183,19 @@ function isImportedIcsItem(item: {
 }
 
 function isRepeatingRequestItem(
-  item: { repeatRule: { frequency: string } | null },
+  item: {
+    repeatRule: { frequency: string; monthWeekday?: unknown; monthLastDay?: boolean } | null;
+  },
   spaceEntry: SpaceWithMeta | null,
 ): boolean {
-  if (item.repeatRule?.frequency !== "monthly" || !spaceEntry) return false;
+  if (
+    item.repeatRule?.frequency !== "monthly" ||
+    item.repeatRule.monthWeekday !== undefined ||
+    item.repeatRule.monthLastDay === true ||
+    !spaceEntry
+  ) {
+    return false;
+  }
   const customFieldsOn = spaceEntry.modules.some(
     (m) => m.manifest.id === "custom_fields" && m.effectiveEnabled,
   );
@@ -244,7 +253,11 @@ export function exportCalendarIcs(
   } else {
     allowedSpaceIds = new Set(
       spacesWithMeta
-        .filter((s) => s.modules.some((m) => m.manifest.id === "calendar" && m.effectiveEnabled))
+        .filter(
+          (s) =>
+            s.space.archivedAt === null &&
+            s.modules.some((m) => m.manifest.id === "calendar" && m.effectiveEnabled),
+        )
         .map((s) => s.space.id),
     );
     includePersonal = calendarGlobalMode === "enabled";

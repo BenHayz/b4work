@@ -1457,6 +1457,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const tracksItemEffects =
       commandId === "items.update" ||
       commandId === "board.reorder_items" ||
+      commandId === "items.reorder_subtasks" ||
       commandId === "today.rollover";
     const itemEffects = tracksItemEffects ? createItemUpdateEffects() : undefined;
     const tracksPageEffects =
@@ -1472,6 +1473,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ...(itemEffects?.archivedBecauseNoCanceledStatus
           ? { archivedBecauseNoCanceledStatus: true }
           : {}),
+        ...(itemEffects?.lastOccurrence ? { lastOccurrence: true } : {}),
         ...(itemEffects?.textEdit ? { textEdit: itemEffects.textEdit } : {}),
         ...(pageEffects?.textEdit ? { textEdit: pageEffects.textEdit } : {}),
         ...((pageEffects?.refactoredPages ?? 0) > 0
@@ -1660,7 +1662,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // -------------------------------------------------------------------------
 
   app.get("/api/spaces", (c) => {
-    const spaces = core.listSpacesWithMeta();
+    const rawArchived = c.req.query("archived");
+    const listOpts =
+      rawArchived === "true"
+        ? { archivedOnly: true }
+        : rawArchived === "false"
+          ? { includeArchived: false }
+          : {};
+    const spaces = core.listSpacesWithMeta(listOpts);
     if (requestPrincipal.get(c.req.raw) === "agent") {
       const access = core.getAgentAccess();
       const allowed = spaces
@@ -1677,7 +1686,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup),
         );
         if (!openMatch) {
-          const closed = spaces.find(
+          const allSpaces = rawArchived !== undefined ? core.listSpacesWithMeta() : spaces;
+          const closed = allSpaces.find(
             ({ space }) =>
               !access.canAccessSpace(space.id) &&
               (isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup)),
@@ -1699,6 +1709,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       });
     }
     return c.json({ spaces });
+  });
+
+  app.post("/api/spaces/reorder", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const result = commands.execute("spaces.reorder", body, resolveMutationOptions(c.req.raw));
+    return c.json(result);
   });
 
   app.get("/api/spaces/:id/repo", async (c) => {
@@ -1920,7 +1936,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
     const includeCompleted = c.req.query("includeCompleted") === "true";
-    const cycles = core.listCycles({ spaceId, includeCompleted });
+    const includeArchivedSpaces = c.req.query("includeArchivedSpaces") === "true";
+    const cycles = core.listCycles({ spaceId, includeCompleted, includeArchivedSpaces });
     if (isAgent) {
       const access = core.getAgentAccess();
       return c.json({ cycles: cycles.filter((cycle) => access.canAccessSpace(cycle.spaceId)) });
@@ -2092,8 +2109,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
     const spaceId =
       parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
-    const cycleId =
-      parsed.cycleId === undefined ? undefined : parsed.cycleId === "null" ? null : parsed.cycleId;
+    const cycleId: string | null | string[] | undefined =
+      parsed.cycleId === undefined
+        ? undefined
+        : parsed.cycleId.length === 1 && parsed.cycleId[0] === "null"
+          ? null
+          : parsed.cycleId.length === 1
+            ? parsed.cycleId[0]
+            : parsed.cycleId;
     const parentId =
       parsed.parentId === undefined
         ? undefined
@@ -2114,9 +2137,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         const parent = core.getItem(parentId);
         if (parent) core.assertAgentsAllowedForAgent(parent.spaceId);
       }
-      if (typeof cycleId === "string") {
-        const cycle = core.getCycle(cycleId);
-        if (cycle) core.assertAgentsAllowedForAgent(cycle.spaceId);
+      if (parsed.cycleId) {
+        for (const cid of parsed.cycleId) {
+          if (cid === "null" || cid === "none" || cid === "active") continue;
+          const cycle = core.getCycle(cid);
+          if (cycle) core.assertAgentsAllowedForAgent(cycle.spaceId);
+        }
       }
       agentSpaceScope = core.getAgentAccess().scope;
     }
@@ -2231,6 +2257,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const filterItems = <T extends { spaceId: string | null }>(list: T[]) =>
       access ? list.filter((entry) => access.canAccessSpace(entry.spaceId)) : list;
     const subtasks = filterItems(core.listSubtasks(item.id));
+    const subtaskCounts = core.getSubtaskCounts(subtasks.map((s) => s.id));
     const rawParent = item.parentId ? core.getItem(item.parentId) : null;
     const parent =
       rawParent && (!access || access.canAccessSpace(rawParent.spaceId)) ? rawParent : null;
@@ -2266,6 +2293,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({
       item,
       subtasks,
+      subtaskCounts,
       parent,
       blockedBy,
       ...(hiddenOpenBlockers > 0 ? { hiddenOpenBlockers } : {}),
@@ -2449,10 +2477,28 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/items/reorder", async (c) => {
     const body = await readJsonBody(c.req.raw);
     const itemEffects = createItemUpdateEffects();
-    const items = commands.execute("board.reorder_items", body, {
-      ...resolveMutationOptions(c.req.raw),
-      itemEffects,
-    });
+    const rawMoves =
+      body && typeof body === "object" && Array.isArray((body as { moves?: unknown }).moves)
+        ? ((body as { moves: unknown[] }).moves as Array<Record<string, unknown>>)
+        : [];
+    const isSubtaskReorder =
+      rawMoves.length > 0 &&
+      rawMoves.every(
+        (move) =>
+          move &&
+          typeof move === "object" &&
+          move.siblingPosition !== undefined &&
+          move.position === undefined &&
+          move.statusId === undefined,
+      );
+    const items = commands.execute(
+      isSubtaskReorder ? "items.reorder_subtasks" : "board.reorder_items",
+      body,
+      {
+        ...resolveMutationOptions(c.req.raw),
+        itemEffects,
+      },
+    );
     return c.json({
       items,
       ...(itemEffects.affectedSubtasks > 0
@@ -2466,6 +2512,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
       ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
+      ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
     });
   });
 
@@ -2525,6 +2572,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ? { openSubtaskIds: itemEffects.openSubtaskIds }
         : {}),
       ...(itemEffects.nextOccurrence ? { nextOccurrence: itemEffects.nextOccurrence } : {}),
+      ...(itemEffects.lastOccurrence ? { lastOccurrence: true } : {}),
     });
   });
 
@@ -3116,6 +3164,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       afterSeq: c.req.query("afterSeq") || undefined,
       actorType: c.req.query("actorType") || undefined,
       entityType: c.req.query("entityType") || undefined,
+      threadId: c.req.query("threadId") || undefined,
+      batchId: c.req.query("batchId") || undefined,
       q: c.req.query("q") || undefined,
     });
     const events = core.listEvents({
@@ -3123,6 +3173,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       afterSeq: parsed.afterSeq,
       actorType: parsed.actorType,
       entityType: parsed.entityType,
+      threadId: parsed.threadId,
+      batchId: parsed.batchId,
       q: parsed.q,
     });
     return c.json({ events });

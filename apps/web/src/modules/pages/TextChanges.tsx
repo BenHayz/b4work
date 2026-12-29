@@ -1,10 +1,13 @@
 import {
   computeLineDiff,
+  type DiffHunk,
   type DiffLine,
   type DiffPart,
+  extractDiffHunks,
   groupDiffParts,
+  splitDiffPartSegments,
 } from "@b4work/contracts/textDiff";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
 const keyOf = ({ oldLine, newLine }: DiffLine) => `${oldLine}-${newLine}`;
 
@@ -31,15 +34,28 @@ export function TextChanges({
   before,
   after,
   maxInitialLines,
+  renderHunkAction,
 }: {
   before: string;
   after: string;
   /** Fold long diffs after roughly this many visible rows, with a toggle to show all changes. */
   maxInitialLines?: number;
+  /** Optional action (such as "Take this back") shown above each changed part. */
+  renderHunkAction?: (hunk: DiffHunk, index: number) => ReactNode;
 }) {
-  const parts = useMemo(
-    () => groupDiffParts(computeLineDiff(before, after).lines),
-    [before, after],
+  const diffLines = useMemo(() => computeLineDiff(before, after).lines, [before, after]);
+  const parts = useMemo(() => groupDiffParts(diffLines), [diffLines]);
+  const hunks = useMemo(
+    () => (renderHunkAction ? extractDiffHunks(diffLines) : []),
+    [diffLines, renderHunkAction],
+  );
+  const hunksByFirstLineKey = useMemo(
+    () => new Map(hunks.map((hunk) => [hunk.firstLineKey, hunk] as const)),
+    [hunks],
+  );
+  const hunkIndexByKey = useMemo(
+    () => new Map(hunks.map((hunk, index) => [hunk.key, index] as const)),
+    [hunks],
   );
   const [opened, setOpened] = useState<readonly string[]>([]);
   const [showAll, setShowAll] = useState(false);
@@ -73,20 +89,42 @@ export function TextChanges({
 
   return (
     <div className="py-1 text-xs leading-relaxed text-ink-secondary">
-      {visibleParts.map(({ key, lines, isHidden }) =>
-        isHidden && !opened.includes(key) ? (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setOpened([...opened, key])}
-            className="my-1 block w-full bg-surface-card px-3 py-1 text-left -outline-offset-2 hover:bg-surface-hover hover:text-ink-primary"
-          >
-            {lines.length === 1 ? "1 line" : `${lines.length} lines`} without changes
-          </button>
-        ) : (
-          lines.map((line) => <Line key={keyOf(line)} {...line} />)
-        ),
-      )}
+      {visibleParts.map(({ key, lines, isHidden }) => {
+        if (isHidden && !opened.includes(key)) {
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setOpened([...opened, key])}
+              className="my-1 block w-full bg-surface-card px-3 py-1 text-left -outline-offset-2 hover:bg-surface-hover hover:text-ink-primary"
+            >
+              {lines.length === 1 ? "1 line" : `${lines.length} lines`} without changes
+            </button>
+          );
+        }
+        if (!renderHunkAction) {
+          return lines.map((line) => <Line key={keyOf(line)} {...line} />);
+        }
+        return splitDiffPartSegments(lines, hunksByFirstLineKey).map((segment) =>
+          segment.kind === "same" ? (
+            segment.lines.map((line) => <Line key={keyOf(line)} {...line} />)
+          ) : (
+            <div
+              key={segment.key}
+              className="my-1.5 border-y border-border-subtle bg-surface-card/30"
+            >
+              {segment.complete && (
+                <div className="flex items-center justify-end gap-2 border-b border-border-subtle/70 bg-surface-card/60 px-3 py-1">
+                  {renderHunkAction(segment.hunk, hunkIndexByKey.get(segment.hunk.key) ?? 0)}
+                </div>
+              )}
+              {segment.lines.map((line) => (
+                <Line key={keyOf(line)} {...line} />
+              ))}
+            </div>
+          ),
+        );
+      })}
       {isLong && (
         <button
           type="button"

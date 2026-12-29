@@ -1,6 +1,6 @@
 import { isProjectSpace, readSpaceTargetDate } from "@b4work/contracts/projects";
 import { useId, useState } from "react";
-import { formatHumanDateKey } from "../lib/date.ts";
+import { formatHumanDateKey, getLocalDateKey } from "../lib/date.ts";
 import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { SettingsCard } from "../settings/SettingsCard.tsx";
 import { QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
@@ -12,13 +12,21 @@ import { DeleteSpaceDialog } from "./DeleteSpaceDialog.tsx";
 import { ProjectFolder } from "./ProjectFolder.tsx";
 import type { SectionProps } from "./sections.ts";
 
-/** What a Space is called, what it is about, and the way to get rid of it. */
+/** What a Space is called, what it is about, and the way to archive or get rid of it. */
 export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
   const id = useId();
-  const { save } = useSaveSpace(space);
+  const { save, isPending: isSaving } = useSaveSpace(space);
   const [isDeleting, setIsDeleting] = useState(false);
   const targetDate = readSpaceTargetDate(space.settings);
   const showTargetDate = isProjectSpace(space) || targetDate !== null;
+  const archivedDay = space.archivedAt
+    ? formatHumanDateKey(getLocalDateKey(new Date(space.archivedAt)))
+    : null;
+
+  async function archiveSpace(): Promise<void> {
+    await save({ archivedAt: new Date().toISOString() }, `Archived the Space “${space.name}”`);
+    onDeleted();
+  }
   return (
     <>
       <SettingsCard title="About this Space">
@@ -105,9 +113,44 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
         </div>
       </SettingsCard>
       <ProjectFolder space={space} />
+      {!space.archivedAt ? (
+        <SettingsCard
+          title="Archive this Space"
+          description="Take it out of the sidebar and Space pickers while keeping its completed items, focus time, and pages in Metrics, Weekly review, and search."
+          action={
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => {
+                archiveSpace().catch(() => {});
+              }}
+              className={SECONDARY_BUTTON}
+            >
+              Archive
+            </button>
+          }
+        />
+      ) : (
+        <SettingsCard
+          title="This Space is archived"
+          description={`Archived${archivedDay ? ` on ${archivedDay}` : ""}. It is hidden from the sidebar and Space pickers while its completed work and pages stay in Metrics and search.`}
+          action={
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => {
+                save({ archivedAt: null }, `Unarchived the Space “${space.name}”`).catch(() => {});
+              }}
+              className={SECONDARY_BUTTON}
+            >
+              Unarchive
+            </button>
+          }
+        />
+      )}
       <SettingsCard
         title="Delete this Space"
-        description="Everything in it goes along. You can restore it from the trash."
+        description="Moves it to the trash along with its items, pages, habits, and cycles, and removes its finished work from Metrics, Weekly review, and search. Archive it instead to keep its history."
         action={
           <button type="button" onClick={() => setIsDeleting(true)} className={SECONDARY_BUTTON}>
             Delete...
@@ -117,6 +160,14 @@ export function GeneralSection({ entry: { space }, onDeleted }: SectionProps) {
       {isDeleting && (
         <DeleteSpaceDialog
           space={space}
+          onArchive={
+            !space.archivedAt
+              ? () => {
+                  setIsDeleting(false);
+                  archiveSpace().catch(() => {});
+                }
+              : undefined
+          }
           onDeleted={onDeleted}
           onClose={() => setIsDeleting(false)}
         />

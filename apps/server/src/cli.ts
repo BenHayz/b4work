@@ -636,7 +636,7 @@ async function main(): Promise<void> {
       args,
       "space",
       new Set(["--db", "--port", "--host", "--target-date"]),
-      new Set(["--json", "--clear-target-date"]),
+      new Set(["--archive", "--unarchive", "--json", "--clear-target-date"]),
     );
     const [space, another] = parsed.positionals;
     if (!space || another) {
@@ -651,6 +651,8 @@ async function main(): Promise<void> {
       space,
       ...(targetDate !== undefined ? { targetDate } : {}),
       ...(clearTargetDate ? { clearTargetDate: true } : {}),
+      archive: parsed.bools.has("--archive"),
+      unarchive: parsed.bools.has("--unarchive"),
       json: parsed.bools.has("--json"),
       ...buildCliConnArgs(parsed.flags),
     });

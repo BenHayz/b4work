@@ -30,7 +30,7 @@ export function getLabelUsageCounts(ctx: CoreContext): Map<string, LabelUsageCou
       `SELECT
          je.value AS label_id,
          COUNT(*) AS total_count,
-         COALESCE(SUM(CASE WHEN i.archived_at IS NULL AND ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS open_count
+         COALESCE(SUM(CASE WHEN i.archived_at IS NULL AND (i.space_id IS NULL OR s.archived_at IS NULL) AND ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS open_count
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id
@@ -431,13 +431,37 @@ export function deleteLabel(
   ctx: CoreContext,
   id: string,
   options: MutationOptions = {},
-): { deleted: true; batchId: string; affectedItemCount: number } {
+): {
+  deleted: true;
+  batchId: string;
+  affectedItemCount: number;
+  affectedSavedViewCount: number;
+  affectedSavedViewNames: string[];
+} {
   return ctx.conn.transaction(() => {
     const existing = getLabel(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Label not found: ${id}`);
 
     const batchId = options.batchId ?? randomUUID();
     const batchOpts: MutationOptions = { ...options, batchId };
+
+    // Count saved views that reference this label (without stripping the ID from the view, so
+    // Undo of deleting the label makes those views work again automatically).
+    const candidateSpaces =
+      existing.spaceId !== null
+        ? (() => {
+            const sp = ctx.getSpace(existing.spaceId);
+            return sp ? [sp] : [];
+          })()
+        : listSpaces(ctx);
+    const affectedSavedViewNames: string[] = [];
+    for (const sp of candidateSpaces) {
+      for (const view of readSavedViews(sp.settings)) {
+        if (view.labelIds.includes(id)) {
+          affectedSavedViewNames.push(view.name);
+        }
+      }
+    }
 
     // Detach the label from every active item FIRST, then soft-delete the label LAST in one batchId.
     // This guarantees undoBatch (seq DESC) restores the label BEFORE re-attaching it to items,
@@ -472,7 +496,13 @@ export function deleteLabel(
       patchAfter: { deletedAt },
     });
 
-    return { deleted: true, batchId, affectedItemCount: taggedRows.length };
+    return {
+      deleted: true,
+      batchId,
+      affectedItemCount: taggedRows.length,
+      affectedSavedViewCount: affectedSavedViewNames.length,
+      affectedSavedViewNames,
+    };
   });
 }
 

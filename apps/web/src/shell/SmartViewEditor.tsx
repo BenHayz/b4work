@@ -13,6 +13,7 @@ import { BLOCKED_STATES, DUE_WINDOWS } from "../lib/filterChoices.ts";
 import { isDuplicateGlobalLabel } from "../lib/labels.ts";
 import { PRIORITIES } from "../lib/priority.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { pickableSpaces } from "../lib/spaces.ts";
 import { useOfferUndo } from "../lib/useUndoableChange.ts";
 import { waitingOnChoices } from "../lib/waitingOn.ts";
 import { Bidi } from "../ui/BidiText.tsx";
@@ -154,9 +155,9 @@ export function SmartViewEditor(props: {
             {isSpaceDeleted && <option value={spaceChoice}>Deleted Space</option>}
             <option value={ALL_SPACES}>All Spaces</option>
             <option value={NO_SPACE}>No Space</option>
-            {props.spaces.map(({ space }) => (
+            {pickableSpaces(props.spaces, spaceChoice).map(({ space }) => (
               <option key={space.id} value={space.id}>
-                {space.name}
+                {space.archivedAt ? `${space.name} (archived)` : space.name}
               </option>
             ))}
           </select>

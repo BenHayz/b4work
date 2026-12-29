@@ -124,11 +124,32 @@ export function Calendar(props: {
     [spaces],
   );
   const filters = filtering?.filters;
+  const activeCycleIds = useMemo(
+    () =>
+      filtering
+        ? new Set(
+            filtering.cycles
+              .filter(({ cycle }) => cycle.status === "active")
+              .map(({ cycle }) => cycle.id),
+          )
+        : undefined,
+    [filtering],
+  );
+  const validCycleIds = useMemo(
+    () => (filtering ? new Set(filtering.cycles.map(({ cycle }) => cycle.id)) : undefined),
+    [filtering],
+  );
   const isShown = (item: Item, activeBlockerCounts: Record<string, number>) =>
     item.archivedAt === null &&
     shows(item.spaceId) &&
     (filters
-      ? matchesFilters(item, filters, { todayKey, closedStatusIds, activeBlockerCounts })
+      ? matchesFilters(item, filters, {
+          todayKey,
+          closedStatusIds,
+          activeBlockerCounts,
+          activeCycleIds,
+          validCycleIds,
+        })
       : !hidesDone || !isClosed(item));
 
   const found = useCalendarItems(shownSpaceId, period);
@@ -161,7 +182,13 @@ export function Calendar(props: {
   const projectTargetsByDay = useMemo(() => {
     const map = new Map<string, ProjectTargetMilestone[]>();
     for (const entry of spaces) {
-      if (!isProjectSpace(entry.space) || !shows(entry.space.id)) continue;
+      if (
+        !isProjectSpace(entry.space) ||
+        (shownSpaceId === null && entry.space.archivedAt !== null) ||
+        !shows(entry.space.id)
+      ) {
+        continue;
+      }
       const targetDate = readSpaceTargetDate(entry.space.settings);
       if (!targetDate || targetDate < period.from || targetDate > period.to) continue;
       const milestone: ProjectTargetMilestone = {
@@ -179,7 +206,7 @@ export function Calendar(props: {
       list.sort((a, b) => a.spaceName.localeCompare(b.spaceName, undefined, { numeric: true }));
     }
     return map;
-  }, [spaces, shows, period.from, period.to]);
+  }, [spaces, shows, period.from, period.to, shownSpaceId]);
 
   const days = entriesByDay({
     items: found.items.filter((item) => isShown(item, activeBlockerCounts)),

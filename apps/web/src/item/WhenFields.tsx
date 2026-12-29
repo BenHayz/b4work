@@ -134,7 +134,7 @@ export function WhenFields(props: PartProps & { parts: Parts }) {
                       : () => actions.moveToLater(item)
                   }
                   onSkipOccurrence={
-                    canSkip(item, place.entry) ? () => actions.skip(item) : undefined
+                    canSkip(item, place.entry, todayKey) ? () => actions.skip(item) : undefined
                   }
                 />
               )}

@@ -44,6 +44,7 @@ interface CardContext {
   actions: ItemActions;
   selection: ItemSelection;
   labelById: ReadonlyMap<string, Label>;
+  cycleNameById: ReadonlyMap<string, string>;
   fields: readonly FieldDefinition[];
   todayKey: string;
   places: ReadonlyMap<string, number>;
@@ -76,6 +77,10 @@ export default function BoardKanbanView(props: SpaceViewProps) {
   const labelById = useMemo(
     () => new Map<string, Label>((props.labels ?? []).map((label) => [label.id, label])),
     [props.labels],
+  );
+  const cycleNameById = useMemo(
+    () => new Map<string, string>((props.cycles ?? []).map(({ cycle }) => [cycle.id, cycle.name])),
+    [props.cycles],
   );
 
   const columns = useMemo(() => {
@@ -151,9 +156,12 @@ export default function BoardKanbanView(props: SpaceViewProps) {
       const subtasks = res.affectedSubtasks
         ? ` and ${countOf(res.affectedSubtasks, "subtask")}`
         : "";
+      const repeatNote = res.lastOccurrence
+        ? "That was the last time."
+        : formatSingleEndedRepeatNote(res);
       const base = appendSentence(
         `Moved "${moved.title}"${subtasks} to ${moved.statusName}`,
-        formatSingleEndedRepeatNote(res),
+        repeatNote,
       );
       if (res.openSubtaskIds && res.openSubtaskIds.length > 0) {
         const n = res.openSubtaskIds.length;
@@ -206,6 +214,7 @@ export default function BoardKanbanView(props: SpaceViewProps) {
     actions,
     selection,
     labelById,
+    cycleNameById,
     fields: props.customFieldsEnabled ? fieldDefinitions.slice(0, 2) : [],
     todayKey,
     places: placesInLongList(...openColumns),
@@ -643,6 +652,7 @@ function CardPlace(props: { item: Item; card: CardContext }) {
                 closed={isClosed}
                 todayKey={card.todayKey}
                 labelById={card.labelById}
+                cycleName={item.cycleId ? card.cycleNameById.get(item.cycleId) : undefined}
                 compactWaiting
                 blockerCount={view.activeBlockerCounts?.[item.id]}
                 blockingCount={view.activeBlockingCounts?.[item.id]}
@@ -716,6 +726,7 @@ function CardContent(props: { item: Item; card: CardContext; onOpen?: () => void
           closed={isClosed}
           todayKey={card.todayKey}
           labelById={card.labelById}
+          cycleName={item.cycleId ? card.cycleNameById.get(item.cycleId) : undefined}
           compactWaiting
           blockerCount={view.activeBlockerCounts?.[item.id]}
           blockingCount={view.activeBlockingCounts?.[item.id]}

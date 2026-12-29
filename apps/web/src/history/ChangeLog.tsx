@@ -7,6 +7,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { Eraser, RotateCcw, RotateCw } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api.ts";
@@ -46,7 +47,7 @@ const KINDS: ReadonlyArray<{ value: string; label: string; module?: ModuleId }> 
 type Who = "all" | ActorType;
 
 /** Everything that changed, newest first. */
-export function ChangeLog(props: { isModuleOn: IsModuleOn }) {
+export function ChangeLog(props: { isModuleOn: IsModuleOn; threadId?: string; batchId?: string }) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const safeUndo = useSafeUndo();
@@ -55,9 +56,11 @@ export function ChangeLog(props: { isModuleOn: IsModuleOn }) {
   const [search, setSearch] = useState("");
   const [entryToRedact, setEntryToRedact] = useState<HistoryEntry | null>(null);
   const [backupNotice, setBackupNotice] = useState<BackupNoticeInfo | null>(null);
+  const threadId = props.threadId?.trim() || undefined;
+  const batchId = threadId ? undefined : props.batchId?.trim() || undefined;
 
   const history = useInfiniteQuery({
-    queryKey: queryKeys.history(who, kind, search),
+    queryKey: queryKeys.history(who, kind, search, threadId ?? "", batchId ?? ""),
     initialPageParam: 0,
     queryFn: ({ pageParam }) =>
       api.listHistory({
@@ -65,6 +68,8 @@ export function ChangeLog(props: { isModuleOn: IsModuleOn }) {
         beforeSeq: pageParam || undefined,
         actorType: who === "all" ? undefined : who,
         entityType: kind || undefined,
+        threadId,
+        batchId,
         q: search || undefined,
       }),
     getNextPageParam: ({ entries }) =>
@@ -103,8 +108,11 @@ export function ChangeLog(props: { isModuleOn: IsModuleOn }) {
     },
   });
 
-  const days = groupByDay(history.data?.pages.flatMap((page) => page.entries) ?? []);
-  const isFiltered = who !== "all" || kind !== "" || search !== "";
+  const allEntries = history.data?.pages.flatMap((page) => page.entries) ?? [];
+  const days = groupByDay(allEntries);
+  const chatActorLabel = threadId && allEntries[0] ? actorName(allEntries[0]) : null;
+  const isFiltered =
+    who !== "all" || kind !== "" || search !== "" || Boolean(threadId) || Boolean(batchId);
   const busy = undo.isPending || redact.isPending;
 
   return (
@@ -115,6 +123,24 @@ export function ChangeLog(props: { isModuleOn: IsModuleOn }) {
           notice={backupNotice}
           onDismiss={() => setBackupNotice(null)}
         />
+      )}
+      {(threadId || batchId) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink-secondary">
+          <span>
+            {threadId
+              ? chatActorLabel
+                ? `Showing changes from this ${chatActorLabel} chat.`
+                : "Showing changes from one chat."
+              : "Showing changes from one batch."}
+          </span>
+          <Link
+            to="/activity"
+            search={{ section: undefined, thread: undefined, batch: undefined }}
+            className="font-medium text-ink-primary underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            Show all history
+          </Link>
+        </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl<Who>

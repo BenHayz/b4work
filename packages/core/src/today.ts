@@ -80,7 +80,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND i.completed_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
          AND i.waiting_on = 'me'
        ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
@@ -99,7 +99,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
          WHERE i.deleted_at IS NULL
            AND i.archived_at IS NULL
            AND i.completed_at IS NULL
-           AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
            AND i.waiting_on = 'me'`,
       )
@@ -115,7 +115,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
          AND i.completed_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
          AND i.scheduled_for IS NOT NULL
          AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?
@@ -136,7 +136,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
          WHERE i.deleted_at IS NULL
            AND i.archived_at IS NULL
            AND i.completed_at IS NULL
-           AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
            AND i.scheduled_for IS NOT NULL
            AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?
@@ -152,7 +152,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
        LEFT JOIN spaces sp ON sp.id = i.space_id
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND i.scheduled_for IS NOT NULL
          AND i.scheduled_for <= ?
          AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?
@@ -172,7 +172,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.deleted_at IS NULL
          AND i.archived_at IS NULL
-         AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND i.scheduled_for IS NOT NULL
          AND i.scheduled_for <= ?
          AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?`,
@@ -193,7 +193,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
              WHERE i.deleted_at IS NULL
                AND i.archived_at IS NULL
                AND i.completed_at IS NULL
-               AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+               AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
                AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
                AND i.waiting_on = 'agent'
              ORDER BY i.updated_at DESC
@@ -213,7 +213,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
              WHERE i.deleted_at IS NULL
                AND i.archived_at IS NULL
                AND i.completed_at IS NULL
-               AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+               AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
                AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
                AND i.waiting_on = 'agent'
              GROUP BY i.space_id`,
@@ -230,7 +230,7 @@ export function getTodaySummary(ctx: CoreContext, dateKey?: string): TodaySummar
          WHERE i.deleted_at IS NULL
            AND i.archived_at IS NULL
            AND i.completed_at IS NULL
-           AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
            AND (
              (i.space_id IS NULL AND i.type != 'intake' AND i.scheduled_for IS NULL)
@@ -480,7 +480,7 @@ export function welcomeBackClear(
          WHERE i.deleted_at IS NULL
            AND i.archived_at IS NULL
            AND i.completed_at IS NULL
-           AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
+           AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
            AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
            AND i.scheduled_for IS NOT NULL
            AND ${ITEM_EFFECTIVE_END_DATE_SQL} < ?

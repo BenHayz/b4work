@@ -64,9 +64,14 @@ export function LabelsSection({
                 run: async (options) => {
                   const res = await api.deleteLabel(label.id, options);
                   const count = res.affectedItemCount ?? 0;
-                  return count > 0
-                    ? `Deleted the label “${label.name}” from ${countOf(count, "item")}`
-                    : `Deleted the label “${label.name}”`;
+                  const viewCount = res.affectedSavedViewCount ?? 0;
+                  const base =
+                    count > 0
+                      ? `Deleted the label “${label.name}” from ${countOf(count, "item")}`
+                      : `Deleted the label “${label.name}”`;
+                  return viewCount > 0
+                    ? `${base}. ${countOf(viewCount, "saved view")} ${viewCount === 1 ? "uses" : "use"} this label.`
+                    : base;
                 },
               }),
           }))}

@@ -1,12 +1,13 @@
 import type { BootstrapPayload, Label, PinnedEntry, SpaceWithMeta } from "@b4work/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Settings2 } from "lucide-react";
+import { Archive, ArchiveRestore, Settings2 } from "lucide-react";
 import { Suspense, startTransition, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
-import { useTodayDateKey } from "../lib/date.ts";
+import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/date.ts";
 import { readItemTemplates } from "../lib/itemTemplates.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
+import { useSaveSpace } from "../lib/useSaveSpace.ts";
 import { readStored, writeStored } from "../lib/useStoredState.ts";
 import { AddItemForm } from "../modules/board/AddItemForm.tsx";
 import { SpaceFilterBar } from "../modules/board/SpaceFilterBar.tsx";
@@ -36,11 +37,17 @@ export function SpaceView(props: {
   dailyCapacityMinutes?: number | null;
   initialView?: string;
   initialCycleId?: string;
+  initialSavedViewId?: string;
+  onSavedViewApplied?: (switchToViewId?: string) => void;
   onChangeView?: (viewId: string, options?: { replace: boolean }) => void;
   onSpaceDeleted?: () => void;
   onOpenItem: (itemId: string) => void;
 }) {
   const { space, statuses, modules } = props.entry;
+  const { save: saveSpace, isPending: isSavingSpace } = useSaveSpace(space);
+  const archivedDay = space.archivedAt
+    ? formatHumanDateKey(getLocalDateKey(new Date(space.archivedAt)))
+    : null;
   const itemTemplates = useMemo(() => readItemTemplates(space), [space]);
   const labels = useMemo(
     () => (props.labels ?? []).filter((l) => l.spaceId === null || l.spaceId === space.id),
@@ -58,6 +65,7 @@ export function SpaceView(props: {
     modules.some((m) => m.manifest.id === moduleId && m.effectiveEnabled);
   const agentsEnabled = isEnabled("agents");
   const customFieldsEnabled = isEnabled("custom_fields");
+  const cyclesEnabled = isEnabled("cycles");
 
   const tabs = spaceTabs(props.entry);
   const activeViewId =
@@ -97,16 +105,48 @@ export function SpaceView(props: {
     [statuses],
   );
 
-  const filtering = useSpaceFilters(props.entry, labels);
+  const cyclesQuery = useQuery({
+    queryKey: queryKeys.spaceCycles(space.id),
+    queryFn: () => api.listCycles(space.id),
+    enabled: cyclesEnabled,
+  });
+  const cycles = cyclesEnabled ? (cyclesQuery.data?.cycles ?? []) : [];
+  const cyclesLoaded = !cyclesEnabled || cyclesQuery.isSuccess;
+
+  const filtering = useSpaceFilters(props.entry, labels, { cycles, cyclesLoaded });
   const found = useSpaceItems(
     space.id,
     showsFilters ? filtering.filters : NO_FILTERS,
     showsItems,
     closedStatusIds,
     activeViewId === "table" ? filtering.sort : undefined,
-    { allowSubtasks: activeViewId === "list" || activeViewId === "table" },
+    {
+      allowSubtasks: activeViewId === "list" || activeViewId === "table",
+      cycles: cyclesEnabled && cyclesQuery.isSuccess ? cycles : undefined,
+    },
   );
   const [optionsSlot, setOptionsSlot] = useState<HTMLElement | null>(null);
+
+  const { initialSavedViewId, onSavedViewApplied } = props;
+  const appliedSavedViewRef = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: applies a saved view link once per id
+  useEffect(() => {
+    if (!initialSavedViewId || appliedSavedViewRef.current === initialSavedViewId) return;
+    appliedSavedViewRef.current = initialSavedViewId;
+    const matched = filtering.savedViews.find((view) => view.id === initialSavedViewId);
+    if (!matched) {
+      onSavedViewApplied?.();
+      return;
+    }
+    filtering.showView(matched);
+    if (!FILTERED_VIEWS.includes(activeViewId)) {
+      writeStored(lastViewKey(space.id), "list");
+      startTransition(() => setSelectedViewId("list"));
+      onSavedViewApplied?.("list");
+    } else {
+      onSavedViewApplied?.();
+    }
+  }, [initialSavedViewId, filtering.savedViews, activeViewId, onSavedViewApplied, space.id]);
 
   function selectView(viewId: string): void {
     if (viewId === activeViewId) return;
@@ -118,6 +158,33 @@ export function SpaceView(props: {
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <header className="space-y-3">
+        {Boolean(space.archivedAt) && (
+          <div
+            role="note"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-strong bg-surface-elevated px-3.5 py-2.5 text-xs text-ink-secondary"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Archive className="h-4 w-4 shrink-0 text-ink-muted" />
+              <span>
+                Archived{archivedDay ? ` on ${archivedDay}` : ""}. Hidden from the sidebar and Space
+                pickers; its finished work and pages stay in Metrics and search.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isSavingSpace}
+              onClick={() => {
+                saveSpace({ archivedAt: null }, `Unarchived the Space “${space.name}”`).catch(
+                  () => {},
+                );
+              }}
+              className={SECONDARY_BUTTON}
+            >
+              <ArchiveRestore className="h-3.5 w-3.5" />
+              Unarchive
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <h1 className="flex items-center gap-2.5 text-xl font-semibold text-ink-primary">
@@ -194,6 +261,9 @@ export function SpaceView(props: {
           filtering={filtering}
           statuses={statuses}
           labels={labels}
+          cycles={cycles}
+          cyclesEnabled={cyclesEnabled}
+          cyclesLoaded={cyclesLoaded}
           showAgent={agentsEnabled}
           count={showsItems && found.isLoaded ? found.count : undefined}
           optionsRef={setOptionsSlot}
@@ -277,8 +347,14 @@ export function SpaceView(props: {
               dailyCapacityMinutes={dailyCapacityMinutes}
               agentsEnabled={agentsEnabled}
               filtering={filtering}
+              cycles={cycles}
+              cyclesEnabled={cyclesEnabled}
               optionsSlot={optionsSlot}
               initialCycleId={props.initialCycleId}
+              onOpenCycleInView={(cycleId, viewId) => {
+                filtering.showOnly({ cycleIds: [cycleId] });
+                selectView(viewId);
+              }}
               onOpenItem={props.onOpenItem}
             />
           </Suspense>

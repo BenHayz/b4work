@@ -46,11 +46,22 @@ function readProjectSort(stored: unknown): ProjectSort {
   return { key: "targetDate", ascending: true };
 }
 
-function compareProjects(a: ProjectSummary, b: ProjectSummary, sort: ProjectSort): number {
+function compareProjects(
+  a: ProjectSummary,
+  b: ProjectSummary,
+  sort: ProjectSort,
+  orderBySpaceId: ReadonlyMap<string, number>,
+): number {
   const dir = sort.ascending ? 1 : -1;
   if (sort.key === "name") {
     return a.space.name.localeCompare(b.space.name, undefined, { numeric: true }) * dir;
   }
+  const tieBreak = () => {
+    const aPos = orderBySpaceId.get(a.space.id) ?? Number.MAX_SAFE_INTEGER;
+    const bPos = orderBySpaceId.get(b.space.id) ?? Number.MAX_SAFE_INTEGER;
+    if (aPos !== bPos) return aPos - bPos;
+    return a.space.name.localeCompare(b.space.name, undefined, { numeric: true });
+  };
   if (sort.key === "lastActivity") {
     const aHas = a.lastActivityAt !== null ? 0 : 1;
     const bHas = b.lastActivityAt !== null ? 0 : 1;
@@ -58,7 +69,7 @@ function compareProjects(a: ProjectSummary, b: ProjectSummary, sort: ProjectSort
     if (a.lastActivityAt && b.lastActivityAt && a.lastActivityAt !== b.lastActivityAt) {
       return a.lastActivityAt.localeCompare(b.lastActivityAt) * dir;
     }
-    return a.space.name.localeCompare(b.space.name, undefined, { numeric: true });
+    return tieBreak();
   }
   const aHas = a.targetDate !== null ? 0 : 1;
   const bHas = b.targetDate !== null ? 0 : 1;
@@ -66,7 +77,7 @@ function compareProjects(a: ProjectSummary, b: ProjectSummary, sort: ProjectSort
   if (a.targetDate && b.targetDate && a.targetDate !== b.targetDate) {
     return a.targetDate.localeCompare(b.targetDate) * dir;
   }
-  return a.space.name.localeCompare(b.space.name, undefined, { numeric: true });
+  return tieBreak();
 }
 
 function formatActivity(iso: string | null, todayKey: string): string {
@@ -98,6 +109,10 @@ export function ProjectsOverviewPanel(props: {
     queryFn: () => api.listProjects(todayKey, showAllSpaces),
   });
 
+  const orderBySpaceId = useMemo(
+    () => new Map(bootstrap.spaces.map((entry, idx) => [entry.space.id, idx])),
+    [bootstrap.spaces],
+  );
   const projects = projectsQuery.data?.projects ?? [];
   const needle = searchText.trim().toLowerCase();
   const visible = useMemo(() => {
@@ -108,8 +123,8 @@ export function ProjectsOverviewPanel(props: {
             project.space.description.toLowerCase().includes(needle),
         )
       : projects;
-    return [...filtered].sort((a, b) => compareProjects(a, b, sort));
-  }, [projects, needle, sort]);
+    return [...filtered].sort((a, b) => compareProjects(a, b, sort, orderBySpaceId));
+  }, [projects, needle, sort, orderBySpaceId]);
 
   return (
     <section

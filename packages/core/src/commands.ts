@@ -37,6 +37,7 @@ import {
   normalizeLabelName,
   PresetIdSchema,
   ReorderItemsInputSchema,
+  ReorderSpacesInputSchema,
   ReplyToItemInputSchema,
   RestoreTrashInputSchema,
   RolloverItemInputSchema,
@@ -359,7 +360,7 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     id: "spaces.update",
     owner: "core",
     title: "Update Space",
-    description: "Update a Space's name, description, repo path, or settings",
+    description: "Update a Space's name, description, repo path, archive state, or settings",
     mutation: true,
     undoable: true,
     inputSchema: UpdateSpaceInputSchema.extend({ id: z.string().min(1) }),
@@ -367,9 +368,19 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     execute: (core, { id, ...patch }, options) => core.updateSpace(id, patch, options),
   }),
   defineCommand({
+    id: "spaces.reorder",
+    owner: "core",
+    title: "Reorder Spaces",
+    description: "Reorder Spaces in the sidebar and Space pickers",
+    mutation: true,
+    undoable: true,
+    inputSchema: ReorderSpacesInputSchema,
+    execute: (core, input, options) => ({ spaces: core.reorderSpaces(input, options) }),
+  }),
+  defineCommand({
     id: "spaces.delete",
     owner: "core",
-    title: "Archive Space",
+    title: "Delete Space",
     description: "Soft-delete a Space without dropping its items into Intake",
     mutation: true,
     undoable: true,
@@ -912,6 +923,22 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     owner: "board",
     title: "Reorder Board Items",
     description: "Batch-reorder items across Kanban columns using fractional positions",
+    mutation: true,
+    undoable: true,
+    inputSchema: ReorderItemsInputSchema,
+    resolveSpaceId: (input, core) =>
+      resolveBulkSpaceId(
+        input.moves.map((move) => move.id),
+        core,
+        input.spaceId,
+      ),
+    execute: (core, input, options) => core.reorderItems(input, options),
+  }),
+  defineCommand({
+    id: "items.reorder_subtasks",
+    owner: "core",
+    title: "Reorder Subtasks",
+    description: "Batch-reorder subtasks within their parent checklist using sibling positions",
     mutation: true,
     undoable: true,
     inputSchema: ReorderItemsInputSchema,
@@ -1501,6 +1528,7 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "focus.log_manual",
   "focus.delete",
   "trash.restore",
+  "spaces.reorder",
   "items.update_comment",
   "items.delete_comment",
   "items.reply_and_handback",
@@ -1742,7 +1770,8 @@ export class CommandRegistry {
       commandId === "items.bulk_update" ||
       commandId === "items.bulk_delete" ||
       commandId === "items.create_plan" ||
-      commandId === "board.reorder_items";
+      commandId === "board.reorder_items" ||
+      commandId === "items.reorder_subtasks";
     if (!isBulkItems) {
       if (def.resolveSpaceId) {
         touched.add(def.resolveSpaceId(parsed, this.core));
