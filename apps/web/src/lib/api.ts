@@ -9,6 +9,9 @@ import type {
   ApproveProposalInput,
   ApproveSafeProposalsInput,
   ApproveSafeProposalsResult,
+  ArchiveDoneItemsInput,
+  ArchiveDoneItemsPreview,
+  ArchiveDoneItemsResult,
   BackupEncryptionMigrationResult,
   BackupExistingCopiesAction,
   BackupInfo,
@@ -208,6 +211,7 @@ export interface ListItemsParams {
   dueBefore?: string;
   dueAfter?: string;
   updatedBefore?: string;
+  recentCompletedFrom?: string;
   waitingOn?: WaitingOn | "any" | "none" | readonly WaitingOnFilter[];
   unscheduled?: boolean;
   repeating?: boolean;
@@ -808,6 +812,11 @@ export const api = {
     return apiFetch<{
       items: Item[];
       total: number;
+      openCount?: number;
+      doneCount?: number;
+      canceledCount?: number;
+      hiddenCompletedCount?: number;
+      hiddenCompletedByStatus?: Record<string, number>;
       hasMore: boolean;
       groupCounts?: ItemGroupCounts;
       subtaskCounts: Record<string, SubtaskCount>;
@@ -976,6 +985,25 @@ export const api = {
     apiFetch<BulkDeleteItemsResult>("/api/items/bulk", {
       method: "POST",
       body: JSON.stringify({ action: "delete", ...input }),
+    }),
+
+  previewArchiveDoneItems: (spaceId: string, statusId: string, dateKey?: string) => {
+    const qs = new URLSearchParams({ statusId });
+    if (dateKey) qs.set("date", dateKey);
+    return apiFetch<ArchiveDoneItemsPreview>(
+      `/api/spaces/${encodeURIComponent(spaceId)}/archive-done/preview?${qs.toString()}`,
+    );
+  },
+
+  archiveDoneItems: (
+    spaceId: string,
+    input: Omit<ArchiveDoneItemsInput, "spaceId">,
+    options?: { batchId?: string },
+  ) =>
+    apiFetch<ArchiveDoneItemsResult>(`/api/spaces/${encodeURIComponent(spaceId)}/archive-done`, {
+      method: "POST",
+      headers: batchHeaders(options),
+      body: JSON.stringify(input),
     }),
 
   deleteItem: (id: string, options?: { batchId?: string }) =>

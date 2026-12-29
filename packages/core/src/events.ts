@@ -1794,7 +1794,6 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
       ? `Completed "${completedMatch[1]}" and its next occurrence (${countOf(extraSubtasks, "subtask")})`
       : `Completed "${completedMatch[1]}" and its next occurrence`;
   }
-
   // First check uniform batches (every entity change of one kind) so we can state what happened
   // and name the Space/habit plainly ("Archived 60 items in Workshop", "Checked off ... for 3 days").
   const kinds = entityRows.map((row) => classifyUniformItemUpdate(row, lookup?.statusGroupById));
@@ -1832,6 +1831,11 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
         return `Moved ${count}`;
       }
     }
+  }
+
+  // Redo summaries only carry summary strings (without patches); keep uniform archives plain.
+  if (entityRows.every((r) => r.summary.startsWith('Archived "'))) {
+    return `Archived ${countOf(entityRows.length, "item")}${uniformSpaceSuffix(entityRows, lookup)}`;
   }
 
   if (entityRows.every((r) => r.entityType === "item" && r.action === "item.deleted")) {

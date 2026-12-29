@@ -8,6 +8,7 @@ import type {
   ModuleId,
   PinnedEntry,
   SpaceWithMeta,
+  Status,
   SubtaskCount,
 } from "@b4work/contracts";
 import type { LucideIcon } from "lucide-react";
@@ -35,6 +36,20 @@ export interface SpaceViewProps {
   items: Item[];
   /** True matching counts per group while some items are not loaded yet. */
   groupCounts?: ItemGroupCounts;
+  /** Completed items hidden behind the default two-week cutoff. */
+  hiddenCompletedCount?: number;
+  /** Completed items hidden behind the two-week cutoff, keyed by status ID. */
+  hiddenCompletedByStatus?: Readonly<Record<string, number>>;
+  /** Local YYYY-MM-DD date cutoff for the default two-week completed window. */
+  recentCompletedCutoff?: string;
+  /** True after the user clicked "Show" to reveal older completed items. */
+  showOlderCompleted?: boolean;
+  /** Reveals completed items older than the default two-week window. */
+  onShowOlderCompleted?: () => void;
+  /** Opens the "Archive what is done…" dialog for a done status. */
+  onArchiveDone?: (status: Status) => void;
+  /** True while a page request has failed and needs retry. */
+  hasLoadError?: boolean;
   /** Loads more items for one group (or the next page when no filter is given). */
   onLoadGroupMore?: (request: GroupPageRequest) => void;
   /** Whether the next main page is currently loading. */

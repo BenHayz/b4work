@@ -145,7 +145,7 @@ describe("Lists and boards", () => {
       chooseFilters("Urgent", "High");
       expect(shownItems()).toEqual(["Crash", "Login"]);
       expect(screen.getByText("Urgent or High")).toBeTruthy();
-      expect(screen.getByText("2 items")).toBeTruthy();
+      expect(screen.getByText("2 open")).toBeTruthy();
       await waitFor(() =>
         expect(listItems).toHaveBeenLastCalledWith(
           expect.objectContaining({ spaceId: "app", priority: ["urgent", "high"], labelId: [] }),

@@ -1,4 +1,5 @@
 import {
+  ArchiveDoneItemsInputSchema,
   AskHumanInputSchema,
   BulkDeleteItemsInputSchema,
   BulkUpdateItemsInputSchema,
@@ -586,6 +587,18 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     inputSchema: BulkDeleteItemsInputSchema,
     resolveSpaceId: (input, core) => resolveBulkSpaceId(input.ids, core, input.spaceId),
     execute: (core, input, options) => core.bulkDeleteItems(input, options),
+  }),
+  defineCommand({
+    id: "items.archive_done",
+    owner: "core",
+    title: "Archive finished items",
+    description:
+      "Archive finished items in a done status older than a chosen cutoff in one undoable batch",
+    mutation: true,
+    undoable: true,
+    inputSchema: ArchiveDoneItemsInputSchema,
+    resolveSpaceId: (input) => input.spaceId,
+    execute: (core, input, options) => core.archiveDoneItems(input, options),
   }),
   defineCommand({
     id: "spaces.create_item_template",
@@ -1557,6 +1570,7 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "items.delete_comment",
   "items.reply_and_handback",
   "items.handoff_to_agent",
+  "items.archive_done",
   "today.welcome_back_clear",
   "today.reorder_items",
   "habits.reorder",

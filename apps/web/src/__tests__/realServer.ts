@@ -97,6 +97,13 @@ export interface RealServer {
   returnSilentAgentItems: () => number;
   /** Inserts an incoming email comment directly in core (which can exceed the 4,000-char UI limit). */
   addEmailComment: (itemId: string, body: string) => void;
+  /** Sets the configured Markdown folder path for testing UI notices. */
+  setVaultMirrorDir: (dir: string | null) => void;
+  /** Quickly creates many items (optionally completed on a given ISO timestamp) in one transaction. */
+  seedItems: (
+    spaceId: string,
+    items: ReadonlyArray<{ title: string; statusId?: string; completedAt?: string }>,
+  ) => string[];
   /** Waits for what is still on its way, and gives the network back. */
   stop: () => Promise<void>;
 }
@@ -252,6 +259,24 @@ export async function startServer(): Promise<RealServer> {
         { itemId, body, kind: "note" },
         { actor: { type: "system", id: "email" } },
       );
+    },
+    setVaultMirrorDir: (dir) => {
+      core.setVaultMirrorDir(dir);
+    },
+    seedItems: (spaceId, items) => {
+      const ids: string[] = [];
+      for (const entry of items) {
+        const created = core.createItem({
+          spaceId,
+          title: entry.title,
+          ...(entry.statusId ? { statusId: entry.statusId } : {}),
+        });
+        if (entry.completedAt) {
+          core.updateItem(created.id, { completedAt: entry.completedAt });
+        }
+        ids.push(created.id);
+      }
+      return ids;
     },
     stop: async () => {
       do await new Promise((resolve) => setTimeout(resolve, 5));
