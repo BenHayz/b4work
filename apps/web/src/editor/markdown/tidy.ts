@@ -18,12 +18,12 @@ export function sameBlocks(a: readonly DocNode[], b: readonly DocNode[]): boolea
 }
 
 /** A text that is the same for blocks that mean the same. */
-export function blocksKey(tidy: readonly DocNode[]): string {
+export function blocksKey(tidy: readonly DocNode[], options?: { exactCode?: boolean }): string {
   return JSON.stringify(tidy, (key, value) => {
     // Which sign starts the lines of a list makes no difference
     if (key === "marker" || key === "delimiter") return undefined;
     // Inside lists, a tab at the start of a line of code is read as spaces
-    if (value?.type === "codeBlock") {
+    if (!options?.exactCode && value?.type === "codeBlock") {
       return { ...value, type: "code", content: textOf(value).replace(/^[ \t]+/gm, " ") };
     }
     return value;
@@ -280,10 +280,14 @@ function splitText(node: DocNode): DocNode[] {
       );
   }
   const attrs = node.attrs ?? {};
+  // Non-text inline atoms cannot carry Markdown inline code spans.
+  const atomMarks = marks.filter((mark) => mark.type !== "code");
+  const withAtomMarks = (part: DocNode, allowed: DocMark[] = atomMarks): DocNode =>
+    allowed.length > 0 ? { ...part, marks: allowed } : part;
   switch (node.type) {
     case "picture":
       return [
-        withMarks({
+        withAtomMarks({
           type: "picture",
           attrs: {
             src: String(attrs.src ?? ""),
@@ -295,25 +299,35 @@ function splitText(node: DocNode): DocNode[] {
         }),
       ];
     case "itemMention": {
-      const mentionMarks = marks.filter((mark) => mark.type !== "link");
+      const mentionMarks = atomMarks.filter((mark) => mark.type !== "link");
       const rawLabel = attrs.label ? String(attrs.label).replace(/\s+/g, " ").trim() : "";
-      const nodeOut: DocNode = {
-        type: "itemMention",
-        attrs: { id: String(attrs.id ?? ""), label: rawLabel || null },
-      };
-      return [mentionMarks.length > 0 ? { ...nodeOut, marks: mentionMarks } : nodeOut];
+      return [
+        withAtomMarks(
+          {
+            type: "itemMention",
+            attrs: { id: String(attrs.id ?? ""), label: rawLabel || null },
+          },
+          mentionMarks,
+        ),
+      ];
     }
     case "pageLink": {
       const source = pageLinkSource(node);
       const link = wikiLinkAt(source);
+      const pageLinkMarks = atomMarks.filter((mark) => mark.type !== "link");
       // A title with signs like "]" cannot be linked
       return link?.raw === source
-        ? [withMarks({ type: "pageLink", attrs: { target: link.target, label: link.alias } })]
+        ? [
+            withAtomMarks(
+              { type: "pageLink", attrs: { target: link.target, label: link.alias } },
+              pageLinkMarks,
+            ),
+          ]
         : splitText({ type: "text", text: textOf(node), marks });
     }
     case "sourceInline":
       return attrs.source
-        ? [withMarks({ type: "sourceInline", attrs: { source: String(attrs.source) } })]
+        ? [withAtomMarks({ type: "sourceInline", attrs: { source: String(attrs.source) } })]
         : [];
     default:
       return [];
