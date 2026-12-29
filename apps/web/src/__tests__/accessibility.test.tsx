@@ -7,7 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../lib/api.ts";
 import { createQueryClient } from "../lib/queryClient.ts";
-import { resetShortcutStateForTests } from "../lib/shortcutState.ts";
+import { isModalOrDialogOpen, resetShortcutStateForTests } from "../lib/shortcutState.ts";
 import { ToastProvider } from "../lib/toast.tsx";
 import * as groupDrag from "../lib/useGroupDrag.ts";
 import {
@@ -597,5 +597,195 @@ describe("Keyboard focus management & focus-loss fixes (#14)", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: 'Schedule "Renew domain" for today' }),
     );
+  });
+
+  it("excludes overlay ItemPanel from isModalOrDialogOpen() while still detecting real dialogs and drawers", () => {
+    const overlayPanel = document.createElement("aside");
+    overlayPanel.setAttribute("data-item-panel", "");
+    overlayPanel.setAttribute("role", "dialog");
+    overlayPanel.setAttribute("aria-modal", "true");
+    document.body.appendChild(overlayPanel);
+    expect(isModalOrDialogOpen()).toBe(false);
+
+    const drawer = document.createElement("aside");
+    drawer.setAttribute("role", "dialog");
+    drawer.setAttribute("aria-modal", "true");
+    document.body.appendChild(drawer);
+    expect(isModalOrDialogOpen()).toBe(true);
+    drawer.remove();
+    expect(isModalOrDialogOpen()).toBe(false);
+
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    document.body.appendChild(dialog);
+    expect(isModalOrDialogOpen()).toBe(true);
+    dialog.remove();
+    overlayPanel.remove();
+  });
+
+  it("manages focus, Tab trapping, inert backdrop, and focus return for the narrow navigation drawer", async () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    try {
+      open("/today");
+      const openMenuBtn = await screen.findByRole("button", { name: "Open navigation menu" });
+      openMenuBtn.focus();
+      fireEvent.click(openMenuBtn);
+
+      // Opening moves focus into the modal drawer and marks sibling shell content inert
+      const drawer = screen.getByRole("dialog", { name: "Navigation" });
+      expect(drawer.getAttribute("aria-modal")).toBe("true");
+      const closeBtn = within(drawer).getByRole("button", { name: "Close navigation" });
+      expect(document.activeElement).toBe(closeBtn);
+      expect(document.querySelector("main")?.closest("[inert]")).not.toBeNull();
+      expect(document.querySelector("header")?.closest("[inert]")).not.toBeNull();
+
+      // Tab and Shift+Tab wrap inside the drawer without escaping behind the backdrop
+      fireEvent.keyDown(closeBtn, { key: "Tab", shiftKey: true });
+      expect(drawer.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(closeBtn);
+      const lastFocusable = document.activeElement as HTMLElement;
+      fireEvent.keyDown(lastFocusable, { key: "Tab" });
+      expect(document.activeElement).toBe(closeBtn);
+
+      // Closing via Escape restores focus to the trigger button and clears inert
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Navigation" })).toBeNull());
+      expect(document.querySelector("main")?.closest("[inert]")).toBeNull();
+      expect(document.activeElement).toBe(openMenuBtn);
+
+      // Closing via backdrop click restores focus to the trigger button
+      fireEvent.click(openMenuBtn);
+      screen.getByRole("dialog", { name: "Navigation" });
+      fireEvent.click(screen.getByRole("button", { name: "Close navigation menu" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Navigation" })).toBeNull());
+      expect(document.activeElement).toBe(openMenuBtn);
+
+      // Closing via Close navigation button restores focus to the trigger button
+      fireEvent.click(openMenuBtn);
+      const drawerAgain = screen.getByRole("dialog", { name: "Navigation" });
+      fireEvent.click(within(drawerAgain).getByRole("button", { name: "Close navigation" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Navigation" })).toBeNull());
+      expect(document.activeElement).toBe(openMenuBtn);
+
+      // Navigating via a drawer link closes the drawer without forcing focus back to the trigger
+      fireEvent.click(openMenuBtn);
+      const drawerNav = screen.getByRole("dialog", { name: "Navigation" });
+      const intakeLink = within(drawerNav).getByRole("link", { name: "Intake" });
+      fireEvent.click(intakeLink);
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Navigation" })).toBeNull());
+      await waitFor(() => expect(window.location.pathname).toBe("/intake"));
+      expect(document.activeElement).not.toBe(openMenuBtn);
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it("applies modal dialog semantics, inert shell, and Tab trapping to overlay ItemPanel while keeping J/K and Escape focus return", async () => {
+    const originalInnerWidth = window.innerWidth;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", {
+      value: 900,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: (query: string) => ({
+        matches: query.includes("48rem"),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    try {
+      const { space } = await api.createSpace({ name: "Work", template: "project" });
+      const { item: task1 } = await api.createItem({
+        title: "First overlay task",
+        type: "task",
+        spaceId: space.id,
+      });
+      const { item: task2 } = await api.createItem({
+        title: "Second overlay task",
+        type: "task",
+        spaceId: space.id,
+      });
+
+      open(`/s/${space.slug}?view=list`);
+      await screen.findByText("Second overlay task");
+
+      const trigger1 = rowTrigger(task1.id);
+      trigger1.focus();
+      press("Enter", { on: trigger1 });
+
+      const dialog = await screen.findByRole("dialog", { name: "Item" });
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      expect(dialog.getAttribute("data-overlay")).toBe("true");
+      await waitFor(() =>
+        expect(
+          within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Item title" }).value,
+        ).toBe("First overlay task"),
+      );
+      expect(document.activeElement).toBe(dialog);
+      expect(document.querySelector("main")?.hasAttribute("inert")).toBe(true);
+
+      // Tab and Shift+Tab wrap inside the overlay dialog
+      fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(dialog);
+      const lastInDialog = document.activeElement as HTMLElement;
+      fireEvent.keyDown(lastInDialog, { key: "Tab" });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement).not.toBe(lastInDialog);
+
+      // J shortcut still navigates to Task 2 while overlay dialog is open
+      dialog.focus();
+      press("j", { on: dialog });
+      await waitFor(() =>
+        expect(
+          within(screen.getByRole("dialog", { name: "Item" })).getByRole<HTMLTextAreaElement>(
+            "textbox",
+            { name: "Item title" },
+          ).value,
+        ).toBe("Second overlay task"),
+      );
+
+      // Escape closes the overlay dialog, clears inert, and restores focus to Task 2's row
+      press("Escape", { on: screen.getByRole("dialog", { name: "Item" }) });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Item" })).toBeNull());
+      expect(document.querySelector("main")?.hasAttribute("inert")).toBe(false);
+      expect(document.activeElement).toBe(rowTrigger(task2.id));
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        value: originalInnerWidth,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 });

@@ -146,6 +146,95 @@ describe("ErrorBoundary reset, item panel closing, and page list isolation", () 
     expect(screen.queryByRole("heading", { name: "Could not show this item" })).toBeNull();
   });
 
+  it("gives an overlay broken item panel modal dialog semantics, inert backdrop, Tab trapping, and focus restoration", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const originalInnerWidth = window.innerWidth;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "innerWidth", {
+      value: 900,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: (query: string) => ({
+        matches: query.includes("48rem"),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    try {
+      const bootstrap = await api.getBootstrap(TODAY);
+      brokenItemIds.add("item-broken");
+
+      function Harness() {
+        const [selectedItemId, setSelectedItemId] = useState<string | undefined>(undefined);
+        return (
+          <AppShell
+            bootstrap={bootstrap}
+            syncStatus="connected"
+            onRetryBootstrap={() => {}}
+            selectedItemId={selectedItemId}
+            onOpenItem={(id) => setSelectedItemId(id)}
+            onCloseItem={() => setSelectedItemId(undefined)}
+            focusWindowOpen={false}
+            onOpenFocusWindow={() => {}}
+            onCloseFocusWindow={() => {}}
+          >
+            <button
+              type="button"
+              data-item-trigger="item-broken"
+              onClick={() => setSelectedItemId("item-broken")}
+            >
+              Open broken item
+            </button>
+          </AppShell>
+        );
+      }
+
+      showAt("/today", <Harness />);
+      const openBtn = await screen.findByRole("button", { name: "Open broken item" });
+      openBtn.focus();
+      fireEvent.click(openBtn);
+
+      const dialog = await screen.findByRole("dialog", { name: "Item" });
+      expect(dialog.getAttribute("aria-modal")).toBe("true");
+      expect(dialog.getAttribute("data-overlay")).toBe("true");
+      expect(dialog.className).toContain("focus-visible:outline-hidden");
+      expect(document.activeElement).toBe(dialog);
+      expect(document.querySelector("main")?.hasAttribute("inert")).toBe(true);
+
+      // Tab and Shift+Tab wrap inside the broken overlay panel
+      const closeBtn = within(dialog).getByRole("button", { name: "Close the item" });
+      fireEvent.keyDown(dialog, { key: "Tab" });
+      expect(document.activeElement).toBe(closeBtn);
+      fireEvent.keyDown(closeBtn, { key: "Tab", shiftKey: true });
+      expect(dialog.contains(document.activeElement)).toBe(true);
+
+      // Escape closes it, clears inert, and returns focus to the opener button
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Item" })).toBeNull());
+      expect(document.querySelector("main")?.hasAttribute("inert")).toBe(false);
+      expect(document.activeElement).toBe(openBtn);
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        value: originalInnerWidth,
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
   it("keeps the Pages list intact when PagePane itself throws and resets when another page is chosen", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { page: goodPage } = await api.createPage({ title: "Good page", contentMd: "Hello" });
