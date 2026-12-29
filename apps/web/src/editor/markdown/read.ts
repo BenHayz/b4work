@@ -8,6 +8,7 @@ import {
   type TokenizerThis,
   type Tokens,
 } from "marked";
+import { isAllowedLinkHref } from "../../lib/files.ts";
 import { GuardedTokenizer } from "../../lib/markedGuards.ts";
 import { type DocMark, type DocNode, ITEM_MENTION_RE, textOf } from "./document.ts";
 import { decodeEntities } from "./entities.ts";
@@ -442,6 +443,14 @@ function inlineNodes(
           const label =
             inlineNodes(link.tokens).map(textOf).join("").replace(/\s+/g, " ").trim() || null;
           nodes.push(marked({ type: "itemMention", attrs: { id: mentionId, label } }, marks));
+          break;
+        }
+        if (!isAllowedLinkHref(href)) {
+          if (link.autolink) {
+            text(link.text);
+          } else {
+            nodes.push(...inlineNodes(link.tokens, marks));
+          }
           break;
         }
         const mark: DocMark = {

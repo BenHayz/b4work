@@ -269,14 +269,14 @@ describe("How agents connect to B4Work", () => {
     expect(await agent.fail("create_item", { title: "Personal task" })).toBe(
       "Error: Agents are only turned on in chosen Spaces, not outside of Spaces.",
     );
-    expect(await agent.fail("get_item", { itemId: blockedItem.id })).toContain(
-      "This item is in a Space where Agents are switched off.",
+    expect(await agent.fail("get_item", { itemId: blockedItem.id })).toBe(
+      `Error: There is no item with the ID ${blockedItem.id}.`,
     );
-    expect(await agent.fail("get_item", { itemId: personalItem.id })).toContain(
-      "Agents are only turned on in chosen Spaces, not outside of Spaces.",
+    expect(await agent.fail("get_item", { itemId: personalItem.id })).toBe(
+      `Error: There is no item with the ID ${personalItem.id}.`,
     );
-    expect(await agent.fail("get_page", { pageId: blockedPage.id })).toContain(
-      "This page is in a Space where Agents are switched off.",
+    expect(await agent.fail("get_page", { pageId: blockedPage.id })).toBe(
+      `Error: There is no page with the ID ${blockedPage.id}.`,
     );
     expect(core.getItem(blockedItem.id)?.title).toBe("Read Dune");
   });

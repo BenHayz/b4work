@@ -683,7 +683,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       c.header("Access-Control-Allow-Origin", origin);
       c.header("Vary", "Origin");
       c.header("Access-Control-Allow-Credentials", "true");
-      c.header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
+      c.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
       c.header(
         "Access-Control-Allow-Headers",
         "Authorization, Content-Type, X-B4Work-Actor-Type, X-B4Work-Actor-Id, X-B4Work-Batch-Id, X-B4Work-Thread-Id, Last-Event-ID",
@@ -1856,31 +1856,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           space: { ...entry.space, repoPath: null },
         }));
       const lookup = c.req.query("name")?.trim();
-      if (lookup) {
-        const openMatch = allowed.some(
-          ({ space }) =>
-            isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup),
-        );
-        if (!openMatch) {
-          const allSpaces = rawArchived !== undefined ? core.listSpacesWithMeta() : spaces;
-          const closed = allSpaces.find(
+      const visible = lookup
+        ? allowed.filter(
             ({ space }) =>
-              !access.canAccessSpace(space.id) &&
-              (isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup)),
-          );
-          if (closed) {
-            if (isNamed(closed.space.name, lookup) || closed.space.slug === lookup) {
-              core.assertAgentsAllowedForAgent(closed.space.id);
-            }
-            throw new B4WorkError("MODULE_DISABLED", "Agents are switched off in this Space.", {
-              moduleId: "agents",
-              spaceId: closed.space.id,
-            });
-          }
-        }
-      }
+              isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup),
+          )
+        : allowed;
       return c.json({
-        spaces: allowed,
+        spaces: visible,
         partial: !access.allowsGlobal || access.closedSpaceCount > 0,
       });
     }
@@ -2499,27 +2482,6 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     };
 
     const items = core.listItems(filter);
-    if (isAgent && parsed.idPrefix && items.length === 0) {
-      const hidden = core.conn.db
-        .prepare(
-          `SELECT i.space_id FROM items i
-           LEFT JOIN spaces sp ON sp.id = i.space_id
-           WHERE i.deleted_at IS NULL AND (i.space_id IS NULL OR sp.deleted_at IS NULL)
-             AND LOWER(i.id) LIKE ?
-           LIMIT 1`,
-        )
-        .get(`${parsed.idPrefix.toLowerCase()}%`) as { space_id: string | null } | undefined;
-      if (hidden && !core.getAgentAccess().canAccessSpace(hidden.space_id)) {
-        if (hidden.space_id === null) {
-          core.assertAgentsAllowedForAgent(null);
-        }
-        throw new B4WorkError(
-          "MODULE_DISABLED",
-          "This item is in a Space where Agents are switched off.",
-          { moduleId: "agents", spaceId: null },
-        );
-      }
-    }
     const counted =
       parsed.includeCounts === "true"
         ? core.countItemGroups(filter, { dateKey: parsed.date })
@@ -3293,27 +3255,6 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       const access = core.getAgentAccess();
       if (parsed.kind === "daily_log" && spaceId === undefined && !access.allowsGlobal) {
         core.assertAgentsAllowedForAgent(null);
-      }
-      if (parsed.idPrefix) {
-        const hidden = core.conn.db
-          .prepare(
-            `SELECT p.space_id FROM pages p
-             LEFT JOIN spaces sp ON sp.id = p.space_id
-             WHERE p.deleted_at IS NULL AND (p.space_id IS NULL OR sp.deleted_at IS NULL)
-               AND LOWER(p.id) LIKE ?
-             LIMIT 1`,
-          )
-          .get(`${parsed.idPrefix.toLowerCase()}%`) as { space_id: string | null } | undefined;
-        if (hidden && !access.canAccessSpace(hidden.space_id)) {
-          if (hidden.space_id === null) {
-            core.assertAgentsAllowedForAgent(null);
-          }
-          throw new B4WorkError(
-            "MODULE_DISABLED",
-            "This page is in a Space where Agents are switched off.",
-            { moduleId: "agents", spaceId: null },
-          );
-        }
       }
     }
     const total = core.countPages(filter);
@@ -4095,8 +4036,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       const protocol = parsed.protocol === "https:" ? "https:" : "http:";
       const trimmedHost = hostHeader?.trim();
       if (trimmedHost) {
-        return new URL(`${protocol}//${trimmedHost}`).origin;
+        if (extractHostnameFromHostHeader(trimmedHost) === null) return undefined;
+        const hostUrl = new URL(`${protocol}//${trimmedHost}`);
+        if (hostUrl.username !== "" || hostUrl.password !== "") return undefined;
+        return hostUrl.origin;
       }
+      if (parsed.username !== "" || parsed.password !== "") return undefined;
       if (parsed.port) {
         return parsed.origin;
       }
