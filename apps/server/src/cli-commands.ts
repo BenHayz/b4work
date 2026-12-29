@@ -3240,7 +3240,7 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
     res: {
       proposal: Proposal;
       result?: unknown;
-      batchId: string;
+      batchId: string | null;
       endedRepeat?: boolean;
       endedRepeatCount?: number;
     },
@@ -3447,7 +3447,7 @@ export async function runProposalsCommand(args: ProposalsCommandArgs): Promise<n
         const res = await httpJson<{
           proposal: Proposal;
           result?: unknown;
-          batchId: string;
+          batchId: string | null;
           endedRepeat?: boolean;
           endedRepeatCount?: number;
         }>(conn, `/api/proposals/${encodeURIComponent(target.id)}/approve`, {

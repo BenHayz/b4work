@@ -723,6 +723,7 @@ describe("B4WorkCore (hardened)", () => {
       commandId: "items.create",
       title: "Create follow-up task from PR comment",
       payload: { spaceId: work.space.id, title: "Fix edge case #42", priority: "high" },
+      requestedBy: "claude-agent",
       idempotencyKey: "prop-dedupe-1",
     });
     expect(p1Dup.id).toBe(p1.id);
@@ -756,6 +757,7 @@ describe("B4WorkCore (hardened)", () => {
     ).toThrow(B4WorkError);
 
     // Undoing the approval batch cleanly reverts the created item!
+    if (!approved.batchId) throw new Error("Expected batchId on executed proposal");
     core.undoBatch(approved.batchId);
     expect(core.listItems({ spaceId: work.space.id })).toHaveLength(0);
 

@@ -15,7 +15,7 @@ import { listDueItems } from "./deadlines.ts";
 import { EMAIL_ACTOR } from "./email.ts";
 import { AGENT_WATCH_ACTOR, T3_ACTOR } from "./itemEvents.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
-import { getProposal } from "./proposals.ts";
+import { getProposal, resolveProposalSpaceIds } from "./proposals.ts";
 import {
   getMorningReminderLastSentDate,
   getReminderSettings,
@@ -45,6 +45,22 @@ function describeRequest(ctx: CoreContext, event: SlimEventNotification): Alert 
   const request = getProposal(ctx, event.entityId);
   // The user may allow this without being asked
   if (request?.status !== "pending") return null;
+  const allSpaces = resolveProposalSpaceIds(ctx, request);
+  if (allSpaces.some((sid) => !ctx.canAgentAccessSpace(sid))) return null;
+  const mutatedSpaces = resolveProposalSpaceIds(ctx, {
+    spaceId: request.spaceId,
+    commandId: request.commandId,
+    payload: request.payload,
+  });
+  if (
+    mutatedSpaces.some((sid) => {
+      if (sid === null) return false;
+      const space = ctx.getSpace(sid);
+      return !space || space.archivedAt !== null;
+    })
+  ) {
+    return null;
+  }
   return {
     id: event.id,
     topic: getTopic(event),

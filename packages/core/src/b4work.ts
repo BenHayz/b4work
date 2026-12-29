@@ -1781,7 +1781,7 @@ export class B4WorkCore {
   ): {
     proposal: Proposal;
     result: unknown;
-    batchId: string;
+    batchId: string | null;
     endedRepeat?: boolean;
     endedRepeatCount?: number;
     lastOccurrence?: boolean;
