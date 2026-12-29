@@ -176,7 +176,10 @@ export function listFocusSessions(
   } = {},
 ): FocusSession[] {
   ctx.assertModuleEnabled("today");
-  const clauses: string[] = ["f.deleted_at IS NULL"];
+  const clauses: string[] = [
+    "f.deleted_at IS NULL",
+    "(COALESCE(i.space_id, f.space_id) IS NULL OR (s.id IS NOT NULL AND s.deleted_at IS NULL))",
+  ];
   const params: Array<string | number> = [];
 
   if (filter.dateKey) {
@@ -210,7 +213,7 @@ export function listFocusSessions(
       `SELECT f.*
        FROM focus_sessions f
        LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
-       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id) AND s.deleted_at IS NULL
+       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id)
        WHERE ${clauses.join(" AND ")}
        ORDER BY f.date_key DESC, f.started_at DESC
        LIMIT ?`,
@@ -236,10 +239,15 @@ export function getFocusSummaryForDate(
 } {
   const rows = ctx.conn.db
     .prepare(
-      `SELECT id, label, actual_minutes
-       FROM focus_sessions
-       WHERE deleted_at IS NULL AND status = 'completed' AND date_key = ?
-       ORDER BY started_at ASC`,
+      `SELECT f.id, f.label, f.actual_minutes
+       FROM focus_sessions f
+       LEFT JOIN items i ON i.id = f.item_id AND i.deleted_at IS NULL
+       LEFT JOIN spaces s ON s.id = COALESCE(i.space_id, f.space_id)
+       WHERE f.deleted_at IS NULL
+         AND f.status = 'completed'
+         AND (COALESCE(i.space_id, f.space_id) IS NULL OR (s.id IS NOT NULL AND s.deleted_at IS NULL))
+         AND f.date_key = ?
+       ORDER BY f.started_at ASC`,
     )
     .all(dateKey) as Array<{ id: string; label: string; actual_minutes: number }>;
 

@@ -1,7 +1,8 @@
-import { shiftDateKey } from "@b4work/contracts";
+import { isValidOrderKey, shiftDateKey } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { buildWorkspaceJsonExport } from "../backup.ts";
+import { describeWeeks } from "../habits.ts";
 import { commitWorkspaceImport } from "../importer.ts";
 
 const MONDAY = "2026-12-21";
@@ -772,6 +773,78 @@ describe("Habits", () => {
       } finally {
         importedCore.close();
       }
+    });
+  });
+
+  describe("DoS date guards and invalid order key handling", () => {
+    it("rejects out-of-range dates in listHabits and bounds describeWeeks for 9999-12-31 and legacy 0100-01-01 rows", () => {
+      const walk = make(2, ["2026-12-14", "2026-12-16", "2026-12-21", "2026-12-22"]);
+
+      expect(() => core.listHabits({ dateKey: "9999-12-31" })).toThrow(/not a valid calendar date/);
+      expect(() => core.listHabits({ dateKey: "0100-01-01" })).toThrow(/not a valid calendar date/);
+
+      // Direct describeWeeks at year 9999 (5-digit overflow boundary) terminates immediately
+      const t0 = performance.now();
+      const overflowRes = describeWeeks(
+        new Map([["9999-12-27", 2]]),
+        {
+          targetPerWeek: 2,
+          targetHistory: [],
+          createdAt: "2026-12-22T12:00:00.000Z",
+          archivedAt: null,
+          breaks: [],
+        },
+        "9999-12-31",
+        null,
+      );
+      expect(overflowRes.completedThisWeek).toBe(2);
+      expect(overflowRes.weeksInARow).toBe(1);
+      expect(performance.now() - t0).toBeLessThan(200);
+
+      // Legacy SQLite habit_entries row from 0100-01-01 never hangs and preserves the current streak
+      core.conn.db
+        .prepare(
+          `INSERT INTO habit_entries (id, habit_id, date_key, completed, value, note, created_at, updated_at)
+           VALUES ('legacy-ancient', ?, '0100-01-01', 1, NULL, '', '2026-12-22T12:00:00.000Z', '2026-12-22T12:00:00.000Z')`,
+        )
+        .run(walk.id);
+
+      const t1 = performance.now();
+      const [entry] = core.listHabits({ dateKey: SUNDAY });
+      expect(performance.now() - t1).toBeLessThan(200);
+      expect(entry?.weeksInARow).toBe(2);
+      expect(entry?.mostWeeksInARow).toBeGreaterThanOrEqual(2);
+    });
+
+    it("rejects invalid habit order keys and cleanly rebalances corrupted legacy positions", () => {
+      const first = core.createHabit({ title: "First", targetPerWeek: 5 });
+      const second = core.createHabit({ title: "Second", targetPerWeek: 5 });
+
+      expect(() => core.createHabit({ title: "Zero", position: "0" })).toThrow(/Invalid order key/);
+      expect(() => core.createHabit({ title: "Frac zero", position: "a10" })).toThrow(
+        /Invalid order key/,
+      );
+      expect(() => core.updateHabit(first.id, { position: "a10" })).toThrow(/Invalid order key/);
+
+      // Corrupt existing SQLite position to an unparseable trailing character '~' (> 'z')
+      core.conn.db.prepare("UPDATE habits SET position = '~' WHERE id = ?").run(second.id);
+
+      // Creating a new habit recovers via clean rebalance instead of crashing with 500
+      const third = core.createHabit({ title: "Third", targetPerWeek: 5 });
+      expect(isValidOrderKey(third.position)).toBe(true);
+      const afterCreate = core.listHabits({ dateKey: TUESDAY });
+      expect(afterCreate.map((h) => h.habit.title)).toEqual(["First", "Second", "Third"]);
+      expect(afterCreate.every((h) => isValidOrderKey(h.habit.position))).toBe(true);
+
+      // Reordering habits with a legacy invalid position ("a10") replaces it with fresh valid slots
+      core.conn.db.prepare("UPDATE habits SET position = 'a10' WHERE id = ?").run(first.id);
+      const reordered = core.reorderHabits({ ids: [third.id, first.id, second.id] });
+      expect(reordered.every((h) => isValidOrderKey(h.position))).toBe(true);
+      expect(core.listHabits({ dateKey: TUESDAY }).map((h) => h.habit.title)).toEqual([
+        "Third",
+        "First",
+        "Second",
+      ]);
     });
   });
 });

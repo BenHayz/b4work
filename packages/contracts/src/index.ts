@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { AGENT_ACCESS_LEVELS, MAX_ANSWER_LEN, MAX_ANSWERS } from "./agents.ts";
-import { INVALID_DUE_DATE_MESSAGE, isValidIanaTimeZone, normalizeDueAtToDayIso } from "./date.ts";
+import {
+  INVALID_DUE_DATE_MESSAGE,
+  isValidCalendarDateKey,
+  isValidIanaTimeZone,
+  MAX_DATE_KEY_YEAR,
+  MIN_DATE_KEY_YEAR,
+  normalizeDueAtToDayIso,
+} from "./date.ts";
 import {
   ITEM_LINK_KINDS,
   MAX_ITEM_LINK_TITLE_LEN,
@@ -8,6 +15,7 @@ import {
   MAX_ITEM_LINKS,
   validateItemLinkUrl,
 } from "./itemLinks.ts";
+import { isValidOrderKey, MAX_ORDER_KEY_LENGTH } from "./order.ts";
 import { MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES, PAGE_TEMPLATE_ICON_IDS } from "./pageTemplates.ts";
 import { INVALID_TARGET_DATE_MESSAGE } from "./projects.ts";
 import { MAX_SPACE_AGENT_INSTRUCTIONS_LEN } from "./promptBuilder.ts";
@@ -50,7 +58,12 @@ export {
   getLocalTime,
   INVALID_DUE_DATE_MESSAGE,
   isGenericUtcTimeZone,
+  isValidCalendarDateKey,
   isValidIanaTimeZone,
+  MAX_DATE_KEY,
+  MAX_DATE_KEY_YEAR,
+  MIN_DATE_KEY,
+  MIN_DATE_KEY_YEAR,
   type MultiDaySpan,
   mondayOf,
   multiDayPositionOn,
@@ -166,7 +179,12 @@ export {
   normalizeLabelName,
   sanitizeLabelColor,
 } from "./labels.ts";
-export { generateOrderKeyBetween, generateOrderKeysBetween } from "./order.ts";
+export {
+  generateOrderKeyBetween,
+  generateOrderKeysBetween,
+  isValidOrderKey,
+  MAX_ORDER_KEY_LENGTH,
+} from "./order.ts";
 export {
   MAX_USER_PAGE_TEMPLATE_CONTENT_BYTES,
   MAX_USER_PAGE_TEMPLATES,
@@ -361,12 +379,10 @@ export const B4WORK_VERSION = "1.8.0";
 export const DateKeySchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD")
-  .refine((val) => {
-    const [y, m, d] = val.split("-").map(Number);
-    if (!y || !m || !d) return false;
-    const dt = new Date(Date.UTC(y, m - 1, d));
-    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
-  }, "Expected a valid calendar date (YYYY-MM-DD)");
+  .refine(
+    isValidCalendarDateKey,
+    `Expected a valid calendar date (YYYY-MM-DD) between ${MIN_DATE_KEY_YEAR} and ${MAX_DATE_KEY_YEAR}`,
+  );
 export const IsoTimestampSchema = z.iso.datetime({ offset: true });
 export const DueAtInputSchema = z
   .string({ error: INVALID_DUE_DATE_MESSAGE })
@@ -1127,7 +1143,9 @@ export type Item = z.infer<typeof ItemSchema>;
 export const OrderKeySchema = z
   .string()
   .min(1)
-  .regex(/^[0-9A-Za-z]+$/, "Order key must use only digits and letters");
+  .max(MAX_ORDER_KEY_LENGTH, `Order key cannot exceed ${MAX_ORDER_KEY_LENGTH} characters`)
+  .regex(/^[0-9A-Za-z]+$/, "Order key must use only digits and letters")
+  .refine(isValidOrderKey, "Invalid order key");
 
 export const CreateItemInputSchema = z.object({
   id: ExplicitEntityIdSchema.optional(),
