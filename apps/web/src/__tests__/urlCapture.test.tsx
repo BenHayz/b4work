@@ -9,7 +9,7 @@ import { readDroppedUrl } from "../lib/droppedLink.ts";
 import { createQueryClient } from "../lib/queryClient.ts";
 import { ToastProvider } from "../lib/toast.tsx";
 import { resetItemMutationStateForTests } from "../lib/useItemMutations.ts";
-import { createAppRouter } from "../router.tsx";
+import { createAppRouter, parseAppSearch, stringifyAppSearch } from "../router.tsx";
 import { type RealServer, startServer } from "./realServer.ts";
 
 let server: RealServer;
@@ -116,6 +116,52 @@ describe("URL capture, title links, bookmarklet, and link drops (#108)", () => {
         }),
       ]);
     });
+  });
+
+  it("preserves JSON-shaped, quoted, and leading-zero capture titles and notes verbatim", async () => {
+    // Pure parser/serializer preserves raw string values and blocks prototype keys
+    expect(
+      parseAppSearch(
+        "?capture=%7B%22port%22%3A4310%7D&notes=%5B1%2C2%2C3%5D&__proto__=bad&constructor=bad",
+      ),
+    ).toEqual({
+      capture: '{"port":4310}',
+      notes: "[1,2,3]",
+    });
+    expect(parseAppSearch("?capture=%22Ship%20by%20Friday%22&notes=0042")).toEqual({
+      capture: '"Ship by Friday"',
+      notes: "0042",
+    });
+    expect(stringifyAppSearch({ view: "builtin:untouched", find: "42", empty: undefined })).toBe(
+      "?view=builtin%3Auntouched&find=42",
+    );
+
+    const cases = [
+      { title: '{"port":4310}', notes: '{"port":4310}' },
+      { title: "[1,2,3]", notes: "[1,2,3]" },
+      { title: '"Ship by Friday"', notes: '"Ship by Friday"' },
+      { title: "0042", notes: "0042" },
+    ];
+
+    for (const { title, notes } of cases) {
+      open(
+        `/?capture=${encodeURIComponent(title)}&url=${encodeURIComponent("https://example.com/ref")}&notes=${encodeURIComponent(notes)}`,
+      );
+      const dialog = await screen.findByRole("dialog", { name: "Add an item" });
+      const field = within(dialog).getByRole<HTMLInputElement>("combobox", { name: "Add an item" });
+      expect(field.value, `capture title for ${title}`).toBe(title);
+      expect(
+        within(dialog).getByLabelText<HTMLTextAreaElement>("Notes").value,
+        `capture notes for ${notes}`,
+      ).toBe(notes);
+
+      fireEvent.keyDown(field, { key: "Enter" });
+      await waitFor(async () => {
+        const { items } = await api.listItems();
+        expect(items.some((item) => item.title === title && item.description === notes)).toBe(true);
+      });
+      cleanup();
+    }
   });
 
   it("renders clickable links for web addresses already inside an open item's title", async () => {

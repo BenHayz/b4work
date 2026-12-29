@@ -6,7 +6,14 @@ import {
   formatMenuBarTrayTitle,
   type MenuBarBadgeMode,
 } from "@b4work/contracts/desktop";
-import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, Tray } from "electron";
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  type MenuItemConstructorOptions,
+  powerMonitor,
+  Tray,
+} from "electron";
 import {
   buildDockMenuItems,
   buildGoMenuItems,
@@ -203,7 +210,21 @@ export function createMenuBarIcon(windows: Windows, initialBadgeMode: MenuBarBad
     }
   }
 
-  app.on("before-quit", clearFocusTimer);
+  const onPowerResume = (): void => {
+    if (state.focus) render();
+  };
+  if (typeof powerMonitor?.on === "function") {
+    powerMonitor.on("resume", onPowerResume);
+  }
+
+  app.on("will-quit", () => {
+    clearFocusTimer();
+    if (typeof powerMonitor?.off === "function") {
+      powerMonitor.off("resume", onPowerResume);
+    } else if (typeof powerMonitor?.removeListener === "function") {
+      powerMonitor.removeListener("resume", onPowerResume);
+    }
+  });
 
   return {
     showCount(count: number): void {

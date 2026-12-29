@@ -46,6 +46,38 @@ const colorBehindPages = () => (nativeTheme.shouldUseDarkColors ? "#0a0a0a" : "#
 /** Plain text files and transparent SVGs paint no background of their own, so file windows stay white. */
 const FILE_WINDOW_BACKGROUND = "#ffffff";
 
+function isAbortedNavigationError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const record = err as { code?: unknown; errno?: unknown };
+  return record.code === "ERR_ABORTED" || record.errno === -3 || record.code === -3;
+}
+
+function loadWaitingFile(win: BrowserWindow): void {
+  try {
+    void Promise.resolve(win.loadFile(WAITING_PAGE)).catch((err: unknown) => {
+      if (isAbortedNavigationError(err)) return;
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[b4work-desktop] failed to load waiting screen: ${message}`);
+    });
+  } catch (err) {
+    if (isAbortedNavigationError(err)) return;
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[b4work-desktop] failed to load waiting screen: ${message}`);
+  }
+}
+
+function openExternalSafely(address: string): void {
+  try {
+    void Promise.resolve(shell.openExternal(address)).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[b4work-desktop] failed to open external URL: ${message}`);
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[b4work-desktop] failed to open external URL: ${message}`);
+  }
+}
+
 /**
  * The windows of the app. The main one only hides when someone closes it: its page goes on, and
  * tells about what agents need. Every other one is gone once it's closed.
@@ -63,6 +95,8 @@ export function createWindows(options: {
   let isQuitting = false;
   let mainCrashReloadTimer: ReturnType<typeof setTimeout> | null = null;
   let isPromptingMainCrash = false;
+  /** Live page WebContents that last synced menu bar state (and holds fresh SSE state). */
+  let menuBarContents: WebContents | null = null;
 
   app.on("before-quit", () => {
     isQuitting = true;
@@ -145,7 +179,7 @@ export function createWindows(options: {
         home,
       });
       if (decision === "open") open(url);
-      else if (decision === "open-external") void shell.openExternal(url);
+      else if (decision === "open-external") openExternalSafely(url);
       return { action: "deny" };
     });
     win.webContents.on("will-navigate", (event) => {
@@ -159,7 +193,7 @@ export function createWindows(options: {
       if (decision === "allow") return;
       event.preventDefault();
       if (decision === "open") open(event.url);
-      else if (decision === "open-external") void shell.openExternal(event.url);
+      else if (decision === "open-external") openExternalSafely(event.url);
     });
     win.webContents.on("will-redirect", (event) => {
       const decision = decideNavigation({
@@ -297,7 +331,7 @@ export function createWindows(options: {
   /** Opens an address where it belongs. */
   function open(address: string): void {
     const kind = kindOf(address, home);
-    if (kind === "outside") void shell.openExternal(address);
+    if (kind === "outside") openExternalSafely(address);
     if (kind === "page") openIn(createPageWindow({}, { isSecondary: true }), address);
     // Someone else may have made the file, so its window has nothing of the app
     if (kind === "file") {
@@ -374,7 +408,7 @@ export function createWindows(options: {
           mainCrashReloadTimer = null;
           if (isQuitting || win.isDestroyed()) return;
           if (hasLoadedHome) void loadMainHome(win).catch(() => {});
-          else void win.loadFile(WAITING_PAGE).catch(() => {});
+          else loadWaitingFile(win);
         }, plan.delayMs);
         return;
       }
@@ -391,7 +425,7 @@ export function createWindows(options: {
             mainCrashTracker.reset();
             if (!win.isDestroyed()) {
               if (hasLoadedHome) void loadMainHome(win).catch(() => {});
-              else void win.loadFile(WAITING_PAGE).catch(() => {});
+              else loadWaitingFile(win);
             }
           } else {
             app.quit();
@@ -417,6 +451,8 @@ export function createWindows(options: {
   function createAdd(): BrowserWindow {
     const win = createPageWindow({
       ...ADD_WINDOW,
+      minWidth: ADD_WINDOW.width,
+      minHeight: ADD_WINDOW.height,
       type: "panel", // The app that someone works in stays in front
       frame: false,
       titleBarStyle: "default",
@@ -425,6 +461,14 @@ export function createWindows(options: {
       fullscreenable: false,
       alwaysOnTop: true,
     });
+    if (process.platform === "darwin") {
+      if (typeof win.setVisibleOnAllWorkspaces === "function") {
+        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      }
+      if (typeof win.setAlwaysOnTop === "function") {
+        win.setAlwaysOnTop(true, "floating");
+      }
+    }
     keepWhenClosed(win);
     win.on("blur", () => win.hide());
     win.webContents.on("did-finish-load", () => {
@@ -465,12 +509,17 @@ export function createWindows(options: {
 
   function showAddWindow(command: DesktopCommand): void {
     loadAdd();
-    const { x, y, width, height } = screen.getDisplayNearestPoint(
-      screen.getCursorScreenPoint(),
-    ).workArea;
+    const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const bounds = typeof add.getBounds === "function" ? add.getBounds() : null;
+    const panelWidth = bounds && bounds.width > 0 ? bounds.width : ADD_WINDOW.width;
+    const panelHeight = bounds && bounds.height > 0 ? bounds.height : ADD_WINDOW.height;
+    const idealX = Math.round(workArea.x + (workArea.width - panelWidth) / 2);
+    const idealY = Math.round(workArea.y + (workArea.height - panelHeight) * 0.3);
+    const maxX = Math.max(workArea.x, workArea.x + workArea.width - panelWidth);
+    const maxY = Math.max(workArea.y, workArea.y + workArea.height - panelHeight);
     add.setPosition(
-      Math.round(x + (width - ADD_WINDOW.width) / 2),
-      Math.round(y + (height - ADD_WINDOW.height) * 0.3),
+      Math.min(Math.max(idealX, workArea.x), maxX),
+      Math.min(Math.max(idealY, workArea.y), maxY),
     );
     add.show();
     if (isAddReady) {
@@ -549,7 +598,7 @@ export function createWindows(options: {
     /** Shows that there is something to wait for. */
     showWaiting(): void {
       if (isQuitting) return;
-      void main.loadFile(WAITING_PAGE);
+      loadWaitingFile(main);
       if (options.isShown) main.show();
     },
 
@@ -591,7 +640,26 @@ export function createWindows(options: {
     openInBrowser(): void {
       if (!hasLoadedHome) return;
       const address = BrowserWindow.getFocusedWindow()?.webContents.getURL() ?? home;
-      void shell.openExternal(kindOf(address, home) ? address : home);
+      openExternalSafely(kindOf(address, home) ? address : home);
+    },
+
+    /** Remembers the live page WebContents that most recently synced menu bar state. */
+    noteMenuBarSender(contents: WebContents | null | undefined): void {
+      if (
+        !contents ||
+        contents.isDestroyed() ||
+        fileWebContents.has(contents) ||
+        contents === add.webContents
+      ) {
+        return;
+      }
+      if (menuBarContents === contents) return;
+      menuBarContents = contents;
+      if (typeof contents.once === "function") {
+        contents.once("destroyed", () => {
+          if (menuBarContents === contents) menuBarContents = null;
+        });
+      }
     },
 
     /** Gives a command from a menu to the page in front, or else to the main one. */
@@ -603,11 +671,26 @@ export function createWindows(options: {
       win.webContents.send("command", command);
     },
 
-    /** Sends a command to the hidden or visible main window without stealing focus from other apps. */
+    /**
+     * Sends a command without stealing focus from other apps, routing to the live page window
+     * that last synced menu bar state (and holds fresh SSE state) or falling back to `main`.
+     */
     sendQuiet(command: DesktopCommand): void {
-      if (!main.isDestroyed()) {
-        main.webContents.send("command", command);
+      if (menuBarContents?.isDestroyed()) {
+        menuBarContents = null;
       }
+      const hasLiveMenuBarTarget =
+        menuBarContents !== null &&
+        !menuBarContents.isDestroyed() &&
+        !fileWebContents.has(menuBarContents) &&
+        menuBarContents !== add.webContents &&
+        (!hasLoadedHome || kindOf(menuBarContents.getURL(), home) === "page");
+      const target = hasLiveMenuBarTarget
+        ? menuBarContents
+        : !main.isDestroyed()
+          ? main.webContents
+          : null;
+      target?.send("command", command);
     },
 
     /** Runs `findInPage` for the requesting window and tracks its latest request id. */

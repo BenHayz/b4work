@@ -967,10 +967,9 @@ const rootRoute = createRootRoute({
     thread:
       typeof search.thread === "string" && search.thread.length > 0 ? search.thread : undefined,
     batch: typeof search.batch === "string" && search.batch.length > 0 ? search.batch : undefined,
-    // `?capture=42` arrives as a number
-    capture: search.capture === undefined ? undefined : String(search.capture),
+    capture: typeof search.capture === "string" ? search.capture : undefined,
     url: typeof search.url === "string" && search.url.length > 0 ? search.url : undefined,
-    notes: search.notes === undefined ? undefined : String(search.notes),
+    notes: typeof search.notes === "string" ? search.notes : undefined,
   }),
   component: Root,
 });
@@ -1089,9 +1088,43 @@ const routeTree = rootRoute.addChildren([
   ...moduleRoutes,
 ]);
 
+/**
+ * Parses URL search parameters directly as raw strings via `URLSearchParams` so capture titles,
+ * URLs, notes, and find queries are never JSON-parsed or coerced (e.g. `{"port":4310}`, `[1,2,3]`,
+ * `"Ship by Friday"`, `0042`, `true`, `null`).
+ */
+export function parseAppSearch(searchStr: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const raw = searchStr.startsWith("?") ? searchStr.slice(1) : searchStr;
+  if (!raw) return out;
+  for (const [key, value] of new URLSearchParams(raw)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (!Object.hasOwn(out, key)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * Serializes URL search parameters cleanly via `URLSearchParams` to match `parseAppSearch`
+ * without JSON-quoting string values.
+ */
+export function stringifyAppSearch(search: Record<string, unknown>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(search)) {
+    if (value === undefined || value === null) continue;
+    params.set(key, String(value));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
 export function createAppRouter() {
   return createRouter({
     routeTree,
+    parseSearch: parseAppSearch,
+    stringifySearch: stringifyAppSearch,
     defaultNotFoundComponent: () => <Navigate to="/" replace />,
   });
 }
