@@ -70,6 +70,7 @@ import type {
   ItemCommentKind,
   ItemFocusSummary,
   ItemGroupCounts,
+  ItemSortBy,
   ItemTimelineResponse,
   Label,
   LastRestore,
@@ -119,6 +120,7 @@ import type {
   SetModuleConfigInput,
   SlimEventNotification,
   SmartView,
+  SortDir,
   Space,
   SpaceDeleteInfo,
   SpaceItemTemplate,
@@ -1252,6 +1254,8 @@ export class B4WorkCore {
     viewId: string,
     options: {
       dateKey?: string;
+      sortBy?: ItemSortBy;
+      sortDir?: SortDir;
       limit?: number;
       offset?: number;
       agentSpaceScope?: AgentSpaceScope;

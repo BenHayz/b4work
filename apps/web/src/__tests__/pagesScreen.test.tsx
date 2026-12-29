@@ -453,6 +453,56 @@ describe("a page", () => {
     await waitFor(async () => expect((await saved(plan)).linkedItemId).toBeNull());
   });
 
+  it("omits No Space in per_space Pages mode and navigates and refreshes lists when moving pages between Spaces", async () => {
+    const alpha = (await api.createSpace({ name: "Alpha", template: "project" })).space;
+    const beta = (await api.createSpace({ name: "Beta", template: "project" })).space;
+    await api.setModule("pages", { globalMode: "per_space" });
+    await api.setModule("pages", { spaceId: alpha.id, enabled: true });
+    await api.setModule("pages", { spaceId: beta.id, enabled: true });
+
+    const spec = await addPage("Architecture Spec", "Details", alpha.id);
+    await open(spec, alpha.id);
+    await waitFor(() => expect(rows()).toEqual(["Architecture Spec"]));
+
+    // Space menu omits "No Space" when pages is in per_space mode
+    await click("Space: Alpha");
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.queryByText("No Space")).toBeNull();
+    expect(menu.getByText("Alpha")).toBeTruthy();
+    fireEvent.click(menu.getByText("Beta"));
+
+    // Page moves cleanly to Beta, URL switches to Beta's Pages tab, and Alpha's list no longer shows it
+    await waitFor(async () => expect((await saved(spec)).spaceId).toBe(beta.id));
+    await waitFor(() => expect(address()).toBe(`/s/beta?view=pages&page=${spec.id}`));
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: /^Architecture Spec/ })).toBeNull(),
+    );
+  });
+
+  it("navigates to /s/<slug>?view=pages or /pages when moving a page out of a Space tab in global Pages mode", async () => {
+    const alpha = (await api.createSpace({ name: "Alpha", template: "project" })).space;
+    const beta = (await api.createSpace({ name: "Beta", template: "project" })).space;
+
+    const noteA = await addPage("Alpha Note", "Text", alpha.id);
+    await open(noteA, alpha.id);
+
+    // Global enabled mode offers No Space and navigates Space A -> Space B cleanly
+    await click("Space: Alpha");
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.getByText("No Space")).toBeTruthy();
+    fireEvent.click(menu.getByText("Beta"));
+
+    await waitFor(async () => expect((await saved(noteA)).spaceId).toBe(beta.id));
+    await waitFor(() => expect(address()).toBe(`/s/beta?view=pages&page=${noteA.id}`));
+
+    // Moving Space B -> No Space from Space B's tab navigates to /pages?page=<id>
+    cleanup();
+    await open(await saved(noteA), beta.id);
+    await pick("Space: Beta", "No Space");
+    await waitFor(async () => expect((await saved(noteA)).spaceId).toBeNull());
+    await waitFor(() => expect(address()).toBe(`/pages?page=${noteA.id}`));
+  });
+
   it("has an outline as soon as there are two headings", async () => {
     await open(await addPage("Plan", "# Costs\n\nMuch\n\n## Rent\n\nMore"));
     await pick("Outline", "Rent");

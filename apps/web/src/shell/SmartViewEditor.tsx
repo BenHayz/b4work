@@ -160,6 +160,7 @@ export function SmartViewEditor(props: {
         },
       );
       void queryClient.invalidateQueries({ queryKey: queryKeys.smartViews() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.smartViewItemsPrefix });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
       offerUndo(`${view ? "Updated" : "Created"} view "${smartView.name}"`, batchId);
       props.onSaved(smartView);

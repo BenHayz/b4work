@@ -51,7 +51,7 @@ export function entriesByDay(options: {
         const dayNum = diffDateKeys(span.startDate, cursor) + 1;
         add({
           ...entry,
-          key: cursor === span.startDate ? `planned:${item.id}` : `planned:${item.id}:${cursor}`,
+          key: dayNum === 1 ? `planned:${item.id}` : `planned:${item.id}:day:${dayNum}`,
           kind: "planned",
           dateKey: cursor,
           isDue: cursor === dueDay,

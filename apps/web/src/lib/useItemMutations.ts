@@ -1,4 +1,5 @@
 import type { Item, TodaySummary, UpdateItemInput } from "@b4work/contracts";
+import { diffDateKeys, isValidCalendarDateKey, shiftDateKey } from "@b4work/contracts/date";
 import {
   normalizeStartTime,
   parseScheduledForInput,
@@ -180,6 +181,29 @@ function withChange(item: Item, change: ItemChange): Item {
       ...(rest.waitingOn !== undefined ? { waitingOn: rest.waitingOn } : {}),
     },
   );
+  const hasExplicitEndDate = rest.meta !== undefined && Object.hasOwn(rest.meta, "endDate");
+  if (!hasExplicitEndDate && scheduleWaiting.scheduledFor !== item.scheduledFor) {
+    if (scheduleWaiting.scheduledFor === null) {
+      if ("endDate" in nextMeta) {
+        const { endDate: _omitEndDate, ...restMeta } = nextMeta;
+        nextMeta = restMeta;
+      }
+    } else if (item.scheduledFor !== null) {
+      const prevEndDate = nextMeta.endDate;
+      if (typeof prevEndDate === "string") {
+        if (isValidCalendarDateKey(prevEndDate) && prevEndDate >= item.scheduledFor) {
+          const deltaDays = diffDateKeys(item.scheduledFor, scheduleWaiting.scheduledFor);
+          nextMeta = { ...nextMeta, endDate: shiftDateKey(prevEndDate, deltaDays) };
+        } else {
+          const { endDate: _omitEndDate, ...restMeta } = nextMeta;
+          nextMeta = restMeta;
+        }
+      }
+    } else if ("endDate" in nextMeta && typeof nextMeta.endDate === "string") {
+      const { endDate: _omitEndDate, ...restMeta } = nextMeta;
+      nextMeta = restMeta;
+    }
+  }
   const clearedScheduleOptimistically =
     scheduleWaiting.scheduledFor === null &&
     (resolvedScheduledFor === null || rest.waitingOn === "date");

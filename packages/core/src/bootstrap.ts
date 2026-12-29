@@ -26,7 +26,7 @@ import { listChatItemIds, listWaitingReplyItemIds } from "./itemChats.ts";
 import { ITEM_EFFECTIVE_END_DATE_SQL } from "./itemSql.ts";
 import { listLabels } from "./labels.ts";
 import { omitLargeStrings } from "./mappers.ts";
-import { applyPreset } from "./modules.ts";
+import { applyPreset, buildAgentScopeSql, getAgentAccess } from "./modules.ts";
 import { countPages } from "./pages.ts";
 import { listHydratedPins } from "./pins.ts";
 import { countWaitingProposals } from "./proposals.ts";
@@ -120,6 +120,8 @@ export function getBootstrap(
   const todayDateKey = options.dateKey ?? ctx.todayDateKey();
   const spacesWithMeta = listSpacesWithMeta(ctx);
 
+  const agentsEnabledSql = buildAgentScopeSql(getAgentAccess(ctx).scope, "i.space_id");
+
   // Single-pass conditional aggregate collapsing 7 item COUNT(*) scans into 1!
   const itemCounts = ctx.conn.db
     .prepare(
@@ -129,7 +131,7 @@ export function getBootstrap(
          COALESCE(SUM(CASE WHEN i.scheduled_for IS NOT NULL AND i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ? THEN 1 ELSE 0 END), 0) AS today_count,
          COALESCE(SUM(CASE WHEN (i.scheduled_for IS NOT NULL AND i.scheduled_for <= ? AND ${ITEM_EFFECTIVE_END_DATE_SQL} >= ?) OR i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS today_attention_count,
          COALESCE(SUM(CASE WHEN i.waiting_on = 'me' THEN 1 ELSE 0 END), 0) AS needs_me_count,
-         COALESCE(SUM(CASE WHEN i.waiting_on = 'agent' THEN 1 ELSE 0 END), 0) AS waiting_on_agents_count,
+         COALESCE(SUM(CASE WHEN i.waiting_on = 'agent' AND ${agentsEnabledSql.sql} THEN 1 ELSE 0 END), 0) AS waiting_on_agents_count,
          COALESCE(SUM(CASE WHEN (i.space_id IS NULL AND i.type != 'intake' AND i.scheduled_for IS NULL) OR i.waiting_on = 'date' THEN 1 ELSE 0 END), 0) AS later_count
        FROM items i
        LEFT JOIN spaces sp ON sp.id = i.space_id
@@ -140,7 +142,7 @@ export function getBootstrap(
          AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))`,
     )
-    .get(todayDateKey, todayDateKey, todayDateKey, todayDateKey) as {
+    .get(todayDateKey, todayDateKey, todayDateKey, todayDateKey, ...agentsEnabledSql.params) as {
     open_items: number;
     intake_count: number;
     today_count: number;

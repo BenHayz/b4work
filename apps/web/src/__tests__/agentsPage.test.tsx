@@ -1462,5 +1462,44 @@ describe("the Agents page", () => {
       // Raw JSON stays tucked behind Show everything
       expect(setupCard.queryByText("statuses")).toBeNull();
     });
+
+    it("hides With agents items from Spaces where Agents is disabled and No Space under per_space", async () => {
+      const openSpace = makeSpace("open", "Open");
+      const closedSpace = makeSpace("closed", "Closed");
+      const closedWithAgentsOff = {
+        ...closedSpace,
+        modules: closedSpace.modules.map((m) =>
+          m.manifest.id === "agents"
+            ? { ...m, globalMode: "per_space" as const, effectiveEnabled: false }
+            : m,
+        ),
+      };
+      const openPerSpace = {
+        ...openSpace,
+        modules: openSpace.modules.map((m) =>
+          m.manifest.id === "agents"
+            ? { ...m, globalMode: "per_space" as const, effectiveEnabled: true }
+            : m,
+        ),
+      };
+      const perSpaceBootstrap = makeBootstrap({
+        spaces: [openPerSpace, closedWithAgentsOff],
+        modules: makeBootstrap().modules.map((m) =>
+          m.manifest.id === "agents" ? { ...m, globalMode: "per_space" as const } : m,
+        ),
+      });
+      items = [
+        makeItem("Open agent work", { spaceId: "open", waitingOn: "agent" }),
+        makeItem("Closed agent work", { spaceId: "closed", waitingOn: "agent" }),
+        makeItem("No Space agent work", { spaceId: null, waitingOn: "agent" }),
+      ];
+
+      showPage(perSpaceBootstrap);
+      const section = within(await screen.findByRole("region", { name: /^With agents/ }));
+      await section.findByText("Open agent work");
+      expect(section.queryByText("Closed agent work")).toBeNull();
+      expect(section.queryByText("No Space agent work")).toBeNull();
+      expect(section.getByRole("heading", { name: /With agents/ }).textContent).toContain("1");
+    });
   });
 });

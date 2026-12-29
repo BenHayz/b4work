@@ -283,11 +283,16 @@ describe("Wave 18B & 18C (v1.1.0) Daily-Driver View Craft & Cmd+K v1.1", () => {
     const onSelectViewId = vi.fn();
     const boot = makeBootstrap();
     // ViewsPage honors initialViewId and notifies onSelectViewId
-    vi.spyOn(api, "listItems").mockResolvedValue({
+    vi.spyOn(api, "runSmartView").mockResolvedValue({
+      viewId: "builtin:archived",
+      name: "Archived",
+      builtin: true,
+      missingSpace: false,
       items: [],
       total: 0,
       hasMore: false,
       subtaskCounts: {},
+      activeBlockerCounts: {},
     });
     renderWithQuery(
       <ViewsPage
@@ -308,11 +313,16 @@ describe("Wave 18B & 18C (v1.1.0) Daily-Driver View Craft & Cmd+K v1.1", () => {
     const boot = makeBootstrap();
 
     // Opus SF-8: ViewsPage resets to High Priority when Back transitions initialViewId to undefined
-    vi.spyOn(api, "listItems").mockResolvedValue({
+    vi.spyOn(api, "runSmartView").mockResolvedValue({
+      viewId: "builtin:archived",
+      name: "Archived",
+      builtin: true,
+      missingSpace: false,
       items: [],
       total: 0,
       hasMore: false,
       subtaskCounts: {},
+      activeBlockerCounts: {},
     });
     const { rerender, unmount: unmountViews } = renderWithQuery(
       <ViewsPage bootstrap={boot} initialViewId="builtin:archived" onOpenItem={() => {}} />,

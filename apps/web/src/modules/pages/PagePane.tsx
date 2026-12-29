@@ -18,7 +18,7 @@ import {
   type TextLengthCount,
 } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Copy,
   Download,
@@ -243,6 +243,7 @@ function DeletedPage({ id }: { id: string }) {
 function OpenPage(props: PagePaneProps & { page: Page }) {
   const { page, modules, spaces, tabSpaceId, onOpenItem } = props;
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const offerUndo = useOfferUndo();
   const copyText = useCopyText();
   const todayKey = useTodayDateKey();
@@ -319,6 +320,9 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     queryFn: () => api.getPageBacklinks(page.id),
   });
   const agentsAvailable = areAgentsOn({ modules, spaces }, page.spaceId);
+  const canHaveNoSpace = modules.some(
+    (m) => m.manifest.id === "pages" && m.globalMode === "enabled",
+  );
   const globalAgentsOn = modules.some(
     (m) => m.manifest.id === "agents" && m.globalMode === "enabled",
   );
@@ -339,7 +343,39 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   const change = useMutation({
     mutationFn: (patch: Pick<UpdatePageInput, "spaceId" | "linkedItemId">) =>
       api.updatePage(page.id, patch),
-    onSuccess: ({ page }) => keepPage(queryClient, page),
+    onSuccess: ({ page: updated }, patch) => {
+      keepPage(queryClient, updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.pagesListPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.pageBacklinksPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.pagesGraphPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+      if (patch.linkedItemId !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.itemBacklinksPrefix });
+      }
+      if (patch.spaceId !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
+        if (tabSpaceId !== undefined && updated.spaceId !== tabSpaceId) {
+          const destSpace = updated.spaceId
+            ? spaces.find((s) => s.space.id === updated.spaceId)
+            : undefined;
+          if (destSpace?.modules.some((m) => m.manifest.id === "pages" && m.effectiveEnabled)) {
+            void navigate({
+              to: "/s/$slug",
+              params: { slug: destSpace.space.slug },
+              search: { view: "pages", page: updated.id },
+            });
+          } else {
+            openPage(updated);
+          }
+        } else if (
+          tabSpaceId === undefined &&
+          updated.spaceId !== page.spaceId &&
+          !canHaveNoSpace
+        ) {
+          openPage(updated);
+        }
+      }
+    },
   });
 
   const duplicate = useMutation({
@@ -608,6 +644,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
           <SpaceMenu
             page={page}
             spaces={spaces}
+            canHaveNoSpace={canHaveNoSpace}
             onChange={(spaceId) => change.mutate({ spaceId })}
           />
           <EditedBy
@@ -768,6 +805,7 @@ function TextWithoutEditor({ markdown }: { markdown: string }) {
 function SpaceMenu(props: {
   page: Page;
   spaces: readonly SpaceWithMeta[];
+  canHaveNoSpace: boolean;
   onChange: (spaceId: string | null) => void;
 }) {
   const { spaceId } = props.page;
@@ -778,6 +816,7 @@ function SpaceMenu(props: {
   );
   if (choices.length === 0) return null;
   const currentSpace = choices.find(({ space }) => space.id === spaceId)?.space;
+  const showNoSpace = props.canHaveNoSpace || spaceId === null;
   return (
     <Menu
       tool
@@ -792,16 +831,24 @@ function SpaceMenu(props: {
       groups={[
         {
           entries: [
-            {
-              label: "No Space",
-              checked: spaceId === null,
-              onSelect: () => props.onChange(null),
-            },
+            ...(showNoSpace
+              ? [
+                  {
+                    label: "No Space",
+                    checked: spaceId === null,
+                    onSelect: () => {
+                      if (spaceId !== null) props.onChange(null);
+                    },
+                  },
+                ]
+              : []),
             ...choices.map(({ space: { id, name, color, archivedAt } }) => ({
               label: archivedAt ? `${name} (archived)` : name,
               color,
               checked: spaceId === id,
-              onSelect: () => props.onChange(id),
+              onSelect: () => {
+                if (spaceId !== id) props.onChange(id);
+              },
             })),
           ],
         },
