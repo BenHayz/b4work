@@ -957,6 +957,19 @@ export function updatePage(
     if (nextSpaceId !== null && !ctx.getSpace(nextSpaceId)) {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${nextSpaceId}`);
     }
+    if (existing.kind === "daily_log" && existing.dateKey && nextSpaceId !== existing.spaceId) {
+      const dup = ctx.conn.db
+        .prepare(
+          `SELECT id FROM pages
+           WHERE kind = 'daily_log' AND COALESCE(space_id, '') = ? AND date_key = ? AND deleted_at IS NULL AND id != ?`,
+        )
+        .get(nextSpaceId ?? "", existing.dateKey, existing.id) as { id: string } | undefined;
+      if (dup) {
+        throw new B4WorkError("CONFLICT", `A daily log already exists for ${existing.dateKey}`, {
+          existingPageId: dup.id,
+        });
+      }
+    }
     if (patch.linkedItemId !== undefined && patch.linkedItemId !== null) {
       if (!ctx.getItem(patch.linkedItemId)) {
         throw new B4WorkError("NOT_FOUND", `Linked item not found: ${patch.linkedItemId}`);
@@ -2045,23 +2058,36 @@ export function applyPageFieldMap(
     updatedAt: ctx.nowIso(),
   };
 
-  ctx.conn.db
-    .prepare(
-      `UPDATE pages
-       SET space_id = ?, title = ?, content_md = ?, linked_item_id = ?,
-           deleted_at = ?, version = ?, updated_at = ?
-       WHERE id = ?`,
-    )
-    .run(
-      updated.spaceId,
-      updated.title,
-      updated.contentMd,
-      updated.linkedItemId,
-      updated.deletedAt,
-      updated.version,
-      updated.updatedAt,
-      updated.id,
-    );
+  try {
+    ctx.conn.db
+      .prepare(
+        `UPDATE pages
+         SET space_id = ?, title = ?, content_md = ?, linked_item_id = ?,
+             deleted_at = ?, version = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        updated.spaceId,
+        updated.title,
+        updated.contentMd,
+        updated.linkedItemId,
+        updated.deletedAt,
+        updated.version,
+        updated.updatedAt,
+        updated.id,
+      );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("UNIQUE constraint failed")) {
+      throw new B4WorkError(
+        "CONFLICT",
+        updated.dateKey
+          ? `A daily log already exists for ${updated.dateKey}`
+          : "A daily log already exists for that date",
+      );
+    }
+    throw err;
+  }
 
   return updated;
 }
