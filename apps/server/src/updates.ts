@@ -2,6 +2,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -10,8 +11,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
   B4WORK_VERSION,
@@ -36,6 +38,14 @@ import {
   updateUpdateSettings,
 } from "@b4work/core";
 import {
+  acquireInstallLock,
+  DEFAULT_STALE_INSTALL_LOCK_MS,
+  INSTALL_LOCK_BUSY_MESSAGE,
+  INSTALL_LOCK_TOKEN_ENV,
+  installLockPath,
+  isInstallLocked,
+} from "./installLock.ts";
+import {
   CHANGELOG_PATH,
   isUsualDbPath,
   lastingNodePath,
@@ -51,11 +61,15 @@ const AUTO_CHECK_POLL_MS = 60 * 60 * 1000;
 const AUTO_CHECK_INITIAL_DELAY_MS = 15_000;
 const FETCH_TIMEOUT_MS = 10_000;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
-const STALE_INSTALL_MS = 3 * 60 * 1000;
+export const STALE_INSTALL_MS = 3 * 60 * 1000;
 const MAX_RELEASE_NOTES_CHARS = 24_000;
 const INSTALL_STATUS_FILE = "update-install.json";
 const UPDATES_STAGING_DIR = "updates";
 const MAC_UPDATER_LABEL = "com.b4work.updater";
+const MAC_DAEMON_LABEL = "com.b4work.daemon";
+const SYSTEMD_DAEMON_UNIT = "b4work.service";
+const LAUNCHD_BOOTOUT_POLL_LIMIT = 100;
+const LAUNCHD_BOOTOUT_POLL_INTERVAL_MS = 100;
 
 export interface GithubReleaseInfo {
   tagName: string;
@@ -368,7 +382,18 @@ export async function defaultDownloadReleaseTarball(params: {
 }
 
 const DETACHED_RUNNER_SCRIPT = `import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants as fsConstants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const job = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -385,45 +410,175 @@ function writeStatus(patch) {
   }
 }
 
-// Allow the daemon to finish answering the status poll that shows "restarting".
-await sleep(300);
-
-const env = { ...process.env };
-delete env.B4WORK_DB_PATH;
-delete env.B4WORK_PORT;
-
-const result = spawnSync(job.nodePath, [job.cliPath, "install", "--no-open"], {
-  encoding: "utf8",
-  env,
-  windowsHide: true,
-  timeout: 120_000,
-});
-
-if (result.status === 0) {
-  writeStatus({
-    phase: "succeeded",
-    fromVersion: job.fromVersion,
-    targetVersion: job.targetVersion,
-    error: null,
-  });
-} else {
-  const raw = (result.stderr || result.stdout || result.error?.message || "")
-    .trim()
-    .replace(/^Error:\\s*/i, "");
-  writeStatus({
-    phase: "failed",
-    fromVersion: job.fromVersion,
-    targetVersion: job.targetVersion,
-    error:
-      raw.slice(0, 1000) ||
-      "Update failed (exit code " + String(result.status ?? "unknown") + "). Your previous version is still running.",
-  });
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
 }
 
+function readLock(lockPath) {
+  let stat;
+  try {
+    stat = lstatSync(lockPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+  if (stat.isSymbolicLink()) return { symlink: true, mtimeMs: stat.mtimeMs, info: null };
+  try {
+    const parsed = JSON.parse(readFileSync(lockPath, "utf8"));
+    const pid = Number(parsed?.pid);
+    const token = typeof parsed?.token === "string" ? parsed.token.trim() : "";
+    const startedAt = typeof parsed?.startedAt === "string" ? parsed.startedAt.trim() : "";
+    return {
+      symlink: false,
+      mtimeMs: stat.mtimeMs,
+      info: Number.isInteger(pid) && pid > 0 && token && startedAt ? { pid, token, startedAt } : null,
+    };
+  } catch {
+    return { symlink: false, mtimeMs: stat.mtimeMs, info: null };
+  }
+}
+
+function isStaleLock(snap, staleMs) {
+  if (snap.symlink) return false;
+  const now = Date.now();
+  if (!snap.info) return now - snap.mtimeMs > Math.min(5_000, staleMs);
+  const startedMs = Date.parse(snap.info.startedAt);
+  const ageMs = Number.isFinite(startedMs) ? now - startedMs : now - snap.mtimeMs;
+  return ageMs > staleMs || !isPidAlive(snap.info.pid);
+}
+
+function acquireLock(lockPath, staleMs) {
+  mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+  const flags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const token = randomUUID();
+    try {
+      const fd = openSync(lockPath, flags, 0o600);
+      try {
+        writeFileSync(
+          fd,
+          JSON.stringify(
+            { pid: process.pid, token, startedAt: new Date().toISOString(), source: "app-update" },
+            null,
+            2,
+          ) + "\\n",
+          "utf8",
+        );
+      } catch (writeErr) {
+        try {
+          rmSync(lockPath, { force: true });
+        } catch {
+          // Best-effort cleanup
+        }
+        throw writeErr;
+      } finally {
+        closeSync(fd);
+      }
+      return token;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      const existing = readLock(lockPath);
+      if (!existing) continue;
+      if (!isStaleLock(existing, staleMs)) return null;
+      const reclaimPath = lockPath + ".reclaim";
+      try {
+        const rfd = openSync(reclaimPath, flags, 0o600);
+        try {
+          closeSync(rfd);
+          const reRead = readLock(lockPath);
+          if (reRead && isStaleLock(reRead, staleMs)) rmSync(lockPath, { force: true });
+        } finally {
+          rmSync(reclaimPath, { force: true });
+        }
+      } catch (reclaimErr) {
+        if (reclaimErr?.code === "EEXIST") {
+          try {
+            const rstat = lstatSync(reclaimPath);
+            if (!rstat.isSymbolicLink() && Date.now() - rstat.mtimeMs > 10_000) {
+              rmSync(reclaimPath, { force: true });
+            }
+          } catch {
+            // Ignore concurrent cleanup
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function releaseLock(lockPath, token) {
+  try {
+    const snap = readLock(lockPath);
+    if (snap?.info?.token === token) rmSync(lockPath, { force: true });
+  } catch {
+    // Best-effort cleanup
+  }
+}
+
+const lockPath = job.lockPath;
+const lockStaleMs = job.lockStaleMs ?? 300_000;
+let lockToken = null;
 try {
-  rmSync(job.stagingDir, { recursive: true, force: true, maxRetries: 5 });
-} catch {
-  // Cleaned up before the next update
+  lockToken = lockPath ? acquireLock(lockPath, lockStaleMs) : null;
+  if (lockPath && !lockToken) {
+    writeStatus({
+      phase: "failed",
+      fromVersion: job.fromVersion,
+      targetVersion: job.targetVersion,
+      error: ${JSON.stringify(INSTALL_LOCK_BUSY_MESSAGE)},
+    });
+  } else {
+    // Allow the daemon to finish answering the status poll that shows "restarting".
+    await sleep(300);
+
+    const env = { ...process.env };
+    delete env.B4WORK_DB_PATH;
+    delete env.B4WORK_PORT;
+    if (lockToken) env[${JSON.stringify(INSTALL_LOCK_TOKEN_ENV)}] = lockToken;
+
+    const result = spawnSync(job.nodePath, [job.cliPath, "install", "--no-open"], {
+      encoding: "utf8",
+      env,
+      windowsHide: true,
+      timeout: 120_000,
+    });
+
+    if (result.status === 0) {
+      writeStatus({
+        phase: "succeeded",
+        fromVersion: job.fromVersion,
+        targetVersion: job.targetVersion,
+        error: null,
+      });
+    } else {
+      const raw = (result.stderr || result.stdout || result.error?.message || "")
+        .trim()
+        .replace(/^Error:\\s*/i, "");
+      writeStatus({
+        phase: "failed",
+        fromVersion: job.fromVersion,
+        targetVersion: job.targetVersion,
+        error:
+          raw.slice(0, 1000) ||
+          "Update failed (exit code " + String(result.status ?? "unknown") + "). Your previous version is still running.",
+      });
+    }
+  }
+} finally {
+  try {
+    rmSync(job.stagingDir, { recursive: true, force: true, maxRetries: 5 });
+  } catch {
+    // Cleaned up before the next update
+  }
+  if (lockPath && lockToken) releaseLock(lockPath, lockToken);
 }
 
 if (job.launchdTarget) {
@@ -443,16 +598,60 @@ function xmlEscape(value: string): string {
   return value.replace(/[&<>]/g, (sign) => `&#${sign.charCodeAt(0)};`);
 }
 
+export interface LaunchCommandResult {
+  status: number | null;
+  stdout?: string;
+  stderr?: string;
+  error?: Error;
+}
+
+export interface LaunchInstallerRuntime {
+  platform?: NodeJS.Platform;
+  uid?: number;
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  nodePath?: string;
+  existsSync?: (path: string) => boolean;
+  run?: (command: string, args: string[]) => LaunchCommandResult;
+  spawnDetached?: (command: string, args: string[]) => void;
+  sleep?: (ms: number) => Promise<void>;
+  bootoutPollLimit?: number;
+  bootoutPollIntervalMs?: number;
+}
+
 /**
  * Spawns the installer outside the daemon's own process group / launchd job / systemd cgroup so
  * stopping the old daemon during `b4work install` never terminates the updater itself.
  */
-export function defaultLaunchInstaller(params: DetachedInstallerParams): void {
-  const nodePath = lastingNodePath(process.execPath);
+export async function defaultLaunchInstaller(
+  params: DetachedInstallerParams,
+  runtime: LaunchInstallerRuntime = {},
+): Promise<void> {
+  const platform = runtime.platform ?? process.platform;
+  const env = runtime.env ?? process.env;
+  const home = runtime.home ?? homedir();
+  const existsFn = runtime.existsSync ?? existsSync;
+  const sleepFn = runtime.sleep ?? sleep;
+  const run =
+    runtime.run ??
+    ((command: string, args: string[]): LaunchCommandResult =>
+      spawnSync(command, args, { encoding: "utf8", windowsHide: true }));
+  const spawnDetached =
+    runtime.spawnDetached ??
+    ((command: string, args: string[]) => {
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref();
+    });
+
+  const nodePath = runtime.nodePath ?? lastingNodePath(process.execPath);
   const cliPath = join(params.releaseDir, "b4work.mjs");
   const runnerPath = join(params.stagingDir, "run-install.mjs");
   const jobPath = join(params.stagingDir, "install-job.json");
-  const domain = process.platform === "darwin" ? `gui/${userInfo().uid}` : null;
+  const domain = platform === "darwin" ? `gui/${runtime.uid ?? userInfo().uid}` : null;
   const launchdTarget = domain ? `${domain}/${MAC_UPDATER_LABEL}` : null;
 
   writeFileSync(runnerPath, DETACHED_RUNNER_SCRIPT, { mode: 0o700 });
@@ -464,6 +663,8 @@ export function defaultLaunchInstaller(params: DetachedInstallerParams): void {
         cliPath,
         stagingDir: params.stagingDir,
         statusFilePath: params.statusFilePath,
+        lockPath: installLockPath(params.dataDir),
+        lockStaleMs: DEFAULT_STALE_INSTALL_LOCK_MS,
         fromVersion: params.fromVersion,
         targetVersion: params.targetVersion,
         launchdTarget,
@@ -474,10 +675,10 @@ export function defaultLaunchInstaller(params: DetachedInstallerParams): void {
     { mode: 0o600 },
   );
 
-  if (process.platform === "darwin" && domain && launchdTarget) {
+  if (platform === "darwin" && domain && launchdTarget) {
     const plistPath = join(params.stagingDir, `${MAC_UPDATER_LABEL}.plist`);
     const logPath = join(params.dataDir, "update-install.log");
-    const envPath = process.env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin";
+    const envPath = env.PATH ?? "/usr/bin:/bin:/usr/sbin:/sbin";
     writeFileSync(
       plistPath,
       `<?xml version="1.0" encoding="UTF-8"?>
@@ -504,27 +705,67 @@ export function defaultLaunchInstaller(params: DetachedInstallerParams): void {
 `,
       { mode: 0o600 },
     );
-    spawnSync("launchctl", ["bootout", launchdTarget], { encoding: "utf8" });
-    const boot = spawnSync("launchctl", ["bootstrap", domain, plistPath], { encoding: "utf8" });
+
+    run("launchctl", ["bootout", launchdTarget]);
+    const pollLimit = runtime.bootoutPollLimit ?? LAUNCHD_BOOTOUT_POLL_LIMIT;
+    const pollIntervalMs = runtime.bootoutPollIntervalMs ?? LAUNCHD_BOOTOUT_POLL_INTERVAL_MS;
+    // Wait until launchd finishes unloading any previous updater job before bootstrapping again.
+    const isLoaded = () => run("launchctl", ["print", launchdTarget]).status === 0;
+    for (let i = 0; i < pollLimit && isLoaded(); i += 1) {
+      await sleepFn(pollIntervalMs);
+    }
+
+    const boot = run("launchctl", ["bootstrap", domain, plistPath]);
     if (boot.status === 0) return;
+
+    const daemonPlist = join(home, "Library/LaunchAgents", `${MAC_DAEMON_LABEL}.plist`);
+    const isLaunchdManaged =
+      env.XPC_SERVICE_NAME === MAC_DAEMON_LABEL ||
+      run("launchctl", ["print", `${domain}/${MAC_DAEMON_LABEL}`]).status === 0 ||
+      existsFn(daemonPlist);
+    if (isLaunchdManaged) {
+      const detail = (boot.stderr || boot.stdout || boot.error?.message || "").trim();
+      throw new Error(
+        `Could not start the macOS background updater (${detail || `launchctl bootstrap exited with code ${boot.status ?? "unknown"}`}). Your current version is still running. Run \`b4work update\` in a terminal to update instead.`,
+      );
+    }
   }
 
-  if (process.platform === "linux") {
-    const unit = `b4work-updater-${Date.now()}`;
-    const run = spawnSync(
-      "systemd-run",
-      ["--user", `--unit=${unit}`, "--collect", "--no-block", "--", nodePath, runnerPath, jobPath],
-      { encoding: "utf8" },
-    );
-    if (run.status === 0) return;
+  if (platform === "linux") {
+    const unit = `b4work-updater-${Date.now()}-${randomUUID().slice(0, 8)}`;
+    const runResult = run("systemd-run", [
+      "--user",
+      `--unit=${unit}`,
+      "--collect",
+      "--no-block",
+      "--",
+      nodePath,
+      runnerPath,
+      jobPath,
+    ]);
+    if (runResult.status === 0) return;
+
+    const systemdUnitFile = join(home, ".config/systemd/user", SYSTEMD_DAEMON_UNIT);
+    const hasUserSystemd = run("systemctl", ["--user", "show-environment"]).status === 0;
+    const isSystemdManaged =
+      Boolean(env.INVOCATION_ID) ||
+      (hasUserSystemd &&
+        (run("systemctl", ["--user", "is-active", "--quiet", SYSTEMD_DAEMON_UNIT]).status === 0 ||
+          existsFn(systemdUnitFile)));
+    if (isSystemdManaged) {
+      const detail = (
+        runResult.stderr ||
+        runResult.stdout ||
+        runResult.error?.message ||
+        ""
+      ).trim();
+      throw new Error(
+        `Could not start the Linux background updater outside systemd (${detail || `systemd-run exited with code ${runResult.status ?? "unknown"}`}). Your current version is still running. Run \`b4work update\` in a terminal to update instead.`,
+      );
+    }
   }
 
-  const child = spawn(nodePath, [runnerPath, jobPath], {
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-  });
-  child.unref();
+  spawnDetached(nodePath, [runnerPath, jobPath]);
 }
 
 let cachedDefaultRepository: { repository: string; source: "package" | "git" } | null | undefined;
@@ -707,11 +948,26 @@ function removeFileQuietly(path: string): void {
   }
 }
 
-function cleanupOldStagingDirs(stagingRoot: string): void {
+function cleanupOldStagingDirs(
+  stagingRoot: string,
+  options: { dataDir?: string | null; maxAgeMs?: number; skipLockCheck?: boolean } = {},
+): void {
   if (!existsSync(stagingRoot)) return;
+  if (!options.skipLockCheck && options.dataDir && isInstallLocked(options.dataDir)) {
+    return;
+  }
+  const maxAgeMs = options.maxAgeMs ?? STALE_INSTALL_MS;
+  const now = Date.now();
   try {
     for (const entry of readdirSync(stagingRoot)) {
-      rmSync(join(stagingRoot, entry), { recursive: true, force: true });
+      const fullPath = join(stagingRoot, entry);
+      try {
+        const stat = lstatSync(fullPath);
+        if (now - stat.mtimeMs < maxAgeMs) continue;
+        rmSync(fullPath, { recursive: true, force: true });
+      } catch {
+        // Ignore entry-level race or permission error
+      }
     }
   } catch {
     // Ignore best-effort cleanup errors
@@ -1060,172 +1316,205 @@ export function createUpdateChecker(
   }
 
   async function installUpdate(signal?: AbortSignal): Promise<UpdateStatus> {
+    if (installInFlight) {
+      throw new B4WorkError("CONFLICT", "An update is already in progress.");
+    }
     const current = getStatus();
     if (
-      installInFlight ||
       current.install.phase === "downloading" ||
       current.install.phase === "extracting" ||
       current.install.phase === "installing" ||
-      current.install.phase === "restarting"
+      current.install.phase === "restarting" ||
+      (dataDir !== null && isInstallLocked(dataDir))
     ) {
       throw new B4WorkError("CONFLICT", "An update is already in progress.");
     }
 
-    const baseSupport = resolveInstallSupport({
-      repositorySource: current.repositorySource,
-      state: "idle",
-      installCommand: null,
-    });
-    if (!baseSupport.supported) {
-      throw new B4WorkError(
-        "VALIDATION",
-        baseSupport.reason ?? "In-app updates are not available here.",
-      );
-    }
-
-    const status =
-      current.state === "update_available" && current.latestVersion && current.tag
-        ? current
-        : await checkNow(signal);
-
-    if (
-      status.state !== "update_available" ||
-      !status.latestVersion ||
-      !status.tag ||
-      !status.repository
-    ) {
-      throw new B4WorkError(
-        "VALIDATION",
-        status.state === "up_to_date"
-          ? "B4Work is already up to date."
-          : (status.message ?? "No newer release is available to install."),
-      );
-    }
-
-    const finalSupport = resolveInstallSupport({
-      repositorySource: status.repositorySource,
-      state: status.state,
-      installCommand: status.installCommand,
-    });
-    if (!finalSupport.supported || !dataDir || !statusFilePath || !stagingRoot) {
-      throw new B4WorkError(
-        "VALIDATION",
-        finalSupport.reason ?? "In-app updates are not available for this release.",
-      );
-    }
-
-    const repository = status.repository;
-    const tag = status.tag;
-    const targetVersion = status.latestVersion;
-
+    // Set synchronously BEFORE any `await` so concurrent requests cannot both pass the guard.
     installInFlight = true;
-    clearPersistedInstallStatus();
-    activeInstall = {
-      phase: "downloading",
-      targetVersion,
-      progressPercent: 0,
-      error: null,
-      updatedAt: core.nowIso(),
-    };
+    let handedOffToBackground = false;
+    try {
+      const baseSupport = resolveInstallSupport({
+        repositorySource: current.repositorySource,
+        state: "idle",
+        installCommand: null,
+      });
+      if (!baseSupport.supported) {
+        throw new B4WorkError(
+          "VALIDATION",
+          baseSupport.reason ?? "In-app updates are not available here.",
+        );
+      }
 
-    void (async () => {
-      let stagingDir: string | null = null;
-      try {
-        cleanupOldStagingDirs(stagingRoot);
-        const tarball = await downloader({
-          repository,
-          tag,
-          signal,
-          onProgress: (percent) => {
-            if (activeInstall?.phase !== "downloading") return;
-            activeInstall = {
-              ...activeInstall,
-              progressPercent: percent,
-              updatedAt: core.nowIso(),
-            };
-          },
-        });
+      const status =
+        current.state === "update_available" && current.latestVersion && current.tag
+          ? current
+          : await checkNow(signal);
 
-        activeInstall = {
-          phase: "extracting",
-          targetVersion,
-          progressPercent: null,
-          error: null,
-          updatedAt: core.nowIso(),
+      if (
+        status.state !== "update_available" ||
+        !status.latestVersion ||
+        !status.tag ||
+        !status.repository
+      ) {
+        throw new B4WorkError(
+          "VALIDATION",
+          status.state === "up_to_date"
+            ? "B4Work is already up to date."
+            : (status.message ?? "No newer release is available to install."),
+        );
+      }
+
+      const finalSupport = resolveInstallSupport({
+        repositorySource: status.repositorySource,
+        state: status.state,
+        installCommand: status.installCommand,
+      });
+      if (!finalSupport.supported || !dataDir || !statusFilePath || !stagingRoot) {
+        throw new B4WorkError(
+          "VALIDATION",
+          finalSupport.reason ?? "In-app updates are not available for this release.",
+        );
+      }
+
+      const lock = acquireInstallLock(dataDir, { source: "app-update" });
+      if (!lock) {
+        throw new B4WorkError("CONFLICT", "An update is already in progress.");
+      }
+
+      const repository = status.repository;
+      const tag = status.tag;
+      const targetVersion = status.latestVersion;
+
+      clearPersistedInstallStatus();
+      activeInstall = {
+        phase: "downloading",
+        targetVersion,
+        progressPercent: 0,
+        error: null,
+        updatedAt: core.nowIso(),
+      };
+
+      handedOffToBackground = true;
+      void (async () => {
+        let stagingDir: string | null = null;
+        let lockHeld = true;
+        const releaseLock = () => {
+          if (!lockHeld) return;
+          lockHeld = false;
+          lock.release();
         };
-        mkdirSync(stagingRoot, { recursive: true, mode: 0o700 });
-        stagingDir = join(stagingRoot, `v${targetVersion}-${randomUUID().slice(0, 8)}`);
-        const extracted = extractReleaseTarball(tarball, stagingDir, targetVersion);
+        try {
+          cleanupOldStagingDirs(stagingRoot, {
+            dataDir,
+            maxAgeMs: STALE_INSTALL_MS,
+            skipLockCheck: true,
+          });
+          const tarball = await downloader({
+            repository,
+            tag,
+            signal,
+            onProgress: (percent) => {
+              if (activeInstall?.phase !== "downloading") return;
+              activeInstall = {
+                ...activeInstall,
+                progressPercent: percent,
+                updatedAt: core.nowIso(),
+              };
+            },
+          });
 
-        activeInstall = {
-          phase: "installing",
-          targetVersion,
-          progressPercent: null,
-          error: null,
-          updatedAt: core.nowIso(),
-        };
-        writePersistedInstallStatus({
-          phase: "restarting",
-          fromVersion: currentVersion,
-          targetVersion,
-          error: null,
-          updatedAt: core.nowIso(),
-        });
+          activeInstall = {
+            phase: "extracting",
+            targetVersion,
+            progressPercent: null,
+            error: null,
+            updatedAt: core.nowIso(),
+          };
+          mkdirSync(stagingRoot, { recursive: true, mode: 0o700 });
+          stagingDir = join(stagingRoot, `v${targetVersion}-${randomUUID().slice(0, 8)}`);
+          const extracted = extractReleaseTarball(tarball, stagingDir, targetVersion);
 
-        await launchInstaller({
-          releaseDir: extracted.releaseDir,
-          stagingDir,
-          statusFilePath,
-          dataDir,
-          fromVersion: currentVersion,
-          targetVersion,
-        });
+          activeInstall = {
+            phase: "installing",
+            targetVersion,
+            progressPercent: null,
+            error: null,
+            updatedAt: core.nowIso(),
+          };
+          writePersistedInstallStatus({
+            phase: "restarting",
+            fromVersion: currentVersion,
+            targetVersion,
+            error: null,
+            updatedAt: core.nowIso(),
+          });
 
-        // Once handed off, the external installer owns `update-install.json` (which already holds
-        // `phase: "restarting"`), so failures written by the helper surface even if this daemon
-        // was never stopped.
-        activeInstall = statusFilePath
-          ? null
-          : {
-              phase: "restarting",
-              targetVersion,
-              progressPercent: null,
-              error: null,
-              updatedAt: core.nowIso(),
-            };
-      } catch (err) {
-        const message =
-          err instanceof Error && err.message.trim()
-            ? err.message.trim()
-            : "Update failed. Your previous version is still running.";
-        if (stagingDir) {
-          try {
-            rmSync(stagingDir, { recursive: true, force: true });
-          } catch {
-            // Best-effort staging cleanup
+          // Release the daemon's prep lock immediately before launching the external installer so
+          // the detached runner / child `b4work install` can acquire `install.lock` with its own
+          // PID (since `b4work install` will stop this daemon).
+          releaseLock();
+
+          await launchInstaller({
+            releaseDir: extracted.releaseDir,
+            stagingDir,
+            statusFilePath,
+            dataDir,
+            fromVersion: currentVersion,
+            targetVersion,
+          });
+
+          // Once handed off, the external installer owns `update-install.json` (which already holds
+          // `phase: "restarting"`), so failures written by the helper surface even if this daemon
+          // was never stopped.
+          activeInstall = statusFilePath
+            ? null
+            : {
+                phase: "restarting",
+                targetVersion,
+                progressPercent: null,
+                error: null,
+                updatedAt: core.nowIso(),
+              };
+        } catch (err) {
+          const message =
+            err instanceof Error && err.message.trim()
+              ? err.message.trim()
+              : "Update failed. Your previous version is still running.";
+          if (stagingDir) {
+            try {
+              rmSync(stagingDir, { recursive: true, force: true });
+            } catch {
+              // Best-effort staging cleanup
+            }
           }
+          const now = core.nowIso();
+          activeInstall = {
+            phase: "failed",
+            targetVersion,
+            progressPercent: null,
+            error: message,
+            updatedAt: now,
+          };
+          writePersistedInstallStatus({
+            phase: "failed",
+            fromVersion: currentVersion,
+            targetVersion,
+            error: message,
+            updatedAt: now,
+          });
+        } finally {
+          releaseLock();
+          installInFlight = false;
         }
-        const now = core.nowIso();
-        activeInstall = {
-          phase: "failed",
-          targetVersion,
-          progressPercent: null,
-          error: message,
-          updatedAt: now,
-        };
-        writePersistedInstallStatus({
-          phase: "failed",
-          fromVersion: currentVersion,
-          targetVersion,
-          error: message,
-          updatedAt: now,
-        });
-      } finally {
+      })();
+
+      return getStatus();
+    } finally {
+      if (!handedOffToBackground) {
         installInFlight = false;
       }
-    })();
-
-    return getStatus();
+    }
   }
 
   function checkIfDue(): void {
@@ -1245,7 +1534,7 @@ export function createUpdateChecker(
     if (stagingRoot && !installInFlight) {
       const persisted = readPersistedInstallStatus();
       if (!persisted || persisted.phase === "failed") {
-        cleanupOldStagingDirs(stagingRoot);
+        cleanupOldStagingDirs(stagingRoot, { dataDir, maxAgeMs: STALE_INSTALL_MS });
       }
     }
     const initial = setTimeout(checkIfDue, AUTO_CHECK_INITIAL_DELAY_MS);
