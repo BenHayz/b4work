@@ -15,7 +15,13 @@ import { join } from "node:path";
 import { formatByteSize, MAX_FILE_BYTES } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
-import { addFile, copyNewFiles, findFile, inspectFilesHealth } from "../files.ts";
+import {
+  addFile,
+  copyNewFiles,
+  findFile,
+  inspectFilesHealth,
+  listFilesWithSizes,
+} from "../files.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
@@ -459,5 +465,45 @@ describe("Files that belong to texts", () => {
     expect(health.missingFiles).toEqual([
       { storedName: `${"b".repeat(32)}.pdf`, name: "missing-contract.pdf" },
     ]);
+  });
+
+  it("refuses symlinked or non-directory files folders and enforces maxFileBytes in listFilesWithSizes and copyNewFiles", async () => {
+    const small = add("small.txt", "ok-small");
+    const large = add("bigger.txt", "X".repeat(512));
+    const smallStored = findFile(core.filesDir, small.address)?.split(/[/\\]/).at(-1) ?? "";
+    const largeStored = findFile(core.filesDir, large.address)?.split(/[/\\]/).at(-1) ?? "";
+
+    // 1. listFilesWithSizes enforces maxBytes and ignores symlinked root dir
+    expect(listFilesWithSizes(filesDir, { maxBytes: 128 }).map((f) => f.filename)).toEqual([
+      smallStored,
+    ]);
+    if (process.platform !== "win32") {
+      const symlinkSrc = join(dir, "symlink-src-files");
+      symlinkSync(filesDir, symlinkSrc);
+      expect(listFilesWithSizes(symlinkSrc)).toEqual([]);
+      await expect(copyNewFiles(symlinkSrc, join(dir, "dest-1"))).rejects.toThrow(/symbolic link/i);
+    }
+
+    // 2. copyNewFiles rejects symlinked or non-directory destination BEFORE mkdir/writing
+    const outsideTarget = join(dir, "outside-dest");
+    mkdirSync(outsideTarget, { recursive: true });
+    if (process.platform !== "win32") {
+      const symlinkDest = join(dir, "symlink-dest-files");
+      symlinkSync(outsideTarget, symlinkDest);
+      await expect(copyNewFiles(filesDir, symlinkDest)).rejects.toThrow(/symbolic link/i);
+      expect(readdirSync(outsideTarget)).toEqual([]);
+    }
+    const fileAsDest = join(dir, "not-a-dir");
+    writeFileSync(fileAsDest, "plain-file", "utf8");
+    await expect(copyNewFiles(filesDir, fileAsDest)).rejects.toThrow(/non-directory/i);
+
+    // 3. copyNewFiles enforces maxFileBytes, reporting oversized files in `failed` without copying them
+    const boundedDest = join(dir, "bounded-dest");
+    const result = await copyNewFiles(filesDir, boundedDest, { maxFileBytes: 128 });
+    expect(result.copied).toBe(1);
+    expect(result.failed).toEqual([
+      { filename: largeStored, error: "File exceeds maximum allowed size" },
+    ]);
+    expect(readdirSync(boundedDest)).toEqual([smallStored]);
   });
 });

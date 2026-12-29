@@ -3925,6 +3925,8 @@ export interface BackupVerifyResult {
   integrityOk: boolean;
   foreignKeysOk: boolean;
   fts5Ok: boolean;
+  /** True when >200 MiB read-only fallback ran read-only FTS5 validation and skipped deep FTS5 checksums. */
+  fts5DeepCheckSkipped?: boolean;
   schemaValid: boolean;
   counts: {
     spaces: number;
