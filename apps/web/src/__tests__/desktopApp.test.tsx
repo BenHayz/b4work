@@ -475,6 +475,47 @@ describe("in a window of the desktop app", () => {
     });
   });
 
+  it("does not poison /agents 'Needs me' cache when Today is off and uses urgentFirst for menu bar", async () => {
+    await api.setModule("today", { globalMode: "disabled" });
+    await api.setModule("agents", { globalMode: "enabled" });
+
+    for (let i = 1; i <= 11; i += 1) {
+      await api.createItem({
+        title: `Regular waiting ${String(i).padStart(2, "0")}`,
+        waitingOn: "me",
+        priority: "low",
+      });
+    }
+    await api.createItem({
+      title: "Urgent waiting item",
+      waitingOn: "me",
+      priority: "urgent",
+    });
+
+    open("/agents");
+
+    // Menu bar fallback query puts urgent item first
+    await waitFor(() => {
+      const last = app.updateMenuBar.mock.calls.at(-1)?.[0];
+      expect(last?.todayEnabled).toBe(false);
+      expect(last?.waitingItems[0]).toMatchObject({
+        kind: "item",
+        label: "Urgent waiting item",
+      });
+    });
+
+    // /agents 'Needs me' renders ALL 12 items (not truncated to 10) with urgent first
+    const needsMe = await screen.findByRole("region", { name: /^Needs me/ });
+    await waitFor(() => {
+      const labels = within(needsMe)
+        .getAllByRole("button")
+        .map((btn) => btn.textContent?.trim() ?? "")
+        .filter((text) => text === "Urgent waiting item" || text.startsWith("Regular waiting "));
+      expect(labels).toHaveLength(12);
+      expect(labels[0]).toBe("Urgent waiting item");
+    });
+  });
+
   it("one button starts B4Work again", async () => {
     server.answerInstead = () => new Response(null, { status: 503 });
     app.start.mockImplementation(async () => {

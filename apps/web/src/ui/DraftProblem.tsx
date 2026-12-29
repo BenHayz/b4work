@@ -2,6 +2,7 @@ import type { ActorType } from "@b4work/contracts";
 import { actorName } from "@b4work/contracts/agents";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect } from "react";
+import { ApiError, explainError } from "../lib/api.ts";
 import type { DraftState, TextDraft } from "../lib/textDraft.ts";
 import { explainFailedSave } from "../lib/useTextDraft.ts";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./buttonStyles.ts";
@@ -63,32 +64,58 @@ function Clash(props: ProblemProps) {
       <Problem
         message={`${other} has changed the same lines as you. Nothing is saved until you choose which ones to keep.`}
         action="Choose..."
-        onAction={() => draft.askToChoose(true)}
+        onAction={() => {
+          choose.reset();
+          draft.askToChoose(true);
+        }}
       />
     );
   }
+  const chooseErrorMessage = choose.error
+    ? choose.error instanceof ApiError && choose.error.status === 404
+      ? explainFailedSave(choose.error)
+      : explainError(choose.error)
+    : null;
   return (
     <Dialog
       title="Which lines do you want to keep?"
       closeLabel="Later"
       wide
-      onClose={() => draft.askToChoose(false)}
+      busy={choose.isPending}
+      onClose={() => {
+        choose.reset();
+        draft.askToChoose(false);
+      }}
       actions={
         <>
           <button
             type="button"
+            disabled={choose.isPending}
             onClick={() => choose.mutate("theirs")}
             className={SECONDARY_BUTTON}
           >
             Use {isByUser ? "the other ones" : `the ones by ${other}`}
           </button>
-          <button type="button" onClick={() => choose.mutate("mine")} className={PRIMARY_BUTTON}>
+          <button
+            type="button"
+            disabled={choose.isPending}
+            onClick={() => choose.mutate("mine")}
+            className={PRIMARY_BUTTON}
+          >
             Keep mine
           </button>
         </>
       }
     >
       <p>The others stay in {props.history}, so you can still get them back.</p>
+      {chooseErrorMessage && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
+        >
+          Not saved. {chooseErrorMessage}
+        </div>
+      )}
       {state.clashes.map((clash, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: clashes have no ids and never reorder
         <div key={`${index}-${clash.mine}`} className="grid gap-3 sm:grid-cols-2">

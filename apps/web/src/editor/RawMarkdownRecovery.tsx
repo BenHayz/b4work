@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { explainError } from "../lib/api.ts";
+import { hasMod, resolveShortcutKey } from "../lib/shortcuts.ts";
 import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 
 interface RawMarkdownRecoveryProps {
@@ -48,9 +49,10 @@ export function RawMarkdownRecovery(props: RawMarkdownRecoveryProps) {
   }
 
   const isDirty = rawText !== value;
+  const canSave = isDirty || saveError !== null;
 
   async function handleSave() {
-    if (!isDirty || isSaving) return;
+    if (!canSave || isSaving) return;
     setIsSaving(true);
     setSaveError(null);
     try {
@@ -91,7 +93,7 @@ export function RawMarkdownRecovery(props: RawMarkdownRecoveryProps) {
           setSaveError(null);
         }}
         onKeyDown={(event) => {
-          if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+          if (hasMod(event) && !event.shiftKey && resolveShortcutKey(event) === "s") {
             event.preventDefault();
             void handleSave();
           }
@@ -106,7 +108,7 @@ export function RawMarkdownRecovery(props: RawMarkdownRecoveryProps) {
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={!isDirty || isSaving}
+          disabled={!canSave || isSaving}
           onClick={() => void handleSave()}
           className={PRIMARY_BUTTON}
         >

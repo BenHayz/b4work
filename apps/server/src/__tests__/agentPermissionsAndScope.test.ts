@@ -95,6 +95,33 @@ describe("per-Space agent permission tiers (#117) and partial-workspace notices 
       expect(access.accessLevelFor(health.id)).toBe("change");
     });
 
+    it("enforces global ask-first again after resetting a Space override from change back to default", async () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      core.setModuleConfig("agents", { globalMode: "enabled", settings: { access: "ask" } });
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "change" },
+      });
+
+      const agent = await spawnAgent("codex");
+      const direct = await agent.use("create_item", { space: "Workshop", title: "Direct change" });
+      expect(direct.title).toBe("Direct change");
+
+      // Reset Workshop back to inherit global "ask" (enabled: null)
+      core.setModuleConfig("agents", { spaceId: workshop.id, enabled: null });
+      expect(core.getAgentAccess().accessLevelFor(workshop.id)).toBe("ask");
+
+      const queued = await agent.use("create_item", {
+        space: "Workshop",
+        title: "Must wait for approval",
+      });
+      expect(queued).toMatchObject({ status: "waiting", message: "Waits for approval." });
+      expect(core.listItems({ spaceId: workshop.id }).map((i) => i.title)).toEqual([
+        "Direct change",
+      ]);
+    });
+
     it("transparently turns writes into proposals in ask-first Spaces while keeping reads, comments, and work handoffs free", async () => {
       const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
       const openSpace = core.createSpace({ name: "Garden", template: "project" }).space;

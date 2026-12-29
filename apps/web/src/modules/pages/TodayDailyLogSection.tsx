@@ -146,7 +146,7 @@ function DailyLog(props: TodaySectionProps & { log: Page | undefined }) {
     pageId: log?.id,
     spaceId: null,
     spaces: bootstrap.spaces,
-    onSave: () => void draft.save().catch(() => {}),
+    onSave: () => draft.save(),
     onOpenPage: openPage,
     onOpenItem,
     onToggleItem: actions.toggleDone,

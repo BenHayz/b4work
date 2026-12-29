@@ -14,7 +14,10 @@ import {
   ApiError,
   api,
   explainError,
+  fitsKeepaliveJson,
+  isDaemonOffline,
   isUnreachableError,
+  MAX_KEEPALIVE_BYTES,
   RESTART_WAIT_MS,
   resetDaemonReachabilityForTests,
 } from "../lib/api.ts";
@@ -33,13 +36,16 @@ const unauthorized = () =>
 describe("A tab left open while the app restarts", () => {
   /** Requests in the order the daemon saw them, such as "PATCH /api/pages/p1". */
   let requests: string[];
-  let answer: (path: string) => Response;
+  let fetchInits: Array<{ path: string; init?: RequestInit }>;
+  let answer: (path: string, init?: RequestInit) => Response;
 
   beforeEach(() => {
     requests = [];
+    fetchInits = [];
     vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
       requests.push(`${init?.method ?? "GET"} ${path}`);
-      return answer(path);
+      fetchInits.push({ path, init });
+      return answer(path, init);
     });
   });
 
@@ -186,6 +192,16 @@ describe("A tab left open while the app restarts", () => {
     };
     const attempts = {
       append: () => api.updatePage("p1", { contentMd: "More", mode: "append" }),
+      patchPage: () => api.updatePage("p1", { mode: "patch", find: "old", replaceWith: "new" }),
+      findPage: () => api.updatePage("p1", { find: "old", replaceWith: "new" }),
+      findItem: () => api.updateItem("i1", { find: "old", replaceWith: "new" }),
+      findLog: () =>
+        api.upsertDailyLog({
+          dateKey: "2026-12-22",
+          contentMd: "Body",
+          find: "old",
+          replaceWith: "new",
+        }),
       appendToLog: () =>
         api.upsertDailyLog({ dateKey: "2026-12-22", contentMd: "More", mode: "append" }),
       openLog: () => api.upsertDailyLog({ dateKey: "2026-12-22" }),
@@ -197,6 +213,82 @@ describe("A tab left open while the app restarts", () => {
       await expect(attempt(), name).rejects.toThrow("Failed to fetch");
       expect(requests, name).toHaveLength(1);
     }
+  });
+
+  it("measures full serialized UTF-8 JSON bytes for keepalive across all update endpoints", async () => {
+    // Escaped control chars or multibyte UTF-8 with < 20,000 UTF-16 code units still exceed 60 KB
+    const escapedOverLimit = "\u0001".repeat(10_500);
+    expect(escapedOverLimit.length).toBeLessThan(20_000);
+    expect(fitsKeepaliveJson({ contentMd: escapedOverLimit })).toBe(false);
+
+    const multibyteOverLimit = "あ".repeat(20_001);
+    expect(
+      new TextEncoder().encode(JSON.stringify({ contentMd: multibyteOverLimit })).byteLength,
+    ).toBeGreaterThan(MAX_KEEPALIVE_BYTES);
+    expect(fitsKeepaliveJson({ contentMd: multibyteOverLimit })).toBe(false);
+    expect(fitsKeepaliveJson({ contentMd: "Short note" })).toBe(true);
+
+    answer = () => Response.json({ ok: true });
+    const hugeField = "x".repeat(61_000);
+
+    await api.updateItem("i1", { fields: { notes: hugeField } });
+    await api.updateItem("i2", { description: "Short" });
+    await api.updatePage("p1", { contentMd: multibyteOverLimit });
+    await api.updatePage("p2", { find: "x".repeat(31_000), replaceWith: "y".repeat(31_000) });
+    await api.updatePage("p3", { contentMd: "Short" });
+    await api.upsertDailyLog({ dateKey: "2026-12-22", contentMd: multibyteOverLimit });
+    await api.upsertDailyLog({ dateKey: "2026-12-22", contentMd: "Short" });
+    await api.updateSpace("s1", { settings: { agentInstructions: multibyteOverLimit } });
+    await api.updateSpace("s2", { name: "Workshop" });
+
+    expect(fetchInits.map(({ path, init }) => [path, init?.keepalive])).toEqual([
+      ["/api/items/i1", false],
+      ["/api/items/i2", true],
+      ["/api/pages/p1", false],
+      ["/api/pages/p2", false],
+      ["/api/pages/p3", true],
+      ["/api/pages/daily", false],
+      ["/api/pages/daily", true],
+      ["/api/spaces/s1", false],
+      ["/api/spaces/s2", true],
+    ]);
+  });
+
+  it("does not retry or mark the daemon offline on AbortError or client-side TypeError", async () => {
+    vi.useFakeTimers();
+
+    // Non-network client TypeError (e.g. keepalive body > 64 KiB or invalid header) fails once
+    answer = () => {
+      throw new TypeError("Request body is too large");
+    };
+    await expect(api.updateItem("i1", { title: "Edit" })).rejects.toThrow(
+      "Request body is too large",
+    );
+    expect(requests).toEqual(["PATCH /api/items/i1"]);
+    expect(isDaemonOffline()).toBe(false);
+
+    // AbortError also fails immediately without retrying or flipping daemonOffline
+    requests = [];
+    answer = () => {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    };
+    await expect(api.listRoutines()).rejects.toMatchObject({ name: "AbortError" });
+    expect(requests).toEqual(["GET /api/routines"]);
+    expect(isDaemonOffline()).toBe(false);
+
+    // Because daemonOffline stayed false, a genuine restart network outage still waits and recovers
+    let isDown = true;
+    requests = [];
+    answer = (path) => {
+      if (isDown) throw new TypeError("Failed to fetch");
+      return Response.json({ answered: path });
+    };
+    const pending = api.listRoutines();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(requests.length).toBeGreaterThan(1);
+    isDown = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await pending).toEqual({ answered: "/api/routines" });
   });
 
   describe("live updates", () => {
