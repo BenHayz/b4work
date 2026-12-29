@@ -49,7 +49,7 @@ describe("Markdown folder & backup folder validation (Issue #124)", () => {
       }
     }
     for (const dir of tempDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -376,7 +376,9 @@ describe("Markdown folder & backup folder validation (Issue #124)", () => {
     }
 
     // Sensitive home credential directories (exact, nested, mixed case, and via symlinked parent)
-    const { root, fakeHome } = makeWorkspace();
+    const root = makeTempDir();
+    const fakeHome = join(root, "home");
+    mkdirSync(fakeHome, { recursive: true });
     const credSubdirs = [
       ".ssh",
       ".gnupg",
