@@ -212,14 +212,14 @@ describe("Lists and boards", () => {
     const due = (dateKey: string) => ({ dueAt: `${dateKey}T23:59:59.000Z` });
     const DONE = { statusId: "done", completedAt: "2026-12-21T09:00:00.000Z" };
 
-    it("show what is due by then, but nothing that is done", async () => {
+    it("show what is due by then (including multi-select overdue + upcoming), but nothing that is done", async () => {
       const { listItems } = openSpace({
         items: [
           item("Late", due("2026-12-21")),
           item("Handed in", { ...due("2026-12-21"), ...DONE }),
           item("Now", due(TODAY)),
-          item("In a week", due("2026-12-29")),
-          item("Later", due("2026-12-30")),
+          item("In a week", due("2026-12-28")),
+          item("Later", due("2026-12-29")),
           item("Whenever"),
         ],
         view: "table",
@@ -232,15 +232,85 @@ describe("Lists and boards", () => {
           expect.objectContaining({ dueBefore: "2026-12-21", includeCompleted: false }),
         ),
       );
-      chooseFilters("Today");
-      expect(shownItems()).toEqual(["Now"]);
+      // Multi-select: Overdue + In the next 7 days in one view!
       chooseFilters("In the next 7 days");
+      expect(shownItems()).toEqual(["In a week", "Late", "Now"]);
+      expect(button("Remove filter: Due").parentElement?.textContent).toBe(
+        "Due: Overdue or In the next 7 days",
+      );
+      chooseFilters("Overdue");
       expect(shownItems()).toEqual(["In a week", "Now"]);
       expect(button("Remove filter: Due").parentElement?.textContent).toBe(
         "Due: In the next 7 days",
       );
       chooseFilters("In the next 7 days");
       expect(shownItems()).toHaveLength(6);
+    });
+
+    it("supports No label, More filters (Planned, Estimate, Finished), and legacy dueWindow in localStorage", async () => {
+      openSpace({
+        items: [
+          item("Quick unscheduled", { estimatedMinutes: 15 }),
+          item("Long scheduled", {
+            estimatedMinutes: 90,
+            scheduledFor: TODAY,
+            labelIds: ["bug"],
+          }),
+          item("Finished today", {
+            ...DONE,
+            completedAt: `${TODAY}T10:00:00.000Z`,
+          }),
+        ],
+        view: "table",
+      });
+      await screen.findByText("Quick unscheduled");
+
+      // No label filter (table defaults to status sort: open todo before done)
+      chooseFilters("No label");
+      expect(shownItems()).toEqual(["Quick unscheduled", "Finished today"]);
+      fireEvent.click(button("Remove filter: Label"));
+
+      // More filters: Estimate <= 15m and Planned: No day
+      fireEvent.click(button(/^Filter/));
+      const menu = within(screen.getByRole("dialog", { name: "Filter items" }));
+      fireEvent.click(menu.getByText("More filters"));
+      fireEvent.click(
+        within(menu.getByRole("group", { name: "Estimate" })).getByRole("button", {
+          name: "Up to 15 minutes",
+        }),
+      );
+      fireEvent.click(
+        within(menu.getByRole("group", { name: "Planned" })).getByRole("button", {
+          name: "No day",
+        }),
+      );
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(shownItems()).toEqual(["Quick unscheduled"]);
+      fireEvent.click(button("Clear filters"));
+
+      // Finished still appears even when Show completed is turned off
+      chooseFilters("Show completed");
+      expect(shownItems()).toEqual(["Long scheduled", "Quick unscheduled"]);
+      fireEvent.click(button(/^Filter/));
+      const menu2 = within(screen.getByRole("dialog", { name: "Filter items" }));
+      fireEvent.click(menu2.getByText("More filters"));
+      fireEvent.click(
+        within(menu2.getByRole("group", { name: "Finished" })).getByRole("button", {
+          name: "Today",
+        }),
+      );
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(shownItems()).toEqual(["Finished today"]);
+      cleanup();
+
+      // Legacy dueWindow stored in localStorage upgrades cleanly to dueWindows
+      localStorage.setItem(
+        "b4work-space-filters:app",
+        JSON.stringify({ filters: { dueWindow: "overdue" } }),
+      );
+      openSpace({ items: [item("Late", due("2026-12-21")), item("Soon", due(TODAY))] });
+      await screen.findByText("Late");
+      expect(shownItems()).toEqual(["Late"]);
     });
 
     it("show only what is blocked, or everything else", async () => {

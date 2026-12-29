@@ -404,6 +404,15 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
       includeCompleted: false,
     },
   });
+  const mixedSpaceView = core.createSmartView({
+    name: `Mixed ${CANARY} multi-space view`,
+    filter: {
+      spaceIds: [open.id, closed.id],
+      blockedState: "all",
+      dueWindow: "any",
+      includeCompleted: false,
+    },
+  });
   const crossSpaceView = core.createSmartView({
     name: "Cross Space Open View",
     filter: {
@@ -541,6 +550,7 @@ function seedIsolationCore(filesDir: string, nowRef: { current: Date }) {
     personalHabit,
     closedSpaceView,
     closedLabelView,
+    mixedSpaceView,
     personalView,
     crossSpaceView,
     closedProposal,
@@ -1074,6 +1084,15 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       expectClosedRefusal(
         () =>
           registry.execute(
+            "focus.update",
+            { id: env.closedActiveFocus.id, actualMinutes: 10 },
+            AGENT_OPTS,
+          ),
+        "CommandRegistry.execute focus.update closed session",
+      );
+      expectClosedRefusal(
+        () =>
+          registry.execute(
             "items.update",
             { id: env.closedItem.id, find: CANARY, replaceWith: "x" },
             AGENT_OPTS,
@@ -1147,6 +1166,25 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       expect(metrics.total.itemsDone).toBe(mode === "per_space" ? 1 : 2);
       expect(metrics.total.focusMinutes).toBe(mode === "per_space" ? 20 : 35);
 
+      const yearMetrics = env.core.getMetricsSummary({
+        from: "2026-01-01",
+        to: "2026-12-31",
+        agentSpaceScope: scope,
+      });
+      assertNoLeaks(yearMetrics, "getMetricsSummary custom year range");
+      expect(yearMetrics.total.itemsDone).toBe(mode === "per_space" ? 1 : 2);
+      expect(yearMetrics.total.focusMinutes).toBe(mode === "per_space" ? 20 : 35);
+
+      const csv = env.core.exportFocusSessionsCsv({
+        from: "2026-01-01",
+        to: "2026-12-31",
+        agentSpaceScope: scope,
+      });
+      expect(csv.toLowerCase()).not.toContain(CANARY);
+      if (mode === "per_space") {
+        expect(csv.toLowerCase()).not.toContain(PERSONAL_CANARY);
+      }
+
       // Item & Page backlinks: never resolve closed-Space item titles in snippets or closed wiki targets
       const itemBacklinks = env.core.getItemBacklinks(env.openItem.id, { agentSpaceScope: scope });
       assertNoLeaks(
@@ -1186,6 +1224,9 @@ describe("core closed-Space agent isolation (defense in depth)", () => {
       ).toThrow("Agents are switched off in Closed.");
       expect(() =>
         env.core.runSmartView(env.closedLabelView.id, { agentSpaceScope: scope }),
+      ).toThrow("Agents are switched off in Closed.");
+      expect(() =>
+        env.core.runSmartView(env.mixedSpaceView.id, { agentSpaceScope: scope }),
       ).toThrow("Agents are switched off in Closed.");
       const crossView = env.core.runSmartView(env.crossSpaceView.id, { agentSpaceScope: scope });
       assertNoLeaks(crossView, "crossSpaceView");

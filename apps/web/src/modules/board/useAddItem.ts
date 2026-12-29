@@ -34,6 +34,7 @@ export function useAddItem(
   const closedStatusIds = new Set(
     statuses.filter((st) => st.group === "done" || st.group === "canceled").map((st) => st.id),
   );
+  const statusGroupById = new Map(statuses.map((st) => [st.id, st.group]));
   const cycles = filtering?.cycles ?? [];
   const activeCycleIds = new Set(
     cycles.filter(({ cycle }) => cycle.status === "active").map(({ cycle }) => cycle.id),
@@ -73,6 +74,7 @@ export function useAddItem(
         isHere &&
         !matchesFilters(item, filters, {
           todayKey,
+          statusGroupById,
           closedStatusIds,
           activeCycleIds,
           validCycleIds,

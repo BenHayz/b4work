@@ -6,8 +6,8 @@ export const queryKeys = {
   todayPrefix: ["today"] as const,
   // Everything that changes Today can change the review too
   weeklyReviewPrefix: ["today", "weekly_review"] as const,
-  weeklyReview: (dateKey: string, week: string) =>
-    ["today", "weekly_review", dateKey, week] as const,
+  weeklyReview: (dateKey: string, week: string, weekStart?: string) =>
+    ["today", "weekly_review", dateKey, week, weekStart ?? ""] as const,
   itemPicker: () => ["items", "picker"] as const,
   intakeItems: () => ["items", "intake"] as const,
   laterItems: () => ["items", "later"] as const,
@@ -70,7 +70,8 @@ export const queryKeys = {
   pageTemplates: () => ["page_templates"] as const,
   focusPrefix: ["focus"] as const,
   focus: (dateKey: string) => ["focus", dateKey] as const,
-  focusRange: (from: string, to: string) => ["focus", "range", from, to] as const,
+  focusRange: (from: string, to: string, spaceId?: string | null) =>
+    ["focus", "range", from, to, spaceId === undefined ? "all" : (spaceId ?? "none")] as const,
   itemFocus: (itemId: string) => ["focus", "item", itemId] as const,
   searchPrefix: ["search"] as const,
   search: (text: string, opts: object) => ["search", text, opts] as const,
@@ -96,6 +97,8 @@ export const queryKeys = {
   t3Projects: (itemId: string) => ["t3", "projects", itemId] as const,
   metricsPrefix: ["metrics"] as const,
   metrics: (days: number, dateKey: string) => ["metrics", days, dateKey] as const,
+  metricsRange: (from: string, to: string, dateKey: string, spaceId?: string | null) =>
+    ["metrics", from, to, dateKey, spaceId === undefined ? "all" : (spaceId ?? "none")] as const,
   routines: () => ["routines"] as const,
   backups: () => ["backups"] as const,
   backupOffsite: () => ["backups", "offsite"] as const,

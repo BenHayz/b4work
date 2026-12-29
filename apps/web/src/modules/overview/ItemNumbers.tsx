@@ -10,8 +10,8 @@ import type { SpaceFilters } from "../board/spaceFilters.ts";
 
 /** What the list shows for each number. It has to be as many. */
 const FILTERS: Record<OpenItemFact, Partial<SpaceFilters>> = {
-  overdue: { dueWindow: "overdue" },
-  dueNext7Days: { dueWindow: "next_7d" },
+  overdue: { dueWindows: ["overdue"] },
+  dueNext7Days: { dueWindows: ["next_7d"] },
   blocked: { blockedState: "blocked" },
   withAgents: { waitingOn: ["agent"] },
   withOthers: { waitingOn: ["other"] },

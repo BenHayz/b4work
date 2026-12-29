@@ -3,6 +3,7 @@ import type {
   FocusSession,
   Item,
   LogManualFocusSessionInput,
+  UpdateFocusSessionInput,
 } from "@b4work/contracts";
 import { formatDuration } from "@b4work/contracts/date";
 import { focusExtendBaseMinutes, MAX_FOCUS_MINUTES } from "@b4work/contracts/focus";
@@ -114,6 +115,12 @@ export function useFocusTimer() {
       change(async (options) => {
         const { session } = await api.logManualFocus(input, options);
         return `Added ${formatDuration(session.actualMinutes)} of focus`;
+      }),
+
+    update: (session: FocusSession, patch: UpdateFocusSessionInput) =>
+      change(async (options) => {
+        await api.updateFocus(session.id, patch, options);
+        return "Updated focus session";
       }),
 
     remove: (session: FocusSession) =>

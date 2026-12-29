@@ -52,6 +52,7 @@ import {
   UpdateCycleInputSchema,
   UpdateFieldDefinitionInputSchema,
   UpdateFirstStepsInputSchema,
+  UpdateFocusSessionInputSchema,
   UpdateHabitInputSchema,
   UpdateItemCommentInputSchema,
   UpdateItemInputSchema,
@@ -1547,6 +1548,23 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     execute: (core, input, options) => core.logManualFocusSession(input, options),
   }),
   defineCommand({
+    id: "focus.update",
+    owner: "today",
+    title: "Update Focus Session",
+    description: "Edit a finished focus session's minutes, day, item, or note",
+    mutation: true,
+    undoable: true,
+    inputSchema: UpdateFocusSessionInputSchema.extend({ id: z.string().min(1) }),
+    resolveSpaceId: (input, core) => {
+      const session = core.getFocusSession(input.id);
+      if (!session) return null;
+      return session.itemId
+        ? (core.getItem(session.itemId)?.spaceId ?? session.spaceId)
+        : session.spaceId;
+    },
+    execute: (core, { id, ...patch }, options) => core.updateFocusSession(id, patch, options),
+  }),
+  defineCommand({
     id: "focus.delete",
     owner: "today",
     title: "Delete Focus Session",
@@ -1618,6 +1636,7 @@ const PROPOSAL_BLOCKED_COMMANDS = new Set([
   "focus.complete",
   "focus.cancel",
   "focus.log_manual",
+  "focus.update",
   "focus.delete",
   "trash.restore",
   "spaces.reorder",

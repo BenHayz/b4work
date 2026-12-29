@@ -823,17 +823,27 @@ function ReviewRoutePage() {
     return <Navigate to="/settings/$section" params={{ section: "modules" }} replace />;
   }
   const picked = REVIEWED_WEEKS.find((week) => search.view === `${week}-week`);
+  const rawWeekStart = search.view?.startsWith("week-") ? search.view.slice(5) : undefined;
+  const weekStart = rawWeekStart && isValidCalendarDateKey(rawWeekStart) ? rawWeekStart : undefined;
   const activeWeek = picked ?? weekToReview(todayKey);
   return (
-    <ErrorBoundary resetKey={activeWeek} label="Weekly review">
+    <ErrorBoundary resetKey={weekStart ?? activeWeek} label="Weekly review">
       <Suspense fallback={<p className="text-sm text-ink-secondary">Loading the review...</p>}>
         <LazyWeeklyReviewPage
           bootstrap={bootstrap}
           week={activeWeek}
+          weekStart={weekStart}
           onChangeWeek={(week) => {
             void navigate({
               to: ".",
               search: (prev: Record<string, unknown>) => ({ ...prev, view: `${week}-week` }),
+            });
+          }}
+          onChangeWeekStart={(monday) => {
+            if (!monday) return;
+            void navigate({
+              to: ".",
+              search: (prev: Record<string, unknown>) => ({ ...prev, view: `week-${monday}` }),
             });
           }}
           onOpenItem={openItem}

@@ -64,6 +64,7 @@ import {
   WorkspaceImportInputSchema,
   WriteWeeklyPageInputSchema,
 } from "@b4work/contracts";
+import { MAX_METRICS_DAYS } from "@b4work/contracts/metrics";
 import {
   addFile,
   type B4WorkCore,
@@ -2104,6 +2105,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       spaceId: rawSpaceId,
       cycleId: rawCycleId,
       labelId: rawLabelId,
+      noLabel: c.req.query("noLabel") || undefined,
       statusId: rawStatusId,
       statusGroup: c.req.query("statusGroup") || undefined,
       titleContains: c.req.query("titleContains") || undefined,
@@ -2115,8 +2117,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       scheduledFor: c.req.query("scheduledFor") || undefined,
       scheduledFrom: c.req.query("scheduledFrom") || undefined,
       scheduledTo: c.req.query("scheduledTo") || undefined,
+      planned: c.req.query("planned") || undefined,
+      dueWindow: c.req.query("dueWindow") || undefined,
       dueBefore: c.req.query("dueBefore") || undefined,
       dueAfter: c.req.query("dueAfter") || undefined,
+      estimate: c.req.query("estimate") || undefined,
+      createdFrom: c.req.query("createdFrom") || undefined,
+      createdTo: c.req.query("createdTo") || undefined,
+      updatedFrom: c.req.query("updatedFrom") || undefined,
+      updatedTo: c.req.query("updatedTo") || undefined,
       updatedBefore: c.req.query("updatedBefore") || undefined,
       completedFrom: c.req.query("completedFrom") || undefined,
       completedTo: c.req.query("completedTo") || undefined,
@@ -2140,8 +2149,13 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       offset: c.req.query("offset") || undefined,
     });
 
+    const parsedSpaceIds = parsed.spaceId?.map((s) => (s === "null" ? null : s));
     const spaceId =
-      parsed.spaceId === undefined ? undefined : parsed.spaceId === "null" ? null : parsed.spaceId;
+      parsedSpaceIds === undefined
+        ? undefined
+        : parsedSpaceIds.length === 1
+          ? parsedSpaceIds[0]
+          : parsedSpaceIds;
     const cycleId: string | null | string[] | undefined =
       parsed.cycleId === undefined
         ? undefined
@@ -2160,8 +2174,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
     let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
     if (isAgent) {
-      if (spaceId !== undefined) {
-        core.assertAgentsAllowedForAgent(spaceId);
+      if (parsedSpaceIds !== undefined) {
+        for (const sid of parsedSpaceIds) {
+          core.assertAgentsAllowedForAgent(sid);
+        }
       }
       if (parsed.type === "intake") {
         core.assertAgentsAllowedForAgent(null);
@@ -2186,6 +2202,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
       cycleId,
       labelId: parsed.labelId,
+      noLabel: parsed.noLabel === "true",
       statusId: parsed.statusId,
       statusGroup: parsed.statusGroup,
       titleContains: parsed.titleContains,
@@ -2197,8 +2214,15 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       scheduledFor: parsed.scheduledFor,
       scheduledFrom: parsed.scheduledFrom,
       scheduledTo: parsed.scheduledTo,
+      planned: parsed.planned,
+      dueWindow: parsed.dueWindow,
       dueBefore: parsed.dueBefore,
       dueAfter: parsed.dueAfter,
+      estimate: parsed.estimate,
+      createdFrom: parsed.createdFrom,
+      createdTo: parsed.createdTo,
+      updatedFrom: parsed.updatedFrom,
+      updatedTo: parsed.updatedTo,
       updatedBefore: parsed.updatedBefore,
       completedFrom: parsed.completedFrom,
       completedTo: parsed.completedTo,
@@ -2213,6 +2237,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       unblockedOnly: parsed.unblockedOnly === "true",
       blockedOnly: parsed.blockedOnly === "true",
       hasAgentRef: parsed.hasAgentRef === undefined ? undefined : parsed.hasAgentRef === "true",
+      dateKey: parsed.date,
       openFirst: parsed.openFirst === "true",
       urgentFirst: parsed.urgentFirst === "true",
       sortBy: parsed.sortBy,
@@ -2672,6 +2697,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const query = WeeklyReviewQuerySchema.parse({
       date: c.req.query("date") || undefined,
       week: c.req.query("week") || undefined,
+      weekStart: c.req.query("weekStart") || undefined,
     });
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
     const access = isAgent ? core.getAgentAccess() : null;
@@ -3207,36 +3233,62 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       spaceId: rawSpaceId,
       entityType: c.req.query("entityType") || undefined,
       status: c.req.query("status") || undefined,
+      statusGroup: c.req.query("statusGroup") || undefined,
       priority: c.req.query("priority") || undefined,
       waitingOn: c.req.query("waitingOn") || undefined,
       labelId: rawLabelId,
       labelIds: joinedLabelIds,
+      noLabel: c.req.query("noLabel") || undefined,
+      planned: c.req.query("planned") || undefined,
+      dueWindow: c.req.query("dueWindow") || undefined,
+      estimate: c.req.query("estimate") || undefined,
+      createdWindow: c.req.query("createdWindow") || undefined,
+      updatedWindow: c.req.query("updatedWindow") || undefined,
+      completedWindow: c.req.query("completedWindow") || undefined,
+      blockedState: c.req.query("blockedState") || undefined,
+      date: c.req.query("date") || undefined,
       includeArchived: c.req.query("includeArchived") || undefined,
       archivedLast: c.req.query("archivedLast") || undefined,
       includeTrashCount: c.req.query("includeTrashCount") || undefined,
     });
-    const searchSpaceId = parsed.spaceId === "null" ? null : parsed.spaceId;
+    const searchSpaceIds = parsed.spaceId?.map((s) => (s === "null" ? null : s));
     const searchLabelIds = Array.from(
       new Set([...(parsed.labelIds ?? []), ...(parsed.labelId ?? [])]),
     );
     const isAgent = requestPrincipal.get(c.req.raw) === "agent";
     let agentSpaceScope: import("@b4work/core").AgentSpaceScope | undefined;
     if (isAgent) {
-      if (searchSpaceId !== undefined) {
-        core.assertAgentsAllowedForAgent(searchSpaceId);
+      if (searchSpaceIds !== undefined) {
+        for (const sid of searchSpaceIds) {
+          core.assertAgentsAllowedForAgent(sid);
+        }
       }
       agentSpaceScope = core.getAgentAccess().scope;
     }
     const searchOptions = {
       limit: parsed.limit,
       offset: parsed.offset,
-      spaceId: searchSpaceId,
+      ...(searchSpaceIds !== undefined
+        ? searchSpaceIds.length === 1
+          ? { spaceId: searchSpaceIds[0] }
+          : { spaceIds: searchSpaceIds }
+        : {}),
       ...(agentSpaceScope ? { agentSpaceScope } : {}),
       entityType: parsed.entityType,
       status: parsed.status,
-      priority: parsed.priority,
-      waitingOn: parsed.waitingOn,
+      ...(parsed.statusGroup ? { statusGroups: parsed.statusGroup } : {}),
+      ...(parsed.priority ? { priorities: parsed.priority } : {}),
+      ...(parsed.waitingOn ? { waitingOnList: parsed.waitingOn } : {}),
       ...(searchLabelIds.length > 0 ? { labelIds: searchLabelIds } : {}),
+      ...(parsed.noLabel === "true" ? { noLabel: true } : {}),
+      ...(parsed.planned ? { planned: parsed.planned } : {}),
+      ...(parsed.dueWindow ? { dueWindows: parsed.dueWindow } : {}),
+      ...(parsed.estimate ? { estimates: parsed.estimate } : {}),
+      ...(parsed.createdWindow ? { createdWindow: parsed.createdWindow } : {}),
+      ...(parsed.updatedWindow ? { updatedWindow: parsed.updatedWindow } : {}),
+      ...(parsed.completedWindow ? { completedWindow: parsed.completedWindow } : {}),
+      ...(parsed.blockedState ? { blockedState: parsed.blockedState } : {}),
+      ...(parsed.date ? { dateKey: parsed.date } : {}),
       includeArchived: parsed.includeArchived === "true",
       archivedLast: parsed.archivedLast === "true",
     };
@@ -3792,11 +3844,17 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const rawDate = c.req.query("date");
     const rawFrom = c.req.query("from");
     const rawTo = c.req.query("to");
+    const rawSpaceId = c.req.query("spaceId");
     const rawLimit = c.req.query("limit");
+    if (rawSpaceId === "") {
+      throw new B4WorkError("VALIDATION", "spaceId must be non-empty or 'null'");
+    }
     const dateKey = rawDate ? DateKeySchema.parse(rawDate) : core.todayDateKey();
     const fromDateKey = rawFrom ? DateKeySchema.parse(rawFrom) : undefined;
     const toDateKey = rawTo ? DateKeySchema.parse(rawTo) : undefined;
-    const limit = rawLimit ? z.coerce.number().int().min(1).max(200).parse(rawLimit) : 50;
+    const spaceId =
+      rawSpaceId === undefined ? undefined : rawSpaceId === "null" ? null : rawSpaceId;
+    const limit = rawLimit ? z.coerce.number().int().min(1).max(500).parse(rawLimit) : 50;
     try {
       core.checkFocusSession();
     } catch {
@@ -3805,8 +3863,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const active = core.getActiveFocusSession();
     const sessions =
       fromDateKey || toDateKey
-        ? core.listFocusSessions({ fromDateKey, toDateKey, limit })
-        : core.listFocusSessions({ dateKey, limit });
+        ? core.listFocusSessions({ fromDateKey, toDateKey, spaceId, limit })
+        : core.listFocusSessions({ dateKey, spaceId, limit });
     const summary = core.getFocusSummaryForDate(dateKey);
     return c.json({
       dateKey,
@@ -3891,6 +3949,17 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       { ...resolveMutationOptions(c.req.raw), focusExtendEffects },
     );
     return c.json({ session, addedMinutes: focusExtendEffects.addedMinutes });
+  });
+
+  app.patch("/api/focus/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
+    const session = commands.execute(
+      "focus.update",
+      { ...body, id },
+      resolveMutationOptions(c.req.raw),
+    );
+    return c.json({ session });
   });
 
   app.delete("/api/focus/:id", (c) => {
@@ -4351,11 +4420,50 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.get("/api/metrics", (c) => {
     const rawDays = c.req.query("days");
-    const days = rawDays ? z.coerce.number().int().min(7).max(90).parse(rawDays) : 14;
     const rawDate = c.req.query("date");
+    const rawFrom = c.req.query("from");
+    const rawTo = c.req.query("to");
+    const rawSpaceId = c.req.query("spaceId");
+    if (rawSpaceId === "") {
+      throw new B4WorkError("VALIDATION", "spaceId must be non-empty or 'null'");
+    }
+    const spaceId =
+      rawSpaceId === undefined ? undefined : rawSpaceId === "null" ? null : rawSpaceId;
+    const from = rawFrom ? DateKeySchema.parse(rawFrom) : undefined;
+    const to = rawTo ? DateKeySchema.parse(rawTo) : undefined;
+    const days = rawDays
+      ? z.coerce.number().int().min(1).max(MAX_METRICS_DAYS).parse(rawDays)
+      : undefined;
     const dateKey = rawDate ? DateKeySchema.parse(rawDate) : undefined;
-    const metrics = core.getMetricsSummary({ days, dateKey });
+    const metrics = core.getMetricsSummary({
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+      ...(days !== undefined ? { days } : {}),
+      ...(dateKey ? { dateKey } : {}),
+      ...(spaceId !== undefined ? { spaceId } : {}),
+    });
     return c.json({ metrics });
+  });
+
+  app.get("/api/metrics/sessions.csv", (c) => {
+    const rawFrom = c.req.query("from");
+    const rawTo = c.req.query("to");
+    const rawSpaceId = c.req.query("spaceId");
+    if (rawSpaceId === "") {
+      throw new B4WorkError("VALIDATION", "spaceId must be non-empty or 'null'");
+    }
+    if (!rawFrom || !rawTo) {
+      throw new B4WorkError("VALIDATION", 'Both "from" and "to" dates (YYYY-MM-DD) are required.');
+    }
+    const from = DateKeySchema.parse(rawFrom);
+    const to = DateKeySchema.parse(rawTo);
+    const spaceId =
+      rawSpaceId === undefined ? undefined : rawSpaceId === "null" ? null : rawSpaceId;
+    const csv = core.exportFocusSessionsCsv({ from, to, spaceId });
+    return c.text(csv, 200, {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="b4work-focus-${from}-to-${to}.csv"`,
+    });
   });
 
   app.get("/api/mirror/config", (c) => {

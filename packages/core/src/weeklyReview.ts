@@ -21,7 +21,7 @@ import { agentName } from "@b4work/contracts/agents";
 import { describeWork } from "@b4work/contracts/metrics";
 import { describeQuietProject } from "@b4work/contracts/projects";
 import { diffDateKeys } from "@b4work/contracts/recurrence";
-import { daysOfWeek, weeklyPageTitle } from "@b4work/contracts/weeklyReview";
+import { daysOfWeek, daysOfWeekContaining, weeklyPageTitle } from "@b4work/contracts/weeklyReview";
 import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { listCycles } from "./cycles.ts";
 import { listDueItems } from "./deadlines.ts";
@@ -66,7 +66,9 @@ export function getWeeklyReview(
   const { agentSpaceScope } = options;
   const visible = (spaceId: string | null) => isSpaceVisible(spaceId, agentSpaceScope);
   const todayKey = query.date ?? ctx.todayDateKey();
-  const week = daysOfWeek(query.week ?? "this", todayKey);
+  const week = query.weekStart
+    ? daysOfWeekContaining(query.weekStart)
+    : daysOfWeek(query.week ?? "this", todayKey);
 
   const needsMe = listItems(ctx, {
     waitingOn: "me",
@@ -355,11 +357,14 @@ const QUESTIONS = "- What went well?\n- What matters next week?";
 /** Brings the page of a week up to date, or makes it, and adds what someone wrote about the week. */
 export function writeWeeklyPage(
   ctx: CoreContext,
-  { date, week = "this", notes = "" }: WriteWeeklyPageInput,
+  { date, week = "this", weekStart, notes = "" }: WriteWeeklyPageInput,
   options: MutationOptions = {},
 ): WrittenWeeklyPage {
   ctx.assertModuleEnabled("today");
-  return savePage(ctx, daysOfWeek(week, date ?? ctx.todayDateKey()), notes.trim(), options);
+  const targetWeek = weekStart
+    ? daysOfWeekContaining(weekStart)
+    : daysOfWeek(week, date ?? ctx.todayDateKey());
+  return savePage(ctx, targetWeek, notes.trim(), options);
 }
 
 /** Writes the page of the week that is over, and says what came of it. */

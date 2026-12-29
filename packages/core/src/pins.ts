@@ -94,7 +94,7 @@ function isAgentsVisibleForPins(ctx: CoreContext): boolean {
 function isSmartViewVisibleForPin(ctx: CoreContext, sv: SmartView): boolean {
   if (sv.missingSpace) return false;
   if (!isAgentsVisibleForPins(ctx)) {
-    if (sv.filter.waitingOn === "agent" || sv.filter.hasAgentRef === true) {
+    if (sv.filter.waitingOn.includes("agent") || sv.filter.hasAgentRef === true) {
       return false;
     }
   }

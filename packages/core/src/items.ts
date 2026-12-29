@@ -15,6 +15,7 @@ import {
   type CreateItemsPlanResult,
   type DuplicateItemInput,
   type DuplicateItemResult,
+  dueDatesOf,
   type FieldDefinition,
   formatHumanDateKey,
   generateOrderKeyBetween,
@@ -42,6 +43,7 @@ import {
   normalizeItemLinkKey,
   normalizeStartTime,
   parseScheduledForInput,
+  plannedBoundsOf,
   type ReorderItemsInput,
   type RepeatRule,
   type RequestFields,
@@ -304,8 +306,8 @@ export function startOfDay(dateKey: string): string {
 }
 
 function buildItemFilterClauses(
+  ctx: CoreContext,
   filter: ListItemsFilter,
-  todayKey?: string,
 ): {
   where: string;
   params: Array<string | number>;
@@ -315,15 +317,18 @@ function buildItemFilterClauses(
     "(i.space_id IS NULL OR s.deleted_at IS NULL)",
   ];
   const params: Array<string | number> = [];
+  const todayKey = filter.dateKey ?? ctx.todayDateKey();
 
   if (filter.archivedOnly) {
     clauses.push("i.archived_at IS NOT NULL");
   } else if (!filter.includeArchived) {
     clauses.push("i.archived_at IS NULL");
   }
+  const hasExplicitSpace =
+    filter.spaceId !== undefined && (!Array.isArray(filter.spaceId) || filter.spaceId.length > 0);
   const includeArchivedSpaces =
     filter.includeArchivedSpaces === true ||
-    filter.spaceId !== undefined ||
+    hasExplicitSpace ||
     filter.idPrefix !== undefined ||
     filter.parentId !== undefined ||
     filter.archivedOnly === true ||
@@ -341,11 +346,24 @@ function buildItemFilterClauses(
     clauses.push(IS_OPEN_SQL);
   }
   if (filter.spaceId !== undefined) {
-    if (filter.spaceId === null) {
-      clauses.push("i.space_id IS NULL");
-    } else {
-      clauses.push("i.space_id = ?");
-      params.push(filter.spaceId);
+    const spaceValues = Array.isArray(filter.spaceId) ? filter.spaceId : [filter.spaceId];
+    if (spaceValues.length > 0) {
+      const hasNull = spaceValues.includes(null);
+      const nonNull = Array.from(
+        new Set(spaceValues.filter((v): v is string => typeof v === "string" && v.length > 0)),
+      );
+      if (hasNull && nonNull.length > 0) {
+        clauses.push(`(i.space_id IS NULL OR i.space_id IN (${placeholders(nonNull)}))`);
+        params.push(...nonNull);
+      } else if (hasNull) {
+        clauses.push("i.space_id IS NULL");
+      } else if (nonNull.length === 1) {
+        clauses.push("i.space_id = ?");
+        params.push(nonNull[0] as string);
+      } else if (nonNull.length > 1) {
+        clauses.push(`i.space_id IN (${placeholders(nonNull)})`);
+        params.push(...nonNull);
+      }
     }
   }
   if (filter.agentSpaceScope !== undefined) {
@@ -408,7 +426,14 @@ function buildItemFilterClauses(
     }
   }
   const labelIds = toDistinctList(filter.labelId);
-  if (labelIds.length > 0) {
+  if (labelIds.length > 0 && filter.noLabel === true) {
+    clauses.push(
+      `(i.label_ids_json = '[]' OR EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value IN (${placeholders(labelIds)})))`,
+    );
+    params.push(...labelIds);
+  } else if (filter.noLabel === true) {
+    clauses.push("i.label_ids_json = '[]'");
+  } else if (labelIds.length > 0) {
     clauses.push(
       `EXISTS (SELECT 1 FROM json_each(i.label_ids_json) WHERE value IN (${placeholders(labelIds)}))`,
     );
@@ -421,8 +446,15 @@ function buildItemFilterClauses(
   }
   const statusGroups = toDistinctList(filter.statusGroup);
   if (statusGroups.length > 0) {
-    clauses.push(`st."group" IN (${placeholders(statusGroups)})`);
+    const parts: string[] = [`st."group" IN (${placeholders(statusGroups)})`];
     params.push(...statusGroups);
+    if (statusGroups.includes("done")) {
+      parts.push("(i.status_id IS NULL AND i.completed_at IS NOT NULL)");
+    }
+    if (statusGroups.includes("todo")) {
+      parts.push("(i.status_id IS NULL AND i.completed_at IS NULL)");
+    }
+    clauses.push(`(${parts.join(" OR ")})`);
   }
   const titleContains = filter.titleContains?.trim();
   if (titleContains) {
@@ -469,6 +501,54 @@ function buildItemFilterClauses(
     clauses.push("i.scheduled_for <= ?");
     params.push(filter.scheduledTo);
   }
+  const planned = toDistinctList(filter.planned);
+  if (planned.length > 0) {
+    const { weekStart, weekEnd } = plannedBoundsOf(todayKey);
+    const parts: string[] = [];
+    for (const w of planned) {
+      if (w === "none") {
+        parts.push("i.scheduled_for IS NULL");
+      } else if (w === "today_or_before") {
+        parts.push("(i.scheduled_for IS NOT NULL AND i.scheduled_for <= ?)");
+        params.push(todayKey);
+      } else if (w === "this_week") {
+        parts.push(
+          "(i.scheduled_for IS NOT NULL AND i.scheduled_for >= ? AND i.scheduled_for <= ?)",
+        );
+        params.push(weekStart, weekEnd);
+      } else if (w === "after_this_week") {
+        parts.push("(i.scheduled_for IS NOT NULL AND i.scheduled_for > ?)");
+        params.push(weekEnd);
+      }
+    }
+    if (parts.length > 0) clauses.push(`(${parts.join(" OR ")})`);
+  }
+  const dueWindows = toDistinctList(filter.dueWindow);
+  if (dueWindows.length > 0) {
+    const parts: string[] = [];
+    for (const w of dueWindows) {
+      if (w === "none") {
+        parts.push("i.due_at IS NULL");
+      } else if (w === "has_due") {
+        parts.push("i.due_at IS NOT NULL");
+      } else {
+        const { dueAfter, dueBefore } = dueDatesOf(w, todayKey);
+        if (dueAfter && dueBefore) {
+          parts.push(
+            "(i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) >= ? AND substr(i.due_at, 1, 10) <= ?)",
+          );
+          params.push(dueAfter, dueBefore);
+        } else if (dueBefore) {
+          parts.push("(i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) <= ?)");
+          params.push(dueBefore);
+        } else if (dueAfter) {
+          parts.push("(i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) >= ?)");
+          params.push(dueAfter);
+        }
+      }
+    }
+    if (parts.length > 0) clauses.push(`(${parts.join(" OR ")})`);
+  }
   if (filter.dueBefore) {
     clauses.push("i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) <= ?");
     params.push(filter.dueBefore);
@@ -476,6 +556,36 @@ function buildItemFilterClauses(
   if (filter.dueAfter) {
     clauses.push("i.due_at IS NOT NULL AND substr(i.due_at, 1, 10) >= ?");
     params.push(filter.dueAfter);
+  }
+  const estimates = toDistinctList(filter.estimate);
+  if (estimates.length > 0) {
+    const parts: string[] = [];
+    for (const est of estimates) {
+      if (est === "up_to_15m") {
+        parts.push("(i.estimated_minutes IS NOT NULL AND i.estimated_minutes <= 15)");
+      } else if (est === "up_to_60m") {
+        parts.push("(i.estimated_minutes IS NOT NULL AND i.estimated_minutes <= 60)");
+      } else if (est === "none") {
+        parts.push("i.estimated_minutes IS NULL");
+      }
+    }
+    if (parts.length > 0) clauses.push(`(${parts.join(" OR ")})`);
+  }
+  if (filter.createdFrom) {
+    clauses.push("i.created_at >= ?");
+    params.push(startOfDay(filter.createdFrom));
+  }
+  if (filter.createdTo) {
+    clauses.push("i.created_at < ?");
+    params.push(startOfDay(shiftDateKey(filter.createdTo, 1)));
+  }
+  if (filter.updatedFrom) {
+    clauses.push("i.updated_at >= ?");
+    params.push(startOfDay(filter.updatedFrom));
+  }
+  if (filter.updatedTo) {
+    clauses.push("i.updated_at < ?");
+    params.push(startOfDay(shiftDateKey(filter.updatedTo, 1)));
   }
   if (filter.updatedBefore) {
     clauses.push("i.updated_at < ?");
@@ -489,7 +599,7 @@ function buildItemFilterClauses(
     clauses.push("i.completed_at < ?");
     params.push(startOfDay(shiftDateKey(filter.completedTo, 1)));
   }
-  if (filter.recentCompletedFrom) {
+  if (filter.recentCompletedFrom && !filter.completedFrom && !filter.completedTo) {
     clauses.push("(i.completed_at IS NULL OR i.completed_at >= ?)");
     params.push(startOfDay(filter.recentCompletedFrom));
   }
@@ -534,7 +644,7 @@ export interface ItemStateTotals {
 }
 
 export function countItems(ctx: CoreContext, filter: ListItemsFilter = {}): number {
-  const { where, params } = buildItemFilterClauses(filter, ctx.todayDateKey());
+  const { where, params } = buildItemFilterClauses(ctx, filter);
   const row = ctx.conn.db
     .prepare(
       `SELECT COUNT(*) AS cnt
@@ -553,8 +663,8 @@ export function countItemTotals(
   filter: ListItemsFilter = {},
   options: { dateKey?: string } = {},
 ): ItemStateTotals {
-  const todayKey = options.dateKey ?? ctx.todayDateKey();
-  const { where, params } = buildItemFilterClauses(filter, todayKey);
+  const todayKey = options.dateKey ?? filter.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(ctx, { ...filter, dateKey: todayKey });
   const row = ctx.conn.db
     .prepare(
       `SELECT
@@ -588,12 +698,17 @@ export function countHiddenCompleted(
   filter: ListItemsFilter = {},
   options: { dateKey?: string } = {},
 ): { count: number; byStatus: Record<string, number> } {
-  if (!filter.recentCompletedFrom || filter.includeCompleted === false) {
+  if (
+    !filter.recentCompletedFrom ||
+    filter.includeCompleted === false ||
+    filter.completedFrom ||
+    filter.completedTo
+  ) {
     return { count: 0, byStatus: {} };
   }
   const { recentCompletedFrom: cutoff, ...baseFilter } = filter;
-  const todayKey = options.dateKey ?? ctx.todayDateKey();
-  const { where, params } = buildItemFilterClauses(baseFilter, todayKey);
+  const todayKey = options.dateKey ?? baseFilter.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(ctx, { ...baseFilter, dateKey: todayKey });
   const rows = ctx.conn.db
     .prepare(
       `SELECT COALESCE(i.status_id, 'no-status') AS statusKey, COUNT(*) AS cnt
@@ -623,8 +738,8 @@ export function countItemGroups(
   filter: ListItemsFilter = {},
   options: { dateKey?: string } = {},
 ): ItemStateTotals & { groupCounts: ItemGroupCounts } {
-  const todayKey = options.dateKey ?? ctx.todayDateKey();
-  const { where, params } = buildItemFilterClauses(filter, todayKey);
+  const todayKey = options.dateKey ?? filter.dateKey ?? ctx.todayDateKey();
+  const { where, params } = buildItemFilterClauses(ctx, { ...filter, dateKey: todayKey });
   const tomorrowKey = shiftDateKey(todayKey, 1);
   const rows = ctx.conn.db
     .prepare(
@@ -744,7 +859,7 @@ function itemOrderBy(filter: ListItemsFilter): string {
 }
 
 export function listItems(ctx: CoreContext, filter: ListItemsFilter = {}): Item[] {
-  const { where, params } = buildItemFilterClauses(filter, ctx.todayDateKey());
+  const { where, params } = buildItemFilterClauses(ctx, filter);
   const limit = Math.max(1, Math.min(filter.limit ?? 200, 10000));
   const offset = Math.max(0, filter.offset ?? 0);
   const orderBy = itemOrderBy(filter);
@@ -767,10 +882,9 @@ export function listAllItemsForExport(
   ctx: CoreContext,
   options: { includeArchived?: boolean } = {},
 ): Item[] {
-  const { where, params } = buildItemFilterClauses(
-    { includeArchived: options.includeArchived ?? false },
-    ctx.todayDateKey(),
-  );
+  const { where, params } = buildItemFilterClauses(ctx, {
+    includeArchived: options.includeArchived ?? false,
+  });
   const rows = ctx.conn.db
     .prepare(
       `SELECT ${ITEM_COLUMNS_SQL}

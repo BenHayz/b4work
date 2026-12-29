@@ -88,11 +88,11 @@ export function canAgentSeeSmartView(
   view: SmartView,
   access: AgentAccess,
 ): boolean {
-  if (view.filter.spaceId !== undefined && !access.canAccessSpace(view.filter.spaceId)) {
+  if (view.filter.spaceIds.some((spaceId) => !access.canAccessSpace(spaceId))) {
     return false;
   }
-  if (view.filter.labelId) {
-    const label = core.getLabel(view.filter.labelId);
+  for (const labelId of view.filter.labelIds) {
+    const label = core.getLabel(labelId);
     if (label && label.spaceId !== null && !access.canAccessSpace(label.spaceId)) {
       return false;
     }

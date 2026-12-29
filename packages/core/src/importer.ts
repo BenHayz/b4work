@@ -42,6 +42,7 @@ import {
   readSpaceAgentInstructions,
   readSpaceTargetDate,
   SavedCycleStatusSchema,
+  type SmartView,
   type SmartViewFilter,
   SmartViewFilterSchema,
   type Space,
@@ -444,9 +445,12 @@ interface PlannedSmartView {
   name: string;
   icon: string;
   color: string;
-  spaceRefKey: string | null | undefined;
-  labelRefKey: string | undefined;
-  filter: Omit<SmartViewFilter, "spaceId" | "labelId">;
+  spaceRefKeys: Array<string | null>;
+  labelRefKeys: string[];
+  groupBy?: SmartView["groupBy"];
+  sortBy?: SmartView["sortBy"];
+  sortDir?: SmartView["sortDir"];
+  filter: Omit<SmartViewFilter, "spaceIds" | "labelIds">;
 }
 
 interface PlannedPageTemplate {
@@ -4055,38 +4059,53 @@ function parseB4WorkJson(
       warnings.push(`Left out the view "${name}": its filters can't be read.`);
       continue;
     }
-    const { spaceId: rawSpaceId, labelId: rawLabelId, ...restFilter } = parsedFilter.data;
-    let spaceRefKey: string | null | undefined;
-    if (rawSpaceId === undefined) {
-      spaceRefKey = undefined;
-    } else if (rawSpaceId === null) {
-      spaceRefKey = null;
-    } else {
-      const mappedSpaceRes = resolveSpaceRef(rawSpaceId);
-      if (!mappedSpaceRes.ok || !mappedSpaceRes.spaceRefKey) {
-        warnings.push(`Left out the view "${name}": its Space is not in the file.`);
-        skipped += 1;
-        continue;
+    const { spaceIds: rawSpaceIds, labelIds: rawLabelIds, ...restFilter } = parsedFilter.data;
+    const spaceRefKeys: Array<string | null> = [];
+    let missingSpace = false;
+    for (const rawSpaceId of rawSpaceIds) {
+      if (rawSpaceId === null) {
+        spaceRefKeys.push(null);
+      } else {
+        const mappedSpaceRes = resolveSpaceRef(rawSpaceId);
+        if (!mappedSpaceRes.ok || !mappedSpaceRes.spaceRefKey) {
+          missingSpace = true;
+          break;
+        }
+        spaceRefKeys.push(mappedSpaceRes.spaceRefKey);
       }
-      spaceRefKey = mappedSpaceRes.spaceRefKey;
     }
-    let labelRefKey: string | undefined;
-    if (typeof rawLabelId === "string" && rawLabelId.trim()) {
+    if (missingSpace) {
+      warnings.push(`Left out the view "${name}": its Space is not in the file.`);
+      skipped += 1;
+      continue;
+    }
+    const labelRefKeys: string[] = [];
+    let missingLabel = false;
+    for (const rawLabelId of rawLabelIds) {
       const mappedLabelRef = oldLabelIdToRef.get(rawLabelId);
       if (!mappedLabelRef) {
-        warnings.push(`Left out the view "${name}": its label is not in the file.`);
-        skipped += 1;
-        continue;
+        missingLabel = true;
+        break;
       }
-      labelRefKey = mappedLabelRef;
+      labelRefKeys.push(mappedLabelRef);
+    }
+    if (missingLabel) {
+      warnings.push(`Left out the view "${name}": its label is not in the file.`);
+      skipped += 1;
+      continue;
     }
     seenSvNames.add(name.toLowerCase());
     smartViews.push({
       name,
       icon: typeof sv.icon === "string" && sv.icon.trim() ? sv.icon.trim().slice(0, 32) : "filter",
       color: typeof sv.color === "string" ? sanitizeLabelColor(sv.color) : "#6366f1",
-      spaceRefKey,
-      labelRefKey,
+      spaceRefKeys,
+      labelRefKeys,
+      ...(typeof sv.groupBy === "string" ? { groupBy: sv.groupBy as SmartView["groupBy"] } : {}),
+      ...(sv.sortBy === null || typeof sv.sortBy === "string"
+        ? { sortBy: sv.sortBy as SmartView["sortBy"] }
+        : {}),
+      ...(sv.sortDir === "asc" || sv.sortDir === "desc" ? { sortDir: sv.sortDir } : {}),
       filter: restFilter,
     });
     if (smartViews.length >= 24) break;
@@ -6846,19 +6865,36 @@ export function commitWorkspaceImport(
           warnings.push(`Left out some views: there can be up to ${MAX_SMART_VIEWS}.`);
           break;
         }
-        if (sv.spaceRefKey && trashedSpaceRefs.has(sv.spaceRefKey)) {
+        if (sv.spaceRefKeys.some((ref) => ref !== null && trashedSpaceRefs.has(ref))) {
           skipped += 1;
           continue;
         }
-        const remappedSpaceId =
-          sv.spaceRefKey === undefined ? undefined : resolveTargetSpaceId(sv.spaceRefKey);
-        if (sv.spaceRefKey && !remappedSpaceId) {
+        const remappedSpaceIds: Array<string | null> = [];
+        let spaceNotImported = false;
+        for (const ref of sv.spaceRefKeys) {
+          const targetId = resolveTargetSpaceId(ref);
+          if (ref !== null && !targetId) {
+            spaceNotImported = true;
+            break;
+          }
+          remappedSpaceIds.push(targetId);
+        }
+        if (spaceNotImported) {
           warnings.push(`Left out the view "${sv.name}": its Space was not imported.`);
           skipped += 1;
           continue;
         }
-        const remappedLabelId = sv.labelRefKey ? labelRefToId.get(sv.labelRefKey) : undefined;
-        if (sv.labelRefKey && !remappedLabelId) {
+        const remappedLabelIds: string[] = [];
+        let labelNotImported = false;
+        for (const ref of sv.labelRefKeys) {
+          const targetId = labelRefToId.get(ref);
+          if (!targetId) {
+            labelNotImported = true;
+            break;
+          }
+          remappedLabelIds.push(targetId);
+        }
+        if (labelNotImported) {
           warnings.push(`Left out the view "${sv.name}": its label was not imported.`);
           skipped += 1;
           continue;
@@ -6868,10 +6904,13 @@ export function commitWorkspaceImport(
             name: sv.name,
             icon: sv.icon,
             color: sv.color,
+            ...(sv.groupBy ? { groupBy: sv.groupBy } : {}),
+            ...(sv.sortBy !== undefined ? { sortBy: sv.sortBy } : {}),
+            ...(sv.sortDir ? { sortDir: sv.sortDir } : {}),
             filter: {
               ...sv.filter,
-              ...(remappedSpaceId !== undefined ? { spaceId: remappedSpaceId } : {}),
-              ...(remappedLabelId ? { labelId: remappedLabelId } : {}),
+              spaceIds: remappedSpaceIds,
+              labelIds: remappedLabelIds,
             },
           },
           batchOpts,

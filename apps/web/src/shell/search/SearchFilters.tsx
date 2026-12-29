@@ -39,14 +39,17 @@ export function SearchFilters(props: {
           onChange={(type) => change({ type })}
         />
       )}
-      {!isInText("status") && filters.type !== "page" && filters.type !== "habit" && (
-        <Pill
-          pressed={filters.isOpenOnly}
-          onClick={() => change({ isOpenOnly: !filters.isOpenOnly })}
-        >
-          Open only
-        </Pill>
-      )}
+      {!isInText("status") &&
+        !isInText("statusGroup") &&
+        filters.type !== "page" &&
+        filters.type !== "habit" && (
+          <Pill
+            pressed={filters.isOpenOnly}
+            onClick={() => change({ isOpenOnly: !filters.isOpenOnly })}
+          >
+            Open only
+          </Pill>
+        )}
       {spaceName && !isInText("space") && (
         <Pill
           pressed={filters.isHereOnly}

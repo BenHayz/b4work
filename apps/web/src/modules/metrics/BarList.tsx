@@ -8,17 +8,29 @@ export interface Bar {
   /** What a full bar would be. Without it, the longest bar of the list is full. */
   full?: number;
   text: string;
+  /** Optional click action (such as filtering Metrics to one Space). */
+  onClick?: () => void;
 }
 
 /** Names with a bar and a number each, which are easy to compare. */
 export function BarList(props: { bars: readonly Bar[] }) {
   const lengthOf = ({ parts }: Bar) => parts.reduce((sum, { value }) => sum + value, 0);
-  const longest = Math.max(...props.bars.map(lengthOf));
+  const longest = Math.max(0, ...props.bars.map(lengthOf));
   return (
     <ul className="grid grid-cols-[fit-content(45%)_1fr_auto] gap-x-3 gap-y-2 text-xs text-ink-secondary">
       {props.bars.map((bar) => (
         <li key={bar.key} className="col-span-full grid grid-cols-subgrid items-center">
-          <span className="min-w-0 break-words text-ink-primary">{bar.name}</span>
+          {bar.onClick ? (
+            <button
+              type="button"
+              onClick={bar.onClick}
+              className="min-w-0 rounded text-left break-words text-ink-primary focus-visible:outline-hidden hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              {bar.name}
+            </button>
+          ) : (
+            <span className="min-w-0 break-words text-ink-primary">{bar.name}</span>
+          )}
           <span
             aria-hidden="true"
             className={`flex h-2 gap-0.5 rounded-r ${bar.full ? "overflow-hidden bg-surface-hover" : ""}`}
@@ -29,7 +41,7 @@ export function BarList(props: { bars: readonly Bar[] }) {
                 <span
                   key={color}
                   className={`min-w-0.5 last:rounded-r ${color}`}
-                  style={{ width: `${(value / (bar.full ?? longest)) * 100}%` }}
+                  style={{ width: `${(value / Math.max(1, bar.full ?? longest)) * 100}%` }}
                 />
               ))}
           </span>

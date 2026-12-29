@@ -122,13 +122,26 @@ describe("the weekly review", () => {
     expect(onOpenItem).toHaveBeenCalledTimes(1);
   });
 
-  it("is about the week that somebody picks", async () => {
+  it("is about the week that somebody picks, including stepping back to older weeks (#99)", async () => {
     await addDone("Draw the logo", "2026-12-18");
+    await addDone("Sketch wireframes", "2026-12-09");
     await open();
     part("Done this week").getByText("Nothing yet.");
+    expect(button("Next week").disabled).toBe(true);
+
     fireEvent.click(screen.getByRole("radio", { name: "Last week" }));
     const lastWeek = await screen.findByRole("region", { name: "Done last week" });
     within(lastWeek).getByText("Draw the logo");
+    expect(button("Next week").disabled).toBe(false);
+
+    // Stepping back goes to the week of Dec 7 – 13
+    click("Previous week");
+    const olderWeek = await screen.findByRole("region", { name: "Done that week" });
+    within(olderWeek).getByText("Sketch wireframes");
+
+    // Stepping forward returns to Last week
+    click("Next week");
+    await screen.findByRole("region", { name: "Done last week" });
   });
 
   it("says so when there is nothing to decide", async () => {

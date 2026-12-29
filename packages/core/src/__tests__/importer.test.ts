@@ -1205,9 +1205,20 @@ describe("Wave 12D: Universal Local Importer", () => {
       const statusIds = open.map(
         (st) => dst.listStatuses(imported.id).find((other) => other.name === st.name)?.id,
       );
+      const { dueWindow: _legacyDue, ...viewBase } = view;
+      const upgradedDefaults = {
+        statusGroups: [],
+        noLabel: false,
+        planned: [],
+        dueWindows: ["overdue"],
+        estimates: [],
+        createdWindow: "any",
+        updatedWindow: "any",
+        completedWindow: "any",
+      };
       expect(readSavedViews(imported.settings)).toEqual([
-        { ...view, statusIds, labelIds },
-        { ...lost, statusIds, labelIds: [] },
+        { ...viewBase, ...upgradedDefaults, statusIds, labelIds },
+        { ...viewBase, ...upgradedDefaults, id: "view-2", name: "Lost", statusIds, labelIds: [] },
       ]);
       expect(warnings).toEqual([
         'Skipped invalid saved view in Space "Garden".',

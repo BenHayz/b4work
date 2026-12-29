@@ -114,6 +114,10 @@ export function SpaceView(props: {
       ),
     [statuses],
   );
+  const statusGroupById = useMemo(
+    () => new Map(statuses.map((st) => [st.id, st.group])),
+    [statuses],
+  );
   const doneStatusIds = useMemo(
     () => new Set(statuses.filter((st) => st.group === "done").map((st) => st.id)),
     [statuses],
@@ -140,6 +144,7 @@ export function SpaceView(props: {
     activeViewId === "table" ? filtering.sort : undefined,
     {
       allowSubtasks: activeViewId === "list" || activeViewId === "table",
+      statusGroupById,
       doneStatusIds,
       showOlderCompleted,
       cycles: cyclesEnabled && cyclesQuery.isSuccess ? cycles : undefined,

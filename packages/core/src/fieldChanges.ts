@@ -80,6 +80,7 @@ export const FIELD_LABELS: Record<string, string> = {
   externalRef: "External ref",
   meta: "Metadata",
   linkedItemId: "Linked item",
+  itemId: "Item",
   note: "Note",
   addLabelIds: "Add labels",
   removeLabelIds: "Remove labels",
@@ -197,7 +198,9 @@ export function formatFieldValue(key: string, val: unknown, nameOf: NameOf): str
       return COLORS.find(({ value }) => value === trimmed.toLowerCase())?.name ?? "Another color";
     }
     if (key === "cycleId") return nameOf("cycle", trimmed);
-    if (key === "parentId" || key === "linkedItemId") return nameOf("item", trimmed);
+    if (key === "parentId" || key === "linkedItemId" || key === "itemId") {
+      return nameOf("item", trimmed);
+    }
     if (key === "completedAt") return "Done";
     if (key === "archivedAt") return "Archived";
     if (key === "dueAt") return formatDueAt(trimmed);

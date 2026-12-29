@@ -1,15 +1,15 @@
 import type { MetricsDay } from "@b4work/contracts";
 import { Section } from "../../ui/Section.tsx";
 import {
+  bucketOf,
   type Column,
-  isByWeek,
   pickLines,
   type Series,
   toColumns,
   type Wording,
 } from "./figures.ts";
 
-/** A column for every day, or for every week when there are many days. */
+/** A column for every day, week, or month depending on the span. */
 export function DayChart(props: {
   days: readonly MetricsDay[];
   series: readonly Series[];
@@ -21,7 +21,9 @@ export function DayChart(props: {
   atLeast: number;
 }) {
   const { series, wording } = props;
-  const byWeek = isByWeek(props.days);
+  const bucket = bucketOf(props.days);
+  const title = bucket === "month" ? "Each month" : bucket === "week" ? "Each week" : "Each day";
+  const rowHeader = bucket === "month" ? "Month" : bucket === "week" ? "Week" : "Day";
   const columns = toColumns(props.days, series, props.todayKey);
   const totals = columns.map(totalOf);
   const lines = pickLines(Math.max(props.atLeast, ...totals), props.isTime ?? false);
@@ -30,7 +32,7 @@ export function DayChart(props: {
 
   return (
     <Section
-      title={byWeek ? "Each week" : "Each day"}
+      title={title}
       action={series.length > 1 && <Legend series={series} columns={columns} wording={wording} />}
     >
       <div className="rounded-lg border border-border-subtle bg-surface-elevated p-4 text-2xs text-ink-muted">
@@ -106,7 +108,7 @@ export function DayChart(props: {
             <thead className="text-ink-muted">
               <tr>
                 <th scope="col" className="py-1 font-normal">
-                  {byWeek ? "Week" : "Day"}
+                  {rowHeader}
                 </th>
                 {series.map(({ name }) => (
                   <th key={name} scope="col" className="py-1 text-right font-normal">

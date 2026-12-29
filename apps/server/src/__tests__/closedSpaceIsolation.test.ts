@@ -636,6 +636,15 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
       includeCompleted: false,
     },
   });
+  const mixedSpaceView = core.createSmartView({
+    name: `Mixed ${CANARY} Multi-Space View`,
+    filter: {
+      spaceIds: [open.id, closed.id],
+      blockedState: "all",
+      dueWindow: "any",
+      includeCompleted: false,
+    },
+  });
   const crossSpaceView = core.createSmartView({
     name: "Shared cross-space view",
     filter: {
@@ -841,6 +850,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     openView,
     closedSpaceView,
     closedLabelView,
+    mixedSpaceView,
     personalView,
     crossSpaceView,
     openProposal,
@@ -926,6 +936,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       "GET /api/weekly-review": [
         { path: "/api/weekly-review?week=this&date=2026-12-24" },
         { path: "/api/weekly-review?week=last&date=2026-12-24" },
+        { path: "/api/weekly-review?weekStart=2026-12-14" },
       ],
       "GET /api/spaces": [
         { path: "/api/spaces" },
@@ -976,6 +987,17 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           path: `/api/items?statusId=${env.closedTodo.id}&includeCompleted=true&includeArchived=true`,
         },
         { path: `/api/items?spaceId=${env.closed.id}`, expectClosedRefusal: true },
+        {
+          path: `/api/items?spaceId=${env.open.id},${env.closed.id}`,
+          expectClosedRefusal: true,
+        },
+        {
+          path: `/api/items?spaceId=${env.open.id},null`,
+          expectNoSpaceRefusalInPerSpace: true,
+        },
+        {
+          path: "/api/items?noLabel=true&planned=none&dueWindow=overdue,next_7d&estimate=none&includeCompleted=true",
+        },
         { path: `/api/items?parentId=${env.closedItem.id}`, expectClosedRefusal: true },
         { path: `/api/items?cycleId=${env.closedCycle.id}`, expectClosedRefusal: true },
         { path: "/api/items?spaceId=null", expectNoSpaceRefusalInPerSpace: true },
@@ -1053,6 +1075,8 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       "GET /api/smart-views": [{ path: "/api/smart-views" }],
       "GET /api/smart-views/:id/items": [
         { path: "/api/smart-views/builtin:high_priority/items?date=2026-12-24" },
+        { path: "/api/smart-views/builtin:started/items?date=2026-12-24" },
+        { path: "/api/smart-views/builtin:no_day/items?date=2026-12-24" },
         { path: "/api/smart-views/builtin:overdue/items?date=2026-12-24" },
         { path: "/api/smart-views/builtin:due_soon/items?date=2026-12-24" },
         { path: "/api/smart-views/builtin:blocked/items?date=2026-12-24" },
@@ -1063,6 +1087,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/smart-views/${env.crossSpaceView.id}/items?date=2026-12-24` },
         { path: `/api/smart-views/${env.closedSpaceView.id}/items`, expectClosedRefusal: true },
         { path: `/api/smart-views/${env.closedLabelView.id}/items`, expectClosedRefusal: true },
+        { path: `/api/smart-views/${env.mixedSpaceView.id}/items`, expectClosedRefusal: true },
         {
           path: `/api/smart-views/${env.personalView.id}/items`,
           expectNoSpaceRefusalInPerSpace: true,
@@ -1071,6 +1096,12 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       "GET /api/search": [
         { path: `/api/search?q=${CANARY}&includeArchived=true&includeTrashCount=true` },
         { path: `/api/search?q=${PERSONAL_CANARY}&includeArchived=true&includeTrashCount=true` },
+        {
+          path: `/api/search?q=${encodeURIComponent(`in:closed ${CANARY}`)}&includeArchived=true`,
+        },
+        {
+          path: `/api/search?q=${encodeURIComponent("is:done planned:none label:none")}&includeArchived=true`,
+        },
         {
           path: `/api/search?q=${env.closedItem.id.slice(0, 8)}&includeArchived=true&includeTrashCount=true`,
         },
@@ -1082,7 +1113,15 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/search?q=&labelId=${env.closedLabel.id}&includeArchived=true` },
         { path: `/api/search?q=${CANARY}&spaceId=${env.closed.id}`, expectClosedRefusal: true },
         {
+          path: `/api/search?q=${CANARY}&spaceId=${env.open.id},${env.closed.id}`,
+          expectClosedRefusal: true,
+        },
+        {
           path: `/api/search?q=${PERSONAL_CANARY}&spaceId=null`,
+          expectNoSpaceRefusalInPerSpace: true,
+        },
+        {
+          path: `/api/search?q=${PERSONAL_CANARY}&spaceId=${env.open.id},null`,
           expectNoSpaceRefusalInPerSpace: true,
         },
       ],
@@ -1215,6 +1254,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
               env.closedLabel.id,
               env.closedSpaceView.id,
               env.closedLabelView.id,
+              env.mixedSpaceView.id,
               env.closedProposal.id,
               env.multiSpaceProposal.id,
               env.multiSpacePlanProposal.id,
@@ -1268,6 +1308,9 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
       // calendar, stream, etc.) MUST refuse with 403 and ZERO canary leakage!
       const humanOnlyReads = [
         "/api/metrics?days=14&date=2026-12-24",
+        `/api/metrics?from=2026-01-01&to=2026-12-31&spaceId=${env.closed.id}`,
+        "/api/metrics/sessions.csv?from=2026-01-01&to=2026-12-31",
+        `/api/metrics/sessions.csv?from=2026-01-01&to=2026-12-31&spaceId=${env.closed.id}`,
         "/api/projects?date=2026-12-24&includeAll=true",
         "/api/today/evening-draft?date=2026-12-24",
         "/api/pages/graph",
@@ -2109,9 +2152,19 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           body: {},
         },
         {
+          method: "PATCH" as const,
+          path: `/api/focus/${env.closedActiveFocus.id}`,
+          body: { actualMinutes: 10 },
+        },
+        {
           method: "POST" as const,
           path: "/api/commands/focus.pause",
           body: { id: env.closedActiveFocus.id },
+        },
+        {
+          method: "POST" as const,
+          path: "/api/commands/focus.update",
+          body: { id: env.closedActiveFocus.id, actualMinutes: 10 },
         },
         {
           method: "POST" as const,
@@ -2187,6 +2240,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         "focus.pause",
         "focus.resume",
         "focus.check_in",
+        "focus.update",
         "spaces.reorder",
         "items.archive_done",
         "habits.reorder",
@@ -2347,6 +2401,10 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           expect(searchClosed.found).toBe(0);
           expect(searchClosed.results ?? []).toEqual([]);
           expect(searchClosed.inTrash).toBeUndefined();
+          const searchClosedOp = await use("search", { query: `in:closed ${CANARY}` });
+          expect(searchClosedOp.found).toBe(0);
+          expect(searchClosedOp.results ?? []).toEqual([]);
+          await use("search", { query: "is:done planned:none label:none" });
           // Searching for an unmentioned closed item's short ID finds nothing at all
           const searchClosedSubtaskId = await use("search", {
             query: env.closedSubtask.id.slice(0, 8),

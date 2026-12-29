@@ -303,4 +303,203 @@ describe("What got done", () => {
       }
     });
   });
+
+  describe("date ranges, Space filter, focus by item, CSV, session edit, and past weekly review (#99)", () => {
+    it("summarizes past months, full years, and filters by one Space or No Space", () => {
+      const kitchen = makeSpace("Kitchen");
+      const garden = makeSpace("Garden");
+
+      // October, November, and December items + focus + habits
+      finish("Oct kitchen", at("2026-10-15"), { spaceId: kitchen.id });
+      const novKitchen = finish("Nov kitchen", at("2026-11-12"), { spaceId: kitchen.id });
+      const novArchived = finish("Nov archived kitchen", at("2026-11-20"), { spaceId: kitchen.id });
+      core.updateItem(novArchived.id, { archivedAt: at("2026-11-21") });
+      finish("Nov garden", at("2026-11-18"), { spaceId: garden.id });
+      finish("Nov loose", at("2026-11-25"), { spaceId: null });
+      finish("Dec kitchen", at("2026-12-10"), { spaceId: kitchen.id });
+
+      focus(60, "2026-11-12", { itemId: novKitchen.id });
+      focus(30, "2026-11-13", { itemId: novKitchen.id });
+      focus(20, "2026-11-18", { itemId: novArchived.id });
+      core.logManualFocusSession({
+        actualMinutes: 40,
+        dateKey: "2026-11-25",
+        label: "Loose note",
+        spaceId: null,
+      });
+
+      // November all Spaces (compares against October!)
+      const novAll = core.getMetricsSummary({
+        from: "2026-11-01",
+        to: "2026-11-30",
+        dateKey: TODAY,
+      });
+      expect(novAll.days).toHaveLength(30);
+      expect(novAll.total.itemsDone).toBe(4);
+      expect(novAll.before.itemsDone).toBe(1);
+      expect(novAll.total.focusMinutes).toBe(150);
+      // Focus time by item is longest first (90m before 20m)
+      expect(novAll.focusByItem?.filter((e) => e.itemId !== null)).toEqual([
+        {
+          itemId: novKitchen.id,
+          title: "Nov kitchen",
+          spaceId: kitchen.id,
+          minutes: 90,
+          sessions: 2,
+        },
+        {
+          itemId: novArchived.id,
+          title: "Nov archived kitchen",
+          spaceId: kitchen.id,
+          minutes: 20,
+          sessions: 1,
+        },
+      ]);
+
+      // How long for Kitchen in November?
+      const novKitchenOnly = core.getMetricsSummary({
+        from: "2026-11-01",
+        to: "2026-11-30",
+        dateKey: TODAY,
+        spaceId: kitchen.id,
+      });
+      expect(novKitchenOnly.total).toMatchObject({
+        itemsDone: 2,
+        focusMinutes: 110,
+        focusSessions: 3,
+      });
+      expect(novKitchenOnly.before.itemsDone).toBe(1);
+      expect(novKitchenOnly.doneItems.map((i) => i.title).sort()).toEqual([
+        "Nov archived kitchen",
+        "Nov kitchen",
+      ]);
+
+      // No Space filter
+      const novLoose = core.getMetricsSummary({
+        from: "2026-11-01",
+        to: "2026-11-30",
+        dateKey: TODAY,
+        spaceId: null,
+      });
+      expect(novLoose.total).toMatchObject({ itemsDone: 1, focusMinutes: 40, focusSessions: 1 });
+
+      // Full year view (365 days)
+      const fullYear = core.getMetricsSummary({
+        from: "2026-01-01",
+        to: "2026-12-31",
+        dateKey: TODAY,
+      });
+      expect(fullYear.days).toHaveLength(365);
+      expect(fullYear.total.itemsDone).toBe(6);
+      expect(fullYear.total.focusMinutes).toBe(150);
+    });
+
+    it("exports period focus sessions as spreadsheet-safe CSV filtered by Space", () => {
+      const kitchen = makeSpace("Kitchen");
+      const item = core.createItem({ spaceId: kitchen.id, title: '=SUM(A1), "tiles"' });
+      core.logManualFocusSession({
+        actualMinutes: 45,
+        dateKey: "2026-11-12",
+        itemId: item.id,
+        note: "Grouted, sealed\nnext wall",
+      });
+      core.logManualFocusSession({
+        actualMinutes: 20,
+        dateKey: "2026-11-15",
+        label: "Loose",
+        spaceId: null,
+      });
+
+      const csvAll = core.exportFocusSessionsCsv({ from: "2026-11-01", to: "2026-11-30" });
+      expect(csvAll.split("\r\n")[0]).toBe("Day,Space,Item,Minutes,Note");
+      expect(csvAll).toContain(
+        `2026-11-12,Kitchen,"'=SUM(A1), ""tiles""",45,"Grouted, sealed\nnext wall"`,
+      );
+      expect(csvAll).toContain("2026-11-15,,Loose,20,");
+
+      const csvKitchen = core.exportFocusSessionsCsv({
+        from: "2026-11-01",
+        to: "2026-11-30",
+        spaceId: kitchen.id,
+      });
+      expect(csvKitchen).toContain("Kitchen");
+      expect(csvKitchen).not.toContain("Loose");
+    });
+
+    it("edits a completed focus session (minutes, day, item, note) with full Undo and Redo", () => {
+      const kitchen = makeSpace("Kitchen");
+      const itemA = core.createItem({ spaceId: kitchen.id, title: "Measure cabinets" });
+      const itemB = core.createItem({ spaceId: kitchen.id, title: "Install hinges" });
+      const session = core.logManualFocusSession({
+        actualMinutes: 30,
+        dateKey: YESTERDAY,
+        itemId: itemA.id,
+        note: "First pass",
+      });
+
+      // Agents cannot edit focus sessions
+      expect(() =>
+        core.updateFocusSession(session.id, { actualMinutes: 60 }, { actor: AGENT }),
+      ).toThrow(/Only a human user/);
+
+      const updated = core.updateFocusSession(
+        session.id,
+        {
+          actualMinutes: 50,
+          dateKey: "2026-12-19",
+          itemId: itemB.id,
+          note: "Finished all doors",
+        },
+        { batchId: "edit-focus-1" },
+      );
+      expect(updated).toMatchObject({
+        actualMinutes: 50,
+        dateKey: "2026-12-19",
+        itemId: itemB.id,
+        label: "Install hinges",
+        note: "Finished all doors",
+      });
+
+      // Undo restores all four fields cleanly
+      core.undoLatestUserAction();
+      expect(
+        core.listFocusSessions({ fromDateKey: "2026-12-01", toDateKey: TODAY })[0],
+      ).toMatchObject({
+        actualMinutes: 30,
+        dateKey: YESTERDAY,
+        itemId: itemA.id,
+        label: "Measure cabinets",
+        note: "First pass",
+      });
+
+      // Redo reapplies all four fields cleanly
+      core.redoLatestUserAction();
+      expect(
+        core.listFocusSessions({ fromDateKey: "2026-12-01", toDateKey: TODAY })[0],
+      ).toMatchObject({
+        actualMinutes: 50,
+        dateKey: "2026-12-19",
+        itemId: itemB.id,
+        label: "Install hinges",
+        note: "Finished all doors",
+      });
+    });
+
+    it("loads and writes a Weekly review for any older week via weekStart", () => {
+      finish("October milestone", at("2026-10-14"));
+      const review = core.getWeeklyReview({ date: TODAY, weekStart: "2026-10-12" });
+      expect(review.from).toBe("2026-10-12");
+      expect(review.to).toBe("2026-10-18");
+      expect(review.done.doneItems.map((i) => i.title)).toEqual(["October milestone"]);
+
+      const written = core.writeWeeklyPage({
+        date: TODAY,
+        weekStart: "2026-10-12",
+        notes: "Great October week.",
+      });
+      expect(written.page.title).toBe("Weekly review · Oct 12 – 18, 2026");
+      expect(written.page.contentMd).toContain("- October milestone\n");
+      expect(written.page.contentMd).toContain("Great October week.");
+    });
+  });
 });
