@@ -219,7 +219,8 @@ function buildPageFilterClauses(
       filter.includeArchivedSpaces === true ||
       Boolean(filter.q?.trim()) ||
       filter.idPrefix !== undefined ||
-      filter.linkedItemId !== undefined;
+      filter.linkedItemId !== undefined ||
+      filter.titleExact !== undefined;
     const activeSpaces = ctx.conn.db
       .prepare(
         includeArchivedSpaces
@@ -371,7 +372,11 @@ export function listPages(ctx: CoreContext, filter: ListPagesFilter = {}): Page[
       orderParts.push("CASE WHEN p.space_id IS ? THEN 0 ELSE 1 END ASC");
       orderParams.push(filter.preferSpaceId);
     }
-    orderParts.push("p.updated_at DESC", "p.id ASC");
+    orderParts.push(
+      "CASE WHEN s.archived_at IS NULL THEN 0 ELSE 1 END ASC",
+      "p.updated_at DESC",
+      "p.id ASC",
+    );
   } else if (filter.titleContains !== undefined && filter.titleContains.trim().length > 0) {
     const trimmed = filter.titleContains.trim();
     const norm = normalizeWikiTarget(trimmed);
@@ -460,7 +465,7 @@ export function getPageBacklinks(
        WHERE p.deleted_at IS NULL
          AND (p.space_id IS NULL OR s.deleted_at IS NULL)
          ${pageScopeSql.sql}
-       ORDER BY p.updated_at DESC, p.id ASC`,
+       ORDER BY CASE WHEN s.archived_at IS NULL THEN 0 ELSE 1 END ASC, p.updated_at DESC, p.id ASC`,
     )
     .all(...pageScopeSql.params) as Array<{
     id: string;
@@ -1136,7 +1141,7 @@ export function updatePageWithRefactor(
          WHERE p.deleted_at IS NULL
            AND (p.space_id IS NULL OR s.deleted_at IS NULL)
            ${agentPageScopeSql.sql}
-         ORDER BY p.updated_at DESC, p.id ASC`,
+         ORDER BY CASE WHEN s.archived_at IS NULL THEN 0 ELSE 1 END ASC, p.updated_at DESC, p.id ASC`,
       )
       .all(...agentPageScopeSql.params) as Array<{
       id: string;

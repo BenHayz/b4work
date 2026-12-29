@@ -7,6 +7,7 @@ import {
   replaceWikiLinkWithItemMention,
   rewriteItemMentionIds,
 } from "../itemMentions.ts";
+import { applyFindReplace } from "../textDiff.ts";
 
 const ID_A = "2a1ced57-1111-4000-8000-000000000001";
 const ID_B = "9f8e7d6c-2222-4000-8000-000000000002";
@@ -92,5 +93,123 @@ describe("itemMentions", () => {
     expect(content).toBe(
       `Check [Order the tiles](b4work://item/${ID_A}) and \`[[Order the tiles]]\` and [[Meeting two]].`,
     );
+  });
+});
+
+describe("applyFindReplace item-mention fallback", () => {
+  it("matches legacy task:<prefix> and renamed [Old](b4work://item/<id>) mentions using expanded agent text", () => {
+    const legacySource =
+      "First `task:2a1ced57`, then check `task:9f8e7d` and `task:9f8e7d6c-2222-4000-8000-000000000002`.";
+    const r1 = applyFindReplace(legacySource, {
+      find: "First [Ask for a second quote](b4work://item/2a1ced57), then check [Order tiles](b4work://item/9f8e7d6c) and [Order tiles](b4work://item/9f8e7d6c).",
+      replaceWith: "All done ($& / $1)!",
+    });
+    expect(r1).toEqual({
+      ok: true,
+      content: "All done ($& / $1)!",
+      replacements: 1,
+      lines: ["All done ($& / $1)!"],
+    });
+
+    const renamedSource = `Follow up on [Old tile name](b4work://item/${ID_A}) with \`task:deadbeef\` pending.`;
+    const r2 = applyFindReplace(renamedSource, {
+      find: "Follow up on [New tile name](b4work://item/2a1ced57) with `task:deadbeef` pending.",
+      replaceWith: `Completed [New tile name](b4work://item/${ID_A}).`,
+    });
+    expect(r2).toMatchObject({
+      ok: true,
+      content: `Completed [New tile name](b4work://item/${ID_A}).`,
+      replacements: 1,
+    });
+  });
+
+  it("respects unique-match vs everywhere: true across heterogeneous mention forms and supports deletion", () => {
+    const source = [
+      "- Check `task:2a1ced57` now",
+      `- Check [Old title](b4work://item/${ID_A}) now`,
+    ].join("\n");
+
+    expect(
+      applyFindReplace(source, {
+        find: "- Check [Live title](b4work://item/2a1ced57) now",
+        replaceWith: "- Checked",
+      }),
+    ).toEqual({ ok: false, reason: "multiple_matches", count: 2 });
+
+    const all = applyFindReplace(source, {
+      find: "- Check [Live title](b4work://item/2a1ced57) now",
+      replaceWith: "- Checked",
+      everywhere: true,
+    });
+    expect(all).toEqual({
+      ok: true,
+      content: "- Checked\n- Checked",
+      replacements: 2,
+      lines: ["- Checked", "- Checked"],
+    });
+
+    const removed = applyFindReplace("Before `task:2a1ced57` after", {
+      find: "[Live title](b4work://item/2a1ced57)",
+      replaceWith: "",
+    });
+    expect(removed).toMatchObject({ ok: true, content: "Before  after", replacements: 1 });
+  });
+
+  it("keeps exact literal matches authoritative, respects code fences, handles CRLF, and never confuses distinct IDs", () => {
+    // Exact literal match takes precedence over fallback
+    const literalFirst = "A `task:2a1ced57` and B [Exact](b4work://item/2a1ced57)";
+    expect(
+      applyFindReplace(literalFirst, {
+        find: "[Exact](b4work://item/2a1ced57)",
+        replaceWith: "[Updated](b4work://item/2a1ced57)",
+      }),
+    ).toMatchObject({
+      ok: true,
+      content: "A `task:2a1ced57` and B [Updated](b4work://item/2a1ced57)",
+      replacements: 1,
+    });
+
+    // Fenced code blocks in source are NEVER matched by mention fallback
+    const fencedOnly = "```md\nSee `task:2a1ced57`.\n```";
+    expect(
+      applyFindReplace(fencedOnly, {
+        find: "See [Live](b4work://item/2a1ced57).",
+        replaceWith: "Nope",
+      }),
+    ).toEqual({ ok: false, reason: "not_found", count: 0 });
+
+    // A find snippet starting at a closing fence followed by a real mention still matches cleanly
+    const afterFence = "```ts\nconst x = 1;\n```\nFollow up on `task:2a1ced57`.";
+    expect(
+      applyFindReplace(afterFence, {
+        find: "```\nFollow up on [Live](b4work://item/2a1ced57).",
+        replaceWith: "```\nDone.",
+      }),
+    ).toMatchObject({
+      ok: true,
+      content: "```ts\nconst x = 1;\n```\nDone.",
+      replacements: 1,
+    });
+
+    // CRLF source matched cleanly by LF find with expanded mention
+    const crlfSource = "Line 1\r\nSee `task:2a1ced57`\r\nLine 3";
+    expect(
+      applyFindReplace(crlfSource, {
+        find: "Line 1\nSee [Live](b4work://item/2a1ced57)",
+        replaceWith: "Line 1\nDone",
+      }),
+    ).toMatchObject({
+      ok: true,
+      content: "Line 1\r\nDone\r\nLine 3",
+      replacements: 1,
+    });
+
+    // Distinct IDs sharing a 6-char prefix must not match each other
+    expect(
+      applyFindReplace("Task `task:aaaaaa11`", {
+        find: "Task [Other](b4work://item/aaaaaa22)",
+        replaceWith: "Updated",
+      }),
+    ).toEqual({ ok: false, reason: "not_found", count: 0 });
   });
 });

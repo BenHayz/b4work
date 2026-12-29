@@ -650,7 +650,7 @@ describe("What agents change in B4Work", () => {
       expect((await agent.use("undo_batch")).undone).toHaveLength(1);
       expect(await read()).toBe("Slept well");
       expect(await agent.fail("write_page", { dailyLog: TODAY, title: "Log" })).toBe(
-        "Error: A daily log only takes text, replace, find, replaceWith, everywhere and expectedVersion.",
+        "Error: A daily log only takes space, text, replace, find, replaceWith, everywhere and expectedVersion.",
       );
       const { version } = await agent.use("get_page", { dailyLog: TODAY });
       core.upsertDailyLog({ dateKey: TODAY, contentMd: "Slept very well" }, USER);
@@ -659,6 +659,105 @@ describe("What agents change in B4Work", () => {
         /has changed since you read it/,
       );
       expect(await read()).toBe("Slept very well");
+    });
+
+    it("scopes dailyLog reads and writes to the workspace by default and supports optional space consistently", async () => {
+      // Only a Space daily log exists for TODAY -> default get_page({ dailyLog }) must NOT read it
+      core.upsertDailyLog(
+        { spaceId: website.space.id, dateKey: TODAY, contentMd: "Website deploy notes" },
+        USER,
+      );
+      expect(await agent.fail("get_page", { dailyLog: TODAY })).toBe(
+        `Error: There is no daily log for ${TODAY} yet.`,
+      );
+
+      // Reading and writing with space: "Website" targets Website's daily log exclusively
+      const spaceRead = await agent.use("get_page", { dailyLog: TODAY, space: "Website" });
+      expect(spaceRead).toMatchObject({
+        dailyLog: TODAY,
+        space: "Website",
+        text: "Website deploy notes",
+        version: 1,
+      });
+
+      // Now create a workspace daily log too (also version 1) and update Website's daily log newer
+      core.upsertDailyLog(
+        { spaceId: null, dateKey: TODAY, contentMd: "Personal workspace log" },
+        USER,
+      );
+      core.upsertDailyLog(
+        {
+          spaceId: website.space.id,
+          dateKey: TODAY,
+          contentMd: "Website deploy notes (updated)",
+        },
+        USER,
+      );
+
+      // Default get_page({ dailyLog }) reads the workspace log (not the newer Website log)
+      const workspaceRead = await agent.use("get_page", { dailyLog: TODAY });
+      expect(workspaceRead).toMatchObject({
+        dailyLog: TODAY,
+        text: "Personal workspace log",
+        version: 1,
+      });
+      expect(workspaceRead).not.toHaveProperty("space");
+
+      // Replacing Website's daily log via space: "Website" leaves the workspace log untouched
+      const spaceRead2 = await agent.use("get_page", { dailyLog: TODAY, space: "Website" });
+      expect(spaceRead2.version).toBe(2);
+      await agent.use("write_page", {
+        dailyLog: TODAY,
+        space: "Website",
+        text: "Website deploy complete",
+        replace: true,
+        expectedVersion: spaceRead2.version,
+      });
+      expect((await agent.use("get_page", { dailyLog: TODAY, space: "Website" })).text).toBe(
+        "Website deploy complete",
+      );
+      expect((await agent.use("get_page", { dailyLog: TODAY })).text).toBe(
+        "Personal workspace log",
+      );
+
+      // Passing space with pageId is refused clearly
+      expect(await agent.fail("get_page", { pageId: workspaceRead.id, space: "Website" })).toBe(
+        "Error: Give space with dailyLog, not with pageId.",
+      );
+
+      // In per_space agents mode: default dailyLog refuses outside-of-Spaces even when a Space log
+      // exists, while open Space daily logs work for both read and write and closed Spaces refuse
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", { spaceId: website.space.id, enabled: true });
+      const closed = core.createSpace({ name: "Private", template: "project" });
+      core.setModuleConfig("agents", { spaceId: closed.space.id, enabled: false });
+      core.upsertDailyLog(
+        { spaceId: closed.space.id, dateKey: TODAY, contentMd: "Private log" },
+        USER,
+      );
+
+      expect(await agent.fail("get_page", { dailyLog: TODAY })).toContain("outside of Spaces");
+      expect(await agent.fail("write_page", { dailyLog: TODAY, text: "Blocked" })).toContain(
+        "outside of Spaces",
+      );
+      expect((await agent.use("get_page", { dailyLog: TODAY, space: "Website" })).text).toBe(
+        "Website deploy complete",
+      );
+      await agent.use("write_page", {
+        dailyLog: TODAY,
+        space: "Website",
+        find: "complete",
+        replaceWith: "verified",
+      });
+      expect((await agent.use("get_page", { dailyLog: TODAY, space: "Website" })).text).toBe(
+        "Website deploy verified",
+      );
+      expect(await agent.fail("get_page", { dailyLog: TODAY, space: "Private" })).toContain(
+        "Agents are switched off in Private.",
+      );
+      expect(
+        await agent.fail("write_page", { dailyLog: TODAY, space: "Private", text: "Blocked" }),
+      ).toContain("Agents are switched off in Private.");
     });
   });
 
