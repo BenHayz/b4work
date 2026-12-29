@@ -1,12 +1,14 @@
-import { type AnyExtension, InputRule, Mark, markInputRule } from "@tiptap/core";
+import { type AnyExtension, Extension, InputRule, Mark, markInputRule } from "@tiptap/core";
 import { Code } from "@tiptap/extension-code";
 import { CodeBlock } from "@tiptap/extension-code-block";
 import { Placeholder } from "@tiptap/extensions";
+import { Plugin } from "@tiptap/pm/state";
 import { isInTable } from "@tiptap/pm/tables";
 import { StarterKit } from "@tiptap/starter-kit";
 import { AutoDirection } from "./bidi.ts";
 import { Callout } from "./callouts.ts";
 import { Clipboard } from "./clipboard.ts";
+import { DISALLOWED_ATOM_MARKS } from "./convert.ts";
 import { Files } from "./files.ts";
 import { FindHighlight } from "./findHighlight.ts";
 import { HostExtension } from "./host.ts";
@@ -59,6 +61,44 @@ const BasicText = StarterKit.extend({
   },
 });
 
+/** Strips marks that Markdown cannot round-trip on inline atom nodes (e.g. link on [[Page]], code on atoms). */
+const AtomMarks = Extension.create({
+  name: "atomMarks",
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        appendTransaction(transactions, _oldState, newState) {
+          const docTrs = transactions.filter((tr) => tr.docChanged);
+          if (docTrs.length === 0) return null;
+          const tr = newState.tr;
+          let changed = false;
+          newState.doc.descendants((node, pos) => {
+            if (!node.isInline) return true;
+            const disallowed = DISALLOWED_ATOM_MARKS[node.type.name];
+            if (!disallowed || node.marks.length === 0) return false;
+            for (const mark of node.marks) {
+              if (disallowed.includes(mark.type.name)) {
+                tr.removeMark(pos, pos + node.nodeSize, mark.type);
+                changed = true;
+              }
+            }
+            return false;
+          });
+          if (!changed) return null;
+          if (docTrs.every((t) => t.getMeta("addToHistory") === false)) {
+            tr.setMeta("addToHistory", false);
+          }
+          if (docTrs.every((t) => t.getMeta("preventUpdate"))) {
+            tr.setMeta("preventUpdate", true);
+          }
+          return tr;
+        },
+      }),
+    ];
+  },
+});
+
 /** Everything that a page can have in it, which is what Markdown can keep. */
 export function pageExtensions(): AnyExtension[] {
   return [
@@ -72,6 +112,7 @@ export function pageExtensions(): AnyExtension[] {
     }),
     // Bold and italic code is possible
     Code.extend({ excludes: "code" }),
+    AtomMarks,
     CodeBlock.configure({ enableTabIndentation: true, tabSize: 2 }),
     Bullets,
     Numbers,

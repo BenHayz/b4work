@@ -44,8 +44,11 @@ export function ItemPanel(props: {
   // while keeping list shortcuts (J/K/X/E) and single-press Escape working right away.
   useLayoutEffect(() => {
     capturePanelFocusOrigin(itemId);
-    if (isModalOrDialogOpen() || isFindBarOpen()) return;
     const panel = panelRef.current;
+    const hasScopedFindBar = Boolean(
+      document.querySelector('[data-find-bar="app"]') || panel?.querySelector("[data-find-bar]"),
+    );
+    if (isModalOrDialogOpen() || hasScopedFindBar) return;
     if (panel && !panel.contains(document.activeElement)) {
       panel.focus({ preventScroll: true });
     }
@@ -60,7 +63,11 @@ export function ItemPanel(props: {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || isModalOpen() || isFindBarOpen()) {
+      const hasScopedFindBar = Boolean(
+        document.querySelector('[data-find-bar="app"]') ||
+          panelRef.current?.querySelector("[data-find-bar]"),
+      );
+      if (event.key !== "Escape" || event.defaultPrevented || isModalOpen() || hasScopedFindBar) {
         return;
       }
       event.preventDefault();
