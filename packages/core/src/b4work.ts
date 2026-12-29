@@ -98,6 +98,7 @@ import type {
   RedactEventResult,
   ReminderSettings,
   RemoveSampleResult,
+  ReorderHabitsInput,
   ReorderItemsInput,
   ReorderSpacesInput,
   ReplyToItemInput,
@@ -109,6 +110,7 @@ import type {
   RunSmartViewResult,
   ScheduledRoutine,
   SearchResult,
+  SetHabitsBreakInput,
   SetModuleConfigInput,
   SlimEventNotification,
   SmartView,
@@ -158,7 +160,7 @@ import type {
 import { getLocalDateKey } from "@b4work/contracts";
 import * as agentReadsDomain from "./agentReads.ts";
 import * as agentWorkDomain from "./agentWork.ts";
-import { checkMorningReminder, describeAlert } from "./alerts.ts";
+import { checkMorningReminder, checkTimedItemReminders, describeAlert } from "./alerts.ts";
 import { readAppState, writeAppState } from "./appState.ts";
 import {
   defaultComputerName,
@@ -514,6 +516,16 @@ export class B4WorkCore {
     const alert = checkMorningReminder(this.ctx, now);
     if (alert) this.emitAlert(alert);
     return alert;
+  }
+
+  /**
+   * Checks whether any opt-in 10-minute-before timed-item notifications should fire now,
+   * persisting emitted keys in `app_state` and broadcasting each alert to `onAlert` listeners.
+   */
+  checkTimedItemReminders(now?: Date): Alert[] {
+    const alerts = checkTimedItemReminders(this.ctx, now);
+    for (const alert of alerts) this.emitAlert(alert);
+    return alerts;
   }
 
   getReminderSettings(): ReminderSettings {
@@ -1530,6 +1542,10 @@ export class B4WorkCore {
     return habitsDomain.getHabitHistory(this.ctx, habitId, options);
   }
 
+  listHabitNotes(habitId: string): HabitDayCell[] {
+    return habitsDomain.listHabitNotes(this.ctx, habitId);
+  }
+
   listHabits(
     options: {
       dateKey?: string;
@@ -1545,7 +1561,7 @@ export class B4WorkCore {
 
   listAllHabitsForExport(): Array<{
     habit: Habit;
-    entries: Array<{ dateKey: string; completed: boolean; note: string }>;
+    entries: Array<{ dateKey: string; completed: boolean; value?: number | null; note: string }>;
   }> {
     return habitsDomain.listAllHabitsForExport(this.ctx);
   }
@@ -1558,6 +1574,17 @@ export class B4WorkCore {
     return habitsDomain.updateHabit(this.ctx, id, patch, options);
   }
 
+  reorderHabits(input: ReorderHabitsInput, options: MutationOptions = {}): Habit[] {
+    return habitsDomain.reorderHabits(this.ctx, input, options);
+  }
+
+  setHabitsBreak(
+    input: SetHabitsBreakInput,
+    options: MutationOptions = {},
+  ): { habits: Habit[]; batchId: string } {
+    return habitsDomain.setHabitsBreak(this.ctx, input, options);
+  }
+
   deleteHabit(id: string, options: MutationOptions = {}): void {
     habitsDomain.deleteHabit(this.ctx, id, options);
   }
@@ -1568,7 +1595,12 @@ export class B4WorkCore {
 
   insertImportedHabitEntries(
     habitId: string,
-    entries: ReadonlyArray<{ dateKey: string; completed: boolean; note: string }>,
+    entries: ReadonlyArray<{
+      dateKey: string;
+      completed: boolean;
+      value?: number | null;
+      note: string;
+    }>,
     options: MutationOptions = {},
   ): number {
     return habitsDomain.insertImportedHabitEntries(this.ctx, habitId, entries, options);

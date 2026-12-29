@@ -50,6 +50,7 @@ export const queryKeys = {
     ["habits", "page", dateKey, spaceId ?? "all"] as const,
   habitHistory: (habitId: string, dateKey: string) =>
     ["habits", "history", habitId, dateKey] as const,
+  habitNotes: (habitId: string) => ["habits", "notes", habitId] as const,
   pagesPrefix: ["pages"] as const,
   pagesListPrefix: ["pages", "list"] as const,
   pagesList: (filter: string) => ["pages", "list", filter] as const,

@@ -1,6 +1,8 @@
 import { shiftDateKey } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
+import { buildWorkspaceJsonExport } from "../backup.ts";
+import { commitWorkspaceImport } from "../importer.ts";
 
 const MONDAY = "2026-12-21";
 const TUESDAY = "2026-12-22";
@@ -434,6 +436,341 @@ describe("Habits", () => {
         });
       } finally {
         timed.close();
+      }
+    });
+  });
+
+  describe("breaks, first-week fairness, custom order, numeric targets, and all notes (#97, #126)", () => {
+    it("preserves streaks across a two-week holiday and excludes break days from Metrics and Weekly review (#97)", () => {
+      let now = new Date("2026-10-19T12:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const walk = timed.createHabit({ title: "Walk", targetPerWeek: 5 });
+        // 9 full weeks (Oct 19 .. Dec 20) meeting 5/wk
+        for (let w = 0; w < 9; w += 1) {
+          const mon = shiftDateKey("2026-10-19", w * 7);
+          for (const offset of [0, 1, 2, 3, 4]) {
+            timed.logHabit({
+              habitId: walk.id,
+              dateKey: shiftDateKey(mon, offset),
+              completed: true,
+            });
+          }
+        }
+        now = new Date("2026-12-21T10:00:00");
+        expect(timed.listHabits({ dateKey: "2026-12-21" })[0]).toMatchObject({
+          weeksInARow: 9,
+          mostWeeksInARow: 9,
+        });
+
+        // Two-week holiday: Mon Dec 21 .. Sun Jan 3
+        timed.setHabitsBreak({
+          habitIds: [walk.id],
+          action: "start",
+          from: "2026-12-21",
+          to: "2027-01-03",
+        });
+
+        // During holiday: onBreak is true, targetThisWeek is 0, streak stays 9, Metrics & Weekly review say 0 planned
+        expect(timed.listHabits({ dateKey: "2026-12-24" })[0]).toMatchObject({
+          onBreak: true,
+          activeBreak: { from: "2026-12-21", to: "2027-01-03" },
+          targetThisWeek: 0,
+          daysToSpare: null,
+          weeksInARow: 9,
+        });
+        expect(timed.getMetricsSummary({ days: 7, dateKey: "2026-12-27" }).habits[0]).toMatchObject(
+          { daysDone: 0, daysPlanned: 0 },
+        );
+        now = new Date("2026-12-28T10:00:00");
+        const reviewLast = timed.getWeeklyReview({ week: "last" });
+        expect(reviewLast.done.habits[0]).toMatchObject({ daysDone: 0, daysPlanned: 0 });
+        expect(timed.writeWeeklyPage({ week: "last" }).page.contentMd).toContain(
+          "- **Walk:** on break",
+        );
+
+        // Return for 3 full weeks (Jan 4 .. Jan 24): streak continues 9 -> 10 -> 11 -> 12
+        for (let w = 0; w < 3; w += 1) {
+          const mon = shiftDateKey("2027-01-04", w * 7);
+          for (const offset of [0, 1, 2, 3, 4]) {
+            timed.logHabit({
+              habitId: walk.id,
+              dateKey: shiftDateKey(mon, offset),
+              completed: true,
+            });
+          }
+        }
+        now = new Date("2027-01-24T18:00:00");
+        expect(timed.listHabits({ dateKey: "2027-01-24" })[0]).toMatchObject({
+          onBreak: false,
+          weeksInARow: 12,
+          mostWeeksInARow: 12,
+        });
+      } finally {
+        timed.close();
+      }
+    });
+
+    it("reduces the partial week fairly when a holiday starts on Wednesday (#97)", () => {
+      let now = new Date("2026-12-07T12:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const run = timed.createHabit({ title: "Run", targetPerWeek: 5 });
+        // Two prior full weeks met (Dec 7 & Dec 14)
+        for (const mon of ["2026-12-07", "2026-12-14"]) {
+          for (const offset of [0, 1, 2, 3, 4]) {
+            timed.logHabit({
+              habitId: run.id,
+              dateKey: shiftDateKey(mon, offset),
+              completed: true,
+            });
+          }
+        }
+        // Week of Dec 21: done Monday Dec 21, then take a break starting Wednesday Dec 23 through Sun Jan 3
+        now = new Date("2026-12-23T09:00:00");
+        timed.logHabit({ habitId: run.id, dateKey: "2026-12-21", completed: true });
+        timed.setHabitsBreak({
+          habitIds: [run.id],
+          action: "start",
+          from: "2026-12-23",
+          to: "2027-01-03",
+        });
+
+        // 2 active days (Mon–Tue) out of 7 -> round(5 * 2 / 7) = 1; 1 day done meets the partial week -> 3 weeks in a row!
+        expect(timed.listHabits({ dateKey: "2026-12-23" })[0]).toMatchObject({
+          onBreak: true,
+          completedThisWeek: 1,
+          targetThisWeek: 1,
+          weeksInARow: 3,
+        });
+        // Following full-break week (Dec 28–Jan 3) stays at 3 weeks in a row
+        expect(timed.listHabits({ dateKey: "2026-12-30" })[0]).toMatchObject({
+          onBreak: true,
+          targetThisWeek: 0,
+          weeksInARow: 3,
+        });
+        // Returning week (Jan 4): 5/wk resumes cleanly, still carrying 3 weeks in a row
+        expect(timed.listHabits({ dateKey: "2027-01-04" })[0]).toMatchObject({
+          onBreak: false,
+          targetThisWeek: 5,
+          weeksInARow: 3,
+        });
+      } finally {
+        timed.close();
+      }
+    });
+
+    it("counts the time a habit was archived as a break when restored, and reverts cleanly on Undo (#97)", () => {
+      let now = new Date("2026-12-07T12:00:00");
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const meditate = timed.createHabit({ title: "Meditate", targetPerWeek: 5 });
+        for (const mon of ["2026-12-07", "2026-12-14"]) {
+          for (const offset of [0, 1, 2, 3, 4]) {
+            timed.logHabit({
+              habitId: meditate.id,
+              dateKey: shiftDateKey(mon, offset),
+              completed: true,
+            });
+          }
+        }
+        // Archive on Monday Dec 21
+        now = new Date("2026-12-21T10:00:00");
+        timed.updateHabit(meditate.id, { archivedAt: now.toISOString() });
+
+        // Restore two weeks later on Monday Jan 4
+        now = new Date("2027-01-04T10:00:00");
+        timed.updateHabit(meditate.id, { archivedAt: null }, { batchId: "restore-meditate" });
+
+        const restored = timed.listHabits({ dateKey: "2027-01-04" })[0];
+        expect(restored?.habit.breaks).toEqual([{ from: "2026-12-21", to: "2027-01-03" }]);
+        expect(restored?.weeksInARow).toBe(2);
+        expect(
+          timed.getMetricsSummary({ days: 14, dateKey: "2027-01-03" }).habits[0],
+        ).toMatchObject({ daysDone: 0, daysPlanned: 0 });
+
+        // Undo restore re-archives and removes the auto-recorded break
+        timed.undoBatch("restore-meditate");
+        expect(timed.getHabit(meditate.id)?.archivedAt).not.toBeNull();
+        expect(timed.getHabit(meditate.id)?.breaks).toEqual([]);
+      } finally {
+        timed.close();
+      }
+    });
+
+    it("gives a habit created on Thursday a fair first-week share matching Metrics (#97)", () => {
+      let now = new Date("2026-12-24T12:00:00"); // Thursday
+      const timed = new B4WorkCore(":memory:", { clock: () => now });
+      try {
+        const stretch = timed.createHabit({ title: "Stretch", targetPerWeek: 5 });
+        // 4 active days (Thu–Sun): round(5 * 4 / 7) = 3, matching Metrics
+        expect(timed.listHabits({ dateKey: "2026-12-24" })[0]).toMatchObject({
+          completedThisWeek: 0,
+          targetThisWeek: 3,
+          daysToSpare: 1,
+          weeksInARow: 0,
+        });
+        expect(timed.getMetricsSummary({ days: 7, dateKey: "2026-12-27" }).habits[0]).toMatchObject(
+          { daysDone: 0, daysPlanned: 3 },
+        );
+
+        // Doing it 3 days in its first week meets the fair share and starts a streak
+        for (const day of ["2026-12-24", "2026-12-25", "2026-12-26"]) {
+          timed.logHabit({ habitId: stretch.id, dateKey: day, completed: true });
+        }
+        now = new Date("2026-12-28T10:00:00"); // Next Monday
+        expect(timed.listHabits({ dateKey: "2026-12-28" })[0]).toMatchObject({
+          targetThisWeek: 5,
+          weeksInARow: 1,
+        });
+      } finally {
+        timed.close();
+      }
+    });
+
+    it("pauses and resumes all active habits in one undoable batch, and reorders habits with Undo/Redo (#97)", () => {
+      const a = core.createHabit({ title: "First", targetPerWeek: 5 });
+      const b = core.createHabit({ title: "Second", targetPerWeek: 5 });
+      const c = core.createHabit({ title: "Third", targetPerWeek: 5 });
+
+      const titles = () => core.listHabits({ dateKey: TUESDAY }).map((h) => h.habit.title);
+      expect(titles()).toEqual(["First", "Second", "Third"]);
+
+      // Reorder: move Third to the top, Second to the end
+      core.reorderHabits({ ids: [c.id, a.id, b.id] }, { batchId: "reorder-1" });
+      expect(titles()).toEqual(["Third", "First", "Second"]);
+
+      // Undo and Redo reorder
+      core.undoBatch("reorder-1");
+      expect(titles()).toEqual(["First", "Second", "Third"]);
+      core.redoBatch("reorder-1");
+      expect(titles()).toEqual(["Third", "First", "Second"]);
+
+      // Pause all active habits at once, then undo and redo
+      core.setHabitsBreak(
+        { action: "start", from: TUESDAY, to: "2026-12-27" },
+        { batchId: "break-all" },
+      );
+      expect(core.listHabits({ dateKey: TUESDAY }).every((h) => h.onBreak)).toBe(true);
+      core.undoBatch("break-all");
+      expect(core.listHabits({ dateKey: TUESDAY }).every((h) => !h.onBreak)).toBe(true);
+      core.redoBatch("break-all");
+      expect(core.listHabits({ dateKey: TUESDAY }).every((h) => h.onBreak)).toBe(true);
+
+      // End break on all active habits
+      core.setHabitsBreak({ action: "end", from: TUESDAY }, { batchId: "end-all" });
+      expect(core.listHabits({ dateKey: TUESDAY }).every((h) => !h.onBreak)).toBe(true);
+    });
+
+    it("tracks daily numeric targets, partial amounts, weekly/all-time sums, all notes history, and JSON export/import round-trip (#97, #126)", () => {
+      const pushups = core.createHabit({
+        title: "Push-ups",
+        targetPerWeek: 5,
+        dailyTarget: 30,
+        unit: "push-ups",
+      });
+      const read = core.createHabit({ title: "Read", targetPerWeek: 7 });
+
+      // Custom order: Read first, Push-ups second
+      core.reorderHabits({ ids: [read.id, pushups.id] });
+
+      // Log a note older than 26 weeks (> 182 days before 2026-12-22)
+      core.logHabit({
+        habitId: pushups.id,
+        dateKey: "2026-01-10",
+        completed: true,
+        value: 30,
+        note: "Very first session",
+      });
+      // Last week: 80 push-ups across 2 full days + 1 partial day (20)
+      core.logHabit({ habitId: pushups.id, dateKey: "2026-12-14", value: 30 });
+      core.logHabit({ habitId: pushups.id, dateKey: "2026-12-16", value: 30 });
+      core.logHabit({ habitId: pushups.id, dateKey: "2026-12-18", value: 20, note: "Sore arms" });
+      // This week: 45 on Monday (ticked), 15 on Tuesday (partial, NOT ticked)
+      core.logHabit({ habitId: pushups.id, dateKey: MONDAY, value: 45 });
+      core.logHabit(
+        { habitId: pushups.id, dateKey: TUESDAY, value: 15, note: "Morning set" },
+        { batchId: "partial-tue" },
+      );
+
+      const entry = core.listHabits({ dateKey: TUESDAY }).find((h) => h.habit.id === pushups.id);
+      expect(entry).toMatchObject({
+        completedToday: false,
+        valueToday: 15,
+        completedThisWeek: 1,
+        totalThisWeek: 60,
+        totalLastWeek: 80,
+        totalValue: 170,
+        totalCompletions: 4,
+      });
+
+      // Reaching 30 ticks Tuesday automatically
+      core.logHabit({ habitId: pushups.id, dateKey: TUESDAY, value: 32 }, { batchId: "hit-goal" });
+      expect(
+        core.listHabits({ dateKey: TUESDAY }).find((h) => h.habit.id === pushups.id),
+      ).toMatchObject({
+        completedToday: true,
+        valueToday: 32,
+        completedThisWeek: 2,
+        totalThisWeek: 77,
+      });
+
+      // Undo reverts Tuesday back to 15 (unchecked)
+      core.undoBatch("hit-goal");
+      expect(
+        core.listHabits({ dateKey: TUESDAY }).find((h) => h.habit.id === pushups.id),
+      ).toMatchObject({
+        completedToday: false,
+        valueToday: 15,
+        completedThisWeek: 1,
+        totalThisWeek: 60,
+      });
+
+      // listHabitNotes returns ALL notes newest first, including > 26 weeks old
+      expect(core.listHabitNotes(pushups.id)).toEqual([
+        { dateKey: TUESDAY, completed: false, value: 15, note: "Morning set" },
+        { dateKey: "2026-12-18", completed: false, value: 20, note: "Sore arms" },
+        { dateKey: "2026-01-10", completed: true, value: 30, note: "Very first session" },
+      ]);
+
+      // Add a break so JSON export/import round-trips breaks, order, dailyTarget, unit, and entry values
+      core.setHabitsBreak({
+        habitIds: [pushups.id],
+        action: "start",
+        from: "2026-12-25",
+        to: "2026-12-27",
+      });
+
+      const exported = buildWorkspaceJsonExport(core);
+      const importedCore = new B4WorkCore(":memory:");
+      try {
+        const imported = commitWorkspaceImport(importedCore, {
+          format: "b4work_json",
+          content: JSON.stringify(exported),
+        });
+        const importedHabits = importedCore.listHabits({ dateKey: TUESDAY });
+        expect(importedHabits.map((h) => h.habit.title)).toEqual(["Read", "Push-ups"]);
+        const importedPushups = importedHabits[1];
+        expect(importedPushups?.habit).toMatchObject({
+          title: "Push-ups",
+          dailyTarget: 30,
+          unit: "push-ups",
+          breaks: [{ from: "2026-12-25", to: "2026-12-27" }],
+        });
+        expect(importedPushups).toMatchObject({
+          completedToday: false,
+          valueToday: 15,
+          totalThisWeek: 60,
+          totalLastWeek: 80,
+          totalValue: 170,
+        });
+        expect(importedCore.listHabitNotes(importedPushups?.habit.id ?? "")).toHaveLength(3);
+
+        // Undo of import cleans up imported habits and entries
+        importedCore.undoBatch(imported.batchId);
+        expect(importedCore.listHabits({ dateKey: TUESDAY })).toEqual([]);
+      } finally {
+        importedCore.close();
       }
     });
   });

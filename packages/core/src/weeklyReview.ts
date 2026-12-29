@@ -438,10 +438,13 @@ function describeWeek(ctx: CoreContext, week: Week): string[] {
     ...section("Done", listDone(ctx, doneItems, total.itemsDone)),
     ...section(
       "Habits",
-      habits.map(
-        ({ title, daysDone, daysPlanned }) =>
-          `- **${toMarkdown(title)}:** ${daysDone} of ${daysPlanned} days`,
-      ),
+      habits.map(({ title, daysDone, daysPlanned }) => {
+        if (daysPlanned === 0 && daysDone === 0) return `- **${toMarkdown(title)}:** on break`;
+        if (daysPlanned === 0) {
+          return `- **${toMarkdown(title)}:** ${daysDone} ${daysDone === 1 ? "day" : "days"}`;
+        }
+        return `- **${toMarkdown(title)}:** ${daysDone} of ${daysPlanned} days`;
+      }),
     ),
     ...section(
       "Cycles",

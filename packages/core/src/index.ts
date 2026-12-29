@@ -1,5 +1,11 @@
 export { hasAgent } from "./agentWork.ts";
-export { checkMorningReminder, describeAlert, evaluateMorningReminder } from "./alerts.ts";
+export {
+  checkMorningReminder,
+  checkTimedItemReminders,
+  describeAlert,
+  evaluateMorningReminder,
+  evaluateTimedItemReminders,
+} from "./alerts.ts";
 export type {
   AgentAccess,
   AgentSpaceScope,
@@ -251,9 +257,12 @@ export {
 export {
   getMorningReminderLastSentDate,
   getReminderSettings,
+  getTimedItemRemindersSent,
   MORNING_REMINDER_LAST_SENT_KEY,
   REMINDER_SETTINGS_KEY,
+  recordTimedItemRemindersSent,
   setMorningReminderLastSentDate,
+  TIMED_ITEM_REMINDERS_SENT_KEY,
   updateReminderSettings,
 } from "./reminders.ts";
 export { restoreSqliteBackup } from "./restore.ts";

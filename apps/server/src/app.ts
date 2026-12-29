@@ -1178,6 +1178,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         externalEventTicks += 1;
         if (externalEventTicks % MORNING_REMINDER_CHECK_EVERY_TICKS === 0) {
           core.checkMorningReminder();
+          core.checkTimedItemReminders();
           core.checkFocusSession();
         }
       } catch (err) {
@@ -1402,8 +1403,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       bufferedDuringReplay.length = 0;
       try {
         core.checkMorningReminder();
+        core.checkTimedItemReminders();
       } catch (err) {
-        console.error("[b4work-daemon] morning reminder check failed:", err);
+        console.error("[b4work-daemon] reminder check failed:", err);
       }
 
       keepalive = setInterval(() => {
@@ -2796,6 +2798,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     return c.json({ habits, ...range });
   });
 
+  app.post("/api/habits/reorder", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const habits = commands.execute("habits.reorder", body, resolveMutationOptions(c.req.raw));
+    return c.json({ habits });
+  });
+
+  app.post("/api/habits/break", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const result = commands.execute("habits.set_break", body, resolveMutationOptions(c.req.raw));
+    return c.json(result);
+  });
+
   app.post("/api/habits", async (c) => {
     const body = await readJsonBody(c.req.raw);
     const habit = commands.execute("habits.create", body, resolveMutationOptions(c.req.raw));
@@ -2837,6 +2851,16 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       dateKey: parsed.date,
     });
     return c.json({ days });
+  });
+
+  app.get("/api/habits/:id/notes", (c) => {
+    const habitId = c.req.param("id");
+    if (requestPrincipal.get(c.req.raw) === "agent") {
+      const habit = core.getHabit(habitId);
+      if (habit) core.assertAgentsAllowedForAgent(habit.spaceId);
+    }
+    const notes = core.listHabitNotes(habitId);
+    return c.json({ notes });
   });
 
   app.post("/api/habits/:id/log", async (c) => {
@@ -3167,7 +3191,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       total === 0 && parsed.includeTrashCount === "true"
         ? core.countTrashSearchMatches(parsed.q, {
             ...searchOptions,
-            includeHabits: parsed.entityType === undefined || parsed.entityType === "all",
+            includeHabits:
+              parsed.entityType === undefined ||
+              parsed.entityType === "all" ||
+              parsed.entityType === "habit",
           })
         : 0;
     return c.json({

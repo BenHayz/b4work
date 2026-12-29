@@ -5,7 +5,9 @@ import {
   type Item,
   parseReminderTime,
   readHandedIn,
+  readItemStartTime,
   type SlimEventNotification,
+  shiftDateKey,
 } from "@b4work/contracts";
 import { isClosed } from "./agentWork.ts";
 import type { CoreContext } from "./context.ts";
@@ -17,6 +19,8 @@ import { getProposal } from "./proposals.ts";
 import {
   getMorningReminderLastSentDate,
   getReminderSettings,
+  getTimedItemRemindersSent,
+  recordTimedItemRemindersSent,
   setMorningReminderLastSentDate,
 } from "./reminders.ts";
 
@@ -200,4 +204,106 @@ export function checkMorningReminder(ctx: CoreContext, now?: Date): Alert | null
   if (!match) return null;
   setMorningReminderLastSentDate(ctx, match.dateKey);
   return match.alert;
+}
+
+const TIMED_REMINDER_LEAD_MS = 10 * 60 * 1000;
+
+export interface TimedItemReminderMatch {
+  alert: Alert;
+  sentKey: string;
+  dateKey: string;
+}
+
+function stripLeadingStartTime(title: string, startTime: string): string {
+  const trimmed = title.trim();
+  if (trimmed.startsWith(`${startTime} `)) {
+    return trimmed.slice(startTime.length + 1).trim() || trimmed;
+  }
+  const unpadded = startTime.startsWith("0") ? startTime.slice(1) : null;
+  if (unpadded && trimmed.startsWith(`${unpadded} `)) {
+    return trimmed.slice(unpadded.length + 1).trim() || trimmed;
+  }
+  return trimmed;
+}
+
+/**
+ * Evaluates which opt-in 10-minute-before timed-item notifications are due at `now` without
+ * mutating state. Returns empty when disabled, when Today is off, or when already sent.
+ */
+export function evaluateTimedItemReminders(ctx: CoreContext, now?: Date): TimedItemReminderMatch[] {
+  const settings = getReminderSettings(ctx);
+  if (!settings.timedItemReminderEnabled) return [];
+  if (!ctx.isModuleEnabled("today")) return [];
+
+  const current = now ?? new Date(ctx.nowIso());
+  const todayKey = getLocalDateKey(current);
+  const tomorrowKey = shiftDateKey(todayKey, 1);
+  const alreadySent = getTimedItemRemindersSent(ctx);
+
+  const rows = ctx.conn.db
+    .prepare(
+      `SELECT i.*
+       FROM items i
+       LEFT JOIN spaces sp ON sp.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       WHERE i.deleted_at IS NULL
+         AND i.archived_at IS NULL
+         AND i.completed_at IS NULL
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
+         AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
+         AND i.scheduled_for IN (?, ?)
+       ORDER BY i.scheduled_for ASC, i.position ASC, i.id ASC`,
+    )
+    .all(todayKey, tomorrowKey) as unknown as ItemRow[];
+
+  const matches: Array<TimedItemReminderMatch & { startMs: number }> = [];
+  for (const row of rows) {
+    const item = mapItemRow(row);
+    const dateKey = item.scheduledFor;
+    const startTime = readItemStartTime(item.meta);
+    if (!dateKey || !startTime) continue;
+
+    const sentKey = `${item.id}@${dateKey}T${startTime}`;
+    if (alreadySent[sentKey]) continue;
+
+    const [y = 2026, m = 1, d = 1] = dateKey.split("-").map(Number);
+    const [hour = 0, minute = 0] = startTime.split(":").map(Number);
+    const startMs = new Date(y, m - 1, d, hour, minute, 0, 0).getTime();
+    const msUntilStart = startMs - current.getTime();
+    if (msUntilStart < 0 || msUntilStart > TIMED_REMINDER_LEAD_MS) continue;
+
+    matches.push({
+      startMs,
+      sentKey,
+      dateKey,
+      alert: {
+        id: `timed-item:${item.id}:${dateKey}T${startTime}`,
+        topic: `item:${item.id}`,
+        title: `At ${startTime}`,
+        text: stripLeadingStartTime(item.title, startTime),
+        itemId: item.id,
+        spaceId: item.spaceId,
+      },
+    });
+  }
+
+  matches.sort((a, b) => a.startMs - b.startMs);
+  return matches.map(({ alert, sentKey, dateKey }) => ({ alert, sentKey, dateKey }));
+}
+
+/**
+ * Checks whether any opt-in 10-minute-before timed-item notifications should fire now, persisting
+ * their sent keys in `app_state` so each `(item, day, startTime)` fires at most once.
+ */
+export function checkTimedItemReminders(ctx: CoreContext, now?: Date): Alert[] {
+  const current = now ?? new Date(ctx.nowIso());
+  const matches = evaluateTimedItemReminders(ctx, current);
+  if (matches.length === 0) return [];
+  const todayKey = getLocalDateKey(current);
+  recordTimedItemRemindersSent(
+    ctx,
+    matches.map(({ sentKey, dateKey }) => ({ sentKey, dateKey })),
+    todayKey,
+  );
+  return matches.map((m) => m.alert);
 }

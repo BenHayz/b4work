@@ -1,4 +1,9 @@
 import type { DaySlot, Item } from "@b4work/contracts";
+import {
+  daySlotForStartTime,
+  readItemStartTime,
+  startTimeToMinutes,
+} from "@b4work/contracts/schedule";
 
 /** A part of the day, or "any" for what has no time. */
 export type TimeOfDay = DaySlot | "any";
@@ -14,21 +19,37 @@ export const TIMES_OF_DAY: ReadonlyArray<{ value: TimeOfDay; label: string }> = 
 /** What an item stores for it. */
 export const toDaySlot = (time: TimeOfDay): DaySlot | null => (time === "any" ? null : time);
 
-/** When an event from a calendar starts, such as "10:30". */
-export function startTimeOf({ meta }: Pick<Item, "meta">): string | null {
-  const { startTime } = meta;
-  return typeof startTime === "string" && /^\d{1,2}:\d{2}$/.test(startTime) ? startTime : null;
+/** Whether an item came from an imported calendar connector (whose clock time comes from the calendar). */
+export function isCalendarEvent(item: Pick<Item, "meta" | "externalRef">): boolean {
+  return (
+    (typeof item.meta.connector === "string" && item.meta.connector.toLowerCase() === "ics") ||
+    (typeof item.externalRef === "string" && item.externalRef.toLowerCase().startsWith("ics:"))
+  );
 }
 
-/** Where an item belongs in the day. An event is there by itself, unless someone moved it. */
+/** An item's canonical local 24-hour clock time (such as `"14:30"`), or `null`. */
+export function startTimeOf({ meta }: Pick<Item, "meta">): string | null {
+  return readItemStartTime(meta);
+}
+
+/** Where an item belongs in the day. A timed item is there by itself, unless someone moved it. */
 export function timeOfDay(item: Pick<Item, "daySlot" | "meta">): TimeOfDay {
   if (item.daySlot) return item.daySlot;
-  const hour = Number.parseInt(startTimeOf(item) ?? "", 10);
-  if (Number.isNaN(hour)) return "any";
-  return hour < 12 ? "morning" : hour < 17 ? "afternoon" : "evening";
+  const startTime = startTimeOf(item);
+  if (!startTime) return "any";
+  return daySlotForStartTime(startTime);
 }
 
-/** What someone can choose from. An event always has a time, so it can only go back to that one. */
+/** Stable chronological comparator for items within a time-of-day slot (untimed first, then by clock time). */
+export function compareByStartTime(a: Pick<Item, "meta">, b: Pick<Item, "meta">): number {
+  const aTime = startTimeOf(a);
+  const bTime = startTimeOf(b);
+  const aRank = aTime ? startTimeToMinutes(aTime) + 1 : 0;
+  const bRank = bTime ? startTimeToMinutes(bTime) + 1 : 0;
+  return aRank - bRank;
+}
+
+/** What someone can choose from. A timed item can go back to its clock time. */
 export function timeChoices(item: Pick<Item, "meta">) {
   const startTime = startTimeOf(item);
   return TIMES_OF_DAY.map(({ value, label }) => ({

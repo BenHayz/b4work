@@ -31,6 +31,7 @@ const FIELD_LABELS: Record<string, string> = {
   contentMd: "The text",
   agentInstructions: "Agent instructions",
   scheduledFor: "The scheduled date",
+  startTime: "Time",
   dueAt: "The due date",
   startDate: "The start date",
   endDate: "The end date",

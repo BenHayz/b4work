@@ -85,7 +85,7 @@ export function useAddEntries(props: {
     ...(isModuleOn(bootstrap, "today") && here.dateKey !== todayKey ? [{ dateKey: todayKey }] : []),
   ];
   // Without Intake and Today, only Spaces show new items
-  const targets =
+  const targets: Target[] =
     usual.length > 0 ? usual : activeSpaces(bootstrap.spaces).map(({ space }) => ({ space }));
 
   const describe = ({ space, dateKey }: Target): string =>
@@ -100,7 +100,7 @@ export function useAddEntries(props: {
     target: Target,
     options: { wordForWord?: boolean; showWarnings?: boolean } = {},
   ): Entry {
-    const parsed = readCapture(typed, target.space?.id);
+    const parsed = readCapture(typed, target.space?.id, target.dateKey);
     const { scheduledFor = target.dateKey, spaceId } = parsed;
     const inText = bootstrap.spaces.find(({ space }) => space.id === spaceId)?.space;
     const finalTarget: Target = options.wordForWord
@@ -160,7 +160,7 @@ export function useAddEntries(props: {
   }
 
   const first = targets[0];
-  const parsed = readCapture(typed, first?.space?.id);
+  const parsed = readCapture(typed, first?.space?.id, first?.dateKey);
   const effectiveTitle = !typed && attachedUrl ? shortAddress(attachedUrl) : parsed.title;
   const saysWhere = Boolean(parsed.spaceId || parsed.scheduledFor);
   const canCreate = Boolean(typed || attachedUrl);

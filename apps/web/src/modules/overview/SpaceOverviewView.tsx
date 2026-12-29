@@ -119,9 +119,9 @@ export default function SpaceOverviewView(props: {
               />
             </Section>
           )}
-          {habits.length > 0 && (
+          {habits.some((entry) => !entry.onBreak) && (
             <Section title="Habits">
-              <HabitChecks habits={habits} dateKey={todayKey} />
+              <HabitChecks habits={habits.filter((entry) => !entry.onBreak)} dateKey={todayKey} />
             </Section>
           )}
           {isModuleOn(entry, "pages") && (

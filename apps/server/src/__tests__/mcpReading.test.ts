@@ -546,6 +546,7 @@ describe("What agents read in B4Work", () => {
           id: id.slice(0, 8),
           title: "Read",
           daysPerWeek: 5,
+          daysThisWeekGoal: 4,
           doneToday: true,
           doneThisWeek: 1,
         },
@@ -1039,6 +1040,61 @@ describe("What agents read in B4Work", () => {
     } finally {
       await noHabitsAgent.close();
     }
+  });
+
+  it("reads numeric habit amounts, breaks, and finds habit daily notes in b4work_search (#97, #126)", async () => {
+    const pushups = core.createHabit({
+      spaceId: null,
+      title: "Push-ups",
+      targetPerWeek: 5,
+      dailyTarget: 30,
+      unit: "push-ups",
+    });
+    core.logHabit({ habitId: pushups.id, dateKey: "2026-12-16", value: 40 });
+    core.logHabit({
+      habitId: pushups.id,
+      dateKey: TODAY,
+      value: 25,
+      note: "Elbow felt tight",
+    });
+
+    const listed = await agent.use("list_habits", { from: "2026-12-16", to: TODAY });
+    expect(listed.habits[0]).toMatchObject({
+      title: "Push-ups",
+      dailyTarget: 30,
+      unit: "push-ups",
+      amountToday: 25,
+      amountThisWeek: 25,
+      amountLastWeek: 40,
+      doneToday: false,
+      days: [
+        { date: "2026-12-16", amount: 40 },
+        { date: TODAY, done: false, amount: 25, note: "Elbow felt tight" },
+      ],
+    });
+
+    const noteHit = await agent.use("search", { query: "elbow" });
+    expect(noteHit).toEqual({
+      found: 1,
+      results: [
+        {
+          kind: "habit",
+          id: pushups.id.slice(0, 8),
+          title: "Push-ups",
+          date: TODAY,
+          text: "Elbow felt tight",
+        },
+      ],
+    });
+
+    core.setHabitsBreak({
+      habitIds: [pushups.id],
+      action: "start",
+      from: TODAY,
+      to: "2026-12-27",
+    });
+    const paused = await agent.use("list_habits");
+    expect(paused.habits[0]).toMatchObject({ onBreak: true, breakUntil: "2026-12-27" });
   });
 
   it("never counts subtasks as Space stages and reports plain kinds for subtasks (#148)", async () => {

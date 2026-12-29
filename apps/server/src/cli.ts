@@ -607,11 +607,11 @@ async function main(): Promise<void> {
       limit = Number(rawLimit);
     }
     const rawType = parsed.flags.get("--type");
-    let entityType: "item" | "page" | undefined;
+    let entityType: "item" | "page" | "habit" | undefined;
     if (rawType !== undefined) {
       const lowerType = rawType.trim().toLowerCase();
-      if (lowerType !== "item" && lowerType !== "page") {
-        throw new CliExitError(1, `Invalid --type "${rawType}". Expected: item or page.`);
+      if (lowerType !== "item" && lowerType !== "page" && lowerType !== "habit") {
+        throw new CliExitError(1, `Invalid --type "${rawType}". Expected: item, page, or habit.`);
       }
       entityType = lowerType;
     }
@@ -830,7 +830,7 @@ async function main(): Promise<void> {
     const parsed = parseFlagsAndPositionals(
       args,
       "habits",
-      new Set(["--db", "--port", "--host", "--date", "--note", "--space"]),
+      new Set(["--db", "--port", "--host", "--date", "--note", "--space", "--amount"]),
       new Set(["--uncheck", "--archived", "--json"]),
     );
     const rawSub = parsed.positionals[0] ?? "list";
@@ -844,24 +844,44 @@ async function main(): Promise<void> {
           `Unexpected arguments for habits list: ${parsed.positionals.slice(1).join(" ")}`,
         );
       }
-      if (parsed.bools.has("--uncheck") || parsed.flags.has("--note")) {
-        throw new CliExitError(1, '--uncheck and --note are only valid with "b4work habits log".');
+      if (
+        parsed.bools.has("--uncheck") ||
+        parsed.flags.has("--note") ||
+        parsed.flags.has("--amount")
+      ) {
+        throw new CliExitError(
+          1,
+          '--uncheck, --amount, and --note are only valid with "b4work habits log".',
+        );
       }
     } else {
       if (parsed.positionals.length !== 2) {
         throw new CliExitError(
           1,
-          'Usage: b4work habits log <name or ID> [--uncheck] [--date YYYY-MM-DD] [--note "..."] [--space <name>] [--json]',
+          'Usage: b4work habits log <name or ID> [--amount N] [--uncheck] [--date YYYY-MM-DD] [--note "..."] [--space <name>] [--json]',
         );
       }
       if (parsed.bools.has("--archived")) {
         throw new CliExitError(1, '--archived is only valid with "b4work habits list".');
       }
     }
+    const rawAmount = parsed.flags.get("--amount");
+    let amount: number | undefined;
+    if (rawAmount !== undefined) {
+      const parsedAmount = Number(rawAmount);
+      if (!rawAmount.trim() || !Number.isFinite(parsedAmount) || parsedAmount < 0) {
+        throw new CliExitError(
+          1,
+          `Invalid --amount "${rawAmount}". Expected a non-negative number.`,
+        );
+      }
+      amount = parsedAmount;
+    }
     const code = await runHabitsCommand({
       subcommand: rawSub,
       habit: parsed.positionals[1],
       uncheck: parsed.bools.has("--uncheck"),
+      amount,
       dateKey: parsed.flags.get("--date"),
       note: parsed.flags.get("--note"),
       spaceFlag: parsed.flags.get("--space"),

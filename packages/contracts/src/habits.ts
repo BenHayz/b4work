@@ -1,5 +1,5 @@
-import { mondayOf } from "./date.ts";
-import type { Habit, HabitTargetHistoryEntry, HabitWithProgress } from "./index.ts";
+import { diffDateKeys, formatHumanDateKey, mondayOf, shiftDateKey } from "./date.ts";
+import type { Habit, HabitBreak, HabitTargetHistoryEntry, HabitWithProgress } from "./index.ts";
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -119,25 +119,270 @@ export function habitTargetForWeek(
   return target;
 }
 
+/**
+ * Normalizes a habit's break intervals into a sorted, non-overlapping, coalesced list.
+ * Each interval is inclusive at both ends (`to === null` means open-ended until manually ended).
+ */
+export function normalizeHabitBreaks(raw: readonly HabitBreak[] | null | undefined): HabitBreak[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const valid: HabitBreak[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    if (typeof entry.from !== "string" || !isValidCalendarDateKey(entry.from)) continue;
+    let to: string | null = null;
+    if (entry.to !== null && entry.to !== undefined) {
+      if (typeof entry.to !== "string" || !isValidCalendarDateKey(entry.to)) continue;
+      if (entry.to < entry.from) continue;
+      to = entry.to;
+    }
+    valid.push({ from: entry.from, to });
+  }
+  if (valid.length === 0) return [];
+  valid.sort((a, b) => {
+    if (a.from !== b.from) return a.from.localeCompare(b.from);
+    if (a.to === b.to) return 0;
+    if (a.to === null) return 1;
+    if (b.to === null) return -1;
+    return a.to.localeCompare(b.to);
+  });
+
+  const merged: HabitBreak[] = [];
+  for (const cur of valid) {
+    const prev = merged.at(-1);
+    if (!prev) {
+      merged.push({ ...cur });
+      continue;
+    }
+    if (prev.to === null) {
+      // Open-ended break already covers everything from `prev.from` onward
+      continue;
+    }
+    if (cur.from <= shiftDateKey(prev.to, 1)) {
+      if (cur.to === null || cur.to > prev.to) {
+        prev.to = cur.to;
+      }
+      continue;
+    }
+    merged.push({ ...cur });
+  }
+  return merged;
+}
+
+/** Combines explicit breaks with the implicit open break while a habit is currently archived. */
+export function effectiveHabitBreaks(
+  habit: Pick<Habit, "archivedAt"> & { breaks?: readonly HabitBreak[] },
+  archiveDateKey?: string | null,
+): HabitBreak[] {
+  const base = habit.breaks ?? [];
+  if (!habit.archivedAt || !archiveDateKey) return normalizeHabitBreaks(base);
+  return normalizeHabitBreaks([...base, { from: archiveDateKey, to: null }]);
+}
+
+/** Returns the break interval covering `dateKey`, or null if active on that day. */
+export function findActiveBreak(
+  breaks: readonly HabitBreak[] | null | undefined,
+  dateKey: string,
+): HabitBreak | null {
+  if (!breaks || breaks.length === 0) return null;
+  for (const entry of breaks) {
+    if (entry.from <= dateKey && (entry.to === null || dateKey <= entry.to)) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+/** Whether `dateKey` falls within any break interval. */
+export function isDateOnBreak(
+  breaks: readonly HabitBreak[] | null | undefined,
+  dateKey: string,
+): boolean {
+  return findActiveBreak(breaks, dateKey) !== null;
+}
+
+/** Adds a break interval `[from, to]` (inclusive; `to = null` for open-ended) and normalizes. */
+export function startHabitBreak(
+  breaks: readonly HabitBreak[] | null | undefined,
+  from: string,
+  to: string | null,
+): HabitBreak[] {
+  if (to !== null && to < from) return normalizeHabitBreaks(breaks);
+  return normalizeHabitBreaks([...(breaks ?? []), { from, to }]);
+}
+
+/**
+ * Ends any break active on `today` (as well as any future break starting after `today`):
+ * - Breaks that started before `today` close on `yesterday` so past break days stay protected.
+ * - Breaks starting on or after `today` are removed.
+ */
+export function endHabitBreak(
+  breaks: readonly HabitBreak[] | null | undefined,
+  today: string,
+): HabitBreak[] {
+  const normalized = normalizeHabitBreaks(breaks);
+  const yesterday = shiftDateKey(today, -1);
+  const out: HabitBreak[] = [];
+  for (const entry of normalized) {
+    if (entry.from >= today) {
+      continue;
+    }
+    if (entry.to === null || entry.to >= today) {
+      out.push({ from: entry.from, to: yesterday });
+    } else {
+      out.push(entry);
+    }
+  }
+  return normalizeHabitBreaks(out);
+}
+
+/** Counts non-break days in the Monday–Sunday week starting at `weekMonday` on or after `beganDateKey`. */
+export function habitActiveDaysInWeek(
+  weekMonday: string,
+  beganDateKey: string,
+  breaks: readonly HabitBreak[] | null | undefined,
+): number {
+  let active = 0;
+  for (let offset = 0; offset < 7; offset += 1) {
+    const day = shiftDateKey(weekMonday, offset);
+    if (day < beganDateKey) continue;
+    if (isDateOnBreak(breaks, day)) continue;
+    active += 1;
+  }
+  return active;
+}
+
+/**
+ * Computes the fair goal for a week given its full-week `baseGoal` (1–7) and how many `activeDays`
+ * (0–7) the habit was active (after its start day and outside breaks):
+ * - Full-break weeks (`activeDays === 0`) have `goal: 0` and are neutral (neither add to nor break a streak).
+ * - Partial weeks ask for their rounded share of the week (`Math.round(baseGoal * activeDays / 7)`),
+ *   matching Metrics. When that share rounds below 1, doing 1+ day still counts while 0 stays neutral.
+ */
+export function habitEffectiveWeekGoal(
+  baseGoal: number,
+  activeDays: number,
+): { goal: number; isNeutral: boolean } {
+  if (activeDays <= 0) return { goal: 0, isNeutral: true };
+  if (activeDays >= 7) return { goal: baseGoal, isNeutral: false };
+  const raw = Math.round((baseGoal * activeDays) / 7);
+  if (raw <= 0) return { goal: 1, isNeutral: true };
+  return { goal: Math.min(activeDays, raw), isNeutral: false };
+}
+
+/** Counts remaining non-break days in the current week starting from `today` (or tomorrow if already done today). */
+export function countAvailableDaysLeftInWeek(
+  today: string,
+  completedToday: boolean,
+  breaks: readonly HabitBreak[] | null | undefined,
+): number {
+  const lastDay = shiftDateKey(mondayOf(today), 6);
+  const startOffset = completedToday ? 1 : 0;
+  const totalSpan = diffDateKeys(today, lastDay);
+  let count = 0;
+  for (let offset = startOffset; offset <= totalSpan; offset += 1) {
+    const day = shiftDateKey(today, offset);
+    if (!isDateOnBreak(breaks, day)) count += 1;
+  }
+  return count;
+}
+
+/** Rounds a numeric habit value cleanly to avoid floating-point artifacts (up to 2 decimal places). */
+export function roundHabitValue(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/** Formats a numeric habit amount cleanly without trailing decimal zeros. */
+export function formatHabitNumber(value: number): string {
+  const rounded = roundHabitValue(value);
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+/** Formats an amount with its optional unit, such as "30 push-ups" or "30". */
+export function formatHabitAmount(value: number, unit?: string | null): string {
+  const num = formatHabitNumber(value);
+  const trimmed = unit?.trim() ?? "";
+  return trimmed ? `${num} ${trimmed}` : num;
+}
+
+/** Formats a daily progress phrase such as "10 of 30 push-ups" or "10 of 30". */
+export function formatHabitDailyProgress(
+  value: number,
+  dailyTarget: number,
+  unit?: string | null,
+): string {
+  const trimmed = unit?.trim() ?? "";
+  const base = `${formatHabitNumber(value)} of ${formatHabitNumber(dailyTarget)}`;
+  return trimmed ? `${base} ${trimmed}` : base;
+}
+
+/** Formats weekly comparison amounts such as "97 push-ups this week, 80 the week before". */
+export function describeHabitAmounts(
+  totalThisWeek: number | undefined,
+  totalLastWeek: number | undefined,
+  unit?: string | null,
+): string | null {
+  const thisWeek = roundHabitValue(totalThisWeek ?? 0);
+  const lastWeek = roundHabitValue(totalLastWeek ?? 0);
+  if (thisWeek <= 0 && lastWeek <= 0) return null;
+  const thisPart = `${formatHabitAmount(thisWeek, unit)} this week`;
+  if (lastWeek > 0) {
+    return `${thisPart}, ${formatHabitNumber(lastWeek)} the week before`;
+  }
+  return thisPart;
+}
+
+/** Describes an active break in plain words, such as "On break until Sun, Jan 3" or "On break". */
+export function describeHabitBreak(activeBreak: HabitBreak | null | undefined): string {
+  if (!activeBreak) return "";
+  return activeBreak.to ? `On break until ${formatHumanDateKey(activeBreak.to)}` : "On break";
+}
+
 /** "Every day", "5 days a week" or "1 day a week". */
 export function describeHowOften(daysPerWeek: number): string {
   if (daysPerWeek >= 7) return "Every day";
   return daysPerWeek === 1 ? "1 day a week" : `${daysPerWeek} days a week`;
 }
 
-/** Such as "3 of 5 days this week", "1 day to spare" and "4 weeks in a row". */
+/** Such as "3 of 5 days this week", "1 day to spare", "97 push-ups this week, 80 the week before", and "4 weeks in a row". */
 export function describeHabitWeek(
-  entry: Pick<HabitWithProgress, "habit" | "completedThisWeek" | "daysToSpare" | "weeksInARow">,
+  entry: Pick<HabitWithProgress, "habit" | "completedThisWeek" | "daysToSpare" | "weeksInARow"> &
+    Partial<
+      Pick<
+        HabitWithProgress,
+        "targetThisWeek" | "onBreak" | "activeBreak" | "totalThisWeek" | "totalLastWeek"
+      >
+    >,
 ): string[] {
   const { completedThisWeek, daysToSpare, weeksInARow } = entry;
-  const goal = entry.habit.targetPerWeek;
-  const words = [
-    completedThisWeek > goal
-      ? `${completedThisWeek} days this week`
-      : `${completedThisWeek} of ${goal} ${goal === 1 ? "day" : "days"} this week`,
-  ];
-  if (daysToSpare)
+  const goal = entry.targetThisWeek ?? entry.habit.targetPerWeek;
+  const words: string[] = [];
+
+  if (entry.onBreak && entry.activeBreak) {
+    words.push(describeHabitBreak(entry.activeBreak));
+  }
+
+  if (goal > 0) {
+    words.push(
+      completedThisWeek > goal
+        ? `${completedThisWeek} ${completedThisWeek === 1 ? "day" : "days"} this week`
+        : `${completedThisWeek} of ${goal} ${goal === 1 ? "day" : "days"} this week`,
+    );
+  } else if (completedThisWeek > 0) {
+    words.push(`${completedThisWeek} ${completedThisWeek === 1 ? "day" : "days"} this week`);
+  }
+
+  if (entry.habit.dailyTarget != null) {
+    const amounts = describeHabitAmounts(
+      entry.totalThisWeek,
+      entry.totalLastWeek,
+      entry.habit.unit,
+    );
+    if (amounts) words.push(amounts);
+  }
+
+  if (daysToSpare) {
     words.push(daysToSpare === 1 ? "1 day to spare" : `${daysToSpare} days to spare`);
+  }
   if (weeksInARow > 1) words.push(`${weeksInARow} weeks in a row`);
   return words;
 }

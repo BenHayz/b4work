@@ -16,6 +16,8 @@ export function CaptureForm(props: {
   placeholder: string;
   submitLabel: string;
   inputRef?: Ref<HTMLInputElement>;
+  /** Target calendar day when capturing on a specific day, used when a clock time is typed alone. */
+  defaultDateKey?: string;
   /** The new item, from what was understood of the line. */
   toItem: (parsed: ParsedQuickCapture) => CreateItemInput;
   /** Says where it went, such as "to Garden", when that isn't the list that the form belongs to. */
@@ -26,7 +28,7 @@ export function CaptureForm(props: {
   const readCapture = useQuickCapture(props.bootstrap);
   const [text, setText] = useState("");
   const typed = text.trim();
-  const parsed = readCapture(typed);
+  const parsed = readCapture(typed, undefined, props.defaultDateKey);
 
   const add = useMutation({
     mutationFn: (vars: { typed: string; item: CreateItemInput; batchId: string }) =>

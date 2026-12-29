@@ -180,9 +180,18 @@ export function SearchWindow(props: {
   const readSearch = useReadSearch(bootstrap);
   const { chips, textQuery, ...filtersInText } = readSearch(isAdding ? "" : typed);
   const hasPages = isModuleOnAnywhere(bootstrap, "pages");
+  const hasHabits = isModuleOnAnywhere(bootstrap, "habits");
   const type = filters.type === "all" ? filtersInText.entityType : filters.type;
   const kinds =
-    type === "item" || !hasPages ? ["items"] : type === "page" ? ["pages"] : ["items", "pages"];
+    type === "item"
+      ? ["items"]
+      : type === "page"
+        ? ["pages"]
+        : type === "habit"
+          ? ["habits"]
+          : ["items", ...(hasPages ? ["pages"] : []), ...(hasHabits ? ["habits"] : [])];
+  const joinKinds = (list: readonly string[], word: "and" | "or") =>
+    list.length <= 1 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} ${word} ${list.at(-1)}`;
   const found = useFound({
     bootstrap,
     typed: isAdding ? adding.title : typed,
@@ -236,7 +245,7 @@ export function SearchWindow(props: {
       heading: { text: "Best matches", isHidden: true },
       entries: names,
     };
-    const heading = { text: capitalize(kinds.join(" and ")) };
+    const heading = { text: capitalize(joinKinds(kinds, "and")) };
     if (!results && !found.error) {
       const note = <Note isLate>Searching…</Note>;
       return [byName, { id: "found", heading, entries: [], note }];
@@ -267,8 +276,8 @@ export function SearchWindow(props: {
         ) : results?.length === 0 && names.length === 0 ? (
           <Note>
             {textQuery
-              ? `No ${kinds.join(" or ")} with these words.`
-              : `There are no ${kinds.join(" or ")} like that.`}
+              ? `No ${joinKinds(kinds, "or")} with these words.`
+              : `There are no ${joinKinds(kinds, "or")} like that.`}
           </Note>
         ) : (
           results?.length === MANY && (
@@ -442,6 +451,7 @@ export function SearchWindow(props: {
             }
             spaceName={here.space?.name}
             hasPages={hasPages}
+            hasHabits={hasHabits}
           />
         )}
         <LengthNotice

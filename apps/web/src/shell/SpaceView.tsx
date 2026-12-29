@@ -45,6 +45,8 @@ export function SpaceView(props: {
   dailyCapacityMinutes?: number | null;
   initialView?: string;
   initialCycleId?: string;
+  initialHabitId?: string;
+  initialHabitDate?: string;
   initialSavedViewId?: string;
   onSavedViewApplied?: (switchToViewId?: string) => void;
   onChangeView?: (viewId: string, options?: { replace: boolean }) => void;
@@ -398,6 +400,8 @@ export function SpaceView(props: {
               cyclesEnabled={cyclesEnabled}
               optionsSlot={optionsSlot}
               initialCycleId={props.initialCycleId}
+              initialHabitId={props.initialHabitId}
+              initialHabitDate={props.initialHabitDate}
               onOpenCycleInView={(cycleId, viewId) => {
                 filtering.showOnly({ cycleIds: [cycleId] });
                 selectView(viewId);

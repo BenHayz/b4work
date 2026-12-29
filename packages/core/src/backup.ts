@@ -37,6 +37,7 @@ import {
   type Label,
   type Proposal,
   readItemLinks,
+  readItemStartTime,
   readSpaceAgentInstructions,
   type ScheduledRoutine,
   type SmartView,
@@ -44,7 +45,7 @@ import {
   type UnencryptedOffsiteSummary,
   type UserPageTemplate,
 } from "@b4work/contracts";
-import { describeHowOften } from "@b4work/contracts/habits";
+import { describeHowOften, formatHabitAmount } from "@b4work/contracts/habits";
 import type { B4WorkCore, MutationOptions } from "./b4work.ts";
 import {
   type BackupEncryptionKeyRecord,
@@ -101,7 +102,7 @@ import {
   runOffsiteValidateSetupInWorker,
   startOffsiteSyncInWorker,
 } from "./offsiteWorkerClient.ts";
-import { MORNING_REMINDER_LAST_SENT_KEY } from "./reminders.ts";
+import { MORNING_REMINDER_LAST_SENT_KEY, TIMED_ITEM_REMINDERS_SENT_KEY } from "./reminders.ts";
 import {
   formatDisplayPath,
   isDatabaseCorruptionError,
@@ -1655,7 +1656,7 @@ export interface WorkspaceJsonExport {
   pageRevisions?: ReturnType<B4WorkCore["listAllPageRevisionsForExport"]>;
   habits: Array<{
     habit: ReturnType<B4WorkCore["listHabits"]>[number]["habit"];
-    entries: Array<{ dateKey: string; completed: boolean; note: string }>;
+    entries: Array<{ dateKey: string; completed: boolean; value?: number | null; note: string }>;
   }>;
   focusSessions: FocusSession[];
   standingOrders: StandingOrder[];
@@ -1670,7 +1671,12 @@ export function buildWorkspaceJsonExport(
 ): WorkspaceJsonExport {
   const includeHistory = options.includeHistory === true;
   const appState = core.listAllAppStateForExport();
-  for (const key of [...COMPUTER_SETTING_KEYS, "last_restore", MORNING_REMINDER_LAST_SENT_KEY]) {
+  for (const key of [
+    ...COMPUTER_SETTING_KEYS,
+    "last_restore",
+    MORNING_REMINDER_LAST_SENT_KEY,
+    TIMED_ITEM_REMINDERS_SENT_KEY,
+  ]) {
     delete appState[key];
   }
   const smartViews = core.listSmartViews();
@@ -1767,7 +1773,9 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
       if (item.statusId) meta.push(statusNameById.get(item.statusId) ?? item.statusId);
       if (item.priority !== "none") meta.push(`priority:${item.priority}`);
       if (item.waitingOn) meta.push(`waiting:${item.waitingOn}`);
+      const startTime = readItemStartTime(item.meta);
       if (item.scheduledFor) meta.push(`scheduled:${item.scheduledFor}`);
+      if (startTime) meta.push(`at:${startTime}`);
       if (item.dueAt) meta.push(`due:${item.dueAt.slice(0, 10)}`);
       if (item.estimatedMinutes !== null) meta.push(`~${item.estimatedMinutes}m`);
       if (item.daySlot) meta.push(`slot:${item.daySlot}`);
@@ -1817,9 +1825,12 @@ export function buildWorkspaceMarkdownExport(core: B4WorkCore): string {
   } else {
     for (const h of data.habits) {
       const doneCount = h.entries.filter((e) => e.completed).length;
-      lines.push(
-        `- **${h.habit.title}** (${describeHowOften(h.habit.targetPerWeek).toLowerCase()}, done on ${doneCount} ${doneCount === 1 ? "day" : "days"})`,
-      );
+      const parts = [describeHowOften(h.habit.targetPerWeek).toLowerCase()];
+      if (h.habit.dailyTarget !== null) {
+        parts.push(`${formatHabitAmount(h.habit.dailyTarget, h.habit.unit)}/day`);
+      }
+      parts.push(`done on ${doneCount} ${doneCount === 1 ? "day" : "days"}`);
+      lines.push(`- **${h.habit.title}** (${parts.join(", ")})`);
     }
     lines.push("");
   }

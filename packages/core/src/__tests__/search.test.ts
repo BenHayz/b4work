@@ -198,3 +198,85 @@ describe("results for certain items and pages", () => {
     expect(core.listSearchResults([])).toEqual([]);
   });
 });
+
+describe("searching habits and their daily notes (#126)", () => {
+  it("finds habits by title, description, unit, ID prefix, and daily notes with exact dateKey", () => {
+    const health = core.createSpace({ name: "Health", template: "habits" }).space;
+    const pushups = core.createHabit({
+      spaceId: health.id,
+      title: "Morning strength",
+      description: "Floor routine",
+      dailyTarget: 30,
+      unit: "push-ups",
+      targetPerWeek: 5,
+    });
+    const run = core.createHabit({ title: "Run", targetPerWeek: 3 });
+    core.logHabit({
+      habitId: run.id,
+      dateKey: "2026-06-15",
+      completed: true,
+      note: "Left knee twinge at 3k",
+    });
+    core.logHabit({
+      habitId: run.id,
+      dateKey: "2026-12-20",
+      completed: true,
+      note: "Knee felt steady along the canal",
+    });
+    const archived = core.createHabit({ title: "Cold plunge", targetPerWeek: 3 });
+    core.updateHabit(archived.id, { archivedAt: now.toISOString() });
+
+    // By unit
+    expect(core.search("push-ups")).toMatchObject([
+      { entityType: "habit", id: pushups.id, title: "Morning strength", snippet: "push-ups" },
+    ]);
+    // By ID prefix
+    expect(core.search(pushups.id.slice(0, 8))).toMatchObject([
+      { entityType: "habit", id: pushups.id, title: "Morning strength" },
+    ]);
+    // By daily note: returns newest matching note with dateKey & matchSource: "habit_note"
+    expect(core.search("knee")).toMatchObject([
+      {
+        entityType: "habit",
+        id: run.id,
+        title: "Run",
+        matchSource: "habit_note",
+        dateKey: "2026-12-20",
+        snippet: "Knee felt steady along the canal",
+      },
+    ]);
+    // More specific words pinpoint the older note from 6+ months ago
+    expect(core.search("twinge")).toMatchObject([
+      {
+        entityType: "habit",
+        id: run.id,
+        matchSource: "habit_note",
+        dateKey: "2026-06-15",
+      },
+    ]);
+    // Combined habit title + note word
+    expect(core.search("run canal")).toMatchObject([
+      { entityType: "habit", id: run.id, matchSource: "habit_note", dateKey: "2026-12-20" },
+    ]);
+    // Filter by entityType: "habit"
+    add("Buy knee brace");
+    expect(core.search("knee", { entityType: "habit" }).map((r) => r.entityType)).toEqual([
+      "habit",
+    ]);
+    // Archived habits appear only with includeArchived: true
+    expect(core.search("plunge")).toEqual([]);
+    expect(core.search("plunge", { includeArchived: true })).toMatchObject([
+      { entityType: "habit", id: archived.id, archived: true },
+    ]);
+    // Module gating & Trash count for trashed habit note
+    core.deleteHabit(run.id);
+    expect(
+      core.countTrashSearchMatches("twinge", { includeHabits: true, entityType: "habit" }),
+    ).toBe(1);
+    core.setModuleConfig("habits", { globalMode: "disabled" });
+    expect(core.search("push-ups")).toEqual([]);
+    expect(
+      core.countTrashSearchMatches("twinge", { includeHabits: true, entityType: "habit" }),
+    ).toBe(0);
+  });
+});

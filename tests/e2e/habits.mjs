@@ -15,11 +15,11 @@ test("a habit is made, checked off, changed and archived", async (t) => {
   await added.getByLabel("Green").check();
   await added.getByLabel("Name").press("Enter");
   await added.waitFor({ state: "detached" });
-  await page.getByText(/^0 of 4 days this week/).waitFor();
+  await page.getByText(/^0 of 3 days this week/).waitFor();
 
   // Days are checked off with a click or with the keyboard
   await page.getByRole("button", { name: "Walk 20 minutes, today" }).click();
-  await page.getByText(/^1 of 4 days this week/).waitFor();
+  await page.getByText(/^1 of 3 days this week/).waitFor();
   const yesterday = { name: "Walk 20 minutes, yesterday" };
   await page.getByRole("button", yesterday).press("Space");
   await page.getByRole("button", { ...yesterday, pressed: true }).waitFor();

@@ -20,6 +20,7 @@ import {
   validateRepeatRule,
 } from "./recurrence.ts";
 import { REMINDER_TIME_RE } from "./reminders.ts";
+import { normalizeStartTime, parseScheduledForInput } from "./schedule.ts";
 import { STANDING_ORDER_ALLOWED_COMMANDS } from "./standingOrders.ts";
 import { REVIEWED_WEEKS } from "./weeklyReview.ts";
 
@@ -230,9 +231,16 @@ export {
   readRequestFields,
 } from "./requests.ts";
 export {
+  daySlotForStartTime,
+  formatScheduledWithTime,
+  normalizeStartTime,
+  type ParsedScheduledFor,
+  parseScheduledForInput,
+  readItemStartTime,
   reconcileScheduleAndWaiting,
   type ScheduleWaitingPatch,
   type ScheduleWaitingState,
+  startTimeToMinutes,
 } from "./schedule.ts";
 export {
   BUILTIN_SMART_VIEW_BY_ID,
@@ -984,6 +992,17 @@ export type SubtaskCount = z.infer<typeof SubtaskCountSchema>;
 export const DaySlotSchema = z.enum(["morning", "afternoon", "evening"]);
 export type DaySlot = z.infer<typeof DaySlotSchema>;
 
+export const StartTimeInputSchema = z
+  .string()
+  .refine((val) => normalizeStartTime(val) !== null, "Use a 24-hour time such as 14:30");
+
+export const ScheduledForInputSchema = z
+  .string()
+  .refine(
+    (val) => parseScheduledForInput(val) !== null,
+    "Use a date such as 2026-12-30, or a date and time such as 2026-12-30T14:30",
+  );
+
 export const EstimatedMinutesSchema = z.number().int().min(1).max(480);
 
 export const ItemSchema = z.object({
@@ -1042,7 +1061,8 @@ export const CreateItemInputSchema = z.object({
   cycleId: z.string().nullable().optional(),
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
@@ -1075,7 +1095,8 @@ export const PlanSubtaskInputSchema = z.object({
   labelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByKeys: z.array(PlanKeySchema).max(20).optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
@@ -1175,7 +1196,8 @@ export const UpdateItemInputSchema = z.object({
   addLabelIds: z.array(z.string().min(1)).max(20).optional(),
   removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
   blockedByIds: z.array(z.string().min(1)).max(20).optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
+  startTime: StartTimeInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
   daySlot: DaySlotSchema.nullable().optional(),
@@ -1228,7 +1250,8 @@ export const BulkUpdateItemPatchSchema = z
     cycleId: z.string().nullable().optional(),
     addLabelIds: z.array(z.string().min(1)).max(20).optional(),
     removeLabelIds: z.array(z.string().min(1)).max(20).optional(),
-    scheduledFor: DateKeySchema.nullable().optional(),
+    scheduledFor: ScheduledForInputSchema.nullable().optional(),
+    startTime: StartTimeInputSchema.nullable().optional(),
     dueAt: DueAtInputSchema.nullable().optional(),
     estimatedMinutes: EstimatedMinutesSchema.nullable().optional(),
     daySlot: DaySlotSchema.nullable().optional(),
@@ -1388,7 +1411,7 @@ export const InstantiateItemTemplateInputSchema = z.object({
   title: z.string().trim().min(1).max(240).optional(),
   statusId: z.string().nullable().optional(),
   cycleId: z.string().nullable().optional(),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
   dueAt: DueAtInputSchema.nullable().optional(),
   waitingOn: WaitingOnSchema.nullable().optional(),
   waitingNote: z.string().max(500).nullable().optional(),
@@ -1409,7 +1432,7 @@ export const DuplicateItemInputSchema = z.object({
   id: z.string().min(1),
   title: z.string().trim().min(1).max(240).optional(),
   includeSubtasks: z.boolean().default(true),
-  scheduledFor: DateKeySchema.nullable().optional(),
+  scheduledFor: ScheduledForInputSchema.nullable().optional(),
 });
 export type DuplicateItemInput = z.infer<typeof DuplicateItemInputSchema>;
 
@@ -1701,6 +1724,20 @@ export const HabitTargetHistoryEntrySchema = z.object({
 });
 export type HabitTargetHistoryEntry = z.infer<typeof HabitTargetHistoryEntrySchema>;
 
+export const HabitBreakSchema = z
+  .object({
+    from: DateKeySchema,
+    to: DateKeySchema.nullable(),
+  })
+  .refine((b) => b.to === null || b.to >= b.from, {
+    message: "Break end date must be on or after its start date",
+  });
+export type HabitBreak = z.infer<typeof HabitBreakSchema>;
+
+export const HabitDailyTargetSchema = z.number().positive().max(1_000_000);
+export const HabitEntryValueSchema = z.number().nonnegative().max(1_000_000);
+export const HabitUnitSchema = z.string().trim().max(32);
+
 export const HabitSchema = z.object({
   id: z.string(),
   spaceId: z.string().nullable(),
@@ -1708,6 +1745,10 @@ export const HabitSchema = z.object({
   description: z.string(),
   targetPerWeek: z.number().int().min(1).max(7),
   targetHistory: z.array(HabitTargetHistoryEntrySchema).default([]),
+  position: z.string().default(""),
+  breaks: z.array(HabitBreakSchema).default([]),
+  dailyTarget: HabitDailyTargetSchema.nullable().default(null),
+  unit: HabitUnitSchema.default(""),
   color: z.string(),
   archivedAt: IsoTimestampSchema.nullable(),
   deletedAt: IsoTimestampSchema.nullable(),
@@ -1721,6 +1762,7 @@ export const HabitEntrySchema = z.object({
   habitId: z.string(),
   dateKey: DateKeySchema,
   completed: z.boolean(),
+  value: HabitEntryValueSchema.nullable().default(null),
   note: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -1730,7 +1772,9 @@ export type HabitEntry = z.infer<typeof HabitEntrySchema>;
 export const HabitDayCellSchema = z.object({
   dateKey: DateKeySchema,
   completed: z.boolean(),
+  value: HabitEntryValueSchema.nullable().optional(),
   note: z.string().optional(),
+  onBreak: z.boolean().optional(),
 });
 export type HabitDayCell = z.infer<typeof HabitDayCellSchema>;
 
@@ -1740,15 +1784,29 @@ export const HabitWithProgressSchema = z.object({
   completedToday: z.boolean(),
   /** On how many days of this week it was done. */
   completedThisWeek: z.number().int(),
+  /** Effective days needed this week (accounting for first-week share and breaks). */
+  targetThisWeek: z.number().int().min(0).max(7).optional(),
   /** How many days can still go by without it this week. Null once that no longer matters. */
   daysToSpare: z.number().int().nullable(),
   /** Weeks that met the goal. This one only counts once it does. */
   weeksInARow: z.number().int(),
   mostWeeksInARow: z.number().int(),
   totalCompletions: z.number().int(),
+  /** True when the target date falls inside an active break on this habit. */
+  onBreak: z.boolean().optional(),
+  /** Active break covering the target date, if any. */
+  activeBreak: HabitBreakSchema.nullable().optional(),
+  /** Numeric amount logged on the target day (present for numeric habits). */
+  valueToday: HabitEntryValueSchema.optional(),
+  /** Sum of numeric amounts logged this week up to the target day. */
+  totalThisWeek: HabitEntryValueSchema.optional(),
+  /** Sum of numeric amounts logged in the previous Monday–Sunday week. */
+  totalLastWeek: HabitEntryValueSchema.optional(),
+  /** All-time sum of numeric amounts logged up to the target day. */
+  totalValue: HabitEntryValueSchema.optional(),
   /** The last two weeks, with today at the end. */
   recentDays: z.array(HabitDayCellSchema),
-  /** Logged days within an explicitly requested `[from, to]` range (completed or with a note). */
+  /** Logged days within an explicitly requested `[from, to]` range (completed, valued, or with a note). */
   rangeDays: z.array(HabitDayCellSchema).optional(),
 });
 export type HabitWithProgress = z.infer<typeof HabitWithProgressSchema>;
@@ -1767,6 +1825,10 @@ export const CreateHabitInputSchema = z.object({
   description: z.string().max(400).optional(),
   targetPerWeek: z.number().int().min(1).max(7).optional(),
   targetHistory: z.array(HabitTargetHistoryEntrySchema).max(520).optional(),
+  position: OrderKeySchema.optional(),
+  breaks: z.array(HabitBreakSchema).max(200).optional(),
+  dailyTarget: HabitDailyTargetSchema.nullable().optional(),
+  unit: HabitUnitSchema.optional(),
   color: z.string().trim().min(1).max(32).optional(),
 });
 export type CreateHabitInput = z.infer<typeof CreateHabitInputSchema>;
@@ -1776,19 +1838,52 @@ export const UpdateHabitInputSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   description: z.string().max(400).optional(),
   targetPerWeek: z.number().int().min(1).max(7).optional(),
+  position: OrderKeySchema.optional(),
+  breaks: z.array(HabitBreakSchema).max(200).optional(),
+  dailyTarget: HabitDailyTargetSchema.nullable().optional(),
+  unit: HabitUnitSchema.optional(),
   color: z.string().trim().min(1).max(32).optional(),
   archivedAt: IsoTimestampSchema.nullable().optional(),
 });
 export type UpdateHabitInput = z.infer<typeof UpdateHabitInputSchema>;
 
-export const LogHabitInputSchema = z.object({
-  habitId: z.string().min(1),
-  dateKey: DateKeySchema,
-  /** Optional list of dates (up to 31) to log together in one undoable batch. */
-  dateKeys: z.array(DateKeySchema).min(1).max(31).optional(),
-  completed: z.boolean(),
-  note: z.string().max(300).optional(),
+export const ReorderHabitsInputSchema = z.object({
+  spaceId: z.string().nullable().optional(),
+  ids: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(500)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate habit IDs are not allowed"),
 });
+export type ReorderHabitsInput = z.infer<typeof ReorderHabitsInputSchema>;
+
+export const SetHabitsBreakInputSchema = z
+  .object({
+    habitIds: z.array(z.string().min(1)).min(1).max(500).optional(),
+    spaceId: z.string().nullable().optional(),
+    action: z.enum(["start", "end"]),
+    from: DateKeySchema.optional(),
+    to: DateKeySchema.nullable().optional(),
+  })
+  .refine((v) => !v.from || !v.to || v.to >= v.from, {
+    message: "Break end date must be on or after its start date",
+  });
+export type SetHabitsBreakInput = z.infer<typeof SetHabitsBreakInputSchema>;
+
+export const LogHabitInputSchema = z
+  .object({
+    habitId: z.string().min(1),
+    dateKey: DateKeySchema,
+    /** Optional list of dates (up to 31) to log together in one undoable batch. */
+    dateKeys: z.array(DateKeySchema).min(1).max(31).optional(),
+    completed: z.boolean().optional(),
+    value: HabitEntryValueSchema.nullable().optional(),
+    note: z.string().max(300).optional(),
+  })
+  .refine(
+    (v) => v.completed !== undefined || v.value !== undefined || v.note !== undefined,
+    "Provide completed, value, or note",
+  );
 export type LogHabitInput = z.infer<typeof LogHabitInputSchema>;
 
 export const ListHabitsQuerySchema = z.object({
@@ -2672,7 +2767,7 @@ export const SearchQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
   offset: z.coerce.number().int().min(0).max(10_000).optional(),
   spaceId: z.string().optional(),
-  entityType: z.enum(["all", "item", "page"]).optional(),
+  entityType: z.enum(["all", "item", "page", "habit"]).optional(),
   status: z.enum(["all", "open", "done"]).optional(),
   priority: ItemPrioritySchema.optional(),
   waitingOn: z.union([WaitingOnSchema, z.literal("any"), z.literal("none")]).optional(),
@@ -2706,7 +2801,7 @@ export const BootstrapQuerySchema = z.object({
 });
 
 export const SearchResultSchema = z.object({
-  entityType: z.enum(["item", "page"]),
+  entityType: z.enum(["item", "page", "habit"]),
   id: z.string(),
   title: z.string(),
   /** The words around what was found, without Markdown. Empty when the title says it all. */
@@ -2714,7 +2809,9 @@ export const SearchResultSchema = z.object({
   spaceId: z.string().nullable(),
   parentId: z.string().nullable().optional(),
   parentTitle: z.string().nullable().optional(),
-  matchSource: z.enum(["item", "comment"]).optional(),
+  matchSource: z.enum(["item", "comment", "habit_note"]).optional(),
+  /** When a search matched a habit's daily note, the date of that note so clicking opens that day. */
+  dateKey: DateKeySchema.nullable().optional(),
   completed: z.boolean().optional(),
   archived: z.boolean().optional(),
   spaceArchived: z.boolean().optional(),
@@ -2957,6 +3054,7 @@ export const ReminderSettingsSchema = z.object({
   morningReminderEnabled: z.boolean(),
   morningReminderTime: ReminderTimeSchema,
   calendarFeedReminders: z.boolean(),
+  timedItemReminderEnabled: z.boolean(),
 });
 
 export const UpdateReminderSettingsInputSchema = z
@@ -2964,6 +3062,7 @@ export const UpdateReminderSettingsInputSchema = z
     morningReminderEnabled: z.boolean().optional(),
     morningReminderTime: ReminderTimeSchema.optional(),
     calendarFeedReminders: z.boolean().optional(),
+    timedItemReminderEnabled: z.boolean().optional(),
   })
   .strict();
 
