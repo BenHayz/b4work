@@ -1,5 +1,7 @@
 import { dirname, join } from "node:path";
-import { parseCookieValue, readPrivateFile } from "../../server/src/security.ts";
+import { readPidFile } from "../../server/src/daemonDiscovery.ts";
+import { isInsideUsualDataDir } from "../../server/src/paths.ts";
+import { isLoopbackHost, parseCookieValue, readPrivateFile } from "../../server/src/security.ts";
 
 export interface DesktopCookieSetter {
   set(details: {
@@ -12,13 +14,61 @@ export interface DesktopCookieSetter {
   }): Promise<void>;
 }
 
-/** Reads this B4Work's private daemon token (0600), or null when none is available. */
+function parseHttpUrl(raw: string): URL | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function effectivePort(parsed: URL): string {
+  return parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+}
+
+function matchesLocalDaemonUrl(target: URL, daemonUrl: string): boolean {
+  const daemon = parseHttpUrl(daemonUrl);
+  if (!daemon) return false;
+  return (
+    isLoopbackHost(target.hostname) &&
+    isLoopbackHost(daemon.hostname) &&
+    target.protocol === daemon.protocol &&
+    effectivePort(target) === effectivePort(daemon)
+  );
+}
+
+/**
+ * Reads this B4Work's private daemon token (0600), or null when none should be used.
+ *
+ * When `B4WORK_URL` is set, only an explicit `B4WORK_TOKEN` is used unless `B4WORK_DB_PATH` was
+ * explicitly supplied AND the target URL matches a local loopback daemon for that database — so
+ * setting `B4WORK_URL` alone can never exfiltrate `~/.b4work/daemon.token`.
+ */
 export function readDesktopDaemonToken(
   dbPath: string,
   env: NodeJS.ProcessEnv = process.env,
+  targetUrl?: string,
 ): string | null {
   const fromEnv = env.B4WORK_TOKEN?.trim();
   if (fromEnv) return fromEnv;
+
+  const overrideUrl = env.B4WORK_URL?.trim();
+  if (overrideUrl) {
+    if (!env.B4WORK_DB_PATH?.trim()) return null;
+    const parsed = parseHttpUrl(targetUrl ?? overrideUrl);
+    if (!parsed || !isLoopbackHost(parsed.hostname)) return null;
+
+    const pidInfo = readPidFile(dbPath);
+    if (pidInfo) {
+      if (!matchesLocalDaemonUrl(parsed, pidInfo.url)) return null;
+    } else if (isInsideUsualDataDir(dbPath)) {
+      return null;
+    }
+  }
+
   try {
     const fromFile = readPrivateFile(join(dirname(dbPath), "daemon.token"))?.trim();
     return fromFile || null;
@@ -40,11 +90,14 @@ export async function authenticateDesktopSession(options: {
   env?: NodeJS.ProcessEnv;
   fetchFn?: typeof fetch;
 }): Promise<boolean> {
-  const token = readDesktopDaemonToken(options.dbPath, options.env);
+  const parsed = parseHttpUrl(options.url);
+  if (!parsed) return false;
+
+  const token = readDesktopDaemonToken(options.dbPath, options.env, parsed.href);
   if (!token) return false;
 
   const fetchFn = options.fetchFn ?? fetch;
-  const origin = options.url.replace(/\/+$/, "");
+  const origin = parsed.origin;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5_000);
   try {

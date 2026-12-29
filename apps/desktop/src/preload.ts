@@ -1,7 +1,11 @@
-import type { DesktopApp, DesktopCommand, DesktopFindResult } from "@b4work/contracts/desktop";
+import type { DesktopApp, DesktopFindResult } from "@b4work/contracts/desktop";
 import { contextBridge, ipcRenderer } from "electron";
+import { createCommandChannel } from "./commandChannel.ts";
 
-// Runs before the page, and gives it nothing but these few functions of the app
+// Runs before the page, and gives it nothing but these few functions of the app.
+// Subscribe to "command" eagerly so cold-start `b4work://` deep links sent before React mounts
+// are buffered and drained once the page registers `onCommand`.
+const commands = createCommandChannel(ipcRenderer);
 
 const b4workDesktop: DesktopApp = {
   showWindow: () => ipcRenderer.invoke("showWindow"),
@@ -17,11 +21,7 @@ const b4workDesktop: DesktopApp = {
   findInPage: (text, options) => ipcRenderer.invoke("findInPage", text, options),
   stopFindInPage: () => ipcRenderer.invoke("stopFindInPage"),
   pickFolder: (mode) => ipcRenderer.invoke("pickFolder", mode),
-  onCommand: (listener) => {
-    const onMessage = (_event: unknown, command: DesktopCommand) => listener(command);
-    ipcRenderer.on("command", onMessage);
-    return () => void ipcRenderer.off("command", onMessage);
-  },
+  onCommand: commands.onCommand,
   onFindResult: (listener) => {
     const onMessage = (_event: unknown, result: DesktopFindResult) => listener(result);
     ipcRenderer.on("find-result", onMessage);
