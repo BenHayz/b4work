@@ -1196,7 +1196,7 @@ describe("Wave 12D: Universal Local Importer", () => {
       });
       expect(preview.warnings).toEqual([
         'Skipped invalid saved view in Space "Garden".',
-        'The view "Lost" in Space "Garden" no longer filters by a status or label that wasn\'t found.',
+        'The view "Lost" in Space "Garden" no longer filters by a status, label, project, or cycle that wasn\'t found.',
       ]);
 
       const { warnings } = commitWorkspaceImport(dst, {
@@ -1230,11 +1230,539 @@ describe("Wave 12D: Universal Local Importer", () => {
       ]);
       expect(warnings).toEqual([
         'Skipped invalid saved view in Space "Garden".',
-        'The view "Lost" in Space "Garden" no longer filters by a status, label, or project that wasn\'t found.',
+        'The view "Lost" in Space "Garden" no longer filters by a status, label, project, or cycle that wasn\'t found.',
       ]);
     } finally {
       src.close();
       dst.close();
+    }
+  });
+
+  it("preserves item statuses and never silently reopens Canceled items when importing B4Work JSON into a chosen Space or No Space", () => {
+    const src = new B4WorkCore(":memory:");
+    const dstWithCancel = new B4WorkCore(":memory:");
+    const dstWithoutCancel = new B4WorkCore(":memory:");
+    const dstNoSpace = new B4WorkCore(":memory:");
+    try {
+      const srcSp = src.createSpace({ name: "Engineering", template: "project" });
+      const qaStatus = src.createStatus({
+        spaceId: srcSp.space.id,
+        group: "in_progress",
+        name: "QA",
+        color: "#06b6d4",
+      });
+      const srcStatuses = src.listStatuses(srcSp.space.id);
+      const backlog = srcStatuses.find((s) => s.group === "backlog");
+      const inProgress = srcStatuses.find((s) => s.group === "in_progress" && s.name !== "QA");
+      const done = srcStatuses.find((s) => s.group === "done");
+      const canceled = srcStatuses.find((s) => s.group === "canceled");
+      if (!backlog || !inProgress || !done || !canceled) {
+        throw new Error("Expected standard project statuses");
+      }
+
+      src.createItem({ spaceId: srcSp.space.id, title: "Backlog item", statusId: backlog.id });
+      src.createItem({ spaceId: srcSp.space.id, title: "Active item", statusId: inProgress.id });
+      src.createItem({ spaceId: srcSp.space.id, title: "QA item", statusId: qaStatus.id });
+      const doneItem = src.createItem({
+        spaceId: srcSp.space.id,
+        title: "Done item",
+        statusId: done.id,
+      });
+      src.updateItem(doneItem.id, { completedAt: "2026-12-20T12:00:00.000Z" });
+      src.createItem({ spaceId: srcSp.space.id, title: "Canceled item", statusId: canceled.id });
+
+      const payload = JSON.stringify(buildWorkspaceJsonExport(src));
+
+      // A. Importing into an explicit target Space that has matching statuses (including custom QA + Canceled)
+      const targetSp = dstWithCancel.createSpace({ name: "Target Project", template: "project" });
+      dstWithCancel.createStatus({
+        spaceId: targetSp.space.id,
+        group: "in_progress",
+        name: "QA",
+        color: "#06b6d4",
+      });
+      const prevA = previewWorkspaceImport(dstWithCancel, {
+        format: "b4work_json",
+        content: payload,
+        targetSpaceId: targetSp.space.id,
+      });
+      expect(prevA.sampleItems.find((s) => s.title === "Backlog item")?.statusHint).toBe(
+        backlog.name,
+      );
+      expect(prevA.sampleItems.find((s) => s.title === "QA item")?.statusHint).toBe("QA");
+      expect(prevA.sampleItems.find((s) => s.title === "Canceled item")?.statusHint).toBe(
+        canceled.name,
+      );
+
+      commitWorkspaceImport(dstWithCancel, {
+        format: "b4work_json",
+        content: payload,
+        targetSpaceId: targetSp.space.id,
+      });
+      const dstStatusesA = new Map(
+        dstWithCancel.listStatuses(targetSp.space.id).map((s) => [s.id, s]),
+      );
+      const dstItemsA = dstWithCancel.listItems({
+        spaceId: targetSp.space.id,
+        includeCompleted: true,
+        includeArchived: true,
+      });
+      expect(
+        dstStatusesA.get(dstItemsA.find((i) => i.title === "Backlog item")?.statusId ?? "")?.group,
+      ).toBe("backlog");
+      expect(
+        dstStatusesA.get(dstItemsA.find((i) => i.title === "Active item")?.statusId ?? "")?.group,
+      ).toBe("in_progress");
+      expect(
+        dstStatusesA.get(dstItemsA.find((i) => i.title === "QA item")?.statusId ?? "")?.name,
+      ).toBe("QA");
+      expect(
+        dstStatusesA.get(dstItemsA.find((i) => i.title === "Done item")?.statusId ?? "")?.group,
+      ).toBe("done");
+      expect(dstItemsA.find((i) => i.title === "Done item")?.completedAt).toBe(
+        "2026-12-20T12:00:00.000Z",
+      );
+      const canceledInTarget = dstItemsA.find((i) => i.title === "Canceled item");
+      expect(dstStatusesA.get(canceledInTarget?.statusId ?? "")?.group).toBe("canceled");
+      expect(canceledInTarget?.archivedAt).toBeNull();
+
+      // B. Importing into an explicit target Space WITHOUT a Canceled status archives Canceled safely
+      const blankSp = dstWithoutCancel.createSpace({ name: "Plain Space", template: "blank" });
+      const prevB = previewWorkspaceImport(dstWithoutCancel, {
+        format: "b4work_json",
+        content: payload,
+        targetSpaceId: blankSp.space.id,
+      });
+      expect(prevB.sampleItems.find((s) => s.title === "Canceled item")?.statusHint).toBe(
+        "Archived",
+      );
+      expect(
+        prevB.warnings.some((w) =>
+          w.includes("archived because this Space has no Canceled status"),
+        ),
+      ).toBe(true);
+
+      commitWorkspaceImport(dstWithoutCancel, {
+        format: "b4work_json",
+        content: payload,
+        targetSpaceId: blankSp.space.id,
+      });
+      const openInBlank = dstWithoutCancel.listItems({ spaceId: blankSp.space.id });
+      expect(openInBlank.some((i) => i.title === "Canceled item")).toBe(false);
+      const archivedCanceled = dstWithoutCancel
+        .listItems({ spaceId: blankSp.space.id, includeCompleted: true, includeArchived: true })
+        .find((i) => i.title === "Canceled item");
+      expect(archivedCanceled?.archivedAt).toBeTruthy();
+      expect(archivedCanceled?.meta.canceledStatusFallback).toBe(true);
+
+      // C. Importing with targetSpaceId: null ("No Space") also archives Canceled instead of reopening
+      commitWorkspaceImport(dstNoSpace, {
+        format: "b4work_json",
+        content: payload,
+        targetSpaceId: null,
+      });
+      expect(dstNoSpace.listItems({ spaceId: null }).some((i) => i.title === "Canceled item")).toBe(
+        false,
+      );
+      const canceledNoSpace = dstNoSpace
+        .listItems({ spaceId: null, includeCompleted: true, includeArchived: true })
+        .find((i) => i.title === "Canceled item");
+      expect(canceledNoSpace?.archivedAt).toBeTruthy();
+      expect(canceledNoSpace?.meta.canceledStatusFallback).toBe(true);
+    } finally {
+      src.close();
+      dstWithCancel.close();
+      dstWithoutCancel.close();
+      dstNoSpace.close();
+    }
+  });
+
+  it("preserves custom Space statuses (initialStatuses) in position order and remaps SavedView.cycleIds after creating Cycles", () => {
+    const src = new B4WorkCore(":memory:");
+    const dst = new B4WorkCore(":memory:");
+    const disabledCyclesDst = new B4WorkCore(":memory:");
+    try {
+      // 1. Project Space with custom workflow columns, custom colors, custom default, and Cycles
+      const proj = src.createSpace({ name: "Release Pipeline", template: "project" });
+      const reviewStatus = src.createStatus({
+        spaceId: proj.space.id,
+        group: "in_progress",
+        name: "In Review",
+        color: "#8b5cf6",
+      });
+      const qaStatus = src.createStatus({
+        spaceId: proj.space.id,
+        group: "in_progress",
+        name: "QA",
+        color: "#06b6d4",
+      });
+      // Make Backlog the default status and reorder QA before In Review
+      const backlogSt = src.listStatuses(proj.space.id).find((s) => s.group === "backlog");
+      if (!backlogSt) throw new Error("Expected backlog status");
+      src.updateStatus(backlogSt.id, { isDefault: true });
+      src.updateStatus(qaStatus.id, { position: 2 });
+
+      // 2. Blank Space with a custom Canceled status added
+      const blank = src.createSpace({ name: "Notes Board", template: "blank" });
+      const blankCanceled = src.createStatus({
+        spaceId: blank.space.id,
+        group: "canceled",
+        name: "Discarded",
+        color: "#ef4444",
+      });
+
+      const cycleAlpha = src.createCycle({
+        spaceId: proj.space.id,
+        name: "Sprint Alpha",
+        startDate: "2027-01-04",
+        endDate: "2027-01-17",
+      });
+      const cycleBeta = src.createCycle({
+        spaceId: proj.space.id,
+        name: "Sprint Beta",
+        startDate: "2027-01-18",
+        endDate: "2027-01-31",
+      });
+
+      src.createItem({
+        spaceId: proj.space.id,
+        title: "Review release notes",
+        statusId: reviewStatus.id,
+        cycleId: cycleAlpha.id,
+      });
+      src.createItem({
+        spaceId: proj.space.id,
+        title: "Verify checkout",
+        statusId: qaStatus.id,
+        cycleId: cycleBeta.id,
+      });
+      src.createItem({
+        spaceId: blank.space.id,
+        title: "Old draft",
+        statusId: blankCanceled.id,
+      });
+
+      const viewValid = {
+        id: "sv-cycles-ok",
+        name: "Active QA",
+        filterText: "",
+        statusIds: [reviewStatus.id, qaStatus.id],
+        priorities: [],
+        waitingOn: [],
+        labelIds: [],
+        cycleIds: [cycleAlpha.id, "active", "none"],
+        blockedState: "all",
+        showCompleted: false,
+        sortKey: "status",
+        sortAsc: true,
+      };
+      const viewMissingCycle = {
+        id: "sv-cycles-missing",
+        name: "Missing Cycle",
+        filterText: "",
+        statusIds: [],
+        priorities: [],
+        waitingOn: [],
+        labelIds: [],
+        cycleIds: [cycleBeta.id, "deleted-cycle-id"],
+        blockedState: "all",
+        showCompleted: true,
+        sortKey: "status",
+        sortAsc: true,
+      };
+      src.updateSpace(proj.space.id, {
+        settings: { savedViews: [viewValid, viewMissingCycle] },
+      });
+
+      // Replace cycle IDs with non-explicit IDs (containing spaces/slashes) in the exported JSON so
+      // commit MUST generate brand-new UUIDs and remap SavedView.cycleIds to the newly created IDs!
+      const rawExport = buildWorkspaceJsonExport(src);
+      const exportStr = JSON.stringify(rawExport)
+        .replaceAll(cycleAlpha.id, "legacy cycle/alpha")
+        .replaceAll(cycleBeta.id, "legacy cycle/beta");
+
+      const preview = previewWorkspaceImport(dst, {
+        format: "b4work_json",
+        content: exportStr,
+      });
+      // Preview recognizes custom statuses (no false warning on "Active QA" or "Old draft") and warns ONLY on "Missing Cycle"!
+      expect(preview.warnings).toEqual([
+        'The view "Missing Cycle" in Space "Release Pipeline" no longer filters by a status, label, project, or cycle that wasn\'t found.',
+      ]);
+      expect(preview.sampleItems.find((s) => s.title === "Review release notes")?.statusHint).toBe(
+        "In Review",
+      );
+      expect(preview.sampleItems.find((s) => s.title === "Verify checkout")?.statusHint).toBe("QA");
+      expect(preview.sampleItems.find((s) => s.title === "Old draft")?.statusHint).toBe(
+        "Discarded",
+      );
+
+      const committed = commitWorkspaceImport(dst, {
+        format: "b4work_json",
+        content: exportStr,
+      });
+      expect(committed.warnings).toEqual([
+        'The view "Missing Cycle" in Space "Release Pipeline" no longer filters by a status, label, project, or cycle that wasn\'t found.',
+      ]);
+
+      const dstProj = dst.listSpaces().find((s) => s.name === "Release Pipeline");
+      const dstBlank = dst.listSpaces().find((s) => s.name === "Notes Board");
+      if (!dstProj || !dstBlank) throw new Error("Expected imported Spaces");
+
+      // Custom statuses preserved in exact position order, colors, and default!
+      const srcProjStatuses = src.listStatuses(proj.space.id);
+      const dstProjStatuses = dst.listStatuses(dstProj.id);
+      expect(
+        dstProjStatuses.map((s) => ({
+          name: s.name,
+          group: s.group,
+          color: s.color,
+          isDefault: s.isDefault,
+        })),
+      ).toEqual(
+        srcProjStatuses.map((s) => ({
+          name: s.name,
+          group: s.group,
+          color: s.color,
+          isDefault: s.isDefault,
+        })),
+      );
+
+      // Custom Canceled status preserved on blank Space, so item stays in "Discarded" (not archived!)
+      const dstBlankStatuses = dst.listStatuses(dstBlank.id);
+      const dstDiscarded = dstBlankStatuses.find((s) => s.name === "Discarded");
+      expect(dstDiscarded?.group).toBe("canceled");
+      const dstDraft = dst
+        .listItems({ spaceId: dstBlank.id, includeCompleted: true, includeArchived: true })
+        .find((i) => i.title === "Old draft");
+      expect(dstDraft?.statusId).toBe(dstDiscarded?.id);
+      expect(dstDraft?.archivedAt).toBeNull();
+
+      // Saved views have remapped custom statusIds AND remapped cycleIds (preserving "active" / "none")!
+      const dstCycles = dst.listCyclesWithProgress(dstProj.id);
+      const dstAlpha = dstCycles.find((c) => c.cycle.name === "Sprint Alpha")?.cycle;
+      const dstBeta = dstCycles.find((c) => c.cycle.name === "Sprint Beta")?.cycle;
+      expect(dstAlpha && dstAlpha.id !== "legacy cycle/alpha").toBe(true);
+      expect(dstBeta && dstBeta.id !== "legacy cycle/beta").toBe(true);
+
+      const dstReviewSt = dstProjStatuses.find((s) => s.name === "In Review");
+      const dstQaSt = dstProjStatuses.find((s) => s.name === "QA");
+      const dstViews = readSavedViews(dstProj.settings);
+      expect(dstViews.find((v) => v.name === "Active QA")).toMatchObject({
+        statusIds: [dstReviewSt?.id, dstQaSt?.id],
+        cycleIds: [dstAlpha?.id, "active", "none"],
+      });
+      expect(dstViews.find((v) => v.name === "Missing Cycle")).toMatchObject({
+        cycleIds: [dstBeta?.id],
+      });
+
+      // Undo + Redo cleanly reverses and restores Cycles + SavedViews + custom statuses
+      dst.undoBatch(committed.batchId);
+      expect(dst.listSpaces().find((s) => s.name === "Release Pipeline")).toBeUndefined();
+      dst.redoBatch(committed.batchId);
+      const redoneProj = dst.listSpaces().find((s) => s.name === "Release Pipeline");
+      expect(redoneProj).toBeTruthy();
+      if (redoneProj) {
+        expect(
+          readSavedViews(redoneProj.settings).find((v) => v.name === "Active QA")?.cycleIds,
+        ).toEqual([dstAlpha?.id, "active", "none"]);
+      }
+
+      // With Cycles disabled globally, specific cycleIds drop with a warning while sentinels stay
+      disabledCyclesDst.setModuleConfig("cycles", { globalMode: "disabled" });
+      const disabledPrev = previewWorkspaceImport(disabledCyclesDst, {
+        format: "b4work_json",
+        content: exportStr,
+      });
+      const disabledCommit = commitWorkspaceImport(disabledCyclesDst, {
+        format: "b4work_json",
+        content: exportStr,
+      });
+      expect(
+        disabledPrev.warnings.some((w) =>
+          w.includes('The view "Active QA" in Space "Release Pipeline" no longer filters'),
+        ),
+      ).toBe(true);
+      expect(
+        disabledCommit.warnings.some((w) =>
+          w.includes('The view "Active QA" in Space "Release Pipeline" no longer filters'),
+        ),
+      ).toBe(true);
+      const disabledProj = disabledCyclesDst
+        .listSpaces()
+        .find((s) => s.name === "Release Pipeline");
+      expect(
+        readSavedViews(disabledProj?.settings ?? {}).find((v) => v.name === "Active QA")?.cycleIds,
+      ).toEqual(["active", "none"]);
+    } finally {
+      src.close();
+      dst.close();
+      disabledCyclesDst.close();
+    }
+  });
+
+  it("round-trips meta.endDate, recurrence/request meta (with ID remapping on collision), and item.type (personal Later tasks and goals)", () => {
+    const src = new B4WorkCore(":memory:");
+    const dst = new B4WorkCore(":memory:");
+    const targetSpaceDst = new B4WorkCore(":memory:");
+    try {
+      const sp = src.createSpace({ name: "Planning", template: "project" });
+
+      // 1. Multi-day all-day event + multi-day timed event
+      const retreat = src.createItem({
+        spaceId: sp.space.id,
+        title: "Team Retreat",
+        scheduledFor: "2027-01-04",
+        meta: { endDate: "2027-01-08" },
+      });
+      const course = src.createItem({
+        spaceId: sp.space.id,
+        title: "Workshop",
+        scheduledFor: "2027-01-05",
+        startTime: "09:00",
+        meta: { endDate: "2027-01-06", endTime: "17:00" },
+      });
+
+      // 2. Recurring series with recurrenceAnchorDay, requestOn, recurrenceSeriesId, spawnedFromItemId
+      const rootRecurring = src.createItem({
+        spaceId: sp.space.id,
+        title: "Pay invoice",
+        scheduledFor: "2027-01-31",
+        repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+        meta: { recurrenceAnchorDay: 31 },
+      });
+      src.updateItem(rootRecurring.id, { completedAt: "2027-01-31T10:00:00.000Z" });
+      // Find the spawned next occurrence (or create one directly with full recurrence/request meta)
+      const spawned = src.createItem({
+        spaceId: sp.space.id,
+        title: "Pay invoice (Feb)",
+        scheduledFor: "2027-02-28",
+        repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+        meta: {
+          recurrenceAnchorDay: 31,
+          requestOn: "2027-02-25",
+          recurrenceSeriesId: rootRecurring.id,
+          spawnedFromItemId: rootRecurring.id,
+        },
+      });
+
+      // 3. Personal Later task (spaceId: null, scheduledFor: null, type: "task"), Intake item, and Goals
+      const personalLaterTask = src.createItem({
+        spaceId: null,
+        scheduledFor: null,
+        type: "task",
+        title: "Organize garage shelves",
+      });
+      expect(personalLaterTask.type).toBe("task");
+      const intakeItem = src.createItem({
+        spaceId: null,
+        scheduledFor: null,
+        type: "intake",
+        title: "Untriaged thought",
+      });
+      expect(intakeItem.type).toBe("intake");
+      const spaceGoal = src.createItem({
+        spaceId: sp.space.id,
+        type: "goal",
+        title: "Ship v2 cleanly",
+      });
+      const personalGoal = src.createItem({
+        spaceId: null,
+        type: "goal",
+        title: "Run a half marathon",
+      });
+
+      const exported = buildWorkspaceJsonExport(src);
+
+      // Put an unrelated item in `dst` colliding with `rootRecurring.id` AND place `spawned` BEFORE
+      // `rootRecurring` in the JSON array to verify order-independent ID remapping!
+      dst.createItem({
+        id: rootRecurring.id,
+        spaceId: null,
+        title: "Unrelated existing colliding item",
+      });
+      const reorderedItems = [...exported.items].sort((a, b) =>
+        a.id === spawned.id ? -1 : b.id === spawned.id ? 1 : 0,
+      );
+      // Also inject one item with an invalid endDate (< scheduledFor) to verify validation warning
+      const tampered = {
+        ...exported,
+        items: [
+          ...reorderedItems,
+          {
+            id: "bad-end-date-item",
+            spaceId: sp.space.id,
+            type: "task",
+            title: "Broken Span",
+            scheduledFor: "2027-01-10",
+            meta: { endDate: "2027-01-05" },
+          },
+        ],
+      };
+
+      const committed = commitWorkspaceImport(dst, {
+        format: "b4work_json",
+        content: JSON.stringify(tampered),
+      });
+      expect(
+        committed.warnings.some((w) =>
+          w.includes('Skipped invalid endDate "2027-01-05" on "Broken Span"'),
+        ),
+      ).toBe(true);
+
+      const dstRetreat = dst.getItem(retreat.id);
+      expect(dstRetreat?.meta.endDate).toBe("2027-01-08");
+
+      const dstCourse = dst.getItem(course.id);
+      expect(dstCourse?.meta.endDate).toBe("2027-01-06");
+      expect(dstCourse?.meta.endTime).toBe("17:00");
+      expect(dstCourse?.meta.startTime).toBe("09:00");
+
+      const dstBroken = dst
+        .listItems({ includeCompleted: true })
+        .find((i) => i.title === "Broken Span");
+      expect(dstBroken?.meta.endDate).toBeUndefined();
+
+      // Root recurring item collided with existing ID -> assigned a fresh UUID;
+      // spawned occurrence remapped BOTH recurrenceSeriesId and spawnedFromItemId to that fresh UUID!
+      const dstRoot = dst
+        .listItems({ includeCompleted: true })
+        .find((i) => i.title === "Pay invoice");
+      expect(dstRoot).toBeTruthy();
+      expect(dstRoot?.id).not.toBe(rootRecurring.id);
+      expect(dstRoot?.meta.recurrenceAnchorDay).toBe(31);
+
+      const dstSpawned = dst.getItem(spawned.id);
+      expect(dstSpawned?.meta.recurrenceAnchorDay).toBe(31);
+      expect(dstSpawned?.meta.requestOn).toBe("2027-02-25");
+      expect(dstSpawned?.meta.recurrenceSeriesId).toBe(dstRoot?.id);
+      expect(dstSpawned?.meta.spawnedFromItemId).toBe(dstRoot?.id);
+
+      // Personal Later task kept type: "task" (NOT converted back into Intake!), Intake kept "intake", Goals kept "goal"!
+      expect(dst.getItem(personalLaterTask.id)?.type).toBe("task");
+      expect(dst.getItem(intakeItem.id)?.type).toBe("intake");
+      expect(dst.getItem(spaceGoal.id)?.type).toBe("goal");
+      expect(dst.getItem(personalGoal.id)?.type).toBe("goal");
+
+      // Importing an Intake item into an explicit target Space converts it safely to "task" without throwing
+      const targetSp = targetSpaceDst.createSpace({ name: "Drop Zone", template: "project" });
+      commitWorkspaceImport(targetSpaceDst, {
+        format: "b4work_json",
+        content: JSON.stringify(exported),
+        targetSpaceId: targetSp.space.id,
+      });
+      const movedIntake = targetSpaceDst
+        .listItems({ spaceId: targetSp.space.id })
+        .find((i) => i.title === "Untriaged thought");
+      expect(movedIntake?.type).toBe("task");
+      const movedGoal = targetSpaceDst
+        .listItems({ spaceId: targetSp.space.id })
+        .find((i) => i.title === "Run a half marathon");
+      expect(movedGoal?.type).toBe("goal");
+    } finally {
+      src.close();
+      dst.close();
+      targetSpaceDst.close();
     }
   });
 });

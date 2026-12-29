@@ -3,9 +3,28 @@ import { B4WorkCore } from "../b4work.ts";
 import {
   expandIcsEventOccurrences,
   expandIcsEventOccurrencesDetailed,
+  parseIcsEvents,
+  parseIcsInvitation,
   syncIcsToCore,
 } from "../connectors.ts";
+import {
+  isValidIanaTimeZone,
+  OUTLOOK_DISPLAY_TZ_TO_IANA,
+  parseIcsContentLine,
+  WINDOWS_TZ_TO_IANA,
+} from "../icsTimezones.ts";
 import { commitWorkspaceImport, previewWorkspaceImport } from "../importer.ts";
+
+function withTimeZone<T>(tz: string, fn: () => T): T {
+  const prev = process.env.TZ;
+  process.env.TZ = tz;
+  try {
+    return fn();
+  } finally {
+    if (prev === undefined) Reflect.deleteProperty(process.env, "TZ");
+    else process.env.TZ = prev;
+  }
+}
 
 describe("Todoist CSV importer (#53)", () => {
   it("imports DEADLINE, DURATION, repeating & word dates, day slots, Unicode @labels, comments, and preserves unparseable dates in notes", () => {
@@ -953,5 +972,424 @@ describe("Calendar .ics yearly repeats, BYSETPOS, cancellations & Trash restore 
     } finally {
       core.close();
     }
+  });
+});
+
+describe("ICS quote-aware parsing, Windows/Outlook/VTIMEZONE timezones & cross-TZ/DST RRULEs", () => {
+  it("maps every entry in WINDOWS_TZ_TO_IANA and OUTLOOK_DISPLAY_TZ_TO_IANA to a valid IANA zone", () => {
+    for (const [win, iana] of WINDOWS_TZ_TO_IANA.entries()) {
+      expect(isValidIanaTimeZone(iana), `Windows TZ "${win}" -> "${iana}"`).toBe(true);
+    }
+    for (const [display, iana] of OUTLOOK_DISPLAY_TZ_TO_IANA.entries()) {
+      expect(isValidIanaTimeZone(iana), `Outlook TZ "${display}" -> "${iana}"`).toBe(true);
+    }
+  });
+
+  it("parses quoted TZIDs with colons (Outlook/Exchange), ALTREP URLs with colons/semicolons, Windows TZIDs, and VTIMEZONE TZOFFSETTO fallbacks", () => {
+    // Direct quote-aware RFC 5545 §3.2 content-line checks
+    const outlookLine = parseIcsContentLine(
+      'DTSTART;TZID="(UTC-05:00) Eastern Time (US & Canada)":20270110T090000',
+    );
+    expect(outlookLine?.name).toBe("DTSTART");
+    expect(outlookLine?.params.get("TZID")).toBe("(UTC-05:00) Eastern Time (US & Canada)");
+    expect(outlookLine?.value).toBe("20270110T090000");
+
+    const altrepLine = parseIcsContentLine(
+      'DESCRIPTION;ALTREP="https://example.com/notes/1;part=2":Quarterly review\\; slides attached',
+    );
+    expect(altrepLine?.name).toBe("DESCRIPTION");
+    expect(altrepLine?.params.get("ALTREP")).toBe("https://example.com/notes/1;part=2");
+    expect(altrepLine?.value).toBe("Quarterly review\\; slides attached");
+
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      // 1. Outlook/Exchange display TZID with colon inside quotes + ALTREP URLs on SUMMARY/DESCRIPTION/LOCATION
+      "BEGIN:VEVENT",
+      "UID:outlook-eastern",
+      'DTSTART;TZID="(UTC-05:00) Eastern Time (US & Canada)":20270110T090000',
+      'DTEND;TZID="(UTC-05:00) Eastern Time (US & Canada)":20270110T103000',
+      'SUMMARY;ALTREP="https://example.com/events/42;v=1":Quarterly Review',
+      'DESCRIPTION;ALTREP="cid:part1.0001@example.org";LANGUAGE=en-US:Bring slides\\; Q1 plan',
+      'LOCATION;ALTREP="https://maps.example.com/?q=1:2;3":Room 4B',
+      "END:VEVENT",
+      // 2. Windows TZIDs across winter & summer DST
+      "BEGIN:VEVENT",
+      "UID:win-eastern-summer",
+      'DTSTART;TZID="Eastern Standard Time":20270715T090000',
+      'DTEND;TZID="Eastern Standard Time":20270715T100000',
+      "SUMMARY:Summer Eastern Sync",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:win-india",
+      "DTSTART;TZID=India Standard Time:20270115T090000",
+      "DURATION:PT45M",
+      "SUMMARY:Bengaluru Standup",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:win-weurope-summer",
+      "DTSTART;TZID=W. Europe Standard Time:20270715T090000",
+      "SUMMARY:Berlin Call",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:win-tokyo",
+      "DTSTART;TZID=Tokyo Standard Time:20270115T090000",
+      "SUMMARY:Tokyo Kickoff",
+      "END:VEVENT",
+      // 3. Unknown custom TZID backed by VTIMEZONE (placed AFTER VEVENTs!) with STANDARD + DAYLIGHT rules
+      "BEGIN:VEVENT",
+      "UID:custom-vtz-fixed",
+      "DTSTART;TZID=Custom/Fixed-Plus545:20270115T120000",
+      "SUMMARY:Custom Fixed Zone",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:custom-vtz-dst-winter",
+      "DTSTART;TZID=Custom/Eastern-Rule:20270115T090000",
+      "SUMMARY:Custom Rule Winter",
+      "END:VEVENT",
+      "BEGIN:VEVENT",
+      "UID:custom-vtz-dst-summer",
+      "DTSTART;TZID=Custom/Eastern-Rule:20270715T090000",
+      "SUMMARY:Custom Rule Summer",
+      "END:VEVENT",
+      // 4. Unmapped (UTC+03:30) display name without VTIMEZONE -> fixed offset fallback
+      "BEGIN:VEVENT",
+      "UID:unmapped-utc-offset",
+      'DTSTART;TZID="(UTC+03:30) Custom Unmapped City":20270115T100000',
+      "SUMMARY:Unmapped Offset Meeting",
+      "END:VEVENT",
+      "BEGIN:VTIMEZONE",
+      "TZID:Custom/Fixed-Plus545",
+      "BEGIN:STANDARD",
+      "DTSTART:19700101T000000",
+      "TZOFFSETFROM:+0545",
+      "TZOFFSETTO:+0545",
+      "END:STANDARD",
+      "END:VTIMEZONE",
+      "BEGIN:VTIMEZONE",
+      "TZID:Custom/Eastern-Rule",
+      "BEGIN:STANDARD",
+      "DTSTART:19701101T020000",
+      "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU",
+      "TZOFFSETFROM:-0400",
+      "TZOFFSETTO:-0500",
+      "END:STANDARD",
+      "BEGIN:DAYLIGHT",
+      "DTSTART:19700308T020000",
+      "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU",
+      "TZOFFSETFROM:-0500",
+      "TZOFFSETTO:-0400",
+      "END:DAYLIGHT",
+      "END:VTIMEZONE",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    withTimeZone("UTC", () => {
+      const parsed = parseIcsEvents(ics);
+      const byUid = new Map(parsed.map((e) => [e.uid, e]));
+
+      expect(byUid.get("outlook-eastern")).toMatchObject({
+        summary: "Quarterly Review",
+        description: "Bring slides; Q1 plan",
+        location: "Room 4B",
+        dateKey: "2027-01-10",
+        startTimeLabel: "14:00",
+        endTimeLabel: "15:30",
+        durationMinutes: 90,
+      });
+      expect(byUid.get("win-eastern-summer")).toMatchObject({
+        dateKey: "2027-07-15",
+        startTimeLabel: "13:00", // EDT = UTC-4 in July!
+        endTimeLabel: "14:00",
+        durationMinutes: 60,
+      });
+      expect(byUid.get("win-india")).toMatchObject({
+        dateKey: "2027-01-15",
+        startTimeLabel: "03:30", // IST = UTC+5:30
+        endTimeLabel: "04:15",
+        durationMinutes: 45,
+      });
+      expect(byUid.get("win-weurope-summer")).toMatchObject({
+        dateKey: "2027-07-15",
+        startTimeLabel: "07:00", // CEST = UTC+2
+      });
+      expect(byUid.get("win-tokyo")).toMatchObject({
+        dateKey: "2027-01-15",
+        startTimeLabel: "00:00", // JST = UTC+9
+      });
+      expect(byUid.get("custom-vtz-fixed")).toMatchObject({
+        dateKey: "2027-01-15",
+        startTimeLabel: "06:15", // 12:00 - 05:45
+      });
+      expect(byUid.get("custom-vtz-dst-winter")).toMatchObject({
+        dateKey: "2027-01-15",
+        startTimeLabel: "14:00", // -05:00 in January
+      });
+      expect(byUid.get("custom-vtz-dst-summer")).toMatchObject({
+        dateKey: "2027-07-15",
+        startTimeLabel: "13:00", // -04:00 in July
+      });
+      expect(byUid.get("unmapped-utc-offset")).toMatchObject({
+        dateKey: "2027-01-15",
+        startTimeLabel: "06:30", // 10:00 - 03:30
+      });
+
+      // parseIcsInvitation also uses quote-aware parsing & Outlook/Windows TZ resolution
+      const invite = parseIcsInvitation(
+        [
+          "BEGIN:VCALENDAR",
+          "METHOD:REQUEST",
+          "BEGIN:VEVENT",
+          'DTSTART;TZID="(UTC-05:00) Eastern Time (US & Canada)":20270110T090000',
+          'DTEND;TZID="(UTC-05:00) Eastern Time (US & Canada)":20270110T100000',
+          'SUMMARY;ALTREP="https://example.com/inv":Design Review',
+          'LOCATION;ALTREP="https://maps.example.com/x:y":Studio A',
+          "END:VEVENT",
+          "END:VCALENDAR",
+        ].join("\r\n"),
+      );
+      expect(invite).toMatchObject({
+        dateKey: "2027-01-10",
+        startTimeLabel: "14:00",
+        endTimeLabel: "15:00",
+        summary: "Design Review",
+        location: "Studio A",
+        canceled: false,
+      });
+    });
+
+    // Also verify Outlook Eastern Time imported from America/Los_Angeles (09:00 EST -> 06:00 PST)
+    withTimeZone("America/Los_Angeles", () => {
+      const parsed = parseIcsEvents(ics);
+      const outlook = parsed.find((e) => e.uid === "outlook-eastern");
+      expect(outlook).toMatchObject({
+        dateKey: "2027-01-10",
+        startTimeLabel: "06:00",
+        endTimeLabel: "07:30",
+      });
+    });
+  });
+
+  it("expands RRULE BYDAY/UNTIL/EXDATE/RECURRENCE-ID in the source timezone so cross-TZ meetings never shift by a day", () => {
+    // Tue 09:00 Asia/Tokyo = 00:00 UTC = Mon 16:00 America/Los_Angeles (PST)
+    const tokyoWeeklyIcs = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:tokyo-tue-sync",
+      "DTSTART;TZID=Asia/Tokyo:20270105T090000",
+      "DTEND;TZID=Asia/Tokyo:20270105T100000",
+      "RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=3",
+      "SUMMARY:Tokyo Tuesday Sync",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    withTimeZone("America/Los_Angeles", () => {
+      const [ev] = parseIcsEvents(tokyoWeeklyIcs);
+      expect(ev).toBeTruthy();
+      if (!ev) return;
+
+      const occs = expandIcsEventOccurrences(ev, "2027-01-01", "2027-01-31");
+      // Must land on MONDAYS in Los Angeles (Jan 4, 11, 18) at 16:00–17:00 PST, NOT Tuesdays!
+      expect(
+        occs.map((o) => ({
+          dateKey: o.dateKey,
+          start: o.startTimeLabel,
+          end: o.endTimeLabel,
+          dur: o.durationMinutes,
+        })),
+      ).toEqual([
+        { dateKey: "2027-01-04", start: "16:00", end: "17:00", dur: 60 },
+        { dateKey: "2027-01-11", start: "16:00", end: "17:00", dur: 60 },
+        { dateKey: "2027-01-18", start: "16:00", end: "17:00", dur: 60 },
+      ]);
+
+      // UNTIL evaluated at exact UTC instant: 20270112T000000Z includes Jan 12 JST (= Jan 11 PST),
+      // while 20270111T235959Z stops strictly before it!
+      const untilInclusive = expandIcsEventOccurrences(
+        { ...ev, rrule: "FREQ=WEEKLY;BYDAY=TU;UNTIL=20270112T000000Z" },
+        "2027-01-01",
+        "2027-01-31",
+      );
+      expect(untilInclusive.map((o) => o.dateKey)).toEqual(["2027-01-04", "2027-01-11"]);
+
+      const untilOneSecBefore = expandIcsEventOccurrences(
+        { ...ev, rrule: "FREQ=WEEKLY;BYDAY=TU;UNTIL=20270111T235959Z" },
+        "2027-01-01",
+        "2027-01-31",
+      );
+      expect(untilOneSecBefore.map((o) => o.dateKey)).toEqual(["2027-01-04"]);
+
+      // EXDATE (timed in Asia/Tokyo) + RECURRENCE-ID override in syncIcsToCore
+      const tokyoWithExAndOverride = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:tokyo-ex-override",
+        "DTSTART;TZID=Asia/Tokyo:20270105T090000",
+        "DTEND;TZID=Asia/Tokyo:20270105T100000",
+        "RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=3",
+        "EXDATE;TZID=Asia/Tokyo:20270112T090000",
+        "SUMMARY:Tokyo Sync",
+        "END:VEVENT",
+        "BEGIN:VEVENT",
+        "UID:tokyo-ex-override",
+        "RECURRENCE-ID;TZID=Asia/Tokyo:20270119T090000",
+        "DTSTART;TZID=Asia/Tokyo:20270119T110000",
+        "DTEND;TZID=Asia/Tokyo:20270119T120000",
+        "SUMMARY:Tokyo Sync (Late)",
+        "END:VEVENT",
+        // Date-only EXDATE on a DAILY cross-TZ event suppresses ONLY that source day (Jan 12 JST = Jan 11 PST),
+        // never accidentally dropping Jan 13 JST (= Jan 12 PST)!
+        "BEGIN:VEVENT",
+        "UID:tokyo-daily-date-exdate",
+        "DTSTART;TZID=Asia/Tokyo:20270111T090000",
+        "DTEND;TZID=Asia/Tokyo:20270111T093000",
+        "RRULE:FREQ=DAILY;COUNT=3",
+        "EXDATE;VALUE=DATE:20270112",
+        "SUMMARY:Tokyo Daily",
+        "END:VEVENT",
+        "END:VCALENDAR",
+      ].join("\r\n");
+
+      const core = new B4WorkCore(":memory:", {
+        clock: () => new Date(2027, 0, 1, 9, 0, 0),
+      });
+      try {
+        syncIcsToCore(core, {
+          icsText: tokyoWithExAndOverride,
+          fromDateKey: "2027-01-01",
+          toDateKey: "2027-01-31",
+        });
+        const items = core
+          .listItems()
+          .map((i) => `${i.scheduledFor} ${i.title}`)
+          .sort();
+        expect(items).toEqual([
+          "2027-01-04 16:00 Tokyo Sync",
+          "2027-01-10 16:00 Tokyo Daily",
+          "2027-01-12 16:00 Tokyo Daily",
+          "2027-01-18 18:00 Tokyo Sync (Late)",
+        ]);
+      } finally {
+        core.close();
+      }
+    });
+  });
+
+  it("shifts recurring occurrence times cleanly across DST transitions with zero 1-hour drift and preserves duration", () => {
+    // America/New_York springs forward on Sun 2027-03-14 and falls back on Sun 2027-11-07.
+    const nySpringIcs = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:ny-spring-dst",
+      "DTSTART;TZID=America/New_York:20270308T090000",
+      "DTEND;TZID=America/New_York:20270308T100000",
+      "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4",
+      "SUMMARY:NYC Monday Standup",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    // Viewed from UTC: Mar 8 is 14:00 UTC (EST), Mar 15/22/29 are 13:00 UTC (EDT)!
+    withTimeZone("UTC", () => {
+      const [ev] = parseIcsEvents(nySpringIcs);
+      expect(ev).toBeTruthy();
+      if (!ev) return;
+      const occs = expandIcsEventOccurrences(ev, "2027-03-01", "2027-04-05");
+      expect(
+        occs.map((o) => ({
+          dateKey: o.dateKey,
+          start: o.startTimeLabel,
+          end: o.endTimeLabel,
+          dur: o.durationMinutes,
+        })),
+      ).toEqual([
+        { dateKey: "2027-03-08", start: "14:00", end: "15:00", dur: 60 },
+        { dateKey: "2027-03-15", start: "13:00", end: "14:00", dur: 60 },
+        { dateKey: "2027-03-22", start: "13:00", end: "14:00", dur: 60 },
+        { dateKey: "2027-03-29", start: "13:00", end: "14:00", dur: 60 },
+      ]);
+    });
+
+    // Viewed from Europe/London (UK springs forward Mar 28): 14:00 -> 13:00 -> 13:00 -> 14:00!
+    withTimeZone("Europe/London", () => {
+      const [ev] = parseIcsEvents(nySpringIcs);
+      expect(ev).toBeTruthy();
+      if (!ev) return;
+      const occs = expandIcsEventOccurrences(ev, "2027-03-01", "2027-04-05");
+      expect(occs.map((o) => `${o.dateKey} ${o.startTimeLabel}-${o.endTimeLabel}`)).toEqual([
+        "2027-03-08 14:00-15:00",
+        "2027-03-15 13:00-14:00",
+        "2027-03-22 13:00-14:00",
+        "2027-03-29 14:00-15:00",
+      ]);
+    });
+
+    // Viewed from America/New_York with a UTC recurring event (14:00Z = 09:00 EST -> 10:00 EDT)
+    const utcSpringIcs = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:utc-spring-dst",
+      "DTSTART:20270308T140000Z",
+      "DURATION:PT1H",
+      "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=2",
+      "SUMMARY:UTC Ops Call",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    withTimeZone("America/New_York", () => {
+      const [ev] = parseIcsEvents(utcSpringIcs);
+      expect(ev).toBeTruthy();
+      if (!ev) return;
+      const occs = expandIcsEventOccurrences(ev, "2027-03-01", "2027-03-31");
+      expect(
+        occs.map((o) => ({
+          dateKey: o.dateKey,
+          start: o.startTimeLabel,
+          end: o.endTimeLabel,
+          dur: o.durationMinutes,
+        })),
+      ).toEqual([
+        { dateKey: "2027-03-08", start: "09:00", end: "10:00", dur: 60 },
+        { dateKey: "2027-03-15", start: "10:00", end: "11:00", dur: 60 },
+      ]);
+    });
+
+    // Fall-back in America/New_York (Nov 7, 2027) viewed from UTC: 13:00 EDT -> 14:00 EST
+    const nyFallIcs = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "BEGIN:VEVENT",
+      "UID:ny-fall-dst",
+      "DTSTART;TZID=America/New_York:20271101T090000",
+      "DTEND;TZID=America/New_York:20271101T100000",
+      "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=2",
+      "SUMMARY:NYC Fall Standup",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    withTimeZone("UTC", () => {
+      const [ev] = parseIcsEvents(nyFallIcs);
+      expect(ev).toBeTruthy();
+      if (!ev) return;
+      const occs = expandIcsEventOccurrences(ev, "2027-11-01", "2027-11-15");
+      expect(
+        occs.map((o) => ({
+          dateKey: o.dateKey,
+          start: o.startTimeLabel,
+          end: o.endTimeLabel,
+          dur: o.durationMinutes,
+        })),
+      ).toEqual([
+        { dateKey: "2027-11-01", start: "13:00", end: "14:00", dur: 60 },
+        { dateKey: "2027-11-08", start: "14:00", end: "15:00", dur: 60 },
+      ]);
+    });
   });
 });
