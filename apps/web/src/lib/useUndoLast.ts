@@ -137,6 +137,9 @@ export function useUndoLast(
           skipped: result.skipped,
           keptCreated: result.keptCreated,
         });
+        if (norm.undoneCount === 0 && !skipped.current.undoKeys.includes(result.targetKey)) {
+          skipped.current.undoKeys.push(result.targetKey);
+        }
         if (norm.isPartial) {
           const message = describeBatchUndoOutcome(norm);
           const batchId = result.batchId;

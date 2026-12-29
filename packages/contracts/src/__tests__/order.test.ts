@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { OrderKeySchema } from "../index.ts";
-import { generateOrderKeyBetween, generateOrderKeysBetween } from "../order.ts";
+import {
+  generateOrderKeyBetween,
+  generateOrderKeysBetween,
+  isValidOrderKey,
+  MAX_ORDER_KEY_LENGTH,
+} from "../order.ts";
 
 describe("order keys", () => {
   it("keeps keys short across 1,000 and 100,000 sequential appends", () => {
@@ -158,12 +163,88 @@ describe("order keys", () => {
     expect(() => generateOrderKeyBetween("a1", "a10")).toThrow();
   });
 
-  it("validates OrderKeySchema by alphabet without a 64-character cap", () => {
+  it("validates OrderKeySchema and isValidOrderKey strictly while allowing up to 1024 chars", () => {
     const longKey = `a${"z".repeat(120)}V`;
-    expect(OrderKeySchema.safeParse(longKey).success).toBe(true);
-    expect(OrderKeySchema.safeParse("b00").success).toBe(true);
-    expect(OrderKeySchema.safeParse("").success).toBe(false);
-    expect(OrderKeySchema.safeParse("a-1").success).toBe(false);
-    expect(OrderKeySchema.safeParse("a 1").success).toBe(false);
+    const maxLenKey = `a${"z".repeat(MAX_ORDER_KEY_LENGTH - 2)}V`;
+    const overMaxLenKey = `a${"z".repeat(MAX_ORDER_KEY_LENGTH - 1)}V`;
+
+    for (const valid of [
+      "a0",
+      "aV",
+      "az",
+      "a0V",
+      "a0000V",
+      "b00",
+      "b10",
+      "bzz",
+      "b00V",
+      "c000",
+      "Z0",
+      "Zz",
+      "Y00",
+      "Y10",
+      `A${"0".repeat(25)}1`,
+      `A${"0".repeat(26)}V`,
+      `z${"0".repeat(26)}`,
+      longKey,
+      maxLenKey,
+    ]) {
+      expect(isValidOrderKey(valid), valid).toBe(true);
+      expect(OrderKeySchema.safeParse(valid).success, valid).toBe(true);
+    }
+
+    for (const invalid of [
+      "",
+      "0",
+      "00",
+      "000",
+      "10",
+      "a",
+      "b",
+      "b0",
+      "b1",
+      "a00",
+      "a10",
+      "aV0",
+      "b000",
+      "c0000",
+      "Z00",
+      "Z10",
+      "Y000",
+      `A${"0".repeat(26)}`,
+      "a-1",
+      "a 1",
+      overMaxLenKey,
+    ]) {
+      expect(isValidOrderKey(invalid), invalid).toBe(false);
+      expect(OrderKeySchema.safeParse(invalid).success, invalid).toBe(false);
+    }
+  });
+
+  it("ensures every generated key satisfies isValidOrderKey and admits valid midpoints", () => {
+    const generated: string[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 300; i += 1) {
+      cursor = generateOrderKeyBetween(cursor, null);
+      generated.push(cursor);
+    }
+    let head = generated[0] as string;
+    for (let i = 0; i < 300; i += 1) {
+      head = generateOrderKeyBetween(null, head);
+      generated.unshift(head);
+    }
+    const dense = generateOrderKeysBetween("aV", "aW", 150);
+    const extremeLow = generateOrderKeyBetween(null, `A${"0".repeat(25)}1`);
+    const extremeHigh = generateOrderKeyBetween(`z${"z".repeat(26)}`, null);
+
+    for (const key of [...generated, ...dense, extremeLow, extremeHigh]) {
+      expect(isValidOrderKey(key), key).toBe(true);
+      expect(OrderKeySchema.safeParse(key).success, key).toBe(true);
+    }
+    for (let i = 1; i < generated.length; i += 1) {
+      const mid = generateOrderKeyBetween(generated[i - 1] as string, generated[i] as string);
+      expect(isValidOrderKey(mid)).toBe(true);
+      expect(mid > (generated[i - 1] as string) && mid < (generated[i] as string)).toBe(true);
+    }
   });
 });

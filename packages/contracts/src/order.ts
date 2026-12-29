@@ -29,6 +29,9 @@ const LOWER_Z = "z".charCodeAt(0);
 
 const SMALLEST_INTEGER = `A${MIN_CHAR.repeat(26)}`;
 
+export const MAX_ORDER_KEY_LENGTH = 1024;
+const ORDER_KEY_RE = /^[0-9A-Za-z]+$/;
+
 function charIndex(ch: string): number {
   const idx = DIGITS.indexOf(ch);
   if (idx === -1) {
@@ -69,6 +72,23 @@ function parseStandardKey(key: string): { intPart: string; fracPart: string } | 
     return null;
   }
   return { intPart, fracPart };
+}
+
+/**
+ * Whether `key` is a valid variable-length fractional-index order key:
+ * - 1..1024 base-62 digits (`0-9`, `A-Z`, `a-z`)
+ * - conforms to the length-prefixed integer + optional fractional grammar
+ *   (accepts valid integer keys like `"a0"`, `"b00"`, `"Z0"`, `"Y00"`, while rejecting
+ *   all-zero keys like `"0"`, trailing-zero fractional keys like `"a10"` / `"b000"`,
+ *   truncated prefixes like `"a"` / `"b0"`, and the open lower sentinel `A000...0`).
+ *
+ * Any two keys `a < b` that pass `isValidOrderKey` are guaranteed to admit a midpoint
+ * under `generateOrderKeyBetween(a, b)`, `(null, a)`, and `(b, null)`.
+ */
+export function isValidOrderKey(key: string): boolean {
+  if (key.length === 0 || key.length > MAX_ORDER_KEY_LENGTH) return false;
+  if (!ORDER_KEY_RE.test(key)) return false;
+  return parseStandardKey(key) !== null;
 }
 
 function incrementInteger(intPart: string): string | null {

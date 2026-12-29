@@ -1,4 +1,9 @@
-import { generateOrderKeyBetween, type Item, shiftDateKey } from "@b4work/contracts";
+import {
+  generateOrderKeyBetween,
+  type Item,
+  isValidOrderKey,
+  shiftDateKey,
+} from "@b4work/contracts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { B4WorkError } from "./errors.ts";
 import { safeJsonParse } from "./mappers.ts";
@@ -177,18 +182,20 @@ interface OrderedTargetEntry {
 function safeOrderKeyBetween(lo: string | null, hi: string | null, fallback: string): string {
   try {
     const key = generateOrderKeyBetween(lo, hi);
-    if (key.length > 0 && key.length <= MAX_ORDER_KEY_LEN) return key;
+    if (key.length > 0 && key.length <= MAX_ORDER_KEY_LEN && isValidOrderKey(key)) return key;
   } catch {
     // Fall through if an existing bucket contained a malformed legacy key
   }
   try {
     const after =
       lo !== null ? generateOrderKeyBetween(lo, null) : generateOrderKeyBetween(null, hi);
-    if (after.length > 0 && after.length <= MAX_ORDER_KEY_LEN) return after;
+    if (after.length > 0 && after.length <= MAX_ORDER_KEY_LEN && isValidOrderKey(after)) {
+      return after;
+    }
   } catch {
     // Fall through to fallback
   }
-  return fallback;
+  return isValidOrderKey(fallback) ? fallback : generateOrderKeyBetween(null, null);
 }
 
 function findStrictlyGreaterPos(
@@ -240,12 +247,13 @@ function computeNextDayOrderPosition(
   }
 
   // Case 1: No same-source-day peers exist on the target day yet.
+  const canReuseSourcePos = isValidOrderKey(sourcePos);
   if (prevPeerIdx === -1 && nextPeerIdx === existingEntries.length) {
     if (existingEntries.length === 0) {
-      return sourcePos;
+      return canReuseSourcePos ? sourcePos : generateOrderKeyBetween(null, null);
     }
     const allCarriedRecurring = existingEntries.every((e) => e.spawnedFromItemId !== null);
-    if (allCarriedRecurring && !takenPositions.has(sourcePos)) {
+    if (canReuseSourcePos && allCarriedRecurring && !takenPositions.has(sourcePos)) {
       return sourcePos;
     }
     const lastPos = (existingEntries[existingEntries.length - 1] as OrderedTargetEntry).targetPos;
@@ -269,7 +277,12 @@ function computeNextDayOrderPosition(
   if (peerLoIdx !== -1 && peerHiIdx !== -1) {
     const prevPeerPos = (existingEntries[peerLoIdx] as OrderedTargetEntry).targetPos;
     const nextPeerPos = (existingEntries[peerHiIdx] as OrderedTargetEntry).targetPos;
-    if (sourcePos > prevPeerPos && sourcePos < nextPeerPos && !takenPositions.has(sourcePos)) {
+    if (
+      canReuseSourcePos &&
+      sourcePos > prevPeerPos &&
+      sourcePos < nextPeerPos &&
+      !takenPositions.has(sourcePos)
+    ) {
       return sourcePos;
     }
     lo = (existingEntries[peerHiIdx - 1] as OrderedTargetEntry).targetPos;
@@ -282,6 +295,7 @@ function computeNextDayOrderPosition(
       .slice(0, peerHiIdx)
       .every((e) => e.spawnedFromItemId !== null);
     if (
+      canReuseSourcePos &&
       sourcePos < nextPeerPos &&
       !takenPositions.has(sourcePos) &&
       (beforeNext === null || onlyCarriedBefore || sourcePos > beforeNext.targetPos)
@@ -300,6 +314,7 @@ function computeNextDayOrderPosition(
       .slice(peerLoIdx + 1)
       .every((e) => e.spawnedFromItemId !== null);
     if (
+      canReuseSourcePos &&
       sourcePos > prevPeerPos &&
       !takenPositions.has(sourcePos) &&
       (afterPrev === null || onlyCarriedAfter || sourcePos < afterPrev.targetPos)

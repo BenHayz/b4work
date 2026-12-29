@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isValidOrderKey } from "@b4work/contracts";
 import {
   describeItemsDueAfterTarget,
   describeProjectProgress,
@@ -406,5 +407,89 @@ describe("project target dates, all-projects overview, and quiet projects (#120)
       "Zebra project",
       "Alpha project",
     ]);
+  });
+
+  it("counts doneLast7Days accurately for project Spaces and Space Projects (and respects agentSpaceScope)", () => {
+    const { space: renovation } = core.createSpace({
+      name: "Renovation",
+      template: "project",
+    });
+    const { space: closedSpace } = core.createSpace({
+      name: "Private work",
+      template: "project",
+    });
+    core.setModuleConfig("agents", { spaceId: closedSpace.id, enabled: false });
+
+    const kitchenProj = core.createProject({ spaceId: renovation.id, name: "Kitchen remodel" });
+
+    // Items finished within the last 7 days (2026-12-20..2026-12-26)
+    const spaceDoneToday = core.createItem({ spaceId: renovation.id, title: "Order paint" });
+    core.updateItem(spaceDoneToday.id, { completedAt: at("2026-12-26").toISOString() });
+
+    const projDoneToday = core.createItem({
+      spaceId: renovation.id,
+      projectId: kitchenProj.id,
+      title: "Install sink",
+    });
+    core.updateItem(projDoneToday.id, { completedAt: at("2026-12-26").toISOString() });
+
+    const projDoneEdge = core.createItem({
+      spaceId: renovation.id,
+      projectId: kitchenProj.id,
+      title: "Measure counter",
+    });
+    core.updateItem(projDoneEdge.id, { completedAt: at("2026-12-20").toISOString() });
+
+    // Item finished 8 days ago (2026-12-18) must NOT count in doneLast7Days
+    const projDoneOld = core.createItem({
+      spaceId: renovation.id,
+      projectId: kitchenProj.id,
+      title: "Old sketch",
+    });
+    core.updateItem(projDoneOld.id, { completedAt: at("2026-12-18").toISOString() });
+
+    // Completed item in a closed Space
+    const closedDone = core.createItem({ spaceId: closedSpace.id, title: "Private task" });
+    core.updateItem(closedDone.id, { completedAt: at("2026-12-26").toISOString() });
+
+    // Sample project completions never inflate doneLast7Days
+    core.addSample();
+
+    const overview = core.listProjectsOverview({ dateKey: "2026-12-26" });
+    const renovationRow = overview.find((p) => !p.project && p.space.id === renovation.id);
+    const kitchenRow = overview.find((p) => p.project?.id === kitchenProj.id);
+    const closedRow = overview.find((p) => !p.project && p.space.id === closedSpace.id);
+
+    expect(renovationRow?.doneLast7Days).toBe(3);
+    expect(kitchenRow?.doneLast7Days).toBe(2);
+    expect(closedRow?.doneLast7Days).toBe(1);
+
+    // Scoped agent sees Renovation & Kitchen remodel counts accurately and never sees Private work
+    const scopedOverview = core.listProjectsOverview({
+      dateKey: "2026-12-26",
+      agentSpaceScope: core.getAgentAccess().scope,
+    });
+    expect(
+      scopedOverview.find((p) => !p.project && p.space.id === renovation.id)?.doneLast7Days,
+    ).toBe(3);
+    expect(scopedOverview.find((p) => p.project?.id === kitchenProj.id)?.doneLast7Days).toBe(2);
+    expect(scopedOverview.some((p) => p.space.id === closedSpace.id)).toBe(false);
+  });
+
+  it("rejects invalid project order keys and rebalances corrupted legacy positions cleanly", () => {
+    const { space } = core.createSpace({ name: "Orders", template: "project" });
+    const first = core.createProject({ spaceId: space.id, name: "Alpha" });
+
+    expect(() => core.createProject({ spaceId: space.id, name: "Zero", position: "0" })).toThrow(
+      /Invalid order key/,
+    );
+    expect(() => core.updateProject(first.id, { position: "a10" })).toThrow(/Invalid order key/);
+
+    core.conn.db.prepare("UPDATE projects SET position = '~' WHERE id = ?").run(first.id);
+    const second = core.createProject({ spaceId: space.id, name: "Beta" });
+    expect(isValidOrderKey(second.position)).toBe(true);
+    const listed = core.listProjects(space.id);
+    expect(listed.map((p) => p.name)).toEqual(["Alpha", "Beta"]);
+    expect(listed.every((p) => isValidOrderKey(p.position))).toBe(true);
   });
 });
