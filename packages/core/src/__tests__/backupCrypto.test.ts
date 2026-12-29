@@ -28,8 +28,14 @@ import {
   getBackupKeyPath,
   inspectBackupFileMeta,
   inspectBackupKeyFilePermissions,
+  MIN_ENCRYPTED_FILE_BYTES,
+  MIN_VALID_BACKUP_HEADER_LINE_BYTES,
+  MIN_VALID_FILE_HEADER_LINE_BYTES,
+  minEncryptedAttachmentSize,
+  minEncryptedBackupSize,
   parseEncryptedHeaderBuffer,
   readBackupKeyFile,
+  serializeHeaderLine,
   toWorkerEncryptionMaterial,
   validateBackupPassword,
   writeBackupKeyFile,
@@ -525,5 +531,79 @@ describe("backupCrypto low-level chunking, AAD binding, header parsing, key file
       decryptAttachmentIntoDirAsync(encWrongHash, outDir2, resolveKey),
     ).rejects.toMatchObject({ name: "BackupCryptoError", reason: "TAMPERED" });
     expect(readdirSync(outDir2)).toEqual([]);
+  });
+
+  it("derives exact minimum v1 header sizes directly from serializeHeaderLine and rejects GCM-tag-truncated files", async () => {
+    const minFileHeader = serializeHeaderLine({
+      n: 1024,
+      r: 1,
+      p: 1,
+      salt: Buffer.alloc(32).toString("base64"),
+      nonce: Buffer.alloc(16).toString("base64"),
+      chunkSize: 1024,
+      kind: "file",
+      appVersion: "",
+      keyId: "0".repeat(16),
+    }).lineBytes.byteLength;
+    const minBackupHeaderWithMac = serializeHeaderLine({
+      n: 1024,
+      r: 1,
+      p: 1,
+      salt: Buffer.alloc(32).toString("base64"),
+      nonce: Buffer.alloc(16).toString("base64"),
+      chunkSize: 1024,
+      kind: "backup",
+      appVersion: "",
+      keyId: "0".repeat(16),
+      contentMac: "0".repeat(32),
+    }).lineBytes.byteLength;
+
+    expect(MIN_VALID_FILE_HEADER_LINE_BYTES).toBe(minFileHeader);
+    expect(MIN_VALID_BACKUP_HEADER_LINE_BYTES).toBe(minBackupHeaderWithMac);
+    expect(MIN_VALID_FILE_HEADER_LINE_BYTES).toBeGreaterThanOrEqual(248);
+    expect(MIN_VALID_BACKUP_HEADER_LINE_BYTES).toBeGreaterThanOrEqual(298);
+    expect(MIN_ENCRYPTED_FILE_BYTES).toBe(minFileHeader + CHUNK_OVERHEAD_BYTES);
+
+    // Real default-parameter encrypted attachment & backup: truncating the 16-byte GCM tag
+    // MUST fall strictly below minEncryptedAttachmentSize / minEncryptedBackupSize!
+    const root = makeTempDir();
+    const keyRecord = await createBackupKeyRecord("min-header-bounds-password", { n: 32_768 });
+    const material = toWorkerEncryptionMaterial(keyRecord, "1.8.0");
+    const content = makePatternBuffer(512, 42);
+    const storedName = storedNameForContent(content, ".txt");
+    const srcAtt = join(root, storedName);
+    const encAtt = join(root, "att.b4work-enc");
+    writeFileSync(srcAtt, content);
+    const attMeta = await encryptAttachmentFileChunkedAtomicAsync(
+      srcAtt,
+      storedName,
+      encAtt,
+      material,
+    );
+    expect(attMeta.totalBytes).toBeGreaterThanOrEqual(
+      minEncryptedAttachmentSize(storedName, content.byteLength),
+    );
+    expect(attMeta.totalBytes - 16).toBeLessThan(
+      minEncryptedAttachmentSize(storedName, content.byteLength),
+    );
+
+    const encBackup = join(root, "b4work-2026-12-28-100000.sqlite.enc");
+    const backupMeta = await encryptBackupFileChunkedAtomicAsync(srcAtt, encBackup, material, {
+      contentMac: "a".repeat(32),
+    });
+    expect(backupMeta.totalBytes).toBeGreaterThanOrEqual(
+      minEncryptedBackupSize(content.byteLength),
+    );
+    expect(backupMeta.totalBytes - 16).toBeLessThan(minEncryptedBackupSize(content.byteLength));
+
+    // Non-hydrating inspectBackupFileMeta flags files shorter than MIN_ENCRYPTED_FILE_BYTES as invalid
+    expect(
+      inspectBackupFileMeta(
+        encBackup,
+        MIN_ENCRYPTED_FILE_BYTES - 1,
+        "b4work-2026-12-28-100000.sqlite.enc",
+        false,
+      ),
+    ).toEqual({ encrypted: true, invalidReason: "invalid" });
   });
 });

@@ -118,13 +118,71 @@ function hasControlCharacter(line: string): boolean {
 
 const ADDRESS = "[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+";
 const BARE_ADDRESS = new RegExp(`^(${ADDRESS})$`);
-/** `<address>`, after a quoted name or a name without characters that mean something in addresses. */
-const NAMED_ADDRESS = new RegExp(`^(?:"[^"\\\\]*"\\s*|[^"\\\\<>@,;:()[\\]]*)<(${ADDRESS})>$`);
+/** RFC 2047 encoded-word token (`=?charset?Q|B?text?=`), forbidding angle-addr and quote delimiters. */
+const RFC2047_WORD_STICKY = /=\?[A-Za-z0-9._*-]+\?[bBqQ]\?[^?\s<>\\"]+\?=/y;
+const UNQUOTED_DISPLAY_FORBIDDEN = /["\\<>@,;:()[\]\s]/;
+const PLAIN_DOMAIN_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+const HEADER_FROM_PREFIX_RE = /(?:^|[\s;])header\.from\s*=\s*$/i;
+
+function isValidDisplayName(display: string): boolean {
+  let i = 0;
+  while (i < display.length) {
+    const ch = display.charAt(i);
+    if (ch === " " || ch === "\t") {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      let closed = false;
+      while (i < display.length) {
+        const inner = display.charAt(i);
+        if (inner === "\\") {
+          if (i + 1 >= display.length) return false;
+          i += 2;
+        } else if (inner === '"') {
+          i += 1;
+          closed = true;
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      if (!closed) return false;
+      if (i < display.length && display.charAt(i) !== " " && display.charAt(i) !== "\t") {
+        return false;
+      }
+      continue;
+    }
+    if (display.startsWith("=?", i)) {
+      RFC2047_WORD_STICKY.lastIndex = i;
+      if (!RFC2047_WORD_STICKY.test(display)) return false;
+      i = RFC2047_WORD_STICKY.lastIndex;
+      if (i < display.length && display.charAt(i) !== " " && display.charAt(i) !== "\t") {
+        return false;
+      }
+      continue;
+    }
+    if (UNQUOTED_DISPLAY_FORBIDDEN.test(ch)) return false;
+    while (i < display.length && !UNQUOTED_DISPLAY_FORBIDDEN.test(display.charAt(i))) {
+      i += 1;
+    }
+  }
+  return true;
+}
 
 function readFromAddress(value: string): string | null {
   if (value.length > MAX_HEADER_LEN) return null;
-  const match = BARE_ADDRESS.exec(value) ?? NAMED_ADDRESS.exec(value);
-  return match?.[1]?.toLowerCase() ?? null;
+  const bare = BARE_ADDRESS.exec(value);
+  if (bare?.[1]) return bare[1].toLowerCase();
+  if (!value.endsWith(">")) return null;
+  const openAngle = value.lastIndexOf("<");
+  if (openAngle === -1) return null;
+  const address = value.slice(openAngle + 1, -1);
+  if (!BARE_ADDRESS.test(address)) return null;
+  const display = value.slice(0, openAngle);
+  if (!isValidDisplayName(display)) return null;
+  return address.toLowerCase();
 }
 
 /** Whether one of these To and Cc lines names the mailbox. */
@@ -197,8 +255,20 @@ function readAuthResults(value: string): AuthResults | null {
     const text = result.trim();
     if (text === "" || text.toLowerCase() === "none") continue;
     const [check = "", ...properties] = text.replace(/\s*=\s*/g, "=").split(/\s+/);
-    const [method = "", verdict = ""] = check.toLowerCase().split("=");
-    if (!/^[a-z0-9-]+(?:\/\d+)?$/.test(method) || !/^[a-z]+$/.test(verdict)) return null;
+    const eqIdx = check.indexOf("=");
+    if (eqIdx === -1) return null;
+    const method = check.slice(0, eqIdx).toLowerCase();
+    const verdict = check.slice(eqIdx + 1).toLowerCase();
+    const isStandardMethod = /^[a-z0-9-]+(?:\/\d+)?$/.test(method);
+    const isDottedExtensionMethod =
+      !isStandardMethod && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(method);
+    if (isStandardMethod) {
+      if (!/^[a-z]+$/.test(verdict)) return null;
+    } else if (isDottedExtensionMethod) {
+      if (!/^(?:[a-z0-9_.-]+|"")$/.test(verdict)) return null;
+    } else {
+      return null;
+    }
     if (method === "spf") spfResults += 1;
     if (method !== "dmarc") continue;
     // One result, about one domain. Two would mean that one of them isn't the server's own.
@@ -206,7 +276,11 @@ function readAuthResults(value: string): AuthResults | null {
     if (dmarc || domains.length !== 1 || properties.some((p) => /^(?:smtp|body)\./i.test(p))) {
       return null;
     }
-    dmarc = { verdict, domain: (domains[0] ?? "").slice("header.from=".length).toLowerCase() };
+    const rawDomain = (domains[0] ?? "").slice("header.from=".length);
+    const domain = (
+      /^"([a-z0-9-]+(?:\.[a-z0-9-]+)+)"$/i.exec(rawDomain)?.[1] ?? rawDomain
+    ).toLowerCase();
+    dmarc = { verdict, domain };
   }
   return spfResults > 1 ? null : { server, dmarc };
 }
@@ -216,15 +290,27 @@ function dropCommentsAndQuotes(value: string): string | null {
   let plain = "";
   let depth = 0;
   let quoted = false;
+  let quotedBuf = "";
+  let preserveQuotedDomain = false;
   for (const char of value) {
     if (char === "\\") return null;
     if (char === '"') {
       if (depth > 0) return null;
-      quoted = !quoted;
-      // Keeps quoted text from joining what is around it
-      plain += '"';
+      if (!quoted) {
+        quoted = true;
+        quotedBuf = "";
+        preserveQuotedDomain = HEADER_FROM_PREFIX_RE.test(plain);
+      } else {
+        quoted = false;
+        // Keeps quoted text from joining what is around it; preserve strictly domain-only
+        // `header.from="example.com"` values (RFC 8601) while dropping all other quoted text.
+        plain += preserveQuotedDomain && PLAIN_DOMAIN_RE.test(quotedBuf) ? `"${quotedBuf}"` : '""';
+        quotedBuf = "";
+        preserveQuotedDomain = false;
+      }
     } else if (quoted) {
-      if (char === ";" || char === "(" || char === ")") return null;
+      if (char === ";") return null;
+      quotedBuf += char;
     } else if (char === "(") {
       depth += 1;
     } else if (char === ")") {

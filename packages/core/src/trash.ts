@@ -1809,9 +1809,24 @@ export function purgeFromTrash(
 
         const focusRows = ctx.conn.db
           .prepare(
-            "SELECT id, label, note FROM focus_sessions WHERE item_id IN (SELECT value FROM json_each(?))",
+            "SELECT id, label, note, status, deleted_at FROM focus_sessions WHERE item_id IN (SELECT value FROM json_each(?))",
           )
-          .all(itemIdsJson) as Array<{ id: string; label: string; note: string }>;
+          .all(itemIdsJson) as Array<{
+          id: string;
+          label: string;
+          note: string;
+          status: string;
+          deleted_at: string | null;
+        }>;
+        const activeFocus = focusRows.find(
+          (f) => f.deleted_at === null && (f.status === "running" || f.status === "paused"),
+        );
+        if (activeFocus) {
+          throw new B4WorkError(
+            "CONFLICT",
+            `A focus timer ("${activeFocus.label}") is still linked to this item. Stop or finish it before deleting for good.`,
+          );
+        }
         const focusIds = focusRows.map((f) => f.id);
         for (const f of focusRows) {
           extractStoredFileNames(f.label, candidateFiles);
@@ -2172,14 +2187,31 @@ export function purgeFromTrash(
           itemIds.length > 0
             ? ctx.conn.db
                 .prepare(
-                  `SELECT id, label, note FROM focus_sessions
+                  `SELECT id, label, note, status, deleted_at FROM focus_sessions
                    WHERE space_id = ? OR item_id IN (SELECT value FROM json_each(?))`,
                 )
                 .all(space.id, itemIdsJson)
             : ctx.conn.db
-                .prepare("SELECT id, label, note FROM focus_sessions WHERE space_id = ?")
+                .prepare(
+                  "SELECT id, label, note, status, deleted_at FROM focus_sessions WHERE space_id = ?",
+                )
                 .all(space.id)
-        ) as Array<{ id: string; label: string; note: string }>;
+        ) as Array<{
+          id: string;
+          label: string;
+          note: string;
+          status: string;
+          deleted_at: string | null;
+        }>;
+        const activeFocus = focusRows.find(
+          (f) => f.deleted_at === null && (f.status === "running" || f.status === "paused"),
+        );
+        if (activeFocus) {
+          throw new B4WorkError(
+            "CONFLICT",
+            `A focus timer ("${activeFocus.label}") is still linked to this Space. Stop or finish it before deleting for good.`,
+          );
+        }
         const focusIds = focusRows.map((r) => r.id);
         for (const r of focusRows) {
           extractStoredFileNames(r.label, candidateFiles);
