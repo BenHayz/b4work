@@ -212,10 +212,9 @@ describe("the links of an item", () => {
     const item = await addItem("Buy ovens", { meta: { links, color: "red" } });
     await openPanel(item.id);
     expect(entries("Links")).toEqual(["https://example.com/plan"]);
-    const added = { id: "b", url: "https://example.com/offer", title: "Offer", kind: "doc" };
     await server.asAgent("codex", "POST", "/api/commands/items.update", {
       id: item.id,
-      meta: { links: [...links, added], color: "red" },
+      addLinks: [{ url: "https://example.com/offer", title: "Offer", kind: "doc" }],
     });
     pickLinkAction("https://example.com/plan", "Remove");
     await waitFor(() => expect(entries("Links")).toEqual(["Offer"]));
