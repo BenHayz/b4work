@@ -76,7 +76,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(38);
+      expect(liveMigs).toBe(39);
       // Verify core:28 added projects table and items.project_id cleanly
       expect(
         core.conn.db
@@ -260,7 +260,7 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(38);
+      expect(liveMigs).toBe(39);
       // Verify core:28 added projects table and items.project_id cleanly
       expect(
         core.conn.db
