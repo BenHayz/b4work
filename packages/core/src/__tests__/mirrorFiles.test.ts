@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -7,6 +8,7 @@ import {
   rmSync,
   symlinkSync,
   truncateSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,8 +16,10 @@ import { dirname, join } from "node:path";
 import { MAX_FILE_BYTES } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
+import { B4WorkError } from "../errors.ts";
 import { addFile, findFile } from "../files.ts";
 import { exportVaultMirror, importVaultMirror } from "../mirror.ts";
+import { FolderFiles, isSafeVaultRelPath, readVaultFileBytesSafe } from "../mirrorFiles.ts";
 
 describe("Files in the Markdown folder", () => {
   let dir: string;
@@ -286,5 +290,86 @@ describe("Files in the Markdown folder", () => {
     });
     expect(readdirSync(core.filesDir ?? "")).toEqual(before);
     expect(textOf(id)).toBe(`![Shot](${shot})`);
+  });
+
+  it("rejects backslash and hidden dotfile paths on all platforms", () => {
+    expect(isSafeVaultRelPath("Files/shot-12345678.png")).toBe(true);
+    expect(isSafeVaultRelPath("Pages/map (1).png")).toBe(true);
+    for (const unsafe of [
+      "",
+      ".git/config",
+      ".git\\config",
+      "sub\\.env",
+      "Pages\\sub\\.env",
+      "Pages\\image.png",
+      "..\\secret.png",
+      "../secret.png",
+      "Pages/.hidden/a.png",
+      "Pages//a.png",
+      "Pages/null\0.png",
+    ]) {
+      expect(isSafeVaultRelPath(unsafe), `expected unsafe path: ${unsafe}`).toBe(false);
+    }
+
+    const { id, note } = addPage("Backslash", "Text");
+    exportVaultMirror(core, folder);
+    write(".git/config", "[core]\n\trepositoryformatversion = 0");
+    write("Pages/sub/.env", "SECRET=1");
+    write("sub/.env", "SECRET=2");
+    const refs = [
+      "[a](.git\\config)",
+      "[b](sub\\.env)",
+      "[c](sub%5C.env)",
+      "[d](../.git%5Cconfig)",
+      "![[sub\\.env]]",
+      "![[.git\\config]]",
+    ].join("\n\n");
+    change(note, "Text", refs);
+    expect(importVaultMirror(core, folder)).toMatchObject({ pagesUpdated: 1, filesAdded: 0 });
+    expect(textOf(id)).toBe(refs);
+  });
+
+  it("uses O_NOFOLLOW + fstatSync in readVaultFileBytesSafe and blocks symlink-swap TOCTOU, FIFOs, and oversized files", () => {
+    exportVaultMirror(core, folder);
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]);
+    mkdirSync(inFolder("Pages"), { recursive: true });
+    writeFileSync(inFolder("Pages/pic.png"), pngBytes);
+
+    // Regular binary file with NUL bytes reads cleanly
+    const read = readVaultFileBytesSafe(folder, "Pages/pic.png");
+    expect(read.content.equals(pngBytes)).toBe(true);
+    expect(read.size).toBe(pngBytes.length);
+
+    // Rejects backslash/dotfile/oversized/directory paths
+    expect(() => readVaultFileBytesSafe(folder, "sub\\.env")).toThrow(B4WorkError);
+    expect(() => readVaultFileBytesSafe(folder, ".git/config")).toThrow(B4WorkError);
+    expect(() => readVaultFileBytesSafe(folder, "Pages")).toThrow(/not a regular file/);
+    expect(() => readVaultFileBytesSafe(folder, "Pages/pic.png", 4)).toThrow(/exceeds/);
+
+    if (process.platform !== "win32") {
+      // Rejects live symlink, dangling symlink, and symlinked parent
+      writeFileSync(join(dir, "outside-secret.png"), "top-secret");
+      symlinkSync(join(dir, "outside-secret.png"), inFolder("Pages/link.png"));
+      symlinkSync(join(dir, "missing-secret.png"), inFolder("Pages/dangling.png"));
+      symlinkSync(dir, inFolder("linked-dir"));
+      expect(() => readVaultFileBytesSafe(folder, "Pages/link.png")).toThrow(/symbolic link/);
+      expect(() => readVaultFileBytesSafe(folder, "Pages/dangling.png")).toThrow(/symbolic link/);
+      expect(() => readVaultFileBytesSafe(folder, "linked-dir/outside-secret.png")).toThrow(
+        /symbolic link/,
+      );
+
+      // Rejects POSIX FIFO without hanging (O_NONBLOCK + fstatSync().isFile())
+      const fifoPath = inFolder("Pages/pipe.png");
+      execFileSync("mkfifo", [fifoPath]);
+      expect(() => readVaultFileBytesSafe(folder, "Pages/pipe.png")).toThrow(/not a regular file/);
+
+      // Symlink-swap TOCTOU between fromFolder (#look) and keepFilesOf: refused via O_NOFOLLOW!
+      const files = new FolderFiles(core, folder, { known: {}, dryRun: false });
+      const converted = files.fromFolder("![Pic](pic.png)", "Pages/note.md", "");
+      expect(converted).toMatch(/^!\[Pic\]\(\/files\/[0-9a-f]{32}\/pic\.png\)$/);
+      unlinkSync(inFolder("Pages/pic.png"));
+      symlinkSync(join(dir, "outside-secret.png"), inFolder("Pages/pic.png"));
+      expect(() => files.keepFilesOf(converted)).toThrow(/symbolic link/);
+    }
   });
 });

@@ -51,14 +51,15 @@ const MAX_NEW_MIRROR_PAGES = 500;
 const MAX_MIRROR_DEPTH = 8;
 const MAX_MIRROR_FILES = 5000;
 const EXPLICIT_ENTITY_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CURRENT_FM_VERSION = 6 as const;
 
 interface MirrorManifestEntry {
   id: string;
   entityType: "page" | "item";
   dbVersion: number;
   sha256: string;
-  /** v2 adds due_at & waiting_note; v3 adds estimate_min & day_slot; v4 adds b4work_links; v5 adds b4work_project; omitted on older manifests so upgrades never wipe newer fields! */
-  fmVersion?: 2 | 3 | 4 | 5;
+  /** v2 adds due_at & waiting_note; v3 adds estimate_min & day_slot; v4 adds b4work_links; v5 adds b4work_project; v6 adds start_time; omitted on older manifests so upgrades never wipe newer fields! */
+  fmVersion?: 2 | 3 | 4 | 5 | 6;
 }
 
 interface MirrorManifest {
@@ -303,28 +304,23 @@ function loadKnownMirrorBaseline(
     if (existsSync(root)) {
       try {
         const full = assertInsideRoot(root, join(root, fromPosixPath(relPosix)));
-        if (existsSync(full)) {
-          const st = lstatSync(full);
-          if (!st.isSymbolicLink() && st.isFile()) {
-            diskExists = true;
-            if (status.kind === "active" && status.version === entry.dbVersion) {
-              const diskRaw = readMirrorFileSafe(root, full);
-              if (sha256Hex(diskRaw) === entry.sha256) {
-                const parsed = parseMirrorMarkdown(diskRaw);
-                if (parsed) {
-                  const fmTitle =
-                    typeof parsed.meta.title === "string" && parsed.meta.title.trim()
-                      ? parsed.meta.title.trim()
-                      : status.title;
-                  const bodyNorm = files.fromFolder(
-                    normalizeLf(parsed.body),
-                    relPosix,
-                    normalizeLf(status.body),
-                  );
-                  if (fmTitle !== status.title || bodyNorm !== normalizeLf(status.body)) {
-                    // File & manifest share this version number, yet text differs from our DB -> written by another B4Work!
-                    continue;
-                  }
+        const st = lstatSync(full, { throwIfNoEntry: false });
+        if (st && !st.isSymbolicLink() && st.isFile()) {
+          diskExists = true;
+          if (status.kind === "active" && status.version === entry.dbVersion) {
+            const diskRaw = readMirrorFileSafe(root, full);
+            if (sha256Hex(diskRaw) === entry.sha256) {
+              const parsed = parseMirrorMarkdown(diskRaw);
+              if (parsed) {
+                const fmTitle = readTitleFromFm(parsed.meta.title) ?? status.title;
+                const bodyNorm = files.fromFolder(
+                  normalizeLf(parsed.body),
+                  relPosix,
+                  normalizeLf(status.body),
+                );
+                if (fmTitle !== status.title || bodyNorm !== normalizeLf(status.body)) {
+                  // File & manifest share this version number, yet text differs from our DB -> written by another B4Work!
+                  continue;
                 }
               }
             }
@@ -472,8 +468,8 @@ function slugifyFileSegment(raw: string, fallback: string): string {
 
 function readManifest(root: string): MirrorManifest {
   const full = assertInsideRoot(root, join(root, MANIFEST_FILENAME));
-  if (!existsSync(full)) return emptyManifest();
-  const st = wrapFolderFsError(root, "read", () => lstatSync(full));
+  const st = wrapFolderFsError(root, "read", () => lstatSync(full, { throwIfNoEntry: false }));
+  if (!st) return emptyManifest();
   if (st.isSymbolicLink()) {
     throw new B4WorkError("VALIDATION", "Mirror manifest cannot be a symbolic link");
   }
@@ -506,6 +502,7 @@ const MANAGED_FM_KEYS = new Set([
   "status",
   "priority",
   "scheduled_for",
+  "start_time",
   "due_at",
   "estimate_min",
   "day_slot",
@@ -519,6 +516,7 @@ const MANAGED_FM_KEYS = new Set([
 
 const NULLABLE_SCALAR_FM_KEYS = new Set([
   "scheduled_for",
+  "start_time",
   "due_at",
   "estimate_min",
   "day_slot",
@@ -805,6 +803,382 @@ function parseYamlFlowStringList(raw: string, options?: { preserveHash?: boolean
   return items;
 }
 
+const BLOCK_SCALAR_HEADER_RE = /^([|>])(?:([+-])([1-9])?|([1-9])([+-])?)?(?:\s+#.*)?$/;
+
+function readTitleFromFm(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed || null;
+  }
+  if (typeof raw === "number" || typeof raw === "boolean") {
+    return String(raw);
+  }
+  return null;
+}
+
+function parseBlockScalarHeader(
+  rawVal: string,
+): { style: "|" | ">"; chomp: "" | "-" | "+"; explicitIndent: number | null } | null {
+  const m = BLOCK_SCALAR_HEADER_RE.exec(rawVal);
+  if (!m?.[1]) return null;
+  const style = m[1] as "|" | ">";
+  const chomp = (m[2] || m[5] || "") as "" | "-" | "+";
+  const indentStr = m[3] || m[4] || "";
+  const explicitIndent = indentStr ? Number.parseInt(indentStr, 10) : null;
+  return { style, chomp, explicitIndent };
+}
+
+function decodeYamlBlockScalar(
+  style: "|" | ">",
+  chomp: "" | "-" | "+",
+  explicitIndent: number | null,
+  rawLines: readonly string[],
+): string {
+  let contentIndent = explicitIndent;
+  if (contentIndent === null) {
+    const firstNonEmpty = rawLines.find((l) => l.trim().length > 0);
+    if (!firstNonEmpty) {
+      return chomp === "+" ? "\n".repeat(rawLines.length) : "";
+    }
+    let count = 0;
+    while (
+      count < firstNonEmpty.length &&
+      (firstNonEmpty[count] === " " || firstNonEmpty[count] === "\t")
+    ) {
+      count += 1;
+    }
+    contentIndent = count;
+  }
+
+  const stripped = rawLines.map((l) => {
+    let i = 0;
+    while (i < contentIndent && i < l.length && (l[i] === " " || l[i] === "\t")) {
+      i += 1;
+    }
+    return l.slice(i);
+  });
+
+  let lastNonEmpty = stripped.length - 1;
+  while (lastNonEmpty >= 0 && stripped[lastNonEmpty] === "") {
+    lastNonEmpty -= 1;
+  }
+  if (lastNonEmpty < 0) {
+    return chomp === "+" ? "\n".repeat(stripped.length) : "";
+  }
+
+  const contentLines = stripped.slice(0, lastNonEmpty + 1);
+  const trailingEmptyCount = stripped.length - 1 - lastNonEmpty;
+
+  let bodyStr: string;
+  if (style === "|") {
+    bodyStr = contentLines.join("\n");
+  } else {
+    let out = "";
+    let idx = 0;
+    while (idx < contentLines.length && contentLines[idx] === "") {
+      out += "\n";
+      idx += 1;
+    }
+    let prevWasMoreIndented = false;
+    let havePrev = false;
+    while (idx < contentLines.length) {
+      let emptyCount = 0;
+      while (idx < contentLines.length && contentLines[idx] === "") {
+        emptyCount += 1;
+        idx += 1;
+      }
+      if (idx >= contentLines.length) break;
+      const cur = contentLines[idx] ?? "";
+      const curIsMoreIndented = cur.startsWith(" ") || cur.startsWith("\t");
+      if (havePrev) {
+        if (prevWasMoreIndented || curIsMoreIndented) {
+          out += "\n".repeat(emptyCount + 1);
+        } else if (emptyCount === 0) {
+          out += " ";
+        } else {
+          out += "\n".repeat(emptyCount);
+        }
+      }
+      out += cur;
+      prevWasMoreIndented = curIsMoreIndented;
+      havePrev = true;
+      idx += 1;
+    }
+    bodyStr = out;
+  }
+
+  if (chomp === "-") return bodyStr;
+  if (chomp === "+") return `${bodyStr}\n${"\n".repeat(trailingEmptyCount)}`;
+  return `${bodyStr}\n`;
+}
+
+function findClosingQuote(
+  line: string,
+  quote: '"' | "'",
+  startIdx: number,
+): { closed: true; closeIdx: number; trailing: string } | { closed: false } {
+  for (let i = startIdx; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote === '"') {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        return { closed: true, closeIdx: i, trailing: line.slice(i + 1) };
+      }
+    } else if (ch === "'") {
+      if (line[i + 1] === "'") {
+        i += 1;
+        continue;
+      }
+      return { closed: true, closeIdx: i, trailing: line.slice(i + 1) };
+    }
+  }
+  return { closed: false };
+}
+
+function countTrailingBackslashes(str: string): number {
+  let count = 0;
+  for (let i = str.length - 1; i >= 0 && str[i] === "\\"; i -= 1) {
+    count += 1;
+  }
+  return count;
+}
+
+function trimTrailingUnescapedSpaces(str: string): string {
+  let end = str.length;
+  while (end > 0 && (str[end - 1] === " " || str[end - 1] === "\t")) {
+    end -= 1;
+  }
+  if (end < str.length && countTrailingBackslashes(str.slice(0, end)) % 2 === 1) {
+    return str.slice(0, end + 1);
+  }
+  return str.slice(0, end);
+}
+
+function unescapeYamlDoubleQuoted(inner: string): string {
+  let out = "";
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i] ?? "";
+    if (ch !== "\\" || i + 1 >= inner.length) {
+      out += ch;
+      continue;
+    }
+    const next = inner[i + 1] ?? "";
+    i += 1;
+    switch (next) {
+      case "0":
+        out += "\0";
+        break;
+      case "a":
+        out += "\x07";
+        break;
+      case "b":
+        out += "\b";
+        break;
+      case "t":
+      case "\t":
+        out += "\t";
+        break;
+      case "n":
+        out += "\n";
+        break;
+      case "v":
+        out += "\v";
+        break;
+      case "f":
+        out += "\f";
+        break;
+      case "r":
+        out += "\r";
+        break;
+      case "e":
+        out += "\x1b";
+        break;
+      case " ":
+        out += " ";
+        break;
+      case '"':
+        out += '"';
+        break;
+      case "/":
+        out += "/";
+        break;
+      case "\\":
+        out += "\\";
+        break;
+      case "N":
+        out += "\u0085";
+        break;
+      case "_":
+        out += "\u00a0";
+        break;
+      case "L":
+        out += "\u2028";
+        break;
+      case "P":
+        out += "\u2029";
+        break;
+      case "x": {
+        const hex = inner.slice(i + 1, i + 3);
+        if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+          out += String.fromCharCode(Number.parseInt(hex, 16));
+          i += 2;
+        } else {
+          out += "\\x";
+        }
+        break;
+      }
+      case "u": {
+        const hex = inner.slice(i + 1, i + 5);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          out += String.fromCharCode(Number.parseInt(hex, 16));
+          i += 4;
+        } else {
+          out += "\\u";
+        }
+        break;
+      }
+      case "U": {
+        const hex = inner.slice(i + 1, i + 9);
+        if (/^[0-9a-fA-F]{8}$/.test(hex)) {
+          const cp = Number.parseInt(hex, 16);
+          if (cp <= 0x10ffff) {
+            out += String.fromCodePoint(cp);
+            i += 8;
+            break;
+          }
+        }
+        out += "\\U";
+        break;
+      }
+      default:
+        out += next;
+        break;
+    }
+  }
+  return out;
+}
+
+function decodeYamlQuotedScalar(quote: '"' | "'", lines: readonly string[]): string {
+  if (lines.length === 0) return "";
+  if (lines.length === 1) {
+    const inner = lines[0] ?? "";
+    if (quote === "'") return inner.replaceAll("''", "'");
+    try {
+      const parsed = JSON.parse(`"${inner}"`) as unknown;
+      if (typeof parsed === "string") return parsed;
+    } catch {
+      // Fall back to YAML double-quoted unescaping
+    }
+    return unescapeYamlDoubleQuoted(inner);
+  }
+
+  let folded = "";
+  let i = 0;
+  while (i < lines.length) {
+    let seg = lines[i] ?? "";
+    if (i > 0) {
+      seg = seg.replace(/^[ \t]+/, "");
+    }
+    const isLast = i === lines.length - 1;
+    if (isLast) {
+      folded += seg;
+      break;
+    }
+    if (quote === '"' && countTrailingBackslashes(seg) % 2 === 1) {
+      folded += seg.slice(0, -1);
+      i += 1;
+      continue;
+    }
+    folded += quote === '"' ? trimTrailingUnescapedSpaces(seg) : seg.replace(/[ \t]+$/, "");
+    let emptyCount = 0;
+    let j = i + 1;
+    while (j < lines.length - 1 && (lines[j] ?? "").trim() === "") {
+      emptyCount += 1;
+      j += 1;
+    }
+    folded += emptyCount === 0 ? " " : "\n".repeat(emptyCount);
+    i = j;
+  }
+
+  return quote === "'" ? folded.replaceAll("''", "'") : unescapeYamlDoubleQuoted(folded);
+}
+
+function foldPlainScalarLines(lines: readonly string[]): string {
+  let out = "";
+  let i = 0;
+  while (i < lines.length) {
+    let emptyCount = 0;
+    while (i < lines.length && (lines[i] ?? "").trim() === "") {
+      emptyCount += 1;
+      i += 1;
+    }
+    if (i >= lines.length) break;
+    const cur = (lines[i] ?? "").trim();
+    if (out.length > 0) {
+      out += emptyCount === 0 ? " " : "\n".repeat(emptyCount);
+    }
+    out += cur;
+    i += 1;
+  }
+  return out;
+}
+
+function leadingIndentWidth(line: string): number {
+  let i = 0;
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) i += 1;
+  return i;
+}
+
+type ActiveScalarState =
+  | {
+      kind: "block";
+      style: "|" | ">";
+      chomp: "" | "-" | "+";
+      explicitIndent: number | null;
+      lines: string[];
+    }
+  | {
+      kind: "quoted";
+      quote: '"' | "'";
+      lines: string[];
+    }
+  | {
+      kind: "plain";
+      lines: string[];
+    }
+  | {
+      kind: "empty";
+    };
+
+function applySingleLinePlainScalar(
+  meta: Record<string, string | number | boolean | string[]>,
+  key: string,
+  rawVal: string,
+): void {
+  if (NULLABLE_SCALAR_FM_KEYS.has(key) && (rawVal === "" || rawVal === "null" || rawVal === "~")) {
+    meta[key] = "";
+    return;
+  }
+  try {
+    const parsed = JSON.parse(rawVal) as unknown;
+    if (parsed === null && NULLABLE_SCALAR_FM_KEYS.has(key)) {
+      meta[key] = "";
+    } else if (
+      typeof parsed === "string" ||
+      typeof parsed === "number" ||
+      typeof parsed === "boolean"
+    ) {
+      meta[key] = parsed;
+    }
+  } catch {
+    // Preserve literal '#' inside unquoted titles and waiting_note (e.g. "Review PR #42")!
+    meta[key] = rawVal;
+  }
+}
+
 export function parseMirrorMarkdown(raw: string): ParsedMirrorDoc | null {
   const normalized = normalizeLf(raw);
   if (!normalized.startsWith("---\n")) return null;
@@ -830,10 +1204,265 @@ export function parseMirrorMarkdown(raw: string): ParsedMirrorDoc | null {
   let keepingExtraBlock = false;
   let inBlockScalar = false;
   let currentManagedListKey: string | null = null;
+  let activeScalar: (ActiveScalarState & { key: string }) | null = null;
+  let activeListItem: (ActiveScalarState & { key: string; dashIndent: number }) | null = null;
+
+  const finalizeManagedScalar = (state: ActiveScalarState & { key: string }) => {
+    const { key } = state;
+    if (state.kind === "block") {
+      const value = decodeYamlBlockScalar(
+        state.style,
+        state.chomp,
+        state.explicitIndent,
+        state.lines,
+      );
+      meta[key] = value;
+      if (value !== "") quotedKeys.add(key);
+      return;
+    }
+    if (state.kind === "quoted") {
+      meta[key] = decodeYamlQuotedScalar(state.quote, state.lines);
+      quotedKeys.add(key);
+      return;
+    }
+    if (state.kind === "empty") {
+      meta[key] = "";
+      return;
+    }
+    // Plain scalar: strip trailing blank lines first so single-line numbers/booleans stay typed
+    let end = state.lines.length;
+    while (end > 0 && (state.lines[end - 1] ?? "").trim() === "") end -= 1;
+    const trimmedLines = state.lines.slice(0, end);
+    if (trimmedLines.length === 0) {
+      meta[key] = "";
+    } else if (trimmedLines.length === 1) {
+      applySingleLinePlainScalar(meta, key, (trimmedLines[0] ?? "").trim());
+    } else {
+      meta[key] = foldPlainScalarLines(trimmedLines);
+    }
+  };
+
+  const finalizeListItem = (state: ActiveScalarState & { key: string; dashIndent: number }) => {
+    const preserveHash = state.key === "b4work_links";
+    let scalar = "";
+    if (state.kind === "block") {
+      scalar = decodeYamlBlockScalar(
+        state.style,
+        state.chomp,
+        state.explicitIndent,
+        state.lines,
+      ).trim();
+    } else if (state.kind === "quoted") {
+      scalar = decodeYamlQuotedScalar(state.quote, state.lines).trim();
+    } else if (state.kind === "plain") {
+      let end = state.lines.length;
+      while (end > 0 && (state.lines[end - 1] ?? "").trim() === "") end -= 1;
+      const trimmedLines = state.lines.slice(0, end);
+      if (trimmedLines.length === 1) {
+        scalar = unquoteYamlScalar(trimmedLines[0] ?? "", { preserveHash });
+      } else if (trimmedLines.length > 1) {
+        scalar = foldPlainScalarLines(trimmedLines).trim();
+      }
+    }
+    if (scalar) {
+      const list = (meta[state.key] as string[] | undefined) ?? [];
+      list.push(scalar);
+      meta[state.key] = list;
+    }
+  };
+
+  const startScalarFromValue = (
+    valTrimStart: string,
+  ): { done: true; value: string; quoted: boolean } | { done: false; state: ActiveScalarState } => {
+    const rawVal = valTrimStart.trim();
+    if (rawVal === "") {
+      return { done: false, state: { kind: "empty" } };
+    }
+    const blockHeader = parseBlockScalarHeader(rawVal);
+    if (blockHeader) {
+      return { done: false, state: { kind: "block", ...blockHeader, lines: [] } };
+    }
+    if (valTrimStart.startsWith('"') || valTrimStart.startsWith("'")) {
+      const quote = valTrimStart[0] as '"' | "'";
+      const scan = findClosingQuote(valTrimStart, quote, 1);
+      if (scan.closed) {
+        if (scan.trailing.trim() === "" || /^\s+#/.test(scan.trailing)) {
+          return {
+            done: true,
+            value: decodeYamlQuotedScalar(quote, [valTrimStart.slice(1, scan.closeIdx)]),
+            quoted: true,
+          };
+        }
+      } else {
+        return {
+          done: false,
+          state: { kind: "quoted", quote, lines: [valTrimStart.slice(1)] },
+        };
+      }
+    }
+    return { done: false, state: { kind: "plain", lines: [rawVal] } };
+  };
+
   for (const line of fmBlock.split("\n")) {
-    // Preserve standalone YAML comments (`# ...`) and blank lines inside extra/block-scalar sections
+    // 1. Continue an active managed multi-line scalar
+    if (activeScalar !== null) {
+      if (activeScalar.kind === "block") {
+        if (line.trim() === "" || /^[ \t]/.test(line)) {
+          activeScalar.lines.push(line);
+          continue;
+        }
+        finalizeManagedScalar(activeScalar);
+        activeScalar = null;
+      } else if (activeScalar.kind === "quoted") {
+        if (line.trim() === "") {
+          activeScalar.lines.push("");
+          continue;
+        }
+        if (/^[ \t]/.test(line) || !/^[A-Za-z0-9_-]+\s*:/.test(line)) {
+          const scan = findClosingQuote(line, activeScalar.quote, 0);
+          if (scan.closed && (scan.trailing.trim() === "" || /^\s+#/.test(scan.trailing))) {
+            activeScalar.lines.push(line.slice(0, scan.closeIdx));
+            finalizeManagedScalar(activeScalar);
+            activeScalar = null;
+            continue;
+          }
+          activeScalar.lines.push(line);
+          continue;
+        }
+        finalizeManagedScalar(activeScalar);
+        activeScalar = null;
+      } else if (activeScalar.kind === "empty") {
+        if (line.trim() === "") {
+          continue;
+        }
+        if (/^[ \t]*#/.test(line)) {
+          extraFmLines.push(line);
+          continue;
+        }
+        if (/^[ \t]/.test(line)) {
+          const trimmed = line.trimStart();
+          const started = startScalarFromValue(trimmed);
+          if (started.done) {
+            meta[activeScalar.key] = started.value;
+            if (started.quoted) quotedKeys.add(activeScalar.key);
+            activeScalar = null;
+          } else {
+            activeScalar = { key: activeScalar.key, ...started.state };
+          }
+          continue;
+        }
+        finalizeManagedScalar(activeScalar);
+        activeScalar = null;
+      } else if (activeScalar.kind === "plain") {
+        if (line.trim() === "") {
+          activeScalar.lines.push("");
+          continue;
+        }
+        if (/^[ \t]*#/.test(line)) {
+          finalizeManagedScalar(activeScalar);
+          activeScalar = null;
+          extraFmLines.push(line);
+          continue;
+        }
+        if (/^[ \t]/.test(line)) {
+          activeScalar.lines.push(line);
+          continue;
+        }
+        finalizeManagedScalar(activeScalar);
+        activeScalar = null;
+      }
+    }
+
+    // 2. Continue an active managed list item (e.g. wrapped `b4work_links` / `b4work_labels` entries)
+    if (activeListItem !== null) {
+      const indent = leadingIndentWidth(line);
+      const isSiblingDash = indent <= activeListItem.dashIndent && /^[ \t]*-(?:\s|$)/.test(line);
+      if (activeListItem.kind === "block") {
+        if (line.trim() === "" || (indent > activeListItem.dashIndent && !isSiblingDash)) {
+          activeListItem.lines.push(line);
+          continue;
+        }
+        finalizeListItem(activeListItem);
+        activeListItem = null;
+      } else if (activeListItem.kind === "quoted") {
+        if (line.trim() === "") {
+          activeListItem.lines.push("");
+          continue;
+        }
+        if (
+          indent > activeListItem.dashIndent ||
+          (!isSiblingDash && !/^[A-Za-z0-9_-]+\s*:/.test(line))
+        ) {
+          const scan = findClosingQuote(line, activeListItem.quote, 0);
+          if (scan.closed && (scan.trailing.trim() === "" || /^\s+#/.test(scan.trailing))) {
+            activeListItem.lines.push(line.slice(0, scan.closeIdx));
+            finalizeListItem(activeListItem);
+            activeListItem = null;
+            continue;
+          }
+          activeListItem.lines.push(line);
+          continue;
+        }
+        finalizeListItem(activeListItem);
+        activeListItem = null;
+      } else if (activeListItem.kind === "plain") {
+        if (line.trim() === "") {
+          activeListItem.lines.push("");
+          continue;
+        }
+        if (/^[ \t]*#/.test(line)) {
+          finalizeListItem(activeListItem);
+          activeListItem = null;
+          extraFmLines.push(line);
+          continue;
+        }
+        if (indent > activeListItem.dashIndent && !isSiblingDash) {
+          activeListItem.lines.push(line);
+          continue;
+        }
+        finalizeListItem(activeListItem);
+        activeListItem = null;
+      } else if (activeListItem.kind === "empty") {
+        if (line.trim() === "") continue;
+        if (/^[ \t]*#/.test(line)) {
+          extraFmLines.push(line);
+          continue;
+        }
+        if (indent > activeListItem.dashIndent && !isSiblingDash) {
+          const started = startScalarFromValue(line.trimStart());
+          if (started.done) {
+            const val = started.value.trim();
+            if (val) {
+              const list = (meta[activeListItem.key] as string[] | undefined) ?? [];
+              list.push(val);
+              meta[activeListItem.key] = list;
+            }
+            activeListItem = null;
+          } else {
+            activeListItem = {
+              key: activeListItem.key,
+              dashIndent: activeListItem.dashIndent,
+              ...started.state,
+            };
+          }
+          continue;
+        }
+        finalizeListItem(activeListItem);
+        activeListItem = null;
+      }
+    }
+
+    // 3. Preserve blank lines & indented lines inside extra block-scalar sections
+    if (keepingExtraBlock && inBlockScalar) {
+      if (line.trim() === "" || /^[ \t]/.test(line)) {
+        extraFmLines.push(line);
+        continue;
+      }
+      inBlockScalar = false;
+    }
+
+    // Preserve standalone YAML comments (`# ...`) and skip blank lines outside scalars
     if (line.trim() === "") {
-      if (keepingExtraBlock && inBlockScalar) extraFmLines.push(line);
       continue;
     }
     if (/^[ \t]*#/.test(line)) {
@@ -842,14 +1471,19 @@ export function parseMirrorMarkdown(raw: string): ParsedMirrorDoc | null {
     }
     // YAML block list item belonging to a managed list key (e.g. Obsidian rewriting `b4work_labels:` or `b4work_links:`)
     if (currentManagedListKey !== null && /^[ \t]*-(?:\s+(.*))?$/.test(line)) {
-      const m = /^[ \t]*-(?:\s+(.*))?$/.exec(line);
-      const scalar = unquoteYamlScalar(m?.[1] ?? "", {
-        preserveHash: currentManagedListKey === "b4work_links",
-      });
-      if (scalar) {
-        const list = (meta[currentManagedListKey] as string[] | undefined) ?? [];
-        list.push(scalar);
-        meta[currentManagedListKey] = list;
+      const m = /^([ \t]*)-(?:\s+(.*))?$/.exec(line);
+      const dashIndent = (m?.[1] ?? "").length;
+      const itemRest = (m?.[2] ?? "").trimStart();
+      const started = startScalarFromValue(itemRest);
+      if (started.done) {
+        const val = started.value.trim();
+        if (val) {
+          const list = (meta[currentManagedListKey] as string[] | undefined) ?? [];
+          list.push(val);
+          meta[currentManagedListKey] = list;
+        }
+      } else {
+        activeListItem = { key: currentManagedListKey, dashIndent, ...started.state };
       }
       continue;
     }
@@ -866,14 +1500,15 @@ export function parseMirrorMarkdown(raw: string): ParsedMirrorDoc | null {
       continue;
     }
     const key = line.slice(0, colon).trim();
-    const rawVal = line.slice(colon + 1).trim();
+    const valTrimStart = line.slice(colon + 1).trimStart();
+    const rawVal = valTrimStart.trim();
     if (!key) {
       keepingExtraBlock = false;
       continue;
     }
     if (!MANAGED_FM_KEYS.has(key)) {
       keepingExtraBlock = true;
-      inBlockScalar = /^[|>][+-]?\d*(?:\s+#.*)?$/.test(rawVal);
+      inBlockScalar = BLOCK_SCALAR_HEADER_RE.test(rawVal);
       extraFmLines.push(line);
     } else {
       keepingExtraBlock = false;
@@ -890,6 +1525,20 @@ export function parseMirrorMarkdown(raw: string): ParsedMirrorDoc | null {
       } else {
         const single = unquoteYamlScalar(rawVal, { preserveHash });
         meta[key] = single ? [single] : [];
+      }
+      continue;
+    }
+    if (MANAGED_FM_KEYS.has(key)) {
+      if (NULLABLE_SCALAR_FM_KEYS.has(key) && (rawVal === "null" || rawVal === "~")) {
+        meta[key] = "";
+        continue;
+      }
+      const started = startScalarFromValue(valTrimStart);
+      if (started.done) {
+        meta[key] = started.value;
+        if (started.quoted) quotedKeys.add(key);
+      } else {
+        activeScalar = { key, ...started.state };
       }
       continue;
     }
@@ -925,6 +1574,13 @@ export function parseMirrorMarkdown(raw: string): ParsedMirrorDoc | null {
         meta[key] = rawVal;
       }
     }
+  }
+
+  if (activeScalar !== null) {
+    finalizeManagedScalar(activeScalar);
+  }
+  if (activeListItem !== null) {
+    finalizeListItem(activeListItem);
   }
 
   return { meta, extraFmLines, body, quotedKeys };
@@ -1239,7 +1895,7 @@ export function exportVaultMirror(
         entityType,
         dbVersion,
         sha256: finalHash,
-        fmVersion: 5,
+        fmVersion: CURRENT_FM_VERSION,
       };
       stateUpserts.push({
         entityType,
@@ -1340,14 +1996,15 @@ export function exportVaultMirror(
 
       const relPath = fromPosixPath(known.relPathPosix);
       const fullPath = assertInsideRoot(root, join(root, relPath));
-      if (!existsSync(fullPath)) {
+      const fullStat = lstatSync(fullPath, { throwIfNoEntry: false });
+      if (!fullStat) {
         if (!dryRun) {
           deleteManifestKey(nextFiles, relPath);
           stateDeletes.push({ entityType: known.entityType, entityId: known.entityId });
         }
         continue;
       }
-      if (lstatSync(fullPath).isSymbolicLink()) continue;
+      if (fullStat.isSymbolicLink()) continue;
       const diskHash = sha256Hex(readMirrorFileSafe(root, fullPath));
       if (diskHash === known.contentHash) {
         if (!dryRun) {
@@ -1398,7 +2055,7 @@ export function exportVaultMirror(
       "",
       `These Markdown files are your pages and items from B4Work, as of ${core.todayDateKey()}.`,
       "",
-      "You can change them with any editor: their text, and at the top of each file its `title`, `priority`, `status`, `scheduled_for`, `due_at`, `estimate_min`, `day_slot`, `waiting_on`, `waiting_note` and `completed`. To bring your changes into B4Work, open Settings > Import & export > Markdown folder there, or run `b4work mirror import <this folder>`. Until then, B4Work leaves the files alone that you changed.",
+      "You can change them with any editor: their text, and at the top of each file its `title`, `priority`, `status`, `scheduled_for`, `start_time`, `due_at`, `estimate_min`, `day_slot`, `waiting_on`, `waiting_note` and `completed`. To bring your changes into B4Work, open Settings > Import & export > Markdown folder there, or run `b4work mirror import <this folder>`. Until then, B4Work leaves the files alone that you changed.",
       "",
       `Pictures and other files that are part of a text are in the folder \`${COPIES}\`.`,
       ...(projectTargets.length > 0 ? ["", "## Projects", "", ...projectTargets] : []),
@@ -1690,10 +2347,9 @@ export function importVaultMirror(
             existingDailyLogKeys.add(dk);
           }
           const bodyNorm = files.fromFolder(normalizeLf(parsed ? parsed.body : raw), note, "");
-          const fmTitle =
-            parsed && typeof parsed.meta.title === "string" && parsed.meta.title.trim()
-              ? parsed.meta.title.trim().slice(0, 200)
-              : null;
+          const fmTitle = parsed
+            ? (readTitleFromFm(parsed.meta.title)?.slice(0, 200) ?? null)
+            : null;
           const derivedTitle =
             fmTitle ?? extractFirstHeadingTitle(bodyNorm) ?? humanizeFilenameStem(rel);
           pendingNewPages.push({
@@ -1721,10 +2377,7 @@ export function importVaultMirror(
       continue;
     }
 
-    const titleFromFm =
-      typeof parsed.meta.title === "string" && parsed.meta.title.trim()
-        ? parsed.meta.title.trim()
-        : null;
+    const titleFromFm = readTitleFromFm(parsed.meta.title);
 
     if (entityType === "page") {
       const existing = core.getPage(id);
@@ -2041,6 +2694,14 @@ export function importVaultMirror(
             metaChanged = true;
           }
         }
+      } else if (
+        !metaError &&
+        !("start_time" in parsed.meta) &&
+        readItemStartTime(existing.meta) !== null &&
+        (prevManifestEntry?.fmVersion ?? 0) >= CURRENT_FM_VERSION
+      ) {
+        itemPatch.startTime = null;
+        metaChanged = true;
       }
 
       if (!metaError && "day_slot" in parsed.meta) {
@@ -2553,7 +3214,7 @@ export function importVaultMirror(
         entityType: "page",
         dbVersion: rec.page.version,
         sha256: stampedHash,
-        fmVersion: 5,
+        fmVersion: CURRENT_FM_VERSION,
       };
       stateUpserts.push({
         entityType: "page",
@@ -2608,7 +3269,7 @@ export function importVaultMirror(
         entityType: "item",
         dbVersion: rec.item.version,
         sha256: stampedHash,
-        fmVersion: 5,
+        fmVersion: CURRENT_FM_VERSION,
       };
       stateUpserts.push({
         entityType: "item",

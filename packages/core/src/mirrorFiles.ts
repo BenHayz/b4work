@@ -1,20 +1,29 @@
 import { randomUUID } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
 } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, relative } from "node:path";
 import { fileEnding, fileMarkdown, MAX_FILE_BYTES, readFileAddress } from "@b4work/contracts";
 import { z } from "zod";
 import type { B4WorkCore } from "./b4work.ts";
+import { B4WorkError, isB4WorkError } from "./errors.ts";
 import { addFile, addressFor, findFile, idOf } from "./files.ts";
-import { assertInsideRoot, assertNoSymlinkSegments, wrapFolderFsError } from "./mirrorPaths.ts";
+import {
+  assertInsideRoot,
+  assertNoSymlinkSegments,
+  translateFolderFsError,
+  wrapFolderFsError,
+} from "./mirrorPaths.ts";
 
 /*
  * Pictures and other files in the Markdown folder. Where a text in B4Work says
@@ -50,6 +59,74 @@ type FolderFile = z.infer<typeof FolderFileSchema>;
 /** By path */
 export const FolderFilesSchema = z.record(z.string(), FolderFileSchema);
 export type KnownFolderFiles = z.infer<typeof FolderFilesSchema>;
+
+/** Reject backslashes, NUL bytes, empty segments, and hidden/dotfile segments on all platforms. */
+export function isSafeVaultRelPath(path: string): boolean {
+  if (!path || path.includes("\\") || path.includes("\0")) return false;
+  return !path.split(/[/\\]/).some((part) => !part || part.startsWith("."));
+}
+
+/**
+ * Symlink-proof, size-capped binary read using `O_RDONLY | O_NOFOLLOW` (+ `O_NONBLOCK` on POSIX)
+ * and `fstatSync(fd)` on the open descriptor to prevent symlink-swap TOCTOU and FIFO hangs.
+ */
+export function readVaultFileBytesSafe(
+  root: string,
+  relPath: string,
+  maxBytes = MAX_FILE_BYTES,
+): { content: Buffer; size: number; mtimeMs: number } {
+  if (!isSafeVaultRelPath(relPath)) {
+    throw new B4WorkError("VALIDATION", `Refusing unsafe vault file path: ${relPath}`);
+  }
+  const checked = assertInsideRoot(root, join(root, relPath));
+  assertNoSymlinkSegments(root, checked);
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let fd: number;
+  try {
+    fd = openSync(checked, flags);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Refusing to follow symbolic link inside vault: ${relative(root, checked)}`,
+      );
+    }
+    throw translateFolderFsError(err, root, "read");
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Mirror entry is not a regular file: ${relative(root, checked)}`,
+      );
+    }
+    if (st.size > maxBytes) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Mirror file exceeds ${Math.round(maxBytes / 1024)} KiB limit: ${relative(root, checked)}`,
+      );
+    }
+    const content = readFileSync(fd);
+    if (content.length > maxBytes) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `Mirror file exceeds ${Math.round(maxBytes / 1024)} KiB limit: ${relative(root, checked)}`,
+      );
+    }
+    return { content, size: st.size, mtimeMs: st.mtimeMs };
+  } catch (err) {
+    if (isB4WorkError(err)) throw err;
+    throw translateFolderFsError(err, root, "read");
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      // ignore
+    }
+  }
+}
 
 export class FolderFiles {
   /** What was copied to the folder. */
@@ -140,9 +217,10 @@ export class FolderFiles {
       if (!findFile(this.#core.filesDir, address)) {
         this.added.add(address);
         if (this.#dryRun) continue;
-        const content = wrapFolderFsError(this.#root, "read", () =>
-          readFileSync(join(this.#root, path)),
-        );
+        const { content } = readVaultFileBytesSafe(this.#root, path);
+        if (content.length === 0 || idOf(content) !== id) {
+          throw new B4WorkError("VALIDATION", `Mirror attachment changed while reading: ${path}`);
+        }
         addFile(this.#core, { name, content });
       }
       const last = this.#known.get(path);
@@ -216,13 +294,23 @@ export class FolderFiles {
 
   /** The places where a file can be that a text points to. */
   #pathsOf(target: string, note: string): string[] {
-    if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(target) || readFileAddress(target)) return [];
+    if (
+      /^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(target) ||
+      readFileAddress(target) ||
+      target.includes("\\") ||
+      target.includes("\0")
+    ) {
+      return [];
+    }
     const nearby = [posix.join(posix.dirname(note), target), posix.join(".", target)];
     // Obsidian often writes only the name, wherever the file is
     const somewhere = this.#findByName(posix.basename(target));
     return [...nearby, ...(somewhere ? [somewhere] : [])]
       .map((path) => path.replace(/^\//, ""))
-      .filter((path) => fileEnding(path) !== ".md" || path.startsWith(`${COPIES}/`));
+      .filter(
+        (path) =>
+          !path.includes("\\") && (fileEnding(path) !== ".md" || path.startsWith(`${COPIES}/`)),
+      );
   }
 
   #findByName(name: string): string | null {
@@ -235,7 +323,7 @@ export class FolderFiles {
           readdirSync(join(this.#root, folder), { withFileTypes: true }),
         );
         for (const entry of entries) {
-          if (entry.name.startsWith(".")) continue;
+          if (entry.name.startsWith(".") || entry.name.includes("\\")) continue;
           seen += 1;
           if (seen > MAX_FILES_LOOKED_AT) break;
           const path = posix.join(folder, entry.name);
@@ -258,9 +346,9 @@ export class FolderFiles {
     return name.slice(0, -suffix.length) + ending;
   }
 
-  /** A file in the folder. Hidden ones, links, and what is outside of it don't count. */
+  /** A file in the folder. Hidden ones, links, backslashes, and what is outside of it don't count. */
   #find(path: string): { size: number; mtimeMs: number } | null {
-    if (path.split("/").some((part) => part.startsWith("."))) return null;
+    if (!isSafeVaultRelPath(path)) return null;
     try {
       const full = assertInsideRoot(this.#root, join(this.#root, path));
       assertNoSymlinkSegments(this.#root, full);
@@ -279,13 +367,10 @@ export class FolderFiles {
       const known = this.#known.get(path);
       if (!found || found.size === 0 || found.size > MAX_FILE_BYTES) current = null;
       else if (known?.size === found.size && known.mtimeMs === found.mtimeMs) current = known;
-      else
-        current = {
-          id: idOf(
-            wrapFolderFsError(this.#root, "read", () => readFileSync(join(this.#root, path))),
-          ),
-          ...found,
-        };
+      else {
+        const { content, size, mtimeMs } = readVaultFileBytesSafe(this.#root, path);
+        current = size === 0 || size > MAX_FILE_BYTES ? null : { id: idOf(content), size, mtimeMs };
+      }
       this.#current.set(path, current);
     }
     return current;
@@ -297,9 +382,14 @@ export class FolderFiles {
     assertNoSymlinkSegments(this.#root, full);
     wrapFolderFsError(this.#root, "write", () => {
       mkdirSync(dirname(full), { recursive: true });
+      assertNoSymlinkSegments(this.#root, full);
       const part = join(dirname(full), `.b4work-tmp-${randomUUID()}`);
       try {
         copyFileSync(source, part, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE);
+        const targetStat = lstatSync(full, { throwIfNoEntry: false });
+        if (targetStat?.isSymbolicLink()) {
+          throw new B4WorkError("VALIDATION", `Target path is a symbolic link: ${path}`);
+        }
         renameSync(part, full);
       } finally {
         try {
