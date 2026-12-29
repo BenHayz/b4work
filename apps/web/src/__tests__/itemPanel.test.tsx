@@ -90,6 +90,21 @@ describe("the item panel", () => {
     expect(panel()).toBeNull();
   });
 
+  it("focuses and closes on Escape even when a background Page has an editor FindBar open", async () => {
+    const bgFindBar = document.createElement("div");
+    bgFindBar.setAttribute("data-find-bar", "editor");
+    document.body.appendChild(bgFindBar);
+    try {
+      await openPanel((await addItem("Buy ovens")).id);
+      expect(document.activeElement).toBe(panel());
+
+      press("Escape");
+      expect(panel()).toBeNull();
+    } finally {
+      bgFindBar.remove();
+    }
+  });
+
   it("offers to restore an item that is gone", async () => {
     const space = await addSpace("Bakery");
     const item = await addItem("Buy ovens", { spaceId: space.id });

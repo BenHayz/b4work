@@ -170,8 +170,14 @@ export function useEditableText(options: EditableTextOptions): {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    // The menus of the editor keep this key for themselves, but its dialogs do not
-    if (event.key !== "Escape" || (event.target as Element).closest("dialog")) return;
+    // The menus and Find & replace bar keep Escape for themselves, and dialogs handle their own
+    if (
+      event.key !== "Escape" ||
+      (event.target as Element).closest("dialog") ||
+      event.currentTarget.querySelector("[data-find-bar]")
+    ) {
+      return;
+    }
     event.preventDefault(); // So that the panel around it stays open
     if (openingTokenRef.current !== null) {
       clearInputOpening(openingTokenRef.current);

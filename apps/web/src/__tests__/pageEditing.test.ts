@@ -552,6 +552,42 @@ describe("links", () => {
     expect(openWindow).toHaveBeenCalledWith("https://example.com", "_blank", "noopener,noreferrer");
     openWindow.mockRestore();
   });
+
+  it("never wipes paragraph formatting when applying Link or Code across [[Page]] or inline atoms", () => {
+    const start =
+      "See **bold** [[Recipes]] and [Task](b4work://item/1234abcd) with *italic*, `kept`, and [other](https://other.example.com).";
+    const page = openPage(start);
+    select(page, "bold", "and ");
+    expect(saveWebLink(page.editor, "https://example.com", "")).toBe(true);
+    expect(page.markdown).toContain("[**bold**](https://example.com)");
+    expect(page.markdown).toContain("[[Recipes]]");
+    expect(page.markdown).toContain("[Task](b4work://item/1234abcd)");
+    expect(page.markdown).toContain("*italic*");
+    expect(page.markdown).toContain("`kept`");
+    expect(page.markdown).toContain("[other](https://other.example.com)");
+    // Single undo reverts the link cleanly
+    page.editor.commands.undo();
+    expect(page.markdown).toBe(start);
+
+    const codeStart =
+      "Use **bold** [[Recipes]] ![Plan](https://example.com/a.png) [Task](b4work://item/1234abcd) <kbd>K</kbd> with *italic* and `kept`.";
+    const codePage = openPage(codeStart);
+    select(codePage, "bold", "with");
+    codePage.editor.commands.toggleCode();
+    // No inline atom holds a code mark
+    codePage.editor.state.doc.descendants((node) => {
+      if (["pageLink", "itemMention", "picture", "sourceInline"].includes(node.type.name)) {
+        expect(node.marks.some((mark) => mark.type.name === "code")).toBe(false);
+      }
+    });
+    expect(codePage.markdown).toContain("**`bold`**");
+    expect(codePage.markdown).toContain("[[Recipes]]");
+    expect(codePage.markdown).toContain("![Plan](https://example.com/a.png)");
+    expect(codePage.markdown).toContain("[Task](b4work://item/1234abcd)");
+    expect(codePage.markdown).toContain("<kbd>");
+    expect(codePage.markdown).toContain("*italic*");
+    expect(codePage.markdown).toContain("`kept`");
+  });
 });
 
 describe("pictures", () => {

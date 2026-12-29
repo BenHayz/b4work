@@ -48,6 +48,7 @@ export function EditorFindBar(props: EditorFindBarProps) {
     onClose,
   } = props;
 
+  const barRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const handledFocusTickRef = useRef(0);
 
@@ -58,10 +59,33 @@ export function EditorFindBar(props: EditorFindBarProps) {
     findInputRef.current?.select();
   }, [focusTick]);
 
-  // Escape closes the bar even if the user clicked back into the page outside the editor frame
+  // Escape closes the bar even if the user clicked back into the page outside the editor frame,
+  // unless the app-wide find bar, another item panel, an overlay panel, or another editor owns it.
   useEffect(() => {
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || isModalOpen()) return;
+      if (document.querySelector('[data-find-bar="app"]') !== null) return;
+      const bar = barRef.current;
+      if (!bar) return;
+      const barPanel = bar.closest("[data-item-panel]");
+      const targetPanel =
+        event.target instanceof Element ? event.target.closest("[data-item-panel]") : null;
+      const activePanel =
+        document.activeElement instanceof Element
+          ? document.activeElement.closest("[data-item-panel]")
+          : null;
+      const focusedPanel = targetPanel ?? activePanel;
+      if (focusedPanel && focusedPanel !== barPanel) return;
+      if (!barPanel && document.querySelector('[data-item-panel][data-overlay="true"]')) return;
+      const barFrame = bar.closest("[data-editor-frame]");
+      const targetFrame =
+        event.target instanceof Element ? event.target.closest("[data-editor-frame]") : null;
+      const activeFrame =
+        document.activeElement instanceof Element
+          ? document.activeElement.closest("[data-editor-frame]")
+          : null;
+      const focusedFrame = targetFrame ?? activeFrame;
+      if (focusedFrame && barFrame && focusedFrame !== barFrame) return;
       event.preventDefault();
       event.stopPropagation();
       onClose();
@@ -128,6 +152,7 @@ export function EditorFindBar(props: EditorFindBarProps) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: <search> is unrecognized by happy-dom / older ARIA query maps
     <div
+      ref={barRef}
       role="search"
       data-find-bar="editor"
       aria-label={readOnly ? "Find in text" : "Find and replace"}

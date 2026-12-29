@@ -3,9 +3,20 @@ import type { DocNode } from "./markdown/document.ts";
 import { KeptMarkdown } from "./markdown/keep.ts";
 import { readInline } from "./markdown/read.ts";
 
+/** Marks that Markdown cannot represent on specific non-text inline atom nodes. */
+export const DISALLOWED_ATOM_MARKS: Readonly<Record<string, readonly string[]>> = {
+  pageLink: ["link", "code"],
+  itemMention: ["link", "code"],
+  picture: ["code"],
+  sourceInline: ["code"],
+};
+
 /** A part of a page as a node of the editor. */
 function editorNode(schema: Schema, part: DocNode): Node {
-  const marks = part.marks?.map((mark) => schema.mark(mark.type, mark.attrs));
+  const disallowed = DISALLOWED_ATOM_MARKS[part.type];
+  const marks = part.marks
+    ?.filter((mark) => !disallowed?.includes(mark.type))
+    .map((mark) => schema.mark(mark.type, mark.attrs));
   if (part.type === "text") return schema.text(part.text ?? "", marks);
   const content = part.content?.map((child) => editorNode(schema, child)) ?? [];
   if (part.type === "callout") {
