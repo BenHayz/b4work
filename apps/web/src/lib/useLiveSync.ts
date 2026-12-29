@@ -186,7 +186,10 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       if (batch.length === 0) return;
 
       const types = new Set(batch.map((b) => b.entityType));
-      const hasWildcard = types.has("*");
+      const isPrivacyErase = batch.some(
+        (b) => b.action === "workspace.purged" || b.action === "event.redacted",
+      );
+      const hasWildcard = types.has("*") || isPrivacyErase;
 
       const needsBootstrap =
         hasWildcard ||
@@ -202,8 +205,14 @@ export function useLiveSync(onAlert: (alert: Alert) => void): LiveSyncStatus {
       reload(queryKeys.events());
       // It has something of everything
       reload(queryKeys.weeklyReviewPrefix);
-      // The next search asks again. An open one keeps its rows, so none move as you press Enter.
-      reload(queryKeys.searchPrefix, "none");
+      // On purge/redaction, actively refresh open search & about caches so erased secrets vanish
+      // immediately in other tabs; normal edits leave an open search steady until the next query.
+      if (isPrivacyErase) {
+        reload(queryKeys.searchPrefix);
+        reload(queryKeys.about());
+      } else {
+        reload(queryKeys.searchPrefix, "none");
+      }
       if (hasWildcard || batch.some((b) => !NON_BATCH_ENTITIES.has(b.entityType))) {
         reload(queryKeys.batchesPrefix);
       }

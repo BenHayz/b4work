@@ -68,7 +68,7 @@ import {
   omitLargeStrings,
   safeJsonParse,
 } from "./mappers.ts";
-import { applyModulePatchReverse, applyPresetPatchReverse } from "./modules.ts";
+import { applyModulePatchReverse, applyPresetPatchReverse, getAgentAccess } from "./modules.ts";
 import { applyPageFieldMap, getPageRaw } from "./pages.ts";
 import { applyPageTemplatePatchReverse } from "./pageTemplates.ts";
 import { applyPinPatchReverse, isEntityPinned, resolvePinTitle } from "./pins.ts";
@@ -84,6 +84,7 @@ import {
   applyFieldDefFieldMap,
   applySpaceFieldMap,
   applySpacesOrderPatchReverse,
+  assertSpaceNotArchivedForAgent,
   changedSettings,
   freeFieldKey,
   getFieldDefinitionRaw,
@@ -701,17 +702,16 @@ export function undoEvent(
       throw new B4WorkError("NOT_FOUND", "That history entry doesn't exist.");
     }
     if (options.actor?.type === "agent" && !options.humanApproved) {
-      const spaceIds = resolveEventRowSpaceIds(ctx, row);
-      if (spaceIds.length === 0) {
-        throw new B4WorkError(
-          "MODULE_DISABLED",
-          "Agents cannot undo a change whose target Space can no longer be verified.",
-          { moduleId: "agents", spaceId: null },
-        );
-      }
-      for (const spaceId of spaceIds) {
-        ctx.assertAgentsAllowedForAgent(spaceId);
-      }
+      const batchRows = row.batch_id
+        ? (ctx.conn.db
+            .prepare(
+              `SELECT * FROM event_log
+               WHERE batch_id = ? AND action != 'event.undone'
+               ORDER BY seq DESC`,
+            )
+            .all(row.batch_id) as unknown as EventRow[])
+        : [row];
+      assertAgentCanUndoBatchTargets(ctx, batchRows, [row], options);
     }
     return undoEventRow(ctx, row, options);
   });
@@ -3824,8 +3824,156 @@ function buildBatchRefusalMessage(skipped: readonly BatchUndoSkippedItem[]): str
   return `Can't undo this batch: "${first.title}" and ${rest} ${rest === 1 ? "other" : "others"} were changed again later.`;
 }
 
+const FORBIDDEN_AGENT_UNDO_ENTITY_TYPES = new Set([
+  "module",
+  "preset",
+  "page_template",
+  "status",
+  "label",
+  "cycle",
+  "field_def",
+  "smart_view",
+  "focus_session",
+  "habit_entries",
+  "habits",
+  "spaces",
+  "projects",
+  "pin",
+  "standing_order",
+  "routine",
+  "backup",
+]);
+
+const ASK_FREE_HANDOFF_ITEM_KEYS = new Set([
+  "waitingOn",
+  "waitingNote",
+  "agentRef",
+  "meta",
+  "statusId",
+]);
+
+const ASK_FREE_QUESTION_ITEM_KEYS = new Set([
+  "priority",
+  "waitingOn",
+  "waitingNote",
+  "agentRef",
+  "meta",
+]);
+
+function isStandingOrderExecutedRow(row: EventRow): boolean {
+  return (
+    row.action === "proposal.executed" &&
+    row.actor_type === "system" &&
+    row.actor_id.startsWith("standing_order:")
+  );
+}
+
+function isAllowedAgentSpaceWikiLinkRefactor(
+  row: EventRow,
+  allBatchRows: readonly EventRow[],
+): boolean {
+  if (row.entity_type !== "space" || row.action !== "space.updated") return false;
+  if (!row.summary.startsWith("Updated wiki-link in Space ")) return false;
+  if (
+    !allBatchRows.some((other) => other.entity_type === "page" && other.action === "page.updated")
+  ) {
+    return false;
+  }
+  const before = row.patch_before_json
+    ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+    : null;
+  const after = row.patch_after_json
+    ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+    : null;
+  if (!before || !after) return false;
+  const beforeKeys = Object.keys(before);
+  const afterKeys = Object.keys(after);
+  return (
+    beforeKeys.length === 1 &&
+    beforeKeys[0] === "settings" &&
+    afterKeys.length === 1 &&
+    afterKeys[0] === "settings"
+  );
+}
+
+function hasActiveStandingOrderApproval(
+  ctx: CoreContext,
+  allBatchRows: readonly EventRow[],
+): boolean {
+  const execRow = allBatchRows.find(isStandingOrderExecutedRow);
+  if (!execRow) return false;
+  const orderId = execRow.actor_id.slice("standing_order:".length);
+  if (!orderId) return false;
+  const active = ctx.conn.db
+    .prepare("SELECT 1 FROM standing_orders WHERE id = ? AND enabled = 1 LIMIT 1")
+    .get(orderId);
+  return Boolean(active);
+}
+
+function isAskFreeAgentEvent(row: EventRow, allBatchRows: readonly EventRow[]): boolean {
+  if (row.entity_type === "comment" && row.action === "comment.created") {
+    return true;
+  }
+  if (row.entity_type !== "item") return false;
+
+  const patchBefore = row.patch_before_json
+    ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
+    : null;
+  const patchAfter = row.patch_after_json
+    ? safeJsonParse<Record<string, unknown> | null>(row.patch_after_json, null)
+    : null;
+
+  let hasQuestionCompanion = false;
+  let hasHandoffCompanion = false;
+  for (const other of allBatchRows) {
+    if (other.entity_type !== "comment" || other.action !== "comment.created") continue;
+    const otherAfter = other.patch_after_json
+      ? safeJsonParse<Record<string, unknown> | null>(other.patch_after_json, null)
+      : null;
+    if (otherAfter?.itemId !== row.entity_id) continue;
+    if (otherAfter.kind === "question") hasQuestionCompanion = true;
+    if (otherAfter.kind === "handoff") hasHandoffCompanion = true;
+  }
+
+  if (row.action === "item.created") {
+    return hasQuestionCompanion && patchAfter?.waitingOn === "me";
+  }
+
+  if (row.action === "item.updated" && patchAfter) {
+    const allKeys = new Set([...Object.keys(patchBefore ?? {}), ...Object.keys(patchAfter)]);
+    if (allKeys.size === 0) return false;
+    if (allKeys.has("completedAt") || allKeys.has("archivedAt") || allKeys.has("deletedAt")) {
+      return false;
+    }
+    if (
+      hasQuestionCompanion &&
+      patchAfter.waitingOn === "me" &&
+      [...allKeys].every((k) => ASK_FREE_QUESTION_ITEM_KEYS.has(k))
+    ) {
+      return true;
+    }
+    const isHandoffFieldSet = [...allKeys].every((k) => ASK_FREE_HANDOFF_ITEM_KEYS.has(k));
+    if (!isHandoffFieldSet) return false;
+    if (hasHandoffCompanion) {
+      return (
+        patchAfter.waitingOn === "agent" ||
+        patchAfter.waitingOn === "me" ||
+        (isPlainRecord(patchAfter.meta) && typeof patchAfter.meta.agentLastSignAt === "string")
+      );
+    }
+    // Same-session start_work refreshes waitingOn/agentLastSignAt without duplicating the handoff comment
+    return (
+      patchAfter.waitingOn === "agent" ||
+      (isPlainRecord(patchAfter.meta) && typeof patchAfter.meta.agentLastSignAt === "string")
+    );
+  }
+
+  return false;
+}
+
 function assertAgentCanUndoBatchTargets(
   ctx: CoreContext,
+  allRows: readonly EventRow[],
   targets: readonly EventRow[],
   options: UndoBatchOptions,
 ): void {
@@ -3837,21 +3985,71 @@ function assertAgentCanUndoBatchTargets(
     throw new B4WorkError("FORBIDDEN", "Agents may not force-delete user-edited items");
   }
   if (options.actor?.type === "agent" && !options.humanApproved) {
-    const forbiddenTarget = targets.find(
-      (r) =>
-        r.actor_type !== "agent" ||
-        r.entity_type === "module" ||
-        r.entity_type === "preset" ||
-        r.entity_type === "page_template",
-    );
-    if (forbiddenTarget) {
-      throw new B4WorkError(
-        "FORBIDDEN",
-        "Agents may only undo agent-authored non-administrative batches",
-      );
+    // 1. Inspect the FULL batch BEFORE `isReversibleEvent` filtering so human-approved
+    //    `proposal.executed` rows and non-agent actors can never be bypassed.
+    for (const r of allRows) {
+      const standingOrderExec = isStandingOrderExecutedRow(r);
+      if (r.action === "proposal.executed" && !standingOrderExec) {
+        throw new B4WorkError("FORBIDDEN", "Agents cannot undo a change that a human approved.");
+      }
+      if (!standingOrderExec && r.actor_type !== "agent") {
+        throw new B4WorkError(
+          "FORBIDDEN",
+          "Agents may only undo agent-authored non-administrative batches",
+        );
+      }
     }
-    // Enforce agents module gating for every target in the batch (including Spaces switched off later)
-    for (const t of targets) {
+
+    const rowsToInspect =
+      targets.length > 0 ? targets : allRows.filter((r) => !isStandingOrderExecutedRow(r));
+
+    // 2. Block human-only entity types and Trash restores (`*.deleted` / `*.restored`).
+    for (const r of rowsToInspect) {
+      if (r.action.endsWith(".deleted") || r.action.endsWith(".restored")) {
+        throw new B4WorkError(
+          "FORBIDDEN",
+          "Agents cannot undo deletions or restore records from Trash.",
+        );
+      }
+      if (FORBIDDEN_AGENT_UNDO_ENTITY_TYPES.has(r.entity_type)) {
+        throw new B4WorkError(
+          "FORBIDDEN",
+          "Agents may only undo agent-authored non-administrative batches",
+        );
+      }
+      if (r.entity_type === "habit" && r.action !== "habit.logged") {
+        throw new B4WorkError(
+          "FORBIDDEN",
+          "Agents may only undo agent-authored non-administrative batches",
+        );
+      }
+      if (r.entity_type === "space" && !isAllowedAgentSpaceWikiLinkRefactor(r, allRows)) {
+        throw new B4WorkError(
+          "FORBIDDEN",
+          "Agents may only undo agent-authored non-administrative batches",
+        );
+      }
+      if (r.entity_type === "project" && r.action === "project.updated") {
+        const before = r.patch_before_json
+          ? safeJsonParse<Record<string, unknown> | null>(r.patch_before_json, null)
+          : null;
+        const after = r.patch_after_json
+          ? safeJsonParse<Record<string, unknown> | null>(r.patch_after_json, null)
+          : null;
+        if ((before && "archivedAt" in before) || (after && "archivedAt" in after)) {
+          throw new B4WorkError(
+            "FORBIDDEN",
+            "Agents cannot undo project archive changes without approval.",
+          );
+        }
+      }
+    }
+
+    // 3. Enforce agents module gating, archived-Space protection, and "ask" Space limits
+    //    for every target in the batch (including Spaces switched off, archived, or downgraded later).
+    const access = getAgentAccess(ctx);
+    const standingOrderStillActive = hasActiveStandingOrderApproval(ctx, allRows);
+    for (const t of rowsToInspect) {
       const spaceIds = resolveEventRowSpaceIds(ctx, t);
       if (spaceIds.length === 0) {
         throw new B4WorkError(
@@ -3862,10 +4060,22 @@ function assertAgentCanUndoBatchTargets(
       }
       for (const spaceId of spaceIds) {
         ctx.assertAgentsAllowedForAgent(spaceId);
+        assertSpaceNotArchivedForAgent(ctx, spaceId, options);
+        if (
+          access.requiresApprovalFor(spaceId) &&
+          !isAskFreeAgentEvent(t, allRows) &&
+          !standingOrderStillActive
+        ) {
+          throw new B4WorkError(
+            "FORBIDDEN",
+            "Agents cannot undo this change directly while this Space is set to ask before changing.",
+          );
+        }
       }
     }
-    // Protect answered/approved threads: once a human has posted an `answer` or `approved` AFTER an
-    // agent's question/handoff, an agent cannot erase that question/handoff via undo_batch!
+
+    // 4. Protect answered/approved threads: once a human has posted an `answer` or `approved` AFTER
+    //    an agent's question/handoff, an agent cannot erase that question/handoff via undo_batch!
     for (const t of targets) {
       if (t.entity_type === "comment" && t.action === "comment.created") {
         const comment = getItemCommentRaw(ctx, t.entity_id);
@@ -3961,7 +4171,7 @@ export function previewUndoBatch(
     (r) =>
       isReversibleEvent(r.action, r.patch_before_json, r.redacted_at) && !undoneSeqs.has(r.seq),
   );
-  assertAgentCanUndoBatchTargets(ctx, targets, options);
+  assertAgentCanUndoBatchTargets(ctx, rows, targets, options);
   const forceDeleteSet = new Set(options.forceDeleteIds ?? []);
   return previewUndoBatchFromRows(ctx, batchId, rows, undoneSeqs, forceDeleteSet);
 }
@@ -3989,11 +4199,10 @@ export function undoBatch(
       (r) =>
         isReversibleEvent(r.action, r.patch_before_json, r.redacted_at) && !undoneSeqs.has(r.seq),
     );
+    assertAgentCanUndoBatchTargets(ctx, rows, targets, options);
     if (targets.length === 0) {
       throw new B4WorkError("CONFLICT", "Everything in this group was already undone.");
     }
-
-    assertAgentCanUndoBatchTargets(ctx, targets, options);
 
     const forceDeleteSet = new Set(options.forceDeleteIds ?? []);
     const undoBatchId =
@@ -5686,21 +5895,113 @@ function buildRedactedSummary(
   return `${noun} changed`;
 }
 
-const SNAPSHOT_ENTITY_TYPES = new Set([
-  "item",
-  "comment",
-  "page",
-  "space",
-  "project",
-  "habit",
-  "cycle",
-]);
+const SNAPSHOT_CREATION_ACTIONS: Readonly<Record<string, readonly string[]>> = {
+  item: ["item.created"],
+  comment: ["comment.created"],
+  page: ["page.created"],
+  space: ["space.created"],
+  project: ["project.created"],
+  habit: ["habit.created"],
+  cycle: ["cycle.created"],
+  focus_session: ["focus.started", "focus.logged_manual", "focus.imported"],
+  page_template: ["page_template.created"],
+  smart_view: ["smart_view.created"],
+  label: ["label.created"],
+  field_def: ["field_def.created"],
+  status: ["status.created"],
+};
+
+const NESTED_SCRUB_KEYS = new Set(["fields", "settings", "meta"]);
+const SUMMARY_TEXT_KEYS = new Set(["title", "name", "body", "label"]);
+
+function matchesContentMdValue(targetVal: unknown, refVal: unknown): boolean {
+  if (isTextEdit(refVal)) {
+    if (typeof targetVal === "string") return hashText(targetVal) === refVal.sha256;
+    if (isTextEdit(targetVal)) {
+      return targetVal.sha256 === refVal.sha256 || deepEqual(targetVal, refVal);
+    }
+    return false;
+  }
+  if (typeof refVal === "string") {
+    if (typeof targetVal === "string") return targetVal === refVal;
+    if (isTextEdit(targetVal)) return targetVal.sha256 === hashText(refVal);
+    return false;
+  }
+  return false;
+}
+
+function scrubMatchingPatchFields(
+  targetPatch: Record<string, unknown>,
+  refPatches: ReadonlyArray<Record<string, unknown>>,
+  candidateFiles: Set<string>,
+): { nextPatch: Record<string, unknown>; changed: boolean; scrubbedSummaryField: boolean } {
+  const nextPatch: Record<string, unknown> = { ...targetPatch };
+  let changed = false;
+  let scrubbedSummaryField = false;
+
+  for (const refPatch of refPatches) {
+    for (const [key, refVal] of Object.entries(refPatch)) {
+      if (!(key in nextPatch) || nextPatch[key] === undefined) continue;
+      if (key === "contentMd" && matchesContentMdValue(nextPatch.contentMd, refVal)) {
+        const cur = nextPatch.contentMd;
+        extractStoredFileNames(typeof cur === "string" ? cur : JSON.stringify(cur), candidateFiles);
+        nextPatch.contentMd = undefined;
+        changed = true;
+      } else if (
+        NESTED_SCRUB_KEYS.has(key) &&
+        isPlainRecord(refVal) &&
+        isPlainRecord(nextPatch[key])
+      ) {
+        const nextSub: Record<string, unknown> = { ...nextPatch[key] };
+        let subChanged = false;
+        for (const [subKey, subVal] of Object.entries(refVal)) {
+          if (
+            subKey in nextSub &&
+            nextSub[subKey] !== undefined &&
+            deepEqual(nextSub[subKey], subVal)
+          ) {
+            extractStoredFileNames(
+              typeof subVal === "string" ? subVal : JSON.stringify(subVal),
+              candidateFiles,
+            );
+            nextSub[subKey] = undefined;
+            subChanged = true;
+          }
+        }
+        if (subChanged) {
+          const remaining = Object.entries(nextSub).filter(([, v]) => v !== undefined);
+          nextPatch[key] = remaining.length > 0 ? Object.fromEntries(remaining) : undefined;
+          changed = true;
+        }
+      } else if (deepEqual(nextPatch[key], refVal)) {
+        extractStoredFileNames(
+          typeof refVal === "string" ? refVal : JSON.stringify(refVal),
+          candidateFiles,
+        );
+        nextPatch[key] = undefined;
+        changed = true;
+        if (SUMMARY_TEXT_KEYS.has(key)) {
+          scrubbedSummaryField = true;
+        }
+      }
+    }
+  }
+
+  return { nextPatch, changed, scrubbedSummaryField };
+}
+
+function serializeScrubbedPatch(patch: Record<string, unknown> | null): string | null {
+  if (!patch) return null;
+  const entries = Object.entries(patch).filter(([, v]) => v !== undefined);
+  return entries.length > 0 ? JSON.stringify(Object.fromEntries(entries)) : null;
+}
 
 /**
  * Permanently erases stored text/patches from a single history event while keeping the row,
  * its sequence number (`seq`), actor, timestamp, and audit continuity intact.
  * Strictly human-only. Also cleans matching hidden fields in the entity's creation snapshot,
- * matching non-current `page_revisions`, and any now-unreferenced uploaded files.
+ * linked `event.undone` rows, matching non-current `page_revisions`, soft-deleted comments and
+ * focus sessions, and any now-unreferenced uploaded files.
  */
 export function redactEvent(
   ctx: CoreContext,
@@ -5748,18 +6049,23 @@ export function redactEvent(
       .run(redactedSummary, redactedAt, eventId);
 
     // Creation events store full snapshots in `patch_after_json` that aren't displayed as field
-    // diffs in the History UI. If this redacted update replaced a value that came directly from
-    // the entity's creation snapshot, scrub that hidden field from the creation event too so the
-    // erased secret does not linger invisibly in `event_log`.
-    if (patchBefore && SNAPSHOT_ENTITY_TYPES.has(row.entity_type)) {
-      const createdAction = `${row.entity_type}.created`;
+    // diffs in the History UI. If this redacted event replaced (or undid) a value that came
+    // directly from the entity's creation snapshot, scrub that hidden field from the creation
+    // event too so the erased secret does not linger invisibly in `event_log`.
+    const creationActions = SNAPSHOT_CREATION_ACTIONS[row.entity_type];
+    const snapshotRefPatches = [
+      ...(isPlainRecord(patchBefore) ? [patchBefore] : []),
+      ...(row.action === "event.undone" && isPlainRecord(patchAfter) ? [patchAfter] : []),
+    ];
+    if (creationActions && snapshotRefPatches.length > 0) {
+      const placeholders = creationActions.map(() => "?").join(", ");
       const createdRows = ctx.conn.db
         .prepare(
           `SELECT * FROM event_log
-           WHERE entity_type = ? AND entity_id = ? AND action = ? AND seq < ?
+           WHERE entity_type = ? AND entity_id = ? AND action IN (${placeholders}) AND seq < ?
              AND redacted_at IS NULL AND patch_after_json IS NOT NULL`,
         )
-        .all(row.entity_type, row.entity_id, createdAction, row.seq) as unknown as EventRow[];
+        .all(row.entity_type, row.entity_id, ...creationActions, row.seq) as unknown as EventRow[];
 
       for (const created of createdRows) {
         const createdAfter = created.patch_after_json
@@ -5767,92 +6073,177 @@ export function redactEvent(
           : null;
         if (!createdAfter) continue;
 
-        let changed = false;
-        let nextSummary = created.summary;
-        const updatedAfter: Record<string, unknown> = { ...createdAfter };
-
-        for (const [key, oldVal] of Object.entries(patchBefore)) {
-          if (
-            key === "contentMd" &&
-            isTextEdit(oldVal) &&
-            typeof updatedAfter.contentMd === "string" &&
-            hashText(updatedAfter.contentMd) === oldVal.sha256
-          ) {
-            extractStoredFileNames(updatedAfter.contentMd, candidateFiles);
-            updatedAfter.contentMd = undefined;
-            changed = true;
-          } else if (
-            key === "fields" &&
-            isPlainRecord(oldVal) &&
-            isPlainRecord(updatedAfter.fields)
-          ) {
-            const nextFields: Record<string, unknown> = { ...updatedAfter.fields };
-            let fieldsChanged = false;
-            for (const [fk, fv] of Object.entries(oldVal)) {
-              if (fk in nextFields && deepEqual(nextFields[fk], fv)) {
-                extractStoredFileNames(
-                  typeof fv === "string" ? fv : JSON.stringify(fv),
-                  candidateFiles,
-                );
-                nextFields[fk] = undefined;
-                fieldsChanged = true;
-              }
-            }
-            if (fieldsChanged) {
-              updatedAfter.fields = nextFields;
-              changed = true;
-            }
-          } else if (key in updatedAfter && deepEqual(updatedAfter[key], oldVal)) {
-            extractStoredFileNames(
-              typeof oldVal === "string" ? oldVal : JSON.stringify(oldVal),
-              candidateFiles,
-            );
-            updatedAfter[key] = undefined;
-            changed = true;
-            if (key === "title" || key === "name" || key === "body") {
-              extractStoredFileNames(created.summary, candidateFiles);
-              nextSummary = buildRedactedSummary(created, null, null);
-            }
-          }
-        }
-
+        const { nextPatch, changed, scrubbedSummaryField } = scrubMatchingPatchFields(
+          createdAfter,
+          snapshotRefPatches,
+          candidateFiles,
+        );
         if (changed) {
+          let nextSummary = created.summary;
+          if (scrubbedSummaryField) {
+            extractStoredFileNames(created.summary, candidateFiles);
+            nextSummary = buildRedactedSummary(created, null, null);
+          }
           ctx.conn.db
             .prepare("UPDATE event_log SET summary = ?, patch_after_json = ? WHERE id = ?")
-            .run(nextSummary, JSON.stringify(updatedAfter), created.id);
+            .run(nextSummary, serializeScrubbedPatch(nextPatch), created.id);
         }
       }
     }
 
-    // For page edits/creations, also remove any older (non-current) page_revisions row that
-    // still holds the exact pre-edit text/title being redacted.
+    // Scrub matching redacted values and summaries in paired undo/redo chain rows
+    // (`WHERE undoes_seq = cur.seq` and `WHERE seq = cur.undoes_seq`) so erased secrets
+    // do not survive in an undo or redo mirror of the redacted event.
+    const linkedRefPatches = [
+      ...(isPlainRecord(patchBefore) ? [patchBefore] : []),
+      ...(isPlainRecord(patchAfter) ? [patchAfter] : []),
+    ];
+    const rowBaseSummary = row.summary.replace(/^(?:Undid|Redid):\s+/, "");
+    const redactedBaseSummary = redactedSummary.replace(/^(?:Undid|Redid):\s+/, "");
+    const visitedSeqs = new Set<number>([row.seq]);
+    const queue: EventRow[] = [row];
+    const linkedRows: EventRow[] = [];
+    const selectLinkedStmt = ctx.conn.db.prepare(
+      `SELECT * FROM event_log
+       WHERE undoes_seq = ? OR (? IS NOT NULL AND seq = ?)`,
+    );
+
+    while (queue.length > 0 && visitedSeqs.size < 64) {
+      const cur = queue.shift();
+      if (!cur) break;
+      const neighbors = selectLinkedStmt.all(
+        cur.seq,
+        cur.undoes_seq,
+        cur.undoes_seq,
+      ) as unknown as EventRow[];
+      for (const neighbor of neighbors) {
+        if (visitedSeqs.has(neighbor.seq)) continue;
+        visitedSeqs.add(neighbor.seq);
+        queue.push(neighbor);
+        if (neighbor.redacted_at === null) {
+          linkedRows.push(neighbor);
+        }
+      }
+    }
+
+    for (const linked of linkedRows) {
+      const linkedBefore = linked.patch_before_json
+        ? safeJsonParse<Record<string, unknown> | null>(linked.patch_before_json, null)
+        : null;
+      const linkedAfter = linked.patch_after_json
+        ? safeJsonParse<Record<string, unknown> | null>(linked.patch_after_json, null)
+        : null;
+      const hadPatch = Boolean(
+        (isPlainRecord(linkedBefore) && Object.keys(linkedBefore).length > 0) ||
+          (isPlainRecord(linkedAfter) && Object.keys(linkedAfter).length > 0),
+      );
+
+      let beforeResult = {
+        nextPatch: linkedBefore,
+        changed: false,
+        scrubbedSummaryField: false,
+      };
+      if (isPlainRecord(linkedBefore) && linkedRefPatches.length > 0) {
+        const res = scrubMatchingPatchFields(linkedBefore, linkedRefPatches, candidateFiles);
+        beforeResult = {
+          nextPatch: res.nextPatch,
+          changed: res.changed,
+          scrubbedSummaryField: res.scrubbedSummaryField,
+        };
+      }
+
+      let afterResult = {
+        nextPatch: linkedAfter,
+        changed: false,
+        scrubbedSummaryField: false,
+      };
+      if (isPlainRecord(linkedAfter) && linkedRefPatches.length > 0) {
+        const res = scrubMatchingPatchFields(linkedAfter, linkedRefPatches, candidateFiles);
+        afterResult = {
+          nextPatch: res.nextPatch,
+          changed: res.changed,
+          scrubbedSummaryField: res.scrubbedSummaryField,
+        };
+      }
+
+      const linkedPrefixMatch = /^(Undid|Redid):\s+/.exec(linked.summary);
+      const linkedBaseSummary = linked.summary.replace(/^(?:Undid|Redid):\s+/, "");
+      const summaryMatchesRedacted =
+        linkedBaseSummary === rowBaseSummary ||
+        beforeResult.scrubbedSummaryField ||
+        afterResult.scrubbedSummaryField;
+
+      if (!beforeResult.changed && !afterResult.changed && !summaryMatchesRedacted) {
+        continue;
+      }
+
+      const nextBeforeJson = beforeResult.changed
+        ? serializeScrubbedPatch(beforeResult.nextPatch)
+        : linked.patch_before_json;
+      const nextAfterJson = afterResult.changed
+        ? serializeScrubbedPatch(afterResult.nextPatch)
+        : linked.patch_after_json;
+
+      let nextSummary = linked.summary;
+      if (summaryMatchesRedacted) {
+        extractStoredFileNames(linked.summary, candidateFiles);
+        if (linked.action === "event.undone" && linkedPrefixMatch?.[1]) {
+          nextSummary = `${linkedPrefixMatch[1]}: ${redactedBaseSummary}`;
+        } else {
+          nextSummary = buildRedactedSummary(linked, linkedBefore, linkedAfter);
+        }
+      }
+
+      const fullyScrubbed = hadPatch && nextBeforeJson === null && nextAfterJson === null;
+      ctx.conn.db
+        .prepare(
+          `UPDATE event_log
+           SET summary = ?, patch_before_json = ?, patch_after_json = ?, redacted_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          nextSummary,
+          nextBeforeJson,
+          nextAfterJson,
+          fullyScrubbed ? redactedAt : null,
+          linked.id,
+        );
+    }
+
+    // For page creations, edits, and undo/redo entries, also remove any older (non-current)
+    // page_revisions row that still holds the redacted text/title.
     if (
       row.entity_type === "page" &&
-      (row.action === "page.updated" || row.action === "page.created")
+      (row.action === "page.updated" ||
+        row.action === "page.created" ||
+        row.action === "event.undone")
     ) {
       const pageRow = ctx.conn.db
-        .prepare("SELECT version FROM pages WHERE id = ?")
-        .get(row.entity_id) as { version: number } | undefined;
+        .prepare("SELECT version, title, content_md FROM pages WHERE id = ?")
+        .get(row.entity_id) as { version: number; title: string; content_md: string } | undefined;
       if (pageRow) {
         const olderRevs = ctx.conn.db
           .prepare(
-            "SELECT id, title, content_md, created_at FROM page_revisions WHERE page_id = ? AND version < ?",
+            "SELECT id, version, title, content_md FROM page_revisions WHERE page_id = ? AND version < ?",
           )
           .all(row.entity_id, pageRow.version) as Array<{
           id: string;
+          version: number;
           title: string;
           content_md: string;
-          created_at: string;
         }>;
         const delRev = ctx.conn.db.prepare("DELETE FROM page_revisions WHERE id = ?");
         for (const rev of olderRevs) {
-          const matchesCreated = row.action === "page.created" && rev.created_at === row.created_at;
-          const beforeContent = patchBefore?.contentMd;
+          // Never delete a revision whose text and title already match the current live page
+          // (for example, after an undo/redo bumped pages.version without writing a new revision).
+          if (rev.title === pageRow.title && rev.content_md === pageRow.content_md) continue;
+          const matchesCreated = row.action === "page.created" && rev.version === 1;
           const matchesContent =
-            (isTextEdit(beforeContent) && hashText(rev.content_md) === beforeContent.sha256) ||
-            (typeof beforeContent === "string" && rev.content_md === beforeContent);
+            matchesContentMdValue(rev.content_md, patchBefore?.contentMd) ||
+            matchesContentMdValue(rev.content_md, patchAfter?.contentMd);
           const matchesTitle =
-            typeof patchBefore?.title === "string" && rev.title === patchBefore.title;
+            (typeof patchBefore?.title === "string" && rev.title === patchBefore.title) ||
+            (typeof patchAfter?.title === "string" && rev.title === patchAfter.title);
           if (matchesCreated || matchesContent || matchesTitle) {
             extractStoredFileNames(rev.title, candidateFiles);
             extractStoredFileNames(rev.content_md, candidateFiles);
@@ -5862,9 +6253,9 @@ export function redactEvent(
       }
     }
 
-    // If redacting a comment.created event whose comment was already soft-deleted, also remove the
+    // If redacting ANY comment event whose comment is already soft-deleted, hard-delete the
     // soft-deleted comment row so its text cannot linger in item_comments / item_comments_fts.
-    if (row.entity_type === "comment" && row.action === "comment.created") {
+    if (row.entity_type === "comment") {
       const deletedComment = ctx.conn.db
         .prepare("SELECT id, body FROM item_comments WHERE id = ? AND deleted_at IS NOT NULL")
         .get(row.entity_id) as { id: string; body: string } | undefined;
@@ -5872,6 +6263,21 @@ export function redactEvent(
         extractStoredFileNames(deletedComment.body, candidateFiles);
         ctx.conn.db.prepare("DELETE FROM item_comments WHERE id = ?").run(deletedComment.id);
         ctx.conn.db.exec("INSERT INTO item_comments_fts(item_comments_fts) VALUES('optimize');");
+      }
+    }
+
+    // If redacting ANY focus_session event whose session is already soft-deleted, hard-delete the
+    // soft-deleted focus session row so its label/note cannot linger in focus_sessions.
+    if (row.entity_type === "focus_session") {
+      const deletedFocus = ctx.conn.db
+        .prepare(
+          "SELECT id, label, note FROM focus_sessions WHERE id = ? AND deleted_at IS NOT NULL",
+        )
+        .get(row.entity_id) as { id: string; label: string; note: string } | undefined;
+      if (deletedFocus) {
+        extractStoredFileNames(deletedFocus.label, candidateFiles);
+        extractStoredFileNames(deletedFocus.note, candidateFiles);
+        ctx.conn.db.prepare("DELETE FROM focus_sessions WHERE id = ?").run(deletedFocus.id);
       }
     }
 
