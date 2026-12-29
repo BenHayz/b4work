@@ -11,14 +11,36 @@ import {
   type IpcMainInvokeEvent,
   nativeTheme,
   screen,
+  session,
   shell,
   type WebContents,
+  type WebPreferences,
 } from "electron";
-import { fileTitleOf, kindOf, shouldUseExplicitPageTitle } from "./addresses.ts";
+import {
+  canNavigateHistory,
+  decideNavigation,
+  fileTitleOf,
+  isAllowedFileSessionRequest,
+  kindOf,
+  shouldUseExplicitPageTitle,
+} from "./addresses.ts";
 import { addContextMenu } from "./contextMenu.ts";
-import { mayLoseChanges } from "./dialogs.ts";
+import { createCrashTracker } from "./crashRecovery.ts";
+import { ask, mayLoseChanges } from "./dialogs.ts";
 
 const ADD_WINDOW = { width: 620, height: 420 };
+const WAITING_PAGE = join(import.meta.dirname, "waiting.html");
+
+/** Explicit hardened renderer settings enforced on every BrowserWindow. */
+export const HARDENED_WEB_PREFERENCES: Readonly<WebPreferences> = {
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  webSecurity: true,
+};
+
+/** Non-persistent partition isolating untrusted attachment windows from the authenticated app session. */
+export const FILE_WINDOW_PARTITION = "b4work-file";
 
 const colorBehindPages = () => (nativeTheme.shouldUseDarkColors ? "#0a0a0a" : "#f5f7f8");
 /** Plain text files and transparent SVGs paint no background of their own, so file windows stay white. */
@@ -36,21 +58,66 @@ export function createWindows(options: {
 }) {
   /** The address of B4Work, once it runs. */
   let home = "http://127.0.0.1";
+  let hasLoadedHome = false;
   /** From then on windows close, and nothing should start or ask something any more. */
   let isQuitting = false;
+  let mainCrashReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  let isPromptingMainCrash = false;
+
   app.on("before-quit", () => {
     isQuitting = true;
+    if (mainCrashReloadTimer !== null) {
+      clearTimeout(mainCrashReloadTimer);
+      mainCrashReloadTimer = null;
+    }
   });
-  /** Standalone windows for attached files keep a light background across dark/light switches. */
+
+  /** Standalone windows for attached files keep a light background and strict session isolation. */
   const fileWindows = new WeakSet<BrowserWindow>();
+  const fileWebContents = new WeakSet<WebContents>();
+  const fileSession = session.fromPartition(FILE_WINDOW_PARTITION);
+  fileSession.setPermissionCheckHandler(() => false);
+  fileSession.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+  fileSession.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: !isAllowedFileSessionRequest(details.url, home) });
+  });
+
+  async function syncFileSessionCookie(): Promise<void> {
+    if (!hasLoadedHome) return;
+    const rootUrl = new URL("/", home).href;
+    const filesUrl = new URL("/files/", home).href;
+    const cookies = await session.defaultSession.cookies.get({
+      url: rootUrl,
+      name: "b4work_token",
+    });
+    const cookie = cookies[0];
+    if (!cookie?.value) {
+      await fileSession.cookies.remove(filesUrl, "b4work_token").catch(() => {});
+      return;
+    }
+    await fileSession.cookies.set({
+      url: filesUrl,
+      name: "b4work_token",
+      value: cookie.value,
+      httpOnly: true,
+      sameSite: "strict",
+      path: "/files/",
+      ...(filesUrl.startsWith("https:") ? { secure: true } : {}),
+    });
+  }
+
   nativeTheme.on("updated", () => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!fileWindows.has(win)) win.setBackgroundColor(colorBehindPages());
     }
   });
 
-  function createWindow(more: BrowserWindowConstructorOptions): BrowserWindow {
+  function createWindow(
+    more: BrowserWindowConstructorOptions,
+    windowKind: "page" | "file",
+  ): BrowserWindow {
     const { workAreaSize } = screen.getPrimaryDisplay();
+    const { webPreferences, ...rest } = more;
     const win = new BrowserWindow({
       width: Math.min(1280, workAreaSize.width),
       height: Math.min(860, workAreaSize.height),
@@ -59,17 +126,60 @@ export function createWindows(options: {
       minHeight: 480,
       show: false,
       backgroundColor: colorBehindPages(),
-      ...more,
+      ...rest,
+      webPreferences: {
+        ...webPreferences,
+        ...HARDENED_WEB_PREFERENCES,
+      },
     });
-    addContextMenu(win);
+    addContextMenu(win, {
+      getHome: () => (hasLoadedHome ? home : null),
+      isFileWindow: windowKind === "file",
+    });
     win.webContents.setWindowOpenHandler(({ url }) => {
-      open(url);
+      const decision = decideNavigation({
+        windowKind,
+        eventKind: "window-open",
+        url,
+        isMainFrame: true,
+        home,
+      });
+      if (decision === "open") open(url);
+      else if (decision === "open-external") void shell.openExternal(url);
       return { action: "deny" };
     });
     win.webContents.on("will-navigate", (event) => {
-      if (kindOf(event.url, home) === "page") return;
+      const decision = decideNavigation({
+        windowKind,
+        eventKind: "will-navigate",
+        url: event.url,
+        isMainFrame: true,
+        home,
+      });
+      if (decision === "allow") return;
       event.preventDefault();
-      open(event.url);
+      if (decision === "open") open(event.url);
+      else if (decision === "open-external") void shell.openExternal(event.url);
+    });
+    win.webContents.on("will-redirect", (event) => {
+      const decision = decideNavigation({
+        windowKind,
+        eventKind: "will-redirect",
+        url: event.url,
+        isMainFrame: event.isMainFrame,
+        home,
+      });
+      if (decision !== "allow") event.preventDefault();
+    });
+    win.webContents.on("will-frame-navigate", (event) => {
+      const decision = decideNavigation({
+        windowKind,
+        eventKind: "will-frame-navigate",
+        url: event.url,
+        isMainFrame: event.isMainFrame,
+        home,
+      });
+      if (decision !== "allow") event.preventDefault();
     });
     win.webContents.on("will-prevent-unload", (event) => {
       show(win);
@@ -84,14 +194,24 @@ export function createWindows(options: {
   const latestFindRequest = new WeakMap<WebContents, number>();
 
   /** A window for B4Work itself. The page makes room for the buttons that are on top of it. */
-  const createPageWindow = (more: BrowserWindowConstructorOptions = {}): BrowserWindow => {
-    const win = createWindow({
-      titleBarStyle: "hidden",
-      titleBarOverlay: { height: 52 }, // As high as the top row of the sidebar
-      trafficLightPosition: { x: 19, y: 19 },
-      webPreferences: { preload: join(import.meta.dirname, "preload.cjs") },
-      ...more,
-    });
+  const createPageWindow = (
+    more: BrowserWindowConstructorOptions = {},
+    windowOptions?: { isSecondary?: boolean },
+  ): BrowserWindow => {
+    const { webPreferences, ...rest } = more;
+    const win = createWindow(
+      {
+        titleBarStyle: "hidden",
+        titleBarOverlay: { height: 52 }, // As high as the top row of the sidebar
+        trafficLightPosition: { x: 19, y: 19 },
+        ...rest,
+        webPreferences: {
+          ...webPreferences,
+          preload: join(import.meta.dirname, "preload.cjs"),
+        },
+      },
+      "page",
+    );
     win.webContents.on("found-in-page", (_event, result) => {
       if (win.isDestroyed()) return;
       if (latestFindRequest.get(win.webContents) !== result.requestId) return;
@@ -100,22 +220,56 @@ export function createWindows(options: {
         matches: result.matches,
       } satisfies DesktopFindResult);
     });
+    if (windowOptions?.isSecondary) {
+      let lastPageUrl = home;
+      const secondaryCrashTracker = createCrashTracker({
+        maxCrashes: 1,
+        windowMs: 60_000,
+        delaysMs: [500],
+      });
+      win.webContents.on("did-navigate", (_event, url) => {
+        if (kindOf(url, home) === "page") lastPageUrl = url;
+      });
+      win.webContents.on("render-process-gone", (_event, details) => {
+        if (isQuitting || win.isDestroyed()) return;
+        const plan = secondaryCrashTracker.record(details.reason);
+        if (plan.action === "ignore") return;
+        if (plan.action === "reload") {
+          const target = kindOf(lastPageUrl, home) === "page" ? lastPageUrl : home;
+          void win.loadURL(target).catch(() => {
+            if (!win.isDestroyed()) win.destroy();
+          });
+          return;
+        }
+        win.destroy();
+      });
+    }
     return win;
   };
 
   /**
-   * A window for an attached file. Someone else may have made the file, so it has nothing of the
-   * app, stays on a white background so plain text and transparent drawings stay readable in dark
-   * mode, and keeps the file's name as its title when the file sets none of its own.
+   * A window for an attached file. Someone else may have made the file, so it runs in an isolated
+   * non-persistent session with no app preload, stays on a white background so plain text and
+   * transparent drawings stay readable in dark mode, and keeps the file's name as its title when
+   * the file sets none of its own.
    */
   function createFileWindow(address: string): BrowserWindow {
     const fileTitle = fileTitleOf(address);
-    const win = createWindow({
-      width: 960,
-      backgroundColor: FILE_WINDOW_BACKGROUND,
-      ...(fileTitle ? { title: fileTitle } : {}),
-    });
+    const win = createWindow(
+      {
+        width: 960,
+        backgroundColor: FILE_WINDOW_BACKGROUND,
+        webPreferences: { session: fileSession },
+        ...(fileTitle ? { title: fileTitle } : {}),
+      },
+      "file",
+    );
     fileWindows.add(win);
+    fileWebContents.add(win.webContents);
+    win.webContents.on("render-process-gone", (_event, details) => {
+      if (details.reason === "clean-exit" || win.isDestroyed()) return;
+      win.destroy();
+    });
     if (fileTitle) {
       let hasExplicitTitle = false;
       win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
@@ -140,9 +294,22 @@ export function createWindows(options: {
   function open(address: string): void {
     const kind = kindOf(address, home);
     if (kind === "outside") void shell.openExternal(address);
-    if (kind === "page") openIn(createPageWindow(), address);
+    if (kind === "page") openIn(createPageWindow({}, { isSecondary: true }), address);
     // Someone else may have made the file, so its window has nothing of the app
-    if (kind === "file") openIn(createFileWindow(address), address);
+    if (kind === "file") {
+      const win = createFileWindow(address);
+      void openFileIn(win, address);
+    }
+  }
+
+  async function openFileIn(win: BrowserWindow, address: string): Promise<void> {
+    try {
+      await syncFileSessionCookie();
+    } catch {
+      // Proceed even if cookie sync fails; server enforces auth on `/files/`
+    }
+    if (win.isDestroyed() || isQuitting) return;
+    openIn(win, address);
   }
 
   function openIn(win: BrowserWindow, address: string): void {
@@ -172,7 +339,14 @@ export function createWindows(options: {
     win.on("closed", () => setTimeout(bringBack));
   }
 
+  /** Loads `home` into the main window and clears prior history (such as `waiting.html`). */
+  async function loadMainHome(win: BrowserWindow): Promise<void> {
+    await win.loadURL(home);
+    if (!win.isDestroyed()) win.webContents.navigationHistory.clear();
+  }
+
   let isOpening = false;
+  const mainCrashTracker = createCrashTracker();
   function createMain(): BrowserWindow {
     const win = createPageWindow({ name: "main", windowStatePersistence: true });
     keepWhenClosed(win);
@@ -183,12 +357,59 @@ export function createWindows(options: {
       // Until then, what happens to this page would look like it happened to the next one
       win.webContents.once("did-stop-loading", options.onLost);
     });
+    win.webContents.on("render-process-gone", (_event, details) => {
+      if (isQuitting || win.isDestroyed()) return;
+      const plan = mainCrashTracker.record(details.reason);
+      if (plan.action === "ignore") return;
+      if (mainCrashReloadTimer !== null) {
+        clearTimeout(mainCrashReloadTimer);
+        mainCrashReloadTimer = null;
+      }
+      if (plan.action === "reload") {
+        mainCrashReloadTimer = setTimeout(() => {
+          mainCrashReloadTimer = null;
+          if (isQuitting || win.isDestroyed()) return;
+          if (hasLoadedHome) void loadMainHome(win).catch(() => {});
+          else void win.loadFile(WAITING_PAGE).catch(() => {});
+        }, plan.delayMs);
+        return;
+      }
+      if (isPromptingMainCrash) return;
+      isPromptingMainCrash = true;
+      void ask(
+        "B4Work had to reload several times",
+        "Its window stopped responding. Try reloading it, or quit B4Work.",
+        "Reload",
+      )
+        .then((wantsReload) => {
+          if (isQuitting) return;
+          if (wantsReload) {
+            mainCrashTracker.reset();
+            if (!win.isDestroyed()) {
+              if (hasLoadedHome) void loadMainHome(win).catch(() => {});
+              else void win.loadFile(WAITING_PAGE).catch(() => {});
+            }
+          } else {
+            app.quit();
+          }
+        })
+        .finally(() => {
+          isPromptingMainCrash = false;
+        });
+    });
+    win.on("closed", () => {
+      if (mainCrashReloadTimer !== null) {
+        clearTimeout(mainCrashReloadTimer);
+        mainCrashReloadTimer = null;
+      }
+    });
     return win;
   }
 
   let isAddLoaded = false;
   let isAddReady = false;
   let pendingAddCommand: DesktopCommand | null = null;
+  const addCrashTracker = createCrashTracker();
   function createAdd(): BrowserWindow {
     const win = createPageWindow({
       ...ADD_WINDOW,
@@ -214,6 +435,16 @@ export function createWindows(options: {
       isAddLoaded = false; // It tries again when someone wants the window
       isAddReady = false;
     });
+    win.webContents.on("render-process-gone", (_event, details) => {
+      if (isQuitting || details.reason === "clean-exit") return;
+      isAddLoaded = false;
+      isAddReady = false;
+      if (!win.isDestroyed() && win.isVisible()) {
+        const plan = addCrashTracker.record(details.reason);
+        if (plan.action === "reload") loadAdd();
+        else win.hide();
+      }
+    });
     isAddLoaded = false;
     isAddReady = false;
     return win;
@@ -222,7 +453,7 @@ export function createWindows(options: {
   let main = createMain();
   let add = createAdd();
   function loadAdd(): void {
-    if (isAddLoaded || isQuitting) return;
+    if (isAddLoaded || isQuitting || !hasLoadedHome) return;
     isAddLoaded = true;
     isAddReady = false;
     void add.loadURL(new URL("/add", home).href).catch(() => {});
@@ -251,12 +482,22 @@ export function createWindows(options: {
     if (isQuitting) return;
     if (main.isDestroyed()) {
       main = createMain();
-      void main.loadURL(home).catch(() => {});
+      if (hasLoadedHome) void loadMainHome(main).catch(() => {});
     }
     if (add.isDestroyed()) {
       add = createAdd();
       loadAdd();
     }
+  }
+
+  function navigateFocusedPage(direction: "back" | "forward"): void {
+    const win = BrowserWindow.getFocusedWindow();
+    if (!win || win.isDestroyed() || win === add || fileWindows.has(win)) return;
+    if (!hasLoadedHome || kindOf(win.webContents.getURL(), home) !== "page") return;
+    const { navigationHistory } = win.webContents;
+    if (!canNavigateHistory(navigationHistory, direction, home)) return;
+    if (direction === "back") navigationHistory.goBack();
+    else navigationHistory.goForward();
   }
 
   return {
@@ -270,26 +511,32 @@ export function createWindows(options: {
       const win = BrowserWindow.fromWebContents(event.sender);
       if (win) show(win);
     },
-    openAnother: () => openIn(createPageWindow(), home),
+    openAnother: () => {
+      if (hasLoadedHome) openIn(createPageWindow({}, { isSecondary: true }), home);
+    },
 
-    isAt: (address: string) => home === address,
+    isAt: (address: string) => hasLoadedHome && home === address,
+    getHome: () => (hasLoadedHome ? home : null),
+    isFileWebContents: (contents: WebContents | null | undefined) =>
+      Boolean(contents && fileWebContents.has(contents)),
     areClosing: () => isQuitting,
 
     /** Shows that there is something to wait for. */
     showWaiting(): void {
       if (isQuitting) return;
-      void main.loadFile(join(import.meta.dirname, "waiting.html"));
+      void main.loadFile(WAITING_PAGE);
       if (options.isShown) main.show();
     },
 
     /** Shows B4Work, now that it runs at this address. */
     async load(address: string): Promise<void> {
       home = address;
+      hasLoadedHome = true;
       isAddLoaded = false;
       isAddReady = false;
       isOpening = true;
       try {
-        await main.loadURL(home);
+        await loadMainHome(main);
       } finally {
         isOpening = false;
       }
@@ -310,8 +557,12 @@ export function createWindows(options: {
     },
     hideAdd: () => add.hide(),
 
+    goBack: () => navigateFocusedPage("back"),
+    goForward: () => navigateFocusedPage("forward"),
+
     /** Opens the page in front in the browser. */
     openInBrowser(): void {
+      if (!hasLoadedHome) return;
       const address = BrowserWindow.getFocusedWindow()?.webContents.getURL() ?? home;
       void shell.openExternal(kindOf(address, home) ? address : home);
     },
@@ -359,9 +610,14 @@ export function createWindows(options: {
     },
 
     /** Whether a message comes from a page of B4Work, and not from something inside of it. */
-    isFromPage({ senderFrame }: IpcMainInvokeEvent): boolean {
+    isFromPage(event: IpcMainInvokeEvent): boolean {
+      const { sender, senderFrame } = event;
       return Boolean(
-        senderFrame && !senderFrame.parent && kindOf(senderFrame.url, home) === "page",
+        hasLoadedHome &&
+          !fileWebContents.has(sender) &&
+          senderFrame &&
+          !senderFrame.parent &&
+          kindOf(senderFrame.url, home) === "page",
       );
     },
   };

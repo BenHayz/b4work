@@ -4820,14 +4820,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(type ? {} : { "Content-Disposition": "attachment" }),
       // Files never change, because another content has another address
       "Cache-Control": "private, max-age=31536000, immutable",
-      // Whatever is in the file, a browser must not run it. Its viewer for PDF files is safe, and
-      // would not work with these rules.
+      // Whatever is in the file, a browser must not run it. PDFs use the browser's built-in viewer,
+      // which needs `object-src 'self'` without `sandbox`, while still blocking scripts, framing,
+      // base overrides, and form submissions.
       "X-Content-Type-Options": "nosniff",
-      ...(type === "application/pdf"
-        ? {}
-        : {
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-          }),
+      "Content-Security-Policy":
+        type === "application/pdf"
+          ? "default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+          : "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       "Cross-Origin-Resource-Policy": "same-origin",
       "X-Frame-Options": "DENY",
     });
