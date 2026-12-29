@@ -48,8 +48,8 @@ const TIMESTAMP_STATE_KEYS = new Set(["archivedAt", "completedAt", "deletedAt"])
 function normalizeMetaForUndoCompare(val: unknown): unknown {
   if (!val || typeof val !== "object" || Array.isArray(val)) return val;
   const rec = val as Record<string, unknown>;
-  if (!("agentLastSignAt" in rec)) return val;
-  const { agentLastSignAt: _omitLastSign, ...rest } = rec;
+  if (!("agentLastSignAt" in rec) && !("agentSilentLeftAt" in rec)) return val;
+  const { agentLastSignAt: _omitLastSign, agentSilentLeftAt: _omitSilentLeft, ...rest } = rec;
   return rest;
 }
 

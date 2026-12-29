@@ -201,12 +201,103 @@ describe("Focus timer pause, overtime, open-ended sessions, and forgotten timers
 
       // Checked-in open-ended timer allows up to 240m (4h)
       const longWork = core.startFocusSession({ plannedMinutes: null, label: "Long session" });
-      advanceMin(185);
+      // Cannot check in before 3 hours of active focus
+      expect(() => core.checkInFocusSession(longWork.id)).toThrow(/3 hours/i);
+      advanceMin(179);
+      expect(() => core.checkInFocusSession(longWork.id)).toThrow(/3 hours/i);
+
+      // Cannot check in while paused, even once active elapsed >= 3 hours
+      advanceMin(6); // 185m active
+      core.pauseFocusSession(longWork.id);
+      expect(() => core.checkInFocusSession(longWork.id)).toThrow(/resume/i);
+      core.resumeFocusSession(longWork.id);
+
       const checked = core.checkInFocusSession(longWork.id);
       expect(checked.checkedInAt).toBe(now.toISOString());
-      advanceMin(25); // 210m total
+      // Repeated check-in is idempotent and does not record a duplicate event
+      const checkInEventsBefore = core
+        .listEvents({ limit: 50 })
+        .filter((e) => e.action === "focus.checked_in" && e.entityId === longWork.id).length;
+      advanceMin(2);
+      const checkedAgain = core.checkInFocusSession(longWork.id);
+      expect(checkedAgain.checkedInAt).toBe(checked.checkedInAt);
+      const checkInEventsAfter = core
+        .listEvents({ limit: 50 })
+        .filter((e) => e.action === "focus.checked_in" && e.entityId === longWork.id).length;
+      expect(checkInEventsAfter).toBe(checkInEventsBefore);
+
+      advanceMin(23); // 210m total
       const longDone = core.completeFocusSession({ id: longWork.id });
       expect(longDone.actualMinutes).toBe(210);
+    } finally {
+      core.close();
+    }
+  });
+
+  it("settles expired paused timers before resume, check-in, complete, cancel, and extend, and keeps complete endedAt coherent", () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const advanceMin = (mins: number) => {
+      now = new Date(now.getTime() + mins * 60_000);
+    };
+    const core = new B4WorkCore(":memory:", { clock: () => now });
+    try {
+      const actions: Array<{
+        name: string;
+        plannedMinutes: number | null;
+        run: (id: string) => void;
+      }> = [
+        { name: "resume", plannedMinutes: 25, run: (id) => core.resumeFocusSession(id) },
+        { name: "check-in", plannedMinutes: null, run: (id) => core.checkInFocusSession(id) },
+        { name: "complete", plannedMinutes: 25, run: (id) => core.completeFocusSession({ id }) },
+        { name: "cancel", plannedMinutes: 25, run: (id) => core.cancelFocusSession(id) },
+        {
+          name: "extend",
+          plannedMinutes: 25,
+          run: (id) => core.extendFocusSession({ id, addMinutes: 10 }),
+        },
+      ];
+
+      for (const action of actions) {
+        const s = core.startFocusSession({
+          plannedMinutes: action.plannedMinutes,
+          label: `Expired before ${action.name}`,
+        });
+        advanceMin(15);
+        core.pauseFocusSession(s.id);
+        advanceMin(245); // > 4 hours paused
+
+        expect(
+          () => action.run(s.id),
+          `${action.name} should refuse expired paused session`,
+        ).toThrow(/already finished/i);
+        // Settlement committed despite the CONFLICT error
+        expect(core.getActiveFocusSession()).toBeNull();
+        const settled = core.listFocusSessions({ limit: 50 }).find((entry) => entry.id === s.id);
+        expect(settled?.status).toBe("completed");
+        expect(settled?.actualMinutes).toBe(15);
+      }
+
+      // completeFocusSession never stores endedAt < startedAt + actualMinutes (including while paused or with explicit minutes)
+      const immediate = core.startFocusSession({ plannedMinutes: 25, label: "Immediate override" });
+      const immediateDone = core.completeFocusSession({ id: immediate.id, actualMinutes: 60 });
+      expect(Date.parse(immediateDone.endedAt ?? "")).toBeGreaterThanOrEqual(
+        Date.parse(immediateDone.startedAt) + 60 * 60_000,
+      );
+
+      const pausedOverride = core.startFocusSession({
+        plannedMinutes: 25,
+        label: "Paused override",
+      });
+      advanceMin(5);
+      core.pauseFocusSession(pausedOverride.id);
+      advanceMin(10);
+      core.resumeFocusSession(pausedOverride.id);
+      advanceMin(5);
+      core.pauseFocusSession(pausedOverride.id);
+      const pausedDone = core.completeFocusSession({ id: pausedOverride.id, actualMinutes: 40 });
+      expect(Date.parse(pausedDone.endedAt ?? "")).toBeGreaterThanOrEqual(
+        Date.parse(pausedDone.startedAt) + 40 * 60_000 + pausedDone.pausedMs,
+      );
     } finally {
       core.close();
     }
@@ -294,6 +385,159 @@ describe("Focus timer pause, overtime, open-ended sessions, and forgotten timers
       } finally {
         dest.close();
       }
+    } finally {
+      core.close();
+    }
+  });
+
+  it("unlinks active focus timers cleanly on item trash, subtask cascade, bulk trash, Space trash, and Space archive with full Undo/Redo", () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const advanceMin = (mins: number) => {
+      now = new Date(now.getTime() + mins * 60_000);
+    };
+    const core = new B4WorkCore(":memory:", { clock: () => now });
+    try {
+      const { space } = core.createSpace({ name: "Workshop", template: "project" });
+      const item = core.createItem({ spaceId: space.id, title: "Sand the workbench" });
+
+      // 1. Single item trash unlinks running timer in the same undoable batch (keeping Space & tracked time)
+      const s1 = core.startFocusSession({ itemId: item.id, plannedMinutes: 25 });
+      advanceMin(5);
+      const del1 = core.deleteItem(item.id);
+      expect(del1.batchId).not.toBe("");
+      const afterItemTrash = core.getActiveFocusSession();
+      expect(afterItemTrash).toMatchObject({
+        id: s1.id,
+        status: "running",
+        itemId: null,
+        spaceId: space.id,
+        label: "Sand the workbench",
+      });
+
+      // Undo restores item AND relinks active focus timer cleanly; Redo unlinks and re-trashes
+      const undo1 = core.undoLatestUserAction();
+      expect(undo1?.status).toBe("undone");
+      expect(core.getItem(item.id)).not.toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s1.id,
+        itemId: item.id,
+        spaceId: space.id,
+      });
+      const redo1 = core.redoLatestUserAction();
+      expect(redo1?.status).toBe("redone");
+      expect(core.getItem(item.id)).toBeNull();
+      expect(core.getActiveFocusSession()?.itemId).toBeNull();
+      // Undo once more so item is active again before testing subtask cascade
+      core.undoLatestUserAction();
+      expect(core.getActiveFocusSession()?.itemId).toBe(item.id);
+      core.cancelFocusSession(s1.id);
+
+      // 2. Deleting a parent unlinks a paused timer on a descendant subtask, and Undo restores both
+      const child = core.createItem({
+        spaceId: space.id,
+        parentId: item.id,
+        title: "Buy sandpaper",
+      });
+      const s2 = core.startFocusSession({ itemId: child.id, plannedMinutes: 25 });
+      advanceMin(4);
+      core.pauseFocusSession(s2.id);
+      const delParent = core.deleteItem(item.id);
+      expect(delParent.deletedCount).toBe(2);
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s2.id,
+        status: "paused",
+        itemId: null,
+        spaceId: space.id,
+      });
+      core.undoBatch(delParent.batchId);
+      expect(core.getItem(item.id)).not.toBeNull();
+      expect(core.getItem(child.id)).not.toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s2.id,
+        status: "paused",
+        itemId: child.id,
+        spaceId: space.id,
+      });
+      core.cancelFocusSession(s2.id);
+
+      // 3. Bulk item trash unlinks active focus session in the same batch and Undo restores it
+      const extra = core.createItem({ spaceId: space.id, title: "Oil the top" });
+      const s3 = core.startFocusSession({ itemId: extra.id, plannedMinutes: 25 });
+      const bulkDel = core.bulkDeleteItems({ ids: [child.id, extra.id] });
+      expect(bulkDel.deletedCount).toBe(2);
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        status: "running",
+        itemId: null,
+        spaceId: space.id,
+      });
+      core.undoBatch(bulkDel.batchId);
+      expect(core.getItem(extra.id)).not.toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: extra.id,
+        spaceId: space.id,
+      });
+
+      // 4. Archiving the Space unlinks both itemId and spaceId, and Undo/Redo restores/unlinks cleanly
+      const archivedAt = now.toISOString();
+      core.updateSpace(space.id, { archivedAt });
+      expect(core.getSpace(space.id)?.archivedAt).toBe(archivedAt);
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        status: "running",
+        itemId: null,
+        spaceId: null,
+      });
+      core.undoLatestUserAction();
+      expect(core.getSpace(space.id)?.archivedAt).toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: extra.id,
+        spaceId: space.id,
+      });
+      core.redoLatestUserAction();
+      expect(core.getSpace(space.id)?.archivedAt).toBe(archivedAt);
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: null,
+        spaceId: null,
+      });
+      core.undoLatestUserAction();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: extra.id,
+        spaceId: space.id,
+      });
+
+      // 5. Trashing the Space unlinks both itemId and spaceId, Undo restores both, and completing still logs time
+      core.deleteSpace(space.id);
+      expect(core.getSpace(space.id)).toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        status: "running",
+        itemId: null,
+        spaceId: null,
+      });
+      core.undoLatestUserAction();
+      expect(core.getSpace(space.id)).not.toBeNull();
+      expect(core.getActiveFocusSession()).toMatchObject({
+        id: s3.id,
+        itemId: extra.id,
+        spaceId: space.id,
+      });
+
+      // Trash Space again, complete the still-running timer, and confirm tracked focus minutes are kept
+      advanceMin(10);
+      core.deleteSpace(space.id);
+      const completed = core.completeFocusSession({ id: s3.id });
+      expect(completed.status).toBe("completed");
+      expect(completed.actualMinutes).toBe(10);
+      expect(completed.spaceId).toBeNull();
+      expect(completed.itemId).toBeNull();
+      expect(core.listFocusSessions({ dateKey: getLocalDateKey(now) })).toContainEqual(
+        expect.objectContaining({ id: s3.id, actualMinutes: 10 }),
+      );
     } finally {
       core.close();
     }

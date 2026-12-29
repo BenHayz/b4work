@@ -6,7 +6,7 @@ import { countOf } from "@b4work/contracts/words";
 import { useQuery } from "@tanstack/react-query";
 import { Pause, Play } from "lucide-react";
 import { useId, useState } from "react";
-import { api } from "../lib/api.ts";
+import { ApiError, api } from "../lib/api.ts";
 import { useChime } from "../lib/chime.ts";
 import { focusLabel, formatCountdownMmSs } from "../lib/focusFormat.ts";
 import { describeWholeNumberError, parseWholeNumber } from "../lib/numbers.ts";
@@ -63,12 +63,17 @@ export function FocusWindow(props: {
   const formId = useId();
   const minutesErrorId = useId();
 
-  const { data } = useQuery({
+  const { data, isError, error } = useQuery({
     queryKey: queryKeys.item(itemId ?? ""),
     queryFn: () => api.getItem(itemId ?? ""),
     enabled: itemId !== null,
   });
-  const item = data?.item;
+  const isItemMissing =
+    itemId !== null &&
+    isError &&
+    error instanceof ApiError &&
+    (error.status === 404 || error.code === "NOT_FOUND");
+  const item = itemId !== null && !isError ? data?.item : undefined;
   const priorBreakMinutes = focusPausedMinutes(priorPausedMs);
   const currentPauseMinutes = Math.floor(currentPauseSec / 60);
 
@@ -289,7 +294,7 @@ export function FocusWindow(props: {
         </div>
       </div>
 
-      {item && (
+      {item ? (
         <section
           aria-label="What it is about"
           className="max-h-[35dvh] space-y-3 overflow-y-auto rounded-md border border-border-subtle bg-surface-base p-3"
@@ -324,6 +329,12 @@ export function FocusWindow(props: {
             Open the item
           </button>
         </section>
+      ) : (
+        isItemMissing && (
+          <p className="text-center text-xs text-ink-secondary">
+            The linked item is no longer available. Your timer is still active.
+          </p>
+        )
       )}
 
       <form

@@ -205,4 +205,25 @@ describe("the picture of linked pages", () => {
     expect(screen.queryByRole("radio")).toBeNull();
     expect(pages()).toEqual(["Plan"]);
   });
+
+  it("shows a retryable error instead of stale graph data when switching modes fails", async () => {
+    const plan = await add("Plan", "See [[Costs]]");
+    await add("Costs");
+    await add("Shopping");
+    open(plan.id);
+    await waitFor(() => expect(pages().sort()).toEqual(["Costs", "Plan", "Shopping"]));
+
+    server.answerInstead = (request) =>
+      request.startsWith("GET /api/pages/graph")
+        ? Response.json({ error: "Busy", code: "INTERNAL" }, { status: 500 })
+        : undefined;
+    fireEvent.click(screen.getByRole("radio", { name: "Around this page" }));
+
+    await screen.findByText("Could not load the pages.");
+    expect(screen.queryByRole("region", { name: "Pages without links" })).toBeNull();
+
+    server.answerInstead = null;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(pages().sort()).toEqual(["Costs", "Plan"]));
+  });
 });

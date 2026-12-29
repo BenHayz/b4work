@@ -553,7 +553,8 @@ describe("Wave 20C: Hardened Outbound RFC 5545 Calendar Export (.ics)", () => {
         repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
       });
 
-      // 8. Daily item scheduled Jan 16 with later due Jan 18 -> must not emit duplicate VEVENT on Jan 18
+      // 8. Daily item scheduled Jan 16 with later due Jan 18 -> emits BOTH the real [Due] event
+      //    and the Jan 18 projected occurrence with distinct UIDs!
       const splitDaily = core.createItem({
         spaceId: work.id,
         title: "Daily build check",
@@ -584,7 +585,10 @@ describe("Wave 20C: Hardened Outbound RFC 5545 Calendar Export (.ics)", () => {
       // Exclusions: completion-based, completed, canceled, archived, repeating request
       expect(summaryEvents.filter((e) => e.uid.includes(fromCompletion.id))).toHaveLength(1);
       expect(summaryEvents.filter((e) => e.uid.includes(completedRepeat.id))).toHaveLength(1);
-      expect(summaryEvents.filter((e) => e.uid.includes(canceledRepeat.id))).toHaveLength(1);
+      const canceledBlocks = summaryBlocks.filter((b) => b.includes(canceledRepeat.id));
+      expect(canceledBlocks).toHaveLength(1);
+      expect(canceledBlocks[0]).toContain("SUMMARY:[Canceled] Canceled weekly review\r\n");
+      expect(canceledBlocks[0]).toContain("STATUS:CANCELLED\r\n");
       expect(summaryEvents.filter((e) => e.uid.includes(archivedRepeat.id))).toHaveLength(0);
       expect(summaryEvents.filter((e) => e.uid.includes(requestItem.id))).toHaveLength(1);
 
@@ -617,13 +621,21 @@ describe("Wave 20C: Hardened Outbound RFC 5545 Calendar Export (.ics)", () => {
       expect(payrollProj).toContain("BEGIN:VALARM\r\n");
       expect(payrollProj).toContain("DESCRIPTION:Due today: Payroll run\r\n");
 
-      // Daily split item: Jan 18 has ONLY its real [Due] event (no duplicate projected event on Jan 18),
-      // and projected scheduled days (e.g. Jan 19) have NO VALARM
+      // Daily split item: Jan 18 emits BOTH its real [Due] milestone (with VALARM) AND its
+      // projected repeat occurrence (without VALARM), with distinct UIDs!
       const splitJan18 = summaryEvents.filter(
         (e) => e.uid.includes(splitDaily.id) && e.dateKey === "2027-01-18",
       );
-      expect(splitJan18).toHaveLength(1);
-      expect(splitJan18[0]?.uid).toBe(`b4work-due-${splitDaily.id}@local`);
+      expect(splitJan18.map((e) => e.uid).sort()).toEqual(
+        [
+          `b4work-due-${splitDaily.id}@local`,
+          `b4work-item-${splitDaily.id}-repeat-2027-01-18@local`,
+        ].sort(),
+      );
+      expect(blockByUid(`b4work-due-${splitDaily.id}@local`)).toContain("BEGIN:VALARM\r\n");
+      expect(blockByUid(`b4work-item-${splitDaily.id}-repeat-2027-01-18@local`)).not.toContain(
+        "BEGIN:VALARM",
+      );
       expect(blockByUid(`b4work-item-${splitDaily.id}-repeat-2027-01-19@local`)).not.toContain(
         "BEGIN:VALARM",
       );
@@ -819,5 +831,122 @@ describe("Wave 20C: Hardened Outbound RFC 5545 Calendar Export (.ics)", () => {
       2000,
     );
     expect(performance.now() - started).toBeLessThan(200);
+  });
+
+  it("exports full multi-day DTEND spans (including projected repeats), STATUS:CANCELLED with [Canceled], cycle dateKey from now, and projected repeats landing on dueAt", () => {
+    // Core clock is Dec 18, while exportCalendarIcs will also be called with an explicit `now` on Dec 25
+    const dec18 = new Date(2026, 11, 18, 12, 0, 0);
+    const dec25 = new Date(2026, 11, 25, 12, 0, 0);
+    const core = new B4WorkCore(":memory:", { clock: () => dec18 });
+    try {
+      const { space: work, statuses } = core.createSpace({ name: "Work", template: "project" });
+      const canceledStatus = statuses.find((s) => s.group === "canceled");
+      expect(canceledStatus).toBeDefined();
+
+      // 1. Multi-day all-day item (Jan 4..Jan 8 inclusive -> exclusive DTEND Jan 9) with monthly repeat
+      const trip = core.createItem({
+        spaceId: work.id,
+        title: "Offsite week",
+        scheduledFor: "2027-01-04",
+        meta: { endDate: "2027-01-08" },
+        repeatRule: { frequency: "monthly", interval: 1, from: "scheduled" },
+      });
+
+      // 2. Multi-day timed item (Jan 12 09:00 .. Jan 13 17:00)
+      const course = core.createItem({
+        spaceId: work.id,
+        title: "Workshop",
+        scheduledFor: "2027-01-12",
+        meta: { endDate: "2027-01-13", startTime: "09:00", endTime: "17:00" },
+      });
+
+      // 3. Canceled item with both scheduledFor and dueAt
+      const canceled = core.createItem({
+        spaceId: work.id,
+        title: "Dropped campaign",
+        scheduledFor: "2027-01-02",
+        dueAt: "2027-01-03T23:59:59.000Z",
+      });
+      core.updateItem(canceled.id, { statusId: canceledStatus?.id });
+
+      // 4. Timed repeating item scheduled Jan 20 09:00 with dueAt Jan 22 (daily repeat lands on Jan 22!)
+      const standup = core.createItem({
+        spaceId: work.id,
+        title: "Daily release check",
+        scheduledFor: "2027-01-20",
+        dueAt: "2027-01-22T23:59:59.000Z",
+        meta: { startTime: "09:00" },
+        estimatedMinutes: 30,
+        repeatRule: { frequency: "daily", interval: 1, from: "scheduled" },
+      });
+
+      // 5. Cycle ending Dec 20: active on Dec 18, completed on Dec 25!
+      core.createCycle({
+        spaceId: work.id,
+        name: "Mid-Dec Sprint",
+        startDate: "2026-12-10",
+        endDate: "2026-12-20",
+        status: "active",
+      });
+
+      const extractBlocks = (ics: string) =>
+        ics
+          .replace(/\r\n /g, "")
+          .split("BEGIN:VEVENT\r\n")
+          .slice(1)
+          .map((chunk) => chunk.split("END:VEVENT")[0] ?? "");
+
+      const icsDec18 = core.exportCalendarIcs({ now: dec18, includeCompleted: true });
+      const blocksDec18 = extractBlocks(icsDec18);
+      const blockByUid = (blocks: string[], uid: string) =>
+        blocks.find((b) => b.includes(`UID:${uid}\r\n`)) ?? "";
+
+      // Multi-day all-day item + projected monthly repeat preserve full 5-day exclusive DTEND
+      const tripCurrent = blockByUid(blocksDec18, `b4work-item-${trip.id}@local`);
+      expect(tripCurrent).toContain("DTSTART;VALUE=DATE:20270104\r\n");
+      expect(tripCurrent).toContain("DTEND;VALUE=DATE:20270109\r\n");
+      const tripProjected = blockByUid(
+        blocksDec18,
+        `b4work-item-${trip.id}-repeat-2027-02-04@local`,
+      );
+      expect(tripProjected).toContain("DTSTART;VALUE=DATE:20270204\r\n");
+      expect(tripProjected).toContain("DTEND;VALUE=DATE:20270209\r\n");
+
+      // Multi-day timed item exports full start->end date-time span
+      const courseBlock = blockByUid(blocksDec18, `b4work-item-${course.id}@local`);
+      expect(courseBlock).toContain("DTSTART:20270112T090000\r\n");
+      expect(courseBlock).toContain("DTEND:20270113T170000\r\n");
+
+      // Canceled item emits [Canceled] prefix and STATUS:CANCELLED on both scheduled & due VEVENTs
+      const canceledSched = blockByUid(blocksDec18, `b4work-item-${canceled.id}@local`);
+      expect(canceledSched).toContain("SUMMARY:[Canceled] Dropped campaign\r\n");
+      expect(canceledSched).toContain("STATUS:CANCELLED\r\n");
+      const canceledDue = blockByUid(blocksDec18, `b4work-due-${canceled.id}@local`);
+      expect(canceledDue).toContain("SUMMARY:[Canceled] [Due] Dropped campaign\r\n");
+      expect(canceledDue).toContain("STATUS:CANCELLED\r\n");
+      // Omitted when includeCompleted is false
+      expect(core.exportCalendarIcs({ now: dec18, includeCompleted: false })).not.toContain(
+        "Dropped campaign",
+      );
+
+      // Projected timed repeat landing on current item's dueAt (Jan 22) is NOT dropped!
+      const standupDue = blockByUid(blocksDec18, `b4work-due-${standup.id}@local`);
+      expect(standupDue).toContain("DTSTART;VALUE=DATE:20270122\r\n");
+      expect(standupDue).toContain("SUMMARY:[Due] Daily release check\r\n");
+      const standupJan22 = blockByUid(
+        blocksDec18,
+        `b4work-item-${standup.id}-repeat-2027-01-22@local`,
+      );
+      expect(standupJan22).toContain("DTSTART:20270122T090000\r\n");
+      expect(standupJan22).toContain("DTEND:20270122T093000\r\n");
+      expect(standupJan22).toContain("SUMMARY:↻ Daily release check\r\n");
+
+      // Cycle status date uses `todayKey` from `options.now`: active on Dec 18, completed on Dec 25!
+      expect(icsDec18).toContain("[Cycle] Work: Mid-Dec Sprint");
+      const icsDec25 = core.exportCalendarIcs({ now: dec25 });
+      expect(icsDec25).not.toContain("[Cycle] Work: Mid-Dec Sprint");
+    } finally {
+      core.close();
+    }
   });
 });

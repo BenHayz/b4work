@@ -80,6 +80,20 @@ describe("Files for agents", () => {
         type: "image/png",
         data: picture.toString("base64"),
       });
+
+      // Uploading a new file, sharing it only in an agent comment, and reading it back works cleanly
+      const commentPic = png(640, 480);
+      const commentPicPath = join(dir, "New shop page.png");
+      writeFileSync(commentPicPath, commentPic);
+      const { markdown: commentMarkdown } = await agent.use("add_file", { path: commentPicPath });
+      await agent.use("add_comment", { itemId: id, text: `It works now:\n\n${commentMarkdown}` });
+      const commentAddr = /\((.*)\)/.exec(commentMarkdown)?.[1];
+      expect(await agent.see("get_file", { address: commentAddr })).toEqual({
+        facts: { name: "New-shop-page.png", sizeBytes: 24, width: 640, height: 480 },
+        type: "image/png",
+        data: commentPic.toString("base64"),
+      });
+
       expect(await agent.fail("get_file", { address: `/files/${"0".repeat(32)}/x.png` })).toBe(
         "Error: This file isn't on this computer.",
       );

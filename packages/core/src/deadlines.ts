@@ -1,6 +1,11 @@
 import type { Item, UpdateItemInput, WaitingOn } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts";
-import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
+import {
+  type AgentSpaceScope,
+  type CoreContext,
+  DEFAULT_ACTOR,
+  type MutationOptions,
+} from "./context.ts";
 import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 
@@ -26,7 +31,7 @@ export function putsDeadlineOff(
 ): boolean {
   if ((options.actor ?? DEFAULT_ACTOR).type !== "user") return false;
   if (!dueAt || dueAt.slice(0, 10) > shiftDateKey(todayKey, DUE_SOON_DAYS)) return false;
-  if (patch.scheduledFor) return patch.scheduledFor > todayKey;
+  if (patch.scheduledFor) return patch.scheduledFor.slice(0, 10) > todayKey;
   const toLater =
     patch.scheduledFor === null && (patch.waitingOn === "agent" || patch.waitingOn === "other");
   return patch.waitingOn === "date" || toLater;
@@ -37,7 +42,10 @@ export function putsDeadlineOff(
  * comes back on the due day. Put off on the due day or after, it stays away until the day the user
  * picked, or for as long as it is in Later.
  */
-function isPutOff(item: Item, todayKey: string): boolean {
+export function isPutOff(
+  item: Pick<Item, "dueAt" | "scheduledFor" | "waitingOn" | "meta">,
+  todayKey: string,
+): boolean {
   const putOffOn = item.meta.putOffOn;
   if (typeof putOffOn !== "string" || !item.dueAt) return false;
   const stillWaiting = item.scheduledFor ? item.scheduledFor > todayKey : item.waitingOn !== null;
@@ -48,7 +56,30 @@ function isPutOff(item: Item, todayKey: string): boolean {
 }
 
 /** Open items due by `throughKey` that belong on Today, earliest deadline first. */
-export function listDueItems(ctx: CoreContext, todayKey: string, throughKey: string): Item[] {
+export function listDueItems(
+  ctx: CoreContext,
+  todayKey: string,
+  throughKey: string,
+  agentSpaceScope?: AgentSpaceScope,
+): Item[] {
+  let scopeSql = "";
+  const scopeParams: string[] = [];
+  if (agentSpaceScope) {
+    const { allowsGlobal, allowedSpaceIds } = agentSpaceScope;
+    if (!allowsGlobal && allowedSpaceIds.length === 0) {
+      return [];
+    }
+    if (allowsGlobal && allowedSpaceIds.length === 0) {
+      scopeSql = "AND i.space_id IS NULL";
+    } else if (!allowsGlobal) {
+      scopeSql = "AND i.space_id IN (SELECT value FROM json_each(?))";
+      scopeParams.push(JSON.stringify(allowedSpaceIds));
+    } else {
+      scopeSql = "AND (i.space_id IS NULL OR i.space_id IN (SELECT value FROM json_each(?)))";
+      scopeParams.push(JSON.stringify(allowedSpaceIds));
+    }
+  }
+
   const rows = ctx.conn.db
     .prepare(
       `SELECT ${ITEM_COLUMNS_SQL}
@@ -62,8 +93,9 @@ export function listDueItems(ctx: CoreContext, todayKey: string, throughKey: str
          AND i.due_at < ?
          AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
+         ${scopeSql}
        ORDER BY i.due_at ASC, i.position ASC`,
     )
-    .all(shiftDateKey(throughKey, 1)) as unknown as ItemRow[];
+    .all(shiftDateKey(throughKey, 1), ...scopeParams) as unknown as ItemRow[];
   return rows.map(mapItemRow).filter((item) => !isPutOff(item, todayKey));
 }

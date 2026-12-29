@@ -29,7 +29,10 @@ async function openItem(t, description, { phone } = {}) {
   const title = "Order the ovens";
   const { item } = await app.api("POST", "/api/items", { title, description });
   await app.page.goto(`${app.baseUrl}/intake?item=${item.id}`);
-  const panel = app.page.getByRole("complementary", { name: "Item", exact: true });
+  const panel = app.page.getByRole(phone ? "dialog" : "complementary", {
+    name: "Item",
+    exact: true,
+  });
   await panel.waitFor();
   const read = async () => (await app.api("GET", `/api/items/${item.id}`)).item.description;
   return { ...app, item, panel, isSaved: (markdown) => waitForText(read, markdown) };
@@ -180,7 +183,9 @@ test("on a phone, files are picked and pictures open with a tap", async (t) => {
   const picture = panel.getByRole("img", { name: "Floor plan" });
   assert.ok((await sizeOf(picture)).width < 390);
   await picture.tap();
-  const link = page.getByRole("dialog").getByRole("link", { name: "Open the original" });
+  const link = page
+    .getByRole("dialog", { name: "Floor plan" })
+    .getByRole("link", { name: "Open the original" });
   const [tab] = await Promise.all([context.waitForEvent("page"), link.tap()]);
   // By itself, it could do what the app can do, so nothing in it runs
   await tab.locator("svg").waitFor();

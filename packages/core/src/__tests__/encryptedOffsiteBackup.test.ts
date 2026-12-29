@@ -34,6 +34,7 @@ import {
   ENCRYPTED_ATTACHMENT_FILE_RE,
   ENCRYPTED_BACKUP_HEADER_V1_PREFIX,
   encryptAttachmentFileChunkedAtomicAsync,
+  encryptedAttachmentFilename,
   getBackupKeyPath,
   readBackupKeyFile,
   toWorkerEncryptionMaterial,
@@ -798,5 +799,243 @@ describe("Encrypted off-site backups and obfuscated attachments (#110)", () => {
         decryptAttachmentIntoDirAsync(symlinkSrc, cleanOutDir, resolveKey),
       ).rejects.toThrow(/symbolic link/i);
     }
+  });
+
+  it("heals truncated encrypted attachments during sync and re-encrypts instead of deleting plaintext during apply_encryption", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data-heal");
+    const offsiteDir = join(root, "copies-heal");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(offsiteDir, { recursive: true });
+
+    const password = "heal-truncated-attachment-pw";
+    const fileBytesA = Buffer.from("important-attachment-payload-alpha-1234567890");
+    const fileBytesB = Buffer.from("important-attachment-payload-beta-0987654321");
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"));
+    let encPathA = "";
+    let storedNameA = "";
+    let storedNameB = "";
+    let encBackupPath = "";
+    try {
+      const sp = core.createSpace({ name: "Docs", template: "project" });
+      const addedA = addFile(core, { name: "alpha.txt", content: fileBytesA });
+      const addedB = addFile(core, { name: "beta.txt", content: fileBytesB });
+      const localPathA = findFile(core.filesDir, addedA.address) ?? "";
+      const localPathB = findFile(core.filesDir, addedB.address) ?? "";
+      storedNameA = localPathA.split(/[/\\]/).at(-1) ?? "";
+      storedNameB = localPathB.split(/[/\\]/).at(-1) ?? "";
+      core.createItem({
+        spaceId: sp.space.id,
+        title: "Keep attachments intact",
+        description: `${addedA.address} ${addedB.address}`,
+      });
+      const snap = createSqliteBackup(core);
+
+      await enableOffsiteBackupEncryption(core, {
+        password,
+        dir: offsiteDir,
+        computerName: "HealMac",
+      });
+      encBackupPath = join(offsiteDir, "HealMac", `${snap.filename}.enc`);
+
+      const keyRecord = readBackupKeyFile(core.dbPath);
+      if (!keyRecord) throw new Error("Expected backup.key");
+      const masterKey = Buffer.from(keyRecord.key, "base64");
+      const opaqueA = encryptedAttachmentFilename(masterKey, storedNameA);
+      const opaqueB = encryptedAttachmentFilename(masterKey, storedNameB);
+      encPathA = join(offsiteDir, "files", opaqueA);
+      const encPathB = join(offsiteDir, "files", opaqueB);
+
+      const intactA = readFileSync(encPathA);
+      const intactB = readFileSync(encPathB);
+
+      // 1. Truncate alpha by 20 bytes (missing full 16-byte GCM tag + 4 bytes ciphertext)
+      //    and beta by just 1 byte (missing last byte of GCM tag).
+      //    Routine encrypted sync MUST detect and heal BOTH!
+      writeFileSync(encPathA, intactA.subarray(0, intactA.byteLength - 20));
+      writeFileSync(encPathB, intactB.subarray(0, intactB.byteLength - 1));
+
+      const healSync = await syncBackupsToOffsiteDir(core);
+      expect(healSync.copiedFiles).toBe(2);
+      expect(healSync.failed).toEqual([]);
+      expect(statSync(encPathA).size).toBe(intactA.byteLength);
+      expect(statSync(encPathB).size).toBe(intactB.byteLength);
+
+      // 2. Now simulate `apply_encryption(mode: "encrypt")` when a truncated `.b4work-enc`
+      //    (even truncated by only 1 byte, or encrypted under a different key!) sits next to
+      //    the intact plaintext copy in `<offsite>/files/`: it MUST re-encrypt from plaintext
+      //    BEFORE removing the plaintext, leaving a valid decryptable attachment!
+      const plainOffsiteA = join(offsiteDir, "files", storedNameA);
+      const plainOffsiteB = join(offsiteDir, "files", storedNameB);
+      copyFileSync(localPathA, plainOffsiteA);
+      copyFileSync(localPathB, plainOffsiteB);
+
+      // Truncate alpha's .b4work-enc by 16 bytes (GCM tag) and replace beta's with wrong-key ciphertext
+      writeFileSync(encPathA, readFileSync(encPathA).subarray(0, intactA.byteLength - 16));
+      const wrongKey = await createBackupKeyRecord("other-key-password-99", { n: 1024 });
+      await encryptAttachmentFileChunkedAtomicAsync(
+        localPathB,
+        storedNameB,
+        encPathB,
+        toWorkerEncryptionMaterial(wrongKey, "1.8.0"),
+      );
+
+      const applied = await runOffsiteApplyEncryptionInWorker({
+        dir: offsiteDir,
+        mode: "encrypt",
+        encryption: toWorkerEncryptionMaterial(keyRecord, "1.8.0"),
+        dbPath: core.dbPath,
+      });
+      expect(applied.encryptedFiles).toBe(2);
+      expect(applied.failed).toEqual([]);
+      expect(existsSync(plainOffsiteA)).toBe(false);
+      expect(existsSync(plainOffsiteB)).toBe(false);
+      expect(statSync(encPathA).size).toBe(intactA.byteLength);
+      expect(statSync(encPathB).size).toBe(intactB.byteLength);
+    } finally {
+      core.close();
+    }
+
+    // Verify full restore decrypts BOTH healed attachments identically with zero failures
+    const restoreDir = join(root, "restored-healed");
+    const restored = await restoreSqliteBackup({
+      backupPath: encBackupPath,
+      targetDbPath: join(restoreDir, "state.sqlite"),
+      password,
+    });
+    expect(restored.copiedFiles).toBe(2);
+    expect(restored.failedFiles).toBe(0);
+    expect(readFileSync(join(restoreDir, "files", storedNameA))).toEqual(fileBytesA);
+    expect(readFileSync(join(restoreDir, "files", storedNameB))).toEqual(fileBytesB);
+  });
+
+  it("skips foreign-key encrypted attachments cleanly after password rotation and still flags missing referenced files", async () => {
+    const root = makeTempDir();
+    const dbDir = join(root, "data-rotate");
+    const offsiteDir = join(root, "shared-rotate");
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(offsiteDir, { recursive: true });
+
+    const password1 = "first-rotation-password";
+    const password2 = "second-rotation-password";
+    const bytes1 = Buffer.from("attachment-one-before-rotation");
+    const bytes2 = Buffer.from("attachment-two-after-rotation");
+    let now = new Date("2026-12-20T09:00:00.000Z");
+
+    const core = new B4WorkCore(join(dbDir, "state.sqlite"), { clock: () => now });
+    let addr1 = "";
+    let addr2 = "";
+    let snap1EncPath = "";
+    let snap2EncPath = "";
+    let plainSnapPath = "";
+    try {
+      const sp = core.createSpace({ name: "Archive", template: "project" });
+      addr1 = addFile(core, { name: "doc1.txt", content: bytes1 }).address;
+      core.createItem({ spaceId: sp.space.id, title: "Before rotation", description: addr1 });
+      const snap1 = createSqliteBackup(core);
+
+      // Phase 1: encrypt with password 1 (writes key-1 backup + key-1 attachment into shared files/)
+      await enableOffsiteBackupEncryption(core, {
+        password: password1,
+        dir: offsiteDir,
+        computerName: "RotateMac",
+      });
+      snap1EncPath = join(offsiteDir, "RotateMac", `${snap1.filename}.enc`);
+
+      // Phase 2: rotate to password 2 and add a second attachment + backup
+      now = new Date("2026-12-21T09:00:00.000Z");
+      addr2 = addFile(core, { name: "doc2.txt", content: bytes2 }).address;
+      core.createItem({ spaceId: sp.space.id, title: "After rotation", description: addr2 });
+      const snap2 = createSqliteBackup(core);
+
+      await enableOffsiteBackupEncryption(core, {
+        password: password2,
+        dir: offsiteDir,
+        computerName: "RotateMac",
+      });
+      snap2EncPath = join(offsiteDir, "RotateMac", `${snap2.filename}.enc`);
+
+      // Off-site files/ now holds ONLY the 3 encrypted attachments (1 under key 1, 2 under key 2)
+      expect(readdirSync(join(offsiteDir, "files")).length).toBe(3);
+
+      // 1. Restore key-2 backup on a fresh machine with password 2:
+      //    key-1 attachment MUST be skipped without scrypt or failure!
+      const freshKey2Db = join(root, "fresh-key2", "state.sqlite");
+      const restored2 = await restoreSqliteBackup({
+        backupPath: snap2EncPath,
+        targetDbPath: freshKey2Db,
+        password: password2,
+      });
+      expect(restored2.copiedFiles).toBe(2);
+      expect(restored2.failedFiles).toBe(0);
+      const coreKey2 = new B4WorkCore(freshKey2Db);
+      try {
+        expect(readFileSync(findFile(coreKey2.filesDir, addr1) ?? "")).toEqual(bytes1);
+        expect(readFileSync(findFile(coreKey2.filesDir, addr2) ?? "")).toEqual(bytes2);
+      } finally {
+        coreKey2.close();
+      }
+
+      // 2. Restore key-1 backup on a fresh machine with password 1:
+      //    key-2 attachments MUST be skipped cleanly (`failedFiles === 0`)!
+      const freshKey1Db = join(root, "fresh-key1", "state.sqlite");
+      const restored1 = await restoreSqliteBackup({
+        backupPath: snap1EncPath,
+        targetDbPath: freshKey1Db,
+        password: password1,
+      });
+      expect(restored1.copiedFiles).toBe(1);
+      expect(restored1.failedFiles).toBe(0);
+
+      // 3. Also save a plain backup in another computer subfolder so we can test unencrypted restore
+      //    from a shared folder that contains foreign-key `.b4work-enc` files!
+      disableOffsiteBackupEncryption(core);
+      now = new Date("2026-12-22T09:00:00.000Z");
+      const plainSnap = createSqliteBackup(core);
+      await syncBackupsToOffsiteDir(core, { computerName: "PlainMac" });
+      plainSnapPath = join(offsiteDir, "PlainMac", plainSnap.filename);
+    } finally {
+      core.close();
+    }
+
+    const freshPlainDb = join(root, "fresh-plain", "state.sqlite");
+    const restoredPlain = await restoreSqliteBackup({
+      backupPath: plainSnapPath,
+      targetDbPath: freshPlainDb,
+    });
+    expect(restoredPlain.failedFiles).toBe(0);
+
+    // 4. If a referenced key-2 attachment is deleted from `<offsite>/files/` while key-1 files
+    //    remain, restoring key-2 backup MUST report `failedFiles: 1` for the missing file!
+    const filesDir = join(offsiteDir, "files");
+    for (const name of readdirSync(filesDir)) {
+      if (!ENCRYPTED_ATTACHMENT_FILE_RE.test(name)) {
+        rmSync(join(filesDir, name), { force: true });
+      }
+    }
+    // Remove one key-2 encrypted file (the newest backup has 2 key-2 files + 1 key-1 file)
+    const encFiles = readdirSync(filesDir).filter((n) => ENCRYPTED_ATTACHMENT_FILE_RE.test(n));
+    const key2Header = readFileSync(snap2EncPath)
+      .subarray(0, readFileSync(snap2EncPath).indexOf(0x0a))
+      .toString("utf8");
+    const key2Id = JSON.parse(key2Header.slice(ENCRYPTED_BACKUP_HEADER_V1_PREFIX.length))
+      .keyId as string;
+    const key2FileToDelete = encFiles.find((name) => {
+      const buf = readFileSync(join(filesDir, name));
+      const line = buf.subarray(0, buf.indexOf(0x0a)).toString("utf8");
+      return line.includes(`"keyId":"${key2Id}"`);
+    });
+    expect(key2FileToDelete).toBeDefined();
+    if (key2FileToDelete) rmSync(join(filesDir, key2FileToDelete), { force: true });
+
+    const freshMissingDb = join(root, "fresh-missing", "state.sqlite");
+    const restoredMissing = await restoreSqliteBackup({
+      backupPath: snap2EncPath,
+      targetDbPath: freshMissingDb,
+      password: password2,
+    });
+    expect(restoredMissing.copiedFiles).toBe(1);
+    expect(restoredMissing.failedFiles).toBe(1);
   });
 });

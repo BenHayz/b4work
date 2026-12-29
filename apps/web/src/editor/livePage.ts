@@ -6,7 +6,7 @@ import { EditedPage } from "./convert.ts";
 import { pageExtensions } from "./extensions.ts";
 import { clearSearchHighlight, highlightSearchMatch } from "./findHighlight.ts";
 import type { EditorHost } from "./host.ts";
-import type { CurrentLine } from "./lists.ts";
+import { type CurrentLine, linkedItemIdOfChecklistNode } from "./lists.ts";
 
 /** Stands for the cursor in a text. No page has this character, because it is not one. */
 const CURSOR = "\ufdd0";
@@ -45,8 +45,8 @@ export class LivePage {
   }
 
   /** Shows another text, but leaves alone what is the same in both, and with it the cursor. */
-  show(markdown: string): void {
-    if (markdown === this.markdown) return;
+  show(markdown: string): boolean {
+    if (markdown === this.markdown) return false;
     const { state, schema, view } = this.editor;
     this.markdown = markdown;
     this.page = new EditedPage(schema, markdown);
@@ -55,6 +55,45 @@ export class LivePage {
       view.dispatch(tr.setMeta("addToHistory", false).setMeta("preventUpdate", true));
     }
     this.page.recognize(this.editor.state.doc);
+    return tr.docChanged;
+  }
+
+  /**
+   * Aligns checklist checkboxes on linked item lines with the items' authoritative completion state.
+   * Keeps `this.markdown` in sync (and calls `onChange` when `persist` is true) without firing
+   * `onToggleLinkedItem` echo loops or polluting editor undo history.
+   */
+  syncLinkedCheckboxes(
+    linkedItems: ReadonlyMap<string, { completedAt: string | null } | null | undefined>,
+    options: { persist?: boolean; skipIds?: { has(id: string): boolean } } = {},
+  ): boolean {
+    if (this.editor.isDestroyed) return false;
+    const { tr, doc } = this.editor.state;
+    let synced = false;
+    doc.descendants((node, pos) => {
+      if (node.type.name === "taskItem") {
+        const id = linkedItemIdOfChecklistNode(node);
+        if (id && !options.skipIds?.has(id)) {
+          const item = linkedItems.get(id);
+          if (item) {
+            const shouldBeChecked = Boolean(item.completedAt);
+            if (Boolean(node.attrs.checked) !== shouldBeChecked) {
+              tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: shouldBeChecked });
+              synced = true;
+            }
+          }
+        }
+      }
+      return !node.isTextblock;
+    });
+    if (!synced) return false;
+    tr.setMeta("addToHistory", false).setMeta("itemSync", true);
+    if (!options.persist) tr.setMeta("preventUpdate", true);
+    this.editor.view.dispatch(tr);
+    if (!options.persist) {
+      this.markdown = this.page.write(this.editor.state.doc);
+    }
+    return true;
   }
 
   /** Where the cursor is in the Markdown, with one character for each line break. */

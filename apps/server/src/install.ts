@@ -22,6 +22,7 @@ import {
   classifyStorageError,
   diagnoseStartupStorageProblem,
   getBackupsDir,
+  isReadOnlyRecoveryError,
   newBackupPath,
   verifyPartialBackupFile,
 } from "@b4work/core";
@@ -265,21 +266,37 @@ export async function checkPort(port: number): Promise<void> {
 }
 
 /** Unlike the usual backup, this doesn't upgrade the database first. */
-function saveData(dbPath: string): string {
+export function saveData(
+  dbPath: string,
+  deps: { openDb?: (path: string, options?: { readOnly?: boolean }) => DatabaseSync } = {},
+): string {
   const dir = getBackupsDir(dbPath) ?? dirname(dbPath);
   mkdirSync(dir, { recursive: true });
   const backup = newBackupPath(dir);
   const partial = `${backup}.partial`;
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const openDb =
+    deps.openDb ??
+    ((path: string, options?: { readOnly?: boolean }) =>
+      options?.readOnly ? new DatabaseSync(path, { readOnly: true }) : new DatabaseSync(path));
+  const vacuumInto = (readOnly: boolean) => {
+    const db = openDb(dbPath, { readOnly });
+    try {
+      db.exec("PRAGMA busy_timeout = 5000;");
+      db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
+    } finally {
+      db.close();
+    }
+  };
   try {
-    db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
-  } catch (err) {
-    rmSync(partial, { force: true }); // Half of a copy would look like a whole one
-    throw err;
-  } finally {
-    db.close();
-  }
-  try {
+    try {
+      vacuumInto(true);
+    } catch (err) {
+      rmSync(partial, { force: true }); // Half of a copy would look like a whole one
+      if (!isReadOnlyRecoveryError(err, dbPath)) throw err;
+      // Unrecovered WAL without -shm rejects SQLITE_OPEN_READONLY with SQLITE_READONLY_RECOVERY;
+      // retry read-write so SQLite can recover the WAL cleanly before snapshotting.
+      vacuumInto(false);
+    }
     verifyPartialBackupFile(partial);
     renameSync(partial, backup);
   } catch (err) {
@@ -295,6 +312,8 @@ export interface PutDataBackOptions {
    * the new daemon started and may have partially mutated data or `app_state` before failing).
    */
   forceRestore?: boolean;
+  /** Optional rename override for deterministic failure-recovery tests. */
+  renameFile?: typeof renameSync;
 }
 
 /**
@@ -326,6 +345,7 @@ export function putDataBack(
   if (!shouldRestore) return;
 
   const partial = `${dbPath}.restore-${randomUUID().slice(0, 8)}.partial`;
+  const doRename = options.renameFile ?? renameSync;
   try {
     copyFileSync(backup, partial);
     if (process.platform !== "win32") {
@@ -344,10 +364,12 @@ export function putDataBack(
     } finally {
       closeSync(fd);
     }
+    doRename(partial, dbPath);
+    // Remove stale sidecars ONLY after renameSync succeeds so a failed rename never destroys
+    // the existing database's uncheckpointed WAL or rollback journal.
     for (const suffix of ["-wal", "-shm", "-journal"]) {
       rmSync(`${dbPath}${suffix}`, { force: true });
     }
-    renameSync(partial, dbPath);
   } catch (err) {
     rmSync(partial, { force: true });
     throw err;
@@ -357,6 +379,7 @@ export function putDataBack(
 function countUpgrades(dbPath: string): unknown {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
+    db.exec("PRAGMA busy_timeout = 5000;");
     return db.prepare("SELECT count(*) AS count FROM schema_migrations").get()?.count;
   } finally {
     db.close();

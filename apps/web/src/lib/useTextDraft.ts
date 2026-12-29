@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError } from "./api.ts";
+import { registerUnloadBlocker } from "./beforeUnload.ts";
 import { type DraftState, type SavedText, TextDraft, type TextStore } from "./textDraft.ts";
 import { pushToast } from "./toast.tsx";
 
@@ -155,15 +156,24 @@ function saveAll(): void {
   for (const { draft } of openDrafts.values()) void draft.save({ autosave: true }).catch(() => {});
 }
 
-window.addEventListener("beforeunload", (event) => {
-  const canClose = [...openDrafts.values()].every(({ draft }) => draft.canClose);
-  saveAll();
-  if (!canClose) event.preventDefault(); // The browser asks whether to stay
+// Block closing when any draft cannot finish safely via keepalive, and always defer automatic
+// background reloads (such as after an app update) while any draft still has unsaved edits.
+registerUnloadBlocker(() => [...openDrafts.values()].some(({ draft }) => !draft.canClose));
+registerUnloadBlocker(() => [...openDrafts.values()].some(({ draft }) => !draft.isSaved), {
+  autoReloadOnly: true,
 });
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => {
+    saveAll();
+  });
+}
 // A phone closes a page without asking, some time after another one took its place
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") saveAll();
-});
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveAll();
+  });
+}
 
 /**
  * What someone is writing, on a page or about an item. It goes on saving after they have left, and

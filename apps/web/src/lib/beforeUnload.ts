@@ -2,19 +2,46 @@ import { useEffect } from "react";
 
 type UnloadBlocker = () => boolean;
 
-const blockers = new Set<UnloadBlocker>();
+export interface UnloadBlockerOptions {
+  /**
+   * When true, defers automatic background reloads (such as after an app update) without
+   * prompting on manual tab close (for example, short keepalive-flushed text drafts).
+   */
+  autoReloadOnly?: boolean;
+}
+
+interface RegisteredUnloadBlocker {
+  shouldBlock: UnloadBlocker;
+  autoReloadOnly: boolean;
+}
+
+const blockers = new Set<RegisteredUnloadBlocker>();
 
 /** Registers a check that returns `true` when closing or reloading the window would lose work. */
-export function registerUnloadBlocker(shouldBlock: UnloadBlocker): () => void {
-  blockers.add(shouldBlock);
-  return () => {
-    blockers.delete(shouldBlock);
+export function registerUnloadBlocker(
+  shouldBlock: UnloadBlocker,
+  options?: UnloadBlockerOptions,
+): () => void {
+  const entry: RegisteredUnloadBlocker = {
+    shouldBlock,
+    autoReloadOnly: Boolean(options?.autoReloadOnly),
   };
+  blockers.add(entry);
+  return () => {
+    blockers.delete(entry);
+  };
+}
+
+function hasBeforeUnloadBlocker(): boolean {
+  for (const { shouldBlock, autoReloadOnly } of blockers) {
+    if (!autoReloadOnly && shouldBlock()) return true;
+  }
+  return false;
 }
 
 /** True when anything registered here holds unsaved work that would be lost on reload or quit. */
 export function hasUnloadBlocker(): boolean {
-  for (const shouldBlock of blockers) {
+  for (const { shouldBlock } of blockers) {
     if (shouldBlock()) return true;
   }
   return false;
@@ -30,6 +57,6 @@ export function useWarnBeforeUnload(isDirty: boolean): void {
 
 if (typeof window !== "undefined") {
   window.addEventListener("beforeunload", (event) => {
-    if (hasUnloadBlocker()) event.preventDefault();
+    if (hasBeforeUnloadBlocker()) event.preventDefault();
   });
 }

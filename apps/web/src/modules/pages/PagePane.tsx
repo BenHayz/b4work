@@ -8,6 +8,7 @@ import type {
 } from "@b4work/contracts";
 import { actorName } from "@b4work/contracts/agents";
 import { replaceWikiLinkWithItemMention } from "@b4work/contracts/itemMentions";
+import { applyDiffHunk, type DiffHunk } from "@b4work/contracts/textDiff";
 import { extractMarkdownHeadings } from "@b4work/contracts/wikiLinks";
 import {
   countMarkdownWords,
@@ -17,7 +18,7 @@ import {
   type TextLengthCount,
 } from "@b4work/contracts/words";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   Copy,
   Download,
@@ -66,11 +67,50 @@ import { PinButton } from "../../ui/PinButton.tsx";
 import { PendingProposalsNotice } from "../agents/PendingProposalsNotice.tsx";
 import { PageMentions } from "./PageMentions.tsx";
 import { SaveTemplateDialog, StartWithTemplate, usePageTemplates } from "./PageTemplates.tsx";
-import { PageVersions } from "./PageVersions.tsx";
+import { PageVersions, type TakeBackPartInput } from "./PageVersions.tsx";
 import { pageStore } from "./pageStore.ts";
 
 const MOST_LETTERS_IN_TITLE = 200;
 const JUST_MADE_MS = 10_000;
+const NOT_IN_LINKS = /[[\]|#]/;
+
+function splitContentLines(text: string): string[] {
+  return text ? text.replaceAll("\r\n", "\n").split("\n") : [];
+}
+
+/**
+ * Verifies that the lines a `DiffHunk` expects to replace (and immediate anchors for pure
+ * insertions or blank-line hunks) still match `currentText` before applying it.
+ */
+function hunkMatchesText(currentText: string, hunk: DiffHunk, baseText?: string): boolean {
+  const currentLines = splitContentLines(currentText);
+  if (hunk.oldStart < 0 || hunk.oldEnd < hunk.oldStart || hunk.oldEnd > currentLines.length) {
+    return false;
+  }
+  const expectedRemoved = hunk.lines
+    .filter((line) => line.kind === "remove")
+    .map((line) => line.text);
+  const actualRemoved = currentLines.slice(hunk.oldStart, hunk.oldEnd);
+  if (actualRemoved.length !== expectedRemoved.length) return false;
+  for (let i = 0; i < expectedRemoved.length; i += 1) {
+    if (actualRemoved[i] !== expectedRemoved[i]) return false;
+  }
+  if (
+    baseText !== undefined &&
+    currentText.replaceAll("\r\n", "\n") !== baseText.replaceAll("\r\n", "\n") &&
+    (expectedRemoved.length === 0 || expectedRemoved.every((line) => line.trim() === ""))
+  ) {
+    const baseLines = splitContentLines(baseText);
+    const beforeMatches =
+      hunk.oldStart === 0 || currentLines[hunk.oldStart - 1] === baseLines[hunk.oldStart - 1];
+    const afterMatches =
+      hunk.oldEnd >= baseLines.length
+        ? hunk.oldEnd === currentLines.length
+        : currentLines[hunk.oldEnd] === baseLines[hunk.oldEnd];
+    if (!beforeMatches || !afterMatches) return false;
+  }
+  return true;
+}
 
 interface PagePaneProps {
   id: string;
@@ -136,7 +176,7 @@ function DeletedPage({ id }: { id: string }) {
       ref={messageRef}
       tabIndex={-1}
       role="status"
-      className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      className="space-y-3 rounded-lg border border-border-subtle bg-surface-elevated p-6 text-sm text-ink-secondary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
     >
       {hasUnsaved && title ? (
         <>
@@ -203,6 +243,7 @@ function DeletedPage({ id }: { id: string }) {
 function OpenPage(props: PagePaneProps & { page: Page }) {
   const { page, modules, spaces, tabSpaceId, onOpenItem } = props;
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const offerUndo = useOfferUndo();
   const copyText = useCopyText();
   const todayKey = useTodayDateKey();
@@ -279,6 +320,9 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     queryFn: () => api.getPageBacklinks(page.id),
   });
   const agentsAvailable = areAgentsOn({ modules, spaces }, page.spaceId);
+  const canHaveNoSpace = modules.some(
+    (m) => m.manifest.id === "pages" && m.globalMode === "enabled",
+  );
   const globalAgentsOn = modules.some(
     (m) => m.manifest.id === "agents" && m.globalMode === "enabled",
   );
@@ -299,7 +343,39 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
   const change = useMutation({
     mutationFn: (patch: Pick<UpdatePageInput, "spaceId" | "linkedItemId">) =>
       api.updatePage(page.id, patch),
-    onSuccess: ({ page }) => keepPage(queryClient, page),
+    onSuccess: ({ page: updated }, patch) => {
+      keepPage(queryClient, updated);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.pagesListPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.pageBacklinksPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.pagesGraphPrefix });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+      if (patch.linkedItemId !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.itemBacklinksPrefix });
+      }
+      if (patch.spaceId !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.spaceOverviewPrefix });
+        if (tabSpaceId !== undefined && updated.spaceId !== tabSpaceId) {
+          const destSpace = updated.spaceId
+            ? spaces.find((s) => s.space.id === updated.spaceId)
+            : undefined;
+          if (destSpace?.modules.some((m) => m.manifest.id === "pages" && m.effectiveEnabled)) {
+            void navigate({
+              to: "/s/$slug",
+              params: { slug: destSpace.space.slug },
+              search: { view: "pages", page: updated.id },
+            });
+          } else {
+            openPage(updated);
+          }
+        } else if (
+          tabSpaceId === undefined &&
+          updated.spaceId !== page.spaceId &&
+          !canHaveNoSpace
+        ) {
+          openPage(updated);
+        }
+      }
+    },
   });
 
   const duplicate = useMutation({
@@ -353,24 +429,87 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     },
   });
 
+  async function applyServerRestore(
+    patch: UpdatePageInput,
+    batchId: string,
+    titleChanged: boolean,
+  ): Promise<Page> {
+    let savedPage: Page;
+    try {
+      const res = await api.updatePage(page.id, patch, { batchId });
+      savedPage = res.page;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.page(page.id) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.pageRevisions(page.id) });
+      }
+      throw error;
+    }
+    keepPage(queryClient, savedPage);
+    draft.receive(savedPage);
+    // Let draft.receive's microtask update live draft state before callers close or inspect it
+    await Promise.resolve();
+    if (titleChanged) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+    }
+    void queryClient.invalidateQueries({ queryKey: queryKeys.itemBacklinksPrefix });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.pageRevisions(page.id) });
+    setEditorResetCount((count) => count + 1);
+    return savedPage;
+  }
+
   async function goBackTo(version: PageRevision) {
     await draft.save(); // What is there now stays a version too
+    const latestPage =
+      queryClient.getQueryData<{ page: Page }>(queryKeys.page(page.id))?.page ?? page;
     const batchId = createClientBatchId();
-    draft.writeTitle(version.title);
-    draft.writeText(version.contentMd);
-    await draft.save({ batchId });
-    setEditorResetCount((count) => count + 1);
+    const titleChanged = version.title !== latestPage.title;
+    await applyServerRestore(
+      {
+        title: version.title,
+        contentMd: version.contentMd,
+        ...(titleChanged ? { refactorWikiLinks: !NOT_IN_LINKS.test(version.title) } : {}),
+        expectedVersion: latestPage.version,
+      },
+      batchId,
+      titleChanged,
+    );
     offerUndo("Went back to an earlier version", batchId);
   }
 
-  async function takeBackPart(patch: { title?: string; contentMd?: string }): Promise<string> {
+  async function takeBackPart(part: TakeBackPartInput): Promise<string> {
     await draft.save(); // What is there now stays a version too
+    const freshContentMd = draft.getState().contentMd;
+    const latestPage =
+      queryClient.getQueryData<{ page: Page }>(queryKeys.page(page.id))?.page ?? page;
     const batchId = createClientBatchId();
-    if (patch.title !== undefined) draft.writeTitle(patch.title);
-    if (patch.contentMd !== undefined) draft.writeText(patch.contentMd);
-    await draft.save({ batchId });
-    setEditorResetCount((count) => count + 1);
-    void queryClient.invalidateQueries({ queryKey: queryKeys.pageRevisions(page.id) });
+    if ("hunk" in part) {
+      if (!hunkMatchesText(freshContentMd, part.hunk, part.baseContentMd)) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.page(page.id) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.pageRevisions(page.id) });
+        throw new Error(
+          "Those lines changed while Versions was open. Review the updated differences and try again.",
+        );
+      }
+      await applyServerRestore(
+        {
+          contentMd: applyDiffHunk(freshContentMd, part.hunk),
+          expectedVersion: latestPage.version,
+        },
+        batchId,
+        false,
+      );
+      return batchId;
+    }
+    await applyServerRestore(
+      {
+        title: part.title,
+        refactorWikiLinks: !NOT_IN_LINKS.test(part.title),
+        expectedVersion: latestPage.version,
+      },
+      batchId,
+      part.title !== latestPage.title,
+    );
     return batchId;
   }
 
@@ -379,6 +518,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
     const { page: restored } = await api.getPage(page.id);
     keepPage(queryClient, restored);
     draft.receive(restored);
+    await Promise.resolve();
     setEditorResetCount((count) => count + 1);
     void queryClient.invalidateQueries({ queryKey: queryKeys.pageRevisions(page.id) });
   }
@@ -504,6 +644,7 @@ function OpenPage(props: PagePaneProps & { page: Page }) {
           <SpaceMenu
             page={page}
             spaces={spaces}
+            canHaveNoSpace={canHaveNoSpace}
             onChange={(spaceId) => change.mutate({ spaceId })}
           />
           <EditedBy
@@ -664,6 +805,7 @@ function TextWithoutEditor({ markdown }: { markdown: string }) {
 function SpaceMenu(props: {
   page: Page;
   spaces: readonly SpaceWithMeta[];
+  canHaveNoSpace: boolean;
   onChange: (spaceId: string | null) => void;
 }) {
   const { spaceId } = props.page;
@@ -674,6 +816,7 @@ function SpaceMenu(props: {
   );
   if (choices.length === 0) return null;
   const currentSpace = choices.find(({ space }) => space.id === spaceId)?.space;
+  const showNoSpace = props.canHaveNoSpace || spaceId === null;
   return (
     <Menu
       tool
@@ -688,16 +831,24 @@ function SpaceMenu(props: {
       groups={[
         {
           entries: [
-            {
-              label: "No Space",
-              checked: spaceId === null,
-              onSelect: () => props.onChange(null),
-            },
+            ...(showNoSpace
+              ? [
+                  {
+                    label: "No Space",
+                    checked: spaceId === null,
+                    onSelect: () => {
+                      if (spaceId !== null) props.onChange(null);
+                    },
+                  },
+                ]
+              : []),
             ...choices.map(({ space: { id, name, color, archivedAt } }) => ({
               label: archivedAt ? `${name} (archived)` : name,
               color,
               checked: spaceId === id,
-              onSelect: () => props.onChange(id),
+              onSelect: () => {
+                if (spaceId !== id) props.onChange(id);
+              },
             })),
           ],
         },

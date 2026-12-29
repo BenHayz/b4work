@@ -4,7 +4,7 @@ import { planFocusExtension } from "@b4work/contracts/focus";
 import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from "vitest";
-import { api } from "../lib/api.ts";
+import { ApiError, api } from "../lib/api.ts";
 import { computeFocusCountdown, formatCountdownMmSs } from "../lib/focusFormat.ts";
 import { formatDocumentTitle } from "../lib/useDocumentTitle.ts";
 import { useNotifications } from "../lib/useNotifications.ts";
@@ -347,6 +347,34 @@ describe("The focus timer", () => {
       fireEvent.click(button("Stop and save"));
       expect((await screen.findByRole("alert")).textContent).toBe("B4Work is not running");
       expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("renders gracefully without fetching or showing item actions when unlinked or when the item returns 404", async () => {
+      const getItemSpy = vi.mocked(api.getItem);
+      getItemSpy.mockClear();
+
+      // 1. Unlinked session (itemId: null) skips api.getItem and still saves cleanly
+      const unlinkedView = open({ ...session, itemId: null });
+      expect(getItemSpy).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Save and complete item" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open the item" })).toBeNull();
+      fireEvent.click(button("Stop and save"));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      unlinkedView.unmount();
+
+      // 2. Session whose linked item returns 404 hides item actions/card and shows a calm note
+      onClose.mockReset();
+      getItemSpy.mockRejectedValue(new ApiError("Item not found", 404, "NOT_FOUND"));
+      open();
+      expect(
+        await screen.findByText(
+          "The linked item is no longer available. Your timer is still active.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Save and complete item" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open the item" })).toBeNull();
+      fireEvent.click(button("Stop and save"));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
     });
   });
 

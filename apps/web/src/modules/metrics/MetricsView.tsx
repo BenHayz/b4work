@@ -455,7 +455,9 @@ export default function MetricsView(props: ModuleRouteProps) {
         )}
       </div>
 
-      {summary ? (
+      {isError ? (
+        <LoadError message="Could not load your metrics." onRetry={() => void refetch()} />
+      ) : summary ? (
         <>
           <Tiles tiles={tiles} picked={topic} onPick={setPicked} />
           {topic === "items" && (
@@ -491,8 +493,6 @@ export default function MetricsView(props: ModuleRouteProps) {
             />
           )}
         </>
-      ) : isError ? (
-        <LoadError message="Could not load your metrics." onRetry={() => void refetch()} />
       ) : (
         <p className="text-sm text-ink-secondary">Loading...</p>
       )}

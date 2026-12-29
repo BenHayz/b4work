@@ -2,20 +2,35 @@ import type { BackupInfo, BootstrapPayload } from "@b4work/contracts";
 import { type DesktopCaptureDraft, isFocusSessionPaused } from "@b4work/contracts/desktop";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Menu, PanelLeftOpen, Search } from "lucide-react";
-import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { tryOpenActiveEditorFind, tryStepEditorFind } from "../editor/editorFindRegistry.ts";
+import { tryOpenActiveEditorLink } from "../editor/editorLinkRegistry.ts";
+import { tryRunActiveEditorHistory } from "../editor/editorUndoRegistry.ts";
 import { PanelHeader } from "../item/PanelHeader.tsx";
 import { ApiError, isNoAnswerError } from "../lib/api.ts";
 import { formatMoment } from "../lib/date.ts";
 import { useDesktopCommands } from "../lib/desktop.ts";
 import { stopStrayFiles } from "../lib/files.ts";
-import { useRegisterItemPanel } from "../lib/itemPanel.ts";
+import {
+  capturePanelFocusOrigin,
+  restorePanelFocus,
+  useRegisterItemPanel,
+} from "../lib/itemPanel.ts";
 import { lazyRetry } from "../lib/lazyRetry.tsx";
 import { isModuleOn } from "../lib/modules.ts";
 import {
   clearInputOpening,
   isFindBarOpen,
   isModalOrDialogOpen,
+  isTextEditableElement,
   markInputOpening,
 } from "../lib/shortcutState.ts";
 import { keyLabel, keyLabels } from "../lib/shortcuts.ts";
@@ -40,7 +55,7 @@ import { FindBar, type FindBarHandle } from "./FindBar.tsx";
 import { FocusTimerButton } from "./FocusTimerButton.tsx";
 import { ShortcutsDialog, useWorkspaceShortcuts } from "./KeyboardShortcuts.tsx";
 import { NewSpaceDialog } from "./NewSpaceDialog.tsx";
-import { Sidebar } from "./Sidebar.tsx";
+import { Sidebar, trapTabKeyInContainer } from "./Sidebar.tsx";
 import { SidePanel } from "./SidePanel.tsx";
 import { SyncStatus } from "./SyncStatus.tsx";
 import type { SearchMode } from "./search/SearchWindow.tsx";
@@ -167,8 +182,18 @@ function Frame(props: ShellProps) {
     moment: string;
   } | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isPanelOverlay, setIsPanelOverlay] = useState(false);
   const [isCollapsed, setIsCollapsed] = useStoredState("b4work-sidebar-collapsed", Boolean);
+  const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDrawerFocusRef = useRef(false);
+  const wasDrawerModalRef = useRef(false);
   const findBarRef = useRef<FindBarHandle | null>(null);
+  const isDrawerModal = isDrawerOpen && !isWide;
+  const isItemModalOverlay = Boolean(props.selectedItemId) && isPanelOverlay;
+  const closeDrawer = useCallback((restoreFocus: boolean) => {
+    restoreDrawerFocusRef.current = restoreFocus;
+    setIsDrawerOpen(false);
+  }, []);
   useRegisterItemPanel(
     props.selectedItemId
       ? {
@@ -222,6 +247,7 @@ function Frame(props: ShellProps) {
   const session = isModuleOn(bootstrap, "today") ? bootstrap.activeFocusSession : null;
   const commands = {
     search: () => {
+      closeDrawer(false);
       if (search || searchOpeningTokenRef.current !== null) {
         cancelPendingSearch();
         setSearch(null);
@@ -263,6 +289,19 @@ function Frame(props: ShellProps) {
       }
       return;
     }
+    if (command === "undo" || command === "redo") {
+      const editorResult = tryRunActiveEditorHistory(command);
+      if (editorResult === "handled") return;
+      if (editorResult === "native" || isTextEditableElement(document.activeElement)) {
+        if (typeof document.execCommand === "function") {
+          document.execCommand(command);
+        }
+        return;
+      }
+      if (bootstrap.isFirstRun || isModalOrDialogOpen()) return;
+      commands[command]();
+      return;
+    }
     if (bootstrap.isFirstRun) return;
     if (command === "focusOpen") {
       if (session) props.onOpenFocusWindow();
@@ -301,7 +340,10 @@ function Frame(props: ShellProps) {
     // The same as for the keys: nothing happens behind a dialog, or before the first steps
     if (isModalOpen() && command !== openWindow) return;
     if (command === "settings") void navigate({ to: "/settings" });
-    else if (command === "find") {
+    else if (command === "search") {
+      if (!search && searchOpeningTokenRef.current === null && tryOpenActiveEditorLink()) return;
+      commands.search();
+    } else if (command === "find") {
       if (tryOpenActiveEditorFind()) findBarRef.current?.close();
       else findBarRef.current?.open();
     } else if (command === "findNext") {
@@ -316,21 +358,41 @@ function Frame(props: ShellProps) {
   useEffect(stopStrayFiles, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the drawer covers the page it leads to
-  useEffect(() => setIsDrawerOpen(false), [pathname]);
   useEffect(() => {
-    if (!isDrawerOpen) return;
+    restoreDrawerFocusRef.current = false;
+    setIsDrawerOpen(false);
+  }, [pathname]);
+  useEffect(() => {
+    if (!isWide) return;
+    restoreDrawerFocusRef.current = false;
+    setIsDrawerOpen(false);
+  }, [isWide]);
+  useLayoutEffect(() => {
+    const wasOpen = wasDrawerModalRef.current;
+    wasDrawerModalRef.current = isDrawerModal;
+    if (!wasOpen || isDrawerModal) return;
+    if (!restoreDrawerFocusRef.current) return;
+    restoreDrawerFocusRef.current = false;
+    if (isModalOrDialogOpen() || isFindBarOpen()) return;
+    drawerTriggerRef.current?.focus({ preventScroll: true });
+  }, [isDrawerModal]);
+  useEffect(() => {
+    if (!isDrawerModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || isModalOpen() || isFindBarOpen()) {
+        return;
+      }
+      if (document.querySelector('[role="menu"]')) return;
       event.preventDefault();
-      setIsDrawerOpen(false);
+      closeDrawer(true);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDrawerOpen]);
+  }, [isDrawerModal, closeDrawer]);
 
   /** For what opens on top of the page: the drawer would still be there afterwards. */
   const leavingDrawer = (run: () => void) => () => {
-    setIsDrawerOpen(false);
+    closeDrawer(false);
     run();
   };
 
@@ -341,21 +403,24 @@ function Frame(props: ShellProps) {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-surface-base text-ink-primary md:flex-row">
-      {isDrawerOpen && (
+      {isDrawerModal && (
         <button
           type="button"
           aria-label="Close navigation menu"
-          onClick={() => setIsDrawerOpen(false)}
+          tabIndex={-1}
+          onClick={() => closeDrawer(true)}
           className="fixed inset-0 z-30 bg-black/60 md:hidden"
         />
       )}
       <Sidebar
         bootstrap={bootstrap}
         syncStatus={props.syncStatus}
-        isDrawerOpen={isDrawerOpen}
-        onCloseDrawer={() => setIsDrawerOpen(false)}
+        isDrawerOpen={isDrawerModal}
+        onCloseDrawer={() => closeDrawer(true)}
+        onNavigateDrawer={() => closeDrawer(false)}
         isCollapsed={isCollapsed}
         onCollapse={commands.sidebar}
+        inert={isItemModalOverlay && !isDrawerModal}
         onSearch={leavingDrawer(commands.search)}
         onNewSpace={leavingDrawer(() => setOpenDialog("newSpace"))}
         onShowShortcuts={leavingDrawer(commands.help)}
@@ -366,11 +431,15 @@ function Frame(props: ShellProps) {
         }
       />
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div
+        inert={isDrawerModal || undefined}
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
         {isBarShown && (
           <header
+            inert={isItemModalOverlay || undefined}
             // The open drawer is on top of it, and has a button there
-            className={`b4-title-bar ${isDrawerOpen ? "" : "b4-moves-window"} flex min-h-13 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-elevated py-1 pr-3`}
+            className={`b4-title-bar ${isDrawerModal ? "" : "b4-moves-window"} flex min-h-13 shrink-0 items-center gap-2 border-b border-border-subtle bg-surface-elevated py-1 pr-3`}
           >
             {isWide ? (
               <button
@@ -384,9 +453,10 @@ function Frame(props: ShellProps) {
               </button>
             ) : (
               <button
+                ref={drawerTriggerRef}
                 type="button"
                 aria-label="Open navigation menu"
-                aria-expanded={isDrawerOpen}
+                aria-expanded={isDrawerModal}
                 onClick={() => setIsDrawerOpen(true)}
                 className={SECONDARY_BUTTON}
               >
@@ -414,6 +484,7 @@ function Frame(props: ShellProps) {
         {showBanner && (
           <div
             role="alert"
+            inert={isItemModalOverlay || undefined}
             className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-2 text-xs text-ink-primary ${
               corruptRefetch ? "border-danger/40 bg-danger/10" : "border-warning/30 bg-warning/10"
             }`}
@@ -483,7 +554,10 @@ function Frame(props: ShellProps) {
           </div>
         )}
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <main className="min-w-0 flex-1 overflow-y-auto px-(--page-side) py-(--page-space) [--page-side:--spacing(4)] [--page-space:--spacing(5)] sm:[--page-side:--spacing(6)] md:[--page-side:--spacing(8)] md:[--page-space:--spacing(7)]">
+          <main
+            inert={isItemModalOverlay || undefined}
+            className="min-w-0 flex-1 overflow-y-auto px-(--page-side) py-(--page-space) [--page-side:--spacing(4)] [--page-space:--spacing(5)] sm:[--page-side:--spacing(6)] md:[--page-side:--spacing(8)] md:[--page-space:--spacing(7)]"
+          >
             {!isBarShown && !showBanner && (
               <div className="b4-moves-window -mx-(--page-side) -mt-(--page-space) h-(--page-space)" />
             )}
@@ -493,7 +567,7 @@ function Frame(props: ShellProps) {
           </main>
 
           {props.selectedItemId && (
-            <SidePanel hasSidebar={!isBarShown}>
+            <SidePanel hasSidebar={!isBarShown} onOverlayChange={setIsPanelOverlay}>
               {(isOverlay) => (
                 <ErrorBoundary
                   key={props.selectedItemId}
@@ -628,14 +702,24 @@ function BrokenItemPanel(props: {
 }) {
   const { itemId, overlay, onClose, children } = props;
   const panelRef = useRef<HTMLElement | null>(null);
+  const latestItemIdRef = useRef(itemId);
+  latestItemIdRef.current = itemId;
 
   useLayoutEffect(() => {
+    capturePanelFocusOrigin(itemId);
     if (isModalOrDialogOpen() || isFindBarOpen()) return;
     const panel = panelRef.current;
     if (panel && !panel.contains(document.activeElement)) {
       panel.focus({ preventScroll: true });
     }
-  }, []);
+  }, [itemId]);
+
+  useEffect(
+    () => () => {
+      restorePanelFocus(latestItemIdRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -649,6 +733,15 @@ function BrokenItemPanel(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
+  useEffect(() => {
+    if (!overlay) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      trapTabKeyInContainer(panelRef.current, event);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [overlay]);
+
   return (
     <>
       {overlay && (
@@ -660,17 +753,20 @@ function BrokenItemPanel(props: {
           className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs"
         />
       )}
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal is only set when role="dialog" is active in overlay mode */}
       <aside
         ref={panelRef}
         tabIndex={-1}
+        role={overlay ? "dialog" : undefined}
+        aria-modal={overlay ? true : undefined}
         aria-label="Item"
         data-item-panel
         data-item-panel-id={itemId}
         data-overlay={overlay ? "true" : undefined}
         className={
           overlay
-            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-none"
-            : "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated outline-none"
+            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl focus-visible:outline-hidden"
+            : "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated focus-visible:outline-hidden"
         }
       >
         <PanelHeader onClose={onClose} />

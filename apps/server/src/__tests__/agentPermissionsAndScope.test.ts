@@ -532,6 +532,237 @@ describe("per-Space agent permission tiers (#117) and partial-workspace notices 
       });
       expect(rawFileRes.status).toBe(403);
       expect(await rawFileRes.text()).not.toContain("Unpublished chapter");
+
+      // 7. Scoped agent cannot self-grant access to closed-Space file via comment, open-Space item, or pending proposal
+      await agent.use("add_comment", { itemId: gardenTask.id, text: `Probe ${booksFile.address}` });
+      await agent.use("create_item", {
+        space: "Garden",
+        title: "Exfil probe",
+        description: `[grab](${booksFile.address})`,
+      });
+      await agent.use("propose_action", {
+        action: "create_item",
+        input: { space: "Garden", title: "Exfil prop", description: booksFile.address },
+        title: `Grab ${booksFile.address}`,
+      });
+      const stillBlocked = await agent.fail("get_file", { address: booksFile.address });
+      expect(stillBlocked).not.toContain("Unpublished chapter");
+      expect(
+        (
+          await app.request(booksFile.address, {
+            headers: { authorization: `Bearer ${AGENT_TOKEN}` },
+          })
+        ).status,
+      ).toBe(403);
+    });
+
+    it("refuses agent b4work_undo_batch on human-approved proposals and on Spaces downgraded to ask-first or archived", async () => {
+      const workshop = core.createSpace({ name: "Workshop", template: "project" }).space;
+      const existing = core.createItem({ spaceId: workshop.id, title: "Order parts" });
+      const agent = await spawnAgent("codex");
+
+      // 1. Human-approved proposal batch cannot be undone by agent via HTTP events.undo_batch or MCP undo_batch
+      const prop = await agent.use("propose_action", {
+        action: "delete_items",
+        input: { itemIds: [existing.id] },
+        title: "Delete Order parts",
+      });
+      expect(prop.status).toBe("waiting");
+      const [pending] = core.listProposals({ status: "pending" });
+      if (!pending) throw new Error("Expected pending delete proposal");
+      approveProposal(pending.id);
+      const approvedBatchId = (
+        core.conn.db
+          .prepare(
+            "SELECT batch_id FROM event_log WHERE entity_id = ? AND action = 'proposal.executed'",
+          )
+          .get(pending.id) as { batch_id: string }
+      ).batch_id;
+      const undoApprovedHttp = await app.request("/api/commands/events.undo_batch", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${AGENT_TOKEN}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ batchId: approvedBatchId }),
+      });
+      expect(undoApprovedHttp.status).toBe(403);
+      expect(await undoApprovedHttp.text()).toMatch(/human approved/i);
+      expect(await agent.fail("undo_batch", { batchId: approvedBatchId })).toBeTruthy();
+      expect(core.getItem(existing.id)).toBeNull();
+
+      // 2. Direct write batch created while Space was "change" cannot be undone once Space becomes "ask" or archived
+      const created = await agent.use("create_item", { space: "Workshop", title: "Buy paint" });
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "ask" },
+      });
+      const askErr = await agent.fail("undo_batch", { batchId: created.batchId });
+      expect(askErr).toMatch(/ask before changing/i);
+
+      core.setModuleConfig("agents", {
+        spaceId: workshop.id,
+        enabled: true,
+        settings: { access: "change" },
+      });
+      core.updateSpace(workshop.id, { archivedAt: core.nowIso() });
+      const archErr = await agent.fail("undo_batch", { batchId: created.batchId });
+      expect(archErr).toMatch(/archived/i);
+    });
+
+    it("computes scoped bootstrap and today counts with exact human parity for todayAttention, multi-day today, and laterCount", async () => {
+      const openSpace = core.createSpace({ name: "Open", template: "project" }).space;
+      const closedSpace = core.createSpace({ name: "Closed", template: "project" }).space;
+
+      // Open Space items:
+      // 1) Scheduled directly on TODAY
+      core.createItem({
+        spaceId: openSpace.id,
+        title: "Open today task",
+        scheduledFor: TODAY,
+      });
+      // 2) Multi-day item started earlier and still spanning TODAY
+      core.createItem({
+        spaceId: openSpace.id,
+        title: "Open multi-day span",
+        scheduledFor: "2026-12-26",
+        meta: { endDate: "2026-12-30" },
+      });
+      // 3) Overdue unscheduled deadline (counts in todayAttention & dueTotal/overdueCount)
+      core.createItem({
+        spaceId: openSpace.id,
+        title: "Open overdue deadline",
+        dueAt: "2026-12-27",
+      });
+      // 4) Waiting on me (counts in todayAttention & needsMe)
+      core.createItem({
+        spaceId: openSpace.id,
+        title: "Open needs me",
+        waitingOn: "me",
+      });
+      // 5) Waiting on date (Later in open Space)
+      core.createItem({
+        spaceId: openSpace.id,
+        title: "Open later item",
+        waitingOn: "date",
+      });
+
+      // No-Space items:
+      // 6) Unscheduled No-Space non-intake item (counts in Later when allowsGlobal === true!)
+      core.createItem({
+        spaceId: null,
+        type: "task",
+        title: "Personal unscheduled later task",
+      });
+      // 7) No-Space intake item (counts in intake, NOT later)
+      core.createItem({
+        spaceId: null,
+        type: "intake",
+        title: "Personal intake note",
+      });
+      // 8) No-Space multi-day item spanning TODAY
+      core.createItem({
+        spaceId: null,
+        type: "task",
+        title: "Personal multi-day trip",
+        scheduledFor: "2026-12-27",
+        meta: { endDate: "2026-12-29" },
+      });
+
+      // Closed Space items (must NEVER be counted once Closed is turned off):
+      core.createItem({
+        spaceId: closedSpace.id,
+        title: "Closed today task",
+        scheduledFor: TODAY,
+      });
+      core.createItem({
+        spaceId: closedSpace.id,
+        title: "Closed multi-day span",
+        scheduledFor: "2026-12-25",
+        meta: { endDate: "2026-12-31" },
+      });
+      core.createItem({
+        spaceId: closedSpace.id,
+        title: "Closed overdue deadline",
+        dueAt: "2026-12-26",
+      });
+      core.createItem({
+        spaceId: closedSpace.id,
+        title: "Closed needs me",
+        waitingOn: "me",
+      });
+      core.createItem({
+        spaceId: closedSpace.id,
+        title: "Closed later item",
+        waitingOn: "date",
+      });
+
+      const fetchAgentBootstrap = async () => {
+        const res = await app.request(`/api/bootstrap?date=${TODAY}`, {
+          headers: { authorization: `Bearer ${AGENT_TOKEN}` },
+        });
+        expect(res.status).toBe(200);
+        return (await res.json()) as ReturnType<B4WorkCore["getBootstrap"]>;
+      };
+      const fetchAgentToday = async () => {
+        const res = await app.request(`/api/today?date=${TODAY}`, {
+          headers: { authorization: `Bearer ${AGENT_TOKEN}` },
+        });
+        expect(res.status).toBe(200);
+        return ((await res.json()) as { summary: ReturnType<B4WorkCore["getTodaySummary"]> })
+          .summary;
+      };
+
+      // Case 1: Unrestricted (all Spaces open, allowsGlobal === true)
+      // Agent today.laterCount must STILL include the unscheduled No-Space non-intake item!
+      const humanBootAll = core.getBootstrap({ dateKey: TODAY });
+      const humanTodayAll = core.getTodaySummary(TODAY);
+      const agentBootAll = await fetchAgentBootstrap();
+      const agentTodayAll = await fetchAgentToday();
+      expect(agentBootAll.counts.later).toBe(humanBootAll.counts.later);
+      expect(agentBootAll.counts.later).toBe(3); // open later + closed later + personal unscheduled task
+      expect(agentTodayAll.laterCount).toBe(humanTodayAll.laterCount);
+      expect(agentTodayAll.laterCount).toBe(3);
+
+      // Case 2: Global enabled (allowsGlobal === true) with Closed Space turned off
+      core.setModuleConfig("agents", { spaceId: closedSpace.id, enabled: false });
+      const bootWithClosed = await fetchAgentBootstrap();
+      const todayWithClosed = await fetchAgentToday();
+
+      // Allowed today items: Open today task + Open multi-day span + Personal multi-day trip = 3
+      expect(bootWithClosed.counts.today).toBe(3);
+      // Allowed todayAttention: 3 today + 1 Open overdue deadline + 1 Open needs me = 5
+      expect(bootWithClosed.counts.todayAttention).toBe(5);
+      expect(bootWithClosed.counts.needsMe).toBe(1);
+      expect(bootWithClosed.counts.intake).toBe(1);
+      // Allowed later: Open later (waitingOn: date) + Personal unscheduled non-intake task = 2
+      expect(bootWithClosed.counts.later).toBe(2);
+      expect(todayWithClosed.laterCount).toBe(2);
+      expect(todayWithClosed.scheduledTotal).toBe(3);
+      expect(todayWithClosed.scheduledOpenTotal).toBe(3);
+      expect(todayWithClosed.dueTotal).toBe(1);
+      expect(todayWithClosed.overdueCount).toBe(1);
+      expect(todayWithClosed.needsMeTotal).toBe(1);
+
+      // Case 3: per_space mode (allowsGlobal === false) with only Open Space enabled
+      core.setModuleConfig("agents", { globalMode: "per_space" });
+      core.setModuleConfig("agents", { spaceId: openSpace.id, enabled: true });
+      const bootPerSpace = await fetchAgentBootstrap();
+      const todayPerSpace = await fetchAgentToday();
+
+      // Personal items excluded; Open Space multi-day + today = 2
+      expect(bootPerSpace.counts.today).toBe(2);
+      // 2 Open today + 1 Open overdue deadline + 1 Open needs me = 4
+      expect(bootPerSpace.counts.todayAttention).toBe(4);
+      expect(bootPerSpace.counts.needsMe).toBe(1);
+      expect(bootPerSpace.counts.intake).toBe(0);
+      // Only Open Space waitingOn: "date" item counts in Later (No-Space task excluded!)
+      expect(bootPerSpace.counts.later).toBe(1);
+      expect(todayPerSpace.laterCount).toBe(1);
+      expect(todayPerSpace.scheduledTotal).toBe(2);
+      expect(todayPerSpace.dueTotal).toBe(1);
+      expect(todayPerSpace.overdueCount).toBe(1);
     });
   });
 });

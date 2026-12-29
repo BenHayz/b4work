@@ -14,6 +14,7 @@ import { queryKeys } from "../lib/queryKeys.ts";
 import { useToast } from "../lib/toast.tsx";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../ui/buttonStyles.ts";
 import { Dialog } from "../ui/Dialog.tsx";
+import { LoadError } from "../ui/LoadError.tsx";
 import { SettingsCard } from "./SettingsCard.tsx";
 
 const MIN_PASSWORD_LENGTH = 8;
@@ -87,7 +88,23 @@ function useCopyNow() {
   const queryClient = useQueryClient();
   const toast = useToast();
   return useMutation({
-    mutationFn: (input?: { dir: string; computerName?: string }) => api.syncBackupOffsite(input),
+    mutationFn: async (input?: {
+      dir: string;
+      computerName?: string;
+      disableEncryption?: boolean;
+    }) => {
+      if (input?.disableEncryption) {
+        const { offsite } = await api.disableBackupEncryption();
+        queryClient.setQueryData(queryKeys.backupOffsite(), { offsite });
+      }
+      const syncInput = input
+        ? {
+            dir: input.dir,
+            ...(input.computerName ? { computerName: input.computerName } : {}),
+          }
+        : undefined;
+      return api.syncBackupOffsite(syncInput);
+    },
     onSuccess: ({ result, offsite }) => {
       queryClient.setQueryData(queryKeys.backupOffsite(), { offsite });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
@@ -393,7 +410,7 @@ function EnableEncryptionDialog(props: { onClose: () => void }) {
   const canSubmit =
     password.length >= MIN_PASSWORD_LENGTH &&
     password === confirm &&
-    !inspect.isPending &&
+    inspect.isSuccess &&
     !enable.isPending;
 
   return (
@@ -464,7 +481,14 @@ function EnableEncryptionDialog(props: { onClose: () => void }) {
         <p className="text-xs text-ink-secondary">Checking existing copies in this folder…</p>
       )}
 
-      {hasUnencrypted && (
+      {inspect.isError && (
+        <LoadError
+          message="Could not check existing copies in this folder."
+          onRetry={() => void inspect.refetch()}
+        />
+      )}
+
+      {inspect.isSuccess && hasUnencrypted && (
         <fieldset className="space-y-2 rounded-md border border-border-subtle bg-surface-card p-3">
           <legend className="px-1 text-xs font-medium text-ink-primary">
             Existing unencrypted copies ({describeAmount(unencryptedBackups, unencryptedFiles)})
@@ -656,9 +680,14 @@ function ChooseFolder(props: {
           });
           return;
         }
-        const payload: { dir: string; computerName?: string } = { dir: dir.trim() };
+        const payload: { dir: string; computerName?: string; disableEncryption?: boolean } = {
+          dir: dir.trim(),
+        };
         if (nextName) {
           payload.computerName = nextName;
+        }
+        if (config.encrypt && !encrypt) {
+          payload.disableEncryption = true;
         }
         copyNow.mutate(payload, { onSuccess: props.onDone });
       }}

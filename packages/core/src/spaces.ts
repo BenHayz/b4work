@@ -35,6 +35,7 @@ import { ZodError, ZodRealError } from "zod";
 import { compareNames } from "./collation.ts";
 import type { CoreContext, MutationOptions } from "./context.ts";
 import { assertStillVersion, B4WorkError } from "./errors.ts";
+import { findActiveFocusSessionsForSpace, unlinkActiveFocusSessionsForSpace } from "./focus.ts";
 import { resolveEntityId } from "./ids.ts";
 import { IS_OPEN_SQL, IS_TOP_LEVEL_SQL } from "./itemSql.ts";
 import { createLabel, listLabels, validateLabelIdsForSpace } from "./labels.ts";
@@ -52,6 +53,7 @@ import {
   randomFieldKey,
   type SpaceRow,
   type StatusRow,
+  safeJsonParse,
 } from "./mappers.ts";
 import { listEffectiveModules, setModuleConfig } from "./modules.ts";
 import { listBootstrapProjectsBySpace } from "./projects.ts";
@@ -700,6 +702,16 @@ export function updateSpace(
       return existing;
     }
 
+    const isArchiving =
+      typeof patchAfter.archivedAt === "string" && patchAfter.archivedAt.length > 0;
+    const linkedActiveFocus = isArchiving ? findActiveFocusSessionsForSpace(ctx, id) : [];
+    const batchId =
+      linkedActiveFocus.length > 0 ? (options.batchId ?? randomUUID()) : (options.batchId ?? null);
+    const effectiveOpts: MutationOptions = batchId ? { ...options, batchId } : options;
+    if (linkedActiveFocus.length > 0) {
+      unlinkActiveFocusSessionsForSpace(ctx, id, effectiveOpts, linkedActiveFocus);
+    }
+
     const updated = applySpaceFieldMap(ctx, existing, patchAfter);
     const changedKeys = Object.keys(patchAfter);
     const settingsAfterRec =
@@ -723,7 +735,7 @@ export function updateSpace(
           : `Updated the Space "${updated.name}"`;
 
     ctx.recordEvent({
-      options,
+      options: effectiveOpts,
       action: "space.updated",
       entityType: "space",
       entityId: id,
@@ -948,12 +960,33 @@ export function deleteSpace(ctx: CoreContext, id: string, options: MutationOptio
     const existing = getSpace(ctx, id);
     if (!existing) throw new B4WorkError("NOT_FOUND", `Space not found: ${id}`);
 
+    const linkedActiveFocus = findActiveFocusSessionsForSpace(ctx, id);
+    const batchId =
+      linkedActiveFocus.length > 0 ? (options.batchId ?? randomUUID()) : (options.batchId ?? null);
+    const effectiveOpts: MutationOptions = batchId ? { ...options, batchId } : options;
+    if (linkedActiveFocus.length > 0) {
+      unlinkActiveFocusSessionsForSpace(ctx, id, effectiveOpts, linkedActiveFocus);
+    }
+
     // Soft-delete preserves items, statuses, and overrides — never dumps items into Intake!
     const deletedAt = ctx.nowIso();
     applySpaceFieldMap(ctx, existing, { deletedAt });
 
+    // Clear deleted Space references from scheduled routine configs (e.g. GitHub sync target Space)
+    const routineRows = ctx.conn.db
+      .prepare("SELECT id, config_json FROM scheduled_routines")
+      .all() as Array<{ id: string; config_json: string }>;
+    for (const row of routineRows) {
+      const config = safeJsonParse<Record<string, unknown>>(row.config_json, {});
+      if (config.spaceId === id) {
+        ctx.conn.db
+          .prepare("UPDATE scheduled_routines SET config_json = ?, updated_at = ? WHERE id = ?")
+          .run(JSON.stringify({ ...config, spaceId: null }), deletedAt, row.id);
+      }
+    }
+
     ctx.recordEvent({
-      options,
+      options: effectiveOpts,
       action: "space.deleted",
       entityType: "space",
       entityId: id,

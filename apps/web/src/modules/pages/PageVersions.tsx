@@ -1,6 +1,6 @@
 import type { PageRevision } from "@b4work/contracts";
 import { actorName } from "@b4work/contracts/agents";
-import { applyDiffHunk } from "@b4work/contracts/textDiff";
+import type { DiffHunk } from "@b4work/contracts/textDiff";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { BackupNotice, type BackupNoticeInfo } from "../../history/BackupNotice.tsx";
@@ -22,13 +22,15 @@ type VersionViewMode = "changes" | "diffNow" | "full";
 const TAKE_BACK_BUTTON =
   "inline-flex shrink-0 items-center justify-center rounded-md border border-border-subtle bg-surface-elevated px-2 py-0.5 text-xs font-medium text-ink-primary transition-colors hover:border-border-strong hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40";
 
+export type TakeBackPartInput = { title: string } | { hunk: DiffHunk; baseContentMd: string };
+
 /** The versions of a page: what each one changed, how it differs from now, full text, and restore. */
 export function PageVersions(props: {
   pageId: string;
   currentTitle: string;
   currentContentMd: string;
   onGoBack: (version: PageRevision) => Promise<void>;
-  onTakeBackPart?: (patch: { title?: string; contentMd?: string }) => Promise<string>;
+  onTakeBackPart?: (part: TakeBackPartInput) => Promise<string>;
   onUndoTakeBack?: (batchId: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -42,7 +44,7 @@ export function PageVersions(props: {
   );
   const [versionToRemove, setVersionToRemove] = useState<PageRevision | null>(null);
   const [backupNotice, setBackupNotice] = useState<BackupNoticeInfo | null>(null);
-  const { data, isError, refetch } = useQuery({
+  const { data, isPending, isError, refetch } = useQuery({
     queryKey: queryKeys.pageVersions(pageId),
     // One more than shows, to say what the last one changed
     queryFn: () => api.listPageRevisions(pageId, MOST_SHOWN + 1),
@@ -59,20 +61,24 @@ export function PageVersions(props: {
 
   const goBack = useMutation({
     mutationFn: props.onGoBack,
+    onMutate: () => {
+      takeBack.reset();
+      undoTakeBack.reset();
+    },
     onSuccess: onClose,
     meta: { showsOwnError: true },
   });
 
   const takeBack = useMutation({
-    mutationFn: async (input: {
-      versionId: string;
-      patch: { title?: string; contentMd?: string };
-      label: string;
-    }) => {
+    mutationFn: async (input: { versionId: string; part: TakeBackPartInput; label: string }) => {
       if (!props.onTakeBackPart) return null;
       setChosenId(input.versionId);
-      const batchId = await props.onTakeBackPart(input.patch);
+      const batchId = await props.onTakeBackPart(input.part);
       return { batchId, label: input.label };
+    },
+    onMutate: () => {
+      goBack.reset();
+      undoTakeBack.reset();
     },
     onSuccess: (result) => {
       if (result) setLastTakenBack(result);
@@ -83,6 +89,10 @@ export function PageVersions(props: {
   const undoTakeBack = useMutation({
     mutationFn: async (batchId: string) => {
       await props.onUndoTakeBack?.(batchId);
+    },
+    onMutate: () => {
+      goBack.reset();
+      takeBack.reset();
     },
     onSuccess: () => {
       setLastTakenBack(null);
@@ -171,8 +181,10 @@ export function PageVersions(props: {
         )}
         {isError ? (
           <LoadError message="Could not load the versions." onRetry={() => void refetch()} />
+        ) : isPending ? (
+          <p className="text-sm text-ink-secondary">Loading...</p>
         ) : !chosen ? (
-          <p>Loading...</p>
+          <p className="text-sm text-ink-secondary">There are no saved versions yet.</p>
         ) : (
           <div className="grid gap-3 sm:grid-cols-[11rem_minmax(0,1fr)]">
             <ul className="max-h-36 overflow-y-auto sm:max-h-[50dvh]">
@@ -284,7 +296,7 @@ export function PageVersions(props: {
                             onClick={() =>
                               takeBack.mutate({
                                 versionId: chosen.id,
-                                patch: { title: chosen.title },
+                                part: { title: chosen.title },
                                 label: "Took the old title back.",
                               })
                             }
@@ -319,9 +331,7 @@ export function PageVersions(props: {
                                     onClick={() =>
                                       takeBack.mutate({
                                         versionId: chosen.id,
-                                        patch: {
-                                          contentMd: applyDiffHunk(currentContentMd, hunk),
-                                        },
+                                        part: { hunk, baseContentMd: currentContentMd },
                                         label: "Took that part back.",
                                       })
                                     }

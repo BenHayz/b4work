@@ -18,7 +18,7 @@ import {
   Strikethrough,
   Table,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { shortcutLabel } from "../lib/platform.ts";
 import { TOOL_BUTTON } from "../ui/buttonStyles.ts";
 import { Menu, type MenuEntry, type MenuGroup } from "../ui/Menu.tsx";
@@ -309,37 +309,70 @@ function Line({ isRare }: { isRare?: boolean }) {
   );
 }
 
+function isVisibleToolbarButton(button: HTMLButtonElement, container: HTMLElement | null): boolean {
+  if (button.disabled || button.hidden || button.closest("[hidden]")) return false;
+  if (button.getClientRects().length === 0) return false;
+  if (typeof button.checkVisibility === "function" && !button.checkVisibility()) return false;
+  for (let el: HTMLElement | null = button; el && el !== container; el = el.parentElement) {
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+  }
+  return true;
+}
+
 /** One stop for the Tab key. The arrow keys move from button to button. */
 export function ToolbarFrame({ children }: { children: ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const currentRef = useRef<HTMLButtonElement | null>(null);
 
-  const buttons = () =>
+  const allButtons = () =>
     [...(ref.current?.querySelectorAll("button") ?? [])].filter(
-      (button) => !button.disabled && !button.closest('[role="menu"]'),
+      (button) => !button.closest('[role="menu"]'),
     );
+  const buttons = () =>
+    allButtons().filter((button) => isVisibleToolbarButton(button, ref.current));
   const makeCurrent = (button: HTMLButtonElement | undefined) => {
-    if (!button) return;
-    for (const each of buttons()) each.tabIndex = each === button ? 0 : -1;
-    currentRef.current = button;
+    for (const each of allButtons()) each.tabIndex = each === button ? 0 : -1;
+    currentRef.current = button ?? null;
+  };
+  const syncTabStops = () => {
+    const visible = buttons();
+    makeCurrent(visible.find((button) => button === currentRef.current) ?? visible[0]);
   };
 
   // After every change, because the buttons depend on the text at the cursor
   useLayoutEffect(() => {
-    const all = buttons();
-    makeCurrent(all.find((button) => button === currentRef.current) ?? all[0]);
+    syncTabStops();
   });
+
+  // Also keep roving tabindex off responsive @max-md:hidden buttons if the container resizes
+  useEffect(() => {
+    const container = ref.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const all = [...container.querySelectorAll("button")].filter(
+        (button) => !button.closest('[role="menu"]'),
+      );
+      const visible = all.filter((button) => isVisibleToolbarButton(button, container));
+      const active = visible.find((button) => button === currentRef.current) ?? visible[0];
+      for (const each of all) each.tabIndex = each === active ? 0 : -1;
+      currentRef.current = active ?? null;
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   function onKeyDown(event: KeyboardEvent) {
     const all = buttons();
     const index = all.indexOf(document.activeElement as HTMLButtonElement);
+    if (all.length === 0 || index < 0) return;
     const next = {
       ArrowRight: all[(index + 1) % all.length],
       ArrowLeft: all[(index - 1 + all.length) % all.length],
       Home: all[0],
       End: all.at(-1),
     }[event.key];
-    if (!next || index < 0) return;
+    if (!next) return;
     event.preventDefault();
     next.focus();
   }

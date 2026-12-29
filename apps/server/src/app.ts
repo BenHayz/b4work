@@ -121,7 +121,6 @@ import {
 } from "@b4work/core";
 import { Hono, type MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
-import { streamSSE } from "hono/streaming";
 import { ZodError, ZodRealError, z } from "zod";
 import type { AgentConnector } from "./agentConnections.ts";
 import { AGENT_COMMAND_IDS, AGENT_ROUTES, isAgentAskFreeCommand } from "./agentPolicy.ts";
@@ -227,6 +226,8 @@ export interface CreateAppOptions {
   backupPlatform?: NodeJS.Platform;
   /** How long HTTP sync waits for attached files before returning live background progress (default 1500ms). */
   offsiteFilesWaitMs?: number;
+  /** Max time to wait for a single SSE frame write before treating the socket as stalled (default 5000ms). */
+  sseWriteTimeoutMs?: number;
 }
 
 /** How many come with an item. The newest say most. */
@@ -1145,15 +1146,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     } catch {
       // Read-only or unavailable DB should still allow bootstrap error handling below
     }
+    const agentAccess = principal === "agent" ? core.getAgentAccess() : null;
     const payload = core.getBootstrap({
       dateKey: query.date,
       activeCommands: commands.listActiveCommands(),
       backupHomeDir: options.backupHomeDir,
       checkOffsiteFilesystem: false,
+      ...(agentAccess ? { agentSpaceScope: agentAccess.scope } : {}),
     });
-    if (principal === "agent") {
+    if (agentAccess) {
       return c.json(
-        filterBootstrapForAgent(core, payload, core.getAgentAccess(), resolveActor(c.req.raw).id),
+        filterBootstrapForAgent(core, payload, agentAccess, resolveActor(c.req.raw).id, {
+          preScoped: true,
+        }),
       );
     }
     return c.json(payload);
@@ -1165,12 +1170,44 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   const MAX_CONCURRENT_SSE_STREAMS = 32;
   const SSE_BURST_COALESCE_THRESHOLD = 64;
+  const sseWriteTimeoutMs = options.sseWriteTimeoutMs ?? 5_000;
+  const sseEncoder = new TextEncoder();
   const activeSseCleanups = new Set<() => void>();
   const activeReadNotifiers = new Set<(itemId: string) => void>();
+  const activeOutOfBandNotifiers = new Set<(notification: SlimEventNotification) => void>();
+
+  function formatSseFrame(payload: { event: string; id?: string; data: string }): Uint8Array {
+    const dataLines = payload.data
+      .split(/\r\n|\r|\n/)
+      .map((line) => `data: ${line}`)
+      .join("\n");
+    const lines = [
+      `event: ${payload.event}`,
+      dataLines,
+      payload.id !== undefined ? `id: ${payload.id}` : "",
+    ].filter(Boolean);
+    return sseEncoder.encode(`${lines.join("\n")}\n\n`);
+  }
+
+  function deliverRemindersIfListening(): void {
+    if (!core.hasAlertListeners()) return;
+    void core.deliverMorningReminder().catch((err) => {
+      console.error("[b4work-daemon] morning reminder check failed:", err);
+    });
+    void core.deliverTimedItemReminders().catch((err) => {
+      console.error("[b4work-daemon] timed reminder check failed:", err);
+    });
+  }
 
   function notifyAgentRead(itemId: string): void {
     for (const notify of activeReadNotifiers) {
       notify(itemId);
+    }
+  }
+
+  function notifyOutOfBandChange(notification: SlimEventNotification): void {
+    for (const notify of activeOutOfBandNotifiers) {
+      notify(notification);
     }
   }
 
@@ -1188,8 +1225,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         core.notifyNewEvents();
         externalEventTicks += 1;
         if (externalEventTicks % MORNING_REMINDER_CHECK_EVERY_TICKS === 0) {
-          core.checkMorningReminder();
-          core.checkTimedItemReminders();
+          deliverRemindersIfListening();
           core.checkFocusSession();
         }
       } catch (err) {
@@ -1206,177 +1242,278 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   }
 
   app.get("/api/stream", (c) => {
-    if (c.req.method === "HEAD") {
-      return c.body(null, 200, { "content-type": "text/event-stream" });
-    }
     if (activeSseCleanups.size >= MAX_CONCURRENT_SSE_STREAMS) {
       c.header("Retry-After", "5");
+      if (c.req.method === "HEAD") {
+        return c.body(null, 429);
+      }
       return c.json({ error: "Too many concurrent event streams", code: "TOO_MANY_STREAMS" }, 429);
+    }
+    if (c.req.method === "HEAD") {
+      return c.body(null, 200, { "content-type": "text/event-stream" });
     }
 
     const rawLastId = c.req.header("last-event-id") ?? c.req.query("afterSeq");
     const lastSeq = rawLastId && /^\d+$/.test(rawLastId) ? Number(rawLastId) : null;
+    const wantsAlerts = c.req.query("alerts") === "1";
+    const reqSignal = c.req.raw.signal;
 
-    return streamSSE(c, async (stream) => {
-      let finished = false;
-      let resolveStream: (() => void) | null = null;
-      let keepalive: ReturnType<typeof setInterval> | null = null;
-      let unsubscribe: (() => void) | null = null;
-      let unsubscribeTimezone: (() => void) | null = null;
-      let notifyRead: ((itemId: string) => void) | null = null;
-      let unsubscribeAlert: (() => void) | null = null;
-      let pendingWrites = 0;
-      let coalescedBurst: {
-        seq: number;
-        id: string;
-        actorType: string;
-        createdAt: string;
-      } | null = null;
-      let writeChain: Promise<void> = Promise.resolve();
+    let finished = false;
+    let keepalive: ReturnType<typeof setInterval> | null = null;
+    let unsubscribe: (() => void) | null = null;
+    let unsubscribeTimezone: (() => void) | null = null;
+    let notifyRead: ((itemId: string) => void) | null = null;
+    let notifyOutOfBand: ((notification: SlimEventNotification) => void) | null = null;
+    let unsubscribeAlert: (() => void) | null = null;
+    let pendingWrites = 0;
+    let coalescedBurst: {
+      seq: number;
+      id: string;
+      actorType: string;
+      createdAt: string;
+    } | null = null;
+    let writeChain: Promise<void> = Promise.resolve();
+    const abortWaiters = new Set<() => void>();
 
-      const cleanup = () => {
-        if (finished) return;
-        finished = true;
-        if (keepalive) {
-          clearInterval(keepalive);
-          keepalive = null;
-        }
-        if (unsubscribe) {
-          unsubscribe();
-          unsubscribe = null;
-        }
-        if (unsubscribeTimezone) {
-          unsubscribeTimezone();
-          unsubscribeTimezone = null;
-        }
-        if (unsubscribeAlert) {
-          unsubscribeAlert();
-          unsubscribeAlert = null;
-        }
-        activeSseCleanups.delete(cleanup);
-        if (notifyRead) {
-          activeReadNotifiers.delete(notifyRead);
-          notifyRead = null;
-        }
-        stopExternalEventCheckWhenIdle();
-        options.shutdownSignal?.removeEventListener("abort", cleanup);
-        resolveStream?.();
-      };
+    let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
 
-      activeSseCleanups.add(cleanup);
-      startExternalEventCheck();
-      options.t3Work?.wake();
-      stream.onAbort(cleanup);
-
-      const enqueueWrite = (payload: { event: string; id?: string; data: string }) => {
-        if (finished) return;
-        pendingWrites += 1;
-        writeChain = writeChain
-          .then(async () => {
-            if (finished) return;
-            await stream.writeSSE(payload);
-          })
-          .catch(() => {
-            cleanup();
-          })
-          .finally(() => {
-            pendingWrites = Math.max(0, pendingWrites - 1);
-            if (!finished && coalescedBurst && pendingWrites === 0) {
-              const burst = coalescedBurst;
-              coalescedBurst = null;
-              enqueueWrite({
-                event: "change",
-                id: String(burst.seq),
-                data: JSON.stringify({
-                  seq: burst.seq,
-                  id: burst.id,
-                  action: "workspace.burst",
-                  entityType: "*",
-                  entityId: "*",
-                  summary: "Bulk workspace update",
-                  actorType: burst.actorType,
-                  createdAt: burst.createdAt,
-                }),
-              });
-            }
-          });
-      };
-
-      // Subscribe BEFORE async replay so live mutations occurring during replay are buffered cleanly!
-      let replaying = true;
-      let maxReplayedSeq = lastSeq ?? -1;
-      const bufferedDuringReplay: SlimEventNotification[] = [];
-
-      const dispatchLiveNotification = (notification: SlimEventNotification) => {
-        if (finished) return;
-        if (pendingWrites >= SSE_BURST_COALESCE_THRESHOLD) {
-          coalescedBurst = {
-            seq: notification.seq,
-            id: notification.id,
-            actorType: notification.actorType,
-            createdAt: notification.createdAt,
-          };
+    const cleanup = (mode: "client" | "shutdown" | "error" = "error") => {
+      if (finished) return;
+      finished = true;
+      if (keepalive) {
+        clearInterval(keepalive);
+        keepalive = null;
+      }
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+      if (unsubscribeTimezone) {
+        unsubscribeTimezone();
+        unsubscribeTimezone = null;
+      }
+      if (unsubscribeAlert) {
+        unsubscribeAlert();
+        unsubscribeAlert = null;
+      }
+      activeSseCleanups.delete(endStream);
+      if (notifyRead) {
+        activeReadNotifiers.delete(notifyRead);
+        notifyRead = null;
+      }
+      if (notifyOutOfBand) {
+        activeOutOfBandNotifiers.delete(notifyOutOfBand);
+        notifyOutOfBand = null;
+      }
+      stopExternalEventCheckWhenIdle();
+      reqSignal.removeEventListener("abort", onRequestAbort);
+      options.shutdownSignal?.removeEventListener("abort", onShutdownAbort);
+      for (const wake of [...abortWaiters]) {
+        wake();
+      }
+      abortWaiters.clear();
+      const activeWriter = writer;
+      writer = null;
+      if (activeWriter && mode !== "client") {
+        if (mode === "shutdown" && pendingWrites === 0) {
+          void activeWriter.close().catch(() => activeWriter.abort().catch(() => {}));
         } else {
-          enqueueWrite({
-            event: "change",
-            id: String(notification.seq),
-            data: JSON.stringify(notification),
-          });
+          void activeWriter.abort().catch(() => {});
         }
+      }
+    };
+
+    const endStream = () => cleanup("shutdown");
+    const onRequestAbort = () => cleanup("error");
+    const onShutdownAbort = () => cleanup("shutdown");
+
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+      cancel() {
+        cleanup("client");
+      },
+    });
+    writer = writable.getWriter();
+    void writer.closed.catch(() => {
+      cleanup("client");
+    });
+
+    activeSseCleanups.add(endStream);
+    startExternalEventCheck();
+    options.t3Work?.wake();
+    reqSignal.addEventListener("abort", onRequestAbort, { once: true });
+    options.shutdownSignal?.addEventListener("abort", onShutdownAbort, { once: true });
+
+    const writeFrame = (payload: {
+      event: string;
+      id?: string;
+      data: string;
+    }): Promise<boolean> => {
+      const activeWriter = writer;
+      if (finished || reqSignal.aborted || !activeWriter) {
+        cleanup("error");
+        return Promise.resolve(false);
+      }
+      const chunk = formatSseFrame(payload);
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const onAbort = () => settle(false, "client");
+        const settle = (ok: boolean, mode: "client" | "error" = "error") => {
+          if (settled) return;
+          settled = true;
+          abortWaiters.delete(onAbort);
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (!ok) cleanup(mode);
+          resolve(ok);
+        };
+        abortWaiters.add(onAbort);
+        timer = setTimeout(() => settle(false, "error"), sseWriteTimeoutMs);
+        timer.unref?.();
+        void activeWriter.write(chunk).then(
+          () => settle(true),
+          () => settle(false, "error"),
+        );
+      });
+    };
+
+    const enqueueWrite = (payload: {
+      event: string;
+      id?: string;
+      data: string;
+    }): Promise<boolean> => {
+      if (finished || reqSignal.aborted) {
+        cleanup("error");
+        return Promise.resolve(false);
+      }
+      pendingWrites += 1;
+      const done = writeChain
+        .then(() => {
+          if (finished || reqSignal.aborted) return false;
+          return writeFrame(payload);
+        })
+        .catch(() => {
+          cleanup("error");
+          return false;
+        })
+        .finally(() => {
+          pendingWrites = Math.max(0, pendingWrites - 1);
+          if (!finished && coalescedBurst && pendingWrites === 0) {
+            const burst = coalescedBurst;
+            coalescedBurst = null;
+            void enqueueWrite({
+              event: "change",
+              id: String(burst.seq),
+              data: JSON.stringify({
+                seq: burst.seq,
+                id: burst.id,
+                action: "workspace.burst",
+                entityType: "*",
+                entityId: "*",
+                summary: "Bulk workspace update",
+                actorType: burst.actorType,
+                createdAt: burst.createdAt,
+              }),
+            });
+          }
+        });
+      writeChain = done.then(() => undefined);
+      return done;
+    };
+
+    // Subscribe BEFORE async replay so live mutations occurring during replay are buffered cleanly!
+    let replaying = true;
+    let maxReplayedSeq = lastSeq ?? -1;
+    const bufferedDuringReplay: SlimEventNotification[] = [];
+    const bufferedOutOfBandDuringReplay: SlimEventNotification[] = [];
+
+    const dispatchLiveNotification = (notification: SlimEventNotification) => {
+      if (finished) return;
+      if (pendingWrites >= SSE_BURST_COALESCE_THRESHOLD) {
+        coalescedBurst = {
+          seq: notification.seq,
+          id: notification.id,
+          actorType: notification.actorType,
+          createdAt: notification.createdAt,
+        };
+      } else {
+        void enqueueWrite({
+          event: "change",
+          id: String(notification.seq),
+          data: JSON.stringify(notification),
+        });
+      }
+      if (wantsAlerts) {
         // Only right away. A page that comes back later finds what it missed in its lists
         const alert = core.describeAlert(notification);
-        if (alert) enqueueWrite({ event: "alert", data: JSON.stringify(alert) });
-      };
+        if (alert) void enqueueWrite({ event: "alert", data: JSON.stringify(alert) });
+      }
+    };
 
-      unsubscribe = core.onEvent((notification) => {
-        if (finished) return;
-        if (replaying) {
-          if (bufferedDuringReplay.length < 256) {
-            bufferedDuringReplay.push(notification);
-          }
-          return;
+    unsubscribe = core.onEvent((notification) => {
+      if (finished) return;
+      if (replaying) {
+        if (bufferedDuringReplay.length < 256) {
+          bufferedDuringReplay.push(notification);
         }
-        dispatchLiveNotification(notification);
-      });
+        return;
+      }
+      dispatchLiveNotification(notification);
+    });
 
-      unsubscribeTimezone = timezoneSync.onChange(({ previous, current }) => {
-        if (finished) return;
-        enqueueWrite({
-          event: "timezone",
-          data: JSON.stringify({ previous, current }),
-        });
+    unsubscribeTimezone = timezoneSync.onChange(({ previous, current }) => {
+      if (finished) return;
+      void enqueueWrite({
+        event: "timezone",
+        data: JSON.stringify({ previous, current }),
       });
+    });
 
-      notifyRead = (itemId: string) => {
-        if (finished || replaying) return;
-        enqueueWrite({
-          event: "change",
-          data: JSON.stringify({
-            seq: 0,
-            id: `agent-read:${itemId}`,
-            action: "item.agent_read",
-            entityType: "item",
-            entityId: itemId,
-            summary: "Agent read item",
-            actorType: "agent",
-            createdAt: core.nowIso(),
-          }),
-        });
-      };
-      activeReadNotifiers.add(notifyRead);
-
-      unsubscribeAlert = core.onAlert((alert) => {
-        if (finished) return;
-        enqueueWrite({
-          event: "alert",
-          data: JSON.stringify(alert),
-        });
+    notifyRead = (itemId: string) => {
+      if (finished || replaying) return;
+      void enqueueWrite({
+        event: "change",
+        data: JSON.stringify({
+          seq: 0,
+          id: `agent-read:${itemId}`,
+          action: "item.agent_read",
+          entityType: "item",
+          entityId: itemId,
+          summary: "Agent read item",
+          actorType: "agent",
+          createdAt: core.nowIso(),
+        }),
       });
+    };
+    activeReadNotifiers.add(notifyRead);
+
+    notifyOutOfBand = (notification: SlimEventNotification) => {
+      if (finished) return;
+      if (replaying) {
+        if (bufferedOutOfBandDuringReplay.length < 16) {
+          bufferedOutOfBandDuringReplay.push(notification);
+        }
+        return;
+      }
+      void enqueueWrite({
+        event: "change",
+        data: JSON.stringify(notification),
+      });
+    };
+    activeOutOfBandNotifiers.add(notifyOutOfBand);
+
+    void (async () => {
+      if (finished || reqSignal.aborted || options.shutdownSignal?.aborted) {
+        cleanup(options.shutdownSignal?.aborted ? "shutdown" : "client");
+        return;
+      }
 
       try {
         const latest = core.listEvents({ limit: 1 })[0]?.seq ?? 0;
 
-        await stream.writeSSE({
+        const connectedOk = await writeFrame({
           event: "connected",
           data: JSON.stringify({
             latestSeq: latest,
@@ -1386,21 +1523,23 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             timeZone: timezoneSync.getCurrentTimeZone(),
           }),
         });
+        if (!connectedOk || finished) return;
 
         if (lastSeq !== null && lastSeq >= 0) {
           const missed = core.listSlimEventsAfter(lastSeq, 200);
           for (const ev of missed) {
             if (finished) return;
             maxReplayedSeq = Math.max(maxReplayedSeq, ev.seq);
-            await stream.writeSSE({
+            const replayedOk = await writeFrame({
               event: "change",
               id: String(ev.seq),
               data: JSON.stringify(ev),
             });
+            if (!replayedOk || finished) return;
           }
         }
       } catch {
-        cleanup();
+        cleanup("error");
         return;
       }
 
@@ -1412,27 +1551,39 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         }
       }
       bufferedDuringReplay.length = 0;
-      try {
-        core.checkMorningReminder();
-        core.checkTimedItemReminders();
-      } catch (err) {
-        console.error("[b4work-daemon] reminder check failed:", err);
+      for (const queued of bufferedOutOfBandDuringReplay) {
+        void enqueueWrite({
+          event: "change",
+          data: JSON.stringify(queued),
+        });
+      }
+      bufferedOutOfBandDuringReplay.length = 0;
+
+      if (wantsAlerts && !finished) {
+        unsubscribeAlert = core.onAlert((alert) => {
+          if (finished || reqSignal.aborted) {
+            cleanup("error");
+            return false;
+          }
+          return enqueueWrite({
+            event: "alert",
+            data: JSON.stringify(alert),
+          });
+        });
+        deliverRemindersIfListening();
       }
 
       keepalive = setInterval(() => {
         if (finished || pendingWrites > 0) return;
-        enqueueWrite({ event: "ping", data: "" });
+        void enqueueWrite({ event: "ping", data: "" });
       }, 25_000);
+    })();
 
-      await new Promise<void>((res) => {
-        resolveStream = res;
-        if (finished || options.shutdownSignal?.aborted) {
-          cleanup();
-        } else {
-          options.shutdownSignal?.addEventListener("abort", cleanup, { once: true });
-        }
-      });
-    });
+    c.header("Transfer-Encoding", "chunked");
+    c.header("Content-Type", "text/event-stream");
+    c.header("Cache-Control", "no-cache");
+    c.header("Connection", "keep-alive");
+    return c.newResponse(readable);
   });
 
   // -------------------------------------------------------------------------
@@ -2776,14 +2927,19 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.get("/api/today", (c) => {
     const query = BootstrapQuerySchema.parse({ date: c.req.query("date") || undefined });
-    const summary = core.getTodaySummary(query.date);
-    if (requestPrincipal.get(c.req.raw) === "agent") {
+    const agentAccess = requestPrincipal.get(c.req.raw) === "agent" ? core.getAgentAccess() : null;
+    const summary = core.getTodaySummary(
+      query.date,
+      agentAccess ? { agentSpaceScope: agentAccess.scope } : undefined,
+    );
+    if (agentAccess) {
       return c.json({
         summary: filterTodaySummaryForAgent(
           core,
           summary,
-          core.getAgentAccess(),
+          agentAccess,
           resolveActor(c.req.raw).id,
+          { preScoped: true },
         ),
       });
     }
@@ -2893,6 +3049,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.get("/api/smart-views/:id/items", (c) => {
     const parsed = RunSmartViewQuerySchema.parse({
       date: c.req.query("date") || undefined,
+      sortBy: c.req.query("sortBy") || undefined,
+      sortDir: c.req.query("sortDir") || undefined,
       limit: c.req.query("limit") || undefined,
       offset: c.req.query("offset") || undefined,
     });
@@ -2900,6 +3058,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const access = isAgent ? core.getAgentAccess() : null;
     const res = core.runSmartView(c.req.param("id"), {
       dateKey: parsed.date,
+      sortBy: parsed.sortBy,
+      sortDir: parsed.sortDir,
       limit: parsed.limit,
       offset: parsed.offset,
       ...(access ? { agentSpaceScope: access.scope } : {}),
@@ -3504,6 +3664,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/trash/purge", async (c) => {
     const input = PurgeTrashInputSchema.parse(await readJsonBody(c.req.raw));
     const purged = core.purgeFromTrash(input, resolveMutationOptions(c.req.raw));
+    // Broadcast a secret-free out-of-band refresh so other open tabs clear purged items/history
+    // immediately without writing any title or purged details to event_log or the stream.
+    notifyOutOfBandChange({
+      seq: 0,
+      id: `purge:${randomUUID()}`,
+      action: "workspace.purged",
+      entityType: "*",
+      entityId: "*",
+      summary: "",
+      actorType: "user",
+      createdAt: core.nowIso(),
+    });
     return c.json({ purged });
   });
 
@@ -3518,6 +3690,18 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
 
   app.post("/api/events/:id/redact", (c) => {
     const redacted = core.redactEvent(c.req.param("id"), resolveMutationOptions(c.req.raw));
+    // Broadcast a secret-free out-of-band refresh so other open tabs drop redacted secrets from
+    // cached History, What agents did, timelines, and file storage immediately.
+    notifyOutOfBandChange({
+      seq: 0,
+      id: `redact:${randomUUID()}`,
+      action: "event.redacted",
+      entityType: "*",
+      entityId: "*",
+      summary: "",
+      actorType: "user",
+      createdAt: core.nowIso(),
+    });
     return c.json(redacted);
   });
 
@@ -4534,13 +4718,28 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
           : null;
     const dir = body.dir ?? (c.req.query("dir") || undefined);
     const targetPath = requireBackup(filename, { source, computerName, dir });
-    const { counts, notBroughtAlong } = await core.restoreBackup(targetPath, {
-      backupComputerName: computerName || null,
-      password: body.password,
-    });
-    // Everything the open tabs know is out of date. They reload once they reconnect.
-    for (const endStream of [...activeSseCleanups]) endStream();
-    return c.json({ restore: core.getLastRestore(), counts, notBroughtAlong });
+    let resumeEmail: (() => void) | undefined;
+    let resumeT3: (() => void) | undefined;
+    try {
+      await Promise.all([
+        options.emailWatcher?.resetForRestore().then((fn) => {
+          resumeEmail = fn;
+        }),
+        options.t3Work?.resetForRestore().then((fn) => {
+          resumeT3 = fn;
+        }),
+      ]);
+      const { counts, notBroughtAlong } = await core.restoreBackup(targetPath, {
+        backupComputerName: computerName || null,
+        password: body.password,
+      });
+      // Everything the open tabs know is out of date. They reload once they reconnect.
+      for (const endStream of [...activeSseCleanups]) endStream();
+      return c.json({ restore: core.getLastRestore(), counts, notBroughtAlong });
+    } finally {
+      resumeT3?.();
+      resumeEmail?.();
+    }
   });
 
   app.post("/api/backups/delete-older", async (c) => {

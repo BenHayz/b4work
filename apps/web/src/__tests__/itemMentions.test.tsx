@@ -139,17 +139,50 @@ describe("item mentions in the editor", () => {
     const start = `- [ ] Ask for a second quote [Ask for a second quote](b4work://item/${quoteId})\n- [ ] Order samples`;
     show(<EditorScreen start={start} onOpenItem={vi.fn()} onToggleItem={onToggleItem} />);
 
-    // Even though Markdown started as `- [ ]`, the completed linked item ticks the box & count!
+    // Even though Markdown started as `- [ ]`, the completed linked item ticks the box, count, and Markdown
     const box = screen.getByRole<HTMLInputElement>("checkbox", {
       name: "Ask for a second quote",
     });
     await waitFor(() => expect(box.checked).toBe(true));
     expect(screen.getByText("1 of 2 done")).toBeTruthy();
+    // Authoritative itemSync must NOT trigger an echo loop on onToggleItem
+    expect(onToggleItem).not.toHaveBeenCalled();
 
     // Clicking the checkbox unticks it and toggles the linked item!
     fireEvent.click(box);
     await waitFor(() => expect(onToggleItem).toHaveBeenCalledOnce());
     expect(onToggleItem.mock.calls[0]?.[0]?.id).toBe(quoteId);
+  });
+
+  it("fetches via api.getItem and applies early checklist toggles while linkedItems is still loading", async () => {
+    const quoteId = "2a1ced57-1111-4000-8000-000000000001";
+    const quote = makeItem("Ask for a second quote", { id: quoteId, completedAt: null });
+    let resolveList!: (value: Awaited<ReturnType<typeof api.listItems>>) => void;
+    vi.spyOn(api, "listItems").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    const getItemSpy = vi.spyOn(api, "getItem").mockResolvedValue({
+      item: quote,
+      subtasks: [],
+      parent: null,
+    });
+    const onToggleItem = vi.fn();
+
+    const start = `- [ ] Ask for a second quote [Ask for a second quote](b4work://item/${quoteId})`;
+    show(<EditorScreen start={start} onOpenItem={vi.fn()} onToggleItem={onToggleItem} />);
+
+    // Click immediately before listItems resolves
+    const box = screen.getByRole<HTMLInputElement>("checkbox", {
+      name: "Ask for a second quote",
+    });
+    fireEvent.click(box);
+
+    await waitFor(() => expect(getItemSpy).toHaveBeenCalledExactlyOnceWith(quoteId));
+    await waitFor(() => expect(onToggleItem).toHaveBeenCalledExactlyOnceWith(quote));
+    resolveList({ items: [quote], total: 1, hasMore: false, subtaskCounts: {} });
   });
 });
 
@@ -285,6 +318,9 @@ describe("item mentions end-to-end with real server", () => {
     fireEvent.select(commentBox);
 
     const list = await screen.findByRole("listbox", { name: "Pages and items" });
+    expect(commentBox.getAttribute("aria-expanded")).toBe("true");
+    expect(commentBox.getAttribute("aria-controls")).toBe(list.id);
+    expect(commentBox.getAttribute("aria-activedescendant")).toBeTruthy();
     const tilesOpt = await within(list).findByRole("option", { name: /Order the tiles/ });
     expect(tilesOpt.textContent).toContain("Roof");
     fireEvent.click(tilesOpt);
@@ -320,13 +356,19 @@ describe("item mentions end-to-end with real server", () => {
     expect(box.checked).toBe(false);
     expect(screen.getByText("0 of 1 done")).toBeTruthy();
 
-    // Complete the item externally (e.g. from Today or Item panel) -> page checkbox & count follow
+    // Complete the item externally (e.g. from Today or Item panel) -> page checkbox, count, AND saved Markdown follow
     await api.updateItem(quote.id, { completedAt: "2026-12-22T15:00:00.000Z" });
     await act(async () => {
       await shown.client.invalidateQueries();
     });
     await waitFor(() => expect(box.checked).toBe(true));
     expect(screen.getByText("1 of 1 done")).toBeTruthy();
+    await waitFor(async () => {
+      const updatedPage = (await api.getPage(meeting.id)).page;
+      expect(updatedPage.contentMd).toBe(
+        `- [x] Ask for a second quote ${formatItemMention(quote.title, quote.id)}`,
+      );
+    });
 
     // Unticking the checkbox on the page reopens the linked item on the server
     fireEvent.click(box);
@@ -335,5 +377,26 @@ describe("item mentions end-to-end with real server", () => {
       expect(latest.completedAt).toBeNull();
     });
     expect(screen.getByText("0 of 1 done")).toBeTruthy();
+
+    // Pressing Cmd+Z (editor undo) reconciles the linked item back to completed AND keeps DOM/Markdown synced
+    const editorEl = screen.getByRole("textbox", {
+      name: "Meeting with the roofer",
+    }) as HTMLElement & {
+      editor: Editor;
+    };
+    act(() => {
+      editorEl.editor.commands.undo();
+    });
+    await waitFor(() => expect(box.checked).toBe(true));
+    await waitFor(async () => {
+      const latest = (await api.getItem(quote.id)).item;
+      expect(latest.completedAt).not.toBeNull();
+    });
+    await waitFor(async () => {
+      const updatedPage = (await api.getPage(meeting.id)).page;
+      expect(updatedPage.contentMd).toBe(
+        `- [x] Ask for a second quote ${formatItemMention(quote.title, quote.id)}`,
+      );
+    });
   });
 });

@@ -1,6 +1,7 @@
 import { type Editor, Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { isInTable } from "@tiptap/pm/tables";
+import { getEditorSearchState } from "./searchReplace.ts";
 import { typedText } from "./suggest.ts";
 
 const isInList = (editor: Editor) => editor.isActive("listItem") || editor.isActive("taskItem");
@@ -29,8 +30,8 @@ export const TabEscape = Extension.create({
           handleDOMEvents: {
             keydown(view, event) {
               if (event.isComposing) return false;
-              // While "/" or "[[" suggestions are open, let them handle Escape and Tab first
-              if (typedText(view.state)) {
+              // While "/" or "[[" suggestions or Find & replace are open, let them handle Escape first
+              if (typedText(view.state) || getEditorSearchState(view.state).active) {
                 armed = false;
                 return false;
               }

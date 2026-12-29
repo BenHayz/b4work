@@ -1354,9 +1354,14 @@ export function listProjectsOverview(
 export function listUpcomingProjectTargets(
   ctx: CoreContext,
   dateKey: string,
+  options: { agentSpaceScope?: AgentSpaceScope } = {},
 ): UpcomingProjectTarget[] {
   const horizon = shiftDateKey(dateKey, PROJECT_UPCOMING_DAYS);
-  const projects = listProjectsOverview(ctx, { dateKey, includeAllSpaces: false });
+  const projects = listProjectsOverview(ctx, {
+    dateKey,
+    includeAllSpaces: false,
+    ...(options.agentSpaceScope ? { agentSpaceScope: options.agentSpaceScope } : {}),
+  });
   return projects
     .filter(
       (project): project is ProjectSummary & { targetDate: string } =>
