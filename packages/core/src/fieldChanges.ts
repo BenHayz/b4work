@@ -706,16 +706,14 @@ export function loadHistoryParentTitles(
 
   const currentParentByItemId = new Map<string, string>();
   if (itemIds.size > 0) {
-    const ids = Array.from(itemIds);
-    const placeholders = ids.map(() => "?").join(", ");
     const rows = ctx.conn.db
       .prepare(
         `SELECT i.id, p.title AS parent_title
          FROM items i
          JOIN items p ON p.id = i.parent_id
-         WHERE i.id IN (${placeholders})`,
+         WHERE i.id IN (SELECT value FROM json_each(?))`,
       )
-      .all(...ids) as Array<{ id: string; parent_title: string }>;
+      .all(JSON.stringify(Array.from(itemIds))) as Array<{ id: string; parent_title: string }>;
     for (const row of rows) {
       currentParentByItemId.set(row.id, row.parent_title);
     }
@@ -723,17 +721,15 @@ export function loadHistoryParentTitles(
 
   const parentByCommentId = new Map<string, string>();
   if (commentIds.size > 0) {
-    const ids = Array.from(commentIds);
-    const placeholders = ids.map(() => "?").join(", ");
     const rows = ctx.conn.db
       .prepare(
         `SELECT c.id, p.title AS parent_title
          FROM item_comments c
          JOIN items i ON i.id = c.item_id
          JOIN items p ON p.id = i.parent_id
-         WHERE c.id IN (${placeholders})`,
+         WHERE c.id IN (SELECT value FROM json_each(?))`,
       )
-      .all(...ids) as Array<{ id: string; parent_title: string }>;
+      .all(JSON.stringify(Array.from(commentIds))) as Array<{ id: string; parent_title: string }>;
     for (const row of rows) {
       parentByCommentId.set(row.id, row.parent_title);
     }
@@ -741,11 +737,9 @@ export function loadHistoryParentTitles(
 
   const titleByParentId = new Map<string, string>();
   if (explicitParentIds.size > 0) {
-    const ids = Array.from(explicitParentIds);
-    const placeholders = ids.map(() => "?").join(", ");
     const rows = ctx.conn.db
-      .prepare(`SELECT id, title FROM items WHERE id IN (${placeholders})`)
-      .all(...ids) as Array<{ id: string; title: string }>;
+      .prepare("SELECT id, title FROM items WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(Array.from(explicitParentIds))) as Array<{ id: string; title: string }>;
     for (const row of rows) {
       titleByParentId.set(row.id, row.title);
     }
