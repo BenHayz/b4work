@@ -1504,7 +1504,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         ...((pageEffects?.refactoredInstructions ?? 0) > 0
           ? { refactoredInstructions: pageEffects?.refactoredInstructions }
           : {}),
-        ...((pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
+        ...(principal !== "agent" &&
+        mutationOpts.actor?.type !== "agent" &&
+        (pageEffects?.skippedClosedSpaceLinks ?? 0) > 0
           ? { skippedClosedSpaceLinks: pageEffects?.skippedClosedSpaceLinks }
           : {}),
       };
@@ -3267,6 +3269,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     if (body && typeof body === "object" && body.refactorWikiLinks) {
       const parsed = UpdatePageInputSchema.parse(body);
       const outcome = core.updatePageWithRefactor(id, parsed, opts);
+      if (requestPrincipal.get(c.req.raw) === "agent" || opts.actor?.type === "agent") {
+        const { skippedClosedSpaceLinks: _omit, ...agentOutcome } = outcome;
+        return c.json(agentOutcome);
+      }
       return c.json(outcome);
     }
     const page = commands.execute("pages.update", { ...body, id }, opts);
@@ -4842,14 +4848,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       ...(type ? {} : { "Content-Disposition": "attachment" }),
       // Files never change, because another content has another address
       "Cache-Control": "private, max-age=31536000, immutable",
-      // Whatever is in the file, a browser must not run it. Its viewer for PDF files is safe, and
-      // would not work with these rules.
+      // Whatever is in the file, a browser must not run it. PDFs use the browser's built-in viewer,
+      // which needs `object-src 'self'` without `sandbox`, while still blocking scripts, framing,
+      // base overrides, and form submissions.
       "X-Content-Type-Options": "nosniff",
-      ...(type === "application/pdf"
-        ? {}
-        : {
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-          }),
+      "Content-Security-Policy":
+        type === "application/pdf"
+          ? "default-src 'none'; object-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+          : "default-src 'none'; style-src 'unsafe-inline'; sandbox",
       "Cross-Origin-Resource-Policy": "same-origin",
       "X-Frame-Options": "DENY",
     });

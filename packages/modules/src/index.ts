@@ -386,9 +386,18 @@ export function resolveEffectiveModules(
           })()
         : (globalCfg?.settings ?? {});
 
+    // Ignore any stale Space-level `access` setting unless Agents is explicitly enabled in this Space.
+    const spaceSettings =
+      manifest.id === "agents" && spaceOverride !== true
+        ? (() => {
+            const { access: _omitAccess, ...rest } = spaceCfg?.settings ?? {};
+            return rest;
+          })()
+        : (spaceCfg?.settings ?? {});
+
     const settings: Record<string, unknown> = {
       ...globalSettings,
-      ...(spaceCfg?.settings ?? {}),
+      ...spaceSettings,
     };
 
     return {

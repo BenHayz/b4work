@@ -13,6 +13,7 @@ export const queryKeys = {
   laterItems: () => ["items", "later"] as const,
   waitingItems: (who: string, spaceId?: string | null) =>
     ["items", "waiting", who, spaceId ?? "all"] as const,
+  desktopMenuBarWaitingItems: () => ["items", "waiting", "me", "desktop_menu_bar"] as const,
   spaceItems: (spaceId: string) => ["items", "space", spaceId] as const,
   projectItems: (spaceId: string, projectId: string) =>
     ["items", "project", spaceId, projectId] as const,
