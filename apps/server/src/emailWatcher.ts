@@ -32,6 +32,7 @@ import {
   getThreadUrl,
   type InboxEmail,
   type Mailbox,
+  MailboxChangedError,
   MailboxLoginError,
   type OpenMailbox,
   openImapMailbox,
@@ -42,7 +43,7 @@ import {
   readEmail,
   splitForwardedEmail,
 } from "./emailMessage.ts";
-import { checkSender } from "./emailSender.ts";
+import { checkSender, MAX_HEADERS_LEN } from "./emailSender.ts";
 import { programName } from "./programs.ts";
 import { readPrivateFile, writePrivateFile } from "./security.ts";
 
@@ -227,6 +228,23 @@ export function createEmailWatcher(
 
     const source = await readOrGiveUp("email", email, run);
     if (source === "later") return;
+    if (source !== null) {
+      // Re-verify the downloaded source's own headers so a UID swap or server mismatch can never
+      // pair DMARC-approved headers with a different email's body.
+      const sourceSender = checkSender(extractSourceHeaders(source), {
+        ...settings,
+        receivedAt,
+      });
+      if (
+        sourceSender.result !== "confirmed" ||
+        sourceSender.address !== sender.address ||
+        sourceSender.messageId !== sender.messageId
+      ) {
+        throw new MailboxChangedError(
+          "An email changed between reading its headers and reading its body. B4Work will retry on the next check.",
+        );
+      }
+    }
     const content = await readContent(source, { ...summary, text: UNREADABLE.text });
     signal.throwIfAborted();
     const isUnreadable = content.text === UNREADABLE.text;
@@ -546,6 +564,7 @@ async function readOrGiveUp(
       : mailbox.read(email.uid));
     if (answer) return answer;
   } catch (err) {
+    if (err instanceof MailboxChangedError) throw err;
     if (err instanceof Error) failure = err;
   }
   memory.failedReads.set(getInboxKey(email), [...failedReads, part]);
@@ -553,6 +572,15 @@ async function readOrGiveUp(
   if (!mailbox.isConnected()) throw failure;
   run.readFailure ??= failure;
   return "later";
+}
+
+/** Pulls only the raw RFC 5322 header section from a downloaded email, bounded by `MAX_HEADERS_LEN`. */
+function extractSourceHeaders(source: Uint8Array): string {
+  const raw = Buffer.from(source.subarray(0, MAX_HEADERS_LEN + 4)).toString("latin1");
+  const crlfSep = raw.indexOf("\r\n\r\n");
+  const lfSep = raw.indexOf("\n\n");
+  const sep = crlfSep === -1 ? lfSep : lfSep === -1 ? crlfSep : Math.min(crlfSep, lfSep);
+  return sep === -1 ? raw : raw.slice(0, sep);
 }
 
 /** Names one email in the Inbox. The key alone won't do: some servers take it from the sender. */

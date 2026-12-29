@@ -463,6 +463,7 @@ function derivesTaintFromSource(ctx: CoreContext, basedOnItemId: string | null):
   const emailMeta = readItemEmailMeta(sourceItem);
   if (!emailMeta?.approvedSender) return true;
   if (emailMeta.forwarded && emailMeta.forwarded.trim().length > 0) return true;
+  if (emailMeta.hasForwardedFollowup) return true;
   if (!emailMeta.wrote || emailMeta.wrote.trim().length === 0) return true;
   if (isItemDescriptionRewrittenByAgent(ctx, sourceItem.id)) return true;
   return false;
