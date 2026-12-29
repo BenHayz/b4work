@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
-import { useQuery } from "@tanstack/react-query";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ItemComments } from "../item/ItemComments.tsx";
 import { api } from "../lib/api.ts";
-import { registerUnloadBlocker } from "../lib/beforeUnload.ts";
+import { hasUnloadBlocker, registerUnloadBlocker } from "../lib/beforeUnload.ts";
 import { queryKeys } from "../lib/queryKeys.ts";
-import { configureAppUpdateForTests } from "../lib/useAppUpdate.ts";
+import { configureAppUpdateForTests, useAppUpdate } from "../lib/useAppUpdate.ts";
+import { useTextDraft } from "../lib/useTextDraft.ts";
 import { AboutSettings } from "../settings/AboutSettings.tsx";
 import { AppShell } from "../shell/AppShell.tsx";
 import { TODAY } from "./fixtures.tsx";
@@ -236,5 +239,155 @@ describe("Settings About: changelog, 1-click updates, and sidebar card", () => {
     await screen.findByText("B4Work 9.9.0 is available");
     expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy update command" })).toBeTruthy();
+  });
+
+  it("defers auto-update reload on unsaved TextDrafts and comment edits and never reloads on fresh useAppUpdate mounts", async () => {
+    const { item } = await api.createItem({ title: "Draft guard item" });
+    await api.addItemComment(item.id, { kind: "note", body: "Original comment" });
+
+    let draftWrite: ((text: string) => void) | null = null;
+    let draftRename: ((title: string) => void) | null = null;
+
+    function DraftHarness() {
+      const queryClient = useQueryClient();
+      const [saved] = useState(() => ({ title: "My Page", contentMd: "Initial", version: 1 }));
+      const { draft } = useTextDraft("page:guard", saved, {
+        store: () => ({
+          load: async () => saved,
+          saveText: async (contentMd) => ({ ...saved, contentMd, version: 2 }),
+          saveTitle: async (title) => ({ ...saved, title, version: 2 }),
+        }),
+        reopen: () => {},
+      });
+      draftWrite = draft.writeText;
+      draftRename = draft.writeTitle;
+      const [mountSecond, setMountSecond] = useState(false);
+      const [mountThird, setMountThird] = useState(false);
+      const { version, pendingReloadVersion } = useAppUpdate();
+      return (
+        <div>
+          <span data-testid="loaded-version">{version ?? "loading"}</span>
+          <span data-testid="pending-1">{pendingReloadVersion ?? "none"}</span>
+          <button
+            type="button"
+            onClick={() => void queryClient.invalidateQueries({ queryKey: queryKeys.about() })}
+          >
+            Refetch about
+          </button>
+          <button type="button" onClick={() => setMountSecond(true)}>
+            Mount second hook
+          </button>
+          <button type="button" onClick={() => setMountThird(true)}>
+            Mount third hook
+          </button>
+          {mountSecond && <SecondUpdateMount id="pending-2" />}
+          {mountThird && <SecondUpdateMount id="pending-3" />}
+          <ItemComments
+            item={item}
+            agentsOn={false}
+            hasChat={false}
+            boxRef={{ current: null }}
+            onAccept={() => {}}
+            onOpenItem={() => {}}
+          />
+        </div>
+      );
+    }
+
+    function SecondUpdateMount({ id }: { id: string }) {
+      const { pendingReloadVersion } = useAppUpdate();
+      return <span data-testid={id}>{pendingReloadVersion ?? "none"}</span>;
+    }
+
+    showAt("/settings/about", <DraftHarness />);
+    await screen.findByText("Original comment");
+    await waitFor(() => {
+      expect(screen.getByTestId("loaded-version").textContent).not.toBe("loading");
+    });
+    expect(hasUnloadBlocker()).toBe(false);
+
+    // 1. Short unsaved TextDraft blocks auto-update reload while keeping manual keepalive close clean
+    act(() => draftWrite?.("Initial plus short unsaved edit"));
+    expect(hasUnloadBlocker()).toBe(true);
+    const shortClose = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(shortClose);
+    expect(shortClose.defaultPrevented).toBe(false);
+
+    // Unsaved title rename (!draft.canClose) blocks BOTH auto-reload and manual beforeunload
+    act(() => draftRename?.("Renamed title"));
+    const renameClose = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(renameClose);
+    expect(renameClose.defaultPrevented).toBe(true);
+
+    // 2. Clear draft edits and verify EditComment alone blocks both beforeunload and auto-reload
+    act(() => {
+      draftWrite?.("Initial");
+      draftRename?.("My Page");
+    });
+    expect(hasUnloadBlocker()).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit this comment" }));
+    const editBox = await screen.findByRole("textbox", { name: "Edit comment" });
+    expect(hasUnloadBlocker()).toBe(false);
+    fireEvent.change(editBox, { target: { value: "Edited unsaved comment" } });
+    expect(hasUnloadBlocker()).toBe(true);
+    const commentClose = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(commentClose);
+    expect(commentClose.defaultPrevented).toBe(true);
+
+    // 3. Upgrade arrives while EditComment is dirty -> defers reload instead of reloading
+    server.answerInstead = (request) => {
+      if (request !== "GET /api/about") return undefined;
+      return new Response(
+        JSON.stringify({
+          version: "9.9.1",
+          dataDir: "/tmp/b4work",
+          changelog: [],
+          update: {
+            state: "up_to_date",
+            currentVersion: "9.9.1",
+            repository: "example/b4work",
+            repositorySource: "package",
+            autoCheck: false,
+            checkedAt: null,
+            latestVersion: null,
+            tag: null,
+            releaseUrl: null,
+            publishedAt: null,
+            notesMd: null,
+            installCommand: null,
+            message: null,
+            install: {
+              supported: true,
+              unsupportedReason: null,
+              phase: "idle",
+              targetVersion: null,
+              progressPercent: null,
+              error: null,
+              updatedAt: null,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+
+    fireEvent.click(screen.getByRole("button", { name: "Refetch about" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("pending-1").textContent).toBe("9.9.1");
+    });
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Mounting a fresh useAppUpdate hook (like Cmd+K or Settings -> About) shares pendingReloadVersion
+    fireEvent.click(screen.getByRole("button", { name: "Mount second hook" }));
+    expect(screen.getByTestId("pending-2").textContent).toBe("9.9.1");
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // Even after clearing the unload blocker, mounting another fresh useAppUpdate NEVER surprise-reloads
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(hasUnloadBlocker()).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Mount third hook" }));
+    expect(screen.getByTestId("pending-3").textContent).toBe("9.9.1");
+    expect(reloadSpy).not.toHaveBeenCalled();
   });
 });
