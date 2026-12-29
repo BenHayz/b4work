@@ -4,7 +4,13 @@ import { join } from "node:path";
 import type { T3Model } from "@b4work/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type FakeT3, startFakeT3 } from "../../../../tests/setup/fakeT3.mts";
-import { createT3Code, type T3Code, type T3ProjectDetails } from "../t3Code.ts";
+import {
+  createT3Code,
+  readableAsArgument,
+  type T3Code,
+  type T3ProjectDetails,
+  validateT3Model,
+} from "../t3Code.ts";
 
 const MODEL: T3Model = {
   provider: "claudeAgent",
@@ -127,6 +133,59 @@ describe("the command of T3 Code", () => {
   it("can't be told by a title to do something else", async () => {
     expect((await start({}, "--worktree\nof the shop")).title).toBe("worktree of the shop");
     expect((await start({}, "--")).title).toBe("B4Work");
+
+    // Windows title sanitization strips all cmd.exe shell operators and delayed-expansion markers
+    expect(readableAsArgument('Fix A & B | (C) > D < E ^ F !PATH! %TEMP% "ok"', true)).toBe(
+      "Fix A B C D E F PATH TEMP ok",
+    );
+    expect(readableAsArgument('--- "&|!<>^()"', true)).toBe("B4Work");
+    expect(readableAsArgument("Fix A & B (urgent)", false)).toBe("Fix A & B (urgent)");
+  });
+
+  it("strictly validates model provider, model name, and model options before starting T3 Code", async () => {
+    const [found] = await t3.listProjects();
+    if (!found) throw new Error("No project");
+    const callsBefore = app.calls.length;
+
+    const badModels: T3Model[] = [
+      { ...MODEL, provider: "--worktree" },
+      { ...MODEL, provider: "claude&calc" },
+      { ...MODEL, provider: "claude!PATH!" },
+      { ...MODEL, model: "opus|whoami" },
+      { ...MODEL, model: "opus (fast)" },
+      { ...MODEL, model: "-evil" },
+      { ...MODEL, options: [{ id: "--worktree", value: "HEAD" }] },
+      { ...MODEL, options: [{ id: "effort=high&calc", value: "high" }] },
+      { ...MODEL, options: [{ id: "effort", value: "high & calc" }] },
+      { ...MODEL, options: [{ id: "effort", value: "!COMSPEC!" }] },
+      { ...MODEL, options: [{ id: "effort", value: 'high"foo' }] },
+      { ...MODEL, options: [{ id: "effort", value: "high\n--worktree" }] },
+    ];
+    for (const badModel of badModels) {
+      expect(() => validateT3Model(badModel), JSON.stringify(badModel)).toThrow();
+      await expect(
+        t3.start({
+          project: found,
+          title: "Fix the gate",
+          model: badModel,
+          message: () => "Work",
+        }),
+      ).rejects.toMatchObject({ reason: "refused" });
+    }
+    // None of the invalid models should ever spawn `t3`
+    expect(app.calls).toHaveLength(callsBefore);
+
+    // Valid provider/model names (including slashes, dots, colons, @) pass cleanly
+    expect(() =>
+      validateT3Model({
+        provider: "openai-codex",
+        model: "anthropic/claude-sonnet-4.5@2026:latest",
+        options: [
+          { id: "reasoning.effort", value: "high" },
+          { id: "fastMode", value: false },
+        ],
+      }),
+    ).not.toThrow();
   });
 
   it("sends a reply", async () => {

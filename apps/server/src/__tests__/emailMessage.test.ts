@@ -231,6 +231,25 @@ describe("htmlToText", () => {
     expect(htmlToText("İ<style>x</style>after")).toBe("İafter");
   });
 
+  it("handles self-closing hidden tags and requires closing tag-name boundaries", () => {
+    expect(htmlToText("<svg><title/></svg><p>Please book the room.</p>")).toBe(
+      "Please book the room.",
+    );
+    expect(htmlToText("<title /><p>After spaced self-closing title</p>")).toBe(
+      "After spaced self-closing title",
+    );
+    expect(htmlToText('<style type="text/css"/><p>Main body</p>')).toBe("Main body");
+    expect(htmlToText('<script src="https://example.com/a.js" /><p>Still visible</p>')).toBe(
+      "Still visible",
+    );
+    expect(htmlToText("<template/><p>Kept</p>")).toBe("Kept");
+    expect(
+      htmlToText("<head><meta>hidden</header>still hidden</head><body><p>Visible</p></body>"),
+    ).toBe("Visible");
+    expect(htmlToText("<HEAD>hidden</HEAD ><p>After spaced close</p>")).toBe("After spaced close");
+    expect(htmlToText("<style>p{color:red}</style-fake>b{}</style><p>Shown</p>")).toBe("Shown");
+  });
+
   it("decodes full WHATWG named HTML entities and Windows-1252 codes 128-159 (#75)", () => {
     expect(
       htmlToText(

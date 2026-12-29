@@ -114,7 +114,14 @@ describe("ViewsPage — Waiting on someone else (#118)", () => {
       }),
     ];
 
-    vi.spyOn(api, "listItems").mockResolvedValue(itemPage(items));
+    vi.spyOn(api, "runSmartView").mockResolvedValue({
+      viewId: "builtin:waiting_other",
+      name: "Waiting on someone else",
+      builtin: true,
+      missingSpace: false,
+      ...itemPage(items),
+      activeBlockerCounts: {},
+    });
     vi.spyOn(api, "listSmartViews").mockResolvedValue({ smartViews: [] });
 
     function Page() {

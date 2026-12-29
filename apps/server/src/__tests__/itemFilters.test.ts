@@ -147,4 +147,93 @@ describe("GET /api/items", () => {
     const bodyB = (await resB.json()) as { groupCounts?: { schedule: Record<string, number> } };
     expect(bodyB.groupCounts?.schedule).toEqual({ earlier: 1, today: 1 });
   });
+
+  it("enforces per-Space Agents isolation on /api/items, /api/smart-views/:id/items, and /api/bootstrap and supports >200-item Smart View sort overrides", async () => {
+    const app = createApp(core, { authToken: TOKEN });
+    const req = (path: string) =>
+      app.request(path, { headers: { authorization: `Bearer ${TOKEN}` } });
+
+    const openSpace = core.createSpace({ name: "Open", template: "project" }).space;
+    const closedSpace = core.createSpace({ name: "Closed", template: "project" }).space;
+
+    const openAgent = core.createItem({
+      spaceId: openSpace.id,
+      title: "Open agent item",
+      priority: "high",
+      waitingOn: "agent",
+    });
+    const closedAgent = core.createItem({
+      spaceId: closedSpace.id,
+      title: "Closed agent item",
+      priority: "high",
+      waitingOn: "agent",
+      waitingNote: "Private note",
+    });
+    const noSpaceAgent = core.createItem({
+      spaceId: null,
+      title: "No Space agent item",
+      priority: "high",
+      waitingOn: "agent",
+    });
+
+    core.setModuleConfig("agents", { globalMode: "per_space" });
+    core.setModuleConfig("agents", { spaceId: openSpace.id, enabled: true });
+
+    const waitingRes = await req("/api/items?waitingOn=agent&includeCompleted=false");
+    expect(waitingRes.status).toBe(200);
+    const waitingBody = (await waitingRes.json()) as { items: Item[]; total: number };
+    expect(waitingBody.items.map((i) => i.id)).toEqual([openAgent.id]);
+    expect(waitingBody.total).toBe(1);
+
+    const closedRes = await req(`/api/items?spaceId=${closedSpace.id}`);
+    expect(closedRes.status).toBe(200);
+    const closedBody = (await closedRes.json()) as { items: Item[] };
+    expect(closedBody.items.find((i) => i.id === closedAgent.id)).toMatchObject({
+      waitingOn: null,
+      waitingNote: null,
+    });
+
+    const withAgentsViewRes = await req("/api/smart-views/builtin%3Awith_agents/items");
+    expect(withAgentsViewRes.status).toBe(200);
+    const withAgentsView = (await withAgentsViewRes.json()) as { items: Item[]; total: number };
+    expect(withAgentsView.items.map((i) => i.id)).toEqual([openAgent.id]);
+    expect(withAgentsView.total).toBe(1);
+
+    const bootRes = await req("/api/bootstrap");
+    expect(bootRes.status).toBe(200);
+    const bootBody = (await bootRes.json()) as { counts: { waitingOnAgents: number } };
+    expect(bootBody.counts.waitingOnAgents).toBe(1);
+
+    // >200 items sorted server-side via sortBy/sortDir on GET /api/smart-views/:id/items
+    for (let i = 1; i <= 202; i += 1) {
+      core.createItem({
+        spaceId: openSpace.id,
+        title: `Task ${String(i).padStart(3, "0")}`,
+        priority: "high",
+        dueAt: "2027-07-01T23:59:59.000Z",
+      });
+    }
+    const earliest = core.createItem({
+      spaceId: openSpace.id,
+      title: "AAA First due",
+      priority: "high",
+      dueAt: "2026-12-23T23:59:59.000Z",
+    });
+    expect(noSpaceAgent.id).toBeTruthy();
+
+    const sortedRes = await req(
+      "/api/smart-views/builtin%3Ahigh_priority/items?sortBy=dueAt&sortDir=asc&limit=50&offset=0",
+    );
+    expect(sortedRes.status).toBe(200);
+    const sortedBody = (await sortedRes.json()) as {
+      items: Item[];
+      total: number;
+      hasMore: boolean;
+      activeBlockingCounts?: Record<string, number>;
+    };
+    expect(sortedBody.total).toBe(206);
+    expect(sortedBody.hasMore).toBe(true);
+    expect(sortedBody.items[0]?.id).toBe(earliest.id);
+    expect(sortedBody.activeBlockingCounts).toEqual({});
+  });
 });

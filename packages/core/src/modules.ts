@@ -108,6 +108,28 @@ export function getAgentAccess(ctx: CoreContext): AgentAccess {
   };
 }
 
+export function buildAgentScopeSql(
+  scope: AgentSpaceScope,
+  column: string,
+): { sql: string; params: string[] } {
+  if (!scope.allowsGlobal && scope.allowedSpaceIds.length === 0) {
+    return { sql: "0 = 1", params: [] };
+  }
+  if (scope.allowsGlobal && scope.allowedSpaceIds.length === 0) {
+    return { sql: `${column} IS NULL`, params: [] };
+  }
+  if (!scope.allowsGlobal) {
+    return {
+      sql: `${column} IN (${scope.allowedSpaceIds.map(() => "?").join(", ")})`,
+      params: [...scope.allowedSpaceIds],
+    };
+  }
+  return {
+    sql: `(${column} IS NULL OR ${column} IN (${scope.allowedSpaceIds.map(() => "?").join(", ")}))`,
+    params: [...scope.allowedSpaceIds],
+  };
+}
+
 export function assertAgentsNotDisabled(ctx: CoreContext): void {
   if (getAgentsGlobalMode(ctx) === "disabled") {
     throw new B4WorkError("MODULE_DISABLED", "Agents are switched off in B4Work.", {

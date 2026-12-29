@@ -102,7 +102,13 @@ export interface RealServer {
   /** Quickly creates many items (optionally completed on a given ISO timestamp) in one transaction. */
   seedItems: (
     spaceId: string,
-    items: ReadonlyArray<{ title: string; statusId?: string; completedAt?: string }>,
+    items: ReadonlyArray<{
+      title: string;
+      statusId?: string;
+      priority?: "none" | "low" | "medium" | "high" | "urgent";
+      dueAt?: string;
+      completedAt?: string;
+    }>,
   ) => string[];
   /** Waits for what is still on its way, and gives the network back. */
   stop: () => Promise<void>;
@@ -270,6 +276,8 @@ export async function startServer(): Promise<RealServer> {
           spaceId,
           title: entry.title,
           ...(entry.statusId ? { statusId: entry.statusId } : {}),
+          ...(entry.priority ? { priority: entry.priority } : {}),
+          ...(entry.dueAt ? { dueAt: entry.dueAt } : {}),
         });
         if (entry.completedAt) {
           core.updateItem(created.id, { completedAt: entry.completedAt });

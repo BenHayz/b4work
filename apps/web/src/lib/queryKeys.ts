@@ -53,8 +53,13 @@ export const queryKeys = {
   mentionedItem: (idPrefix: string) => ["items", "mentioned", idPrefix] as const,
   itemTimelinePrefix: ["items", "timeline"] as const,
   itemTimeline: (id: string) => ["items", "timeline", id] as const,
-  smartViewItems: (viewId: string, dateKey: string) =>
-    ["items", "smart_view", viewId, dateKey] as const,
+  smartViewItemsPrefix: ["items", "smart_view"] as const,
+  smartViewItems: (
+    viewId: string,
+    dateKey: string,
+    sort?: { sortBy?: string; sortDir?: string } | null,
+  ) =>
+    ["items", "smart_view", viewId, dateKey, sort?.sortBy ?? null, sort?.sortDir ?? null] as const,
   smartViews: () => ["smart_views"] as const,
   cyclesPrefix: ["cycles"] as const,
   spaceCycles: (spaceId: string) => ["cycles", spaceId] as const,

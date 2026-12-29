@@ -2863,6 +2863,15 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         expect(filteredBoot.sample).toBeNull();
         expect(filteredBoot.spaces.map((s) => s.space.id)).toEqual([env.open.id]);
         expect(filteredBoot.counts.pendingProposals).toBe(mode === "per_space" ? 1 : 2);
+        // Unscoped -> filtered counts match direct scoped SQL counts identically
+        const directScopedBoot = env.core.getBootstrap({
+          dateKey: "2026-12-24",
+          agentSpaceScope: access.scope,
+        });
+        expect(filteredBoot.counts.today).toBe(directScopedBoot.counts.today);
+        expect(filteredBoot.counts.todayAttention).toBe(directScopedBoot.counts.todayAttention);
+        expect(filteredBoot.counts.later).toBe(directScopedBoot.counts.later);
+        expect(filteredBoot.counts.openItems).toBe(directScopedBoot.counts.openItems);
 
         env.core.pauseFocusSession(env.closedActiveFocus.id);
         try {
@@ -2889,6 +2898,12 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         expect(
           filteredToday.upcomingProjects?.some((p) => p.spaceId === env.closed.id),
         ).toBeFalsy();
+        const directScopedToday = env.core.getTodaySummary("2026-12-24", {
+          agentSpaceScope: access.scope,
+        });
+        expect(filteredToday.laterCount).toBe(directScopedToday.laterCount);
+        expect(filteredToday.scheduledTotal).toBe(directScopedToday.scheduledTotal);
+        expect(filteredToday.needsMeTotal).toBe(directScopedToday.needsMeTotal);
 
         // Weekly review (including recomputed done.total / days / before / estimates / spaces / habits / quietProjects)
         const rawReview = env.core.getWeeklyReview({ date: "2026-12-24", week: "this" });
