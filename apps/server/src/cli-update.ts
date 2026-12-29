@@ -71,6 +71,7 @@ function readCustomUpdateRepository(dbPath: string): string | null {
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 5000;");
     const row = db
       .prepare("SELECT value_json FROM app_state WHERE key = ?")
       .get(UPDATE_SETTINGS_KEY) as { value_json?: unknown } | undefined;

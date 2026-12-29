@@ -104,6 +104,7 @@ import {
   startOffsiteSyncInWorker,
 } from "./offsiteWorkerClient.ts";
 import { MORNING_REMINDER_LAST_SENT_KEY, TIMED_ITEM_REMINDERS_SENT_KEY } from "./reminders.ts";
+import { prepareLiveSqliteInspection } from "./sqliteSnapshot.ts";
 import {
   prepareIsolatedSqliteInspection,
   REQUIRED_SCHEMA_TABLES,
@@ -635,6 +636,7 @@ export function verifyPartialBackupFile(partialPath: string): void {
 
   const checkDb = new DatabaseSync(partialPath, { readOnly: true });
   try {
+    checkDb.exec("PRAGMA busy_timeout = 5000;");
     const rows = checkDb.prepare("PRAGMA quick_check;").all() as Array<{ quick_check: string }>;
     if (rows.length !== 1 || rows[0]?.quick_check !== "ok") {
       throw new Error(`PRAGMA quick_check failed: ${rows.map((r) => r.quick_check).join("; ")}`);
@@ -1509,15 +1511,25 @@ export function verifySqliteBackup(
   let db: DatabaseSync | null = null;
 
   try {
-    // Standalone backup files never copy `-wal`/`-shm` sidecars; live DB callers opt in explicitly.
-    inspection = prepareIsolatedSqliteInspection(absPath, {
-      tempPrefix: "b4work-verify-",
-      includeSidecars: options.includeSidecars ?? false,
-      copyThresholdBytes: options.copyThresholdBytes,
-      allowCowClone: options.allowCowClone,
-      maxWalBytes: options.maxWalBytes,
-      maxShmBytes: options.maxShmBytes,
-    });
+    // Standalone backup files never copy `-wal`/`-shm` sidecars; live DB callers opt in explicitly
+    // and snapshot cleanly via SQLite `VACUUM INTO` (never copying `-shm`).
+    inspection = options.includeSidecars
+      ? prepareLiveSqliteInspection(absPath, {
+          tempPrefix: "b4work-verify-",
+          copyThresholdBytes: options.copyThresholdBytes,
+          allowCowClone: options.allowCowClone,
+          maxWalBytes: options.maxWalBytes,
+          maxShmBytes: options.maxShmBytes,
+          fallbackToRawCopyOnCorrupt: true,
+        })
+      : prepareIsolatedSqliteInspection(absPath, {
+          tempPrefix: "b4work-verify-",
+          includeSidecars: false,
+          copyThresholdBytes: options.copyThresholdBytes,
+          allowCowClone: options.allowCowClone,
+          maxWalBytes: options.maxWalBytes,
+          maxShmBytes: options.maxShmBytes,
+        });
 
     db = inspection.readOnly
       ? new DatabaseSync(inspection.targetPath, { readOnly: true })

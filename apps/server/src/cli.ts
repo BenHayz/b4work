@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  copyFileSync,
   existsSync,
   constants as fsConstants,
   lstatSync,
@@ -56,6 +55,7 @@ import {
   previewWorkspaceImport,
   readBackupKeyFile,
   restoreSqliteBackup,
+  snapshotLiveSqliteDatabaseSync,
   verifySqliteBackup,
 } from "@b4work/core";
 import { assertNotInstalledFromCheckout, InstalledTargetBlockedError } from "./checkoutGuard.ts";
@@ -204,12 +204,7 @@ function withDryRunCore<T>(dbPath: string, explicitDb: boolean, fn: (core: B4Wor
   const snapDir = mkdtempSync(join(tmpdir(), "b4work-dryrun-"));
   const snapDb = join(snapDir, "state.sqlite");
   try {
-    copyFileSync(dbPath, snapDb);
-    for (const sidecar of ["-wal", "-shm"] as const) {
-      if (existsSync(`${dbPath}${sidecar}`)) {
-        copyFileSync(`${dbPath}${sidecar}`, `${snapDb}${sidecar}`);
-      }
-    }
+    snapshotLiveSqliteDatabaseSync(dbPath, snapDb, { fallbackToRawCopyOnCorrupt: false });
     const core = new B4WorkCore(snapDb, { filesDir: getFilesDir(dbPath) });
     try {
       return fn(core);
@@ -217,7 +212,7 @@ function withDryRunCore<T>(dbPath: string, explicitDb: boolean, fn: (core: B4Wor
       core.close();
     }
   } finally {
-    rmSync(snapDir, { recursive: true, force: true });
+    rmSync(snapDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 }
 
