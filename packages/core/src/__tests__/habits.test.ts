@@ -1,8 +1,11 @@
-import { isValidOrderKey, shiftDateKey } from "@b4work/contracts";
+import { HabitDailyTargetSchema, isValidOrderKey, shiftDateKey } from "@b4work/contracts";
+import { roundHabitValue } from "@b4work/contracts/habits";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { B4WorkCore } from "../b4work.ts";
 import { buildWorkspaceJsonExport } from "../backup.ts";
-import { describeWeeks } from "../habits.ts";
+import type { CoreContext } from "../context.ts";
+import { B4WorkError } from "../errors.ts";
+import { applyHabitFieldMap, describeWeeks } from "../habits.ts";
 import { commitWorkspaceImport } from "../importer.ts";
 
 const MONDAY = "2026-12-21";
@@ -845,6 +848,82 @@ describe("Habits", () => {
         "First",
         "Second",
       ]);
+    });
+
+    it("rejects sub-cent dailyTarget with VALIDATION instead of SQLite CHECK 500, keeps updateHabit Undo intact, and clears sub-cent logged values to null", () => {
+      // Schema rejects sub-cent dailyTarget (< 0.01) and accepts 0.01; roundHabitValue avoids -0
+      expect(HabitDailyTargetSchema.safeParse(0.001).success).toBe(false);
+      expect(HabitDailyTargetSchema.safeParse(0.004).success).toBe(false);
+      expect(HabitDailyTargetSchema.safeParse(0.009).success).toBe(false);
+      expect(HabitDailyTargetSchema.safeParse(0.01).success).toBe(true);
+      expect(Object.is(roundHabitValue(-0.001), 0)).toBe(true);
+
+      // Sub-cent positive dailyTarget (< 0.005) rounds to 0 -> must fail with VALIDATION (422), never SQLite CHECK
+      for (const badTarget of [0.001, 0.004, 0, -1]) {
+        let caught: unknown;
+        try {
+          core.createHabit({ title: "Bad target", dailyTarget: badTarget });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(B4WorkError);
+        expect((caught as B4WorkError).code).toBe("VALIDATION");
+      }
+
+      // Minimum valid dailyTarget (0.01) succeeds cleanly
+      const habit = core.createHabit({
+        title: "Drops",
+        targetPerWeek: 5,
+        dailyTarget: 0.01,
+        unit: "ml",
+      });
+      expect(habit.dailyTarget).toBe(0.01);
+
+      // updateHabit rejects sub-cent dailyTarget without corrupting stored value or event log
+      let updateErr: unknown;
+      try {
+        core.updateHabit(habit.id, { dailyTarget: 0.001 }, { batchId: "bad-update" });
+      } catch (err) {
+        updateErr = err;
+      }
+      expect(updateErr).toBeInstanceOf(B4WorkError);
+      expect((updateErr as B4WorkError).code).toBe("VALIDATION");
+      expect(core.getHabit(habit.id)?.dailyTarget).toBe(0.01);
+
+      // Valid update + Undo works cleanly
+      core.updateHabit(habit.id, { dailyTarget: 2.5 }, { batchId: "good-update" });
+      expect(core.getHabit(habit.id)?.dailyTarget).toBe(2.5);
+      core.undoBatch("good-update");
+      expect(core.getHabit(habit.id)?.dailyTarget).toBe(0.01);
+
+      // logHabit with sub-cent positive value rounds to 0 -> clears to null instead of persisting bogus value: 0
+      core.logHabit({ habitId: habit.id, dateKey: MONDAY, value: 1.5 });
+      const cleared = core.logHabit({ habitId: habit.id, dateKey: MONDAY, value: 0.001 });
+      expect(cleared.value).toBeNull();
+      expect(cleared.completed).toBe(false);
+      const dayAfterClear = core
+        .getHabitHistory(habit.id, { dateKey: TUESDAY, days: 2 })
+        .find((d) => d.dateKey === MONDAY);
+      expect(dayAfterClear?.value).toBeUndefined();
+
+      // insertImportedHabitEntries normalizes sub-cent value to null rather than persisting 0
+      core.insertImportedHabitEntries(habit.id, [
+        { dateKey: "2026-12-19", completed: false, value: 0.004, note: "Trace" },
+        { dateKey: "2026-12-20", completed: true, value: 0.01, note: "Full" },
+      ]);
+      const history = core.getHabitHistory(habit.id, { dateKey: TUESDAY, days: 4 });
+      expect(history.find((d) => d.dateKey === "2026-12-19")).toMatchObject({
+        completed: false,
+        note: "Trace",
+      });
+      expect(history.find((d) => d.dateKey === "2026-12-19")?.value).toBeUndefined();
+      expect(history.find((d) => d.dateKey === "2026-12-20")?.value).toBe(0.01);
+
+      // applyHabitFieldMap rounds before checking > 0 so replaying sub-cent values never hits SQLite CHECK
+      const ctx = (core as unknown as { ctx: CoreContext }).ctx;
+      const applied = applyHabitFieldMap(ctx, habit, { dailyTarget: 0.001 });
+      expect(applied.dailyTarget).toBeNull();
+      expect(applied.unit).toBe("");
     });
   });
 });

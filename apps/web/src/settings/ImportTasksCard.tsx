@@ -88,11 +88,17 @@ export function ImportTasksCard(props: { spaces: SpaceWithMeta[] }) {
   });
   const preview = data?.preview;
 
-  const suggestedName =
-    newSpaceName.trim() ||
-    preview?.suggestedSpaceName ||
-    spaceNameFromFile(fileName) ||
-    "Imported tasks";
+  const requestNewSpaceName =
+    destination === NEW_SPACE
+      ? newSpaceName.trim() || spaceNameFromFile(fileName) || "Imported tasks"
+      : "";
+  const displayNewSpaceName =
+    destination === NEW_SPACE
+      ? requestNewSpaceName
+      : newSpaceName.trim() ||
+        preview?.suggestedSpaceName ||
+        spaceNameFromFile(fileName) ||
+        "Imported tasks";
 
   // For Linear CSV with a Team column, start with a new Space named after the team (unless user already chose).
   useEffect(() => {
@@ -111,14 +117,15 @@ export function ImportTasksCard(props: { spaces: SpaceWithMeta[] }) {
     clearCheck();
     if (!content.trim()) return;
     const timer = setTimeout(
-      () => check(importInput(content, format, destination, suggestedName)),
+      () => check(importInput(content, format, destination, requestNewSpaceName)),
       200,
     );
     return () => clearTimeout(timer);
-  }, [content, format, destination, suggestedName, check, clearCheck]);
+  }, [content, format, destination, requestNewSpaceName, check, clearCheck]);
 
   const commit = useMutation({
-    mutationFn: () => api.commitImport(importInput(content, format, destination, suggestedName)),
+    mutationFn: () =>
+      api.commitImport(importInput(content, format, destination, requestNewSpaceName)),
     onSuccess: ({ result }) => {
       const summary = describeCreated(result) || "nothing new";
       const resultWarnings = result.warnings ?? [];
@@ -230,7 +237,7 @@ export function ImportTasksCard(props: { spaces: SpaceWithMeta[] }) {
               }}
             >
               <option value={AS_IN_FILE}>The Spaces in the file, or Intake</option>
-              <option value={NEW_SPACE}>{`New Space: ${suggestedName}`}</option>
+              <option value={NEW_SPACE}>{`New Space: ${displayNewSpaceName}`}</option>
             </SpaceSelect>
             {destination === NEW_SPACE && (
               <div className="min-w-0 flex-1 basis-48 space-y-1">
@@ -244,7 +251,7 @@ export function ImportTasksCard(props: { spaces: SpaceWithMeta[] }) {
                   maxLength={80}
                   value={newSpaceName}
                   onChange={(e) => setNewSpaceName(e.target.value)}
-                  placeholder="Imported tasks"
+                  placeholder={spaceNameFromFile(fileName) || "Imported tasks"}
                   className="w-full rounded-md border border-border-subtle bg-surface-base px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted focus-visible:outline-hidden focus-visible:border-accent"
                 />
               </div>

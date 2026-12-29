@@ -284,7 +284,8 @@ export function countAvailableDaysLeftInWeek(
 
 /** Rounds a numeric habit value cleanly to avoid floating-point artifacts (up to 2 decimal places). */
 export function roundHabitValue(value: number): number {
-  return Math.round(value * 100) / 100;
+  const rounded = Math.round(value * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /** Formats a numeric habit amount cleanly without trailing decimal zeros. */

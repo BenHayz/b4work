@@ -583,6 +583,18 @@ function nextHabitPosition(ctx: CoreContext): string {
   return keys[rows.length] as string;
 }
 
+function parseDailyTargetInput(raw: number | null | undefined): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    throw new B4WorkError("VALIDATION", "Daily amount must be a number of at least 0.01.");
+  }
+  const rounded = roundHabitValue(raw);
+  if (rounded <= 0 || rounded > 1_000_000) {
+    throw new B4WorkError("VALIDATION", "Daily amount must be at least 0.01 (up to 1,000,000).");
+  }
+  return rounded;
+}
+
 export function createHabit(
   ctx: CoreContext,
   input: CreateHabitInput,
@@ -610,10 +622,7 @@ export function createHabit(
     const targetPerWeek = input.targetPerWeek ?? 7;
     const targetHistory = normalizeHabitTargetHistory(input.targetHistory, targetPerWeek);
     const breaks = normalizeHabitBreaks(input.breaks);
-    const dailyTarget =
-      typeof input.dailyTarget === "number" && Number.isFinite(input.dailyTarget)
-        ? roundHabitValue(input.dailyTarget)
-        : null;
+    const dailyTarget = parseDailyTargetInput(input.dailyTarget);
     const unit = dailyTarget !== null ? (input.unit ?? "").trim() : "";
     if (input.position !== undefined && !isValidOrderKey(input.position)) {
       throw new B4WorkError("VALIDATION", "Invalid order key.");
@@ -743,9 +752,7 @@ export function updateHabit(
 
     const nextDailyTarget =
       patch.dailyTarget !== undefined
-        ? patch.dailyTarget === null
-          ? null
-          : roundHabitValue(patch.dailyTarget)
+        ? parseDailyTargetInput(patch.dailyTarget)
         : existing.dailyTarget;
     const nextUnit =
       nextDailyTarget === null ? "" : patch.unit !== undefined ? patch.unit.trim() : existing.unit;
@@ -1092,7 +1099,11 @@ export function logHabit(
       let nextCompleted = prevCompleted;
 
       if (input.value !== undefined) {
-        nextValue = input.value === null || input.value <= 0 ? null : roundHabitValue(input.value);
+        const roundedValue =
+          input.value !== null && Number.isFinite(input.value)
+            ? roundHabitValue(input.value)
+            : null;
+        nextValue = roundedValue !== null && roundedValue > 0 ? roundedValue : null;
         if (habit.dailyTarget !== null) {
           nextCompleted =
             input.completed !== undefined
@@ -1266,10 +1277,12 @@ export function insertImportedHabitEntries(
       existingDates.add(entry.dateKey);
       const id = randomUUID();
       const cleanNote = entry.note.trim().slice(0, 300);
-      const cleanValue =
-        typeof entry.value === "number" && Number.isFinite(entry.value) && entry.value > 0
+      const roundedEntryValue =
+        typeof entry.value === "number" && Number.isFinite(entry.value)
           ? roundHabitValue(entry.value)
           : null;
+      const cleanValue =
+        roundedEntryValue !== null && roundedEntryValue > 0 ? roundedEntryValue : null;
       stmt.run(
         id,
         habitId,
@@ -1316,12 +1329,12 @@ export function applyHabitFieldMap(
   };
   updated.targetHistory = normalizeHabitTargetHistory(updated.targetHistory, updated.targetPerWeek);
   updated.breaks = normalizeHabitBreaks(updated.breaks);
-  updated.dailyTarget =
-    typeof updated.dailyTarget === "number" &&
-    Number.isFinite(updated.dailyTarget) &&
-    updated.dailyTarget > 0
+  const roundedDailyTarget =
+    typeof updated.dailyTarget === "number" && Number.isFinite(updated.dailyTarget)
       ? roundHabitValue(updated.dailyTarget)
       : null;
+  updated.dailyTarget =
+    roundedDailyTarget !== null && roundedDailyTarget > 0 ? roundedDailyTarget : null;
   updated.unit = updated.dailyTarget !== null ? (updated.unit ?? "").trim() : "";
 
   ctx.conn.db

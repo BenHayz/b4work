@@ -469,4 +469,31 @@ describe("a habit", () => {
     await click("Show all (7)");
     await screen.findByRole("button", { name: /First winter workout/ });
   });
+
+  it("rejects sub-cent daily amounts below 0.01 in HabitDialog and accepts 0.01 cleanly", async () => {
+    await open();
+    await click("New habit");
+    const add = dialog().getByRole<HTMLButtonElement>("button", { name: "Add habit" });
+
+    fill("Name", "Vitamins");
+    fill("Daily amount (optional)", "0.004");
+    expect(add.disabled).toBe(true);
+    expect(dialog().getByRole("alert").textContent).toContain("at least 0.01");
+
+    fill("Daily amount (optional)", "0.009");
+    expect(add.disabled).toBe(true);
+    expect(dialog().getByRole("alert").textContent).toContain("at least 0.01");
+
+    fill("Daily amount (optional)", "0.01");
+    fill("Unit (optional)", "ml");
+    expect(add.disabled).toBe(false);
+    expect(dialog().queryByRole("alert")).toBeNull();
+
+    fireEvent.click(add);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect((await listed()).find((h) => h.title === "Vitamins")).toMatchObject({
+      dailyTarget: 0.01,
+      unit: "ml",
+    });
+  });
 });
