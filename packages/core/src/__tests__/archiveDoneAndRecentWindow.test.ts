@@ -220,13 +220,25 @@ describe("Recent completed window and archiving old finished items (#145)", () =
     core.updateItem(completedSub.id, { completedAt: localNoonIso("2026-02-12") });
     core.createItem({ spaceId, parentId: openParentId, title: "Confirm menu" });
 
-    // Add an open subtask under a DONE parent -> cascades on archive and restores on Undo
+    // Add open, completed, and canceled subtasks under a DONE parent -> all cascade on archive and restore on Undo
     const doneParent = core.createItem({ spaceId, title: "Spring gala" });
     core.updateItem(doneParent.id, { completedAt: localNoonIso("2026-02-12") });
     const leftoverSub = core.createItem({
       spaceId,
       parentId: doneParent.id,
       title: "Send thank-you note",
+    });
+    const doneSubUnderDone = core.createItem({
+      spaceId,
+      parentId: doneParent.id,
+      title: "Print tickets",
+    });
+    core.updateItem(doneSubUnderDone.id, { completedAt: localNoonIso("2026-02-12") });
+    const canceledSubUnderDone = core.createItem({
+      spaceId,
+      parentId: doneParent.id,
+      title: "Rent photo booth",
+      statusId: canceledId,
     });
 
     const cycleBefore = core.listCyclesWithProgress(spaceId).find((c) => c.cycle.id === cycle.id);
@@ -242,7 +254,12 @@ describe("Recent completed window and archiving old finished items (#145)", () =
       dateKey: TODAY,
     });
     expect(res.archivedCount).toBe(504); // 500 + 3 cycle done + 1 doneParent
-    expect(res.affectedSubtasks).toBe(1); // leftoverSub cascaded
+    expect(res.affectedSubtasks).toBe(3); // open + done + canceled subtasks cascaded
+    expect(core.getItem(leftoverSub.id)?.archivedAt).not.toBeNull();
+    expect(core.getItem(doneSubUnderDone.id)?.archivedAt).not.toBeNull();
+    expect(core.getItem(doneSubUnderDone.id)?.meta.archivedWithParentId).toBe(doneParent.id);
+    expect(core.getItem(canceledSubUnderDone.id)?.archivedAt).not.toBeNull();
+    expect(core.getItem(canceledSubUnderDone.id)?.meta.archivedWithParentId).toBe(doneParent.id);
 
     // Open parent's completed subtask stayed active and counted!
     expect(core.getItem(completedSub.id)?.archivedAt).toBeNull();
@@ -264,10 +281,12 @@ describe("Recent completed window and archiving old finished items (#145)", () =
     const hits = core.search("Spring gala", { limit: 10, includeArchived: true });
     expect(hits.some((h) => h.id === doneParent.id && h.archived)).toBe(true);
 
-    // Undo restores both the done parents AND the cascaded open subtask
+    // Undo restores both the done parents AND all cascaded subtasks (open, completed, canceled)
     core.undoBatch(res.batchId);
     expect(core.getItem(doneParent.id)?.archivedAt).toBeNull();
     expect(core.getItem(leftoverSub.id)?.archivedAt).toBeNull();
+    expect(core.getItem(doneSubUnderDone.id)?.archivedAt).toBeNull();
+    expect(core.getItem(canceledSubUnderDone.id)?.archivedAt).toBeNull();
   });
 
   it("handles multiple done statuses independently and blocks agents and non-done statuses", () => {

@@ -22,6 +22,7 @@ import { capturedFields } from "../../lib/quickCapture.ts";
 import { canSkip } from "../../lib/requests.ts";
 import {
   compareByStartTime,
+  isCalendarEvent,
   startTimeOf,
   TIMES_OF_DAY,
   type TimeOfDay,
@@ -136,9 +137,11 @@ export function DayPlan(props: {
 
   function setTime(item: Item, time: TimeOfDay): void {
     const daySlot = toDaySlot(time);
-    if (daySlot === item.daySlot) return;
+    const clearsStartTime = !isCalendarEvent(item) && startTimeOf(item) !== null;
+    if (daySlot === item.daySlot && !clearsStartTime) return;
+    const patch = clearsStartTime ? { daySlot, startTime: null } : { daySlot };
     const message = `Planned "${item.title}" for ${timeInWords(time, item)}`;
-    actions.change(item, { daySlot }, message, "plan");
+    actions.change(item, patch, message, "plan");
   }
 
   const selection = useItemSelection(shownItems);
@@ -207,14 +210,19 @@ export function DayPlan(props: {
       let message: string | undefined;
       if (group !== WHOLE_DAY && group !== timeOfDay(item)) {
         const time = group as TimeOfDay;
-        moved = { ...item, daySlot: toDaySlot(time) };
-        if (moved.daySlot === item.daySlot) {
+        const nextDaySlot = toDaySlot(time);
+        const clearsStartTime = !isCalendarEvent(item) && startTimeOf(item) !== null;
+        if (nextDaySlot === item.daySlot && !clearsStartTime) {
           toast.push({
             tone: "info",
             message: `"${item.title}" is at ${startTimeOf(item)}, so it stays in ${timeInWords(timeOfDay(item))}`,
           });
           return;
         }
+        const nextMeta = clearsStartTime
+          ? (({ startTime: _omit, ...rest }) => rest)(item.meta)
+          : item.meta;
+        moved = { ...item, daySlot: nextDaySlot, meta: nextMeta };
         message = `Planned "${item.title}" for ${timeInWords(time, item)}`;
       }
       // Next to its new neighbor, so that nothing else changes its place in the day
@@ -510,9 +518,13 @@ function PlanRow(props: {
   const startTime = !span || span.day === 1 ? startTimeOf(item) : null;
   // The title of an event starts with its time, unless someone changed it
   const visibleStartTime = startTime && !item.title.includes(startTime) ? startTime : null;
+  const isCalendar = isCalendarEvent(item);
   const time =
     item.daySlot && row.layout === "list"
-      ? [timeChoices(item).find(({ value }) => value === item.daySlot)?.label, visibleStartTime]
+      ? [
+          timeChoices(item).find(({ value }) => value === item.daySlot)?.label,
+          isCalendar ? visibleStartTime : null,
+        ]
           .filter(Boolean)
           .join(" · ")
       : visibleStartTime;
@@ -581,7 +593,10 @@ function PlanRow(props: {
                       heading: "Time of day",
                       entries: timeChoices(item).map(({ value, label }) => ({
                         label,
-                        checked: item.daySlot === toDaySlot(value),
+                        checked:
+                          !isCalendar && startTimeOf(item) !== null
+                            ? false
+                            : item.daySlot === toDaySlot(value),
                         onSelect: () => row.onSetTime(item, value),
                       })),
                     }
