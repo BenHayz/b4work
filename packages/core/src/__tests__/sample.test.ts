@@ -552,5 +552,384 @@ describe("The sample project", () => {
           .sort(),
       ).toEqual([hours.id, photos.id].sort());
     });
+
+    it("keeps the Sample Space when customized via name, description, agentInstructions, repoPath, non-sample labels/fields, templates, saved views, or projects", () => {
+      const cases: Array<{
+        label: string;
+        customize: (db: B4WorkCore, spaceId: string) => void;
+        verify: (db: B4WorkCore, spaceId: string) => void;
+      }> = [
+        {
+          label: "renamed Space",
+          customize: (db, spaceId) => {
+            db.updateSpace(spaceId, { name: "My Bakery" });
+          },
+          verify: (db, spaceId) => {
+            const sp = db.getSpace(spaceId);
+            expect(sp?.name).toBe("My Bakery");
+            expect(sp?.description).toBe("");
+            expect(sp?.settings.agentInstructions).toBeUndefined();
+          },
+        },
+        {
+          label: "custom description",
+          customize: (db, spaceId) => {
+            db.updateSpace(spaceId, { description: "Opening notes for our bakery" });
+          },
+          verify: (db, spaceId) => {
+            const sp = db.getSpace(spaceId);
+            expect(sp?.description).toBe("Opening notes for our bakery");
+            expect(sp?.settings.agentInstructions).toBeUndefined();
+          },
+        },
+        {
+          label: "custom agentInstructions",
+          customize: (db, spaceId) => {
+            db.updateSpace(spaceId, {
+              settings: { agentInstructions: "Only draft customer replies." },
+            });
+          },
+          verify: (db, spaceId) => {
+            const sp = db.getSpace(spaceId);
+            expect(sp?.settings.agentInstructions).toBe("Only draft customer replies.");
+            expect(sp?.description).toBe("");
+          },
+        },
+        {
+          label: "cleared agentInstructions",
+          customize: (db, spaceId) => {
+            db.updateSpace(spaceId, { settings: { agentInstructions: null } });
+          },
+          verify: (db, spaceId) => {
+            const sp = db.getSpace(spaceId);
+            expect(sp).not.toBeNull();
+            expect(sp?.settings.agentInstructions).toBeUndefined();
+          },
+        },
+        {
+          label: "repoPath set",
+          customize: (db, spaceId) => {
+            db.updateSpace(spaceId, { repoPath: "/Users/alex/bakery-site" });
+          },
+          verify: (db, spaceId) => {
+            expect(db.getSpace(spaceId)?.repoPath).toBe("/Users/alex/bakery-site");
+          },
+        },
+        {
+          label: "non-sample label added",
+          customize: (db, spaceId) => {
+            db.createLabel({ spaceId, name: "Suppliers", color: "#f59e0b" });
+          },
+          verify: (db, spaceId) => {
+            expect(db.listLabels({ spaceId }).map((l) => l.name)).toEqual(["Suppliers"]);
+          },
+        },
+        {
+          label: "non-sample field definition added",
+          customize: (db, spaceId) => {
+            db.createFieldDefinition({ spaceId, label: "Budget", type: "number" });
+          },
+          verify: (db, spaceId) => {
+            expect(db.listFieldDefinitions(spaceId).map((f) => f.label)).toEqual(["Budget"]);
+          },
+        },
+        {
+          label: "item template added",
+          customize: (db, spaceId) => {
+            db.createSpaceItemTemplate({
+              spaceId,
+              name: "Supplier order",
+              title: "Order ingredients",
+              subtasks: ["Check stock"],
+            });
+          },
+          verify: (db, spaceId) => {
+            expect(db.listSpaceItemTemplates(spaceId).map((t) => t.name)).toEqual([
+              "Supplier order",
+            ]);
+          },
+        },
+        {
+          label: "non-sample saved view added",
+          customize: (db, spaceId) => {
+            const sp = db.getSpace(spaceId);
+            const existing = (sp?.settings.savedViews as object[] | undefined) ?? [];
+            db.updateSpace(spaceId, {
+              settings: { savedViews: [...existing, { id: "my-view", name: "Urgent only" }] },
+            });
+          },
+          verify: (db, spaceId) => {
+            const sp = db.getSpace(spaceId);
+            const views = (sp?.settings.savedViews as Array<{ id: string; name: string }>) ?? [];
+            expect(views.map((v) => v.id)).toEqual(["my-view"]);
+          },
+        },
+        {
+          label: "edited sample Quick wins saved view",
+          customize: (db, spaceId) => {
+            const sp = db.getSpace(spaceId);
+            const existing =
+              (sp?.settings.savedViews as Array<Record<string, unknown>> | undefined) ?? [];
+            db.updateSpace(spaceId, {
+              settings: {
+                savedViews: existing.map((v) => ({ ...v, name: "My quick wins" })),
+              },
+            });
+          },
+          verify: (db, spaceId) => {
+            const sp = db.getSpace(spaceId);
+            const views = (sp?.settings.savedViews as Array<{ id: string; name: string }>) ?? [];
+            expect(views.map((v) => v.name)).toEqual(["My quick wins"]);
+          },
+        },
+        {
+          label: "Space project added",
+          customize: (db, spaceId) => {
+            db.createProject({ spaceId, name: "Storefront" });
+          },
+          verify: (db, spaceId) => {
+            expect(db.listProjects(spaceId).map((p) => p.name)).toEqual(["Storefront"]);
+          },
+        },
+      ];
+
+      for (const testCase of cases) {
+        const fresh = new B4WorkCore(":memory:");
+        try {
+          fresh.completeOnboarding({ presetId: "life_os", seedStarterSpaces: true });
+          fresh.addSample();
+          const spaceId = fresh.getBootstrap().sample?.spaceId;
+          if (!spaceId) throw new Error("Missing sample Space");
+          testCase.customize(fresh, spaceId);
+
+          const res = fresh.removeSample();
+          expect(res.keptSpaceName, testCase.label).not.toBeNull();
+          expect(fresh.getSpace(spaceId), testCase.label).not.toBeNull();
+          expect(fresh.listItems({ includeCompleted: true }), testCase.label).toEqual([]);
+          testCase.verify(fresh, spaceId);
+          expect(fresh.getBootstrap().sample, testCase.label).toBeNull();
+        } finally {
+          fresh.close();
+        }
+      }
+    });
+
+    it("preserves sample cycles, labels, and field definitions referenced by kept/user items, templates, or views, or edited by a user/agent", () => {
+      core.addSample();
+      const space = sampleSpace();
+      const sampleCycle = core.listCycles({ spaceId: space.id })[0];
+      const designLabel = core.listLabels({ spaceId: space.id }).find((l) => l.name === "Design");
+      const quickWinLabel = core
+        .listLabels({ spaceId: space.id })
+        .find((l) => l.name === "Quick win");
+      const sizeField = core.listFieldDefinitions(space.id).find((f) => f.label === "Size");
+      if (!sampleCycle || !designLabel || !quickWinLabel || !sizeField) {
+        throw new Error("Missing sample cycle/label/field");
+      }
+
+      // User creates an item using the sample cycle, sample Design label, and sample Size field
+      const userItem = core.createItem({
+        spaceId: space.id,
+        title: "Order bread ovens",
+        cycleId: sampleCycle.id,
+        labelIds: [designLabel.id],
+        fields: { [sizeField.key]: "Large" },
+      });
+
+      const { batchId } = core.removeSample();
+      expect(core.getItem(userItem.id)).toMatchObject({
+        cycleId: sampleCycle.id,
+        labelIds: [designLabel.id],
+        fields: { [sizeField.key]: "Large" },
+      });
+      // Referenced cycle, Design label, and Size field stay; unreferenced Quick win label is removed
+      expect(core.getCycle(sampleCycle.id)).not.toBeNull();
+      expect(core.getLabel(designLabel.id)).not.toBeNull();
+      expect(core.getFieldDefinition(sizeField.id)).not.toBeNull();
+      expect(core.getLabel(quickWinLabel.id)).toBeNull();
+      expect(core.getBootstrap().sample).toBeNull();
+
+      // Undo and redo round-trip cleanly
+      core.undoBatch(batchId);
+      expect(core.getLabel(quickWinLabel.id)).not.toBeNull();
+      core.redoBatch(batchId);
+      expect(core.getLabel(quickWinLabel.id)).toBeNull();
+      expect(core.getItem(userItem.id)).toMatchObject({
+        cycleId: sampleCycle.id,
+        labelIds: [designLabel.id],
+        fields: { [sizeField.key]: "Large" },
+      });
+    });
+
+    it("preserves sample cycles, labels, and fields when edited directly or referenced by templates or saved views", () => {
+      // 1. Direct user edits to sample cycle, label, and field definition keep them (and the Space)
+      core.addSample();
+      const space = sampleSpace();
+      const sampleCycle = core.listCycles({ spaceId: space.id })[0];
+      const designLabel = core.listLabels({ spaceId: space.id }).find((l) => l.name === "Design");
+      const sizeField = core.listFieldDefinitions(space.id).find((f) => f.label === "Size");
+      if (!sampleCycle || !designLabel || !sizeField) {
+        throw new Error("Missing sample cycle/label/field");
+      }
+      core.updateCycle(sampleCycle.id, { name: "Sprint 1" });
+      core.updateLabel(designLabel.id, { name: "Visual design" });
+      core.updateFieldDefinition(sizeField.id, { options: ["Small", "Medium", "Large", "XL"] });
+
+      const editedRes = core.removeSample();
+      expect(editedRes.keptSpaceName).toBe("Sample Project");
+      expect(core.getCycle(sampleCycle.id)?.name).toBe("Sprint 1");
+      expect(core.getLabel(designLabel.id)?.name).toBe("Visual design");
+      expect(core.getFieldDefinition(sizeField.id)?.options).toEqual([
+        "Small",
+        "Medium",
+        "Large",
+        "XL",
+      ]);
+      expect(core.getBootstrap().sample).toBeNull();
+
+      // 2. Template and saved view references keep referenced sample cycle & labels
+      const fresh = new B4WorkCore(":memory:");
+      try {
+        fresh.completeOnboarding({ presetId: "life_os", seedStarterSpaces: true });
+        fresh.addSample();
+        const freshSpaceId = fresh.getBootstrap().sample?.spaceId;
+        if (!freshSpaceId) throw new Error("Missing fresh sample Space");
+        const freshCycle = fresh.listCycles({ spaceId: freshSpaceId })[0];
+        const freshQuickWin = fresh
+          .listLabels({ spaceId: freshSpaceId })
+          .find((l) => l.name === "Quick win");
+        const freshDesign = fresh
+          .listLabels({ spaceId: freshSpaceId })
+          .find((l) => l.name === "Design");
+        if (!freshCycle || !freshQuickWin || !freshDesign) {
+          throw new Error("Missing fresh sample cycle/labels");
+        }
+        fresh.createSpaceItemTemplate({
+          spaceId: freshSpaceId,
+          name: "Quick fix",
+          title: "Small task",
+          labelIds: [freshQuickWin.id],
+        });
+        const sp = fresh.getSpace(freshSpaceId);
+        const existingViews = (sp?.settings.savedViews as object[] | undefined) ?? [];
+        fresh.updateSpace(freshSpaceId, {
+          settings: {
+            savedViews: [
+              ...existingViews,
+              {
+                id: "sprint-design",
+                name: "Sprint design",
+                cycleIds: [freshCycle.id],
+                labelIds: [freshDesign.id],
+              },
+            ],
+          },
+        });
+
+        const res2 = fresh.removeSample();
+        expect(res2.keptSpaceName).toBe("Sample Project");
+        expect(fresh.getCycle(freshCycle.id)).not.toBeNull();
+        expect(fresh.getLabel(freshQuickWin.id)).not.toBeNull();
+        expect(fresh.getLabel(freshDesign.id)).not.toBeNull();
+        expect(fresh.listFieldDefinitions(freshSpaceId)).toEqual([]);
+        expect(fresh.getBootstrap().sample).toBeNull();
+      } finally {
+        fresh.close();
+      }
+    });
+
+    it("keeps sample habits customized with dailyTarget, unit, partial numeric logs, breaks, or archive state", () => {
+      const today = core.getTodaySummary().dateKey;
+
+      // 1. Numeric dailyTarget + unit + partial numeric log (completed: false, note: "")
+      core.addSample();
+      const plan = habitTitled("Plan the day");
+      const walk = habitTitled("Go for a walk");
+      core.updateHabit(plan.id, { dailyTarget: 30, unit: "min" });
+      core.updateHabit(walk.id, { dailyTarget: 20, unit: "min" });
+      core.logHabit({ habitId: walk.id, dateKey: today, value: 10 });
+      // Even if dailyTarget is later cleared back to null, the positive numeric entry keeps walk owned
+      core.updateHabit(walk.id, { dailyTarget: null });
+
+      const res1 = core.removeSample();
+      expect(res1.kept.map((entry) => entry.id)).toEqual([plan.id, walk.id]);
+      expect(core.getHabit(plan.id)).toMatchObject({ dailyTarget: 30, unit: "min" });
+      expect(core.getHabit(walk.id)).not.toBeNull();
+
+      // 2. Breaks and archivedAt each count as user ownership
+      const fresh = new B4WorkCore(":memory:");
+      try {
+        fresh.completeOnboarding({ presetId: "life_os", seedStarterSpaces: true });
+        fresh.addSample();
+        const habits = fresh.listHabits();
+        const plan2 = habits.find((h) => h.habit.title === "Plan the day")?.habit;
+        const walk2 = habits.find((h) => h.habit.title === "Go for a walk")?.habit;
+        if (!plan2 || !walk2) throw new Error("Missing sample habits");
+
+        fresh.setHabitsBreak({
+          habitIds: [plan2.id],
+          action: "start",
+          from: today,
+          to: shiftDateKey(today, 5),
+        });
+        fresh.updateHabit(walk2.id, { archivedAt: new Date().toISOString() });
+
+        const res2 = fresh.removeSample();
+        expect(res2.kept.map((entry) => entry.id)).toEqual([plan2.id, walk2.id]);
+        expect(fresh.getHabit(plan2.id)?.breaks).toHaveLength(1);
+        expect(fresh.getHabit(walk2.id)?.archivedAt).not.toBeNull();
+        expect(fresh.getBootstrap().sample).toBeNull();
+      } finally {
+        fresh.close();
+      }
+    });
+
+    it("does not wedge findSample or allow duplicate Sample Projects after a partial Undo of removeSample", () => {
+      // Case 1: Partially undo ONLY the Space deletion from a removeSample batch
+      core.addSample();
+      const firstSpaceId = sampleSpace().id;
+      const { batchId } = core.removeSample();
+      expect(core.getBootstrap().sample).toBeNull();
+
+      const spaceDeleteEvent = core
+        .listEvents({ limit: 100 })
+        .find(
+          (ev) =>
+            ev.batchId === batchId &&
+            ev.entityType === "space" &&
+            ev.entityId === firstSpaceId &&
+            ev.action === "space.deleted",
+        );
+      if (!spaceDeleteEvent) throw new Error("Missing space.deleted event");
+      core.undoEvent(spaceDeleteEvent.id);
+
+      // findSample sees the restored Sample Space -> NOT wedged, addSample refuses duplicates, removeSample cleans it up
+      expect(core.getBootstrap().sample).toEqual({ spaceId: firstSpaceId });
+      expect(() => core.addSample()).toThrow(/already there/);
+      expect(core.listSpaces().filter((s) => s.name === "Sample Project")).toHaveLength(1);
+
+      core.removeSample();
+      expect(core.getBootstrap().sample).toBeNull();
+      expect(core.getSpace(firstSpaceId)).toBeNull();
+
+      // Case 2: Partially undo ONLY a habit deletion from a removeSample batch
+      core.addSample();
+      const { batchId: batch2 } = core.removeSample();
+      const habitDeleteEvent = core
+        .listEvents({ limit: 100 })
+        .find((ev) => ev.batchId === batch2 && ev.action === "habit.deleted");
+      if (!habitDeleteEvent) throw new Error("Missing habit.deleted event");
+      core.undoEvent(habitDeleteEvent.id);
+
+      expect(core.getBootstrap().sample).toEqual({ spaceId: null });
+      expect(() => core.addSample()).toThrow(/already there/);
+      core.removeSample();
+      expect(core.getBootstrap().sample).toBeNull();
+      expect(core.listHabits()).toEqual([]);
+
+      // Adding a fresh sample afterward creates exactly one Sample Project
+      core.addSample();
+      expect(core.listSpaces().filter((s) => s.name === "Sample Project")).toHaveLength(1);
+    });
   });
 });
