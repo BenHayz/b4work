@@ -644,12 +644,20 @@ async function main(): Promise<void> {
         "--scheduled",
         "--due",
       ]),
-      new Set(["--clear-project", "--today", "--clear-scheduled", "--clear-due", "--json"]),
+      new Set([
+        "--clear-project",
+        "--clear-parent",
+        "--promote-subtasks",
+        "--today",
+        "--clear-scheduled",
+        "--clear-due",
+        "--json",
+      ]),
     );
     if (parsed.positionals.length !== 1) {
       throw new CliExitError(
         1,
-        'Usage: b4work edit <id> [--title "<text>"] [--space <name|none>] [--project <name|id|none> | --clear-project] [--status <status>] [--priority <level>] [--today | --scheduled YYYY-MM-DD | --clear-scheduled] [--due YYYY-MM-DD | --clear-due] [--json]',
+        'Usage: b4work edit <id> [--title "<text>"] [--space <name|none>] [--project <name|id|none> | --clear-project] [--clear-parent] [--promote-subtasks] [--status <status>] [--priority <level>] [--today | --scheduled YYYY-MM-DD | --clear-scheduled] [--due YYYY-MM-DD | --clear-due] [--json]',
       );
     }
     const code = await runEditCommand({
@@ -658,6 +666,8 @@ async function main(): Promise<void> {
       space: parsed.flags.get("--space"),
       project: parsed.flags.get("--project"),
       clearProject: parsed.bools.has("--clear-project"),
+      clearParent: parsed.bools.has("--clear-parent"),
+      promoteSubtasks: parsed.bools.has("--promote-subtasks"),
       status: parsed.flags.get("--status"),
       priority: parsed.flags.get("--priority"),
       today: parsed.bools.has("--today"),

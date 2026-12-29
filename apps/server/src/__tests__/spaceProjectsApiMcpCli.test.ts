@@ -531,8 +531,100 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
         "Zebra Initiative",
         "Alpha Initiative",
       ]);
+
+      // Bulk subtask promotion via CLI (`--promote-subtasks` and `--clear-parent`)
+      const checklistParent = ws.core.createItem({
+        spaceId: cliSpace.id,
+        title: "Checklist wrapper",
+      });
+      const sub1 = ws.core.createItem({
+        spaceId: cliSpace.id,
+        parentId: checklistParent.id,
+        title: "Step 1",
+      });
+      const sub2 = ws.core.createItem({
+        spaceId: cliSpace.id,
+        parentId: checklistParent.id,
+        title: "Step 2",
+      });
+      const sub3 = ws.core.createItem({
+        spaceId: cliSpace.id,
+        parentId: checklistParent.id,
+        title: "Step 3",
+      });
+      const clearSingle = await ws.run(runEditCommand, {
+        idOrPrefix: sub1.id.slice(0, 8),
+        clearParent: true,
+        json: true,
+      });
+      expect(clearSingle.code).toBe(0);
+      expect(ws.core.getItem(sub1.id)?.parentId).toBeNull();
+
+      const promoteRest = await ws.run(runEditCommand, {
+        idOrPrefix: checklistParent.id.slice(0, 8),
+        project: "Alpha Initiative",
+        promoteSubtasks: true,
+        json: true,
+      });
+      expect(promoteRest.code).toBe(0);
+      const promoteJson = JSON.parse(promoteRest.out) as { promotedSubtasks: number };
+      expect(promoteJson.promotedSubtasks).toBe(2);
+      expect(ws.core.getItem(sub2.id)?.parentId).toBeNull();
+      expect(ws.core.getItem(sub3.id)?.parentId).toBeNull();
+      expect(ws.core.getItem(sub2.id)?.projectId).toBe(
+        ws.core.getItem(checklistParent.id)?.projectId,
+      );
+      expect(ws.core.getItem(sub3.id)?.projectId).toBe(
+        ws.core.getItem(checklistParent.id)?.projectId,
+      );
     } finally {
       await ws.close();
+    }
+
+    // MCP bulk `parentId: null` promotion works via both `b4work_update_item` and `b4work_propose_action`
+    const mcpParent = core.createItem({
+      spaceId: workshop.id,
+      projectId: p1.id,
+      title: "MCP parent",
+    });
+    const mcpSub1 = core.createItem({
+      spaceId: workshop.id,
+      parentId: mcpParent.id,
+      title: "MCP sub 1",
+    });
+    const mcpSub2 = core.createItem({
+      spaceId: workshop.id,
+      parentId: mcpParent.id,
+      title: "MCP sub 2",
+    });
+    const mcpSub3 = core.createItem({
+      spaceId: workshop.id,
+      parentId: mcpParent.id,
+      title: "MCP sub 3",
+    });
+    const mcpSub4 = core.createItem({
+      spaceId: workshop.id,
+      parentId: mcpParent.id,
+      title: "MCP sub 4",
+    });
+    const mcpAgent = await connectAgent(await openDataFile(core));
+    try {
+      await mcpAgent.use("update_item", {
+        itemIds: [mcpSub1.id, mcpSub2.id],
+        parentId: null,
+      });
+      expect(core.getItem(mcpSub1.id)?.parentId).toBeNull();
+      expect(core.getItem(mcpSub2.id)?.parentId).toBeNull();
+      expect(core.getItem(mcpSub1.id)?.projectId).toBe(p1.id);
+
+      const bulkProp = (await mcpAgent.use("propose_action", {
+        action: "update_item",
+        title: "Promote 2 subtasks",
+        input: { itemIds: [mcpSub3.id, mcpSub4.id], parentId: null },
+      })) as { status: string };
+      expect(bulkProp.status).toBe("waiting");
+    } finally {
+      await mcpAgent.close();
     }
   });
 });

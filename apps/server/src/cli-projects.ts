@@ -56,6 +56,8 @@ export interface EditCommandArgs extends CliConnectionArgs {
   space?: string;
   project?: string;
   clearProject?: boolean;
+  clearParent?: boolean;
+  promoteSubtasks?: boolean;
   status?: string;
   priority?: string;
   today?: boolean;
@@ -443,34 +445,91 @@ export function runEditCommand(args: EditCommandArgs): Promise<number> {
       patch.dueAt = `${parseCalendarDate(args.dueOn, "--due")}T23:59:59.000Z`;
     }
 
-    if (Object.keys(patch).length === 0) {
+    if (args.clearParent) {
+      patch.parentId = null;
+    }
+
+    if (Object.keys(patch).length === 0 && !args.promoteSubtasks) {
       throw new Error(
-        "Say what to change, such as --title, --space, --project, --status, --priority, --scheduled, or --due.",
+        "Say what to change, such as --title, --space, --project, --status, --priority, --scheduled, --due, --clear-parent, or --promote-subtasks.",
       );
     }
 
-    const res = await api.patch<{
-      item: Item;
-      droppedProjectName?: string;
-      droppedCycleName?: string;
-    }>(`/api/items/${existing.id}`, patch);
-    if (args.json) return toJson({ source: api.source, ...res });
+    let currentItem = existing;
+    let droppedProjectName: string | undefined;
+    let droppedCycleName: string | undefined;
+    if (Object.keys(patch).length > 0) {
+      const res = await api.patch<{
+        item: Item;
+        droppedProjectName?: string;
+        droppedCycleName?: string;
+      }>(`/api/items/${existing.id}`, patch);
+      currentItem = res.item;
+      droppedProjectName = res.droppedProjectName;
+      droppedCycleName = res.droppedCycleName;
+    }
 
-    const spaceName = res.item.spaceId ? spaceById.get(res.item.spaceId)?.space.name : undefined;
-    const projectName = res.item.projectId
-      ? spaces.flatMap((s) => s.projects ?? []).find((p) => p.id === res.item.projectId)?.name
+    let promotedSubtasks = 0;
+    if (args.promoteSubtasks) {
+      const subtaskIds: string[] = [];
+      let offset = 0;
+      const pageSize = 200;
+      while (true) {
+        const page = await api.get<{ items: Item[]; total: number }>("/api/items", {
+          parentId: existing.id,
+          includeCompleted: "true",
+          limit: String(pageSize),
+          offset: String(offset),
+        });
+        for (const sub of page.items) subtaskIds.push(sub.id);
+        offset += page.items.length;
+        if (page.items.length === 0 || offset >= page.total) break;
+      }
+
+      const promotePatch: Record<string, unknown> = { parentId: null };
+      if (currentItem.projectId) {
+        promotePatch.projectId = currentItem.projectId;
+      }
+      for (let i = 0; i < subtaskIds.length; i += 200) {
+        const chunk = subtaskIds.slice(i, i + 200);
+        await api.post("/api/commands/items.bulk_update", {
+          ids: chunk,
+          patch: promotePatch,
+        });
+        promotedSubtasks += chunk.length;
+      }
+    }
+
+    if (args.json) {
+      return toJson({
+        source: api.source,
+        item: currentItem,
+        ...(droppedProjectName ? { droppedProjectName } : {}),
+        ...(droppedCycleName ? { droppedCycleName } : {}),
+        ...(args.promoteSubtasks ? { promotedSubtasks } : {}),
+      });
+    }
+
+    const spaceName = currentItem.spaceId
+      ? spaceById.get(currentItem.spaceId)?.space.name
+      : undefined;
+    const projectName = currentItem.projectId
+      ? spaces.flatMap((s) => s.projects ?? []).find((p) => p.id === currentItem.projectId)?.name
       : undefined;
     const tags = [
       spaceName,
       projectName,
-      res.item.priority !== "none" ? res.item.priority : null,
-      res.item.scheduledFor ? res.item.scheduledFor : null,
-      res.item.dueAt ? `due:${res.item.dueAt.slice(0, 10)}` : null,
+      currentItem.priority !== "none" ? currentItem.priority : null,
+      currentItem.scheduledFor ? currentItem.scheduledFor : null,
+      currentItem.dueAt ? `due:${currentItem.dueAt.slice(0, 10)}` : null,
     ].filter((t): t is string => Boolean(t));
     const suffix = tags.length > 0 ? ` [${tags.join(" · ")}]` : "";
-    const note = res.droppedProjectName
-      ? `\nNote: left project "${res.droppedProjectName}" when moving Spaces.`
+    const note = droppedProjectName
+      ? `\nNote: left project "${droppedProjectName}" when moving Spaces.`
       : "";
-    return `Updated [${res.item.id.slice(0, 6)}] "${res.item.title}"${suffix}${note}\n`;
+    const promotedNote = args.promoteSubtasks
+      ? `\nPromoted ${countOf(promotedSubtasks, "subtask")} to top-level items.`
+      : "";
+    return `Updated [${currentItem.id.slice(0, 6)}] "${currentItem.title}"${suffix}${note}${promotedNote}\n`;
   });
 }
