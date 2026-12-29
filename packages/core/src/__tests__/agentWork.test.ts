@@ -719,5 +719,159 @@ describe("work of agents", () => {
         core.updateItem(freeItem.id, { completedAt: core.nowIso() }, otherClaude).completedAt,
       ).not.toBeNull();
     });
+
+    it("rejects replyToItem on closed items for agent handback or questionId, and lets Q1 then Q2 both be answered by questionId", () => {
+      updateT3Settings(core, {
+        enabled: true,
+        model: { provider: "codex", model: "gpt-5", options: [] },
+      });
+      const t3Chat: MutationOptions = {
+        actor: { type: "agent", id: "claude-code" },
+        threadId: "t3:chat-seq",
+      };
+      const canceledStatus = core.listStatuses(spaceId).find((s) => s.group === "canceled");
+      if (!canceledStatus) throw new Error("Expected canceled status");
+
+      // 1. Closed items (done, canceled, archived) refuse replyToItem when handing back to agent or using questionId
+      const doneItem = addItem("Finished job");
+      start(doneItem.id, t3Chat);
+      core.askHuman({ itemId: doneItem.id, question: "First?" }, t3Chat);
+      const doneTwo = core.askHuman({ itemId: doneItem.id, question: "Second?" }, t3Chat);
+      const doneQ1Id = readOpenQuestions(doneTwo)[0]?.id;
+      core.updateItem(doneItem.id, { completedAt: core.nowIso() });
+      expect(() =>
+        core.replyToItem({ itemId: doneItem.id, body: "Go on", handback: "agent" }),
+      ).toThrow(/done, canceled or archived/);
+      expect(() =>
+        core.replyToItem({
+          itemId: doneItem.id,
+          body: "Yes",
+          questionId: doneQ1Id,
+          handback: "clear",
+        }),
+      ).toThrow(/done, canceled or archived/);
+      expect(listWaitingReplies(core)).toEqual([]);
+
+      const canceledItem = addItem("Canceled job");
+      start(canceledItem.id, t3Chat);
+      core.updateItem(canceledItem.id, { statusId: canceledStatus.id });
+      expect(() =>
+        core.replyToItem({ itemId: canceledItem.id, body: "Go on", handback: "agent" }),
+      ).toThrow(/done, canceled or archived/);
+
+      const archivedItem = addItem("Archived job");
+      start(archivedItem.id, t3Chat);
+      core.updateItem(archivedItem.id, { archivedAt: core.nowIso() });
+      expect(() =>
+        core.replyToItem({ itemId: archivedItem.id, body: "Go on", handback: "agent" }),
+      ).toThrow(/done, canceled or archived/);
+
+      // 2. Answering Q1 then Q2 both by questionId succeeds without 409 CONFLICT and still rejects stale Q1 ID
+      const item = addItem("Paint the trim");
+      start(item.id, t3Chat);
+      core.askHuman(
+        { itemId: item.id, question: "Gloss or matte?", answers: ["Gloss", "Matte"] },
+        t3Chat,
+      );
+      const withTwo = core.askHuman(
+        { itemId: item.id, question: "Two coats?", answers: ["Yes", "No"] },
+        t3Chat,
+      );
+      const [q1, q2] = readOpenQuestions(withTwo);
+      if (!q1 || !q2) throw new Error("Expected two open questions");
+
+      const ans1 = core.replyToItem({
+        itemId: item.id,
+        body: "Matte",
+        questionId: q1.id,
+        handback: "agent",
+      });
+      expect(ans1.remainingQuestions).toBe(1);
+      expect(ans1.item.waitingOn).toBe("me");
+      expect(ans1.item.waitingNote).toBe("Two coats?");
+      // Single-question UI helpers stay compatible
+      expect(readOpenQuestions(ans1.item)).toEqual([]);
+      expect(readSuggestedAnswers(ans1.item)).toEqual([
+        { text: "Yes", isRecommended: false },
+        { text: "No", isRecommended: false },
+      ]);
+      // Re-answering already-answered Q1 still fails with CONFLICT
+      expect(() =>
+        core.replyToItem({
+          itemId: item.id,
+          body: "Gloss",
+          questionId: q1.id,
+          handback: "agent",
+        }),
+      ).toThrow(/no longer open/);
+
+      // Answering final question Q2 by its questionId succeeds cleanly, clears openQuestions, and bundles both for T3!
+      const ans2 = core.replyToItem({
+        itemId: item.id,
+        body: "Yes",
+        questionId: q2.id,
+        handback: "agent",
+      });
+      expect(ans2.remainingQuestions).toBeUndefined();
+      expect(ans2.item.waitingOn).toBe("agent");
+      expect(ans2.item.meta.openQuestions).toBeUndefined();
+      expect(ans2.comment.body).toBe("> Two coats?\n\nYes");
+      const sent = takeReply(core);
+      expect(sent?.body).toBe("> Gloss or matte?\n\nMatte\n\n> Two coats?\n\nYes");
+    });
+
+    it("treats approved and handoff comments as superseding earlier agent questions in getOpenQuestion", () => {
+      // 1. Approved completion supersedes prior agent question -> reopen does not falsely lock or corrupt openQuestions
+      const approvedItem = addItem("Order lumber");
+      start(approvedItem.id, claude);
+      core.askHuman({ itemId: approvedItem.id, question: "Pine or cedar?" }, claude);
+      core.replyToItem({
+        itemId: approvedItem.id,
+        body: "Cedar approved",
+        kind: "approved",
+        handback: "complete",
+      });
+      // Reopen and set a human Needs me note
+      core.updateItem(approvedItem.id, {
+        completedAt: null,
+        waitingOn: "me",
+        waitingNote: "Double-check delivery date",
+      });
+      // Another agent can start work without hitting a stale question ownership lock
+      expect(start(approvedItem.id, codex).waitingOn).toBe("agent");
+
+      // And asking a fresh question after reopen + approved does NOT absorb the human waitingNote into openQuestions
+      const approvedItem2 = addItem("Order nails");
+      start(approvedItem2.id, claude);
+      core.askHuman({ itemId: approvedItem2.id, question: "Galvanized?" }, claude);
+      core.replyToItem({
+        itemId: approvedItem2.id,
+        body: "Approved",
+        kind: "approved",
+        handback: "complete",
+      });
+      core.updateItem(approvedItem2.id, {
+        completedAt: null,
+        waitingOn: "me",
+        waitingNote: "Human reminder",
+      });
+      const askedAfterApprove = core.askHuman(
+        { itemId: approvedItem2.id, question: "How many boxes?" },
+        codex,
+      );
+      expect(askedAfterApprove.waitingNote).toBe("How many boxes?");
+      expect(readOpenQuestions(askedAfterApprove)).toEqual([]);
+
+      // 2. Handoff supersedes prior agent question -> human later setting waitingOn="me" does not trigger stale lock
+      const handedOffItem = addItem("Build bench");
+      start(handedOffItem.id, claude);
+      core.askHuman({ itemId: handedOffItem.id, question: "How wide?" }, claude);
+      core.handoffItemToAgent({ itemId: handedOffItem.id, instructions: "Make it 180cm wide" });
+      core.updateItem(handedOffItem.id, {
+        waitingOn: "me",
+        waitingNote: "Check varnish stock",
+      });
+      expect(start(handedOffItem.id, codex).waitingOn).toBe("agent");
+    });
   });
 });

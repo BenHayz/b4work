@@ -13,6 +13,7 @@ import {
 } from "./itemChats.ts";
 import { getUndoneItemSeqs, listHandovers, T3_ACTOR } from "./itemEvents.ts";
 import { IS_OPEN_SQL } from "./itemSql.ts";
+import { isActiveAgentScope } from "./modules.ts";
 import { getT3Memory, getT3Settings, rememberT3 } from "./t3Settings.ts";
 
 // What the user and B4Work do with agents in T3 Code: start them, write to them and look after them
@@ -153,10 +154,20 @@ function listAllWaiting(core: B4WorkCore): Array<WaitingReply & { isNeeded: bool
     body: string;
     is_read: number;
   }>;
+  const scopeCache = new Map<string | null, boolean>();
+  const isScopeAllowed = (spaceId: string | null): boolean => {
+    let allowed = scopeCache.get(spaceId);
+    if (allowed === undefined) {
+      allowed = isActiveAgentScope(core, spaceId);
+      scopeCache.set(spaceId, allowed);
+    }
+    return allowed;
+  };
   return rows.flatMap((row) => {
     const item = core.getItem(row.item_id);
     const chatId = waitingChatIdOf(row.thread_id);
     if (!item || !chatId) return []; // It can still come back from the trash
+    if (!isScopeAllowed(item.spaceId)) return [];
     const isNeeded = item.waitingOn === "agent" && !isClosed(core, item) && row.is_read === 0;
     const bundled = isNeeded ? findBundledPartialAnswers(core, item.id, row.rowid) : [];
     return {
@@ -260,7 +271,12 @@ export function refuseReply(
     }
     const item = core.getItem(reply.itemId);
     const isInChat = findChat(listHandovers(core, reply.itemId)) === reply.chatId;
-    if (item?.waitingOn === "agent" && !isClosed(core, item) && isInChat) {
+    if (
+      item?.waitingOn === "agent" &&
+      !isClosed(core, item) &&
+      isActiveAgentScope(core, item.spaceId) &&
+      isInChat
+    ) {
       returnFromChat(core, item.id, reason, options.isWaiting ? reply.chatId : null);
     }
     return refused;
@@ -305,8 +321,12 @@ export function listItemsInChats(core: B4WorkCore): Map<string, ItemInChat[]> {
   if (!enabled || since === null) return chats;
   const rows = core.conn.db
     .prepare(
-      `SELECT i.id FROM items i LEFT JOIN statuses st ON st.id = i.status_id
-       WHERE i.deleted_at IS NULL AND i.archived_at IS NULL AND ${IS_OPEN_SQL}
+      `SELECT i.id FROM items i
+       LEFT JOIN spaces sp ON sp.id = i.space_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       WHERE i.deleted_at IS NULL AND i.archived_at IS NULL
+         AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
+         AND ${IS_OPEN_SQL}
          AND (i.waiting_on = 'agent' OR (i.waiting_on = 'me' AND i.updated_at >= :aDayAgo))
          -- The user gave it to a chat, or an agent has taken it on since T3 Code was switched on
          AND EXISTS (
@@ -319,11 +339,21 @@ export function listItemsInChats(core: B4WorkCore): Map<string, ItemInChat[]> {
              AND (c.thread_id LIKE '${WAITING_PREFIX}%' OR c.thread_id LIKE '${SOON_PREFIX}%'))`,
     )
     .all({ aDayAgo: hoursAgo(core, 24), since }) as Array<{ id: string }>;
+  const scopeCache = new Map<string | null, boolean>();
+  const isScopeAllowed = (spaceId: string | null): boolean => {
+    let allowed = scopeCache.get(spaceId);
+    if (allowed === undefined) {
+      allowed = isActiveAgentScope(core, spaceId);
+      scopeCache.set(spaceId, allowed);
+    }
+    return allowed;
+  };
   const found = rows.flatMap(({ id }) => {
     const item = core.getItem(id);
+    if (!item || !isScopeAllowed(item.spaceId)) return [];
     const handovers = listHandovers(core, id);
     const chatId = findChat(handovers);
-    if (!item || !chatId) return [];
+    if (!chatId) return [];
     const isReturned = item.waitingOn === "me";
     if (isReturned && !isReturnedFrom(core, id, chatId)) return [];
     return { item, isReturned, chatId, gotAt: handovers[0]?.seq ?? 0 };

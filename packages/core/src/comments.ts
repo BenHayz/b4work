@@ -4,17 +4,22 @@ import {
   type CreateItemCommentInput,
   formatOpenQuestionsNote,
   getCommentEditBlockReason,
+  type Item,
   type ItemComment,
   type ItemCommentKind,
   type ItemTimelineEntry,
   type ItemTimelineResponse,
+  isSilentAgentReturn,
+  MAX_OPEN_QUESTIONS,
   type ReplyToItemInput,
   type ReplyToItemResult,
+  readHandedIn,
   readStoredOpenQuestions,
+  type StoredOpenQuestion,
   T3_THREAD_PREFIX,
   type UpdateItemCommentInput,
 } from "@b4work/contracts";
-import { recordAgentSign } from "./agentActivity.ts";
+import { isClosed, recordAgentSign } from "./agentActivity.ts";
 import { isWaitingNoteFromUserAnswer, recordAgentItemRead } from "./agentReads.ts";
 import {
   type AgentSpaceScope,
@@ -687,6 +692,48 @@ function formatQuotedAnswer(question: string, answer: string): string {
   return `> ${singleLineQuestion}\n\n${answer}`;
 }
 
+/**
+ * Reads stored `meta.openQuestions` entries for targeted `questionId` replies, including a
+ * 1-item entry retained after earlier questions in a multi-question round were answered.
+ */
+function readReplyOpenQuestions(
+  item: Pick<Item, "waitingOn" | "waitingNote" | "meta">,
+): StoredOpenQuestion[] {
+  if (item.waitingOn !== "me" || readHandedIn(item) !== null || isSilentAgentReturn(item)) {
+    return [];
+  }
+  const raw = item.meta.openQuestions as { to?: unknown; items?: unknown } | undefined;
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    typeof raw.to !== "string" ||
+    raw.to !== item.waitingNote ||
+    !Array.isArray(raw.items)
+  ) {
+    return [];
+  }
+  const out: StoredOpenQuestion[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw.items) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as { id?: unknown; question?: unknown; answers?: unknown };
+    if (typeof rec.id !== "string" || !rec.id.trim()) continue;
+    if (typeof rec.question !== "string" || !rec.question.trim()) continue;
+    if (seen.has(rec.id)) continue;
+    seen.add(rec.id);
+    const answers = Array.isArray(rec.answers)
+      ? rec.answers.filter((opt): opt is string => typeof opt === "string" && opt.trim().length > 0)
+      : undefined;
+    out.push({
+      id: rec.id,
+      question: rec.question.trim(),
+      ...(answers && answers.length > 0 ? { answers } : {}),
+    });
+    if (out.length >= MAX_OPEN_QUESTIONS) break;
+  }
+  return out;
+}
+
 /** Whether the user already answered at least one question from the current agent question round. */
 function hasPriorPartialAnswerInRound(ctx: CoreContext, itemId: string): boolean {
   const lastBreak = ctx.conn.db
@@ -755,6 +802,12 @@ export function replyToItem(
         'Comment kind "approved" can only be used when completing an item',
       );
     }
+    if ((handback === "agent" || input.questionId !== undefined) && isClosed(ctx, existing)) {
+      throw new B4WorkError(
+        "VALIDATION",
+        `"${existing.title}" is done, canceled or archived. Reopen it first.`,
+      );
+    }
 
     const batchId = options.batchId ?? randomUUID();
     const itemEffects: ItemUpdateEffects | undefined =
@@ -769,15 +822,17 @@ export function replyToItem(
     const updateOpts: MutationOptions = itemEffects ? { ...batchOpts, itemEffects } : batchOpts;
 
     const storedOpenQuestions = readStoredOpenQuestions(existing);
+    const replyOpenQuestions = readReplyOpenQuestions(existing);
+    let answeredQuestion: StoredOpenQuestion | null = null;
 
     // Answering one of several open agent questions keeps the remaining question(s) in Needs me.
     if (input.questionId !== undefined && handback !== "complete") {
       assertStillVersion(existing, input.expectedVersion);
-      const target = storedOpenQuestions.find((q) => q.id === input.questionId);
+      const target = replyOpenQuestions.find((q) => q.id === input.questionId);
       if (!target) {
         throw new B4WorkError("CONFLICT", "That question is no longer open.");
       }
-      const remaining = storedOpenQuestions.filter((q) => q.id !== input.questionId);
+      const remaining = replyOpenQuestions.filter((q) => q.id !== input.questionId);
       if (remaining.length > 0) {
         const {
           answers: _omitAnswers,
@@ -789,9 +844,16 @@ export function replyToItem(
         const [only] = remaining;
         if (remaining.length === 1 && only) {
           nextWaitingNote = only.question;
-          nextMeta = only.answers?.length
-            ? { ...baseMeta, answers: { to: nextWaitingNote, options: only.answers } }
-            : baseMeta;
+          // Retain the 1-item openQuestions entry alongside single-question `answers` so answering
+          // the final question by `questionId` still matches cleanly, while readOpenQuestions()
+          // keeps returning [] for single-question UI/CLI/MCP views.
+          nextMeta = {
+            ...baseMeta,
+            ...(only.answers?.length
+              ? { answers: { to: nextWaitingNote, options: only.answers } }
+              : {}),
+            openQuestions: { to: nextWaitingNote, items: [only] },
+          };
         } else {
           nextWaitingNote = formatOpenQuestionsNote(remaining);
           nextMeta = {
@@ -827,6 +889,7 @@ export function replyToItem(
           remainingQuestions: remaining.length,
         };
       }
+      answeredQuestion = target;
     }
 
     if (handback === "agent") {
@@ -861,15 +924,15 @@ export function replyToItem(
 
     const quoteFinalQuestion =
       commentKind === "answer" &&
-      storedOpenQuestions.length === 0 &&
-      existing.waitingOn === "me" &&
-      Boolean(existing.waitingNote?.trim()) &&
-      existing.meta._t3WaitingKind === "question" &&
-      hasPriorPartialAnswerInRound(ctx, existing.id);
+      (answeredQuestion !== null ||
+        (storedOpenQuestions.length === 0 &&
+          existing.waitingOn === "me" &&
+          Boolean(existing.waitingNote?.trim()) &&
+          existing.meta._t3WaitingKind === "question" &&
+          hasPriorPartialAnswerInRound(ctx, existing.id)));
+    const finalQuestionText = answeredQuestion?.question ?? existing.waitingNote;
     const commentBody =
-      quoteFinalQuestion && existing.waitingNote
-        ? formatQuotedAnswer(existing.waitingNote, body)
-        : body;
+      quoteFinalQuestion && finalQuestionText ? formatQuotedAnswer(finalQuestionText, body) : body;
 
     const updatedItem = ctx.updateItem(
       existing.id,

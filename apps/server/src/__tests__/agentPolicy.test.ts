@@ -1052,14 +1052,16 @@ describe("scoped agent token policy", () => {
       expect(core.listProposals({ status: "all" })).toEqual([]);
     });
 
-    it("filters t3.waitingReplyItemIds by agent Space scope and hides githubSyncProblem from agent bootstrap", async () => {
+    it("excludes Agents-off, archived, and per_space No-Space items from t3.waitingReplyItemIds and hides githubSyncProblem from agent bootstrap", async () => {
       const work = core.createSpace({ name: "Website", template: "project" }).space;
       const books = core.createSpace({ name: "Books", template: "life_area" }).space;
+      const archivedWork = core.createSpace({ name: "Old Site", template: "project" }).space;
       core.setModuleConfig("agents", { globalMode: "per_space" });
       core.setModuleConfig("agents", { spaceId: work.id, enabled: true });
       core.setModuleConfig("agents", { spaceId: books.id, enabled: false });
+      core.setModuleConfig("agents", { spaceId: archivedWork.id, enabled: true });
 
-      // Enable T3 and create queued waiting replies in both Spaces
+      // Enable T3 and create queued waiting replies across active, Agents-off, archived, and No-Space scopes
       core.setAppStateJson("t3_settings", {
         enabled: true,
         since: core.nowIso(),
@@ -1068,6 +1070,11 @@ describe("scoped agent token policy", () => {
       });
       const workItem = core.createItem({ spaceId: work.id, title: "Allowed T3 task" });
       const bookItem = core.createItem({ spaceId: books.id, title: "Hidden T3 task" });
+      const archivedItem = core.createItem({
+        spaceId: archivedWork.id,
+        title: "Archived T3 task",
+      });
+      const noSpaceItem = core.createItem({ spaceId: null, title: "No-Space T3 task" });
       core.handoffItemToAgent(
         { itemId: workItem.id, instructions: "Work in T3" },
         { threadId: "t3:chat-work" },
@@ -1080,6 +1087,17 @@ describe("scoped agent token policy", () => {
       core.createItemComment(
         { itemId: bookItem.id, kind: "answer", body: "Secret reply" },
         { threadId: "t3-waits:chat-books" },
+      );
+      core.updateItem(archivedItem.id, { waitingOn: "agent" });
+      core.createItemComment(
+        { itemId: archivedItem.id, kind: "answer", body: "Archived reply" },
+        { threadId: "t3-waits:chat-archived" },
+      );
+      core.updateSpace(archivedWork.id, { archivedAt: core.nowIso() });
+      core.updateItem(noSpaceItem.id, { waitingOn: "agent" });
+      core.createItemComment(
+        { itemId: noSpaceItem.id, kind: "answer", body: "No-Space reply" },
+        { threadId: "t3-waits:chat-nospace" },
       );
 
       // Simulate a >24h failing GitHub sync routine
@@ -1094,11 +1112,12 @@ describe("scoped agent token policy", () => {
         new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
       );
 
+      // Agents-off, archived, and per_space No-Space replies are excluded from both human and agent bootstrap
       const humanBoot = (await (await request(HUMAN_TOKEN, "GET", "/api/bootstrap")).json()) as {
         t3: { waitingReplyItemIds: string[] };
         githubSyncProblem: { message: string } | null;
       };
-      expect(humanBoot.t3.waitingReplyItemIds.sort()).toEqual([bookItem.id, workItem.id].sort());
+      expect(humanBoot.t3.waitingReplyItemIds).toEqual([workItem.id]);
       expect(humanBoot.githubSyncProblem).toMatchObject({ message: "GitHub can't be reached." });
 
       const agentBoot = (await (await request(AGENT_TOKEN, "GET", "/api/bootstrap")).json()) as {
