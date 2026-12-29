@@ -1,5 +1,5 @@
 import type { SearchResult } from "@b4work/contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { B4WorkCore } from "../index.ts";
 
 let core: B4WorkCore;
@@ -278,5 +278,349 @@ describe("searching habits and their daily notes (#126)", () => {
     expect(
       core.countTrashSearchMatches("twinge", { includeHabits: true, entityType: "habit" }),
     ).toBe(0);
+  });
+
+  it("filters habit notes in SQL with accent folding, word-boundary checks, and full-note precedence", () => {
+    const run = core.createHabit({ title: "Run", targetPerWeek: 3 });
+
+    // Seed many unrelated notes alongside accent-folded, substring-trap, split, and full matches
+    core.runInTransaction(() => {
+      const insert = core.conn.db.prepare(
+        `INSERT INTO habit_entries (id, habit_id, date_key, completed, note, created_at, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?, ?)`,
+      );
+      for (let i = 0; i < 400; i += 1) {
+        const day = new Date(Date.UTC(2024, 0, 1 + i)).toISOString().slice(0, 10);
+        const ts = `${day}T08:00:00.000Z`;
+        insert.run(`he-${i}`, run.id, day, `Routine day ${i} with nothing remarkable`, ts, ts);
+      }
+      insert.run(
+        "he-accent",
+        run.id,
+        "2026-03-10",
+        "Stopped at the résumé café after 5k",
+        "2026-03-10T08:00:00.000Z",
+        "2026-03-10T08:00:00.000Z",
+      );
+      // Substring trap: newer note contains "open" (has substring "pen"), older note has word "pen"
+      insert.run(
+        "he-trap",
+        run.id,
+        "2026-12-20",
+        "Opened the gate early",
+        "2026-12-20T08:00:00.000Z",
+        "2026-12-20T08:00:00.000Z",
+      );
+      insert.run(
+        "he-pen",
+        run.id,
+        "2026-12-19",
+        "Bought a fountain pen",
+        "2026-12-19T08:00:00.000Z",
+        "2026-12-19T08:00:00.000Z",
+      );
+      // Split match ("Run" in title + "river" in note) newer than full-note match ("run" + "river")
+      insert.run(
+        "he-split",
+        run.id,
+        "2026-12-21",
+        "Windy along the river",
+        "2026-12-21T08:00:00.000Z",
+        "2026-12-21T08:00:00.000Z",
+      );
+      insert.run(
+        "he-full",
+        run.id,
+        "2026-12-18",
+        "Fast run along the river trail",
+        "2026-12-18T08:00:00.000Z",
+        "2026-12-18T08:00:00.000Z",
+      );
+    });
+
+    // Verify habit note filtering uses idx_habit_entries_notes without temp sorting
+    const habitPlan = (
+      core.conn.db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT date_key, note, updated_at
+           FROM habit_entries
+           WHERE habit_id = ?
+             AND note != ''
+             AND fold_search(note) LIKE '%resume%' ESCAPE '\\'
+           ORDER BY date_key DESC`,
+        )
+        .all(run.id) as Array<{ detail: string }>
+    )
+      .map((row) => row.detail)
+      .join("\n");
+    expect(habitPlan).toContain("idx_habit_entries_notes");
+    expect(habitPlan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    // Accent-folded note lookup matches ASCII query
+    expect(core.search("resume")).toMatchObject([
+      {
+        entityType: "habit",
+        id: run.id,
+        matchSource: "habit_note",
+        dateKey: "2026-03-10",
+      },
+    ]);
+
+    // Word-boundary check skips "Opened" and finds "Bought a fountain pen"
+    expect(core.search("pen")).toMatchObject([
+      {
+        entityType: "habit",
+        id: run.id,
+        matchSource: "habit_note",
+        dateKey: "2026-12-19",
+        snippet: "Bought a fountain pen",
+      },
+    ]);
+
+    // Full-note match still takes precedence over a newer split title+note match
+    expect(core.search("run river")).toMatchObject([
+      {
+        entityType: "habit",
+        id: run.id,
+        matchSource: "habit_note",
+        dateKey: "2026-12-18",
+      },
+    ]);
+
+    // Unmatched query returns empty cleanly
+    expect(core.search("xylophone")).toEqual([]);
+  });
+});
+
+describe("search scaling, pagination bounds, comment CTE filtering, and updated_at index", () => {
+  it("stops pagination cleanly at the 2,000-result cap without an infinite empty-page loop", () => {
+    core.runInTransaction(() => {
+      const stmt = core.conn.db.prepare(
+        `INSERT INTO items
+          (id, space_id, type, title, description, priority, position, version, created_at, updated_at)
+         VALUES (?, NULL, 'task', ?, ?, 'none', 'a0', 1, ?, ?)`,
+      );
+      for (let i = 0; i < 2050; i += 1) {
+        const id = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+        const ts = new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+        stmt.run(
+          id,
+          `Beacon task ${String(i).padStart(4, "0")}`,
+          `Body copy for beacon entry ${i}`,
+          ts,
+          ts,
+        );
+      }
+    });
+
+    const first = core.searchWithTotal("beacon", { offset: 0, limit: 20 });
+    expect(first.total).toBe(2050);
+    expect(first.results).toHaveLength(20);
+    expect(first.hasMore).toBe(true);
+
+    // Crossing the 500-result stable window still advertises hasMore: true
+    const at500 = core.searchWithTotal("beacon", { offset: 480, limit: 20 });
+    expect(at500.total).toBe(2050);
+    expect(at500.results).toHaveLength(20);
+    expect(at500.hasMore).toBe(true);
+
+    // Last retrievable page inside the 2,000 cap ends cleanly with hasMore: false
+    const lastWindowPage = core.searchWithTotal("beacon", { offset: 1980, limit: 20 });
+    expect(lastWindowPage.total).toBe(2050);
+    expect(lastWindowPage.results).toHaveLength(20);
+    expect(lastWindowPage.hasMore).toBe(false);
+
+    // Requesting offset >= 2000 returns empty results and hasMore: false (never loops!)
+    const atCap = core.searchWithTotal("beacon", { offset: 2000, limit: 20 });
+    expect(atCap.total).toBe(2050);
+    expect(atCap.results).toEqual([]);
+    expect(atCap.hasMore).toBe(false);
+
+    const pastCap = core.searchWithTotal("beacon", { offset: 2040, limit: 20 });
+    expect(pastCap.total).toBe(2050);
+    expect(pastCap.results).toEqual([]);
+    expect(pastCap.hasMore).toBe(false);
+  });
+
+  it("hydrates excerpts and mention titles accurately on paginated slices", () => {
+    const referenced = add("Solar inverter");
+    const mentionItem = add("Roof wiring", {
+      description: `Check \`task:${referenced.id.slice(0, 8)}\` before cobalt inspection`,
+    });
+    const commented = add("Garage checklist");
+    core.createItemComment({
+      itemId: commented.id,
+      body: `Inspect cobalt conduit next to \`task:${referenced.id.slice(0, 8)}\``,
+      kind: "note",
+    });
+    const page = write(
+      "Electrical notes",
+      `Confirmed cobalt breaker size with [old](b4work://item/${referenced.id})`,
+    );
+
+    const page1 = core.searchWithTotal("cobalt", { offset: 0, limit: 2 });
+    const page2 = core.searchWithTotal("cobalt", { offset: 2, limit: 2 });
+    expect(page1.total).toBe(3);
+    expect(page1.hasMore).toBe(true);
+    expect(page2.hasMore).toBe(false);
+
+    const all = [...page1.results, ...page2.results];
+    expect(all.map((r) => r.id).sort()).toEqual([mentionItem.id, commented.id, page.id].sort());
+    for (const entry of all) {
+      expect(entry.snippet).toContain("cobalt");
+      expect(entry.snippet).toContain("Solar inverter");
+    }
+
+    // Verify lazy body loading: searching 100 matching items with limit=5 never selects i.description
+    // during FTS ranking and only hydrates descriptions for the 5 sliced rows!
+    for (let i = 0; i < 60; i += 1) {
+      add(`Bulk entry ${i}`, { description: `Large body mentioning sapphire token ${i}` });
+      write(`Bulk note ${i}`, `Page markdown mentioning sapphire token ${i}`);
+    }
+    const preparedSql: string[] = [];
+    const hydratedItemBatches: number[] = [];
+    const hydratedPageBatches: number[] = [];
+    const origPrepare = core.conn.db.prepare.bind(core.conn.db);
+    const prepareSpy = vi.spyOn(core.conn.db, "prepare").mockImplementation((sql: string) => {
+      preparedSql.push(sql);
+      const stmt = origPrepare(sql);
+      if (sql.includes("SELECT id, description FROM items")) {
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = ((...args: Parameters<typeof stmt.all>) => {
+          hydratedItemBatches.push((JSON.parse(String(args[0])) as string[]).length);
+          return origAll(...args);
+        }) as typeof stmt.all;
+      }
+      if (sql.includes("SELECT id, content_md FROM pages")) {
+        const origAll = stmt.all.bind(stmt);
+        stmt.all = ((...args: Parameters<typeof stmt.all>) => {
+          hydratedPageBatches.push((JSON.parse(String(args[0])) as string[]).length);
+          return origAll(...args);
+        }) as typeof stmt.all;
+      }
+      return stmt;
+    });
+    try {
+      const sliced = core.searchWithTotal("sapphire", { limit: 5 });
+      expect(sliced.total).toBe(120);
+      expect(sliced.results).toHaveLength(5);
+      expect(sliced.results.every((r) => r.snippet.includes("sapphire"))).toBe(true);
+      expect(preparedSql.some((s) => s.includes("items_fts") && s.includes("i.description"))).toBe(
+        false,
+      );
+      expect(preparedSql.some((s) => s.includes("pages_fts") && s.includes("p.content_md"))).toBe(
+        false,
+      );
+      const totalHydrated =
+        hydratedItemBatches.reduce((a, b) => a + b, 0) +
+        hydratedPageBatches.reduce((a, b) => a + b, 0);
+      expect(totalHydrated).toBeLessThanOrEqual(5);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+  });
+
+  it("excludes deleted, archived, and closed-Space comments inside findComments before ranking", () => {
+    const openSpace = core.createSpace({ name: "Open", template: "project" }).space;
+    const closedSpace = core.createSpace({ name: "Closed", template: "project" }).space;
+    core.setModuleConfig("agents", { spaceId: closedSpace.id, enabled: false });
+
+    const visibleItem = add("Visible item", { spaceId: openSpace.id });
+    const deletedItem = add("Deleted item", { spaceId: openSpace.id });
+    const archivedItem = add("Archived item", { spaceId: openSpace.id });
+    const closedItem = add("Closed item", { spaceId: closedSpace.id });
+
+    for (const item of [visibleItem, deletedItem, archivedItem, closedItem]) {
+      core.createItemComment({
+        itemId: item.id,
+        body: `Amber quartz comment on ${item.title}`,
+        kind: "note",
+      });
+    }
+    core.deleteItem(deletedItem.id);
+    archive(archivedItem.id);
+
+    expect(titles(core.search("amber quartz"))).toEqual(["Visible item", "Closed item"]);
+    expect(titles(core.search("amber quartz", { includeArchived: true }))).toEqual([
+      "Visible item",
+      "Closed item",
+      "Archived item",
+    ]);
+
+    const scope = core.getAgentAccess().scope;
+    expect(titles(core.search("amber quartz", { agentSpaceScope: scope }))).toEqual([
+      "Visible item",
+    ]);
+    expect(
+      titles(core.search("amber quartz", { agentSpaceScope: scope, includeArchived: true })),
+    ).toEqual(["Visible item", "Archived item"]);
+
+    // Verify the findComments CTE joins `items` inside MATERIALIZE found before window sorting
+    const ctePlan = (
+      core.conn.db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           WITH found AS MATERIALIZED (
+             SELECT c.rowid AS comment_rowid, c.item_id, c.created_at, bm25(item_comments_fts) AS rank
+             FROM item_comments_fts
+             JOIN item_comments c ON c.rowid = item_comments_fts.rowid
+             JOIN items i ON i.id = c.item_id
+             LEFT JOIN spaces s ON s.id = i.space_id
+             WHERE item_comments_fts MATCH 'amber' AND c.deleted_at IS NULL
+               AND i.deleted_at IS NULL AND i.archived_at IS NULL
+           ),
+           best AS (
+             SELECT comment_rowid, item_id, created_at, rank,
+                    ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY rank, created_at DESC) AS place
+             FROM found
+           )
+           SELECT item_id FROM best WHERE best.place = 1 LIMIT 20`,
+        )
+        .all() as Array<{ parent: number; id: number; detail: string }>
+    )
+      .map((row) => row.detail)
+      .join("\n");
+    const materializeIdx = ctePlan.indexOf("MATERIALIZE found");
+    const windowIdx = ctePlan.indexOf("MATERIALIZE best");
+    const itemsJoinIdx = ctePlan.indexOf("SEARCH i USING");
+    expect(materializeIdx).toBeGreaterThanOrEqual(0);
+    expect(itemsJoinIdx).toBeGreaterThan(materializeIdx);
+    if (windowIdx > -1) {
+      expect(itemsJoinIdx).toBeLessThan(windowIdx);
+    }
+  });
+
+  it("uses idx_items_updated_id without a temp B-tree sort for filter-only item searches (core:30)", () => {
+    const mig = core.conn.db
+      .prepare("SELECT 1 FROM schema_migrations WHERE namespace = 'core' AND id = 30")
+      .get();
+    expect(mig).toBeTruthy();
+
+    for (let i = 0; i < 30; i += 1) {
+      add(`Task ${i}`, { priority: i % 2 === 0 ? "high" : "low" });
+    }
+
+    const plan = (
+      core.conn.db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT i.id, i.title, i.updated_at
+           FROM items i
+           LEFT JOIN spaces s ON s.id = i.space_id
+           LEFT JOIN statuses st ON st.id = i.status_id
+           LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+           WHERE (i.deleted_at IS NULL AND (i.space_id IS NULL OR s.deleted_at IS NULL))
+             AND (i.archived_at IS NULL)
+           ORDER BY i.updated_at DESC, i.id ASC
+           LIMIT 20`,
+        )
+        .all() as Array<{ detail: string }>
+    )
+      .map((row) => row.detail)
+      .join("\n");
+
+    expect(plan).toContain("idx_items_updated_id");
+    expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
   });
 });

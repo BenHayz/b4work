@@ -4,6 +4,10 @@ What's new for people who use B4Work, newest version first.
 
 ## Unreleased
 
+- **Search scaling, agent Today/Later count parity, and Mac desktop daemon startup fixes:**
+  - Search pagination now ends cleanly with `hasMore: false` at the 2,000-match cap instead of looping over empty pages, defers loading item descriptions, comment bodies, page Markdown, excerpts, and item-mention title lookups until after ranking and slicing to the current page, pushes item and Space filters inside the comment search CTE before window sorting, filters habit daily notes in SQL with accent folding rather than loading every note into memory, and adds migration `core:30` (`idx_items_updated_id`) so filter-only item searches avoid full-table scans and temporary sorts
+  - Scoped agent `/api/bootstrap` and `/api/today` counts now use the exact same SQL predicates as human views — keeping `todayAttention` (today-scheduled, overdue/due, and `waitingOn: "me"`), multi-day `today`, and `later`/`laterCount` (including unscheduled No-Space non-intake tasks when global agent access is enabled, and excluding them under *Per Space*) accurate across open and closed Spaces
+  - Quitting the Mac desktop app mid-install or mid-start now aborts the login-wait loop and cleanly terminates any active `b4work` child process instead of leaving orphans, `start` now prefers a newer already-installed `b4work.mjs` after in-app updates rather than the older bundled copy, and failed installs re-probe the running daemon before deciding whether to start it
 - **Page editor, Find & replace, linked checklists, version restore, and `[[` autocomplete reliability fixes:**
   - Leading indentation edits inside fenced code blocks (such as changing 2 spaces to 4 spaces or tabs to spaces) now persist reliably across saves, Markdown mode switches, and reloads
   - Applying Link (`⌘K`) or inline Code (`⌘E`) across `[[Page]]` links, item mentions, pictures, or inline HTML tags no longer strips unrelated formatting from the rest of the paragraph

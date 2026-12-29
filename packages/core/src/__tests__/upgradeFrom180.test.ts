@@ -76,7 +76,15 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(39);
+      expect(liveMigs).toBe(40);
+      // Verify core:30 created idx_items_updated_id cleanly
+      expect(
+        core.conn.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_items_updated_id'",
+          )
+          .get(),
+      ).toBeTruthy();
       // Verify core:28 added projects table and items.project_id cleanly
       expect(
         core.conn.db
@@ -260,7 +268,15 @@ describe("Opening and upgrading from the real v1.8.0 release fixture", () => {
           cnt: number;
         }
       ).cnt;
-      expect(liveMigs).toBe(39);
+      expect(liveMigs).toBe(40);
+      // Verify core:30 created idx_items_updated_id cleanly
+      expect(
+        core.conn.db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_items_updated_id'",
+          )
+          .get(),
+      ).toBeTruthy();
       // Verify core:28 added projects table and items.project_id cleanly
       expect(
         core.conn.db
