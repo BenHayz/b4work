@@ -6,7 +6,7 @@ import type {
   SpaceWithMeta,
 } from "@b4work/contracts";
 import { isOpenProjectStatus } from "@b4work/contracts/projects";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTodayDateKey } from "../../lib/date.ts";
 import { capturedFields } from "../../lib/quickCapture.ts";
 import { parseQuickCapture } from "../../lib/quickParse.ts";
@@ -39,6 +39,8 @@ export function AddItemForm(props: {
   const runTemplate = useRunItemTemplate();
   const [text, setText] = useState("");
   const [pickedProjectId, setPickedProjectId] = useState<string>("");
+  const submittingRef = useRef(false);
+  const runningTemplateRef = useRef(false);
   const openProjects = (props.entry.projects ?? []).filter(
     (entry) => entry.archivedAt === null && isOpenProjectStatus(entry.status),
   );
@@ -54,7 +56,8 @@ export function AddItemForm(props: {
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!typed || addItem.isPending) return;
+    if (!typed || submittingRef.current || addItem.isPending) return;
+    submittingRef.current = true;
     setText("");
     addItem.mutate(
       {
@@ -62,7 +65,12 @@ export function AddItemForm(props: {
         ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
         cycleId: cycle?.id,
       },
-      { onError: () => setText((now) => now || typed) },
+      {
+        onError: () => setText((now) => now || typed),
+        onSettled: () => {
+          submittingRef.current = false;
+        },
+      },
     );
   }
 
@@ -110,7 +118,9 @@ export function AddItemForm(props: {
                 ? `${template.name} (${template.subtasks.length})`
                 : template.name,
           }))}
-          onSelect={(templateId) =>
+          onSelect={(templateId) => {
+            if (runningTemplateRef.current || runTemplate.isPending) return;
+            runningTemplateRef.current = true;
             runTemplate.mutate(
               {
                 spaceId: space.id,
@@ -118,9 +128,14 @@ export function AddItemForm(props: {
                 ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
                 ...(typed ? { title: typed } : {}),
               },
-              { onSuccess: () => setText("") },
-            )
-          }
+              {
+                onSuccess: () => setText(""),
+                onSettled: () => {
+                  runningTemplateRef.current = false;
+                },
+              },
+            );
+          }}
         />
       )}
       <button

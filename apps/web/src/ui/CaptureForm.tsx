@@ -1,6 +1,6 @@
 import type { BootstrapPayload, CreateItemInput, Item } from "@b4work/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type Ref, useState } from "react";
+import { type Ref, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
 import { createClientBatchId } from "../lib/batchId.ts";
 import { useQuickCapture } from "../lib/quickCapture.ts";
@@ -27,6 +27,7 @@ export function CaptureForm(props: {
   const offerUndo = useOfferUndo();
   const readCapture = useQuickCapture(props.bootstrap);
   const [text, setText] = useState("");
+  const submittingRef = useRef(false);
   const typed = text.trim();
   const parsed = readCapture(typed, undefined, props.defaultDateKey);
 
@@ -40,13 +41,17 @@ export function CaptureForm(props: {
     },
     // Gives the text back, unless there is something new already
     onError: (_err, vars) => setText((now) => now || vars.typed),
+    onSettled: () => {
+      submittingRef.current = false;
+    },
   });
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        if (!typed || add.isPending) return;
+        if (!typed || submittingRef.current || add.isPending) return;
+        submittingRef.current = true;
         setText("");
         add.mutate({ typed, item: props.toItem(parsed), batchId: createClientBatchId() });
       }}
