@@ -1800,6 +1800,33 @@ export class SqliteConnection {
     }
   }
 
+  /**
+   * Runs `fn` inside a SQLite transaction or savepoint and unconditionally rolls it back,
+   * discarding all database mutations and `afterCommit` callbacks. Any error thrown by `fn`
+   * propagates unchanged so callers can validate preconditions against the live execution path.
+   */
+  dryRun<T>(fn: () => T): T {
+    const depth = this.commitFrames.length;
+    const isOuter = depth === 0;
+    const savepoint = `sp_dry_${depth}`;
+    this.db.exec(isOuter ? "BEGIN IMMEDIATE;" : `SAVEPOINT ${savepoint};`);
+    this.commitFrames.push([]);
+
+    try {
+      return fn();
+    } finally {
+      this.commitFrames.pop();
+      try {
+        this.db.exec(isOuter ? "ROLLBACK;" : `ROLLBACK TO SAVEPOINT ${savepoint};`);
+        if (!isOuter) {
+          this.db.exec(`RELEASE SAVEPOINT ${savepoint};`);
+        }
+      } catch {
+        // Connection may have already reset the transaction
+      }
+    }
+  }
+
   close(): void {
     this.db.close();
   }

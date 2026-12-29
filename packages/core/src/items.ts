@@ -1319,6 +1319,79 @@ export function moveSubtaskWithParent(
   });
 }
 
+function describeItemUpdateSummary(
+  ctx: CoreContext,
+  params: {
+    existing: Item;
+    updated: Item;
+    patchAfter: Record<string, unknown>;
+    prevStatusGroup: StatusGroup | null;
+    nextStatusGroup: StatusGroup | null;
+    transitionedToArchived: boolean;
+    transitionedToUnarchived: boolean;
+    transitionedToCanceled: boolean;
+    transitionedToDone: boolean;
+    spaceChanged: boolean;
+    todayKey: string;
+  },
+): string {
+  const {
+    existing,
+    updated,
+    patchAfter,
+    prevStatusGroup,
+    nextStatusGroup,
+    transitionedToArchived,
+    transitionedToUnarchived,
+    transitionedToCanceled,
+    transitionedToDone,
+    spaceChanged,
+    todayKey,
+  } = params;
+  const title = updated.title;
+
+  if (transitionedToArchived) {
+    return `Archived "${title}"`;
+  }
+  if (transitionedToUnarchived) {
+    return `Brought "${title}" back from the archive`;
+  }
+  if (transitionedToCanceled) {
+    return `Canceled "${title}"`;
+  }
+  if (transitionedToDone) {
+    return `Finished "${title}"`;
+  }
+  const transitionedToReopened =
+    (existing.completedAt !== null && updated.completedAt === null) ||
+    (prevStatusGroup === "canceled" &&
+      nextStatusGroup !== "canceled" &&
+      nextStatusGroup !== "done");
+  if (transitionedToReopened) {
+    return `Reopened "${title}"`;
+  }
+  if (spaceChanged) {
+    if (updated.spaceId !== null) {
+      const destSpace = ctx.getSpace(updated.spaceId);
+      if (destSpace) return `Moved "${title}" to ${destSpace.name}`;
+    }
+    return `Moved "${title}" to No Space`;
+  }
+  if ("scheduledFor" in patchAfter && updated.scheduledFor !== null) {
+    return `Planned "${title}" for ${formatHumanDateKey(updated.scheduledFor, todayKey)}`;
+  }
+  if ("waitingOn" in patchAfter && updated.waitingOn === "date" && updated.scheduledFor === null) {
+    return `Put off "${title}" to Later`;
+  }
+  if ("title" in patchAfter) {
+    return `Renamed "${title}"`;
+  }
+  if ("description" in patchAfter) {
+    return `Changed the notes of "${title}"`;
+  }
+  return `Changed "${title}"`;
+}
+
 export function updateItem(
   ctx: CoreContext,
   id: string,
@@ -2033,7 +2106,21 @@ function updateItemInternal(
       action: "item.updated",
       entityType: "item",
       entityId: id,
-      summary: effectiveOptions.eventSummary ?? `Updated "${updated.title}"`,
+      summary:
+        effectiveOptions.eventSummary ??
+        describeItemUpdateSummary(ctx, {
+          existing,
+          updated,
+          patchAfter,
+          prevStatusGroup,
+          nextStatusGroup,
+          transitionedToArchived,
+          transitionedToUnarchived,
+          transitionedToCanceled,
+          transitionedToDone,
+          spaceChanged,
+          todayKey,
+        }),
       patchBefore,
       patchAfter,
     });

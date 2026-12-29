@@ -2125,6 +2125,18 @@ export const BatchCommentSummarySchema = z.object({
 });
 export type BatchCommentSummary = z.infer<typeof BatchCommentSummarySchema>;
 
+export const BatchEventEntrySchema = EventLogEntrySchema.extend({
+  /** Human-readable field diffs (same as History). */
+  changes: z.array(FieldChangeSchema).optional(),
+  /** Parent item title when this entry is about a subtask. */
+  parentTitle: z.string().nullable().optional(),
+  /** Live Space ID for entities like pages so clicking opens them in the right Space. */
+  spaceId: z.string().nullable().optional(),
+  /** Active undo event ID when this change is currently undone, enabling single-change Redo. */
+  undoEventId: z.string().nullable().optional(),
+});
+export type BatchEventEntry = z.infer<typeof BatchEventEntrySchema>;
+
 export const AgentBatchSummarySchema = z.object({
   batchId: z.string(),
   actorType: ActorTypeSchema,
@@ -2137,7 +2149,7 @@ export const AgentBatchSummarySchema = z.object({
   summary: z.string(),
   firstCreatedAt: z.string(),
   lastCreatedAt: z.string(),
-  events: z.array(EventLogEntrySchema),
+  events: z.array(BatchEventEntrySchema),
   undoPreview: UndoBatchPreviewSchema.optional(),
   /** Comments written by an agent on items it finished in the same batch, shown under What agents did. */
   comments: z.array(BatchCommentSummarySchema).optional(),
@@ -2587,6 +2599,8 @@ export const ListEventsQuerySchema = z.object({
   afterSeq: z.coerce.number().int().min(0).optional(),
   actorType: ActorTypeSchema.optional(),
   entityType: z.string().trim().min(1).max(40).optional(),
+  threadId: z.string().trim().min(1).max(120).optional(),
+  batchId: z.string().trim().min(1).max(120).optional(),
   q: z.string().trim().max(120).optional(),
 });
 
