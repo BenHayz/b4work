@@ -975,12 +975,13 @@ function findItemsDetachedWithProjectDelete(
 
   const rows = ctx.conn.db
     .prepare(
-      `SELECT entity_id, patch_before_json, patch_after_json
+      `SELECT seq, entity_id, patch_before_json, patch_after_json
        FROM event_log
-       WHERE batch_id = ? AND entity_type = 'item' AND action = 'item.updated'
+       WHERE batch_id = ? AND entity_type = 'item' AND action IN ('item.updated', 'event.undone')
        ORDER BY seq ASC`,
     )
     .all(deleteBatchId) as Array<{
+    seq: number;
     entity_id: string;
     patch_before_json: string | null;
     patch_after_json: string | null;
@@ -989,7 +990,7 @@ function findItemsDetachedWithProjectDelete(
   const itemIds: string[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    if (seen.has(row.entity_id)) continue;
+    if (seen.has(row.entity_id) || isUndone(ctx, row.seq)) continue;
     const before = row.patch_before_json
       ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
       : null;
@@ -1019,12 +1020,13 @@ function findItemsDetachedWithCycleDelete(
 
   const rows = ctx.conn.db
     .prepare(
-      `SELECT entity_id, patch_before_json, patch_after_json
+      `SELECT seq, entity_id, patch_before_json, patch_after_json
        FROM event_log
-       WHERE batch_id = ? AND entity_type = 'item' AND action = 'item.updated'
+       WHERE batch_id = ? AND entity_type = 'item' AND action IN ('item.updated', 'event.undone')
        ORDER BY seq ASC`,
     )
     .all(deleteBatchId) as Array<{
+    seq: number;
     entity_id: string;
     patch_before_json: string | null;
     patch_after_json: string | null;
@@ -1033,7 +1035,7 @@ function findItemsDetachedWithCycleDelete(
   const itemIds: string[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
-    if (seen.has(row.entity_id)) continue;
+    if (seen.has(row.entity_id) || isUndone(ctx, row.seq)) continue;
     const before = row.patch_before_json
       ? safeJsonParse<Record<string, unknown> | null>(row.patch_before_json, null)
       : null;
