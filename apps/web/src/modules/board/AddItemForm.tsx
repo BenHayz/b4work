@@ -42,7 +42,10 @@ export function AddItemForm(props: {
   const openProjects = (props.entry.projects ?? []).filter(
     (entry) => entry.archivedAt === null && isOpenProjectStatus(entry.status),
   );
-  const resolvedProjectId = project?.id ?? (pickedProjectId || undefined);
+  const validPickedProjectId = openProjects.some((entry) => entry.id === pickedProjectId)
+    ? pickedProjectId
+    : "";
+  const resolvedProjectId = project?.id ?? (validPickedProjectId || undefined);
   const typed = text.trim();
   const parsed = parseQuickCapture(typed, todayKey, [], props.labels, {
     allowAgent: props.agentsEnabled,
@@ -80,7 +83,7 @@ export function AddItemForm(props: {
           searchPlaceholder="Filter projects…"
           variant="form"
           align="right"
-          value={pickedProjectId}
+          value={validPickedProjectId}
           options={[
             { value: "", label: "No project" },
             ...openProjects.map((entry) => ({

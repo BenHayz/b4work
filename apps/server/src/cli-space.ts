@@ -86,10 +86,11 @@ export function runProjectsCommand(args: ProjectsCommandArgs): Promise<number> {
       const { spaces } = await api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces");
       const spaceId = findSpaceId(spaces, args.space);
       const spaceName = spaces.find(({ space }) => space.id === spaceId)?.space.name ?? args.space;
-      const { projects } = await api.get<{ projects: ProjectWithProgress[] }>(
+      const { projects: rawProjects } = await api.get<{ projects: ProjectWithProgress[] }>(
         `/api/spaces/${spaceId}/projects`,
         { includeArchived: args.includeAll ? "true" : undefined },
       );
+      const projects = args.sort ? sortSpaceProjects(rawProjects, args.sort) : rawProjects;
       const todayKey = getLocalDateKey(new Date());
       if (args.json) {
         return toJson({ source: api.source, spaceId, projects });
@@ -125,6 +126,33 @@ export function runProjectsCommand(args: ProjectsCommandArgs): Promise<number> {
       return toJson({ source: api.source, dateKey: response.dateKey, projects: sorted });
     }
     return describeProjectsList(sorted, response.dateKey, Boolean(args.includeAll));
+  });
+}
+
+function sortSpaceProjects(
+  projects: readonly ProjectWithProgress[],
+  sortBy: ProjectsSortBy,
+): ProjectWithProgress[] {
+  const list = [...projects];
+  const indexById = new Map(projects.map((p, idx) => [p.project.id, idx]));
+  if (sortBy === "name") {
+    return list.sort((a, b) => a.project.name.localeCompare(b.project.name));
+  }
+  if (sortBy === "activity") {
+    return list.sort((a, b) => {
+      const aTs = a.project.updatedAt ?? "";
+      const bTs = b.project.updatedAt ?? "";
+      if (aTs !== bTs) return aTs.localeCompare(bTs);
+      return (indexById.get(a.project.id) ?? 0) - (indexById.get(b.project.id) ?? 0);
+    });
+  }
+  return list.sort((a, b) => {
+    const aTarget = a.project.targetDate;
+    const bTarget = b.project.targetDate;
+    if (aTarget && bTarget && aTarget !== bTarget) return aTarget.localeCompare(bTarget);
+    if (aTarget && !bTarget) return -1;
+    if (!aTarget && bTarget) return 1;
+    return (indexById.get(a.project.id) ?? 0) - (indexById.get(b.project.id) ?? 0);
   });
 }
 

@@ -280,7 +280,12 @@ function passesSpaceOwnershipCheck(
   }
 
   switch (proposal.commandId) {
-    case "items.create":
+    case "items.create": {
+      return (
+        payload.spaceId === order.spaceId ||
+        (payload.spaceId === undefined && proposal.spaceId === order.spaceId)
+      );
+    }
     case "pages.create": {
       return payload.spaceId === order.spaceId;
     }

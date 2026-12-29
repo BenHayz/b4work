@@ -384,9 +384,11 @@ function buildItemFilterClauses(
     }
   }
   if (filter.projectId !== undefined) {
+    const effectiveProjectSql =
+      "CASE WHEN parent.id IS NOT NULL AND parent.deleted_at IS NULL THEN COALESCE(i.project_id, parent.project_id) ELSE i.project_id END";
     if (filter.projectId === null) {
       clauses.push(
-        "NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = i.project_id AND p.deleted_at IS NULL)",
+        `NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = ${effectiveProjectSql} AND p.deleted_at IS NULL)`,
       );
     } else {
       const projectChoices = toDistinctList(filter.projectId);
@@ -403,11 +405,11 @@ function buildItemFilterClauses(
         }
         if (wantsNone) {
           orParts.push(
-            "NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = i.project_id AND p.deleted_at IS NULL)",
+            `NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = ${effectiveProjectSql} AND p.deleted_at IS NULL)`,
           );
         }
         if (concreteIds.length > 0) {
-          orParts.push(`i.project_id IN (${placeholders(concreteIds)})`);
+          orParts.push(`${effectiveProjectSql} IN (${placeholders(concreteIds)})`);
           params.push(...concreteIds);
         }
         if (orParts.length > 0) {
@@ -824,7 +826,7 @@ export function countItemGroups(
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN items parent ON parent.id = i.parent_id
        LEFT JOIN cycles cyc ON cyc.id = i.cycle_id AND cyc.deleted_at IS NULL
-       LEFT JOIN projects proj ON proj.id = i.project_id AND proj.deleted_at IS NULL
+       LEFT JOIN projects proj ON proj.id = (CASE WHEN parent.id IS NOT NULL AND parent.deleted_at IS NULL THEN COALESCE(i.project_id, parent.project_id) ELSE i.project_id END) AND proj.deleted_at IS NULL
        ${where}
        GROUP BY 1, 2, 3, 4, 5, 6, 7`,
     )
@@ -1229,6 +1231,11 @@ function createItemInternal(
       resolvedProject = ctx.getProject(input.projectId);
       if (resolvedProject && options.actor?.type === "agent" && !options.humanApproved) {
         ctx.assertAgentsAllowedForAgent(resolvedProject.spaceId);
+      }
+    } else if (input.projectId === undefined && parentForSpace?.projectId) {
+      const inheritedProject = ctx.getProject(parentForSpace.projectId);
+      if (inheritedProject && inheritedProject.spaceId === parentForSpace.spaceId) {
+        resolvedProject = inheritedProject;
       }
     }
     const spaceId =
@@ -2122,10 +2129,23 @@ function updateItemInternal(
       nextStatusGroup !== "done" &&
       (transitionedToCanceled || transitionedToArchived);
 
-    // Clear projectId automatically if item moves to another Space unless explicitly reassigned.
+    // Clear projectId automatically if item moves to another Space unless explicitly reassigned,
+    // and inherit the new parent's projectId when re-parenting without an explicit projectId.
     const existingProjectId = existing.projectId ?? null;
-    const nextProjectId =
+    let nextProjectId =
       patch.projectId !== undefined ? patch.projectId : spaceChanged ? null : existingProjectId;
+    if (
+      !cascade.fromParent &&
+      patch.projectId === undefined &&
+      patch.parentId !== undefined &&
+      patch.parentId !== null &&
+      patch.parentId !== existing.parentId
+    ) {
+      const nextParent = getItem(ctx, patch.parentId);
+      if (nextParent && nextParent.spaceId === nextSpaceId) {
+        nextProjectId = nextParent.projectId ?? null;
+      }
+    }
     if (
       patch.projectId !== undefined &&
       nextProjectId !== null &&
@@ -2494,9 +2514,11 @@ function updateItemInternal(
     }
 
     // Identify subtask cascades BEFORE recording parent event so parent + subtasks share one undoable batchId
+    const projectChanged = nextProjectId !== existingProjectId;
     const needsDescendants =
       !cascade.fromParent &&
       (spaceChanged ||
+        projectChanged ||
         transitionedToArchived ||
         transitionedToUnarchived ||
         transitionedToCanceled ||
@@ -2505,6 +2527,10 @@ function updateItemInternal(
     const moveSubtasks = spaceChanged
       ? descendants.filter((sub) => sub.spaceId !== nextSpaceId)
       : [];
+    const syncProjectSubtasks =
+      !spaceChanged && projectChanged
+        ? descendants.filter((sub) => (sub.projectId ?? null) !== nextProjectId)
+        : [];
     const archiveSubtasks = transitionedToArchived
       ? descendants.filter((sub) => sub.archivedAt === null && isItemOpen(ctx, sub))
       : [];
@@ -2530,6 +2556,7 @@ function updateItemInternal(
 
     const willCascadeSubtasks =
       moveSubtasks.length > 0 ||
+      syncProjectSubtasks.length > 0 ||
       archiveSubtasks.length > 0 ||
       unarchiveSubtasks.length > 0 ||
       cancelSubtasks.length > 0;
@@ -2651,7 +2678,10 @@ function updateItemInternal(
           const res = updateItemInternal(
             ctx,
             sub.id,
-            { spaceId: nextSpaceId },
+            {
+              spaceId: nextSpaceId,
+              ...(nextProjectId !== null ? { projectId: nextProjectId } : {}),
+            },
             { ...childOpts, itemEffects: subEffects },
             { fromParent: true },
           );
@@ -2659,6 +2689,18 @@ function updateItemInternal(
           if (options.itemEffects) {
             mergeItemMoveEffects(options.itemEffects, subEffects);
           }
+        }
+      }
+
+      if (syncProjectSubtasks.length > 0) {
+        for (const sub of syncProjectSubtasks) {
+          const curSub = getItem(ctx, sub.id);
+          if (!curSub || (curSub.projectId ?? null) === nextProjectId) continue;
+          const prevVersion = curSub.version;
+          const res = updateItemInternal(ctx, curSub.id, { projectId: nextProjectId }, childOpts, {
+            fromParent: true,
+          });
+          if (res.version !== prevVersion) changedSubtaskIds.add(curSub.id);
         }
       }
 
@@ -3482,7 +3524,11 @@ function spawnNextRecurringOccurrence(
       const nextSubScheduledFor =
         sub.scheduledFor !== null ? shiftDateKey(sub.scheduledFor, deltaDays) : null;
       const nextSubDueAt = sub.dueAt !== null ? shiftIsoByDays(sub.dueAt, deltaDays) : null;
-      const nextSubProjectId = resolveCarriedProjectId(ctx, completedItem.spaceId, sub.projectId);
+      const nextSubProjectId = resolveCarriedProjectId(
+        ctx,
+        completedItem.spaceId,
+        sub.projectId ?? completedItem.projectId,
+      );
       const nextSubCycleId = resolveCarriedCycleId(
         ctx,
         completedItem.spaceId,
@@ -4049,11 +4095,28 @@ function archiveDoneCutoffs(dateKey: string) {
 
 export function previewArchiveDoneItems(
   ctx: CoreContext,
-  input: { spaceId: string; statusId: string; dateKey?: string },
+  input: { spaceId: string; statusId: string; projectId?: string; dateKey?: string },
 ): ArchiveDoneItemsPreview {
   const status = assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
+  let scopedProjectId: string | null = null;
+  if (input.projectId) {
+    const project = ctx.getProject(input.projectId);
+    if (!project || project.spaceId !== input.spaceId) {
+      throw new B4WorkError("NOT_FOUND", `Project not found in Space: ${input.projectId}`);
+    }
+    scopedProjectId = project.id;
+  }
   const dateKey = input.dateKey ?? ctx.todayDateKey();
   const cutoffs = archiveDoneCutoffs(dateKey);
+  const projectClause = scopedProjectId ? "AND i.project_id = ?" : "";
+  const queryParams: string[] = [
+    startOfDay(cutoffs.week),
+    startOfDay(cutoffs.month),
+    startOfDay(cutoffs.three_months),
+    input.spaceId,
+    input.statusId,
+    ...(scopedProjectId ? [scopedProjectId] : []),
+  ];
   const row = ctx.conn.db
     .prepare(
       `SELECT
@@ -4067,15 +4130,10 @@ export function previewArchiveDoneItems(
          AND i.archived_at IS NULL
          AND i.space_id = ?
          AND i.status_id = ?
+         ${projectClause}
          AND ${IS_TOP_LEVEL_SQL}`,
     )
-    .get(
-      startOfDay(cutoffs.week),
-      startOfDay(cutoffs.month),
-      startOfDay(cutoffs.three_months),
-      input.spaceId,
-      input.statusId,
-    ) as {
+    .get(...queryParams) as {
     allCount: number;
     weekCount: number;
     monthCount: number;
@@ -4086,6 +4144,7 @@ export function previewArchiveDoneItems(
     spaceId: input.spaceId,
     statusId: status.id,
     statusName: status.name,
+    ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
     dateKey,
     counts: {
       week: row.weekCount,
@@ -4108,10 +4167,25 @@ export function archiveDoneItems(
   }
   return ctx.conn.transaction(() => {
     assertDoneStatusInSpace(ctx, input.spaceId, input.statusId);
+    let scopedProjectId: string | null = null;
+    if (input.projectId) {
+      const project = ctx.getProject(input.projectId);
+      if (!project || project.spaceId !== input.spaceId) {
+        throw new B4WorkError("NOT_FOUND", `Project not found in Space: ${input.projectId}`);
+      }
+      scopedProjectId = project.id;
+    }
     const dateKey = input.dateKey ?? ctx.todayDateKey();
     const cutoffs = archiveDoneCutoffs(dateKey);
     const cutoffDateKey = input.olderThan === "all" ? null : cutoffs[input.olderThan];
     const cutoffIso = cutoffDateKey ? startOfDay(cutoffDateKey) : null;
+    const projectClause = scopedProjectId ? "AND i.project_id = ?" : "";
+    const queryParams: string[] = [
+      input.spaceId,
+      input.statusId,
+      ...(scopedProjectId ? [scopedProjectId] : []),
+      ...(cutoffIso ? [cutoffIso] : []),
+    ];
 
     const rows = ctx.conn.db
       .prepare(
@@ -4122,15 +4196,12 @@ export function archiveDoneItems(
            AND i.archived_at IS NULL
            AND i.space_id = ?
            AND i.status_id = ?
+           ${projectClause}
            AND ${IS_TOP_LEVEL_SQL}
            ${cutoffIso ? "AND i.completed_at IS NOT NULL AND i.completed_at < ?" : ""}
          ORDER BY i.completed_at ASC, i.id ASC`,
       )
-      .all(
-        ...(cutoffIso
-          ? [input.spaceId, input.statusId, cutoffIso]
-          : [input.spaceId, input.statusId]),
-      ) as Array<{ id: string; title: string; version: number }>;
+      .all(...queryParams) as Array<{ id: string; title: string; version: number }>;
 
     if (rows.length === 0) {
       return { batchId: "", archivedCount: 0 };

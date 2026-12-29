@@ -392,4 +392,147 @@ describe("Space Projects across HTTP API, Agent permissions, MCP, and CLI", () =
       await ws.close();
     }
   });
+
+  it("covers PR #235 API/MCP/CLI audit fixes: reorder shape, MCP archive proposal in change-tier Space, CLI --done/--status/--sort, and 100-char cap", async () => {
+    const { space: workshop } = core.createSpace({
+      name: "Workshop",
+      template: "life_area",
+    });
+    const p1 = core.createProject({
+      spaceId: workshop.id,
+      name: "Beta Project",
+      targetDate: "2027-03-01",
+    });
+    const p2 = core.createProject({
+      spaceId: workshop.id,
+      name: "Alpha Project",
+      targetDate: "2027-01-15",
+    });
+
+    // #8: POST /api/spaces/:spaceId/projects/reorder returns { projects: Project[] } (not double-wrapped)
+    const reorderRes = await req(
+      HUMAN_TOKEN,
+      "POST",
+      `/api/spaces/${workshop.id}/projects/reorder`,
+      {
+        ids: [p2.id, p1.id],
+      },
+    );
+    expect(reorderRes.status).toBe(200);
+    const reorderBody = (await reorderRes.json()) as { projects: Array<{ id: string }> };
+    expect(Array.isArray(reorderBody.projects)).toBe(true);
+    expect(reorderBody.projects.map((p) => p.id)).toEqual([p2.id, p1.id]);
+
+    // #7: b4work_update_project({ archived: true }) queues an approval in a "change"-tier Space (not 403)
+    core.setModuleConfig("agents", { globalMode: "enabled" });
+    const agent = await connectAgent(await openDataFile(core));
+    try {
+      const archResult = (await agent.use("update_project", {
+        project: "Alpha Project",
+        archived: true,
+      })) as { id: string; status: string; message: string };
+      expect(archResult.status).toBe("waiting");
+      expect(archResult.message).toContain("approval");
+      expect(core.getProject(p2.id)?.archivedAt).toBeNull();
+
+      // #15a: 101-char project name is rejected cleanly by MCP schema (aligned with 100-char contract)
+      await expect(
+        agent.use("create_project", {
+          space: "Workshop",
+          name: "x".repeat(101),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      await agent.close();
+    }
+
+    // #9 & #15c: CLI `b4work list --done` with >50 open items, custom done `--status`, and `b4work projects --space --sort`
+    const ws = await openCliWorkspace({ isRunning: true });
+    try {
+      const { space: cliSpace, statuses: cliStatuses } = ws.core.createSpace({
+        name: "Workshop",
+        template: "life_area",
+      });
+      const cliTodo = cliStatuses.find((s) => s.group === "todo");
+      const cliShipped = ws.core.createStatus({
+        spaceId: cliSpace.id,
+        name: "Shipped",
+        group: "done",
+      });
+      for (let i = 0; i < 55; i += 1) {
+        ws.core.createItem({
+          spaceId: cliSpace.id,
+          statusId: cliTodo?.id ?? null,
+          title: `Open task ${i}`,
+        });
+      }
+      ws.core.createItem({
+        spaceId: cliSpace.id,
+        statusId: cliShipped.id,
+        title: "Finished flagship",
+      });
+
+      const listDone = await ws.run(runListCommand, { space: "Workshop", done: true, json: true });
+      expect(listDone.code).toBe(0);
+      const doneJson = JSON.parse(listDone.out) as {
+        total: number;
+        items: Array<{ title: string }>;
+      };
+      expect(doneJson.total).toBe(1);
+      expect(doneJson.items.map((i) => i.title)).toEqual(["Finished flagship"]);
+
+      const listCustomDone = await ws.run(runListCommand, {
+        space: "Workshop",
+        status: "Shipped",
+        json: true,
+      });
+      expect(listCustomDone.code).toBe(0);
+      const customJson = JSON.parse(listCustomDone.out) as {
+        total: number;
+        items: Array<{ title: string }>;
+      };
+      expect(customJson.total).toBe(1);
+      expect(customJson.items.map((i) => i.title)).toEqual(["Finished flagship"]);
+
+      ws.core.createProject({
+        spaceId: cliSpace.id,
+        name: "Zebra Initiative",
+        targetDate: "2027-01-10",
+      });
+      ws.core.createProject({
+        spaceId: cliSpace.id,
+        name: "Alpha Initiative",
+        targetDate: "2027-05-10",
+      });
+      const byName = await ws.run(runProjectsCommand, {
+        space: "Workshop",
+        sort: "name",
+        json: true,
+      });
+      expect(byName.code).toBe(0);
+      const byNameJson = JSON.parse(byName.out) as {
+        projects: Array<{ project: { name: string } }>;
+      };
+      expect(byNameJson.projects.map((p) => p.project.name)).toEqual([
+        "Alpha Initiative",
+        "Zebra Initiative",
+      ]);
+
+      const byTarget = await ws.run(runProjectsCommand, {
+        space: "Workshop",
+        sort: "target",
+        json: true,
+      });
+      expect(byTarget.code).toBe(0);
+      const byTargetJson = JSON.parse(byTarget.out) as {
+        projects: Array<{ project: { name: string } }>;
+      };
+      expect(byTargetJson.projects.map((p) => p.project.name)).toEqual([
+        "Zebra Initiative",
+        "Alpha Initiative",
+      ]);
+    } finally {
+      await ws.close();
+    }
+  });
 });

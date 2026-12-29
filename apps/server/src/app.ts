@@ -1530,8 +1530,9 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
       const access = core.getAgentAccess();
       const needsApproval =
-        !isAgentAskFreeCommand(commandId, parsed) &&
-        [...touched].some((spaceId) => access.requiresApprovalFor(spaceId));
+        (commandId === "projects.update" && parsed.archivedAt !== undefined) ||
+        (!isAgentAskFreeCommand(commandId, parsed) &&
+          [...touched].some((spaceId) => access.requiresApprovalFor(spaceId)));
 
       if (needsApproval) {
         const { parsed: validatedPayload, targetSpaceId } = commands.validateProposalCommand(
@@ -1818,12 +1819,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.post("/api/spaces/:spaceId/projects/reorder", async (c) => {
     const spaceId = c.req.param("spaceId");
     const body = (await readJsonBody(c.req.raw)) as Record<string, unknown>;
-    const projects = commands.execute(
+    const result = commands.execute(
       "projects.reorder",
       { ...body, spaceId },
       resolveMutationOptions(c.req.raw),
     );
-    return c.json({ projects });
+    return c.json(result);
   });
 
   app.patch("/api/projects/:id", async (c) => {
@@ -1974,9 +1975,10 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       .string()
       .min(1)
       .parse(c.req.query("statusId") ?? "");
+    const projectId = c.req.query("projectId") || undefined;
     const rawDate = c.req.query("date");
     const dateKey = rawDate ? DateKeySchema.parse(rawDate) : undefined;
-    return c.json(core.previewArchiveDoneItems({ spaceId, statusId, dateKey }));
+    return c.json(core.previewArchiveDoneItems({ spaceId, statusId, projectId, dateKey }));
   });
 
   app.post("/api/spaces/:spaceId/archive-done", async (c) => {

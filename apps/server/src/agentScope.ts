@@ -97,6 +97,13 @@ export function canAgentSeeSmartView(
       return false;
     }
   }
+  for (const projectId of view.filter.projectIds ?? []) {
+    if (projectId === "none" || projectId === "null") continue;
+    const project = core.getProject(projectId);
+    if (project && !access.canAccessSpace(project.spaceId)) {
+      return false;
+    }
+  }
   return true;
 }
 

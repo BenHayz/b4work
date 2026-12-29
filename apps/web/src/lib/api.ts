@@ -1069,9 +1069,15 @@ export const api = {
       body: JSON.stringify({ action: "delete", ...input }),
     }),
 
-  previewArchiveDoneItems: (spaceId: string, statusId: string, dateKey?: string) => {
+  previewArchiveDoneItems: (
+    spaceId: string,
+    statusId: string,
+    dateKey?: string,
+    projectId?: string,
+  ) => {
     const qs = new URLSearchParams({ statusId });
     if (dateKey) qs.set("date", dateKey);
+    if (projectId) qs.set("projectId", projectId);
     return apiFetch<ArchiveDoneItemsPreview>(
       `/api/spaces/${encodeURIComponent(spaceId)}/archive-done/preview?${qs.toString()}`,
     );

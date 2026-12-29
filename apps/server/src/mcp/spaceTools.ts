@@ -807,7 +807,7 @@ export const createProject = defineTool({
   effect: "adds",
   input: {
     space: name().describe("Space that owns the project"),
-    name: line(120),
+    name: line(100),
     description: z.string().max(2000).transform(cleanText).optional(),
     status: projectStatus().optional(),
     targetDate: day().optional().describe("Optional target date, YYYY-MM-DD"),
@@ -841,7 +841,7 @@ export const updateProject = defineTool({
     space: name()
       .optional()
       .describe("Space name when several Spaces have a project with this name"),
-    name: line(120).optional(),
+    name: line(100).optional(),
     description: z.string().max(2000).transform(cleanText).optional(),
     status: projectStatus().optional(),
     targetDate: day().nullable().optional().describe("Target date (YYYY-MM-DD), or null to clear"),

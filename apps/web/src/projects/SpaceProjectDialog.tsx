@@ -114,7 +114,20 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
         id={formId}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!name.trim() || save.isPending) return;
+          const trimmedName = name.trim();
+          const trimmedDesc = description.trim();
+          if (!trimmedName || save.isPending) return;
+          if (
+            project &&
+            trimmedName === project.name &&
+            trimmedDesc === project.description &&
+            status === project.status &&
+            color === project.color &&
+            targetDate === project.targetDate
+          ) {
+            props.onClose();
+            return;
+          }
           save.mutate();
         }}
         className="space-y-4 text-xs text-ink-secondary"
@@ -127,7 +140,7 @@ export function SpaceProjectDialog(props: SpaceProjectDialogProps) {
             id={nameId}
             required
             dir="auto"
-            maxLength={120}
+            maxLength={100}
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder="e.g. Website launch"

@@ -641,6 +641,15 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
       includeCompleted: false,
     },
   });
+  const closedProjectView = core.createSmartView({
+    name: `Closed ${CANARY} Project View`,
+    filter: {
+      projectIds: [closedProject.id],
+      blockedState: "all",
+      dueWindow: "any",
+      includeCompleted: false,
+    },
+  });
   const personalView = core.createSmartView({
     name: `Personal ${PERSONAL_CANARY} No-Space View`,
     filter: {
@@ -674,6 +683,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
   core.togglePin({ entityType: "page", id: closedPage.id });
   core.togglePin({ entityType: "smart_view", id: closedSpaceView.id });
   core.togglePin({ entityType: "smart_view", id: closedLabelView.id });
+  core.togglePin({ entityType: "smart_view", id: closedProjectView.id });
   core.togglePin({ entityType: "item", id: personalItem.id });
   core.togglePin({ entityType: "page", id: personalPage.id });
   core.togglePin({ entityType: "smart_view", id: personalView.id });
@@ -866,6 +876,7 @@ function seedCanaryWorkspace(tempDir: string, nowRef: { current: Date }) {
     openView,
     closedSpaceView,
     closedLabelView,
+    closedProjectView,
     mixedSpaceView,
     personalView,
     crossSpaceView,
@@ -1109,6 +1120,7 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
         { path: `/api/smart-views/${env.crossSpaceView.id}/items?date=2026-12-24` },
         { path: `/api/smart-views/${env.closedSpaceView.id}/items`, expectClosedRefusal: true },
         { path: `/api/smart-views/${env.closedLabelView.id}/items`, expectClosedRefusal: true },
+        { path: `/api/smart-views/${env.closedProjectView.id}/items`, expectClosedRefusal: true },
         { path: `/api/smart-views/${env.mixedSpaceView.id}/items`, expectClosedRefusal: true },
         {
           path: `/api/smart-views/${env.personalView.id}/items`,
@@ -1600,6 +1612,15 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
           expectedError: closedErr,
         },
         {
+          name: "items.bulk_update Open with Closed patch.parentId",
+          method: "POST",
+          path: "/api/commands/items.bulk_update",
+          commandId: "items.bulk_update",
+          routeKey: "POST /api/commands/:commandId",
+          body: { ids: [env.openItem.id], patch: { parentId: env.closedItem.id } },
+          expectedError: closedErr,
+        },
+        {
           name: "items.duplicate Closed item",
           method: "POST",
           path: "/api/commands/items.duplicate",
@@ -1944,6 +1965,19 @@ describe("closed-Space & per-Space agent isolation (issue #123)", () => {
             commandId: "projects.delete",
             title: "Delete closed project",
             payload: { id: env.closedProject.id },
+          },
+          expectedError: closedErr,
+        },
+        {
+          name: "propose items.bulk_update Open with Closed patch.parentId",
+          method: "POST",
+          path: "/api/proposals",
+          routeKey: "POST /api/proposals",
+          body: {
+            spaceId: env.open.id,
+            commandId: "items.bulk_update",
+            title: "Attach open item to closed parent",
+            payload: { ids: [env.openItem.id], patch: { parentId: env.closedItem.id } },
           },
           expectedError: closedErr,
         },

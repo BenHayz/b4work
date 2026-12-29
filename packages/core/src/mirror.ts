@@ -57,8 +57,8 @@ interface MirrorManifestEntry {
   entityType: "page" | "item";
   dbVersion: number;
   sha256: string;
-  /** v2 adds due_at & waiting_note; v3 adds estimate_min & day_slot; v4 adds b4work_links; omitted on older manifests so upgrades never wipe newer fields! */
-  fmVersion?: 2 | 3 | 4;
+  /** v2 adds due_at & waiting_note; v3 adds estimate_min & day_slot; v4 adds b4work_links; v5 adds b4work_project; omitted on older manifests so upgrades never wipe newer fields! */
+  fmVersion?: 2 | 3 | 4 | 5;
 }
 
 interface MirrorManifest {
@@ -1239,7 +1239,7 @@ export function exportVaultMirror(
         entityType,
         dbVersion,
         sha256: finalHash,
-        fmVersion: 4,
+        fmVersion: 5,
       };
       stateUpserts.push({
         entityType,
@@ -2146,6 +2146,15 @@ export function importVaultMirror(
             metaChanged = true;
           }
         }
+      } else if (
+        !metaError &&
+        !("b4work_project" in parsed.meta) &&
+        existing.spaceId &&
+        (existing.projectId ?? null) !== null &&
+        (prevManifestEntry?.fmVersion ?? 0) >= 5
+      ) {
+        itemPatch.projectId = null;
+        metaChanged = true;
       }
 
       if (!metaError && "b4work_labels" in parsed.meta) {
@@ -2544,7 +2553,7 @@ export function importVaultMirror(
         entityType: "page",
         dbVersion: rec.page.version,
         sha256: stampedHash,
-        fmVersion: 4,
+        fmVersion: 5,
       };
       stateUpserts.push({
         entityType: "page",
@@ -2599,7 +2608,7 @@ export function importVaultMirror(
         entityType: "item",
         dbVersion: rec.item.version,
         sha256: stampedHash,
-        fmVersion: 4,
+        fmVersion: 5,
       };
       stateUpserts.push({
         entityType: "item",

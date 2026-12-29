@@ -156,7 +156,8 @@ const ITEM_COLUMNS = `i.id, i.space_id, i.parent_id, ${ITEM_PARENT_TITLE_SQL}, i
   s.archived_at AS space_archived_at,
   st."group" AS status_group, i.priority, i.waiting_on, i.scheduled_for, i.due_at, i.updated_at`;
 const ITEM_JOINS = `LEFT JOIN spaces s ON s.id = i.space_id
-  LEFT JOIN statuses st ON st.id = i.status_id`;
+  LEFT JOIN statuses st ON st.id = i.status_id
+  LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL`;
 /** Words in the title count for more, and so does what is still to do. Lower comes first. */
 const ITEM_RANK = `bm25(items_fts, 10, 1) *
   CASE WHEN i.archived_at IS NOT NULL OR s.archived_at IS NOT NULL THEN 0.25 WHEN ${IS_OPEN_SQL} THEN 1 ELSE 0.5 END`;
@@ -965,11 +966,13 @@ function whereItems(
     const vals: string[] = [];
     if (wantsNone) {
       orParts.push(
-        "NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = i.project_id AND p.deleted_at IS NULL)",
+        "NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = COALESCE(i.project_id, parent.project_id) AND p.deleted_at IS NULL)",
       );
     }
     if (concrete.length > 0) {
-      orParts.push(`i.project_id IN (${concrete.map(() => "?").join(", ")})`);
+      orParts.push(
+        `COALESCE(i.project_id, parent.project_id) IN (${concrete.map(() => "?").join(", ")})`,
+      );
       vals.push(...concrete);
     }
     if (orParts.length > 0) {

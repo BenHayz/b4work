@@ -1023,6 +1023,7 @@ export class B4WorkCore {
   previewArchiveDoneItems(input: {
     spaceId: string;
     statusId: string;
+    projectId?: string;
     dateKey?: string;
   }): ArchiveDoneItemsPreview {
     return itemsDomain.previewArchiveDoneItems(this.ctx, input);

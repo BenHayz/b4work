@@ -251,6 +251,7 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
 
     let statusIdParam: string | undefined;
     let statusGroupParam: string | undefined;
+    let statusIncludesClosed = false;
     if (args.status !== undefined) {
       const wanted = args.status.trim();
       const kind = STATUS_KINDS.find((k) => isNamed(k.group, wanted) || isNamed(k.name, wanted));
@@ -268,14 +269,23 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
           );
         }
         statusIdParam = matched.map((s) => s.id).join(",");
+        if (matched.some((s) => s.group === "done" || s.group === "canceled")) {
+          statusIncludesClosed = true;
+        }
       }
     }
 
+    if (args.done && !statusIdParam && !statusGroupParam) {
+      statusGroupParam = "done";
+    }
+
     const priorityParam = args.priority ? parsePriority(args.priority) : undefined;
-    const includeCompleted =
-      args.done || args.all || statusGroupParam === "done" || statusGroupParam === "canceled"
-        ? "true"
-        : "false";
+    const onlyClosed =
+      Boolean(args.done) ||
+      statusIncludesClosed ||
+      statusGroupParam === "done" ||
+      statusGroupParam === "canceled";
+    const includeCompleted = onlyClosed || args.all ? "true" : "false";
 
     const response = await api.get<{
       items: Item[];
@@ -291,18 +301,20 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
       priority: priorityParam,
       waitingOn: args.waitingOn,
       includeCompleted,
-      openFirst: "true",
+      ...(onlyClosed ? {} : { openFirst: "true" }),
       limit: String(args.limit ?? 50),
     });
 
-    const items = args.done
-      ? response.items.filter((item) => item.completedAt !== null)
-      : response.items;
+    const items =
+      args.done && statusIdParam
+        ? response.items.filter((item) => item.completedAt !== null)
+        : response.items;
+    const totalCount = args.done && statusIdParam ? items.length : response.total;
 
     if (args.json) {
       return toJson({
         source: api.source,
-        total: args.done ? items.length : response.total,
+        total: totalCount,
         items,
       });
     }
@@ -314,8 +326,8 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
     ].filter((part): part is string => Boolean(part));
     const heading =
       scopeParts.length > 0
-        ? `Items in ${scopeParts.join(" / ")} (${args.done ? items.length : response.total})`
-        : `Items (${args.done ? items.length : response.total})`;
+        ? `Items in ${scopeParts.join(" / ")} (${totalCount})`
+        : `Items (${totalCount})`;
     if (items.length === 0) {
       return `${heading}\n  (none)\n`;
     }
@@ -336,9 +348,8 @@ export function runListCommand(args: ListCommandArgs): Promise<number> {
         }),
       );
     }
-    const total = args.done ? items.length : response.total;
-    if (total > items.length) {
-      lines.push(`  … and ${total - items.length} more`);
+    if (totalCount > items.length) {
+      lines.push(`  … and ${totalCount - items.length} more`);
     }
     return `${lines.join("\n")}\n`;
   });

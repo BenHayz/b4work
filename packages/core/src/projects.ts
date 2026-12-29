@@ -199,11 +199,12 @@ export function listProjectsWithProgress(
   if (targetByProject.size > 0) {
     const dueRows = ctx.conn.db
       .prepare(
-        `SELECT i.project_id, i.due_at
+        `SELECT COALESCE(i.project_id, parent.project_id) AS project_id, i.due_at
          FROM items i
+         LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
          LEFT JOIN statuses st ON st.id = i.status_id
          WHERE i.space_id = ?
-           AND i.project_id IS NOT NULL
+           AND COALESCE(i.project_id, parent.project_id) IS NOT NULL
            AND i.deleted_at IS NULL
            AND i.archived_at IS NULL
            AND ${IS_OPEN_SQL}
@@ -676,8 +677,11 @@ export function deleteProject(
     const inBatch: MutationOptions = { ...options, batchId };
 
     // Items stay in the Space with projectId cleared; Undo and Trash restore re-attach them.
+    // Order parents before subtasks so parent cascade + explicit subtask checks stay deterministic.
     const rows = ctx.conn.db
-      .prepare("SELECT id FROM items WHERE project_id = ? AND deleted_at IS NULL")
+      .prepare(
+        "SELECT id FROM items WHERE project_id = ? AND deleted_at IS NULL ORDER BY (parent_id IS NOT NULL) ASC, id ASC",
+      )
       .all(id) as Array<{ id: string }>;
     const detachedItemIds = rows.map((row) => row.id);
     for (const itemId of detachedItemIds) {
@@ -932,9 +936,9 @@ export function listProjectsOverview(
   // Earliest due open item, overdue count, and due-after-target count per Space and per Project.
   const dueRows = ctx.conn.db
     .prepare(
-      `SELECT i.id, i.space_id, i.project_id, i.title, i.due_at, parent.title AS parent_title
+      `SELECT i.id, i.space_id, COALESCE(i.project_id, parent.project_id) AS project_id, i.title, i.due_at, parent.title AS parent_title
        FROM items i
-       LEFT JOIN items parent ON parent.id = i.parent_id
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.space_id IS NOT NULL
          AND i.deleted_at IS NULL
@@ -1002,8 +1006,9 @@ export function listProjectsOverview(
   // Open items (including subtasks) currently in progress in each Space / Project.
   const inProgressAnyRows = ctx.conn.db
     .prepare(
-      `SELECT DISTINCT i.space_id, i.project_id
+      `SELECT DISTINCT i.space_id, COALESCE(i.project_id, parent.project_id) AS project_id
        FROM items i
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.space_id IS NOT NULL
          AND i.deleted_at IS NULL
@@ -1023,8 +1028,9 @@ export function listProjectsOverview(
   const weekMonday = mondayOf(dateKey);
   const plannedRows = ctx.conn.db
     .prepare(
-      `SELECT DISTINCT i.space_id, i.project_id
+      `SELECT DISTINCT i.space_id, COALESCE(i.project_id, parent.project_id) AS project_id
        FROM items i
+       LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
        LEFT JOIN statuses st ON st.id = i.status_id
        WHERE i.space_id IS NOT NULL
          AND i.deleted_at IS NULL
@@ -1058,12 +1064,13 @@ export function listProjectsOverview(
   if (activeSpaceProjects.length > 0) {
     const lastDoneProjRows = ctx.conn.db
       .prepare(
-        `SELECT i.project_id, MAX(i.completed_at) AS last_done_at
+        `SELECT COALESCE(i.project_id, parent.project_id) AS project_id, MAX(i.completed_at) AS last_done_at
          FROM items i
-         WHERE i.project_id IS NOT NULL
+         LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+         WHERE COALESCE(i.project_id, parent.project_id) IS NOT NULL
            AND i.deleted_at IS NULL
            AND i.completed_at IS NOT NULL
-         GROUP BY i.project_id`,
+         GROUP BY COALESCE(i.project_id, parent.project_id)`,
       )
       .all() as Array<{ project_id: string; last_done_at: string | null }>;
     for (const r of lastDoneProjRows) {
@@ -1135,32 +1142,35 @@ export function listProjectsOverview(
     mergeProjActivity(
       ctx.conn.db
         .prepare(
-          `SELECT project_id, MAX(updated_at) AS ts
-           FROM items
-           WHERE project_id IS NOT NULL AND deleted_at IS NULL
-           GROUP BY project_id`,
+          `SELECT COALESCE(i.project_id, parent.project_id) AS project_id, MAX(i.updated_at) AS ts
+           FROM items i
+           LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+           WHERE COALESCE(i.project_id, parent.project_id) IS NOT NULL AND i.deleted_at IS NULL
+           GROUP BY COALESCE(i.project_id, parent.project_id)`,
         )
         .all() as Array<{ project_id: string; ts: string | null }>,
     );
     mergeProjActivity(
       ctx.conn.db
         .prepare(
-          `SELECT i.project_id, MAX(c.created_at) AS ts
+          `SELECT COALESCE(i.project_id, parent.project_id) AS project_id, MAX(c.created_at) AS ts
            FROM item_comments c
            JOIN items i ON i.id = c.item_id
-           WHERE i.project_id IS NOT NULL AND i.deleted_at IS NULL AND c.deleted_at IS NULL
-           GROUP BY i.project_id`,
+           LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+           WHERE COALESCE(i.project_id, parent.project_id) IS NOT NULL AND i.deleted_at IS NULL AND c.deleted_at IS NULL
+           GROUP BY COALESCE(i.project_id, parent.project_id)`,
         )
         .all() as Array<{ project_id: string; ts: string | null }>,
     );
     mergeProjActivity(
       ctx.conn.db
         .prepare(
-          `SELECT i.project_id, MAX(f.updated_at) AS ts
+          `SELECT COALESCE(i.project_id, parent.project_id) AS project_id, MAX(f.updated_at) AS ts
            FROM focus_sessions f
            JOIN items i ON i.id = f.item_id
-           WHERE i.project_id IS NOT NULL AND i.deleted_at IS NULL AND f.deleted_at IS NULL
-           GROUP BY i.project_id`,
+           LEFT JOIN items parent ON parent.id = i.parent_id AND parent.deleted_at IS NULL
+           WHERE COALESCE(i.project_id, parent.project_id) IS NOT NULL AND i.deleted_at IS NULL AND f.deleted_at IS NULL
+           GROUP BY COALESCE(i.project_id, parent.project_id)`,
         )
         .all() as Array<{ project_id: string; ts: string | null }>,
     );

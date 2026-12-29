@@ -481,4 +481,341 @@ describe("First-class Projects inside Spaces (core:28)", () => {
     expect(verified.ok).toBe(true);
     expect(verified.counts.projects).toBe(1);
   });
+
+  it("covers PR #235 audit fixes: redaction, settings/create undo+redo, subtask inheritance, archive-done scope, mirror clear, view import remap, batch undo, and standing orders", () => {
+    const { space: workshop, statuses } = core.createSpace({
+      name: "Workshop",
+      template: "life_area",
+    });
+    const { space: studio } = core.createSpace({ name: "Studio", template: "life_area" });
+    const todo = must(
+      statuses.find((s) => s.group === "todo"),
+      "todo",
+    );
+    const inProgress = must(
+      statuses.find((s) => s.group === "in_progress"),
+      "inProgress",
+    );
+    const done = must(
+      statuses.find((s) => s.group === "done"),
+      "done",
+    );
+
+    // #3: History redaction scrubs project.created snapshots & uses Project nouns
+    const secretProj = core.createProject({
+      spaceId: workshop.id,
+      name: "TopSecretProject",
+      description: "Initial secret notes",
+    });
+    core.updateProject(secretProj.id, { description: "Public notes" });
+    const projEvents = core.listEvents({ limit: 50 }).filter((e) => e.entityId === secretProj.id);
+    const updateEv = must(
+      projEvents.find((e) => e.action === "project.updated"),
+      "project.updated event",
+    );
+    const createEv = must(
+      projEvents.find((e) => e.action === "project.created"),
+      "project.created event",
+    );
+    core.redactEvent(updateEv.id);
+    const afterRedactCreate = core.conn.db
+      .prepare("SELECT patch_after_json FROM event_log WHERE id = ?")
+      .get(createEv.id) as { patch_after_json: string | null };
+    expect(afterRedactCreate.patch_after_json ?? "").not.toContain("Initial secret notes");
+    core.redactEvent(createEv.id);
+    const createRow = core.conn.db
+      .prepare("SELECT summary FROM event_log WHERE id = ?")
+      .get(createEv.id) as { summary: string };
+    expect(createRow.summary).toBe("Project created");
+
+    // #4: Undo & Redo of project.settings (e.g. Weekly Review "Leave as is") never 409s
+    const leaveBatch = "batch-leave-as-is";
+    core.updateProject(
+      secretProj.id,
+      { settings: { leftAsItIsOn: "2026-12-26" } },
+      { batchId: leaveBatch },
+    );
+    expect(core.getProject(secretProj.id)?.settings.leftAsItIsOn).toBe("2026-12-26");
+    core.undoBatch(leaveBatch);
+    expect(core.getProject(secretProj.id)?.settings.leftAsItIsOn).toBeUndefined();
+    core.redoBatch(leaveBatch);
+    expect(core.getProject(secretProj.id)?.settings.leftAsItIsOn).toBe("2026-12-26");
+
+    // #5: Undoing project.created does not wipe items.project_id via raw SQL, so Redo restores membership
+    const tempProj = core.createProject(
+      { spaceId: workshop.id, name: "Undoable Launch" },
+      { batchId: "batch-proj-create" },
+    );
+    const member = core.createItem(
+      { spaceId: workshop.id, projectId: tempProj.id, title: "Member task" },
+      { batchId: "batch-member-create" },
+    );
+    expect(
+      core.listItems({ spaceId: workshop.id, projectId: tempProj.id }).map((i) => i.id),
+    ).toEqual([member.id]);
+    core.undoBatch("batch-proj-create");
+    expect(core.getProject(tempProj.id)).toBeNull();
+    // Soft-deleted project's item reads as unassigned while project is in Trash
+    expect(
+      core.listItems({ spaceId: workshop.id, projectId: "none" }).some((i) => i.id === member.id),
+    ).toBe(true);
+    core.redoBatch("batch-proj-create");
+    expect(core.getProject(tempProj.id)).not.toBeNull();
+    expect(
+      core.listItems({ spaceId: workshop.id, projectId: tempProj.id }).map((i) => i.id),
+    ).toEqual([member.id]);
+
+    // #6: Subtasks inherit parent projectId, follow parent project changes, and count in overview/due/search
+    const alpha = core.createProject({
+      spaceId: workshop.id,
+      name: "Alpha Build",
+      targetDate: "2026-12-30",
+    });
+    const beta = core.createProject({ spaceId: workshop.id, name: "Beta Build" });
+    const parentTask = core.createItem({
+      spaceId: workshop.id,
+      projectId: alpha.id,
+      statusId: todo.id,
+      title: "Build release pipeline",
+    });
+    const childSub = core.createItem({
+      spaceId: workshop.id,
+      parentId: parentTask.id,
+      statusId: inProgress.id,
+      title: "Configure signing step",
+      dueAt: "2027-01-05T12:00:00Z",
+    });
+    expect(childSub.projectId).toBe(alpha.id);
+    // Simulate a legacy subtask with NULL project_id under a project parent
+    core.conn.db.prepare("UPDATE items SET project_id = NULL WHERE id = ?").run(childSub.id);
+    const alphaProgress = must(
+      core.listProjectsWithProgress(workshop.id).find((p) => p.project.id === alpha.id),
+      "alpha progress",
+    );
+    expect(alphaProgress.dueAfterTargetCount).toBe(1);
+    const overview = core.listProjectsOverview({ dateKey: "2026-12-26" });
+    const alphaSummary = must(
+      overview.find((p) => p.project?.id === alpha.id),
+      "alpha summary",
+    );
+    expect(alphaSummary.nextDue?.itemId).toBe(childSub.id);
+    const quiet = core.getWeeklyReview({ date: "2026-12-26", week: "this" }).quietProjects;
+    expect(quiet.some((q) => q.projectId === alpha.id)).toBe(false);
+    expect(
+      core
+        .listItems({ spaceId: workshop.id, projectId: alpha.id, topLevelOnly: false })
+        .some((i) => i.id === childSub.id),
+    ).toBe(true);
+    expect(
+      core
+        .search("Configure signing", { projectIds: [alpha.id] })
+        .some((r) => r.id === childSub.id),
+    ).toBe(true);
+
+    // Moving parent to Beta cascades projectId to subtask atomically (with Undo)
+    core.updateItem(parentTask.id, { projectId: beta.id }, { batchId: "batch-move-proj" });
+    expect(core.getItem(childSub.id)?.projectId).toBe(beta.id);
+    core.undoBatch("batch-move-proj");
+    expect(core.getItem(parentTask.id)?.projectId).toBe(alpha.id);
+
+    // #10: Archive done scoped to projectId only archives that project's finished items
+    const doneAlpha = core.createItem({
+      spaceId: workshop.id,
+      projectId: alpha.id,
+      statusId: done.id,
+      title: "Done in alpha",
+    });
+    const doneBeta = core.createItem({
+      spaceId: workshop.id,
+      projectId: beta.id,
+      statusId: done.id,
+      title: "Done in beta",
+    });
+    const doneNone = core.createItem({
+      spaceId: workshop.id,
+      statusId: done.id,
+      title: "Done outside project",
+    });
+    const archPreview = core.previewArchiveDoneItems({
+      spaceId: workshop.id,
+      statusId: done.id,
+      projectId: alpha.id,
+      dateKey: "2026-12-26",
+    });
+    expect(archPreview.counts.all).toBe(1);
+    const archRes = core.archiveDoneItems({
+      spaceId: workshop.id,
+      statusId: done.id,
+      projectId: alpha.id,
+      olderThan: "all",
+      dateKey: "2026-12-26",
+    });
+    expect(archRes.archivedCount).toBe(1);
+    expect(core.getItem(doneAlpha.id)?.archivedAt).not.toBeNull();
+    expect(core.getItem(doneBeta.id)?.archivedAt).toBeNull();
+    expect(core.getItem(doneNone.id)?.archivedAt).toBeNull();
+
+    // #11: Vault Mirror v5 clears item.projectId when b4work_project is removed from frontmatter
+    const mirrorDir = mkdtempSync(join(tmpdir(), "b4work-mirror-clear-proj-"));
+    tempDirs.push(mirrorDir);
+    exportVaultMirror(core, mirrorDir);
+    const taskFile = join(
+      mirrorDir,
+      "Spaces",
+      workshop.slug,
+      "Items",
+      `build-release-pipeline-${parentTask.id.slice(0, 8)}.md`,
+    );
+    const taskMd = readFileSync(taskFile, "utf8");
+    expect(taskMd).toContain('b4work_project: "Alpha Build"');
+    const strippedMd = taskMd.replace(/^b4work_project:.*\n/m, "");
+    writeFileSync(taskFile, strippedMd, "utf8");
+    const impClear = importVaultMirror(core, mirrorDir, { force: true });
+    expect(impClear.conflicts).toEqual([]);
+    expect(core.getItem(parentTask.id)?.projectId).toBeNull();
+
+    // #12: JSON import remaps Saved View & Smart View projectIds when project dedupes by name
+    const savedView = {
+      id: "sv-alpha",
+      name: "Alpha items",
+      filterText: "",
+      statusIds: [],
+      statusGroups: [],
+      priorities: [],
+      labelIds: [],
+      noLabel: false,
+      projectIds: [alpha.id, "none"],
+      cycleIds: [],
+      waitingOn: [],
+      planned: [],
+      dueWindows: [],
+      estimates: [],
+      addedWindow: null,
+      changedWindow: null,
+      finishedWindow: null,
+      showCompleted: true,
+      groupBy: "status" as const,
+      sortBy: "manual" as const,
+      sortAsc: true,
+    };
+    core.updateSpace(workshop.id, { settings: { savedViews: [savedView] } });
+    core.createSmartView({
+      name: "Smart Alpha",
+      icon: "filter",
+      color: "#6366f1",
+      filter: {
+        spaceIds: [workshop.id],
+        projectIds: [alpha.id, "none"],
+      },
+    });
+    const exportJson = JSON.stringify(buildWorkspaceJsonExport(core));
+    const destCore = new B4WorkCore(":memory:", { clock: () => now });
+    try {
+      const { space: destWorkshop } = destCore.createSpace({
+        name: "Workshop",
+        template: "life_area",
+      });
+      const existingDestAlpha = destCore.createProject({
+        spaceId: destWorkshop.id,
+        name: "Alpha Build",
+      });
+      commitWorkspaceImport(destCore, {
+        format: "b4work_json",
+        content: exportJson,
+      });
+      const liveDestWorkshop = must(destCore.getSpace(destWorkshop.id), "dest workshop");
+      const importedSavedViews = (liveDestWorkshop.settings.savedViews ?? []) as Array<{
+        name: string;
+        projectIds?: string[];
+      }>;
+      const importedSv = must(
+        importedSavedViews.find((v) => v.name === "Alpha items"),
+        "imported saved view",
+      );
+      expect(importedSv.projectIds).toEqual([existingDestAlpha.id, "none"]);
+      const importedSmart = must(
+        destCore.listSmartViews().find((v) => v.name === "Smart Alpha"),
+        "imported smart view",
+      );
+      expect(importedSmart.filter.projectIds).toEqual([existingDestAlpha.id, "none"]);
+    } finally {
+      destCore.close();
+    }
+
+    // #13a: Batch Undo couples projectId with spaceId when spaceId conflicts
+    const moveItem = core.createItem({
+      spaceId: workshop.id,
+      projectId: beta.id,
+      title: "Cross-space move item",
+    });
+    core.updateItem(moveItem.id, { spaceId: studio.id }, { batchId: "batch-space-move" });
+    expect(core.getItem(moveItem.id)?.projectId).toBeNull();
+    const { space: attic } = core.createSpace({ name: "Attic", template: "life_area" });
+    core.updateItem(moveItem.id, { spaceId: attic.id });
+    const moveVersionBeforeUndo = must(core.getItem(moveItem.id), "moveItem").version;
+    const moveUndoPreview = core.previewUndoBatch("batch-space-move");
+    expect(moveUndoPreview.undoableCount).toBe(0);
+    expect(moveUndoPreview.skipped.length).toBe(1);
+    expect(moveUndoPreview.skipped[0]?.fields).toContain("projectId");
+    expect(() => core.undoBatch("batch-space-move")).toThrow(/changed again later/);
+    expect(core.getItem(moveItem.id)?.version).toBe(moveVersionBeforeUndo);
+
+    // #13b: Batch Undo handles projects.reordered conflict cleanly (skips reorder while undoing sibling change)
+    const siblingItem = core.createItem({ spaceId: workshop.id, title: "Reorder sibling" });
+    core.updateItem(
+      siblingItem.id,
+      { title: "Reorder sibling renamed" },
+      { batchId: "batch-reorder-1" },
+    );
+    const reordered1 = core.reorderProjects(
+      { spaceId: workshop.id, ids: [beta.id, alpha.id] },
+      { batchId: "batch-reorder-1" },
+    );
+    expect(reordered1[0]?.id).toBe(beta.id);
+    core.reorderProjects({ spaceId: workshop.id, ids: [alpha.id, beta.id] });
+    const reorderUndoPreview = core.previewUndoBatch("batch-reorder-1");
+    expect(reorderUndoPreview.skipped.some((s) => s.entityType === "projects")).toBe(true);
+    const reorderUndoResult = core.undoBatch("batch-reorder-1");
+    expect(reorderUndoResult.skipped.some((s) => s.entityType === "projects")).toBe(true);
+    expect(core.getItem(siblingItem.id)?.title).toBe("Reorder sibling");
+
+    // #13c: summarizeBatch uses "Deleted project ..." when deleting a project with items
+    const delProj = core.createProject({ spaceId: workshop.id, name: "Temporary Initiative" });
+    core.createItem({ spaceId: workshop.id, projectId: delProj.id, title: "Attached item" });
+    const delRes = core.deleteProject(delProj.id);
+    const delBatches = core.listBatches({ limit: 10 });
+    const delBatch = must(
+      delBatches.find((b) => b.batchId === delRes.batchId),
+      "delete project batch",
+    );
+    expect(delBatch.summary).toBe('Deleted project "Temporary Initiative"');
+
+    // #15d: Standing Order for items.create matches when spaceId is omitted and inferred from projectId
+    const commands = new CommandRegistry(core);
+    core.createStandingOrder({
+      name: "Auto add in Workshop",
+      commandId: "items.create",
+      spaceId: workshop.id,
+      enabled: true,
+      maxPerHour: 20,
+    });
+    const { parsed: validatedCreate, targetSpaceId } = commands.validateProposalCommand(
+      "items.create",
+      { title: "Auto-approved project task", projectId: beta.id },
+    );
+    expect(targetSpaceId).toBe(workshop.id);
+    const proposalOutcome = core.submitProposal(
+      {
+        commandId: "items.create",
+        payload: validatedCreate,
+        spaceId: targetSpaceId,
+        title: 'Add "Auto-approved project task"',
+        requestedBy: "agent-test",
+        kind: "command",
+      },
+      (proposal, execOpts) => commands.execute(proposal.commandId, proposal.payload, execOpts),
+      { actor: { type: "agent", id: "agent-test" } },
+    );
+    expect(proposalOutcome.autoApproved).toBe(true);
+  });
 });

@@ -256,7 +256,7 @@ const ACTIONS: Record<string, Action> = {
   create_project: action(
     {
       space: name(),
-      name: line(120),
+      name: line(100),
       description: text(2000).optional(),
       status: projectStatus().optional(),
       targetDate: day().optional().describe("Optional target date, YYYY-MM-DD"),
@@ -271,7 +271,7 @@ const ACTIONS: Record<string, Action> = {
     {
       project: name(),
       space: name().optional(),
-      name: line(120).optional(),
+      name: line(100).optional(),
       description: z.string().max(2000).transform(cleanText).optional(),
       status: projectStatus().optional(),
       targetDate: day().nullable().optional().describe("Optional target date, YYYY-MM-DD, or null"),

@@ -617,6 +617,27 @@ const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
       resolveBulkSpaceId(input.ids, core, input.spaceId, input.patch.spaceId),
     validate: (input, core) => {
       const uniqueIds = Array.from(new Set(input.ids));
+      if (input.patch.parentId !== undefined && input.patch.parentId !== null) {
+        const parent = core.getItem(input.patch.parentId);
+        if (!parent) {
+          throw new B4WorkError("NOT_FOUND", `Parent item not found: ${input.patch.parentId}`);
+        }
+        for (const id of uniqueIds) {
+          if (id === parent.id) {
+            throw new B4WorkError("VALIDATION", "An item cannot be a subtask of itself");
+          }
+          const item = core.getItem(id);
+          if (!item) throw new B4WorkError("NOT_FOUND", `Item not found: ${id}`);
+          const destSpaceId =
+            input.patch.spaceId !== undefined ? input.patch.spaceId : item.spaceId;
+          if (destSpaceId !== parent.spaceId) {
+            throw new B4WorkError(
+              "VALIDATION",
+              "A subtask must stay in the same Space as its parent.",
+            );
+          }
+        }
+      }
       if (input.patch.cycleId !== undefined && input.patch.cycleId !== null) {
         for (const id of uniqueIds) {
           const item = core.getItem(id);
@@ -2059,6 +2080,10 @@ export class CommandRegistry {
       const patchObj = parsed.patch as Record<string, unknown>;
       if (typeof patchObj.spaceId === "string" || patchObj.spaceId === null) {
         touched.add(patchObj.spaceId);
+      }
+      if (typeof patchObj.parentId === "string") {
+        const parent = this.core.getItem(patchObj.parentId);
+        if (parent) touched.add(parent.spaceId);
       }
       addProjectSpace(patchObj.projectId);
       addStatusSpace(patchObj.statusId);

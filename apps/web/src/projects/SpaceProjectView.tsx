@@ -29,7 +29,7 @@ import {
   Table2,
   Trash2,
 } from "lucide-react";
-import { Suspense, startTransition, useId, useMemo, useState } from "react";
+import { Suspense, startTransition, useId, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api.ts";
 import { formatHumanDateKey, getLocalDateKey, useTodayDateKey } from "../lib/date.ts";
 import { readItemTemplates } from "../lib/itemTemplates.ts";
@@ -89,6 +89,7 @@ export function SpaceProjectView(props: {
     return PROJECT_VIEWS.some((v) => v.id === stored) ? (stored as ProjectViewId) : "list";
   });
   const [editingTarget, setEditingTarget] = useState(false);
+  const targetButtonRef = useRef<HTMLButtonElement | null>(null);
   const [editingDialog, setEditingDialog] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [showOlderCompleted, setShowOlderCompleted] = useState(false);
@@ -206,8 +207,14 @@ export function SpaceProjectView(props: {
     });
   }
 
-  function updateTargetDate(nextDate: string | null): void {
+  function closeTargetEditor(): void {
     setEditingTarget(false);
+    requestAnimationFrame(() => targetButtonRef.current?.focus());
+  }
+
+  function updateTargetDate(nextDate: string | null): void {
+    closeTargetEditor();
+    if ((nextDate ?? null) === (project.targetDate ?? null)) return;
     change.mutate({
       topic: `project:${project.id}:targetDate`,
       run: async (options) => {
@@ -412,7 +419,12 @@ export function SpaceProjectView(props: {
               )}
             </div>
             {!editingTarget && (
-              <button type="button" onClick={() => setEditingTarget(true)} className={QUIET_BUTTON}>
+              <button
+                ref={targetButtonRef}
+                type="button"
+                onClick={() => setEditingTarget(true)}
+                className={QUIET_BUTTON}
+              >
                 <Calendar aria-hidden="true" className="h-3.5 w-3.5" />
                 {project.targetDate ? "Change target date" : "Set target date"}
               </button>
@@ -450,11 +462,7 @@ export function SpaceProjectView(props: {
                   Clear
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setEditingTarget(false)}
-                className={QUIET_BUTTON}
-              >
+              <button type="button" onClick={closeTargetEditor} className={QUIET_BUTTON}>
                 Done
               </button>
             </div>
@@ -592,6 +600,7 @@ export function SpaceProjectView(props: {
         <ArchiveDoneDialog
           entry={entry}
           status={archiveStatus}
+          project={{ id: project.id, name: project.name }}
           onClose={() => setArchiveStatus(null)}
         />
       )}

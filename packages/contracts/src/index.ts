@@ -1407,6 +1407,7 @@ export type ArchiveDoneAge = z.infer<typeof ArchiveDoneAgeSchema>;
 export const ArchiveDoneItemsInputSchema = z.object({
   spaceId: z.string().min(1),
   statusId: z.string().min(1),
+  projectId: z.string().min(1).optional(),
   olderThan: ArchiveDoneAgeSchema,
   dateKey: DateKeySchema.optional(),
 });
@@ -1416,6 +1417,7 @@ export const ArchiveDoneItemsPreviewSchema = z.object({
   spaceId: z.string(),
   statusId: z.string(),
   statusName: z.string(),
+  projectId: z.string().nullable().optional(),
   dateKey: DateKeySchema,
   counts: z.object({
     week: z.number().int().min(0),

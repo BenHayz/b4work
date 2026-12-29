@@ -1096,6 +1096,8 @@ function undoEventRow(
       item: "item",
       page: "page",
       space: "Space",
+      project: "project",
+      projects: "project order",
       status: "status",
       field_def: "custom field",
       habit: "habit",
@@ -1820,10 +1822,10 @@ function summarizeBatch(rows: ReadonlyArray<BatchSummaryRow>, lookup?: BatchSumm
       return `Detached ${countOf(detached, "subtask")} that moved to another Space`;
     }
   }
-  // An item is deleted after its subtasks, and a label, status or cycle after its items lost it
+  // An item is deleted after its subtasks, and a label, status, cycle, or project after its items lost it
   const isLast =
     first.summary.startsWith("Deleted subtask") ||
-    /^(Deleted (the )?(label|status|cycle) |Merged )/.test(last.summary);
+    /^(Deleted (the )?(label|status|cycle|project) |Merged )/.test(last.summary);
   if (isLast) return last.summary;
 
   // Exclude approval audit rows when real entity changes are present in the same batch
@@ -3235,19 +3237,21 @@ function planBatchEvent(
       };
     }
 
-    // Space settings are compared key-by-key so unrelated settings changes never conflict
-    if (row.entity_type === "space") {
+    // Space and Project settings are compared key-by-key so unrelated settings changes never conflict
+    if (row.entity_type === "space" || row.entity_type === "project") {
       const { settings: settingsBefore, ...beforeTop } = patchBefore;
       const { settings: settingsAfter, ...afterTop } = patchAfter;
       const settingsDiff = changedSettings(
         (settingsBefore ?? {}) as Record<string, unknown>,
         (settingsAfter ?? {}) as Record<string, unknown>,
       );
-      if (settingsDiff?.after.savedViews) {
-        settingsDiff.after.savedViews = readSavedViews(settingsDiff.after);
-      }
-      if (settingsDiff?.before.savedViews) {
-        settingsDiff.before.savedViews = readSavedViews(settingsDiff.before);
+      if (row.entity_type === "space") {
+        if (settingsDiff?.after.savedViews) {
+          settingsDiff.after.savedViews = readSavedViews(settingsDiff.after);
+        }
+        if (settingsDiff?.before.savedViews) {
+          settingsDiff.before.savedViews = readSavedViews(settingsDiff.before);
+        }
       }
       const revertableBefore: Record<string, unknown> = {};
       const revertableAfter: Record<string, unknown> = {};
@@ -3289,6 +3293,7 @@ function planBatchEvent(
         }
       }
 
+      const entitySpaceId = row.entity_type === "space" ? row.entity_id : meta.spaceId;
       const revCount = Object.keys(revertableAfter).length;
       if (revCount === 0 && conflictedKeys.length === 0) {
         return { kind: "already_reverted" };
@@ -3300,18 +3305,42 @@ function planBatchEvent(
             id: row.entity_id,
             entityType: row.entity_type,
             title: meta.title,
-            spaceId: row.entity_id,
+            spaceId: entitySpaceId,
             fields: conflictedKeys,
             partiallyReverted: false,
             reason: formatChangedSinceReason(meta.title, conflictedKeys, false),
           },
         };
       }
+      const nextVirtualPatch = (
+        top: Record<string, unknown>,
+        settingsPatch: unknown,
+      ): Record<string, unknown> => {
+        if (!settingsPatch || typeof settingsPatch !== "object") return top;
+        const mergedSettings: Record<string, unknown> = {
+          ...((current.settings ?? {}) as Record<string, unknown>),
+        };
+        for (const [sk, sv] of Object.entries(settingsPatch as Record<string, unknown>)) {
+          if (sv === null || sv === undefined) delete mergedSettings[sk];
+          else mergedSettings[sk] = sv;
+        }
+        return { ...top, settings: mergedSettings };
+      };
       if (conflictedKeys.length === 0 && alreadyRevertedFieldCount === 0) {
-        applyVirtualPatch(virtual, "space", row.entity_id, beforeTop);
+        applyVirtualPatch(
+          virtual,
+          row.entity_type,
+          row.entity_id,
+          nextVirtualPatch(beforeTop, settingsDiff?.before),
+        );
         return { kind: "revert_full" };
       }
-      applyVirtualPatch(virtual, "space", row.entity_id, revertableBefore);
+      applyVirtualPatch(
+        virtual,
+        row.entity_type,
+        row.entity_id,
+        nextVirtualPatch(revertableBefore, revertableBefore.settings),
+      );
       return {
         kind: "revert_partial",
         patchBefore: revertableBefore,
@@ -3322,7 +3351,7 @@ function planBatchEvent(
                 id: row.entity_id,
                 entityType: row.entity_type,
                 title: meta.title,
-                spaceId: row.entity_id,
+                spaceId: entitySpaceId,
                 fields: conflictedKeys,
                 partiallyReverted: true,
                 reason: formatChangedSinceReason(meta.title, conflictedKeys, true),
@@ -3362,15 +3391,24 @@ function planBatchEvent(
       }
     }
 
-    // Preserve Space <-> Status/Cycle/Label and Status <-> completedAt invariants on items
+    // Preserve Space <-> Status/Cycle/Label/Project and Status <-> completedAt invariants on items
     if (row.entity_type === "item") {
+      if (conflictedKeys.has("statusId") && revertableKeys.delete("spaceId")) {
+        conflictedKeys.add("spaceId");
+      }
+      if (conflictedKeys.has("projectId") && revertableKeys.delete("spaceId")) {
+        conflictedKeys.add("spaceId");
+      }
       if (conflictedKeys.has("spaceId")) {
-        for (const coupled of ["statusId", "cycleId", "labelIds"] as const) {
+        for (const coupled of ["statusId", "cycleId", "labelIds", "projectId"] as const) {
           if (revertableKeys.delete(coupled)) conflictedKeys.add(coupled);
         }
       }
-      if (conflictedKeys.has("statusId") && revertableKeys.delete("spaceId")) {
-        conflictedKeys.add("spaceId");
+      if (
+        (conflictedKeys.has("spaceId") || conflictedKeys.has("statusId")) &&
+        revertableKeys.delete("position")
+      ) {
+        alreadyRevertedKeys.add("position");
       }
       if (conflictedKeys.has("statusId") && revertableKeys.delete("completedAt")) {
         conflictedKeys.add("completedAt");
@@ -3588,6 +3626,48 @@ function planBatchEvent(
             title: "Habit order",
             spaceId: row.entity_id === "all" ? null : row.entity_id,
             reason: "Habit order changed again later, so it stays as it is",
+          },
+        };
+      }
+      return anyRevert ? { kind: "revert_full" } : { kind: "already_reverted" };
+    }
+  }
+
+  // 8c. Project reorder
+  if (row.action === "projects.reordered" && patchBefore && patchAfter) {
+    const beforePos =
+      patchBefore.positions && typeof patchBefore.positions === "object"
+        ? (patchBefore.positions as Record<string, unknown>)
+        : null;
+    const afterPos =
+      patchAfter.positions && typeof patchAfter.positions === "object"
+        ? (patchAfter.positions as Record<string, unknown>)
+        : null;
+    if (beforePos && afterPos) {
+      let anyRevert = false;
+      let anyConflict = false;
+      for (const [projectId, expectedAfter] of Object.entries(afterPos)) {
+        const project = getProjectRaw(ctx, projectId);
+        if (!project || project.deletedAt !== null) {
+          anyConflict = true;
+          continue;
+        }
+        const expectedBefore = beforePos[projectId];
+        if (project.position === expectedAfter) {
+          if (project.position !== expectedBefore) anyRevert = true;
+        } else if (project.position !== expectedBefore) {
+          anyConflict = true;
+        }
+      }
+      if (anyConflict) {
+        return {
+          kind: "skipped",
+          item: {
+            id: row.entity_id,
+            entityType: "projects",
+            title: "Project order",
+            spaceId: row.entity_id,
+            reason: "Project order changed again later, so it stays as it is",
           },
         };
       }
@@ -4910,9 +4990,6 @@ function applyProjectPatchReverse(
     if (current.deletedAt !== null) {
       throw new B4WorkError("CONFLICT", "That project is already in the Trash.");
     }
-    ctx.conn.db
-      .prepare("UPDATE items SET project_id = NULL WHERE project_id = ? AND deleted_at IS NULL")
-      .run(id);
     const deletedAt = ctx.nowIso();
     applyProjectFieldMap(ctx, current, { deletedAt });
     return deletedAt;
@@ -4950,10 +5027,25 @@ function applyProjectPatchReverse(
       );
     }
   }
+  const { settings: settingsBefore, ...before } = patchBefore;
+  const { settings: settingsAfter, ...after } = patchAfter ?? {};
+  const settings =
+    settingsBefore !== undefined || settingsAfter !== undefined
+      ? changedSettings(
+          (settingsBefore ?? {}) as Record<string, unknown>,
+          (settingsAfter ?? {}) as Record<string, unknown>,
+        )
+      : null;
   if (patchAfter) {
-    assertNoPatchConflict(current as unknown as Record<string, unknown>, patchAfter, current.name);
+    assertNoPatchConflict(current as unknown as Record<string, unknown>, after, current.name);
+    if (settings) {
+      assertNoPatchConflict(current.settings, settings.after, current.name);
+    }
   }
-  applyProjectFieldMap(ctx, current, patchBefore);
+  applyProjectFieldMap(ctx, current, {
+    ...before,
+    ...(settings ? { settings: settings.before } : {}),
+  });
   return null;
 }
 
@@ -5359,6 +5451,8 @@ const ENTITY_NOUNS: Readonly<Record<string, string>> = {
   comment: "Comment",
   page: "Page",
   space: "Space",
+  project: "Project",
+  projects: "Projects",
   habit: "Habit",
   habits: "Habits",
   habit_entries: "Habit log",
@@ -5440,7 +5534,15 @@ function buildRedactedSummary(
   return `${noun} changed`;
 }
 
-const SNAPSHOT_ENTITY_TYPES = new Set(["item", "comment", "page", "space", "habit", "cycle"]);
+const SNAPSHOT_ENTITY_TYPES = new Set([
+  "item",
+  "comment",
+  "page",
+  "space",
+  "project",
+  "habit",
+  "cycle",
+]);
 
 /**
  * Permanently erases stored text/patches from a single history event while keeping the row,

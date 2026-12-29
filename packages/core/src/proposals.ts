@@ -3869,6 +3869,7 @@ export function resolveProposalSpaceIds(
     if (typeof patch.spaceId === "string" || patch.spaceId === null) {
       touched.add(patch.spaceId);
     }
+    addFromTable("items", patch.parentId);
     addFromTable("statuses", patch.statusId);
     addFromTable("projects", patch.projectId);
     addFromTable("cycles", patch.cycleId);
