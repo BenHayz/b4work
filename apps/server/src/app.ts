@@ -1662,7 +1662,14 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   // -------------------------------------------------------------------------
 
   app.get("/api/spaces", (c) => {
-    const spaces = core.listSpacesWithMeta();
+    const rawArchived = c.req.query("archived");
+    const listOpts =
+      rawArchived === "true"
+        ? { archivedOnly: true }
+        : rawArchived === "false"
+          ? { includeArchived: false }
+          : {};
+    const spaces = core.listSpacesWithMeta(listOpts);
     if (requestPrincipal.get(c.req.raw) === "agent") {
       const access = core.getAgentAccess();
       const allowed = spaces
@@ -1679,7 +1686,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
             isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup),
         );
         if (!openMatch) {
-          const closed = spaces.find(
+          const allSpaces = rawArchived !== undefined ? core.listSpacesWithMeta() : spaces;
+          const closed = allSpaces.find(
             ({ space }) =>
               !access.canAccessSpace(space.id) &&
               (isNamed(space.name, lookup) || space.slug === lookup || isId(space.id, lookup)),
@@ -1701,6 +1709,12 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       });
     }
     return c.json({ spaces });
+  });
+
+  app.post("/api/spaces/reorder", async (c) => {
+    const body = await readJsonBody(c.req.raw);
+    const result = commands.execute("spaces.reorder", body, resolveMutationOptions(c.req.raw));
+    return c.json(result);
   });
 
   app.get("/api/spaces/:id/repo", async (c) => {
@@ -1933,7 +1947,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       throw new B4WorkError("NOT_FOUND", `Space not found: ${spaceId}`);
     }
     const includeCompleted = c.req.query("includeCompleted") === "true";
-    const cycles = core.listCycles({ spaceId, includeCompleted });
+    const includeArchivedSpaces = c.req.query("includeArchivedSpaces") === "true";
+    const cycles = core.listCycles({ spaceId, includeCompleted, includeArchivedSpaces });
     if (isAgent) {
       const access = core.getAgentAccess();
       return c.json({ cycles: cycles.filter((cycle) => access.canAccessSpace(cycle.spaceId)) });

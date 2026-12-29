@@ -65,6 +65,8 @@ export interface ListItemsFilter {
   repeating?: boolean;
   includeArchived?: boolean;
   archivedOnly?: boolean;
+  /** Include items from archived Spaces even when `spaceId` is not explicitly set. */
+  includeArchivedSpaces?: boolean;
   includeCompleted?: boolean;
   unblockedOnly?: boolean;
   blockedOnly?: boolean;
@@ -87,6 +89,8 @@ export interface ListPagesFilter {
   kind?: PageKind;
   dateKey?: string;
   linkedItemId?: string;
+  /** Include pages from archived Spaces even when `spaceId` is not explicitly set. */
+  includeArchivedSpaces?: boolean;
   q?: string;
   titleExact?: string;
   titleContains?: string;

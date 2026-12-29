@@ -1,6 +1,7 @@
 import {
   formatHumanDateKey,
   type Item,
+  type Space,
   type SpaceOverview,
   type SpaceWithMeta,
 } from "@b4work/contracts";
@@ -17,14 +18,27 @@ const MAX_INSTRUCTIONS_LENGTH = 160;
 export interface SpaceCommandArgs extends CliConnectionArgs {
   /** Its name, its slug or its ID. */
   space: string;
+  archive?: boolean;
+  unarchive?: boolean;
   json?: boolean;
 }
 
-/** Shows how a Space is doing, and what is next in it. */
+/** Shows how a Space is doing, and what is next in it (or archives/unarchives it). */
 export function runSpaceCommand(args: SpaceCommandArgs): Promise<number> {
   return runWithCliApi(args, async (api) => {
+    if (args.archive && args.unarchive) {
+      throw new Error("Choose either --archive or --unarchive, not both.");
+    }
     const { spaces } = await api.get<{ spaces: SpaceWithMeta[] }>("/api/spaces");
     const spaceId = findSpaceId(spaces, args.space);
+    if (args.archive || args.unarchive) {
+      const archivedAt = args.archive ? new Date().toISOString() : null;
+      const { space } = await api.patch<{ space: Space }>(`/api/spaces/${spaceId}`, {
+        archivedAt,
+      });
+      if (args.json) return toJson({ source: api.source, space });
+      return `${args.archive ? "Archived" : "Unarchived"} the Space "${space.name}"\n`;
+    }
     const { overview } = await api.get<{ overview: SpaceOverview }>(
       `/api/spaces/${spaceId}/overview`,
     );
@@ -47,8 +61,9 @@ function describeOverview(overview: SpaceOverview): string {
     .filter(({ items }) => items > 0)
     .map(({ name, items }) => `${name} ${items}`);
   const instructions = overview.agentInstructions?.replace(/\s+/g, " ").trim() ?? "";
+  const title = space.archivedAt ? `${space.name} (archived)` : space.name;
   return [
-    `${space.name}, ${formatHumanDateKey(todayKey)}`,
+    `${title}, ${formatHumanDateKey(todayKey)}`,
     ...(description ? [description] : []),
     "",
     ...(inStatuses.length > 0

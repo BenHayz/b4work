@@ -110,7 +110,11 @@ import {
   shiftIsoByDays,
   validateRepeatRule,
 } from "./recurrence.ts";
-import { listFieldDefinitions, listSpaceItemTemplates } from "./spaces.ts";
+import {
+  assertSpaceNotArchivedForAgent,
+  listFieldDefinitions,
+  listSpaceItemTemplates,
+} from "./spaces.ts";
 import { applyTargetedTextEdit, assertValidTargetedEditPatch } from "./textEdit.ts";
 import { carryRecurringTodayOrder } from "./todayOrder.ts";
 import { restoreConnectorCanceledItem } from "./trash.ts";
@@ -299,6 +303,18 @@ function buildItemFilterClauses(
     clauses.push("i.archived_at IS NOT NULL");
   } else if (!filter.includeArchived) {
     clauses.push("i.archived_at IS NULL");
+  }
+  const includeArchivedSpaces =
+    filter.includeArchivedSpaces === true ||
+    filter.spaceId !== undefined ||
+    filter.idPrefix !== undefined ||
+    filter.parentId !== undefined ||
+    filter.archivedOnly === true ||
+    filter.includeArchived === true ||
+    filter.completedFrom !== undefined ||
+    filter.completedTo !== undefined;
+  if (!includeArchivedSpaces) {
+    clauses.push("(i.space_id IS NULL OR s.archived_at IS NULL)");
   }
   if (filter.idPrefix !== undefined) {
     clauses.push("i.id >= ? AND i.id < ?");
@@ -1000,6 +1016,7 @@ function createItemInternal(
           if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
         }
       }
+      assertSpaceNotArchivedForAgent(ctx, spaceId, options);
     }
 
     if (spaceId !== null && !ctx.getSpace(spaceId)) {
@@ -1525,6 +1542,10 @@ function updateItemInternal(
           const blocker = getItem(ctx, blockerId);
           if (blocker) ctx.assertAgentsAllowedForAgent(blocker.spaceId);
         }
+      }
+      assertSpaceNotArchivedForAgent(ctx, existing.spaceId, options);
+      if (nextSpaceId !== existing.spaceId) {
+        assertSpaceNotArchivedForAgent(ctx, nextSpaceId, options);
       }
     }
 
@@ -3416,6 +3437,10 @@ export function bulkUpdateItems(
     if (options.actor?.type === "agent" && !options.humanApproved) {
       if (input.spaceId !== undefined) ctx.assertAgentsAllowedForAgent(input.spaceId);
       if (input.patch.spaceId !== undefined) ctx.assertAgentsAllowedForAgent(input.patch.spaceId);
+      if (input.spaceId !== undefined) assertSpaceNotArchivedForAgent(ctx, input.spaceId, options);
+      if (input.patch.spaceId !== undefined) {
+        assertSpaceNotArchivedForAgent(ctx, input.patch.spaceId, options);
+      }
     }
     if (
       input.patch.spaceId !== undefined &&
@@ -4009,6 +4034,7 @@ export function duplicateItem(
     }
     if (options.actor?.type === "agent" && !options.humanApproved) {
       ctx.assertAgentsAllowedForAgent(source.spaceId);
+      assertSpaceNotArchivedForAgent(ctx, source.spaceId, options);
     }
 
     let defaultOpenStatusId: string | null = null;

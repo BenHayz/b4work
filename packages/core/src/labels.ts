@@ -30,7 +30,7 @@ export function getLabelUsageCounts(ctx: CoreContext): Map<string, LabelUsageCou
       `SELECT
          je.value AS label_id,
          COUNT(*) AS total_count,
-         COALESCE(SUM(CASE WHEN i.archived_at IS NULL AND ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS open_count
+         COALESCE(SUM(CASE WHEN i.archived_at IS NULL AND (i.space_id IS NULL OR s.archived_at IS NULL) AND ${IS_OPEN_SQL} THEN 1 ELSE 0 END), 0) AS open_count
        FROM items i
        LEFT JOIN spaces s ON s.id = i.space_id
        LEFT JOIN statuses st ON st.id = i.status_id

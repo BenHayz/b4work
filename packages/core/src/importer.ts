@@ -343,6 +343,8 @@ interface PlannedSpace {
   icon?: string;
   color: string;
   template: SpaceTemplate;
+  position?: number;
+  archivedAt?: string | null;
   agentInstructions?: string;
   requests?: RequestFields;
   rawItemTemplates?: unknown[];
@@ -3150,6 +3152,16 @@ function parseB4WorkJson(
         typeof spObj.icon === "string" && spObj.icon.trim()
           ? sanitizeImportedLine(spObj.icon).slice(0, 32)
           : undefined;
+      const position =
+        typeof spObj.position === "number" &&
+        Number.isInteger(spObj.position) &&
+        spObj.position >= 0
+          ? spObj.position
+          : spaces.length;
+      const archivedAt =
+        typeof spObj.archivedAt === "string" && !Number.isNaN(Date.parse(spObj.archivedAt))
+          ? spObj.archivedAt
+          : null;
 
       spaces.push({
         refKey,
@@ -3161,6 +3173,8 @@ function parseB4WorkJson(
         ...(icon ? { icon } : {}),
         color: typeof spObj.color === "string" ? sanitizeLabelColor(spObj.color) : "#6366f1",
         template: tpl,
+        position,
+        ...(archivedAt ? { archivedAt } : {}),
         ...(agentInstructions ? { agentInstructions } : {}),
         ...(requests.success ? { requests: requests.data } : {}),
         rawItemTemplates: Array.isArray(rawSettings?.itemTemplates)
@@ -3185,6 +3199,7 @@ function parseB4WorkJson(
         }
       }
     }
+    spaces.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   }
 
   type SpaceRefResolution =
@@ -5888,6 +5903,9 @@ export function commitWorkspaceImport(
               : {}),
           },
         );
+        if (sp.archivedAt) {
+          core.updateSpace(res.space.id, { archivedAt: sp.archivedAt }, batchOpts);
+        }
         spaceRefToId.set(sp.refKey, res.space.id);
         spaceStatusesById.set(res.space.id, res.statuses);
         createdSpaces += 1;

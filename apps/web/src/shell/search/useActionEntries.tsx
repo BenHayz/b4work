@@ -35,6 +35,7 @@ import { isModuleOn } from "../../lib/modules.ts";
 import { keepPage, UNTITLED } from "../../lib/pages.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
 import { keyLabels, SHORTCUTS } from "../../lib/shortcuts.ts";
+import { activeSpaces } from "../../lib/spaces.ts";
 import {
   setPalette,
   setTheme,
@@ -223,16 +224,17 @@ export function useActionEntries(props: {
           ),
         ]
       : []),
-    ...bootstrap.spaces.flatMap(({ space: { id: spaceId, name: spaceName, settings } }) =>
-      readItemTemplates({ settings }).map(({ id, name, title }) =>
-        action(
-          `item:${spaceId}:${id}`,
-          `New item: ${name}`,
-          CopyPlus,
-          () => runItemTemplate.mutate({ spaceId, templateId: id }),
-          { detail: spaceName, words: `create add template ${title}` },
+    ...activeSpaces(bootstrap.spaces).flatMap(
+      ({ space: { id: spaceId, name: spaceName, settings } }) =>
+        readItemTemplates({ settings }).map(({ id, name, title }) =>
+          action(
+            `item:${spaceId}:${id}`,
+            `New item: ${name}`,
+            CopyPlus,
+            () => runItemTemplate.mutate({ spaceId, templateId: id }),
+            { detail: spaceName, words: `create add template ${title}` },
+          ),
         ),
-      ),
     ),
     // On a phone, the sidebar only opens for a moment
     isWide() &&

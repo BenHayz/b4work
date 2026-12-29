@@ -134,7 +134,11 @@ const HELP: Record<string, Record<string, CommandHelp>> = {
     space: {
       summary: "How a Space is doing, and what is next in it",
       usage: ["<name>"],
-      options: JSON_OUTPUT,
+      options: {
+        "--archive": "Put this Space away (keeps its work in Metrics and search)",
+        "--unarchive": "Bring an archived Space back to the sidebar",
+        ...JSON_OUTPUT,
+      },
     },
     cycles: {
       summary: "Your cycles, and how far each one is",

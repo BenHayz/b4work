@@ -123,8 +123,10 @@ export function makeSpace(
       color: "#6366f1",
       template: "project",
       repoPath: null,
+      position: 0,
       settings,
       version: 1,
+      archivedAt: null,
       ...RECORD,
     },
     statuses: [
