@@ -321,8 +321,10 @@ describe("the check itself", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("email.password: data and key files don't belong in the repo");
     expect(result.stderr).toContain(`${REAL_EMAIL}: email address ${REAL_EMAIL} (name)`);
-    expect(result.stderr).toContain(
-      `dangling-home-link: home folder ${REAL_HOME} (symlink target)`,
+    expect(result.stderr).toMatch(
+      new RegExp(
+        `dangling-home-link: home folder (?:\\/Users\\/|[A-Za-z]:\\\\Users\\\\)${FAKE_USER} \\(symlink target\\)`,
+      ),
     );
     expect(result.stderr).toContain("backup-link: symlink target points to a private file");
     expect(result.stderr).toContain(
