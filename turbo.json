@@ -7,6 +7,11 @@
       "dependsOn": ["^build"],
       "outputs": []
     },
+    "@b4work/desktop#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "../../apps/server/src/**"],
+      "outputs": []
+    },
     "@b4work/web#build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "../../docs/guide/**"],
@@ -14,6 +19,14 @@
     },
     "typecheck": {
       "dependsOn": ["^typecheck"]
+    },
+    "@b4work/desktop#typecheck": {
+      "dependsOn": ["^typecheck"],
+      "inputs": ["$TURBO_DEFAULT$", "../../apps/server/src/**"]
+    },
+    "@b4work/web#typecheck": {
+      "dependsOn": ["^typecheck"],
+      "inputs": ["$TURBO_DEFAULT$", "../../docs/guide/**"]
     },
     "dev": {
       "cache": false,
