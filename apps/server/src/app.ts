@@ -1292,7 +1292,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
         unsubscribeAlert();
         unsubscribeAlert = null;
       }
-      activeSseCleanups.delete(cleanup);
+      activeSseCleanups.delete(endStream);
       if (notifyRead) {
         activeReadNotifiers.delete(notifyRead);
         notifyRead = null;
@@ -1319,6 +1319,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       }
     };
 
+    const endStream = () => cleanup("shutdown");
     const onRequestAbort = () => cleanup("error");
     const onShutdownAbort = () => cleanup("shutdown");
 
@@ -1332,7 +1333,7 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
       cleanup("client");
     });
 
-    activeSseCleanups.add(cleanup);
+    activeSseCleanups.add(endStream);
     startExternalEventCheck();
     options.t3Work?.wake();
     reqSignal.addEventListener("abort", onRequestAbort, { once: true });
