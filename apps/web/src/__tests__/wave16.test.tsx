@@ -204,9 +204,13 @@ describe("Wave 16B (v0.9b) Daily-Driver Trust, Archive Recovery, Global Cmd+Z & 
       archivedAt: "2026-12-19T12:00:00.000Z",
     });
 
-    const listSpy = vi.spyOn(api, "listItems").mockImplementation(async (params) => {
-      if (params?.archivedOnly && (params.offset ?? 0) === 0) {
+    const runViewSpy = vi.spyOn(api, "runSmartView").mockImplementation(async (viewId, params) => {
+      if (viewId === "builtin:archived" && (params?.offset ?? 0) === 0) {
         return {
+          viewId,
+          name: "Archived",
+          builtin: true,
+          missingSpace: false,
           items: [archivedItem],
           total: 2,
           hasMore: true,
@@ -215,8 +219,12 @@ describe("Wave 16B (v0.9b) Daily-Driver Trust, Archive Recovery, Global Cmd+Z & 
           activeBlockingCounts: {},
         };
       }
-      if (params?.archivedOnly && params.offset === 200) {
+      if (viewId === "builtin:archived" && params?.offset === 200) {
         return {
+          viewId,
+          name: "Archived",
+          builtin: true,
+          missingSpace: false,
           items: [page2Item],
           total: 2,
           hasMore: false,
@@ -226,6 +234,10 @@ describe("Wave 16B (v0.9b) Daily-Driver Trust, Archive Recovery, Global Cmd+Z & 
         };
       }
       return {
+        viewId,
+        name: "View",
+        builtin: true,
+        missingSpace: false,
         items: [],
         total: 0,
         hasMore: false,
@@ -245,8 +257,9 @@ describe("Wave 16B (v0.9b) Daily-Driver Trust, Archive Recovery, Global Cmd+Z & 
     await waitFor(() => {
       expect(screen.getByText("Archived Idea")).toBeTruthy();
     });
-    expect(listSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ archivedOnly: true, offset: 0 }),
+    expect(runViewSpy).toHaveBeenCalledWith(
+      "builtin:archived",
+      expect.objectContaining({ offset: 0 }),
     );
 
     // Load more loads page 2 cleanly!

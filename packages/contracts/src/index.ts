@@ -4694,6 +4694,8 @@ export type AuthHandoffResponse = z.infer<typeof AuthHandoffResponseSchema>;
 
 export const RunSmartViewQuerySchema = z.object({
   date: DateKeySchema.optional(),
+  sortBy: ItemSortBySchema.optional(),
+  sortDir: SortDirSchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).max(10_000).optional(),
 });
@@ -4728,5 +4730,6 @@ export const RunSmartViewResultSchema = z.object({
   hasMore: z.boolean(),
   subtaskCounts: z.record(z.string(), SubtaskCountSchema),
   activeBlockerCounts: z.record(z.string(), z.number().int().min(0)),
+  activeBlockingCounts: z.record(z.string(), z.number().int().min(0)).optional(),
 });
 export type RunSmartViewResult = z.infer<typeof RunSmartViewResultSchema>;

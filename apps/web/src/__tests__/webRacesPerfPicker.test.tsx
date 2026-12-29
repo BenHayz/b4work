@@ -435,7 +435,14 @@ describe("Serialized optimistic reorders and surgical rollback", () => {
       updatedAt: "2026-12-20T09:00:00.000Z",
     };
     const items = [makeItem("Alpha", { priority: "low" }), makeItem("Beta", { priority: "high" })];
-    vi.spyOn(api, "listItems").mockResolvedValue(itemPage(items));
+    vi.spyOn(api, "runSmartView").mockResolvedValue({
+      viewId: "v1",
+      name: "My View",
+      builtin: false,
+      missingSpace: false,
+      ...itemPage(items),
+      activeBlockerCounts: {},
+    });
     vi.spyOn(api, "listSmartViews").mockResolvedValue({ smartViews: [view] });
 
     const call1 = deferred<{ smartView: SmartView }>();
