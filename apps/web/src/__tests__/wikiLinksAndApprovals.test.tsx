@@ -271,6 +271,89 @@ describe("Reliable wiki-links, duplicate disambiguation, headings (#35), and com
     });
   });
 
+  it("opens an existing page in an archived Space from [[Title]] without duplicating it, prefers active Spaces on ties, and resolves [[Archived Page# headings", async () => {
+    const house = await api.createSpace({ name: "House", template: "project" });
+    const boat = await api.createSpace({ name: "Boat", template: "project" });
+    const oldBarn = await api.createSpace({ name: "Old Barn", template: "project" });
+
+    const barnSpec = (
+      await api.createPage({
+        spaceId: oldBarn.space.id,
+        title: "Barn Spec",
+        contentMd: "# Barn Spec\n\n## Timber\nOak beams\n\n## Roof\nCedar shakes",
+      })
+    ).page;
+    const activeNotes = (
+      await api.createPage({
+        spaceId: house.space.id,
+        title: "Shared Notes",
+        contentMd: "Active house notes",
+      })
+    ).page;
+    await api.createPage({
+      spaceId: oldBarn.space.id,
+      title: "Shared Notes",
+      contentMd: "Archived barn notes",
+    });
+    const editorPage = (
+      await api.createPage({
+        spaceId: house.space.id,
+        title: "Scratch",
+        contentMd: "",
+      })
+    ).page;
+
+    await api.updateSpace(oldBarn.space.id, { archivedAt: "2026-12-22T12:00:00.000Z" });
+    const bootstrap = await api.getBootstrap(TODAY);
+
+    // 1. Clicking [[Barn Spec]] opens the archived Space's existing page and creates NO duplicate
+    shown = showAt(
+      "/pages",
+      <WikiLinkHost
+        markdown="Reference [[Barn Spec]] for beam dimensions."
+        spaceId={house.space.id}
+        bootstrap={bootstrap}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Barn Spec" }));
+    await waitFor(() => {
+      expect(shown.history.location.href).toBe(`/pages?page=${barnSpec.id}`);
+    });
+    expect((await api.listPages({ titleExact: "Barn Spec" })).pages.map((p) => p.id)).toEqual([
+      barnSpec.id,
+    ]);
+    cleanup();
+
+    // 2. Clicking [[Shared Notes]] from Boat prefers the active Space (House) over archived Old Barn
+    shown = showAt(
+      "/pages",
+      <WikiLinkHost
+        markdown="See [[Shared Notes]]."
+        spaceId={boat.space.id}
+        bootstrap={bootstrap}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Shared Notes" }));
+    await waitFor(() => {
+      expect(shown.history.location.href).toBe(`/pages?page=${activeNotes.id}`);
+    });
+    expect(screen.queryByRole("dialog", { name: "Which “Shared Notes” page?" })).toBeNull();
+    cleanup();
+
+    // 3. Typing [[Barn Spec# in the editor resolves headings from the archived Space page
+    await openPages(editorPage);
+    const textarea = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: /, as Markdown$/,
+    });
+    fireEvent.change(textarea, { target: { value: "See [[Barn Spec#Tim" } });
+    textarea.setSelectionRange(19, 19);
+    fireEvent.select(textarea);
+
+    const timberOption = await screen.findByRole("option", { name: /Timber/ });
+    fireEvent.click(timberOption);
+    expect(textarea.value).toBe("See [[Barn Spec#Timber]] ");
+  });
+
   it("scrolls to matching headings when clicking in-page #anchor links in MarkdownPreview", async () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
