@@ -264,4 +264,87 @@ describe("Partial batch undo UI (#260) and non-undoable ⌘Z toast (#201)", () =
     );
     expect(onOpenItem).toHaveBeenCalledWith("q-1");
   });
+
+  it("records targetKey in skipKeys when Cmd+Z returns a zero-undone keptCreated batch so a second Cmd+Z advances instead of looping", async () => {
+    const undoLatest = vi
+      .spyOn(api, "undoLatest")
+      .mockResolvedValueOnce({
+        result: {
+          status: "undone",
+          kind: "batch",
+          targetKey: "batch:b-kept",
+          summary: 'Added "Shelf plan"',
+          batchId: "b-kept",
+          undoBatchId: null,
+          undoEventId: null,
+          events: [],
+          totalCount: 1,
+          undoneCount: 0,
+          alreadyRevertedCount: 0,
+          skipped: [],
+          keptCreated: [
+            {
+              id: "shelf-id",
+              entityType: "item",
+              title: "Shelf plan",
+              reason: "“Shelf plan” stays, because you have written on it",
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        result: {
+          status: "undone",
+          kind: "event",
+          targetKey: "event:ev-earlier",
+          summary: 'Updated "Earlier task"',
+          batchId: null,
+          undoBatchId: null,
+          undoEventId: "undo-earlier",
+          events: [makeEvent({ id: "undo-earlier", summary: 'Undid: Updated "Earlier task"' })],
+        },
+      });
+
+    renderWithProviders(<UndoLastHarness />);
+
+    // First Cmd+Z shows the keptCreated notice with "Delete it too"
+    fireEvent.click(screen.getByRole("button", { name: "Trigger ⌘Z" }));
+    await screen.findByText(/“Shelf plan” stays, because you have written on it/);
+    expect(screen.getByRole("button", { name: "Delete it too" })).toBeTruthy();
+
+    // Second Cmd+Z passes skipKeys: ["batch:b-kept"] and cleanly advances to the earlier change!
+    fireEvent.click(screen.getByRole("button", { name: "Trigger ⌘Z" }));
+    await waitFor(() =>
+      expect(undoLatest).toHaveBeenLastCalledWith({
+        skipKeys: ["batch:b-kept"],
+        skipEventIds: [],
+      }),
+    );
+    await screen.findByText('Undid: Updated "Earlier task"');
+  });
+
+  it("calls redoUndoBatch from the Redo toast button when a standalone undo minted an undoBatchId", async () => {
+    vi.spyOn(api, "undoLatest").mockResolvedValueOnce({
+      result: {
+        status: "undone",
+        kind: "batch",
+        targetKey: "event:ev-label",
+        summary: 'Created label "Urgent"',
+        batchId: null,
+        undoBatchId: "undo-batch-minted",
+        undoEventId: null,
+        events: [makeEvent({ id: "ev-undo-label", batchId: "undo-batch-minted" })],
+      },
+    });
+    const redoUndoBatch = vi
+      .spyOn(api, "redoUndoBatch")
+      .mockResolvedValue({ events: [makeEvent({ id: "ev-redo-label" })] });
+
+    renderWithProviders(<UndoLastHarness />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Trigger ⌘Z" }));
+    const redoBtn = await screen.findByRole("button", { name: "Redo" });
+    fireEvent.click(redoBtn);
+    await waitFor(() => expect(redoUndoBatch).toHaveBeenCalledWith("undo-batch-minted"));
+  });
 });
