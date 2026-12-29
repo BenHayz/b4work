@@ -195,8 +195,9 @@ describe("Source checkout isolation from ~/.b4work and port 4310 (#190)", () => 
     expect(cliPort4310.code).toBe(1);
     expect(cliPort4310.stderr).toContain("4310");
 
-    const cliUrl4310 = await runNode(CLI_ENTRY, ["today", "--db", customDb], {
+    const cliUrl4310 = await runNode(CLI_ENTRY, ["today"], {
       ...env,
+      B4WORK_DB_PATH: customDb,
       B4WORK_URL: "http://127.0.0.1:4310",
     });
     expect(cliUrl4310.code).toBe(1);
@@ -464,6 +465,80 @@ describe("Source checkout isolation from ~/.b4work and port 4310 (#190)", () => 
     const offlineRes = await runNode(CLI_ENTRY, ["today", "--json"], env);
     expect(offlineRes.code, offlineRes.stderr).toBe(0);
     expect(JSON.parse(offlineRes.stdout)).toMatchObject({ source: "sqlite" });
+  });
+
+  it("explicit --db ignores ambient B4WORK_URL, B4WORK_HOST, and B4WORK_PORT unless --host/--port is also passed", async () => {
+    const dir = makeTempDir("b4work-explicit-db-");
+    const daemonDb = join(dir, "daemon.sqlite");
+    const targetDb = join(dir, "target.sqlite");
+    const fakeHome = join(dir, "home");
+    mkdirSync(fakeHome, { recursive: true });
+
+    const targetSeed = new B4WorkCore(targetDb);
+    targetSeed.createItem({ title: "Target DB marker" });
+    targetSeed.close();
+
+    const token = "ambient-override-token-0123456789";
+    writeFileSync(join(dir, "daemon.token"), `${token}\n`, { mode: 0o600 });
+    const daemonCore = new B4WorkCore(daemonDb);
+    daemonCore.createItem({ title: "Ambient daemon marker" });
+    const app = createApp(daemonCore, { authToken: token });
+    const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+    await new Promise<void>((res) => server.once("listening", res));
+    const port = (server.address() as net.AddressInfo).port;
+    cleanups.push(async () => {
+      await new Promise<void>((res) => server.close(() => res()));
+      daemonCore.close();
+    });
+
+    const ambientEnv = cleanEnv({
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      B4WORK_URL: `http://127.0.0.1:${port}`,
+      B4WORK_HOST: "127.0.0.1",
+      B4WORK_PORT: String(port),
+      B4WORK_TOKEN: token,
+    });
+
+    // 1. Reads and writes with explicit `--db targetDb` ignore ambient B4WORK_URL/HOST/PORT!
+    const addRes = await runNode(
+      CLI_ENTRY,
+      ["add", "Written only to target DB", "--db", targetDb, "--json"],
+      ambientEnv,
+    );
+    expect(addRes.code, addRes.stderr).toBe(0);
+    expect(JSON.parse(addRes.stdout)).toMatchObject({ source: "sqlite" });
+
+    const searchTarget = await runNode(
+      CLI_ENTRY,
+      ["search", "marker", "--db", targetDb, "--json"],
+      ambientEnv,
+    );
+    expect(searchTarget.code, searchTarget.stderr).toBe(0);
+    expect(searchTarget.stdout).toContain("Target DB marker");
+    expect(searchTarget.stdout).not.toContain("Ambient daemon marker");
+
+    // Ambient daemon DB was NOT touched!
+    expect(daemonCore.listItems().some((i) => i.title === "Written only to target DB")).toBe(false);
+
+    // Target DB received the item!
+    const verifyTarget = new B4WorkCore(targetDb);
+    try {
+      expect(verifyTarget.listItems().some((i) => i.title === "Written only to target DB")).toBe(
+        true,
+      );
+    } finally {
+      verifyTarget.close();
+    }
+
+    // 2. Passing explicit `--port` alongside `--db` still connects to that explicit daemon
+    const explicitPortSearch = await runNode(
+      CLI_ENTRY,
+      ["search", "marker", "--db", targetDb, "--port", String(port), "--json"],
+      ambientEnv,
+    );
+    expect(explicitPortSearch.code, explicitPortSearch.stderr).toBe(0);
+    expect(explicitPortSearch.stdout).toContain("Ambient daemon marker");
   });
 
   it("unit test port 4310 guard fails immediately on fetch, http.get, net.connect, and net.listen", async () => {
