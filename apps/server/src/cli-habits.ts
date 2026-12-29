@@ -60,7 +60,7 @@ export function runHabitsCommand(args: HabitsCommandArgs): Promise<number> {
         : describeList(habits, spaces, dateKey);
     }
 
-    const { habit } = findHabit(habits, args.habit ?? "");
+    const { habit } = findHabit(habits, args.habit ?? "", spaces);
     const payload: { dateKey: string; completed?: boolean; value?: number; note?: string } = {
       dateKey,
       note: args.note?.trim(),
@@ -129,10 +129,17 @@ export function describeHabitInList(entry: HabitWithProgress, spaceName?: string
   ];
 }
 
-function findHabit(habits: readonly HabitWithProgress[], given: string): HabitWithProgress {
+function findHabit(
+  habits: readonly HabitWithProgress[],
+  given: string,
+  spaces: readonly SpaceWithMeta[],
+): HabitWithProgress {
   const words = given.trim().toLowerCase();
+  if (!words) {
+    throw new Error("Give a habit name or ID.");
+  }
   const ways: Array<(entry: HabitWithProgress) => boolean> = [
-    ({ habit }) => words.length >= 6 && habit.id.startsWith(words),
+    ({ habit }) => words.length >= 6 && habit.id.toLowerCase().startsWith(words),
     ({ habit }) => isNamed(habit.title, words),
     ({ habit }) => habit.title.toLowerCase().includes(words),
   ];
@@ -140,8 +147,17 @@ function findHabit(habits: readonly HabitWithProgress[], given: string): HabitWi
   const [habit, another] = found;
   if (habit && !another) return habit;
   if (habit) {
-    const names = found.map((entry) => `"${entry.habit.title}"`).join(", ");
-    throw new Error(`Several habits fit "${given}": ${names}. Write more of the name.`);
+    const names = found
+      .map(({ habit: entry }) => {
+        const spaceName = entry.spaceId
+          ? (spaces.find((other) => other.space.id === entry.spaceId)?.space.name ?? "a Space")
+          : "No Space";
+        return `"${entry.title}" (${spaceName}, ${entry.id.slice(0, 6)})`;
+      })
+      .join(", ");
+    throw new Error(
+      `Several habits fit "${given}": ${names}. Pass --space <name>, use the ID, or write more of the name.`,
+    );
   }
   throw notFound(
     "habit",

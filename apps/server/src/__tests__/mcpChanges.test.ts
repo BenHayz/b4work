@@ -2,6 +2,8 @@ import { type Actor, readSuggestedAnswers, type SpaceWithMeta } from "@b4work/co
 import { B4WorkCore, getItemChats } from "@b4work/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDataFile } from "../mcp/api.ts";
+import { Names } from "../mcp/names.ts";
+import { toLogHabitCommand } from "../mcp/spaceTools.ts";
 import { type Agent, connectAgent } from "./agent.ts";
 
 type Input = Record<string, unknown>;
@@ -1273,6 +1275,61 @@ describe("What agents change in B4Work", () => {
       ).toBe(
         "Error: Specific days of the week can't be counted from the day an item is done. Count them from the planned day instead.",
       );
+    });
+  });
+
+  describe("logging habits", () => {
+    it("rejects empty dates lists in b4work_log_habit, b4work_propose_action, and toLogHabitCommand without mutating today", async () => {
+      const stretch = core.createHabit({ title: "Stretch", targetPerWeek: 5 });
+
+      const directErr = await agent.fail("log_habit", {
+        habitId: stretch.id,
+        dates: [],
+        done: true,
+      });
+      expect(directErr).toContain('Give at least one date in "dates".');
+
+      const proposalErr = await agent.fail("propose_action", {
+        action: "log_habit",
+        title: "Log stretch",
+        input: {
+          habitId: stretch.id,
+          dates: [],
+          done: true,
+        },
+      });
+      expect(proposalErr).toContain('Give at least one date in "dates".');
+
+      const api = await openDataFile(core);
+      const names = await Names.load(api);
+      await expect(
+        toLogHabitCommand({ habitId: stretch.id, dates: [], done: true }, names, api),
+      ).rejects.toThrow('Give at least one date in "dates".');
+
+      // Nothing was logged for today and no proposal was queued
+      expect(core.listHabits()[0]?.completedToday).toBe(false);
+      expect(core.listProposals()).toEqual([]);
+
+      // Non-empty dates array and single-string dates still work cleanly
+      const logged = await agent.use("log_habit", {
+        habitId: stretch.id,
+        dates: ["2026-12-21", TODAY],
+        done: true,
+      });
+      expect(logged).toMatchObject({
+        dates: ["2026-12-21", TODAY],
+        done: true,
+      });
+
+      const singleString = await agent.use("log_habit", {
+        habitId: stretch.id,
+        dates: "2026-12-20",
+        done: true,
+      });
+      expect(singleString).toMatchObject({
+        date: "2026-12-20",
+        done: true,
+      });
     });
   });
 });

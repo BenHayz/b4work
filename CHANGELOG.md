@@ -4,6 +4,7 @@ What's new for people who use B4Work, newest version first.
 
 ## Unreleased
 
+- **CLI `restart` & `habits log`, Table empty Choice widths, and MCP `log_habit` date-list fixes:** `b4work restart` now applies the same source-checkout port `4310` guard and `--installed` (`B4WORK_ALLOW_INSTALLED=1`) propagation as `b4work start`; `b4work habits log` now rejects empty or whitespace-only habit arguments instead of matching a sole habit and includes each matching habit's Space name (or `No Space`) and 6-character ID with `--space` / ID guidance when multiple habits match; Space Table view now clamps empty Choice (`select`) field option widths to `0` instead of emitting invalid `calc(-Infinitych + 3rem)` CSS; and `b4work_log_habit` / `b4work_propose_action(log_habit)` now reject empty `dates: []` lists instead of mutating today's entry
 - **Sidebar pins, finished-cycle protection, MCP item/file reliability, and Space/Habit reorder live-sync fixes:**
   - **Accurate sidebar pin caps and restore consistency:** hidden module-disabled pinned pages and agent views no longer count toward the 12-pin cap (preventing pin lockout when `pages` or `agents` is disabled or set to *Per Space*), and restoring or unarchiving a previously pinned item or re-enabling a module no longer silently drops active pins past 12 from the sidebar
   - **Protected finished cycle snapshots:** calling `finishCycle` on an already-completed cycle now returns a `409 Conflict` error instead of overwriting its saved completion snapshot (`movedItems` and completion counts)

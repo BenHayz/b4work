@@ -35,7 +35,7 @@ import {
 } from "./describe.ts";
 import { isId, shortId } from "./ids.ts";
 import { fieldsOf, isNamed, Names, notFound } from "./names.ts";
-import { day, defineTool, type Input, line, listOf, name, text, version } from "./tool.ts";
+import { day, defineTool, type Input, line, name, text, version } from "./tool.ts";
 
 const MAX_IN_BRIEFING = 25;
 const MAX_RECENT_DECLINED_REQUESTS = 15;
@@ -651,7 +651,11 @@ export const logHabitInput = {
   habitId: name().describe("ID or title of the habit"),
   space: name().nullable().optional(),
   date: day().optional().describe("One day, such as 2026-12-30 (defaults to today)"),
-  dates: listOf(day(), 31)
+  dates: z
+    .preprocess(
+      (given) => (typeof given === "string" ? [given] : given),
+      z.array(day()).min(1, 'Give at least one date in "dates".').max(31),
+    )
     .optional()
     .describe("Several days to log at once (up to 31), instead of a single date"),
   done: z
@@ -674,6 +678,9 @@ export async function toLogHabitCommand(
 ): Promise<Command> {
   if (date !== undefined && dates !== undefined) {
     throw new Error('Give either "date" or "dates", not both.');
+  }
+  if (dates !== undefined && dates.length === 0) {
+    throw new Error('Give at least one date in "dates".');
   }
   if (done === undefined && amount === undefined && note === undefined) {
     throw new Error('Give "done", "amount", or "note" when logging a habit.');
