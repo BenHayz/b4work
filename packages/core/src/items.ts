@@ -952,20 +952,20 @@ function itemOrderBy(filter: ListItemsFilter): string {
     }
   }
   if (filter.archivedOnly) {
-    return "ORDER BY i.archived_at DESC, i.updated_at DESC";
+    return "ORDER BY i.archived_at DESC, i.updated_at DESC, i.rowid ASC";
   }
   if (filter.openFirst) {
     return `ORDER BY (i.completed_at IS NOT NULL OR COALESCE(st."group", '') IN ('done', 'canceled')),
-                i.completed_at DESC, i.position ASC, i.created_at DESC`;
+                i.completed_at DESC, i.position ASC, i.created_at DESC, i.rowid ASC`;
   }
   if (filter.urgentFirst) {
     return `ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
-                WHEN 'low' THEN 3 ELSE 4 END, i.position ASC, i.created_at DESC`;
+                WHEN 'low' THEN 3 ELSE 4 END, i.position ASC, i.created_at DESC, i.rowid ASC`;
   }
   if (typeof filter.parentId === "string") {
     return "ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC";
   }
-  return "ORDER BY i.position ASC, i.created_at DESC";
+  return "ORDER BY i.position ASC, i.created_at DESC, i.rowid ASC";
 }
 
 export function listItems(ctx: CoreContext, filter: ListItemsFilter = {}): Item[] {

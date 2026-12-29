@@ -509,9 +509,21 @@ export class B4WorkCore {
       activeCommands?: CommandDescriptor[];
       backupHomeDir?: string;
       checkOffsiteFilesystem?: boolean;
+      agentSpaceScope?: AgentSpaceScope;
     } = {},
   ): BootstrapPayload {
     return bootstrapDomain.getBootstrap(this.ctx, options);
+  }
+
+  countBootstrapItems(
+    dateKey?: string,
+    agentSpaceScope?: AgentSpaceScope,
+  ): bootstrapDomain.BootstrapItemCounts {
+    return bootstrapDomain.countBootstrapItems(
+      this.ctx,
+      dateKey ?? this.todayDateKey(),
+      agentSpaceScope,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -1727,8 +1739,11 @@ export class B4WorkCore {
   // Calm Today Rollover & Daily Summary
   // -------------------------------------------------------------------------
 
-  getTodaySummary(dateKey?: string): TodaySummary {
-    return todayDomain.getTodaySummary(this.ctx, dateKey);
+  getTodaySummary(
+    dateKey?: string,
+    options: { agentSpaceScope?: AgentSpaceScope } = {},
+  ): TodaySummary {
+    return todayDomain.getTodaySummary(this.ctx, dateKey, options);
   }
 
   rolloverItem(input: RolloverItemInput, options: MutationOptions = {}): Item {

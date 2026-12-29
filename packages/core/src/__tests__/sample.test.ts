@@ -93,6 +93,30 @@ describe("The sample project", () => {
     expect(sampleSpace().settings.savedViews).toHaveLength(1);
   });
 
+  it("keeps item list order stable across Undo even when updated_at advances between restored rows", () => {
+    let tickMs = Date.parse("2026-12-29T16:00:00.000Z");
+    let advanceClock = false;
+    const timedCore = new B4WorkCore(":memory:", {
+      clock: () => {
+        if (advanceClock) tickMs += 1;
+        return new Date(tickMs);
+      },
+    });
+    try {
+      timedCore.completeOnboarding({ presetId: "life_os", seedStarterSpaces: true });
+      timedCore.addSample();
+      const before = timedCore.listItems({ includeCompleted: true }).map((item) => item.title);
+      const { batchId } = timedCore.removeSample();
+
+      advanceClock = true;
+      timedCore.undoBatch(batchId);
+      const after = timedCore.listItems({ includeCompleted: true }).map((item) => item.title);
+      expect(after).toEqual(before);
+    } finally {
+      timedCore.close();
+    }
+  });
+
   it("goes away completely, also when its modules were switched off since", () => {
     core.addSample();
     core.setModuleConfig("pages", { globalMode: "disabled" });

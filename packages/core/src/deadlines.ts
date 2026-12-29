@@ -1,6 +1,11 @@
 import type { Item, UpdateItemInput, WaitingOn } from "@b4work/contracts";
 import { shiftDateKey } from "@b4work/contracts";
-import { type CoreContext, DEFAULT_ACTOR, type MutationOptions } from "./context.ts";
+import {
+  type AgentSpaceScope,
+  type CoreContext,
+  DEFAULT_ACTOR,
+  type MutationOptions,
+} from "./context.ts";
 import { ITEM_COLUMNS_SQL } from "./itemSql.ts";
 import { type ItemRow, mapItemRow } from "./mappers.ts";
 
@@ -51,7 +56,30 @@ export function isPutOff(
 }
 
 /** Open items due by `throughKey` that belong on Today, earliest deadline first. */
-export function listDueItems(ctx: CoreContext, todayKey: string, throughKey: string): Item[] {
+export function listDueItems(
+  ctx: CoreContext,
+  todayKey: string,
+  throughKey: string,
+  agentSpaceScope?: AgentSpaceScope,
+): Item[] {
+  let scopeSql = "";
+  const scopeParams: string[] = [];
+  if (agentSpaceScope) {
+    const { allowsGlobal, allowedSpaceIds } = agentSpaceScope;
+    if (!allowsGlobal && allowedSpaceIds.length === 0) {
+      return [];
+    }
+    if (allowsGlobal && allowedSpaceIds.length === 0) {
+      scopeSql = "AND i.space_id IS NULL";
+    } else if (!allowsGlobal) {
+      scopeSql = "AND i.space_id IN (SELECT value FROM json_each(?))";
+      scopeParams.push(JSON.stringify(allowedSpaceIds));
+    } else {
+      scopeSql = "AND (i.space_id IS NULL OR i.space_id IN (SELECT value FROM json_each(?)))";
+      scopeParams.push(JSON.stringify(allowedSpaceIds));
+    }
+  }
+
   const rows = ctx.conn.db
     .prepare(
       `SELECT ${ITEM_COLUMNS_SQL}
@@ -65,8 +93,9 @@ export function listDueItems(ctx: CoreContext, todayKey: string, throughKey: str
          AND i.due_at < ?
          AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
          AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
+         ${scopeSql}
        ORDER BY i.due_at ASC, i.position ASC`,
     )
-    .all(shiftDateKey(throughKey, 1)) as unknown as ItemRow[];
+    .all(shiftDateKey(throughKey, 1), ...scopeParams) as unknown as ItemRow[];
   return rows.map(mapItemRow).filter((item) => !isPutOff(item, todayKey));
 }

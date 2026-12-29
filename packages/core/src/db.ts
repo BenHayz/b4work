@@ -1712,6 +1712,18 @@ const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_projects_space_fk ON projects(space_id);
     `,
   },
+  {
+    id: 30,
+    namespace: "core",
+    name: "items_updated_index",
+    // Partial ordering index for filter-only item searches (`ORDER BY i.updated_at DESC, i.id ASC`),
+    // mirroring `idx_pages_updated_id` so SQLite avoids full-table scans and temp B-tree sorts.
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_items_updated_id
+        ON items(updated_at DESC, id ASC)
+        WHERE deleted_at IS NULL;
+    `,
+  },
 ];
 
 /**

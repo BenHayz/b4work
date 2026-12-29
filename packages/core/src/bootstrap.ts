@@ -15,7 +15,7 @@ import {
   parseBackupOffsiteConfig,
   REQUIRE_BROWSER_TOKEN_KEY,
 } from "./backup.ts";
-import type { CoreContext, MutationOptions } from "./context.ts";
+import type { AgentSpaceScope, CoreContext, MutationOptions } from "./context.ts";
 import { listCycles } from "./cycles.ts";
 import { listDueItems } from "./deadlines.ts";
 import { B4WorkError } from "./errors.ts";
@@ -107,18 +107,50 @@ export function completeOnboarding(
   });
 }
 
-export function getBootstrap(
+function buildItemScopeClause(agentSpaceScope?: AgentSpaceScope): {
+  sql: string;
+  params: string[];
+} {
+  if (!agentSpaceScope) return { sql: "", params: [] };
+  const { allowsGlobal, allowedSpaceIds } = agentSpaceScope;
+  if (!allowsGlobal && allowedSpaceIds.length === 0) {
+    return { sql: "AND 1 = 0", params: [] };
+  }
+  if (allowsGlobal && allowedSpaceIds.length === 0) {
+    return { sql: "AND i.space_id IS NULL", params: [] };
+  }
+  if (!allowsGlobal) {
+    return {
+      sql: "AND i.space_id IN (SELECT value FROM json_each(?))",
+      params: [JSON.stringify(allowedSpaceIds)],
+    };
+  }
+  return {
+    sql: "AND (i.space_id IS NULL OR i.space_id IN (SELECT value FROM json_each(?)))",
+    params: [JSON.stringify(allowedSpaceIds)],
+  };
+}
+
+export interface BootstrapItemCounts {
+  openItems: number;
+  intake: number;
+  today: number;
+  todayAttention: number;
+  needsMe: number;
+  waitingOnAgents: number;
+  later: number;
+}
+
+/**
+ * Single-pass bootstrap item counts (matching human Today, multi-day spans, deadlines, and Later
+ * semantics), optionally scoped to an agent's permitted Spaces and global access.
+ */
+export function countBootstrapItems(
   ctx: CoreContext,
-  options: {
-    dateKey?: string;
-    activeCommands?: CommandDescriptor[];
-    backupHomeDir?: string;
-    /** Set false in HTTP `/api/bootstrap` so opening the app never blocks on off-site folder I/O. */
-    checkOffsiteFilesystem?: boolean;
-  } = {},
-): BootstrapPayload {
-  const todayDateKey = options.dateKey ?? ctx.todayDateKey();
-  const spacesWithMeta = listSpacesWithMeta(ctx);
+  todayDateKey: string,
+  agentSpaceScope?: AgentSpaceScope,
+): BootstrapItemCounts {
+  const scope = buildItemScopeClause(agentSpaceScope);
 
   // Single-pass conditional aggregate collapsing 7 item COUNT(*) scans into 1!
   const itemCounts = ctx.conn.db
@@ -138,9 +170,10 @@ export function getBootstrap(
          AND i.archived_at IS NULL
          AND i.completed_at IS NULL
          AND (i.space_id IS NULL OR (sp.deleted_at IS NULL AND sp.archived_at IS NULL))
-         AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))`,
+         AND (st."group" IS NULL OR st."group" NOT IN ('done', 'canceled'))
+         ${scope.sql}`,
     )
-    .get(todayDateKey, todayDateKey, todayDateKey, todayDateKey) as {
+    .get(todayDateKey, todayDateKey, todayDateKey, todayDateKey, ...scope.params) as {
     open_items: number;
     intake_count: number;
     today_count: number;
@@ -151,10 +184,10 @@ export function getBootstrap(
   };
 
   const openItems = Number(itemCounts.open_items ?? 0);
-  const intakeCount = Number(itemCounts.intake_count ?? 0);
-  const todayCount = Number(itemCounts.today_count ?? 0);
+  const intake = Number(itemCounts.intake_count ?? 0);
+  const today = Number(itemCounts.today_count ?? 0);
   // A deadline needs attention once it is due, unless the first count already has the item
-  const dueCount = listDueItems(ctx, todayDateKey, todayDateKey).filter((it) => {
+  const dueCount = listDueItems(ctx, todayDateKey, todayDateKey, agentSpaceScope).filter((it) => {
     if (it.waitingOn === "me") return false;
     if (it.scheduledFor === todayDateKey) return false;
     const endDate = typeof it.meta.endDate === "string" ? it.meta.endDate : null;
@@ -168,12 +201,48 @@ export function getBootstrap(
     }
     return true;
   }).length;
-  const todayAttentionCount = Number(itemCounts.today_attention_count ?? 0) + dueCount;
-  const needsMeCount = Number(itemCounts.needs_me_count ?? 0);
-  const waitingOnAgentsCount = Number(itemCounts.waiting_on_agents_count ?? 0);
-  const laterCount = Number(itemCounts.later_count ?? 0);
+  const todayAttention = Number(itemCounts.today_attention_count ?? 0) + dueCount;
+  const needsMe = Number(itemCounts.needs_me_count ?? 0);
+  const waitingOnAgents = Number(itemCounts.waiting_on_agents_count ?? 0);
+  const later = Number(itemCounts.later_count ?? 0);
 
-  const pagesCount = countPages(ctx);
+  return {
+    openItems,
+    intake,
+    today,
+    todayAttention,
+    needsMe,
+    waitingOnAgents,
+    later,
+  };
+}
+
+export function getBootstrap(
+  ctx: CoreContext,
+  options: {
+    dateKey?: string;
+    activeCommands?: CommandDescriptor[];
+    backupHomeDir?: string;
+    /** Set false in HTTP `/api/bootstrap` so opening the app never blocks on off-site folder I/O. */
+    checkOffsiteFilesystem?: boolean;
+    agentSpaceScope?: AgentSpaceScope;
+  } = {},
+): BootstrapPayload {
+  const todayDateKey = options.dateKey ?? ctx.todayDateKey();
+  const spacesWithMeta = listSpacesWithMeta(ctx);
+  const scopeOpt = options.agentSpaceScope ? { agentSpaceScope: options.agentSpaceScope } : {};
+
+  const {
+    openItems,
+    intake: intakeCount,
+    today: todayCount,
+    todayAttention: todayAttentionCount,
+    needsMe: needsMeCount,
+    waitingOnAgents: waitingOnAgentsCount,
+    later: laterCount,
+  } = countBootstrapItems(ctx, todayDateKey, options.agentSpaceScope);
+
+  const pagesCount = countPages(ctx, scopeOpt);
 
   // Slim out large page & template content bodies from bootstrap recentEvents
   const recentEvents = listEvents(ctx, { limit: 20 }).map((ev) => {
@@ -299,8 +368,8 @@ export function getBootstrap(
       waitingOnAgents: waitingOnAgentsCount,
       pendingProposals: countWaitingProposals(ctx),
       later: laterCount,
-      laterStale: countOldLaterItems(ctx, todayDateKey),
-      untouchedBacklog: countUntouchedBacklogItems(ctx, todayDateKey),
+      laterStale: countOldLaterItems(ctx, todayDateKey, scopeOpt),
+      untouchedBacklog: countUntouchedBacklogItems(ctx, todayDateKey, scopeOpt),
       openItems,
       pages: pagesCount,
     },
