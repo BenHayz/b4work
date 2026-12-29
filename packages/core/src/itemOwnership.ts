@@ -142,7 +142,7 @@ export function getOpenQuestion(
     .prepare(
       `SELECT kind, actor_type AS actorType, actor_id AS actorId, thread_id AS threadId
        FROM item_comments
-       WHERE item_id = ? AND deleted_at IS NULL AND kind IN ('question', 'answer')
+       WHERE item_id = ? AND deleted_at IS NULL AND kind IN ('question', 'answer', 'approved', 'handoff')
        ORDER BY created_at DESC, rowid DESC
        LIMIT 1`,
     )

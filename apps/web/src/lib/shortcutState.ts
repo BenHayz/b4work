@@ -453,7 +453,7 @@ export function isTextEditableElement(target: EventTarget | null): boolean {
 export function isModalOrDialogOpen(): boolean {
   return Boolean(
     document.querySelector(
-      'dialog[open], [role="menu"], [role="dialog"], [role="listbox"], [aria-modal="true"]',
+      'dialog[open], [role="menu"], [role="dialog"]:not([data-item-panel]), [role="listbox"], [aria-modal="true"]:not([data-item-panel])',
     ),
   );
 }

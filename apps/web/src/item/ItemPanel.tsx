@@ -44,8 +44,11 @@ export function ItemPanel(props: {
   // while keeping list shortcuts (J/K/X/E) and single-press Escape working right away.
   useLayoutEffect(() => {
     capturePanelFocusOrigin(itemId);
-    if (isModalOrDialogOpen() || isFindBarOpen()) return;
     const panel = panelRef.current;
+    const hasScopedFindBar = Boolean(
+      document.querySelector('[data-find-bar="app"]') || panel?.querySelector("[data-find-bar]"),
+    );
+    if (isModalOrDialogOpen() || hasScopedFindBar) return;
     if (panel && !panel.contains(document.activeElement)) {
       panel.focus({ preventScroll: true });
     }
@@ -60,7 +63,11 @@ export function ItemPanel(props: {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || isModalOpen() || isFindBarOpen()) {
+      const hasScopedFindBar = Boolean(
+        document.querySelector('[data-find-bar="app"]') ||
+          panelRef.current?.querySelector("[data-find-bar]"),
+      );
+      if (event.key !== "Escape" || event.defaultPrevented || isModalOpen() || hasScopedFindBar) {
         return;
       }
       event.preventDefault();
@@ -86,19 +93,23 @@ export function ItemPanel(props: {
           }
         />
       )}
+      {overlay && <OverlayFocusTrap containerRef={panelRef} />}
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal is only set when role="dialog" is active in overlay mode */}
       <aside
         ref={panelRef}
         tabIndex={-1}
+        role={overlay ? "dialog" : undefined}
+        aria-modal={overlay ? true : undefined}
         aria-label="Item"
         data-item-panel
         data-item-panel-id={itemId}
         data-overlay={overlay ? "true" : undefined}
         className={
           overlay === true
-            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-none"
+            ? "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl focus-visible:outline-hidden"
             : overlay === false
-              ? "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated outline-none"
-              : "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl outline-none md:static md:z-auto md:max-w-none md:shadow-none"
+              ? "flex w-full shrink-0 flex-col border-l border-border-subtle bg-surface-elevated focus-visible:outline-hidden"
+              : "fixed inset-y-0 right-0 z-40 flex w-full max-w-md shrink-0 flex-col border-l border-border-subtle bg-surface-elevated shadow-2xl focus-visible:outline-hidden md:static md:z-auto md:max-w-none md:shadow-none"
         }
       >
         {data && !isGone ? (
@@ -157,7 +168,7 @@ function DeletedItem({ itemId }: { itemId: string }) {
         ref={messageRef}
         tabIndex={-1}
         role="status"
-        className="rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        className="rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
       >
         <p>There is no such item.</p>
       </div>
@@ -168,7 +179,7 @@ function DeletedItem({ itemId }: { itemId: string }) {
       ref={messageRef}
       tabIndex={-1}
       role="status"
-      className="space-y-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      className="space-y-3 rounded-md focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent"
     >
       <p>
         {hasUnsaved ? (
@@ -207,4 +218,70 @@ function DeletedItem({ itemId }: { itemId: string }) {
       )}
     </div>
   );
+}
+
+const OVERLAY_FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "summary",
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+function isOverlayFocusable(el: HTMLElement, root: HTMLElement): boolean {
+  if (el.closest("[hidden], [inert]") !== null) return false;
+  if (el.getAttribute("aria-hidden") === "true") return false;
+  if (el.tabIndex < 0) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+  for (let node = el.parentElement; node && node !== root; node = node.parentElement) {
+    if (window.getComputedStyle(node).display === "none") return false;
+  }
+  return true;
+}
+
+/** Keeps Tab / Shift+Tab cycling within the overlay item dialog while preserving inner navigation. */
+function OverlayFocusTrap({ containerRef }: { containerRef: { current: HTMLElement | null } }) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.defaultPrevented || isModalOpen()) return;
+      const container = containerRef.current;
+      if (!container) return;
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (active?.closest("[data-find-bar]")) return;
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(OVERLAY_FOCUSABLE_SELECTOR),
+      ).filter((el) => isOverlayFocusable(el, container));
+      if (focusables.length === 0) {
+        event.preventDefault();
+        container.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusables[0] as HTMLElement;
+      const last = focusables[focusables.length - 1] as HTMLElement;
+      if (!active || !container.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus({ preventScroll: true });
+        return;
+      }
+      if (event.shiftKey) {
+        if (active === first || active === container) {
+          event.preventDefault();
+          last.focus({ preventScroll: true });
+        }
+      } else if (active === last || active === container) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [containerRef]);
+
+  return null;
 }

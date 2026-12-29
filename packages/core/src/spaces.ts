@@ -52,6 +52,7 @@ import {
   randomFieldKey,
   type SpaceRow,
   type StatusRow,
+  safeJsonParse,
 } from "./mappers.ts";
 import { listEffectiveModules, setModuleConfig } from "./modules.ts";
 import { listBootstrapProjectsBySpace } from "./projects.ts";
@@ -951,6 +952,19 @@ export function deleteSpace(ctx: CoreContext, id: string, options: MutationOptio
     // Soft-delete preserves items, statuses, and overrides — never dumps items into Intake!
     const deletedAt = ctx.nowIso();
     applySpaceFieldMap(ctx, existing, { deletedAt });
+
+    // Clear deleted Space references from scheduled routine configs (e.g. GitHub sync target Space)
+    const routineRows = ctx.conn.db
+      .prepare("SELECT id, config_json FROM scheduled_routines")
+      .all() as Array<{ id: string; config_json: string }>;
+    for (const row of routineRows) {
+      const config = safeJsonParse<Record<string, unknown>>(row.config_json, {});
+      if (config.spaceId === id) {
+        ctx.conn.db
+          .prepare("UPDATE scheduled_routines SET config_json = ?, updated_at = ? WHERE id = ?")
+          .run(JSON.stringify({ ...config, spaceId: null }), deletedAt, row.id);
+      }
+    }
 
     ctx.recordEvent({
       options,

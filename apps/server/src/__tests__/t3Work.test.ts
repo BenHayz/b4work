@@ -1058,5 +1058,74 @@ describe("working on items in T3 Code", () => {
       expect(app.looks).toBe(1);
       expect(core.getItem(item?.id ?? "")?.waitingNote).toBe("Use option A or B?");
     });
+
+    it("stops dispatching queued replies and stops polling or mutating chats in archived or Agents-disabled Spaces", async () => {
+      const archivedSpace = core.createSpace({ name: "Legacy" }).space;
+      const offSpace = core.createSpace({ name: "Private" }).space;
+
+      // Start chats in both Spaces while active
+      const archItem = core.createItem({ spaceId: archivedSpace.id, title: "Archive task" }).id;
+      const offItem = core.createItem({ spaceId: offSpace.id, title: "Private task" }).id;
+      await work.workOn(archItem, { projectId: "shop" });
+      await work.workOn(offItem, { projectId: "shop" });
+      const archChatId = "chat-1";
+      const offChatId = "chat-2";
+
+      // Queue replies while T3 Code is closed
+      app.isOpen = false;
+      core.askHuman({ itemId: archItem, question: "Proceed?" }, inChat(archChatId));
+      core.askHuman({ itemId: offItem, question: "Proceed?" }, inChat(offChatId));
+      const { comment: archReply } = core.replyToItem({
+        itemId: archItem,
+        body: "Yes archived",
+        handback: "agent",
+      });
+      const { comment: offReply } = core.replyToItem({
+        itemId: offItem,
+        body: "Yes private",
+        handback: "agent",
+      });
+
+      // Archive one Space and turn Agents off in the other, then reopen T3 Code with stopped chats
+      core.updateSpace(archivedSpace.id, { archivedAt: now });
+      core.setModuleConfig("agents", { spaceId: offSpace.id, enabled: false });
+      app.isOpen = true;
+      app.setChat(archChatId, { state: "stopped", wasStopped: true });
+      app.setChat(offChatId, { state: "stopped", wasStopped: true });
+
+      // Neither deliver() nor check() sends the replies, polls look(), or mutates items back to Needs me
+      expect(await work.deliver(archReply.id)).toBeNull();
+      expect(await work.deliver(offReply.id)).toBeNull();
+      wait(5);
+      await work.check();
+      expect(sent()).toEqual([]);
+      expect(app.looks).toBe(0);
+      expect(get(archItem)?.waitingOn).toBe("agent");
+      expect(get(offItem)?.waitingOn).toBe("agent");
+
+      // Even if a Space is archived mid-flight during t3.look(), lookAfterChats skips mutating it
+      const midFlightSpace = core.createSpace({ name: "MidFlight" }).space;
+      const midItem = core.createItem({ spaceId: midFlightSpace.id, title: "Mid task" }).id;
+      await work.workOn(midItem, { projectId: "shop" });
+      app.setChat("chat-3", { state: "stopped", wasStopped: true });
+      app.meanwhile = async () => {
+        if (core.getSpace(midFlightSpace.id)?.archivedAt === null) {
+          core.updateSpace(midFlightSpace.id, { archivedAt: now });
+        }
+      };
+      wait(5);
+      await work.check();
+      app.meanwhile = async () => {};
+      expect(get(midItem)?.waitingOn).toBe("agent");
+
+      // workOn refuses items in archived Spaces
+      const freshInArchived = core.createItem({
+        spaceId: archivedSpace.id,
+        title: "Should not start",
+      }).id;
+      await expect(work.workOn(freshInArchived, { projectId: "shop" })).rejects.toThrow(
+        /archived/i,
+      );
+    });
   });
 });
