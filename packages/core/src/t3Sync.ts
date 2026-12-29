@@ -447,7 +447,12 @@ function listAllOpenNonCanceledItems(core: B4WorkCore): Item[] {
   let offset = 0;
   const pageSize = 500;
   for (;;) {
-    const batch = core.listItems({ includeCompleted: false, limit: pageSize, offset });
+    const batch = core.listItems({
+      includeCompleted: false,
+      includeDisabledAgents: true,
+      limit: pageSize,
+      offset,
+    });
     for (const item of batch) {
       if (item.spaceId && item.statusId && getCanceledIds(item.spaceId).has(item.statusId)) {
         continue;

@@ -3049,6 +3049,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
   app.get("/api/smart-views/:id/items", (c) => {
     const parsed = RunSmartViewQuerySchema.parse({
       date: c.req.query("date") || undefined,
+      sortBy: c.req.query("sortBy") || undefined,
+      sortDir: c.req.query("sortDir") || undefined,
       limit: c.req.query("limit") || undefined,
       offset: c.req.query("offset") || undefined,
     });
@@ -3056,6 +3058,8 @@ export function createApp(core: B4WorkCore, options: CreateAppOptions): Hono {
     const access = isAgent ? core.getAgentAccess() : null;
     const res = core.runSmartView(c.req.param("id"), {
       dateKey: parsed.date,
+      sortBy: parsed.sortBy,
+      sortDir: parsed.sortDir,
       limit: parsed.limit,
       offset: parsed.offset,
       ...(access ? { agentSpaceScope: access.scope } : {}),

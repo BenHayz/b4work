@@ -5,7 +5,14 @@ import { api, type ListItemsParams } from "./api.ts";
 
 const PAGE_SIZE = 200;
 
-type ItemPage = Awaited<ReturnType<typeof api.listItems>>;
+type ItemPage = Partial<Awaited<ReturnType<typeof api.listItems>>> & {
+  items: Item[];
+  total: number;
+  hasMore: boolean;
+  subtaskCounts?: Record<string, SubtaskCount>;
+  activeBlockerCounts?: Record<string, number>;
+  activeBlockingCounts?: Record<string, number>;
+};
 
 export interface GroupPageRequest {
   /** Identifies the group whose missing items are being loaded. */
@@ -143,8 +150,10 @@ export function useItemPages(options: {
   queryKey: readonly unknown[];
   params: ListItemsParams;
   enabled: boolean;
+  /** Optional custom page fetcher (e.g. `api.runSmartView`) instead of `api.listItems`. */
+  fetchPage?: (page: { limit: number; offset: number }) => Promise<ItemPage>;
 }) {
-  const { params, enabled } = options;
+  const { params, enabled, fetchPage } = options;
 
   // Other items start with their first page again
   const shownKey = JSON.stringify([options.queryKey, params]);
@@ -170,12 +179,14 @@ export function useItemPages(options: {
       ...Array.from({ length: current.count }, (_, page) => ({
         queryKey: [...options.queryKey, params, page],
         queryFn: () =>
-          api.listItems({
-            ...params,
-            ...(page > 0 ? { includeCounts: undefined } : {}),
-            limit: PAGE_SIZE,
-            offset: page * PAGE_SIZE,
-          }),
+          fetchPage
+            ? fetchPage({ limit: PAGE_SIZE, offset: page * PAGE_SIZE })
+            : api.listItems({
+                ...params,
+                ...(page > 0 ? { includeCounts: undefined } : {}),
+                limit: PAGE_SIZE,
+                offset: page * PAGE_SIZE,
+              }),
         enabled,
       })),
       ...extraSpecs.map((spec) => ({

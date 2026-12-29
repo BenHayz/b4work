@@ -86,6 +86,8 @@ export interface ListItemsFilter {
   unblockedOnly?: boolean;
   blockedOnly?: boolean;
   hasAgentRef?: boolean;
+  /** Internal escape hatch: bypass per-Space Agents visibility redaction (used by export and T3 sync). */
+  includeDisabledAgents?: boolean;
   /** Local day (YYYY-MM-DD) for evaluating relative `planned` and `dueWindow` filters. */
   dateKey?: string;
   /** Puts done and canceled items last, so that the first page has what is still to do. */

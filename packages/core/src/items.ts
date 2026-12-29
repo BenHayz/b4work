@@ -110,6 +110,7 @@ import {
   type StatusRow,
   toIdRange,
 } from "./mappers.ts";
+import { buildAgentScopeSql, getAgentAccess } from "./modules.ts";
 import { isPagesEnabledForScope, listSameSpaceLinkedDocPages, movePageToSpace } from "./pages.ts";
 import {
   diffDateKeys,
@@ -710,15 +711,45 @@ function buildItemFilterClauses(
   if (filter.repeating === true) {
     clauses.push("i.repeat_rule_json IS NOT NULL");
   }
+  const respectAgentsVisibility = filter.includeDisabledAgents !== true;
+  const agentsEnabledSql = respectAgentsVisibility
+    ? buildAgentScopeSql(getAgentAccess(ctx).scope, "i.space_id")
+    : null;
   const waitingOn = toDistinctList(filter.waitingOn);
   if (waitingOn.length > 0) {
-    const someone = waitingOn.filter((who) => who !== "any" && who !== "none");
-    const anyOf: string[] = [];
-    if (waitingOn.includes("any")) anyOf.push("i.waiting_on IS NOT NULL");
-    if (waitingOn.includes("none")) anyOf.push("i.waiting_on IS NULL");
-    if (someone.length > 0) anyOf.push(`i.waiting_on IN (${placeholders(someone)})`);
-    clauses.push(`(${anyOf.join(" OR ")})`);
-    params.push(...someone);
+    if (agentsEnabledSql) {
+      const plain = waitingOn.filter((who) => who !== "agent" && who !== "any" && who !== "none");
+      const anyOf: string[] = [];
+      if (waitingOn.includes("agent")) {
+        anyOf.push(`(i.waiting_on = 'agent' AND ${agentsEnabledSql.sql})`);
+        params.push(...agentsEnabledSql.params);
+      }
+      if (waitingOn.includes("any")) {
+        anyOf.push(
+          `(i.waiting_on IS NOT NULL AND (i.waiting_on != 'agent' OR ${agentsEnabledSql.sql}))`,
+        );
+        params.push(...agentsEnabledSql.params);
+      }
+      if (waitingOn.includes("none")) {
+        anyOf.push(
+          `(i.waiting_on IS NULL OR (i.waiting_on = 'agent' AND NOT (${agentsEnabledSql.sql})))`,
+        );
+        params.push(...agentsEnabledSql.params);
+      }
+      if (plain.length > 0) {
+        anyOf.push(`i.waiting_on IN (${placeholders(plain)})`);
+        params.push(...plain);
+      }
+      clauses.push(`(${anyOf.join(" OR ")})`);
+    } else {
+      const someone = waitingOn.filter((who) => who !== "any" && who !== "none");
+      const anyOf: string[] = [];
+      if (waitingOn.includes("any")) anyOf.push("i.waiting_on IS NOT NULL");
+      if (waitingOn.includes("none")) anyOf.push("i.waiting_on IS NULL");
+      if (someone.length > 0) anyOf.push(`i.waiting_on IN (${placeholders(someone)})`);
+      clauses.push(`(${anyOf.join(" OR ")})`);
+      params.push(...someone);
+    }
   }
   if (filter.unblockedOnly === true) {
     clauses.push(`NOT ${IS_BLOCKED_SQL}`);
@@ -727,9 +758,23 @@ function buildItemFilterClauses(
     clauses.push(IS_BLOCKED_SQL);
   }
   if (filter.hasAgentRef === true) {
-    clauses.push("i.agent_ref IS NOT NULL AND TRIM(i.agent_ref) != ''");
+    if (agentsEnabledSql) {
+      clauses.push(
+        `(i.agent_ref IS NOT NULL AND TRIM(i.agent_ref) != '' AND ${agentsEnabledSql.sql})`,
+      );
+      params.push(...agentsEnabledSql.params);
+    } else {
+      clauses.push("i.agent_ref IS NOT NULL AND TRIM(i.agent_ref) != ''");
+    }
   } else if (filter.hasAgentRef === false) {
-    clauses.push("(i.agent_ref IS NULL OR TRIM(i.agent_ref) = '')");
+    if (agentsEnabledSql) {
+      clauses.push(
+        `(i.agent_ref IS NULL OR TRIM(i.agent_ref) = '' OR NOT (${agentsEnabledSql.sql}))`,
+      );
+      params.push(...agentsEnabledSql.params);
+    } else {
+      clauses.push("(i.agent_ref IS NULL OR TRIM(i.agent_ref) = '')");
+    }
   }
 
   return { where: `WHERE ${clauses.join(" AND ")}`, params };
@@ -839,6 +884,23 @@ export function countItemGroups(
 ): ItemStateTotals & { groupCounts: ItemGroupCounts } {
   const todayKey = options.dateKey ?? filter.dateKey ?? ctx.todayDateKey();
   const { where, params } = buildItemFilterClauses(ctx, { ...filter, dateKey: todayKey });
+  const respectAgentsVisibility = filter.includeDisabledAgents !== true;
+  const agentsEnabledSql = respectAgentsVisibility
+    ? buildAgentScopeSql(getAgentAccess(ctx).scope, "i.space_id")
+    : null;
+  const waitingOnKeySql = agentsEnabledSql
+    ? `CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           WHEN st."group" = 'canceled' THEN 'canceled'
+           WHEN i.waiting_on = 'agent' AND NOT (${agentsEnabledSql.sql}) THEN 'none'
+           ELSE COALESCE(i.waiting_on, 'none')
+         END`
+    : `CASE
+           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
+           WHEN st."group" = 'canceled' THEN 'canceled'
+           ELSE COALESCE(i.waiting_on, 'none')
+         END`;
+  const waitingOnKeyParams = agentsEnabledSql ? agentsEnabledSql.params : [];
   const tomorrowKey = shiftDateKey(todayKey, 1);
   const rows = ctx.conn.db
     .prepare(
@@ -849,11 +911,7 @@ export function countItemGroups(
            WHEN st."group" = 'canceled' THEN 'canceled'
            ELSE i.priority
          END AS priorityKey,
-         CASE
-           WHEN i.completed_at IS NOT NULL OR st."group" = 'done' THEN 'done'
-           WHEN st."group" = 'canceled' THEN 'canceled'
-           ELSE COALESCE(i.waiting_on, 'none')
-         END AS waitingOnKey,
+         ${waitingOnKeySql} AS waitingOnKey,
          CASE
            WHEN i.completed_at IS NOT NULL OR st."group" IN ('done', 'canceled') THEN 'done'
            WHEN i.scheduled_for IS NULL THEN 'none'
@@ -889,7 +947,7 @@ export function countItemGroups(
        ${where}
        GROUP BY 1, 2, 3, 4, 5, 6, 7`,
     )
-    .all(todayKey, tomorrowKey, tomorrowKey, ...params) as Array<{
+    .all(...waitingOnKeyParams, todayKey, tomorrowKey, tomorrowKey, ...params) as Array<{
     statusKey: string;
     priorityKey: string;
     waitingOnKey: string;
@@ -930,49 +988,88 @@ export function countItemGroups(
   return { total, openCount, doneCount, canceledCount, groupCounts };
 }
 
-function itemOrderBy(filter: ListItemsFilter): string {
+function itemOrderBy(
+  filter: ListItemsFilter,
+  agentsEnabledSql: { sql: string; params: string[] } | null,
+): { sql: string; params: string[] } {
   if (filter.sortBy) {
     const dir = filter.sortDir === "desc" ? "DESC" : "ASC";
     const tie = "to_lower_case(i.title) ASC, i.id ASC";
     switch (filter.sortBy) {
       case "title":
-        return `ORDER BY to_lower_case(i.title) ${dir}, i.title ${dir}, i.id ASC`;
+        return {
+          sql: `ORDER BY to_lower_case(i.title) ${dir}, i.title ${dir}, i.id ASC`,
+          params: [],
+        };
       case "status":
-        return `ORDER BY (st.id IS NULL) ASC, st.position ${dir}, st.rowid ${dir}, ${tie}`;
+        return {
+          sql: `ORDER BY (st.id IS NULL) ASC, st.position ${dir}, st.rowid ${dir}, ${tie}`,
+          params: [],
+        };
       case "priority":
-        return `ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END ${dir}, ${tie}`;
+        return {
+          sql: `ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END ${dir}, ${tie}`,
+          params: [],
+        };
       case "waitingOn":
-        return `ORDER BY CASE COALESCE(i.waiting_on, 'none') WHEN 'me' THEN 0 WHEN 'agent' THEN 1 WHEN 'other' THEN 2 WHEN 'date' THEN 3 ELSE 4 END ${dir}, ${tie}`;
+        if (agentsEnabledSql) {
+          return {
+            sql: `ORDER BY CASE WHEN i.waiting_on = 'agent' AND NOT (${agentsEnabledSql.sql}) THEN 4 ELSE CASE COALESCE(i.waiting_on, 'none') WHEN 'me' THEN 0 WHEN 'agent' THEN 1 WHEN 'other' THEN 2 WHEN 'date' THEN 3 ELSE 4 END END ${dir}, ${tie}`,
+            params: agentsEnabledSql.params,
+          };
+        }
+        return {
+          sql: `ORDER BY CASE COALESCE(i.waiting_on, 'none') WHEN 'me' THEN 0 WHEN 'agent' THEN 1 WHEN 'other' THEN 2 WHEN 'date' THEN 3 ELSE 4 END ${dir}, ${tie}`,
+          params: [],
+        };
       case "scheduledFor":
-        return `ORDER BY (i.scheduled_for IS NULL) ASC, i.scheduled_for ${dir}, ${tie}`;
+        return {
+          sql: `ORDER BY (i.scheduled_for IS NULL) ASC, i.scheduled_for ${dir}, ${tie}`,
+          params: [],
+        };
       case "dueAt":
-        return `ORDER BY (i.due_at IS NULL) ASC, i.due_at ${dir}, ${tie}`;
+        return { sql: `ORDER BY (i.due_at IS NULL) ASC, i.due_at ${dir}, ${tie}`, params: [] };
       case "updatedAt":
-        return `ORDER BY (i.updated_at IS NULL) ASC, i.updated_at ${dir}, ${tie}`;
+        return {
+          sql: `ORDER BY (i.updated_at IS NULL) ASC, i.updated_at ${dir}, ${tie}`,
+          params: [],
+        };
     }
   }
   if (filter.archivedOnly) {
-    return "ORDER BY i.archived_at DESC, i.updated_at DESC, i.rowid ASC";
+    return { sql: "ORDER BY i.archived_at DESC, i.updated_at DESC, i.rowid ASC", params: [] };
   }
   if (filter.openFirst) {
-    return `ORDER BY (i.completed_at IS NOT NULL OR COALESCE(st."group", '') IN ('done', 'canceled')),
-                i.completed_at DESC, i.position ASC, i.created_at DESC, i.rowid ASC`;
+    return {
+      sql: `ORDER BY (i.completed_at IS NOT NULL OR COALESCE(st."group", '') IN ('done', 'canceled')),
+                i.completed_at DESC, i.position ASC, i.created_at DESC, i.rowid ASC`,
+      params: [],
+    };
   }
   if (filter.urgentFirst) {
-    return `ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
-                WHEN 'low' THEN 3 ELSE 4 END, i.position ASC, i.created_at DESC, i.rowid ASC`;
+    return {
+      sql: `ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
+                WHEN 'low' THEN 3 ELSE 4 END, i.position ASC, i.created_at DESC, i.rowid ASC`,
+      params: [],
+    };
   }
   if (typeof filter.parentId === "string") {
-    return "ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC";
+    return {
+      sql: "ORDER BY (i.sibling_position IS NULL) ASC, i.sibling_position ASC, i.created_at ASC, i.rowid ASC",
+      params: [],
+    };
   }
-  return "ORDER BY i.position ASC, i.created_at DESC, i.rowid ASC";
+  return { sql: "ORDER BY i.position ASC, i.created_at DESC, i.rowid ASC", params: [] };
 }
 
 export function listItems(ctx: CoreContext, filter: ListItemsFilter = {}): Item[] {
   const { where, params } = buildItemFilterClauses(ctx, filter);
   const limit = Math.max(1, Math.min(filter.limit ?? 200, 10000));
   const offset = Math.max(0, filter.offset ?? 0);
-  const orderBy = itemOrderBy(filter);
+  const respectAgentsVisibility = filter.includeDisabledAgents !== true;
+  const agentAccess = respectAgentsVisibility ? getAgentAccess(ctx) : null;
+  const agentsEnabledSql = agentAccess ? buildAgentScopeSql(agentAccess.scope, "i.space_id") : null;
+  const orderBy = itemOrderBy(filter, agentsEnabledSql);
   const rows = ctx.conn.db
     .prepare(
       `SELECT ${ITEM_COLUMNS_SQL}
@@ -981,11 +1078,17 @@ export function listItems(ctx: CoreContext, filter: ListItemsFilter = {}): Item[
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN items parent ON parent.id = i.parent_id
        ${where}
-       ${orderBy}
+       ${orderBy.sql}
        LIMIT ? OFFSET ?`,
     )
-    .all(...params, limit, offset) as unknown as ItemRow[];
-  return rows.map(mapItemRow);
+    .all(...params, ...orderBy.params, limit, offset) as unknown as ItemRow[];
+  const items = rows.map(mapItemRow);
+  if (!agentAccess) return items;
+  return items.map((item) =>
+    item.waitingOn === "agent" && !agentAccess.canAccessSpace(item.spaceId)
+      ? { ...item, waitingOn: null, waitingNote: null }
+      : item,
+  );
 }
 
 export function listAllItemsForExport(
@@ -994,6 +1097,7 @@ export function listAllItemsForExport(
 ): Item[] {
   const { where, params } = buildItemFilterClauses(ctx, {
     includeArchived: options.includeArchived ?? false,
+    includeDisabledAgents: true,
   });
   const rows = ctx.conn.db
     .prepare(
@@ -2552,6 +2656,31 @@ function updateItemInternal(
     ) {
       const { startTime: _omitStartTime, ...restMeta } = nextMeta;
       nextMeta = restMeta;
+    }
+
+    // Keep multi-day span metadata consistent whenever scheduledFor changes without an explicit meta.endDate.
+    const hasExplicitEndDate = patch.meta !== undefined && Object.hasOwn(patch.meta, "endDate");
+    if (!hasExplicitEndDate && nextScheduledFor !== existing.scheduledFor) {
+      if (nextScheduledFor === null) {
+        if ("endDate" in nextMeta) {
+          const { endDate: _omitEndDate, ...restMeta } = nextMeta;
+          nextMeta = restMeta;
+        }
+      } else if (existing.scheduledFor !== null) {
+        const prevEndDate = nextMeta.endDate;
+        if (typeof prevEndDate === "string") {
+          if (isDateKey(prevEndDate) && prevEndDate >= existing.scheduledFor) {
+            const deltaDays = diffDateKeys(existing.scheduledFor, nextScheduledFor);
+            nextMeta = { ...nextMeta, endDate: shiftDateKey(prevEndDate, deltaDays) };
+          } else {
+            const { endDate: _omitEndDate, ...restMeta } = nextMeta;
+            nextMeta = restMeta;
+          }
+        }
+      } else if ("endDate" in nextMeta && typeof nextMeta.endDate === "string") {
+        const { endDate: _omitEndDate, ...restMeta } = nextMeta;
+        nextMeta = restMeta;
+      }
     }
 
     const putOffNow = putsDeadlineOff(patch, nextDueAt, todayKey, options);

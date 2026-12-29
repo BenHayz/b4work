@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { BulkChangeList, useBulkChanges } from "../../history/BulkChanges.tsx";
+import { areAgentsOn } from "../../lib/agents.ts";
 import { useAgentsLastVisit } from "../../lib/agentVisit.ts";
 import { api } from "../../lib/api.ts";
 import { queryKeys } from "../../lib/queryKeys.ts";
@@ -41,8 +42,13 @@ export function AgentWork(props: {
   const { bootstrap, spaceId, hideEmpty, onOpenItem } = props;
   const needsMe = useWaitingItems("me", spaceId);
   const withAgents = useWaitingItems("agent", spaceId);
-  const withAgentsCount = withAgents.data?.total ?? 0;
-  const withAgentsItems = withAgents.data?.items ?? [];
+  const rawWithAgentsItems = withAgents.data?.items ?? [];
+  const withAgentsItems = useMemo(
+    () => rawWithAgentsItems.filter((item) => areAgentsOn(bootstrap, item.spaceId)),
+    [rawWithAgentsItems, bootstrap],
+  );
+  const hiddenAgentsCount = rawWithAgentsItems.length - withAgentsItems.length;
+  const withAgentsCount = Math.max(0, (withAgents.data?.total ?? 0) - hiddenAgentsCount);
   const unreadAnswerIds = useMemo(
     () => new Set(withAgents.data?.unreadAnswerItemIds ?? []),
     [withAgents.data?.unreadAnswerItemIds],

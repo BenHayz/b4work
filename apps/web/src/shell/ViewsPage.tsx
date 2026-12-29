@@ -1,9 +1,8 @@
-import type { BootstrapPayload, Item, SmartView } from "@b4work/contracts";
+import type { BootstrapPayload, Item, SmartView, SortDir } from "@b4work/contracts";
 import {
   BUILTIN_SMART_VIEWS,
   EMPTY_SMART_VIEW_FILTER,
   normalizeSmartViewFilter,
-  resolveSmartViewFilterToListQuery,
 } from "@b4work/contracts/smartViews";
 import { formatWaitingDuration } from "@b4work/contracts/waiting";
 import { countOf } from "@b4work/contracts/words";
@@ -323,7 +322,7 @@ export function ViewsPage(props: {
         );
       }
     },
-    onSettled: () => {
+    onSettled: (_data, _err, vars) => {
       pendingOrderSavesRef.current = Math.max(0, pendingOrderSavesRef.current - 1);
       if (pendingOrderSavesRef.current === 0) {
         const shouldRefetchViews = hadOrderSaveErrorRef.current;
@@ -331,6 +330,9 @@ export function ViewsPage(props: {
         orderBaselineByViewRef.current.clear();
         latestOrderTokenByViewRef.current.clear();
         void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrapPrefix });
+        if (vars.patch.sortBy === null || shouldRefetchViews) {
+          void queryClient.invalidateQueries({ queryKey: queryKeys.smartViewItemsPrefix });
+        }
         if (shouldRefetchViews) {
           void queryClient.invalidateQueries({ queryKey: queryKeys.smartViews() });
         }
@@ -377,9 +379,26 @@ export function ViewsPage(props: {
 
   const [searchText, setSearchText] = useState("");
 
+  const sortParams = useMemo(
+    () =>
+      sort
+        ? { sortBy: sort.key, sortDir: (sort.ascending ? "asc" : "desc") as SortDir }
+        : undefined,
+    [sort],
+  );
+  const smartViewParams = useMemo(
+    () => ({
+      date: todayKey,
+      ...(sortParams ?? {}),
+    }),
+    [todayKey, sortParams],
+  );
+
   const found = useItemPages({
-    queryKey: queryKeys.smartViewItems(viewId, todayKey),
-    params: resolveSmartViewFilterToListQuery(filter, todayKey, isArchive),
+    queryKey: queryKeys.smartViewItems(viewId, todayKey, sortParams),
+    params: smartViewParams,
+    fetchPage: ({ limit, offset }) =>
+      api.runSmartView(viewId, { ...smartViewParams, limit, offset }),
     enabled: !isSpaceDeleted && !isProjectsView,
   });
   const spaceById = useMemo(
