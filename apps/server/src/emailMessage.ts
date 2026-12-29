@@ -142,6 +142,8 @@ const BLOCK_TAGS = new Set(
 );
 const SPACED_TAGS = new Set("blockquote h1 h2 h3 h4 h5 h6 ol p table ul".split(" "));
 const HIDDEN_TAGS = new Set(["head", "script", "style", "template", "title"]);
+/** Caps repeated `> ` prefixes so deeply nested hostile blockquotes remain strictly O(n). */
+const MAX_QUOTE_PREFIX_DEPTH = 10;
 
 /**
  * The readable text of an HTML email, with web addresses next to their links. One pass over the
@@ -153,6 +155,7 @@ export function htmlToText(html: string): string {
   let line = "";
   let endsWithSpace = true;
   let link: { url: string; text: string } | null = null;
+  let blockquoteDepth = 0;
   let length = 0;
   let position = 0;
 
@@ -166,9 +169,15 @@ export function htmlToText(html: string): string {
     endsWithSpace = text.endsWith(" ");
   };
   const endLine = () => {
-    lines.push(line);
+    if (line && blockquoteDepth > 0) {
+      const prefix = "> ".repeat(Math.min(blockquoteDepth, MAX_QUOTE_PREFIX_DEPTH));
+      lines.push(`${prefix}${line}`);
+      length += prefix.length + 1;
+    } else {
+      lines.push(line);
+      length += 1;
+    }
     line = "";
-    length += 1;
     endsWithSpace = true;
   };
   const endLink = () => {
@@ -195,7 +204,7 @@ export function htmlToText(html: string): string {
     position = tagEnd === -1 ? html.length : tagEnd + 1;
     const tag = html.slice(tagStart, position);
     const [, slash, name = ""] =
-      /^<(\/?)([a-z][a-z0-9]*)/.exec(lower.slice(tagStart, tagStart + 20)) ?? [];
+      /^<(\/?)([a-z][a-z0-9-]*)/.exec(lower.slice(tagStart, tagStart + 32)) ?? [];
 
     if (HIDDEN_TAGS.has(name) && !slash) {
       const close = lower.indexOf(`</${name}`, position);
@@ -207,14 +216,22 @@ export function htmlToText(html: string): string {
     } else if (name === "td" || name === "th") {
       addText(" ");
     } else if (BLOCK_TAGS.has(name)) {
+      if (name === "blockquote" && slash) endLink();
       if (line || name === "br") endLine();
+      if (name === "blockquote") {
+        if (slash) {
+          blockquoteDepth = Math.max(0, blockquoteDepth - 1);
+        } else if (!/\/\s*>$/.test(tag)) {
+          blockquoteDepth += 1;
+        }
+      }
       if (slash && SPACED_TAGS.has(name) && lines.at(-1)) endLine();
       if (name === "li" && !slash) addText("- ");
     }
   }
   if (length < MAX_TEXT_LEN) addText(html.slice(position));
   endLink();
-  lines.push(line);
+  if (line) endLine();
   return cleanEmailText(lines.join("\n"));
 }
 

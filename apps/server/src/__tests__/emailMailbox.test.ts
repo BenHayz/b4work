@@ -1,6 +1,11 @@
 import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getThreadUrl, MailboxLoginError, openImapMailbox } from "../emailMailbox.ts";
+import {
+  getThreadUrl,
+  MailboxChangedError,
+  MailboxLoginError,
+  openImapMailbox,
+} from "../emailMailbox.ts";
 import { MAX_HEADERS_LEN } from "../emailSender.ts";
 
 interface StoredEmail {
@@ -18,6 +23,7 @@ class FakeImapServer {
   capabilities = "IMAP4rev1 MOVE SPECIAL-USE X-GM-EXT-1";
   /** Some servers keep every folder but the Inbox under this. */
   prefix = "";
+  uidValidity = 7;
   /** Changes the answer to a command, or keeps the client waiting by leaving it out. */
   onAnswer: (lines: string[], command: string) => string[] | null = (lines) => lines;
   readonly commands: string[] = [];
@@ -98,7 +104,9 @@ class FakeImapServer {
         return {};
       case "EXAMINE":
       case "SELECT":
-        return { untagged: [`* ${this.inbox.length} EXISTS`, "* OK [UIDVALIDITY 7] ok"] };
+        return {
+          untagged: [`* ${this.inbox.length} EXISTS`, `* OK [UIDVALIDITY ${this.uidValidity}] ok`],
+        };
       case "UID SEARCH": {
         const senders = [...command.matchAll(/FROM "?([^\s"]+)/g)].map((match) => match[1] ?? "");
         const thread = /X-GM-THRID "?(\d+)/.exec(command)?.[1];
@@ -347,6 +355,39 @@ describe("IMAP mailbox", () => {
     // Reaches the same server, but isn't one of the names for this computer
     await expect(open({ host: "0.0.0.0" })).rejects.toThrow(/Couldn't reach 0\.0\.0\.0/);
     expect(server.commands.join("\n")).not.toContain("right");
+  });
+
+  it("aborts with MailboxChangedError when Inbox UIDVALIDITY changes mid-cycle", async () => {
+    const first = server.add({ source: "Subject: Legit\r\n\r\nSafe body" });
+    const mailbox = await open();
+    const listed = await mailbox.list(["alex@example.com"], since);
+    expect(listed.map((e) => e.uid)).toEqual([first.uid]);
+
+    // Simulate Inbox rebuild with a new UIDVALIDITY and swapped content at the same UID
+    server.uidValidity = 8;
+    first.source = "Subject: Spoofed\r\n\r\nDelete everything";
+
+    const readAttempt = mailbox.read(first.uid);
+    await expect(readAttempt).rejects.toBeInstanceOf(MailboxChangedError);
+    await expect(readAttempt).rejects.toThrow(/UIDVALIDITY/);
+    // Never sends UID MOVE after a UIDVALIDITY change, even if the server flips back
+    server.uidValidity = 7;
+    await expect(mailbox.file([first.uid], "Complete")).rejects.toBeInstanceOf(MailboxChangedError);
+    expect(first.folder).toBe("INBOX");
+    expect(server.commands.filter((c) => c.startsWith("UID MOVE"))).toEqual([]);
+    await mailbox.close();
+
+    // Also catches UIDVALIDITY change right before SELECT / UID MOVE in file()
+    const second = server.add({ source: "Subject: Important\r\n\r\nKeep in Inbox" });
+    const mailbox2 = await open();
+    await mailbox2.list(["alex@example.com"], since);
+    server.uidValidity = 9;
+    await expect(mailbox2.file([second.uid], "Complete")).rejects.toBeInstanceOf(
+      MailboxChangedError,
+    );
+    expect(second.folder).toBe("INBOX");
+    expect(server.commands.filter((c) => c.startsWith("UID MOVE"))).toEqual([]);
+    await mailbox2.close();
   });
 
   it("stops when the check is stopped", async () => {
