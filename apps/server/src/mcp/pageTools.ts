@@ -365,12 +365,8 @@ export const writePage = defineTool({
       spaceInstructions: effects?.refactoredInstructions || undefined,
     };
     const hasLinksUpdated = Object.values(linksUpdated).some((count) => count !== undefined);
-    const skippedClosedSpaceLinks = effects?.skippedClosedSpaceLinks ?? 0;
-    const linksLeftUntouched = skippedClosedSpaceLinks + delimiterSkippedLinks;
+    const linksLeftUntouched = delimiterSkippedLinks;
     const noteParts: string[] = [];
-    if (skippedClosedSpaceLinks > 0) {
-      noteParts.push("Links in Spaces you can't access were left untouched.");
-    }
     if (delimiterSkippedLinks > 0) {
       noteParts.push(
         "Links to the old title were left untouched because the new title contains #, |, [, or ].",

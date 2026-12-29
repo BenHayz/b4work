@@ -5387,7 +5387,7 @@ describe("B4WorkCore (hardened)", () => {
       { actor: { type: "agent", id: "bot" } },
     );
     expect(agentRefRes.refactoredPages).toBe(1);
-    expect(agentRefRes.skippedClosedSpaceLinks).toBe(1);
+    expect(agentRefRes.skippedClosedSpaceLinks).toBe(0);
     expect(core.getPage(agentCitingA.id)?.contentMd).toBe("See [[Agent Handbook]]");
     expect(core.getPage(closedPage.id)?.contentMd).toBe("Secret ref to [[Agent Guide]]");
 
